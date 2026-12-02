@@ -26,8 +26,8 @@ def zai_home(tmp_path, monkeypatch):
     for name in ("GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY", "GLM_BASE_URL"):
         monkeypatch.delenv(name, raising=False)
     import hermes_cli.auth_zai_kimi as zai_kimi
-    monkeypatch.setattr(zai_kimi, "_zai_jobs", {})
-    monkeypatch.setattr(zai_kimi, "_zai_next_job_at", {})
+    for state in ("_zai_jobs", "_zai_next_job_at", "_zai_unsaved", "_zai_first_wait_until"):
+        monkeypatch.setattr(zai_kimi, state, {})
     # A key with Coding Plan quota and wallet balance: every endpoint answers 200.
     probed = []
     monkeypatch.setattr(zai_kimi.httpx, "post", lambda url, **_kw: probed.append(url) or _Resp(200))
@@ -50,16 +50,23 @@ def test_coding_plan_endpoint_wins_when_every_endpoint_accepts_the_key(zai_home,
     assert resolve_api_key_provider_credentials("zai")["base_url"] == "https://api.z.ai/api/coding/paas/v4"
 
 
-def test_finished_higher_priority_probe_wins_when_yielded_last(zai_home, monkeypatch):
-    """A probe can be done before as_completed hands it back; priority, not yield order, decides."""
-    import concurrent.futures as cf
+def test_higher_priority_probe_wins_when_it_answers_last(zai_home, monkeypatch):
+    """Completion order never decides: the Coding Plan endpoint answering last still wins."""
+    import threading
+    import hermes_cli.auth_zai_kimi as zai_kimi
     from hermes_cli.auth import detect_zai_endpoint
+    others_answered, answered = threading.Event(), []
 
-    def lowest_priority_first(futures):
-        cf.wait(futures)
-        return reversed(list(futures))
+    def post(url, **_kw):
+        if "api.z.ai/api/coding/" in url:
+            assert others_answered.wait(timeout=10)
+        else:
+            answered.append(url)
+            if len(answered) == len(zai_kimi.ZAI_ENDPOINTS) - 1:
+                others_answered.set()
+        return _Resp(200)
 
-    monkeypatch.setattr(cf, "as_completed", lowest_priority_first)
+    monkeypatch.setattr(zai_kimi.httpx, "post", post)
     assert detect_zai_endpoint("id.planandwallet", timeout=1.0)["id"] == "coding-global"
 
 

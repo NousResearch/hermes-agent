@@ -60,7 +60,8 @@ def test_zai_success_is_persisted_and_reused(monkeypatch):
 
     monkeypatch.setenv("GLM_API_KEY", "glm-cache-test")
     monkeypatch.delenv("GLM_BASE_URL", raising=False)
-    monkeypatch.setattr(auth_zai_kimi, "_zai_jobs", {})
+    for state in ("_zai_jobs", "_zai_next_job_at", "_zai_unsaved", "_zai_first_wait_until"):
+        monkeypatch.setattr(auth_zai_kimi, state, {})
     china = "https://open.bigmodel.cn/api/paas/v4"
     calls = []
 
@@ -73,10 +74,8 @@ def test_zai_success_is_persisted_and_reused(monkeypatch):
 
     monkeypatch.setattr(auth_zai_kimi.httpx, "post",
                         lambda url, **_kw: calls.append(url) or _Resp(200 if url.startswith(china + "/") else 401))
-    # The request does not wait: it starts the detection and keeps the registry default.
-    assert resolve_api_key_provider_credentials("zai")["base_url"] == "https://api.z.ai/api/paas/v4"
-    for job in list(auth_zai_kimi._zai_jobs.values()):
-        job.join(10)
+    # The key's first request waits for its detection's verdict.
+    assert resolve_api_key_provider_credentials("zai")["base_url"] == china
     stored = json.loads((get_hermes_home() / "auth.json").read_text())
     key_hash = hashlib.sha256(b"glm-cache-test").hexdigest()[:16]
     entry = stored["providers"]["zai"]["detected_endpoints"][key_hash]
@@ -90,21 +89,26 @@ def test_zai_success_is_persisted_and_reused(monkeypatch):
 
 
 @pytest.mark.parametrize("persist_fails", [False, True])
-def test_concurrent_zai_resolutions_of_one_key_share_one_background_detection(monkeypatch, tmp_path, persist_fails):
-    """Four requests resolving one key at once never wait: each gets the default at once and they
-    start one detection between them. Its verdict serves later requests even when auth.json cannot
-    be written (kept in-process, not re-probed). A caller bound to another profile is not held either."""
+def test_concurrent_first_zai_resolutions_share_one_detection_per_profile(monkeypatch, tmp_path, persist_fails):
+    """Four first requests for one key in each of two sibling profiles wait on one detection per
+    profile and all get its verdict, saved or (when auth.json cannot be written) kept in-process;
+    later requests reuse it without probing. A key another process is detecting is neither probed
+    nor waited on."""
     import threading
+    import time
 
     from hermes_cli import auth_zai_kimi
-    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from hermes_constants import hermes_home_key, reset_hermes_home_override, set_hermes_home_override
+    from tests.waiting import wait_until
 
-    monkeypatch.setattr(auth_zai_kimi, "_zai_jobs", {})
-    monkeypatch.setattr(auth_zai_kimi, "_zai_next_job_at", {})
-    monkeypatch.setattr(auth_zai_kimi, "_zai_unsaved", {})
+    for state in ("_zai_jobs", "_zai_next_job_at", "_zai_unsaved", "_zai_first_wait_until"):
+        monkeypatch.setattr(auth_zai_kimi, state, {})
     if persist_fails:
         monkeypatch.setattr("hermes_cli.auth._save_auth_store", lambda *a, **k: (_ for _ in ()).throw(OSError("ro")))
     china, default, release, keys = "https://open.bigmodel.cn/api/paas/v4", "https://api.z.ai/api/paas/v4", threading.Event(), []
+    profiles = [tmp_path / "profiles" / name for name in ("a", "b")]
+    for home in profiles:
+        home.mkdir(parents=True)
 
     class _Resp:
         def __init__(self, status_code):
@@ -119,28 +123,40 @@ def test_concurrent_zai_resolutions_of_one_key_share_one_background_detection(mo
         return _Resp(200 if url.startswith(china + "/") else 401)
 
     monkeypatch.setattr(auth_zai_kimi.httpx, "post", post)
+    detecting, run = [], auth_zai_kimi._run_zai_detection
+    monkeypatch.setattr(auth_zai_kimi, "_run_zai_detection", lambda *a: detecting.append(hermes_home_key()) or run(*a))
     results = []
-    threads = [threading.Thread(target=lambda: results.append(
-        auth_zai_kimi.detect_cached_zai_base_url("glm-shared", default))) for _ in range(4)]
+
+    def resolve(home, key="glm-shared"):
+        token = set_hermes_home_override(home)
+        try:
+            results.append((home.name, auth_zai_kimi.detect_cached_zai_base_url(key, default)))
+        finally:
+            reset_hermes_home_override(token)
+
+    held = {"key_hash": auth_zai_kimi._zai_key_hash("glm-held"), "detecting_until": time.time() + 60}
+    (profiles[0] / "auth.json").write_text(json.dumps({"version": 1, "providers": {"zai": {
+        "detected_endpoints": {held["key_hash"]: held}}}}), encoding="utf-8")
+    resolve(profiles[0], "glm-held")  # another process is detecting this key
+    assert (results, keys, detecting) == ([("a", default)], [], [])
+
+    results.clear()
+    threads = [threading.Thread(target=resolve, args=(home,)) for home in profiles for _ in range(4)]
     for thread in threads:
         thread.start()
+    wait_until(lambda: len(keys) >= 2 * len(auth_zai_kimi.ZAI_ENDPOINTS), timeout=10)  # both jobs probing
+    release.set()
     for thread in threads:
         thread.join(timeout=10)
-    assert results == [default] * 4  # nobody waited on the held probes
-    assert len(auth_zai_kimi._zai_jobs) == 1
-    other_home = tmp_path / "other-profile"
-    other_home.mkdir()
-    token = set_hermes_home_override(other_home)  # a caller bound to another profile is not held either
-    try:
-        assert auth_zai_kimi.detect_cached_zai_base_url("glm-shared", default) == default
-    finally:
-        reset_hermes_home_override(token)
-    release.set()
-    for job in list(auth_zai_kimi._zai_jobs.values()):
-        job.join(timeout=10)
+    assert sorted(results) == [("a", china)] * 4 + [("b", china)] * 4  # each waited on its profile's verdict
+    assert sorted(detecting) == sorted(hermes_home_key(home) for home in profiles)
+    assert len(keys) == 2 * sum(len(models) for _id, _url, models, _label in auth_zai_kimi.ZAI_ENDPOINTS)
     sent = len(keys)
-    assert auth_zai_kimi.detect_cached_zai_base_url("glm-shared", default) == china
+    for home in profiles:
+        resolve(home)
+    assert results[-2:] == [("a", china), ("b", china)]
     assert len(keys) == sent  # the verdict is reused, saved or kept in-process
+
 
 def test_discovered_hookless_kimi_reregistration_keeps_bundled_routing(tmp_path):
     home = tmp_path / "home"

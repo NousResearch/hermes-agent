@@ -272,8 +272,8 @@ class CredentialPoolSelectionMixin:
     def _key_routed(self, entry: Optional[PooledCredential]) -> Optional[PooledCredential]:
         """*entry*, which a request is about to use, at the endpoint its key works on (a pick, a
         ``commit``, a rotation target). A Z.AI key takes its cached verdict and, when a detection is
-        due, starts it in the background: the request never waits. A row that moves drops its error
-        state, which it earned on the old endpoint. Runs outside the pool lock."""
+        due, starts it in the background (only a key's first request waits, up to 8 s). A row that
+        moves drops its error state, which it earned on the old endpoint. Runs outside the pool lock."""
         if entry is None:
             return None
         from agent.credential_pool import _CLEAR_STATUS, _load_config_safe

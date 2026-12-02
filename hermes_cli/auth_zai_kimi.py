@@ -1,14 +1,19 @@
 """Z.AI endpoint detection, and the pool rows whose endpoint follows from their key (Kimi Code, Z.AI).
 
-The rule: a request never waits on endpoint detection.
+The rule: only a key's first request waits on endpoint detection, and for at most 8 s.
 
-- **Requests** use the row's current URL, or the key's cached verdict when there is one
+- **Requests** use the key's cached verdict, else the row's current URL
   (``detect_cached_zai_base_url``). When a detection is due, the request starts it in the
-  background and goes on.
-- **Detection** is a background job per key hash. It is single-flight in this process
-  (``_zai_jobs``) and best-effort across processes (``detecting_until`` in the cache). It probes
-  with main's per-model timeout and no request-scoped budget, then saves its verdict to the key's
-  cache entry. The next pick or pool load moves the row there.
+  background. A key with no verdict yet: the first request (and any concurrent with it) waits up to
+  ``_ZAI_FIRST_VERDICT_WAIT_SECONDS`` for the verdict or an interim Coding Plan pick, so a fresh key
+  starts on its endpoint. That window is spent once per key per process; every later request,
+  recheck and re-detection runs in the background only.
+- **Detection** is a background job per (profile, key hash). It is single-flight in this process
+  (``_zai_jobs``) and best-effort across processes (``detecting_until`` in the cache, renewed while
+  the job runs, so a killed process's hold lapses within ``_ZAI_DETECTING_HOLD_SECONDS``). It probes
+  with main's per-model timeout, saves each verdict to auth.json before it wakes the waiters, and
+  the next pick or pool load moves the row there. At interpreter exit a job with no verdict yet gets
+  ``_ZAI_EXIT_WAIT_SECONDS`` to finish; any other job stops and drops its hold.
 - **Pool load and every surface that only reports** (readiness, doctor, ``auth list``) read the
   cache. Seeding and row repair run inside ``cached_endpoints_only()``.
 - **Verdict lifecycle** (``_settled_entry``):
@@ -31,8 +36,11 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import enum
+import functools
 import hashlib
+import atexit
 import logging
+import queue
 import threading
 import time
 from typing import Callable, Iterator, Optional
@@ -59,11 +67,18 @@ _ZAI_RANK = {base_url: rank for rank, (_id, base_url, _models, _label) in enumer
 _ZAI_CODING_URLS = frozenset(ep[1] for ep in ZAI_ENDPOINTS if ep[0].startswith("coding-"))
 # Stamped on each detection (older readers treat an unstamped generic pick as stale).
 _ZAI_PROBE_ORDER = "coding-first"
-# Each probe's timeout (main's). Nothing on the request path waits on it.
+# Each probe's timeout (main's).
 _ZAI_PROBE_TIMEOUT_SECONDS = 8.0
-# Longest one detection can run: every candidate model of an endpoint timing out in turn. Another
-# process seeing ``detecting_until`` holds off this long.
+# Longest one detection can run: every candidate model of an endpoint timing out in turn.
 _ZAI_DETECTION_MAX_SECONDS = len(_ZAI_CODING_PROBE_MODELS) * _ZAI_PROBE_TIMEOUT_SECONDS + 2
+# The one wait a key's first request may spend on its detection.
+_ZAI_FIRST_VERDICT_WAIT_SECONDS = 8.0
+# Another process holds off this long after a running job last renewed ``detecting_until``.
+_ZAI_DETECTING_HOLD_SECONDS = 15.0
+# At exit, how long a job with no verdict yet may still run to save one.
+_ZAI_EXIT_WAIT_SECONDS = 5.0
+# How often a waiting job checks for exit and renews its hold.
+_ZAI_POLL_SECONDS = 0.1
 _ZAI_RECHECK_MIN_SECONDS = 300
 _ZAI_RECHECK_MAX_SECONDS = 3600
 
@@ -76,6 +91,12 @@ _zai_next_job_at: dict[tuple[str, str], float] = {}
 # A verdict this process could not save (read-only HERMES_HOME, auth-store lock timeout), per
 # (profile home, key hash): requests use it instead of the registry default.
 _zai_unsaved: dict[tuple[str, str], dict] = {}
+# The end of each (profile home, key hash)'s first-verdict wait (``time.time()``).
+_zai_first_wait_until: dict[tuple[str, str], float] = {}
+# Notified after every verdict a job saves (or keeps in-process), and when it ends.
+_zai_landed = threading.Condition()
+# Set by the exit hook: the ``time.monotonic()`` by which jobs with no verdict must stop.
+_zai_exit_by: list[float] = []
 # False inside ``cached_endpoints_only()``.
 _zai_detection_allowed: contextvars.ContextVar[bool] = contextvars.ContextVar("zai_detection_allowed", default=True)
 
@@ -142,51 +163,65 @@ def _probe_single_zai_endpoint(api_key: str, endpoint: tuple, timeout: float) ->
     return None, transient
 
 
+class _DetectionStopped(Exception):
+    """The process is exiting: the job stops before its probes end."""
+
+
+def _first_ready(outcomes: list) -> Optional[tuple[Optional[dict[str, str]], bool]]:
+    """``(winner, inconclusive)`` once every endpoint ranked above the best answer has ended, else
+    None. Walks endpoints in PRIORITY order: completion order never lets a lower one win."""
+    inconclusive = False
+    for outcome in outcomes:
+        if outcome is None:
+            return None  # a higher-priority probe is still in flight
+        winner, transient = outcome
+        if winner is not None:
+            return winner, inconclusive
+        inconclusive = inconclusive or transient
+    return None, inconclusive
+
+
 def _probe_zai_endpoints(api_key: str, endpoints: list, timeout: float,
-                         on_interim: Optional[Callable[[dict[str, str]], None]] = None) -> tuple[Optional[dict[str, str]], bool]:
+                         on_interim: Optional[Callable[[dict[str, str]], None]] = None,
+                         keep_going: Optional[Callable[[], bool]] = None) -> tuple[Optional[dict[str, str]], bool]:
     """Probe *endpoints* in parallel: ``(winner, inconclusive)``. The winner is the first endpoint, in
     the given (priority) order, that answered 200; *inconclusive* means an endpoint ranked above it
     (above none, when nothing answered) ended without a verdict. While a higher-ranked probe is still
-    in flight, ``on_interim`` gets each better endpoint that has answered."""
-    from concurrent.futures import ThreadPoolExecutor, as_completed
+    in flight, ``on_interim`` gets each better endpoint that has answered. ``keep_going`` is asked
+    while no answer arrives; False raises ``_DetectionStopped``."""
     if not endpoints:
         return None, False
-    # No `with`: it would join ALL probes on exit, defeating the early return below.
-    pool = ThreadPoolExecutor(max_workers=len(endpoints))
-    try:
-        futures = [pool.submit(_probe_single_zai_endpoint, api_key, ep, timeout) for ep in endpoints]
+    outcomes: list = [None] * len(endpoints)
+    answers: queue.SimpleQueue = queue.SimpleQueue()
 
-        def _first_ready() -> Optional[tuple[Optional[dict[str, str]], bool]]:
-            # Walk endpoints in PRIORITY order and read each finished probe's own result: a probe
-            # can be done before as_completed hands it back, and skipping it let a lower-priority
-            # success win the race.
-            inconclusive = False
-            for future in futures:
-                if not future.done():
-                    return None  # a higher-priority probe is still in flight
-                winner, transient = future.result() if future.exception() is None else (None, True)
-                if winner is not None:
-                    return winner, inconclusive
-                inconclusive = inconclusive or transient
-            return None, inconclusive
+    def _probe(index: int, endpoint: tuple) -> None:
+        try:
+            outcome = _probe_single_zai_endpoint(api_key, endpoint, timeout)
+        except Exception as exc:  # health: allow BLE001 -- one endpoint's failure is no verdict on the others
+            logger.warning("Z.AI endpoint probe: %s failed (%s)", endpoint[0], exc, exc_info=True)
+            outcome = (None, True)
+        answers.put((index, outcome))
 
-        def _best_answered() -> Optional[dict[str, str]]:
-            done = (f.result()[0] for f in futures if f.done() and f.exception() is None)
-            return next((winner for winner in done if winner is not None), None)
-
-        ready: Optional[tuple[Optional[dict[str, str]], bool]] = None
-        interim: Optional[dict[str, str]] = None
-        for _ in as_completed(futures):
-            ready = _first_ready()
-            if ready is not None:
-                break
-            best = _best_answered()
-            if on_interim is not None and best is not None and best is not interim:
-                interim = best
-                on_interim(best)
-        return ready or (None, True)  # after the last probe, _first_ready always answers
-    finally:
-        pool.shutdown(wait=False)
+    from agent.memory_provider import spawn_context_thread
+    for index, endpoint in enumerate(endpoints):
+        # Daemons, not an executor: interpreter exit would join an executor's workers (a blackholed
+        # endpoint held exit for its whole model walk).
+        spawn_context_thread(_probe, name="zai-endpoint-probe", args=(index, endpoint)).start()
+    interim: Optional[dict[str, str]] = None
+    while True:
+        try:
+            index, outcomes[index] = answers.get(timeout=_ZAI_POLL_SECONDS)
+        except queue.Empty:
+            if keep_going is not None and not keep_going():
+                raise _DetectionStopped() from None
+            continue
+        ready = _first_ready(outcomes)
+        if ready is not None:
+            return ready
+        best = next((o[0] for o in outcomes if o is not None and o[0] is not None), None)
+        if on_interim is not None and best is not None and best is not interim:
+            interim = best
+            on_interim(best)
 
 
 def detect_zai_endpoint(api_key: str, timeout: float = _ZAI_PROBE_TIMEOUT_SECONDS) -> Optional[dict[str, str]]:
@@ -214,13 +249,15 @@ def _zai_detections(state: dict) -> dict:
 
 
 def _zai_entry(key_hash: str) -> dict:
-    """This key's cache entry (or the verdict this process could not save); ``base_url`` only when
-    it is a usable string."""
+    """This key's cache entry, or the verdict this process could not save when the file has none or
+    an older one; ``base_url`` only when it is a usable string."""
     from hermes_cli.auth import _load_auth_store, _load_provider_state
     entry = dict(_zai_detections(_load_provider_state(_load_auth_store(), "zai") or {}).get(key_hash) or {})
     if not (isinstance(entry.get("base_url"), str) and entry["base_url"]):
         entry.pop("base_url", None)
-        entry = dict(_zai_unsaved.get((hermes_home_key(), key_hash)) or entry)
+    unsaved = _zai_unsaved.get((hermes_home_key(), key_hash))
+    if unsaved and ("base_url" not in entry or _zai_timestamp(unsaved.get("checked_at")) > _zai_timestamp(entry.get("checked_at"))):
+        return dict(unsaved)
     return entry
 
 
@@ -295,43 +332,96 @@ def _settled_entry(previous: dict, winner: Optional[dict], inconclusive: bool, m
     return entry
 
 
-def _run_zai_detection(api_key: str, key_hash: str, mode: _Mode) -> None:
-    """The background job: probe, then save the verdict to the key's cache entry."""
-    previous = _zai_entry(key_hash)
-    rank = _verdict_rank(previous)
-    endpoints = ZAI_ENDPOINTS if mode is _Mode.FULL or rank is None else ZAI_ENDPOINTS[:rank]
-    detecting_until = time.time() + _ZAI_DETECTION_MAX_SECONDS
-    _save_zai_detection(key_hash, lambda e: {**e, "key_hash": key_hash, "detecting_until": detecting_until})
-    saved: list[dict] = []
+def _without_hold(entry: dict) -> dict:
+    return {k: v for k, v in entry.items() if k != "detecting_until"}
 
-    def _settle(current: dict, winner: Optional[dict], inconclusive: bool, settle_mode: _Mode) -> dict:
-        current.pop("detecting_until", None)
-        if not (isinstance(current.get("base_url"), str) and current["base_url"]):
-            current.pop("base_url", None)
-        saved.append(_settled_entry(current, winner, inconclusive, settle_mode, key_hash, time.time(), previous))
-        return saved[-1]
 
-    def _use_interim(winner: dict) -> None:
+class _DetectionJob:
+    """One background detection of a key: probe, then save each verdict (interim and final) to the
+    key's cache entry, keeping it in-process when auth.json cannot be written, and wake the waiters."""
+
+    def __init__(self, api_key: str, key_hash: str, mode: _Mode):
+        self.api_key, self.key_hash, self.mode = api_key, key_hash, mode
+        self.slot = (hermes_home_key(), key_hash)
+        self.previous = _zai_entry(key_hash)
+        self.has_verdict = "base_url" in self.previous
+        self.hold_until = 0.0
+
+    def _renew_hold(self) -> None:
+        self.hold_until = time.time() + _ZAI_DETECTING_HOLD_SECONDS
+        _save_zai_detection(self.key_hash, lambda e: {**e, "key_hash": self.key_hash, "detecting_until": self.hold_until})
+
+    def _keep_going(self) -> bool:
+        if self.hold_until - time.time() < _ZAI_DETECTING_HOLD_SECONDS / 3:
+            self._renew_hold()
+        return not _zai_exit_by or (not self.has_verdict and time.monotonic() < _zai_exit_by[0])
+
+    def _publish(self, winner: Optional[dict], inconclusive: bool, mode: _Mode, still_detecting: bool) -> dict:
+        settled: list[dict] = []
+
+        def _update(current: dict) -> dict:
+            current = _without_hold(current)
+            if not (isinstance(current.get("base_url"), str) and current["base_url"]):
+                current.pop("base_url", None)
+            settled.append(_settled_entry(current, winner, inconclusive, mode, self.key_hash, time.time(), self.previous))
+            return {**settled[-1], "detecting_until": self.hold_until} if still_detecting else settled[-1]
+
+        written = _save_zai_detection(self.key_hash, _update)
+        entry = settled[-1] if settled else _settled_entry(
+            _without_hold(self.previous), winner, inconclusive, mode, self.key_hash, time.time())
+        if written:
+            _zai_unsaved.pop(self.slot, None)
+        else:
+            _zai_unsaved[self.slot] = entry
+        self.has_verdict = self.has_verdict or "base_url" in entry
+        with _zai_landed:
+            _zai_landed.notify_all()
+        return entry
+
+    def _use_interim(self, winner: dict) -> None:
         # A Coding Plan endpoint that answered is used at once, while a higher one is still probed.
         if winner["base_url"] in _ZAI_CODING_URLS:
-            _save_zai_detection(key_hash, lambda e: {**_settle(e, winner, True, _Mode.UPGRADE),
-                                                     "detecting_until": detecting_until})
+            self._publish(winner, True, _Mode.UPGRADE, still_detecting=True)
 
+    def run(self) -> None:
+        rank = _verdict_rank(self.previous)
+        endpoints = ZAI_ENDPOINTS if self.mode is _Mode.FULL or rank is None else ZAI_ENDPOINTS[:rank]
+        self._renew_hold()
+        try:
+            winner, inconclusive = _probe_zai_endpoints(
+                self.api_key, endpoints, _ZAI_PROBE_TIMEOUT_SECONDS, self._use_interim, self._keep_going)
+        except _DetectionStopped:  # exiting: keep what was saved, and let the next process detect again
+            _save_zai_detection(self.key_hash, _without_hold)
+            return
+        except Exception as exc:  # health: allow BLE001 -- a background job: the verdict stays as it was
+            logger.warning("Z.AI: endpoint detection failed (%s)", exc, exc_info=True)
+            winner, inconclusive = None, True
+        entry = self._publish(winner, inconclusive, self.mode, still_detecting=False)
+        _zai_next_job_at[self.slot] = entry["checked_at"] + entry["recheck_window"]
+        if entry.get("base_url") != self.previous.get("base_url"):
+            logger.info("Z.AI: key endpoint is now %s (%s)", entry.get("label") or "none", entry.get("base_url") or "-")
+
+
+def _run_zai_detection(api_key: str, key_hash: str, mode: _Mode) -> None:
+    """The background job's body (see ``_DetectionJob``); it always wakes the waiters when it ends."""
     try:
-        winner, inconclusive = _probe_zai_endpoints(api_key, endpoints, _ZAI_PROBE_TIMEOUT_SECONDS, _use_interim)
-    except Exception as exc:  # health: allow BLE001 -- a background job: the verdict stays as it was
-        logger.warning("Z.AI: endpoint detection failed (%s)", exc, exc_info=True)
-        winner, inconclusive = None, True
-    written = _save_zai_detection(key_hash, lambda e: _settle(e, winner, inconclusive, mode))
-    entry = saved[-1] if saved else _settled_entry(previous, winner, inconclusive, mode, key_hash, time.time())
-    slot = (hermes_home_key(), key_hash)
-    _zai_next_job_at[slot] = entry["checked_at"] + entry["recheck_window"]
-    if written:
-        _zai_unsaved.pop(slot, None)
-    else:
-        _zai_unsaved[slot] = entry
-    if entry.get("base_url") != previous.get("base_url"):
-        logger.info("Z.AI: key endpoint is now %s (%s)", entry.get("label") or "none", entry.get("base_url") or "-")
+        _DetectionJob(api_key, key_hash, mode).run()
+    finally:
+        with _zai_landed:
+            _zai_landed.notify_all()
+
+
+def _finish_detections_at_exit() -> None:
+    """A job with no verdict yet gets ``_ZAI_EXIT_WAIT_SECONDS`` to save one; every other job stops at
+    once and drops its ``detecting_until``, so the next process detects again rather than waiting it out."""
+    _zai_exit_by.append(time.monotonic() + _ZAI_EXIT_WAIT_SECONDS)
+    for job in list(_zai_jobs.values()):
+        job.join(max(0.0, _zai_exit_by[0] - time.monotonic()) + 1.0)
+
+
+@functools.cache
+def _register_exit_hook() -> None:
+    atexit.register(_finish_detections_at_exit)
 
 
 def _start_zai_detection(api_key: str, key_hash: str, mode: _Mode) -> Optional[threading.Thread]:
@@ -342,25 +432,50 @@ def _start_zai_detection(api_key: str, key_hash: str, mode: _Mode) -> Optional[t
         job = _zai_jobs.get(slot)
         if (job is not None and job.is_alive()) or _zai_next_job_at.get(slot, 0.0) > time.time():
             return None
-        # A daemon: process exit never waits on it; a job cut short leaves ``detecting_until`` to lapse.
+        _register_exit_hook()
+        # A daemon, bounded at exit by ``_finish_detections_at_exit``.
         job = _zai_jobs[slot] = spawn_context_thread(_run_zai_detection, name="zai-endpoint-detection",
                                                      args=(api_key, key_hash, mode))
         job.start()
         return job
 
 
+def _await_first_verdict(key_hash: str) -> dict:
+    """The key's entry once its running job has a verdict, waiting at most until the end of the one
+    first-verdict window this process gives the key (opened by its first waiter)."""
+    slot, deadline = (hermes_home_key(), key_hash), 0.0
+    give_up = time.monotonic() + _ZAI_FIRST_VERDICT_WAIT_SECONDS  # a wall clock set back cannot stretch it
+    with _zai_jobs_guard:
+        job = _zai_jobs.get(slot)
+        if job is not None and job.is_alive():
+            deadline = _zai_first_wait_until.setdefault(slot, time.time() + _ZAI_FIRST_VERDICT_WAIT_SECONDS)
+    with _zai_landed:
+        entry = _zai_entry(key_hash)
+        while job is not None and job.is_alive() and "base_url" not in entry:
+            left = min(deadline - time.time(), give_up - time.monotonic())
+            if left <= 0:
+                break
+            _zai_landed.wait(min(left, 0.25))  # bounded: the window's clock is re-read
+            entry = _zai_entry(key_hash)
+    return entry
+
+
 def detect_cached_zai_base_url(api_key: str, default_url: str) -> str:
     """The endpoint a request with *api_key* uses now: the key's cached verdict, else *default_url*.
 
-    It never waits. When a detection is due (see ``_scheduled_mode``) it starts one in the background,
-    except inside ``cached_endpoints_only()``.
+    When a detection is due (see ``_scheduled_mode``) it starts one in the background, except inside
+    ``cached_endpoints_only()``. Only while the key has no verdict and no ``failed_until`` does the
+    request wait for this process's job, within the key's one first-verdict window.
     """
     key_hash = _zai_key_hash(api_key)
     entry = _zai_entry(key_hash)
     if _zai_detection_allowed.get():
-        mode = _scheduled_mode(entry, default_url, time.time())
+        now = time.time()
+        mode = _scheduled_mode(entry, default_url, now)
         if mode is not None:
             _start_zai_detection(api_key, key_hash, mode)
+        if "base_url" not in entry and _zai_timestamp(entry.get("failed_until")) <= now:
+            entry = _await_first_verdict(key_hash)
     return entry.get("base_url") or default_url
 
 
@@ -465,7 +580,7 @@ def repair_key_routed_pool_base_urls(provider: str, entries: list, load_config: 
 
 def key_routed_base_url(provider: str, entry, load_config: Callable[[], Optional[dict]]) -> Optional[str]:
     """The URL a request with pool row *entry* goes to when that is not its stored one, else None.
-    A Z.AI key whose detection is due starts it in the background; the request does not wait."""
+    A Z.AI key whose detection is due starts it in the background (see ``detect_cached_zai_base_url``)."""
     rows = _key_routed_rows(provider, [entry], load_config)
     return _routed_base_url(provider, entry) if rows else None
 

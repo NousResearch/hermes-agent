@@ -1,6 +1,7 @@
 """A stored Kimi Code / Z.AI key keeps the endpoint its key works on (#5908, #91846).
 
-Z.AI detection runs in the background (``hermes_cli.auth_zai_kimi``): a request never waits on it.
+Z.AI detection runs in the background (``hermes_cli.auth_zai_kimi``): only a key's first request waits
+on it, for at most 8 s.
 """
 
 from __future__ import annotations
@@ -25,8 +26,8 @@ def hermes_home(tmp_path, monkeypatch):
     for name in _KEY_ENV:
         monkeypatch.delenv(name, raising=False)
     import hermes_cli.auth_zai_kimi as zai_kimi
-    monkeypatch.setattr(zai_kimi, "_zai_jobs", {})
-    monkeypatch.setattr(zai_kimi, "_zai_next_job_at", {})
+    for state in ("_zai_jobs", "_zai_next_job_at", "_zai_unsaved", "_zai_first_wait_until"):
+        monkeypatch.setattr(zai_kimi, state, {})
     return home
 
 
@@ -133,7 +134,7 @@ def test_env_seeded_kimi_key_keeps_the_configured_model_proxy(
 def test_zai_pool_load_never_probes_and_each_used_row_is_detected_once(hermes_home, monkeypatch):
     """Pool load and the surfaces that only report (gateway readiness, doctor's aux check) send no
     request. Whichever row a request uses (the pick, a rotation target, the auxiliary client's pick,
-    an env-seeded key) starts its key's detection in the background, once per key, without waiting;
+    an env-seeded key) starts its key's detection, once per key, and only its first request waits;
     the saved verdict then moves every row, and a final Coding Plan verdict is not probed again. A
     hand-edited legacy slot whose key hash is no string is read as absent."""
     import hermes_cli.auth_zai_kimi as zai_kimi
@@ -161,7 +162,7 @@ def test_zai_pool_load_never_probes_and_each_used_row_is_detected_once(hermes_ho
     assert posts == []
 
     _present, aux_entry = _select_pool_entry("zai", "glm-5")
-    assert _pool_runtime_base_url(aux_entry).rstrip("/") == _GENERIC  # it did not wait for the detection
+    assert _pool_runtime_base_url(aux_entry).rstrip("/") == _CODING  # its key's first request waited for the verdict
     pool = load_pool("zai")
     used = [pool.select()]
     while (rotated := pool.mark_exhausted_and_rotate(status_code=429, api_key_hint=used[-1].access_token)) is not None:
@@ -175,6 +176,73 @@ def test_zai_pool_load_never_probes_and_each_used_row_is_detected_once(hermes_ho
         assert zai_kimi.detect_cached_zai_base_url(key, _GENERIC) == _CODING
     _settle_detections()
     assert sorted(key for endpoint, key in posts if endpoint == _CODING) == keys
+
+
+def test_zai_verdict_moves_down_only_on_definitive_evidence(hermes_home, monkeypatch):
+    """A Coding Plan verdict is final: only a real request failing on it with a plan error re-detects
+    it, and that re-detection moves the key down only when every endpoint above the new pick gave a
+    definite no. A Coding Plan probe that is merely down keeps the verdict."""
+    import hermes_cli.auth_zai_kimi as zai_kimi
+    from agent.credential_pool import load_pool
+    key, answers, offset = "id.lifecycle", {_CODING: _Resp(200)}, [0.0]
+    monkeypatch.setattr(zai_kimi.httpx, "post", lambda url, **_kw: answers.get(
+        url.rsplit("/chat/", 1)[0], _Resp(429, {"error": {"code": "1113"}})))
+    clock = type("Clock", (), {"time": lambda _self: time.time() + offset[0], "__getattr__": lambda _self, n: getattr(time, n)})()
+    monkeypatch.setattr(zai_kimi, "time", clock)
+    row = {"id": "r0", "label": "k", "auth_type": "api_key", "priority": 0, "source": "manual",
+           "access_token": key, "base_url": _GENERIC}
+    (hermes_home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"zai": [row]}}), encoding="utf-8")
+    (hermes_home / "config.yaml").write_text(json.dumps({"model": {"provider": "zai"}}), encoding="utf-8")
+    modes, run = [], zai_kimi._run_zai_detection
+    monkeypatch.setattr(zai_kimi, "_run_zai_detection", lambda *a: modes.append(a[2].value) or run(*a))
+    assert load_pool("zai").select().base_url == _CODING  # the first request waited for its verdict
+
+    def fail_after(seconds):  # later, a real request on the row's verdict fails with a plan error
+        offset[0] += seconds
+        zai_kimi.report_key_routed_failure("zai", load_pool("zai").entries()[0], 429, {"reason": "1113"}, dict)
+        _settle_detections()
+        return zai_kimi._zai_entry(zai_kimi._zai_key_hash(key)).get("base_url")
+
+    answers.update({_CODING: _Resp(503), _GENERIC: _Resp(200)})  # the plan endpoint is down, the wallet works
+    assert fail_after(zai_kimi._ZAI_RECHECK_MIN_SECONDS + 1) == _CODING
+    answers.update({_CODING: _Resp(429, {"error": {"code": "1113"}})})  # the plan is gone
+    assert fail_after(zai_kimi._ZAI_RECHECK_MAX_SECONDS + 1) == _GENERIC
+    assert modes == ["full", "full", "full"]
+
+
+@pytest.mark.parametrize("probe_seconds", [0.5, None])  # answers after the first wait / never answers
+def test_one_shot_process_saves_its_verdict_or_drops_its_hold(hermes_home, probe_seconds):
+    """A process that resolves a fresh key and exits (``hermes chat -q``) saves the verdict its
+    detection reaches during the exit grace, or else leaves no ``detecting_until`` that would make the
+    next process skip detection."""
+    import subprocess
+    import sys
+    import textwrap
+    script = textwrap.dedent(f"""
+        import sys, time
+        import hermes_cli.auth_zai_kimi as zai_kimi
+        zai_kimi._ZAI_FIRST_VERDICT_WAIT_SECONDS, zai_kimi._ZAI_EXIT_WAIT_SECONDS = 0.2, 2.0
+        class Resp:
+            status_code = 200
+            def json(self):
+                return {{}}
+        def post(url, **_kw):
+            time.sleep({probe_seconds or 120})
+            return Resp()
+        zai_kimi.httpx.post = post
+        print(zai_kimi.detect_cached_zai_base_url("id.oneshot", "{_GENERIC}"))
+        sys.exit(0)
+    """)
+    env = {k: v for k, v in __import__("os").environ.items() if k not in _KEY_ENV}
+    done = subprocess.run([sys.executable, "-c", script], env={**env, "HERMES_HOME": str(hermes_home)},
+                          capture_output=True, text=True, timeout=60, check=False)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == _GENERIC  # the request did not wait past its window
+    import hermes_cli.auth_zai_kimi as zai_kimi
+    state = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))["providers"]["zai"]
+    entry = state["detected_endpoints"][zai_kimi._zai_key_hash("id.oneshot")]
+    assert "detecting_until" not in entry
+    assert entry.get("base_url") == (_CODING if probe_seconds else None)
 
 
 # ---- property: one day of requests over a matrix of endpoint behaviours ------------------------
@@ -195,6 +263,7 @@ class _SimClock:
         self.inflight = 0
         self.dues: list[float] = []  # due time of each probe waiting on the clock
         self._settled = None
+        self.wake = lambda: None  # also told of every advance (the request waiting on a first verdict)
 
     def time(self):
         return self.now
@@ -206,6 +275,7 @@ class _SimClock:
         with self.cond:
             self.now = max(self.now, when)
             self.cond.notify_all()
+        self.wake()
 
     def run_for(self, seconds, jobs):
         """Advance *seconds*, stopping at every probe's due time so each answers when it is due."""
@@ -271,13 +341,39 @@ def _main_pick(endpoints, behaviours, plan):
     return serving[0] if serving else None, len(serving)  # each serving endpoint bills one 200
 
 
+def _timed_request(clock, jobs):
+    """``(pool, picked row, real seconds, simulated seconds)`` of one request. It runs on its own thread
+    while the clock runs on, so a request waiting on its key's first verdict sees probes answer."""
+    from agent.credential_pool import load_pool
+    done = []
+
+    def run():
+        started = time.perf_counter()
+        pool = load_pool("zai")
+        entry = pool.select()
+        done.append((pool, entry, time.perf_counter() - started))
+
+    request, sim_start = threading.Thread(target=run), clock.now
+    request.start()
+    request.join(1.0)
+    while request.is_alive():
+        clock.run_for(0.5, jobs)
+        request.join(0.05)
+    return (*done[0], clock.now - sim_start)
+
+
 def _simulate_day(hermes_home, monkeypatch, behaviours, kind, plan):
     """One request every 5 minutes for 24 h; a request that hits a plan error fails like the real one."""
     import httpx
     import hermes_cli.auth_zai_kimi as zai_kimi
-    from agent.credential_pool import load_pool
     from agent import credential_pool
     clock = _SimClock()
+
+    def wake():
+        with zai_kimi._zai_landed:
+            zai_kimi._zai_landed.notify_all()
+
+    clock.wake = wake
     monkeypatch.setattr(zai_kimi, "time", clock)
     monkeypatch.setattr(credential_pool, "time", clock)  # cooldowns run on the same day
     monkeypatch.setattr("os.fsync", lambda _fd: None)  # 288 pool writes; durability is not under test
@@ -294,7 +390,7 @@ def _simulate_day(hermes_home, monkeypatch, behaviours, kind, plan):
             clock.events += 1
         try:
             clock.wait_until(clock.now + min(delay, timeout))
-            probes.append((ep_id, "timeout" if resp is None else resp.status_code))
+            probes.append((ep_id, "timeout" if resp is None else resp.status_code, clock.now))
             if resp is None:
                 raise httpx.ReadTimeout("stub: no answer")
             return resp
@@ -319,13 +415,11 @@ def _simulate_day(hermes_home, monkeypatch, behaviours, kind, plan):
         for _step in range(24 * 12):
             clock.run_for(300, jobs=lambda: list(zai_kimi._zai_jobs.values()))
             verdicts.append(zai_kimi._zai_entry(zai_kimi._zai_key_hash(key)).get("base_url"))
-            started = time.perf_counter()
-            pool = load_pool("zai")
-            entry = pool.select()
-            took = time.perf_counter() - started
+            sim_start = clock.now
+            pool, entry, took, waited = _timed_request(clock, jobs=lambda: list(zai_kimi._zai_jobs.values()))
             if entry is None:  # cooling down after a failed request
                 continue
-            requests.append((entry.base_url.rstrip("/"), took))
+            requests.append((entry.base_url.rstrip("/"), took, waited, sim_start))
             behaviour = by_url.get(entry.base_url.rstrip("/"), ("", "fast"))[1]
             if behaviour in ("401", "1113"):
                 status, code = (401, "1000") if behaviour == "401" else (429, "1113")
@@ -355,21 +449,28 @@ def _matrix_cases():
 
 
 @pytest.mark.parametrize(("behaviours", "kind", "plan"), _matrix_cases())
-def test_zai_detection_never_blocks_a_request_and_ends_at_mains_pick(hermes_home, monkeypatch, behaviours, kind, plan):
+def test_zai_detection_waits_only_on_the_first_request_and_ends_at_mains_pick(hermes_home, monkeypatch, behaviours, kind, plan):
     """For each behaviour of (coding-global, coding-cn, global, cn) x key kind x plan, over 24 h of
-    requests: no request waits on detection; the key ends at main's eventual pick; the billed probes
-    (200s) are at most main's one detection; detections are bounded by the recheck backoff; and once a
-    Coding Plan endpoint has answered 200, no verdict and no later request is a generic endpoint."""
+    requests: only the key's first request waits on detection, for at most 8 s, and it already goes to
+    a Coding Plan endpoint when one answered within that wait (an interim pick counts); no later
+    request waits; the key ends at main's eventual pick; the billed probes (200s) are at most main's
+    one detection; detections are bounded by the recheck backoff; and once a Coding Plan endpoint has
+    answered 200, no verdict and no later request is a generic endpoint."""
     import hermes_cli.auth_zai_kimi as zai_kimi
     requests, verdicts, probes, jobs = _simulate_day(hermes_home, monkeypatch, behaviours, kind, plan)
     main_pick, main_billed = _main_pick(zai_kimi.ZAI_ENDPOINTS, behaviours, plan)
     generic = {ep[1] for ep in zai_kimi.ZAI_ENDPOINTS if not ep[0].startswith("coding-")}
+    first_url, _took, first_waited, first_at = requests[0]
+    wait = zai_kimi._ZAI_FIRST_VERDICT_WAIT_SECONDS
 
-    assert max(took for _url, took in requests) < 0.5
+    assert first_waited <= wait + 1
+    assert max(took for _url, took, _waited, _at in requests[1:]) < 0.5
+    if any(ep.startswith("coding-") and status == 200 and at <= first_at + wait - 1 for ep, status, at in probes):
+        assert first_url not in generic
     assert requests[-1][0] == (main_pick or _GENERIC)
-    assert sum(1 for _ep, status in probes if status == 200) <= main_billed
+    assert sum(1 for _ep, status, _at in probes if status == 200) <= main_billed
     assert len(jobs) <= 30  # one detection, then rechecks at 300 s doubling to 1 h
-    if any(ep.startswith("coding-") and status == 200 for ep, status in probes):
+    if any(ep.startswith("coding-") and status == 200 for ep, status, _at in probes):
         assert not set(verdicts) & generic
-        first_coding = next(i for i, (url, _took) in enumerate(requests) if url not in generic)
-        assert not [url for url, _took in requests[first_coding:] if url in generic]
+        first_coding = next(i for i, (url, *_rest) in enumerate(requests) if url not in generic)
+        assert not [url for url, *_rest in requests[first_coding:] if url in generic]

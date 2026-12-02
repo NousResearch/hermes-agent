@@ -15,6 +15,7 @@ import { $botMeta } from '@/plugins/hermes-bots/data'
 import { $hiddenSidebarAgents, agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $activeConnectionId } from '@/store/connections'
 import { recordAction } from '@/store/desktop-metrics'
+import { $hydratingSecondaryConnections } from '@/store/gateway-kept-routes'
 import { recordIaAction } from '@/store/ia-metrics'
 import {
   machineOrderKey,
@@ -127,16 +128,19 @@ function AgentCard({
 }: AgentCardProps) {
   const { t } = useI18n()
   const c = useHiddenAgentCopy()
+  const hydratingConnections = useStore($hydratingSecondaryConnections)
   const toggleLabel = `${open ? t.common.collapse : t.common.expand}: ${agent.label}`
+  const hydrating = chats.value === 0 && !chats.more && Boolean(agent.connectionId && hydratingConnections.has(agent.connectionId))
 
   const chatSummary = chats.more
     ? t.simplifiedAgents.chatCountAtLeast(chats.value)
     : chats.value
       ? t.simplifiedAgents.chatCount(chats.value)
-      : t.simplifiedAgents.noChats
+      : hydrating
+        ? t.common.loading
+        : t.simplifiedAgents.noChats
   const summary =
     projectCount > 0 ? `${projectCount === 1 ? '1 project' : `${projectCount} projects`} · ${chatSummary}` : chatSummary
-
   const headerItems = useContributions(SIDEBAR_PROFILE_GROUP_HEADER_AREA)
   // The disclosure is offered only when folding would hide something: chats or plugin chrome.
   const foldable = listed || headerItems.length > 0

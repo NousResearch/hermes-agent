@@ -27,7 +27,7 @@ import { RECONNECT_ATTEMPT_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS, withTimeou
 import { recordSecondaryWire } from '@/store/connection-wire'
 import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
 import { isMissingConnectionError, isMissingProfileError, isStalledDialError } from '@/store/gateway-dial-failures'
-import { isKeptRoute, keptRouteOpened } from '@/store/gateway-kept-routes'
+import { isKeptRoute, keptRouteOpened, secondaryRouteOpened } from '@/store/gateway-kept-routes'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import type { RegistryConfig } from '@/store/gateway-registry-config'
 import { gatewayState } from '@/store/gateway-registry-state'
@@ -644,6 +644,7 @@ async function openSecondary(entry: Secondary): Promise<void> {
     clearSecondaryLivenessReprobe(entry)
     openedScopes.add(entry.scope)
     keptRouteOpened(entry.connectionId, entry.profile)
+    secondaryRouteOpened(entry.connectionId)
 
     try {
       reconcileBusyAfterOpen?.()

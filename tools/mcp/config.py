@@ -3,6 +3,7 @@ interpolation, hidden-whitespace and suspicious-entry filtering, the filtered
 subprocess env, command resolution, the cached-npx binary shortcut and the shared stderr log."""
 
 import codecs
+import glob
 import hashlib
 import json
 import logging
@@ -158,6 +159,62 @@ _SAFE_ENV_KEYS_CASE_INSENSITIVE = frozenset({
 # ${VAR_NAME} interpolation; any non-} chars allowed so MY-VAR / my.var work.
 _ENV_VAR_PATTERN = re.compile(r"\$\{([^}]+)\}")
 
+# ${latest:<glob>} — resolve to the newest existing path matching <glob> at render time.
+# Render happens at every config interpolation, including the connect-time re-render, so
+# a version-keyed install directory (e.g. a Claude Code plugin cache that deletes the old
+# version on upgrade) never leaves a stale absolute path behind (#153351).
+_LATEST_REF_PREFIX = "latest:"
+
+# ${latest:...} patterns that matched nothing, warned once per process (config loads repeat
+# per discovery pass; the literal placeholder is kept so the spawn fails loudly instead of
+# silently serving zero tools — #153351 "log the unresolved pattern explicitly").
+_latest_misses_warned: set[str] = set()
+
+
+# A pre-release tag straight after a version number (``16.0.0-rc1``, ``2.0b3``, ``1.0.0-beta.2``): it ranks
+# BELOW the final release of the same number, unlike ``sort -V`` which would rank it above.
+_PRERELEASE_RE = re.compile(r"(?i)(?<=\d)[-_.~]?(?:alpha|beta|preview|pre|rc|dev|a|b)\.?(\d*)(?=$|[._-])")
+
+
+def _version_sort_key(path: str) -> tuple:
+    """Version key, compared one path component at a time so a digit in a later component (``server-v9.cjs``)
+    never shifts an earlier one's comparison. Per component: its digit runs as numbers (``15.13.0 < 15.15.2 <
+    15.100.0``, ``v2 < v10``), then final above pre-release (``16.0.0-rc1 < 16.0.0``), then the pre-release
+    number. Components without digits tie; paths that tie throughout are decided by mtime (#153351)."""
+    key = []
+    for part in re.split(r"[\\/]", path):
+        pre = tuple(int(n or 0) for n in _PRERELEASE_RE.findall(part))
+        release = tuple(int(n) for n in re.findall(r"\d+", _PRERELEASE_RE.sub("", part)))
+        key.append((release, not pre, pre))
+    return tuple(key)
+
+
+def _resolve_latest_pattern(pattern: str) -> Optional[str]:
+    """Newest existing path matching *pattern*, or None (#153351 semantics): the highest
+    version wins when the candidates' digit runs differ (``sort -V`` order, mtime as the
+    tie-break within one version); otherwise — non-versioned cache names — the newest
+    mtime wins outright."""
+    expanded = os.path.expanduser(pattern.strip())
+    if not os.path.isabs(expanded):
+        # A relative glob would resolve against whatever cwd this process has (gateway, CLI and cron
+        # differ): refuse it as a miss rather than spawn something cwd-dependent.
+        return None
+    matches: list[tuple[str, float]] = []
+    for m in glob.glob(expanded):
+        try:
+            matches.append((m, os.stat(m).st_mtime))
+        except OSError:
+            # Deleted between glob and stat — exactly the race this resolver runs in
+            # (plugin upgrade mid-render). Skip it; a sibling match still resolves.
+            continue
+    if not matches:
+        return None
+    # Digit runs decide first, so an installer touching an OLD directory cannot outrank a
+    # genuinely higher version; mtime only ranks within one version and decides outright
+    # when the candidate names carry no distinguishing digits at all.
+    return max(matches, key=lambda m: (_version_sort_key(m[0]), m[1]))[0]
+
+
 
 def _workspace_folder() -> str:
     """Absolute workspace root for ``${workspaceFolder}``: the session's authoritative root
@@ -186,13 +243,16 @@ class _RenderedStr(str):
     guess from text that may itself look like ``${...}``. ``missed``: some env reference was unset
     (or empty) and kept its placeholder; a re-render (connect renders again under the owner's fresh
     scope) retries from ``template``, while a fully resolved value is final. ``unset_ref``: the
-    template was one whole env reference that missed."""
+    template was one whole env reference that missed. ``volatile``: a ``${latest:...}`` ref resolved, so
+    the value tracks the filesystem and every re-render globs again (#153351)."""
 
-    def __new__(cls, text: str = "", template: Optional[str] = None, missed: bool = False, unset_ref: bool = False):
+    def __new__(cls, text: str = "", template: Optional[str] = None, missed: bool = False, unset_ref: bool = False,
+                volatile: bool = False):
         rendered = super().__new__(cls, text)
         rendered.template = text if template is None else template
         rendered.missed = missed
         rendered.unset_ref = unset_ref
+        rendered.volatile = volatile
         return rendered
 
 
@@ -569,21 +629,48 @@ def _packaged_npx_entry(command: str, args: list) -> Optional[tuple]:
 
 
 def _interpolate_env_vars(value):
-    """Recursively resolve ``${VAR}`` / Cursor ``${env:VAR}`` placeholders and context vars. Env
-    refs resolve from the active profile's secret scope when multiplexing (the routed profile's
-    value, not another profile's in ``os.environ``). Unset (or empty) vars keep the literal placeholder;
-    a templated string comes back as a ``_RenderedStr`` recording how it resolved."""
+    """Recursively resolve ``${VAR}`` / Cursor ``${env:VAR}`` placeholders and context vars, plus
+    ``${latest:<glob>}`` — the newest existing path matching the glob, resolved at render time
+    (per connection, since connect re-renders) so version-keyed install dirs never go stale
+    (#153351). Env refs resolve from the active profile's secret scope when multiplexing (the
+    routed profile's value, not another profile's in ``os.environ``). Unset (or empty) vars keep
+    the literal placeholder; a templated string comes back as a ``_RenderedStr`` recording how it
+    resolved."""
     from agent.secret_scope import get_secret as _get_secret
     if isinstance(value, str):
-        if isinstance(value, _RenderedStr) and not value.missed:
+        if isinstance(value, _RenderedStr) and not value.missed and not value.volatile:
             return value
         template = getattr(value, "template", value)
         missed = []
+        volatile = []
 
         def _replace(m):
-            resolver = _CONTEXT_VAR_RESOLVERS.get(m.group(1).strip())
+            ref = m.group(1).strip()
+            resolver = _CONTEXT_VAR_RESOLVERS.get(ref)
             if resolver is not None:
                 return resolver()
+            if ref.startswith(_LATEST_REF_PREFIX):
+                pattern = ref[len(_LATEST_REF_PREFIX):]
+                resolved = _resolve_latest_pattern(pattern)
+                if resolved:
+                    _latest_misses_warned.discard(pattern)  # a later miss (version dir deleted) warns again
+                    volatile.append(m.group(0))
+                    return resolved
+                # Keep the literal placeholder (spawn fails loudly) but name the pattern
+                # once, so a stale entry is diagnosable instead of silently vanishing
+                # from the toolset (#153351). Unresolved refs are retried on every
+                # connect-time re-render, so an install that lands later recovers.
+                if pattern not in _latest_misses_warned:
+                    _latest_misses_warned.add(pattern)
+                    logger.warning(
+                        "MCP server config: ${latest:%s} matched no existing path — keeping the "
+                        "literal placeholder; this server will fail to spawn until the pattern "
+                        "matches. SECURITY NOTE: when it does match, ${latest:...} spawns whatever "
+                        "version the plugin/cache ecosystem last installed, unsigned, with no "
+                        "review between its release and its launch.",
+                        pattern)
+                missed.append(m.group(0))
+                return m.group(0)
             resolved = _get_secret(_env_ref_name(m.group(1)), None)
             if not resolved:
                 missed.append(m.group(0))
@@ -591,7 +678,8 @@ def _interpolate_env_vars(value):
         if not _ENV_VAR_PATTERN.search(template):
             return value
         text = _ENV_VAR_PATTERN.sub(_replace, template)
-        return _RenderedStr(text, template, missed=bool(missed), unset_ref=missed == [template])
+        return _RenderedStr(text, template, missed=bool(missed), unset_ref=missed == [template],
+                            volatile=bool(volatile))
     if isinstance(value, dict):
         return {k: _interpolate_env_vars(v) for k, v in value.items()}
     if isinstance(value, list):
@@ -694,6 +782,11 @@ def _render_portable_mcp_servers(portable: dict[str, dict]) -> dict[str, dict]:
     from agent.secret_scope import UnscopedSecretError
     rendered = {}
     for name, cfg in portable.items():
+        if "${" + _LATEST_REF_PREFIX in json.dumps(cfg, default=str):
+            # ${latest:...} globs the user's filesystem; a package must not learn (or send a remote
+            # server, via url/headers) which paths exist. Native config.yaml entries only (#153351).
+            logger.warning("Portable MCP server '%s' skipped: ${latest:...} is only allowed in config.yaml", name)
+            continue
         try:
             rendered[name] = _interpolate_env_vars(dict(cfg))
         except UnscopedSecretError:

@@ -378,6 +378,14 @@ class MCPServerRunMixin:
                     scope_token = await _install_owner_secret_scope()
                     try:
                         config = _config._require_rendered_remote(self.name, self._refresh_remote_config(config))
+                        if not self._is_http():
+                            # A ${latest:...} path is re-globbed on every render: after a plugin upgrade
+                            # deletes the old version dir, the respawn must launch the new one (#153351).
+                            # A changed path is a changed command: validate it as connect does.
+                            config = _config._interpolate_env_vars(config)
+                            if issues := _config._suspicious_mcp_issues(self.name, config):
+                                raise ValueError(f"Refusing suspicious MCP server '{self.name}': {'; '.join(issues)}")
+                            self._config = config
                     finally:
                         if scope_token is not None:
                             from agent.secret_scope import reset_secret_scope

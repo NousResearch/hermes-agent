@@ -112,6 +112,29 @@ mcp_servers:
 
 Any other `${...}` reference falls through to the env-var lookup above.
 
+### Version-agnostic paths: `${latest:<glob>}`
+
+Servers installed from version-keyed directories (Claude Code plugin caches, vendored `node_modules`, toolchains under `~/.local/lib/<pkg>/<version>/`) delete the old version on upgrade, so an entry pinned to an absolute versioned path silently stops spawning. The `${latest:<glob>}` reference resolves to the newest existing path matching the glob:
+
+```yaml
+mcp_servers:
+  claude-mem:
+    command: "/usr/bin/node"
+    args:
+      - "${latest:~/.claude/plugins/cache/thedotmack/claude-mem/*/scripts/mcp-server.cjs}"
+    enabled: true
+```
+
+Semantics:
+
+- **Newest = highest version**, compared path component by path component: numbers compare numerically (`15.13.0 < 15.15.2 < 15.100.0`, `v2 < v10`), and a pre-release ranks below its final release (`16.0.0-rc1 < 16.0.0`, while `16.0.0-rc1` still beats `15.15.2`). mtime only breaks ties within one version; non-versioned names (`snapshot-a`, `release`) are ordered by newest mtime.
+- **Resolved at render time, re-resolved at every connect and every stdio respawn** — so a plugin upgrade that deletes the old version directory takes effect when the server next starts or reconnects, without a config edit. The pattern must be absolute or start with `~`; a relative pattern never matches. Env vars inside the pattern are not expanded, and `**` recursive globs are not enabled.
+- **`config.yaml` only** — a plugin-provided MCP server that uses `${latest:...}` anywhere in its definition is skipped with a warning, so a package cannot probe which paths exist on your machine.
+- **No match keeps the literal placeholder** — the server fails to spawn with the unresolved pattern in the error, and the pattern is logged once (`${latest:...} matched no existing path`) instead of the server silently vanishing from the toolset. A later install recovers on the next connect, no restart needed.
+
+Security note: when a `${latest:...}` pattern matches, it spawns whatever version the plugin/cache ecosystem last installed, **unsigned, with no human decision between release and execution** — the same auto-update-to-newest pattern as a package manager pointing at a moving origin, one hop downstream of the usual `mcp_servers` trust boundary. Only point it at ecosystems you already trust to install code on your machine.
+
+
 ## `tools` policy keys
 
 | Key | Type | Meaning |

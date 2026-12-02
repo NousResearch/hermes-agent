@@ -258,28 +258,23 @@ def _stash_local_changes_if_needed(
     return stash_ref
 
 
-def _tracked_names(git_cmd) -> Optional[set[str]]:
+def _tracked_names(git_cmd, cwd: Path) -> Optional[set[str]]:
     """Tracked paths that differ from HEAD, or None when git cannot say.
 
     ``merge --ff-only`` names these as "would be overwritten". Untracked files
-    are a different error and stay out of this set.
+    are a different error and stay out of this set. NUL-separated, so a quoted
+    (non-ASCII, tab, backslash) name is the real path the guards below select.
     """
-    from hermes_cli.update_cmd import _git_run
-
-    diff = _git_run(git_cmd, ["diff", "--name-only", "HEAD"])
-    if diff.returncode != 0:
-        return None
-    return {line.strip() for line in diff.stdout.splitlines() if line.strip()}
+    return _git_paths_z(git_cmd, ["diff", "--name-only", "-z", "HEAD"], cwd)
 
 
-def _stash_tracked_names(git_cmd, ref: str) -> Optional[set[str]]:
+def _stash_tracked_names(git_cmd, cwd: Path, ref: str) -> Optional[set[str]]:
     """Tracked paths stored in stash commit *ref*, or None when git cannot say."""
-    from hermes_cli.update_cmd import _git_run
+    return _git_paths_z(git_cmd, ["stash", "show", "--name-only", "-z", ref], cwd)
 
-    show = _git_run(git_cmd, ["stash", "show", "--name-only", ref])
-    if show.returncode != 0:
-        return None
-    return {line.strip() for line in show.stdout.splitlines() if line.strip()}
+
+def _pathspec(paths) -> list[str]:
+    return ["--", *(_literal(path) for path in sorted(paths))]
 
 
 def _park_tracked_leftover_for_ff(git_cmd, target_sha: str) -> str:
@@ -301,24 +296,28 @@ def _park_tracked_leftover_for_ff(git_cmd, target_sha: str) -> str:
     """
     from hermes_cli.update_cmd import _git_run, _m
 
-    dirty = _tracked_names(git_cmd)
+    cwd = Path(_m().PROJECT_ROOT)
+    dirty = _tracked_names(git_cmd, cwd)
     if not dirty:
         return "untouched"
-    cwd = Path(_m().PROJECT_ROOT)
     prev_probe = _git_run(git_cmd, ["rev-parse", "--verify", "refs/stash"])
     prev = (prev_probe.stdout or "").strip()
     name = datetime.now(UTC).strftime(f"{_AUTOSTASH_NAME_PREFIX}%Y%m%d-%H%M%S")
     try:
-        ref = _push_stash(git_cmd, cwd, name, prev)
+        # Tracked files only: untracked ones the first stash left on disk stay there, so this
+        # stash never holds anything but the leftover (and dropping it below loses nothing).
+        ref = _push_stash(git_cmd, cwd, name, prev, untracked=False)
     except subprocess.CalledProcessError:
         return "untouched"
     if not ref or ref == prev:
         return "untouched"
-    still = _tracked_names(git_cmd)
+    still = _tracked_names(git_cmd, cwd)
+    if still is None:
+        return "untouched"
     if not still:
         _note_parked_leftover(git_cmd, cwd, ref, target_sha)
         return "retry"
-    saved = _stash_tracked_names(git_cmd, ref)
+    saved = _stash_tracked_names(git_cmd, cwd, ref)
     # A path still dirty and absent from the stash is not ours to delete.
     if saved is None or not still <= saved:
         short = ref[:12]
@@ -326,15 +325,15 @@ def _park_tracked_leftover_for_ff(git_cmd, target_sha: str) -> str:
         return "untouched"
     # Path coverage alone is insufficient: a second writer can change the
     # same file after stash push saved its earlier bytes.
-    pathspec = ["--", *sorted(still)]
+    pathspec = _pathspec(still)
     if (_git_run(git_cmd, ["diff", "--quiet", ref, *pathspec]).returncode != 0
             or _git_run(git_cmd, ["diff", "--cached", "--quiet", "HEAD", *pathspec]).returncode != 0):
         print("→ Tracked leftover changed after the stash; leaving newer edits untouched.")
         return "untouched"
     _reset_hard(git_cmd, cwd)
-    phantom = _tracked_names(git_cmd)
-    if phantom and (not phantom <= saved or _git_run(
-            git_cmd, ["checkout", target_sha, "--", *sorted(phantom)]).returncode != 0):
+    phantom = _tracked_names(git_cmd, cwd)
+    if phantom is None or (phantom and (not phantom <= saved or _git_run(
+            git_cmd, ["checkout", target_sha, *_pathspec(phantom)]).returncode != 0)):
         short = ref[:12]
         print(f"→ Stashed a tracked leftover (stash {short}) but the worktree is still dirty.")
         return "reset"
@@ -346,10 +345,10 @@ def _note_parked_leftover(git_cmd, cwd: Path, ref: str, target_sha: str, saved=N
     """Report the parked stash, or drop it when the target already carries every byte it holds."""
     from hermes_cli.update_cmd import _git_run
 
-    paths = sorted(saved if saved is not None else (_stash_tracked_names(git_cmd, ref) or ()))
+    paths = sorted(saved if saved is not None else (_stash_tracked_names(git_cmd, cwd, ref) or ()))
     selector = _resolve_stash_selector(git_cmd, cwd, ref) if paths else None
     if (selector is not None
-            and _git_run(git_cmd, ["diff", "--quiet", ref, target_sha, "--", *paths]).returncode == 0
+            and _git_run(git_cmd, ["diff", "--quiet", ref, target_sha, *_pathspec(paths)]).returncode == 0
             and _git_run(git_cmd, ["stash", "drop", selector]).returncode == 0):
         print(f"→ {', '.join(paths)} blocked the update; the new version has the same content, so it was replaced.")
         return
@@ -358,13 +357,15 @@ def _note_parked_leftover(git_cmd, cwd: Path, ref: str, target_sha: str, saved=N
     print(f"  Your version is saved: `git -C {cwd} stash show -p {short}` shows it.")
 
 
-def _push_stash(git_cmd: list[str], cwd: Path, stash_name: str, prev_stash: str, leave=()) -> str:
+def _push_stash(git_cmd: list[str], cwd: Path, stash_name: str, prev_stash: str, leave=(), *,
+                untracked: bool = True) -> str:
     """``git stash push``; the stash commit. Raises when nothing was saved; resets tracked leftovers
     when a push saved everything but could not clean up. Untracked entries in *leave* stay on disk
     (an exclude pathspec: git never hashes them, which is what made a 55 GB stray dir take minutes)."""
     from hermes_cli.update_cmd_git import _git_run
     scope = ["--", ".", *(_literal(p, "exclude") for p in leave)] if leave else []
-    push = _git_run(git_cmd, ["stash", "push", "--include-untracked", "-m", stash_name, *scope], cwd)
+    push = _git_run(git_cmd, ["stash", "push", *(["--include-untracked"] if untracked else []),
+                              "-m", stash_name, *scope], cwd)
     _print_nonempty(push.stdout)
     stash_probe = _git_run(git_cmd, ["rev-parse", "--verify", "refs/stash"], cwd)
     stash_ref = stash_probe.stdout.strip()

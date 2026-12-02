@@ -15,6 +15,12 @@ import type * as ComposerStatusStore from '@/store/composer-status'
 import { $sidebarRowMeta } from '@/store/layout'
 import { $pullRequestsByBranch, branchPrKey } from '@/store/pull-requests'
 import type * as SessionStore from '@/store/session'
+import {
+  $selectedSessionIds,
+  clearSessionSelection,
+  enterSelectionMode,
+  registerSessionRowOrder
+} from '@/store/session-selection'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import type * as SessionStatesStore from '@/store/session-states'
 import type * as WindowsStore from '@/store/windows'
@@ -499,5 +505,58 @@ describe('SidebarSessionRow decoration slots', () => {
     })
 
     expect(screen.queryByTestId('lead-deco')).toBeNull()
+  })
+})
+
+// Explicit selection mode changes what a click means only while it is on;
+// outside it the modifier gestures (session-row-gesture.ts) are untouched.
+describe('SidebarSessionRow selection mode', () => {
+  afterEach(() => {
+    clearSessionSelection()
+  })
+
+  const renderWith = (title: string, handlers: { onArchive?: () => void; onPin?: () => void }) =>
+    render(
+      <SidebarSessionRow
+        isPinned={false}
+        isSelected={false}
+        onArchive={handlers.onArchive ?? noop}
+        onDelete={noop}
+        onPin={handlers.onPin ?? noop}
+        onResume={noop}
+        onToggleUnread={noop}
+        session={makeSession({ id: 'b', title })}
+        unread={false}
+      />
+    )
+
+  it('keeps ⇧-click as pin while selection mode is off', () => {
+    const onPin = vi.fn()
+    renderWith('Pin me', { onPin })
+
+    fireEvent.click(screen.getByText('Pin me'), { shiftKey: true })
+
+    expect(onPin).toHaveBeenCalledOnce()
+    expect($selectedSessionIds.get()).toEqual([])
+  })
+
+  it('turns every click into a selection gesture while selection mode is on', () => {
+    const onArchive = vi.fn()
+    const onPin = vi.fn()
+    registerSessionRowOrder('sessions', ['a', 'b', 'c'])
+    enterSelectionMode('a')
+    renderWith('Select me', { onArchive, onPin })
+
+    // ⌘/⌃ opens a new tab outside selection mode; here it toggles the row.
+    fireEvent.click(screen.getByText('Select me'), { ctrlKey: true })
+    expect($selectedSessionIds.get()).toEqual(['a', 'b'])
+
+    // ⇧ pins outside selection mode; here it ranges from the anchor.
+    enterSelectionMode('c')
+    fireEvent.click(screen.getByText('Select me'), { shiftKey: true })
+    expect($selectedSessionIds.get()).toEqual(['b', 'c'])
+
+    expect(onArchive).not.toHaveBeenCalled()
+    expect(onPin).not.toHaveBeenCalled()
   })
 })

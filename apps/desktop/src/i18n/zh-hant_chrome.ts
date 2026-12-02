@@ -204,6 +204,7 @@ export const zhHantChrome = {
       rename: '重新命名…',
       archive: '封存',
       unarchive: '取消封存',
+      selectChats: '選取聊天',
       newWindow: '新視窗',
       openInTerminal: '在終端機中開啟',
       copyIdFailed: '無法複製工作階段 ID',
@@ -238,6 +239,14 @@ export const zhHantChrome = {
       thisWeek: '本週',
       lastWeek: '上週',
       thisMonth: '本月'
+    },
+    selection: {
+      count: n => `已選取 ${n} 個`,
+      archive: '封存',
+      delete: '刪除',
+      cancel: '取消',
+      deleteTitle: n => `刪除 ${n} 個會話？`,
+      deleteDesc: n => `這將永久刪除 ${n} 個會話，且無法復原。`
     },
     statusDivider: {
       working: '進行中',

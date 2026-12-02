@@ -312,6 +312,7 @@ export const arChrome = {
       rename: 'إعادة تسمية…',
       archive: 'أرشفة',
       unarchive: 'إلغاء الأرشفة',
+      selectChats: 'تحديد المحادثات',
       newWindow: 'فتح في نافذة جديدة',
       openInTerminal: 'فتح في الطرفية',
       copyIdFailed: 'فشل نسخ المعرف',
@@ -342,6 +343,14 @@ export const arChrome = {
       ageDay: 'يوم',
       ageHour: 'ساعة',
       ageMin: 'دقيقة'
+    },
+    selection: {
+      count: n => `${n} محددة`,
+      archive: 'أرشفة',
+      delete: 'حذف',
+      cancel: 'إلغاء',
+      deleteTitle: n => `حذف ${n} من المحادثات؟`,
+      deleteDesc: n => `سيؤدي هذا إلى حذف ${n} من المحادثات نهائيًا. لا يمكن التراجع عن ذلك.`
     }
   },
   shell: {

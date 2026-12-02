@@ -2552,6 +2552,7 @@ export const ruOverrides = {
       rename: 'Переименовать',
       archive: 'В архив',
       unarchive: 'Восстановить',
+      selectChats: 'Выбрать чаты',
       newWindow: 'Новое окно',
       openInTerminal: 'Открыть в терминале',
       hideTabBar: 'Скрыть панель вкладок',
@@ -2590,6 +2591,14 @@ export const ruOverrides = {
       thisWeek: 'Ранее на этой неделе',
       lastWeek: 'На прошлой неделе',
       thisMonth: 'Ранее в этом месяце'
+    },
+    selection: {
+      count: n => `Выбрано: ${n}`,
+      archive: 'Архивировать',
+      delete: 'Удалить',
+      cancel: 'Отмена',
+      deleteTitle: n => `Удалить чаты (${n})?`,
+      deleteDesc: n => `Чаты (${n}) будут удалены навсегда. Это действие нельзя отменить.`
     },
     statusDivider: {
       working: 'Работает',
@@ -3887,6 +3896,10 @@ export const ruOverrides = {
     archiveFailed: 'Архивирование не удалось',
     restored: 'Восстановлено',
     unarchiveFailed: 'Не удалось восстановить',
+    archivedMany: count => `Архивировано чатов: ${count}`,
+    archiveFailedMany: count => `Не удалось архивировать чатов: ${count}`,
+    deletedMany: count => `Удалено чатов: ${count}`,
+    deleteFailedMany: count => `Не удалось удалить чатов: ${count}`,
     cwdChangeFailed: 'Изменение рабочего каталога не удалось',
     cwdStagedTitle: 'Рабочий каталог поставлен в очередь',
     cwdStagedMessage: 'Перезапустите бэкенд desktop, чтобы применить изменения cwd к этому активному сеансу.',

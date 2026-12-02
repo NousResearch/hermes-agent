@@ -33,6 +33,7 @@ import { $pullRequestsByBranch, sessionPrKey } from '@/store/pull-requests'
 import { sessionPinId } from '@/store/session'
 import { $sessionDotStateById, hasLiveTurn, showsRunningArc } from '@/store/session-dot-state'
 import { $sessionListDensity } from '@/store/session-list-density'
+import { $selectedSessionIds, $selectionModeActive, applySelectionClick } from '@/store/session-selection'
 import { $openStoredSessionIds } from '@/store/session-states'
 import { sessionCostUsd } from '@/store/sidebar-archive'
 import { $todoProgressBySession } from '@/store/todos'
@@ -86,6 +87,17 @@ interface SidebarSessionRowProps extends React.ComponentProps<'div'> {
 }
 
 const AGE_KEY = { day: 'ageDay', hour: 'ageHour', minute: 'ageMin' } as const
+
+// Multi-selected: the active band plus an inset ring, so a selection of many
+// rows never reads as many open sessions.
+const MULTI_SELECTED_ROW =
+  'data-[session-selected=true]:bg-[var(--ui-row-active-background)] data-[session-selected=true]:inset-ring-1 data-[session-selected=true]:inset-ring-(--ui-accent)'
+
+const ArchivedRowLead = () => (
+  <SidebarRowLeadGlyph className="text-(--ui-text-quaternary)">
+    <Codicon name="archive" size="0.75rem" />
+  </SidebarRowLeadGlyph>
+)
 
 // Hover marquee (card title): measure the actual overflow on pointerenter and
 // arm the CSS animation only when there is some — CSS can't detect overflow on
@@ -168,6 +180,8 @@ function SidebarSessionRowImpl({
   // rather than threaded as props: the subscription re-renders past the memo
   // below, and a toggle should repaint every row at once anyway.
   const rowMeta = useStore($sidebarRowMeta)
+  // Repaints only when THIS row's membership in the multi-selection flips.
+  const isMultiSelected = useStoreSelector($selectedSessionIds, ids => ids.includes(session.id))
   // Pinned metadata occupies the actions slot and swaps out for the kebab on
   // hover, so the row reserves the same width either way and never reflows.
   const pinnedAge = rowMeta.includes('updated')
@@ -287,11 +301,7 @@ function SidebarSessionRowImpl({
 
   // An archived session has no live status to paint, so the archive glyph takes
   // the lead slot the dot would occupy instead of adding a column of its own.
-  const lead = session.archived ? (
-    <SidebarRowLeadGlyph className="text-(--ui-text-quaternary)">
-      <Codicon name="archive" size="0.75rem" />
-    </SidebarRowLeadGlyph>
-  ) : null
+  const lead = session.archived ? <ArchivedRowLead /> : null
 
   // The trailing metadata sits in normal flow and the kebab lifts out of it,
   // so this cluster's intrinsic width IS the metadata's. In the one-line row
@@ -379,6 +389,7 @@ function SidebarSessionRowImpl({
           !card && density !== 'compact' && 'min-h-[2.75rem]',
           !card && density === 'detailed' && 'min-h-[3.875rem]',
           isSelected && 'bg-(--ui-row-active-background)',
+          MULTI_SELECTED_ROW,
           // Open in another pane: the SAME band, just weaker. Its own mixed
           // token rather than row opacity — dimming the whole row would take
           // the title and the status dot down with it.
@@ -391,6 +402,7 @@ function SidebarSessionRowImpl({
           className
         )}
         data-glass-opaque={dragging ? '' : undefined}
+        data-session-selected={isMultiSelected}
         data-working={liveTurn ? 'true' : undefined}
         // The row runs BOTH drags off one press, and each declines outside its
         // own region — so no timing/arbitration rule is needed and neither can
@@ -463,6 +475,22 @@ function SidebarSessionRowImpl({
             openSession(session.id, () => undefined, 'tab')
           })}
           onClick={event => {
+            // Explicit multi-select mode (entered via a row's "Select chats"
+            // menu item) takes over the click entirely: a plain click toggles
+            // just this row, ⇧-click extends the range from the last touched
+            // row. None of the modifier gestures below fire while it's
+            // active — they're one right-click away in the row's menu, and
+            // reusing their modifiers for selection would be the same
+            // ambiguity this mode exists to avoid.
+            if ($selectionModeActive.get()) {
+              event.preventDefault()
+              event.stopPropagation()
+              triggerHaptic('selection')
+              applySelectionClick(session.id, event.shiftKey)
+
+              return
+            }
+
             // Modifier-click gestures on a row (see `resolveSessionRowClick`):
             //   ⇧          → pin / unpin
             //   ⌘/⌃        → open in a new tab (stack into main)

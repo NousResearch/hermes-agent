@@ -6,7 +6,7 @@ import { listAllProfileSessions } from '@/api/sessions'
 import type { SessionInfo } from '@/types/hermes'
 
 import { $sidebarShowArchived } from './layout'
-import { $sessions } from './session'
+import { $sessions, sessionMatchesStoredId } from './session'
 
 // The backend's `/api/profiles/sessions` page cap (`le=500`). The Electron
 // merge path (remote profiles, registry gateways) answers every page by
@@ -84,6 +84,43 @@ function archiveScopeKey(): string {
   const { connectionId, profile } = $apiRequestScope.get()
 
   return backendScopeKey(connectionId, profile)
+}
+
+/** Evict one row from the Archived view in a read-modify-write, returning it (and
+ *  the index it held) for rollback. Same reason as `dropSessionPins`: a bulk
+ *  delete runs its rows concurrently, and a caller that wrote back a whole
+ *  pre-await snapshot would resurrect the rows its siblings had already removed. */
+export function dropArchivedSession(storedSessionId: string): null | { index: number; session: SessionInfo } {
+  const current = $archivedSessions.get()
+  const index = current.findIndex(session => sessionMatchesStoredId(session, storedSessionId))
+
+  if (index < 0) {
+    return null
+  }
+
+  const session = current[index]
+
+  $archivedSessions.set([...current.slice(0, index), ...current.slice(index + 1)])
+
+  return { index, session }
+}
+
+/** Undo `dropArchivedSession`, back at the index it held (clamped — a concurrent
+ *  row may have shortened the list since). No-op when the row was never there. */
+export function restoreArchivedSession(entry: null | { index: number; session: SessionInfo }): void {
+  if (!entry) {
+    return
+  }
+
+  const current = $archivedSessions.get()
+
+  if (current.some(session => session.id === entry.session.id)) {
+    return
+  }
+
+  const at = Math.min(entry.index, current.length)
+
+  $archivedSessions.set([...current.slice(0, at), entry.session, ...current.slice(at)])
 }
 
 export async function loadArchivedSessions(): Promise<void> {

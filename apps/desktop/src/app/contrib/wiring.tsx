@@ -132,6 +132,7 @@ import { usePreviewRouting } from '../session/hooks/use-preview-routing'
 import { usePromptActions } from '../session/hooks/use-prompt-actions'
 import { useRouteResume } from '../session/hooks/use-route-resume'
 import { useSessionActions } from '../session/hooks/use-session-actions'
+import { useBulkSessionActions } from '../session/hooks/use-session-actions/bulk-session-actions'
 import { useSessionListActions } from '../session/hooks/use-session-list-actions'
 import { useSessionStateCache } from '../session/hooks/use-session-state-cache'
 import { useTranscriptPeerSync } from '../session/hooks/use-transcript-peer-sync'
@@ -546,6 +547,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     updateSessionState
   })
 
+  useBulkSessionActions(archiveSession, removeSession)
   useFreshSessionRequest(startFreshSessionDraft)
   useGatewayScopeRefresh(activeConnectionId, activeGatewayProfile, refreshCurrentModel, refreshHermesConfig)
 
@@ -706,9 +708,8 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     updateSessionState
   })
 
-  // Runs outside the selected ChatBar so queues belonging to background
-  // sessions continue once those sessions are idle. The session dispatcher
-  // routes each send to its owner; a disconnected foreground is not a global gate.
+  // Runs outside the selected ChatBar so background sessions' queues continue once idle; the
+  // dispatcher routes each send to its owner (a disconnected foreground is not a global gate).
   // Queues of chats not on screen: drain the local ones, re-read the owner-held ones on each gateway open.
   useBackgroundQueueDrain({ enabled: true, runtimeIdByStoredSessionIdRef, selectedStoredSessionId, submitText })
   useOwnerQueueReconcile(requestGateway)

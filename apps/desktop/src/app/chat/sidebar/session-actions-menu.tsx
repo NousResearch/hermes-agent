@@ -55,6 +55,7 @@ import {
 } from '@/store/session'
 import { $sessionColorOverrides, setSessionColorOverride } from '@/store/session-color'
 import { ambientRequestFor } from '@/store/session-gone-latch'
+import { enterSelectionMode } from '@/store/session-selection'
 import {
   $sessionStates,
   $sessionTiles,
@@ -156,6 +157,33 @@ export async function renameSessionPreferringRpc(
   }
 
   return renameSession(storedSessionId, title, resolvedProfile)
+}
+
+// Entry point into the sidebar's explicit multi-select mode. Sidebar rows of
+// live chats only: a tab or the chat header has no sidebar selection to join,
+// and the Archived view's row verb is restore, not archive.
+function selectChatsItems({
+  archived,
+  label,
+  onArchive,
+  sessionId,
+  surface
+}: Pick<SessionActions, 'archived' | 'onArchive' | 'sessionId' | 'surface'> & { label: string }): ActionItemSpec[] {
+  if (surface !== 'row' || !onArchive || archived) {
+    return []
+  }
+
+  return [
+    {
+      disabled: !sessionId,
+      icon: 'checklist',
+      label,
+      onSelect: () => {
+        triggerHaptic('selection')
+        enterSelectionMode(sessionId)
+      }
+    }
+  ]
 }
 
 interface SessionActions {
@@ -517,6 +545,9 @@ function useSessionActions({
         ]
       : []
 
+  // Changes what every OTHER row's click does, so it gets its own group.
+  const selectionItems = selectChatsItems({ archived, onArchive, sessionId, surface, label: r.selectChats })
+
   // DANGER — put it away / destroy it (delete stays last, destructive-red).
   const dangerItems: ActionItemSpec[] = [
     spec({
@@ -580,6 +611,12 @@ function useSessionActions({
         text={sessionId}
       />
       <kit.Separator />
+      {selectionItems.length > 0 && (
+        <>
+          {selectionItems.map(item => renderActionItem(kit, item))}
+          <kit.Separator />
+        </>
+      )}
       {workItems.map(item => renderActionItem(kit, item))}
       <kit.Sub>
         <kit.SubTrigger disabled={!sessionId}>

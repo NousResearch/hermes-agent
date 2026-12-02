@@ -45,6 +45,7 @@ import {
 import { WorkspaceAddButton } from './projects/workspace-header'
 import { ReorderableList, useSortableBindings } from './reorderable-list'
 import { SidebarSessionSkeletons } from './section-states'
+import { useSelectableRows } from './selection-row-order'
 import { SidebarSessionRow } from './session-row'
 import { VirtualSessionList } from './virtual-session-list'
 
@@ -444,10 +445,8 @@ export function SidebarSessionsSection({
     return manualOrderIds?.length ? orderRowsWithinGroups(rows, manualOrderIds) : rows
   }, [grouping, displayEntries, dotStates, manualOrderIds, statusDividerLabels])
 
-  // Closed date/status buckets keep their divider and drop the sessions under
-  // it. Same array when nothing is collapsed so the virtualizer's rows ref
-  // stays stable across parent re-renders.
-  const visibleRows = useMemo(() => hideCollapsedGroupRows(flatRows, isListGroupOpen), [flatRows, isListGroupOpen])
+  // Closed buckets keep their divider and drop their sessions (see the hook).
+  const visibleRows = useSelectableRows(flatRows, isListGroupOpen, Boolean(groups?.length))
 
   // dnd-kit must see exactly the ids it renders, in render order: the sortable
   // set is derived from the rows, not from `sessions`. Feeding it the unrendered

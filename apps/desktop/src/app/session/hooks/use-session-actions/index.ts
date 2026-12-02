@@ -42,7 +42,7 @@ import { $connectionRequests } from '@/store/connection-request'
 import { pendingSessionReplay, requestGatewayForAgent, retainGatewayForAgent } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { clearSessionGoal } from '@/store/goals'
-import { $pinnedSessionIds } from '@/store/layout'
+import { dropSessionPins, restoreSessionPins } from '@/store/layout'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import { adoptDraftPreviewTabs, prunePreviewTabsForSession } from '@/store/preview'
 import {
@@ -117,6 +117,7 @@ import {
   type SessionOwnerScope,
   type SessionProfileRoute
 } from '@/store/session-request-router'
+import { pruneSessionSelection } from '@/store/session-selection'
 import {
   $sessionTiles,
   closeSessionTile,
@@ -133,7 +134,7 @@ import {
 } from '@/store/session-states'
 import { broadcastSessionsChanged } from '@/store/session-sync'
 import { forgetSessionUnread } from '@/store/session-unread'
-import { $archivedSessions } from '@/store/sidebar-archive'
+import { $archivedSessions, dropArchivedSession, restoreArchivedSession } from '@/store/sidebar-archive'
 import { clearSessionSubagents } from '@/store/subagents'
 import { clearSessionTodos, restoreSessionTodosFromSnapshot } from '@/store/todos'
 import { dropTranscriptTail, dropTranscriptTailEverywhere, saveTranscriptTail } from '@/store/transcript-tail-cache'
@@ -194,6 +195,7 @@ import {
   reconcileAuthoritativeMessages,
   resumedStreamTarget
 } from './resume-reconcile'
+import { dropTiledSession, rowOwnerUnresolved } from './row-teardown'
 import { backgroundRuntimeOptions, runtimeOwner, runtimeOwnerProfile } from './runtime-owner'
 import { createGatewaySession, desktopSessionCreateParams } from './session-create-request'
 import { applyStoredUsage, publishWarmSessionRuntime } from './session-usage'
@@ -2994,7 +2996,7 @@ export function useSessionActions({
   )
 
   const removeSession = useCallback(
-    async (storedSessionId: string) => {
+    async (storedSessionId: string, opts?: { quiet?: boolean }): Promise<boolean> => {
       clearNotifications()
 
       // The row may live in the main list, the messaging/cron sidebar slices,
@@ -3015,15 +3017,10 @@ export function useSessionActions({
 
       // Listed profile-less row + multiple profiles + unresolved owner:
       // never fall through to the primary backend (fake already_absent).
-      if (
-        listed &&
-        !stampedProfile &&
-        !profile?.trim() &&
-        $profiles.get().filter(item => item.name.trim()).length > 1
-      ) {
+      if (rowOwnerUnresolved(listed, stampedProfile, profile)) {
         notifyError(new Error('Session ownership could not be resolved'), copy.deleteFailed)
 
-        return
+        return false
       }
 
       // Selection and runtime refs are updated synchronously at routing
@@ -3043,7 +3040,6 @@ export function useSessionActions({
         null
 
       const previousMessages = $messages.get()
-      const previousPinned = $pinnedSessionIds.get()
 
       const removedOwner: SessionOwnerScope = removed?.connection_id
         ? {
@@ -3052,21 +3048,20 @@ export function useSessionActions({
           }
         : profile
 
-      const previousArchived = $archivedSessions.get()
       // Pins are keyed on the durable lineage-root id; the stored id may be the
       // live tip after compression. Drop both so the pin can't linger.
       const removedPinId = removed ? sessionPinId(removed) : storedSessionId
       const removedIds = [storedSessionId, removed?.id, removed?._lineage_root_id]
 
       dropListedSession(storedSessionId)
-      $archivedSessions.set(previousArchived.filter(session => !sessionMatchesStoredId(session, storedSessionId)))
+      const droppedArchived = dropArchivedSession(storedSessionId)
       // Evict from the project tree's optimistic layer too (the backend snapshot
       // still lists it until its next refresh), so grouped + flat views drop the
       // row in lockstep. Pin the tombstone against the projects.tree prune while
       // the delete RPC is in flight, so a racing refresh can't flash it back.
       tombstoneSessions(removedIds)
       beginSessionMutation(removedIds)
-      $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== removedPinId))
+      const droppedPins = dropSessionPins([storedSessionId, removedPinId])
 
       // Tear down before awaiting so the route effect can't resume the
       // doomed session via the stale /<sid> URL.
@@ -3149,36 +3144,33 @@ export function useSessionActions({
         // A tiled copy of this session must not outlive it: collapse the pane
         // and evict its mirrored runtime state so nothing submits to (or renders)
         // a deleted session.
-        const tiledRuntimeId = runtimeIdByStoredSessionIdRef.current.get(storedSessionId)
-        closeSessionTile(storedSessionId)
-
-        if (tiledRuntimeId) {
-          runtimeIdByStoredSessionIdRef.current.delete(storedSessionId)
-          sessionStateByRuntimeIdRef.current.delete(tiledRuntimeId)
-          dropSessionState(tiledRuntimeId)
-        }
+        const tiledId = dropTiledSession(storedSessionId, runtimeIdByStoredSessionIdRef, sessionStateByRuntimeIdRef)
 
         // Live per-session stores (the same four the stop paths clear) key on
         // the gateway event's session_id, i.e. the runtime id. When the deleted
         // row is selected, closingRuntimeId is the foreground runtime, which can
         // differ from the stored→runtime mapping (cached/tiled runtime), so
         // clear the stored id and both runtime ids — once per distinct id.
-        for (const sid of new Set([storedSessionId, closingRuntimeId, tiledRuntimeId].filter(Boolean) as string[])) {
+        for (const sid of new Set([storedSessionId, closingRuntimeId, tiledId].filter(Boolean) as string[])) {
           clearSessionSubagents(sid)
           clearSessionTodos(sid)
           clearSessionGoal(sid)
           resetSessionBackground(sid)
         }
+
+        pruneSessionSelection(removedIds.filter((id): id is string => Boolean(id)))
+
+        return true
       } catch (err) {
         if (listed?.session) {
           restoreListedSession(listed.session, listed.slice)
         }
 
         // Restore the archived-view row too (no-op when it wasn't archived).
-        $archivedSessions.set(previousArchived)
+        restoreArchivedSession(droppedArchived)
 
         untombstoneSessions(removedIds)
-        $pinnedSessionIds.set(previousPinned)
+        restoreSessionPins(droppedPins)
 
         if (wasSelected) {
           setFreshDraftReady(false)
@@ -3199,7 +3191,11 @@ export function useSessionActions({
           }
         }
 
-        notifyError(err, copy.deleteFailed)
+        if (!opts?.quiet) {
+          notifyError(err, copy.deleteFailed)
+        }
+
+        return false
       } finally {
         // Release the tombstone to the normal projects.tree prune now the RPC has
         // settled (kept on success — the backend has deleted it; cleared on the
@@ -3221,7 +3217,7 @@ export function useSessionActions({
   )
 
   const archiveSession = useCallback(
-    async (storedSessionId: string) => {
+    async (storedSessionId: string, opts?: { quiet?: boolean }): Promise<boolean> => {
       clearNotifications()
 
       const listed = findListedSession(storedSessionId)
@@ -3229,19 +3225,13 @@ export function useSessionActions({
       const stampedProfile = archived?.profile?.trim()
       const profile = stampedProfile || (await resolveSessionProfile(storedSessionId))
 
-      if (
-        listed &&
-        !stampedProfile &&
-        !profile?.trim() &&
-        $profiles.get().filter(item => item.name.trim()).length > 1
-      ) {
+      if (rowOwnerUnresolved(listed, stampedProfile, profile)) {
         notifyError(new Error('Session ownership could not be resolved'), copy.archiveFailed)
 
-        return
+        return false
       }
 
       const wasSelected = selectedStoredSessionIdRef.current === storedSessionId
-      const previousPinned = $pinnedSessionIds.get()
       // Pins are keyed on the durable lineage-root id; the stored id may be the
       // live tip after compression. Drop both so the pin can't linger.
       const archivedPinId = archived ? sessionPinId(archived) : storedSessionId
@@ -3251,7 +3241,7 @@ export function useSessionActions({
       dropListedSession(storedSessionId)
       tombstoneSessions(archivedIds)
       beginSessionMutation(archivedIds)
-      $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== archivedPinId))
+      const droppedPins = dropSessionPins([storedSessionId, archivedPinId])
 
       if (wasSelected) {
         startFreshSessionDraft(true)
@@ -3263,24 +3253,28 @@ export function useSessionActions({
         // only rot. Dropped after the RPC so a failed archive keeps it.
         forgetSessionUnread(archivedIds, profile)
         // An archived session is hidden from the sidebar; its tile must go too.
-        const tiledRuntimeId = runtimeIdByStoredSessionIdRef.current.get(storedSessionId)
-        closeSessionTile(storedSessionId)
+        dropTiledSession(storedSessionId, runtimeIdByStoredSessionIdRef, sessionStateByRuntimeIdRef)
 
-        if (tiledRuntimeId) {
-          runtimeIdByStoredSessionIdRef.current.delete(storedSessionId)
-          sessionStateByRuntimeIdRef.current.delete(tiledRuntimeId)
-          dropSessionState(tiledRuntimeId)
+        pruneSessionSelection(archivedIds.filter((id): id is string => Boolean(id)))
+
+        if (!opts?.quiet) {
+          notify({ durationMs: 2_000, kind: 'success', message: copy.archived })
         }
 
-        notify({ durationMs: 2_000, kind: 'success', message: copy.archived })
+        return true
       } catch (err) {
         if (archived) {
           restoreListedSession(archived, listed?.slice)
         }
 
         untombstoneSessions(archivedIds)
-        $pinnedSessionIds.set(previousPinned)
-        notifyError(err, copy.archiveFailed)
+        restoreSessionPins(droppedPins)
+
+        if (!opts?.quiet) {
+          notifyError(err, copy.archiveFailed)
+        }
+
+        return false
       } finally {
         endSessionMutation(archivedIds)
       }

@@ -691,6 +691,8 @@ _MUTABLE_WIN_ALIAS_KEYS = frozenset({
 
 def cache_control_for(key: str) -> str | None:
     """APT indexes are mutable; by-hash indexes and versioned packages are not."""
+    if key.startswith("ci-cache/"):
+        return "private, no-store"
     if key.startswith("releases/channels/"):
         return "no-store"
     if key.startswith(("releases/channel-builds/", "releases/channel-identities/")):

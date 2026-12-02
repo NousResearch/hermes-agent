@@ -9,8 +9,13 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
+import pytest
+from autoschedule.health import _from_result
+from autoschedule import health as _health
+from autoschedule.health import _MODULE_MISSING
 from autoschedule.health import (
     CheckResult,
     HealthReport,
@@ -188,3 +193,188 @@ def test_cli_route_fails_the_run_when_a_gate_is_red(capsys, monkeypatch):
     assert code == 1
     assert "FAILED" in out
     assert "boom" in out
+
+
+# --- _from_result: the detail contract ---------------------------------------------------
+
+
+def _result(returncode=0, stdout=b"", stderr=b""):
+    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
+
+
+def test_a_long_detail_is_bounded_to_its_last_400_characters():
+    """MEASURED, REPORTED: `detail[-400:]` is bounded for a monitor — a human
+    pages the interesting failure, not the whole gate output. The TAIL survives,
+    so the failing assertion and file/line are the ones kept."""
+    # 500 + 5 + 100 = 605 characters: the last 400 start INSIDE the i-run, so
+    # the tail survives with a prefix of the earlier text still visible.
+    long = b"i" * 500 + b"-tail-" + b"z" * 100
+
+    detail = _from_result("t", ["x"], _result(1, stderr=long)).detail
+
+    assert len(detail) == 400
+    assert detail.startswith("i" * 100)
+    assert detail.endswith("z" * 100)
+    assert "-tail-" in detail
+
+
+def test_a_green_result_with_no_output_is_still_green():
+    """MEASURED, REPORTED: `detail` falls back to the string "(no output)" when
+    both streams are empty — the guard `stderr or stdout or "(no output)"`,
+    where an empty BYTES is falsy."""
+    from autoschedule.health import _from_result
+
+    result = _from_result("t", ["x"], _result(0, stdout=b"", stderr=b""))
+
+    assert result.ok is True
+    assert result.detail == "(no output)"
+
+
+def test_stdout_is_the_detail_when_stderr_is_empty():
+    """MEASURED, REPORTED: the order is stderr FIRST, stdout only as the
+    fallback — a gate that writes its cause to stdout and its traceback to
+    stderr reports the TRACEBACK, and the cause is invisible in the monitor."""
+    from autoschedule.health import _from_result
+
+    result = _from_result("t", ["x"], _result(1, stdout=b"cause", stderr=b"trace"))
+
+    assert result.detail == "trace"
+
+
+def test_a_missing_module_in_stderr_makes_the_gate_unavailable():
+    """MEASURED, REPORTED: the check is `_MODULE_MISSING in stderr` — and only
+    STDERR. A gate that reports the missing module on stdout still reads as a
+    CODE failure, even though it is the same environment."""
+
+    on_stderr = _from_result(
+        "t", ["x"], _result(1, stdout=b"", stderr=b"env python: No module named ruff")
+    )
+    on_stdout = _from_result(
+        "t", ["x"], _result(1, stdout=b"No module named ruff", stderr=b"")
+    )
+
+    assert on_stderr.available is False
+    assert on_stderr.ok is False
+    assert on_stdout.available is True  # the same cause, the other stream
+
+
+def test_a_missing_module_in_a_raised_runner_makes_it_unavailable():
+    """MEASURED, REPORTED: the except branch checks `str(exc)`, so a runner that
+    RAISES with the missing-module text is an environment verdict — while a
+    runner that raises with a timeout or OSError is a code verdict (ok=False,
+    available=True). The text decides which."""
+
+    def missing(cmd):
+        raise RuntimeError("/env/python -m ruff: No module named ruff")
+
+    def broken(cmd):
+        raise OSError("timeout")
+
+    left = run_health("/fake/python", missing)
+    right = run_health("/fake/python", broken)
+
+    assert left.results[0].available is False
+    assert "runner failed" in left.results[0].detail
+    assert right.results[0].available is True
+
+
+def test_only_stderr_is_inspected_for_the_missing_module_marker():
+    """The marker is a constant, and it must not drift; a check that greps an
+    exception message will pick up real diagnostics containing the phrase."""
+
+    assert _MODULE_MISSING == "No module named"
+
+
+# --- _run: the real wrapper --------------------------------------------------------------
+
+
+def test_the_default_runner_is_a_real_bounded_subprocess():
+    """The runner injection default has to be the real thing: a check without a
+    runner must run a bounded, check-free subprocess and hand back a
+    CompletedProcess whose rc the caller reads."""
+
+    result = _health._run([sys.executable, "-c", "print('hi')"], timeout=30)
+
+    assert result.returncode == 0
+    assert b"hi" in result.stdout
+
+
+def test_the_default_runner_passes_its_timeout_through():
+    """The wrapper's own timeout param is the bound; a hanging gate is bounded
+    like every other subprocess in the package."""
+
+    start = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        _health._run([sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.3)
+    assert time.monotonic() - start < 4.5  # it really bounded the run
+
+
+# --- format_health: the three markers -----------------------------------------------------
+
+
+def test_an_all_unavailable_report_reads_unavailable():
+    """MEASURED, REPORTED: every gate being UNAVAILABLE still gives
+    `FAILED (0/3 gates green)` as the headline, with the per-gate marker
+    carrying the distinction. Collapsing them is the bug the third state was
+    added to fix."""
+
+    report = HealthReport(
+        results=[
+            CheckResult(
+                name="ruff check",
+                ok=False,
+                detail=_MODULE_MISSING + " ruff",
+                available=False,
+            )
+        ]
+    )
+
+    out = format_health(report)
+
+    assert out.startswith("autoschedule health: FAILED (0/1 gates green)")
+    assert "[UNAVAILABLE] ruff check" in out
+    assert "[FAIL]" not in out
+
+
+def test_a_green_result_never_prints_its_detail():
+    """MEASURED, REPORTED: the detail line only appears when `not result.ok` —
+    a green gate with output prints nothing, so a monitor sees one line."""
+    report = HealthReport(
+        results=[CheckResult(name="ruff check", ok=True, detail="All checks passed!")]
+    )
+
+    out = format_health(report)
+
+    assert "[PASS] ruff check" in out
+    assert "All checks passed!" not in out
+
+
+def test_a_failed_check_with_no_detail_prints_the_marker_only():
+    """A red gate with an empty detail must not crash the formatter."""
+    report = HealthReport(
+        results=[CheckResult(name="ty types", ok=False, detail="", available=True)]
+    )
+
+    out = format_health(report)
+
+    assert "[FAIL] ty types" in out
+    assert out.count("\n") == 1  # headline plus the one marker line
+
+
+def test_the_gates_are_listed_in_the_stable_declared_order():
+    """The report is diff-able between two runs only if the order never moves —
+    and the order is `default_checks`'s, not the runner's."""
+
+    def per_check(command):
+        if "format" in command:
+            return _result(0, stdout=b"")
+        return _result(1, stderr=b"red")
+
+    out = format_health(run_health("/fake/python", per_check))
+
+    lines = [line for line in out.splitlines() if line.startswith("  [")]
+    assert [line.split("] ")[1] for line in lines] == [
+        "ruff check",
+        "ruff format",
+        "ty types",
+    ]

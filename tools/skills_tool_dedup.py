@@ -29,9 +29,10 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def dedup_skill_view(task_id, name, file_path, payload: dict, result: str) -> str | None:
+def dedup_skill_view(
+        task_id, name, file_path, payload: dict, result: str, section=None) -> str | None:
     """The "unchanged" stub when this task was already served exactly ``result`` for this skill
-    file; otherwise record ``result``'s digest and return None (serve the full result)."""
+    file or section; otherwise record ``result``'s digest and return None."""
     # Never dedup setup-needed views: readiness depends on config/env state that
     # changes without the file changing; the model must see the refreshed status.
     if (not task_id or payload.get("setup_needed")
@@ -40,7 +41,7 @@ def dedup_skill_view(task_id, name, file_path, payload: dict, result: str) -> st
     from approval.context import _approval_tool_call_id
 
     resolved = str(payload.get("name") or name)
-    key = (resolved, file_path or "")
+    key = (resolved, file_path or "", section or "")
     digest = _digest(result)
     with _skill_view_tracker_lock:
         cache = _skill_view_tracker.setdefault(str(task_id), {})

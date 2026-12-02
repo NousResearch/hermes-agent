@@ -1,9 +1,12 @@
 """Several language servers may claim one extension: the first healthy, enabled one serves the file."""
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from agent.lsp import manager, servers
+from agent.lsp.edit_check import EditChecks
 from agent.lsp.manager import LSPService
 from agent.lsp.servers import ServerDef
 
@@ -39,3 +42,22 @@ def test_disabled_or_broken_preferred_server_falls_through_to_the_next(repo):
     svc._detach_broken(str(repo / "other.py"), RuntimeError("crash"), fast)
     assert svc._server_for(path).server_id == "slow"
     assert set(svc._broken) == {("fast", str(repo))}
+
+
+def test_a_server_that_cannot_start_hands_the_same_request_to_the_next(repo, monkeypatch):
+    started = object()
+
+    async def spawn(_self, srv, _root, _trusted):
+        return None if srv.server_id == "fast" else started  # "fast" is not installed
+
+    monkeypatch.setattr(LSPService, "_spawn_client", spawn)
+    svc = _service()
+    path = str(repo / "app.py")
+    client, srv = asyncio.run(svc._client_for(path, svc._server_for(path)))
+    assert (client, srv.server_id) == (started, "slow")
+
+    # The fallback never diffs against the other checker's verdict on the same text.
+    checks = EditChecks()
+    checks.remember(path, "fast", "x = 1\n", [{"message": "old"}])
+    assert checks.recall(path, "slow", "x = 1\n") is None
+    assert checks.recall(path, "fast", "x = 1\n") == [{"message": "old"}]

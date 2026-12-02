@@ -1,27 +1,29 @@
-"""Missing ``self`` attributes inside a ``*Mixin`` are not reported; the same miss elsewhere is."""
+"""Missing ``self`` attributes owned by a ``*Mixin`` are not reported; any other miss is."""
 from __future__ import annotations
 
 from agent.lsp.noise import drop_mixin_self_attributes
 
 SOURCE = """class FooMixin:
-    def run(self):
-        return self._helper()
+    def run(self, other):
+        return self._helper() + other._gone
 
-
-class Plain:
-    def go(self):
-        return self._typo()
+    class Inner:
+        def go(self):
+            return self._typo
 """
+LINES = SOURCE.splitlines()
 
 
-def _miss(line: int, receiver: str) -> dict:
-    return {"range": {"start": {"line": line, "character": 15}}, "code": "missing-attribute", "severity": 1,
-            "message": f"Object of type `{receiver}` has no attribute `x`"}
+def _miss(line: int, token: str) -> dict:
+    return {"range": {"start": {"line": line, "character": LINES[line].index(token)}},
+            "code": "missing-attribute", "message": "has no attribute"}
 
 
-def test_mixin_self_attribute_misses_are_dropped_and_others_kept():
-    in_mixin, in_plain = _miss(2, "Self@run"), _miss(6, "Self@go")
-    undefined = {"range": {"start": {"line": 2, "character": 0}}, "code": "unresolved-reference", "message": "x"}
+def test_only_self_attribute_misses_owned_by_a_mixin_are_dropped():
+    on_self, on_attr = _miss(2, "self."), _miss(2, "_helper")    # where ty and pyright report it
+    other_receiver, nested_class = _miss(2, "_gone"), _miss(6, "self.")
+    undefined = {"range": {"start": {"line": 2, "character": 15}}, "code": "unresolved-reference", "message": "x"}
 
-    assert drop_mixin_self_attributes("m.py", SOURCE, [in_mixin, in_plain, undefined]) == [in_plain, undefined]
-    assert drop_mixin_self_attributes("m.ts", SOURCE, [in_mixin]) == [in_mixin]
+    kept = drop_mixin_self_attributes("m.py", SOURCE, [on_self, on_attr, other_receiver, nested_class, undefined])
+    assert kept == [other_receiver, nested_class, undefined]
+    assert drop_mixin_self_attributes("m.ts", SOURCE, [on_self]) == [on_self]

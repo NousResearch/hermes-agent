@@ -554,8 +554,7 @@ class LSPService:
         skips didSave; both modes wait at most ``budget`` (``lsp.wait_timeout`` unless the caller
         computed a cold-root warm-up budget via :meth:`_wait_budget`).
         """
-        srv = srv or self._server_for(file_path)
-        client = await self._get_or_spawn(file_path, srv)
+        client, srv = await self._client_for(file_path, srv or self._server_for(file_path))
         if client is None:
             return None
         try:
@@ -588,6 +587,16 @@ class LSPService:
         with self._state_lock:
             client = self._clients.get(self._live_key(srv, root))
         return list(client.diagnostics_for(file_path, fresh_only=True)) if client else []
+
+    async def _client_for(self, file_path: str, srv: Optional[ServerDef]) -> tuple[Optional[LSPClient], Optional[ServerDef]]:
+        """A client for ``file_path`` from ``srv`` or, when ``srv`` cannot start (``_get_or_spawn`` marks a
+        missing binary or a crash at spawn broken), from the next candidate, within this same request."""
+        while True:
+            client = await self._get_or_spawn(file_path, srv)
+            nxt = self._server_for(file_path)
+            if client is not None or nxt is None or nxt is srv:
+                return client, srv
+            srv = nxt
 
     async def _get_or_spawn(self, file_path: str, srv: Optional[ServerDef] = None) -> Optional[LSPClient]:
         srv = srv or self._server_for(file_path)

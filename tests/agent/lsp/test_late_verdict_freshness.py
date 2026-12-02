@@ -3,6 +3,8 @@ dropped; one about a file another write_file / patch changed is still delivered.
 from __future__ import annotations
 
 from agent.lsp import deferred
+from terminal_backends.local import LocalEnvironment
+from tools.file_operations import ShellFileOperations
 
 
 def test_late_verdict_dropped_only_when_the_file_changed_outside_the_file_tools(tmp_path):
@@ -11,8 +13,10 @@ def test_late_verdict_dropped_only_when_the_file_changed_outside_the_file_tools(
         f.write_text("x = bad\n", encoding="utf-8")
         deferred.record_write(str(f), "x = bad\n")
         deferred.post("session", str(f), f"errors in {name}", None)
-    files["rewritten_by_tool"].write_text("x = bad\ny = 2\n", encoding="utf-8")
-    deferred.record_write(str(files["rewritten_by_tool"]), "x = bad\ny = 2\n")  # another session's patch
+    # Another session's write_file, one that does not even parse (no lint or LSP check runs for it).
+    result = ShellFileOperations(LocalEnvironment(str(tmp_path))).write_file(
+        str(files["rewritten_by_tool"]), "x = bad\ny = (\n")
+    assert result.error is None
     files["edited_in_shell"].write_text("x = 2\n", encoding="utf-8")  # sed / heredoc after the write
 
     delivered = dict(deferred.pop_notes("session"))

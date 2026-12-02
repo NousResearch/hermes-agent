@@ -169,12 +169,13 @@ def offer_consent_before_chat(args: Any) -> None:
     anything without a person at a terminal (``-q``, piped or JSON output, spawned actions) and for
     a Desktop-spawned pane (the app shows its own strip)."""
     from hermes_cli.config import is_managed
+    from hermes_cli.config_backend import user_config_ignored
     from hermes_cli.setup import is_noninteractive
 
     if any(getattr(args, name, None) for name in ("query", "query_file", "oneshot", "oneshot_exit")):
         return
-    if getattr(args, "safe_mode", False) or getattr(args, "ignore_user_config", False):
-        return
+    if getattr(args, "safe_mode", False) or getattr(args, "ignore_user_config", False) or user_config_ignored():
+        return  # the answer could not be saved
     if os.environ.get("HERMES_DESKTOP") or is_noninteractive():
         return
     if not (sys.stdin.isatty() and sys.stdout.isatty()) or is_managed():

@@ -358,3 +358,17 @@ def test_classic_config_renders_the_resolved_budget(capsys, limit, label):
     assert row.removeprefix(turn_label).strip() == label
     if limit is None:
         assert str(resolved) not in output
+
+
+def test_the_terminal_bridge_leaves_launch_env_alone_when_the_config_is_ignored(tmp_path, monkeypatch):
+    from hermes_cli.config import apply_terminal_config_to_env
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text("terminal:\n  backend: docker\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+
+    env = apply_terminal_config_to_env(env={"TERMINAL_ENV": "ssh"})
+
+    assert env["TERMINAL_ENV"] == "ssh"

@@ -5,8 +5,10 @@ from __future__ import annotations
 import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
+from pathlib import Path
 import threading
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional
+from hermes_constants import hermes_home_key
 from utils import base_url_hostname, is_truthy_value
 from hermes_cli.config import resolve_turn_limit
 from hermes_cli.fallback_config import scoped_fallback_chain
@@ -168,11 +170,11 @@ _DEFAULT_MAX_CHILDREN_PER_SESSION = 10
 # Per-parent-session total count of subagent children spawned. Counts children
 # that have been dispatched (sync or background) and is NOT decremented when
 # they finish, so a runaway parent cannot spawn an unbounded total across turns.
-# The key is the parent agent's session_id when available; otherwise the parent
-# agent's id() is used as a process-local fallback for tests / non-session callers.
+# Session IDs are unique within a store, so the profile home is part of the key.
+# Parents without a session use their object identity as a process-local fallback.
 # Protected by _session_children_lock.
 _session_children_lock = threading.Lock()
-_session_children_counts: dict[str, int] = {}
+_session_children_counts: dict[tuple[str, str | int], int] = {}
 
 
 def _get_max_children_per_session() -> int:
@@ -187,20 +189,13 @@ def _get_max_children_per_session() -> int:
     )
 
 
-def _session_budget_key(parent_agent) -> str:
-    """Return a stable key for per-session children budget tracking.
-
-    Prefers the parent agent's session_id because it survives turn-level agent
-    recreation. Falls back to the parent object's id() for tests or callers
-    without a session_id.
-    """
+def _session_budget_key(parent_agent, home: Path | None) -> tuple[str, str | int]:
+    """Identify a parent session in its own profile, even across agent recreation."""
     session_id = getattr(parent_agent, "session_id", None)
-    if session_id:
-        return str(session_id)
-    return f"__parent_id_{id(parent_agent)}"
+    return hermes_home_key(home), str(session_id) if session_id else id(parent_agent)
 
 
-def _reserve_session_children_budget(parent_agent, n_tasks: int) -> tuple[int, Optional[str]]:
+def _reserve_session_children_budget(key: tuple[str, str | int], n_tasks: int) -> tuple[int, Optional[str]]:
     """Reserve `n_tasks` slots in the parent session's children budget.
 
     Returns the reserved count and an optional user-facing error. Thread-safe.
@@ -210,7 +205,6 @@ def _reserve_session_children_budget(parent_agent, n_tasks: int) -> tuple[int, O
     cap = _get_max_children_per_session()
     if cap == 0:
         return 0, None
-    key = _session_budget_key(parent_agent)
     with _session_children_lock:
         current = _session_children_counts.get(key, 0)
         if current + n_tasks > cap:
@@ -225,7 +219,7 @@ def _reserve_session_children_budget(parent_agent, n_tasks: int) -> tuple[int, O
     return n_tasks, None
 
 
-def _release_session_children_budget(parent_agent, n_tasks: int) -> None:
+def _release_session_children_budget(key: tuple[str, str | int], n_tasks: int) -> None:
     """Release `n_tasks` slots from the parent session's children budget.
 
     Called only when reserved children are cancelled before they are actually
@@ -235,7 +229,6 @@ def _release_session_children_budget(parent_agent, n_tasks: int) -> None:
     """
     if n_tasks <= 0:
         return
-    key = _session_budget_key(parent_agent)
     with _session_children_lock:
         current = _session_children_counts.get(key, 0)
         new = max(0, current - n_tasks)
@@ -245,8 +238,8 @@ def _release_session_children_budget(parent_agent, n_tasks: int) -> None:
             _session_children_counts.pop(key, None)
 
 
-def cleanup_session_budget(session_id: str) -> None:
-    """Drop the per-session children budget entry for *session_id*.
+def cleanup_session_budget(session_id: str, *, store_home: str | Path) -> None:
+    """Drop the budget entry for *session_id* in the committed deletion's store.
 
     Called by the session-delete path so the module-level dict does not grow
     unbounded in long-running gateway processes. Safe to call with an unknown
@@ -254,8 +247,9 @@ def cleanup_session_budget(session_id: str) -> None:
     """
     if not session_id:
         return
+    key = (hermes_home_key(store_home), session_id)
     with _session_children_lock:
-        _session_children_counts.pop(str(session_id), None)
+        _session_children_counts.pop(key, None)
 
 def _get_worktree_isolation() -> bool:
     """delegation.worktree_isolation (bool, default False): each child gets its own

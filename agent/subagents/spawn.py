@@ -33,7 +33,7 @@ from agent.subagents.config import (
     _get_max_concurrent_children,
     _get_max_children_per_session, _get_max_spawn_depth, _get_oneshot_max_children, _get_orchestrator_enabled,
     _inherit_parent_capabilities, _merge_request_overrides, _resolve_child_credential_pool,
-    _release_session_children_budget, _reserve_session_children_budget, _resolve_child_runtime, _session_children_counts,
+    _release_session_children_budget, _reserve_session_children_budget, _resolve_child_runtime, _session_budget_key, _session_children_counts,
     _session_children_lock, _subagent_auto_approve, _subagent_auto_deny, cleanup_session_budget,
 )
 from agent.subagents.batch import _Batch, _announce_batch, _capture_origin, _run_batch
@@ -687,16 +687,18 @@ def delegate_task(
     # Batch-level model/provider labels (transcript headers, completion block): blank when tasks took different
     # routes, so each child reports what it actually runs on.
     creds = runnable[0].creds if all(r.creds == runnable[0].creds for r in runnable) else dict.fromkeys(runnable[0].creds)
-    reserved, budget_error = _reserve_session_children_budget(parent_agent, len(runnable))
+    _live_home = _parent_live_home(parent_agent)
+    budget_key = _session_budget_key(parent_agent, _live_home)
+    reserved, budget_error = _reserve_session_children_budget(budget_key, len(runnable))
     if budget_error:
         return tool_error(budget_error)
     try:
         err = _oneshot_spawn_budget(parent_agent, len(runnable))
     except Exception:
-        _release_session_children_budget(parent_agent, reserved)
+        _release_session_children_budget(budget_key, reserved)
         raise
     if err:
-        _release_session_children_budget(parent_agent, reserved)
+        _release_session_children_budget(budget_key, reserved)
         return tool_error(err)
 
     overall_start = time.monotonic()
@@ -713,7 +715,6 @@ def delegate_task(
     # home; None falls back to today's ambient resolve
     # (with a warning — that fallback is exactly the #91996 failure mode).
     try:
-        _live_home = _parent_live_home(parent_agent)
         from agent.subagents.live_log import create_live_transcripts
         live_deleg_id, live_writers, live_paths = create_live_transcripts(
             task_list, context, model=creds.get("model"), provider=creds.get("provider"),
@@ -730,10 +731,10 @@ def delegate_task(
     except Exception:
         # No child is dispatched until the complete construction loop succeeds.
         # Roll back the whole reservation even when earlier children built.
-        _release_session_children_budget(parent_agent, reserved)
+        _release_session_children_budget(budget_key, reserved)
         raise
     if err:
-        _release_session_children_budget(parent_agent, reserved)
+        _release_session_children_budget(budget_key, reserved)
         return tool_error(err)
     batch = _Batch(
         task_list, children, parent_agent, creds, context, top_role, max_children,

@@ -36,7 +36,7 @@ def emit_session_deleted(store_home, deleted_ids, *, reason, primary=None, sessi
     if reason != "archive":
         from agent.subagents.config import cleanup_session_budget
         for session_id in ids:
-            cleanup_session_budget(session_id)
+            cleanup_session_budget(session_id, store_home=store_home)
     try:
         from hermes_cli.lifecycle import invoke_hook
         from hermes_constants import (

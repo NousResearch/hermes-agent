@@ -2525,9 +2525,10 @@ DEFAULT_CONFIG = {
         # Path (~ ok) to the reviewed manifest for permission_mode bounded; passed as
         # --capability-manifest. See cua.ai/docs/reference/cua-driver/permission-modes
         "capability_manifest": "",
-        # macOS only: allow an UNSIGNED CuaDriver.app for the private-session daemon. False fails
-        # closed unless signed with the official com.trycua.driver identity. Only for local driver
-        # development from source.
+        # macOS only: allow an unsigned or re-signed CuaDriver.app (any TeamIdentifier) for the
+        # private-session daemon. False fails closed unless com.trycua.driver is signed by an
+        # official Cua/Nous team or the team that signed the running Hermes .app bundle. Only for
+        # local driver development from source.
         "allow_unsigned_driver": False,
     },
     # Egress credential-injection proxy (iron-proxy) for remote terminal sandboxes (Docker today):

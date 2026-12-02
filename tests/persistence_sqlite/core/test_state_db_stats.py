@@ -216,6 +216,34 @@ def test_render_warns_on_large_db():
     assert warns
 
 
+@pytest.mark.parametrize("config_text, enabled", [
+    ("sessions:\n  auto_prune: true\n", True),
+    ("sessions:\n  auto_prune: false\n", False),
+    ("sessions: {}\n", False),
+])
+def test_render_large_db_advice_tracks_effective_auto_prune(tmp_path, config_text, enabled):
+    from hermes_cli.doctor_state import (
+        STATE_DB_SIZE_WARN_BYTES,
+        _doctor_auto_prune_enabled,
+        _render_state_db_stats,
+    )
+
+    (tmp_path / "config.yaml").write_text(config_text, encoding="utf-8")
+    big = STATE_DB_SIZE_WARN_BYTES + 1
+    lines = _render_state_db_stats(
+        _base_stats(logical_size_bytes=big),
+        auto_prune_enabled=_doctor_auto_prune_enabled(tmp_path),
+    )
+    detail = next(detail for kind, text, detail in lines if kind == "warn" and "state.db is large" in text)
+
+    if enabled:
+        assert "long-lived messaging sessions are exempt from retention pruning" in detail
+        assert "reclaims free pages via VACUUM" in detail
+        assert "consider enabling" not in detail
+    else:
+        assert "consider enabling sessions.auto_prune" in detail
+
+
 def test_render_large_db_with_pending_rebuild_suggests_optimize():
     from hermes_cli.doctor_state import STATE_DB_SIZE_WARN_BYTES, _render_state_db_stats
 

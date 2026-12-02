@@ -148,6 +148,45 @@ class TestDoctorToolAvailabilitySummary:
         assert "system dependency not met" in next(line for line in out.splitlines() if "homeassistant" in line)
         assert any("hermes setup" in issue for issue in f.issues)
 
+    def test_browser_use_missing_engine_reports_runtime_remedy(self, monkeypatch):
+        unavailable = [{"name": "browser-use", "env_vars": [], "tools": ["browser_exec"]}]
+        monkeypatch.setattr(doctor_tools, "_enabled_cli_toolsets_for_doctor", set)
+        monkeypatch.setattr(doctor_tools, "_apply_doctor_tool_availability_overrides", lambda a, u: (a, u))
+        monkeypatch.setattr("tools.browser_use_cli._find_cli", lambda: None)
+        fake_model_tools = types.SimpleNamespace(
+            check_tool_availability=lambda: ([], unavailable),
+        )
+        monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            doctor_tools._check_tool_availability(False)
+        line = next(line for line in buf.getvalue().splitlines() if "browser-use" in line)
+
+        assert "⚠" in line
+        assert "browser-harness missing from the runtime environment" in line
+        assert "hermes update" in line
+        assert "system dependency not met" not in line
+
+    def test_browser_use_probe_failure_keeps_generic_warning(self, monkeypatch):
+        unavailable = [{"name": "browser-use", "env_vars": [], "tools": ["browser_exec"]}]
+        monkeypatch.setattr(doctor_tools, "_enabled_cli_toolsets_for_doctor", set)
+        monkeypatch.setattr(doctor_tools, "_apply_doctor_tool_availability_overrides", lambda a, u: (a, u))
+        def fail_probe():
+            raise RuntimeError("probe failed")
+        monkeypatch.setattr("tools.browser_use_cli._find_cli", fail_probe)
+        fake_model_tools = types.SimpleNamespace(
+            check_tool_availability=lambda: ([], unavailable),
+        )
+        monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            doctor_tools._check_tool_availability(False)
+        line = next(line for line in buf.getvalue().splitlines() if "browser-use" in line)
+
+        assert "⚠" in line and "system dependency not met" in line
+
     def test_web_capability_rows_warn_when_selected_provider_not_ready(self, monkeypatch):
         """#78412: selected firecrawl with is_available=False must warn."""
         class _Unavailable:

@@ -510,6 +510,14 @@ def _check_tool_availability(should_fix: bool, f: Finding) -> None:
     for status, label, detail in web_rows:
         (check_ok if status == "ok" else check_warn)(label, detail)
     for item in unavailable:
+        if item["name"] == "browser-use":
+            try:
+                from tools import browser_use_cli
+                if browser_use_cli._find_cli() is None:
+                    check_warn("browser-use", "(browser-harness missing from the runtime environment — run 'hermes update' to re-sync it)")
+                    continue
+            except Exception:
+                pass
         env_vars = item.get("missing_vars") or item.get("env_vars") or []
         detail = f"(missing {', '.join(env_vars)})" if env_vars else _TOOLSET_SETUP_HINTS.get(item["name"], "(system dependency not met)")
         check_warn(item["name"], detail)

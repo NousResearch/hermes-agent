@@ -381,7 +381,10 @@ def test_doctor_channel_records_are_read_only(tmp_path, monkeypatch, kind, expec
     if kind != 'missing':
         root.mkdir()
     key = '0' * 16 if kind == 'replaced' else install_id(root)
-    config = {'update': {'installs': {key: {'path': str(root), 'channel': 'main'}}}}
+    record = {'path': str(root), 'channel': 'main'}
+    if kind == 'unclaimed':
+        del record['path']
+    config = {'update': {'installs': {key: record}}}
     if kind == 'healthy':
         state = home / 'installs' / key
         state.mkdir(parents=True)

@@ -1893,12 +1893,7 @@ export {
 } from '@/lib/transcript-directives'
 export { cn } from '@/lib/utils'
 export { gatewayActivationEpoch, useGatewayActivationEpoch } from '@/store/gateway'
-export {
-  defaultAvatarIndexFor,
-  formatOrbShape,
-  parseOrbShape,
-  setPortalAgentAvatar
-} from '@/store/portal-agent-avatar'
+export { defaultAvatarIndexFor, formatOrbShape, parseOrbShape, setPortalAgentAvatar } from '@/store/portal-agent-avatar'
 export { setProfileColor } from '@/store/profile'
 /** THE unread store behind `SessionStatusDot`'s emerald dot. A plugin that
  *  learns out-of-band that a session produced something the user hasn't seen

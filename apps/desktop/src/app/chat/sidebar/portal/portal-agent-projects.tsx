@@ -171,7 +171,9 @@ function PortalProjectRow({
       {project.name}
     </span>
   )
+
   const rowTooltip = project.path ? `${project.name} — ${project.path}` : project.name
+
   return (
     <div className="portal-project-group" data-open={open || undefined} data-slot="portal-project-group">
       <div className="portal-project-item">

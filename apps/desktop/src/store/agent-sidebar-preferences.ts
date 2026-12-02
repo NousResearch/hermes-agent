@@ -135,6 +135,7 @@ export function dropAgentSidebarPreferences(owner: AgentSidebarOwner): void {
   rekeyAgentEntries(agentSidebarKey(owner))
   dropPortalAgentAvatar(owner.profile)
 }
+
 export function migrateAgentSidebarPreferences(owner: AgentSidebarOwner, profile: string): void {
   const from = agentSidebarKey(owner)
   const to = agentSidebarKey({ ...owner, profile })

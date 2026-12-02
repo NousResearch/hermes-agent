@@ -195,6 +195,7 @@ describe('ComposerTriggerPopover keyboard scrolling', () => {
         <div data-hud-shell="">{popover(0)}</div>
       </div>
     )
+
     const hud = view.container.querySelector('[data-hud-shell]') as HTMLElement
     const root = view.container.querySelector('#root') as HTMLElement
     const drawer = document.querySelector('[data-slot="composer-completion-drawer"]') as HTMLElement

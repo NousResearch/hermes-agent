@@ -22,19 +22,23 @@ const SWATCH = PROFILE_SWATCHES[0]
 
 function mount(sessions: SessionInfo[]) {
   return render(
-    <MemoryRouter><StableNavigateProvider><RootTooltipProvider>
-      <SimplifiedSessionList
-        activeSessionId={null}
-        ambiguousIds={new Set()}
-        onArchiveSession={noop}
-        onBranchSession={noop}
-        onDeleteSession={noop}
-        onResumeSession={noop}
-        onUpdate={noop}
-        pinnedIds={new Set()}
-        sessions={sessions}
-      />
-    </RootTooltipProvider></StableNavigateProvider></MemoryRouter>
+    <MemoryRouter>
+      <StableNavigateProvider>
+        <RootTooltipProvider>
+          <SimplifiedSessionList
+            activeSessionId={null}
+            ambiguousIds={new Set()}
+            onArchiveSession={noop}
+            onBranchSession={noop}
+            onDeleteSession={noop}
+            onResumeSession={noop}
+            onUpdate={noop}
+            pinnedIds={new Set()}
+            sessions={sessions}
+          />
+        </RootTooltipProvider>
+      </StableNavigateProvider>
+    </MemoryRouter>
   )
 }
 

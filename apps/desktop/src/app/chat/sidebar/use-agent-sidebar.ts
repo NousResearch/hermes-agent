@@ -113,7 +113,11 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const searchRows = useMemo(
     () =>
       isSearching
-        ? [...new Map([...search.rows, ...allCandidates.filter(matches)].map(row => [sessionRowKey(row), row])).values()]
+        ? [
+            ...new Map(
+              [...search.rows, ...allCandidates.filter(matches)].map(row => [sessionRowKey(row), row])
+            ).values()
+          ]
         : all,
     [all, allCandidates, isSearching, matches, search.rows]
   )
@@ -126,6 +130,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       ),
     [isSearching, removed, searchRows]
   )
+
   useIaSearchMetrics(trimmedQuery, search.pending, search.failed, rows.length)
   const agents = useSimplifiedAgents(rows)
   const pinned = simplifiedPins(all, pinIds, unconfirmed, pinWrites.value)

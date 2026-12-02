@@ -102,12 +102,11 @@ export function OverlayMain({ children, className }: OverlayMainProps) {
       className={cn(
         // Main sits UNDER the floating close button (top-right), so it keeps the
         // taller top pad to clear the X — unlike the sidebar / Panel header,
-        // which sit to its left and ride up via OVERLAY_TOP_CLEARANCE. All four
-        // paddings are 1/3 tighter than the raw values (×2/3): the wide/narrow
-        // top clearance, the bottom gutter, and the horizontal clamp gutter
-        // (inlined from PAGE_INSET_X so only overlay panes tighten, not the
-        // shared page gutter). Narrow top drops toward the OverlayNav bar.
-        'mx-auto flex min-h-0 w-full flex-1 flex-col overflow-hidden bg-transparent pb-2 pt-[calc((var(--titlebar-height)/2+1rem)*2/3)] max-[47.5rem]:pt-[calc(0.5rem*2/3)] px-[clamp(0.8333rem,2.6667vw,2.6667rem)]',
+        // which sit to its left and ride up via OVERLAY_TOP_CLEARANCE. Wide
+        // paddings are 1/3 tighter than the raw values (×2/3). A narrow window
+        // used to drop the top pad to a few pixels, so Account & Plan's title
+        // ran into the traffic lights and the overlay chrome.
+        'mx-auto flex min-h-0 w-full flex-1 flex-col overflow-hidden bg-transparent pb-2 pt-[calc((var(--titlebar-height)/2+1rem)*2/3)] max-[47.5rem]:pt-[calc(var(--titlebar-height)+0.5rem)] px-[clamp(0.8333rem,2.6667vw,2.6667rem)]',
         PAGE_MAX_W,
         className
       )}

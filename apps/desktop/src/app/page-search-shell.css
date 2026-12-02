@@ -135,6 +135,33 @@
   flex: 0 1 20rem;
 }
 
+/* A column under 56rem cannot hold tabs, search, filters, add, and the profile menu on one line.
+   They used to overflow and paint on top of each other. Same wrap as the phone, keyed on the bar. */
+@container page-sticky (max-width: 56rem) {
+  :root[data-shell='portal'] .page-redesigned .portal-page-sticky-row {
+    flex-wrap: wrap;
+  }
+
+  :root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls {
+    flex-basis: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+
+  :root[data-shell='portal']
+    .page-redesigned
+    .portal-page-sticky-controls
+    :is(.conn-toolbar, .catalog-filter-row, .capability-search-v2) {
+    flex-wrap: wrap;
+  }
+
+  :root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls :is(.page-header-search, .conn-search),
+  :root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls .conn-toolbar-extra {
+    min-width: 0;
+    max-width: 100%;
+  }
+}
+
 @media (max-width: 639.98px) {
   /* A phone has no room for one row of everything: the controls take the bar's second line. */
   .page-redesigned .portal-page-sticky-controls {

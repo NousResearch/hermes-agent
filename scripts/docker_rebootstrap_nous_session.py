@@ -33,6 +33,9 @@ Design constraints
   every other provider, the version, and any other top-level state untouched.
 - Fail-safe: any parse/IO error leaves auth.json exactly as-is and exits 0 (a
   failed re-seed must never take the container further down than it already is).
+- One locked transaction: read, decide and replace run under the same auth.lock
+  every ``hermes_cli.auth`` writer takes, so a live gateway's token rotation is
+  never reverted; a lock held past ``LOCK_TIMEOUT_SECONDS`` skips the re-seed.
 """
 from __future__ import annotations
 
@@ -43,7 +46,7 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timezone, UTC
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 try:  # POSIX only; the container runs Linux, but this module is imported by tests on any host.
     import fcntl
@@ -149,26 +152,38 @@ def _seed_is_newer(local_nous: Any, seed_nous: dict) -> bool:
 # not block the container, and declining to re-seed is always recoverable — the next boot retries.
 LOCK_TIMEOUT_SECONDS = 10.0
 
+# _reseed's answer when the store lock file was created while it ran unlocked; never returned to callers.
+_LOCK_APPEARED = "lock_appeared"
+
+
+def _store_lock_path(auth_path: str) -> str:
+    """The lock file ``hermes_cli.auth`` takes for *auth_path*.
+
+    A stdlib mirror of ``hermes_cli/auth_store_paths.py::store_lock_path`` (this module may not import
+    hermes_cli, see the module docstring); the two must agree or the writers do not exclude each other.
+    A symlinked ``auth.json`` locks beside its target, so every home sharing one store takes one lock;
+    beside the link only when no lock exists at the target and its directory is not writable."""
+    link_lock = os.path.splitext(auth_path)[0] + ".lock"
+    if not os.path.islink(auth_path):
+        return link_lock
+    shared = os.path.splitext(os.path.realpath(auth_path))[0] + ".lock"
+    if shared == link_lock or os.path.exists(shared) or os.access(os.path.dirname(shared), os.W_OK):
+        return shared
+    return link_lock
+
 
 @contextlib.contextmanager
-def _auth_store_lock(auth_path: str) -> Iterator[bool]:
-    """Hold the same cross-process lock ``hermes_cli.auth`` takes for an auth.json transaction.
+def _existing_lock_held(lock_path: str) -> Iterator[bool]:
+    """``fcntl.flock(LOCK_EX)`` on *lock_path*, the primitive ``hermes_cli/auth.py::_file_lock`` uses.
 
-    This module is stdlib-only by design (see the module docstring), so it re-implements the
-    primitive rather than importing it — but the lock FILE and the primitive have to stay
-    identical to ``hermes_cli/auth.py::_auth_store_lock`` (``auth_path.with_suffix(".lock")``
-    plus ``fcntl.flock(LOCK_EX)``) or the two writers do not exclude each other at all.
-
-    Yields True while the lock is held, False when it could not be taken. ``auth.json`` holds
-    refresh tokens that the running gateway rotates under this same lock, so a caller that
-    cannot take it declines to re-seed instead of racing that rotation.
-    """
+    Never creates the file: this script leaves no file behind in the home that was not there before.
+    Yields True while held, False when it could not be taken within ``LOCK_TIMEOUT_SECONDS`` (or at all),
+    so the caller declines instead of racing the gateway's token rotation."""
     if fcntl is None:  # pragma: no cover - non-POSIX
         yield False
         return
-    lock_path = os.path.splitext(auth_path)[0] + ".lock"
     try:
-        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        fd = os.open(lock_path, os.O_RDONLY)
     except OSError:
         yield False
         return
@@ -178,11 +193,14 @@ def _auth_store_lock(auth_path: str) -> Iterator[bool]:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
-            except OSError:
+            except BlockingIOError:
                 if time.monotonic() >= deadline:
                     yield False
                     return
                 time.sleep(0.05)
+            except OSError:  # flock unsupported here: no holder to wait for, and no exclusion to rely on
+                yield False
+                return
         try:
             yield True
         finally:
@@ -199,8 +217,8 @@ def reseed_if_terminal(auth_path: str, seed_raw: str) -> str:
       - "no_auth_file"     — auth.json absent (blank volume → let the normal
                              HERMES_AUTH_JSON_BOOTSTRAP path handle it)
       - "auth_unreadable"  — auth.json present but unparseable (leave as-is)
-      - "lock_unavailable" — another process holds the auth store lock (a token rotation);
-                             decline rather than clobber it, the next boot retries
+      - "lock_unavailable" — another process held the auth store lock past the timeout;
+                             decline rather than clobber its rotation, the next boot retries
       - "not_terminal"     — local entry is healthy and at least as new → no-op
       - "reseeded"         — terminal entry replaced from seed
       - "reseeded_newer"   — healthy-but-stale entry replaced by a newer seed
@@ -216,17 +234,25 @@ def reseed_if_terminal(auth_path: str, seed_raw: str) -> str:
         # Blank volume — this is the normal first-boot case, not a re-seed.
         return "no_auth_file"
 
-    # The read, the terminal/newer decision and the replace are ONE transaction: the gateway
-    # rotates refresh tokens through hermes_cli.auth under this same lock, and an unlocked
-    # read-modify-replace here reverts a rotation that landed after our read.
-    with _auth_store_lock(auth_path) as locked:
+    # The read, the terminal/newer decision and the replace are ONE transaction: the gateway rotates
+    # refresh tokens through hermes_cli.auth under the store lock, and an unlocked read-modify-replace
+    # here reverts a rotation that landed after our read. A store no Hermes process has locked yet has
+    # no lock file, and we do not create one; instead the replace is skipped if one appears meanwhile,
+    # and the transaction is redone under it. A writer creates the lock before it refreshes over the
+    # network, so a rotation cannot both start after that check and land before our replace.
+    lock_path = _store_lock_path(auth_path)
+    if not os.path.exists(lock_path):
+        result = _reseed(auth_path, seed_nous, lambda: os.path.exists(lock_path))
+        if result != _LOCK_APPEARED:
+            return result
+    with _existing_lock_held(lock_path) as locked:
         if not locked:
             return "lock_unavailable"
-        return _reseed_locked(auth_path, seed_nous)
+        return _reseed(auth_path, seed_nous, lambda: False)
 
 
-def _reseed_locked(auth_path: str, seed_nous: Any) -> str:
-    """The auth.json transaction itself; callers must hold ``_auth_store_lock``."""
+def _reseed(auth_path: str, seed_nous: Any, lock_appeared: Callable[[], bool]) -> str:
+    """The auth.json transaction itself; ``lock_appeared()`` is asked right before the replace."""
     try:
         with open(auth_path, "r", encoding="utf-8-sig") as fh:
             store = json.load(fh)
@@ -254,18 +280,24 @@ def _reseed_locked(auth_path: str, seed_nous: Any) -> str:
     # Surgical replacement: swap ONLY providers.nous, preserve everything else.
     providers["nous"] = seed_nous
 
+    # Written into a symlink's target, as utils.files.atomic_replace does: replacing the link itself
+    # would detach this home from the store it shares.
+    target = os.path.realpath(auth_path)
     # 0600 from creation: the seed holds a refresh token and must never sit at umask, even briefly.
     # (stdlib only by design — see module docstring — so this mirrors utils.atomic_json_write by hand.)
     # Randomly named: boot-hook PIDs inside a container repeat, so a PID-named temp left by a
     # SIGKILL'd run would collide with O_EXCL forever and main() would swallow the FileExistsError.
     fd, tmp_path = tempfile.mkstemp(
-        dir=os.path.dirname(auth_path) or ".", prefix=os.path.basename(auth_path) + ".rebootstrap.", suffix=".tmp")
+        dir=os.path.dirname(target) or ".", prefix=os.path.basename(target) + ".rebootstrap.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(store, fh)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp_path, auth_path)
+        if lock_appeared():
+            os.unlink(tmp_path)
+            return _LOCK_APPEARED
+        os.replace(tmp_path, target)
     except BaseException:
         try:
             os.unlink(tmp_path)

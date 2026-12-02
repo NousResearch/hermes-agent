@@ -48,7 +48,10 @@ const renderPanel = (gatewayState: string) =>
     />
   )
 
-const flushAsync = () => act(async () => { await vi.advanceTimersByTimeAsync(0) })
+const flushAsync = () =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(0)
+  })
 
 describe('GatewayMenuPanel reconnect action', () => {
   beforeEach(() => {
@@ -147,13 +150,17 @@ describe('GatewayMenuPanel log tail polling', () => {
     // Another app in front (or an occluded window macOS still calls visible).
     vi.mocked(document.hasFocus).mockReturnValue(false)
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(3_000 * 3) })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000 * 3)
+    })
     expect(getLogs).toHaveBeenCalledOnce()
 
     setDocumentHidden(true)
     vi.mocked(document.hasFocus).mockReturnValue(true)
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(3_000 * 3) })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000 * 3)
+    })
     expect(getLogs).toHaveBeenCalledOnce()
 
     // Back on screen: one catch-up read, without waiting out the interval.
@@ -162,7 +169,9 @@ describe('GatewayMenuPanel log tail polling', () => {
     await flushAsync()
     expect(getLogs).toHaveBeenCalledTimes(2)
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000)
+    })
     expect(getLogs).toHaveBeenCalledTimes(3)
   })
 
@@ -172,7 +181,9 @@ describe('GatewayMenuPanel log tail polling', () => {
     expect(getLogs).toHaveBeenCalledOnce()
 
     vi.mocked(document.hasFocus).mockReturnValue(false)
-    await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000)
+    })
     expect(getLogs).toHaveBeenCalledOnce()
 
     vi.mocked(document.hasFocus).mockReturnValue(true)
@@ -223,7 +234,10 @@ describe('GatewayMenuPanel status snapshot loading', () => {
       <GatewayMenuPanel
         {...props}
         gatewayState="open"
-        statusSnapshot={{ ...connectedSnapshot, gateway_platforms: { discord: { state: 'connected', updated_at: '' } } }}
+        statusSnapshot={{
+          ...connectedSnapshot,
+          gateway_platforms: { discord: { state: 'connected', updated_at: '' } }
+        }}
       />
     )
 

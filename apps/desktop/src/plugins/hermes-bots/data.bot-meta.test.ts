@@ -306,6 +306,7 @@ describe('server metadata reconciliation', () => {
 
   it('mirrors the server orb and a preserved custom photo into Redesign', () => {
     const photo = 'data:image/png;base64,legacy-custom-photo'
+
     const row = {
       name: 'writer',
       route: { connectionId: 'local', mode: 'local', profile: 'writer', targetProfile: 'writer' },
@@ -351,9 +352,7 @@ describe('server metadata reconciliation', () => {
       } as RosterRow
     ])
 
-    await vi.waitFor(() =>
-      expect(setPortalAgentAvatarMock).toHaveBeenCalledWith('alpha', { image: photo }, 'local')
-    )
+    await vi.waitFor(() => expect(setPortalAgentAvatarMock).toHaveBeenCalledWith('alpha', { image: photo }, 'local'))
   })
 
   it('drops the legacy scalar when authoritative groups say the membership is gone', () => {

@@ -196,6 +196,7 @@ it.each([
     if (!tiled) {
       $sessionTiles.set([])
     }
+
     saveTranscriptTail(id, messages, {
       connectionId: owner.connectionId,
       profile: owner.targetProfile ?? owner.profile

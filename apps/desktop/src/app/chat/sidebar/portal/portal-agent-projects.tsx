@@ -191,7 +191,10 @@ function PortalProjectMenu({
           {p.menuRename}
         </DropdownMenuItem>
         {project.backend ? (
-          <DropdownMenuItem disabled={activeProjectId === project.id} onSelect={() => void setActiveProject(project.id)}>
+          <DropdownMenuItem
+            disabled={activeProjectId === project.id}
+            onSelect={() => void setActiveProject(project.id)}
+          >
             <Codicon aria-hidden name="target" size="0.875rem" />
             {p.menuSetActive}
           </DropdownMenuItem>
@@ -257,6 +260,7 @@ function ProjectRowHeader({
 }: ProjectRowHeaderProps) {
   const iconName = project.icon || 'folder'
   const iconStyle = project.color ? { color: project.color } : undefined
+
   const labelSpan = (
     <span className="portal-project-name" onMouseEnter={event => checkTruncation(event.currentTarget)}>
       {project.name}
@@ -486,10 +490,12 @@ function PortalProjectRow({
     setDraft(project.name)
     setRenaming(true)
   }
+
   const cancelRename = () => {
     setDraft(project.name)
     setRenaming(false)
   }
+
   const dragHandlers = renaming ? {} : { onDragEnd, onDragLeave, onDragOver, onDragStart, onDrop }
   const rowTooltip = project.path ? `${project.name} — ${project.path}` : project.name
 

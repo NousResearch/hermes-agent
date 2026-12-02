@@ -106,12 +106,7 @@ export function RenameSplash({ reopened }: RenameSplashProps) {
         <div className="discovery-welcome">
           <div className="discovery-welcome-eyebrow-row">
             <p className="discovery-welcome-eyebrow">{themeCopy.theme.eyebrow}</p>
-            <Button
-              className="discovery-welcome-back"
-              onClick={() => setStep('overview')}
-              size="inline"
-              variant="text"
-            >
+            <Button className="discovery-welcome-back" onClick={() => setStep('overview')} size="inline" variant="text">
               <Codicon className="discovery-welcome-back-glyph" name="arrow-left" />
               {themeCopy.theme.back}
             </Button>

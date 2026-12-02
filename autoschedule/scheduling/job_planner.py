@@ -2,6 +2,7 @@
 
 import importlib.util
 import logging
+import re
 import sys
 import uuid
 from dataclasses import dataclass, field
@@ -598,8 +599,16 @@ class JobPlanner:
         # From description
         desc = task.description.lower()
         if "acceptance criteria" in desc:
-            # Try to extract
-            parts = task.description.split("acceptance criteria", 1)
+            # Split the ORIGINAL text case-insensitively: the guard above reads
+            # the lowercased description, so splitting the original on the exact
+            # lowercase spelling silently missed the normal "Acceptance
+            # criteria:" heading and every task fell through to the defaults.
+            parts = re.split(
+                r"acceptance criteria",
+                task.description,
+                maxsplit=1,
+                flags=re.IGNORECASE,
+            )
             if len(parts) > 1:
                 criteria_text = parts[1].strip()
                 for line in criteria_text.split("\n"):
@@ -650,19 +659,21 @@ class JobPlanner:
 
     def _determine_execution_mode(self, task: Task, steps: list[dict[str, Any]]) -> str:
         """Determine execution mode (sequential, parallel, hybrid)."""
-        # Check if steps can run in parallel
-        parallelizable = 0
+        # Hybrid means a frontend step AND a backend step — two halves of the
+        # stack that can run in parallel. Counting every matching step into one
+        # counter also fired for two frontend-only steps, so the halves are
+        # counted separately and BOTH are required.
+        frontend_steps = 0
+        backend_steps = 0
         for step in steps:
-            if step.get("type") in ("implement", "test") and "frontend" in str(
-                step.get("skills", [])
-            ):
-                parallelizable += 1
-            if step.get("type") in ("implement", "test") and "backend" in str(
-                step.get("skills", [])
-            ):
-                parallelizable += 1
+            if step.get("type") in ("implement", "test"):
+                skills = str(step.get("skills", []))
+                if "frontend" in skills:
+                    frontend_steps += 1
+                if "backend" in skills:
+                    backend_steps += 1
 
-        if parallelizable >= 2:
+        if frontend_steps >= 1 and backend_steps >= 1:
             return "hybrid"
         return "sequential"
 

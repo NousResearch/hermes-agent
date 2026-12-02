@@ -155,6 +155,14 @@ def test_parser_five_roles(
 # ── tier catalog parsing (the picker) ────────────────────────────────
 
 
+@pytest.mark.parametrize("fields, paid", [
+    ({}, None), ({"current": {}}, None), ({"current": None}, False), ({"current": {"tierId": "missing"}}, None),
+])
+def test_only_an_explicit_no_subscription_implies_free(fields, paid):
+    state = subscription_state_from_payload({"org": {"id": "org1"}, **fields})
+    assert state.paid_plan is paid
+
+
 def test_parser_maps_tiers_catalog():
     payload = {
         "tiers": [

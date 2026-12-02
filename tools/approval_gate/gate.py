@@ -360,12 +360,12 @@ def _evaluate(tool_name: str, args: dict, task_id: str, tool_call_id: str) -> Op
     description = f"Tool call: {tool_name}. Allowing it for this session (or always) covers {scope.grant}."
     title = t("approval.command_title") if tool_name == "terminal" else t("approval.tool_title", tool=tool_name)
     blocked = f"BLOCKED: {tool_name} was not approved ({scope.grant})."
+    subject = f"Tool '{tool_name}' requires approval ({scope.grant})"
     result = approval._run_approval_gate(
         pattern_key=pattern_key, description=description,
         display_target=scope.target if prior is not None else scope.shown(),
-        subject=f"Tool '{tool_name}' requires approval", advice="Find an alternative approach.",
-        autoapprove_log_prefix=f"tool call '{tool_name}'", fail_closed_when_no_human=True,
-        no_human_block_message=blocked, title=title,
+        subject=subject, autoapprove_log_prefix=f"tool call '{tool_name}'", fail_closed_when_no_human=True,
+        no_human_block_message=blocked, title=title, **_unattended_deny_messages(subject),
     )
     if not result.get("approved"):
         forget_plan(args)
@@ -379,6 +379,20 @@ def _evaluate(tool_name: str, args: dict, task_id: str, tool_call_id: str) -> Op
         **({"choice": choice} if choice else {}), "scope": scope.grant, **decision,
     })
     return None
+
+
+def _unattended_deny_messages(subject: str) -> dict[str, str]:
+    """This call is reserved for a person, so when nobody can answer, the block offers neither
+    another route nor the ``approvals.<ctx>_mode: approve`` switch the agent could flip itself; it
+    sends the agent to the user, as the plugin escalation does (#132507)."""
+    def deny(clause: str) -> str:
+        return (f"BLOCKED: {subject} but {clause}. This call needs a human decision, so the block stands. "
+                "Do not retry it by another route; ask the user how to proceed when they are available.")
+    return {
+        "single_query_deny_message": deny(approval._SINGLE_QUERY_CTX.clause),
+        "cron_deny_message": deny(approval._CRON_CTX.clause),
+        "unattended_deny_message": deny(approval._unattended_platform_clause()),
+    }
 
 
 def evaluate_tool_gate(tool_name: str, args: Any, task_id: str = "", tool_call_id: str = "") -> Optional[str]:

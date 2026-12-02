@@ -214,3 +214,37 @@ def test_a_plugin_approved_replay_is_not_asked_again(plugin, monkeypatch):
 
     assert len(human.cards) == 1 and first == replay == {"sent": True, "to": "#ops"}
     assert len(plugin["sent"]) == 1
+
+
+_UNATTENDED = {
+    "single_query": ({"HERMES_SINGLE_QUERY_SESSION": "1", "HERMES_INTERACTIVE": "1"}, "single-query"),
+    "cron": ({"HERMES_CRON_SESSION": "1"}, "cron"),
+    "unattended": ({"HERMES_SESSION_PLATFORM": "webhook", "HERMES_EXEC_ASK": "1"}, "unattended platform"),
+}
+
+
+@pytest.mark.parametrize("ctx", sorted(_UNATTENDED))
+def test_unattended_deny_sends_the_agent_to_the_user(plugin, monkeypatch, ctx):
+    """An approval tool reserves the call for a person; when nobody can answer, the block offers
+    neither another route nor an ``approvals.*: approve`` switch the agent could flip (#132507)."""
+    from approval import context as approval_context
+
+    for var in ("HERMES_SINGLE_QUERY_SESSION", "HERMES_INTERACTIVE", "HERMES_CRON_SESSION", "HERMES_GATEWAY_SESSION",
+                "HERMES_SESSION_PLATFORM", "HERMES_EXEC_ASK", "HERMES_YOLO_MODE"):
+        monkeypatch.delenv(var, raising=False)
+    env, clause = _UNATTENDED[ctx]
+    for var, value in env.items():
+        monkeypatch.setenv(var, value)
+    for getter in ("_get_single_query_approval_mode", "_get_cron_approval_mode", "_get_unattended_approval_mode"):
+        monkeypatch.setattr(approval_context, getter, lambda: "deny")
+    token = set_hermes_interactive_context(ctx == "single_query")
+    set_approval_callback(lambda *a, **k: pytest.fail("nobody can answer this prompt"))
+    try:
+        result = _call("fixture_send", {"to": "#ops", "text": "weekly report"}, f"call-{ctx}")
+    finally:
+        reset_hermes_interactive_context(token)
+
+    message = json.dumps(result)
+    assert plugin["sent"] == []
+    assert clause in message.lower() and "ask the user" in message
+    assert "alternative" not in message.lower() and "approvals." not in message and "config.yaml" not in message

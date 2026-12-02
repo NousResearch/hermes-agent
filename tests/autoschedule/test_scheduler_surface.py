@@ -14,6 +14,7 @@ import pytest
 import hermes_constants
 from autoschedule.config.schema import AutoScheduleConfig
 from autoschedule.models import (
+    AgentProfile,
     ExecutionPlan,
     JobStatus,
     ScheduledJob,
@@ -131,18 +132,23 @@ def test_cancel_terminal_job_is_refused(scheduler):
     assert scheduler.get_job_status(job.job_id)["status"] == "completed"
 
 
-def test_cancel_pending_job_marks_it_and_releases(scheduler):
+def test_cancel_running_job_marks_it_and_releases(scheduler):
     job = _job(scheduler)
+    agent = AgentProfile(agent_id="agent_1", name="agent_1")
+    scheduler.workload_manager.register_agent(agent)
+    assert scheduler.workload_manager.assign_job_to_agent(job, agent.agent_id)
     job.status = JobStatus.RUNNING
-    job.agent_id = "agent_1"
     scheduler.job_queue.update_job(job)
-    agent = scheduler.workload_manager.get_agent_status("agent_1")
+
+    agent_status = scheduler.workload_manager.get_agent_status("agent_1")
+    assert agent_status["current_jobs"] == 1
 
     assert scheduler.cancel_job(job.job_id) is True
 
     status = scheduler.get_job_status(job.job_id)
     assert status["status"] == JobStatus.CANCELLED.value
     assert status["completed_at"] is not None
+    assert scheduler.workload_manager.get_agent_status("agent_1")["current_jobs"] == 0
 
 
 # --- retry ----------------------------------------------------------------------

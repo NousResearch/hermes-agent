@@ -56,3 +56,35 @@ def test_dispatch_tick_reads_launch_profile_secrets_under_multiplex(monkeypatch,
         f"read back {seen.get('value')!r}"
     )
     assert ss.current_secret_scope() is None
+
+
+def test_tick_started_single_profile_survives_multiplex_activating_mid_dispatch(monkeypatch, tmp_path):
+    """A second profile switches the gateway to fail-closed while a tick that began single-profile
+    is still dispatching: the hook's read resolves the launch profile's key, never raises."""
+    (tmp_path / ".env").write_text("SOME_KEY=launch-profile-value\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(kwd, "_board_slugs", lambda _kb: ["default"])
+    kb.init_db()
+
+    manager = get_plugin_manager()
+    saved = {name: list(callbacks) for name, callbacks in manager._hooks.items()}
+    seen: dict[str, object] = {}
+
+    def _activate_then_read(**_kwargs):
+        ss.set_multiplex_active(True)  # the transition lands mid-tick
+        try:
+            seen["value"] = ss.get_secret("SOME_KEY")
+        except ss.UnscopedSecretError as exc:
+            seen["value"] = exc
+
+    manager._hooks.setdefault("on_kanban_dispatch_tick", []).append(_activate_then_read)
+    dispatcher = kwd._KanbanDispatcher(kb, _settings())
+    try:
+        asyncio.run(_to_thread_process_service(dispatcher.tick_once_for_board, "default"))
+    finally:
+        ss.set_multiplex_active(False)
+        manager._hooks = saved
+
+    assert seen.get("value") == "launch-profile-value", seen.get("value")
+    assert ss.current_secret_scope() is None

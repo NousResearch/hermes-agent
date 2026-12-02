@@ -1,15 +1,19 @@
 import { JsonRpcGatewayError } from '@hermes/shared/json-rpc-channel'
+import { TUI_SESSION_MODEL_FLAG } from '@hermes/shared/slash-input'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import SLASH_EXEC from '../../../apps/shared/src/slash-exec-verdicts.json'
 import { createSlashHandler } from '../app/createSlashHandler.js'
 import { getOverlayState, resetOverlayState } from '../app/overlayStore.js'
+import { findSlashCommand } from '../app/slash/registry.js'
+import { tuiOffersSlashCommand } from '../app/slashOffer.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 import type * as EnvModule from '../config/env.js'
-import { TUI_SESSION_MODEL_FLAG } from '../domain/slash.js'
 import { applyLocale, resetLocale, t } from '../i18n/runtime.js'
 import * as ClipboardModule from '../lib/clipboard.js'
 import * as Osc52Module from '../lib/osc52.js'
 import * as TerminalSetupModule from '../lib/terminalSetup.js'
+import { defineWidgetApp, removeWidgetApp } from '../sdk/registry.js'
 
 // DASHBOARD_TUI_MODE resolves once at module load from HERMES_TUI_DASHBOARD,
 // so toggling process.env in a test body can't move it. Mock just that one
@@ -68,7 +72,7 @@ describe('createSlashHandler', () => {
     patchUiState({ busy: true, sid: 'sid-abc' })
     const ctx = buildCtx()
 
-    expect(createSlashHandler(ctx)('/sessions')).toBe(true)
+    expect(createSlashHandler(ctx)('/resume')).toBe(true)
     expect(getOverlayState().sessions).toBe(true)
     expect(ctx.session.guardBusySessionSwitch).not.toHaveBeenCalled()
     expect(gatewayWork(ctx)).toEqual([])
@@ -81,13 +85,6 @@ describe('createSlashHandler', () => {
     expect(createSlashHandler(ctx)('/resume sid-old')).toBe(true)
     expect(ctx.session.guardBusySessionSwitch).toHaveBeenCalled()
     expect(ctx.session.resumeById).not.toHaveBeenCalled()
-  })
-
-  it('treats /session (singular) as an alias of the sessions overlay', () => {
-    const ctx = buildCtx()
-
-    expect(createSlashHandler(ctx)('/session')).toBe(true)
-    expect(getOverlayState().sessions).toBe(true)
   })
 
   it('opens the grid-test overlay locally', () => {
@@ -580,7 +577,7 @@ describe('createSlashHandler', () => {
 
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
-    createSlashHandler(ctx)('/reload-skills')
+    createSlashHandler(ctx)('/reload skills')
 
     expect(rpc).toHaveBeenCalledWith('skills.reload', {})
     await vi.waitFor(() => {
@@ -641,7 +638,7 @@ describe('createSlashHandler', () => {
     const ctx = buildCtx()
 
     expect(getUiState().detailsMode).toBe('collapsed')
-    expect(createSlashHandler(ctx)('/details toggle')).toBe(true)
+    expect(createSlashHandler(ctx)('/verbose details toggle')).toBe(true)
     expect(getUiState().detailsMode).toBe('expanded')
     expect(getUiState().detailsModeCommandOverride).toBe(true)
     expect(getUiState().sections).toEqual({
@@ -659,7 +656,7 @@ describe('createSlashHandler', () => {
   it('sets a per-section override and persists it under details_mode.<section>', () => {
     const ctx = buildCtx()
 
-    expect(createSlashHandler(ctx)('/details activity hidden')).toBe(true)
+    expect(createSlashHandler(ctx)('/verbose details activity hidden')).toBe(true)
     expect(getUiState().sections.activity).toBe('hidden')
     expect(ctx.gateway.rpc).toHaveBeenCalledWith('config.set', {
       key: 'details_mode.activity',
@@ -667,12 +664,12 @@ describe('createSlashHandler', () => {
     })
   })
 
-  it('clears a per-section override on /details <section> reset', () => {
+  it('clears a per-section override on /verbose details <section> reset', () => {
     const ctx = buildCtx()
-    createSlashHandler(ctx)('/details tools expanded')
+    createSlashHandler(ctx)('/verbose details tools expanded')
     expect(getUiState().sections.tools).toBe('expanded')
 
-    createSlashHandler(ctx)('/details tools reset')
+    createSlashHandler(ctx)('/verbose details tools reset')
     expect(getUiState().sections.tools).toBeUndefined()
     expect(ctx.gateway.rpc).toHaveBeenLastCalledWith('config.set', {
       key: 'details_mode.tools',
@@ -682,19 +679,19 @@ describe('createSlashHandler', () => {
 
   it('rejects unknown section modes', () => {
     const ctx = buildCtx()
-    createSlashHandler(ctx)('/details tools blink')
+    createSlashHandler(ctx)('/verbose details tools blink')
     expect(getUiState().sections.tools).toBeUndefined()
   })
 
   it.each([
     ['/browser status', 'browser.manage', { action: 'status', session_id: null }],
     ['/browser connect', 'browser.manage', { action: 'connect', session_id: null, url: 'http://127.0.0.1:9222' }],
-    ['/reload-mcp', 'reload.mcp', { session_id: null }],
+    ['/reload mcp', 'reload.mcp', { session_id: null }],
     ['/reload', 'reload.env', {}],
     ['/stop', 'process.stop', {}],
     ['/fast status', 'config.get', { key: 'fast', session_id: null }],
     ['/busy status', 'config.get', { key: 'busy' }],
-    ['/indicator', 'config.get', { key: 'indicator' }]
+    ['/statusbar indicator', 'config.get', { key: 'indicator' }]
   ])('routes %s through native RPC (no slash worker)', (command, method, params) => {
     const rpc = vi.fn(() => Promise.resolve({}))
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
@@ -749,11 +746,11 @@ describe('createSlashHandler', () => {
     expect(gatewayWork(ctx)).toEqual([])
   })
 
-  it('hot-swaps the live indicator when /indicator <style> succeeds', async () => {
+  it('hot-swaps the live indicator when /statusbar indicator <style> succeeds', async () => {
     const rpc = vi.fn(() => Promise.resolve({ value: 'emoji' }))
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
-    expect(createSlashHandler(ctx)('/indicator emoji')).toBe(true)
+    expect(createSlashHandler(ctx)('/statusbar indicator emoji')).toBe(true)
     expect(rpc).toHaveBeenCalledWith('config.set', { key: 'indicator', value: 'emoji' })
     await vi.waitFor(() => expect(getUiState().indicatorStyle).toBe('emoji'))
   })
@@ -762,7 +759,7 @@ describe('createSlashHandler', () => {
     const rpc = vi.fn(() => Promise.resolve({}))
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
-    expect(createSlashHandler(ctx)('/indicator sparkle')).toBe(true)
+    expect(createSlashHandler(ctx)('/statusbar indicator sparkle')).toBe(true)
     expect(rpc).not.toHaveBeenCalled()
   })
 
@@ -869,6 +866,126 @@ describe('createSlashHandler', () => {
       })
     })
     expect(ctx.transcript.sys).not.toHaveBeenCalledWith(expect.stringContaining('ambiguous command'))
+  })
+
+  it.each(['/platform', '/Snap', '/set_home'])('answers the retired %s with its notice and runs nothing', command => {
+    const rpc = vi.fn(() => Promise.resolve({}))
+
+    const ctx = buildCtx({
+      gateway: { ...buildGateway(), rpc },
+      local: {
+        catalog: {
+          canon: { '/backup': '/backup', '/platforms': '/platforms', '/sethome': '/sethome', '/snapshot-x': '/snapshot-x' },
+          retired: {
+            '/platform': '`/platform` is now `/platforms`.',
+            '/set-home': '`/set-home` is now `/sethome`.',
+            '/snap': '`/snap` is now `/backup snapshot`.'
+          }
+        }
+      }
+    })
+
+    expect(createSlashHandler(ctx)(`${command} arg`)).toBe(true)
+    expect(ctx.transcript.sys).toHaveBeenCalledTimes(1)
+    expect(ctx.transcript.sys).toHaveBeenCalledWith(expect.stringMatching(/is now `\/(platforms|backup snapshot|sethome)`/))
+    expect(gatewayWork(ctx)).toEqual([])
+    expect(rpc).not.toHaveBeenCalled()
+  })
+
+  it('retired folded names answer their notice and run nothing; the umbrella forms still run', async () => {
+    const rpc = vi.fn(() => Promise.resolve({ value: 'on' }))
+    const retired = { '/battery': '`/battery` is now `/statusbar battery`.' }
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc }, local: { catalog: { canon: {}, retired } } as any })
+    const slash = createSlashHandler(ctx)
+
+    // Ink's own /details /density answer locally, with or without a backend catalog.
+    for (const [command, notice] of [
+      ['/details expanded', '`/details` is now `/verbose details`.'],
+      ['/detail tools hidden', '`/detail` is now `/verbose details`.'],
+      ['/density on', '`/density` is now `/verbose density`.'],
+      ['/battery on', retired['/battery']]
+    ]) {
+      vi.mocked(ctx.transcript.sys).mockClear()
+      expect(slash(command!)).toBe(true)
+      expect(ctx.transcript.sys).toHaveBeenCalledTimes(1)
+      expect(ctx.transcript.sys).toHaveBeenCalledWith(notice)
+    }
+
+    expect(createSlashHandler(buildCtx())('/density')).toBe(true)
+    expect(rpc).not.toHaveBeenCalled()
+    expect(gatewayWork(ctx)).toEqual([])
+    expect(getUiState()).toMatchObject({ battery: false, compact: false, detailsMode: 'collapsed', sections: {} })
+
+    slash('/statusbar battery on')
+    slash('/verbose details expanded')
+    await vi.waitFor(() => expect(getUiState()).toMatchObject({ battery: true, detailsMode: 'expanded' }))
+    expect(rpc).toHaveBeenCalledWith('config.set', { key: 'battery', value: 'on' })
+    expect(rpc).toHaveBeenCalledWith('config.set', { key: 'details_mode', value: 'expanded' })
+  })
+
+  it.each(['/platform', '/snapshot'])('answers the retired %s before a user widget of the same name', command => {
+    const id = command.slice(1)
+    const init = vi.fn(() => ({}))
+    defineWidgetApp({ help: 'user widget', id, init, reduce: state => state, render: () => null })
+
+    try {
+      const ctx = buildCtx({
+        local: {
+          catalog: {
+            canon: { '/backup': '/backup', '/platforms': '/platforms' },
+            retired: {
+              '/platform': '`/platform` is now `/platforms`.',
+              '/snapshot': '`/snapshot` is now `/backup snapshot`.'
+            }
+          }
+        }
+      })
+
+      expect(createSlashHandler(ctx)(command)).toBe(true)
+      expect(ctx.transcript.sys).toHaveBeenCalledTimes(1)
+      expect(ctx.transcript.sys).toHaveBeenCalledWith(expect.stringMatching(/is now `\/(platforms|backup snapshot)`/))
+      expect(init).not.toHaveBeenCalled()
+      expect(gatewayWork(ctx)).toEqual([])
+    } finally {
+      removeWidgetApp(id)
+    }
+  })
+
+  it('treats _ and - as the same character in command names', () => {
+    const rpc = vi.fn(() => Promise.resolve({}))
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/replay_diff')).toBe(true)
+    expect(ctx.transcript.sys).toHaveBeenCalledWith(expect.stringContaining('/replay-diff <a> <b>'))
+    expect(gatewayWork(ctx)).toEqual([])
+  })
+
+  it('matches a catalog command spelled with _ when typed with -', async () => {
+    const ctx = buildCtx({ local: { catalog: { canon: { '/my_tool': '/my_tool', '/my-toolbox': '/my-toolbox' } } } })
+
+    expect(createSlashHandler(ctx)('/my-tool x')).toBe(true)
+    await vi.waitFor(() => {
+      expect(ctx.gateway.gw.request).toHaveBeenCalledWith('slash.exec', { command: 'my_tool x', session_id: null })
+    })
+    expect(ctx.transcript.sys).not.toHaveBeenCalledWith(expect.stringContaining('ambiguous command'))
+  })
+
+  it.each(['/foo_bar', '/foo-bar'])('runs %s as registered when both separator spellings are', async typed => {
+    const ctx = buildCtx({ local: { catalog: { canon: { '/foo-bar': '/foo-bar', '/foo_bar': '/foo_bar' } } } })
+
+    expect(createSlashHandler(ctx)(`${typed} x`)).toBe(true)
+    await vi.waitFor(() => {
+      expect(gatewayWork(ctx)).toEqual([['slash.exec', { command: `${typed.slice(1)} x`, session_id: null }]])
+    })
+  })
+
+  it('runs a case-different spelling as the quick command it folds to exactly, not its separator sibling', async () => {
+    const ctx = buildCtx({ local: { catalog: { canon: { '/report-now': '/report-now', '/report_now': '/report_now' } } } })
+
+    expect(createSlashHandler(ctx)('/Report_Now x')).toBe(true)
+    await vi.waitFor(() => {
+      expect(gatewayWork(ctx)).toEqual([['slash.exec', { command: 'report_now x', session_id: null }]])
+    })
   })
 
   it('keeps ambiguous prefix handling when there is no exact catalog match', () => {
@@ -1122,6 +1239,47 @@ describe('createSlashHandler', () => {
     })
   })
 
+  it.each(['md notes.md redact', 'json --redact', 'json out.json', 'html'])(
+    '/save %s on a gateway without session.export refuses instead of writing raw JSON on its host',
+    arg => {
+      patchUiState({ sid: 'sid-abc' })
+
+      const rpc = vi.fn(() => Promise.resolve({ file: '/gateway/host/hermes_conversation.json' }))
+
+      const ctx = buildCtx({
+        gateway: { ...buildGateway(), rpc },
+        local: { ...buildLocal(), getHistoryItems: vi.fn(() => [{ role: 'user', text: 'hello' }]) }
+      })
+
+      createSlashHandler(ctx)(`/save ${arg}`)
+
+      expect(rpc).not.toHaveBeenCalled()
+      expect(ctx.transcript.sys).toHaveBeenCalledWith(expect.stringContaining('not saved'))
+    }
+  )
+
+  it.each(['', 'JSON', 'snapshot'])(
+    '/save %s on a gateway without session.export still saves raw JSON on its host and says so',
+    async arg => {
+      patchUiState({ sid: 'sid-abc' })
+
+      const file = '/gateway/host/hermes_conversation.json'
+      const rpc = vi.fn(() => Promise.resolve({ file }))
+
+      const ctx = buildCtx({
+        gateway: { ...buildGateway(), rpc },
+        local: { ...buildLocal(), getHistoryItems: vi.fn(() => [{ role: 'user', text: 'hello' }]) }
+      })
+
+      createSlashHandler(ctx)(`/save ${arg}`.trim())
+
+      expect(rpc).toHaveBeenCalledWith('session.save', { session_id: 'sid-abc' })
+      await vi.waitFor(() => {
+        expect(ctx.transcript.sys).toHaveBeenCalledWith(t('slashCmd.core.save.savedOnHost', file))
+      })
+    }
+  )
+
   it('/save reports empty state without calling the RPC or slash worker', () => {
     const rpc = vi.fn(() => Promise.resolve({}))
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
@@ -1224,6 +1382,127 @@ describe('createSlashHandler', () => {
     await vi.waitFor(() => {
       expect(ctx.transcript.sys).toHaveBeenCalledWith(expect.stringContaining('demo title'))
     })
+  })
+
+  // The owner's truth for every registry name and alias (scripts/dump_slash_exec_verdicts.py): a
+  // command Ink offers and forwards to slash.exec must be one the owner runs; one it offers because
+  // Ink handles it must not forward the bare form anyway (bare /pet did, and was refused).
+  it('runs every registry command it offers on the shared gateway', async () => {
+    const catalog = {
+      canon: {},
+      categories: [],
+      commands: Object.fromEntries(Object.entries(SLASH_EXEC).map(([name, runs]) => [name, { slash_exec: runs }])),
+      pairs: [],
+      skillCount: 0,
+      sub: {}
+    }
+
+    const refused: string[] = []
+
+    for (const [command, ownerRuns] of Object.entries(SLASH_EXEC)) {
+      if (ownerRuns || !tuiOffersSlashCommand(command, catalog, findSlashCommand)) {
+        continue
+      }
+
+      resetUiState()
+      patchUiState({ sid: 'sid-offer' })
+
+      const gw = { ...buildGateway().gw, isCanonical: true }
+      const ctx = buildCtx({ gateway: { ...buildGateway(), gw }, local: { ...buildLocal(), catalog } })
+
+      // The mock context lacks a few UI-only hooks (`/image` attaches through the composer): such a
+      // handler stops in the client and forwards nothing, which is what this checks.
+      try {
+        createSlashHandler(ctx)(command)
+      } catch {
+        continue
+      }
+
+      await new Promise(resolve => setTimeout(resolve, 0))
+
+      const forwarded = gatewayWork(ctx).some(
+        ([method, params]) =>
+          (method === 'slash.exec' || method === 'command.dispatch') &&
+          `/${String((params as { command?: string; name?: string }).command ?? (params as { name?: string }).name ?? '')}`
+            .split(/\s+/)[0] === command
+      )
+
+      if (forwarded) {
+        refused.push(command)
+      }
+    }
+
+    expect(refused).toEqual([])
+  })
+
+  // A registry name the catalog leaves out of its palette (messaging-only `/platform`, `/pause`) is a
+  // real command: the owner gets it as typed (it runs it or says where it runs), never a
+  // prefix-expansion into a different command (`/platform list` ran `/platforms list`).
+  it('sends an exact registry name as typed instead of prefix-expanding it', () => {
+    patchUiState({ sid: 'sid-exact' })
+
+    const ctx = buildCtx({
+      local: {
+        ...buildLocal(),
+        catalog: {
+          canon: { '/approvals': '/approvals', '/platforms': '/platforms' },
+          categories: [],
+          commands: {
+            '/approve': { slash_exec: true },
+            '/pause': { slash_exec: false },
+            '/platform': { slash_exec: false },
+            '/platforms': {}
+          },
+          pairs: [],
+          skillCount: 0,
+          sub: {}
+        }
+      }
+    })
+
+    const handler = createSlashHandler(ctx)
+    handler('/approve session')
+    handler('/pause')
+    handler('/platform list')
+
+    const sent = gatewayWork(ctx).map(([, params]) => (params as { command?: string }).command)
+    expect(sent).toEqual(['approve session', 'pause', 'platform list'])
+  })
+
+  it('lists only the commands this TUI runs in /help on the shared gateway', () => {
+    const catalog = {
+      canon: {},
+      categories: [
+        {
+          name: 'Session',
+          pairs: [
+            ['/handoff', 'Hand off this session'],
+            ['/status', 'Show session info'],
+            ['/clear', 'Clear screen'],
+            ['/my-skill', 'A skill']
+          ] as [string, string][]
+        }
+      ],
+      commands: { '/clear': { slash_exec: false }, '/handoff': { slash_exec: false }, '/status': { slash_exec: true } },
+      pairs: [],
+      skillCount: 0,
+      sub: {}
+    }
+
+    const ctx = buildCtx({
+      gateway: { ...buildGateway(), gw: { ...buildGateway().gw, isCanonical: true } },
+      local: { ...buildLocal(), catalog }
+    })
+
+    createSlashHandler(ctx)('/help')
+
+    const sections = vi.mocked(ctx.transcript.panel).mock.calls[0]![1] as {
+      rows?: [string, string][]
+      title?: string
+    }[]
+
+    // /clear is Ink's own; /handoff is the classic CLI's and the owner refuses it.
+    expect(sections.find(s => s.title === 'Session')?.rows?.map(([c]) => c)).toEqual(['/status', '/clear', '/my-skill'])
   })
 })
 

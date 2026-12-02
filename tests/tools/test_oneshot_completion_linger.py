@@ -7,8 +7,7 @@ exits.  The reply child writes to a stdout pipe owned by the dying parent and
 is destroyed a few seconds later — the handoff reply is silently lost.
 
 Fix under test: ``ProcessRegistry.wait_for_pending_completions`` gives the
-one-shot exit paths (``cli._finalize_single_query`` and
-``hermes_cli.oneshot``) a bounded linger over every tracked
+one-shot exit path (``cli._finalize_single_query``) a bounded linger over every tracked
 ``notify_on_complete`` process, so the delivery lands before the parent dies.
 
 Covers:
@@ -30,7 +29,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.process_registry import ProcessRegistry, ProcessSession
+from terminal_backends.process_registry import ProcessRegistry, ProcessSession
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -192,7 +191,7 @@ def test_wait_uses_reconcile_for_orphaned_pipe_exits(registry, monkeypatch):
 # ── config plumbing ──────────────────────────────────────────────────────────
 
 def test_config_reader_falls_back_when_config_unreadable(monkeypatch):
-    import tools.process_registry as pr_mod
+    import terminal_backends.process_registry as pr_mod
 
     def _boom():
         raise RuntimeError("config unreadable")
@@ -237,7 +236,7 @@ def test_finalize_single_query_settles_session_then_releases_then_lingers(monkey
     import cli as cli_mod
 
     order = []
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     monkeypatch.setattr(
         process_registry,
@@ -270,7 +269,7 @@ def test_finalize_single_query_survives_wait_failure(monkeypatch):
     import cli as cli_mod
 
     order = []
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     def _boom(*a, **k):
         raise RuntimeError("wait exploded")
@@ -300,7 +299,7 @@ _E2E_PARENT = textwrap.dedent(
     """
     import sys, time
     sys.path.insert(0, {repo!r})
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     marker = {marker!r}
     linger = {linger!r}

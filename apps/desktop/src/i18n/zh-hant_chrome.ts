@@ -87,7 +87,8 @@ export const zhHantChrome = {
       capabilities: '技能與工具',
       messaging: '訊息平台',
       artifacts: '成品',
-      cron: '排程工作'
+      cron: '排程工作',
+      inbox: '收件匣'
     },
     searchAria: '搜尋工作階段',
     searchPlaceholder: '搜尋工作階段…',
@@ -326,6 +327,8 @@ export const zhHantChrome = {
       messagingPlatforms: '訊息平台'
     },
     approvalMode: {
+      perProfile: '依設定檔',
+      perProfileDescription: '核准模式依設定檔分別設定。開啟對應的機器人或設定檔以變更其模式。',
       title: '核准模式',
       ariaLabel: mode => `核准模式：${mode}`,
       manual: '手動',
@@ -356,6 +359,12 @@ export const zhHantChrome = {
       closeCommandCenter: '關閉命令中心',
       openCommandCenter: '開啟命令中心',
       showTerminal: '顯示終端機',
+      promptCacheLive: '快取有效',
+      promptCacheCold: '快取失效',
+      promptCacheLiveTitle: until =>
+        `提示快取有效至 ${until} — 下一則訊息會重用它，更便宜也更快開始`,
+      promptCacheColdTitle: '提示快取已失效 — 下一則訊息會以全價重新處理完整提示',
+      togglePromptCache: '提示快取',
       hideTerminal: '隱藏終端機',
       gateway: '閘道',
       backend: '後端',
@@ -401,6 +410,15 @@ export const zhHantChrome = {
           subagent_definitions: '子代理定義',
           system_prompt: '系統提示詞',
           tool_definitions: '工具定義'
+        },
+        compact: {
+          action: '壓縮對話',
+          busyHint: '請先完成或停止目前的回覆',
+          confirm: '壓縮',
+          hint: '摘要較早的上下文以騰出空間，繼續目前的對話。',
+          question: '將此對話壓縮為摘要？',
+          questionNamed: title => `將「${title}」壓縮為摘要？`,
+          working: '正在壓縮…'
         },
         empty: '尚無上下文資料',
         loading: '正在載入明細…',

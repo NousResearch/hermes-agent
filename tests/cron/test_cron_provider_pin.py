@@ -17,6 +17,8 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+from tests.fixtures.storage_seed import seed_session
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 # Ensure project root is importable.
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
@@ -26,21 +28,20 @@ def _run_owned_job(job, tmp_path):
     """Exercise the production owner bridge with an isolated canonical store."""
     from gateway.session_contract import SessionRef
     from gateway.session_cron import current_execution, execute
-    from hermes_state_registry import acquire, release
 
     ref = SessionRef("test-profile", "cron-owner-session")
     admission_id = "cron-owner-admission"
     request_id = "cron-owner-request"
-    db = acquire(tmp_path / "state.db")
-    db.create_session(ref.session_id, source="cron")
+    store = storage_handle(tmp_path)
+    seed_session(store, ref.session_id, "cron")
     authority = SimpleNamespace(
-        db=db,
+        persistence=store,
         sessions={ref.session_id: SimpleNamespace(source=SimpleNamespace(user_id="cron-owner"))},
         pending_results={},
     )
     row = {
         "admission_id": admission_id, "request_id": request_id,
-        "principal_id": "cron-owner", "payload": {"text": ""},
+        "principal_id": "cron-owner", "owner_epoch": 1, "generation": 1, "payload": {"text": ""},
     }
     policy = SimpleNamespace(request_json=json.dumps({
         "cron_job": job, "extra_prompt": None, "request_id": request_id,
@@ -60,10 +61,7 @@ def _run_owned_job(job, tmp_path):
         assert authority._cron_cancellations == {}
         return tuple(authority.pending_results[admission_id]["result"]["cron_result"])
 
-    try:
-        return asyncio.run(run())
-    finally:
-        release(db)
+    return asyncio.run(run())
 
 
 def _base_job(**overrides):
@@ -187,7 +185,7 @@ class TestPinnedLocksTheMainModel:
     def test_pinned_true_locks_then_pinned_false_releases(self, monkeypatch, tmp_path):
         jobs, _ = self._store(monkeypatch, tmp_path)
 
-        from tools.cronjob_job_args import _format_job
+        from cron.job_args import _format_job
 
         unpinned = jobs.create_job(prompt="do a thing", schedule="every 1 hour")
         assert (unpinned["model"], unpinned["provider"]) == (None, None)
@@ -230,3 +228,57 @@ class TestRuntimeResolutionTargetModel:
         assert success is True, error
         assert resolve_kwargs["target_model"] == "my-pinned-model"
         assert resolve_kwargs["requested"] == "openrouter"
+
+
+class TestPinnedCustomRouteReplays:
+    """A pin taken on a route that resolves to the bare ``custom`` class must replay that route
+    at fire time (#109765, #158383): the real job store and resolver, under the test HERMES_HOME."""
+
+    URL = "http://127.0.0.1:18434/v1"
+
+    @staticmethod
+    def _pin_and_resolve(monkeypatch, cfg):
+        import os
+        from cron import jobs
+        from cron.scheduler import _load_cron_job_config, _resolve_job_runtime
+
+        for name in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "HERMES_INFERENCE_PROVIDER"):
+            monkeypatch.delenv(name, raising=False)
+        (Path(os.environ["HERMES_HOME"]) / "config.yaml").write_text(json.dumps(cfg))
+        job = jobs.create_job(prompt="ping", schedule="every 1 hour", pinned=True)
+        saved = next(j for j in jobs.load_jobs() if j["id"] == job["id"])
+        runtime, _model = _resolve_job_runtime(saved, saved["id"], _load_cron_job_config(saved, saved["id"], ""))
+        return saved["provider"], runtime
+
+    def test_named_custom_entry_pin_replays_its_endpoint_and_key(self, monkeypatch):
+        """Two entries share one URL with different keys: the pin keeps the selected one."""
+        provider, runtime = self._pin_and_resolve(monkeypatch, {
+            "model": {"default": "local-model", "provider": "custom:omniroute"},
+            "custom_providers": [{"name": "other", "base_url": self.URL, "api_key": "other-key"},
+                                 {"name": "omniroute", "base_url": self.URL, "api_key": "entry-key"}],
+        })
+        assert provider == "custom:omniroute"
+        assert (runtime["base_url"], runtime["api_key"]) == (self.URL, "entry-key")
+
+    def test_llamacpp_runtime_pin_replays_the_runtime_key(self, monkeypatch):
+        """A llama-server Hermes did not start (no managed state): no entry names the endpoint,
+        so only the requested ``llamacpp`` name replays the runtime's key, not the config route's."""
+        monkeypatch.setattr("hermes_cli.local_runtime.endpoint.resolve_llamacpp_endpoint",
+                            lambda **_kw: {"base_url": self.URL, "api_key": "runtime-key"})
+        provider, runtime = self._pin_and_resolve(monkeypatch, {
+            "model": {"default": "local-model", "provider": "llamacpp", "base_url": self.URL},
+        })
+        assert provider == "llamacpp"
+        assert (runtime["base_url"], runtime["api_key"]) == (self.URL, "runtime-key")
+
+    def test_llamacpp_runtime_pin_ignores_a_named_entry_on_the_same_url(self, monkeypatch):
+        """The live route is llamacpp; a ``custom_providers`` entry that happens to share the URL
+        is a different credential recipient, so the pin must not become ``custom:<entry>``."""
+        monkeypatch.setattr("hermes_cli.local_runtime.endpoint.resolve_llamacpp_endpoint",
+                            lambda **_kw: {"base_url": self.URL, "api_key": "runtime-key"})
+        provider, runtime = self._pin_and_resolve(monkeypatch, {
+            "model": {"default": "local-model", "provider": "llamacpp", "base_url": self.URL},
+            "custom_providers": [{"name": "other", "base_url": self.URL, "api_key": "other-key"}],
+        })
+        assert provider == "llamacpp"
+        assert (runtime["base_url"], runtime["api_key"]) == (self.URL, "runtime-key")

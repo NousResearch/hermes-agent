@@ -251,14 +251,12 @@ kimi:model-name
 
 ### `agent/auxiliary_client.py`
 
-如果这是一个直接 API key provider，在 `_API_KEY_PROVIDER_AUX_MODELS` 中添加一个廉价/快速的默认辅助模型。
+如果这是一个直接 API key provider，在该 provider 的 `ProviderProfile` 上把 `default_aux_model` 设为一个廉价/快速的模型（见 [Model Provider 插件指南](./model-provider-plugin.md)）。不要再往旧的 `_API_KEY_PROVIDER_AUX_MODELS_FALLBACK` 表里添加新 provider。
 
 辅助任务包括：
 
 - 视觉摘要
-- 网页提取摘要
 - 上下文压缩摘要
-- 会话搜索摘要
 - 记忆刷新
 
 如果 provider 没有合理的辅助默认值，辅助任务可能会严重回退，或意外使用昂贵的主模型。
@@ -449,7 +447,7 @@ provider 路由等字段只属于支持它们的 provider。
 - `_model_flow_`
 - `select_provider_and_model`
 - `api_mode`
-- `_API_KEY_PROVIDER_AUX_MODELS`
+- `default_aux_model`
 - `self.client.`
 
 ## 相关文档

@@ -1345,8 +1345,15 @@ def relaunch_after_restore() -> None:
     sys.stdout.flush()
     sys.stderr.flush()
     if sys.platform == "win32":
-        # os.execv on Windows spawns and exits, detaching the console's wait on us.
-        sys.exit(subprocess.call(argv))  # windows-footgun: ok — interactive child keeps our console
+        # os.execv on Windows spawns and exits, detaching the console's wait on us. The child must
+        # keep the launcher's job like the bootstrap relaunch does (see call_relaunched): imported from
+        # update_lock, which the recovery closure carries (RECOVERY_CLOSURE). A closure from a tree that
+        # predates the helper has none, and then a plain call is all that tree ever did.
+        try:
+            from hermes_cli.update_lock import call_relaunched
+        except ImportError:
+            sys.exit(subprocess.call(argv))  # windows-footgun: ok — interactive child keeps our console
+        sys.exit(call_relaunched(argv))
     os.execv(sys.executable, argv)
 
 
@@ -1399,8 +1406,14 @@ def recover_if_needed(project_root: Path | None = None, argv: list[str] | None =
     args = command_argv(sys.argv[1:] if argv is None else argv)
     if not explicit and args[:1] == ["pm"]:
         return False  # PM's command boundary owns the explicit repair.
-    from pm.environments import install_state_dir
+    from pm.environments import install_state_dir, named_install_state_dir, refuse_dependency_change
 
+    if named_install_state_dir() is not None:
+        # The install's markers are for a process of the install. This one could only build into the
+        # folder its launcher named, then clear or count against a marker it did not act on.
+        if explicit:
+            refuse_dependency_change()
+        return False
     missing_marker = install_state_dir(root) / ".repair-incomplete"
     marker_paths = (root / ".update-incomplete", root / ".lazy-refresh-incomplete", missing_marker)
     markers = [path for path in marker_paths if path.is_file()]

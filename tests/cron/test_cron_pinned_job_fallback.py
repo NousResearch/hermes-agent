@@ -23,6 +23,7 @@ import pytest
 from cron import scheduler
 from cron.scheduler import _CronJobConfig, _resolve_job_runtime
 from hermes_cli.auth import AuthError
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
 def _run_owned_job(job, tmp_path):
@@ -31,18 +32,18 @@ def _run_owned_job(job, tmp_path):
     error)`` tuple."""
     from gateway.session_contract import SessionRef
     from gateway.session_cron import current_execution, execute
-    from hermes_state_registry import acquire, release
+    from tests.fixtures.storage_seed import seed_session
 
     ref = SessionRef("test-profile", "cron-owner-session")
     admission_id = "cron-owner-admission"
-    db = acquire(tmp_path / "state.db")
-    db.create_session(ref.session_id, source="cron")
+    persistence = storage_handle(tmp_path)
+    seed_session(persistence, ref.session_id, "cron")
     authority = SimpleNamespace(
-        db=db, pending_results={},
+        persistence=persistence, pending_results={},
         sessions={ref.session_id: SimpleNamespace(source=SimpleNamespace(user_id="cron-owner"))},
     )
     row = {"admission_id": admission_id, "request_id": "cron-owner-request",
-           "principal_id": "cron-owner", "payload": {"text": ""}}
+           "principal_id": "cron-owner", "owner_epoch": 1, "generation": 1, "payload": {"text": ""}}
     policy = SimpleNamespace(request_json=json.dumps(
         {"cron_job": job, "extra_prompt": None, "request_id": "cron-owner-request"}))
 
@@ -58,10 +59,7 @@ def _run_owned_job(job, tmp_path):
         assert current_execution() is previous
         return tuple(authority.pending_results[admission_id]["result"]["cron_result"])
 
-    try:
-        return asyncio.run(run())
-    finally:
-        release(db)
+    return asyncio.run(run())
 
 _CONFIG = (
     "model:\n"
@@ -99,7 +97,7 @@ def _run(tmp_path, job, *, primary_error=None):
          patch("hermes_cli.env_loader.load_hermes_dotenv"), \
          patch("hermes_cli.env_loader.reset_secret_source_cache"), \
          patch("hermes_cli.runtime_provider.resolve_runtime_provider", side_effect=resolve), \
-         patch("tools.mcp_tool_discovery.discover_mcp_tools", return_value=[]), \
+         patch("tools.mcp.discovery.discover_mcp_tools", return_value=[]), \
          patch("run_agent.AIAgent") as agent_cls:
         agent_cls.return_value.run_conversation.return_value = {"final_response": "ok"}
         success, _output, _final, error = _run_owned_job(dict(job), tmp_path)

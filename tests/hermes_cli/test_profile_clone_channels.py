@@ -7,6 +7,7 @@ while provider/tool keys and general config survive; ``--clone-channels`` restor
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -147,6 +148,76 @@ def test_strip_env_file_keeps_comments_and_unknown_keys_verbatim(tmp_path):
 # --- post-merge review of #109502 (gaoanze888): clone safety + ownership-based inventory ---------
 
 
+_LINKED_KEEPERS = {".env": "OPENAI_API_KEY=sk-model-key", "config.yaml": "gpt-5", "SOUL.md": "Be helpful."}
+
+
+@pytest.mark.require_symlinks
+@pytest.mark.parametrize("name", sorted(_LINKED_KEEPERS))
+@pytest.mark.parametrize("layout", ["default-outside", "named-outside", "named-linked-dir", "default-skipped-dir",
+                                    "default-absolute"])
+def test_clone_all_copies_a_linked_root_file_as_the_source_resolves_it(home, tmp_path, layout, name):
+    """GNU Stow links ``config.yaml -> ../dotfiles/hermes/config.yaml``, relative to the source profile's
+    directory (#142943). Resolved from the staged copy, which sits elsewhere, it named another path and the
+    clone silently ran on defaults; so did a link into a folder the clone skips, or one in a named profile
+    whose own folder is a link (``..`` is physical). Named sources otherwise worked only by staging depth."""
+    src = home / "profiles" / "src" if layout.startswith("named") else home
+    real = tmp_path / "elsewhere" / "src" if layout == "named-linked-dir" else src
+    real.mkdir(parents=True, exist_ok=True)
+    if real != src:
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.symlink_to(real)  # profiles kept on another disk
+    target = (home / "bin" if layout == "default-skipped-dir" else tmp_path / "dotfiles" / "hermes") / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes((home / name).read_bytes())
+    (real / name).unlink(missing_ok=True)
+    (real / name).symlink_to(target if layout == "default-absolute" else os.path.relpath(target, real))
+    original = target.read_bytes()
+
+    profile_dir = create_profile("full", clone_from="src" if layout.startswith("named") else "default",
+                                 clone_all=True, no_alias=True)
+
+    cloned = profile_dir / name
+    assert cloned.is_file() and not cloned.is_symlink()
+    assert _LINKED_KEEPERS[name] in cloned.read_text(encoding="utf-8")
+    assert (real / name).is_symlink() and target.read_bytes() == original  # never written through
+
+
+@pytest.mark.require_symlinks
+def test_clone_all_drops_a_root_file_link_that_dangles_in_the_source(home, tmp_path):
+    """A source link to a missing file is still dropped and the clone seeded like a fresh profile; the
+    seeding never writes through the link (that would create the missing target)."""
+    from hermes_cli.profiles import _PLACEHOLDER_ENV
+    missing = tmp_path / "dotfiles" / "hermes" / ".env"
+    missing.parent.mkdir(parents=True)
+    (home / ".env").unlink()
+    (home / ".env").symlink_to(os.path.relpath(missing, home))
+
+    profile_dir = create_profile("full", clone_all=True, no_alias=True)
+
+    assert not (profile_dir / ".env").is_symlink() and not missing.exists()
+    assert (profile_dir / ".env").read_text(encoding="utf-8") == _PLACEHOLDER_ENV
+
+
+@pytest.mark.require_symlinks
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("linked", [False, True], ids=["regular", "stow-linked"])
+def test_clone_all_env_is_private_when_source_mode_is_loose(home, tmp_path, linked):
+    """--clone-all copies .env owner-only even if the source (or its Stow link target) is 0644."""
+    target = tmp_path / "dotfiles" / "hermes" / ".env" if linked else home / ".env"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("OPENAI_API_KEY=sk-model-key\n", encoding="utf-8")
+    target.chmod(0o644)
+    if linked:
+        (home / ".env").unlink()
+        (home / ".env").symlink_to(os.path.relpath(target, home))
+
+    cloned = create_profile("full", clone_all=True, no_alias=True) / ".env"
+
+    assert cloned.read_text(encoding="utf-8") == target.read_text(encoding="utf-8")
+    assert cloned.stat().st_mode & 0o777 == 0o600
+    assert target.stat().st_mode & 0o777 == 0o644
+
+
 def test_clone_all_never_writes_through_a_symlinked_source_env(home, tmp_path):
     """A source whose ``.env`` is a symlink (shared secrets file) must keep its bot token: the clone
     materializes the link before stripping instead of editing the target through it."""
@@ -281,3 +352,93 @@ def test_clone_all_drops_directory_shaped_channel_state(home):
     (home / "google_chat_user_tokens" / "u@x.json").write_text("{}", encoding="utf-8")
     profile_dir = create_profile("full", clone_all=True, no_alias=True)
     assert not (profile_dir / "google_chat_user_tokens").exists()
+
+
+# --- #144711: a credential every profile may share (push relay install key) is not a bot collision ---
+
+def _push_plugin(home: Path, exclusive) -> None:
+    plugin = home / "plugins" / "pushlane"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text("name: pushlane\nkind: platform\nversion: 1.0.0\n", encoding="utf-8")
+    declared = "" if exclusive is None else f", credential_exclusive={exclusive}"
+    (plugin / "__init__.py").write_text(
+        "def register(ctx):\n"
+        "    ctx.register_platform(name='pushlane', label='Push', adapter_factory=lambda cfg: None,\n"
+        f"                          check_fn=lambda: True, required_env=['PUSHLANE_INSTALL_KEY']{declared})\n",
+        encoding="utf-8")
+
+
+@pytest.mark.parametrize(("exclusive", "warns"), [(False, False), (None, True)])
+def test_profile_list_and_clone_refuse_only_a_credential_the_platform_declares_single_owner(
+        home, monkeypatch, exclusive, warns):
+    """``hermes profile list`` and the live-multiplexer ``--clone-channels`` refusal name a shared
+    credential only for a platform whose credential has one owner; a platform declaring
+    ``credential_exclusive=False`` (one adapter per profile, nothing parked) is not named, and an
+    undeclared platform still is."""
+    from gateway.platform_registry import platform_registry
+    from hermes_cli import gateway_multiplex_served as served_mod
+    from hermes_cli.profile_channels import clone_channels_refusal
+    from hermes_cli.profiles import get_profile_dir
+    _push_plugin(home, exclusive)
+    env_text = "PUSHLANE_INSTALL_KEY=same-install-key\n"
+    (home / ".env").write_text(env_text, encoding="utf-8")
+    (home / "config.yaml").write_text(
+        yaml.safe_dump({"model": {"default": "gpt-5", "provider": "openai"}, "plugins": {"enabled": ["pushlane"]}}),
+        encoding="utf-8")
+    profile_dir = get_profile_dir("prenco")
+    profile_dir.mkdir(parents=True)
+    (profile_dir / ".env").write_text(env_text, encoding="utf-8")
+
+    monkeypatch.setattr(served_mod, "recorded_served_profiles", lambda root=None: ["default", "prenco"])
+
+    shared = shared_channel_credentials(profile_dir, home)
+    refusal = clone_channels_refusal(home, "default")
+
+    assert platform_registry.is_registered("pushlane")  # the plugin loaded: the verdict is not a refusal
+    assert shared == (["pushlane"] if warns else [])
+    assert (refusal is not None) is warns
+
+
+@pytest.mark.parametrize("exclusive", [False, True])
+def test_multiplexer_and_migrate_preflight_follow_the_same_exclusivity_declaration(home, exclusive):
+    """The gateway's credential claim on an adapter the registry built (what parks a second profile's
+    adapter) and the migrate / doctor / gateway-status duplicate finding both follow
+    ``credential_exclusive``, so the profile-list warning ("the gateway parks the duplicate and migrate
+    refuses") stays true for every platform it names."""
+    from gateway.config import GatewayConfig, Platform, PlatformConfig
+    from gateway.platform_registry import PlatformEntry, platform_registry
+    from gateway.run import GatewayRunner
+    platform_registry.register(PlatformEntry(
+        name="pushlane", label="Push", adapter_factory=lambda cfg: SimpleNamespace(token=cfg.token),
+        check_fn=lambda: True, credential_exclusive=exclusive))
+    try:
+        platform = Platform("pushlane")
+        pconfig = PlatformConfig(enabled=True, token="same-install-key")
+        cfg = GatewayConfig(platforms={platform: pconfig})
+        claim = GatewayRunner._adapter_credential_claim(platform, platform_registry.create_adapter("pushlane", pconfig))
+        findings = gm.duplicate_credential_lines([("default", cfg), ("prenco", cfg)])
+    finally:
+        platform_registry.unregister("pushlane")
+    assert (claim is not None) is exclusive
+    assert len(findings) == (1 if exclusive else 0)
+
+
+def test_a_shareable_first_holder_does_not_hide_two_exclusive_holders(home):
+    """Three profiles hold one credential; the first declares ``credential_exclusive=False`` in its own
+    plugin scope and takes no claim, so the next two still collide and the duplicate is reported
+    between them, as the multiplexer parks the third."""
+    from gateway.config import GatewayConfig, Platform, PlatformConfig
+    from hermes_cli.profiles import get_profile_dir
+    homes = {"default": home, "alpha": get_profile_dir("alpha"), "beta": get_profile_dir("beta")}
+    for name, profile_home in homes.items():
+        profile_home.mkdir(parents=True, exist_ok=True)
+        _push_plugin(profile_home, False if name == "default" else None)
+        (profile_home / "config.yaml").write_text(
+            yaml.safe_dump({"model": {"default": "gpt-5", "provider": "openai"},
+                            "plugins": {"enabled": ["pushlane"]}}), encoding="utf-8")
+    platform = Platform("pushlane")
+    cfg = GatewayConfig(platforms={platform: PlatformConfig(enabled=True, token="same-install-key")})
+
+    findings = gm.duplicate_credential_lines([(name, cfg) for name in homes], homes)
+
+    assert len(findings) == 1 and "Profiles 'alpha' and 'beta'" in findings[0]

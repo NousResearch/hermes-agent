@@ -61,11 +61,13 @@ export {
   DATA_URL_READ_MAX_MAX_MB,
   DATA_URL_READ_MIN_MAX_MB
 } from './data-url-read-max'
+export { INSTALL_ORIGIN, PACKAGE_MARKER, PLUGIN_CATALOG_NAME_RE } from './desktop-plugin-files'
 export { type ExternalUrlTarget, externalUrlTarget } from './external-url'
 export { fileUrlToNativePath } from './file-url'
 export { compactNumber } from './format'
 export { type FuzzyMatch, fuzzyRank, fuzzyScore, fuzzyScoreMulti, type RankedItem } from './fuzzy'
 export * from './gateway-events'
+export { HERMES_CLOUD_MANAGED, isHermesCloudUrl } from './hermes-cloud'
 export {
   applyDocumentLocale,
   type EndonymLocale,
@@ -84,6 +86,7 @@ export {
   JSON_RPC_METHOD_NOT_FOUND,
   jsonRpcErrorFromFrame,
   type JsonRpcErrorPayload,
+  jsonRpcErrorReason,
   type JsonRpcFrame,
   JsonRpcGatewayError,
   JsonRpcRequestChannel,
@@ -105,17 +108,22 @@ export {
 } from './json-rpc-gateway'
 export { modelSearchText } from './model-search-text'
 export {
+  formatUsageMultiplier,
   gaugeScope,
   gaugeTitle,
-  hasTopTier,
+  isPlanFree,
   PAYMENT_PAUSE_REASON,
   planBlocks,
   planLimit,
+  providerUsageBasis,
   sectionAt,
   splitRecommended,
-  type UsageLevel,
-  usageLevel,
-  usageTag
+  type UsageBasis,
+  usageBasis,
+  type UsageChip,
+  usageChip,
+  type UsageTone,
+  usageTone
 } from './plan-usage'
 export {
   DEFAULT_REASONING_EFFORT,
@@ -146,11 +154,14 @@ export {
   type AliasCommandDispatchResponse,
   type CommandDispatchResponse,
   type ExecCommandDispatchResponse,
+  hyphenatedSlashName,
   looksLikeSlashCommand,
+  lookupSlashName,
   parseCommandDispatch,
   type ParsedSlashCommand,
   parseSlashCommand,
   type PrefillCommandDispatchResponse,
+  registeredSlashKey,
   type SendCommandDispatchResponse,
   type SkillCommandDispatchResponse,
   SLASH_COMMAND_RE
@@ -196,7 +207,14 @@ export {
 } from './translucency'
 
 export { type UpdateDebt, updateDebt, type UpdateDebtReceipt, type UpdateDebtStep } from './update-debt'
-export { mergeUsage, usageFromTick, type UsageTickPayload } from './usage-tick'
+export {
+  mergeUsage,
+  promptCacheLive,
+  promptCacheNextChangeMs,
+  promptCacheTimeLeft,
+  usageFromTick,
+  type UsageTickPayload
+} from './usage-tick'
 export {
   BROWSER_NATIVE_DIAL,
   buildHermesWebSocketUrl,

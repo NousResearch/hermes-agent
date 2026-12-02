@@ -108,8 +108,8 @@ def resolve_argv(
         get_process_hermes_home, reset_hermes_home_override, set_hermes_home_override,
     )
     from hermes_platform.host.facts import os_family
-    from tools.environments.local import build_subprocess_env, served_profile_child_env
-    from tools.terminal_scope import enforce_no_refusal, get_terminal_scope
+    from terminal_backends.local import build_subprocess_env, served_profile_child_env
+    from terminal_backends.terminal_scope import enforce_no_refusal, get_terminal_scope
     from tui_gateway.launch_profile_policy import (
         activate_multi_profile_hosting, launch_profile_runtime_scope,
     )
@@ -136,8 +136,11 @@ def resolve_argv(
     finally:
         reset_hermes_home_override(override_token)
 
+    # A dashboard started through `pnpm run` carries the package manager's
+    # settings; the user's own shell (and pnpm) must not inherit them. Package
+    # managers inject lowercase names: a user's own NPM_CONFIG_REGISTRY stays.
     for key in list(env):
-        if key == "npm_config_prefix" or key.startswith(("npm_config_", "npm_package_")):
+        if key.startswith(("npm_config_", "npm_package_", "pnpm_config_")):
             env.pop(key, None)
     for key in ("NO_COLOR", "FORCE_COLOR", "COLORFGBG"):
         env.pop(key, None)

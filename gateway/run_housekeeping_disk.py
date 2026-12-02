@@ -22,10 +22,10 @@ def housekeeping_media_caches() -> None:
     from gateway.platforms.base import (
         cleanup_audio_cache, cleanup_document_cache, cleanup_image_cache, cleanup_screenshot_cache,
         cleanup_video_cache)
-    from tools.tool_result_storage import cleanup_spillover_cache
-    from tools.environments.local import cleanup_terminal_temp_cache
-    from tools.bot_mode_dm import cleanup_bot_dm_cache
-    from tools.bot_relay import cleanup_bot_relay_artifacts
+    from tools.results import cleanup_spillover_cache
+    from terminal_backends.local import cleanup_terminal_temp_cache
+    from bots.dm_delivery import cleanup_bot_dm_cache
+    from bots.relay import cleanup_bot_relay_artifacts
     from agent.provider_media import MEDIA_CACHE_MAX_AGE_HOURS
     from gateway.run import _housekeeping_chore
 
@@ -78,9 +78,10 @@ async def publish_local_auto_prune_notice(authority, ref) -> None:
     import asyncio
     import time
     from gateway.config import Platform
+    from gateway.session_persistence import authority_persistence
     from gateway.session_policy import policy_for_source
     from hermes_cli import prune_advisor
-    from hermes_state_runtime import RuntimeStoreError
+    from persistence.core.errors import AuthorityRefusal
 
     live = authority.sessions.get(ref.session_id)
     source = getattr(live, "source", None)
@@ -88,11 +89,13 @@ async def publish_local_auto_prune_notice(authority, ref) -> None:
         return
     try:
         policy = policy_for_source(authority.runner, source)
-    except RuntimeStoreError:  # policy not restored yet: this viewer gets no notice, the next one may
+    except AuthorityRefusal:  # policy not restored yet: this viewer gets no notice, the next one may
         return
     if policy is None or policy.source not in {"tui", "gui"}:
         return
-    home = Path(authority.db.db_path).parent
+    if (store := authority_persistence(authority)) is None:
+        return  # no store to name the profile home: no notice for this viewer
+    home = store.scope.profile_dir
     if not prune_advisor.notice_due(home, _LOCAL_NOTIFIED):
         return
     _LOCAL_NOTIFIED[str(home)] = time.time()  # in-flight claim: one estimate per home at a time

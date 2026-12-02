@@ -196,6 +196,29 @@ def _strategy_whitespace_normalized(content: str, pattern: str) -> list[Span]:
     return _map_normalized_positions(content, content_normalized, matches_in_normalized)
 
 
+def _strategy_whitespace_collapsed(content: str, pattern: str) -> list[Span]:
+    """Hard-wrapped text: every whitespace run (line breaks included) equals one space,
+    every other character must match exactly. A span covers exactly its matched characters and
+    whole runs, so the bytes around it (CRLF, tabs, trailing spaces) survive the replacement.
+    A pattern with leading/trailing whitespace is declined: its boundary run would swallow the
+    file's whole run there (a trailing ``\\n`` would eat the next line's indentation)."""
+    if pattern != pattern.strip():
+        return []
+    matches = _strategy_exact(re.sub(r'\s+', ' ', content), re.sub(r'\s+', ' ', pattern))
+    if not matches:  # the common miss stays two C-level passes: no per-character mapping
+        return []
+    run_starts: list[int] = []  # normalized index of each multi-char run
+    shrunk = [0]  # characters collapsed away before run k
+    for run in re.finditer(r'\s{2,}', content):
+        run_starts.append(run.start() - shrunk[-1])
+        shrunk.append(shrunk[-1] + len(run.group()) - 1)
+
+    def to_original(norm_pos: int) -> int:  # runs strictly before norm_pos are fully behind it
+        return norm_pos + shrunk[bisect.bisect_left(run_starts, norm_pos)]
+
+    return [(to_original(start), to_original(end)) for start, end in matches]
+
+
 def _strategy_indentation_flexible(content: str, pattern: str) -> list[Span]:
     """Strategy 4: ignore leading indentation entirely."""
     return _match_transformed_lines(content, pattern, lambda ls: [l.lstrip() for l in ls])
@@ -294,12 +317,16 @@ STRATEGIES: list[tuple[str, Callable[[str, str], list[Span]]]] = [
     ("escape_normalized", _strategy_escape_normalized),
     ("trimmed_boundary", _strategy_trimmed_boundary),
     ("unicode_normalized", _strategy_unicode_normalized),
+    ("whitespace_collapsed", _strategy_whitespace_collapsed),
     ("block_anchor", _strategy_block_anchor),
     ("context_aware", _strategy_context_aware)]
 
 # Matches from these only *approximately* resemble old_string — fine for one
 # unique replacement, never safe under replace_all.
 SIMILARITY_STRATEGIES = frozenset({"block_anchor", "context_aware"})
+_PRECISE_STRATEGIES = [entry for entry in STRATEGIES if entry[0] not in SIMILARITY_STRATEGIES]
+_SIMILARITY_TIER = [entry for entry in STRATEGIES if entry[0] in SIMILARITY_STRATEGIES]
+_WHOLE_LINE_STRATEGIES = [entry for entry in STRATEGIES if entry[0] == "line_trimmed"]
 
 
 def boundary_note(strategies: Iterable[Optional[str]], target: str = "old_string's",
@@ -391,7 +418,29 @@ def fuzzy_find_and_replace(content: str, old_string: str, new_string: str,
     if old_string == new_string:
         return content, 0, None, IDENTICAL_STRINGS_ERROR
 
-    for strategy_name, strategy_fn in STRATEGIES:
+    # A raw precise match wins (the file may really hold `N|` text). Otherwise a read_file
+    # gutter paste, a single numbered line included, is stripped BEFORE any similarity
+    # strategy sees it: a `41|` prefix barely moves per-line similarity, so context_aware
+    # would accept the raw paste and write the prefixes into the file.
+    result = _run_strategy_chain(content, old_string, new_string, replace_all, _PRECISE_STRATEGIES)
+    stripped = None if result else _gutter_stripped_old(content, old_string)
+    if result is None and stripped is not None:
+        result = _gutter_recovery(content, *stripped, new_string, replace_all, correction_notes)
+    elif result is None:
+        result = _run_strategy_chain(content, old_string, new_string, replace_all, _SIMILARITY_TIER)
+    if result is None:
+        _note_edit_match(None, "no_match")
+        return content, 0, None, "Could not find a match for old_string in the file" + (
+            GUTTER_MISS_SUFFIX if stripped is not None else "")
+    if result[3] is None and correction_note and correction_notes is not None:
+        correction_notes.append(correction_note)
+    return result
+
+
+def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_all: bool,
+                        strategies: list[tuple[str, Callable[[str, str], list[Span]]]]) -> Optional[tuple]:
+    """Apply the first strategy in ``strategies`` that matches; None when none does."""
+    for strategy_name, strategy_fn in strategies:
         matches = strategy_fn(content, old_string)
         if not matches:
             continue
@@ -418,19 +467,95 @@ def fuzzy_find_and_replace(content: str, old_string: str, new_string: str,
             if drift_err:
                 return content, 0, None, drift_err
 
-        effective_new = _maybe_unescape_new_string(new_string, content, matches)
+        effective_new = _maybe_unescape_new_string(new_string, content, matches, old_string)
         new_content = _apply_replacements(
             content, matches, effective_new,
             old_string=old_string if strategy_name != "exact" else None,
             unicode_plan=(_unicode_edit_plan(old_string, effective_new)
                           if strategy_name == "unicode_normalized" else None))
         _note_edit_match(strategy_name)
-        if correction_note and correction_notes is not None:
-            correction_notes.append(correction_note)
         return new_content, len(matches), strategy_name, None
+    return None
 
-    _note_edit_match(None, "no_match")
-    return content, 0, None, "Could not find a match for old_string in the file"
+
+# ── read_file gutter recovery ────────────────────────────────────────────
+
+_GUTTER_LINE = re.compile(r"^(\d+)\|", re.MULTILINE)
+GUTTER_STRIPPED_NOTE = (
+    "old_string carried read_file's line-number prefixes (`N|`); they were stripped "
+    "before matching. Send file text without the `N|` gutter next time.")
+GUTTER_NEW_STRING_ERROR = (
+    "old_string looks like read_file output with its `N|` line-number prefixes, but "
+    "new_string's `N|` prefixes are not a clean read_file gutter (missing on some non-blank "
+    "lines, or not numbered consecutively), so the intended replacement text is ambiguous. "
+    "Resend both strings without any `N|` prefixes.")
+GUTTER_MISS_SUFFIX = (
+    " (its read_file `N|` line-number prefixes were stripped first; only an exact or "
+    "whitespace-tolerant match of the remaining text is accepted)")
+
+
+def _strip_line_number_gutter(text: str, min_numbered: int = 2) -> Optional[str]:
+    """``text`` minus a read_file ``N|`` gutter, or None when it is not a verbatim paste.
+
+    Mirrors the write_file guard's signature but stricter: EVERY non-blank line carries
+    the gutter, there are at least ``min_numbered``, and the numbers run strictly
+    consecutively (blank lines may lose their prefix in a re-paste but still consume a number).
+    """
+    stripped: list[str] = []
+    expected: Optional[int] = None
+    numbered = 0
+    for line in text.split("\n"):
+        match = _GUTTER_LINE.match(line)
+        if match is None and line.strip():
+            return None
+        if match is not None:
+            if expected is not None and int(match.group(1)) != expected:
+                return None
+            expected, numbered = int(match.group(1)), numbered + 1
+            line = line[match.end():]
+        if expected is not None:
+            expected += 1
+        stripped.append(line)
+    return "\n".join(stripped) if numbered >= min_numbered else None
+
+
+def _gutter_stripped_old(content: str, old_string: str) -> Optional[tuple[str, list]]:
+    """``(old_string minus a read_file gutter, strategies allowed to match it)``; None when
+    it has none, strips to whitespace (an anchor matching every line break), or the file
+    itself has gutter-shaped lines (the pipes may be real content there).
+
+    A single numbered line is only matched as a whole line: a bare `2|4` stripped to `4`
+    must not land inside `a = 4`.
+    """
+    stripped_old = _strip_line_number_gutter(old_string, min_numbered=1)
+    if stripped_old is None or not stripped_old.strip() or _GUTTER_LINE.search(content):
+        return None
+    if _strip_line_number_gutter(old_string) is None:
+        return stripped_old, _WHOLE_LINE_STRATEGIES
+    return stripped_old, _PRECISE_STRATEGIES
+
+
+def _gutter_recovery(content: str, stripped_old: str, strategies: list, new_string: str,
+                     replace_all: bool, correction_notes: Optional[list[str]]) -> Optional[tuple]:
+    """Match a gutter-stripped old_string; None when no precise strategy matches.
+
+    Only the exact/normalizing strategies may match the stripped text: a similarity
+    match of a guessed anchor is how an edit lands on the wrong region.
+    """
+    # old_string already qualified, so one numbered line is enough for new_string
+    # (deleting all but one line of the pasted block is an ordinary edit).
+    stripped_new = _strip_line_number_gutter(new_string, min_numbered=1)
+    if stripped_new is None:
+        if _GUTTER_LINE.search(new_string):
+            _note_edit_match(None, "no_match")
+            return content, 0, None, GUTTER_NEW_STRING_ERROR
+        stripped_new = new_string
+    if stripped_old == stripped_new:
+        return content, 0, None, IDENTICAL_STRINGS_ERROR
+    result = _run_strategy_chain(content, stripped_old, stripped_new, replace_all, strategies)
+    if result and result[3] is None and correction_notes is not None:
+        correction_notes.append(GUTTER_STRIPPED_NOTE)
+    return result
 
 
 def _note_edit_match(strategy: Optional[str], miss: Optional[str] = None) -> None:
@@ -457,7 +582,8 @@ def _detect_newline_literal_drift(content: str, matches: list[Span],
     multiply the file-side count under replace_all. new_string must carry a literal
     ``\\n`` too: that is what gets written in place of a line break, since
     _maybe_unescape_new_string deliberately never rewrites ``\\n``. ``\\r`` needs no
-    guard here -- that helper converts it whenever the region has a real CR. Drift in
+    guard here -- that helper converts it whenever old_string carries the same literal
+    and the region has a real CR. Drift in
     new_string alone is indistinguishable from an edit that adds a ``\\n`` literal.
     """
     if "\\n" not in new_string:
@@ -534,15 +660,26 @@ def _detect_backslash_doubling(matched_regions: str, old_string: str,
         "as they appear in the file.")
 
 
-def _maybe_unescape_new_string(new_string: str, content: str, matches: list[Span]) -> str:
-    """Convert literal ``\\t``/``\\r`` in new_string to control chars, per sequence, only
-    when the matched region already contains the real control char (so ``sep = "\\t"`` files
-    are left alone). ``\\n`` is excluded: rewriting it would mangle source escape literals."""
+# (literal escape, control char, how old_string shows it typed the real char). A CR of a
+# CRLF line ending is no evidence: a LF old_string matches CRLF lines, and a CR inside
+# ``\r\n`` is the file's line ending, not text the model meant.
+_UNESCAPABLE = (("\\t", "\t", re.compile("\t")), ("\\r", "\r", re.compile("\r(?!\n)")))
+
+
+def _maybe_unescape_new_string(new_string: str, content: str, matches: list[Span],
+                               old_string: str) -> str:
+    """Convert literal ``\\t``/``\\r`` in new_string to control chars, per sequence, only when
+    the matched region holds the real char AND old_string carries it (real, or as the same
+    literal escape). Serialization drift hits both strings alike, so a region char old_string
+    never mentioned -- a tab or CR the fuzzy match absorbed as wrap whitespace or a line
+    ending -- leaves new_string's ``C:\\reports`` verbatim. ``sep = "\\t"`` files are left
+    alone (no real tab in the region); ``\\n`` is excluded: it would mangle source literals."""
     if "\\t" not in new_string and "\\r" not in new_string:
         return new_string
     matched_regions = _matched_regions(content, matches)
-    for literal, control in (("\\t", "\t"), ("\\r", "\r")):
-        if literal in new_string and control in matched_regions:
+    for literal, control, typed in _UNESCAPABLE:
+        if (literal in new_string and control in matched_regions
+                and (literal in old_string or typed.search(old_string))):
             new_string = new_string.replace(literal, control)
     return new_string
 

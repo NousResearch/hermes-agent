@@ -28,7 +28,7 @@ def rehome_inbound_media(event: MessageEvent) -> None:
     active, launch = Path(get_hermes_home()), Path(get_routing_process_hermes_home())
     if hermes_home_key(active) == hermes_home_key(launch):
         return
-    from tools.credential_files import to_agent_visible_cache_path
+    from terminal_backends.credential_files import to_agent_visible_cache_path
     rewritten = list(event.media_urls)
     for i, raw in enumerate(event.media_urls):
         src = Path(raw)
@@ -46,6 +46,13 @@ def rehome_inbound_media(event: MessageEvent) -> None:
             logger.warning("Could not move inbound attachment %s into the routed profile's cache", raw, exc_info=True)
             continue
         rewritten[i] = str(dest)
+        agent_path = to_agent_visible_cache_path(str(dest))
         if event.text and raw in event.text:  # note an adapter already baked in (observed/replied media)
-            event.text = event.text.replace(raw, to_agent_visible_cache_path(str(dest)))
+            event.text = event.text.replace(raw, agent_path)
+        # A queued voice note's transcript (``_gateway_pending_stt_text``) was built before this move
+        # and carries the audio marker's old path; it replaces ``event.text`` for the turn.
+        pending = getattr(event, "_gateway_pending_stt_text", None)
+        old_agent_path = to_agent_visible_cache_path(raw)
+        if pending and old_agent_path in pending:
+            event._gateway_pending_stt_text = pending.replace(old_agent_path, agent_path)
     event.media_urls = rewritten

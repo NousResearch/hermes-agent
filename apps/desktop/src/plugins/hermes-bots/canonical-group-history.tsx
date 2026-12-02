@@ -1,6 +1,7 @@
 import * as sdk from '@hermes/plugin-sdk'
+import { useVirtualizer } from '@tanstack/react-virtual'
 import { Codicon, Tip } from '@hermes/plugin-sdk'
-import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { type CanonicalGroupAttachment, CanonicalGroupAttachments, fetchCanonicalGroupAttachment } from './canonical-group-attachments'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
@@ -37,7 +38,11 @@ interface CanonicalGroupHistoryProps {
   avatarFor?: (name: string, size: number) => ReactNode
   /** Continue/Stop for a paused discussion; absent `maxContinues` (older runtime) keeps the plain limit notice. */
   pause?: Pick<CanonicalGroupPausedRowProps, 'busy' | 'stopping' | 'onContinue' | 'onStop'> & { maxContinues?: number }
+  scrollRef?: RefObject<HTMLDivElement | null>
 }
+
+const HISTORY_ROW_ESTIMATE = 88
+const HISTORY_OVERSCAN = 8
 
 /** The server stamps every `groups.send` from this Desktop as this principal, so it has no name of its own. */
 const isOwnDesktopMessage = (event: CanonicalGroupEvent) =>
@@ -172,9 +177,9 @@ function ImagePreview({ binding, eventId, attachment, disabled }: {
   return previewable ? <div ref={box}>{src && <img alt={attachment.name} className="max-h-64 max-w-full rounded object-contain" src={src} />}</div> : null
 }
 
-export function CanonicalGroupHistory({ avatarFor, binding, events, members = [], disabled = false, downloads = true, onReply, pause }: CanonicalGroupHistoryProps) {
+export const CanonicalGroupHistory = memo(function CanonicalGroupHistory({ avatarFor, binding, events, members = [], disabled = false, downloads = true, onReply, pause, scrollRef }: CanonicalGroupHistoryProps) {
   const labels = useCanonicalGroupLabels()
-  const roster = new Map(members.map(member => [member.member_id, member]))
+  const roster = useMemo(() => new Map(members.map(member => [member.member_id, member])), [members])
   const maxContinues = pause?.maxContinues
   const pauses = useMemo(() => typeof maxContinues === 'number' ? pausedDiscussions(events, maxContinues) : undefined, [events, maxContinues])
 
@@ -191,11 +196,13 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
     return byEvent
   }, [events, members])
 
-  const nameOf = (id: string) => { const member = roster.get(id);
+  const nameOf = useCallback((id: string) => {
+    const member = roster.get(id)
 
- return member?.display_name || member?.handle || id }
+    return member?.display_name || member?.handle || id
+  }, [roster])
 
-  const notices = new Map([
+  const notices = useMemo(() => new Map([
     ['turn.failed', labels.turnFailed],
     ['turn.cancelled', labels.turnCancelled],
     ['turn.deferred', labels.turnDeferred],
@@ -203,19 +210,52 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
     ['room.stop_requested', labels.roomStopped],
     ['room.disbanded', labels.roomDisbanded],
     ['authority.lost', labels.authorityLost]
+  ]), [
+    labels.authorityLost,
+    labels.memberUnavailable,
+    labels.roomDisbanded,
+    labels.roomStopped,
+    labels.turnCancelled,
+    labels.turnDeferred,
+    labels.turnFailed
   ])
 
-  return <>{events.map(event => <Fragment key={event.seq}>
-    {event.kind === ASSIGNMENT_EVENT_KIND ? <CanonicalGroupAssignmentRow event={event} members={members} />
-      : event.kind === ROUTED_EVENT_KIND ? <CanonicalGroupRoutedRow event={event} members={members} />
-        : event.kind === CONTINUED_EVENT_KIND ? <CanonicalGroupContinuedRow />
-          : pause && pauses && isBoundedActivity(event)
-            ? <CanonicalGroupPausedRow busy={pause.busy} event={event} onContinue={pause.onContinue} onStop={pause.onStop} paused={pauses.get(event.seq) ?? { count: 0, actionable: false }} stopping={pause.stopping} />
-            : <HistoryRow avatarFor={avatarFor} binding={binding} disabled={disabled || !downloads} event={event} notices={notices} onReply={onReply} roster={roster} />}
-    {handoffsAfter.get(event.seq)?.map(handoff =>
-      <RoomActivityRow key={`handoff:${event.seq}:${handoff.to}`}>{fill(labels.handoff, { from: nameOf(handoff.from), to: nameOf(handoff.to) })}</RoomActivityRow>)}
-  </Fragment>)}</>
-}
+  const rows = useMemo(() => events.map(event => ({ event, handoffs: handoffsAfter.get(event.seq) ?? [], key: event.seq })), [events, handoffsAfter])
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    estimateSize: () => HISTORY_ROW_ESTIMATE,
+    getItemKey: index => rows[index]?.key ?? index,
+    getScrollElement: () => scrollRef?.current ?? null,
+    initialRect: { height: 600, width: 768 },
+    overscan: HISTORY_OVERSCAN
+  })
+
+  const virtualRows = virtualizer.getVirtualItems()
+  const totalSize = virtualizer.getTotalSize()
+
+  return <div className="relative w-full" style={{ height: totalSize }}>
+    {virtualRows.map(virtualRow => {
+      const row = rows[virtualRow.index]
+
+      if (!row) {
+        return null
+      }
+
+      const event = row.event
+
+      return <div data-index={virtualRow.index} key={row.key} ref={virtualizer.measureElement} style={{ left: 0, position: 'absolute', top: 0, transform: `translateY(${virtualRow.start}px)`, width: '100%' }}>
+        {event.kind === ASSIGNMENT_EVENT_KIND ? <CanonicalGroupAssignmentRow event={event} members={members} />
+          : event.kind === ROUTED_EVENT_KIND ? <CanonicalGroupRoutedRow event={event} members={members} />
+            : event.kind === CONTINUED_EVENT_KIND ? <CanonicalGroupContinuedRow />
+              : pause && pauses && isBoundedActivity(event)
+                ? <CanonicalGroupPausedRow busy={pause.busy} event={event} onContinue={pause.onContinue} onStop={pause.onStop} paused={pauses.get(event.seq) ?? { count: 0, actionable: false }} stopping={pause.stopping} />
+                : <HistoryRow avatarFor={avatarFor} binding={binding} disabled={disabled || !downloads} event={event} notices={notices} onReply={onReply} roster={roster} />}
+        {row.handoffs.map(handoff =>
+          <RoomActivityRow key={`handoff:${event.seq}:${handoff.to}`}>{fill(labels.handoff, { from: nameOf(handoff.from), to: nameOf(handoff.to) })}</RoomActivityRow>)}
+      </div>
+    })}
+  </div>
+})
 
 interface HistoryRowProps extends Pick<CanonicalGroupHistoryProps, 'avatarFor' | 'binding' | 'onReply'> {
   disabled: boolean
@@ -224,7 +264,7 @@ interface HistoryRowProps extends Pick<CanonicalGroupHistoryProps, 'avatarFor' |
   roster: Map<string, CanonicalRoomMember>
 }
 
-function HistoryRow({ avatarFor, binding, disabled, event, notices, onReply, roster }: HistoryRowProps) {
+const HistoryRow = memo(function HistoryRow({ avatarFor, binding, disabled, event, notices, onReply, roster }: HistoryRowProps) {
   const labels = useCanonicalGroupLabels()
   const notice = event.kind === 'room.activity' && event.payload.status === 'bounded' ? labels.workLimitReached : notices.get(event.kind)
   const isMessage = MESSAGE_KINDS.has(event.kind)
@@ -242,7 +282,7 @@ function HistoryRow({ avatarFor, binding, disabled, event, notices, onReply, ros
   }
 
   return <MessageRow author={author} avatarFor={avatarFor} binding={binding} disabled={disabled} event={event} member={member} memberId={memberId} onReply={onReply} />
-}
+})
 
 const MESSAGE_KINDS = new Set(['message', 'message.user', 'message.member'])
 

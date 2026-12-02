@@ -1,5 +1,5 @@
 import { Button, host, LruCache, randomUuid } from '@hermes/plugin-sdk'
-import { type ClipboardEvent, type DragEvent, useEffect, useRef, useState } from 'react'
+import { type ClipboardEvent, type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { type CanonicalDriverStatus, CanonicalGroupCycle, CanonicalGroupNotices, CanonicalGroupTyping, canonicalMemberName, useCanonicalRoomLive, useSameValue } from './canonical-group-activity'
 import { CanonicalGroupAttachments, type CanonicalGroupUploader } from './canonical-group-attachments'
@@ -557,7 +557,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   // Stop has its own busy state: it stays available while a Send is in flight, and covers it. A
   // Send not yet sent is held back; one on the wire may post after this fence, so once it settles
   // (unless it provably posted nothing) a fresh cancel_id fences again behind it.
-  const stop = async () => {
+  const stop = useCallback(async () => {
     if (stopPending.current) {return}
     stopPending.current = true
     const covered = sending.current
@@ -588,10 +588,18 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
       if (alive.current) {setStopping(false)}
     }
-  }
+  }, [binding, labels.pendingActionUnconfirmed, refreshAfterChange, state?.driver_status?.working])
 
-  const continueDiscussion = (discussionEventId: string) =>
-    mutate(() => canonicalGroupRequest(binding, 'groups.continue', { room_id: binding.roomId, discussion_event_id: discussionEventId }))
+  const continueDiscussion = useCallback((discussionEventId: string) =>
+    mutate(() => canonicalGroupRequest(binding, 'groups.continue', { room_id: binding.roomId, discussion_event_id: discussionEventId })), [binding])
+  const stopForHistory = useRef(stop)
+  const continueForHistory = useRef(continueDiscussion)
+
+  stopForHistory.current = stop
+  continueForHistory.current = continueDiscussion
+
+  const stopHistory = useCallback(() => { void stopForHistory.current() }, [])
+  const continueHistory = useCallback((discussionEventId: string) => { void continueForHistory.current(discussionEventId) }, [])
 
   const act = (action: CanonicalPendingAction, choice?: 'once' | 'deny') =>
     mutate(() => {
@@ -606,7 +614,9 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
         ])
 
         const message = action.kind === 'discard' ? reasons.get(error?.data?.reason)
-          : action.kind === 'retry' && error?.data?.reason === 'session_busy' ? labels.retryBusy : undefined
+          : action.kind === 'retry' && error?.data?.reason === 'session_busy' ? labels.retryBusy
+            : action.kind === 'retry' && error?.data?.reason === 'unknown_execution'
+              ? `${labels.discardUnknown}: ${labels.discardWarning}` : undefined
 
         const member = memberById.get(action.member_id)
 
@@ -637,7 +647,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const { cycle, statuses, working } = useCanonicalRoomLive(events, driver, members, reply?.thread)
   const mentionMembers = members.map(member => ({ name: member.handle, handle: member.handle, display_name: member.display_name }))
   const memberById = new Map(members.map(member => [member.member_id, member]))
-  const avatarFor = (name: string, size: number) => <RoomBotAvatar name={name} size={size} />
+  const avatarFor = useCallback((name: string, size: number) => <RoomBotAvatar name={name} size={size} />, [])
 
   // The Bots list row reads this room's live state while it is open, and forgets it once it closes.
   useEffect(() => holdCanonicalRoomLive(binding), [binding])
@@ -651,7 +661,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   })
 
   // Hover Reply: continue that message's thread, addressed to the member who wrote it.
-  const replyTo = (member: CanonicalRoomMember | undefined, text: string, thread: string | undefined, author: string) => {
+  const replyTo = useCallback((member: CanonicalRoomMember | undefined, text: string, thread: string | undefined, author: string) => {
     setReply({ member, name: member ? canonicalMemberName(member) : author, quote: text.split('\n').map(line => line.trim()).find(Boolean) ?? '', thread })
 
     if (member) {
@@ -660,7 +670,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     }
 
     focusComposerEnd(composerInput)
-  }
+  }, [])
 
   // Text pastes stay in the composer; only files go through the picker's upload.
   const attachTransfer = (event: ClipboardEvent | DragEvent, data: DataTransfer | null) => {
@@ -673,6 +683,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   }
 
   const canSend = canSendNow({ restored, busy, stopping, uploading, pending: !!pending, draft, attachments: attachments.length, driver: !!driver })
+  const pause = useMemo(() => ({ busy, maxContinues: driver?.max_continues, onContinue: continueHistory, onStop: stopHistory, stopping }), [busy, continueHistory, driver?.max_continues, stopHistory, stopping])
 
   return <section className="flex h-full min-h-0">
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -687,8 +698,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4" ref={scroller} role="log">
         {/* Anchored to the composer like a chat thread: a short room sits at the bottom, not the top. */}
         <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col justify-end gap-0.5 py-4">
-          <CanonicalGroupHistory avatarFor={avatarFor} binding={binding} disabled={!visible} downloads={offersGroupMethod(methods, 'groups.attachment.download')} events={events} members={members} onReply={replyTo}
-            pause={{ busy, maxContinues: driver?.max_continues, onContinue: continueDiscussion, onStop: stop, stopping }} />
+          <CanonicalGroupHistory avatarFor={avatarFor} binding={binding} disabled={!visible} downloads={offersGroupMethod(methods, 'groups.attachment.download')} events={events} members={members} onReply={replyTo} scrollRef={scroller}
+            pause={pause} />
           <CanonicalGroupTyping labels={labels} members={members} statuses={statuses} />
           {(driver?.pending_actions || []).map(action => {
             const member = memberById.get(action.member_id)

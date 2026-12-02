@@ -2,7 +2,7 @@
  * The shared face clock: ONE animation loop for every mounted math face.
  *
  * A large roster mounts hundreds of faces, so the clock must not burn frames
- * (or 1Hz whole-document shadow walks) on faces nobody can see. It therefore
+ * on faces nobody can see. It therefore
  * parks itself whenever there is nothing worth animating — no faces mounted,
  * or none intersecting — and is woken by exactly two events: a `BotFace`
  * render re-entering `startFaceClock`, and a face scrolling into view.
@@ -146,23 +146,23 @@ describe('the hand-rolled rAF path (older shells)', () => {
   })
 
   it('wakes a parked clock when a face mounts', async () => {
-    const { startFaceClock } = await loadClock()
+    const { registerMathFace, startFaceClock } = await loadClock()
 
     startFaceClock()
     pump()
     expect(frames.size).toBe(0)
 
     mountFace()
-    // The BotFace render path — re-entry is the wake signal.
-    startFaceClock()
+    registerMathFace(document.querySelector('svg[data-hb-math]')!)
     expect(frames.size).toBe(1)
   })
 
   it('parks when every face scrolls out and the observer wakes it back', async () => {
-    const { startFaceClock } = await loadClock()
+    const { registerMathFace, startFaceClock } = await loadClock()
     const face = mountFace()
 
     startFaceClock()
+    registerMathFace(face)
     pump()
     // Observed but not yet intersecting: nothing visible, so park.
     expect(frames.size).toBe(0)
@@ -180,10 +180,11 @@ describe('the hand-rolled rAF path (older shells)', () => {
   })
 
   it('stops cleanly and can be restarted', async () => {
-    const { startFaceClock, stopFaceClock } = await loadClock()
+    const { registerMathFace, startFaceClock, stopFaceClock } = await loadClock()
     const face = mountFace()
 
     startFaceClock()
+    registerMathFace(face)
     observer!.emit([{ isIntersecting: true, target: face }])
     pump()
     expect(frames.size).toBe(1)
@@ -201,17 +202,17 @@ describe('the hand-rolled rAF path (older shells)', () => {
     expect(frames.size).toBe(1)
   })
 
-  it('stops the whole-document walk when a face unmounts', async () => {
-    const { startFaceClock } = await loadClock()
+  it('stops tracking a face when it unmounts', async () => {
+    const { registerMathFace, startFaceClock, unregisterMathFace } = await loadClock()
     const face = mountFace()
 
     startFaceClock()
+    registerMathFace(face)
     observer!.emit([{ isIntersecting: true, target: face }])
     pump()
 
     face.remove()
-    // The 1Hz rescan drops the node from both caches and parks the clock.
-    pump(1500)
+    unregisterMathFace(face)
     pump()
 
     expect(observer!.observed.has(face)).toBe(false)
@@ -251,10 +252,11 @@ describe('the SDK budgeted-loop path', () => {
 
   it('reports idleness from visible-face state and wakes on visibility', async () => {
     const { calls, captured } = captureLoop()
-    const { startFaceClock } = await loadClock()
+    const { registerMathFace, startFaceClock } = await loadClock()
     const face = mountFace()
 
     startFaceClock()
+    registerMathFace(face)
 
     // The first draw performs the initial scan + observation.
     captured.draw!(1000)
@@ -275,8 +277,8 @@ describe('the SDK budgeted-loop path', () => {
     const { calls } = captureLoop()
     const first = await loadClock()
 
-    mountFace()
-    first.startFaceClock()
+    const face = mountFace()
+    first.registerMathFace(face)
 
     const second = await loadClock()
 

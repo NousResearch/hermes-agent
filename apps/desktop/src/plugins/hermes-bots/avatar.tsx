@@ -8,6 +8,7 @@
 
 import * as sdk from '@hermes/plugin-sdk'
 import { profileColor } from '@hermes/plugin-sdk'
+import { useCallback, useEffect, useRef } from 'react'
 
 import type { AvatarAppearance, AvatarShape, BotMeta, FaceMood } from './types'
 
@@ -760,25 +761,12 @@ function paintMathFace(svg: SVGSVGElement, t: number) {
   svg.style.transformOrigin = '50% 70%'
 }
 
-function walkMathFaces(root: Document | ShadowRoot | null, acc: SVGSVGElement[]): SVGSVGElement[] {
-  if (!root || !root.querySelectorAll) {
-    return acc
-  }
-
-  root.querySelectorAll<SVGSVGElement>('svg[data-hb-math]').forEach(node => acc.push(node))
-  root.querySelectorAll('*').forEach(el => {
-    if (el.shadowRoot) {
-      walkMathFaces(el.shadowRoot, acc)
-    }
-  })
-
-  return acc
-}
-
 /** The single shared face clock, parked on `window` so a second plugin load
  *  adopts the running one instead of starting a rival rAF loop. */
 interface FaceClock {
+  register: (face: SVGSVGElement) => void
   stop: () => void
+  unregister: (face: SVGSVGElement) => void
   wake: () => void
 }
 
@@ -802,10 +790,9 @@ export function startFaceClock() {
   }
 
   const t0 = performance.now()
-  // A large roster can mount hundreds of faces. Observe the cached nodes so
-  // off-screen cards do not consume a full animation frame by themselves.
-  let faces: SVGSVGElement[] = []
-  let lastScan = -Infinity
+  // BotFace registers its own SVG at mount time. Keeping this registry avoids
+  // walking the whole document while a long room journal is visible.
+  const faces = new Set<SVGSVGElement>()
   // Fed from IntersectionObserver entries, whose `target` is a plain Element.
   const visibleFaces = new Set<Element>()
   const observedFaces = new Set<SVGSVGElement>()
@@ -831,39 +818,33 @@ export function startFaceClock() {
         })
       : null
 
-  const scanFaces = () => {
-    faces = walkMathFaces(document, [])
-
-    if (!observer) {
+  const register = (face: SVGSVGElement) => {
+    if (faces.has(face)) {
       return
     }
 
-    const currentFaces = new Set(faces)
+    faces.add(face)
 
-    for (const svg of observedFaces) {
-      if (!currentFaces.has(svg)) {
-        observer.unobserve(svg)
-        observedFaces.delete(svg)
-        visibleFaces.delete(svg)
-      }
+    if (observer) {
+      observedFaces.add(face)
+      observer.observe(face)
     }
 
-    for (const svg of faces) {
-      if (!observedFaces.has(svg)) {
-        observedFaces.add(svg)
-        observer.observe(svg)
-      }
+    window.__hbFaceClock?.wake()
+  }
+
+  const unregister = (face: SVGSVGElement) => {
+    faces.delete(face)
+    visibleFaces.delete(face)
+
+    if (observer && observedFaces.delete(face)) {
+      observer.unobserve(face)
     }
   }
 
-  // Shared painting body for both scheduling paths: 1Hz document rescans,
-  // paint only visible faces (all cached faces when IO is unavailable).
+  // Shared painting body for both scheduling paths: paint only visible faces
+  // (all cached faces when IO is unavailable).
   const paint = (now: number) => {
-    if (now - lastScan > 1000) {
-      scanFaces()
-      lastScan = now
-    }
-
     const t = (now - t0) / 1000
     const facesToPaint = observer ? visibleFaces : faces
 
@@ -875,14 +856,14 @@ export function startFaceClock() {
     }
   }
 
-  // Nothing worth animating: no faces mounted (BotFace wakes us on the next
+  // Nothing worth animating: no faces mounted (BotFace registers and wakes on
   // mount) or none visible (the observer wakes us when one scrolls in).
   // TODO(bot-mode-types): with faces mounted and IntersectionObserver absent
   // this returns the null observer rather than false — `observer &&`
   // short-circuits to the observer itself. createBudgetedLoop declares
   // idleWhen as `() => boolean`; null is falsy so the loop keeps running as
   // intended today. Hence the assertion at the idleWhen call below.
-  const idle = () => faces.length === 0 || (observer && visibleFaces.size === 0)
+  const idle = () => faces.size === 0 || (observer && visibleFaces.size === 0)
 
   const teardownCaches = () => {
     if (observer) {
@@ -891,7 +872,6 @@ export function startFaceClock() {
 
     visibleFaces.clear()
     observedFaces.clear()
-    faces = []
     delete window.__hbFaceClock
   }
 
@@ -910,10 +890,10 @@ export function startFaceClock() {
         teardownCaches()
       },
       wake: () => {
-        // Faces may have mounted/unmounted while parked — rescan on wake.
-        lastScan = -Infinity
         loop.wake()
-      }
+      },
+      register,
+      unregister
     }
 
     return
@@ -939,7 +919,7 @@ export function startFaceClock() {
       lastPaint = now
     }
 
-    // Park instead of burning frames + 1Hz whole-document shadow walks.
+    // Park instead of burning frames when no registered face is visible.
     if (idle()) {
       dormant = true
 
@@ -955,8 +935,6 @@ export function startFaceClock() {
     }
 
     dormant = false
-    // Faces may have mounted/unmounted while parked — rescan on first tick.
-    lastScan = -Infinity
     rafId = window.requestAnimationFrame(tick)
   }
 
@@ -972,7 +950,9 @@ export function startFaceClock() {
   }
 
   window.__hbFaceClock = {
+    register,
     stop,
+    unregister,
     wake
   }
   rafId = window.requestAnimationFrame(tick)
@@ -984,6 +964,15 @@ export function stopFaceClock() {
   if (typeof window !== 'undefined' && window.__hbFaceClock) {
     window.__hbFaceClock.stop()
   }
+}
+
+export function registerMathFace(face: SVGSVGElement) {
+  startFaceClock()
+  window.__hbFaceClock?.register(face)
+}
+
+export function unregisterMathFace(face: SVGSVGElement) {
+  window.__hbFaceClock?.unregister(face)
 }
 
 interface BotFaceProps {
@@ -1003,6 +992,28 @@ interface BotFaceProps {
  */
 export function BotFace({ shape, color, image, size = 36, name = 'agent', mood = 'idle' }: BotFaceProps) {
   startFaceClock()
+  const registeredFace = useRef<SVGSVGElement | null>(null)
+  const setMathFace = useCallback((face: SVGSVGElement | null) => {
+    if (registeredFace.current === face) {
+      return
+    }
+
+    if (registeredFace.current) {
+      window.__hbFaceClock?.unregister(registeredFace.current)
+    }
+
+    registeredFace.current = face
+
+    if (face) {
+      registerMathFace(face)
+    }
+  }, [])
+
+  useEffect(() => () => {
+    if (registeredFace.current) {
+      window.__hbFaceClock?.unregister(registeredFace.current)
+    }
+  }, [])
 
   if (image) {
     return (
@@ -1092,6 +1103,7 @@ export function BotFace({ shape, color, image, size = 36, name = 'agent', mood =
       data-hb-mood={mood}
       data-hb-shape={shape || 'circle'}
       height={size}
+      ref={setMathFace}
       viewBox="0 0 40 44"
       width={size}
     >

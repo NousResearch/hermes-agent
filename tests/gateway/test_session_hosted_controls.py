@@ -34,10 +34,11 @@ def test_unknown_discard_is_exact_and_never_requeues(tmp_path, monkeypatch):
         tasks.recover_room(db, recovered, placement='profile', clock=lambda: later)
         # Only the remote canonical boundary is substituted; the room task/lease is real.
         calls = []
-        rpc = SimpleNamespace(ref=SimpleNamespace(session_id='session'),
-            info=lambda **kw: {'status': 'unknown'},
+        rpc = SimpleNamespace(info=lambda **kw: {'status': 'unknown'},
             discard=lambda **kw: calls.append(kw) or {'discarded': True})
         monkeypatch.setattr(service, '_resolve_member_transport', lambda *args: rpc)
+        monkeypatch.setattr(service.runtime, '_resume_exact', lambda actual, room_id, profile: (
+            'session' if actual is rpc and room_id == 'room' and profile == 'default' else None))
         monkeypatch.setattr(service.runtime, 'publish_terminal', None)
         args = dict(room_id='room', task_id='task', member_id='one', execution_generation=1)
         with monkeypatch.context() as scoped:
@@ -72,12 +73,57 @@ def test_unknown_discard_is_exact_and_never_requeues(tmp_path, monkeypatch):
         recovered = service.runtime._ensure_lease(service.bindings()[0])
         tasks.recover_room(db, recovered, placement='profile', clock=lambda: later)
         args['execution_generation'] = 2
-        result = service.discard_room_task(**args)
-        assert result['status'] == 'cancelled'
-        assert calls[0]['execution_generation'] == 2
-        assert calls[0]['expected_task_id'] == 'task'
+        tasks.defer_indeterminate_task(db, identity, recovered, placement='profile',
+            expected_execution_generation=2, expected_cancel_generation=0,
+            reason='test-deferred', clock=lambda: later)
+        rpc.info = lambda **kw: {'status': 'unknown'}
+        with pytest.raises(AuthorityRefusal, match='unknown_execution'):
+            service.retry_room_task(**args)
+        assert [action['kind'] for action in service.status('room')['pending_actions']] == ['retry', 'discard']
+        discarded = service.discard_room_task(**args)
+        assert discarded['status'] == 'cancelled'
+        assert calls == [{'profile': 'default', 'source': 'bot_room', 'session_id': 'session',
+                          'expected_task_id': 'task', 'execution_generation': 2}]
         assert tasks.get_task(db, identity, placement='profile')['execution_generation'] == 2
         assert service.discard_room_task(**args)['status'] == 'cancelled'
         assert len(calls) == 1
-        with pytest.raises(AuthorityRefusal):
-            service.discard_room_task(**{**args, 'execution_generation': 1})
+
+        orphan = HostedTaskIdentity('room', 'orphan', 'orphan-thread', 'orphan-turn')
+        tasks.admit_task(db, orphan, placement='profile', payload={
+            'target_profile': 'default', 'target_member_id': 'one', 'source_event_seq': 2, 'prompt': 'orphan'},
+            clock=lambda: later)
+        tasks.start_task(db, orphan, recovered, placement='profile', expected_cancel_generation=0,
+            clock=lambda: later)
+        later += 31
+        recovered = service.runtime._ensure_lease(service.bindings()[0])
+        tasks.recover_room(db, recovered, placement='profile', clock=lambda: later)
+        tasks.defer_indeterminate_task(db, orphan, recovered, placement='profile',
+            expected_execution_generation=1, expected_cancel_generation=0,
+            reason='orphaned', clock=lambda: later)
+        def stale_discard(**kwargs):
+            calls.append(kwargs)
+            raise AuthorityRefusal('stale_generation')
+        rpc.discard = stale_discard
+        rpc.info = lambda **kw: {'status': 'unknown', 'task_id': 'different-task'}
+        orphan_result = service.discard_room_task(
+            room_id='room', task_id='orphan', member_id='one', execution_generation=1)
+        assert orphan_result['status'] == 'cancelled'
+        assert tasks.get_task(db, orphan, placement='profile')['status'] == 'cancelled'
+
+        live = HostedTaskIdentity('room', 'live', 'live-thread', 'live-turn')
+        tasks.admit_task(db, live, placement='profile', payload={
+            'target_profile': 'default', 'target_member_id': 'one', 'source_event_seq': 3, 'prompt': 'live'},
+            clock=lambda: later)
+        tasks.start_task(db, live, recovered, placement='profile', expected_cancel_generation=0,
+            clock=lambda: later)
+        later += 31
+        recovered = service.runtime._ensure_lease(service.bindings()[0])
+        tasks.recover_room(db, recovered, placement='profile', clock=lambda: later)
+        tasks.defer_indeterminate_task(db, live, recovered, placement='profile',
+            expected_execution_generation=1, expected_cancel_generation=0,
+            reason='still-live', clock=lambda: later)
+        rpc.info = lambda **kw: {'status': 'unknown', 'task_id': 'live'}
+        with pytest.raises(AuthorityRefusal, match='stale_generation'):
+            service.discard_room_task(
+                room_id='room', task_id='live', member_id='one', execution_generation=1)
+        assert tasks.get_task(db, live, placement='profile')['status'] == 'deferred'

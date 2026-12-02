@@ -1,9 +1,10 @@
 import { useStore } from '@nanostores/react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { atom } from 'nanostores'
-import type { ComponentProps } from 'react'
+import { memo, type ComponentProps } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { type CanonicalGroupEvent, CanonicalGroupHistory } from './canonical-group-history'
 import type * as History from './canonical-group-history'
 import type * as RoomStatus from './group-room-status'
 
@@ -13,6 +14,15 @@ const request = vi.hoisted(() => vi.fn())
 const handoffScans = vi.hoisted(() => ({ count: 0 }))
 const cycleRuns = vi.hoisted(() => ({ count: 0 }))
 const outcomeRuns = vi.hoisted(() => ({ count: 0 }))
+const virtualizerMeasure = vi.hoisted(() => vi.fn())
+vi.mock('@tanstack/react-virtual', () => ({
+  useVirtualizer: ({ count, estimateSize, getItemKey }: { count: number; estimateSize: () => number; getItemKey: (index: number) => string | number }) => ({
+    getTotalSize: () => count * estimateSize(),
+    getVirtualItems: () => Array.from({ length: Math.min(count, 24) }, (_, index) => ({ index, key: getItemKey(index), start: index * estimateSize() })),
+    measure: virtualizerMeasure,
+    measureElement: () => undefined
+  })
+}))
 vi.mock('./group-room-status', async importOriginal => {
   const real = await importOriginal<typeof RoomStatus>()
 
@@ -28,12 +38,13 @@ vi.mock('./group-room-status', async importOriginal => {
       return real.memberOutcomes(...args) } }
 })
 const historyRenders = vi.hoisted(() => ({ count: 0 }))
+const messageTextRenders = vi.hoisted(() => ({ count: 0 }))
 vi.mock('./canonical-group-history', async importOriginal => {
   const real = await importOriginal<typeof History>()
 
-  return { ...real, CanonicalGroupHistory: (props: Parameters<typeof real.CanonicalGroupHistory>[0]) => { historyRenders.count++
+  return { ...real, CanonicalGroupHistory: memo((props: Parameters<typeof real.CanonicalGroupHistory>[0]) => { historyRenders.count++
 
-    return real.CanonicalGroupHistory(props) } }
+    return <real.CanonicalGroupHistory {...props} /> }) }
 })
 vi.mock('@hermes/plugin-sdk', async () => {
   const { pluginSdkMock, createGroupGateway } = await import('./group-test-utils')
@@ -48,6 +59,9 @@ vi.mock('@hermes/plugin-sdk', async () => {
     usePluginI18n: () => (key: string) => CANONICAL_GROUP_LOCALES.en[key.replace('canonical.', '') as keyof typeof CANONICAL_GROUP_LOCALES.en] ?? key,
     Button: (p: ComponentProps<'button'>) => <button {...p} />,
     Input: (p: ComponentProps<'input'>) => <input {...p} />,
+    MessageTextContent: ({ text }: { text: string }) => { messageTextRenders.count++
+
+      return <span>{text}</span> },
     RowButton: (p: ComponentProps<'button'>) => <button type="button" {...p} />,
     host: { ...gateway.host, requestProfile: request } }
 })
@@ -58,7 +72,7 @@ const members = [{ member_id: 'ops', profile: 'ops', handle: 'ops', display_name
 const binding = { connectionId: 'local', profile: 'team', roomId: 'busy', roomName: 'Room' }
 
 beforeEach(() => { Object.defineProperty(window, 'hermesDesktop', { configurable: true, writable: true, value: undefined }) })
-afterEach(() => { cleanup(); request.mockReset(); localStorage.clear(); vi.useRealTimers(); handoffScans.count = 0; cycleRuns.count = 0; outcomeRuns.count = 0; historyRenders.count = 0 })
+afterEach(() => { cleanup(); request.mockReset(); localStorage.clear(); vi.useRealTimers(); handoffScans.count = 0; cycleRuns.count = 0; outcomeRuns.count = 0; historyRenders.count = 0; messageTextRenders.count = 0; virtualizerMeasure.mockReset() })
 
 it('ticks only the working member’s time, never re-deriving the room each second', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
@@ -121,6 +135,7 @@ it('does not rescan the log for handoffs on each keystroke in the composer', asy
   await vi.waitFor(() => expect(input.disabled).toBe(false))
   const scans = handoffScans.count
   const outcomes = outcomeRuns.count
+  const renders = historyRenders.count
 
   for (const text of ['h', 'he', 'hel', 'hell', 'hello']) {
     await act(async () => { fireEvent.change(input, { target: { value: text } }) })
@@ -129,6 +144,47 @@ it('does not rescan the log for handoffs on each keystroke in the composer', asy
   expect(input.value).toBe('hello')
   expect(handoffScans.count - scans).toBe(0)
   expect(outcomeRuns.count - outcomes).toBe(0)
+  expect(historyRenders.count - renders).toBe(0)
+})
+
+it('does not re-render unchanged message bodies when the room appends an event', () => {
+  const events: CanonicalGroupEvent[] = [
+    { seq: 1, event_id: 'u1', kind: 'message.user', actor: { kind: 'user', id: 'u' }, payload: { text: 'first', thread_id: 't' } },
+    { seq: 2, event_id: 'm1', kind: 'message.member', actor: { kind: 'member', id: 'ops' }, payload: { text: 'second', thread_id: 't' } }
+  ]
+
+  const props = { binding, events, members }
+
+  const view = render(<CanonicalGroupHistory {...props} />)
+
+  expect(messageTextRenders.count).toBe(2)
+  view.rerender(<CanonicalGroupHistory {...props} events={[...events,
+    { seq: 3, event_id: 'm2', kind: 'message.member', actor: { kind: 'member', id: 'ops' }, payload: { text: 'third', thread_id: 't' } }]} />)
+
+  expect(messageTextRenders.count).toBe(3)
+})
+
+it('keeps a long room journal virtualized', () => {
+  const events = Array.from({ length: 500 }, (_, index) => ({
+    seq: index + 1,
+    event_id: `m${index + 1}`,
+    kind: 'message.member',
+    actor: { kind: 'member', id: 'ops' },
+    payload: { text: `message ${index + 1}`, thread_id: 't' }
+  } satisfies CanonicalGroupEvent))
+
+  const view = render(<CanonicalGroupHistory binding={binding} events={events} members={members} />)
+
+  expect(view.container.querySelectorAll('[data-index]').length).toBeLessThan(40)
+})
+
+it('keeps measured row heights when events receive a new array identity', () => {
+  const events = [{ seq: 1, event_id: 'm1', kind: 'message.member', actor: { kind: 'member', id: 'ops' }, payload: { text: 'long message', thread_id: 't' } }] satisfies CanonicalGroupEvent[]
+  const view = render(<CanonicalGroupHistory binding={binding} events={events} members={members} />)
+
+  view.rerender(<CanonicalGroupHistory binding={binding} events={[...events]} members={members} />)
+
+  expect(virtualizerMeasure).not.toHaveBeenCalled()
 })
 
 

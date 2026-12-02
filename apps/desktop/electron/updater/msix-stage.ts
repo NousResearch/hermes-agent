@@ -14,6 +14,10 @@ export function stageMsixScript(resourcesPath: string): string {
   return path.join(resourcesPath, STAGE_MSIX_SCRIPT)
 }
 
+/**
+ * How long the stager may run, counted again from its `phase: 'staging'` line: the download and
+ * staging get the whole budget after the stager's own bounded wait for Windows' file check.
+ */
 export const DEFAULT_STAGE_MSIX_TIMEOUT_MS = 20 * 60 * 1000
 
 export interface ParsedAppInstallerDescriptor {
@@ -202,6 +206,7 @@ interface StageLinePayload {
   event?: string
   ok?: boolean
   stage?: string
+  phase?: string
   message?: string
   percent?: number | null
   stagedFullName?: string
@@ -291,7 +296,7 @@ export async function stageMsixPackage(
         }
       }
 
-      const timer = setTimeout((): void => {
+      const timedOut = (): void => {
         try {
           child.kill()
         } catch {
@@ -299,7 +304,9 @@ export async function stageMsixPackage(
         }
 
         finish({ ok: false, error: new Error(`MSIX update staging timed out after ${Math.round(timeoutMs / 1000)}s`) })
-      }, timeoutMs)
+      }
+
+      let timer = setTimeout(timedOut, timeoutMs)
 
       const handleLine = (line: string): void => {
         const parsed = parseStageLine(line)
@@ -309,6 +316,11 @@ export async function stageMsixPackage(
         }
 
         if (parsed.event === 'progress') {
+          if (parsed.phase === 'staging') {
+            clearTimeout(timer)
+            timer = setTimeout(timedOut, timeoutMs)
+          }
+
           options.onProgress?.({
             stage: parsed.stage || 'fetch',
             message: parsed.message || 'Downloading and staging the Hermes update.',

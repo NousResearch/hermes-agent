@@ -1,4 +1,11 @@
 """The workspace and admission paths agree on scoped keys and disabled plugins."""
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
 from pm.workspace import enabled_member_dirs
 
 
@@ -217,3 +224,93 @@ def test_identical_buildable_copies_in_two_homes_join_the_workspace_once(tmp_pat
 
     (profile / "__init__.py").write_text("VALUE = 2\n", encoding="utf-8")  # the copies diverge
     assert len(members(tmp_path / "gen2")) == 2
+
+
+# Packs every entry of the tree with its mode, as a backend packaging a root dotfile or a script
+# does. The catalog install record is the one entry it leaves out, as real backends' package
+# targets do: the fold treats only that record as a home's own.
+_PACK_ALL_BACKEND = """\
+import os, zipfile
+from pathlib import Path
+
+def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
+    name = "hermes_custodian_plugin-1-py3-none-any.whl"
+    dist = "hermes_custodian_plugin-1.dist-info/"
+    with zipfile.ZipFile(Path(wheel_directory) / name, "w") as archive:
+        for path in sorted(Path(".").rglob("*")):
+            if path.is_file() and path.name != ".hermes-catalog.json" and "__pycache__" not in path.parts:
+                info = zipfile.ZipInfo("data/" + path.as_posix(), date_time=(1980, 1, 1, 0, 0, 0))
+                info.external_attr = os.stat(path).st_mode << 16
+                archive.writestr(info, path.read_bytes())
+        for meta, body in (("METADATA", "Metadata-Version: 2.1\\nName: hermes-custodian-plugin\\nVersion: 1\\n"),
+                           ("WHEEL", "Wheel-Version: 1.0\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n"),
+                           ("RECORD", "")):
+            archive.writestr(zipfile.ZipInfo(dist + meta, date_time=(1980, 1, 1, 0, 0, 0)), body)
+    return name
+"""
+
+
+def _diverge_install_record(tree, home):
+    pass  # every copy already carries its own install time
+
+
+def _diverge_root_dotfile(tree, home):
+    (tree / ".hermes-settings.json").write_text(f'{{"home": "{home}"}}', encoding="utf-8")
+
+
+def _diverge_symlink_against_file(tree, home):
+    if home == "a":
+        (tree / "alias.py").symlink_to("custodian_plugin.py")
+    else:  # a file holding the link's target text
+        (tree / "alias.py").write_text("custodian_plugin.py", encoding="utf-8")
+
+
+def _diverge_exec_bit(tree, home):
+    (tree / "custodian_plugin.py").chmod(0o755 if home == "b" else 0o644)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv not on PATH")
+@pytest.mark.parametrize("diverge", [_diverge_install_record, _diverge_root_dotfile,
+                                     _diverge_symlink_against_file, _diverge_exec_bit])
+def test_buildable_copies_fold_exactly_when_their_real_builds_match(tmp_path, diverge):
+    """Folding hands one home's tree to every home, so it is only sound when the trees build the
+    same wheel. A root dotfile a backend packages, a symlink against a file holding its target
+    text, and a changed executable bit each build a different wheel under real ``uv build``, so
+    those copies stay separate members; copies differing only in the install record fold."""
+    import tomllib
+    import zipfile
+
+    from pm.workspace import _generate_pyproject
+
+    core = tmp_path / "core"
+    core.mkdir()
+    (core / "pyproject.toml").write_text('[project]\nname = "hermes-agent"\nversion = "1"\n', encoding="utf-8")
+    trees = []
+    for home in ("a", "b"):
+        tree = tmp_path / home / "plugins" / "custodian"
+        tree.mkdir(parents=True)
+        (tree / "pyproject.toml").write_text(
+            '[project]\nname = "hermes-custodian-plugin"\nversion = "1"\nrequires-python = ">=3.11"\n'
+            '[build-system]\nrequires = []\nbuild-backend = "local_backend"\nbackend-path = ["."]\n',
+            encoding="utf-8")
+        (tree / "local_backend.py").write_text(_PACK_ALL_BACKEND, encoding="utf-8")
+        (tree / "custodian_plugin.py").write_text("VALUE = 1\n", encoding="utf-8")
+        (tree / ".hermes-catalog.json").write_text(f'{{"installed_at": "{home}"}}', encoding="utf-8")
+        diverge(tree, home)
+        trees.append(tree)
+
+    def wheel(tree):
+        out = tmp_path / "wheels" / tree.parent.parent.name
+        subprocess.run(["uv", "build", "--wheel", "--offline", "--quiet", "--out-dir", str(out), str(tree)],
+                       check=True, capture_output=True)
+        (built,) = out.glob("*.whl")
+        with zipfile.ZipFile(built) as archive:
+            return {info.filename: (archive.read(info), info.external_attr) for info in archive.infolist()}
+
+    _generate_pyproject(trees, tmp_path / "gen", source=core, python=Path(sys.executable))
+    members = tomllib.loads((tmp_path / "gen" / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["uv"][
+        "workspace"]["members"]
+    same_build = wheel(trees[0]) == wheel(trees[1])
+    assert same_build is (diverge is _diverge_install_record)
+    assert (len(members) == 1) is same_build, members

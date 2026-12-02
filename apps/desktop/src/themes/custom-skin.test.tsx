@@ -69,3 +69,31 @@ it('follows a highlight preview and restores the committed skin on clear', () =>
   act(() => seen?.clearThemePreview())
   expect(window.document.documentElement.hasAttribute('data-custom-skin')).toBe(false)
 })
+
+it('hides the Portal artwork gallery when a non-Portal skin is active', async () => {
+  const { MakeItYours } = await import('@/app/discovery/make-it-yours')
+  $shellChoice.set(true)
+
+  function Harness() {
+    seen = useTheme()
+
+    return <MakeItYours />
+  }
+
+  const { container } = render(
+    <ThemeProvider>
+      <Harness />
+    </ThemeProvider>
+  )
+
+  expect(container.querySelector('.discovery-artworks')).not.toBeNull()
+
+  act(() => seen?.setTheme('noir'))
+  expect(container.querySelector('.discovery-artworks')).toBeNull()
+
+  act(() => seen?.setTheme('everforest'))
+  expect(container.querySelector('.discovery-artworks')).toBeNull()
+
+  act(() => seen?.setTheme('portal'))
+  expect(container.querySelector('.discovery-artworks')).not.toBeNull()
+})

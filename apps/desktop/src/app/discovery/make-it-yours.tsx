@@ -28,14 +28,14 @@ export function MakeItYours() {
     comfortable: t.settings.appearance.sessionDensityComfortable,
     compact: t.settings.appearance.sessionDensityCompact
   }
-  const { renderedMode, setMode } = useTheme()
+  const { defaultThemeName, renderedMode, setMode, themeName } = useTheme()
+  const ownsArtwork = themeName === defaultThemeName
   const accent = useStore($portalAccent)
   const density = useStore($portalDensity)
   const choice = useStore($artworkChoice)
   const painted = useStore($paintedArtwork)
   const group = useId()
   const noArtworkSelected = choice === NO_ARTWORK
-
   return (
     <>
       <div className="discovery-welcome-card discovery-theme-controls">
@@ -104,11 +104,12 @@ export function MakeItYours() {
           </fieldset>
         </div>
       </div>
-      <fieldset className="discovery-artworks">
-        <legend className="discovery-welcome-lead-title">{copy.artwork.title}</legend>
-        <div className="discovery-artworks-track">
-          {artworksFor(renderedMode).map(artwork => {
-            const selected = !noArtworkSelected && painted?.[renderedMode] === artwork
+      {ownsArtwork && (
+        <fieldset className="discovery-artworks">
+          <legend className="discovery-welcome-lead-title">{copy.artwork.title}</legend>
+          <div className="discovery-artworks-track">
+            {artworksFor(renderedMode).map(artwork => {
+              const selected = !noArtworkSelected && painted?.[renderedMode] === artwork
 
             return (
               <label className="discovery-artwork" data-artwork={artwork} key={artwork}>
@@ -156,6 +157,7 @@ export function MakeItYours() {
           </label>
         </div>
       </fieldset>
+      )}
     </>
   )
 }

@@ -252,12 +252,15 @@ class LSPService:
         return srv.declines(srv.resolve_root(file_path, ws_root) or ws_root)
 
     def _server_for(self, file_path: str) -> Optional[ServerDef]:
-        """The first candidate not broken for the file's root; the last candidate when every one is, so
-        callers still see (and report) why the file gets no diagnostics."""
-        cands = self._candidates(file_path)
+        """The first candidate not declining the project and not broken for the file's root; the last
+        such candidate when every one is broken, so callers still see (and report) why the file gets no
+        diagnostics."""
+        # A declining checker is never a candidate, not even as the last resort: it would give the
+        # project a different verdict (a pinned, broken pyright never hands a pyright project to ty).
+        cands = [s for s in self._candidates(file_path) if not self._declined(s, file_path)]
         for srv in cands[:-1]:
             key = self._broken_key(srv, file_path)
-            if (key is None or not self._is_broken(key)) and not self._declined(srv, file_path):
+            if key is None or not self._is_broken(key):
                 return srv
         return cands[-1] if cands else None
 

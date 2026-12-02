@@ -83,7 +83,13 @@ def _extends_paths(config_path: str, root: str, data: dict[str, Any]) -> list[st
     under the project's node_modules."""
     here = os.path.dirname(config_path)
     specs = data.get("extends") or []
-    specs = [specs] if isinstance(specs, str) else [s for s in specs if isinstance(s, str)]
+    if isinstance(specs, str):
+        specs = [specs]
+    if not (isinstance(specs, list) and all(isinstance(s, str) for s in specs)):
+        raise ValueError(f"{config_path}: extends is not a path or a list of paths")
+    references = data.get("references") or []
+    if not isinstance(references, list):
+        raise ValueError(f"{config_path}: references is not a list")
     found = []
     for spec in specs:
         if spec.startswith((".", "/")):
@@ -95,7 +101,7 @@ def _extends_paths(config_path: str, root: str, data: dict[str, Any]) -> list[st
         elif not path.endswith(".json") and not os.path.exists(path):
             path += ".json"
         found.append(path)
-    for ref in data.get("references") or []:
+    for ref in references:
         ref_path = ref.get("path") if isinstance(ref, dict) else None
         if isinstance(ref_path, str):
             path = os.path.normpath(os.path.join(here, ref_path))
@@ -128,13 +134,13 @@ def tsconfig_needs_typescript6(root: str) -> bool:
         if len(seen) >= _MAX_CONFIGS:
             return True
         seen.add(path)
-        try:
+        try:  # UnicodeDecodeError and JSONDecodeError are ValueErrors
             data = _read_tsconfig(path)
+            if _uses_removed_option(data.get("compilerOptions")):
+                return True
+            pending.extend(_extends_paths(path, root, data))
         except (OSError, ValueError):
             return True
-        if _uses_removed_option(data.get("compilerOptions")):
-            return True
-        pending.extend(_extends_paths(path, root, data))
     return False
 
 
@@ -149,7 +155,7 @@ def project_configures_pyright(root: str) -> bool:
         try:
             with open(pyproject, "rb") as f:
                 parsed = tomllib.load(f).get("tool")
-        except (OSError, tomllib.TOMLDecodeError):
+        except (OSError, ValueError):  # TOMLDecodeError and UnicodeDecodeError are ValueErrors
             return True
         tool = parsed if isinstance(parsed, dict) else {}
     if "ty" in tool:

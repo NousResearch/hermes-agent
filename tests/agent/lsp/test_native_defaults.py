@@ -34,11 +34,22 @@ def test_typescript_project_on_removed_options_keeps_typescript_language_server(
     assert _serving(repo / "a.ts", binary_overrides={"tsrs": ["/opt/tsrs"]}) == "tsrs"  # an explicit choice
     assert _serving(repo / "a.ts", disabled_servers=["typescript"]) is None  # documented opt-out still holds
 
+    for broken in ('{"extends": 42}', '{"references": {"path": "x"}}', b"\xff\xfe{"):  # unreadable -> old checker
+        (repo / "tsconfig.json").write_bytes(broken if isinstance(broken, bytes) else broken.encode())
+        assert _serving(repo / "a.ts") == "typescript"
+
 
 def test_python_project_configuring_pyright_keeps_pyright(repo):
     (repo / "pyproject.toml").write_text("[project]\nname = 'x'\n")
     assert _serving(repo / "a.py") == "ty"
     (repo / "pyrightconfig.json").write_text("{}")
+    assert _serving(repo / "a.py") == "pyright"
+    # A pinned pyright that cannot start never hands this project to ty.
+    svc = LSPService(enabled=False, wait_mode="document", wait_timeout=0.1, install_strategy="manual",
+                     idle_timeout=0, binary_overrides={"pyright": ["/missing/pyright"]})
+    svc._mark_broken(("pyright", str(repo)))
+    assert svc._server_for(str(repo / "a.py")).server_id == "pyright"
+    (repo / "pyproject.toml").write_bytes(b"[project]\nname = '\xff'\n")  # not UTF-8 -> old checker
     assert _serving(repo / "a.py") == "pyright"
     (repo / "pyproject.toml").write_text("[project]\nname = 'x'\n[tool.ty]\n")
     assert _serving(repo / "a.py") == "ty"

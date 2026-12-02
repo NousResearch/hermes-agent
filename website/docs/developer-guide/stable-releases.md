@@ -263,42 +263,72 @@ never retried.
 A red test job blocks `publish` even after every build passed, and nothing after
 `All release acceptance checks pass` runs on a red attempt (staging, the Store
 submission, the final gate). When a maintainer has read the log and judges a
-test red a flake, they can record a waiver once the run has finished:
+test red a flake, they can record a waiver once the run has finished. First
+list the exact names of the jobs that failed in the run's latest attempt
+(a waiver must quote them byte for byte; GitHub writes `->` in matrix names):
 
 ```bash
-python scripts/release.py waive --version 0.21.5 --remote origin \
-  --job 'Install and update E2E / windows: installer-script → hermes-update (v0.21.4) / e2e' \
+gh run view <run-id> --repo NousResearch/hermes-agent --json jobs \
+  --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name'
+```
+
+Then waive each failed test leg by that name:
+
+```bash
+python scripts/release.py waive --version 0.23.6 --remote origin \
+  --job 'Install and update E2E / windows: installer-script -> hermes-update (v0.23.5 -> HEAD) / e2e' \
   --reason 'runner disk blip during npm ci; passed on rc.2'
 ```
 
 `waive` refuses unless the version's outstanding attempt has a finished, red run,
 and unless every `--job` is the exact name of a job that failed in that run's
-latest attempt and belongs to a test caller: `Full CI pipeline`, `nix`,
-`pm-bundle`, `termux-checks`, `windows-live`, `Install and update E2E`,
+latest attempt and is an executed test leg of a test caller: `Full CI pipeline`,
+`nix`, `pm-bundle`, `termux-checks`, `windows-live`, `Install and update E2E`,
 `Bootstrap installer release identity`, `Windows signed-package acceptance` or
-`macOS arm64 signed-package acceptance`. It also refuses until the waiver names
-every failed job of each caller it touches. Builds, signing, candidate staging,
-Docker (its tests run inside the build caller that `publish-docker` needs) and
-the desktop smokes (inside the candidate builds that staging needs) are never
-waivable, nor are the summary gates. It then writes the annotated tag
+`macOS arm64 signed-package acceptance`. A caller's planners and reporting jobs
+(`Install and update E2E / Pick release tags`, `/ Expand combinations`,
+`/ Result chart`, `Full CI pipeline / Detect affected areas`, the
+`... plan` jobs) are never waivable, and a red one keeps its caller blocking:
+a matrix that never expanded tested nothing. Nor is a caller's aggregate gate
+(`Install and update E2E / Source matrix gate`,
+`Full CI pipeline / All required checks pass (v2)`): it is never named, and its
+red is excused only while every other red under the caller is a waived leg, at
+least one waived leg is red, and, for `Install and update E2E`, Linux, macOS
+and Windows each still have a source leg that passed (the source gate's
+executed-coverage rule: waiving the only leg an OS ran leaves that OS untested,
+so it stays blocked). `waive` also refuses until the waiver names every failed
+leg of each caller it touches. Builds, signing, candidate staging, Docker (its
+tests run inside the build caller that `publish-docker` needs) and the desktop
+smokes (inside the candidate builds that staging needs) are never waivable, nor
+are the summary gates. It then writes the annotated tag
 `waived-rc.<N>-vX.Y.Z-<k>` on the attempt's commit, a permanent public record
 naming the run, its attempt, the jobs, the reason and the GitHub login that
 waived them, and runs `gh run rerun <run> --failed`.
 
 In that rerun, the acceptance and final gates read the attempt's waivers for
-their own run ID and treat a waived job's red as passed, whether its rerun fails
-again or passes. Every other job is judged as before, and a run with no red test
-job reads no waiver at all. The rest of the graph (staging, publication, the
-final gate) runs, and `publish` proceeds as usual. A waived job that fails its
-rerun still leaves the workflow run's conclusion `failure`; the sequencer then
-reads that run's latest-attempt jobs and treats it as green only when
-`Stable release is green` passed and every job that did not pass is one a waiver
-for that run names (any other red, a summary gate included, keeps it red). A
-rerun after attempt 3 is attempt 4, which the sequencer accepts the same way.
-`publish` opens the release notes with one line per waived job:
-`Published with waived test: <job> (<reason>, waived by @<login>)`. A waiver
-cannot help a build, staging or Docker red, and a code fix still needs a new
-attempt, because a rerun executes the claim's code.
+their own run ID and list the run's jobs. A red test caller reads as passed
+only on that positive evidence: a failed job is listed under it and every one
+is a waived leg (or its gate, red because of them), whether the waived leg's
+rerun fails again or passes. A red caller with no failed job listed under it,
+a job with an unknown conclusion, or a listing the API cannot serve blocks.
+Every other job is judged as before, and a run with no red test job reads no
+waiver at all. The rest of the graph (staging, publication, the final gate)
+runs, and `publish` proceeds as usual. A waived leg that fails its rerun still
+leaves the workflow run's conclusion `failure`; the sequencer then reads that
+run's latest-attempt jobs and treats it as green only when `Stable release is
+green` passed, the listing shows at least one red, and every red belongs to a
+test caller the same rule clears (any other red, a summary gate included,
+keeps it red). A rerun after attempt 3 is attempt 4, which the sequencer
+accepts the same way. `publish` opens the release notes with one line per
+waived job: `Published with waived test: <job> (<reason>, waived by @<login>)`.
+A waiver cannot help a build, staging or Docker red, and a code fix still needs
+a new attempt, because a rerun executes the claim's code.
+
+Two limits of the record itself. `waivedBy` is the `gh` login of whoever ran
+`waive`, as that machine recorded it; the gate trusts the tag, so it is not
+independent proof of who authorized the waiver. And anyone with tag push access
+can push a `waived-rc.*` tag: do not rely on waivers for release approval until
+the tag ruleset below covers `refs/tags/waived-rc.*`.
 
 A newly pushed claim with no observed workflow run remains unresolved for one
 hour. This grace window covers the non-atomic draft and dispatch steps. After the

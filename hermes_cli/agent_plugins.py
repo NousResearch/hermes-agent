@@ -148,8 +148,8 @@ def _server_trust(manifest: Mapping[str, Any], mcp_servers: Mapping[str, dict[st
 
     The package may only narrow access. ``untrusted`` makes every write-capable call to that server
     ask the user first (the native ``trust: untrusted`` gate); ``full`` is the default and so changes
-    nothing. A package can never widen a server the user configured: a ``config.yaml`` server with
-    the same name replaces the package's entry, trust included.
+    nothing. A package can never widen a server the user configured; a same-name ``config.yaml`` server
+    keeps the package's ``untrusted`` unless it sets ``trust`` itself (``tools.mcp.config``).
     """
     raw_servers = manifest.get("extensions", {}).get(_HERMES_EXTENSION, {}).get("servers", {})
     trust: dict[str, str] = {}

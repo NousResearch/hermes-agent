@@ -146,9 +146,10 @@ The server name must match an `mcp.json` entry. With `untrusted`, every tool
 call to that server that is not annotated `readOnlyHint: true` asks the user
 first (Once, Session or Always, per tool), and fails closed where nobody can answer (cron, unattended runs). The
 only other accepted value is `full`, the default, so a package can narrow
-access but never widen it. A `config.yaml` server with the same name replaces
-the package's entry, including its trust, but keeps the package's declared costs
-and spend limit (below) unless it sets its own. Other harnesses ignore this extension.
+access but never widen it. A `config.yaml` server with the same name (such as
+the entry `hermes mcp add` or an OAuth sign-in writes) replaces the package's
+command or URL but keeps its `untrusted` request and its declared costs and
+spend limit (below); only an explicit `trust: full` in that entry widens it. Other harnesses ignore this extension.
 `trust` can sit beside `app`, `requires` and `liveness` in the same server
 entry (see [Application declarations](./application-declarations.md)).
 
@@ -185,8 +186,7 @@ package fail to load with an error naming the key. These map to the native
 `tool_costs`, `spend_limit` and `cost_unit` keys (see
 [Tool costs and spend limits](../../user-guide/features/mcp.md#tool-costs-and-spend-limits)).
 Costs are facts about the server, so they survive a user's same-name
-`config.yaml` entry (the way a user widens trust) unless that entry sets the
-key itself; the user's `spend_limit` wins, including `0` to turn it off.
+`config.yaml` entry unless that entry sets the key itself; the user's `spend_limit` wins, including `0` to turn it off.
 
 A long-running server can also declare a Hermes-specific tool-call `timeout`
 (in seconds) in `plugin.json`, without changing other servers' defaults:

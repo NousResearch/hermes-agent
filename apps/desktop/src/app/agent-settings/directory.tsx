@@ -13,6 +13,8 @@ import { SearchField } from '@/components/ui/search-field'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
 import { resolveProfileColor } from '@/lib/profile-color'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $defaultProfileRoute } from '@/store/default-profile'
 import { refreshFleetRoster } from '@/store/fleet-roster'
 import { $profileColors, $profiles, refreshProfiles } from '@/store/profile'
 
@@ -30,6 +32,7 @@ import {
 import { Panel, PanelEmpty, PanelHeader } from '../overlays/panel'
 import { SETTINGS_ROUTE } from '../routes'
 
+import { isDefaultAgent } from './default-agent'
 import { $lastViewedAgent, agentMachine, agentPageHref, pickLandingAgent } from './landing'
 import { NewAgentButton } from './new-agent-button'
 
@@ -57,16 +60,24 @@ function useEmptyRosterLoad(empty: boolean) {
   }
 }
 
-/** The roster every Agents surface lists, with which row is the gateway's default agent. */
+/** The roster every Agents surface lists, with which row is the default agent. */
 function useAgentRoster() {
   const profiles = useStore($profiles)
+  const defaultRoute = useStore($defaultProfileRoute)
+  const registry = useStore($connectionsRegistry)
   useFleetRoster(true)
   const { agents, owner } = useSimplifiedAgents([])
-  const defaultProfile = profiles.find(item => item.is_default)?.name
+  const fallbackMachine = registry?.primary ?? owner
+
+  const fallbackProfile =
+    agentMachine(fallbackMachine) === agentMachine(owner)
+      ? profiles.find(item => item.is_default)?.name
+      : 'default'
+
   const load = useEmptyRosterLoad(agents.length === 0)
 
   const isDefault = (agent: SimplifiedAgent) =>
-    agent.profile === defaultProfile && agentMachine(agent.connectionId) === agentMachine(owner)
+    isDefaultAgent(agent, defaultRoute, { connectionId: fallbackMachine, profile: fallbackProfile })
 
   return { agents, isDefault, ...load }
 }

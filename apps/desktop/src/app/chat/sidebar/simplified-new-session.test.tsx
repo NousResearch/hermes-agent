@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { $apiRequestScope } from '@/api/client'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $defaultProfileRoute } from '@/store/default-profile'
 import { $fleetRoster } from '@/store/fleet-roster'
 import * as metrics from '@/store/ia-metrics'
 import * as profile from '@/store/profile'
@@ -22,6 +23,7 @@ beforeEach(() => {
   $shellChoice.set(true)
   $apiRequestScope.set({ connectionId: 'alpha', profile: 'research' })
   $connectionsRegistry.set(null)
+  $defaultProfileRoute.set(null)
   $fleetRoster.set(null)
   profile.$activeGatewayProfile.set('research')
   profile.$profiles.set([
@@ -38,6 +40,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   $shellChoice.set(false)
   $apiRequestScope.set({ connectionId: null, profile: null })
+  $defaultProfileRoute.set(null)
   profile.$activeGatewayProfile.set('default')
   profile.$profiles.set([])
   $fleetRoster.set(null)
@@ -286,4 +289,25 @@ it('targets the agent pinned for the draft on screen, not the ambient profile', 
   fireEvent.click(screen.getByRole('button', { name: 'New session' }))
   expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'default' })
   profile.$newChatRoute.set(null)
+})
+
+it('starts blank with the saved default agent on this machine and keeps remote defaults separate', () => {
+  $defaultProfileRoute.set({ connectionId: 'alpha', profile: 'research' })
+  const view = render(<SimplifiedNewSession onFallback={vi.fn()} sessions={[]} />)
+  openPicker()
+  fireEvent.click(screen.getByRole('option', { name: /Start blank chat/ }))
+  expect(profile.newSessionInAgent).toHaveBeenLastCalledWith({ connectionId: 'alpha', profile: 'research' })
+
+  $defaultProfileRoute.set({ connectionId: 'beta', profile: 'research' })
+  view.rerender(<SimplifiedNewSession onFallback={vi.fn()} sessions={[]} />)
+  openPicker()
+  fireEvent.click(screen.getByRole('option', { name: /Start blank chat/ }))
+  expect(profile.newSessionInAgent).toHaveBeenLastCalledWith({ connectionId: 'alpha', profile: 'default' })
+
+  $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
+  $defaultProfileRoute.set({ connectionId: null, profile: 'research' })
+  view.rerender(<SimplifiedNewSession onFallback={vi.fn()} sessions={[]} />)
+  openPicker()
+  fireEvent.click(screen.getByRole('option', { name: /Start blank chat/ }))
+  expect(profile.newSessionInAgent).toHaveBeenLastCalledWith({ connectionId: 'local', profile: 'research' })
 })

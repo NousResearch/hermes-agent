@@ -69,7 +69,7 @@ def emitted_event_names() -> set[str]:
 
     names.update(_CHANGE_WATCHES)
     names.update(_CHILD_DELTA_EVENTS.values())
-    for src in (REPO / current_path("tools")).glob("delegate_tool*.py"):
+    for src in (REPO / current_path("agent/subagents")).glob("*.py"):
         names.update(_SUBAGENT_RELAY.findall(_read(src)))
     names.discard("subagent.text")  # mirrored into the watch window as message.delta, never emitted
     tools_dir = REPO / current_path("tools")

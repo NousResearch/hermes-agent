@@ -1056,6 +1056,8 @@ gateway:
     db_fts_corrupt: "⚠️ La base de données des sessions a signalé une erreur de corruption limitée à l'index de recherche (FTS5) ; les tables de messages ne sont pas endommagées. Les messages risquent de ne pas être persistés tant qu'elle n'est pas réparée : exécutez `hermes {profile_arg}doctor --fix`, puis redémarrez le gateway. N'exécutez pas d'outils de récupération et ne restaurez pas de sauvegarde à moins que `hermes {profile_arg}doctor` ne confirme des dégâts."
     db_then_restart: "{action} Puis `hermes {profile_arg}gateway restart`."
     db_unavailable: "⚠️ Base de données des sessions indisponible — les messages risquent de ne pas être enregistrés et /resume sera vide. Cause : {cause}. {action}"
+  nous_grant:
+    expiring: "⚠️ La connexion Nous Portal de cette passerelle expire le {when} (dans environ {days} jour(s)). Ensuite, les modèles Nous et les outils Tool Gateway cesseront de fonctionner ici. Pour la renouveler, envoie-moi /login en message direct, ou lance `hermes auth add nous --type oauth` sur l'hôte."
   cron_store:
     unwritable: "⚠️ Le stockage cron {store} n'est plus accessible en écriture ({error}) depuis {since}. Les tâches planifiées sont ignorées jusqu'à ce qu'il accepte à nouveau les écritures. Correctif : {fix}."
     recovered: "✅ Le stockage cron {store} est de nouveau accessible en écriture ; {skipped} exécution(s) ignorée(s), chaque tâche est rattrapée une fois."
@@ -2626,7 +2628,7 @@ cli:
   secret:
     bell_sudo: "mot de passe sudo"
     sudo_timeout: "⏱ Délai dépassé — poursuite sans sudo"
-    sudo_received: "✓ Mot de passe reçu (mis en cache pour la session)"
+    sudo_received: "✓ Mot de passe reçu (gardé en mémoire, transmis à sudo pour cette session, pas au modèle; la sortie de la commande est toujours transmise au modèle)"
     sudo_skipped: "⏭ Ignoré"
     bell_unlock: "déverrouiller {name}"
     stays_locked: "⏭ {name} reste verrouillé"
@@ -2709,6 +2711,9 @@ cli:
     invalid_count: "(._.) Nombre invalide {value} — utilisez /undo ou /undo N."
     removes_last_exchange: "Ceci supprime le dernier échange utilisateur/assistant de l'historique."
     removes_last_turns: "Ceci supprime les {count} derniers tours utilisateur de l'historique."
+  viewer_turn:
+    continued_on: "── suite sur {surface} ──"
+    continued_elsewhere: "── suite ailleurs ──"
   resume:
     tool_calls_one: "[{count} appel d'outil : {names}]"
     tool_calls_other: "[{count} appels d'outil : {names}]"
@@ -4250,10 +4255,10 @@ tips:
     p10: "Définis un rappel ou planifie une tâche récurrente"
     p11: "Tapez / pour parcourir les commandes, ou Ctrl+P pour la palette"
 
-# Window plans (Nous subscription with included usage): picker words, limit lines, Large-model notice.
+# Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
 plan_usage:
   level_free: "Gratuit"
-  level_top_tier: "Grand"
+  basis_line: "1× = prix de {model}"
   resets_in: "réinitialisation dans {duration}"
   resets_soon: "réinitialisation bientôt"
   limit_reached: "Limite {name} atteinte · {resets}"
@@ -4265,11 +4270,6 @@ plan_usage:
   then_credits_large: "les grands modèles utilisent maintenant vos crédits (paiement à l'usage)"
   then_wait: "uniquement les modèles gratuits d'ici là"
   then_wait_large: "grands modèles en pause d'ici là"
-  large_notice: "Grand modèle : consomme davantage de votre forfait par message."
-  large_notice_credits: "Grand modèle : consomme davantage de crédits par message (paiement à l'usage)."
-  large_notice_limit: "Grand modèle : votre limite {name} est atteinte ({resets})."
-  large_notice_limit_stops: "Grand modèle : votre limite {name} est atteinte ({resets}), il ne fonctionnera pas d'ici là."
-  large_notice_percent: "Grand modèle : consomme davantage de votre forfait par message. Limite mensuelle des grands modèles : {percent} utilisé."
 shared:
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:

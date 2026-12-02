@@ -1097,7 +1097,7 @@ def cmd_plugin_doctor(target: str = ".", *, ci: bool = False) -> None:
     """Validate one plugin through runtime discovery and registration."""
     from hermes_cli.plugin_dev import doctor_plugin
     report = doctor_plugin(target)
-    _console().print(report.format_text())
+    _console().print(report.format_text(), markup=False)  # a requirement's ``[extra]`` is not a Rich tag
     if ci and not report.ok:
         raise SystemExit(1)
 

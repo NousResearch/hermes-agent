@@ -653,7 +653,7 @@ event("preview.restart.progress", PreviewRestartProgressPayload, doc="Progress l
 
 
 class SubagentOutputTailEntry(Payload):
-    """``tools/delegate_tool_results.py::_extract_output_tail`` row."""
+    """``agent/subagents/results.py::_extract_output_tail`` row."""
 
     tool: str
     preview: str

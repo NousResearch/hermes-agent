@@ -1,11 +1,11 @@
 """The ``delegate_task`` model tool: its schema, the description built for each session, the shaping of a
-model-sent call and the registration. ``tools.delegate_tool.delegate_task`` does the work."""
+model-sent call and the registration. ``agent.subagents.spawn.delegate_task`` does the work."""
 
 from typing import Any
 
-from tools import delegate_tool_config
-from tools.delegate_tool import delegate_task
-from tools.delegate_tool_config import _get_max_concurrent_children, _get_max_spawn_depth, _get_orchestrator_enabled
+from agent.subagents import config as delegate_tool_config
+from agent.subagents.spawn import delegate_task
+from agent.subagents.config import _get_max_concurrent_children, _get_max_spawn_depth, _get_orchestrator_enabled
 from tools.delegate_tool_tasks import _MAX_TASK_IMAGES
 from tools.registry import registry
 
@@ -34,7 +34,7 @@ def _build_top_level_description(*, independent_completions=None) -> str:
         )
     else:
         restrictions_rule = "- Children cannot call delegate_task, clarify, memory, or cronjob.\n"
-    from tools.delegate_tool_config import _get_independent_completions
+    from agent.subagents.config import _get_independent_completions
 
     if independent_completions is None:
         independent_completions = _get_independent_completions()
@@ -88,7 +88,7 @@ _DESCRIPTION_TAIL = (
 def _build_dynamic_schema_overrides() -> dict:
     """Per-call schema overrides (ToolEntry.dynamic_schema_overrides): every
     get_definitions() pass rewrites the descriptions to the user's actual limits."""
-    from tools.delegate_tool_config import _get_independent_completions
+    from agent.subagents.config import _get_independent_completions
 
     independent_completions = _get_independent_completions()
     overrides_params = {**DELEGATE_TASK_SCHEMA["parameters"]}
@@ -105,7 +105,7 @@ def _build_dynamic_schema_overrides() -> dict:
 
     # The active delegation provider's per-task parameters and guidance (delegation.backend; none for the
     # built-in default). Built from config with the rest of the definition, never per turn.
-    from tools.delegate_tool_routes import schema_extension
+    from agent.subagents.routes import schema_extension
     extra_params, addendum = schema_extension(delegate_tool_config._load_config())
     if extra_params:
         tasks = overrides_params["properties"]["tasks"]

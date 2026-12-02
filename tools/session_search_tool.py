@@ -359,7 +359,7 @@ def _shape_message(m: TranscriptRow | MessageRecord, anchor_id: Optional[int] = 
     strict redaction as compaction summaries (#113165)."""
     content = m.content
     if isinstance(content, str) and "\x1b" in content:  # archived terminal output carries ANSI
-        from tools.ansi_strip import strip_ansi
+        from utils.text import strip_ansi
         content = strip_ansi(content)
     if derived:
         content = _redact_derived_value(content)
@@ -747,7 +747,7 @@ def _cross_profile_reads_confined() -> bool:
     from agent.secret_scope import serves_routed_profile
     from hermes_cli.profiles import get_profile_dir
     from hermes_constants import get_hermes_home, hermes_home_key
-    from tools.approval_context import is_local_interactive_session
+    from approval.context import is_local_interactive_session
     if not serves_routed_profile() or is_local_interactive_session():
         return False
     return hermes_home_key(get_hermes_home()) != hermes_home_key(get_profile_dir("default"))

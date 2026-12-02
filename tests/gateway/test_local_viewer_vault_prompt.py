@@ -148,13 +148,16 @@ def test_interrupt_withdraws_the_code_card():
 
     def run():
         with vault_prompt_scope(_turn(events), agent):
-            out['code'] = unlock.get_code_prompt_callback()('example.com', '')
+            try:
+                out['code'] = unlock.get_code_prompt_callback()('example.com', '')
+            except unlock.VaultPromptUnavailable:
+                out['code'] = None
     worker = threading.Thread(target=run)
     worker.start()
     wait_until(lambda: any(f.get('method') == 'vault.code' for f in peer.frames), what='vault.code request')
     agent._interrupt_requested = True
     worker.join(5)
-    assert out['code'] == ''
+    assert out['code'] is None  # nobody answered: not a decline
     wait_until(lambda: any(f.get('params', {}).get('type') == 'request.cancel' for f in peer.frames),
                what='request.cancel')
 
@@ -165,8 +168,47 @@ def test_no_attached_viewer_returns_at_once():
     from gateway.session_vault_prompt import vault_prompt_scope
     started = time.monotonic()
     with vault_prompt_scope(_turn(SessionEvents()), SimpleNamespace()):
-        assert unlock.get_code_prompt_callback()('example.com', '') == ''
+        with pytest.raises(unlock.VaultPromptUnavailable):
+            unlock.get_code_prompt_callback()('example.com', '')
     assert time.monotonic() - started < 2
+
+
+class _LockedManager:
+    name, display_name, needs_unlock = 'bitwarden', 'Bitwarden', True
+
+    def is_unlocked(self):
+        return False
+
+
+def _save_login():
+    from unittest.mock import patch
+    from tools import browser_vault_tool
+    with patch.object(browser_vault_tool, '_focus_bound_origin', return_value=None), \
+            patch.object(browser_vault_tool, '_current_page_origin', return_value='https://example.com'):
+        return json.loads(browser_vault_tool.browser_vault_save_login(task_id='t'))
+
+
+def _unlock():
+    from unittest.mock import patch
+    from tools import browser_vault_tool
+    with patch('agent.vault_backends.enabled_backends', return_value=[_LockedManager()]):
+        return json.loads(browser_vault_tool.browser_vault_unlock('bitwarden'))
+
+
+@pytest.mark.parametrize('call', [_save_login, lambda: _enter_code_with_a_fake_page()[0], _unlock],
+                         ids=['save_login', 'enter_code', 'unlock'])
+@pytest.mark.parametrize('session_gone', [False, True], ids=['no_viewer', 'session_gone'])
+def test_vault_prompt_no_viewer_answered_is_unavailable_not_a_decline(call, session_gone):
+    """#135420: with no viewer to show the card nobody declined, so the agent must not be told the user
+    declined (and never to ask again)."""
+    from gateway.session_events import SessionEvents
+    from gateway.session_vault_prompt import vault_prompt_scope
+    turn = _turn(SessionEvents())
+    if session_gone:
+        turn._approval_owner[0].sessions.clear()
+    with vault_prompt_scope(turn, SimpleNamespace(_interrupt_requested=False)):
+        out = call()
+    assert (out['success'], out['error_type']) == (False, 'prompt_unavailable')
 
 
 def _enter_code_with_a_fake_page():
@@ -259,7 +301,7 @@ def test_deleting_a_chat_locks_the_managers_it_unlocked(monkeypatch):
     from gateway import session_local_mcp, session_policy, session_worker_construct
     from gateway.session_mutations import retire_live_sessions
     from gateway.session_vault_prompt import vault_prompt_scope
-    from tools import async_delegation
+    from agent.subagents import background as async_delegation
     for module, name in ((session_policy, 'release_launch_secrets'), (session_policy, 'release_session_workspaces'),
                          (session_local_mcp, 'release_editor_mcp'),
                          (session_worker_construct, 'release_session_prefill'), (async_delegation, 'allow_for_session')):

@@ -156,7 +156,7 @@ fallback_model:
 ```yaml
 fallback_model:
   provider: openai-codex
-  model: gpt-5.4
+  model: gpt-6-sol
 ```
 
 ### 备用适用范围

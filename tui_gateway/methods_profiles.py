@@ -468,10 +468,9 @@ def _(rid, params: dict) -> dict:
 def _describe_toolsets(cfg):
     """``(toolsets, pinned_set)`` as the `hermes tools` checklist presents them (the raw registry
     leaks platform composites and reports everything enabled without a pin)."""
-    from hermes_cli.tools_config import (
-        _coerce_platform_toolsets_value, _get_effective_configurable_toolsets, _get_platform_tools,
-        _toolset_allowed_for_platform)
-    from toolsets import resolve_toolset
+    from hermes_cli.tools_config import _get_effective_configurable_toolsets, _toolset_allowed_for_platform
+    from tools.toolsets import _coerce_platform_toolsets_value, _get_platform_tools
+    from tools.toolsets import resolve_toolset
     pinned = _coerce_platform_toolsets_value((cfg.get("platform_toolsets") or {}).get("cli"), "cli")
     pinned_set = _clean_names(pinned) if isinstance(pinned, list) else None
     platform_enabled = _try(lambda: set(_get_platform_tools(cfg, "cli", include_default_mcp_servers=False)), set())

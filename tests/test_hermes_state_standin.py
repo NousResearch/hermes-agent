@@ -533,8 +533,8 @@ def _agent_on(session_db):
     from run_agent import AIAgent
 
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         agent = AIAgent(api_key="test-key", base_url="https://openrouter.ai/api/v1", quiet_mode=True,
@@ -556,7 +556,7 @@ def test_an_agent_given_only_the_stand_in_saves_its_turn(sole):
 
 
 def test_a_child_delegated_from_a_stand_in_agent_on_another_home_opens_that_homes_store(quiet, tmp_path):
-    from tools.delegate_tool import _open_child_session_db
+    from agent.subagents.spawn import _open_child_session_db
 
     home = tmp_path / "other"
     home.mkdir()

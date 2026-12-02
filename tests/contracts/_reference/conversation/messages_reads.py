@@ -312,6 +312,13 @@ class MessageReadsMixin(MessageBase):
             and (row.message.display_metadata or {}).get("gateway_input_owner") == owner
             for row in transcript.rows)
 
+    def gateway_input_owner_row(self, session_id: SessionId, owner: str) -> Optional[MessageId]:
+        transcript = self._transcript(self._backend.scope, session_id)
+        rows = [row.id for row in (transcript.active() if transcript else ())
+                if row.message.role == "user" and not row.message.observed
+                and (row.message.display_metadata or {}).get("gateway_input_owner") == owner]
+        return MessageId(max(rows)) if rows else None
+
     def latest_conversation_boundary(self, peer: ConversationPeer) -> Optional[int]:
         scope = self._backend.scope
         if not peer.session_key or not peer.source:

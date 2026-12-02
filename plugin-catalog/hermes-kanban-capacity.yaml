@@ -1,17 +1,17 @@
 name: hermes-kanban-capacity
 title: Kanban Capacity
 repo: https://github.com/rhgo1749/hermes-kanban-capacity
-sha: e9c4d39cfee437ef5a47ed15aa6e3dc3716e0654
+sha: 29dcea3ff774dece670b234753a1fea96d4e8251
 description: Kanban worker capacity dashboard (saved-vs-effective caps, restart labelling, whitelist-guarded writes through the canonical config writer), the zero-LLM-turn /kanban-usage command, and a bounded read-only token usage engine.
 maintainer: rhgo1749
 tier: community
 category: desktop
 requires_hermes: ">=0.23.5"
-version: "0.8.0"
-docs_url: https://github.com/rhgo1749/hermes-kanban-capacity/blob/e9c4d39cfee437ef5a47ed15aa6e3dc3716e0654/README.md
+version: "0.9.0"
+docs_url: https://github.com/rhgo1749/hermes-kanban-capacity/blob/29dcea3ff774dece670b234753a1fea96d4e8251/README.md
 screenshots:
-  - https://raw.githubusercontent.com/rhgo1749/hermes-kanban-capacity/e9c4d39cfee437ef5a47ed15aa6e3dc3716e0654/docs/images/dashboard.png
-  - https://raw.githubusercontent.com/rhgo1749/hermes-kanban-capacity/e9c4d39cfee437ef5a47ed15aa6e3dc3716e0654/docs/images/dashboard-mobile.png
+  - https://raw.githubusercontent.com/rhgo1749/hermes-kanban-capacity/29dcea3ff774dece670b234753a1fea96d4e8251/docs/images/dashboard.png
+  - https://raw.githubusercontent.com/rhgo1749/hermes-kanban-capacity/29dcea3ff774dece670b234753a1fea96d4e8251/docs/images/dashboard-mobile.png
 readme: true
 capabilities:
   provides_tools:

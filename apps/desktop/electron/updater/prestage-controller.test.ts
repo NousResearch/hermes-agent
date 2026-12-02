@@ -217,4 +217,60 @@ describe('PrestageController', () => {
       supported: true
     })
   })
+
+  it('ignores an older prepared version when the feed advances and prepares the newer release instead', async () => {
+    const patches: PrestageStatusPatch[] = []
+
+    const controller = new PrestageController({
+      configPath: makeConfigPath(),
+      emitStatusPatch: patch => patches.push(patch),
+      log: () => undefined
+    })
+
+    let prepared = '0.24.0'
+    let resolveNext!: (value: { version: string }) => void
+
+    const prepare = vi
+      .fn<() => Promise<{ version: string } | null>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveNext = resolve
+          })
+      )
+      .mockResolvedValueOnce({ version: '0.25.0' })
+
+    const strategy = makeStrategy({
+      prepare,
+      preparedVersion: () => prepared
+    })
+
+    // Feed has moved from 0.24.0 to 0.25.0; strategy still reports older 0.24.0 cached.
+    const statusB: UpdaterStatusWire = {
+      supported: true,
+      mechanism: 'electron-updater',
+      channel: 'canary',
+      latestTag: 'v0.25.0',
+      updateAvailable: true
+    }
+
+    const observed = controller.observeCheck(statusB, strategy)
+    expect(observed.preparedVersion).toBeUndefined()
+    expect(observed.prestageStatus).toBe('staging')
+    expect(prepare).toHaveBeenCalledTimes(1)
+
+    // Suppose that in-flight prepare() finished with stale 0.24.0 while 0.25.0 is current:
+    // it must not emit ready for 0.24.0, and must trigger preparation of 0.25.0.
+    prepared = '0.25.0'
+    resolveNext({ version: '0.24.0' })
+    await controller.waitForIdle()
+    await controller.waitForIdle()
+
+    expect(patches.some(p => p.preparedVersion === '0.24.0')).toBe(false)
+    expect(patches.at(-1)).toEqual({
+      preparedVersion: '0.25.0',
+      prestageStatus: 'ready',
+      prestageSupported: true
+    })
+  })
 })

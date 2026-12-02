@@ -138,6 +138,20 @@ def test_interrupted_windows_save_never_pairs_a_receipt_with_other_bytes(r2_serv
     assert receipt["signedHash"] == hashlib.sha256((entry / "signed.exe").read_bytes()).hexdigest()
 
 
+def test_save_counts_an_entry_another_build_stored_first_as_present(r2_server, tmp_path):
+    policy, key = _sha("win-policy-1"), _sha("exe-1")
+    stored = f"ci-cache/signatures/v1/win32-x64/{policy}/{key}/signed.exe"
+    # A concurrent candidate signed the same input (another timestamp, other bytes)
+    # and stored it after this save listed R2.
+    r2_server.store[stored] = (b"MZ-signed-by-the-other-build", '"other"')
+    r2_server.listing_xml = lambda _query: "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>"
+    src = tmp_path / "src"
+    _seed_win_entry(src, policy, key, b"MZ-signed-by-this-build")
+
+    assert signature_cache.main(["save", "--target", "win32-x64", "--dir", str(src), "--best-effort"]) == 0
+    assert r2_server.store[stored][0] == b"MZ-signed-by-the-other-build"
+
+
 def test_macos_save_restore_and_ignores_objects_that_are_not_entry_binaries(r2_server, tmp_path):
     creds, base, bucket = r2.credentials()
     src = tmp_path / "mac-src"

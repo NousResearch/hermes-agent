@@ -13,6 +13,7 @@ other dispatch tests in this directory do.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -196,12 +197,22 @@ def test_suppression_reason_is_reported_by_the_tick_summary(conn):
 # --------------------------------------------------------------------------
 
 def _synthetic(monkeypatch, held):
-    """Make the next CLI dispatch report exactly the deferral under test."""
+    """Make the next CLI dispatch report exactly the deferral under test.
+
+    Patch ``dispatch_once`` on the module object ``kanban_ops`` actually holds,
+    not on this file's import: another test's fixture drops every ``hermes_cli``
+    module from ``sys.modules`` without restoring it, so ``kanban_ops`` gets
+    re-imported and binds a *newer* ``kanban_db_dispatch`` than the one imported
+    at the top of this file. Patching that stale object leaves the call site
+    untouched, and the CLI then prints a real (empty) dispatch instead of the
+    synthetic deferral.
+    """
     from hermes_cli import kanban_ops
 
-    result = kbd.DispatchResult()
+    live_kbd = sys.modules[kanban_ops.kbd.__name__]
+    result = live_kbd.DispatchResult()
     result.skipped_target_locked = list(held)
-    monkeypatch.setattr(kbd, "dispatch_once", lambda *a, **k: result)
+    monkeypatch.setattr(live_kbd, "dispatch_once", lambda *a, **k: result)
     return kanban_ops
 
 

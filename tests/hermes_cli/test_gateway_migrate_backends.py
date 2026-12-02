@@ -677,3 +677,61 @@ def test_the_scan_lists_its_own_process_only_when_that_process_is_a_backend(monk
         monkeypatch.setattr("hermes_cli.dashboard_procs._iter_process_table", lambda table=table: table)
         # A dashboard that scans from its own pages finds itself; the report's own CLI row never matches.
         assert [pid for pid, _cmd in gmb._running_backends()] == ([me] if kind == "dashboard" else [])
+
+
+def _launch_agent_wrapper(command: list[str]) -> str:
+    """The ``ps`` row of a LaunchAgent's osascript wrapper running *command*: macOS ``ps`` joins argv with spaces."""
+    from pathlib import Path
+
+    from hermes_cli.gateway_launchd import launchd_program_arguments
+    return " ".join(launchd_program_arguments(command, Path("/tmp/out.log"), Path("/tmp/err.log")))
+
+
+@pytest.mark.platforms("posix")
+def test_a_launch_agent_wrapper_and_the_backend_it_runs_are_one_backend(monkeypatch):
+    """#163028: the osascript wrapper's source names `hermes dashboard`, so the scan matched it and its
+    child, and the plan saw two old backends on one address. Only the child listens."""
+    hermes = ["/Users/u/.hermes/hermes-agent/venv/bin/hermes"]
+    table = [(1001, _launch_agent_wrapper([*hermes, "dashboard", "--host", "100.64.0.2", "--port", "9119"])),
+             (1002, shlex.join([*hermes, "dashboard", "--host", "100.64.0.2", "--port", "9119"]))]
+    monkeypatch.setattr("hermes_cli.dashboard_procs._iter_process_table", lambda: table)
+    monkeypatch.setattr("hermes_cli.dashboard_procs._process_ppid", {1001: 1, 1002: 1001}.get)
+
+    assert [pid for pid, _cmd in gmb._running_backends()] == [1002]
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("parent, child", [
+    (_argv("dashboard", "--port", "9119"), _argv("dashboard", "--port", "9120")),  # a backend starts another
+    (_argv("-p", "a", "dashboard"), _argv("-p", "b", "dashboard")),  # two profiles' backends
+    (_argv("dashboard", "--port", "9119"), _argv("serve", "--port", "9120")),
+])
+def test_a_hermes_backend_whose_child_is_a_backend_too_is_kept(monkeypatch, parent, child):
+    """Only an osascript wrapper is dropped: a hermes parent listens on its own, and hiding it would let the
+    migration skip a running backend."""
+    monkeypatch.setattr("hermes_cli.dashboard_procs._iter_process_table",
+                        lambda: [(10, shlex.join(parent)), (11, shlex.join(child))])
+    monkeypatch.setattr("hermes_cli.dashboard_procs._process_ppid", {10: 1, 11: 10}.get)
+
+    assert [pid for pid, _cmd in gmb._running_backends()] == [10, 11]
+
+
+@pytest.mark.platforms("posix")
+def test_a_container_pid_1_backend_with_a_reparented_backend_is_kept(monkeypatch):
+    table = [(1, shlex.join(_argv("dashboard", "--port", "9119"))),
+             (50, shlex.join(_argv("dashboard", "--port", "9120")))]  # orphaned nohup dashboard, reparented
+    monkeypatch.setattr("hermes_cli.dashboard_procs._iter_process_table", lambda: table)
+    monkeypatch.setattr("hermes_cli.dashboard_procs._process_ppid", {1: 0, 50: 1}.get)
+
+    assert [pid for pid, _cmd in gmb._running_backends()] == [1, 50]
+
+
+@pytest.mark.platforms("posix")
+def test_a_launch_agent_wrapper_whose_child_runs_other_arguments_is_kept(monkeypatch):
+    hermes = ["/Users/u/.hermes/hermes-agent/venv/bin/hermes"]
+    table = [(1001, _launch_agent_wrapper([*hermes, "dashboard", "--port", "9119"])),
+             (1002, shlex.join([*hermes, "dashboard", "--port", "9120"]))]
+    monkeypatch.setattr("hermes_cli.dashboard_procs._iter_process_table", lambda: table)
+    monkeypatch.setattr("hermes_cli.dashboard_procs._process_ppid", {1001: 1, 1002: 1001}.get)
+
+    assert [pid for pid, _cmd in gmb._running_backends()] == [1001, 1002]

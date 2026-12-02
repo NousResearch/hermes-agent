@@ -646,7 +646,24 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 boundary, cancelled_flag = boundary
             if not hasattr(boundary, "result"):
                 return True
-            ok = boundary.result(timeout=10)
+            try:
+                ok = boundary.result(timeout=10)
+            except TypeError:
+                # asyncio.Future.result() takes no arguments (C implementation): the caller had a
+                # running loop, so close_for_approval_prompt built an asyncio.Future. Wait on its
+                # loop from here; when we ARE that loop's thread, blocking would deadlock the
+                # consumer, so report the current state instead of waiting.
+                import asyncio as _asyncio
+                loop = getattr(boundary, "get_loop", lambda: None)()
+                try:
+                    current = _asyncio.get_running_loop()
+                except RuntimeError:
+                    current = None
+                if loop is not None and loop is not current:
+                    ok = bool(_asyncio.run_coroutine_threadsafe(
+                        _asyncio.wait_for(_asyncio.shield(boundary), 10), loop).result(timeout=15))
+                else:
+                    ok = bool(boundary.result()) if boundary.done() else True
             if not ok:
                 logger.warning(
                     "%s boundary failed to close stream properly — "

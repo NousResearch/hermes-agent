@@ -1,8 +1,15 @@
 """Tests for approval boundary handling in WeCom native streaming."""
 import asyncio
-import pytest
+import concurrent.futures
+from contextlib import suppress
+from typing import cast
 from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from gateway.run_turn_runner import TurnRunner
 from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
+from tests.waiting import async_wait_until
 
 
 @pytest.fixture
@@ -363,3 +370,75 @@ async def test_approval_boundary_finalize_and_fallback_both_fail(mock_adapter, c
         await consumer_task
     except asyncio.CancelledError:
         pass
+
+
+# ── _close_native_stream_boundary: waiting on the queued boundary future ─────────────
+
+
+class _BoundaryRunner:
+    """Minimal TurnRunner stand-in: only the stream-consumer accessor the boundary path reads."""
+
+    def __init__(self, consumer):
+        self._consumer = consumer
+
+    def _stream_consumer(self):
+        return self._consumer
+
+
+@pytest.mark.asyncio
+async def test_boundary_accepts_asyncio_future_from_running_loop(mock_adapter, consumer_config):
+    """Regression: an approval/clarify boundary while the agent thread has a running loop.
+
+    close_for_approval_prompt() builds its boundary future with the *current* loop when one is
+    running, so the runner receives an asyncio.Future — whose result() accepts no arguments.
+    boundary.result(timeout=10) then raised TypeError ("takes no keyword arguments"), the
+    boundary reported False and the stream was never finalized. It must accept that future,
+    report success, and let the queued boundary finalize the stream.
+    """
+    consumer = GatewayStreamConsumer(
+        adapter=mock_adapter,
+        chat_id="test_chat",
+        config=consumer_config,
+    )
+    consumer._use_native_streaming = True
+    consumer._native_stream_opened = True
+    consumer._turn_id = "turn_123"
+    consumer._accumulated = "pre-clarify text"
+
+    consumer_task = asyncio.create_task(consumer.run())
+
+    runner = cast(TurnRunner, _BoundaryRunner(consumer))
+    ok = TurnRunner._close_native_stream_boundary(
+        runner, "Clarify", "⏸ 等待选择...", reopen=True)
+
+    assert ok is True, "an asyncio.Future boundary must not degrade to False"
+
+    def _finalized():
+        return [c for c in mock_adapter.send_stream_frame.call_args_list
+                if c.kwargs.get("finalize") is True]
+
+    finalize_calls = await async_wait_until(_finalized, timeout=2.0, what="stream finalized")
+    assert finalize_calls[0].args[0] == "pre-clarify text"
+
+    consumer.finish()
+    consumer_task.cancel()
+    with suppress(asyncio.CancelledError):
+        await consumer_task
+
+
+def test_boundary_resolves_completed_concurrent_future():
+    """Outside a running loop close_for_approval_prompt() returns a concurrent.futures.Future;
+    the boundary must keep resolving it to its value (the path that always worked)."""
+    future = concurrent.futures.Future()
+    future.set_result(True)
+
+    class _Consumer:
+        _use_native_streaming = True
+
+        def close_for_approval_prompt(self, placeholder=None, reason="Approval", reopen=False):
+            return future, {"cancelled": False}
+
+    runner = cast(TurnRunner, _BoundaryRunner(_Consumer()))
+    ok = TurnRunner._close_native_stream_boundary(runner, "Approval")
+
+    assert ok is True

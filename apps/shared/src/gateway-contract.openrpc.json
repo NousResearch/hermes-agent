@@ -30173,19 +30173,11 @@
           "hash": {
             "title": "Hash",
             "type": "string"
-          },
-          "approved": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Approved",
-            "type": "array"
           }
         },
         "required": [
           "sha",
-          "hash",
-          "approved"
+          "hash"
         ],
         "title": "PluginCapabilityConsent",
         "type": "object"
@@ -30198,20 +30190,6 @@
               "type": "string"
             },
             "title": "Declared",
-            "type": "array"
-          },
-          "supported": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Supported",
-            "type": "array"
-          },
-          "unsupported": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Unsupported",
             "type": "array"
           },
           "hash": {
@@ -30258,8 +30236,6 @@
         },
         "required": [
           "declared",
-          "supported",
-          "unsupported",
           "hash",
           "descriptions"
         ],

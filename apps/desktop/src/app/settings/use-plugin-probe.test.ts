@@ -21,7 +21,7 @@ describe('usePluginProbe', () => {
     const pin = 'c'.repeat(40)
 
     const capabilities = {
-      declared: ['conversation.cards'], supported: ['conversation.cards'], unsupported: [],
+      declared: ['conversation.cards'],
       hash: 'b'.repeat(64), descriptions: { 'conversation.cards': 'Post cards' }
     }
 
@@ -120,8 +120,6 @@ describe('usePluginProbe', () => {
   it('shows a declared capability only with the connected hosts disclosure', async () => {
     const capabilities = {
       declared: ['conversation.cards'],
-      supported: ['conversation.cards'],
-      unsupported: [],
       hash: 'b'.repeat(64),
       descriptions: { 'conversation.cards': 'Post cards' }
     }
@@ -143,8 +141,6 @@ describe('usePluginProbe', () => {
   it('keeps the native component detection under the hosts disclosure and reviewed commit', async () => {
     const capabilities = {
       declared: ['conversation.cards'],
-      supported: ['conversation.cards'],
-      unsupported: [],
       hash: 'b'.repeat(64),
       descriptions: { 'conversation.cards': 'Post cards' }
     }
@@ -171,9 +167,7 @@ describe('usePluginProbe', () => {
   it('asks the host when the native inspection does not say what the plugin declares', async () => {
     // An inspection without a declaration (a client that predates it) cannot rule out capabilities.
     const capabilities = {
-      declared: ['conversation.cards', 'skills.catalog'],
-      supported: ['conversation.cards'],
-      unsupported: ['skills.catalog'],
+      declared: ['conversation.cards'],
       hash: 'b'.repeat(64),
       descriptions: { 'conversation.cards': 'Post cards' }
     }

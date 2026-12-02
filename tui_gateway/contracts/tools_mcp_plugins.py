@@ -650,13 +650,10 @@ class PluginsAction(WireEnum):
 class PluginCapabilityConsent(Params):
     sha: str
     hash: str
-    approved: list[str]
 
 
 class PluginCapabilityDisclosure(Result):
     declared: list[str]
-    supported: list[str]
-    unsupported: list[str]
     hash: str
     descriptions: dict[str, str]
     granted: list[str] | None = None

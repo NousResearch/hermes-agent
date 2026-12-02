@@ -3,8 +3,6 @@ import type { TranslationOverrides } from './define-locale'
 /** Chinese copy for the Plugins tab: updating an installed plugin and the folders it may use. */
 export const zhPluginUpdate = {
   capabilitiesTitle: '主机能力',
-  capabilitiesHint: '已声明且受支持的能力默认开启。安装前可关闭不需要的能力。插件以普通 Python 运行，不在沙箱中。',
-  capabilityUnavailable: '此 Hermes 不支持',
   pinInspectionFailed: (pin, reason) => `无法检查提交 ${pin}：${reason}`,
   pinInspectionMismatch: pin => `尚未检查提交 ${pin}。请重新检查后再安装。`,
   updateToPin: (sha: string) => `更新到 ${sha}`,

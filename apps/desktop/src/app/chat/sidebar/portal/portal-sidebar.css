@@ -101,11 +101,39 @@
   color: var(--ui-text-primary);
 }
 
-.portal-sidebar .portal-sidebar-search-toggle[aria-expanded='true'] {
+.portal-sidebar .portal-sidebar-search-toggle:is([aria-expanded='true'], [data-active='true']) {
   background: var(--portal-sidebar-press);
   color: var(--ui-text-primary);
 }
 
+.portal-sidebar-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--portal-space-compact);
+  padding-inline: var(--portal-sidebar-action-pad);
+  padding-block: var(--portal-sidebar-chats-pad);
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-sidebar-action);
+  color: var(--ui-text-secondary);
+  font-size: var(--portal-type-meta-size);
+  line-height: var(--portal-sidebar-label-line);
+}
+
+.portal-sidebar-filter-summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.portal-sidebar-filter-reset {
+  flex-shrink: 0;
+  height: auto;
+  padding-inline: var(--portal-space-compact);
+  padding-block: 0;
+  color: var(--ui-text-primary);
+}
 .portal-sidebar-sections {
   display: flex;
   flex: 1;

@@ -81,14 +81,24 @@ def _jwt_expired(token: str) -> bool:
     return isinstance(exp, (int, float)) and exp <= time.time()
 
 
-def _follow_swap_in_aux_runtime(old_key: Any, new_key: Any, route_changed: bool) -> None:
-    """Move the turn's published aux runtime off a key a pool swap replaced (same route only).
+def _follow_swap(agent: Any, old_key: Any, new_key: Any) -> None:
+    """Move the same-route copies of a key a pool swap replaced: the turn's published aux runtime and the
+    compressor's main route.
 
-    ``auto`` aux calls (approvals, goal judge, plugin llm) pin the key published at turn start. A pool
-    refresh revokes the old OAuth token, so without this they 401 for the rest of the turn."""
-    if not route_changed and old_key and old_key != new_key:
-        from agent.auxiliary_key_rotation import rotate_runtime_main_api_key
-        rotate_runtime_main_api_key(old_key, new_key)
+    A pool refresh revokes the old OAuth token. ``auto`` aux calls (approvals, goal judge, plugin llm) pin the
+    key published at turn start, and the summary call carries the compressor's copy, so both 401 until moved.
+    The compressor moves by its own rule (same provider and endpoint), so one on another route keeps its key."""
+    if not old_key or old_key == new_key:
+        return
+    from agent.auxiliary_key_rotation import rotate_runtime_main_api_key
+    rotate_runtime_main_api_key(old_key, new_key)
+    cc = getattr(agent, "context_compressor", None)
+    if getattr(cc, "api_key", None) == old_key and callable(adopt := getattr(cc, "adopt_main_credential", None)):
+        adopt(agent)
+
+
+def _blank_key(key: Any) -> bool:
+    return not (key.strip() if isinstance(key, str) else key)
 
 
 def _prepared_pool_key(provider: Any, entry: Any, api_key: str) -> str:
@@ -947,22 +957,45 @@ class ClientLifecycleMixin:
         pool = getattr(self, "_credential_pool", None)
         if pool is not None and getattr(pool, "provider", None) == "anthropic":
             return not after_401 and self._refresh_bound_anthropic_pool_entry(pool)
-        try:
-            from agent.anthropic_credentials import refresh_anthropic_token_for_failed_key, resolve_anthropic_token
-            new_token = resolve_anthropic_token(model=self.model)
-        except Exception:
-            logger.debug("Anthropic credential refresh failed", exc_info=True)
-            return False
-        new_token = new_token.strip() if isinstance(new_token, str) else ""
-        if after_401 and new_token == current_key.strip():
-            # The resolver does not refresh pool rows, so the expired token comes straight back and the 401 is
-            # final (#149065). Refresh the credential that issued it, or adopt a peer's rotation that already landed.
+        from agent.anthropic_credentials import refresh_anthropic_token_for_failed_key, resolve_anthropic_token
+        launch_key = getattr(self, "_launch_api_key", None)
+        if launch_key and launch_key == current_key:
+            # An explicit launch key (``--api-key``, a session credential ref) outranks the ambient resolver,
+            # which answers with ANTHROPIC_API_KEY or another login. Only a 401 renews it, and only through
+            # the credential that issued it.
+            return after_401 and self._adopt_launch_key_refresh(launch_key, refresh_anthropic_token_for_failed_key)
+        # One 401, one resolution: the second step reuses the first step's answer, because the resolver itself
+        # refreshes an expired Claude Code login and asking again would spend that grant a second time.
+        seen = self.__dict__.pop("_anthropic_401_resolution", None) if after_401 else None
+        new_token = seen[1] if seen and seen[0] == current_key else None
+        if new_token is None:
             try:
-                new_token = refresh_anthropic_token_for_failed_key(new_token) or (
-                    resolve_anthropic_token(model=self.model) or "").strip()
+                new_token = resolve_anthropic_token(model=self.model)
+            except Exception:
+                logger.debug("Anthropic credential refresh failed", exc_info=True)
+                return False
+            new_token = new_token.strip() if isinstance(new_token, str) else ""
+            self._anthropic_401_resolution = (current_key, new_token)
+        if after_401 and new_token and new_token == current_key.strip():
+            # The resolver does not refresh pool rows, so the expired token comes straight back and the 401 is
+            # final (#149065). Refresh the credential that issued it (that path adopts a peer's rotation itself).
+            try:
+                new_token = refresh_anthropic_token_for_failed_key(new_token) or ""
             except Exception:
                 logger.debug("Anthropic credential refresh after 401 failed", exc_info=True)
+                return False
         return self._adopt_anthropic_token(new_token)
+
+    def _adopt_launch_key_refresh(self, launch_key: str, refresh) -> bool:
+        try:
+            new_token = refresh(launch_key) or ""
+        except Exception:
+            logger.debug("Anthropic launch-key refresh after 401 failed", exc_info=True)
+            return False
+        if not self._adopt_anthropic_token(new_token):
+            return False
+        self._launch_api_key = new_token  # the session keeps owning the renewed token
+        return True
 
     def _refresh_explicit_route_key(self, explicit_key: str) -> bool:
         """Re-read an explicit fallback key from its own source: a rotated ``key_env`` value goes out on the
@@ -1098,6 +1131,9 @@ class ClientLifecycleMixin:
         rotation; the caller treats a refused swap as "no entry")."""
         runtime_key = getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")
         runtime_key = _prepared_pool_key(getattr(self, "provider", None), entry, runtime_key)
+        if _blank_key(runtime_key):  # an exchange that yielded nothing must not install an empty bearer
+            logger.info("Credential %s skipped: no usable key after preparation", getattr(entry, "id", "?"))
+            return False
         runtime_base = getattr(entry, "runtime_base_url", None) or getattr(entry, "base_url", None) or self.base_url
         from hermes_cli.providers import is_actual_route
         actual_route = is_actual_route(getattr(self, "provider", ""), runtime_base)
@@ -1130,13 +1166,16 @@ class ClientLifecycleMixin:
             self._anthropic_client = self._build_direct_anthropic_client(runtime_key, self._anthropic_base_url)
             self._is_anthropic_oauth = self._anthropic_oauth_flag(runtime_key)
             self.api_key, self.base_url = runtime_key, stripped_base
-            _follow_swap_in_aux_runtime(old_key, runtime_key, route_changed)
+            # A moved route's copies belong to the old endpoint; adopt_main_credential re-checks them.
             if route_changed:
                 from agent.route_verdicts import reset_route_verdicts
                 reset_route_verdicts(self)
+            else:
+                _follow_swap(self, old_key, runtime_key)
             return True
         self.api_key, self.base_url = runtime_key, stripped_base
-        _follow_swap_in_aux_runtime(old_key, runtime_key, route_changed)
+        if not route_changed:
+            _follow_swap(self, old_key, runtime_key)
         # Inlined (not _sync_client_kwargs_credentials): tests call this unbound on a SimpleNamespace agent.
         self._client_kwargs["api_key"] = self.api_key
         self._client_kwargs["base_url"] = self.base_url

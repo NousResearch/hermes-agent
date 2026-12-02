@@ -969,3 +969,117 @@ def test_refresh_skill_index_rebuilds_from_disk(tmp_path):
 
     assert {"first", "second"} <= set(resolver._skill_index)
     assert "stale" not in resolver._skill_index
+
+
+# --- _parse_skill's silent failure paths ------------------------------------------
+
+
+def test_a_skill_file_without_frontmatter_is_not_parsed(rooted, tmp_path):
+    """The `no frontmatter` return in _parse_skill: the regex misses, so the
+    file contributes NOTHING — and _build_skill_index logs nothing, so a
+    SKILL.md that lost its frontmatter block is silently invisible."""
+    skill = tmp_path / "skills" / "no-frontmatter" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("# Just a header\n\nProse, no frontmatter block.\n")
+
+    assert rooted._parse_skill(skill, skill.parent) is None
+    assert rooted._skill_index == {}
+
+
+def test_a_blank_frontmatter_block_is_not_parsed(rooted, tmp_path):
+    """MEASURED, REPORTED: `---\\n\\n---\\n` matches the regex with an EMPTY
+    group, so the parse SUCCEEDS and yields {} — and the guard `not frontmatter`
+    then treats it as unparseable. A SKILL.md whose frontmatter block exists but
+    contains no keys reads identically to one with no block at all, and nothing
+    in the log distinguishes them."""
+    skill = tmp_path / "skills" / "blank-fm" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\n\n---\n\n## A Header\n")
+
+    assert rooted._parse_skill(skill, skill.parent) is None
+
+
+def test_a_skill_file_with_an_empty_frontmatter_block_is_not_parsed(rooted, tmp_path):
+    """MEASURED, REPORTED: `---\\n---\\n` matches the regex but yields an empty
+    dict, and the guard `not frontmatter` treats that as unparseable — so an
+    empty block reads the same as NO block at all. A SKILL.md that opens and
+    immediately closes its frontmatter is invisible, with no reason given."""
+    skill = tmp_path / "skills" / "empty-fm" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\n---\n\n## A Header\n")
+
+    assert rooted._parse_skill(skill, skill.parent) is None
+
+
+def test_a_directory_in_place_of_a_skill_file_is_refused(rooted, tmp_path):
+    """MEASURED: _parse_skill's outer except turns an ISDIRECTORY read into
+    None — a path that exists but is not a file degrades to 'not a skill'
+    rather than an error."""
+    skill_dir = tmp_path / "skills" / "not-a-file" / "SKILL.md"
+    skill_dir.mkdir(parents=True)
+
+    assert rooted._parse_skill(skill_dir, skill_dir.parent) is None
+
+
+def test_an_unreadable_skill_file_is_refused(rooted, tmp_path, monkeypatch):
+    """MEASURED, REPORTED: the outer except is a silent None. The skill file's
+    READ error never reaches the log with the path in it, so an operator with a
+    permission problem on one skill sees an EMPTY index and no explanation."""
+    skill = tmp_path / "skills" / "locked" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: locked\n---\n")
+
+    original = Path.read_text
+
+    def refuse(self, *a, **kw):
+        if self == skill:
+            raise PermissionError("permission denied")
+        return original(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "read_text", refuse)
+
+    assert rooted._parse_skill(skill, skill.parent) is None
+
+
+def test_build_skill_index_tolerates_a_parse_that_raises(rooted, tmp_path, monkeypatch):
+    """MEASURED, REPORTED: _build_skill_index's per-skill except means a parser
+    that RAISES costs only that skill — the loop continues and the parseable
+    ones still land. The except logs at debug level with the directory in the
+    message, so the suppression is deliberate and visible only in debug."""
+    good = tmp_path / "skills" / "good" / "SKILL.md"
+    good.parent.mkdir(parents=True)
+    good.write_text("---\nname: good\ndescription: this one parses\n---\n")
+    bad = tmp_path / "skills" / "bad" / "SKILL.md"
+    bad.parent.mkdir(parents=True)
+    bad.write_text("---\nname: bad\n---\n")
+
+    original_parse = rooted._parse_skill
+
+    def boom(self, skill_file, skill_dir):
+        if skill_dir.name == "bad":
+            raise RuntimeError("parser exploded")
+        return original_parse(skill_file, skill_dir)
+
+    monkeypatch.setattr(SkillResolver, "_parse_skill", boom)
+
+    rooted._build_skill_index()
+
+    assert set(rooted._skill_index) == {"good"}
+
+
+def test_a_broken_frontmatter_block_costs_only_its_own_skill(rooted, tmp_path):
+    """MEASURED, REPORTED: an unparseable frontmatter block means a skill is
+    dropped WITHOUT raising — the index keeps every other one, so discovery
+    proceeds with a partial view. The good news is that it is partial rather
+    than empty; the bad news is that the gap is silent."""
+    good = tmp_path / "skills" / "good" / "SKILL.md"
+    good.parent.mkdir(parents=True)
+    good.write_text("---\nname: good\ndescription: this one parses\n---\n")
+    bad = tmp_path / "skills" / "bad" / "SKILL.md"
+    bad.parent.mkdir(parents=True)
+    bad.write_text("---\nnot: [valid: yaml: at: all\n")
+
+    rooted._build_skill_index()
+
+    # The parseable skill survives; the broken one is dropped without raising.
+    assert set(rooted._skill_index) == {"good"}

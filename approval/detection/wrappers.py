@@ -41,7 +41,7 @@ _WRAPPER_STR_OPERAND = {
             "--unset", "--chdir", "--argv0", "--split-string"},
     "exec": {"-a"},
     "flock": {"-w", "-E", "--wait", "--timeout", "--conflict-exit-code"},
-    "prlimit": {"-p", "--pid"},
+    "prlimit": {"-p", "--pid", "-o", "--output"},
     "screen": {"-S", "-c", "-e", "-h", "-p", "-s", "-t", "-T"},
     "ionice": {"-c", "-p", "--class", "--pid"},
     "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},

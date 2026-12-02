@@ -25,6 +25,8 @@ from approval.detection.patterns import detect_hardline_command
         "nice shutdown now",
         "stdbuf -o0 shutdown now",
         "prlimit --nproc=64 shutdown now",
+        "prlimit --output RESOURCE shutdown now",
+        "prlimit -o RESOURCE shutdown now",
         "flock /tmp/hermes.lock shutdown now",
         "unbuffer shutdown now",
         "xargs shutdown now",

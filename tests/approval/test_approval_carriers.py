@@ -11,6 +11,9 @@ from approval.detection.patterns import detect_dangerous_command, detect_hardlin
 _LONG_CARRIER_PREFIX = "env " + " ".join(f"A{i}=x" for i in range(21))
 
 _CARRIED_HARDLINE_BYPASS = [
+    # `+c` is still the command-string flag for bash and dash.
+    "bash +c 'reboot'",
+    "bash +xc 'reboot'",
     "sudo -u sh su -c reboot",
     "sh -c 'reboot'",
     "bash -c 'reboot'",

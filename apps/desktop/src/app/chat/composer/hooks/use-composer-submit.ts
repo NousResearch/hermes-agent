@@ -14,6 +14,8 @@ import {
   type ComposerAttachment,
   freezeComposerTransportPayload,
   isFreshDraftScope,
+  savedDraftAt,
+  type SessionDraft,
   takeSessionDraft
 } from '@/store/composer'
 import { type ComposerDraftRetry, draftRetry } from '@/store/composer-draft-retry'
@@ -50,9 +52,7 @@ const refusesExternalSubmit = (inputDisabled: boolean, backendTransition: Backen
 // Whether `scope`'s stashed draft is still the message just sent. By the time
 // the send is accepted the user may have typed the next one and the debounce
 // saved it there; that draft is not the sent one and stays.
-function stashStillHoldsSent(scope: string | null, text: string, attachments: ComposerAttachment[]): boolean {
-  const stashed = takeSessionDraft(scope)
-
+function stashStillHoldsSent(stashed: SessionDraft, text: string, attachments: ComposerAttachment[]): boolean {
   return (
     (stashed.text === text || pathifyRefs(stashed.text) === text) &&
     stashed.attachments.every(attachment => attachments.some(sent => sameOccurrence(sent, attachment)))
@@ -161,6 +161,7 @@ export function useComposerSubmit({
     const submittedScope =
       target?.storedSessionId ?? (isFreshDraftScope(draftScopeRef.current) ? null : draftScopeRef.current)
 
+    const submittedAt = Date.now()
     let restoreScope = submittedScope
     const submittedAttachments = attachments ?? []
 
@@ -191,11 +192,34 @@ export function useComposerSubmit({
       : journalOutgoingSend(submittedScope, draftRetry(submissionId, text, submittedAttachments))
 
     const restore = () => {
+      const loaded = (isFreshDraftScope(draftScopeRef.current) ? null : draftScopeRef.current) === restoreScope
+
+      const current = loaded
+        ? {
+            text: editorRef.current ? composerPlainText(editorRef.current) : draftRef.current,
+            attachments: scope.attachments.$attachments.get()
+          }
+        : takeSessionDraft(restoreScope)
+
+      const occupied = current.text.trim() || current.attachments.length
+
+      const newerDraft =
+        loaded || (savedDraftAt(restoreScope) ?? 0) > submittedAt || !stashStillHoldsSent(current, text, submittedAttachments)
+
+      if (occupied && newerDraft) {
+        // The user already started their next draft. Release the old send to the normal
+        // draft recovery path, which offers it under its original id when the scope opens empty.
+        outgoing?.defer(submittedAttachments)
+        outgoing = undefined
+
+        return
+      }
+
       stashAt(restoreScope, text, submittedAttachments)
       // Restored with its identity: Enter on this exact draft retries the same send.
       rememberDraftRetry?.(restoreScope, draftRetry(submissionId, text, submittedAttachments))
 
-      if ((isFreshDraftScope(draftScopeRef.current) ? null : draftScopeRef.current) === restoreScope) {
+      if (loaded) {
         loadIntoComposer(text, submittedAttachments)
       }
     }
@@ -225,7 +249,7 @@ export function useComposerSubmit({
       .then(accepted => {
         if (accepted === false) {
           rejected()
-        } else if (stashStillHoldsSent(submittedScope, text, submittedAttachments)) {
+        } else if (stashStillHoldsSent(takeSessionDraft(submittedScope), text, submittedAttachments)) {
           // Through the composer's own save, so a next message the user types
           // into this emptied draft counts as unsaved and is saved again.
           stashAt(submittedScope, '', [])

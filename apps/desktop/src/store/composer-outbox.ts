@@ -1,5 +1,5 @@
 import { onListedSubmissions } from './admitted-submissions'
-import { draftKey as scopeKey } from './composer'
+import { type ComposerAttachment, draftKey as scopeKey } from './composer'
 import { type ComposerDraftRetry, draftRetryTextMatches } from './composer-draft-retry'
 import { sendLanded } from './composer-outbox-landed'
 
@@ -35,6 +35,10 @@ interface OutboxEntry {
 // entry as owned by a live page for every other window of the origin.
 const ownedHere = new Map<string, () => void>()
 
+// A rejected send may have to wait behind a newer draft. Its attachments can still be
+// restored in the same renderer, including File objects that cannot be written to storage.
+const deferredAttachments = new Map<string, ComposerAttachment[]>()
+
 const entryKey = (scope: string, id: string) => `${PREFIX}${JSON.stringify([scope, id])}`
 const lockName = (key: string) => `${key}:owner`
 
@@ -61,6 +65,7 @@ function write(key: string, entry: OutboxEntry | undefined): void {
     if (entry) {
       window.localStorage.setItem(key, JSON.stringify(entry))
     } else {
+      deferredAttachments.delete(key)
       window.localStorage.removeItem(key)
     }
   } catch {
@@ -80,6 +85,8 @@ export interface OutgoingSend {
   move: (scope: string | null) => void
   /** The composer knows the outcome: drop the entry and release its owner lock. */
   retire: () => void
+  /** Leave the entry for the next empty draft instead of overwriting the current one. */
+  defer: (attachments: ComposerAttachment[]) => void
 }
 
 /** Journal one send synchronously, before any await of the send chain can be cut by unload. */
@@ -90,7 +97,6 @@ export function journalOutgoingSend(scope: string | null, retry: ComposerDraftRe
   hold(key)
 
   const release = () => {
-    write(key, undefined)
     const unlock = ownedHere.get(key)
     ownedHere.delete(key)
     unlock?.()
@@ -102,12 +108,23 @@ export function journalOutgoingSend(scope: string | null, retry: ComposerDraftRe
         return
       }
 
+      write(key, undefined)
       release()
       key = entryKey(scopeKey(next), retry.id)
       write(key, { at, scope: scopeKey(next), retry })
       hold(key)
     },
-    retire: release
+    retire: () => {
+      write(key, undefined)
+      release()
+    },
+    defer: attachments => {
+      if (attachments.length) {
+        deferredAttachments.set(key, attachments)
+      }
+
+      release()
+    }
   }
 }
 
@@ -134,6 +151,13 @@ function withdrawOnceListed(entry: OutboxEntry, withdraw: (retry: ComposerDraftR
 function orphanKeys(scope?: string): string[] {
   const keys: string[] = []
   const dead: string[] = []
+
+  // Another window may have taken an entry since this page last opened a draft.
+  for (const key of deferredAttachments.keys()) {
+    if (!read(key)) {
+      deferredAttachments.delete(key)
+    }
+  }
 
   for (let index = 0; index < window.localStorage.length; index += 1) {
     const key = window.localStorage.key(index)
@@ -168,7 +192,7 @@ export function dropInterruptedSends(scope: string): void {
 
 export interface InterruptedSendHandlers {
   /** Put the send in the (empty) composer; false leaves the entry for a later load. */
-  offer: (retry: ComposerDraftRetry) => boolean
+  offer: (retry: ComposerDraftRetry, attachments: ComposerAttachment[]) => boolean
   /** The owner already holds an adopted send: drop a draft that still is exactly those words. */
   landed: (retry: ComposerDraftRetry) => void
   /** The owner listed it after it was offered: take the offered draft back if untouched. */
@@ -248,7 +272,7 @@ export async function restoreInterruptedSend(
 
     if (await sendLanded(entry.scope, entry.retry.id, entry.at)) {
       write(key, undefined)
-    } else if (read(key) && handlers.offer(entry.retry)) {
+    } else if (read(key) && handlers.offer(entry.retry, deferredAttachments.get(key) ?? [])) {
       write(key, undefined)
       withdrawOnceListed(entry, handlers.withdraw)
     }

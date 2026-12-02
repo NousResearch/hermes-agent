@@ -282,8 +282,8 @@ def _stash_tracked_names(git_cmd, ref: str) -> Optional[set[str]]:
     return {line.strip() for line in show.stdout.splitlines() if line.strip()}
 
 
-def _park_tracked_leftover_for_ff(git_cmd) -> str:
-    """Save a tracked leftover that blocks ``merge --ff-only``, then match HEAD.
+def _park_tracked_leftover_for_ff(git_cmd, target_sha: str) -> str:
+    """Save a tracked leftover that blocks ``merge --ff-only``, then clear the way to *target_sha*.
 
     ``git stash push`` can exit 0 ("Saved working directory and index state")
     and leave the path modified. HEAD is still an ancestor of the target, so
@@ -291,9 +291,13 @@ def _park_tracked_leftover_for_ff(git_cmd) -> str:
     runs only when every path that is still dirty is in that stash; otherwise
     the worktree is left alone.
 
-    Returns ``retry`` when the worktree matches HEAD, ``untouched`` when
-    nothing safe to clear was saved, ``reset`` when a reset ran and a tracked
-    path still differs from HEAD.
+    A path still dirty after ``reset --hard`` differs from HEAD only by how git normalizes it (a
+    blob committed with CRLF under ``eol=lf``: no checkout of HEAD makes it clean). The stash
+    holds its bytes, so it takes the target's version, which the fast-forward would write anyway.
+
+    Returns ``retry`` when nothing in the way of the fast-forward is left, ``untouched`` when
+    nothing safe to clear was saved, ``reset`` when a reset ran and a path still could not be
+    cleared.
     """
     from hermes_cli.update_cmd import _git_run, _m
 
@@ -312,7 +316,7 @@ def _park_tracked_leftover_for_ff(git_cmd) -> str:
         return "untouched"
     still = _tracked_names(git_cmd)
     if not still:
-        _note_parked_leftover(ref)
+        _note_parked_leftover(git_cmd, cwd, ref, target_sha)
         return "retry"
     saved = _stash_tracked_names(git_cmd, ref)
     # A path still dirty and absent from the stash is not ours to delete.
@@ -328,17 +332,30 @@ def _park_tracked_leftover_for_ff(git_cmd) -> str:
         print("→ Tracked leftover changed after the stash; leaving newer edits untouched.")
         return "untouched"
     _reset_hard(git_cmd, cwd)
-    if _tracked_names(git_cmd):
+    phantom = _tracked_names(git_cmd)
+    if phantom and (not phantom <= saved or _git_run(
+            git_cmd, ["checkout", target_sha, "--", *sorted(phantom)]).returncode != 0):
         short = ref[:12]
         print(f"→ Stashed a tracked leftover (stash {short}) but the worktree is still dirty.")
         return "reset"
-    _note_parked_leftover(ref)
+    _note_parked_leftover(git_cmd, cwd, ref, target_sha, saved)
     return "retry"
 
 
-def _note_parked_leftover(ref: str) -> None:
+def _note_parked_leftover(git_cmd, cwd: Path, ref: str, target_sha: str, saved=None) -> None:
+    """Report the parked stash, or drop it when the target already carries every byte it holds."""
+    from hermes_cli.update_cmd import _git_run
+
+    paths = sorted(saved if saved is not None else (_stash_tracked_names(git_cmd, ref) or ()))
+    selector = _resolve_stash_selector(git_cmd, cwd, ref) if paths else None
+    if (selector is not None
+            and _git_run(git_cmd, ["diff", "--quiet", ref, target_sha, "--", *paths]).returncode == 0
+            and _git_run(git_cmd, ["stash", "drop", selector]).returncode == 0):
+        print(f"→ {', '.join(paths)} blocked the update; the new version has the same content, so it was replaced.")
+        return
     short = ref[:12]
     print(f"→ Parked a tracked leftover that blocked the fast-forward (stash {short}).")
+    print(f"  Your version is saved: `git -C {cwd} stash show -p {short}` shows it.")
 
 
 def _push_stash(git_cmd: list[str], cwd: Path, stash_name: str, prev_stash: str, leave=()) -> str:

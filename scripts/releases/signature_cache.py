@@ -11,16 +11,22 @@ in R2 gives Windows and macOS release legs a durable L2 cache behind L1
   ``signtool verify /pa`` + PE content hash (Windows) or ``codesign --verify``
   + TeamIdentifier (macOS) before use.
 - ``save`` uploads only newly signed entries missing from R2 using immutable
-  ``If-None-Match: *`` puts, uploading binary bytes before ``receipt.json`` so
-  concurrent readers never observe a half-written entry. Disposable runs never
-  write to the shared cache.
+  ``If-None-Match: *`` puts. Disposable runs never write to the shared cache.
+
+Each R2 entry is one object, the signed binary: a put lands whole, so an
+interrupted save leaves the complete entry or nothing. Windows' local
+``receipt.json`` only records the signed bytes' hash, so restore writes it from
+the downloaded bytes rather than storing a second object that an interrupted
+save and a later re-sign could leave naming other bytes.
 """
 from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+import hashlib
 import http.client
+import json
 import os
 from pathlib import Path
 import re
@@ -35,15 +41,13 @@ from scripts.releases.r2_scope import R2Scope
 CACHE_PREFIX = "ci-cache/signatures/v1"
 _TARGET_RE = re.compile(r"^(?:win32|darwin)-[a-z0-9]+$")
 _SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
+# A local entry's files (what payload-sign-cache.mjs and mac-sign-cache.mjs read).
 _REQUIRED_FILES: dict[str, tuple[str, ...]] = {
     "win32": ("signed.exe", "receipt.json"),
     "darwin": ("signed",),
 }
-_CONTENT_TYPES: dict[str, str] = {
-    "signed.exe": "application/octet-stream",
-    "signed": "application/octet-stream",
-    "receipt.json": "application/json",
-}
+# The one R2 object per entry.
+_REMOTE_FILES: dict[str, str] = {"win32": "signed.exe", "darwin": "signed"}
 _R2_ENV_VARS = (
     "CLOUDFLARE_R2_ACCOUNT_ID",
     "CLOUDFLARE_R2_ACCESS_KEY_ID",
@@ -62,11 +66,14 @@ class CacheStats:
     bytes_transferred: int = 0
 
 
-def required_files_for_target(target: str) -> tuple[str, ...]:
+def _platform(target: str) -> str:
     if not isinstance(target, str) or not _TARGET_RE.fullmatch(target):
         raise ValueError(f"Unsupported signature cache target: {target!r}")
-    platform = target.split("-", 1)[0]
-    return _REQUIRED_FILES[platform]
+    return target.split("-", 1)[0]
+
+
+def required_files_for_target(target: str) -> tuple[str, ...]:
+    return _REQUIRED_FILES[_platform(target)]
 
 
 def target_prefix(target: str) -> str:
@@ -104,9 +111,8 @@ def _list_production_keys(creds: dict[str, str], base: str, bucket: str, prefix:
     return keys
 
 
-def _group_remote_entries(keys: list[str], prefix: str, required: tuple[str, ...]) -> dict[tuple[str, str], set[str]]:
-    by_entry: dict[tuple[str, str], set[str]] = {}
-    allowed = set(required)
+def _remote_entries(keys: list[str], prefix: str, remote_file: str) -> set[tuple[str, str]]:
+    entries: set[tuple[str, str]] = set()
     for key in keys:
         if not key.startswith(prefix):
             continue
@@ -114,10 +120,9 @@ def _group_remote_entries(keys: list[str], prefix: str, required: tuple[str, ...
         if len(parts) != 3:
             continue
         policy, entry_key, filename = parts
-        if not (_SHA256_RE.fullmatch(policy) and _SHA256_RE.fullmatch(entry_key) and filename in allowed):
-            continue
-        by_entry.setdefault((policy, entry_key), set()).add(filename)
-    return by_entry
+        if _SHA256_RE.fullmatch(policy) and _SHA256_RE.fullmatch(entry_key) and filename == remote_file:
+            entries.add((policy, entry_key))
+    return entries
 
 
 def _scan_local_entries(root: Path, required: tuple[str, ...]) -> list[tuple[str, str, Path]]:
@@ -199,21 +204,27 @@ def _download_entry(
     root: Path,
     policy: str,
     entry_key: str,
-    required: tuple[str, ...],
+    platform: str,
 ) -> int:
     policy_dir = root / policy
     policy_dir.mkdir(parents=True, exist_ok=True)
     entry_dir = policy_dir / entry_key
     tmp_dir = Path(tempfile.mkdtemp(prefix=".r2tmp-", dir=policy_dir))
-    total = 0
+    remote_file = _REMOTE_FILES[platform]
     try:
-        for filename in required:
-            key = f"{prefix}{policy}/{entry_key}/{filename}"
-            total += _stream_get_to_file(creds, base, bucket, key, tmp_dir / filename)
+        signed = tmp_dir / remote_file
+        total = _stream_get_to_file(creds, base, bucket, f"{prefix}{policy}/{entry_key}/{remote_file}", signed)
+        if platform == "win32":
+            with signed.open("rb") as fh:
+                signed_hash = hashlib.file_digest(fh, "sha256").hexdigest()
+            # payload-sign-cache.mjs writes the same receipt beside a binary it signs.
+            (tmp_dir / "receipt.json").write_text(
+                json.dumps({"signedHash": signed_hash}, separators=(",", ":")), encoding="utf-8"
+            )
         try:
             os.replace(tmp_dir, entry_dir)
         except OSError:
-            if not _has_local_entry(root, policy, entry_key, required):
+            if not _has_local_entry(root, policy, entry_key, _REQUIRED_FILES[platform]):
                 raise
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -229,7 +240,8 @@ def restore_cache(
     base: str | None = None,
     bucket: str | None = None,
 ) -> CacheStats:
-    required = required_files_for_target(target)
+    platform = _platform(target)
+    required = _REQUIRED_FILES[platform]
     prefix = target_prefix(target)
     if creds is None:
         resolved = _production_credentials()
@@ -239,26 +251,21 @@ def restore_cache(
     assert creds is not None and base is not None and bucket is not None
 
     remote_keys = _list_production_keys(creds, base, bucket, prefix)
-    grouped = _group_remote_entries(remote_keys, prefix, required)
-    complete_remote = [
-        (policy, entry_key)
-        for (policy, entry_key), names in sorted(grouped.items())
-        if len(names) == len(required)
-    ]
+    remote = sorted(_remote_entries(remote_keys, prefix, _REMOTE_FILES[platform]))
 
     directory.mkdir(parents=True, exist_ok=True)
     missing = [
         (policy, entry_key)
-        for policy, entry_key in complete_remote
+        for policy, entry_key in remote
         if not _has_local_entry(directory, policy, entry_key, required)
     ]
-    skipped = len(complete_remote) - len(missing)
+    skipped = len(remote) - len(missing)
     bytes_transferred = 0
     if missing:
         workers = max(1, min(concurrency, len(missing)))
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = [
-                pool.submit(_download_entry, creds, base, bucket, prefix, directory, policy, entry_key, required)
+                pool.submit(_download_entry, creds, base, bucket, prefix, directory, policy, entry_key, platform)
                 for policy, entry_key in missing
             ]
             for fut in as_completed(futures):
@@ -266,7 +273,7 @@ def restore_cache(
 
     return CacheStats(
         target=target,
-        remote_entries=len(complete_remote),
+        remote_entries=len(remote),
         local_entries=skipped + len(missing),
         transferred=len(missing),
         skipped=skipped,
@@ -281,25 +288,19 @@ def _upload_entry(
     prefix: str,
     policy: str,
     entry_key: str,
-    entry_dir: Path,
-    filenames: tuple[str, ...],
+    signed: Path,
 ) -> int:
-    total = 0
-    for filename in filenames:
-        file_path = entry_dir / filename
-        key = f"{prefix}{policy}/{entry_key}/{filename}"
-        r2.put_object(
-            creds,
-            base,
-            bucket,
-            key,
-            str(file_path),
-            r2.amz_timestamp(),
-            _CONTENT_TYPES[filename],
-            {"If-None-Match": "*"},
-        )
-        total += file_path.stat().st_size
-    return total
+    r2.put_object(
+        creds,
+        base,
+        bucket,
+        f"{prefix}{policy}/{entry_key}/{signed.name}",
+        str(signed),
+        r2.amz_timestamp(),
+        "application/octet-stream",
+        {"If-None-Match": "*"},
+    )
+    return signed.stat().st_size
 
 
 def save_cache(
@@ -311,11 +312,11 @@ def save_cache(
     base: str | None = None,
     bucket: str | None = None,
 ) -> CacheStats:
-    required = required_files_for_target(target)
+    platform = _platform(target)
     prefix = target_prefix(target)
     if os.environ.get("R2_DISPOSABLE_RUN"):
         raise ValueError("Refusing to write shared R2 signature cache during a disposable run")
-    local_entries = _scan_local_entries(directory, required)
+    local_entries = _scan_local_entries(directory, _REQUIRED_FILES[platform])
     if not local_entries:
         return CacheStats(target=target)
     if creds is None:
@@ -325,15 +326,13 @@ def save_cache(
         creds, base, bucket = resolved
     assert creds is not None and base is not None and bucket is not None
 
-    remote_keys = _list_production_keys(creds, base, bucket, prefix)
-    grouped = _group_remote_entries(remote_keys, prefix, required)
-
-    to_upload: list[tuple[str, str, Path, tuple[str, ...]]] = []
-    for policy, entry_key, entry_dir in local_entries:
-        present = grouped.get((policy, entry_key), set())
-        needed = tuple(name for name in required if name not in present)
-        if needed:
-            to_upload.append((policy, entry_key, entry_dir, needed))
+    remote_file = _REMOTE_FILES[platform]
+    remote = _remote_entries(_list_production_keys(creds, base, bucket, prefix), prefix, remote_file)
+    to_upload = [
+        (policy, entry_key, entry_dir / remote_file)
+        for policy, entry_key, entry_dir in local_entries
+        if (policy, entry_key) not in remote
+    ]
 
     skipped = len(local_entries) - len(to_upload)
     bytes_transferred = 0
@@ -341,15 +340,15 @@ def save_cache(
         workers = max(1, min(concurrency, len(to_upload)))
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = [
-                pool.submit(_upload_entry, creds, base, bucket, prefix, policy, entry_key, entry_dir, needed)
-                for policy, entry_key, entry_dir, needed in to_upload
+                pool.submit(_upload_entry, creds, base, bucket, prefix, policy, entry_key, signed)
+                for policy, entry_key, signed in to_upload
             ]
             for fut in as_completed(futures):
                 bytes_transferred += fut.result()
 
     return CacheStats(
         target=target,
-        remote_entries=len(grouped),
+        remote_entries=len(remote),
         local_entries=len(local_entries),
         transferred=len(to_upload),
         skipped=skipped,

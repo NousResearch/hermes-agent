@@ -324,7 +324,7 @@ class CellAuthority:
             return f"{self.owner_tool_call_id}#{self._child_seq}"
 
     def _invoke(self, tool_name: str, tool_args: dict, tool_call_id: str | None = None) -> str:
-        from tools.calls import handle_function_call, suppress_post_tool_call_hook
+        from tools.calls import handle_function_call, suppress_post_tool_call_hook  # health: allow PLC0415 -- cycle: tools.calls imports the tool modules, which import this one
         from tools.file_tools_read_tracking import programmatic_file_read
         previous = None
         if self._callbacks:

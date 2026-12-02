@@ -7,6 +7,7 @@ files via ``env.execute()``.
 """
 
 import base64
+import itertools
 import json
 import logging
 import secrets
@@ -14,8 +15,13 @@ import shlex
 import socket
 import threading
 import time
+from types import SimpleNamespace
 
+from agent.daemon_pool import DaemonThreadPoolExecutor
 from agent.thread_scoped_output import thread_scoped_silence
+from agent.tool_dispatch_helpers import _batch_admission
+from agent.tool_executor import _MAX_TOOL_WORKERS
+from tools.context import propagate_context_to_thread
 from tools.registry import tool_error
 
 # Logger name kept as the origin module's so existing log expectations hold.
@@ -39,10 +45,9 @@ def _default_dispatch(task_id, session_id=None, turn_id=None, conversation_id=No
     The counter lives in this closure because the closure lives exactly one cell (one poll loop),
     which the RPC loop does not: a refusal never reaches this function, so it consumes no id.
     """
-    from tools.calls import handle_function_call, suppress_post_tool_call_hook
+    from tools.calls import handle_function_call, suppress_post_tool_call_hook  # health: allow PLC0415 -- cycle: tools.calls imports the tool modules, which import this one
     from tools.file_tools_read_tracking import programmatic_file_read
 
-    import itertools
     seq = itertools.count(1)  # next() is atomic: parallel() workers mint ids concurrently
 
     def dispatch(tool_name, tool_args):
@@ -167,12 +172,6 @@ def _handle_rpc_batch(calls, *, allowed_tools: frozenset, tool_call_counter: lis
     through ``_handle_rpc_request`` (allow-list, budget, silence, log), and a concurrent run
     dispatches only as many calls as the budget has room for. Inspired by Perplexity Agent
     API Code Mode, where one program fans tool calls out with ``Promise.all``."""
-    from types import SimpleNamespace
-    from agent.daemon_pool import DaemonThreadPoolExecutor
-    from agent.tool_dispatch_helpers import _batch_admission
-    from agent.tool_executor import _MAX_TOOL_WORKERS
-    from tools.context import propagate_context_to_thread
-
     if not isinstance(calls, list) or not calls:
         return tool_error("parallel() takes a non-empty list of (tool_name, args) pairs.")
     calls = [{"tool": c.get("tool", ""), "args": c.get("args") if isinstance(c.get("args"), dict) else {}}

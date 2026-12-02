@@ -38,6 +38,19 @@ def test_served_profile_load_config_never_takes_the_launch_value(monkeypatch, tm
     assert kanban == "launch-db"  # process-global names still expand
 
 
+def test_served_profile_load_config_takes_its_own_env_value(monkeypatch, tmp_path):
+    """#141266: an override-only read (cron recovery, log routing) resolves the served profile's
+    own ``.env`` value instead of warning it "is not set" or borrowing the launch value."""
+    served = _served_home(monkeypatch, tmp_path)
+    (served / ".env").write_text("SLACK_MCP_CLIENT_SECRET=served-value\n", encoding="utf-8")
+    token = set_hermes_home_override(str(served))
+    try:
+        secret = cfg.load_config()["mcp_servers"]["slack"]["auth"]["client_secret"]
+    finally:
+        reset_hermes_home_override(token)
+    assert secret == "served-value"
+
+
 def test_launch_profile_and_scoped_reads_still_resolve(monkeypatch, tmp_path):
     served = _served_home(monkeypatch, tmp_path)
     # The launch profile's own unscoped read keeps os.environ.

@@ -1372,13 +1372,15 @@ def _env_ref_lookup(name: str) -> Optional[str]:
     Inside a scope (a multiplexed gateway turn, a secondary profile's config load, a cron job) the read goes
     through ``agent.secret_scope.get_secret``: under multiplexing a miss is a miss, never another profile's
     ``os.environ`` value (#84079). Unscoped under multiplexing, a served profile's ref (home override naming
-    another home) stays unexpanded like ``get_secret`` fails closed: an expanded launch value has no ref left
-    for the connect path to re-render under the owner's scope (#133044). Globals still read ``os.environ``.
+    another home: cron recovery, log routing, sqlite settings) takes that profile's own value, and a name it
+    does not hold stays unexpanded like ``get_secret`` fails closed, never the launch value (#133044, #141266).
+    Globals still read ``os.environ``.
     """
     from agent import secret_scope as ss
     if ss.current_secret_scope() is None:
-        served = ss.is_multiplex_active() and not ss._is_global_env(name) and ss.override_names_routed_home()
-        return None if served else os.environ.get(name)
+        if ss.is_multiplex_active() and not ss._is_global_env(name) and ss.override_names_routed_home():
+            return ss.override_home_secret(name)
+        return os.environ.get(name)
     return ss.get_secret(name)
 
 

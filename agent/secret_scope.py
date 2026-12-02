@@ -102,6 +102,15 @@ def override_names_routed_home() -> bool:
     return override is not None and hermes_home_key(override) != hermes_home_key(get_routing_process_hermes_home())
 
 
+def override_home_secret(name: str) -> Optional[str]:
+    """*name* as the HERMES_HOME override's own scope would hold it (its ``.env``, secret sources,
+    managed ``.env`` last), for a read that runs under that override with no scope bound; None when
+    that profile does not hold it, never the launch profile's ``os.environ`` value."""
+    from hermes_constants import get_hermes_home_override
+    override = get_hermes_home_override()
+    return build_profile_secret_scope(Path(override)).get(name) if override else None
+
+
 def _bound_secrets():
     """The installed secret scope: the ``secrets`` field of the runtime scope state."""
     from hermes_scope import current_state

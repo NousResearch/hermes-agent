@@ -17,14 +17,14 @@ import json
 import pytest
 import hermes_yaml as yaml
 
-from model_tools import get_tool_definitions
+from tools.schemas import get_tool_definitions
 
 
 @pytest.fixture(autouse=True)
 def _clear_caches():
     """check_fn results and tool definitions are both cached; config written by
     a test only takes effect once those are dropped."""
-    from model_tools import _clear_tool_defs_cache
+    from tools.schemas import _clear_tool_defs_cache
     from tools.registry import invalidate_check_fn_cache
 
     invalidate_check_fn_cache()

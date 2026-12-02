@@ -39,6 +39,9 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 logger = logging.getLogger("gateway.run")
 # ``_resolve_turn_agent_config``'s default tier: the runner's per-turn ``_service_tier``.
 _TIER_FROM_RUNNER = object()
+# Serializes a first contact's read-check-latch of the one-time profile-build offer (taken in the
+# worker thread). One process-wide lock: first contacts are rare and the latch is per install.
+_FIRST_CONTACT_CLAIM = threading.Lock()
 
 
 def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notice=True) -> tuple[str, dict]:
@@ -68,7 +71,22 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notic
         if record_notice:
             runner._pre_agent_fallback_notice = notice
         return fallback_entry['model'], _runtime_agent_kwargs(runtime)
-    return model, _runtime_agent_kwargs(runtime)
+    kwargs = _runtime_agent_kwargs(runtime)
+    return _default_model_if_unset(model, kwargs), kwargs
+
+
+def _default_model_if_unset(model, runtime_kwargs: dict):
+    """Provider resolved but no model.default (`hermes auth add` without `hermes model`): use the
+    provider's first catalog model. Returns *model* unchanged when set or when no default resolves."""
+    provider = runtime_kwargs.get("provider")
+    if model or not provider:
+        return model
+    with suppress(Exception):
+        from hermes_cli.models import get_default_model_for_provider
+        if default := get_default_model_for_provider(provider):
+            logger.info("No model configured — defaulting to %s for provider %s", default, provider)
+            return default
+    return model
 
 
 def _recover_or_remember_model(runner, skey, model):
@@ -293,17 +311,7 @@ class GatewayTurnPrepareMixin:
         # A channel's own provider or the session's /model replaced the route resolution fell back to.
         set_pending_primary_auth_failure(failure_for_route(primary_auth_failure, resolved_route, runtime_kwargs))
 
-        # Provider resolved but no model.default (`hermes auth add` without `hermes model`): use the
-        # provider's first catalog model.
-        if not model and runtime_kwargs.get("provider"):
-            with suppress(Exception):
-                from hermes_cli.models import get_default_model_for_provider
-                model = get_default_model_for_provider(runtime_kwargs["provider"])
-                if model:
-                    logger.info(
-                        "No model configured — defaulting to %s for provider %s", model, runtime_kwargs["provider"],
-                    )
-
+        model = _default_model_if_unset(model, runtime_kwargs)
         return _recover_or_remember_model(self, skey, model), runtime_kwargs
 
     def _resolve_turn_agent_config(self, user_message: str, model: str, runtime_kwargs: dict, *,
@@ -353,25 +361,27 @@ class GatewayTurnPrepareMixin:
     def _sync_session_model_from_agent(self, session_id: str, agent: Any) -> None:
         """Persist the runtime model/provider a gateway turn actually used (provider fallback can
         switch them after the row was created). Runs in the ``run_sync`` executor thread, so it
-        uses the sync ``SessionDB`` (``_db``), not the AsyncSessionDB forwarder."""
-        if not session_id or agent is None or self._session_db is None:
+        calls the plain verbs, not their awaitable view."""
+        store = self.persistence
+        if not session_id or agent is None or store is None:
             return
         model = getattr(agent, "model", None)
         if not model:
             return
         from hermes_cli.runtime_provider_custom import session_provider_identity
+        from persistence.conversation.sessions import ReplaceSessionConfig
         runtime = {
             "provider": session_provider_identity(getattr(agent, "provider", None),
                                                   getattr(agent, "requested_provider", None),
                                                   getattr(agent, "base_url", None), model),
             "base_url": getattr(agent, "base_url", None),
             "api_mode": getattr(agent, "api_mode", None),
+            "model": model,
         }
         runtime["fallback_active"] = bool(getattr(agent, "_fallback_activated", False))
         runtime = {k: v for k, v in runtime.items() if v not in (None, "")}
         try:
-            db = self._session_db._db
-            row = db.get_session(session_id)
+            row = store.sessions.get(session_id)
             if not row:
                 return
             # Legacy backfill: canonical Bot Chats created BEFORE the follow_profile_config contract existed
@@ -380,17 +390,12 @@ class GatewayTurnPrepareMixin:
             # registry, and pre-policy rows may be visible OR hidden), so mirror that rule here. Without
             # this, every Bot Chat that already exists in the field stays pinned to its stale stored
             # provider until the user deletes it — the exact live-report shape (#89497 / #94818).
-            raw_config = row.get("model_config")
-            config = {}
-            with suppress(Exception):
-                config = json.loads(raw_config) if raw_config else {}
-            if not isinstance(config, dict):
-                config = {}
+            config = dict(row.model_config)
             gateway_runtime = dict(config.get("gateway_runtime") or {})
-            if row.get("model") == model and all(gateway_runtime.get(k) == v for k, v in runtime.items()):
+            if row.model == model and all(gateway_runtime.get(k) == v for k, v in runtime.items()):
                 return
             config["gateway_runtime"] = runtime
-            db.update_session_meta(session_id, json.dumps(config), model=model)
+            store.sessions.replace_session_config(session_id, ReplaceSessionConfig(model_config=config, model=model))
         except Exception:
             logger.debug("Failed to sync gateway session model metadata", exc_info=True)
 
@@ -445,12 +450,16 @@ class GatewayTurnPrepareMixin:
         claim = getattr(event, "_claimed_owner", None)
         if claim is not None:
             from gateway.session_authorities import active_authority
+            from gateway.session_persistence import authority_persistence
+            from persistence.core.errors import StoreUnavailable
             authority, (owner, generation) = active_authority(self), claim
             # /new and /reset latch a Stop for the claimed generation before they move the route;
             # /resume, /branch and compression don't, so those turns run where the route points.
             stopped = generation in (authority.pending_stops.get(owner), authority.delivered_stops.get(owner))
+            if stopped and (store := authority_persistence(authority)) is None:
+                raise StoreUnavailable(f"no storage handle for {authority.profile_id}")
             if stopped and session_entry.session_id not in await asyncio.to_thread(
-                    authority.db.get_compression_chain, owner):  # preflight's continuation walk
+                    store.lineage.chain, owner):  # preflight's continuation walk
                 # It settles interrupted, as that Stop would have, and never runs on the fresh one.
                 logger.warning("Dropping a stopped claimed turn: its route moved from %s to %s before it ran",
                                owner, session_entry.session_id)
@@ -470,6 +479,9 @@ class GatewayTurnPrepareMixin:
         from gateway.run_heartbeat_acceptance import resolve_heartbeat_owner
         if not await resolve_heartbeat_owner(self, event, session_entry):
             return
+        from gateway.run_loop_acceptance import loop_tick_is_current
+        if not await loop_tick_is_current(self, event, session_entry.session_id):
+            return  # its /loop was stopped or replaced while the tick waited in the queue
         return source, session_entry, session_key
 
     async def _hmwa_heal_telegram_topic_binding(self, source, session_entry, session_key):
@@ -478,8 +490,8 @@ class GatewayTurnPrepareMixin:
         publication = self._telegram_topic_publication_token(source)
         binding = None
         try:
-            if self._session_db:
-                binding = await self._session_db.get_telegram_topic_binding(
+            if (store := self.persistence) is not None:
+                binding = await store.aio.routing.get_topic_binding(
                     chat_id=str(source.chat_id), thread_id=str(source.thread_id),
                     profile_name=self._telegram_topic_profile_name(source),
                 )
@@ -493,15 +505,15 @@ class GatewayTurnPrepareMixin:
             except Exception:
                 logger.debug("Failed to record Telegram topic binding", exc_info=True)
             return session_entry
-        stored_session_id = str(binding.get("session_id") or "")
+        stored_session_id = str(binding.session_id or "")
         bound_session_id = stored_session_id
         # A binding pointing at a pre-compression parent is walked forward to the tip so the next
         # message resumes the compressed child instead of reloading the oversized parent.
         # Returns the input unchanged when the session isn't a compression parent, so this is cheap and
         # safe. See #20470, #29712, #33414.
-        if bound_session_id and self._session_db is not None:
+        if bound_session_id and (store := self.persistence) is not None:
             try:
-                canonical_session_id = await self._session_db.get_compression_tip(bound_session_id)
+                canonical_session_id = await store.aio.lineage.tip(bound_session_id)
             except Exception:
                 logger.debug("compression-tip lookup failed for %s", bound_session_id, exc_info=True)
                 canonical_session_id = bound_session_id
@@ -513,9 +525,10 @@ class GatewayTurnPrepareMixin:
             # re-create the row and the topic silently re-adopts an old transcript (#139283).
             # A binding naming a delegate subagent's row (written while the route was captured by it,
             # #138210) is not the topic's conversation either: following it hands the user to the worker.
-            bound_row = await self._session_db.get_session(bound_session_id) if self._session_db is not None else None
+            store = self.persistence
+            bound_row = await store.aio.sessions.get(bound_session_id) if store is not None else None
             from gateway.session_lifecycle import is_delegate_child_row
-            if self._session_db is not None and (not bound_row or is_delegate_child_row(bound_row)):
+            if store is not None and (not bound_row or is_delegate_child_row(bound_row.as_session_row())):
                 logger.warning("Telegram topic binding for %s points at session %s with %s; keeping the "
                                "current session and rebinding", session_key, bound_session_id,
                                "a delegate subagent's row" if bound_row else "no sessions row")
@@ -616,7 +629,8 @@ class GatewayTurnPrepareMixin:
         """Prepend topic/channel-bound skill payload(s) to ``event.text`` on a new session."""
         _skill_names = [_auto] if isinstance(_auto, str) else list(_auto)
         try:
-            from agent.skill_commands import _load_skill_payload, _build_skill_message, register_auto_load_scaffold
+            from agent.skill_commands import _load_skill_payload, _build_skill_message
+            from session_rules.turns import register_auto_load_scaffold
             _combined_parts: list[str] = []
             _loaded_names: list[str] = []
             for _sname in _skill_names:
@@ -679,10 +693,18 @@ class GatewayTurnPrepareMixin:
             # Same branch logic as the TUI (profile-build offer once when "ask", else plain intro);
             # first_contact_turn_note already falls back to the plain intro on error.
             from agent.onboarding import first_contact_turn_note
-            note = first_contact_turn_note(
-                _load_gateway_config(), _gateway_config_home() / "config.yaml",
-                session_history_empty=True, install_has_prior_sessions=False,
-            )
+
+            def first_contact_note():
+                # Load, check and latch as one claim: two first contacts racing in workers would
+                # otherwise both read "not offered" and both get the one-time offer.
+                with _FIRST_CONTACT_CLAIM:
+                    return first_contact_turn_note(
+                        _load_gateway_config(), _gateway_config_home() / "config.yaml",
+                        session_history_empty=True, install_has_prior_sessions=False,
+                    )
+            # Loads config.yaml and may latch the offer into it: disk work, so off the loop (#153063);
+            # the claim lock is taken in the worker, so a waiting first contact never holds the loop.
+            note = await asyncio.to_thread(first_contact_note)
             if note:
                 turn_sidecar_notes.append(note)
 
@@ -714,11 +736,11 @@ class GatewayTurnPrepareMixin:
             if not home_env and self.config.get_home_channel(source.platform):
                 home_env = "set"
         # Secondary-profile platforms may only exist under that profile's config — re-read in scope.
-        if not home_env:
+        prof = (getattr(source, "profile", None) or "").strip()
+        if not home_env and prof and prof != "default":
             with suppress(Exception):
                 from gateway.config import load_gateway_config as _lgc
-                prof = (getattr(source, "profile", None) or "").strip()
-                if prof and prof != "default" and _lgc().get_home_channel(source.platform):
+                if (await asyncio.to_thread(_lgc)).get_home_channel(source.platform):  # a full load: off the loop
                     home_env = "set"
         if not home_env:
             # Slack routes every command through the parent `/hermes`; bare `/sethome` would fail.
@@ -779,7 +801,7 @@ class GatewayTurnPrepareMixin:
         running (history unreadable, a local turn's refused ``@`` references); ``None`` drops the turn
         (inbound text rejected)."""
         from gateway.run import _load_gateway_config
-        from tools.approval_yolo import restore_gateway_yolo
+        from approval.yolo import restore_gateway_yolo
         _was_auto_reset, _is_new_session = await self._hmwa_open_session(session_entry, session_key, source)
         restore_gateway_yolo(session_key, session_entry.yolo)  # None: TurnRunner seeds the launch policy
         context = build_session_context(source, self.config, session_entry, event)

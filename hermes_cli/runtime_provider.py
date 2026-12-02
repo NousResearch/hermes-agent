@@ -447,14 +447,20 @@ def _anthropic_token_or_raise(*, model: str | None = None) -> str:
 
 
 def _anthropic_model_reset(model: str) -> Optional[float]:
-    """When the first stored Anthropic login can serve *model* again, or ``None`` (one can now, or none exists)."""
-    from agent.credential_pool import load_pool
+    """When the first stored Anthropic login can serve *model* again, if only cooldowns on *model* hold every
+    login back; ``None`` otherwise (empty pool, or an auth/billing bench keeps its own diagnostic)."""
+    from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED, load_pool
+    from agent.credential_pool_model_cooldowns import model_cooldown_until
 
     try:
-        return load_pool("anthropic").next_available_at(model=model)
+        entries = load_pool("anthropic").entries()
     except Exception:
         logger.debug("Failed to read the Anthropic pool cooldowns for %s", model, exc_info=True)
         return None
+    if any(e.last_status in (STATUS_DEAD, STATUS_EXHAUSTED) for e in entries):
+        return None
+    waits = [model_cooldown_until(e, model) for e in entries]
+    return min(w for w in waits if w) if waits and all(waits) else None
 
 
 def _anthropic_model_refusal(token: str, model: str) -> str:

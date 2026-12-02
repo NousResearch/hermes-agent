@@ -387,6 +387,17 @@ def _settle_previous_entry(package, store, entry, previous_entry, previous, targ
         _restore_previous_entry(store, entry, previous_entry)
 
 
+def _settle_previous_entry_naming_lockout(package, store, entry, previous_entry, previous, target) -> None:
+    """``_settle_previous_entry``; it renames the entry too, so a lockout names the same fix."""
+    try:
+        _settle_previous_entry(package, store, entry, previous_entry, previous, target)
+    except PermissionError as e:
+        if (denied := denied_store_entry(e, store.root)) is None:
+            raise
+        raise InstallError(package.name, f"could not settle an interrupted install: {e}",
+                           denied_entry_remedy(denied)) from e
+
+
 def _entry_current(package, lockfile, facts, store, entry, previous, version, pin, target) -> bool:
     if facts is not None:
         return previous is not None and facts.installed(
@@ -512,14 +523,7 @@ def _install(
                              if row["entry"] == entry_name), previous)
         selected_facts = facts.selected(package.name, previous) if previous is not None else facts
         previous_entry = store.entry(f".previous-{'stage-' if facts is None else ''}{entry_name}")
-        try:
-            _settle_previous_entry(package, store, entry, previous_entry, previous, target)
-        except PermissionError as e:
-            # Settling an interrupted install renames the entry too: the same lockout, same fix.
-            if (denied := denied_store_entry(e, store.root)) is None:
-                raise
-            raise InstallError(package.name, f"could not settle an interrupted install: {e}",
-                               denied_entry_remedy(denied)) from e
+        _settle_previous_entry_naming_lockout(package, store, entry, previous_entry, previous, target)
         _reclaim_set_aside(store)
         if (_entry_current(package, lockfile, selected_facts, store, entry, previous, version, pin, target)
                 and not _fresh_copy):

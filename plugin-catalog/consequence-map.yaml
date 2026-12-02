@@ -1,7 +1,7 @@
 name: consequence-map
 title: ConsequenceMap
 repo: https://github.com/BitSempre/ConsequenceMap
-sha: c9843d631d699229b4554d3da32bc2b3540a16cb
+sha: bcb7ee9aae3621e0d1c5b591dbd502675b3f0071
 subdir: ConsequenceMap/plugin
 version: "0.3.0"
 description: >-

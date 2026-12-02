@@ -122,3 +122,49 @@ def test_a_dependency_adopted_after_an_unattended_turn_is_not_reported_missing(m
     _turn_starts(build(platform="cli"))
 
     assert said == [], said
+
+
+def _generation(root, name, *dists):
+    """A PM dependency generation (``environments/<name>/venv``) carrying ``dists``."""
+    import sys
+
+    from pm.environments import site_packages
+
+    venv = root / "environments" / name / "venv"
+    venv.mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text(f"version = {sys.version_info.major}.{sys.version_info.minor}.0\n",
+                                     encoding="utf-8")
+    site = site_packages(venv)
+    site.mkdir(parents=True)
+    for dist in dists:
+        info = site / f"{dist.replace('-', '_')}-1.0.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {dist}\nVersion: 1.0\n", encoding="utf-8")
+    return venv
+
+
+def test_a_dependency_an_adopted_generation_dropped_is_named_after_an_unattended_turn(monkeypatch, tmp_path):
+    """An unattended turn reads the plugin's dependency as installed; the process then adopts a
+    generation without it (the real pm.environments_adopt.adopt). The next watched turn must name it,
+    not reuse the verdict read in the previous environment."""
+    from hermes_cli.plugins import discover_plugins
+    from hermes_constants import get_hermes_home
+    from pm.environments import site_packages
+    from pm.environments_adopt import adopt
+
+    build, said = _setup(monkeypatch)
+    home = get_hermes_home()
+    _install_plugin(home, "lazydeps", needs="hermes-dropped-package>=1", lazy=True)
+    (home / "config.yaml").write_text("plugins:\n  enabled: [lazydeps]\n", encoding="utf-8")
+    discover_plugins(force=True)
+    previous = _generation(tmp_path, "g1", "hermes-dropped-package")
+    selected = _generation(tmp_path, "g2")
+    monkeypatch.syspath_prepend(str(site_packages(previous)))
+    monkeypatch.setenv("PATH", str(previous / "bin"))
+
+    _turn_starts(build(platform="cron"))  # nobody watches; the dependency is there
+    assert adopt(previous, selected, previous)
+    _turn_starts(build(platform="cli"))
+
+    assert len(said) == 1, said
+    assert "lazydeps" in said[0][1] and "hermes-dropped-package>=1" in said[0][1], said

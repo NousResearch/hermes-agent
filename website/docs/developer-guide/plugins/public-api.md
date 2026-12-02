@@ -25,6 +25,7 @@ with a name allows that one name only.
 | `agent.browser_provider` | whole module | developer-guide / plugins docs |
 | `agent.context_engine` | whole module | developer-guide / plugins docs |
 | `agent.credential_pool` | whole module | developer-guide / plugins docs |
+| `agent.credential_pool_plugin` | `external_process_pool_key` | developer-guide / plugins docs |
 | `agent.delegation_backends` | whole module | developer-guide / plugins docs |
 | `agent.delegation_provider` | whole module | developer-guide / plugins docs |
 | `hermes_cli.auth_model_picker` | `prompt_model_selection` | developer-guide / plugins docs |
@@ -92,6 +93,7 @@ with a name allows that one name only.
 | `hermes_state_registry` | `acquire` | developer-guide / plugins docs |
 | `hermes_state_registry` | `release` | developer-guide / plugins docs |
 | `hermes_state_registry` | `release_or_close` | developer-guide / plugins docs |
+| `hermes_time` | `deadline_clock` | developer-guide / plugins docs |
 | `plugins.plugin_storage` | whole module | developer-guide / plugins docs |
 | `plugins.plugin_utils` | whole module | developer-guide / plugins docs |
 | `pm` | whole module | developer-guide / plugins docs |
@@ -143,6 +145,7 @@ with a name allows that one name only.
 | `tools.approval` | `resolve_gateway_approval` | adding-platform-adapters.md § Public helpers for platform plugins |
 | `tools.approval` | `resolve_gateway_approval_card` | adding-platform-adapters.md § Public helpers for platform plugins |
 | `gateway.approval_actor` | `approval_refusal` | adding-platform-adapters.md § Public helpers for platform plugins |
+| `gateway.approval_actor` | `approval_is_list_only` | adding-platform-adapters.md § Public helpers for platform plugins |
 | `gateway.approval_actor` | `refusal_text` | adding-platform-adapters.md § Public helpers for platform plugins |
 | `gateway.approval_actor` | `slash_confirm_refusal` | adding-platform-adapters.md § Public helpers for platform plugins |
 | `gateway.approval_actor` | `clarify_refusal` | adding-platform-adapters.md § Public helpers for platform plugins |
@@ -194,7 +197,10 @@ with a name allows that one name only.
 | `hermes_yaml` | `safe_dump` | plugins/index.md § Check file paths and read YAML with Hermes's own helpers |
 | `hermes_cli.urllib_security` | `open_credentialed_url` | plugins/index.md § Send a credentialed HTTP request without leaking it on redirect |
 | `agent.retry_utils` | `parse_retry_after_seconds` | plugins/index.md § Read a Retry-After header the way Hermes does |
+| `agent.aux_accounting` | `main_endpoint_pricing_key` | plugins/index.md § Price a main-endpoint call with the key Hermes uses |
 | `hermes_cli.version_info` | `hermes_user_agent` | plugins/index.md § Send the Hermes User-Agent header |
+| `hermes_cli.auth_xai` | `resolve_xai_http_credentials` | plugins/index.md § Call xAI with the credentials Hermes resolves |
+| `hermes_cli.auth_xai` | `has_xai_credentials` | plugins/index.md § Call xAI with the credentials Hermes resolves |
 | `hermes_cli.chat_launch` | `hermes_command` | user-guide/features/plugins.md § A plugin with its own chat client |
 | `hermes_cli.chat_launch` | `print_exit_summary` | user-guide/features/plugins.md § A plugin with its own chat client |
 | `hermes_cli.gateway_chat` | `shell_client_env` | user-guide/features/plugins.md § A plugin with its own chat client |
@@ -221,3 +227,5 @@ with a name allows that one name only.
 | `hermes_cli.auth` | `resolve_nous_access_token` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
 | `hermes_cli.config_providers` | `get_custom_provider_tls_settings` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
 | `tools.schema_sanitizer` | `normalize_type_array` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
+| `hermes_cli.config_effective` | `load_root_config` | plugins/index.md § Read the root Hermes home's config |
+| `hermes_cli.config_effective` | `RootConfigUnavailable` | plugins/index.md § Read the root Hermes home's config |

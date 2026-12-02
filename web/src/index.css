@@ -11,23 +11,17 @@
 /* ------------------------------------------------------------------ */
 /* Brand type. Oswald (headings, badges) and Mona Sans (body) load     */
 /* from Google Fonts via index.html and fall back to the system sans   */
-/* when it is unreachable. Mondwest is the one DS face kept, served    */
-/* from public/fonts.                                                  */
+/* when it is unreachable. No design-system face is served.            */
 /* ------------------------------------------------------------------ */
-@font-face {
-  font-family: 'Mondwest';
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url('/fonts/Mondwest-Regular.woff2') format('woff2');
-}
 
 /* After the DS `globals.css` import, so these win the cascade: every
-   Rules-family consumer (page headers, DS dialog and card titles, badges)
-   renders Oswald through the existing tokens. */
+   Rules-family and Mondwest consumer (page headers, DS dialog and card
+   titles, badges, `font-mondwest` labels) renders Oswald through the
+   existing tokens. */
 :root {
   --font-rules-compressed: 'Oswald', var(--theme-font-sans);
   --font-rules-expanded: 'Oswald', var(--theme-font-sans);
+  --font-mondwest: 'Oswald', var(--theme-font-sans);
 }
 
 /* ------------------------------------------------------------------ */

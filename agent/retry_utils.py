@@ -67,9 +67,10 @@ def parse_retry_after_seconds(value_or_headers: Any) -> Optional[float]:
 # Free-text "reset" grammars providers put in error bodies, tried in order. One table so the
 # conversation loop's error context and the credential pool's cooldown agree on the same wait.
 _QUOTA_RESET_DELAY_RE = re.compile(r"quotaResetDelay[:\s\"]+(\d+(?:\.\d+)?)(ms|s)", re.IGNORECASE)
-# "Resets in 4hr 5min" (weekly usage limits), "resets in 2 hours 5 minutes", "resets in 30s".
+# "Resets in 4hr 5min" (weekly usage limits), "resets in 2 hours 5 minutes", "resets in 30s";
+# proxies word the same window "(reset after 2m)" (#42167).
 _RESETS_IN_RE = re.compile(
-    r"resets?\s+in\s+"
+    r"resets?\s+(?:in|after)\s+"
     r"(?:(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours)\b\s*)?"
     r"(?:(\d+(?:\.\d+)?)\s*(?:m|min|mins|minute|minutes)\b\s*)?"
     r"(?:(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)\b)?", re.IGNORECASE,
@@ -192,4 +193,7 @@ def provider_retry_after_seconds(error: Any) -> Optional[float]:
         if isinstance(body, dict):
             nested = body.get("error")
             value = parse_retry_after_seconds((nested if isinstance(nested, dict) else body).get("retry_after"))
+            if value is None and isinstance(nested, dict):
+                # A top-level retry_after can coexist with a nested error object.
+                value = parse_retry_after_seconds(body.get("retry_after"))
     return value if value is not None and value > 0 else None

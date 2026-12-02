@@ -658,8 +658,8 @@ def test_racing_reconciles_report_each_change_to_exactly_one_ask(tmp_path, monke
     assert gw.settled_ask()["started"] == []  # taken: asked again about the same files, nothing is new
 
 
-_NAMED_FRESH = [p.value.upper() for p in (Platform.FEISHU, Platform.WHATSAPP_CLOUD, Platform.SMS, Platform.BLUEBUBBLES,
-                                          Platform.QQBOT, Platform.WHATSAPP)]
+_NAMED_FRESH = [p.value.upper() for p in (Platform.TELEGRAM, Platform.WHATSAPP_CLOUD, Platform.SMS, Platform.BLUEBUBBLES,
+                                          Platform.DISCORD, Platform.WHATSAPP)]
 
 
 def _named_steps(gw, monkeypatch, answers, running, fresh):
@@ -729,7 +729,7 @@ def test_every_named_profile_change_is_reported_to_exactly_one_ask(tmp_path, mon
     _settle_both(gw, answers, running)
     _assert_reported_once(gw, answers)
     if script.startswith("edit_b ask_b secret_b rescan_b"):  # the restart the rescan applied, in the next answer
-        assert [answer["restarted"] for answer in answers[:3]] == [[], ["feishu"], []], answers
+        assert [answer["restarted"] for answer in answers[:3]] == [[], ["telegram"], []], answers
     assert {p.value for p in gw.runner._profile_adapters["b"]} == {
         n.lower() for n in gw._lines(".env", "START_", "b")} == set(gw.named_started)
 
@@ -769,14 +769,14 @@ def test_a_named_profile_its_apply_parks_answers_that_its_platforms_stopped(tmp_
     """A save the multiplexer refuses parks the profile and stops its bots: the answer says so, never the
     ``connected`` an earlier ask's apply left in the ledger."""
     gw = _FileDrivenPrimary(tmp_path, reconcile_loop, monkeypatch=monkeypatch)
-    gw.edit("START_FEISHU=1", "b")
+    gw.edit("START_TELEGRAM=1", "b")
     first = gw.settled_ask(gw.ask_named)
-    assert first["started"] == ["feishu"] and first["platforms"] == {"feishu": "connected"}, first
+    assert first["started"] == ["telegram"] and first["platforms"] == {"telegram": "connected"}, first
     gw.edit("OPEN_POLICY=1", "b")
     answer = gw.settled_ask(gw.ask_named)
     assert gw.parked == ["b"] and "b" not in gw.runner._served_profile_homes
     assert answer["applied"] is False and answer["reason"] == "not_served", answer
-    assert answer["platforms"] == {} and answer["stopped"] == ["feishu"], answer
+    assert answer["platforms"] == {} and answer["stopped"] == ["telegram"], answer
 
 
 def test_a_drained_change_comes_with_the_state_after_it(tmp_path, reconcile_loop):
@@ -1034,3 +1034,31 @@ def test_explicit_gateway_config_is_not_reconciled_from_home_files(tmp_path, mon
     answer = asyncio.run(runner.reconcile_profile_platforms(None, reason="control-socket"))
     assert answer["applied"] is True and answer["changed"] is False and answer["stopped"] == [], answer
     assert retired == [] and runner.adapters.get(Platform.WEBHOOK) is live
+
+
+def test_a_platform_plugin_that_loaded_while_the_gateway_started_is_started(tmp_path, monkeypatch):
+    """A default-plugins pass finishing in the background installs a platform plugin after boot read its
+    config but before the runner subscribed to plugin loads: the boot config has no entry for it and its
+    loaded event reached nobody. The watcher's start reconciles, so the platform starts without a restart."""
+    from gateway.config import load_gateway_config
+    from gateway.platform_registry import PlatformEntry, platform_registry
+    from gateway.run import GatewayRunner
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("platforms:\n  latechat:\n    enabled: true\n", encoding="utf-8")
+    runner = GatewayRunner(load_gateway_config())  # boot's read: nobody registers latechat yet
+    assert "latechat" not in {p.value for p in runner.config.platforms}
+    started: list[str] = []
+
+    async def _hot_start(items):
+        started.extend(platform.value for platform, *_rest in items)
+
+    runner._hot_start_primary_platforms = _hot_start
+    platform_registry.register(PlatformEntry(name="latechat", label="Late Chat", adapter_factory=lambda cfg: None,
+                                             check_fn=lambda: True, source="plugin"))
+    try:
+        runner._running = True
+        asyncio.run(runner._start_primary_platform_watch())
+    finally:
+        platform_registry.unregister("latechat")
+    assert started == ["latechat"]

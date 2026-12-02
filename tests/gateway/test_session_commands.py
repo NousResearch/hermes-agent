@@ -103,6 +103,8 @@ def test_ordinary_daemon_slash_skill_uses_durable_fifo(tmp_path):
                                    ({'command': 'sethome'}, 'unsupported_command')]:
                 denied = await command(**params)
                 assert denied['error']['message'] == reason, denied
+                if params['command'] in {'restart', 'sethome'}:  # a real command: say where it runs
+                    assert 'only runs in a messaging chat' in denied['error']['data']['detail'], denied
             # A second dashboard operator shares access but still obeys the busy fence.
             other_url = desc['api_origin'].replace('http:', 'ws:') + '/api/ws?token=owned-slash-negative'
             async with connect(other_url) as other:

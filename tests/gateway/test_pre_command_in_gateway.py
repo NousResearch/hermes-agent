@@ -123,7 +123,7 @@ def _gateway(tmp_path, *, isolation=None, beta=False, project=False):
 def test_real_cli_startup_and_commands_run_no_plugin_code_in_the_cli(tmp_path, mode, flags):
     """Real startup (launch discovery, toolset validation, deferred startup, agent init) and real
     ``process_command`` dispatch in a fresh CLI process: no plugin entry point is reached there, not even
-    for ``-s``/``skills.auto_load`` naming a plugin skill, ``/help``, a plugin skill, ``/reload-skills``,
+    for ``-s``/``skills.auto_load`` naming a plugin skill, ``/help``, a plugin skill, ``/reload skills``,
     ``/tools`` (and its toolset validation) or completion, which read the gateway's lists, refreshed
     after a rescan here or by another client; each recognized command fires ``pre_command`` once, in the gateway, in typed order,
     with main's values. The CLI starts in a trusted repo the gateway does not run from: its project skill
@@ -138,14 +138,14 @@ def test_real_cli_startup_and_commands_run_no_plugin_code_in_the_cli(tmp_path, m
         fired = _wait_hooks(log, 9)
         config = (home / 'config.yaml').read_text()
     assert result['calls'] == [], result['calls']
-    assert result['plugin_modules'] == [] and result['model_tools'] is False
+    assert result['plugin_modules'] == [] and result['tools_loaded'] is False
     assert result['errors'] == [], result['errors']
     assert result['agent'] is True, result['output']
     first = fired[0]['session_key']
     assert [(r['pid'], r['surface'], r['platform'], r['command'], r['args_raw']) for r in fired] == [
         (proc.pid, 'cli', 'cli', 'plugins', ''), (proc.pid, 'cli', 'cli', 'history', ''),
         (proc.pid, 'cli', 'cli', 'busy', 'queue'), (proc.pid, 'cli', 'cli', 'help', ''),
-        (proc.pid, 'cli', 'cli', 'help', 'skills'), (proc.pid, 'cli', 'cli', 'reload-skills', ''),
+        (proc.pid, 'cli', 'cli', 'help', 'skills'), (proc.pid, 'cli', 'cli', 'reload', 'skills'),
         (proc.pid, 'cli', 'cli', 'help', 'skills'), (proc.pid, 'cli', 'cli', 'tools', ''),
         (proc.pid, 'cli', 'cli', 'tools', 'disable probe_tools'),
     ], fired
@@ -160,7 +160,7 @@ def test_real_cli_startup_and_commands_run_no_plugin_code_in_the_cli(tmp_path, m
     plugin_skill, repo_skill, *later = result['queued']
     assert 'PROBE_SKILL_BODY' in plugin_skill and 'check it' in plugin_skill
     assert 'REPO_SKILL_BODY' in repo_skill and 'from the repo' in repo_skill, outputs['/repo-skill from the repo']
-    assert 'fresh-skill' in outputs['/reload-skills'], outputs['/reload-skills']  # the gateway's rescan
+    assert 'fresh-skill' in outputs['/reload skills'], outputs['/reload skills']  # the gateway's rescan
     assert '/fresh-skill' in outputs['/help skills #2'], outputs['/help skills #2']  # not the list /help cached
     # Rescanned by another client: the first invocation already resolves it
     assert len(later) == 1 and 'OTHER-SKILL_BODY' in later[0] and 'go now' in later[0], outputs['/other-skill go now']

@@ -77,7 +77,7 @@ def _gateway_view(name: str):
 
 def _saved_view(home_dir, name: str):
     from gateway.config import PlatformConfig
-    from hermes_cli.left_core_migration import _merged_platform_block
+    from hermes_cli.left_core_migration.homes import _merged_platform_block
     block = _merged_platform_block(home_dir, name)
     if block is None:
         return None

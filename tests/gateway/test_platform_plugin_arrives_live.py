@@ -49,7 +49,8 @@ def _gateway(tmp_path: Path, dotenv: str, *, proxy: str = ""):
     closed = proxy or _closed_port()
     env.update(HOME=str(user), HERMES_HOME=str(root), PYTHONPATH=str(repo), PYTHONUNBUFFERED="1",
                HERMES_GATEWAY_LOCK_DIR=str(tmp_path / "locks"), HTTPS_PROXY=closed, HTTP_PROXY=closed,
-               https_proxy=closed, http_proxy=closed, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+               https_proxy=closed, http_proxy=closed, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1",
+               HERMES_DISABLE_LAZY_INSTALLS="0")  # the install path IS the subject; outbound is closed
     return root, {"root": root, "env": env, "log": tmp_path / "gateway.log"}
 
 

@@ -51,8 +51,8 @@ from utils import atomic_json_write
 from .auth import load_project_credentials
 # Sidecar dir resolution is lazy (never at import): it probes the filesystem and may
 # mirror files. Tests monkeypatch sidecar_paths._SIDECAR_DIR.
-from .sidecar_paths import _NPM_ERROR_LOG_MAX_CHARS, _lock_newer_than_install, _npm_error_log, _sidecar_dir
-from .sidecar_paths import dir_writable as _dir_writable
+from .sidecar_paths import _NPM_ERROR_LOG_MAX_CHARS, _is_in_sealed_bundle, _lock_newer_than_install, _npm_error_log, _sidecar_dir
+from .sidecar_paths import dir_writable as _dir_writable, sealed_bundle_deps_missing
 from hermes_constants import find_node_executable, with_hermes_node_path
 import contextlib
 
@@ -317,17 +317,23 @@ def _ensure_sidecar_deps_blocking() -> None:
     concurrently, while ``npm ci`` deletes node_modules before installing. So the checks and the install
     hold a file lock in the shared sidecar dir (a module-level lock is not shared across those imports):
     mid-install, spectrum-ts exists before npm writes its install marker."""
-    lock_path = _sidecar_dir() / ".photon-install.lock"
+    sidecar_dir = _sidecar_dir()
+    if _is_in_sealed_bundle(sidecar_dir):
+        if not sidecar_deps_installed():
+            raise PhotonSidecarStartupError(
+                sealed_bundle_deps_missing(sidecar_dir), code="SIDECAR_DEPS_MISSING", retryable=False)
+        return  # sealed bundle with baked deps: never create a lock file inside the signed app
+    lock_path = sidecar_dir / ".photon-install.lock"
     try:
         handle = open(lock_path, "a+b")
     except OSError as exc:
-        if _dir_writable(_sidecar_dir()):  # another profile may be installing here: never go on unlocked
+        if _dir_writable(sidecar_dir):  # another profile may be installing here: never go on unlocked
             raise PhotonSidecarStartupError(
                 f"Cannot open the Photon sidecar install lock {lock_path}: {exc}", code="SIDECAR_LOCK_FAILED") from exc
         if not sidecar_deps_installed():
             raise PhotonSidecarStartupError(
-                f"Photon sidecar deps are not installed in the read-only {_sidecar_dir()}. "
-                f"Run: cd {_sidecar_dir()} && npm ci   (or `hermes photon setup`)",
+                f"Photon sidecar deps are not installed in the read-only {sidecar_dir}. "
+                f"Run: cd {sidecar_dir} && npm ci   (or `hermes photon setup`)",
                 code="SIDECAR_DEPS_MISSING", retryable=False) from exc
         return  # a read-only tree with baked deps: nothing installs there
     with handle, _exclusive_lock(handle):
@@ -1393,7 +1399,7 @@ class PhotonAdapter(BasePlatformAdapter):
         text-capture mode like the base fallback."""
         if not choices:  # open-ended: base plain-text behaviour is right
             return await super().send_clarify(chat_id, question, choices, clarify_id, session_key, metadata)
-        from tools.clarify_gateway import mark_awaiting_text
+        from approval.clarify_gateway import mark_awaiting_text
         mark_awaiting_text(clarify_id)
         result = await self._sidecar_send_poll(chat_id, question, list(choices))
         if not result.success:
@@ -1657,7 +1663,7 @@ class PhotonAdapter(BasePlatformAdapter):
         if self._http_client is None:
             raise RuntimeError("Photon adapter not connected")
         # Fresh client per call so this is safe from a worker thread with its own loop
-        # (send_message_tool via _run_async); the inbound loop keeps using _http_client.
+        # (send_message_tool via run_async); the inbound loop keeps using _http_client.
         async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
             resp = await client.post(self._sidecar_url(path), json=body, headers=self._sidecar_headers())
         if resp.status_code != 200:

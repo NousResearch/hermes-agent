@@ -17,6 +17,7 @@
         "agent.browser_provider",
         "agent.context_engine",
         "agent.credential_pool",
+        "agent.credential_pool_plugin:external_process_pool_key",
         "agent.delegation_backends",
         "agent.delegation_provider",
         "hermes_cli.auth_model_picker:prompt_model_selection",
@@ -84,6 +85,7 @@
         "hermes_state_registry:acquire",
         "hermes_state_registry:release",
         "hermes_state_registry:release_or_close",
+        "hermes_time:deadline_clock",
         "plugins.plugin_storage",
         "plugins.plugin_utils",
         "pm",
@@ -155,6 +157,7 @@
         "tools.approval:resolve_gateway_approval",
         "tools.approval:resolve_gateway_approval_card",
         "gateway.approval_actor:approval_refusal",
+        "gateway.approval_actor:approval_is_list_only",
         "gateway.approval_actor:refusal_text",
         "gateway.approval_actor:slash_confirm_refusal",
         "gateway.approval_actor:clarify_refusal",
@@ -259,9 +262,22 @@
       ]
     },
     {
+      "source": "plugins/index.md § Price a main-endpoint call with the key Hermes uses",
+      "entries": [
+        "agent.aux_accounting:main_endpoint_pricing_key"
+      ]
+    },
+    {
       "source": "plugins/index.md § Send the Hermes User-Agent header",
       "entries": [
         "hermes_cli.version_info:hermes_user_agent"
+      ]
+    },
+    {
+      "source": "plugins/index.md § Call xAI with the credentials Hermes resolves",
+      "entries": [
+        "hermes_cli.auth_xai:resolve_xai_http_credentials",
+        "hermes_cli.auth_xai:has_xai_credentials"
       ]
     },
     {
@@ -308,6 +324,13 @@
         "hermes_cli.auth:resolve_nous_access_token",
         "hermes_cli.config_providers:get_custom_provider_tls_settings",
         "tools.schema_sanitizer:normalize_type_array"
+      ]
+    },
+    {
+      "source": "plugins/index.md § Read the root Hermes home's config",
+      "entries": [
+        "hermes_cli.config_effective:load_root_config",
+        "hermes_cli.config_effective:RootConfigUnavailable"
       ]
     }
   ]

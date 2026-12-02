@@ -105,7 +105,7 @@ it first, or pass `--force`; see [Session storage recovery](session-storage-reco
 Compression reduces the active context; it is not a privacy delete.
 Pass a name to `/new` (e.g. `/new payments-refactor`) to set the new session's
 initial title up front — useful for finding it later with `/resume <name>` or
-in the `/sessions` picker.
+in the bare `/resume` list.
 :::
 
 ### Session Sources
@@ -130,7 +130,7 @@ Each session is tagged with its source platform:
 | `wecom` | WeCom (WeChat Work) |
 | `weixin` | Weixin (personal WeChat) |
 | `bluebubbles` | Apple iMessage via BlueBubbles macOS server |
-| `qqbot` | QQ Bot (Tencent QQ) via Official API v2 |
+| `qqbot` | QQ Bot (Tencent QQ) via Official API v2 (official plugin) |
 | `homeassistant` | Home Assistant events (plugin) |
 | `webhook` | Incoming webhooks |
 | `api-server` | API server requests |
@@ -260,6 +260,10 @@ display:
 :::tip
 Session IDs follow the format `YYYYMMDD_HHMMSS_<hex>` — CLI/TUI sessions use a 6-char hex suffix (e.g. `20250305_091523_a1b2c3`), gateway sessions use an 8-char suffix (e.g. `20250305_091523_a1b2c3d4`). You can resume by ID (full or unique prefix) or by title — both work with `-c` and `-r`.
 :::
+
+## One Session on Several Surfaces
+
+The gateway owns a session, so the same conversation can be open in a classic `hermes` terminal, the TUI and Desktop at once, and a turn sent from any of them joins one history. A classic terminal shows the turns another surface sends while it is open: under a dim `── continued on Desktop ──` line (the surface the sender's app announced; `── continued elsewhere ──` when it named none) it prints that turn's prompt, its tool calls and its reply, whether the terminal sits at its prompt or is waiting for its own message to run after that turn. Turns the gateway runs for an automation (a background-process result, for example) keep their own notice line instead. A turn that was already running when the terminal attached is not shown as it finishes; resuming the session again shows it in the recap.
 
 ## Cross-Platform Handoff
 
@@ -869,9 +873,10 @@ What it finds and does:
 | `profile_name` disagrees with the row's own session key | relabel from the key |
 | rows sitting in another profile's store | move (with all messages) to the owning profile's store |
 | `parent_session_id` pointing at another profile's row | sever the link; the row's own identity is kept |
-| routing rows outside the default store (under multiplexing) | move to the default store; an existing row there wins |
+| routing rows outside the default store (under multiplexing) | move to the default store; an existing row there wins. Un-scoped local/API routes stay in their own profile's store |
 | routing rows / `sessions.json` entries for a profile that no longer exists | delete |
 | Telegram topic bindings and voice-mode entries missing their bot's profile | relabel from the sessions that hold the chat |
+| local/API receipts still on `agent:main:…` after an older `--legacy-main rekey` moved their row | rewrite the receipt and routing rows to the row's namespace |
 
 Two cases are reported but never repaired without being told what they are:
 rows keyed to a profile that does not exist (create the profile, or
@@ -880,7 +885,10 @@ a named profile's store. The latter are either the history of a gateway that
 used to run standalone for that profile (`--legacy-main rekey` gives them the
 profile's namespace) or default-profile chats that leaked in under a scoped
 write (`--legacy-main move` sends them to the default store) — the rows
-themselves cannot tell the two apart.
+themselves cannot tell the two apart. `--legacy-main rekey` rewrites the row,
+its local/API receipts and its routing rows together, so Desktop can resume
+the chat afterwards. A profile that still runs its own gateway
+(`gateway.standalone: true`) is skipped: its `agent:main:…` rows are its own.
 
 `--apply` refuses while a gateway owns any of the stores (it holds the routing
 index in memory and would write it back), and is safe to re-run: a second run
@@ -1161,7 +1169,7 @@ holds across gateway crashes, restarts, and updates:
 | SQLite database | `~/.hermes/state.db` | All session metadata + messages with FTS5 |
 | Gateway messages    | `~/.hermes/state.db`   | SQLite — canonical store for all session messages |
 | Gateway routing index | `gateway_routing` table in `~/.hermes/state.db` | Maps session keys to active session IDs (origin metadata, expiry flags) |
-| Legacy routing mirror | `~/.hermes/sessions/sessions.json` | Backward-compat mirror of the routing index, written when `gateway.write_sessions_json: true` (the default) |
+| Legacy routing mirror | `~/.hermes/sessions/sessions.json` | Backward-compat mirror of the routing index, written when `gateway.write_sessions_json: true` (the default). Refreshed on full-index saves; per-turn bookkeeping (activity time, active-turn markers, working directory, silence decisions, Slack thread watermarks) is normally saved as a single `state.db` row and reaches the mirror only with a later successful full save |
 
 The SQLite database uses WAL mode for concurrent readers and a single writer, which suits the gateway's multi-platform architecture well.
 
@@ -1184,6 +1192,11 @@ If CLI sessions genuinely don't appear in `hermes sessions list`, the cause is
 `⚠ Session store unavailable` warning at CLI startup, which means SQLite
 persistence failed for that run.
 :::
+
+Routing entries idle longer than `gateway.session_store_max_age_days`
+(default `90`, `0` disables) are dropped once an hour; the transcripts stay in
+`state.db`. Headless cron and local runs each add one, so a busy install can
+lower it (for example `3`) to keep the index small.
 
 :::note Legacy JSONL transcripts
 Sessions created before state.db became canonical may have leftover
@@ -1247,7 +1260,12 @@ session stays resumable — and the row is aged from its close, so it is only
 deleted by a *later* pass after a further full retention window. Messaging
 platform sessions (Telegram, Discord, …), TUI/desktop sessions, pinned
 sessions, and sessions with a live turn or compression in progress are
-never closed by this sweep.
+never closed by this sweep. One exception deletes rather than closes: an
+open row of a fire-driven source (`cron`, `kanban`, `subagent`, `tool`,
+`recovered`) that is untitled, holds no messages, and has been idle for at
+least 24 hours holds nothing to resume, so startup maintenance deletes it
+outright (never a `cli`, `api_server` or `acp` row, which may be a live
+process's own session between turns).
 
 **Local sessions nobody closed.** A CLI, TUI or Desktop session whose last
 viewer disappeared without closing it (a killed terminal, a dropped connection,

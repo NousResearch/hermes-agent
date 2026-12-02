@@ -55,6 +55,7 @@ logger = logging.getLogger(__name__)
 
 CONTENT_MODES = ("fenced_metadata", "full_traces")
 FENCED, FULL = CONTENT_MODES
+SPAN_FORMATS = ("full", "gen_ai", "openinference")
 FENCE_PLUGIN_KIND = "hermes.otlp_fence"
 # Matches gateway_health_export.py and the 14-Law reference collector's filter/approved_services + filter/relay_only.
 SERVICE_NAME = "hermes-gateway"
@@ -95,6 +96,7 @@ class OtlpSettings:
     content_mode: str = FENCED
     include_shared_metrics_marks: bool = False
     resource_attributes: dict[str, str] = field(default_factory=dict)
+    span_format: str = "full"
 
 
 def otlp_section(cfg: Any) -> dict[str, Any]:
@@ -279,6 +281,19 @@ def _resource_attributes(value: Any) -> dict[str, str]:
     return attributes
 
 
+def _resolve_span_format(section: Mapping[str, Any], endpoint: str) -> str:
+    raw = section.get("format")
+    if raw is not None and str(raw).strip():
+        fmt = str(raw).strip()
+        if fmt not in SPAN_FORMATS:
+            raise OtlpConfigError(f"telemetry.otlp.format must be one of {', '.join(SPAN_FORMATS)}")
+        return fmt
+    path = urllib.parse.urlsplit(endpoint).path.rstrip("/").lower()
+    if path.endswith("/api/public/otel") or path.endswith("/api/public/otel/v1/traces") or path == "/otel" or path == "/otel/v1/traces":
+        return "openinference"
+    return "full"
+
+
 def resolve_settings(cfg: Any) -> OtlpSettings | None:
     """The export settings, or None when ``telemetry.otlp.enabled`` is not literally ``true``.
     Raises :class:`OtlpConfigError` for an enabled section that cannot be exported."""
@@ -296,12 +311,14 @@ def resolve_settings(cfg: Any) -> OtlpSettings | None:
         raise OtlpConfigError(
             "content_mode fenced_metadata cannot run while telemetry.shared_metrics.enabled is true "
             "(the content fence applies to every Relay subscriber in the process)")
+    endpoint = check_endpoint(section.get("endpoint"))
     return OtlpSettings(
-        endpoint=check_endpoint(section.get("endpoint")),
+        endpoint=endpoint,
         headers_env=_headers_env(section.get("headers_env") or {}),
         content_mode=mode,
         include_shared_metrics_marks=section.get("include_shared_metrics_marks") is True,
         resource_attributes=_resource_attributes(section.get("resource_attributes")),
+        span_format=_resolve_span_format(section, endpoint),
     )
 
 
@@ -323,7 +340,7 @@ def build_plugins_document(settings: OtlpSettings) -> dict[str, Any]:
     """The Relay plugins document (``version = 1`` host file, observability ``version = 4``)."""
     fenced = settings.content_mode == FENCED
     endpoint = {
-        "type": "full",
+        "type": settings.span_format,
         "endpoint": traces_endpoint(settings.endpoint),
         "transport": "http_binary",
         "mark_projection": "event",

@@ -432,3 +432,18 @@ def test_traces_endpoint_preserves_path_prefixes_for_langfuse_and_langsmith():
         otlp.traces_endpoint("https://api.smith.langchain.com/otel")
         == "https://api.smith.langchain.com/otel/v1/traces"
     )
+
+
+def test_span_format_auto_selects_openinference_for_langfuse_and_langsmith():
+    lf = otlp.resolve_settings(_cfg(endpoint="https://cloud.langfuse.com/api/public/otel"))
+    ls = otlp.resolve_settings(_cfg(endpoint="https://api.smith.langchain.com/otel"))
+    generic = otlp.resolve_settings(_cfg(endpoint="https://otel.example.com"))
+    explicit = otlp.resolve_settings(_cfg(endpoint="https://cloud.langfuse.com/api/public/otel", format="gen_ai"))
+    assert lf.span_format == "openinference"
+    assert ls.span_format == "openinference"
+    assert generic.span_format == "full"
+    assert explicit.span_format == "gen_ai"
+    assert _endpoint(otlp.build_plugins_document(lf))[1]["type"] == "openinference"
+    assert _endpoint(otlp.build_plugins_document(explicit))[1]["type"] == "gen_ai"
+    with pytest.raises(otlp.OtlpConfigError):
+        otlp.resolve_settings(_cfg(format="bogus"))

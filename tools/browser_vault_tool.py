@@ -517,10 +517,19 @@ def browser_vault_list() -> str:
     return json.dumps(out, ensure_ascii=False)
 
 
+def _prompt_unavailable(kind: str, fallback: str) -> str:
+    """No surface answered a vault prompt (no client attached, a client without the card, a timeout).
+    That is not a user decline, so the agent must not be told the user declined or not to ask again."""
+    return json.dumps({"success": False, "error_type": "prompt_unavailable",
+                       "error": (f"No client answered the {kind} prompt (none is attached, it cannot show the card, "
+                                 f"or nobody responded in time). Tell the user to {fallback}.")})
+
+
 def browser_vault_unlock(backend_name: str) -> str:
     """Ask the user (via the surface's masked prompt) to unlock an external manager for this session."""
     from agent.vault_backends import enabled_backends
-    from agent.vault_backends.unlock import can_prompt_here, get_unlock_prompt_callback
+    # health: allow PLC0415 -- the vault store costs ~30 ms at tool discovery; only a vault call needs it
+    from agent.vault_backends.unlock import VaultPromptUnavailable, can_prompt_here, get_unlock_prompt_callback
 
     backend = next((b for b in enabled_backends() if b.name == backend_name and b.needs_unlock), None)
     if backend is None:
@@ -533,7 +542,11 @@ def browser_vault_unlock(backend_name: str) -> str:
                                      "master password (headless/cron/API). Unlock it from an interactive Hermes "
                                      "session or the Desktop app first.")})
     prompt = get_unlock_prompt_callback()
-    master = prompt(backend.name, backend.display_name) if prompt else ""
+    try:
+        master = prompt(backend.name, backend.display_name) if prompt else ""
+    except VaultPromptUnavailable:
+        return _prompt_unavailable("unlock", f"unlock {backend.display_name} from an interactive Hermes session "
+                                             "or the Desktop app first")
     if not master:
         return json.dumps({"success": False, "error_type": "unlock_cancelled",
                            "error": f"The user declined to unlock {backend.display_name}."})
@@ -549,7 +562,9 @@ def browser_vault_unlock(backend_name: str) -> str:
 def browser_vault_save_login(label: str = "", task_id: Optional[str] = None) -> str:
     """Ask the user (masked prompt on their surface) for the login of the CURRENT page, store it in the local
     vault bound to that origin, and fill the login at once. The values never enter the conversation."""
-    from agent.vault_backends.unlock import can_prompt_here, get_save_login_prompt_callback
+    # health: allow PLC0415 -- surfaces swap these callbacks per turn; the names are read at call time
+    from agent.vault_backends.unlock import (VaultPromptUnavailable, can_prompt_here,
+                                              get_save_login_prompt_callback)
     from agent.vault_store import get_vault_store
 
     effective_task_id = task_id or "default"
@@ -567,7 +582,11 @@ def browser_vault_save_login(label: str = "", task_id: Optional[str] = None) -> 
                                      f"`hermes vault add` or use Desktop → Settings → Passwords & Logins for {origin}.")})
     host = origin.split("://", 1)[-1]
     site = label.strip() or host
-    answer = prompt(origin, host)  # the prompt names the site by host: the user recognises URLs, not agent labels
+    try:
+        answer = prompt(origin, host)  # the prompt names the site by host: the user recognises URLs, not agent labels
+    except VaultPromptUnavailable:
+        return _prompt_unavailable("save-login", "run `hermes vault add` or use Desktop → Settings → "
+                                                 f"Passwords & Logins for {origin}")
     if not answer or not answer.get("password") or not answer.get("identifier"):
         return json.dumps({"success": False, "error_type": "save_declined",
                            "error": "The user chose not to save a login for this site. Do not ask again this turn."})
@@ -651,7 +670,8 @@ def _enter_code_on_page(backend: Any, handle: str, meta: Any, origin: str, effec
     """Inspect the page for its code field (stamping under ``nonce``) and write the code (minted, else
     asked of the user)."""
     from agent.redact import register_vault_redaction_value
-    from agent.vault_backends.unlock import can_prompt_here, get_code_prompt_callback
+    # health: allow PLC0415 -- the vault store costs ~30 ms at tool discovery; only a vault call needs it
+    from agent.vault_backends.unlock import VaultPromptUnavailable, can_prompt_here, get_code_prompt_callback
     from agent.vault_login_classifier import (LoginControl, build_fill_js, build_inspection_js, build_otp_fills,
                                               classify_otp_controls)
 
@@ -694,7 +714,11 @@ def _enter_code_on_page(backend: Any, handle: str, meta: Any, origin: str, effec
         return json.dumps({"success": False, "error_type": "prompt_unavailable",
                            "error": (f"{site} asks for a one-time code and this session cannot ask the user (headless/cron/API). "
                                      "Save an authenticator key for this login so codes can be generated automatically.")})
-    code = (prompt(site, "") or "").strip().replace(" ", "").replace("-", "")
+    try:
+        code = (prompt(site, "") or "").strip().replace(" ", "").replace("-", "")
+    except VaultPromptUnavailable:
+        return _prompt_unavailable("one-time-code", "enter the code on the page themselves, or save an "
+                                                    "authenticator key for this login")
     if not code:
         return json.dumps({"success": False, "error_type": "code_declined",
                            "error": "The user did not enter a code. Do not ask again this turn."})

@@ -59,11 +59,17 @@ _ALIASES: dict[str, str] = {}
 # ``$HERMES_HOME`` plugin dir) / "runtime" (entry point, legacy module, direct call).
 _SOURCES: dict[str, str] = {}
 _current_source: str | None = None
+_BUNDLED: dict[str, ProviderProfile] = {}
 _PROVIDER_LIST_CACHE: list[ProviderProfile] | None = None
 # Bumped by every registration (process-wide or per-home layer): memos over the registry key on it.
 _REGISTRY_GENERATION = 0
 _discovered = False
 _discovering = False  # process-wide discovery (``_discover_providers``) is running, on any thread
+_discovery_thread: int | None = None
+_DISCOVERY_DONE = threading.Event()
+_DISCOVERY_DONE.set()
+_DISCOVERY_LOCK = threading.Lock()
+_DISCOVERY_WAIT_S = 30.0
 # .depth: home scans running on THIS thread (a plugin's import can re-enter one). Thread-local because
 # scans overlap across threads: a shared saved-and-restored flag left True by the last scan to leave.
 _SCANNING_HOME = threading.local()
@@ -116,6 +122,7 @@ _COLLECT: ContextVar[list | None] = ContextVar("_provider_collect", default=None
 # Profile names an in-process import may register (None = all). Set while a hosted plugin's
 # profiles that cannot cross the host boundary are imported here: its hosted siblings stay hosted.
 _REGISTRATION_ONLY: ContextVar[frozenset[str] | None] = ContextVar("_provider_registration_only", default=None)
+_BUNDLED_IMPORT: ContextVar[bool] = ContextVar("_provider_bundled_import", default=False)
 
 # Repo-root ``plugins/model-providers/`` — populated at discovery time.
 _BUNDLED_PLUGINS_DIR = get_bundled_plugins_dir() / "model-providers"
@@ -146,6 +153,11 @@ def _sync_auth_registry() -> None:
             logger.debug("%s sync skipped: %s", module, exc)
 
 
+def _safe_worker() -> bool:
+    from agent.safe_worker_policy import safe_worker_enabled
+    return safe_worker_enabled()
+
+
 def register_provider(profile: ProviderProfile) -> None:
     """Register a provider profile by name and aliases.
 
@@ -162,6 +174,8 @@ def register_provider(profile: ProviderProfile) -> None:
     only = _REGISTRATION_ONLY.get()
     if only is not None and profile.name not in only:
         return
+    if _safe_worker() and not _BUNDLED_IMPORT.get():
+        return
     _REGISTRY_GENERATION += 1
     layer = _REGISTRATION_TARGET.get()
     if layer is not None:
@@ -171,11 +185,27 @@ def register_provider(profile: ProviderProfile) -> None:
     else:
         _REGISTRY[profile.name] = profile
         _SOURCES[profile.name] = _current_source or "runtime"
+        if _BUNDLED_IMPORT.get():
+            _BUNDLED[profile.name] = profile
         for alias in profile.aliases:
             _ALIASES[alias] = profile.name
         _PROVIDER_LIST_CACHE = None
     if _discovered and not _discovery_active():  # post-discovery registration: mirror it immediately
         _sync_auth_registry()
+
+
+def bundled_profile(name: str) -> ProviderProfile | None:
+    """Return the bundled registration even if a later profile shadows it.
+
+    Called on another thread while discovery runs, it waits up to ``_DISCOVERY_WAIT_S`` for it.
+    """
+    if not _discovered:
+        _discover_providers()
+    if (_discovering and _discovery_thread != threading.get_ident()
+            and not _DISCOVERY_DONE.wait(_DISCOVERY_WAIT_S)):
+        logger.warning("Provider discovery still running after %.0fs; %s resolved without waiting for it",
+                       _DISCOVERY_WAIT_S, name)
+    return _BUNDLED.get(name)
 
 
 def provider_source(name: str) -> str | None:
@@ -229,10 +259,6 @@ def get_provider_profile(name: str) -> ProviderProfile | None:
 
     Returns None if the provider has no profile (falls back to generic).
     """
-    from agent.safe_worker_policy import safe_worker_enabled
-
-    if safe_worker_enabled():
-        return None
     if not _discovered:
         _discover_providers()
     layer, home, key = _bound_home_layer()
@@ -259,7 +285,7 @@ def get_provider_profile(name: str) -> ProviderProfile | None:
     # ``providers:`` / ``custom_providers:`` but lack an explicit profile entry
     # also share the generic wire policy. The helper is memoized (see
     # ``_has_named_custom_provider``) so the miss path stays cheap for per-model loops.
-    if profile is None and isinstance(name, str) and not is_custom_route:
+    if profile is None and isinstance(name, str) and not is_custom_route and not _safe_worker():
         if _has_named_custom_provider(name, home, key):
             profile = lookup("custom")
     return profile
@@ -342,11 +368,10 @@ def profile_for_host(url: str, *, metadata: bool = False) -> ProviderProfile | N
     ``$HERMES_HOME`` plugin installed after import (or in another profile) is seen; memoized per
     (home, host) until the registry changes, because wire paths ask on every request.
     """
-    from agent.safe_worker_policy import safe_worker_enabled
     from utils import base_url_hostname
 
     host = base_url_hostname(url) if url else ""
-    if not host or safe_worker_enabled():
+    if not host:
         return None
     if not _discovered:
         _discover_providers()
@@ -370,10 +395,6 @@ def profile_for_host(url: str, *, metadata: bool = False) -> ProviderProfile | N
 def list_providers() -> list[ProviderProfile]:
     """Return all registered provider profiles (one per canonical name); the bound home's
     ``$HERMES_HOME`` plugins shadow process-wide profiles of the same name."""
-    from agent.safe_worker_policy import safe_worker_enabled
-
-    if safe_worker_enabled():
-        return []
     global _PROVIDER_LIST_CACHE
     if not _discovered:
         _discover_providers()
@@ -470,7 +491,7 @@ def _refresh_home_layer(layer: _HomeLayer, home: Path | None, key: str, *, force
     now = time.monotonic()
     from agent.safe_worker_policy import safe_worker_enabled
 
-    # Safe mode fires zero user customization: same gate as ``_discover_providers``.
+    # A safe worker loads no ``$HERMES_HOME`` provider plugins.
     if home is None or safe_worker_enabled() or not (
         force
         or layer.stamp_checked_at is None
@@ -921,16 +942,12 @@ def bundled_profiles() -> list[ProviderProfile]:
     order), WITHOUT config and without touching the registry: each bundled plugin is executed into
     a private module whose registrations are collected. For descriptive catalogs, which must not
     depend on config or on discovery having run."""
-    from agent.safe_worker_policy import safe_worker_enabled
-
-    if safe_worker_enabled():  # a safe worker loads no plugin code, bundled included (as list_providers)
-        return []
     collected: list[ProviderProfile] = []
     token = _COLLECT.set(collected)
     try:
-        for child in sorted(_BUNDLED_PLUGINS_DIR.iterdir()) if _BUNDLED_PLUGINS_DIR.is_dir() else ():
+        for child in _bundled_plugin_dirs():
             init = child / "__init__.py"
-            if not child.is_dir() or child.name.startswith(("_", ".")) or not init.exists():
+            if not init.exists():
                 continue
             name = f"_hermes_provider_catalog_{child.name.replace('-', '_')}"
             spec = importlib.util.spec_from_file_location(name, init, submodule_search_locations=[str(child)])
@@ -948,32 +965,51 @@ def bundled_profiles() -> list[ProviderProfile]:
 
 
 def _discover_providers() -> None:
-    """Populate the process-wide registry by importing every provider plugin.
+    """Populate the process-wide registry.
 
     Order:
+      0. Pip-installed plugins (``hermes_agent.plugins`` entry points)
       1. Bundled plugins at ``<repo>/plugins/model-providers/<name>/``
       2. Legacy per-file modules at ``providers/<name>.py`` (back-compat)
 
     Each step imports its plugins, which call ``register_provider()`` at
     module-level. Later steps win on name collision. ``$HERMES_HOME`` plugins are
     per profile home and load through :func:`_home_layer` at lookup time.
+    A safe worker runs step 1 only.
     """
-    from agent.safe_worker_policy import safe_worker_enabled
-
-    if safe_worker_enabled():
-        return
-    global _discovered, _discovering
-    if _discovered:
-        return
-    _discovered = True
-    _discovering = True
+    global _discovered, _discovering, _discovery_thread
+    with _DISCOVERY_LOCK:  # one thread runs discovery; the others see it in flight
+        if _discovered:
+            return
+        _DISCOVERY_DONE.clear()
+        _discovery_thread = threading.get_ident()
+        _discovering = True
+        _discovered = True
     try:
-        _run_discovery_steps()
+        (_discover_bundled_providers if _safe_worker() else _run_discovery_steps)()
     finally:
         _discovering = False
+        _discovery_thread = None
+        _DISCOVERY_DONE.set()
         # hermes_cli.auth may have been imported by a plugin during discovery and snapshotted a
         # partial profile list — hand it the complete one (no-op unless auth is already loaded).
         _sync_auth_registry()
+
+
+def _bundled_plugin_dirs() -> list[Path]:
+    if not _BUNDLED_PLUGINS_DIR.is_dir():
+        return []
+    return [child for child in sorted(_BUNDLED_PLUGINS_DIR.iterdir())
+            if child.is_dir() and not child.name.startswith(("_", "."))]
+
+
+def _discover_bundled_providers() -> None:
+    token = _BUNDLED_IMPORT.set(True)
+    try:
+        for child in _bundled_plugin_dirs():
+            _import_plugin_dir(child, "bundled")
+    finally:
+        _BUNDLED_IMPORT.reset(token)
 
 
 def _run_discovery_steps() -> None:
@@ -995,11 +1031,7 @@ def _run_discovery_steps() -> None:
     _discover_entry_point_providers()
 
     # 1. Bundled plugins — shipped with hermes-agent.
-    if _BUNDLED_PLUGINS_DIR.is_dir():
-        for child in sorted(_BUNDLED_PLUGINS_DIR.iterdir()):
-            if not child.is_dir() or child.name.startswith(("_", ".")):
-                continue
-            _import_plugin_dir(child, "bundled")
+    _discover_bundled_providers()
 
     # 2. Legacy single-file profiles at providers/<name>.py. Kept for
     #    back-compat — if someone drops a ``providers/foo.py`` into an

@@ -20,6 +20,7 @@ from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_oauth import (  # session registry re-exported: tests and callers use these names
     _drop_oauth_session, _external_process_cli_command, _gc_oauth_sessions, _new_oauth_session, _oauth_profile_name,
     _oauth_sessions, _oauth_sessions_lock, _scoped_card, _start_poller, _track_oauth_setup, _truncate_token,
+    is_hermes_minted_anthropic_oauth, login_inherited_from_root, own_credential_pool,
 )
 from hermes_cli.web_models import OAuthSubmitBody
 from hermes_cli.web_routers import oauth_pkce
@@ -350,6 +351,18 @@ _PROVIDER_STATUS: dict[str, tuple[str, Callable[[dict], dict]]] = {
 
 
 def _resolve_provider_status(provider_id: str, status_fn) -> dict[str, Any]:
+    """Dispatch to the right status helper for an OAuth provider entry; an auth.json-backed login a
+    named profile reads from the default profile is marked ``inherited``."""
+    status = _provider_status(provider_id, status_fn)
+    if status_fn is None and status.get("logged_in"):
+        from providers import get_provider_profile
+        # A profile's own ``disconnect_account`` reports inheritance itself (``inherited_from_default``).
+        owns_disconnect = callable(getattr(get_provider_profile(provider_id), "disconnect_account", None))
+        status["inherited"] = not owns_disconnect and login_inherited_from_root(provider_id)
+    return status
+
+
+def _provider_status(provider_id: str, status_fn) -> dict[str, Any]:
     """Dispatch to the right status helper for an OAuth provider entry."""
     try:
         if status_fn is not None:
@@ -615,6 +628,11 @@ def _oauth_provider_disconnect_hint(provider: dict[str, Any], status: dict[str, 
         return "Managed by that provider's CLI; remove it there."
     if status.get("source") == "env_var":
         return "Remove the API key from Settings → Keys instead."
+    if status.get("inherited"):
+        # Root owns that login: deleting it from here would sign out every profile, and rewriting
+        # the rest of root's rows into this profile would shadow root from then on.
+        return ("Signed in through the default profile; disconnect it there. "
+                f"`hermes -p <profile> auth add {provider.get('id')}` gives this profile a login of its own.")
     return None
 
 
@@ -692,7 +710,12 @@ def _reject_if_not_disconnectable(provider: dict[str, Any], status: dict[str, An
 
 
 def _clear_anthropic_auth() -> bool:
-    """Clear only the Hermes-managed PKCE file and auth-store entry (never ~/.claude/*)."""
+    """Clear the Hermes-managed PKCE file and the pool's Hermes-minted OAuth rows (never ~/.claude/*).
+
+    The card names one sign-in, so its delete removes that sign-in: API-key rows (``hermes auth add
+    anthropic --type api-key``), ``claude_code`` and env-seeded rows stay. Only when nothing is left
+    in the Anthropic pool does the whole auth-store entry go, as before. Only THIS profile's store:
+    a pool read through the default profile's fallback is root's, never rewritten here."""
     cleared = False
     try:
         from agent.anthropic_credentials import _get_hermes_oauth_file
@@ -704,8 +727,16 @@ def _clear_anthropic_auth() -> bool:
         _log.exception("disconnect anthropic OAuth file failed")
         raise
     try:
-        from hermes_cli.auth import clear_provider_auth
-        cleared = clear_provider_auth("anthropic") or cleared
+        from hermes_cli.auth import clear_provider_auth, write_credential_pool
+        rows = own_credential_pool("anthropic")
+        minted = {str(row["id"]) for row in rows if is_hermes_minted_anthropic_oauth(row) and row.get("id")}
+        kept = [row for row in rows if not (isinstance(row, dict) and str(row.get("id")) in minted)]
+        if kept:
+            if minted:
+                write_credential_pool("anthropic", kept, removed_ids=minted)
+                cleared = True
+        else:
+            cleared = clear_provider_auth("anthropic") or cleared
     except Exception:
         _log.exception("disconnect anthropic auth store failed")
         raise

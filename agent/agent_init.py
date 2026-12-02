@@ -44,7 +44,7 @@ from agent.tool_guardrails import (
     ToolCallGuardrailConfig, ToolCallGuardrailController
 )
 from hermes_cli.config import DEFAULT_CONFIG, cfg_get
-from hermes_cli.route_identity import normalize_route_base_url
+from hermes_cli.route_identity import normalize_route_base_url, provider_bound_base_url
 from hermes_cli.timeouts import get_provider_request_timeout
 from hermes_constants import get_hermes_home
 from session_rules.session_ids import new_session_id
@@ -680,7 +680,7 @@ def _init_anthropic_client(agent, api_key, base_url, _provider_timeout):
     # cause 401/403 on their endpoints. See #1739.
     from agent.anthropic_credentials import anthropic_route_is_oauth
     agent._is_anthropic_oauth = anthropic_route_is_oauth(base_url, effective_key, provider=agent.provider)
-    agent._anthropic_client = build_anthropic_client(effective_key, base_url, timeout=_provider_timeout)
+    agent._anthropic_client = build_anthropic_client(effective_key, base_url, timeout=_provider_timeout, provider=agent.provider)
     if not agent.quiet_mode:
         print(f"🤖 AI Agent initialized with model: {agent.model} (Anthropic native)")
         _print_key_banner(effective_key, "token")
@@ -753,8 +753,8 @@ def _routed_client_kwargs(agent, fallback_model, _provider_timeout) -> Optional[
     rung: the facade or native client is already bound and there is no OpenAI client to construct.
     """
     from agent.auxiliary_client import resolve_provider_client
-    _routed_client, _ = resolve_provider_client(
-        agent.provider or "auto", model=agent.model, raw_codex=True)
+    _routed_client, _ = resolve_provider_client(agent.provider or "auto", model=agent.model, raw_codex=True,  # #149695
+        explicit_base_url=provider_bound_base_url(agent.provider, agent.base_url))
     if _routed_client is not None:
         from hermes_cli.providers import is_actual_route, normalize_provider
         effective_provider = getattr(_routed_client, "_hermes_aux_effective_provider", "")

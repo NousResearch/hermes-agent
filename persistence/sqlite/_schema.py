@@ -35,7 +35,7 @@ from storage_errors import is_fts_scoped_corruption_error, is_sqlite_lock_error
 from ._schema_ddl import (
     DEFERRED_INDEX_SQL, FTS_REBUILD_DEFERRAL_KEY,
     FTS_SQL, FTS_STALE_KEY, FTS_STORAGE_VERSION, FTS_TRIGRAM_SQL, LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL,
-    SCHEMA_SQL, SCHEMA_VERSION, _FTS5_SHADOW_SUFFIXES, _FTS_TRIGGERS, _drop_orphan_fts_shadow_tables,
+    SCHEMA_SQL, SCHEMA_VERSION, _FTS5_SHADOW_SUFFIXES, _non_continuation_child_sql, _FTS_TRIGGERS, _drop_orphan_fts_shadow_tables,
     SESSIONS_LIST_REVISION_SQL,
     _ephemeral_child_sql, _sql_json_extract, base_index_recognised, base_source_view_is_stale,
     fts_layout_current, fts_layout_drift, fts_trigram_session_sql,
@@ -1274,6 +1274,32 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
                 f"AND {_sql_json_extract('model_config', '$._delegate_from')} IS NULL "
                 "AND NOT EXISTS (SELECT 1 FROM sessions p WHERE p.id = sessions.parent_session_id "
                 "AND p.source = 'subagent' AND p.end_reason = 'compression')"
+            )
+    if current_version < 34:
+        # v34: before the route guard read ``created_source``, a handoff onto a markerless subagent row
+        # moved the chat without stamping ``_chat_adopted``, and the guard now evicts that chat as a
+        # capture. A handoff state records that a user asked to hand the row off (only /handoff in the
+        # CLI, TUI or Desktop requests one); the peer stamp and completion re-pin never write it. Every
+        # state counts, not only ``completed``: a later request overwrites that state, and a handoff that
+        # failed after moving the route ends ``failed``. The cost: a request that never moved the route
+        # (timed out pending) adopts an eligible row too, so a capture of that same row stays the chat's.
+        # The states are listed so the scan uses the handoff_state index. Only the handed-off row: its
+        # compression continuation carries no field a markerless worker it spawned lacks, so a tip that
+        # compressed before the upgrade, and any /resume, are not backfilled. A row compression closed
+        # is not adopted while a continuation still exists: recovery would reopen it and clear the
+        # ``end_reason`` that links the two. ``json_valid``: one malformed model_config would make
+        # json_set raise and drop the whole UPDATE.
+        with _best_effort_backfill(34, stamps=fts5_available):
+            cursor.execute(
+                "UPDATE sessions SET model_config = json_set("
+                "COALESCE(model_config, '{}'), '$._chat_adopted', json('true')) "
+                "WHERE handoff_state IN ('pending', 'running', 'completed', 'failed') "
+                "AND created_source = 'subagent' "
+                "AND NOT (COALESCE(end_reason, '') = 'compression' AND EXISTS (SELECT 1 FROM sessions c "
+                f"WHERE c.parent_session_id = sessions.id {_non_continuation_child_sql('c.', 'sessions.id')})) "
+                "AND json_valid(COALESCE(model_config, '{}')) "
+                f"AND COALESCE({_sql_json_extract('model_config', '$._delegate_from')}, '') = '' "
+                f"AND {_sql_json_extract('model_config', '$._chat_adopted')} IS NULL"
             )
     _advance_message_uid_backfill(holder, cursor)
     fts_migrations_complete = True

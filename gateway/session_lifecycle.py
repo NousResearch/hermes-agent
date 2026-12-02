@@ -57,8 +57,8 @@ CHAT_ADOPTED_MARKER = "_chat_adopted"
 def is_delegate_child_row(row: dict) -> bool:
     """A subagent's row no chat owns: never a chat's route or topic-binding target, and an explicit switch
     onto one adopts it. Marked by ``_delegate_from``, or created by a subagent (``created_source`` survives
-    the peer stamp that relabels ``source``). A ``chat_owned`` row stays routable (same rule as peer
-    recovery's ``_DELEGATE_CHILD_EXCLUSION_SQL``)."""
+    the peer stamp that relabels ``source``). A ``chat_owned`` row stays routable (peer recovery's
+    ``_DELEGATE_CHILD_EXCLUSION_SQL`` applies the same rule, except to a ``false`` / ``null`` marker)."""
     config = parse_model_config(row.get("model_config"))
     return (bool(config.get("_delegate_from")) or row.get("created_source") == "subagent") and not chat_owned(config)
 

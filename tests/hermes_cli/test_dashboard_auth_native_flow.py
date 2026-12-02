@@ -193,6 +193,31 @@ def _walk_native_login(client, *, redirect_uri, challenge, state="cli-state"):
     return loop_qs["code"][0], loop_qs["state"][0]
 
 
+def test_repeated_native_callback_points_back_to_the_app_without_redeeming_again(gated_client):
+    """A second tab opening the same ``/auth/callback`` (Android custom tab, #147738) must not
+    re-redeem the provider's single-use code and show its invalid_grant error: it gets a
+    "return to the app" page, no second loopback code, and the app's code still redeems. The
+    client's cookie jar honours the first response's PKCE-cookie deletion, as a browser does."""
+    verifier, challenge = _make_pkce()
+    r = gated_client.get("/auth/native/authorize", params={
+        "provider": "stub", "code_challenge": challenge, "code_challenge_method": "S256",
+        "redirect_uri": "http://127.0.0.1:53999/cb", "state": "app-state"})
+    assert r.status_code == 302, r.text
+    cb_qs = parse_qs(urlparse(r.headers["location"]).query)
+    params = {"code": cb_qs["code"][0], "state": cb_qs["state"][0]}
+    first = gated_client.get("/auth/callback", params=params)
+    assert first.status_code == 302, first.text
+
+    repeat = gated_client.get("/auth/callback", params=params)
+    assert repeat.status_code == 200, repeat.text
+    assert "return to the app" in repeat.text.lower() and "signed in" not in repeat.text.lower()
+    assert "location" not in repeat.headers and "hermes_session_at" not in repeat.headers.get("set-cookie", "")
+
+    gw_code = parse_qs(urlparse(first.headers["location"]).query)["code"][0]
+    tok = gated_client.post("/auth/native/token", json={"code": gw_code, "code_verifier": verifier})
+    assert tok.status_code == 200, tok.text
+
+
 
 
 def test_native_authorize_rejects_non_loopback_redirect(gated_client):

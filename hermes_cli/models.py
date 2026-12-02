@@ -560,7 +560,7 @@ def recommended_nous_default_model() -> dict[str, Any]:
         model_ids, _unavailable = partition_nous_models_by_tier(model_ids, pricing, free_tier=True)
         # Never default onto a subscription-billed row: spending that plan is the user's call.
         model_ids = [mid for mid in model_ids if not _is_subscription_billed(pricing.get(mid))] or model_ids
-    model = "" if free_tier else model_picker_usage.window_plan_default(model_ids, pricing)
+    model = "" if free_tier else model_picker_usage.window_plan_default(model_ids)
     return {"provider": "nous", "model": model or pick_silent_default_model(model_ids, provider="nous"),
             "free_tier": bool(free_tier)}
 
@@ -1409,12 +1409,9 @@ def _stepfun_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]
 
 
 def _anthropic_catalog(normalized: str, force_refresh: bool) -> list[str]:
-    model_cfg = _get_model_config_dict()
-    cfg_base_url = cfg_api_key = ""
-    if normalize_provider(str(model_cfg.get("provider", "") or "")) == "anthropic":
-        cfg_base_url = str(model_cfg.get("base_url", "") or "").strip()
-        cfg_api_key = str(model_cfg.get("api_key", "") or "").strip()
-    live = _fetch_anthropic_models(base_url=cfg_base_url or None, api_key=cfg_api_key or None)
+    from hermes_cli.runtime_provider import anthropic_catalog_route
+    route = anthropic_catalog_route(_get_model_config_dict())
+    live = _fetch_anthropic_models(**route)
     curated = list(_PROVIDER_MODELS.get("anthropic", []))
     if not live:
         # A placeholder for the outage, not this account/proxy's catalog: the disk cache must
@@ -1422,7 +1419,7 @@ def _anthropic_catalog(normalized: str, force_refresh: bool) -> list[str]:
         return CuratedFallbackModels(curated)
     # The live /v1/models dump lags newly-routed curated aliases (reachable before enumerated):
     # curated first, then live-only extras, so a fresh curated model never disappears.
-    return live if cfg_base_url else _merge_unique(curated, live)
+    return live if route["base_url"] else _merge_unique(curated, live)
 
 
 def _openai_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]:
@@ -1890,6 +1887,9 @@ def _credential_fingerprint(provider: str) -> str:
         except Exception:
             pass
 
+    if provider == "anthropic":  # route extra_headers (anthropic-workspace-id) at every endpoint discovery may probe
+        from hermes_cli.runtime_provider import anthropic_catalog_headers_identity
+        parts.append(anthropic_catalog_headers_identity(_get_model_config_dict()))
     if provider == "ollama":
         provider_cfg = _get_provider_config_dict("ollama")
         key_env = provider_cfg.get("key_env") or provider_cfg.get("api_key_env") or ""
@@ -2110,11 +2110,8 @@ def _fetch_anthropic_models(
     """Sorted model ids from the Anthropic /v1/models endpoint, or None. Credentials: explicit
     ``api_key``, else ``anthropic_discovery_token`` (the Foundry key at azure.com, else env / OAuth /
     Claude Code), else (off Foundry) a read-only API-key credential_pool entry."""
-    try:
-        from agent.anthropic_credentials import _is_oauth_token
-    except ImportError:
-        return None
-
+    from agent.anthropic_credentials import _is_oauth_token
+    from hermes_cli.config import get_custom_provider_extra_headers
     from hermes_cli.runtime_provider import anthropic_discovery_token  # Foundry: never the OAuth token (#154242)
     resolved_base_url, token = base_url, anthropic_discovery_token(api_key, base_url)
     if token == "":
@@ -2135,6 +2132,10 @@ def _fetch_anthropic_models(
 
     url = _anthropic_models_url(resolved_base_url)
     try:
+        # Inference's route-scoped extra_headers (anthropic-workspace-id, ...) ride every page and
+        # retry; "anthropic-beta" is canonicalized so the retry below edits the configured value.
+        for key, value in get_custom_provider_extra_headers(resolved_base_url or "https://api.anthropic.com").items():
+            headers["anthropic-beta" if key.lower() == "anthropic-beta" else key] = value
         try:
             data = _get_json(url, timeout=timeout, headers=headers)
         except urllib.error.HTTPError as http_err:
@@ -2148,9 +2149,8 @@ def _fetch_anthropic_models(
                 body_text = ""
             if not ("long context beta" in body_text and "not yet available" in body_text):
                 raise
-            headers["anthropic-beta"] = ",".join(
-                [b for b in _COMMON_BETAS if b != _CONTEXT_1M_BETA] + list(_OAUTH_ONLY_BETAS)
-            )
+            kept = (beta.strip() for beta in headers.get("anthropic-beta", "").split(","))
+            headers["anthropic-beta"] = ",".join(beta for beta in kept if beta and beta != _CONTEXT_1M_BETA)
             data = _get_json(url, timeout=timeout, headers=headers)
         models = [m["id"] for m in data.get("data", []) if m.get("id")]
         seen_cursors: set[str] = set()
@@ -2164,7 +2164,7 @@ def _fetch_anthropic_models(
         # opus, then sonnet, then haiku; alphabetical within tier.
         return sorted(models, key=lambda m: ("opus" not in m, "sonnet" not in m, "haiku" not in m, m))
     except Exception as e:
-        logger.debug("Failed to fetch Anthropic models: %s", e)
+        logger.debug("Failed to fetch Anthropic models (%s)", type(e).__name__)
         return None
 
 

@@ -50,7 +50,6 @@ class SessionRecoveryMixin:
         forking the chat. The adopting caller reopens the owner; the child's row is never touched.
         """
         from gateway.run_notifications_ownership import _MAX_DELEGATE_PROVENANCE_HOPS
-        from gateway.session_lifecycle import is_delegate_child_row
         from persistence.conversation.sessions import SessionQuery, SessionWindow
         store = self._persistence_for_key(session_key)
         if store is None:

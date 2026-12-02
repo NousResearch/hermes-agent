@@ -14,6 +14,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import agent.subagents.background as ad
+from persistence.conversation.lineage import CompressionChild
+from persistence.conversation.messages import NewMessage
+from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import session_row
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
@@ -129,7 +132,7 @@ class TestGatewayPinningFailsClosed:
             {"sess_cont": {"id": "sess_cont", "source": "telegram", "created_source": "subagent",
                            "model_config": ownership}}
         )
-        verdict, owner, _row = await runner._lookup_completion_owner("sess_cont", "")
+        verdict, owner, _row = await runner._lookup_completion_owner("sess_cont", "", "")
         assert (verdict, owner) == ("deliver", "sess_cont")
         self._assert_no_route_change(runner)
 
@@ -582,8 +585,14 @@ async def test_delegate_completion_preserves_real_route_ownership(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("config, delivered_to", [
     ({}, None), ({"_delegate_from": ""}, None), ({"_delegate_from": "gone-parent"}, None),
-    ({"_chat_adopted": True}, "worker"), ("marked", "parent"), ("over_hop_limit", None),
-], ids=["markerless", "blank_marker", "missing_parent", "adopted", "marked", "over_hop_limit"])
+    ({"_chat_adopted": True}, "worker"), ("marked", "parent"), ("over_hop_limit", None), ("taken_over", "parent"),
+    ("taken_over_newer_chat", None), ("taken_over_other_key", None), ("taken_over_keyless_worker", "parent"),
+    ("taken_over_adopted_owner", "parent"), ("compressed_tip", None), ("compressed_tip_marked_worker", "parent"),
+    ("compressed_tip_marked_worker_taken_over", None), ("taken_over_suspended", None),
+], ids=["markerless", "blank_marker", "missing_parent", "adopted", "marked", "over_hop_limit", "taken_over",
+        "taken_over_newer_chat", "taken_over_other_key", "taken_over_keyless_worker", "taken_over_adopted_owner",
+        "compressed_tip", "compressed_tip_marked_worker", "compressed_tip_marked_worker_taken_over",
+        "taken_over_suspended"])
 async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
     tmp_path, request, private_db_probe_cleanup, config, delivered_to,
 ):
@@ -608,7 +617,11 @@ async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
         db = store.persistence
         parent = entry.session_id
         seed_messages(db, parent, {"role": "user", "content": "host apps on the cluster"})
-        model_config = {"_delegate_from": parent} if config == "marked" else config
+        taken_over = isinstance(config, str) and "taken_over" in config
+        compressed = isinstance(config, str) and config.startswith("compressed_tip")
+        model_config = {"_delegate_from": parent} if config == "marked" or taken_over else config
+        if compressed:  # the tip carries no marker; only the _marked_worker legs mark the worker itself
+            model_config = {"_delegate_from": parent} if "marked_worker" in config else {}
         if config == "over_hop_limit":  # worker -> link-1 .. link-16 -> parent: one climb past the walk's budget
             from gateway.run_notifications_ownership import _MAX_DELEGATE_PROVENANCE_HOPS as limit
             links = [f"link-{i}" for i in range(1, limit + 1)]
@@ -618,8 +631,34 @@ async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
         seed_session(db, "worker", "subagent", parent_session_id=parent, model_config=model_config)
         db.routing.record_session_peer("worker", source="telegram", session_key=entry.session_key,
                                        chat_id="owner-chat", chat_type="dm")
+        if taken_over:  # a pre-#136225 completion re-pin: the chat's row ended session_switch
+            assert store.switch_session(entry.session_key, "worker") is not None
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                "UPDATE sessions SET model_config = json_remove(model_config, '$._chat_adopted') WHERE id = 'worker'"))
+        if config == "taken_over_newer_chat":  # another chat row on the key: the owner proof fails
+            seed_session(db, "newer-chat", "telegram", session_key=entry.session_key, chat_id="owner-chat")
+        if config == "taken_over_keyless_worker":  # the proof runs on the route's key, not the worker row's
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                "UPDATE sessions SET session_key = NULL WHERE id = 'worker'"))
+        if config == "taken_over_adopted_owner":  # the proven owner keeps a marker to an older, closed row
+            seed_session(db, "older", "telegram", end_reason="new_session")
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                "UPDATE sessions SET model_config = ? WHERE id = ?",
+                ('{"_delegate_from": "older", "_chat_adopted": true}', parent)))
+        route_id = "worker"
+        if compressed:  # the route already names the worker's compression tip, which carries no marker
+            assert db.coordination.try_acquire_compression_lock(session_id="worker", holder="h", ttl_seconds=60)
+            route_id = "worker-c1"
+            db.lineage.publish_compression_child(
+                "worker", CompressionChild(session_id=route_id, source="subagent", system_prompt="p", model_config={}),
+                [NewMessage.from_live({"role": "user", "content": "summary"})], compression_lock_holder="h")
+        if config == "taken_over_other_key":  # the chat row belongs to another route key
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                "UPDATE sessions SET session_key = 'agent:main:telegram:dm:elsewhere' WHERE id = ?", (parent,)))
         with store._lock:  # the capture: the route names the worker, written without switch_session
-            store._entries[entry.session_key] = replace(entry, session_id="worker")
+            # A suspended route: the turn resets it to a fresh session instead of handing it back.
+            store._entries[entry.session_key] = replace(entry, session_id=route_id,
+                                                        suspended=config == "taken_over_suspended")
             store._save()
         resolved, admitted = [], []
 

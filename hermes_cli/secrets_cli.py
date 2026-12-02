@@ -124,7 +124,9 @@ def _missing_noninteractive_flags(args: argparse.Namespace) -> list[str]:
 
 
 def _setup_token(args: argparse.Namespace, console: Console, token_env: str) -> Optional[str]:
-    """Step 2: take the token from ``--access-token`` or a masked prompt and persist it."""
+    """Step 2: take the token from ``--access-token`` or a masked prompt. Not persisted here:
+    ``cmd_setup`` saves it only after the test fetch accepts it, so a bad paste or a Ctrl-C
+    mid-wizard never replaces the working token in ``.env``."""
     _step(console, 2, "Provide your access token")
     token = (args.access_token or "").strip() or masked_secret_prompt(f"  Paste access token ({token_env}): ").strip()
     if not token:
@@ -132,8 +134,6 @@ def _setup_token(args: argparse.Namespace, console: Console, token_env: str) -> 
         return None
     if not token.startswith("0."):
         console.print(_NOT_BSM_TOKEN_WARNING_CONTINUING)
-    save_env_value(token_env, token)
-    console.print(f"  [green]✓[/green] stored in {get_env_path()} as {token_env}")
     return token
 
 
@@ -165,9 +165,6 @@ def cmd_setup(args: argparse.Namespace) -> int:
         "  Access tokens → Create access token\n\n"
         "Copy the token (starts with [cyan]0.[/cyan]…) — it cannot be retrieved later.",
         border_style="cyan"))
-    binary = _setup_binary(bw, console)
-    if binary is None:
-        return 1
     if not sys.stdin.isatty():
         missing = _missing_noninteractive_flags(args)
         if missing:
@@ -180,6 +177,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
                 "      --server-url 'https://vault.bitwarden.com' \\\n"
                 "      --project-id 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'")
             return 1
+    binary = _setup_binary(bw, console)
+    if binary is None:
+        return 1
     cfg = load_config()
     secrets_cfg = cfg.setdefault("secrets", {}).setdefault("bitwarden", {})
     token_env = secrets_cfg.get("access_token_env", _DEFAULT_TOKEN_ENV)
@@ -208,10 +208,16 @@ def cmd_setup(args: argparse.Namespace) -> int:
     if not secrets:
         console.print("  [yellow]Fetch succeeded but the project has no secrets.[/yellow]")
     else:
+        from agent.secret_sources.registry import overrides_existing, preserve_existing_names
+        override = bool(secrets_cfg.get("override_existing", True))
+        preserve = preserve_existing_names(cfg.get("secrets"))
         print_table(console, (("Name", {"style": "cyan"}), "Status"),
-                    ((console_safe(key), _fetch_status(key, token_env)) for key in sorted(secrets)))
+                    ((console_safe(key), _fetch_status(key, token_env, overrides_existing(key, override, preserve)))
+                     for key in sorted(secrets)))
     for w in warnings:
         console.print(f"  [yellow]warning:[/yellow] {console_safe(w)}")
+    save_env_value(token_env, token)
+    console.print(f"  [green]✓[/green] access token stored in {get_env_path()} as {token_env}")
     secrets_cfg.update(enabled=True, project_id=project_id, server_url=server_url)
     for key, default in (("access_token_env", token_env), ("cache_ttl_seconds", 300),
                          ("override_existing", True), ("auto_install", True)):
@@ -230,11 +236,12 @@ def _bw_cfg(cfg: dict) -> dict:
     return section_cfg(cfg, "bitwarden")
 
 
-def _fetch_status(key: str, token_env: str) -> str:
+def _fetch_status(key: str, token_env: str, override: bool) -> str:
     if key == token_env:
         return "[dim]bootstrap token — never overrides itself[/dim]"
     if os.environ.get(key):
-        return "[yellow]already set in env (will be overwritten)[/yellow]"
+        return ("[yellow]already set in env (will be overwritten)[/yellow]" if override
+                else "[yellow]already set in env (will be kept)[/yellow]")
     return "[green]new[/green]"
 
 
@@ -257,7 +264,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         ("Token validation", token_validation),
         ("Project ID", project_id or "[dim](unset)[/dim]"),
         ("Server URL", server_url or "[dim]default (US Cloud, https://vault.bitwarden.com)[/dim]"),
-        ("Override existing", _yn(bool(bw_cfg.get("override_existing", False)))),
+        ("Override existing", _yn(bool(bw_cfg.get("override_existing", True)))),
         ("Cache TTL (s)", str(bw_cfg.get("cache_ttl_seconds", 300))),
         ("Auto-install", _yn(bool(bw_cfg.get("auto_install", True)))),
         ("bws binary", f"{binary} ({_bws_version(binary)})" if binary else "[yellow]not installed[/yellow]"),
@@ -298,7 +305,7 @@ def cmd_token(args: argparse.Namespace) -> int:
         console.print("Verifying against Bitwarden…")
         projects = _list_projects(binary, token, console, server_url=server_url)
         if projects is None:
-            console.print("[red]✗ New token was rejected — nothing was changed.[/red]")
+            console.print("[red]✗ Token verification failed (see above) — nothing was changed.[/red]")
             return False
         console.print(f"[green]✓ Token accepted[/green] "
                       f"({len(projects)} project{'s' if len(projects) != 1 else ''} visible).")
@@ -329,9 +336,11 @@ def cmd_token(args: argparse.Namespace) -> int:
 
 
 def cmd_sync(args: argparse.Namespace) -> int:
+    from agent.secret_sources.registry import overrides_existing, preserve_existing_names
     bw = _load_bw()
     console = Console()
-    bw_cfg = _bw_cfg(load_config())
+    cfg = load_config()
+    bw_cfg = _bw_cfg(cfg)
     if not require_enabled(console, bw_cfg, "Bitwarden", "bitwarden"):
         return 1
     token_env = bw_cfg.get("access_token_env", _DEFAULT_TOKEN_ENV)
@@ -353,7 +362,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
     if not secrets:
         console.print("[yellow]No secrets in project.[/yellow]")
         return 0
-    override = bool(bw_cfg.get("override_existing", False)) or args.apply
+    override = bool(bw_cfg.get("override_existing", True))
+    preserve = preserve_existing_names(cfg.get("secrets"))
     rows = []
     applied = 0
     for key in sorted(secrets):
@@ -362,7 +372,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
             action = "[dim]skip (bootstrap token)[/dim]"
         elif is_launch_only_env_key(key):  # #135200: launch environment only
             action = "[dim]skip (launch-only)[/dim]"
-        elif already and not override:
+        elif already and not overrides_existing(key, override, preserve):
             action = "[dim]skip (already set)[/dim]"
         elif args.apply:
             os.environ[key] = secrets[key]

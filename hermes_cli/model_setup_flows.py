@@ -354,10 +354,6 @@ def _model_flow_nous(config, current_model="", args=None):
         return
     config = _nous_persist_selection(selected, creds)
     print(f"Default model set to: {selected} (via Nous Portal)")
-    if _usage is not None:
-        from hermes_cli.model_picker_usage import large_model_notice
-        if _notice := large_model_notice(selected, "nous"):
-            print(f"⚠ {_notice}")
     # Offer Tool Gateway enablement for paid subscribers
     prompt_enable_tool_gateway(config)
 
@@ -487,7 +483,8 @@ def _model_flow_minimax_oauth(config, current_model="", args=None):
 def _model_flow_kimi(config, current_model=""):
     """Kimi / Moonshot model selection; the endpoint is chosen by key prefix (no URL prompt):
     ``sk-kimi-*`` → api.kimi.com/coding/v1 (Kimi Coding Plan), other keys → Moonshot."""
-    from hermes_cli.auth import PROVIDER_REGISTRY, KIMI_CODE_BASE_URL
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.auth_declared_providers import resolve_provider_base_url
     from hermes_cli.config import get_env_value, save_env_value
     from hermes_cli.models import _PROVIDER_MODELS
     provider_id = "kimi-coding"
@@ -500,7 +497,7 @@ def _model_flow_kimi(config, current_model=""):
 
     is_coding_plan = existing_key.startswith("sk-kimi-")
     if is_coding_plan:
-        effective_base = KIMI_CODE_BASE_URL
+        effective_base = resolve_provider_base_url(provider_id, existing_key, pconfig.inference_base_url, "", bundled_only=True)
         print(f"  Detected Kimi Coding Plan key → {effective_base}")
     else:
         effective_base = pconfig.inference_base_url

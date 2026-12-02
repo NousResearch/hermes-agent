@@ -90,7 +90,10 @@ export const zhHantSettings = {
         versionLabel: '版本',
         reviewedPin: sha => (sha ? `已審核的固定提交 ${sha}` : '已審核的固定提交'),
         latestCommit: '最新提交',
-        sourceMoved: sha => (sha ? `自你審閱後儲存庫已變更。請先審閱新版本（提交 ${sha}）再安裝。` : '自你審閱後儲存庫已變更。正在讀取新版本…'),
+        sourceMoved: sha =>
+          sha
+            ? `自你審閱後儲存庫已變更。請先審閱新版本（提交 ${sha}）再安裝。`
+            : '自你審閱後儲存庫已變更。正在讀取新版本…',
         legacyBackendConfirm:
           '此後端比本應用程式舊，無法保證安裝的就是你審閱過的版本：如果儲存庫之後有變更，安裝的會是較新的版本。更新後端即可獲得這項保證。',
         installAnyway: '仍要安裝',
@@ -305,6 +308,13 @@ export const zhHantSettings = {
       system: { label: '跟隨系統', description: '跟隨作業系統外觀' }
     },
     appearance: {
+      redesign: {
+        toolViewTitle: '工具呼叫',
+        toolViewDesc: '簡潔模式會隱藏原始工具資料；技術模式會顯示完整輸入/輸出。',
+        product: '簡潔',
+        introSplashTitle: '歡迎畫面',
+        embedsTitle: '連結預覽'
+      },
       chatTextScaleTitle: '聊天文字大小',
       chatTextScaleDesc: '相對於介面縮放調整對話文字和訊息輸入框的字級。側邊欄與控制項大小保持不變。',
       title: '外觀',
@@ -376,7 +386,7 @@ export const zhHantSettings = {
         '設定聊天訊息和輸入框的文字方向。「自動」依每段的第一個字母判斷；混合文字排列不對時，可手動選擇方向。程式碼一律從左到右顯示。',
       textDirection: { auto: '自動', rtl: '從右到左', ltr: '從左到右' },
       introSplashTitle: '開場標識',
-      introSplashDesc: '空白對話中顯示的字標和提示語。',
+      introSplashDesc: '空白對話中顯示的標誌和提示語。',
       modelPricingTitle: '模型價格',
       modelPricingDesc: '在模型選擇器中顯示每百萬 token 的輸入、輸出和快取讀取價格。',
       reactionsTitle: '訊息回應',
@@ -1059,7 +1069,8 @@ export const zhHantSettings = {
         lanUnencrypted: '連線未加密：同一網路中的其他人可能讀取你傳送和接收的內容。',
         noLan: '這台電腦沒有其他裝置可以連到的網路位址。',
         modePublic: '我自己的網址',
-        modePublicDetail: port => `你已有的 HTTPS 網址（例如 Tailscale Serve 或通道），並轉送到 http://127.0.0.1:${port}。`
+        modePublicDetail: port =>
+          `你已有的 HTTPS 網址（例如 Tailscale Serve 或通道），並轉送到 http://127.0.0.1:${port}。`
       }
     },
     keys: {
@@ -1743,10 +1754,12 @@ export const zhHantSettings = {
     limitThenWaitLarge: '在此之前大型模型已暫停',
     percentUsed: percent => `已用 ${percent}`,
     resetsIn: duration => `${duration}後重設`,
-    usageLevels: { free: '免費', top_tier: '大' },
+    usageFree: '免費',
+    usageBasis: model => `1× = ${model} 的價格`,
+    usageMultiplierTip: (multiplier, model) => `每次請求消耗的方案用量約為 ${model} 的 ${multiplier}×。`,
+    usageLessTip: model => `每次請求消耗的方案用量少於 ${model}。`,
     sectionRecommended: '推薦',
-    sectionOther: '其他模型',
-    largeFootnote: '大型模型也會消耗你的每月大型模型額度。'
+    sectionOther: '其他模型'
   },
 
   modelVisibility: {

@@ -1,7 +1,7 @@
 """A stale route naming a subagent row whose run compressed is healed off the continuation, not onto it.
 
 The route self-heal follows a compressed row to its tip before it acts, so the ownership check must read
-the tip: compression copies ``created_source`` (and a delegate's ``_delegate_from``) onto it, and a route
+the tip: compression copies ``created_source`` onto it (a delegate's ``_delegate_from`` only when passed), and a route
 left on the worker would otherwise land the next message in the worker's transcript. Real
 ``SessionStore`` + the store it opens through the storage interface.
 """
@@ -14,6 +14,7 @@ from gateway.config import GatewayConfig, Platform
 from gateway.session import SessionSource, SessionStore
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import NewMessage
+from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_seed import seed_messages, seed_session
 
 _SOURCE = SessionSource(platform=Platform.TELEGRAM, user_id="1", chat_id="1", chat_type="dm")
@@ -47,6 +48,36 @@ def test_a_worker_that_compressed_under_a_stale_route_never_keeps_the_chat(tmp_p
 
         assert db.sessions.get(tip).created_source == "subagent"
         assert store.get_or_create_session(_SOURCE).session_id == parent
+    finally:
+        db.close()
+
+
+def test_a_failed_owner_reopen_after_a_tip_heal_is_retried_from_the_worker(tmp_path):
+    # The route a marked worker took over is handed back to its chat once the owner row reopens; one
+    # failed reopen must leave the route on the worker, where the next message proves the owner again.
+    store = SessionStore(tmp_path / "sessions", GatewayConfig())
+    db = store.persistence
+    try:
+        entry = store.get_or_create_session(_SOURCE)
+        owner = entry.session_id
+        worker = owner + "-worker"
+        seed_session(db, worker, "subagent", parent_session_id=owner, model_config={"_delegate_from": owner})
+        assert store.switch_session(entry.session_key, worker) is not None  # ends the owner session_switch
+        raw_holder(db)._execute_write(lambda conn: conn.execute(  # the pre-adoption takeover
+            "UPDATE sessions SET model_config = json_remove(model_config, '$._chat_adopted') WHERE id = ?",
+            (worker,)))
+        _compress(db, worker, {})
+        reopen = db.sessions.reopen
+
+        def fail_once(session_id):
+            db.sessions.reopen = reopen
+            raise RuntimeError("store busy")
+
+        db.sessions.reopen = fail_once
+        with pytest.raises(RuntimeError):
+            store.get_or_create_session(_SOURCE)
+        assert store.peek_session_id(entry.session_key) == worker
+        assert store.get_or_create_session(_SOURCE).session_id == owner
     finally:
         db.close()
 

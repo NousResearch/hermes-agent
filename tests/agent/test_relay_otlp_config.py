@@ -143,7 +143,7 @@ def test_fenced_document_shape():
     assert config["version"] == 4
     assert config["enable_full_payloads"] is False
     assert config["opentelemetry"]["enabled"] is True
-    assert ep["endpoint"] == "https://otel.example.com"
+    assert ep["endpoint"] == "https://otel.example.com/v1/traces"
     assert ep["transport"] == "http_binary"
     assert ep["mark_projection"] == "event"
     assert "llm.chunk" in ep["mark_exclude_names"]
@@ -411,3 +411,24 @@ def test_override_warning_only_for_an_enabled_export():
     assert RELAY_PLUGINS_CONFIG_ENV in otlp.explicit_plugins_override_warning(env, _cfg())
     assert otlp.explicit_plugins_override_warning(env, _cfg(enabled=False)) is None
     assert otlp.explicit_plugins_override_warning({}, _cfg()) is None
+
+
+def test_traces_endpoint_preserves_path_prefixes_for_langfuse_and_langsmith():
+    assert otlp.traces_endpoint("https://otel.example.com") == "https://otel.example.com/v1/traces"
+    assert otlp.traces_endpoint("https://otel.example.com/") == "https://otel.example.com/v1/traces"
+    assert (
+        otlp.traces_endpoint("https://cloud.langfuse.com/api/public/otel")
+        == "https://cloud.langfuse.com/api/public/otel/v1/traces"
+    )
+    assert (
+        otlp.traces_endpoint("https://cloud.langfuse.com/api/public/otel/")
+        == "https://cloud.langfuse.com/api/public/otel/v1/traces"
+    )
+    assert (
+        otlp.traces_endpoint("https://cloud.langfuse.com/api/public/otel/v1/traces")
+        == "https://cloud.langfuse.com/api/public/otel/v1/traces"
+    )
+    assert (
+        otlp.traces_endpoint("https://api.smith.langchain.com/otel")
+        == "https://api.smith.langchain.com/otel/v1/traces"
+    )

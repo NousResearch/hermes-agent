@@ -22,7 +22,8 @@ from agent.models_dev import (
 from utils import base_url_host_matches, base_url_hostname, base_url_origin
 # Re-exported: callers/tests patch hermes_cli.model_switch.<name>.
 from hermes_cli.model_switch_providers import (
-    _extra_headers_from_config, _saved_entry_on_other_origin, alias_credential_on_disk, list_authenticated_providers)
+    _extra_headers_from_config, _saved_entry_on_other_origin, alias_credential_on_disk, alias_route_provider,
+    list_authenticated_providers, user_alias_table)
 
 
 logger = logging.getLogger(__name__)
@@ -217,37 +218,23 @@ def _load_direct_aliases(cfg: Optional[dict] = None) -> dict[str, DirectAlias]:
         if cfg is None:
             from hermes_cli.config import load_config
             cfg = load_config()
-
-        user_aliases = cfg.get("model_aliases")
-        if isinstance(user_aliases, dict):
-            for name, entry in user_aliases.items():
-                if isinstance(entry, dict) and entry.get("model", ""):
-                    merged[name.strip().lower()] = DirectAlias(
-                        model=entry.get("model", ""), provider=entry.get("provider", "custom"),
-                        base_url=entry.get("base_url", ""), api_key=_clean(entry.get("api_key", "")),
-                        key_env=_clean(entry.get("key_env", "")))
-
         model_section = cfg.get("model", {})
-        simple_aliases = model_section.get("aliases") if isinstance(model_section, dict) else None
-        if isinstance(simple_aliases, dict):
-            current_provider = model_section.get("provider", "")
-            for name, value in simple_aliases.items():
-                key = name.strip().lower()
-                if not key or key in merged:
-                    continue
-                if isinstance(value, dict):
-                    model = _clean(value.get("model"))
-                    if model:
-                        merged[key] = DirectAlias(
-                            model=model, provider=_clean(value.get("provider")) or current_provider or "custom",
-                            base_url=_clean(value.get("base_url", "")),
-                            api_key=_clean(value.get("api_key", "")),
-                            key_env=_clean(value.get("key_env", "")))
-                elif isinstance(value, str) and value.strip():
-                    val = value.strip()
-                    provider, model = val.split("/", 1) if "/" in val else (current_provider, val)
-                    merged[key] = DirectAlias(
-                        model=model.strip(), provider=provider.strip() or current_provider, base_url="")
+        current_provider = model_section.get("provider", "") if isinstance(model_section, dict) else ""
+        for key, (section, value) in user_alias_table(cfg, merged).items():
+            if section == "model_aliases":
+                merged[key] = DirectAlias(
+                    model=value.get("model", ""), provider=value.get("provider", "custom"),
+                    base_url=value.get("base_url", ""), api_key=_clean(value.get("api_key", "")),
+                    key_env=_clean(value.get("key_env", "")))
+            elif isinstance(value, dict):
+                merged[key] = DirectAlias(
+                    model=_clean(value.get("model")), provider=_clean(value.get("provider")) or current_provider or "custom",
+                    base_url=_clean(value.get("base_url", "")), api_key=_clean(value.get("api_key", "")),
+                    key_env=_clean(value.get("key_env", "")))
+            else:
+                val = value.strip()
+                provider, model = val.split("/", 1) if "/" in val else (current_provider, val)
+                merged[key] = DirectAlias(model=model.strip(), provider=provider.strip() or current_provider, base_url="")
     except Exception:
         pass
     return merged
@@ -1856,13 +1843,15 @@ def model_selection_config_updates(result: ModelSwitchResult, current_model_cfg:
             updates["context_length"] = None
     target = str(result.target_provider or "").strip().lower()
     route_changed = selection_route_changed(model_cfg, result)
-    alias_credential = (alias_credential or {}) if target.startswith("custom") else {}  # replaces every competing key
+    from hermes_cli.runtime_provider import _resolves_to_custom  # ollama / vllm aliases keep their key pointer too
+    alias_credential = (alias_credential or {}) if target.startswith("custom") or _resolves_to_custom(target) else {}
     stale = list(ENDPOINT_CREDENTIAL_KEYS) if (not target.startswith("custom") or route_changed or alias_credential) else []
     stale += list(ENDPOINT_KEY_POINTER_KEYS) if (route_changed or alias_credential) else []
     for key in stale:
         if key in model_cfg:
             updates[key] = None
-    updates.update(alias_credential)
+    if alias_credential:  # its key on a named entry's route would lose to that entry's at relaunch
+        updates.update(alias_credential, provider=alias_route_provider(result.target_provider, None))
     return updates
 
 

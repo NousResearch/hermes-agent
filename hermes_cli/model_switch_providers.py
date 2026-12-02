@@ -1491,6 +1491,50 @@ def _extra_headers_from_config(entry: Any) -> dict[str, str]:
     return normalize_extra_headers(entry.get("extra_headers"))
 
 
+def user_alias_table(cfg: Any, reserved: Any = ()) -> dict[str, tuple[str, Any]]:
+    """``{lowercased name: (section, raw entry)}`` for the user's direct aliases, in the ONE precedence
+    every reader uses (``model_switch._load_direct_aliases`` for the live pick, ``alias_credential_on_disk``
+    for persistence): a ``model_aliases`` entry with a ``model`` overrides a *reserved* (built-in) name and
+    a case-variant spelling listed before it; a ``model.aliases`` entry fills only a name nothing claimed
+    yet, its first spelling winning. ``section`` is ``"model_aliases"`` or ``"model.aliases"``."""
+    table: dict[str, tuple[str, Any]] = {}
+    if not isinstance(cfg, dict):
+        return table
+    top = cfg.get("model_aliases")
+    for name, entry in (top.items() if isinstance(top, dict) else ()):
+        if isinstance(entry, dict) and entry.get("model", ""):
+            table[str(name).strip().lower()] = ("model_aliases", entry)
+    model_cfg = cfg.get("model")
+    nested = model_cfg.get("aliases") if isinstance(model_cfg, dict) else None
+    for name, value in (nested.items() if isinstance(nested, dict) else ()):
+        key = str(name).strip().lower()
+        if key and key not in table and key not in reserved and (
+                (isinstance(value, dict) and str(value.get("model") or "").strip())
+                or (isinstance(value, str) and value.strip())):
+            table[key] = ("model.aliases", value)
+    return table
+
+
+def alias_route_provider(target: str, user_providers: Any) -> str:
+    """The provider a URL-bearing alias pick that brings its OWN key persists under.
+
+    A named ``providers:`` / ``custom_providers:`` route authenticates with that entry's credential
+    (``runtime_provider_custom.main_endpoint_key_for``: ``model.key_env`` never applies there), so an
+    alias landing on ``custom:<entry>`` — or naming one — at a shared URL would run on the alias key and
+    relaunch on the entry's account. Such an alias is the bare ``custom`` route at its own URL; a label
+    that is no configured entry (``custom``, ``ollama``, ``vllm``, …) stays as it is. ``user_providers``
+    None reads the active profile's raw ``providers:``."""
+    from hermes_cli.config import read_user_config_raw
+    from hermes_cli.config_providers import find_provider_entry
+    clean = str(target or "").strip()
+    if clean.lower().startswith("custom:"):
+        return "custom"
+    if clean.lower() in {"custom", "local"}:
+        return clean
+    providers = read_user_config_raw().get("providers") if user_providers is None else user_providers
+    return "custom" if find_provider_entry(providers, clean)[1] is not None else clean
+
+
 def alias_credential_on_disk(raw_cfg: Any, result: Any) -> dict[str, str]:
     """``{"api_key": ...}`` or ``{"key_env": ...}`` from the picked user alias's on-disk entry.
 
@@ -1502,23 +1546,17 @@ def alias_credential_on_disk(raw_cfg: Any, result: Any) -> dict[str, str]:
     would write the secret itself. Same lookup and precedence as ``model_switch._load_direct_aliases`` /
     ``direct_alias_api_key``. ``raw_cfg`` None reads the active profile's raw file."""
     from hermes_cli.config import _expand_env_vars, read_user_config_raw
-    from hermes_cli.model_switch import _clean
+    from hermes_cli.model_switch import _BUILTIN_DIRECT_ALIASES, _clean
     from hermes_cli.route_identity import normalize_route_base_url
     raw_cfg = read_user_config_raw() if raw_cfg is None else raw_cfg
     name = _clean(getattr(result, "resolved_via_alias", "")).lower()
-    if not name or not isinstance(raw_cfg, dict):
+    # user_alias_table: the live loader's precedence, so a case-variant spelling cannot swap the key.
+    _section, entry = user_alias_table(raw_cfg, _BUILTIN_DIRECT_ALIASES).get(name, ("", None)) if name else ("", None)
+    if not isinstance(entry, dict):
         return {}
-    model_cfg = raw_cfg.get("model")
-    sections = [raw_cfg.get("model_aliases"), model_cfg.get("aliases") if isinstance(model_cfg, dict) else None]
-    for section in sections:
-        if not isinstance(section, dict):
-            continue
-        entry = next((v for k, v in section.items() if str(k).strip().lower() == name), None)
-        if isinstance(entry, dict) and _clean(entry.get("model")):
-            # The switch matched the loaded (env-expanded) alias; compare that endpoint, copy the raw key field.
-            alias_url = normalize_route_base_url(_expand_env_vars(_clean(entry.get("base_url"))))
-            if not alias_url or alias_url != normalize_route_base_url(result.base_url):
-                return {}
-            field = next((f for f in ("api_key", "key_env") if _clean(entry.get(f))), None)
-            return {field: _clean(entry[field])} if field else {}
-    return {}
+    # The switch matched the loaded (env-expanded) alias; compare that endpoint, copy the raw key field.
+    alias_url = normalize_route_base_url(_expand_env_vars(_clean(entry.get("base_url"))))
+    if not alias_url or alias_url != normalize_route_base_url(result.base_url):
+        return {}
+    field = next((f for f in ("api_key", "key_env") if _clean(entry.get(f))), None)
+    return {field: _clean(entry[field])} if field else {}

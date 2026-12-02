@@ -21,6 +21,7 @@ from persistence import Conflict, ExportTooLarge, ProfileScope, RowVisibility, S
 from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptRow, TranscriptView
 from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE, END_REASON_COMPRESSION, SessionLineageKind, SessionRecord
 from persistence.housekeeping.maintenance import (
+    CRON_SUPPRESSED_END_REASON,
     GHOST_SESSION_MIN_AGE,
     GHOST_SESSION_SOURCE,
     IMPORT_MAX_SESSIONS,
@@ -403,10 +404,14 @@ class InMemoryMaintenance:
         transcripts = _messages_namespace(self._backend, self._scope)["transcripts"]
         tail = self._pinned_tail()
         with authority_state(self._backend, self._scope).transaction() as staged:
+            rows = staged.scope.get("sessions", {})
+            parents = {row["parent_session_id"] for row in rows.values()}
             candidates = [
-                sid for sid, row in staged.scope.get("sessions", {}).items()
-                if row["ended_at"] is None and row["source"] in STALE_OPEN_EMPTY_SOURCES
-                and row["title"] is None and not (row.get("pinned") or sid in tail)
+                sid for sid, row in rows.items()
+                if ((row["ended_at"] is None and row["source"] in STALE_OPEN_EMPTY_SOURCES and row["title"] is None)
+                    or (row["source"] == "cron" and row["ended_at"] is not None
+                        and row.get("end_reason") == CRON_SUPPRESSED_END_REASON and sid not in parents))
+                and not (row.get("pinned") or sid in tail)
                 and row["started_at"].timestamp() < cutoff and self._recency(row) < cutoff
                 and not (sid in transcripts and transcripts[sid].rows)
                 and not self._guarded(sid)

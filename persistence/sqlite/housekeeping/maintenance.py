@@ -19,7 +19,7 @@ from persistence.core.errors import ExportTooLarge
 from persistence.core.identity import SessionId
 from persistence.housekeeping.maintenance import (
     SESSION_PROJECTION_FIELDS,
-    STALE_OPEN_EMPTY_MIN_AGE, STALE_OPEN_EMPTY_SOURCES,
+    CRON_SUPPRESSED_END_REASON, STALE_OPEN_EMPTY_MIN_AGE, STALE_OPEN_EMPTY_SOURCES,
     PruneCandidate, PruneCriteria, PruneReclaimEstimate, PruneResult, TreeServeFacts,
 )
 
@@ -300,16 +300,17 @@ class SQLiteSessionMaintenance(SessionPortability):
         def _do(conn):
             ids = [r[0] for r in conn.execute(f"""
                 SELECT id FROM sessions
-                WHERE ended_at IS NULL
-                  AND {_not_pinned_sql('sessions')}
-                  AND title IS NULL
-                  AND source IN ({_placeholders(srcs)})
+                WHERE {_not_pinned_sql('sessions')}
+                  AND ((ended_at IS NULL AND title IS NULL AND source IN ({_placeholders(srcs)}))
+                       OR (source = 'cron' AND ended_at IS NOT NULL AND end_reason = ?
+                           AND NOT EXISTS (SELECT 1 FROM sessions child
+                                           WHERE child.parent_session_id = sessions.id)))
                   AND started_at < ?
                   AND {_sql_session_last_active('sessions')} < ?
                   AND NOT EXISTS (
                       SELECT 1 FROM messages WHERE messages.session_id = sessions.id
                   )
-            """, (*srcs, cutoff, cutoff)).fetchall()]
+            """, (*srcs, CRON_SUPPRESSED_END_REASON, cutoff, cutoff)).fetchall()]
             if not ids:
                 return []
             # A live turn lease or compression lock means a process is acting in the row right

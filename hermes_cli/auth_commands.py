@@ -271,13 +271,7 @@ def _format_exhausted_status(entry) -> str:
     remaining = max(0, math.ceil(exhausted_until - time.time()))
     if remaining <= 0:
         return f"{head} (ready to retry)"
-    minutes, seconds = divmod(remaining, 60)
-    hours, minutes = divmod(minutes, 60)
-    days, hours = divmod(hours, 24)
-    parts = [(days, "d"), (hours, "h"), (minutes, "m"), (seconds, "s")]
-    first = next(i for i, (value, _) in enumerate(parts) if value or i == 3)
-    wait = " ".join(f"{value}{unit}" for value, unit in parts[first:first + 2])
-    return f"{head} ({wait} left)"
+    return f"{head} ({_format_wait(remaining)} left)"
 
 
 def _anthropic_oauth_login(args) -> dict:

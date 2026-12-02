@@ -236,13 +236,16 @@ def collect_generations(
             if generation.is_symlink() or not generation.is_dir() or generation.resolve() == selected:
                 continue
             marker = generation / ".lease-managed"
-            if not marker.is_file() or time.time() - marker.stat().st_mtime < min_age_seconds:
+            if not marker.is_file():
                 continue
-            if not leases_held(generation):
+            # A pin is reported whatever the age: right after a plugin install the superseded
+            # generation is young, and that is exactly when "removed 0" needs explaining.
+            if leases_held(generation):
+                if leased_generations is not None:
+                    leased_generations.append(generation)
+            elif time.time() - marker.stat().st_mtime >= min_age_seconds:
                 shutil.rmtree(long_root(generation))
                 removed.append(generation)
-            elif leased_generations is not None:
-                leased_generations.append(generation)
         collect_lease_dirs(root / "leases" / "environments", generations)
     return removed
 

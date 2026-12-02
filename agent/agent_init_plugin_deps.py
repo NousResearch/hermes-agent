@@ -8,6 +8,8 @@ initialized"). Both are named, each in its own words."""
 
 from __future__ import annotations
 
+import sys
+
 from agent.agent_init_memory_provider import _unavailable_warning_key, _warn_once, _warned_unavailable_providers
 
 _KIND = "plugin-dependencies"
@@ -33,10 +35,14 @@ def warn_dependency_blocked_plugins(say=None) -> None:
         if (loaded.manifest.source == "bundled"
                 or _unavailable_warning_key(key, kind) in _warned_unavailable_providers):
             continue
-        # A satisfied verdict is kept (a running process never loses a package); a missing one is
-        # re-read, since an adopted environment (pm.environments_adopt) can bring the package in.
-        if loaded.missing_dependencies != ():
+        # A satisfied verdict holds only for the environment it was read in: adopting another
+        # generation (pm.environments_adopt.adopt swaps sys.path) can drop the package, so the
+        # verdict is keyed on the import path. A missing one is always re-read, since an adopted
+        # environment can bring the package in.
+        environment = tuple(sys.path)
+        if loaded.missing_dependencies != () or loaded.dependencies_read_on != environment:
             loaded.missing_dependencies = tuple(missing_python_dependencies(loaded.manifest))
+            loaded.dependencies_read_on = environment
         if missing := loaded.missing_dependencies:
             state = "is enabled but failed to load" if loaded.load_failed else "is loaded but will fail when used"
             _warn_once(key, (

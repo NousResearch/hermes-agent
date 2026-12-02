@@ -243,6 +243,7 @@ class LoadedPlugin:
     # Declared requirements this process cannot import, as the turn-start notice last read them
     # (agent_init_plugin_deps); None until then, () once satisfied. A rediscovery builds fresh entries.
     missing_dependencies: Optional[tuple[str, ...]] = None
+    dependencies_read_on: Optional[tuple[str, ...]] = None  # the sys.path that verdict was read under
 
 
 def _resolve_hook_callback_timeout() -> float:

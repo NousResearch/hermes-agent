@@ -78,10 +78,12 @@ def _shape_preview(raw: Any) -> str:
     """The short first-turn preview a listing shows."""
     from ._turn_policy import skill_preview_text
 
-    text = str(raw or "").strip()
+    from utils.text import sanitize_display_text
+
+    text = sanitize_display_text(str(raw or "")).strip()
     if not text:
         return ""
-    text = skill_preview_text(text.replace("\n", " ").replace("\r", " "))
+    text = skill_preview_text(text.replace("\n", " "))
     return text[:_PREVIEW_MAX_CHARS] + "..." if len(text) > _PREVIEW_MAX_CHARS else text
 
 

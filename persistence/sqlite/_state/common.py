@@ -13,6 +13,7 @@ from typing import Any
 
 from process_identity import persistent_record_pidns_checkable, pid_namespace_id
 from session_rules.turns import SKILL_EXCERPT_JOINT, describe_skill_invocation
+from utils.text import sanitize_display_text
 
 
 # Persisted title provenance: automatic display labels are not user-selected identities.
@@ -32,10 +33,12 @@ def escape_like(text: str) -> str:
 
 def _shape_preview(raw: Any) -> str:
     """Turn a ``_preview_raw`` column into the short preview callers show."""
-    text = str(raw or "").strip()
+    # Raw message text (gateway senders, pastes) can carry escape sequences; every list surface prints
+    # this, so strip them here before the cut can split one (`hermes sessions list` emitted OSC 52).
+    text = sanitize_display_text(str(raw or "")).strip()
     if not text:
         return ""
-    text = text.replace("\n", " ").replace("\r", " ")
+    text = text.replace("\n", " ")
     described = describe_skill_invocation(text)
     text = described if described is not None else text.split(SKILL_EXCERPT_JOINT)[0]
     return text[:_PREVIEW_MAX_CHARS] + "..." if len(text) > _PREVIEW_MAX_CHARS else text

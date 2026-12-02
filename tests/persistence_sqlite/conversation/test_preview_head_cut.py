@@ -23,3 +23,15 @@ def test_recent_preview_cuts_after_the_leading_whitespace(backend, scope_a, lead
 
     assert previews["s_cut"] == text[:60] + "..."
     assert previews["s_dots"] == "wait..."
+
+
+def test_recent_preview_carries_no_terminal_escapes(backend, scope_a):
+    """A first message from a gateway sender can carry OSC/CSI bytes; every listing prints the preview."""
+    store = backend.open(scope_a)
+    payload = "hi \x1b]0;PWNED\x07\x1b]52;c;ZWNobw==\x07\x1b[2J\x9b31mthere\r\x07done"
+    store.sessions.create(NewSession("s_esc", "telegram"))
+    store.messages.append("s_esc", NewMessage(role="user", content=payload))
+
+    (entry,) = store.sessions.list_recent_sessions(RecentBrowseQuery(limit=10))
+
+    assert entry.preview == "hi there done"

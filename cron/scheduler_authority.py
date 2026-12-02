@@ -4,6 +4,8 @@ import hashlib
 import json
 import uuid
 
+from hermes_constants import mkdir_under_hermes_home
+
 
 class CronExecutionUnknown(RuntimeError):
     """The owner may have accepted this fire; never book it as failed or re-fire."""
@@ -75,7 +77,7 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
     owner = owner_for_home(get_hermes_home())
 
     def write_journal():
-        root.mkdir(parents=True, exist_ok=True)
+        mkdir_under_hermes_home(root)
         atomic_json_write(journal, record, mode=0o600, fsync_dir=True)
 
     async def save():

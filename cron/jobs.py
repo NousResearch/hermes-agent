@@ -31,7 +31,7 @@ except ImportError:  # pragma: no cover - non-Windows
 from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from agent.deadline import poll_until
-from hermes_constants import get_hermes_home
+from hermes_constants import get_hermes_home, mkdir_under_hermes_home
 from cron.constants import CLAIM_TTL_INACTIVITY_HEADROOM, FIRE_CLAIM_SKEW_SECONDS, FIRE_CLAIM_TTL_SECONDS
 from cron.env_settings import cron_env_setting
 from cron.jobs_invariants import _validate_job_mode_invariants, validate_schedule_knobs
@@ -616,23 +616,11 @@ def _preserve_file_ownership(path: Path, before: Optional[os.stat_result]) -> No
             path, before.st_uid, before.st_gid, e)
 
 
-def _is_named_profile_path(path: Path) -> bool:
-    """True if *path* is under ``<hermes_home>/profiles/<name>/`` (default/custom homes are not).
-    Checks the resolved path (symlinked parents) and the raw path (symlinked profile homes)."""
-    with contextlib.suppress(OSError, RuntimeError):
-        if "profiles" in path.resolve().parts:
-            return True
-    return "profiles" in path.parts
-
-
 def _ensure_cron_dir(cron_dir: Path) -> None:
     """Create a cron directory without resurrecting a deleted profile home: a stale multiplex
-    scheduler may still hold a deleted profile's path, so named profiles use ``parents=False`` and
-    fail closed. Default/custom homes keep ``parents=True`` so first-run creation works."""
-    if _is_named_profile_path(cron_dir):
-        cron_dir.mkdir(exist_ok=True)
-        return
-    cron_dir.mkdir(parents=True, exist_ok=True)
+    scheduler may still hold a deleted profile's path, so a missing or tombstoned named home fails
+    closed with ``FileNotFoundError``. Default/custom homes still create missing parents."""
+    mkdir_under_hermes_home(cron_dir)
 
 
 def ensure_dirs():

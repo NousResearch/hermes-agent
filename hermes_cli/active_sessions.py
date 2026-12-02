@@ -22,7 +22,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from hermes_constants import get_default_hermes_root, get_hermes_home, named_profile_is_live
+from hermes_constants import (
+    assert_named_profile_home_live, get_default_hermes_root, get_hermes_home, mkdir_under_hermes_home,
+    named_profile_is_live,
+)
 from utils import atomic_json_write, default_new_file_mode
 
 logger = logging.getLogger(__name__)
@@ -222,7 +225,7 @@ class _FileLock:
         self._fh = None
 
     def __enter__(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        mkdir_under_hermes_home(self.path.parent)
         self._fh = open(self.path, "a+b")
         try:
             _flock(self._fh, lock=True, timeout=self.timeout)
@@ -668,6 +671,13 @@ def release_active_session(lease: ActiveSessionLease) -> None:
     # running under a profile HERMES_HOME override.
     # See #85431.
     state_path, lock_path = _lease_paths(lease)
+    try:
+        assert_named_profile_home_live(lock_path)
+    except FileNotFoundError:
+        # A deleted profile took its registry with it: nothing is left to drop, and a retry never succeeds.
+        _unmark_release_queued(state_path, lease.lease_id)
+        lease.released = True
+        return
     with _FileLock(lock_path):
         _unmark_release_queued(state_path, lease.lease_id)
         if lease.released:

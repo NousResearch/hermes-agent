@@ -8,12 +8,15 @@ tick now releases the lease of an idle record; a record mid-turn keeps it.
 
 from __future__ import annotations
 
+import logging
+import shutil
 import threading
 import time
 
 import pytest
 
 from hermes_cli.active_sessions import active_session_registry_snapshot, try_acquire_active_session
+from hermes_constants import mark_named_profile_deleted
 from tui_gateway import server
 
 
@@ -69,3 +72,22 @@ def test_idle_desktop_record_releases_its_lease_on_the_reaper_tick(resident):
         if other_surface is not None:
             other_surface.release()
     assert _held() == ["stored-busy"]
+
+
+def test_idle_lease_in_a_deleted_profile_is_released_once(resident, tmp_path, caplog):
+    """``profile delete`` under an idle tab removes the lease's registry: the reaper retires the lease on its
+    first tick instead of warning and retrying it every tick for the life of the app."""
+    home = tmp_path / ".hermes" / "profiles" / "worker"
+    home.mkdir(parents=True)
+    lease = resident("deleted-profile-tab", _desktop_record("stored-worker", profile_home=str(home)))[
+        "active_session_lease"]
+    mark_named_profile_deleted(home)
+    shutil.rmtree(home)
+
+    with caplog.at_level(logging.WARNING):
+        released = [server._release_idle_session_leases(), server._release_idle_session_leases()]
+
+    assert {
+        "released_per_tick": released, "lease_released": lease.released, "home_recreated": home.exists(),
+        "warnings": [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING],
+    } == {"released_per_tick": [1, 0], "lease_released": True, "home_recreated": False, "warnings": []}

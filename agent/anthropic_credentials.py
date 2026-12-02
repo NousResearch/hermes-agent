@@ -47,10 +47,13 @@ _OAUTH_SCOPES = "org:create_api_key user:profile user:inference"
 # (_read_claude_code_credentials_from_keychain) and, since #98334, mirrors the
 # refresh write into it so the two stores stop diverging on a single-use rotation.
 _CLAUDE_CODE_KEYCHAIN_SERVICE = "Claude Code-credentials"
-# ``security -i`` reads its input in lines of at most 4095 characters; a longer line is split in
-# two and the first fragment runs as the command, so a mirror line past this limit would overwrite
-# the item with a truncated payload instead of failing cleanly.
+# ``security -i`` reads its input in lines of at most 4095 bytes; a longer line is split in two and
+# the first fragment runs as the command, so a mirror line past this limit would overwrite the item
+# with a truncated payload instead of failing cleanly.
 _SECURITY_I_LINE_LIMIT = 4095
+# ``security find-generic-password`` exit status for errSecItemNotFound: the only failure that means
+# "no Claude Code item" rather than "an item Hermes cannot read".
+_SECURITY_ITEM_NOT_FOUND = 44
 
 
 def _getenv(name: str, default: str = "") -> str:
@@ -108,6 +111,11 @@ class CredentialPersistError(RuntimeError):
     def __init__(self, path: Any, cause: BaseException) -> None:
         super().__init__(f"failed to durably persist rotated Anthropic credentials to {path}: {cause}")
         self.path = path
+
+
+class KeychainUnreadableError(RuntimeError):
+    """The ``Claude Code-credentials`` Keychain item exists (or may exist) but Hermes could not read it, so it
+    cannot tell whether a refresh would spend the token Claude Code signs in with."""
 
 
 def _load_json_if_exists(path: Path, what: str) -> Optional[Any]:
@@ -276,6 +284,8 @@ def _find_claude_code_keychain_item() -> Optional[tuple[str, dict[str, Any]]]:
     One ``find-generic-password -g`` call: attributes on stdout, ``password: …`` on stderr. The
     account matters because ``add-generic-password -U`` matches on account AND service — writing
     under another account would create a second item instead of updating the one Claude Code reads.
+    None only when there is no item (errSecItemNotFound, or not macOS); an item that exists but cannot be
+    read or parsed raises ``KeychainUnreadableError`` so a refresh never mistakes it for "no item".
     """
     if platform.system() != "Darwin":
         return None
@@ -285,19 +295,21 @@ def _find_claude_code_keychain_item() -> Optional[tuple[str, dict[str, Any]]]:
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, stdin=subprocess.DEVNULL,
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise KeychainUnreadableError(f"security find-generic-password failed: {e}") from e
+    if result.returncode == _SECURITY_ITEM_NOT_FOUND:
         return None
     if result.returncode != 0:
-        return None
+        raise KeychainUnreadableError(f"security find-generic-password exited {result.returncode}")
     account = _decode_keychain_attr(re.search(r'^\s*"acct"<blob>=' + _KEYCHAIN_ATTR + r"\s*$", result.stdout, re.MULTILINE))
     raw = _decode_keychain_attr(re.search(r"^password: " + _KEYCHAIN_ATTR + r"\s*$", result.stderr, re.MULTILINE))
-    if not account or not raw:
-        return None
     try:
-        payload = json.loads(raw)
+        payload = json.loads(raw) if account and raw else None
     except ValueError:
-        return None
-    return (account, payload) if isinstance(payload, dict) else None
+        payload = None
+    if not isinstance(payload, dict):
+        raise KeychainUnreadableError("the Keychain item's account or JSON payload could not be parsed")
+    return account, payload
 
 
 def _read_claude_code_keychain_payload() -> Optional[dict[str, Any]]:
@@ -573,7 +585,7 @@ def _refresh_oauth_token(creds: dict[str, Any]) -> Optional[str]:
                     "Anthropic OAuth refresh rotated the single-use token but could not "
                     "commit it to %s (%s) — treating the refresh as failed; "
                     "run 'hermes auth add anthropic' to give Hermes its own login",
-                    cred_path, e,
+                    getattr(e, "path", cred_path), e,
                 )
                 mark_rotation_consumed_uncommitted(
                     refresh_token, creds.get("accessToken", ""), current.get("accessToken", ""),
@@ -592,9 +604,10 @@ def _write_claude_code_credentials(
     access_token: str, refresh_token: str, expires_at_ms: int, *, scopes: Optional[list] = None,
     spent_refresh_token: str = "",
 ) -> None:
-    """Commit refreshed credentials to ~/.claude/.credentials.json; ``CredentialPersistError`` on any failure (a
-    corrupt existing file included). *scopes* (or the previously stored scopes) are persisted because Claude Code
-    >=2.1.81 gates on ``"user:inference"`` being present."""
+    """Commit refreshed credentials to ~/.claude/.credentials.json, then to the Keychain item that held the spent
+    pair; ``CredentialPersistError`` on any failure (a corrupt existing file and an unmirrorable Keychain item
+    included; the file keeps the rotated pair either way, so it is not lost). *scopes* (or the spent login's
+    stored scopes) are persisted because Claude Code >=2.1.81 gates on ``"user:inference"`` being present."""
     cred_path = claude_code_credentials_path()
     try:
         existing = json.loads(cred_path.read_text(encoding="utf-8-sig")) if cred_path.exists() else {}
@@ -609,19 +622,20 @@ def _write_claude_code_credentials(
         access_token, refresh_token, expires_at_ms, scopes=scopes, spent_refresh_token=spent_refresh_token)
 
 
-def _record_of_spent_login(file_record: Any, spent_refresh_token: str) -> Any:
+def _record_of_spent_login(file_record: Any, spent_refresh_token: str) -> Optional[dict[str, Any]]:
     """The stored ``claudeAiOauth`` record whose metadata the rotation keeps: the file's when it holds the spent
-    refresh token (or the caller named none), else the Keychain's when IT does, else nothing. When the two stores
-    hold different logins, the rotated login's ``accountUuid``/``subscriptionType`` must not sit beside the other
-    login's tokens."""
-    if not spent_refresh_token or not isinstance(file_record, dict) or file_record.get("refreshToken") in (
-            None, "", spent_refresh_token):
+    refresh token, else the Keychain's when IT does, else nothing. Metadata is only ever copied from the record
+    of the login that was rotated: a tokenless record, or one for another login, would put that account's
+    ``accountUuid``/``subscriptionType`` beside the rotated tokens."""
+    if not spent_refresh_token:
+        return None
+    if isinstance(file_record, dict) and file_record.get("refreshToken") == spent_refresh_token:
         return file_record
     try:
         item = _keychain_item_holding(spent_refresh_token)
-    except Exception:
+    except KeychainUnreadableError:
         logger.debug("Keychain metadata lookup failed", exc_info=True)
-        item = None
+        return None
     return item[1]["claudeAiOauth"] if item else None
 
 
@@ -661,40 +675,61 @@ def _merge_keychain_credential_payload(
 
 
 def _keychain_item_holding(refresh_token: str) -> Optional[tuple[str, dict[str, Any]]]:
-    """The Claude Code Keychain item when it holds *refresh_token*, else None (non-macOS included)."""
-    if platform.system() != "Darwin" or not refresh_token:
+    """The Claude Code Keychain item when it holds *refresh_token*, else None (no item, or non-macOS).
+    Raises ``KeychainUnreadableError`` when an item exists but cannot be read."""
+    if not refresh_token:
         return None
     item = _find_claude_code_keychain_item()
     oauth = item[1].get("claudeAiOauth") if item else None
     return item if isinstance(oauth, dict) and oauth.get("refreshToken") == refresh_token else None
 
 
+def _security_i_line_bytes(line: str) -> int:
+    """Size of a ``security -i`` command line as the tool reads it: UTF-8 bytes, newline excluded (a non-ASCII
+    account name is several bytes per character)."""
+    return len(line.rstrip("\n").encode("utf-8"))
+
+
 def _keychain_line_length(account: str, payload: dict[str, Any]) -> int:
-    return len(_keychain_mirror_command(account, payload)[1].rstrip("\n"))
+    return _security_i_line_bytes(_keychain_mirror_command(account, payload)[1])
 
 
 # Headroom for a rotated pair longer than the one it replaces (hex doubles every JSON byte).
 _KEYCHAIN_ROTATION_HEADROOM = 512
 
 
-def claude_code_keychain_blocks_refresh(refresh_token: str) -> bool:
-    """True when the Claude Code Keychain item holds *refresh_token* but is too big to mirror a rotation into.
+def _is_claude_code_file_token(refresh_token: str) -> bool:
+    """Whether *refresh_token* is the one in Claude Code's credentials file, i.e. the borrowed login's."""
+    record = _read_claude_code_credentials_from_file()
+    return bool(record) and record.get("refreshToken") == refresh_token
 
-    Checked BEFORE the refresh POST (#123184): ``security -i`` cannot take the item's update line, so a
-    rotation would leave the item holding the spent refresh token and Claude Code would be logged out.
-    Refusing keeps Claude Code's login whole; Hermes adopts the token once Claude Code rotates it itself."""
+
+def claude_code_keychain_blocks_refresh(refresh_token: str) -> bool:
+    """True when spending *refresh_token* would leave the Claude Code Keychain item holding a spent token.
+
+    Checked BEFORE the refresh POST (#123184): the item holds *refresh_token* but is too big for one
+    ``security -i`` update line, or the item exists but cannot be read while *refresh_token* is Claude Code's
+    login (it may sit in that item too; Hermes's own login never does). Refusing keeps Claude Code's login
+    whole; Hermes adopts the token once Claude Code rotates it itself."""
     try:
         item = _keychain_item_holding(refresh_token)
-    except Exception:
-        logger.debug("Keychain size check failed", exc_info=True)
-        return False
+    except KeychainUnreadableError as e:
+        if not _is_claude_code_file_token(refresh_token):
+            return False
+        logger.warning(
+            "Not refreshing the Claude Code login: its macOS Keychain item could not be read (%s), so a refresh "
+            "might sign Claude Code out. Run 'hermes auth add anthropic' to give Hermes its own login.", e)
+        return True
     if item is None or _keychain_line_length(*item) + _KEYCHAIN_ROTATION_HEADROOM <= _SECURITY_I_LINE_LIMIT:
         return False
     logger.warning(
         "Not refreshing the Claude Code login: its macOS Keychain item is too large to update safely "
-        "(security -i line limit %d chars), and refreshing without updating it would sign Claude Code out. "
+        "(security -i line limit %d bytes), and refreshing without updating it would sign Claude Code out. "
         "Run 'hermes auth add anthropic' to give Hermes its own login.", _SECURITY_I_LINE_LIMIT)
     return True
+
+
+_KEYCHAIN_STORE = f"the macOS Keychain item {_CLAUDE_CODE_KEYCHAIN_SERVICE!r}"
 
 
 def _mirror_claude_code_credentials_to_keychain(
@@ -707,35 +742,38 @@ def _mirror_claude_code_credentials_to_keychain(
     that only updates the file leaves the Keychain holding a spent token and Claude Code logs itself
     out. Only the item that held the pair we just spent is updated — a different pair there means a
     different login (``CLAUDE_CONFIG_DIR``) or a rotation Claude Code already made, and clobbering it
-    would be the bug in the other direction. Best-effort: never raises, never creates an item.
+    would be the bug in the other direction; no item (or not macOS) is a no-op, never a new item.
+
+    Raises ``CredentialPersistError`` when the item cannot be read, or holds the spent pair but cannot
+    take the rotation (a line past the ``security -i`` limit, a failed ``security`` call): that refresh
+    signed Claude Code out, so it must not be reported as a success.
     """
     try:
         item = _keychain_item_holding(spent_refresh_token)
-        if item is None:
-            logger.debug("Keychain mirror skipped: no item holds the pair that was just rotated")
-            return
-        account, existing = item
-        argv, line = _keychain_mirror_command(account, _merge_keychain_credential_payload(
-            existing, access_token, refresh_token, expires_at_ms, scopes=scopes))
-        if len(line.rstrip("\n")) > _SECURITY_I_LINE_LIMIT:
-            # A skipped mirror leaves the item holding the spent pair (Claude Code re-logins); a
-            # truncated one overwrites it with an unparsable payload and logs Claude Code out.
-            logger.warning(
-                "Keychain mirror skipped: the security -i command line is %d chars, over the "
-                "%d-char line limit (the Keychain item keeps its previous contents)",
-                len(line.rstrip("\n")),
-                _SECURITY_I_LINE_LIMIT,
-            )
-            return
+    except KeychainUnreadableError as e:
+        raise CredentialPersistError(_KEYCHAIN_STORE, e) from e
+    if item is None:
+        logger.debug("Keychain mirror skipped: no item holds the pair that was just rotated")
+        return
+    account, existing = item
+    argv, line = _keychain_mirror_command(account, _merge_keychain_credential_payload(
+        existing, access_token, refresh_token, expires_at_ms, scopes=scopes))
+    line_bytes = _security_i_line_bytes(line)
+    if line_bytes > _SECURITY_I_LINE_LIMIT:
+        # A truncated line would overwrite the item with an unparsable payload, so it is never sent.
+        raise CredentialPersistError(_KEYCHAIN_STORE, ValueError(
+            f"the security -i command line is {line_bytes} bytes, over the {_SECURITY_I_LINE_LIMIT}-byte "
+            "line limit (the item keeps the spent token; Claude Code needs /login)"))
+    try:
         result = subprocess.run(
             argv, input=line, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
             check=False,
         )
-    except Exception as e:  # the file commit already succeeded; a Keychain hiccup must not fail the rotation
-        logger.debug("Keychain mirror skipped (%s)", e)
-        return
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise CredentialPersistError(_KEYCHAIN_STORE, e) from e
     if result.returncode != 0:
-        logger.warning("Keychain mirror failed (rc=%s): %s", result.returncode, (result.stderr or "").strip()[:200])
+        raise CredentialPersistError(_KEYCHAIN_STORE, RuntimeError(
+            f"security -i exited {result.returncode}: {(result.stderr or '').strip()[:200]}"))
 
 
 # ── Resolution ──

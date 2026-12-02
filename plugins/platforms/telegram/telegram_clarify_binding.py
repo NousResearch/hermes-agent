@@ -32,11 +32,12 @@ class ClarifyPrompt:
     chat_id: Optional[str] = None
     message_id: Optional[str] = None
     thread_id: Optional[str] = None
+    prompt_text: Optional[str] = None
 
     @classmethod
-    def from_sent(cls, session_key: str, msg: Any) -> ClarifyPrompt:
+    def from_sent(cls, session_key: str, msg: Any, prompt_text: Optional[str] = None) -> ClarifyPrompt:
         return cls(session_key, _ident(getattr(msg, "chat_id", None)), _ident(getattr(msg, "message_id", None)),
-                   _ident(getattr(msg, "message_thread_id", None)))
+                   _ident(getattr(msg, "message_thread_id", None)), prompt_text)
 
 
 async def tap_matches_prompt(query: Any, clarify_id: str, prompt: ClarifyPrompt, denial: str) -> bool:
@@ -47,14 +48,20 @@ async def tap_matches_prompt(query: Any, clarify_id: str, prompt: ClarifyPrompt,
         logger.warning("Telegram clarify callback unverifiable: no prompt message bound (id=%s)", clarify_id)
         return True
     message = getattr(query, "message", None)
-    got_chat, got_msg = _ident(getattr(message, "chat_id", None)), _ident(getattr(message, "message_id", None))
+    got_chat = _ident(getattr(message, "chat_id", None) or getattr(getattr(message, "chat", None), "id", None))
+    got_msg = _ident(getattr(message, "message_id", None))
     if (got_chat, got_msg) == (prompt.chat_id, prompt.message_id):
+        return True
+    caller_id = _ident(getattr(getattr(query, "from_user", None), "id", None))
+    if message is None and caller_id is not None and caller_id == prompt.chat_id:
+        # Telegram DM Topics can omit callback_query.message; allow same-DM authorized caller on pending clarify_id.
+        logger.info("Telegram clarify callback accepted without message in DM (id=%s, chat=%s)", clarify_id, prompt.chat_id)
         return True
     logger.warning(
         "Telegram clarify callback rejected: prompt binding mismatch (id=%s, expected chat=%s message=%s thread=%s, "
         "got chat=%s message=%s thread=%s, callback_query=%s, caller_id=%s)", clarify_id, prompt.chat_id,
         prompt.message_id, prompt.thread_id, got_chat, got_msg, _ident(getattr(message, "message_thread_id", None)),
-        getattr(query, "id", None), _ident(getattr(getattr(query, "from_user", None), "id", None)))
+        getattr(query, "id", None), caller_id)
     with contextlib.suppress(Exception):
         await query.answer(text=denial)
     return False

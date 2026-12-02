@@ -8,6 +8,7 @@ tool reports each pick as its own answer.
 
 from __future__ import annotations
 
+import contextlib
 import html
 import json
 import logging
@@ -124,6 +125,17 @@ async def resolve_clarify_choice(adapter: Any, query: Any, clarify_id: str, prom
         logger.warning("Telegram clarify button: resolve_gateway_clarify returned False (id=%s)", clarify_id)
         return
     await answer_callback(query, f"✓ {shown[:60]}")
-    body = html.escape(query.message.text or "")
-    await adapter._edit_html_quiet(query, f"❓ {body}\n\n<b>{html.escape(user_display)}:</b> {html.escape(shown)}")
+    if getattr(query, "message", None) is not None:
+        body = html.escape(getattr(query.message, "text", None) or "")
+        await adapter._edit_html_quiet(query, f"❓ {body}\n\n<b>{html.escape(user_display)}:</b> {html.escape(shown)}")
+    elif getattr(adapter, "_bot", None) is not None and prompt.chat_id and prompt.message_id:
+        with contextlib.suppress(Exception):
+            if getattr(prompt, "prompt_text", None):
+                await adapter._bot.edit_message_text(
+                    chat_id=int(prompt.chat_id), message_id=int(prompt.message_id),
+                    text=f"❓ {html.escape(prompt.prompt_text)}\n\n<b>{html.escape(user_display)}:</b> {html.escape(shown)}",
+                    parse_mode="HTML", reply_markup=None)
+            else:
+                await adapter._bot.edit_message_reply_markup(
+                    chat_id=int(prompt.chat_id), message_id=int(prompt.message_id), reply_markup=None)
     log_resolved(query, clarify_id, prompt, shown, user_display)

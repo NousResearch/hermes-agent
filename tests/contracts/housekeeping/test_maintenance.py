@@ -367,20 +367,24 @@ def test_stale_open_empty_prune_sweeps_a_local_conversation_only_whole(backend, 
     assert store_a.sessions.get(SessionId("soe-conv-own")) is not None
 
 
-def _suppressed(session_id: str, started_at: float, *, end_reason: str = "cron_suppressed", **kw: Any) -> dict[str, Any]:
+def _suppressed(session_id: str, started_at: float, *, end_reason: str = "cron_suppressed",
+                ended_at: float | None = None, **kw: Any) -> dict[str, Any]:
     """An ended, titled, empty cron row: the shape a gated fire whose agent never ran leaves behind."""
-    return _payload(session_id, source="cron", messages=[], started_at=started_at, ended_at=started_at + 1,
+    return _payload(session_id, source="cron", messages=[], started_at=started_at,
+                    ended_at=started_at + 1 if ended_at is None else ended_at,
                     end_reason=end_reason, title=f"gate {session_id}", **kw)
 
 
 def test_stale_open_empty_prune_reaps_old_suppressed_cron_fires(backend, scope_a):
     store_a = backend.open(scope_a)
     now = time.time()
-    old = now - 3 * _DAY
+    old = now - 8 * _DAY  # past the 7-day retry horizon, measured from ended_at
     _seed(
         backend, scope_a,
         _suppressed("sup-old", old),
         _suppressed("sup-young", now - _HOUR),
+        _suppressed("sup-late", old, ended_at=now - 60),
+        _suppressed("sup-recent", now - 2 * _DAY - 1),
         _payload("sup-ran", source="cron", started_at=old, ended_at=old + 1, end_reason="cron_complete", title="ran"),
         _suppressed("sup-other", old, end_reason="cron_complete"),
         _suppressed("sup-busy", old),
@@ -392,13 +396,14 @@ def test_stale_open_empty_prune_reaps_old_suppressed_cron_fires(backend, scope_a
     epoch = store_a.runtime.begin_epoch(instance_id="sup-test")
     store_a.admissions.admit(epoch=epoch, principal_id="human", session_id="sup-busy", request_id="req", payload={"input": "work"})
     assert store_a.admissions.claim(epoch=epoch, session_id="sup-busy") is not None
-    # CONTRACT: an ended, empty, childless cron row the gate suppressed is deleted past the age floor
-    # despite its title; a young, ran, other-reason, busy, parent or pinned row is kept.
+    # CONTRACT: an ended, empty, childless cron row the gate suppressed is deleted once it ENDED more
+    # than RETRY_HORIZON_S ago, despite its title; a row that ended inside the retry horizon (even one
+    # started long ago), and a ran, other-reason, busy, parent or pinned row is kept.
     assert set(store_a.maintenance.prune_stale_open_empty_sessions(media_root=MEDIA_ROOT)) == {
         SessionId("sup-old"), SessionId("sup-child")}
     for sid in ("sup-old", "sup-child"):
         assert store_a.sessions.get(SessionId(sid)) is None, sid
-    for sid in ("sup-young", "sup-ran", "sup-other", "sup-busy", "sup-parent", "sup-pinned"):
+    for sid in ("sup-young", "sup-late", "sup-recent", "sup-ran", "sup-other", "sup-busy", "sup-parent", "sup-pinned"):
         assert store_a.sessions.get(SessionId(sid)) is not None, sid
     # CONTRACT: a reaped suppressed fire is retired like a deleted one.
     with pytest.raises(RetiredSessionError):

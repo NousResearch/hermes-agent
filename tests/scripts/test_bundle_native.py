@@ -1213,16 +1213,33 @@ def test_pack_uv_cache_archive_splits_padding_the_last_header_cannot_hold(tmp_pa
     assert offset % 65_536 == 0
 
 
-def test_stage_uv_cache_skips_sdists_editable_directory(tmp_path):
-    """Staging a uv cache omits builder-local sdists-v*/editable trees while keeping built wheels."""
+def test_staged_uv_cache_prune_drops_an_editable_bucket_only_its_pointer_names(tmp_path):
+    """The bundle stages the uv cache, then prunes it. An editable wheel without a PEP 660
+    ``__editable__*.pth`` is found only through its ``sdists-v*/editable`` pointer (on Windows an
+    ``archive-v0/<id>`` text file), so staging keeps the pointer for the prune to read."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "uv.lock").write_text(
+        'version = 1\n\n[[package]]\nname = "editable-app"\nversion = "0.1.0"\n'
+        '\n[[package]]\nname = "pkg"\nversion = "1.0"\n',
+        encoding="utf-8",
+    )
     src = tmp_path / "src-cache"
-    (src / "sdists-v10" / "editable" / "41249dcef36e59ed").mkdir(parents=True)
-    (src / "sdists-v10" / "editable" / "41249dcef36e59ed" / "revision.rev").write_bytes(b"e")
-    (src / "sdists-v10" / "pypi" / "pkg" / "1.0" / "abc").mkdir(parents=True)
-    (src / "sdists-v10" / "pypi" / "pkg" / "1.0" / "abc" / "pkg-1.0.whl").write_bytes(b"w")
+    editable = src / "archive-v0" / "EDITBUCKET123456"
+    (editable / "editable_app-0.1.0.dist-info").mkdir(parents=True)
+    (editable / "editable_app.pth").write_text("C:/runner/tmp/project\n", encoding="utf-8")
+    revision = src / "sdists-v10" / "editable" / "41249dcef36e59ed" / "rev1"
+    revision.mkdir(parents=True)
+    (revision.parent / "revision.rev").write_bytes(b"rev")
+    (revision / "editable_app-0.1.0-py3-none-any").write_text("archive-v0/EDITBUCKET123456", encoding="utf-8")
+    built = Path("sdists-v10", "pypi", "pkg", "1.0", "abc", "pkg-1.0.whl")
+    (src / built).parent.mkdir(parents=True)
+    (src / built).write_bytes(b"w")
 
-    dst = tmp_path / "dst-cache"
-    native.stage_uv_cache(src, dst)
+    shipped = tmp_path / "shipped-cache"
+    native.stage_uv_cache(src, shipped)
+    native.prune_uv_cache_to_lock(shipped, repo)
 
-    assert not (dst / "sdists-v10" / "editable").exists()
-    assert (dst / "sdists-v10" / "pypi" / "pkg" / "1.0" / "abc" / "pkg-1.0.whl").is_file()
+    assert not (shipped / "archive-v0" / "EDITBUCKET123456").exists()
+    assert not (shipped / "sdists-v10" / "editable").exists()
+    assert (shipped / built).is_file()

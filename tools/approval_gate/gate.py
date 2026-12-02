@@ -19,16 +19,33 @@ Every decision is recorded: logged, and kept on the tool message's ``display_met
 how (once, session grant, ...) without the model reading it.
 """
 
-from dataclasses import dataclass
+import copy
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import logging
 import os
 from pathlib import Path, PurePosixPath
+from shlex import quote
 import threading
 from typing import Any, Callable, Optional
 
+from agent.delegation_context import is_delegated_child_context
+from agent.i18n import t
+from agent.redact import redact_sensitive_text
+from agent.subagents.config import _subagent_auto_approve
+from approval import gate as approval
+from approval import context as approval_context
+from approval.context import (
+    _should_fall_through_to_cli_approval, get_current_session_key, reset_current_observability_context,
+    set_current_observability_context,
+)
+from terminal_backends import workspace_paths
 from tools.approval_gate import decisions as approval_decisions
+from tools.approval_gate.preview import forget_plan
+from tools.arg_coercion import coerce_tool_args
+from tools.registry import _kwargs_accepted_by, registry
+from tools.terminal_tool import _docker_has_host_access, _get_env_config, get_session_cwd
 
 logger = logging.getLogger(__name__)
 
@@ -60,8 +77,7 @@ class _Scope:
 def _backend_readlink(paths: list[str], task_id: str) -> list[str]:
     """``readlink -f`` for each path on the active SSH / container backend, where the file tools
     write (``_atomic_write`` follows a link there); ``""`` for a path it cannot resolve."""
-    from shlex import quote
-    from tools.file_tools import _get_file_ops
+    from tools.file_tools import _get_file_ops  # health: allow PLC0415 -- tools.file_tools imports this package, so a top-level import is a cycle
     script = "; ".join(f"readlink -f {quote(path)} 2>/dev/null || realpath {quote(path)} 2>/dev/null || echo"
                        for path in paths)
     try:
@@ -87,16 +103,15 @@ def _real_paths(paths: list, task_id: str) -> list:
 
 def _split_workspace(paths: list[str], task_id: str) -> tuple[str, list[str]]:
     """``(workspace_root, outside_paths)``; an unresolvable path counts as outside."""
-    from terminal_backends.workspace_paths import _resolve_base_dir, _resolve_path_for_task
     try:
-        root = _resolve_base_dir(task_id)
+        root = workspace_paths._resolve_base_dir(task_id)
     except Exception:  # health: allow BLE001 -- unknown root: every path is scoped on its own
         logger.debug("workspace root unresolvable for task %s", task_id, exc_info=True)
         root = None
     targets: list = []
     for raw in paths:
         try:
-            targets.append(_resolve_path_for_task(raw, task_id))
+            targets.append(workspace_paths._resolve_path_for_task(raw, task_id))
         except Exception:  # health: allow BLE001 -- fall back to the raw path (stricter grant)
             logger.debug("path unresolvable for the approval gate: %s", raw, exc_info=True)
             targets.append(None)
@@ -123,7 +138,7 @@ def _path_scope(tool_name: str, paths: list[str], task_id: str, preview=None) ->
 def _patch_paths(args: dict) -> list[str]:
     paths = [args["path"]] if isinstance(args.get("path"), str) and args["path"] else []
     if args.get("mode") == "patch" and isinstance(args.get("patch"), str):
-        from tools.file_tools import _collect_v4a_header_paths
+        from tools.file_tools import _collect_v4a_header_paths  # health: allow PLC0415 -- tools.file_tools imports this package, so a top-level import is a cycle
         collected = _collect_v4a_header_paths(args["patch"])
         if not isinstance(collected, str):  # a rejected header fails in the tool itself
             paths += collected[0]
@@ -141,9 +156,6 @@ def _effective_workdir(args: dict, task_id: str) -> str:
     workdir = _str_arg(args, "workdir", "")
     if workdir:
         return workdir
-    from agent.delegation_context import is_delegated_child_context
-    from approval.context import get_current_session_key
-    from tools.terminal_tool import _get_env_config, get_session_cwd
     session_key = get_current_session_key(default="") or task_id
     cwd_key = task_id if is_delegated_child_context() else session_key
     return get_session_cwd(cwd_key) or str(_get_env_config().get("cwd") or "")
@@ -162,8 +174,7 @@ def _command_guard_owns(command: str) -> bool:
     scan) is put to the human by that guard inside the terminal handler: it keeps the selected
     approval transport, the once-only rules, the human-only scan rule and Desktop batching. The
     tool gate asking first would be a second, weaker prompt for the same command."""
-    from approval.gate import _command_findings
-    return bool(_command_findings(command))
+    return bool(approval._command_findings(command))
 
 
 def _edit_scope(tool_name: str, args: dict, task_id: str) -> _Scope:
@@ -172,7 +183,6 @@ def _edit_scope(tool_name: str, args: dict, task_id: str) -> _Scope:
 
 
 def _tool_scope(tool_name: str, args: dict, task_id: str) -> _Scope:
-    from agent.redact import redact_sensitive_text
     preview = json.dumps(args, ensure_ascii=False, default=str)
     if len(preview) > _PREVIEW_CHARS:
         preview = preview[:_PREVIEW_CHARS] + "…"
@@ -194,8 +204,6 @@ def _human_presence() -> Optional[bool]:
     """``None``: no human context (unattended, unchanged). ``True``: a surface can show the
     prompt now. ``False``: a human context whose surface is gone, e.g. a background subagent
     still running after the parent's turn unregistered its gateway approval callback."""
-    from approval import gate as approval
-    from approval.context import _should_fall_through_to_cli_approval, get_current_session_key
     callback, is_cli, is_gateway, is_ask = approval._presence()
     if not (is_cli or is_gateway or is_ask):
         return None
@@ -210,9 +218,8 @@ def asks_every_call() -> bool:
     """True when this context puts every tool call to a human who can answer now. A background
     subagent would outlive the turn that hosts its prompts, so ``delegate_task`` runs it
     synchronously instead."""
-    from approval import gate as approval
-    from approval.context import _get_approval_mode, _get_approval_scope
-    if _get_approval_scope() != "all" or approval._yolo_active() or _get_approval_mode() == "off":
+    if (approval_context._get_approval_scope() != "all" or approval._yolo_active()
+            or approval_context._get_approval_mode() == "off"):
         return False
     return _human_presence() is True
 
@@ -220,8 +227,6 @@ def asks_every_call() -> bool:
 def _terminal_floor_block(command: str) -> Optional[str]:
     """The handler's own floors (approvals.deny, hardline, sudo, runtime self-delete), run BEFORE
     the prompt: a command that can never run must not be put to the human first."""
-    from approval import gate as approval
-    from tools.terminal_tool import _docker_has_host_access, _get_env_config
     config = _get_env_config()
     if approval._should_skip_container_guards(config.get("env_type", "local"), _docker_has_host_access(config)):
         blocked = approval._user_deny_block(command)
@@ -232,9 +237,7 @@ def _terminal_floor_block(command: str) -> Optional[str]:
 
 def _prior_decision(pattern_key: str) -> Optional[str]:
     """How the gate will allow this call without asking, if it will."""
-    from approval import gate as approval
-    from approval.context import _get_approval_mode, get_current_session_key
-    if approval._yolo_active() or _get_approval_mode() == "off":
+    if approval._yolo_active() or approval_context._get_approval_mode() == "off":
         return "bypass"
     if approval.is_approved(get_current_session_key(), pattern_key):
         return "permanent_grant" if approval._is_permanently_approved(pattern_key) else "session_grant"
@@ -244,8 +247,6 @@ def _prior_decision(pattern_key: str) -> Optional[str]:
 def _answered_by(choice: Optional[str], prior: Optional[str]) -> str:
     if not choice:
         return prior or "auto"
-    from approval import gate as approval
-    from agent.subagents.config import _subagent_auto_approve
     callback, _is_cli, is_gateway, _is_ask = approval._presence()
     return "subagent_auto_approve" if callback is _subagent_auto_approve and not is_gateway else "user"
 
@@ -277,7 +278,6 @@ def pop_record(tool_name: str, tool_call_id: Optional[str]) -> Optional[dict]:
 
 def _declared(tool_name: str):
     """The registry entry when the tool declared ``preview`` or ``apply``, else ``None``."""
-    from tools.registry import registry
     entry = registry.get_entry(tool_name)
     return entry if entry is not None and (entry.preview or entry.apply) else None
 
@@ -287,8 +287,6 @@ def _with_declared_preview(scope: _Scope, entry, args: dict, task_id: str) -> _S
     passed when its signature takes it)."""
     if entry is None or entry.preview is None:
         return scope
-    from dataclasses import replace
-    from tools.registry import _kwargs_accepted_by
     declared = entry.preview
     kwargs = _kwargs_accepted_by(declared, {"task_id": task_id})
     return replace(scope, preview=lambda: str(declared(args, **kwargs) or ""))
@@ -296,7 +294,6 @@ def _with_declared_preview(scope: _Scope, entry, args: dict, task_id: str) -> _S
 
 def _queue_decision(tool_name: str, args: dict, tool_call_id: str, approved_by: str) -> str:
     """Mint (or find, on a replay of the same call) the decision ``apply`` will run under."""
-    from approval.context import get_current_session_key
     digest = approval_decisions.args_digest(args)
     decision_id = approval_decisions.decision_id_for(get_current_session_key(), tool_call_id, tool_name, digest)
     approval_decisions.mint(decision_id, tool_name, digest, approved_by)
@@ -309,7 +306,6 @@ def _replayed_decision(tool_name: str, args: dict, tool_call_id: str) -> Optiona
     or replay reuses it instead of asking and executing again."""
     if not tool_call_id:
         return None
-    from approval.context import get_current_session_key
     digest = approval_decisions.args_digest(args)
     return approval_decisions.get(approval_decisions.decision_id_for(
         get_current_session_key(), tool_call_id, tool_name, digest))
@@ -329,22 +325,19 @@ def _reuse_replayed(tool_name: str, args: dict, tool_call_id: str) -> bool:
 
 
 def _evaluate(tool_name: str, args: dict, task_id: str, tool_call_id: str) -> Optional[str]:
-    from agent.i18n import t
-    from approval.context import _get_approval_scope
     if tool_name in _EXEMPT_TOOLS:
         return None
     entry = _declared(tool_name)
     # A tool that declares ``apply`` is an approval tool by its own declaration: it is asked under
     # every scope, and unattended contexts follow their cron/single-query/unattended mode.
     commits = entry is not None and entry.apply is not None
-    if not commits and _get_approval_scope() != "all":
+    if not commits and approval_context._get_approval_scope() != "all":
         return None
     if commits and _reuse_replayed(tool_name, args, tool_call_id):
         return None
     presence = _human_presence()
     if presence is None and not commits:
         return None
-    from approval import gate as approval
     if tool_name == "terminal":
         command = _str_arg(args, "command", "")
         floor = _terminal_floor_block(command)
@@ -375,7 +368,6 @@ def _evaluate(tool_name: str, args: dict, task_id: str, tool_call_id: str) -> Op
         no_human_block_message=blocked, title=title,
     )
     if not result.get("approved"):
-        from tools.approval_gate.preview import forget_plan
         forget_plan(args)
         _record(tool_name, tool_call_id, {"decision": "denied", "scope": scope.grant})
         return str(result.get("message") or blocked)
@@ -407,8 +399,7 @@ def _resolve_directive(details, tool_name: str) -> tuple[Optional[str], bool]:
     if details.action != "approve":
         return None, False
     try:
-        from approval.gate import request_tool_approval
-        result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name)
+        result = approval.request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name)
     except Exception:  # health: allow BLE001 -- fail-closed: never run a plugin-flagged action ungated
         logger.exception("plugin approval gate failed for %s", tool_name)
         return f"BLOCKED: plugin approval gate failed for {tool_name}", False
@@ -423,8 +414,6 @@ def _dispatch_args(tool_name: str, args: Any) -> dict:
     approved-args digest are computed on the repaired copy (the caller's dict is not touched)."""
     if not isinstance(args, dict):
         return {}
-    import copy
-    from tools.arg_coercion import coerce_tool_args
     repaired = coerce_tool_args(tool_name, copy.deepcopy(args))
     return repaired if isinstance(repaired, dict) else {}
 
@@ -434,7 +423,6 @@ def resolve_pre_tool_block(details, tool_name: str, args: Any, *, task_id: str =
     """The ONE pre-call verdict: the plugin directive, then the full-scope tool gate on the
     final (possibly plugin-modified) args. A plugin ``approve`` the human granted already
     covers this call, so it is not asked twice."""
-    from approval.context import reset_current_observability_context, set_current_observability_context
     tokens = None
     try:
         tokens = set_current_observability_context(turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id)

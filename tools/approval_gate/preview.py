@@ -13,6 +13,10 @@ import json
 import threading
 from typing import Optional
 
+from approval.context import _approval_tool_call_id
+from tools.file_operations_common import _strip_bom, PatchResult, WriteResult
+from tools.file_tools_write_guards import _check_sensitive_path
+
 _MAX_LINES = 40
 _MAX_CHARS = 4000
 _HUNK_GAP = "⋯"
@@ -103,8 +107,7 @@ def _kept(line_ending: Optional[str], bom: bool) -> str:
 def _backend(path: str, task_id: str):
     """``(file_ops, target, refusal)``: the tool's backend and resolved target, or the hard
     refusal the tool will return first (checked before anything is read)."""
-    from tools.file_tools import _get_file_ops, _resolve_or_none
-    from tools.file_tools_write_guards import _check_sensitive_path
+    from tools.file_tools import _get_file_ops, _resolve_or_none  # health: allow PLC0415 -- tools.file_tools imports this package, so a top-level import is a cycle
     refusal = _check_sensitive_path(path, task_id)
     if refusal:
         return None, path, refusal
@@ -112,7 +115,6 @@ def _backend(path: str, task_id: str):
 
 
 def write_file_preview(args: dict, task_id: str) -> str:
-    from tools.file_operations_common import WriteResult, _strip_bom
     path = args.get("path") if isinstance(args.get("path"), str) else "?"
     content = args.get("content") if isinstance(args.get("content"), str) else ""
     file_ops, target, refusal = _backend(path, task_id)
@@ -135,7 +137,6 @@ def write_file_preview(args: dict, task_id: str) -> str:
 
 
 def _plan_key(path, old_string, new_string, replace_all) -> tuple[str, str]:
-    from approval.context import _approval_tool_call_id
     fields = json.dumps([path, old_string, new_string, bool(replace_all)], ensure_ascii=False, default=str)
     return _approval_tool_call_id.get(), hashlib.sha256(fields.encode("utf-8")).hexdigest()
 
@@ -164,7 +165,6 @@ def take_planned_sha256(path, old_string, new_string, replace_all) -> Optional[s
 
 
 def patch_preview(args: dict, task_id: str) -> str:
-    from tools.file_operations_common import PatchResult
     if args.get("mode") == "patch":
         patch = args.get("patch") if isinstance(args.get("patch"), str) else ""
         return _clip(["patch (V4A, as written by the model)", *patch.splitlines()])

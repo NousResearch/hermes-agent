@@ -31,6 +31,7 @@ from tools.file_operations_common import (
     normalize_search_pagination)
 from tools.file_operations_lint import LINTERS_INPROC, LintMixin, _FAIL_CLOSED_INPROC_EXTS
 from tools.file_operations_search import SearchMixin
+from tools.fuzzy_match import boundary_note, format_no_match_hint, fuzzy_find_and_replace, is_already_applied
 from tools import file_operations_native as _native_io
 
 logger = logging.getLogger(__name__)
@@ -1614,7 +1615,6 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         most common production failure is a re-send of an edit that already landed,
         and a success-shaped no-op stops the model burning turns on re-reads.
         Otherwise attach a best-effort "Did you mean?" snippet to the error."""
-        from tools.fuzzy_match import format_no_match_hint, is_already_applied
         if is_already_applied(content, old_string, new_string):
             return PatchResult(
                 success=True, no_change=True,
@@ -1668,7 +1668,6 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         raw_content = data.decode("utf-8", "surrogateescape")
         content, _ = _strip_bom(raw_content)
 
-        from tools.fuzzy_match import fuzzy_find_and_replace
         correction_notes: list[str] = []
         new_content, match_count, strategy, error = fuzzy_find_and_replace(
             content, old_string, new_string, replace_all, correction_notes=correction_notes)
@@ -1689,7 +1688,6 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         unique unless ``replace_all``). Returns a PatchResult with diff + lint.
         ``expected_sha256``: the bytes an approval card was planned on; a file that changed since
         (or a card that said nothing would be written) refuses instead of writing an unseen change."""
-        from tools.fuzzy_match import boundary_note
         plan = self.plan_patch_replace(path, old_string, new_string, replace_all)
         if isinstance(plan, PatchResult):
             return plan

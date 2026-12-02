@@ -35,7 +35,10 @@ import time
 from typing import Any, Callable, Optional
 import uuid
 
+from approval.context import _approval_tool_call_id, get_current_session_key
+from gateway.status import _pid_exists, get_process_start_time
 from hermes_constants import get_hermes_home
+from tools.registry import _kwargs_accepted_by, tool_error
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +102,6 @@ def mint(decision_id: str, tool: str, digest: str, approved_by: str) -> None:
 
 
 def _pending_key(tool_call_id: str, tool: str, digest: str) -> tuple[str, str, str, str, str]:
-    from approval.context import get_current_session_key
     return str(get_hermes_home()), get_current_session_key(), tool_call_id, tool, digest
 
 
@@ -122,7 +124,6 @@ def _take_queued(tool_call_id: str, tool: str, digest: str) -> Optional[str]:
 
 
 def _owner_alive(pid: Any, started: Any) -> bool:
-    from gateway.status import _pid_exists, get_process_start_time
     if not isinstance(pid, int) or pid <= 0 or not _pid_exists(pid):
         return False
     return started is None or get_process_start_time(pid) == started
@@ -137,7 +138,6 @@ def _with_liveness(record: dict) -> dict:
 def _claim(decision_id: str, digest: str) -> Optional[dict]:
     """``None`` when this process now owns the decision and must run ``apply``; otherwise the
     record to answer from (finished, in progress elsewhere, or unconfirmed)."""
-    from gateway.status import get_process_start_time
     pid = os.getpid()
     with closing(_connect()) as con, con:
         claimed = con.execute(
@@ -164,7 +164,6 @@ def _finish(decision_id: str, status: str, result: str | dict) -> None:
 
 
 def _replay(tool: str, decision_id: str, record: dict) -> str | dict:
-    from tools.registry import tool_error
     status = record["status"]
     if status in ("applied", "failed"):
         if record.get("result") is None:
@@ -193,7 +192,6 @@ def run_once(tool: str, args: dict, decision_id: str, apply: Callable[[], Any],
     try:
         result = normalize(apply())
     except BaseException as exc:
-        from tools.registry import tool_error
         _finish(decision_id, "failed", tool_error(f"{tool} apply failed: {type(exc).__name__}: {exc}",
                                                   decision_id=decision_id))
         raise
@@ -204,8 +202,6 @@ def run_once(tool: str, args: dict, decision_id: str, apply: Callable[[], Any],
 def apply_approved(entry, args: dict, kwargs: dict, normalize: Callable[[Any], str | dict]) -> str | dict:
     """Dispatch for a tool that declared ``apply``: only from a decision the gate approved for
     these exact args, and at most once per decision."""
-    from approval.context import _approval_tool_call_id
-    from tools.registry import _kwargs_accepted_by, tool_error
     decision_id = _take_queued(_approval_tool_call_id.get(), entry.name, args_digest(args))
     if decision_id is None:
         return tool_error(f"BLOCKED: {entry.name} runs only from an approved decision for these exact "
@@ -214,7 +210,7 @@ def apply_approved(entry, args: dict, kwargs: dict, normalize: Callable[[Any], s
 
     def apply():
         if entry.is_async:
-            from model_tools import _run_async
+            from model_tools import _run_async  # health: allow PLC0415 -- model_tools imports every tool module, this one included
             return _run_async(entry.apply(args, **call_kwargs))
         return entry.apply(args, **call_kwargs)
 

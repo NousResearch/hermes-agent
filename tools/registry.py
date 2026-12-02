@@ -1042,7 +1042,7 @@ class ToolRegistry:
             # parent_agent, ...) are signature-inspected like hook payloads, so a narrow ``handle(args)``
             # plugin handler is not broken by every field the dispatcher injects (#68318).
             if entry.apply is not None:
-                from tools.approval_gate import apply_approved
+                from tools.approval_gate import apply_approved  # health: allow PLC0415 -- the approval gate imports the registry
                 return flag_unknown_args(apply_approved(
                     entry, args, kwargs, lambda result: self._normalize_handler_result(name, result)),
                     name, unknown, valid)

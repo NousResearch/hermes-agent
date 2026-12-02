@@ -98,17 +98,21 @@ class TestPlayInVoiceChannelMixerPath:
         vc.is_connected.return_value = True
         adapter._voice_clients[111] = vc
 
-        # speech_active returns True once (so play_speech is observed) then
-        # False so the wait loop exits promptly.
-        class _Mixer:
+        # The returned clip handle reports finished after one observation so the
+        # wait loop exits promptly.
+        class _Clip:
             def __init__(self):
                 self._polls = 0
-                self.play_speech = MagicMock()
 
             @property
-            def speech_active(self):
+            def finished(self):
                 self._polls += 1
-                return self._polls <= 1
+                return self._polls > 1
+
+        class _Mixer:
+            def __init__(self):
+                self.play_speech = MagicMock(return_value=_Clip())
+                self.cancel = MagicMock()
 
         mixer = _Mixer()
         adapter._voice_mixers[111] = mixer
@@ -148,3 +152,200 @@ class TestPlayAckInVoice:
         assert await adapter.play_ack_in_voice(111) is False
 
 
+
+# =====================================================================
+# Mixer lifecycle hardening: closed-mixer leak, queue caps, per-clip cancel
+# =====================================================================
+
+class TestMixerLifecycleHardening:
+
+    def test_play_speech_rejected_after_cleanup(self):
+        mx = vm.VoiceMixer()
+        loud = np.full(vm.SAMPLES_PER_FRAME * vm.CHANNELS, 1000, dtype=np.int16).tobytes()
+        assert mx.play_speech(loud) is not None   # accepted while live
+        mx.cleanup()
+        assert mx.play_speech(loud) is None       # closed mixer must reject
+        mx.set_ambient(loud)                      # no-op, must not resurrect
+        for _ in range(3):
+            assert mx.read() == vm.SILENCE_FRAME
+
+    def test_cleanup_releases_queued_pcm(self):
+        mx = vm.VoiceMixer()
+        clips = [mx.play_speech(b"\x01" * (vm.FRAME_SIZE * 4)) for _ in range(3)]
+        mx.cleanup()
+        assert mx._speech == [] and mx._queued_bytes == 0
+        assert all(c.nbytes == 0 and c._pcm == b"" for c in clips)
+
+    def test_queue_cap_drops_oldest(self):
+        mx = vm.VoiceMixer(max_speech_children=3)
+        loud = np.full(vm.SAMPLES_PER_FRAME * vm.CHANNELS, 1000, dtype=np.int16).tobytes()
+        first = mx.play_speech(loud)
+        for _ in range(4):
+            mx.play_speech(loud)
+        # Only the newest 3 survive; the oldest are discarded with memory freed.
+        assert len(mx._speech) == 3
+        assert first.finished and first.nbytes == 0
+        assert mx._queued_bytes == sum(c.nbytes for c in mx._speech)
+
+    def test_byte_budget_evicts_until_fits(self):
+        mx = vm.VoiceMixer(max_speech_children=100, max_speech_bytes=vm.FRAME_SIZE * 3)
+        pcm = b"\x01" * (vm.FRAME_SIZE * 2)
+        c1 = mx.play_speech(pcm)
+        assert len(mx._speech) == 1
+        c2 = mx.play_speech(pcm)
+        assert len(mx._speech) == 1 and c1.finished and c1.nbytes == 0
+        assert mx._queued_bytes == c2.nbytes
+
+    def test_cancel_removes_only_that_clip(self):
+        mx = vm.VoiceMixer()
+        loud = np.full(vm.SAMPLES_PER_FRAME * vm.CHANNELS, 1000, dtype=np.int16).tobytes()
+        first = mx.play_speech(loud)
+        mx.play_speech(b"\x00" * vm.FRAME_SIZE)   # one quiet-frame sibling
+        assert mx.cancel(first) is True
+        assert mx.cancel(first) is False            # idempotent
+        assert mx.speech_active                     # the sibling stays queued
+        frames = [mx.read() for _ in range(2)]      # 1: quiet frame plays, 2: drained
+        assert frames[0] == vm.SILENCE_FRAME and frames[1] == vm.SILENCE_FRAME
+        assert mx.speech_active is False            # quiet sibling drained -> duck release
+
+    def test_stop_speech_discards_all_pcm(self):
+        mx = vm.VoiceMixer()
+        clips = [mx.play_speech(b"\x01" * (vm.FRAME_SIZE * 2)) for _ in range(2)]
+        mx.stop_speech()
+        assert mx._speech == [] and mx._queued_bytes == 0
+        assert all(c.finished and c.nbytes == 0 for c in clips)
+
+
+# =====================================================================
+# VoiceReceiver capture bounds: utterance cap + idle-SSRC state eviction
+# =====================================================================
+
+class TestReceiverCaptureBounds:
+
+    def _receiver(self):
+        from plugins.platforms.discord.adapter import VoiceReceiver
+        return VoiceReceiver(MagicMock(), set())
+
+    def test_overlong_utterance_flushes_at_cap(self):
+        import time as _time
+        rc = self._receiver()
+        rc.MAX_UTTERANCE_SECONDS = 1.0              # shrink the cap for a fast test
+        rc.map_ssrc(123, 42)
+        rc._buffers[123] = bytearray(int(192000 * 1.5))   # 1.5 s of audio
+        rc._last_packet_time[123] = _time.monotonic()    # NO silence yet
+        completed = rc.check_silence()
+        assert [uid for uid, _ in completed] == [42]
+        assert len(completed[0][1]) == int(192000 * 1.5)
+        assert not rc._buffers.get(123)
+
+    def test_short_utterance_without_silence_is_not_flushed(self):
+        import time as _time
+        rc = self._receiver()
+        rc.map_ssrc(123, 42)
+        rc._buffers[123] = bytearray(int(192000 * 0.8))  # below MIN_SPEECH + silence
+        rc._last_packet_time[123] = _time.monotonic()
+        assert rc.check_silence() == []
+
+    def test_idle_ssrc_state_is_evicted(self):
+        import time as _time
+        from plugins.platforms.discord.adapter import VoiceReceiver
+        rc = self._receiver()
+        now = _time.monotonic()
+        rc.map_ssrc(9, 5)
+        rc._decoders[9] = object()
+        rc._last_seen[9] = now - (VoiceReceiver._SSRC_IDLE_EVICT_S + 1)
+        rc.map_ssrc(7, 6)                          # active user must stay
+        rc._decoders[7] = object()
+        rc._last_seen[7] = now
+        rc.check_silence()
+        assert 9 not in rc._decoders and 9 not in rc._ssrc_to_user and 9 not in rc._last_seen
+        assert 7 in rc._decoders and 7 in rc._ssrc_to_user and 7 in rc._last_seen
+
+
+# =====================================================================
+# Mixer watchdog: revive a silently-dead stream, throttled
+# =====================================================================
+
+class TestMixerWatchdog:
+    @pytest.mark.asyncio
+    async def test_dead_stream_revived_then_throttled(self):
+        adapter = _make_adapter()
+        vc = MagicMock()
+        vc.is_connected.return_value = True
+        vc.is_playing.return_value = False
+        adapter._voice_clients[111] = vc
+        adapter._voice_mixers[111] = MagicMock()   # stale (closed) mixer entry
+        installed = []
+
+        async def _fake_install(guild_id, voice_client):
+            installed.append(guild_id)
+            adapter._voice_mixers[guild_id] = MagicMock()   # fresh mixer live again
+
+        adapter._install_voice_mixer = _fake_install
+        assert await adapter._maybe_revive_mixer(111) is True
+        assert installed == [111]
+        vc.is_playing.return_value = True
+        assert await adapter._maybe_revive_mixer(111) is False   # healthy again
+        vc.is_playing.return_value = False
+        # A second death right away is throttled (no install spin).
+        assert await adapter._maybe_revive_mixer(111) is False
+        assert installed == [111]
+
+    @pytest.mark.asyncio
+    async def test_no_mixer_is_noop(self):
+        adapter = _make_adapter()
+        assert await adapter._maybe_revive_mixer(999) is False
+
+
+# =====================================================================
+# Adapter mixer path: per-clip timeout + closed-mixer fallback
+# =====================================================================
+
+class TestMixerPathTimeoutAndFallback:
+    @pytest.mark.asyncio
+    async def test_stuck_clip_times_out_and_is_cancelled_alone(self):
+        adapter = _make_adapter()
+        vc = MagicMock()
+        vc.is_connected.return_value = True
+        adapter._voice_clients[111] = vc
+
+        class _NeverDone:
+            finished = False
+
+        clip = _NeverDone()
+        mixer = MagicMock()
+        mixer.play_speech.return_value = clip
+        adapter._voice_mixers[111] = mixer
+        adapter._reset_voice_timeout = MagicMock()
+        # Short effective timeout: 1 s floor, no padding.
+        adapter._playback_timeout_seconds = 1
+        adapter.PLAYBACK_TIMEOUT_PADDING = 0
+
+        fake_pcm = b"\x00" * vm.FRAME_SIZE
+        with patch.object(vm, "decode_to_pcm", return_value=fake_pcm):
+            ok = await adapter.play_in_voice_channel(111, "/tmp/x.mp3")
+        assert ok is False                          # honest failure, not silent success
+        mixer.cancel.assert_called_once_with(clip)  # only this clip dies
+        mixer.stop_speech.assert_not_called()       # siblings untouched
+        vc.play.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_closed_mixer_falls_back_to_legacy(self):
+        adapter = _make_adapter()
+        vc = MagicMock()
+        vc.is_connected.return_value = True
+        vc.is_playing.return_value = False
+        adapter._voice_clients[111] = vc
+        mixer = MagicMock()
+        mixer.play_speech.return_value = None       # stream closed -> rejected
+        adapter._voice_mixers[111] = mixer
+        adapter._reset_voice_timeout = MagicMock()
+        adapter._playback_timeout_seconds = 1
+        adapter.PLAYBACK_TIMEOUT_PADDING = 0
+
+        fake_pcm = b"\x00" * vm.FRAME_SIZE
+        with patch.object(vm, "decode_to_pcm", return_value=fake_pcm), \
+             patch("discord.FFmpegPCMAudio"), patch("discord.PCMVolumeTransformer"):
+            ok = await adapter.play_in_voice_channel(111, "/tmp/x.mp3")
+        assert ok is True
+        vc.play.assert_called_once()                # legacy one-shot took over

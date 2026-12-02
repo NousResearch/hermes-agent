@@ -38,9 +38,10 @@ SILENCE_FRAME = b"\x00" * FRAME_SIZE
 
 class MixerChild:
     """One 48 kHz / stereo / s16le PCM stream feeding :class:`VoiceMixer`; ``read_frame``
-    yields 20 ms frames, optionally looping, with per-child gain and linear fade-in."""
+    yields 20 ms frames, optionally looping, with per-child gain and linear fade-in.
+    :meth:`play_speech` returns the instance as a cancel/status handle for the caller."""
 
-    __slots__ = ("_fade_done", "_finished", "_pcm", "_pos", "fade_frames", "gain", "loop")
+    __slots__ = ("_fade_done", "_finished", "_pcm", "_pos", "fade_frames", "gain", "loop", "nbytes")
 
     def __init__(self, pcm: bytes, *, loop: bool = False, gain: float = 1.0, fade_in_ms: int = 0):
         # Pad to whole frames so looping is seamless and the final partial frame doesn't click.
@@ -49,6 +50,19 @@ class MixerChild:
         self.loop, self.gain = loop, float(gain)
         self.fade_frames = max(0, fade_in_ms // FRAME_LENGTH_MS)
         self._finished = False
+        # Padded byte length, used by the mixer's queue budget accounting.
+        self.nbytes = len(self._pcm)
+
+    @property
+    def finished(self) -> bool:
+        """True once drained, cancelled or discarded (safe to poll from any thread)."""
+        return self._finished
+
+    def discard(self) -> None:
+        """End the clip and release its PCM early (cancelled or evicted from the queue)."""
+        self._finished = True
+        self.nbytes = 0
+        self._pcm = b""
 
     def read_frame(self) -> Optional[np.ndarray]:
         """Next 20 ms frame as a float32 ndarray, or None when done."""
@@ -84,7 +98,8 @@ class VoiceMixer(discord.AudioSource):
         return False
 
     def __init__(self, *, ambient_gain: float = 0.18, duck_gain: float = 0.06, speech_gain: float = 1.0,
-                 duck_release_ms: int = 400):
+                 duck_release_ms: int = 400, max_speech_children: int = 8,
+                 max_speech_bytes: int = 64 * 1024 * 1024):
         self._lock = threading.Lock()
         self._ambient: Optional[MixerChild] = None
         self._speech: list[MixerChild] = []
@@ -93,10 +108,17 @@ class VoiceMixer(discord.AudioSource):
         self._duck_release_frames = max(1, duck_release_ms // FRAME_LENGTH_MS)
         self._duck_release_left = 0
         self._closed = self._speech_active = False
+        # Queue budget: a stalled sender thread (or a burst of queued replies) must
+        # not pile unbounded decoded PCM in RAM; the oldest clips are dropped first.
+        self._max_speech_children = max(1, int(max_speech_children))
+        self._max_speech_bytes = max(FRAME_SIZE, int(max_speech_bytes))
+        self._queued_bytes = 0
 
     def set_ambient(self, pcm: Optional[bytes], *, gain: Optional[float] = None) -> None:
         """Install (or clear, with ``pcm=None``) the looping ambient bed."""
         with self._lock:
+            if self._closed:
+                return
             if gain is not None:
                 self._ambient_gain = float(gain)
             if not pcm:
@@ -105,18 +127,39 @@ class VoiceMixer(discord.AudioSource):
             gain_now = self._duck_gain if self._speech_active else self._ambient_gain
             self._ambient = MixerChild(pcm, loop=True, gain=gain_now, fade_in_ms=200)
 
-    def play_speech(self, pcm: bytes, *, gain: Optional[float] = None, fade_in_ms: int = 40) -> None:
-        """Layer a one-shot speech clip over the ambient bed (ducks ambient)."""
+    def play_speech(self, pcm: bytes, *, gain: Optional[float] = None,
+                    fade_in_ms: int = 40) -> Optional[MixerChild]:
+        """Layer a one-shot speech clip over the ambient bed (ducks ambient). Returns the
+        :class:`MixerChild` handle — poll ``finished``, pass it to :meth:`cancel` — or
+        ``None`` when the clip was rejected (empty pcm, or the stream is closed)."""
         if not pcm:
-            return
+            return None
         with self._lock:
-            self._speech.append(MixerChild(
+            # A cleaned-up mixer never drains again (read() short-circuits): accepting
+            # clips would leak their PCM and wedge ``speech_active`` on forever.
+            if self._closed:
+                return None
+            child = MixerChild(
                 pcm, gain=self._speech_gain if gain is None else float(gain), fade_in_ms=fade_in_ms,
-            ))
+            )
+            while self._speech and (
+                len(self._speech) >= self._max_speech_children
+                or self._queued_bytes + child.nbytes > self._max_speech_bytes
+            ):
+                dropped = self._speech.pop(0)
+                self._queued_bytes -= dropped.nbytes
+                dropped.discard()
+                logger.warning(
+                    "Voice mixer speech queue full (%d clips); dropped the oldest clip",
+                    len(self._speech) + 1,
+                )
+            self._speech.append(child)
+            self._queued_bytes += child.nbytes
             self._speech_active = True
             self._duck_release_left = 0
             if self._ambient is not None:
                 self._ambient.gain = self._duck_gain
+            return child
 
     @property
     def speech_active(self) -> bool:
@@ -126,8 +169,25 @@ class VoiceMixer(discord.AudioSource):
     def stop_speech(self) -> None:
         """Drop any in-flight speech immediately and release the duck."""
         with self._lock:
+            for child in self._speech:
+                child.discard()
             self._speech.clear()
+            self._queued_bytes = 0
             self._begin_duck_release_locked()
+
+    def cancel(self, child: MixerChild) -> bool:
+        """Remove ONE specific clip (queued or mid-playback) without touching the others.
+        Returns True when the clip was still in the mixer."""
+        with self._lock:
+            try:
+                self._speech.remove(child)
+            except ValueError:
+                return False
+            self._queued_bytes -= child.nbytes
+            child.discard()
+            if not self._speech and self._speech_active:
+                self._begin_duck_release_locked()
+            return True
 
     def _begin_duck_release_locked(self) -> None:
         self._speech_active = False
@@ -147,6 +207,7 @@ class VoiceMixer(discord.AudioSource):
                 for child in self._speech:
                     frame = child.read_frame()
                     if frame is None:
+                        self._queued_bytes -= child.nbytes
                         continue
                     acc = frame if acc is None else acc + frame
                     still_live.append(child)
@@ -172,8 +233,13 @@ class VoiceMixer(discord.AudioSource):
     def cleanup(self) -> None:  # called by discord.py when playback stops
         with self._lock:
             self._closed = True
+            if self._ambient is not None:
+                self._ambient.discard()
             self._ambient = None
+            for child in self._speech:
+                child.discard()
             self._speech.clear()
+            self._queued_bytes = 0
 
 
 def decode_to_pcm(path: str, *, timeout: float = 30.0) -> Optional[bytes]:

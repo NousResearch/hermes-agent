@@ -661,6 +661,8 @@ class VoiceReceiver:
 
     SILENCE_THRESHOLD = 1.5    # seconds of silence → end of utterance
     MIN_SPEECH_DURATION = 0.5  # minimum seconds to process (skip noise)
+    MAX_UTTERANCE_SECONDS = 120.0  # force-flush a never-pausing buffer (bounds RAM)
+    _SSRC_IDLE_EVICT_S = 300.0     # drop decoder/mapping for SSRCs silent this long
     SAMPLE_RATE = 48000        # Discord native rate
     CHANNELS = 2               # Discord sends stereo
     REKEY_FAILURE_STREAK = 25  # consecutive NaCl failures → re-resolve creds
@@ -688,6 +690,9 @@ class VoiceReceiver:
         self._lock = threading.Lock()
         self._buffers: dict[int, bytearray] = defaultdict(bytearray)
         self._last_packet_time: dict[int, float] = {}
+        # Last RTP packet seen per SSRC (survives buffer pops) — drives idle
+        # eviction of decoders and SSRC mappings in long-lived sessions.
+        self._last_seen: dict[int, float] = {}
         # Opus decoder per SSRC (each user needs own decoder state)
         self._decoders: dict[int, object] = {}
         # Pause flag: don't capture while bot is playing TTS
@@ -810,6 +815,7 @@ class VoiceReceiver:
         with self._lock:
             self._buffers.clear()
             self._last_packet_time.clear()
+            self._last_seen.clear()
             self._decoders.clear()
             self._ssrc_to_user.clear()
         logger.info(
@@ -1048,9 +1054,11 @@ class VoiceReceiver:
                 self._decoders[ssrc] = discord.opus.Decoder()
             pcm = self._decoders[ssrc].decode(decrypted)
             self._decode_ok += 1
+            now = time.monotonic()
             with self._lock:
                 self._buffers[ssrc].extend(pcm)
-                self._last_packet_time[ssrc] = time.monotonic()
+                self._last_packet_time[ssrc] = now
+                self._last_seen[ssrc] = now
         except Exception as e:
             with self._lock:
                 self._decoders.pop(ssrc, None)
@@ -1094,7 +1102,15 @@ class VoiceReceiver:
                 buf = self._buffers[ssrc]
                 # 48kHz, 16-bit, stereo = 192000 bytes/sec
                 buf_duration = len(buf) / (self.SAMPLE_RATE * self.CHANNELS * 2)
-                if silence_duration >= self.SILENCE_THRESHOLD and buf_duration >= self.MIN_SPEECH_DURATION:
+                over_cap = buf_duration >= self.MAX_UTTERANCE_SECONDS
+                if (silence_duration >= self.SILENCE_THRESHOLD and buf_duration >= self.MIN_SPEECH_DURATION) or over_cap:
+                    if over_cap and silence_duration < self.SILENCE_THRESHOLD:
+                        # A user who never pauses 1.5 s would otherwise grow this
+                        # buffer forever (~11.5 MB/min); flush at the cap instead.
+                        logger.warning(
+                            "Utterance for ssrc=%d hit the %.0fs capture cap; flushing mid-speech",
+                            ssrc, self.MAX_UTTERANCE_SECONDS,
+                        )
                     user_id = ssrc_user_map.get(ssrc, 0)
                     if not user_id:
                         # SSRC unmapped (SPEAKING missing after rejoin) — infer from channel.
@@ -1107,6 +1123,19 @@ class VoiceReceiver:
                     # Stale buffer with no valid user — discard
                     self._buffers.pop(ssrc, None)
                     self._last_packet_time.pop(ssrc, None)
+            # SSRCs rotate on every (re)join, so per-SSRC decoders and mappings
+            # otherwise accumulate for the whole session. Evict state idle past
+            # the threshold; a returning SSRC recreates both lazily (SPEAKING
+            # re-fires on speech-state changes, and _infer_user_for_ssrc covers
+            # the single-speaker rejoin race).
+            stale = [
+                s for s, seen in self._last_seen.items()
+                if now - seen >= self._SSRC_IDLE_EVICT_S and s not in self._buffers
+            ]
+            for s in stale:
+                self._last_seen.pop(s, None)
+                self._decoders.pop(s, None)
+                self._ssrc_to_user.pop(s, None)
         return completed
 
     def flush_pending(self) -> list:
@@ -1246,6 +1275,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         self._voice_mode_getter: Optional[Callable] = None  # set by run.py
         # Continuous voice mixer per guild (ambient bed + ducked speech) so acks/TTS/thinking overlap.
         self._voice_mixers: dict[int, Any] = {}  # guild_id -> VoiceMixer
+        self._mixer_revive_at: dict[int, float] = {}  # guild_id -> last watchdog revive attempt (monotonic)
         self._ambient_pcm_cache: Optional[bytes] = None  # decoded ambient bed
         self._voice_fx_cfg: dict[str, Any] = self._load_voice_fx_config()
         # Threads the bot participated in (no @mention needed there); persisted across restarts.
@@ -3485,6 +3515,38 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         self._voice_mixers[guild_id] = mixer
         logger.info("Voice mixer installed (guild=%d, ambient=%s)", guild_id, bool(ambient))
 
+    # Minimum gap between attempts to revive a dead mixer stream (watchdog).
+    _MIXER_REVIVE_MIN_GAP_S = 10.0
+
+    async def _maybe_revive_mixer(self, guild_id: int) -> bool:
+        """Re-arm the continuous mixer when discord.py's player thread for it died.
+
+        ``cleanup()`` closes the mixer on any stream stop (an exception in read(),
+        or a legacy one-shot replacing it); after that ``read()`` short-circuits to
+        silence and every later ``play_speech`` is rejected — permanently silent VC
+        with no log line unless something notices. Cheap per-tick check, throttled
+        revive attempts so a hard-failing ``vc.play`` cannot spin."""
+        mixers = getattr(self, "_voice_mixers", None)
+        if not mixers or guild_id not in mixers:
+            return False
+        vc = self._voice_clients.get(guild_id)
+        if vc is None or not vc.is_connected() or vc.is_playing():
+            return False
+        now = time.monotonic()
+        revive_at = getattr(self, "_mixer_revive_at", None)
+        if revive_at is None:
+            revive_at = self._mixer_revive_at = {}
+        if now - revive_at.get(guild_id, 0.0) < self._MIXER_REVIVE_MIN_GAP_S:
+            return False
+        revive_at[guild_id] = now
+        logger.warning("Voice mixer stream stopped (guild=%d); re-installing", guild_id)
+        try:
+            await self._install_voice_mixer(guild_id, vc)
+            return True
+        except Exception as e:
+            logger.warning("Voice mixer revive failed (guild=%d): %s", guild_id, e)
+            return False
+
     def _lead_silence_bytes(self) -> bytes:
         """Silence prepended to speech clips: Discord's voice socket warm-up otherwise clips
         the first ~100-200ms. Returns b"" when ``lead_silence_ms`` <= 0 (opt-out)."""
@@ -3526,10 +3588,14 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             pcm = await asyncio.to_thread(decode_to_pcm, actual)
             if not pcm:
                 return False
-            mixer.play_speech(
+            clip = mixer.play_speech(
                 self._lead_silence_bytes() + pcm,
                 gain=float(self._voice_fx_cfg.get("speech_gain", 1.0)),
             )
+            if clip is None:
+                # Mixer stream died (cleanup ran); the listen-loop watchdog will revive it.
+                logger.debug("play_ack_in_voice: mixer rejected clip (stream closed), guild=%d", guild_id)
+                return False
             self._reset_voice_timeout(guild_id)
             return True
         except Exception as e:
@@ -3602,6 +3668,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             # Tear down the mixer (stops the continuous outgoing stream).
             if getattr(self, "_voice_mixers", None) is not None:
                 self._voice_mixers.pop(guild_id, None)
+            getattr(self, "_mixer_revive_at", {}).pop(guild_id, None)
             vc = self._voice_clients.pop(guild_id, None)
             if vc and vc.is_connected():
                 try:
@@ -3625,26 +3692,44 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         # Playback counts as activity: suspend the inactivity timer, re-arm in finally.
         self._cancel_voice_timeout(guild_id)
         try:
-            playback_timeout = await self._playback_timeout_for_audio(audio_path)
             # ── Mixer path (overlap + ducking) ──────────────────────────────
             mixer = getattr(self, "_voice_mixers", {}).get(guild_id) if getattr(self, "_voice_mixers", None) else None
             if mixer is not None:
                 decode_to_pcm = _voice_mixer_module().decode_to_pcm
                 pcm = await asyncio.to_thread(decode_to_pcm, audio_path)
+                clip = None
                 if pcm:
                     speech_gain = float(self._voice_fx_cfg.get("speech_gain", 1.0))
-                    mixer.play_speech(self._lead_silence_bytes() + pcm, gain=speech_gain)
-                    # Block until speech drains so callers serialise replies; ambient keeps playing.
+                    # A closed mixer (its stream died) returns None; fall through
+                    # to the legacy path instead of wedging on a dead mixer.
+                    clip = mixer.play_speech(self._lead_silence_bytes() + pcm, gain=speech_gain)
+                if clip is not None and pcm is not None:
+                    # Wait on THIS clip's handle, not the global speech flag: sibling
+                    # clips queued by other callers must not extend or gate this
+                    # wait, and a timeout must cancel only this clip — stop_speech()
+                    # used to kill every queued reply too. The decoded PCM length is
+                    # an exact duration, so a failed duration probe can no longer
+                    # truncate a long clip at the configured floor.
+                    vm_mod = _voice_mixer_module()
+                    clip_seconds = len(pcm) / (vm_mod.BYTES_PER_MS * 1000.0)
+                    clip_timeout = max(
+                        float(self._playback_timeout_limit()),
+                        clip_seconds + float(self.PLAYBACK_TIMEOUT_PADDING),
+                    )
+                    # Block until this speech drains so callers serialise replies; ambient keeps playing.
                     wait_start = time.monotonic()
-                    while mixer.speech_active:
-                        if time.monotonic() - wait_start > playback_timeout:
-                            logger.warning("Mixer speech playback timed out after %.1fs", playback_timeout)
-                            mixer.stop_speech()
-                            break
+                    while not clip.finished:
+                        if time.monotonic() - wait_start > clip_timeout:
+                            logger.warning(
+                                "Mixer speech timed out after %.1fs; cancelling this clip only", clip_timeout,
+                            )
+                            mixer.cancel(clip)
+                            return False
                         await asyncio.sleep(0.05)
                     return True
-                logger.warning("Mixer decode failed for %s; falling back to legacy playback", audio_path)
+                logger.warning("Mixer could not take %s (decode failed or stream closed); falling back to legacy playback", audio_path)
             # Legacy one-shot path: pause receiver while playing (echo prevention).
+            playback_timeout = await self._playback_timeout_for_audio(audio_path)
             receiver = self._voice_receivers.get(guild_id)
             if receiver:
                 receiver.pause()
@@ -3787,6 +3872,12 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     except Exception:
                         pass
                 completed = receiver.check_silence()
+                # Watchdog: revive the continuous mixer if its stream died silently
+                # (a closed mixer means permanent silence otherwise). Never fatal.
+                try:
+                    await self._maybe_revive_mixer(guild_id)
+                except Exception as e:  # pragma: no cover - defensive
+                    logger.debug("Mixer watchdog tick failed (guild=%d): %s", guild_id, e)
                 # Each utterance keeps the binding it was collected under, not one set during an earlier STT.
                 captured_for = self._voice_text_channels.get(guild_id)
                 # Pass guild so role checks stay guild-scoped.

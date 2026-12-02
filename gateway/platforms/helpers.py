@@ -19,6 +19,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Iterator, MutableMapping, Optional
 from urllib.parse import urljoin, urlsplit
+from agent.async_utils import consume_detached_task_result
 from gateway.platforms.event import MessageEvent
 from utils import atomic_json_write, publish_new_file
 
@@ -105,16 +106,27 @@ def hand_over_held_inbound(source: Any, target: Any) -> None:
 _to_thread = asyncio.to_thread
 
 
-async def cancel_task(task: Optional[asyncio.Task]) -> None:
-    """Cancel *task* and wait for it to unwind. ``None``/finished tasks are no-ops; awaiting the
-    current task would deadlock, so a self-cancel only requests cancellation. Exceptions the task
-    dies with are swallowed: at teardown nobody is left to handle them."""
+async def cancel_task(task: Optional[asyncio.Task], timeout: Optional[float] = None) -> bool:
+    """Cancel *task* and wait for it to unwind; True once it has. ``None``/finished tasks are no-ops;
+    awaiting the current task would deadlock, so a self-cancel only requests cancellation. Exceptions
+    the task dies with are swallowed: at teardown nobody is left to handle them.
+
+    With *timeout*, a task still running at the deadline (one that swallows cancellation, e.g. a
+    client reconnect loop) is detached and False returned, so it cannot wedge its owner's teardown."""
     if task is None or task.done():
-        return
+        return True
     task.cancel()
-    if task is not asyncio.current_task():
+    if task is asyncio.current_task():
+        return False
+    if timeout is None:
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await task
+        return True
+    try:
+        await asyncio.wait({task}, timeout=timeout)
+    finally:
+        task.add_done_callback(consume_detached_task_result)
+    return task.done()
 
 
 def tag_safe_display_name(value: Any) -> str:
@@ -1387,3 +1399,18 @@ async def hand_off_split(adapter: Any, chat_id: str, content: str, messages: Any
             if not await adapter.delete_message(chat_id, str(message_id)):
                 logger.warning("Long reply: could not delete earlier part %s", message_id)
     return result
+
+
+def consume_detached_handler_exception(task: asyncio.Task) -> None:
+    """Done-callback for a detached fatal-error handler task (carrier cancelled in
+    ``_notify_fatal_error``): retrieve its exception so asyncio never logs "never retrieved"."""
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.error("Detached fatal-error handler task failed: %s", exc, exc_info=exc)
+
+
+def append_text(existing: Optional[str], new: Optional[str]) -> str:
+    """``existing\\nnew`` when both non-empty; the non-empty one otherwise."""
+    return f"{existing}\n{new}" if existing else new

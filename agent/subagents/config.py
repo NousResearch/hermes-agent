@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import os
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional
@@ -34,7 +33,7 @@ DEFAULT_CHILD_TIMEOUT: Optional[float] = None
 # deadlock the parent's prompt_toolkit TUI. Every worker gets a non-interactive
 # callback via ThreadPoolExecutor(initializer=...): deny by default, approve when
 # delegation.subagent_auto_approve is true. Both warn for audit. Gateway sessions
-# are unaffected (they resolve approvals via tools/approval.py's per-session queue).
+# are unaffected (they resolve approvals via approval/gate.py's per-session queue).
 def _subagent_auto_deny(command: str, description: str, **kwargs) -> str:
     """Auto-deny (safe default): returns 'deny' so the child sees a recoverable refusal."""
     logger.warning(
@@ -54,23 +53,17 @@ def _get_subagent_approval_callback():
         return _subagent_auto_approve
     return _subagent_auto_deny
 
-def _knob(key: str, env_var: Optional[str], parse, default, invalid_msg: str):
-    """delegation.<key> > <env_var> > default. A config value that fails ``parse`` logs ``invalid_msg`` (``%r`` = the
-    value) and yields the default; an env value that fails is silently ignored."""
+def _knob(key: str, parse, default, invalid_msg: str):
+    """delegation.<key>, else the default. A config value that fails ``parse`` logs ``invalid_msg`` (``%r`` = the
+    value) and yields the default."""
     val = _load_config().get(key)
-    if val is not None:
-        try:
-            return parse(val)
-        except (TypeError, ValueError):
-            logger.warning(invalid_msg, val)
-            return default
-    env_val = os.getenv(env_var) if env_var else None
-    if env_val:
-        try:
-            return parse(env_val)
-        except (TypeError, ValueError):
-            pass
-    return default
+    if val is None:
+        return default
+    try:
+        return parse(val)
+    except (TypeError, ValueError):
+        logger.warning(invalid_msg, val)
+        return default
 
 def _warn_once(flag_name: str, message: str, *args: Any) -> None:
     """Module-global one-shot warning (``flag_name`` is the ``_*_WARNED`` global)."""
@@ -81,7 +74,7 @@ def _warn_once(flag_name: str, message: str, *args: Any) -> None:
 def _get_oneshot_max_children() -> int:
     """delegation.oneshot_max_children (total children per finite one-shot session; 0 = unlimited)."""
     return _knob(
-        "oneshot_max_children", None, lambda v: max(0, int(v)), 2,
+        "oneshot_max_children", lambda v: max(0, int(v)), 2,
         "delegation.oneshot_max_children=%r is not a valid integer; using default 2",
     )
 
@@ -90,22 +83,22 @@ def _get_prefix_stagger_seconds() -> float:
     """delegation.prefix_stagger_seconds: longest a batch sibling waits for the first child's response to start so
     its request reads the shared prompt cache (0 = off, the default). See agent/subagents/prefix_gate.py."""
     return _knob(
-        "prefix_stagger_seconds", None, lambda v: min(60.0, max(0.0, float(v))), 0.0,
+        "prefix_stagger_seconds", lambda v: min(60.0, max(0.0, float(v))), 0.0,
         "delegation.prefix_stagger_seconds=%r is not a number; the prompt-cache warm-up wait is off",
     )
 
 
 def _get_max_concurrent_children() -> int:
-    """delegation.max_concurrent_children > DELEGATION_MAX_CONCURRENT_CHILDREN env > 10.
+    """delegation.max_concurrent_children, default 10.
 
     Floor of 1 is the only bound enforced; there is no ceiling.
     """
     result = _knob(
-        "max_concurrent_children", "DELEGATION_MAX_CONCURRENT_CHILDREN", lambda v: max(1, int(v)),
+        "max_concurrent_children", lambda v: max(1, int(v)),
         _DEFAULT_MAX_CONCURRENT_CHILDREN,
         f"delegation.max_concurrent_children=%r is not a valid integer; using default {_DEFAULT_MAX_CONCURRENT_CHILDREN}",
     )
-    if result > 10 and _load_config().get("max_concurrent_children") is not None:
+    if result > 10:
         _warn_once(
             "_HIGH_CONCURRENCY_WARNED", "delegation.max_concurrent_children=%d: each child consumes API tokens "
             "independently. High values multiply cost linearly.", result,
@@ -188,9 +181,9 @@ def _get_child_timeout() -> Optional[float]:
     progress — a completed call, a tool change, an activity-clock tick — so a slow provider serving multi-minute
     completions never loses a live child, and a child frozen for the whole window is still caught. A configured
     value pre-empts nothing the heartbeat staleness monitor would not also catch. delegation.child_timeout_seconds
-    > 0 opts in (floor 30 s); 0 or negative disables. Env fallback: DELEGATION_CHILD_TIMEOUT_SECONDS."""
+    > 0 opts in (floor 30 s); 0 or negative disables."""
     return _knob(
-        "child_timeout_seconds", "DELEGATION_CHILD_TIMEOUT_SECONDS", _parse_timeout, DEFAULT_CHILD_TIMEOUT,
+        "child_timeout_seconds", _parse_timeout, DEFAULT_CHILD_TIMEOUT,
         "delegation.child_timeout_seconds=%r is not a valid number; using default (no timeout)",
     )
 
@@ -204,7 +197,7 @@ def _get_max_spawn_depth() -> int:
         return max(_MIN_SPAWN_DEPTH, ival)
 
     return _knob(
-        "max_spawn_depth", None, _floored, MAX_DEPTH,
+        "max_spawn_depth", _floored, MAX_DEPTH,
         f"delegation.max_spawn_depth=%r is not a valid integer; using default {MAX_DEPTH}",
     )
 
@@ -523,24 +516,15 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
     return _runtime_provider_credentials(values, explicit_request_overrides)
 
 def _load_config() -> dict:
-    """The ``delegation`` config section (read-only — do NOT mutate). Prefers the shared ``load_config_readonly()``
-    (follows HERMES_HOME/profile; no deepcopy, since this runs on every get_definitions() rebuild) over the legacy
-    ``cli.CLI_CONFIG``, which can hide user-set keys — except that ``HERMES_IGNORE_USER_CONFIG=1`` is only honored
-    by the legacy loader, so it stays authoritative when that flag is set."""
-    if os.environ.get("HERMES_IGNORE_USER_CONFIG") != "1":
-        try:
-            from hermes_cli.config import load_config_readonly
-            cfg = load_config_readonly().get("delegation") or {}
-            if isinstance(cfg, dict):
-                return cfg
-        except Exception:
-            pass
+    """The ``delegation`` config section (read-only — do NOT mutate; no deepcopy, since this runs on
+    every get_definitions() rebuild)."""
     try:
-        from cli import CLI_CONFIG
-        cfg = CLI_CONFIG.get("delegation") or {}
-        return cfg if isinstance(cfg, dict) else {}
+        from hermes_cli.config import load_config_readonly
+        cfg = load_config_readonly().get("delegation") or {}
     except Exception:
+        logger.debug("delegation config unreadable; using its defaults", exc_info=True)
         return {}
+    return cfg if isinstance(cfg, dict) else {}
 
 # OpenRouter routing filters: inherited from the parent, but reset to these defaults under a pinned provider — parent
 # filters (e.g. only=["Anthropic"]) would silently force the child back onto the parent's provider.

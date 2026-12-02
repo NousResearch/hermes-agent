@@ -1,5 +1,13 @@
 import type { ModelOptionProvider, ModelOptionsResult, ModelPricing } from '@hermes/shared'
-import { DEFAULT_REASONING_EFFORT, planBlocks, sectionAt, splitRecommended, usageLevel, usageTag } from '@hermes/shared'
+import {
+  DEFAULT_REASONING_EFFORT,
+  planBlocks,
+  providerUsageBasis,
+  sectionAt,
+  splitRecommended,
+  usageBasis,
+  usageChip
+} from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -14,7 +22,7 @@ import {
   useState
 } from 'react'
 
-import { PlanLimitLine, UsageLevelTag } from '@/components/model-picker'
+import { PlanLimitLine, UsageBasisLine, UsageMultiplierChip } from '@/components/model-picker'
 import { ProviderStatusChip } from '@/components/provider-status-chip'
 import { Badge } from '@/components/ui/badge'
 import { Codicon } from '@/components/ui/codicon'
@@ -94,7 +102,11 @@ function ModelPrice({ pricing }: { pricing: ModelPricing }) {
   const cache = pricing.cache || null
 
   if (pricing.free) {
-    return <span className="shrink-0 pl-2 text-[0.625rem] text-(--ui-green)">{copy.free}</span>
+    return (
+      <span className="shrink-0 pl-2 text-[0.625rem] text-(--ui-green)" data-slot="model-price">
+        {copy.free}
+      </span>
+    )
   }
 
   if (!input && !output) {
@@ -107,6 +119,7 @@ function ModelPrice({ pricing }: { pricing: ModelPricing }) {
   return (
     <span
       className="flex shrink-0 items-center gap-1.5 pl-2 text-[0.625rem] tabular-nums text-(--ui-text-tertiary)"
+      data-slot="model-price"
       title={copy.priceTitle(input ?? '—', output ?? '—', cache ?? '')}
     >
       <span>
@@ -763,7 +776,7 @@ export function ModelCatalogMenu({
           {copy.noModels}
         </DropdownMenuItem>
       ) : hasList ? (
-        <div className="max-h-[max(150px,30dvh)] overflow-y-auto py-0.5" ref={listRef}>
+        <div className="max-h-[max(150px,30dvh)] overflow-y-auto py-0.5" data-slot="model-catalog-menu" ref={listRef}>
           {/* Favorites first — the shortcut the star exists for. The section
               paints nothing with no favorites, and nothing while searching,
               where every match is listed in its provider's place instead. */}
@@ -825,6 +838,8 @@ export function ModelCatalogMenu({
                 {/* Window plans past an allowance: one line saying what happens next (pay as you go
                     or wait for the reset) instead of a note on every row. */}
                 {!collapsed && !search ? <PlanLimitLine className="px-2 pb-1" provider={group.provider} /> : null}
+                {/* Window plans: what every multiplier is against, once under the group heading. */}
+                {!collapsed && !search ? <GroupUsageBasis group={group} /> : null}
                 {!collapsed &&
                   group.families.map((family, familyIdx) => (
                     <Fragment key={`${group.provider.slug}:${family.id}`}>
@@ -1039,7 +1054,7 @@ function rowSpeedSetting(
  *  model, plus the hover-revealed options submenu. Shared by the Favorites
  *  section and the provider groups, so the two can never paint a model
  *  differently. */
-// health: allow CC -- usage-window plans: the Large/Free tag replaces the price on tagged rows; this row was over target on main
+// health: allow CC -- usage-window plans: the multiplier/Free chip replaces the price on window rows; this row was over target on main
 function ModelFamilyRow({
   controller,
   current,
@@ -1080,8 +1095,9 @@ function ModelFamilyRow({
   // fronts the base, so fall back to it when only the fast variant is unpriced.
   const pricing = provider.pricing?.[family.id] ?? (family.fastId ? provider.pricing?.[family.fastId] : undefined)
 
-  // Window plans: no price (the plan covers it); the tag shows only for Large / Free.
-  const rowLevel = usageLevel(provider, family.id)
+  // Window plans: no price (the plan covers it); the gateway's multiplier or Free instead.
+  const windowPlan = provider.plan_usage?.kind === 'usage_window'
+  const chip = usageChip(provider, family.id)
 
   // Managed local model loading into memory right now: real load percent,
   // keyed by exact model id (remote providers never collide with GGUF stems).
@@ -1213,8 +1229,8 @@ function ModelFamilyRow({
             <span className="text-[0.62rem] tabular-nums text-(--ui-text-tertiary)">{loadProgress.percent}%</span>
           </span>
         ) : null}
-        {showPricing && pricing && !rowLevel ? <ModelPrice pricing={pricing} /> : null}
-        {rowLevel ? <UsageLevelTag level={usageTag(provider, family.id)} /> : null}
+        {showPricing && pricing && !windowPlan ? <ModelPrice pricing={pricing} /> : null}
+        {windowPlan ? <UsageMultiplierChip basis={providerUsageBasis(provider)} chip={chip} /> : null}
         {settings.map(setting => (
           <ModelChip key={setting} setting>
             {setting}
@@ -1491,6 +1507,13 @@ function recommendedFirst(provider: ModelOptionProvider, families: ModelFamily[]
   const byId = new Map(families.map(family => [family.id, family]))
 
   return [...split.recommended, ...split.other].flatMap(id => byId.get(id) ?? [])
+}
+
+// Window plans: the `1× = <base model> price` line when any family in the group shows a multiplier.
+function GroupUsageBasis({ group }: { group: ProviderGroup }): ReactElement | null {
+  const basis = usageBasis(group.provider, group.families.map(family => family.id))
+
+  return basis ? <UsageBasisLine basis={basis} className="px-2 pb-0.5" /> : null
 }
 
 // Window plans, no query: "Recommended" above the first of the plan's featured families and

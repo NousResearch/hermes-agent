@@ -65,13 +65,13 @@ jobs:
       matrix:
         target:
           - label: linux-x64
-            runner: blacksmith-32vcpu-ubuntu-2404
+            runner: blacksmith-8vcpu-ubuntu-2404
           - label: linux-arm64
-            runner: blacksmith-32vcpu-ubuntu-2404-arm
+            runner: blacksmith-8vcpu-ubuntu-2404-arm
           - label: darwin-arm64
             runner: blacksmith-12vcpu-macos-15
           - label: win32-x64
-            runner: blacksmith-32vcpu-windows-2025
+            runner: blacksmith-8vcpu-windows-2025
           - label: win32-arm64
             runner: windows-latest-32-arm-core
     steps:

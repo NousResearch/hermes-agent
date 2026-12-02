@@ -22,7 +22,8 @@ from pm.package import (
     InstallError,
     Package,
     StatePackage,
-    _entry_listing,
+    _absent_reason,
+    _missing_reason,
     _probe_reason,
     unpack_deb,
 )
@@ -1123,6 +1124,14 @@ def pnpm_env(base_env: Optional[dict] = None) -> dict[str, str]:
     return env
 
 
+def npm_global_root(prefix: Path, target: str) -> Path:
+    """The global root npm installs into under ``--prefix``. npm resolves this path
+    while building the ideal tree, before reify creates anything, so it has to
+    exist when the self-install starts (npm >= 11.19 realpaths it and exits ENOENT
+    lstat <prefix>/lib on a bare prefix tree)."""
+    return prefix / "node_modules" if target.startswith("win32") else prefix / "lib" / "node_modules"
+
+
 @register
 class Npm(BinaryPackage):
     name = "npm"
@@ -1184,6 +1193,7 @@ class Npm(BinaryPackage):
             raise InstallError(self.name, "node's entry is missing its bundled npm-cli.js")
 
         staged.mkdir(parents=True, exist_ok=True)
+        npm_global_root(staged, target).mkdir(parents=True, exist_ok=True)
         # npm caches the tarball it installs. The archive's directory is the
         # store's download entry, which must hold only the archive: a cache
         # there turns its removal into a tree delete that fails on Windows
@@ -1484,8 +1494,8 @@ class Ripgrep(BinaryPackage):
         if target == "linux-arm64-bionic":
             return Package.verify(self, entry, target)
         # Ahead of the probe: without the DLL, rg.exe --version can sit on the loader's missing-DLL dialog.
-        if target == "win32-arm64" and not (entry / "vcruntime140.dll").is_file():
-            return "vcruntime140.dll is missing beside rg.exe"
+        if target == "win32-arm64" and not (dll := entry / "vcruntime140.dll").is_file():
+            return _absent_reason(dll, entry, "vcruntime140.dll is missing beside rg.exe")
         return super().verify(entry, target)
 
     def fetch_url(self, version: str, target: str) -> str:
@@ -1652,7 +1662,7 @@ class Chromium(Package):
     def verify(self, entry: Path, target: str) -> str:
         marker = entry / "INSTALLATION_COMPLETE"
         if not marker.is_file():
-            return f"INSTALLATION_COMPLETE missing under {native(entry)}; {_entry_listing(entry)}"
+            return _missing_reason(marker, entry)
         binary = self.binary(entry, target)
         if binary is None:
             return f"Chromium executable missing under {native(entry)}"

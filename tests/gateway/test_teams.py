@@ -1185,7 +1185,7 @@ async def test_expired_approval_click_keeps_the_request():
     ctx = MagicMock()
     ctx.activity.value.action.data = {"hermes_action": "approve_once", "session_key": "s1",
                                       "cmd": "rm -rf ./build", "desc": "dangerous deletion"}
-    with patch("tools.approval.has_blocking_approval", return_value=False):
+    with patch("approval.gate.has_blocking_approval", return_value=False):
         body = await adapter._on_card_action(ctx)
     texts = " ".join(str(block.text) for block in body)
     assert "rm -rf ./build" in texts and "dangerous deletion" in texts
@@ -1204,8 +1204,8 @@ async def test_resolved_card_shows_the_prompts_full_command_preview():
         await adapter.send_exec_approval(chat_id="c1", command=command, session_key="s1", description="flagged")
     ctx = MagicMock()
     ctx.activity.value.action.data = buttons[0]["data"]
-    with patch("tools.approval.has_blocking_approval", return_value=True), \
-            patch("tools.approval.resolve_gateway_approval", return_value=1):
+    with patch("approval.gate.has_blocking_approval", return_value=True), \
+            patch("approval.gate.resolve_gateway_approval", return_value=1):
         body = await adapter._on_card_action(ctx)
     assert command in " ".join(str(block.text) for block in body)
 

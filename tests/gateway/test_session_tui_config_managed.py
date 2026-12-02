@@ -120,3 +120,37 @@ def test_owner_approval_mode_refusal_names_a_pinned_key(home, monkeypatch, pins_
     expected = ("permission_denied", "approvals.mode") if pins_mode else ("storage_unavailable", None)
     assert (refused.value.reason, refused.value.field) == expected
     assert yaml.safe_load((home / "config.yaml").read_text()) == {"display": {"tui_theme": "dark"}}
+
+
+@pytest.mark.parametrize(("key", "value"), [("reasoning", "high"), ("reasoning", "show"), ("yolo", "on")])
+def test_owner_global_command_setting_under_ignore_user_config_changes_nothing(home, monkeypatch, key, value):
+    """A ``scope=global`` command setting saves config.yaml, which the run refuses: it is refused
+    before the session commits, not answered as a global success the file never got."""
+    import asyncio
+    from gateway import session_setting_commands, session_tui_config
+    before, calls = (home / "config.yaml").read_text(), []
+
+    async def commit(*_a):
+        calls.append("commit")
+    monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+    monkeypatch.setattr(session_tui_config, "_authorize_write", lambda *a: None)
+    monkeypatch.setattr(session_setting_commands, "commit_reasoning_command", commit)
+    runner = SimpleNamespace(_apply_reasoning_selection=lambda *a, **k: calls.append("apply"))
+    authority = SimpleNamespace(profile_id=str(home), authorize=lambda *a: None, runner=runner,
+                                sessions={"s": SimpleNamespace(route="s")})
+    connection = SimpleNamespace(authority=authority, actor=SimpleNamespace(subject="owner"))
+    params = {"session_id": "s", "key": key, "value": value, "scope": "global"}
+    with pytest.raises(AuthorityRefusal) as refused:
+        asyncio.run(session_tui_config._set_command_setting(connection, SimpleNamespace(session_id="s"), params))
+    assert (refused.value.reason, refused.value.field) == ("permission_denied", "config")
+    assert calls == [] and (home / "config.yaml").read_text() == before
+
+
+def test_owner_config_set_under_ignore_user_config_names_the_flag(home, monkeypatch):
+    monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+    before = (home / "config.yaml").read_text()
+    with pytest.raises(AuthorityRefusal) as refused:
+        _owner_write(home, "theme", "light")
+    assert (refused.value.reason, refused.value.field) == ("permission_denied", "config")
+    assert "--ignore-user-config" in refused.value.detail
+    assert (home / "config.yaml").read_text() == before

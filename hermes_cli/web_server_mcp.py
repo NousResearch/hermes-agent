@@ -110,6 +110,11 @@ _mcp_oauth_transactions: dict[tuple[str, str], threading.Lock] = {}
 _mcp_oauth_transactions_lock = threading.Lock()
 
 
+def pending_oauth_flow_count() -> int:
+    """Sign-ins whose worker still waits on its callback; the callback state lives only in this process."""
+    return sum(not flow.worker_done for flow in list(_mcp_oauth_flows.values()))
+
+
 def _mcp_oauth_transaction(flow) -> threading.Lock:
     key = (flow.hermes_home, flow.server_name)
     with _mcp_oauth_transactions_lock:

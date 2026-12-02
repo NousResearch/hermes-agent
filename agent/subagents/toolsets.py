@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import List, Optional
 
-from toolsets import RETIRED_CORE_BUNDLES, TOOLSETS, get_toolset, resolve_toolset
+from tools.toolsets import RETIRED_CORE_BUNDLES, TOOLSETS, get_toolset, resolve_toolset
 from agent.subagents.config import _get_inherit_mcp_toolsets
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -96,9 +96,9 @@ def _resolve_child_toolsets(
     if parent_enabled is not None:
         parent_toolsets = set(parent_enabled)
     elif parent_agent and hasattr(parent_agent, "valid_tool_names"):
-        import model_tools
+        from tools import schemas as tool_schemas
         parent_toolsets = {
-            ts for name in parent_agent.valid_tool_names if (ts := model_tools.get_toolset_for_tool(name)) is not None
+            ts for name in parent_agent.valid_tool_names if (ts := tool_schemas.get_toolset_for_tool(name)) is not None
         }
     else:
         parent_toolsets = set(DEFAULT_TOOLSETS)

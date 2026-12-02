@@ -192,7 +192,7 @@ class TestSubscribe:
         def consent(message, description, **kwargs):
             shown.update(message=message, description=description)
             return "accept"
-        monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", consent)
+        monkeypatch.setattr("approval.prompt.request_elicitation_consent", consent)
         args = {"name": "feed.emission.created", "arguments": ARGS, "instructions": "Post a two-line summary.",
                 "deliver": "telegram", "deliver_chat_id": "-100123"}
         assert events._consent_error("ambush", args) is None

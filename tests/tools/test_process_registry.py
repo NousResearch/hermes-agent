@@ -1,4 +1,4 @@
-"""Tests for tools/process_registry.py — ProcessRegistry query methods, pruning, checkpoint."""
+"""Tests for terminal_backends/process_registry.py — ProcessRegistry query methods, pruning, checkpoint."""
 
 import json
 import os
@@ -13,8 +13,8 @@ import pytest
 from unittest.mock import MagicMock, patch
 
 from tools import process_manage_tool
-from tools.environments.local_env_policy import _HERMES_PROVIDER_ENV_FORCE_PREFIX
-from tools.process_registry import (
+from terminal_backends.local_env_policy import _HERMES_PROVIDER_ENV_FORCE_PREFIX
+from terminal_backends.process_registry import (
     ProcessRegistry,
     ProcessSession,
     FINISHED_TTL_SECONDS,
@@ -894,7 +894,7 @@ class TestSpawnEnvSanitization:
             "TELEGRAM_BOT_TOKEN": "bot-secret",
             "FIRECRAWL_API_KEY": "fc-secret",
         }, clear=True), \
-            patch("tools.process_registry._find_shell", return_value="/bin/bash"), \
+            patch("terminal_backends.process_registry._find_shell", return_value="/bin/bash"), \
             patch("subprocess.Popen", side_effect=fake_popen), \
             patch("threading.Thread", return_value=fake_thread), \
             patch.object(registry, "_write_checkpoint"):
@@ -927,7 +927,7 @@ class TestSpawnEnvSanitization:
         env = FakeEnv()
         fake_thread = MagicMock()
 
-        with patch("tools.process_registry.threading.Thread", return_value=fake_thread), \
+        with patch("terminal_backends.process_registry.threading.Thread", return_value=fake_thread), \
             patch.object(registry, "_write_checkpoint"):
             with pytest.raises(RuntimeError, match="exited 2 without a PID: syntax error"):
                 registry.spawn_via_env(env, "echo hello")
@@ -953,7 +953,7 @@ class TestSpawnEnvSanitization:
 
         env = FakeEnv()
 
-        with patch("tools.process_registry.time.sleep", return_value=None), \
+        with patch("terminal_backends.process_registry.time.sleep", return_value=None), \
             patch.object(registry, "_move_to_finished"):
             registry._env_poller_loop(
                 session,
@@ -993,7 +993,7 @@ class TestPopenLeakOnSetupFailure:
         # The orphan path terminates through _terminate_host_pid, which
         # revalidates the recorded kernel start time before signalling, so a
         # MagicMock pid can never reach a real killpg/os.kill.
-        with patch("tools.process_registry._find_shell", return_value="/bin/bash"), \
+        with patch("terminal_backends.process_registry._find_shell", return_value="/bin/bash"), \
              patch("subprocess.Popen", return_value=proc), \
              patch("threading.Thread", side_effect=boom), \
              patch.object(ProcessRegistry, "_terminate_host_pid") as terminate, \
@@ -1032,7 +1032,7 @@ class TestSpawnRewriteCompoundBackground:
         fake_thread = MagicMock()
         fake_thread.daemon = False
 
-        with patch("tools.process_registry._find_shell", return_value="/bin/bash"), \
+        with patch("terminal_backends.process_registry._find_shell", return_value="/bin/bash"), \
              patch("subprocess.Popen", side_effect=fake_popen), \
              patch("threading.Thread", return_value=fake_thread), \
              patch.object(registry, "_write_checkpoint"):
@@ -1054,7 +1054,7 @@ class TestSpawnRewriteCompoundBackground:
         fake_thread = MagicMock()
         fake_thread.daemon = False
 
-        with patch("tools.process_registry._find_shell", return_value="/bin/bash"), \
+        with patch("terminal_backends.process_registry._find_shell", return_value="/bin/bash"), \
              patch.dict("sys.modules", {"ptyprocess": mock_pty_module}), \
              patch("threading.Thread", return_value=fake_thread), \
              patch.object(registry, "_write_checkpoint"):
@@ -1085,7 +1085,7 @@ class TestCheckpoint:
             "pid": 999999999,  # almost certainly not running
             "task_id": "t1",
         }]))
-        with patch("tools.process_registry._checkpoint_path", return_value=checkpoint):
+        with patch("terminal_backends.process_registry._checkpoint_path", return_value=checkpoint):
             recovered = registry.recover_from_checkpoint()
             assert recovered == 0
 
@@ -1105,8 +1105,8 @@ class TestCheckpoint:
         monkeypatch.setattr(registry, "_host_pid_is_ours", lambda *_args: False)
         monkeypatch.setattr(registry, "_is_host_pid_alive", lambda *_args: False)
 
-        with patch("tools.process_registry._checkpoint_path", return_value=checkpoint), patch(
-            "tools.process_registry_checkpoint._stop_systemd_unit", return_value=False
+        with patch("terminal_backends.process_registry._checkpoint_path", return_value=checkpoint), patch(
+            "terminal_backends.process_registry_checkpoint._stop_systemd_unit", return_value=False
         ) as stop_unit:
             assert registry.recover_from_checkpoint() == 0
 
@@ -1129,8 +1129,8 @@ class TestCheckpoint:
         monkeypatch.setattr(registry, "_host_pid_is_ours", lambda *_args: False)
         monkeypatch.setattr(registry, "_is_host_pid_alive", lambda *_args: False)
 
-        with patch("tools.process_registry._checkpoint_path", return_value=checkpoint), patch(
-            "tools.process_registry_checkpoint._stop_systemd_unit", return_value=True
+        with patch("terminal_backends.process_registry._checkpoint_path", return_value=checkpoint), patch(
+            "terminal_backends.process_registry_checkpoint._stop_systemd_unit", return_value=True
         ) as stop_unit:
             assert registry.recover_from_checkpoint() == 0
 
@@ -1149,7 +1149,7 @@ class TestCheckpoint:
         }]
         checkpoint.write_text(json.dumps(original))
 
-        with patch("tools.process_registry._checkpoint_path", return_value=checkpoint):
+        with patch("terminal_backends.process_registry._checkpoint_path", return_value=checkpoint):
             recovered = registry.recover_from_checkpoint()
             assert recovered == 0
             assert registry.get("proc_remote") is None
@@ -1163,7 +1163,7 @@ class TestCheckpoint:
         redacted before write. Recovery only uses command for display/logging
         (the process is already running), so masking is lossless."""
         checkpoint = tmp_path / "procs.json"
-        with patch("tools.process_registry._checkpoint_path", return_value=checkpoint):
+        with patch("terminal_backends.process_registry._checkpoint_path", return_value=checkpoint):
             secret = "sk-secret1234567890"
             command = f"curl -H 'Authorization: Bearer {secret}' http://x"
             s = _make_session(sid="proc_secret", command=command)
@@ -1267,7 +1267,7 @@ class TestKillProcess:
                 side_effect=reader_wins_during_signal,
             )
             saver = patch(
-                "tools.process_registry.save_completed_result", side_effect=record_save
+                "terminal_backends.process_registry.save_completed_result", side_effect=record_save
             )
             with host_guard, term_patch, saver:
                 result = registry.kill_process(s.id)
@@ -1331,7 +1331,7 @@ def test_drain_notifications_filters_async_delegation_by_session_key():
     Regression test for issue #58684: background delegation results delivered
     to the wrong session when the user switches sessions while a subagent runs.
     """
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     # Clear the queue first
     while not process_registry.completion_queue.empty():
@@ -1387,7 +1387,7 @@ def test_drain_notifications_owns_event_callback_beats_key_equality():
     """The positive-proof ownership callback consumes ONLY approved events —
     including across a compression rotation where bare key equality would
     wrongly re-queue the session's own pre-compression dispatch (#55578)."""
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     while not process_registry.completion_queue.empty():
         process_registry.completion_queue.get_nowait()
@@ -1448,7 +1448,7 @@ class TestTerminateHostPidWindows:
         here — with a faked ``_IS_WINDOWS`` the argv was asserted against a
         binary that could never have run.
         """
-        from tools import process_registry as pr
+        from terminal_backends import process_registry as pr
 
         captured = {}
 
@@ -1471,7 +1471,7 @@ class TestTerminateHostPidPosix:
     """POSIX branch gives a managed parent its shutdown window first."""
 
     def test_posix_terminates_parent_before_snapshot_descendants(self, monkeypatch):
-        from tools import process_registry as pr
+        from terminal_backends import process_registry as pr
         import psutil
 
         terminate_order = []
@@ -1548,7 +1548,7 @@ class TestTerminateHostPidPosix:
             parent.wait()
 
     def test_posix_oserror_falls_back_to_os_kill(self, monkeypatch):
-        from tools import process_registry as pr
+        from terminal_backends import process_registry as pr
         import psutil
 
         def boom(pid):
@@ -1769,7 +1769,7 @@ class TestHandleProcessRedaction:
         reg._running.clear()
         reg._finished[sess.id] = sess
         reg._running[sess.id] = sess
-        monkeypatch.setattr("tools.process_registry.process_registry", reg)
+        monkeypatch.setattr("terminal_backends.process_registry.process_registry", reg)
         monkeypatch.setattr(process_manage_tool, "process_registry", reg)
         return process_manage_tool, sess
 
@@ -1817,7 +1817,7 @@ class TestHandleProcessRedaction:
         sess.exited = True
         sess.exit_code = 0
         reg._running[sess.id] = sess
-        monkeypatch.setattr("tools.process_registry.process_registry", reg)
+        monkeypatch.setattr("terminal_backends.process_registry.process_registry", reg)
         monkeypatch.setattr(process_manage_tool, "process_registry", reg)
         out = json.loads(process_manage_tool._handle_process({"action": "log", "session_id": sess.id}))
         assert "zzzopaque1234567890abcdef" in out["output"]
@@ -1838,7 +1838,7 @@ class TestHandleProcessTransformHook:
         sess.exited = True
         sess.exit_code = 3
         reg._running[sess.id] = sess
-        monkeypatch.setattr("tools.process_registry.process_registry", reg)
+        monkeypatch.setattr("terminal_backends.process_registry.process_registry", reg)
         monkeypatch.setattr(process_manage_tool, "process_registry", reg)
         return process_manage_tool, sess
 
@@ -2020,9 +2020,9 @@ class TestSystemdCgroupIsolation:
         wrapped in ``systemd-run --user --scope --unit=hermes-worker-<id>``."""
         fake_popen, captured = self._fake_popen_capture()
 
-        monkeypatch.setattr("tools.process_registry._find_shell", lambda: "/bin/bash")
+        monkeypatch.setattr("terminal_backends.process_registry._find_shell", lambda: "/bin/bash")
         monkeypatch.setattr(
-            "tools.process_registry._systemd_run_user_scope_available",
+            "terminal_backends.process_registry._systemd_run_user_scope_available",
             lambda: True,
         )
         monkeypatch.setattr(
@@ -2085,9 +2085,9 @@ class TestSystemdCgroupIsolation:
         cgroup)."""
         fake_popen, captured = self._fake_popen_capture()
 
-        monkeypatch.setattr("tools.process_registry._find_shell", lambda: "/bin/bash")
+        monkeypatch.setattr("terminal_backends.process_registry._find_shell", lambda: "/bin/bash")
         monkeypatch.setattr(
-            "tools.process_registry._systemd_run_user_scope_available",
+            "terminal_backends.process_registry._systemd_run_user_scope_available",
             lambda: False,
         )
         monkeypatch.setattr(
@@ -2112,9 +2112,9 @@ class TestSystemdCgroupIsolation:
         systemd-run is available — isolation is a gateway concern."""
         fake_popen, captured = self._fake_popen_capture()
 
-        monkeypatch.setattr("tools.process_registry._find_shell", lambda: "/bin/bash")
+        monkeypatch.setattr("terminal_backends.process_registry._find_shell", lambda: "/bin/bash")
         monkeypatch.setattr(
-            "tools.process_registry._systemd_run_user_scope_available",
+            "terminal_backends.process_registry._systemd_run_user_scope_available",
             lambda: True,
         )
         monkeypatch.setattr(
@@ -2144,9 +2144,9 @@ class TestSystemdCgroupIsolation:
         """
         monkeypatch.setenv("INVOCATION_ID", "herdr-service-inherited-marker")
         monkeypatch.delenv("_HERMES_GATEWAY", raising=False)
-        monkeypatch.setattr("tools.process_registry._find_shell", lambda: "/bin/bash")
+        monkeypatch.setattr("terminal_backends.process_registry._find_shell", lambda: "/bin/bash")
         monkeypatch.setattr(
-            "tools.process_registry._systemd_run_user_scope_available",
+            "terminal_backends.process_registry._systemd_run_user_scope_available",
             lambda: True,
         )
         monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/systemd-run")
@@ -2195,9 +2195,9 @@ class TestSystemdCgroupIsolation:
             "gateway.status.get_running_pid",
             lambda *, cleanup_stale=False: os.getpid() + 1,
         )
-        monkeypatch.setattr("tools.process_registry._find_shell", lambda: "/bin/bash")
+        monkeypatch.setattr("terminal_backends.process_registry._find_shell", lambda: "/bin/bash")
         monkeypatch.setattr(
-            "tools.process_registry._systemd_run_user_scope_available",
+            "terminal_backends.process_registry._systemd_run_user_scope_available",
             lambda: True,
         )
         monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/systemd-run")
@@ -2238,9 +2238,9 @@ class TestSystemdCgroupIsolation:
         fake_popen, _captured = self._fake_popen_capture()
         fake_proc = fake_popen(["placeholder"])
 
-        monkeypatch.setattr("tools.process_registry._find_shell", lambda: "/bin/bash")
+        monkeypatch.setattr("terminal_backends.process_registry._find_shell", lambda: "/bin/bash")
         monkeypatch.setattr(
-            "tools.process_registry._systemd_run_user_scope_available",
+            "terminal_backends.process_registry._systemd_run_user_scope_available",
             lambda: True,
         )
         monkeypatch.setattr(
@@ -2254,7 +2254,7 @@ class TestSystemdCgroupIsolation:
 
         with patch("subprocess.Popen", return_value=fake_proc), \
             patch("threading.Thread", return_value=broken_reader), \
-            patch("tools.process_registry_ownership._stop_systemd_unit", return_value=True) as stop_unit, \
+            patch("terminal_backends.process_registry_ownership._stop_systemd_unit", return_value=True) as stop_unit, \
             patch("os.killpg") as killpg, \
             patch.object(registry, "_write_checkpoint"):
             with pytest.raises(RuntimeError, match="reader failed"):
@@ -2273,9 +2273,9 @@ class TestSystemdCgroupIsolation:
         fake_pty = MagicMock()
         fake_pty.pid = 4321
 
-        monkeypatch.setattr("tools.process_registry._find_shell", lambda: "/bin/bash")
+        monkeypatch.setattr("terminal_backends.process_registry._find_shell", lambda: "/bin/bash")
         monkeypatch.setattr(
-            "tools.process_registry._systemd_run_user_scope_available",
+            "terminal_backends.process_registry._systemd_run_user_scope_available",
             lambda: True,
         )
         monkeypatch.setattr(
@@ -2323,9 +2323,9 @@ class TestSystemdCgroupIsolation:
             events.append(("pty", None))
             raise RuntimeError("PTY wrapper failed after scope creation")
 
-        monkeypatch.setattr("tools.process_registry._find_shell", lambda: "/bin/bash")
+        monkeypatch.setattr("terminal_backends.process_registry._find_shell", lambda: "/bin/bash")
         monkeypatch.setattr(
-            "tools.process_registry._systemd_run_user_scope_available",
+            "terminal_backends.process_registry._systemd_run_user_scope_available",
             lambda: True,
         )
         monkeypatch.setattr(
@@ -2336,7 +2336,7 @@ class TestSystemdCgroupIsolation:
 
         with patch.object(PtyProcess, "spawn", side_effect=fail_pty), \
             patch("subprocess.Popen", side_effect=fake_popen), \
-            patch("tools.process_registry._stop_systemd_unit", side_effect=fake_stop), \
+            patch("terminal_backends.process_registry._stop_systemd_unit", side_effect=fake_stop), \
             patch("threading.Thread", return_value=MagicMock()), \
             patch.object(registry, "_write_checkpoint"):
             session = registry.spawn_local("codex", cwd="/tmp", use_pty=True)
@@ -2360,9 +2360,9 @@ class TestSystemdCgroupIsolation:
         """Do not launch a duplicate command while the failed PTY scope may live."""
         from ptyprocess import PtyProcess
 
-        monkeypatch.setattr("tools.process_registry._find_shell", lambda: "/bin/bash")
+        monkeypatch.setattr("terminal_backends.process_registry._find_shell", lambda: "/bin/bash")
         monkeypatch.setattr(
-            "tools.process_registry._systemd_run_user_scope_available",
+            "terminal_backends.process_registry._systemd_run_user_scope_available",
             lambda: True,
         )
         monkeypatch.setattr(
@@ -2376,7 +2376,7 @@ class TestSystemdCgroupIsolation:
             "spawn",
             side_effect=RuntimeError("PTY wrapper failed after scope creation"),
         ), patch("subprocess.Popen") as pipe_spawn, patch(
-            "tools.process_registry._stop_systemd_unit", return_value=False
+            "terminal_backends.process_registry._stop_systemd_unit", return_value=False
         ) as stop_unit:
             with pytest.raises(RuntimeError, match="could not be reaped"):
                 registry.spawn_local("codex", cwd="/tmp", use_pty=True)
@@ -2434,7 +2434,7 @@ class TestSystemdCgroupIsolation:
         terminated = []
         monkeypatch.setattr(registry, "_host_pid_is_ours", lambda pid, start: False)
         monkeypatch.setattr(registry, "_terminate_host_pid", lambda pid, start: terminated.append((pid, start)))
-        monkeypatch.setattr("tools.process_registry._stop_systemd_unit", lambda unit: stopped.append(unit) or True)
+        monkeypatch.setattr("terminal_backends.process_registry._stop_systemd_unit", lambda unit: stopped.append(unit) or True)
 
         with patch.object(registry, "_write_checkpoint"):
             result = registry.kill_process(session.id)
@@ -2750,7 +2750,7 @@ class TestNotificationRedaction:
         """_move_to_finished completion notification redacts API keys."""
         import agent.redact as _r
         monkeypatch.setattr(_r, "_REDACT_ENABLED", True)
-        from tools import process_registry as pr
+        from terminal_backends import process_registry as pr
 
         reg = ProcessRegistry()
         sess = _make_session(sid="proc_notif1", command="env")
@@ -2774,7 +2774,7 @@ class TestNotificationRedaction:
         """_check_watch_patterns watch_match notification redacts secrets."""
         import agent.redact as _r
         monkeypatch.setattr(_r, "_REDACT_ENABLED", True)
-        from tools import process_registry as pr
+        from terminal_backends import process_registry as pr
 
         reg = ProcessRegistry()
         sess = _make_session(sid="proc_notif2", command="python server.py")

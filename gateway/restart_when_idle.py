@@ -48,7 +48,7 @@ def delegation_units(now: float) -> list[dict]:
 def process_units(runner, now: float) -> list[dict]:
     """Background processes whose completion will start a new turn: a live notify watcher
     (``_run_process_watcher``) is still waiting on each."""
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     units = []
     for proc_id in sorted(getattr(runner, "_live_process_watchers", ()) or ()):
         session = process_registry.get(proc_id)
@@ -67,7 +67,7 @@ def queued_notice_units(runner) -> list[dict]:
     (``_async_notices_in_delivery``): their turn has not started, but it will. One the watcher found
     no transport for here (``_no_transport``: a disabled or unavailable platform) is not counted: it
     would hold the restart forever, and its ledger row replays it after the restart."""
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     queue = process_registry.completion_queue
     with queue.mutex:
         events = list(queue.queue)

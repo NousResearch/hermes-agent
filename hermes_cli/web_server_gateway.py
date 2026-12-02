@@ -402,12 +402,12 @@ def _profile_action_environment(
     """
     profile = _named_profile_from_action(subcommand)
     if _is_host_gateway_spawn(subcommand):
-        from tools.environments.local import host_gateway_child_env
+        from terminal_backends.local import host_gateway_child_env
         action_env = host_gateway_child_env()
     elif profile is None:
         action_env = dict(os.environ)
         if subcommand[:1] != ["update"]:  # update restarts gateways and keeps the deployment's stamps
-            from tools.environments.local import drop_deployment_stamps
+            from terminal_backends.local import drop_deployment_stamps
             drop_deployment_stamps(action_env)
     else:
         from hermes_cli.env_loader import (
@@ -415,7 +415,7 @@ def _profile_action_environment(
         )
         from hermes_cli.web_server_profiles import _resolve_profile_dir
         from hermes_constants import apply_subprocess_home_env, get_default_hermes_root, is_launch_only_env_key
-        from tools.environments.local import build_subprocess_env, strip_launch_profile_env
+        from terminal_backends.local import build_subprocess_env, strip_launch_profile_env
 
         target_home = _resolve_profile_dir(profile)
         action_env = build_subprocess_env(base=os.environ, scrub_secrets=True)
@@ -445,7 +445,7 @@ def _profile_action_environment(
         action_env["HERMES_HOME"] = str(target_home)
         apply_subprocess_home_env(action_env)
         if _is_gateway_action(subcommand):  # as host_gateway_child_env does: install can start one too
-            from tools.environments.local import keep_deployment_stamps
+            from terminal_backends.local import keep_deployment_stamps
             keep_deployment_stamps(action_env)
 
     action_env["HERMES_NONINTERACTIVE"] = "1"

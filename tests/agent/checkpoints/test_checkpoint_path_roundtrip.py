@@ -75,3 +75,48 @@ def _assert_size_cap(tmp_path, monkeypatch, name):
     )
     assert included
     assert not oversized_included
+
+
+def test_safe_restore_keeps_a_user_edit_whose_name_another_restored_name_globs(tmp_path):
+    """`a[12].txt` restored from the plan must not also check out the user-edited `a1.txt`."""
+    work = tmp_path / "project"
+    work.mkdir()
+    (work / "AGENTS.md").write_text("Project instructions\n", encoding="utf-8")
+    agent_file, user_file = work / "a[12].txt", work / "a1.txt"
+    for path in (agent_file, user_file):
+        path.write_text("original\n", encoding="utf-8")
+    manager = checkpoints.CheckpointManager(enabled=True)
+    assert manager.ensure_checkpoint(str(work))
+    target = manager.list_checkpoints(str(work))[0]["hash"]
+    for path in (agent_file, user_file):
+        path.write_text("agent edit\n", encoding="utf-8")
+        manager.record_agent_write(str(path))
+    user_file.write_text("user edit\n", encoding="utf-8")
+
+    result = manager.restore(str(work), target, safe=True)
+
+    assert result["success"]
+    assert result["restored_files"] == [agent_file.name]
+    assert result["skipped_user_edits"] == [user_file.name]
+    assert agent_file.read_text(encoding="utf-8-sig") == "original\n"
+    assert user_file.read_text(encoding="utf-8-sig") == "user edit\n"
+
+
+def test_file_scoped_restore_still_expands_an_explicit_glob(tmp_path):
+    work = tmp_path / "project"
+    work.mkdir()
+    selected = [work / "a1.txt", work / "a2.txt"]
+    untouched = work / "other.txt"
+    for path in (*selected, untouched):
+        path.write_text("original\n", encoding="utf-8")
+    manager = checkpoints.CheckpointManager(enabled=True)
+    assert manager.ensure_checkpoint(str(work))
+    target = manager.list_checkpoints(str(work))[0]["hash"]
+    for path in (*selected, untouched):
+        path.write_text("changed\n", encoding="utf-8")
+
+    result = manager.restore(str(work), target, file_path="a*.txt")
+
+    assert result["success"]
+    assert all(path.read_text(encoding="utf-8-sig") == "original\n" for path in selected)
+    assert untouched.read_text(encoding="utf-8-sig") == "changed\n"

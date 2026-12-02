@@ -11,12 +11,7 @@ import { ThemeProvider } from '@/themes/context'
 import { appearanceAdvancedCopy } from './appearance-advanced-copy'
 import { appearanceOverviewCopy } from './appearance-overview-copy'
 import { AppearanceSettings } from './appearance-settings'
-import {
-  SETTING_IDS,
-  settingElementId,
-  type SettingSearchTarget,
-  settingSearchTargets
-} from './settings-manifest'
+import { SETTING_IDS, settingElementId, type SettingSearchTarget, settingSearchTargets } from './settings-manifest'
 
 /** The palette's own AND ranking: every word must appear in the label, description or keywords. */
 const paletteMatches = (target: SettingSearchTarget, query: string): boolean => {
@@ -118,9 +113,7 @@ describe('the redesign’s settings in search', () => {
     expect(target(SETTING_IDS.appearance.chatTextScale).label).toBe(
       TRANSLATIONS.en.settings.appearance.chatTextScaleTitle
     )
-    expect(settingSearchTargets(TRANSLATIONS.en).map(row => row.id)).not.toContain(
-      SETTING_IDS.appearance.readingWidth
-    )
+    expect(settingSearchTargets(TRANSLATIONS.en).map(row => row.id)).not.toContain(SETTING_IDS.appearance.readingWidth)
     expect(settingSearchTargets(TRANSLATIONS.en).map(row => row.id)).not.toContain(SETTING_IDS.appearance.artwork)
   })
 

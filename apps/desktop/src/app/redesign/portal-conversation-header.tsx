@@ -60,6 +60,7 @@ export function PortalConversationHeader({ paneId }: { paneId: string }) {
   const advanced = useStore($showsAdvancedChrome)
   const page = useStore($workspaceIsPage)
   const { chat, label, open, sessionId } = useConversationAgent(paneId)
+
   // Route overlays and workspace pages cover the chat but keep its host alive. Covered chrome must
   // leave the tab order without replacing the draft-owning body underneath.
   if (isOverlayView(appViewForPath(pathname)) || (paneId === 'workspace' && page)) {

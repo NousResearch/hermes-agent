@@ -188,7 +188,10 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
         <PanelHeader
           actions={
             <div className="flex items-center gap-2">
-              <Button onClick={() => void import('@/store/profile-share').then(mod => mod.runImportProfileFlow())} variant="outline">
+              <Button
+                onClick={() => void import('@/store/profile-share').then(mod => mod.runImportProfileFlow())}
+                variant="outline"
+              >
                 <Codicon name="cloud-download" />
                 {t.profiles.importProfile}
               </Button>
@@ -215,7 +218,10 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
       <PanelHeader
         actions={
           <div className="flex items-center gap-2">
-            <Button onClick={() => void import('@/store/profile-share').then(mod => mod.runImportProfileFlow())} variant="outline">
+            <Button
+              onClick={() => void import('@/store/profile-share').then(mod => mod.runImportProfileFlow())}
+              variant="outline"
+            >
               <Codicon name="cloud-download" />
               {t.profiles.importProfile}
             </Button>

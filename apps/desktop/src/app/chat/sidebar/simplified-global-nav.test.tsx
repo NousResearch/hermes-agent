@@ -73,18 +73,15 @@ it('keeps the six redesign destinations in the LB rail order, each with its own 
   expect(screen.getByRole('button', { name: en.sidebar.nav.capabilities }).querySelector('.codicon-plug')).toBeTruthy()
 })
 
-it.each(['skills', 'plugins'])(
-  'keeps Capabilities active for its %s tab without a dropdown',
-  tab => {
-    const navigate = mount(`/capabilities?tab=${tab}`)
-    const button = screen.getByRole('button', { name: en.sidebar.nav.capabilities })
-    expect(button.getAttribute('aria-current')).toBe('page')
-    expect(screen.queryByRole('button', { name: 'Skills' })).toBeNull()
-    fireEvent.click(button)
-    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/capabilities' }))
-    expect(screen.queryByRole('menu')).toBeNull()
-  }
-)
+it.each(['skills', 'plugins'])('keeps Capabilities active for its %s tab without a dropdown', tab => {
+  const navigate = mount(`/capabilities?tab=${tab}`)
+  const button = screen.getByRole('button', { name: en.sidebar.nav.capabilities })
+  expect(button.getAttribute('aria-current')).toBe('page')
+  expect(screen.queryByRole('button', { name: 'Skills' })).toBeNull()
+  fireEvent.click(button)
+  expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/capabilities' }))
+  expect(screen.queryByRole('menu')).toBeNull()
+})
 
 it.each(['connectors', 'messaging'])('keeps Connections active for its %s tab', tab => {
   const navigate = mount(`/connections?tab=${tab}`)

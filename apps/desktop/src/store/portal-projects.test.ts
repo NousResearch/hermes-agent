@@ -228,6 +228,7 @@ describe('portal-projects store', () => {
       folder: '/repo/app',
       moveSessionId: 's-move'
     })
+
     expect(created?.project.id).toBe('p_app')
     expect(created?.project.path).toBe('/repo/app')
     expect(created?.project.backend).toBe(true)

@@ -422,13 +422,13 @@ function shouldRenderPanelHeader(opts: {
   return opts.headerVisible || (opts.topEdge && !opts.verticalCollapse && !opts.portal)
 }
 
-
 /** Reserves trailing width for Windows/Linux native caption buttons on the top-right Portal bar. */
 function PortalWcoSpacer() {
   const width = useStore($connection)?.nativeOverlayWidth ?? 0
 
   return width > 0 ? <div aria-hidden="true" className="shrink-0" style={{ width }} /> : null
 }
+
 function ClassicTitlebarTrailing({
   headerVisible,
   tabsInTitlebar,
@@ -640,7 +640,14 @@ export function TreeGroup({
   // chat bar) is the top of the chat column and exists even when the user hides the tab strip.
   const headerVisible =
     !isEmpty && !verticalCollapse && (Boolean(node.minimized) || conversationBar || stripVisible || Boolean(pageHeader))
-  const topHeaderHeight = computeTopHeaderHeight({ headerVisible, portal, tabStripHeight, tabsBelowControls, titlebarHeight })
+
+  const topHeaderHeight = computeTopHeaderHeight({
+    headerVisible,
+    portal,
+    tabStripHeight,
+    tabsBelowControls,
+    titlebarHeight
+  })
   const showNewTab = Boolean(newTab)
 
   // Keep the activated tab — and, on the last one, the trailing "+" — inside

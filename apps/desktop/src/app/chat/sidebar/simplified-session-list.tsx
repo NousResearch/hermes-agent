@@ -9,7 +9,6 @@ import { useStableNavigate } from '@/app/stable-navigate'
 import { formatMessageTimestamp } from '@/components/assistant-ui/thread/timestamp'
 import { queryVisible } from '@/components/pane-shell/pane-visibility'
 import { Button } from '@/components/ui/button'
-import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { RowButton } from '@/components/ui/row-button'
 import { OverflowTip, Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
@@ -31,10 +30,10 @@ import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
 
 import { PIN_DROP_SELECTOR, startSessionDrag, UNPIN_DROP_SELECTOR } from '../session-drag'
-import { SessionStatusDot } from '../session-status-dot'
 
 import { mergeVisibleReorder } from './order'
 import { capAgentChats, MAX_FOLDED_UNREAD_KEEP } from './portal/agent-chat-cap'
+import { PortalRowMark } from './portal/portal-live-mark'
 import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings } from './reorderable-list'
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 import { SessionRowSlot } from './session-row-slots'
@@ -156,8 +155,6 @@ const PIN_METRIC = {
 /** Live status marks the row. Every row leads with a dot, quiet when settled (notif 16292:15533,
  *  16292:15604), so the titles of a list share one inset. */
 function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotState }) {
-  const { t } = useI18n()
-
   // A settled row leads with the session's resolved color — the user's override
   // or the inherited project color, the same resolution classic's
   // `SessionStatusDot` makes — so picking a color is visible here too (HADESK-73).
@@ -171,29 +168,7 @@ function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotSta
     () => sessionColorFor(row)
   )
 
-  if (state === 'idle') {
-    return (
-      <span aria-hidden className="portal-row-mark" data-slot="session-status" data-state="idle">
-        <span>
-          <span style={color ? { backgroundColor: color } : undefined} />
-        </span>
-      </span>
-    )
-  }
-
-  if (state === 'working') {
-    return (
-      <span className="portal-row-mark" data-slot="session-status" data-state="working">
-        <GlyphSpinner ariaLabel={t.sidebar.row.sessionRunning} className="portal-row-spinner" spinner="braille" />
-      </span>
-    )
-  }
-
-  return (
-    <span className="portal-row-mark" data-slot="session-status" data-state={state}>
-      <SessionStatusDot session={row} storedSessionId={row.id} />
-    </span>
-  )
+  return <PortalRowMark color={color} slot="session-status" state={state} />
 }
 
 function SessionAge({ row, now }: { row: SessionInfo; now: number }) {

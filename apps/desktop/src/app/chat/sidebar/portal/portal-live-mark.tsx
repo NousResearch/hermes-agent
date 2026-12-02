@@ -1,23 +1,15 @@
+import { sessionDotLabel, SessionStatusDotView } from '@/app/chat/session-status-dot'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
-import { type Translations, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
 import { useStoreSelector } from '@/lib/use-session-slice'
+import { cn } from '@/lib/utils'
 import {
   $sessionDotStateById,
   dominantLiveDotState,
   type LiveSessionDotState,
+  type SessionDotState,
   showsRunningArc
 } from '@/store/session-dot-state'
-
-type RowCopy = Translations['sidebar']['row']
-
-const DOT_COPY: Record<
-  Exclude<LiveSessionDotState, 'working'>,
-  { label: (r: RowCopy) => string; title: (r: RowCopy) => string }
-> = {
-  background: { label: r => r.backgroundRunning, title: r => r.backgroundRunning },
-  'needs-input': { label: r => r.needsInput, title: r => r.waitingForAnswer },
-  stalled: { label: r => r.sessionRunning, title: r => r.sessionRunning }
-}
 
 export function useCollapsedLiveState(
   open: boolean,
@@ -38,34 +30,50 @@ export function PortalCollapsedRunningArc({ state }: { state: LiveSessionDotStat
   return <span aria-hidden="true" className="arc-border arc-row" />
 }
 
-export function PortalCollapsedLiveMark({ state }: { state: LiveSessionDotState | null }) {
+interface PortalRowMarkProps {
+  state: SessionDotState
+  slot: 'collapsed-live-status' | 'session-status'
+  /** The settled dot's resolved color (override → project); the live states paint their own. */
+  color?: null | string
+  className?: string
+}
+
+/** The portal sidebar's leading mark for a resolved state, shared by chat rows and folded headers so
+ *  the two can't drift apart: the quiet settled dot, the braille spinner while a turn runs, and
+ *  `SessionStatusDot`'s dot (its labels included) for every other state. */
+export function PortalRowMark({ state, slot, color, className }: PortalRowMarkProps) {
   const { t } = useI18n()
+  const markClassName = cn('portal-row-mark', className)
 
-  if (!state) {
-    return null
-  }
-
-  const r = t.sidebar.row
-
-  if (state === 'working') {
+  if (state === 'idle') {
     return (
-      <span
-        className="portal-row-mark portal-collapsed-live-mark"
-        data-slot="collapsed-live-status"
-        data-state="working"
-      >
-        <GlyphSpinner ariaLabel={r.sessionRunning} className="portal-row-spinner" spinner="braille" />
+      <span aria-hidden className={markClassName} data-slot={slot} data-state="idle">
+        <span>
+          <span style={color ? { backgroundColor: color } : undefined} />
+        </span>
       </span>
     )
   }
 
-  const copy = DOT_COPY[state]
+  if (state === 'working') {
+    return (
+      <span className={markClassName} data-slot={slot} data-state="working">
+        <GlyphSpinner
+          ariaLabel={sessionDotLabel('working', t.sidebar.row)}
+          className="portal-row-spinner"
+          spinner="braille"
+        />
+      </span>
+    )
+  }
 
   return (
-    <span className="portal-row-mark portal-collapsed-live-mark" data-slot="collapsed-live-status" data-state={state}>
-      <span>
-        <span aria-label={copy.label(r)} role="status" title={copy.title(r)} />
-      </span>
+    <span className={markClassName} data-slot={slot} data-state={state}>
+      <SessionStatusDotView state={state} />
     </span>
   )
+}
+
+export function PortalCollapsedLiveMark({ state }: { state: LiveSessionDotState | null }) {
+  return state ? <PortalRowMark className="portal-collapsed-live-mark" slot="collapsed-live-status" state={state} /> : null
 }

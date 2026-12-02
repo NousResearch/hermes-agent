@@ -1,4 +1,4 @@
-import { cleanup, render } from '@testing-library/react'
+import { act, cleanup, render } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -10,11 +10,13 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $portalAgentProjects, $portalProjectExpanded } from '@/store/portal-projects'
 import { $connection, $gatewayState, $sessions } from '@/store/session'
-import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
+import { clearAllSessionStates, publishSessionState, setSessionStalled } from '@/store/session-states'
+import { $subagentsBySession } from '@/store/subagents'
 import { stubMenuDomApis } from '@/test/jsdom'
 import { makeCwdSession } from '@/test/session-info'
 
 import type * as BotChatRow from '../simplified-bot-chat-row'
+import { SimplifiedSessionList } from '../simplified-session-list'
 import { agentKey, type SimplifiedAgent } from '../use-simplified-agents'
 
 import { useNewAgentOffers } from './new-agent-offers'
@@ -61,6 +63,7 @@ afterEach(() => {
   $portalAgentProjects.set({})
   $portalProjectExpanded.set({})
   $sessions.set([])
+  $subagentsBySession.set({})
   $fleetRoster.set(null)
   $connection.set(null)
   $gatewayState.set('idle')
@@ -211,5 +214,109 @@ describe('collapsed sidebar containers surface live work', () => {
     expect(expandedHeading.dataset.working).toBeUndefined()
     expect(expandedHeading.querySelector('.arc-border.arc-row')).toBeNull()
     expect(expandedHeading.querySelector('[data-slot="collapsed-live-status"]')).toBeNull()
+  })
+})
+
+describe('a folded header and the chat rows inside it', () => {
+  const project = { createdAt: 1, id: 'proj-parity', name: 'Parity' }
+
+  const chat = makeCwdSession('/repo', {
+    connection_id: 'studio',
+    id: 'parity-chat',
+    profile: 'default',
+    title: 'Parity chat'
+  })
+
+  const busy = (needsInput = false) =>
+    publishSessionState('rt-parity-chat', { ...createClientSessionState('parity-chat'), busy: true, needsInput })
+
+  const LIVE_STATES: [string, () => void][] = [
+    ['working', () => busy()],
+    ['needs-input', () => busy(true)],
+    [
+      'stalled',
+      () => {
+        busy()
+        setSessionStalled('parity-chat', true)
+      }
+    ],
+    [
+      'background',
+      () => {
+        publishSessionState('rt-parity-chat', { ...createClientSessionState('parity-chat'), busy: false })
+        $subagentsBySession.set({
+          'rt-parity-chat': [
+            {
+              filesRead: [],
+              filesWritten: [],
+              goal: 'test',
+              id: 'sub-parity',
+              parentId: null,
+              startedAt: 0,
+              status: 'running',
+              stream: [],
+              taskCount: 1,
+              taskIndex: 0,
+              updatedAt: 0
+            }
+          ]
+        })
+      }
+    ]
+  ]
+
+  it.each(LIVE_STATES)('show the same %s mark', (state, enter) => {
+    $sessions.set([chat])
+    $portalAgentProjects.set({
+      [agentKey(STUDIO_AGENT)]: { projects: [project], sessionProject: { 'parity-chat': 'proj-parity' } }
+    })
+    $portalProjectExpanded.set({ 'proj-parity': false })
+    act(enter)
+
+    const header = render(
+      <MemoryRouter>
+        <StableNavigateProvider>
+          <RootTooltipProvider>
+            <PortalAgentProjects
+              agent={STUDIO_AGENT}
+              allAgentSessionIds={['parity-chat']}
+              owner={{ connectionId: 'studio', profile: 'default' }}
+              projects={[project]}
+              renderChats={() => null}
+              searching={false}
+              sessionsByProject={new Map([['proj-parity', [chat]]])}
+            />
+          </RootTooltipProvider>
+        </StableNavigateProvider>
+      </MemoryRouter>
+    )
+
+    const rows = render(
+      <MemoryRouter>
+        <StableNavigateProvider>
+          <RootTooltipProvider>
+            <SimplifiedSessionList
+              activeSessionId={null}
+              ambiguousIds={new Set()}
+              onArchiveSession={noop}
+              onBranchSession={noop}
+              onDeleteSession={noop}
+              onResumeSession={noop}
+              onUpdate={noop}
+              pinnedIds={new Set()}
+              sessions={[chat]}
+            />
+          </RootTooltipProvider>
+        </StableNavigateProvider>
+      </MemoryRouter>
+    )
+
+    const folded = header.container.querySelector<HTMLElement>(`[data-slot="collapsed-live-status"][data-state="${state}"]`)
+    const row = rows.container.querySelector<HTMLElement>(`[data-slot="session-status"][data-state="${state}"]`)
+
+    expect(folded).not.toBeNull()
+    expect(row).not.toBeNull()
+    // One mark, one owner: the folded header paints exactly what the chat row inside it paints.
+    expect(folded!.innerHTML).toBe(row!.innerHTML)
   })
 })

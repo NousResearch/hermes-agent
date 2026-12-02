@@ -85,6 +85,13 @@ def _safe_call(mod, fn_name: str, default):
         return default
 
 
+def _fresh_count(db_path: Path) -> int | None:
+    cached = _status_counts.get(db_path)
+    if cached is not None and time.monotonic() - cached[0] < _STATUS_ACTIVE_SESSIONS_TTL:
+        return cached[1]
+    return None
+
+
 def _count_status_active_sessions() -> int:
     """Best-effort status garnish. Opens read-only (via the shared stale-schema heal) so
     /api/status never routinely writes to state.db while another Hermes process uses it."""
@@ -95,15 +102,20 @@ def _count_status_active_sessions() -> int:
     db_path = _session_db_path_for_profile(None)
     if not db_path.exists():
         return 0
-    cached = _status_counts.get(db_path)
-    if cached is not None and time.monotonic() - cached[0] < _STATUS_ACTIVE_SESSIONS_TTL:
-        return cached[1]
+    fresh = _fresh_count(db_path)
+    if fresh is not None:
+        return fresh
     # wait_for() in _status_active_sessions cancels the await, never this worker thread: without the
     # flight lock every poll behind a slow count starts another full count beside it (#160281).
     flight = _status_count_flights.setdefault(db_path, threading.Lock())
     if not flight.acquire(blocking=False):
-        return cached[1] if cached is not None else 0
+        stale = _status_counts.get(db_path)
+        return stale[1] if stale is not None else 0
     try:
+        # A count may have finished between the read above and taking the lock.
+        fresh = _fresh_count(db_path)
+        if fresh is not None:
+            return fresh
         store = _open_session_db_for_profile(None, read_only=True)
         try:
             sessions = store.sessions.list_sessions(SessionQuery(), SessionWindow(limit=50), compact_rows=True)

@@ -42,6 +42,36 @@ def test_repeated_polls_count_once_within_the_ttl(status_with_store):
     assert len(opens) == 1
 
 
+def test_a_poll_that_saw_no_count_reuses_one_that_finished_before_it_took_the_lock(
+        status_with_store, monkeypatch):
+    status, opens = status_with_store
+    read_cache, other_done = threading.Event(), threading.Event()
+    waiter = []
+
+    class PausingFlights(dict):
+        # Holds the first caller between its cache read and its lock attempt while another poll counts.
+        def setdefault(self, key, default=None):
+            if not waiter:
+                waiter.append(threading.get_ident())
+                read_cache.set()
+                other_done.wait(5)
+            return super().setdefault(key, default)
+
+    monkeypatch.setattr(status, "_status_count_flights", PausingFlights())
+    results = []
+    late = threading.Thread(target=lambda: results.append(status._count_status_active_sessions()))
+    late.start()
+    try:
+        assert read_cache.wait(5)
+        assert status._count_status_active_sessions() == 1
+    finally:
+        other_done.set()
+        late.join(5)
+
+    assert results == [1]
+    assert len(opens) == 1
+
+
 def test_a_poll_during_a_slow_count_does_not_start_another(status_with_store, monkeypatch):
     status, opens = status_with_store
     from hermes_cli import web_server_sessions

@@ -801,8 +801,9 @@ def auth_status_command(args) -> None:
     # be told the date while a re-login is still possible. Without this the first sign of expiry
     # is the refused refresh that takes the instance down (#135518).
     if status.get("grant_expiring"):
-        print(f"  grant expires: {status.get('grant_expires_at')} "
-              f"(device-code grant, approved {status.get('grant_obtained_at')}) — "
+        approved = status.get("grant_obtained_at")
+        origin = f"device-code grant, approved {approved}" if approved else "reported by Nous Portal"
+        print(f"  grant expires: {status.get('grant_expires_at')} ({origin}) — "
               f"re-login soon with `hermes auth add {provider} --type oauth`")
 
 

@@ -1203,6 +1203,34 @@ class TestDeviceCodeGrantLifetime:
         assert refreshed["obtained_at"] != granted["obtained_at"]
         assert not refresh_nous_oauth_from_state(legacy, force_refresh=True).get("grant_obtained_at")
 
+    def test_a_refresh_adopts_the_portal_horizon_over_the_fixed_estimate(self, monkeypatch):
+        """A Portal that reports ``refresh_token_expires_in`` (its horizon slides on rotation) is
+        the deadline: a 28-day-old approval is no longer "expiring" once a refresh reports 30 more
+        days, and a Portal that reports nothing keeps the last known horizon."""
+        from datetime import timedelta
+
+        from hermes_cli import auth
+        from hermes_cli.auth_nous import nous_grant_expiring, refresh_nous_oauth_from_state
+        from tests.fakes.providers.catalog_oauth import make_jwt
+
+        payload = {"access_token": make_jwt("fresh"), "refresh_token": "r2", "expires_in": 3600,
+                   "refresh_token_expires_in": 30 * 86400}
+        monkeypatch.setattr(auth, "_refresh_access_token", lambda **_kw: dict(payload))
+        approved = (datetime.now(UTC) - timedelta(days=28)).isoformat()
+        state = {"access_token": "expired", "refresh_token": "r1", "scope": "inference:invoke",
+                 "grant_obtained_at": approved}
+        assert nous_grant_expiring(state)
+
+        refreshed = refresh_nous_oauth_from_state(state, force_refresh=True)
+        horizon = datetime.fromisoformat(refreshed["refresh_expires_at"])
+        assert abs((horizon - datetime.now(UTC)) - timedelta(days=30)) < timedelta(minutes=1)
+        assert not nous_grant_expiring(refreshed)
+        assert refreshed["grant_obtained_at"] == approved
+
+        payload.pop("refresh_token_expires_in")
+        again = refresh_nous_oauth_from_state(refreshed, force_refresh=True)
+        assert again["refresh_expires_at"] == refreshed["refresh_expires_at"]
+
     def test_cli_status_command_prints_the_deadline(self, capsys, monkeypatch):
         """End-to-end through the command the issue names.
 

@@ -166,3 +166,48 @@ def test_a_landed_tool_call_rearms_the_tool_error_ladder_refresh(tmp_path, monke
     result, sent, _ = _run(tmp_path, monkeypatch, "RRRTTTRRRVRRRTTTRRA", toolsets=["terminal"])
     assert any(m.get("tool_call_id") == "good-call" for r in sent for m in r["messages"])
     assert result["final_response"] == "VISIBLE-ANSWER"
+
+
+_FIRST_HINT, _SECOND_HINT = "Do not keep thinking", "second reply in a row"
+_FINAL_HINT = "Earlier attempts produced internal reasoning"
+
+
+def _hints(requests):
+    """Which completion reminder each request's last message carries ("-" for none)."""
+    return [next((h for h in (_FIRST_HINT, _SECOND_HINT, _FINAL_HINT) if h in json.dumps(r["messages"][-1])), "-")
+            for r in requests]
+
+
+@pytest.fixture
+def reasoning_stops(monkeypatch):
+    """Reasoning-only replies that end with an ordinary ``stop``."""
+    monkeypatch.setitem(_REPLY, "R", (_REASONING, "stop"))
+
+
+@pytest.mark.parametrize("through_tool", [False, True], ids=["answer", "tool-then-answer"])
+def test_visible_length_progress_drops_the_queued_final_hint(tmp_path, monkeypatch, reasoning_stops, through_tool):
+    # A spent ladder, then visible text cut by length: the continuation must not carry the old
+    # final hint, and a later stall after a landed tool call gets a full ladder again.
+    notes = tmp_path / "notes.txt"
+    notes.write_text("review sample")
+    call = {"id": "read", "type": "function",
+            "function": {"name": "read_file", "arguments": json.dumps({"path": str(notes)})}}
+    monkeypatch.setitem(_REPLY, "T", ({"role": "assistant", "tool_calls": [call], "content": None}, "tool_calls"))
+    monkeypatch.setitem(_REPLY, "L", ({"role": "assistant", "content": "Visible first sentence."}, "length"))
+    script = "RRRLTRRRRA" if through_tool else "RRRLA"
+    result, sent, _ = _run(tmp_path, monkeypatch, script, toolsets=["file"])
+    if through_tool:
+        assert any("review sample" in str(m["content"])
+                   for r in sent for m in r["messages"] if m.get("tool_call_id") == "read")
+    assert _hints(sent)[4] == "-"
+    assert "Visible first sentence." in result["final_response"]
+    assert "VISIBLE-ANSWER" in result["final_response"]
+
+
+def test_whitespace_cut_by_length_does_not_rearm_the_reminders(tmp_path, monkeypatch, reasoning_stops):
+    from agent import empty_response_guard
+
+    monkeypatch.setattr(empty_response_guard, "empty_retry_budget", lambda *args: 1)
+    monkeypatch.setitem(_REPLY, "W", ({"role": "assistant", "content": "  \n "}, "length"))
+    _, _, statuses = _run(tmp_path, monkeypatch, "RRWRRRRR", max_iterations=10)
+    assert len([s for s in statuses if "completion (" in s]) == 2

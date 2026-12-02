@@ -326,7 +326,10 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
         # Thinking-only truncation: continuing with thinking ON re-burns the budget.
         agent._ephemeral_reasoning_off = True
     if _interim_content:
-        agent._thinking_prefill_retries = 0  # visible progress ends the thinking-only ladder
+        if getattr(agent, "_thinking_prefill_retries", 0) and agent._has_content_after_think_block(_interim_content):
+            agent._empty_content_retries = 0
+            agent._thinking_prefill_retries = 0
+            agent._empty_response_retry_hint = None
         interim_msg = agent._build_assistant_message(assistant_message, st.finish_reason)
         interim_msg["_length_continuation_fragment"] = True  # ceiling exit drops these
         append_message(messages, interim_msg)

@@ -120,3 +120,13 @@ def test_owner_approval_mode_refusal_names_a_pinned_key(home, monkeypatch, pins_
     expected = ("permission_denied", "approvals.mode") if pins_mode else ("storage_unavailable", None)
     assert (refused.value.reason, refused.value.field) == expected
     assert yaml.safe_load((home / "config.yaml").read_text()) == {"display": {"tui_theme": "dark"}}
+
+
+def test_owner_config_set_under_ignore_user_config_names_the_flag(home, monkeypatch):
+    monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+    before = (home / "config.yaml").read_text()
+    with pytest.raises(AuthorityRefusal) as refused:
+        _owner_write(home, "theme", "light")
+    assert (refused.value.reason, refused.value.field) == ("permission_denied", "config")
+    assert "--ignore-user-config" in refused.value.detail
+    assert (home / "config.yaml").read_text() == before

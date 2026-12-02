@@ -5,7 +5,8 @@ import os
 from unittest.mock import MagicMock, patch
 
 from tests.cron.test_scheduler import _run_owned_job
-from tests.gateway.fixtures.storage_handles import close_storage_handles
+from tests.fixtures.storage_seed import seed_messages
+from tests.gateway.fixtures.storage_handles import close_storage_handles as close_storage_handles
 from tools import schemas as tool_schemas
 
 
@@ -64,7 +65,6 @@ def test_tool_definitions_cache_is_cleared_after_dotenv_reload(tmp_path, monkeyp
     ):
         cleanup.callback(invalidate_check_fn_cache)
         cleanup.callback(tool_schemas._clear_tool_defs_cache)
-        cleanup.callback(close_storage_handles)
         cleanup.callback(reset_multiplex_context, set_multiplex_context(True))
         with _profile_runtime_scope(cron_home):
             stale_names = available_tools()
@@ -85,7 +85,13 @@ def test_tool_definitions_cache_is_cleared_after_dotenv_reload(tmp_path, monkeyp
                 disabled_toolsets=kwargs["disabled_toolsets"],
                 quiet_mode=kwargs["quiet_mode"],
             )
-            agent.run_conversation.return_value = {"final_response": "ok"}
+
+            def finish_conversation(*_args, **_kwargs):
+                reply = {"role": "assistant", "content": "ok"}
+                seed_messages(kwargs["persistence"], kwargs["session_id"], reply)
+                return {"final_response": reply["content"], "completed": True, "messages": [reply]}
+
+            agent.run_conversation.side_effect = finish_conversation
             created_agents.append(agent)
             return agent
 

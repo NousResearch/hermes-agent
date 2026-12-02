@@ -355,7 +355,12 @@ function AgentManagementHeader({ gateway, onOpenChat, owner, profile }: AgentMan
       description={isDefault && <span className="agent-management-role">{generalPage.defaultAgent}</span>}
       eyebrow={profile?.path && <PathText className="agent-management-path" path={profile.path} />}
       leading={
-        <AgentOrb className="agent-management-avatar" profile={owner.profile} size={56} />
+        <AgentOrb
+          className="agent-management-avatar"
+          connectionId={owner.connectionId}
+          profile={owner.profile}
+          size={56}
+        />
       }
       title={profile ? settingsScopeLabel(profile) : owner.profile}
     />

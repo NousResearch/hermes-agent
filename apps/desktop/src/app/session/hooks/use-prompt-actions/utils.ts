@@ -770,6 +770,12 @@ export function isVisibleUserMessage(message: ChatMessage): boolean {
  */
 export function isFailedUserTurn(messages: readonly ChatMessage[], index: number): boolean {
   const next = messages[index + 1]
+  // A free-plan refusal comes AFTER admission. The receipt (live) or SQLite
+  // row id (hydrated) proves this particular prompt exists, even when an
+  // earlier turn has identical text. Rewind that row, don't append a duplicate.
+  if (next?.errorSurface?.code === 'free_plan_limit' && messages[index].rowId !== undefined) {
+    return false
+  }
 
   return next?.role === 'assistant' && Boolean(next.error)
 }

@@ -50,6 +50,15 @@ const DOT_VARIANTS: Record<SessionDotState, DotVariant> = {
     role: 'status',
     title: r => r.sessionRunning
   },
+  // Violet pulse (HADESK-249) — the parent turn is parked waiting on active
+  // background subagents. Distinct from brand-accent `working`, emerald `unread`,
+  // amber `needs-input`, and quiet hollow-grey `background` shell jobs.
+  delegating: {
+    ariaLabel: r => r.backgroundRunning,
+    className: `${DOT_BASE} bg-violet-500 animate-pulse`,
+    role: 'status',
+    title: r => r.backgroundRunning
+  },
   // Hollow muted — a terminal(background=true) process outlived the turn. An
   // outline reads as "still open" without claiming the model is working; a
   // filled grey dot read as finished, the opposite of what this means.
@@ -59,7 +68,6 @@ const DOT_VARIANTS: Record<SessionDotState, DotVariant> = {
     role: 'status',
     title: r => r.backgroundRunning
   },
-  // Emerald — the turn finished while the user was looking elsewhere. The
   // color is theme-derived (`--ui-success`, a success green rotated toward the
   // accent) so eight finished dots can't sit in the sidebar fighting a palette
   // they don't belong to. Under a green accent it stays emerald.

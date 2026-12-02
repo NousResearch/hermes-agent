@@ -51,6 +51,7 @@ interface PortalAgentGroupsProps {
   agents: ReturnType<typeof useSimplifiedAgents>
   allSessions: SessionInfo[]
   expanded: Record<string, boolean>
+  filtering?: boolean
   pinnedKeys?: ReadonlySet<string>
   onToggle: (id: string, open: boolean) => void
   renderSessions: (sessions: SessionInfo[], agent: SimplifiedAgent) => ReactNode
@@ -348,6 +349,10 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   // The page flags and counts are keyed by profile alone and come from the machine the list was read
   // from: they say nothing about a same-named profile on another machine.
   const chatCountOf = (agent: SimplifiedAgent) => {
+    if (props.filtering) {
+      return { more: false, value: chatsOf(agent).length }
+    }
+
     const profile = agent.targetProfile || agent.profile
     const listed = agent.connectionId === owner
 
@@ -388,8 +393,13 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
 
   for (const agent of agents) {
     const group = groups.get(agent.connectionId) ?? []
+    const keep = query
+      ? agentMatches(props.agents, agent, query)
+      : props.filtering
+        ? !isHidden(agent) && chatsOf(agent).length > 0
+        : !isHidden(agent)
 
-    if (query ? agentMatches(props.agents, agent, query) : !isHidden(agent)) {
+    if (keep) {
       group.push(agent)
     }
 
@@ -431,12 +441,12 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
     <>
       <FadeScroll className="portal-section-scroll" maxHeight="none" ref={props.scrollRef}>
         {[...groups].map(([connectionId, group]) => {
-          if (query && !group.length) {
+          if ((query || props.filtering) && !group.length) {
             return null
           }
 
           const gatewayId = JSON.stringify(['gateway', connectionId])
-          const open = Boolean(query) || (props.expanded[gatewayId] ?? true)
+          const open = Boolean(query) || Boolean(props.filtering) || (props.expanded[gatewayId] ?? true)
           const machine = props.newAgent.find(machine => machine.connectionId === connectionId)!
           const machineKey = machineOrderKey(connectionId)
           const machineIndex = machineKeys.indexOf(machineKey)
@@ -520,21 +530,24 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                       <AgentCard
                         agent={agent}
                         chats={chatCountOf(agent)}
-                        forcedOpen={Boolean(query)}
+                        forcedOpen={Boolean(query) || Boolean(props.filtering)}
                         hidden={isHidden(agent)}
                         key={agent.id}
                         listed={
                           (query
                             ? chatsOf(agent)
                             : chatsOf(agent).filter(row => !props.pinnedKeys?.has(sessionRowKey(row)))
-                          ).length > 0 || agentPortalProjectsFor(allProjects, agentOwner(agent)).projects.length > 0
+                          ).length > 0 ||
+                          (!props.filtering && agentPortalProjectsFor(allProjects, agentOwner(agent)).projects.length > 0)
                         }
                         onOpenAgent={props.onOpenAgent}
                         onToggle={props.onToggle}
-                        open={Boolean(query) || (props.expanded[agentKey(agent)] ?? true)}
+                        open={Boolean(query) || Boolean(props.filtering) || (props.expanded[agentKey(agent)] ?? true)}
                         order={agentOrderFor(agentDragState, machineKey, group, agent)}
                         pending={props.pending}
-                        projectCount={agentPortalProjectsFor(allProjects, agentOwner(agent)).projects.length}
+                        projectCount={
+                          props.filtering ? 0 : agentPortalProjectsFor(allProjects, agentOwner(agent)).projects.length
+                        }
                         selected={agentKey(agent) === activeAgentKey}
                       >
                         {/* Each row reads its agent's screen once: only for the machine the list was read from. */}

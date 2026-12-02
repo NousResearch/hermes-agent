@@ -152,6 +152,25 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
         error = f'{error_type_name(exc)}: {exc}'
         return False, f'# Cron Job: {job["id"]} (FAILED)\n\n{error}\n', '', error
 
+def _retire_deleted_job(state, params, journal):
+    """Retire the admission of a job deleted before its receipt was recovered, publishing nothing.
+
+    The live tail refuses a deleted job's output and delivery through its fire-claim fence, and
+    lets them through only for a run that removed its own record (``self_removal_delivery_allowed``,
+    a marker local to that run). Recovery fences on no claim and is never that run, so a missing
+    record means the operator deleted the job: saving would re-create the output directory
+    ``remove_job`` deleted and delivering would announce a job that no longer exists."""
+    from cron.executions import recover_receipted_execution
+    from cron.jobs import get_job
+    if state['status'] not in {'missing', 'terminal'} or get_job(params['job_id']) is not None:
+        return False
+    if state['status'] == 'terminal':
+        recover_receipted_execution(params['request_id'], params['job_id'], success=False,
+                                    error='Cron job removed before its result was recovered')
+    journal.unlink(missing_ok=True)
+    return True
+
+
 def reconcile_pending(*, allow_connect=True):
     """Observe prepared fires; never submit missing or interrupted work.
 
@@ -201,13 +220,12 @@ def reconcile_pending(*, allow_connect=True):
                     state = asyncio.run_coroutine_threadsafe(observe(), owner[1]).result(timeout=20)
                 else:
                     state = asyncio.run(observe())
+            if _retire_deleted_job(state, params, journal):
+                continue
             if state['status'] == 'missing':
                 # The owner holds no admission for this fire: a definite non-admission, booked as
                 # the same failed run the in-submit refusal books. Only ``unknown`` pauses.
                 current = get_job(params['job_id'])
-                if current is None:
-                    journal.unlink(missing_ok=True)
-                    continue
                 error = 'Cron admission missing: the owner never admitted this fire'
                 state = {'status': 'terminal', 'job': current,
                          'result': [False, f'# Cron Job: {params["job_id"]} (FAILED)\n\n{error}\n', '', error]}

@@ -496,6 +496,8 @@ function InstallView({ request, installing, onInstallingChange }: InstallViewPro
   const probeRef = request.catalogName ? request.sha : pin || undefined
 
   const startProbe = useCallback(() => {
+    setInstallFailure(null)
+
     if (!pinInvalid) {
       start(request.repo, probeRef)
     }

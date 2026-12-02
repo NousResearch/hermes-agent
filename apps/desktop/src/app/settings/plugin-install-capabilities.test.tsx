@@ -352,6 +352,30 @@ it('does not re-tick a user choice when an older inspection arrives after the ne
   })
 })
 
+it('replaces an earlier install failure with the new pins inspection failure', async () => {
+  const pin = 'c'.repeat(40)
+  requestGateway.mockImplementation(async (_method, params) =>
+    params?.action === 'inspect'
+      ? params.ref
+        ? { ok: false, error: 'Git fetch failed: unknown revision' }
+        : { ok: true, agent: true, desktop: false, sha: SHA, capabilities }
+      : params?.action === 'install'
+        ? { ok: false, error: 'Install failed: already exists' }
+        : { plugins: [] }
+  )
+  open(false)
+  await screen.findByRole('checkbox', { name: /conversation.cards/ })
+  fireEvent.click(screen.getByRole('button', { name: /^Install$/ }))
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('already exists'))
+  fireEvent.change(screen.getByRole('textbox', { name: /pin/i }), { target: { value: pin } })
+  await waitFor(() => {
+    expect(screen.getByRole('alert').textContent).toContain(pin)
+    expect(screen.getByRole('alert').textContent).toContain('unknown revision')
+  })
+  expect(screen.getByRole('alert').textContent).not.toContain('already exists')
+  expect(installs()).toHaveLength(1)
+})
+
 it('starts a new dialog with defaults rather than the previous dialogs unticks', async () => {
   open()
   fireEvent.click(await screen.findByRole('checkbox', { name: /conversation.cards/ }))

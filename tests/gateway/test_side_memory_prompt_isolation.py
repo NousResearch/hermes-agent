@@ -14,7 +14,7 @@ def test_side_agent_inherits_memory_prompt_isolation(tmp_path, monkeypatch, isol
                            'base_url': 'http://127.0.0.1:9/v1', 'ignore_rules': isolated,
                            'toolsets': ['memory', 'file']}, {})
     runner = SimpleNamespace(_peek_session_state=lambda route: None)
-    authority = SimpleNamespace(profile_id=str(tmp_path), runner=runner, db=None)
+    authority = SimpleNamespace(profile_id=str(tmp_path), runner=runner, persistence=None)
     live = SimpleNamespace(route='side-fixture')
     monkeypatch.setattr(session_tui_side, '_resolve_runtime', lambda *a: ('fixture', {}))
     monkeypatch.setattr('gateway.session_worker_construct.session_routing', lambda *a: {})

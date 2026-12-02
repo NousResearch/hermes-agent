@@ -35,8 +35,8 @@ def test_memory_prompt_gate_preserves_store_and_cache(monkeypatch, tmp_path, iso
     (memories / "MEMORY.md").write_text("memory-gate-sentinel\n", encoding="utf-8")
     (memories / "USER.md").write_text("user-gate-sentinel\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr("model_tools.get_tool_definitions", lambda **kw: [])
-    monkeypatch.setattr("model_tools.check_toolset_requirements", dict)
+    monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda **kw: [])
+    monkeypatch.setattr("tools.schemas.check_toolset_requirements", dict)
     monkeypatch.setattr("agent.process_bootstrap.OpenAI", _FakeOpenAI)
     agent = AIAgent(api_key="test-key", base_url="http://test", provider="openrouter",
                     api_mode="chat_completions", max_iterations=1, quiet_mode=True,

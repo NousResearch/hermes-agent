@@ -62,10 +62,29 @@ run it again and let every mutation verify its current state before continuing.
 The final tag is the custody receipt. Never rebuild or replace accepted bytes to
 repair a pointer.
 
-Promotion replaces the stable downloads page at `releases/stable/index.html` on
-the R2 public origin. Canary tag builds own `releases/canary/index.html`, and
-commit builds own `releases/commit/<sha>/index.html`. Pages list only staged,
-receipt-backed objects; an older run cannot regress a protected channel.
+Promotion replaces the stable downloads page at `releases/stable/index.html` and
+the unversioned stable macOS Apple Silicon installer at
+`releases/darwin/stable/HermesBundled-mac-arm64.dmg` (server-side R2 `CopyObject`
+from the accepted attempt archive, served with `Cache-Control: no-store` and
+`Content-Disposition: attachment; filename="HermesBundled-mac-arm64.dmg"`) on
+the R2 public origin, alongside `releases/darwin/stable/stable-mac.yml` and
+`releases/win32/stable/stable.appinstaller`. Canary tag builds own
+`releases/canary/index.html`, and a commit build owns only its claim archive's
+page, `releases/tag/commit.<stamp>-v<version>/index.html`. Pages list only
+staged, receipt-backed objects; an older run cannot regress a protected channel.
+Only the publication controller promotes stable. The standalone
+`python -m scripts.bundles.release_artifacts promote` refuses a stable candidate
+because it skips the published-release check, and
+`python -m scripts.releases.channel_releases` refuses the `stable` role because
+it skips the check of the candidate digest against the final release receipt.
+Both would also run outside the serialized `stable-release` group. Repair a partial stable publication by
+running Stable Release Publication again. A rerun repeats only an unfinished
+advance (a head, candidate pointer or Docker alias still behind); it never
+re-promotes a release that finished, so it never backfills the unversioned DMG
+or the downloads page. The DMG changes only with a full-desktop promotion. The
+page also changes when `complete` renders a full-desktop release, which can put
+it ahead of an older advance still pending; that promotion then leaves the
+newer page as it is.
 
 ## Run, publish, or abandon a stable release
 
@@ -134,6 +153,7 @@ lists every lane.
 | `windows-store` | on | the unsigned Microsoft Store bundle, submitted to Partner Center (needs no Azure signing) |
 | `macos-arm64` | on | macOS Apple Silicon DMG and ZIP |
 | `termux` | off | Termux (Android aarch64) APT package |
+| `linux` | off | diagnostic Linux x64 + arm64 AppImage builds, install/chat smoke, and updater feeds (non-gating; on for canaries, opt-in on stable) |
 | `ci`, `nix`, `docker-tests`, `pm-bundle`, `windows-live`, `install-e2e`, `bootstrap-version` | on | the standalone suites |
 | `termux-checks` | on | Termux verification; runs only with `termux` |
 | `smoke` | on | native install and chat smoke of each built desktop package |
@@ -171,10 +191,14 @@ What a release publishes follows what it built:
   manifest with exactly the targets it built, and submits the Store bundle when
   `windows-store` is on. A Store-only release has no package rows, only the Store
   bundle file, and moves no channel. The protected R2 stable head, the App Installer and macOS
-  feeds, the APT channel, downloads page,
+  feeds, the unversioned stable macOS DMG (`releases/darwin/stable/HermesBundled-mac-arm64.dmg`),
+  the APT channel, downloads page (`releases/stable/index.html`),
   `releases/stable/release-candidates.json` and the signed-package baseline stay
-  on the previous full release. Source checkouts on the official repository
-  follow `releases/stable/release-candidates.json`, so they stay too.
+  on the previous full release. Source checkouts of the official repository on
+  `stable`, their default channel, do not stay: that channel is GitHub's latest
+  published `vX.Y.Z` release (`_resolve_stable` in
+  `hermes_cli/source_releases.py`) and reads no R2 pointer, so every published
+  release moves them, whatever its lanes.
 - **Finished.** A release that advances the desktop channel is finished when
   the protected R2 head names it. One that only moves Docker is finished when
   the `stable` alias carries the digest its final tag binds. One that moves no
@@ -228,6 +252,88 @@ fails, the claim is burned and the sequencer may resolve later claims. A lost
 retry request, or a crash between publication mutations, is recovered by the
 next failure event or by dispatching `Stable Release Publication` by hand.
 
+Every source install/update E2E leg also retries itself once inside its own job
+(`tests/install/e2e-assets/leg_retry.py`): a failed leg reruns all of its phases
+from a clean workroot, and a leg that passes on that retry is flagged `FLAKY` in
+its log and step summary. A known failure (`tests/install/KNOWN_FAILURES.md`) is
+never retried.
+
+### Waive a flaky test
+
+A red test job blocks `publish` even after every build passed, and nothing after
+`All release acceptance checks pass` runs on a red attempt (staging, the Store
+submission, the final gate). When a maintainer has read the log and judges a
+test red a flake, they can record a waiver once the run has finished. First
+list the exact names of the jobs that failed in the run's latest attempt
+(a waiver must quote them byte for byte; GitHub writes `->` in matrix names):
+
+```bash
+gh run view <run-id> --repo NousResearch/hermes-agent --json jobs \
+  --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name'
+```
+
+Then waive each failed test leg by that name:
+
+```bash
+python scripts/release.py waive --version 0.23.6 --remote origin \
+  --job 'Install and update E2E / windows: installer-script -> hermes-update (v0.23.5 -> HEAD) / e2e' \
+  --reason 'runner disk blip during npm ci; passed on rc.2'
+```
+
+`waive` refuses unless the version's outstanding attempt has a finished, red run,
+and unless every `--job` is the exact name of a job that failed in that run's
+latest attempt and is an executed test leg of a test caller: `Full CI pipeline`,
+`nix`, `pm-bundle`, `termux-checks`, `windows-live`, `Install and update E2E`,
+`Bootstrap installer release identity`, `Windows signed-package acceptance` or
+`macOS arm64 signed-package acceptance`. Which jobs under a caller are legs comes
+from the workflow graph of the checkout (`scripts/releases/workflow_jobs.py`), not
+from their names: a leg is a real job (not a `uses:` call) that no job in its own
+workflow file lists in `needs`, except aggregators, the jobs whose `if:` holds
+`always()`. A job anything else waits on (`Install and update E2E / Pick release
+tags`, `/ Expand combinations`, `Full CI pipeline / Python tests /
+e2e-upgrade-plan`, `termux-checks / Detect R2 credentials`) is never waivable, and
+a red one keeps its caller blocking: a matrix that never expanded tested nothing.
+A job name the graph cannot place on exactly one workflow job blocks too. An
+aggregator (`Install and update E2E / Source matrix gate`, `/ Result chart`,
+`Full CI pipeline / All required checks pass (v2)`) is never named, and its
+red is excused only while every other red under the caller is a waived leg, at
+least one waived leg is red, and, for `Install and update E2E`, Linux, macOS
+and Windows each still have a source leg that passed (the source gate's
+executed-coverage rule: waiving the only leg an OS ran leaves that OS untested,
+so it stays blocked). `waive` also refuses until the waiver names every failed
+leg of each caller it touches. Builds, signing, candidate staging, Docker (its
+tests run inside the build caller that `publish-docker` needs) and the desktop
+smokes (inside the candidate builds that staging needs) are never waivable, nor
+are the summary gates. It then writes the annotated tag
+`waived-rc.<N>-vX.Y.Z-<k>` on the attempt's commit, a permanent public record
+naming the run, its attempt, the jobs, the reason and the GitHub login that
+waived them, and runs `gh run rerun <run> --failed`.
+
+In that rerun, the acceptance and final gates read the attempt's waivers for
+their own run ID and list the run's jobs. A red test caller reads as passed
+only on that positive evidence: a failed job is listed under it and every one
+is a waived leg (or its gate, red because of them), whether the waived leg's
+rerun fails again or passes. A red caller with no failed job listed under it,
+a job with an unknown conclusion, or a listing the API cannot serve blocks.
+Every other job is judged as before, and a run with no red test job reads no
+waiver at all. The rest of the graph (staging, publication, the final gate)
+runs, and `publish` proceeds as usual. A waived leg that fails its rerun still
+leaves the workflow run's conclusion `failure`; the sequencer then reads that
+run's latest-attempt jobs and treats it as green only when `Stable release is
+green` passed, the listing shows at least one red, and every red belongs to a
+test caller the same rule clears (any other red, a summary gate included,
+keeps it red). A rerun after attempt 3 is attempt 4, which the sequencer
+accepts the same way. `publish` opens the release notes with one line per
+waived job: `Published with waived test: <job> (<reason>, waived by @<login>)`.
+A waiver cannot help a build, staging or Docker red, and a code fix still needs
+a new attempt, because a rerun executes the claim's code.
+
+Two limits of the record itself. `waivedBy` is the `gh` login of whoever ran
+`waive`, as that machine recorded it; the gate trusts the tag, so it is not
+independent proof of who authorized the waiver. And anyone with tag push access
+can push a `waived-rc.*` tag: do not rely on waivers for release approval until
+the tag ruleset below covers `refs/tags/waived-rc.*`.
+
 A newly pushed claim with no observed workflow run remains unresolved for one
 hour. This grace window covers the non-atomic draft and dispatch steps. After the
 hour, a still-unstarted claim is derived as burned. No claim is burned during the
@@ -255,6 +361,15 @@ different pool key.
 Immutable uploads accept an existing object only when its bytes match. If an
 archive object, final-tag digest, versioned Docker tag, or read-back differs, stop
 recovery rather than replacing the accepted candidate.
+
+Candidate assembly downloads only metadata, never the multi-GB bundles. So the
+Windows bundle job inspects the signed per-arch `.msixbundle` files it just
+built and stages what each one embeds (its `uap13:AutoUpdate` App Installer
+descriptor) as `windows-autoupdate.json` in the `windows-universal` receipt,
+keyed by each bundle's SHA256. Assembly records `windowsAutoUpdate` only when
+those digests are the receipt's own and both architectures point at this
+release's channel feed and bundle URL; a commit claim, which feeds no channel,
+records none.
 
 The candidate manifest binds the admitted claim epoch. Admission recomputes the
 stable Windows quad from that epoch and rejects a merely well-formed but incorrect
@@ -307,9 +422,16 @@ retain no downloadable job artifacts.
 
 The desktop workflow takes a `jobs` input with the groups `darwin-arm64`,
 `win32-arm64`, `win32-x64`, `win32-bundle`, `linux-x64`, `linux-arm64`, and
-`termux`. Stable calls it once per group, except the linux groups, which wait
-for a real Linux build, and the `termux` and any other group whose lane the
-claim leaves out, which it does not call. The Mac arch and the Windows bundle
+`termux`. Stable calls it once per group whose lane the claim selects (leaving
+out `termux`, `linux`, and any other disabled lane). The `linux` lane runs
+`candidates-linux-x64` and `candidates-linux-arm64` strictly outside
+`candidate-manifest` and `acceptance`: on canaries `publish-linux-updater`
+publishes `releases/linux/canary/canary-linux{,-arm64}.yml` one-way after
+`publish-canary` when both arches stage and pass smoke; on opt-in `--with linux`
+stable claims `stage-linux-evidence` records `releases/tag/<archive>/linux-evidence.json`
+under the same condition, and `scripts/releases/sequencer.py` reconciles
+`releases/linux/stable/` from it only after publication succeeds (a release with
+no evidence receipt leaves the stable feeds unchanged). The Mac arch and the Windows bundle
 stage a receipt, and each install arm starts from its own receipt as soon as
 its own bytes are staged. `acceptance` is the one join that blocks publication.
 
@@ -327,32 +449,65 @@ instead of waiting for the slower arch's smoke, and the bundle call (so
 ## Tag namespaces and receipts
 
 Before relying on attempt refs as locks, apply a repository ruleset for
-`refs/tags/v*`, `refs/tags/rc.*`, and `refs/tags/abandoned-rc.*` that restricts
+`refs/tags/v*`, `refs/tags/rc.*`, `refs/tags/abandoned-rc.*` and
+`refs/tags/waived-rc.*` that restricts
 creation to organization administrators and the release integration and blocks
 update and deletion. The ruleset is not applied yet; until an admin applies it,
 these locks are honor-system — anyone with push access can delete a marker ref
 or move a receipt tag. Attempt refs, marker refs, and final tags are immutable.
-Channel and commit builds write annotated post-build receipts such as
-`v0.0.7+channel.<YYYYMMDDTHHMMSSZ>.<run-id>` and
-`v0.0.0+commit.<YYYYMMDDTHHMMSSZ>.<run-id>` only after publication succeeds.
-Receipt tags do not create GitHub releases and do not trigger workflows.
+Channel builds write annotated post-build receipts such as
+`v0.0.7+channel.<YYYYMMDDTHHMMSSZ>.<run-id>` only after publication succeeds.
+Receipt tags do not create GitHub releases and do not trigger workflows. A
+commit build writes no receipt: its claim tag, made before the build, is its
+identity (see below).
 
-Canary source identity is only
-`v<stable>+canary.<YYYYMMDDTHHMMSSZ>`. Build metadata intentionally makes it
-SemVer-equal to its stable core; the protected channel record and embedded UTC
-timestamp decide progression. Desktop clients treat that validated channel
-sequence as the update authority rather than asking SemVer to order build
-metadata. `Canary Release` runs once a day at 06:41 UTC from the default
-branch, and a manual dispatch starts one at any time. Runs queue with
+A canary tag is `canary.<YYYYMMDDTHHMMSSZ>-v<stable>`, the same claim shape as
+a stable `rc.N-v<stable>`, so nothing that lists `v*` release tags mistakes it for
+a release. The tag is the canary's identity everywhere: its GitHub prerelease,
+its archive (`releases/tag/<tag>/`), the tag stamped into its builds and its
+Docker image tag. The version it publishes is `<stable>+canary.<stamp>`. Build
+metadata intentionally makes it SemVer-equal to its stable core; the protected
+channel record and embedded UTC timestamp decide progression. Desktop clients
+treat that validated channel sequence as the update authority rather than
+asking SemVer to order build metadata.
+
+A canary runs the Stable Release pipeline itself. Its tag message is its claim:
+the lanes it runs (`release.py --canary` takes `--only`, `--with` and
+`--without`, starting from every lane except the signed-package upgrade arms,
+which a canary can never run) and whether a red suite holds its publication
+(`--require-green`, the default, or `--no-require-green`). `Canary Release`
+runs once a day at 06:41 UTC from the default branch with `--no-require-green`.
+Publication still waits for the selected suites to finish. The candidate must
+build and pass its smoke tests, but unrelated suite failures do not block it.
+A manual dispatch starts one at any time and requires every selected suite to
+pass unless its `require_green` input is off. Runs queue with
 `cancel-in-progress: false`. If `main` has no new commits, the run resumes an
-unpublished canary or does nothing. Historical `-canary.` identities are
-unsupported.
+unpublished canary or does nothing. The retired `v<stable>+canary.<stamp>` and
+`-canary.` identities are no longer produced; old ones age out through
+`--prune-canaries`.
 If a process stops after pushing the canary tag, rerunning the command verifies
 the exact remote tag object, repairs the missing draft, and redispatches until the
 protected canary head receipts that tag.
 The protected publication controller verifies that exact annotated tag object
 before it flips the GitHub prerelease from draft to public, reads both states back,
 and only then advances the R2 head.
+Only Stable Release's `publish-canary` job publishes a canary. A direct dispatch of
+`desktop-bundled-release.yml` refuses a release tag, and the controller refuses
+any other workflow as a canary publisher. The canary Docker aliases (`:canary`,
+`:canary-desktop`) move only after `publish-canary` succeeds, so they follow the
+claim's green policy and lanes like every other canary channel. The canary's
+Termux packages go to `hermes-canary` under a pool prefix named by its tag, just
+as a stable attempt's go to `hermes-stable` under its attempt ref.
+
+Pull requests and pushes to `main` run no E2E suite. Each daily `Canary Release`
+dispatches `Stable Release` with the canary claim tag, running full CI with
+`release: true`, install/update E2E, and Windows live E2E directly inside the
+canary pipeline so an E2E regression shows up within a day of landing rather than
+at the next stable claim. Scheduled runs pass `--no-require-green` so a red suite
+reports without blocking canary publication once the candidate builds and smokes
+pass, and `stable-release.yml`'s `track-canary-red` job keeps one
+`install-e2e-red` issue open while the latest canary run is red (`install-e2e-red.yml`
+remains available for manual dry-run preview/replay).
 
 ## Canary and one-off desktop identities
 
@@ -362,6 +517,8 @@ canary feed updates that application only. One-off builds use
 `release.py --build-commit REV --remote REMOTE` (add `--publish` to dispatch).
 Their application identity and CLI command (`hermes-<7-character-sha>`) include
 the pinned commit. Two different commit builds do not replace each other.
+A commit build runs the Stable Release pipeline itself (see
+[Commit builds](#commit-builds)).
 
 Branding is selected from those build inputs, not from runtime settings:
 canary uses yellow/dark-yellow icons; one-off builds use red icons bearing
@@ -370,22 +527,70 @@ the short SHA. All desktop icon formats derive from the same artwork.
 One-off stamps use `source: commit-build`. No app update feed or App Installer
 subscription is published for them, and both the GUI and bundled CLI refuse
 update requests. They direct the recipient to ask the developer for a new
-build. Source checkouts are separate: `main` is their only valid channel.
+build. Source checkouts are separate: an official-repository checkout follows
+`stable` and a fork or mirror follows `main`, until
+`hermes update --set-channel` picks another channel.
 
-`--build-commit` prints its deterministic downloads-page URL before dispatch,
-including in dry runs:
-`https://hermes-assets.nousresearch.com/releases/commit/<full-sha>/index.html`.
-`CLOUDFLARE_R2_PUBLIC_URL` overrides the public origin. After admission, the
-commit summary runs even when a build or assembly job fails; it lists only
-receipt-backed existing downloads and marks missing binaries as not built.
-Missing binaries link to the workflow run under **View build run**, not to
-nonexistent downloads. Disabled platforms have no download or failure link.
-Page publication still requires working R2 access. The commit links to its source
-on GitHub; tag and channel pages link to the corresponding GitHub release tag.
-Commit pages also list explicit non-secret `--bundle-env` defaults and
-`--bundle-unset` clears passed to the desktop bundles, not the CI environment.
-Values are shown as JSON strings (including `""` for an empty value); clears are
-labeled **Unset**. The section is omitted when no overrides were supplied.
+### Commit builds
+
+`release.py --build-commit REV --remote REMOTE` claims an exact pushed commit
+with an annotated tag `commit.<YYYYMMDDTHHMMSSZ>-v<version>` (the pyproject
+version at REV) and dispatches `stable-release.yml` on it from the default
+branch, using the same claim/admission pipeline as stable and canary releases.
+Without `--publish` it prints the claim, its lanes and the dispatch command and
+creates nothing. The claim message records the lanes, the green policy and the
+bundle defaults; admission reads only the claim, and `stable verify` refuses
+any candidate leg whose bundle environment differs from it. Stable Release runs
+only from `main`, so a repository whose default branch is another one gets no
+claim: `--build-commit` dispatches the tagless `desktop-bundled-release.yml`
+commit build on that branch instead (its page is
+`releases/commit/<sha>/index.html`), and refuses `--only`, `--with` and
+`--without` there.
+
+Because a commit build runs arbitrary pushed commits rather than reviewed
+release commits, it enforces four trust-boundary rules:
+
+- **Bundles + smoke only:** it starts from `windows`, `macos-arm64` and `smoke`;
+  `--with termux` adds the Termux `.deb` build, and `--only` / `--without`
+  narrow that set. Shared-cache workflows and release-only lanes (`ci`,
+  `docker`, `docker-tests`, `nix`, `pm-bundle`, `install-e2e`, `termux-checks`,
+  `windows-live`, `upgrade`, `windows-store`, `linux`, `bootstrap-version`) are
+  refused.
+- **Read-only caches and no APT signing key:** every native build leg
+  (Windows, macOS and Termux) routes to its `cache-mode: read` branch and skips
+  every cache-save step. The commit Termux leg has no access to
+  `TERMUX_APT_GPG_KEY` or `TERMUX_APT_GPG_PASSPHRASE` and stages only the
+  downloadable `.deb` (never an APT repository).
+- **Identity & pre-PR compatibility:** its packages are versioned like a
+  canary's (`X.Y.Z+commit.<stamp>`, the stamped Windows quad, Debian
+  `X.Y.Z~commit.<stamp>-1`) while keeping the `Commit<sha7>` application
+  identity and `source: commit-build`, so every updater refuses them. A commit
+  whose tree doesn't declare a claim build in
+  `scripts/releases/commit_claim_build.txt` (every commit predating commit-claim
+  packaging) still builds cleanly through the tagless `--commit` path while the
+  default-branch controller records, smokes and stages it under the claim
+  archive; a declared contract the controller doesn't know is refused.
+- **Publication:** none. Its only publication job, `publish-commit`, renders
+  the accepted candidate's full downloadable assets (`.msixbundle`, per-arch
+  `.msix`, macOS `.dmg` and `.zip`, and Termux `.deb`) at
+  `releases/tag/commit.<stamp>-v<version>/index.html` and in the run summary
+  (waiting for every selected check with `--require-green`, the default, or
+  only for the built candidate with `--no-require-green`). Channel and feed
+  writers, APT staging, Docker push and Store submission all refuse commit
+  claims.
+
+The page links its source commit and lists the explicit non-secret
+`--bundle-env` defaults and `--bundle-unset` clears baked into the desktop
+bundles (not the CI environment), as JSON strings with clears labeled
+**Unset**; the section is omitted when there were none. `--build-commit`
+prints the page URL before dispatch, including in dry runs;
+`CLOUDFLARE_R2_PUBLIC_URL` overrides the public origin. Each commit build runs
+in its own concurrency group, so it never queues behind a release, and both the
+stable publication reconciler and sandbox image workflow ignore it.
+
+Commit builds keep 90 days: the daily canary workflow's prune deletes claim
+archives and claim tags older than that (and lets legacy
+`releases/commit/<sha>/` pages from tagless builds age out on the same window).
 
 Tagged builds also publish a per-tag diagnostic page at
 `releases/tag/<tag>/index.html` after build or feed failures, including when no
@@ -513,8 +718,9 @@ See [the bundled update contract](https://github.com/NousResearch/hermes-agent/b
   All applicable source CI jobs still run, regardless of changed paths.
 - OSV vulnerability findings retain their existing advisory policy. Required
   scanner execution failures are failures, not advisory findings.
-- Disabled Linux desktop packaging is not claimed as shipped. Native Linux
-  PM bundles, Docker, Nix and install/update checks remain required.
+- Linux desktop AppImages (canary and opt-in `--with linux` stable builds)
+  remain diagnostic and non-gating until promoted out of `DIAGNOSTIC_LANES`.
+  Native Linux PM bundles, Docker, Nix and install/update checks remain required.
 - Housekeeping, autofix, comment and skills-index/deploy workflows are not
   release acceptance suites.
 

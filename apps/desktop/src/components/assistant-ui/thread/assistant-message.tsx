@@ -88,8 +88,9 @@ import { DESKTOP_BUTTON_ACTIONS, recordAction } from '@/store/desktop-metrics'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
 import { notifyError } from '@/store/notifications'
 import { startManualProviderOAuth } from '@/store/onboarding'
+import { useReplyAwaitingContinuation } from '@/store/paused-replies'
 import { $activeGatewayProfile, normalizeProfileKey, requestFreshSession } from '@/store/profile'
-import { sessionApprovalRequest } from '@/store/prompts'
+import { sessionCommandApprovalPending } from '@/store/prompts'
 import { requestSendDiagnostics } from '@/store/send-diagnostics'
 import { $connection, $currentModel, setModelPickerOpen } from '@/store/session'
 import { sessionTileDelegate } from '@/store/session-states'
@@ -184,13 +185,13 @@ export const AssistantMessage: FC<AssistantMessageProps> = props => {
 /** The compact stand-in a settled inter-agent reply collapses to (Grok-bots
  *  parity — the transcript shows the event; the text is one click away). */
 const InterAgentCollapsedNotice: FC<{ sender: string }> = ({ sender }) => (
-  <div className="flex max-w-[min(86%,44rem)] flex-col gap-0.5 self-center px-2 py-0.5 text-[0.6875rem] leading-5 text-muted-foreground/60">
+  <div className="flex max-w-[min(86%,44rem)] flex-col gap-0.5 self-center px-2 py-0.5 text-xs leading-5 text-muted-foreground">
     <span className="flex items-center justify-center gap-1.5">
-      <Codicon className="shrink-0 text-muted-foreground/55" name="arrow-small-right" size="0.8125rem" />
+      <Codicon className="shrink-0 text-muted-foreground" name="arrow-small-right" size="0.8125rem" />
       <span className="wrap-anywhere">Replied to {sender}</span>
     </span>
     <details className="self-center">
-      <summary className="cursor-pointer select-none text-center text-muted-foreground/45 hover:text-muted-foreground/70">
+      <summary className="cursor-pointer select-none text-center text-muted-foreground hover:text-foreground">
         show reply
       </summary>
       <div className="mt-1 max-w-[36rem] rounded-lg border border-(--ui-stroke-tertiary) px-3 py-2 text-left text-[0.75rem] leading-5 text-foreground/85">
@@ -246,7 +247,8 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
   // preview block, or this root.
   const hasVisibleText = useAuiState(s => contentHasVisibleText(s.message.content))
   const sessionId = useStore(useSessionView().$runtimeId)
-  const approval = useStore(useMemo(() => sessionApprovalRequest(sessionId), [sessionId]))
+  // A folder or site card never collapses the turn's terminal rows.
+  const approval = useStore(useMemo(() => sessionCommandApprovalPending(sessionId), [sessionId]))
 
   const activityOnly = useAuiState(
     state =>
@@ -363,22 +365,37 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
 
 const StoppedNotice: FC = () => {
   const { t } = useI18n()
+  const view = useSessionView()
+  // The chat's newest reply was stopped only to be continued (store/paused-replies.ts): it goes on by itself.
+  const paused = useReplyAwaitingContinuation(useStore(view.$storedId), useStore(view.$runtimeId))
 
-  const stopped = useAuiState(
-    s => s.message.status?.type !== 'running' && s.message.metadata?.custom?.interrupted === true
-  )
+  const mark = useAuiState(s => {
+    if (s.message.status?.type === 'running') {
+      return null
+    }
 
-  if (!stopped) {
+    if (paused && s.thread.messages.findLast(message => message.role === 'assistant')?.id === s.message.id) {
+      return 'continuing'
+    }
+
+    return s.message.metadata?.custom?.interrupted === true ? 'stopped' : null
+  })
+
+  if (!mark) {
     return null
   }
 
   return (
     <div
-      className="flex items-center gap-1 px-(--message-text-indent) pt-1 text-[0.72rem] text-(--ui-text-tertiary)"
-      data-slot="aui_assistant-message-stopped"
+      className="flex items-center gap-1 px-(--message-text-indent) pt-1 text-xs text-(--ui-text-tertiary)"
+      data-slot={mark === 'stopped' ? 'aui_assistant-message-stopped' : 'aui_assistant-message-continuing'}
     >
-      <Codicon className="size-3" name="debug-stop" />
-      {t.assistant.thread.responseStopped}
+      {mark === 'stopped' ? (
+        <Codicon className="size-3" name="debug-stop" />
+      ) : (
+        <Loader2Icon aria-hidden className="size-3 animate-spin motion-reduce:animate-none" />
+      )}
+      {mark === 'stopped' ? t.assistant.thread.responseStopped : t.assistant.thread.responseContinuing}
     </div>
   )
 }
@@ -1391,7 +1408,7 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
     <div className="relative flex w-full shrink-0 items-center justify-end gap-1.5">
       {durationS !== undefined && (
         <span
-          className="mr-auto select-none px-0.5 text-[0.6875rem] leading-5 tabular-nums text-muted-foreground"
+          className="mr-auto select-none px-0.5 text-xs leading-5 tabular-nums text-muted-foreground"
           data-slot="aui_turn-duration"
           title={t.assistant.thread.turnDuration(formatElapsed(durationS))}
         >

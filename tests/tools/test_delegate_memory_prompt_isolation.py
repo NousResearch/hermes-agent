@@ -3,8 +3,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.subagents.spawn import _build_child_agent
 from tests.tools.test_delegate import _make_mock_parent
-from tools.delegate_tool import _build_child_agent
 
 
 @pytest.mark.parametrize("isolated", [False, True])

@@ -9,14 +9,17 @@ import { arCommon } from './ar_common'
 import { arConnectors } from './ar_connectors'
 import { arDiagnostics } from './ar_diagnostics'
 import { arFirstRun } from './ar_first_run'
+import { arInbox } from './ar_inbox'
 import { arSettings } from './ar_settings'
 import { defineLocale, type TranslationOverrides } from './define-locale'
+import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const arOverrides = {
+  simplifiedAgents: simplifiedAgentsCopy['ar'],
   gatewayGroupOpen: {
-    opening: "جارٍ فتح محادثة المجموعة…",
+    opening: 'جارٍ فتح محادثة المجموعة…',
     lookupFailed: "تعذّر العثور على هذه المجموعة على البوابة. حاول مجددًا.",
-    missing: "لم تعد محادثة المجموعة هذه موجودة."
+    missing: 'لم تعد محادثة المجموعة هذه موجودة.'
   },
 
   catalog: {
@@ -29,6 +32,9 @@ export const arOverrides = {
     mostStarred: 'الأكثر حصولًا على نجوم',
     newest: 'الأحدث',
     recentlyUpdated: 'المحدثة مؤخرًا',
+    mostUsed: 'الأكثر استخدامًا',
+    updateAvailable: 'تحديث',
+    updatesAvailable: (count: number) => `التحديثات · ${count}`,
     alphabetical: 'الاسم',
     sortBy: 'ترتيب حسب',
     seeAll: 'عرض الكل',
@@ -91,6 +97,7 @@ export const arOverrides = {
     }
   },
   sharedMetrics: arCommon.sharedMetrics,
+  inbox: arInbox,
   firstRun: arFirstRun,
   externalOpenFailed: arChrome.externalOpenFailed,
   sessionImport: arConnectors.sessionImport,

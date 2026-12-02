@@ -87,3 +87,43 @@ def test_unknown_discard_is_exact_and_never_requeues(tmp_path, monkeypatch):
         assert tasks.get_task(db, identity, placement='profile')['execution_generation'] == 2
         assert service.discard_room_task(**args)['status'] == 'cancelled'
         assert len(calls) == 1
+
+        orphan = HostedTaskIdentity('room', 'orphan', 'orphan-thread', 'orphan-turn')
+        tasks.admit_task(db, orphan, placement='profile', payload={
+            'target_profile': 'default', 'target_member_id': 'one', 'source_event_seq': 2, 'prompt': 'orphan'},
+            clock=lambda: later)
+        tasks.start_task(db, orphan, recovered, placement='profile', expected_cancel_generation=0,
+            clock=lambda: later)
+        later += 31
+        recovered = service.runtime._ensure_lease(service.bindings()[0])
+        tasks.recover_room(db, recovered, placement='profile', clock=lambda: later)
+        tasks.defer_indeterminate_task(db, orphan, recovered, placement='profile',
+            expected_execution_generation=1, expected_cancel_generation=0,
+            reason='orphaned', clock=lambda: later)
+        def stale_discard(**kwargs):
+            calls.append(kwargs)
+            raise AuthorityRefusal('stale_generation')
+        rpc.discard = stale_discard
+        rpc.info = lambda **kw: {'status': 'unknown', 'task_id': 'different-task'}
+        orphan_result = service.discard_room_task(
+            room_id='room', task_id='orphan', member_id='one', execution_generation=1)
+        assert orphan_result['status'] == 'cancelled'
+        assert tasks.get_task(db, orphan, placement='profile')['status'] == 'cancelled'
+
+        live = HostedTaskIdentity('room', 'live', 'live-thread', 'live-turn')
+        tasks.admit_task(db, live, placement='profile', payload={
+            'target_profile': 'default', 'target_member_id': 'one', 'source_event_seq': 3, 'prompt': 'live'},
+            clock=lambda: later)
+        tasks.start_task(db, live, recovered, placement='profile', expected_cancel_generation=0,
+            clock=lambda: later)
+        later += 31
+        recovered = service.runtime._ensure_lease(service.bindings()[0])
+        tasks.recover_room(db, recovered, placement='profile', clock=lambda: later)
+        tasks.defer_indeterminate_task(db, live, recovered, placement='profile',
+            expected_execution_generation=1, expected_cancel_generation=0,
+            reason='still-live', clock=lambda: later)
+        rpc.info = lambda **kw: {'status': 'unknown', 'task_id': 'live'}
+        with pytest.raises(AuthorityRefusal, match='stale_generation'):
+            service.discard_room_task(
+                room_id='room', task_id='live', member_id='one', execution_generation=1)
+        assert tasks.get_task(db, live, placement='profile')['status'] == 'deferred'

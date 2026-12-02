@@ -92,7 +92,7 @@ def _rpc_url(base_url: str, card: Optional[dict]) -> str:
     return base_url.rstrip("/")
 
 
-def _send_task(agent_label: str, peer: dict, message: str, context_id: str) -> tuple[str, str, str]:
+def _send_task(agent_label: str, peer: dict, message: str, context_id: str, metadata: Optional[dict] = None) -> tuple[str, str, str]:
     """One SendMessage to a peer -> (reply_text, context_id, state). Raises urllib errors /
     ValueError for the caller to format; handles redaction, audit, persistence, metrics."""
     base_url = peer.get("url", "")
@@ -110,8 +110,13 @@ def _send_task(agent_label: str, peer: dict, message: str, context_id: str) -> t
     ctx = context_id or protocol.new_context_id()
     safe_message = security.redact_outbound(message)
     # v1.0: contextId lives inside the Message, not at the params top level.
+    params: dict[str, Any] = {"message": protocol.text_message(protocol.ROLE_USER, safe_message, context_id=ctx)}
+    if isinstance(metadata, dict) and metadata:
+        # Passed through unchanged: webmcp's background.js routes on provider /
+        # modelTier / taskCategory / complexity from here.
+        params["metadata"] = metadata
     rpc_body = {"jsonrpc": "2.0", "id": protocol.new_task_id(), "method": "SendMessage",
-                "params": {"message": protocol.text_message(protocol.ROLE_USER, safe_message, context_id=ctx)}}
+                "params": params}
     iface = _select_jsonrpc_interface(card)
     tenant = str(iface["tenant"]) if iface and iface.get("tenant") else str(peer.get("tenant") or "")
     if tenant:
@@ -183,13 +188,16 @@ def a2a_call(args: dict, **_: Any) -> str:
     agent = str(args.get("agent") or args.get("agent_name") or args.get("name") or "").strip()
     message = str(args.get("message") or args.get("text") or args.get("task") or "").strip()
     context_id = str(args.get("context_id") or args.get("contextId") or "").strip()
+    metadata = args.get("metadata") or args.get("meta") or {}
+    if not isinstance(metadata, dict):
+        return "Error: 'metadata' must be an object."
     if not agent or not message:
         return "Error: both 'agent' and 'message' are required."
     peer = _resolve_peer(agent)
     if not peer or not peer.get("url"):
         return f"Error: unknown agent '{agent}'. Configure it under 'a2a_agents' in config.yaml or pass a full http(s):// URL."
     try:
-        reply, reply_ctx, state = _send_task(agent, peer, message, context_id)
+        reply, reply_ctx, state = _send_task(agent, peer, message, context_id, metadata)
     except urllib.error.HTTPError as e:
         return _HTTP_CALL_ERRORS.get(e.code, "Error: call to '{agent}' failed — HTTP {code}.").format(agent=agent, code=e.code)
     except ValueError as e:
@@ -250,10 +258,10 @@ def _match_peers_by_capability(capability: str) -> list[tuple[str, dict]]:
             if capability in (entry.get("capabilities", []) or []) or capability == "*"]
 
 
-def _call_peer_sync(agent_name: str, peer_entry: dict, message: str, context_id: str = "") -> tuple[str, str]:
+def _call_peer_sync(agent_name: str, peer_entry: dict, message: str, context_id: str = "", metadata: Optional[dict] = None) -> tuple[str, str]:
     """Call a single peer synchronously -> (agent_name, reply_text)."""
     try:
-        reply, _ctx, _state = _send_task(agent_name, _peer_from_entry(peer_entry), message, context_id)
+        reply, _ctx, _state = _send_task(agent_name, _peer_from_entry(peer_entry), message, context_id, metadata)
         return (agent_name, reply or "(no reply)")
     except Exception as e:
         return (agent_name, f"Error: {e}")
@@ -267,6 +275,9 @@ def a2a_orchestrate(args: dict, **_: Any) -> str:
     mode = str(args.get("mode") or "all").strip().lower()
     mode = mode if mode in ("all", "first", "best") else "all"
     context_id = str(args.get("context_id") or "").strip()
+    metadata = args.get("metadata") or args.get("meta") or {}
+    if not isinstance(metadata, dict):
+        return "Error: 'metadata' must be an object."
     if not message:
         return "Error: 'message' is required."
     if not capability:
@@ -275,7 +286,8 @@ def a2a_orchestrate(args: dict, **_: Any) -> str:
         return f"Error: no configured peers advertise capability '{capability}'."
     results: list[tuple[str, str]] = []
     with ThreadPoolExecutor(max_workers=min(len(matches), _ORCHESTRATE_MAX_WORKERS)) as pool:
-        futures = {pool.submit(_call_peer_sync, name, entry, message, context_id): name for name, entry in matches}
+        extra = (metadata,) if metadata else ()
+        futures = {pool.submit(_call_peer_sync, name, entry, message, context_id, *extra): name for name, entry in matches}
         for fut in as_completed(futures):
             name = futures[fut]
             try:
@@ -313,7 +325,8 @@ _TOOLS: dict[str, tuple[Any, str, dict, list[str]]] = {
                  "reply to continue a multi-turn exchange.",
                  {"agent": _str("Configured peer name (from a2a_agents) or a full http(s):// URL."),
                   "message": _str("The task / message to send the peer, in natural language."),
-                  "context_id": _str("Optional: context id from a prior reply, to continue the conversation.")},
+                  "context_id": _str("Optional: context id from a prior reply, to continue the conversation."),
+                  "metadata": {"type": "object", "description": "Optional A2A metadata, e.g. provider, modelTier, taskCategory, complexity."}},
                  ["agent", "message"]),
     "a2a_list": (a2a_list, "List configured A2A peer agents, persisted A2A conversations, and metrics.", {}, []),
     "a2a_history": (a2a_history,

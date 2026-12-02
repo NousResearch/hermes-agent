@@ -36,13 +36,18 @@ env:
 jobs:
   real-backends:
     name: SSH + Docker backends (real sshd, real daemon)
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'ubuntu-24.04' || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - name: Checkout code
+        if: ${{ !(github.event_name == 'pull_request' || github.event_name == 'push') }}
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ inputs.commit }}
+
+      - name: Checkout code
+        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Pull the test image
         uses: ./.github/actions/retry

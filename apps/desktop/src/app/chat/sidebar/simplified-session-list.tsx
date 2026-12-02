@@ -136,7 +136,6 @@ function SessionFoldBar({
   )
 }
 
-
 interface SimplifiedSessionListProps {
   cap?: SessionListCap
   searching?: boolean
@@ -484,9 +483,14 @@ export function SimplifiedSessionList({
   const now = useMinuteClock(true)
   const surface: ListSurface = props.searching ? 'search' : props.showAgent ? 'pinned' : 'agent'
   const isPinned = (row: SessionInfo) => props.pinnedIds.has(sessionRowKey(row))
+
   // Chats opened from past the fold, most recent first: they stay put after the user moves on
-  // instead of vanishing behind Show more the moment another chat is selected.
-  const [visited, setVisited] = useState<readonly string[]>([])
+  // instead of vanishing behind Show more the moment another chat is selected. `held` is the
+  // selection Show less set aside: it is not remembered again until the user leaves it.
+  const [visited, setVisited] = useState<{ held: readonly string[]; keys: readonly string[] }>({
+    held: [],
+    keys: []
+  })
 
   // A search lists pinned matches first, then the rest. They are a partition of their own: a row
   // moves only among its partition, so no drag or Alt+arrow can land somewhere the pinned-first
@@ -517,9 +521,7 @@ export function SimplifiedSessionList({
     // for assistive tech.
     return (
       <>
-        {isPinned(row) && (
-          <span aria-label={t.sidebar.pinned} className="sr-only" role="img" />
-        )}
+        {isPinned(row) && <span aria-label={t.sidebar.pinned} className="sr-only" role="img" />}
         <SessionAge now={now} row={row} />
       </>
     )
@@ -529,22 +531,25 @@ export function SimplifiedSessionList({
   // turn unconditionally, and bounds extra unread rows (backend or client dot) so unread bursts
   // never swallow sibling agents.
   const foldAt = cap && !cap.showAll && !props.searching ? cap.limit + (cap.extra ?? 0) : null
+  const opened = ordered.filter(isSelected).map(row => sessionRowKey(row))
 
   if (foldAt !== null) {
     const indexOf = new Map(ordered.map((row, index) => [sessionRowKey(row), index]))
     // A key leaves once its chat is gone or back inside the visible window.
     const pastFold = (key: string) => (indexOf.get(key) ?? -1) >= foldAt
-    const opened = ordered.filter(isSelected).map(row => sessionRowKey(row))
+    const held = visited.held.filter(key => opened.includes(key))
 
-    const next = [...new Set([...opened, ...visited])].filter(pastFold).slice(0, MAX_FOLDED_VISITED_KEEP)
+    const keys = [...new Set([...opened.filter(key => !held.includes(key)), ...visited.keys])]
+      .filter(pastFold)
+      .slice(0, MAX_FOLDED_VISITED_KEEP)
 
-    if (next.join('\n') !== visited.join('\n')) {
-      setVisited(next)
+    if (keys.join('\n') !== visited.keys.join('\n') || held.join('\n') !== visited.held.join('\n')) {
+      setVisited({ held, keys })
     }
   }
 
   const keep = (row: SessionInfo) =>
-    isSelected(row) || hasLiveTurn(dots[row.id] ?? 'idle') || visited.includes(sessionRowKey(row))
+    isSelected(row) || hasLiveTurn(dots[row.id] ?? 'idle') || visited.keys.includes(sessionRowKey(row))
 
   const fold = resolveSessionFold(
     ordered,
@@ -646,7 +651,9 @@ export function SimplifiedSessionList({
   return (
     <div className="portal-session-list">
       {lists}
-      {fold.foldable && cap && <SessionFoldBar cap={cap} fold={fold} onCollapse={() => setVisited([])} />}
+      {fold.foldable && cap && (
+        <SessionFoldBar cap={cap} fold={fold} onCollapse={() => setVisited({ held: opened, keys: [] })} />
+      )}
     </div>
   )
 }

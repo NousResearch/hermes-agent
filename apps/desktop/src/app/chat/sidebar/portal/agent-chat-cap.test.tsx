@@ -256,6 +256,22 @@ describe("an agent card's chats", () => {
     expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2'])
   })
 
+  it('forgets the chat open at Show less once the user moves on', () => {
+    const { rerender } = render(<AgentChats activeSessionId="chat-5" />)
+
+    fireEvent.click(screen.getByRole('button', { name: en.simplifiedAgents.showMoreChats }))
+    fireEvent.click(screen.getByRole('button', { name: en.simplifiedAgents.showFewerChats }))
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 5'])
+
+    rerender(<AgentChats activeSessionId="chat-0" />)
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2'])
+
+    // Opened again later, it is remembered again.
+    rerender(<AgentChats activeSessionId="chat-5" />)
+    rerender(<AgentChats activeSessionId="chat-1" />)
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 5'])
+  })
+
   it('keeps an opened unread chat in place once it is read and the user moves on', () => {
     const unread = chats.map((row, index) => (index === 4 ? { ...row, unread: true } : row))
     const { rerender } = render(<AgentChats sessions={unread} />)

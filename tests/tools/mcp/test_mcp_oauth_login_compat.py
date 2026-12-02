@@ -4,7 +4,7 @@
 probe never saw a 401 and never authorized. Inside ``request_authorization`` (``hermes mcp login``) the
 real provider authorizes anyway; outside it (every background connect) an anonymous 200 stays a 200.
 #96107: monday.com's metadata names ``https://auth.monday.com/mcp`` and its redirect carries
-``iss=https://auth.monday.com``; only that origin of a path issuer is tolerated.
+``iss=https://auth.monday.com``; only that documented issuer's origin is tolerated.
 """
 from __future__ import annotations
 
@@ -16,9 +16,29 @@ pytest.importorskip("mcp.client.auth.oauth2")
 
 RESOURCE = "https://mcp.example/mcp"
 AS = "https://auth.example"
+MONDAY = "https://auth.monday.com"
 
 
-def _server(httpx, log, *, anonymous_ok: bool, issuer: str):
+def _open_event_stream(httpx):
+    """An anonymous ``text/event-stream`` answer the server keeps open: one event, then silence."""
+    import asyncio
+
+    class OpenEventStream(httpx.AsyncByteStream):
+        closed = False
+
+        async def __aiter__(self):
+            yield b'event: message\ndata: {"jsonrpc": "2.0", "id": 1, "result": {}}\n\n'
+            await asyncio.Event().wait()
+
+        async def aclose(self):
+            self.closed = True
+
+    return OpenEventStream()
+
+
+def _server(httpx, log, *, anonymous_ok: bool, issuer: str, sse=None):
+    origin = issuer.split("/mcp")[0]  # the authorization server lives on the issuer's origin
+
     def handler(request):
         url = str(request.url).split("?")[0]
         log.append(url)
@@ -26,23 +46,25 @@ def _server(httpx, log, *, anonymous_ok: bool, issuer: str):
         if url == RESOURCE:
             if request.headers.get("Authorization") == "Bearer AT-1":
                 return j(200, {"authed": True})
+            if sse is not None:
+                return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=sse, request=request)
             if anonymous_ok:
                 return j(200, {"authed": False})
             return j(401, {}, **{"WWW-Authenticate": "Bearer"})
         if url == "https://mcp.example/.well-known/oauth-protected-resource/mcp":
             return j(200, {"resource": RESOURCE, "authorization_servers": [issuer]})
-        if url.startswith(AS) and "/.well-known/oauth-authorization-server" in url:
-            return j(200, {"issuer": issuer, "authorization_endpoint": f"{AS}/authorize",
-                           "token_endpoint": f"{AS}/token", "response_types_supported": ["code"],
+        if url.startswith(origin) and "/.well-known/oauth-authorization-server" in url:
+            return j(200, {"issuer": issuer, "authorization_endpoint": f"{origin}/authorize",
+                           "token_endpoint": f"{origin}/token", "response_types_supported": ["code"],
                            "code_challenge_methods_supported": ["S256"],
                            "authorization_response_iss_parameter_supported": True})
-        if url == f"{AS}/token":
+        if url == f"{origin}/token":
             return j(200, {"access_token": "AT-1", "token_type": "Bearer", "expires_in": 3600, "refresh_token": "RT-1"})
         return j(404, {})
     return handler
 
 
-async def _get(tmp_path, monkeypatch, *, anonymous_ok=False, issuer=AS, redirect_iss=None, login=False):
+async def _get(tmp_path, monkeypatch, *, anonymous_ok=False, issuer=AS, redirect_iss=None, login=False, sse=None):
     import contextlib
 
     from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata
@@ -74,7 +96,7 @@ async def _get(tmp_path, monkeypatch, *, anonymous_ok=False, issuer=AS, redirect
         redirect_handler=redirect, callback_handler=callback)
     scope = request_authorization() if login else contextlib.nullcontext()
     async with httpx.AsyncClient(auth=provider, transport=httpx.MockTransport(
-            _server(httpx, log, anonymous_ok=anonymous_ok, issuer=issuer))) as client:
+            _server(httpx, log, anonymous_ok=anonymous_ok, issuer=issuer, sse=sse))) as client:
         with scope:
             response = await client.get(RESOURCE)
     return response.json(), seen, log
@@ -95,14 +117,26 @@ async def test_background_connect_to_anonymous_server_never_authorizes(tmp_path,
 
 
 @pytest.mark.asyncio
-async def test_origin_iss_of_a_path_issuer_is_accepted(tmp_path, monkeypatch):
-    body, _, _ = await _get(tmp_path, monkeypatch, issuer=f"{AS}/mcp", redirect_iss=AS)
+async def test_login_does_not_wait_for_an_open_anonymous_event_stream(tmp_path, monkeypatch):
+    import asyncio
+
+    from tools.mcp.client import sdk_httpx
+    stream = _open_event_stream(sdk_httpx())
+    body, seen, _ = await asyncio.wait_for(_get(tmp_path, monkeypatch, login=True, sse=stream), timeout=10)
+    assert body == {"authed": True} and len(seen) == 1
+    assert stream.closed
+
+
+@pytest.mark.asyncio
+async def test_monday_origin_iss_of_its_path_issuer_is_accepted(tmp_path, monkeypatch):
+    body, _, _ = await _get(tmp_path, monkeypatch, issuer=f"{MONDAY}/mcp", redirect_iss=MONDAY)
     assert body == {"authed": True}
 
 
 @pytest.mark.parametrize("issuer,redirect_iss", [
-    (f"{AS}/mcp", "https://evil.example"),       # another origin
-    (f"{AS}/mcp", f"{AS}/other"),                # another path on the same origin
+    (f"{AS}/mcp", AS),                           # origin iss of an undocumented path issuer
+    (f"{MONDAY}/mcp", "https://evil.example"),   # another origin
+    (f"{MONDAY}/mcp", f"{MONDAY}/other"),        # another path on the same origin
     (AS, "https://evil.example"),                # root issuer: strict rule unchanged
 ])
 @pytest.mark.asyncio

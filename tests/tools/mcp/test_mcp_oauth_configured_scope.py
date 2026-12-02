@@ -21,7 +21,7 @@ GOOGLE = "https://accounts.google.com"
 
 
 def _google(httpx, log, *, challenge_scope=None, stepup_scope=None):
-    granted = {}
+    granted, registered = {}, []
 
     def handler(request):
         url = str(request.url).split("?")[0]
@@ -39,16 +39,22 @@ def _google(httpx, log, *, challenge_scope=None, stepup_scope=None):
             return j(200, {"issuer": GOOGLE, "authorization_endpoint": f"{GOOGLE}/o/oauth2/v2/auth",
                            "token_endpoint": f"{GOOGLE}/token", "response_types_supported": ["code"],
                            "code_challenge_methods_supported": ["S256"], "scopes_supported": BROAD,
-                           "grant_types_supported": ["authorization_code", "refresh_token"]})
+                           "grant_types_supported": ["authorization_code", "refresh_token"],
+                           "registration_endpoint": f"{GOOGLE}/register"})
+        if url == f"{GOOGLE}/register":
+            import json
+            body = json.loads(request.content)
+            registered.append(body.get("scope"))
+            return j(201, {**body, "client_id": "dcr-1", "client_secret": "s"})
         if url == f"{GOOGLE}/token":
             log.append("token")
             return j(200, {"access_token": "AT-1", "token_type": "Bearer", "expires_in": 3600,
                            "refresh_token": "RT-1", "scope": granted.get("scope", "")})
         return j(404, {})
-    return handler, granted
+    return handler, granted, registered
 
 
-async def _flow(tmp_path, monkeypatch, *, scope=PIN, requests=1, **server):
+async def _flow(tmp_path, monkeypatch, *, scope=PIN, requests=1, register=False, **server):
     from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata
     from pydantic import AnyUrl
 
@@ -60,11 +66,12 @@ async def _flow(tmp_path, monkeypatch, *, scope=PIN, requests=1, **server):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     reset_manager_for_tests()
     log, seen = [], []
-    handler, granted = _google(httpx, log, **server)
+    handler, granted, registered = _google(httpx, log, **server)
     storage = HermesTokenStorage("srv")
-    await storage.set_client_info(OAuthClientInformationFull(
-        client_id="pre-1", client_secret="s", redirect_uris=[AnyUrl("http://127.0.0.1:1/cb")],
-        token_endpoint_auth_method="client_secret_post"))
+    if not register:
+        await storage.set_client_info(OAuthClientInformationFull(
+            client_id="pre-1", client_secret="s", redirect_uris=[AnyUrl("http://127.0.0.1:1/cb")],
+            token_endpoint_auth_method="client_secret_post"))
 
     async def redirect(url):
         q = dict(parse_qsl(urlsplit(url).query))
@@ -79,10 +86,11 @@ async def _flow(tmp_path, monkeypatch, *, scope=PIN, requests=1, **server):
     if scope is not None:
         metadata.scope = scope
     provider = _HERMES_PROVIDER_CLS(server_name="srv", server_url=RESOURCE, storage=storage, client_metadata=metadata,
-                                    redirect_handler=redirect, callback_handler=callback, preregistered=True)
+                                    redirect_handler=redirect, callback_handler=callback, preregistered=not register)
     async with httpx.AsyncClient(auth=provider, transport=httpx.MockTransport(handler)) as client:
         for _ in range(requests):
             response = await client.get(RESOURCE)
+    log.extend(("register", s) for s in registered)
     return response, seen, log
 
 
@@ -113,3 +121,18 @@ async def test_step_up_beyond_configured_scope_fails_closed(tmp_path, monkeypatc
     from mcp.client.auth.exceptions import OAuthFlowError
     with pytest.raises(OAuthFlowError, match="outside the configured oauth.scope"):
         await _flow(tmp_path, monkeypatch, stepup_scope=f"{G}gmail.send", requests=2)
+
+
+@pytest.mark.asyncio
+async def test_dynamic_registration_registers_only_the_configured_scope(tmp_path, monkeypatch):
+    response, seen, log = await _flow(tmp_path, monkeypatch, register=True)
+    assert response.status_code == 200
+    assert [e for e in log if e[0] == "register"] == [("register", PIN)]
+    assert seen[0]["scope"] == PIN
+
+
+@pytest.mark.asyncio
+async def test_challenge_beyond_configured_scope_fails_before_registering(tmp_path, monkeypatch):
+    from mcp.client.auth.exceptions import OAuthFlowError
+    with pytest.raises(OAuthFlowError, match="outside the configured oauth.scope"):
+        await _flow(tmp_path, monkeypatch, register=True, challenge_scope=f"{G}gmail.send")

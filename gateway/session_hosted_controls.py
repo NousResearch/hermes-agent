@@ -49,10 +49,21 @@ class HostedControls:
             rpc, binding.room_id, profile)
         # Canonical receipt commits first. If the driver write fails, exact
         # RPC replay must recover it rather than invent another execution.
-        discarded = (rpc.discard(profile=profile, source='bot_room', session_id=session_id,
-                                 expected_task_id=task['identity'].task_id,
-                                 execution_generation=task['execution_generation'])
-                     if session_id is not None else {})
+        discarded = {}
+        if session_id is not None:
+            try:
+                discarded = rpc.discard(profile=profile, source='bot_room', session_id=session_id,
+                                        expected_task_id=task['identity'].task_id,
+                                        execution_generation=task['execution_generation'])
+            except AuthorityRefusal as exc:
+                if exc.reason != 'stale_generation':
+                    raise
+                # The canonical session has no receipt for this deferred task.
+                # It is safe to retire only when its live admission belongs to a
+                # different task (or there is no admission at all).
+                info = rpc.info(profile=profile, source='bot_room', session_id=session_id)
+                if info.get('task_id') == task['identity'].task_id:
+                    raise
         lease = self.runtime._ensure_lease(binding)
         if task['status'] == 'deferred':
             # A deferred row cannot settle directly. Reopen it only after the

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from persistence import Conflict, ExportTooLarge, ProfileScope, RowVisibility, SessionId
+from persistence.authority.vocabulary import RETRY_HORIZON_S
 from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptRow, TranscriptView
 from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE, END_REASON_COMPRESSION, SessionLineageKind, SessionRecord
 from persistence.housekeeping.maintenance import (
@@ -399,7 +400,9 @@ class InMemoryMaintenance:
         return tuple(SessionId(sid) for sid in ghosts)
 
     def prune_stale_open_empty_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
-        cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
+        now = time.time()
+        cutoff = now - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
+        retry_cutoff = now - RETRY_HORIZON_S
         sessions = self._backend.sessions
         transcripts = _messages_namespace(self._backend, self._scope)["transcripts"]
         tail = self._pinned_tail()
@@ -410,7 +413,8 @@ class InMemoryMaintenance:
                 sid for sid, row in rows.items()
                 if ((row["ended_at"] is None and row["source"] in STALE_OPEN_EMPTY_SOURCES and row["title"] is None)
                     or (row["source"] == "cron" and row["ended_at"] is not None
-                        and row.get("end_reason") == CRON_SUPPRESSED_END_REASON and sid not in parents))
+                        and row.get("end_reason") == CRON_SUPPRESSED_END_REASON
+                        and row["ended_at"].timestamp() < retry_cutoff and sid not in parents))
                 and not (row.get("pinned") or sid in tail)
                 and row["started_at"].timestamp() < cutoff and self._recency(row) < cutoff
                 and not (sid in transcripts and transcripts[sid].rows)

@@ -14,6 +14,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Optional
 
+from persistence.authority.vocabulary import RETRY_HORIZON_S
 from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE
 from persistence.core.errors import ExportTooLarge
 from persistence.core.identity import SessionId
@@ -295,14 +296,17 @@ class SQLiteSessionMaintenance(SessionPortability):
         return tuple(SessionId(sid) for sid in removed_ids)
 
     def prune_stale_open_empty_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
-        cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
+        now = time.time()
+        cutoff = now - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
+        # A suppressed fire's row and receipt serve exact cron retry/recover until the retry horizon.
+        retry_cutoff = now - RETRY_HORIZON_S
         srcs = STALE_OPEN_EMPTY_SOURCES
         def _do(conn):
             ids = [r[0] for r in conn.execute(f"""
                 SELECT id FROM sessions
                 WHERE {_not_pinned_sql('sessions')}
                   AND ((ended_at IS NULL AND title IS NULL AND source IN ({_placeholders(srcs)}))
-                       OR (source = 'cron' AND ended_at IS NOT NULL AND end_reason = ?
+                       OR (source = 'cron' AND ended_at IS NOT NULL AND end_reason = ? AND ended_at < ?
                            AND NOT EXISTS (SELECT 1 FROM sessions child
                                            WHERE child.parent_session_id = sessions.id)))
                   AND started_at < ?
@@ -310,7 +314,7 @@ class SQLiteSessionMaintenance(SessionPortability):
                   AND NOT EXISTS (
                       SELECT 1 FROM messages WHERE messages.session_id = sessions.id
                   )
-            """, (*srcs, CRON_SUPPRESSED_END_REASON, cutoff, cutoff)).fetchall()]
+            """, (*srcs, CRON_SUPPRESSED_END_REASON, retry_cutoff, cutoff, cutoff)).fetchall()]
             if not ids:
                 return []
             # A live turn lease or compression lock means a process is acting in the row right

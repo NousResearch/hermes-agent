@@ -57,12 +57,19 @@ jobs:
   # flake turns main red after the merge.
   detect:
     name: Detect affected areas
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'ubuntu-24.04' || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     outputs:
       nix: ${{ steps.classify.outputs.nix }}
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
+        if: ${{ !(github.event_name == 'pull_request' || github.event_name == 'push') }}
+        with:
+          # A stable run passes the claim commit. Every other event tests its own head SHA.
+          ref: ${{ inputs.commit || github.sha }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') }}
         with:
           # A stable run passes the claim commit. Every other event tests its own head SHA.
           ref: ${{ inputs.commit || github.sha }}
@@ -77,10 +84,16 @@ jobs:
     name: pnpm deps hash
     needs: [detect]
     if: needs.detect.outputs.nix == 'true' || inputs.release == true
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'ubuntu-24.04' || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
+        if: ${{ !(github.event_name == 'pull_request' || github.event_name == 'push') }}
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') }}
         with:
           ref: ${{ inputs.commit || github.sha }}
 
@@ -110,11 +123,19 @@ jobs:
     # takes minutes and not seconds when the cache misses. `nix flake check`
     # builds 21 checks, and --max-jobs defaults to the core count. It uses the
     # wider runner with no more configuration.
-    runs-on: blacksmith-32vcpu-ubuntu-2404
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'ubuntu-24.04' || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: 60
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
+        if: ${{ !(github.event_name == 'pull_request' || github.event_name == 'push') }}
+        with:
+          # A stable run passes the claim commit. Every other event tests its own head SHA.
+          ref: ${{ inputs.commit || github.sha }}
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') }}
         with:
           # A stable run passes the claim commit. Every other event tests its own head SHA.
           ref: ${{ inputs.commit || github.sha }}

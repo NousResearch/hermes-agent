@@ -152,12 +152,17 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     [allCandidates, archivedCandidates, isSearching, matches, restingPool, search.rows, showArchived]
   )
 
-  // Archived chats stay out of the resting list unless Archived filter or search is active (Classic parity).
+  // Archived chats stay out of the resting list unless the Archived filter or search is active;
+  // routine runs stay out of the per-agent chats unless search is active (Classic parity:
+  // Routines owns run history). Both remain in `all`, so a pinned run keeps its Pinned row and
+  // search can still find one to open.
   const rows = useMemo(() => {
     const visible = searchRows.filter(
       row =>
         !row.hidden &&
-        (showArchived ? Boolean(row.archived) : isSearching || !row.archived) &&
+        (showArchived
+          ? Boolean(row.archived)
+          : isSearching || (!row.archived && normalizeSessionSource(row.source) !== 'cron')) &&
         !removed.has(row.id) &&
         !removed.has(sessionRowKey(row))
     )

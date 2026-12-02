@@ -496,11 +496,14 @@ class SQLiteSessionMaintenance(SessionPortability):
             f"source = 'cron' AND end_reason = ? AND ended_at IS NOT NULL AND ended_at < ? "
             f"AND {_not_pinned_sql('sessions')} "
             "AND NOT EXISTS (SELECT 1 FROM sessions child WHERE child.parent_session_id = sessions.id)",
-            (CRON_SUPPRESSED_END_REASON, retry_cutoff), media_root, label="prune_suppressed_cron_sessions",
+            (CRON_SUPPRESSED_END_REASON, retry_cutoff), media_root,
+            label="prune_suppressed_cron_sessions", reclaim_tombstones=True,
         )
 
-    def _reap_empty(self, where: str, params: tuple, media_root: str, *, label: str) -> tuple[SessionId, ...]:
-        """Delete the message-less rows *where* selects, in bounded write batches, under the write guards and ``retire_prunable``."""
+    def _reap_empty(self, where: str, params: tuple, media_root: str, *, label: str,
+                    reclaim_tombstones: bool = False) -> tuple[SessionId, ...]:
+        """Delete the message-less rows *where* selects, in bounded write batches, under the write guards and ``retire_prunable``.
+        With *reclaim_tombstones* the cleanup write also runs ``prune_retired_tombstones`` even when nothing was deleted."""
         removed_ids: list[str] = []
         with _prune_progress(removed_ids), translated():
             holder = self._store.holder()
@@ -541,13 +544,21 @@ class SQLiteSessionMaintenance(SessionPortability):
                 if not removed_ids or not is_sqlite_lock_error(exc):
                     raise
                 logger.warning("%s stopped early after %d committed deletes", label, len(removed_ids))
-            if removed_ids:
+            if removed_ids or reclaim_tombstones:
+                def _do_cleanup(conn):
+                    if reclaim_tombstones:
+                        prune_retired_tombstones(conn)
+                    # A previous pass may have committed its last delete but not this cleanup.
+                    _delete_unreferenced_system_prompts(conn)
                 try:
-                    holder._execute_write(_delete_unreferenced_system_prompts)
+                    holder._execute_write(_do_cleanup)
                 except sqlite3.OperationalError as exc:
-                    if not is_sqlite_lock_error(exc):
+                    if not removed_ids or not is_sqlite_lock_error(exc):
                         raise
-                    logger.warning("%s deferred prompt cleanup after %d deletes", label, len(removed_ids))
+                    if reclaim_tombstones:
+                        logger.warning("%s deferred post-delete cleanup after %d committed deletes", label, len(removed_ids))
+                    else:
+                        logger.warning("%s deferred prompt cleanup after %d deletes", label, len(removed_ids))
         return tuple(SessionId(sid) for sid in removed_ids)
 
     def sweep_orphaned_sessions(

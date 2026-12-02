@@ -3122,6 +3122,16 @@ class ContextCompressor(
             pruned += self._pressure_demote_tail(
                 result, prune_boundary, protect_tail_tokens, call_id_to_tool, min_prune_chars, spared,
             )
+        if pruned:
+            # Pruned rows lose their bodies, so a skill_view dedup entry recorded against one of
+            # them would answer a later view with "refer to the earlier result" while that content
+            # is gone — the model then works from memory instead of from the skill. Invalidate the
+            # cache: a redundant full re-read costs tokens, a stale stub costs correctness.
+            try:
+                from tools.skills_tool import reset_skill_view_dedup
+                reset_skill_view_dedup()
+            except Exception as exc:  # cache hygiene must never break pruning itself
+                logger.debug("skill_view dedup reset after prune failed: %s", exc)
         return result, pruned
 
     def _reset_proactive_prune_rearm(self) -> None:

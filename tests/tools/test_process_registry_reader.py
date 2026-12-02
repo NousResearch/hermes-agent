@@ -1,5 +1,6 @@
 """Capture-pipe EOF and PTY completion status regressions (#86416)."""
 
+import codecs
 import shlex
 import subprocess
 import sys
@@ -9,13 +10,13 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from tools.process_registry import ProcessRegistry, ProcessSession
+from terminal_backends.process_registry import ProcessRegistry, ProcessSession
 
 
 @pytest.fixture()
 def registry(monkeypatch, tmp_path):
-    monkeypatch.setattr("tools.process_registry._SYSTEMD_SCOPE_AVAILABLE", False)
-    monkeypatch.setattr("tools.process_registry._checkpoint_path", lambda: tmp_path / "processes.json")
+    monkeypatch.setattr("gateway.systemd_scope._SYSTEMD_SCOPE_AVAILABLE", False)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes-home"))
     monkeypatch.setattr("hermes_cli.process_identity._update_supervised_pgids", lambda verb, pgids: None)
     return ProcessRegistry()
 
@@ -116,14 +117,9 @@ class TestReaderLoopEofWhileAlive:
             if session._reader_thread is not None:
                 session._reader_thread.join(timeout=5)
 
-    def test_real_exit_after_eof_notifies_without_polling(
-        self, registry, tmp_path, monkeypatch
-    ):
+    def test_real_exit_after_eof_notifies_without_polling(self, registry, tmp_path):
         """After EOF-while-alive, the eventual real exit must notify on its own:
         no poll()/wait() may supply the reconcile (issue #86416, second half)."""
-        monkeypatch.setattr(
-            "tools.process_registry._checkpoint_path", lambda: tmp_path / "processes.json"
-        )
         release = tmp_path / "release"
         child = (
             "import pathlib,time\n"
@@ -170,15 +166,13 @@ class TestReaderLoopEofWhileAlive:
             if session.id in registry._running:
                 registry.kill_process(session.id)
 
-    def test_reader_wait_failure_does_not_report_unknown_exit(self, registry):
-        """An exceptional wait is not evidence that the child exited — never
-        finalize a completion on an unknown code."""
-        import codecs
-
+    @pytest.mark.parametrize("wait_fails", [False, True], ids=["unobserved", "wait-failed"])
+    def test_reader_wait_does_not_report_unknown_exit(self, registry, wait_fails):
+        """A missing exit code leaves the session available for reconciliation."""
         session = ProcessSession(id="proc_unknown", command="echo hello", task_id="t1", started_at=time.time())
         session.notify_on_complete = True
         registry._running[session.id] = session
-        wait = MagicMock(side_effect=OSError("wait failed"))
+        wait = MagicMock(return_value=None, side_effect=OSError("wait failed") if wait_fails else None)
         registry._finish_reader(
             session,
             codecs.getincrementaldecoder("utf-8")(errors="replace"),
@@ -187,6 +181,9 @@ class TestReaderLoopEofWhileAlive:
             wait,
             lambda: None,
         )
+        wait.assert_called_once_with()
+        assert session.id in registry._running
+        assert session.id not in registry._finished
         assert not session.exited
         assert not session._completion_event.is_set()
         assert registry.completion_queue.empty()

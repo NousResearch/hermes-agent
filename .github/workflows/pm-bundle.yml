@@ -57,7 +57,8 @@ concurrency:
 jobs:
   bundle:
     name: bundle ${{ matrix.target.label }}
-    # Temporarily Linux-only on PR/push; dispatch and release callers keep the
+    # PR/push builds linux-x64 only, on the GitHub-hosted runner (owner
+    # decision: Linux-first, ARM parked); dispatch and release callers keep the
     # full matrix. Filter the matrix, not a job `if`: `matrix` is unavailable in
     # jobs.<job_id>.if.
     runs-on: ${{ matrix.target.runner }}
@@ -68,10 +69,19 @@ jobs:
       matrix:
         target: >-
           ${{ (github.event_name == 'pull_request' || github.event_name == 'push')
-              && fromJSON('[{"label":"linux-x64","runner":"blacksmith-32vcpu-ubuntu-2404"},{"label":"linux-arm64","runner":"blacksmith-32vcpu-ubuntu-2404-arm"}]')
+              && fromJSON('[{"label":"linux-x64","runner":"ubuntu-24.04"}]')
               || fromJSON('[{"label":"linux-x64","runner":"blacksmith-32vcpu-ubuntu-2404"},{"label":"linux-arm64","runner":"blacksmith-32vcpu-ubuntu-2404-arm"},{"label":"darwin-arm64","runner":"blacksmith-12vcpu-macos-15"},{"label":"win32-x64","runner":"blacksmith-32vcpu-windows-2025"},{"label":"win32-arm64","runner":"windows-latest-32-arm-core"}]') }}
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
+        if: ${{ !(github.event_name == 'pull_request' || github.event_name == 'push') }}
+        with:
+          # Default to the exact candidate commit (github.sha); inputs.ref
+          # remains an escape hatch for a focused manual reproduction.
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-tags: true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') }}
         with:
           # Default to the exact candidate commit (github.sha); inputs.ref
           # remains an escape hatch for a focused manual reproduction.

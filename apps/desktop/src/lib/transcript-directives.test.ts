@@ -55,3 +55,21 @@ describe('segmentTranscriptDirectives / long attribute values', () => {
     })
   })
 })
+
+describe('segmentTranscriptDirectives / bare names and hostile attributes', () => {
+  it('does not read a bare name inside running prose as a directive', () => {
+    expect(segmentTranscriptDirectives('the ::ui syntax')).toBeNull()
+    expect(segmentTranscriptDirectives('::ui {kind="x"}')).toBeNull()
+  })
+
+  it('still reads a bare name that is the whole paragraph, and a braced one in prose', () => {
+    expect(segmentTranscriptDirectives('  ::tasks  ')).not.toBeNull()
+    expect(directive('see ::vis{file="a.html"}')).toMatchObject({ directive: { name: 'vis' } })
+  })
+
+  it('strips control, zero-width and bidi-override characters from attribute values', () => {
+    const text = '::vis{title="a\u202eb\u200bc\u001bd\u0000e"}'
+
+    expect(directive(text)).toMatchObject({ directive: { attrs: { title: 'abcde' } } })
+  })
+})

@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import type { FC, ReactNode } from 'react'
-import { useMemo } from 'react'
+import { isValidElement, useMemo } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { type Contribution, useContributions } from '@/contrib'
@@ -25,14 +25,18 @@ import {
  */
 
 /** Extract the paragraph's text when it is text-only — directives never carry
- *  inline markup, so any non-string child disqualifies the paragraph. */
+ *  inline markup, so any non-string child disqualifies the paragraph. The one
+ *  exception is the `<br>` a soft line break becomes: it reads back as `\n`, so
+ *  a directive on the second line of a paragraph is still claimed. */
 export function paragraphPlainText(children: ReactNode): string | null {
   if (typeof children === 'string') {
     return children
   }
 
-  if (Array.isArray(children) && children.length > 0 && children.every(child => typeof child === 'string')) {
-    return children.join('')
+  const isText = (child: ReactNode) => typeof child === 'string' || (isValidElement(child) && child.type === 'br')
+
+  if (Array.isArray(children) && children.length > 0 && children.every(isText)) {
+    return children.map(child => (typeof child === 'string' ? child : '\n')).join('')
   }
 
   return null

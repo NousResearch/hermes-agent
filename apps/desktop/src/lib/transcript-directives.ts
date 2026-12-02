@@ -171,6 +171,14 @@ export function remarkTranscriptDirectives() {
   return (tree: MdNode) => foldDirectiveRuns(tree)
 }
 
+// Control, zero-width and bidi-override characters never belong in an attribute
+// a plugin may print (RLO/LRO spoof text direction; NUL/ESC break terminals).
+// Tab and newline are left alone.
+const UNSAFE_ATTR_CHARS = new RegExp(
+  '[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2069\\ufeff]',
+  'g'
+)
+
 // `key="value"` pairs; single quotes accepted for model sloppiness.
 const ATTR_RE = /([a-z][\w-]{0,63})=(?:"([^"]*)"|'([^']*)')/gi
 
@@ -179,7 +187,9 @@ function parseAttrs(body: string | undefined): ParsedTranscriptDirective['attrs'
 
   for (const pair of (body ?? '').matchAll(ATTR_RE)) {
     // Models copy the `<https://…>` autolink form into attributes too.
-    attrs[pair[1].toLowerCase()] = (pair[2] ?? pair[3] ?? '').replace(/^<(https?:\/\/[^<>\s]+)>$/i, '$1')
+    attrs[pair[1].toLowerCase()] = (pair[2] ?? pair[3] ?? '')
+      .replace(UNSAFE_ATTR_CHARS, '')
+      .replace(/^<(https?:\/\/[^<>\s]+)>$/i, '$1')
   }
 
   return attrs
@@ -211,6 +221,13 @@ export function segmentTranscriptDirectives(text: string): TranscriptParagraphSe
     // one: render a card with the attributes silently dropped and it is broken
     // in a way nobody can see. Leave the whole thing as the text it is.
     if (match[2] === undefined && text[start + match[0].length] === '{') {
+      continue
+    }
+
+    // A bare `::name` (no brace body) is only a directive when it is the whole
+    // paragraph. In running prose ("the ::ui syntax") it is just text, and
+    // `::ui {a="b"}` with a space is not a directive either.
+    if (match[2] === undefined && text.trim() !== match[0]) {
       continue
     }
 

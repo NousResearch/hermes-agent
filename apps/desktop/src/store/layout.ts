@@ -55,6 +55,8 @@ const SIDEBAR_SESSION_ORDER_MANUAL_STORAGE_KEY = 'hermes.desktop.sessionOrder.ma
 const SIDEBAR_GROUPING_STORAGE_KEY = 'hermes.desktop.sidebarGrouping'
 const SIDEBAR_ALL_PROFILES_GROUPING_STORAGE_KEY = 'hermes.desktop.sidebarGrouping.allProfiles'
 const SIDEBAR_ALL_PROFILES_AGENTS_GROUPED_STORAGE_KEY = 'hermes.desktop.sidebarAgentsGrouped.allProfiles'
+/** Which grouping Hermes config last asked for — see `seedSidebarGroupingFromConfig`. */
+const SIDEBAR_GROUPING_SEED_STORAGE_KEY = 'hermes.desktop.sidebarGrouping.seeded'
 const SIDEBAR_SORT_KEY_STORAGE_KEY = 'hermes.desktop.sidebarSortKey'
 const SIDEBAR_ROW_META_STORAGE_KEY = 'hermes.desktop.sidebarRowMeta'
 const SIDEBAR_CARD_ROWS_STORAGE_KEY = 'hermes.desktop.sidebarCardRows'
@@ -954,7 +956,51 @@ export function resetSidebarView() {
   $sidebarRowMeta.set(SIDEBAR_DEFAULT_ROW_META)
   $sidebarCardRows.set(false)
   $sidebarShowAllSessions.set(false)
+  // Hand the config default back: the next config load seeds it again, so
+  // "Reset to defaults" never permanently mutes `desktop.sidebar_grouping`.
+  $sidebarGroupingSeed.set('')
   clearSidebarFilters()
+}
+
+/**
+ * The grouping Hermes config last asked for. Config is a DEFAULT, not an
+ * override: `use-hermes-config` re-broadcasts it on every reload, reconnect and
+ * profile switch, and honouring each broadcast would erase whatever the user
+ * picked in the sidebar. So a value is applied only when it differs from the one
+ * already seeded here — editing `desktop.sidebar_grouping` later is a deliberate
+ * act and lands again, a manual pick in between sticks.
+ */
+const $sidebarGroupingSeed = persistentAtom<string>(SIDEBAR_GROUPING_SEED_STORAGE_KEY, '', Codecs.text)
+
+/**
+ * Point both scopes at the grouping Hermes config asked for. `project` goes to
+ * the two project flags rather than through `setSidebarGrouping`, which would
+ * also rewrite the fallback grouping each scope keeps for the moment the project
+ * view is left; `profile` only exists in the all-profiles scope, so it turns that
+ * view on the way in, exactly as the sidebar's own picker does.
+ */
+export function seedSidebarGroupingFromConfig(value: string | null | undefined) {
+  const grouping = SIDEBAR_GROUPING_ORDER.find(candidate => candidate === value)
+
+  // An unrecognised value is a typo, not a request — and it must not consume the
+  // seed, or fixing it in config would look like an already-applied value.
+  if (!grouping || $sidebarGroupingSeed.get() === grouping) {
+    return
+  }
+
+  $sidebarGroupingSeed.set(grouping)
+
+  const project = grouping === 'project'
+  $sidebarFlatAgentsGrouped.set(project)
+  $sidebarAllProfilesAgentsGrouped.set(project)
+
+  if (grouping === 'profile') {
+    setShowAllProfiles(true)
+    $sidebarAllProfilesGrouping.set('profile')
+  } else if (grouping === 'date' || grouping === 'status') {
+    $sidebarFlatGrouping.set(grouping)
+    $sidebarAllProfilesGrouping.set(grouping)
+  }
 }
 
 /** Whether anything on screen needs PR data — the gate on shelling out to

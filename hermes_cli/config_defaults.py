@@ -2570,6 +2570,11 @@ DEFAULT_CONFIG = {
         "repo_scan_enabled": True,
         "repo_scan_roots": [],
         "repo_scan_exclude_paths": [],
+        # Default sidebar grouping in the Desktop session list: date | project |
+        # status | profile. A default rather than an override: a grouping picked
+        # in the sidebar itself wins until this value changes or the view is
+        # reset to defaults.
+        "sidebar_grouping": "date",
         # Extra Electron flags per launch, e.g. ["--ozone-platform=x11"] or GPU workarounds. List of
         # strings; a single string is shell-split.
         "electron_flags": [],

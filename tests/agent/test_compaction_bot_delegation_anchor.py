@@ -127,3 +127,32 @@ def test_delegation_task_survives_compaction_instead_of_stale_task():
         "compression re-activated the stale finished task instead of the "
         "delegated one (#161347)"
     )
+
+
+def test_delegation_delivery_sets_auto_focus_topic_to_delegated_task():
+    """Review follow-up on #162372: ``_derive_auto_focus_topic`` skipped every
+    ``display_kind`` row, so a compressed summary's focus named only the
+    finished human task (Task X) while the replay block carried the delegated
+    Task Y. The delegated task must be the focus's most recent item."""
+    cc = _compressor()
+    messages = [
+        {"role": "system", "content": "sys"},
+        _human("Investigate topic X"),
+        _assistant("Task 1 done."),
+        _delegation("Investigate topic Y"),
+        _ops_notice("✔ Kanban T-1 done"),
+        _assistant("working on it"),
+    ]
+    focus = cc._derive_auto_focus_topic(messages)
+    assert focus is not None, "expected a focus topic from the delegated task"
+    assert "Investigate topic Y" in focus, (
+        f"auto-focus skipped the delegation delivery: {focus!r}"
+    )
+    assert "Kanban T-1" not in focus, (
+        f"auto-focus leaked an operational notification: {focus!r}"
+    )
+    last_item = [line for line in focus.splitlines() if line.startswith("- ")][-1]
+    assert "Investigate topic Y" in last_item, (
+        "the most recent focus item must be the delegated task, not the "
+        f"finished human task: {focus!r}"
+    )

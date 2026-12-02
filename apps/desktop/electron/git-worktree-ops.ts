@@ -260,16 +260,35 @@ function reserveWorktreeDir(base: string) {
   }
 }
 
+function isReservedDirectory(dir: string, reservation: fs.BigIntStats): boolean {
+  const current = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false })
+  return (
+    reservation.ino !== 0n &&
+    current?.isDirectory() === true &&
+    current.dev === reservation.dev &&
+    current.ino === reservation.ino
+  )
+}
+
 // A killed checkout leaves a different registration from a completed checkout
 // whose post-checkout hook failed. Only Git's own initialization lock qualifies.
-async function removeInterruptedCheckout(gitBin, root, dir, branch, createdBranch) {
+async function removeInterruptedCheckout(gitBin, root, reservation: fs.BigIntStats, branch, createdBranch) {
   const listing = await runGit(gitBin, ['worktree', 'list', '--porcelain', '-z'], root)
-  const record = listing
-    .split('\0\0')
-    .map(row => row.split('\0'))
-    .find(fields => fields[0].startsWith('worktree ') && path.resolve(fields[0].slice(9)) === path.resolve(dir))
+  for (const row of listing.split('\0\0')) {
+    const [worktree, ...fields] = row.split('\0')
+    if (
+      !worktree.startsWith('worktree ') ||
+      !fields.includes('locked initializing') ||
+      !fields.includes(`branch refs/heads/${branch}`)
+    ) {
+      continue
+    }
 
-  if (record?.includes('locked initializing') && record.includes(`branch refs/heads/${branch}`)) {
+    // Git may register another spelling of the reserved path (macOS Unicode or a junction).
+    const dir = worktree.slice(9)
+    if (!isReservedDirectory(dir, reservation)) {
+      continue
+    }
     await runGit(gitBin, ['worktree', 'remove', '--force', '--force', dir], root)
 
     // -b created this ref. Let Git keep it if another checkout claimed it
@@ -286,7 +305,7 @@ async function removeInterruptedCheckout(gitBin, root, dir, branch, createdBranc
 
 async function checkoutWorktree(gitBin, root, baseDir, branch, flags: string[], start: string[]) {
   const dir = reserveWorktreeDir(baseDir)
-  const reservation = fs.statSync(dir)
+  const reservation = fs.lstatSync(dir, { bigint: true })
   const args = [
     '-c',
     'checkout.workers=8',
@@ -306,11 +325,10 @@ async function checkoutWorktree(gitBin, root, baseDir, branch, flags: string[], 
     return dir
   } catch (err) {
     // Git may already have rolled back and another window reused the name.
-    const current = fs.lstatSync(dir, { throwIfNoEntry: false })
-    if (current?.dev === reservation.dev && current.ino === reservation.ino) {
+    if (isReservedDirectory(dir, reservation)) {
       if (
         (err.code === 'ETIMEDOUT' || err.code === null) &&
-        (await removeInterruptedCheckout(gitBin, root, dir, branch, flags.includes('-b')))
+        (await removeInterruptedCheckout(gitBin, root, reservation, branch, flags.includes('-b')))
       ) {
         throw err
       }

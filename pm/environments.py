@@ -541,12 +541,23 @@ def _foreign_python(environment: Path) -> tuple[int, int] | None:
     return None if built in (None, sys.version_info[:2]) else built
 
 
-def _names_path(entry: str, target: Path) -> bool:
-    """Does the import-path *entry* name *target*? An entry that cannot be resolved names nothing."""
+def _loads_foreign_tree(entry: str, foreign: Path) -> bool:
+    """Does the import-path *entry* load packages built for another Python: *foreign*, or the
+    site-packages of any other venv (an older generation a parent exported) whose pyvenv.cfg names
+    another Python? An entry that cannot be resolved loads nothing."""
+    if not entry:
+        return False
     try:
-        return bool(entry) and Path(entry).resolve() == target
+        path = Path(entry).resolve()
     except (OSError, RuntimeError, ValueError):  # RuntimeError: a symlink loop before Python 3.13
         return False
+    if path == foreign:
+        return True
+    if path.name != "site-packages":
+        return False
+    # <venv>/lib/pythonX.Y/site-packages on POSIX, <venv>/Lib/site-packages on Windows.
+    venv = path.parent.parent if os.name == "nt" else path.parent.parent.parent
+    return (venv / "pyvenv.cfg").is_file() and _foreign_python(venv) is not None
 
 
 _skipped_environments: set[tuple[Path, tuple[int, int]]] = set()
@@ -557,7 +568,9 @@ def _skip_foreign_environment(project_root: Path, environment: Path, built: tupl
 
     Its compiled modules may not load here (a cp314 ``pydantic_core`` under 3.11). Its
     site-packages inherited through ``PYTHONPATH`` (a parent on the environment's own
-    Python) is dropped too, or this process and its children would still import it. PM's store
+    Python) is dropped too, as is any other venv's built for another Python (the older
+    generation such a parent exported before PM committed this one), or this process and its
+    children would still import it. PM's store
     Python owns no packages to keep, so it refuses instead. Repeated activations in one process
     (a cron worker activates twice) log the warning once per environment and version.
     """
@@ -565,9 +578,9 @@ def _skip_foreign_environment(project_root: Path, environment: Path, built: tupl
 
     running = sys.version_info[:2]
     foreign = site_packages(environment).resolve()
-    sys.path[:] = [entry for entry in sys.path if not _names_path(entry, foreign)]
+    sys.path[:] = [entry for entry in sys.path if not _loads_foreign_tree(entry, foreign)]
     inherited = os.environ.get("PYTHONPATH", "").split(os.pathsep)
-    kept = [entry for entry in inherited if not _names_path(entry, foreign)]
+    kept = [entry for entry in inherited if not _loads_foreign_tree(entry, foreign)]
     if kept != inherited:
         os.environ["PYTHONPATH"] = os.pathsep.join(kept)
     mismatch = (f"the dependency environment is built for Python {built[0]}.{built[1]}, "

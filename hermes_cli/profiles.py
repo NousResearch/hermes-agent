@@ -1235,7 +1235,7 @@ def _clone_all_into(source_dir: Path, profile_dir: Path, canon: str) -> Optional
     # refresh revokes the pair for every sibling. Drop the copies; the clone reads the root
     # grant through the credential-pool fallback.
     from hermes_cli.auth import strip_cloned_single_use_oauth_grants
-    stripped = strip_cloned_single_use_oauth_grants(profile_dir)
+    stripped = strip_cloned_single_use_oauth_grants(profile_dir, source_profile_dir=source_dir)
     if any(stripped.values()):
         logger.info(
             "profile %s: dropped cloned single-use OAuth grants %s "

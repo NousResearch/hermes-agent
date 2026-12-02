@@ -1,4 +1,4 @@
-// health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, Large/Free tags, the limit card), one key per string
+// health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, multiplier/Free chips, the limit card), one key per string
 import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import { defineLocale, type TranslationOverrides } from './define-locale'
@@ -29,12 +29,14 @@ import { frSharedMetrics } from './fr_shared_metrics'
 import { frThemePicker } from './fr_theme_picker'
 import { frUpdateChannel } from './fr_update_channel'
 import { introFr } from './intro-fr'
+import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const frOverrides = {
+  simplifiedAgents: simplifiedAgentsCopy['fr'],
   gatewayGroupOpen: {
-    opening: "Ouverture de la discussion de groupe…",
+    opening: 'Ouverture de la discussion de groupe…',
     lookupFailed: "Impossible de retrouver ce groupe sur la passerelle. Réessayez.",
-    missing: "Cette discussion de groupe n’existe plus."
+    missing: 'Cette discussion de groupe n’existe plus.'
   },
   sharedMetrics: frSharedMetrics,
   inbox: frInbox,
@@ -592,6 +594,8 @@ export const frOverrides = {
       'nav.artifacts': 'Ouvrir les artefacts',
       'nav.cron': 'Ouvrir les tâches planifiées',
       'nav.agents': 'Ouvrir les agents',
+      'nav.back': 'Retour',
+      'nav.forward': 'Suivant',
       'session.new': 'Nouvelle session',
       'session.newTab': 'Nouvel onglet de session',
       'session.newWindow': 'Nouvelle fenêtre',
@@ -675,6 +679,7 @@ export const frOverrides = {
       'profile.prev': 'Profil précédent',
       'profile.toggleAll': 'Basculer la vue tous profils',
       'profile.create': 'Créer un profil',
+      'agents.new': 'Nouveau profil (page Profils)',
       'composer.send': 'Envoyer le message',
       'composer.newline': 'Insérer un saut de ligne',
       'composer.steer': 'Diriger le tour en cours',
@@ -999,6 +1004,14 @@ export const frOverrides = {
       }
     },
     appearance: {
+      redesign: {
+        toolViewTitle: "Appels d'outils",
+        toolViewDesc:
+          'Le mode Simple masque les charges utiles brutes des outils ; le mode Technique affiche les entrées/sorties complètes.',
+        product: 'Simple',
+        introSplashTitle: "Écran d'accueil",
+        embedsTitle: 'Aperçus des liens'
+      },
       chatTextScaleTitle: 'Taille du texte du chat',
       chatTextScaleDesc:
         'Ajuste le texte des conversations et de la saisie par rapport à l’échelle de l’interface. Les barres latérales et les contrôles gardent leur taille.',
@@ -1817,8 +1830,7 @@ export const frOverrides = {
       saveForRestart: 'Enregistrer pour le prochain redémarrage',
       saveAndReconnect: 'Enregistrer et se reconnecter',
       diagnostics: 'Diagnostiques',
-      diagnosticsDesc:
-        'Afficher desktop.log dans votre gestionnaire de fichiers — utile quand le gateway ne démarre pas.',
+      diagnosticsDesc: 'Afficher desktop.log dans votre gestionnaire de fichiers — utile quand le gateway ne démarre pas.',
       openLogs: 'Ouvrir les journaux',
       incompleteTitle: 'Gateway distant incomplet',
       incompleteSignIn: 'Saisissez une URL distante et connectez-vous avant de passer en distant.',
@@ -2267,6 +2279,14 @@ export const frOverrides = {
       removeTerminalRunning: provider => `Exécution de la déconnexion ${provider} dans le terminal…`,
       removedTitle: 'Compte supprimé',
       removedMessage: provider => `${provider} a été supprimé.`,
+      revokeFailedTitle: 'Identifiants locaux supprimés — échec de la révocation distante',
+      revokeFailedMessage: provider => `La connexion locale à ${provider} a été supprimée, mais la révocation distante a échoué.`,
+      revokeFailedMessageWithUrl: (provider, url) => `La connexion locale à ${provider} a été supprimée, mais la révocation distante a échoué. Révoquez l'accès sur ${url}.`,
+      manageConnections: 'Gérer les applications connectées',
+      signOutLocal: 'Se déconnecter sur cet appareil',
+      disconnectAccount: 'Dissocier le compte',
+      signOutConfirm: 'Les autres appareils connectés à ce compte restent connectés.',
+      disconnectConfirm: 'Cela révoque l\'accès de Hermes auprès du fournisseur et supprime les identifiants de cet appareil.',
       failedRemove: provider => `Impossible de supprimer ${provider}`,
       noProviderKeys: 'Aucune clé API de fournisseur disponible.',
       searchKeys: 'Rechercher des fournisseurs…',
@@ -2413,18 +2433,20 @@ export const frOverrides = {
       browserRealProfile: {
         label: 'Utiliser mon profil de navigateur réel',
         description:
-          'Copie les identifiants de connexion et les cookies de votre navigateur par défaut dans un instantané géré que l\'agent utilise pour naviguer, et connecte aussi le navigateur intégré avec eux. Votre profil actif n\'est jamais ouvert directement. S\'applique aux nouvelles sessions.',
+          "Copie les identifiants de connexion et les cookies de votre navigateur par défaut dans un instantané géré que l'agent utilise pour naviguer, et connecte aussi le navigateur intégré avec eux. Votre profil actif n'est jamais ouvert directement. S'applique aux nouvelles sessions.",
         enabledTitle: 'Navigation avec le profil réel activée',
         enabledMessage: 'Les nouvelles sessions utiliseront un instantané de votre profil de navigateur par défaut.',
         disabledTitle: 'Navigation avec le profil réel désactivée',
         disabledMessage:
-          'L\'instantané du profil sera supprimé et le navigateur intégré en sera déconnecté ; les nouvelles sessions utiliseront un navigateur vierge.',
+          "L'instantané du profil sera supprimé et le navigateur intégré en sera déconnecté ; les nouvelles sessions utiliseront un navigateur vierge.",
         failedSave: "Impossible d'enregistrer le paramètre du profil réel",
         reimportSignins: 'Réimporter les connexions',
         signinsImportedTitle: 'Connexions du navigateur intégré',
-        signinsImported: count => `Navigateur intégré connecté avec ${count} cookie${count === 1 ? '' : 's'} de votre profil de navigateur.`,
-        signinsRemote: 'Ce backend s\'exécute sur une autre machine, son profil de navigateur n\'est donc pas importé dans le navigateur intégré.',
-        signinsFailed: 'Impossible d\'importer les connexions dans le navigateur intégré',
+        signinsImported: count =>
+          `Navigateur intégré connecté avec ${count} cookie${count === 1 ? '' : 's'} de votre profil de navigateur.`,
+        signinsRemote:
+          "Ce backend s'exécute sur une autre machine, son profil de navigateur n'est donc pas importé dans le navigateur intégré.",
+        signinsFailed: "Impossible d'importer les connexions dans le navigateur intégré",
         prompt: {
           title: 'Restez connecté à vos sites',
           body: 'Autorisez Hermes à naviguer avec un instantané de votre profil de navigateur par défaut afin que les sites s\'ouvrent avec vos sessions déjà connectées, pour l\'agent et dans le navigateur intégré.',
@@ -2439,6 +2461,17 @@ export const frOverrides = {
     }
   },
   skills: {
+    inventoryScopeHint:
+      'Les installations concernent l’agent et l’ordinateur sélectionnés. L’activation des outils et les réglages propres à chaque agent se gèrent dans ses paramètres. Les comptes de connecteurs hébergés sont partagés par les agents utilisant le même compte Nous.',
+    agentScopeHint:
+      'Les modifications s’appliquent uniquement à cet agent. Les conversations existantes conservent leurs outils actuels.',
+    toolSecretsHint:
+      'Clés API, points de terminaison et fournisseurs utilisés par cet agent. Les connexions aux fournisseurs peuvent être partagées entre agents ; les comptes de connecteurs hébergés sont partagés par les agents utilisant le même compte Nous.',
+    openAgentSettings: 'Paramètres du profil',
+    openToolLibrary: 'Parcourir la bibliothèque d’outils',
+    remotePluginHint:
+      'Ouvrez ce profil sur son gateway pour gérer ses plugins. L’installation des plugins utilise le gateway connecté.',
+    showAllToolsets: (count: number) => `Afficher les ${count}`,
     tabSkills: 'Skills',
     tabToolsets: 'Outils',
     configuringProfile: 'Configuration de :',
@@ -3035,7 +3068,8 @@ export const frOverrides = {
     relayLink: {
       title: 'Team Gateway',
       badge: 'Aucun jeton de bot requis',
-      intro: (platform: string) => `${platform} atteint cet agent via le bot Hermes partagé. Associez votre compte ${platform} et écrivez au bot pour parler à votre agent.`,
+      intro: (platform: string) =>
+        `${platform} atteint cet agent via le bot Hermes partagé. Associez votre compte ${platform} et écrivez au bot pour parler à votre agent.`,
       link: (platform: string) => `Associer ${platform}`,
       linkAnother: (platform: string) => `Associer un autre compte ${platform}`,
       linkedAccounts: 'Comptes associés',
@@ -3056,7 +3090,8 @@ export const frOverrides = {
       managedNote: (platform: string) => `Team Gateway assure la messagerie sur cette instance : le gateway désactive donc la connexion directe ${platform} à chaque démarrage. Pour l’utiliser en plus du relais, définissez GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true dans l’environnement du gateway (une connexion directe empêche l’instance de descendre à zéro et peut livrer les messages deux fois).`,
       managedIntro: 'Les comptes de cet agent se lient depuis Nous Portal.',
       openPortal: 'Lier des comptes dans Nous Portal',
-      noNewAccount: (platform: string) => `Le code n’est plus actif et aucun nouveau compte n’est apparu. Si votre compte ${platform} n’est pas listé, obtenez un nouveau code et réessayez.`
+      noNewAccount: (platform: string) =>
+        `Le code n’est plus actif et aucun nouveau compte n’est apparu. Si votre compte ${platform} n’est pas listé, obtenez un nouveau code et réessayez.`
     },
     telegramQr: {
       title: 'Choisissez comment connecter votre bot Telegram',
@@ -3812,6 +3847,7 @@ export const frOverrides = {
     placeholderStarting: 'Démarrage de Hermes…',
     placeholderReconnecting: 'Reconnexion à Hermes…',
     placeholderFollowUp: 'Envoyer un suivi',
+    browseAllSessions: 'Parcourir toutes les sessions…',
     newSessionPlaceholders: [
       'Sur quoi travaillons-nous ?',
       'Donnez une tâche à Hermes',
@@ -4383,7 +4419,8 @@ export const frOverrides = {
     remoteSetupDesc:
       "Entrez l'URL du gateway. Hermes Desktop détectera s'il a besoin d'un jeton ou d'une connexion par navigateur.",
     remoteUrlTitle: 'URL du gateway',
-    remoteUrlDesc: "Utilisez l'URL de base du gateway Hermes, y compris https:// pour les connexions distantes.",
+    remoteUrlDesc:
+      "Utilisez l'URL de base du gateway Hermes, y compris https:// pour les connexions distantes.",
     remoteUrlPlaceholder: 'https://gateway.example.com/hermes',
     probing: "Détection de l'authentification du gateway...",
     probeError: "Impossible d'atteindre ce gateway Hermes.",
@@ -4544,10 +4581,13 @@ export const frOverrides = {
     limitThenWaitLarge: "grands modèles en pause d'ici là",
     percentUsed: (percent: string) => `${percent} utilisé`,
     resetsIn: (duration: string) => `réinitialisation dans ${duration}`,
-    usageLevels: { free: 'Gratuit', top_tier: 'Grand' },
+    usageFree: 'Gratuit',
+    usageBasis: (model: string) => `1× = prix de ${model}`,
+    usageMultiplierTip: (multiplier: string, model: string) =>
+      `Utilise environ ${multiplier}× plus de l'usage de votre forfait par requête que ${model}.`,
+    usageLessTip: (model: string) => `Utilise moins de l'usage de votre forfait par requête que ${model}.`,
     sectionRecommended: 'Recommandés',
-    sectionOther: 'Autres modèles',
-    largeFootnote: 'Les grands modèles comptent aussi dans votre limite mensuelle des grands modèles.'
+    sectionOther: 'Autres modèles'
   },
   modelVisibility: {
     title: 'Modèles',
@@ -4589,6 +4629,8 @@ export const frOverrides = {
       daybreakFailed: 'Échec de la mise à jour de Daybreak'
     },
     gatewayMenu: {
+      connectionLabel: 'Connexion',
+      inferenceLabel: 'Inférence',
       gateway: 'Gateway',
       connected: 'Connecté',
       connecting: 'Connexion',
@@ -4602,7 +4644,14 @@ export const frOverrides = {
       connection: label => `Connexion : ${label}`,
       recentActivity: 'Activité récente',
       viewAllLogs: 'Voir tous les journaux →',
-      messagingPlatforms: 'Plateformes de messagerie'
+      messagingPlatforms: 'Plateformes de messagerie',
+      machineStatus: (machine, status) => `État de ${machine} : ${status}`,
+      checkAgain: 'Vérifier à nouveau',
+      switchToMachine: 'Passer à cette passerelle',
+      machineSettings: 'Passerelles',
+      restartTitle: 'Redémarrer la passerelle ?',
+      restartBody:
+        'Les réponses en cours sur cette passerelle s’arrêtent. Elle revient en quelques secondes et se reconnecte seule.'
     },
     approvalMode: {
       perProfile: 'Par profil',
@@ -4869,6 +4918,7 @@ export const frOverrides = {
     hideStripTab: title => `Masquer ${title}`,
     zoneMenuLabel: title => `Options de zone pour ${title}`,
     lastTabKeptTitle: 'Le dernier onglet reste affiché',
+    resizePanes: 'Redimensionner les panneaux',
     lastTabKeptBody:
       "Cette zone doit conserver au moins un onglet visible. Affichez d'abord un autre onglet ou repliez toute la barre latérale.",
     toggleStripTab: title => `Afficher ou masquer l'onglet ${title}`,
@@ -5430,10 +5480,11 @@ export const frOverrides = {
     gatewayDisconnected: "La Gateway Hermes n'est pas connectée",
     reconnect: 'Se reconnecter',
     sudoSendFailed: "Impossible d'envoyer le mot de passe sudo",
+    sudoRequestClosed: "La commande n'attend plus le mot de passe. Relancez-la.",
     secretSendFailed: "Impossible d'envoyer le secret",
     sudoTitle: 'Mot de passe administrateur',
     sudoDesc:
-      "Hermes a besoin de votre mot de passe sudo pour exécuter une commande privilégiée. Il n'est envoyé qu'à votre agent local.",
+      'Vérifiez la commande avant de saisir votre mot de passe sudo. Hermes le garde en mémoire et le transmet à sudo, pas au modèle, pour cette commande et toute commande sudo ultérieure de cette session. La sortie de la commande est toujours transmise au modèle.',
     sudoCommandUnavailable:
       "Cet agent n'a pas fourni la commande. Annulez si vous ne pouvez pas la vérifier dans la conversation.",
     sudoInstallDesc:
@@ -5471,7 +5522,11 @@ export const frOverrides = {
   },
   desktop: {
     audioReadFailed: "Impossible de lire l'audio enregistré",
+    sessionOpenFailed: 'Impossible d’ouvrir cette session',
     sessionUnavailable: 'Session indisponible',
+    sessionOwnerConflictTitle: "Impossible d'ouvrir cette discussion",
+    sessionOwnerConflictBody:
+      "Une autre discussion avec le même identifiant est déjà ouverte. Fermez-la d'abord ou ouvrez cette discussion dans une nouvelle fenêtre.",
     createSessionFailed: 'Impossible de créer une nouvelle session',
     promptFailed: "Échec de l'invite",
     providerCredentialRequired: "Ajoutez un identifiant de fournisseur avant d'envoyer votre premier message.",

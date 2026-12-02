@@ -45,6 +45,7 @@ def submit_queued(cli, store, text: str) -> str:
     """
     from hermes_cli.gateway_client import NOT_SENT, GatewayRPCError
     submission = uuid.uuid4().hex
+    _state(cli, store).mark_own(submission)
     for attempt in (1, 2):
         try:
             receipt = store.call("prompt.submit", session_id=cli.session_id, submission_id=submission,

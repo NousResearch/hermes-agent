@@ -874,22 +874,8 @@ class CLIChatTurnMixin:
 
     def _chat_print_response_panel(self, turn, response):
         """Response box (close TTS-drawn box / post-stream transform / Rich Panel), then billing CTA."""
-        from cli import (
-            ChatConsole, _ACCENT, _RST, _cprint, _maybe_remap_for_light_mode, _post_stream_transform_output,
-            _render_final_assistant_content,
-        )
+        from cli import ChatConsole, _ACCENT, _RST, _cprint, _post_stream_transform_output
         if response and not (turn.result and turn.result.get("response_previewed", False)):
-            try:
-                from hermes_cli.skin_engine import get_active_skin
-                _skin = get_active_skin()
-                label = _skin.get_branding("response_label", "☤ Hermes")
-                _resp_color = _maybe_remap_for_light_mode(_skin.get_color("response_border", "#CD7F32"))
-                _resp_text = _maybe_remap_for_light_mode(_skin.get_color("banner_text", "#FFF8DC"))
-            except Exception:
-                label = "☤ Hermes"
-                _resp_color = _maybe_remap_for_light_mode("#CD7F32")
-                _resp_text = _maybe_remap_for_light_mode("#FFF8DC")
-
             is_error_response = turn.result and (turn.result.get("failed") or turn.result.get("partial"))
             # An interrupted reply that streamed before a tool-call boundary reset the segment
             # state is already on screen (#65666). Only suppress when the response IS that text:
@@ -919,19 +905,8 @@ class CLIChatTurnMixin:
                 _post_stream_text = _post_stream_transform_output(response, turn.result)
                 if _post_stream_text.strip():
                     _cprint(_post_stream_text)
-            elif modern:
-                from hermes_cli.cli_modern_layout import answer_label, closing_separator
-                _cprint(answer_label())
-                ChatConsole().print(_render_final_assistant_content(response, mode=mode),
-                                    style=_resp_text, soft_wrap=True)  # terminal wraps; resize re-flows
-                _cprint(closing_separator(True))
             else:
-                ChatConsole().print(Panel(
-                    _render_final_assistant_content(response, mode=mode),
-                    title=f"[{_resp_color} bold]{label}[/]", title_align="left", border_style=_resp_color,
-                    style=_resp_text, box=rich_box.HORIZONTALS, padding=(1, 0),
-                    width=self._scrollback_box_width(),
-                ))
+                print_reply_box(self, response, mode=mode)
 
             # Billing CTA pins the single action (Nous → /billing topup, others → billing page) so it
             # stays visible instead of scrolling away inside the response prose.
@@ -969,3 +944,34 @@ class CLIChatTurnMixin:
                     ))
                 except Exception:
                     pass
+
+
+def print_reply_box(cli, response, *, mode=None):
+    """The settled reply in the active layout's answer box (``☤ Hermes``): a reply this terminal did
+    not stream, its own or one another surface's turn produced (``gateway_tools_notify``)."""
+    from cli import ChatConsole, _cprint, _maybe_remap_for_light_mode, _render_final_assistant_content
+    mode = cli.final_response_markdown if mode is None else mode
+    try:
+        from hermes_cli.skin_engine import get_active_skin
+        _skin = get_active_skin()
+        label = _skin.get_branding("response_label", "☤ Hermes")
+        _resp_color = _maybe_remap_for_light_mode(_skin.get_color("response_border", "#CD7F32"))
+        _resp_text = _maybe_remap_for_light_mode(_skin.get_color("banner_text", "#FFF8DC"))
+    except Exception:
+        logging.getLogger(__name__).debug("reply box skin unreadable; default colours", exc_info=True)
+        label = "☤ Hermes"
+        _resp_color = _maybe_remap_for_light_mode("#CD7F32")
+        _resp_text = _maybe_remap_for_light_mode("#FFF8DC")
+    if getattr(cli, "_modern_layout", False):
+        from hermes_cli.cli_modern_layout import answer_label, closing_separator
+        _cprint(answer_label())
+        ChatConsole().print(_render_final_assistant_content(response, mode=mode),
+                            style=_resp_text, soft_wrap=True)  # terminal wraps; resize re-flows
+        _cprint(closing_separator(True))
+        return
+    ChatConsole().print(Panel(
+        _render_final_assistant_content(response, mode=mode),
+        title=f"[{_resp_color} bold]{label}[/]", title_align="left", border_style=_resp_color,
+        style=_resp_text, box=rich_box.HORIZONTALS, padding=(1, 0),
+        width=cli._scrollback_box_width(),
+    ))

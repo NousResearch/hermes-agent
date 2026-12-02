@@ -17,6 +17,7 @@ from typing import NoReturn
 from hermes_cli.cli_output import line_input
 from hermes_cli.process_identity import is_desktop_owned_backend as _is_desktop_owned_backend
 from hermes_cli._startup_fast import project_root_str
+from hermes_cli.web_server_boundary import DashboardAuthRefusal
 
 _PRE_BUILD_HINT = "  Pre-build first:  pnpm install --frozen-lockfile --filter web... && pnpm --dir web run build"
 
@@ -776,6 +777,21 @@ def _dashboard_listening(host: str, port: int) -> str | None:
 def _cancel(message: str = "  Cancelled.") -> NoReturn:
     print(message)
     sys.exit(1)
+
+
+def _start_dashboard_server(start_server, **kwargs) -> None:
+    """Run ``start_server``; an auth-gate refusal leaves with its ``exit_status``, not 1.
+
+    A ``SystemExit(<message>)`` exits 1 like a crash, so a supervisor (the Docker s6 dashboard
+    slot, whose finish script parks on EX_CONFIG) restarts a refusal the configuration decided
+    into the same refusal forever (#49567). The message still goes to stderr, where the
+    interpreter would have printed it.
+    """
+    try:
+        start_server(**kwargs)
+    except DashboardAuthRefusal as refusal:
+        print(refusal.code, file=sys.stderr, flush=True)
+        raise SystemExit(refusal.exit_status) from None
 
 
 def _maybe_setup_dashboard_auth_interactively(args) -> None:

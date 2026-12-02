@@ -315,13 +315,13 @@ _CHILD_CONSTRUCTION_LOCK = threading.RLock()
 def _build_child_preserving_parent_tools(**kwargs):
     """Build a child without leaking its resolved toolset into the parent."""
     from agent.subagents.spawn import _build_child_agent
-    import model_tools
+    from tools import schemas as tool_schemas
     with _CHILD_CONSTRUCTION_LOCK:
-        parent_tool_names = list(model_tools._last_resolved_tool_names)
+        parent_tool_names = list(tool_schemas._last_resolved_tool_names)
         try:
             child = _build_child_agent(**kwargs)
         finally:
-            model_tools._last_resolved_tool_names = parent_tool_names
+            tool_schemas._last_resolved_tool_names = parent_tool_names
     child._delegate_saved_tool_names = parent_tool_names
     return child
 

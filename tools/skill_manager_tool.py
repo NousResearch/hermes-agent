@@ -365,7 +365,7 @@ def _skill_not_found_error(name: str, suffix: str = "") -> str:
 
 def _validate_file_path(file_path: str) -> Optional[str]:
     """Validate a write_file/remove_file path: under an allowed subdir, no escape."""
-    from tools.path_security import has_traversal_component
+    from utils.path_safety import has_traversal_component
     if not file_path:
         return "file_path is required."
     parts = Path(file_path).parts
@@ -386,7 +386,7 @@ def _validate_file_path(file_path: str) -> Optional[str]:
 def _resolve_supporting_file(skill_dir: Path, file_path: str):
     """Validate ``file_path`` and resolve it inside ``skill_dir``
     -> ``(target, None)`` | ``(None, error_dict)``."""
-    from tools.path_security import validate_within_dir
+    from utils.path_safety import validate_within_dir
     target = skill_dir / (file_path or "")
     err = _validate_file_path(file_path) or validate_within_dir(target, skill_dir)
     return (None, _err(err)) if err else (target, None)

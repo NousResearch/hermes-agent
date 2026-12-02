@@ -142,6 +142,9 @@ class GatewayAgent:
         # Set by the CLI after construction: a ``session.control.update`` mid-turn (a tool moved the goal
         # or loop) marks its mirrored managers stale; the dock re-reads them off this thread.
         self.control_update_callback = None
+        # Set by the CLI: paints a turn another surface sent into this session (``gateway_tools_notify``)
+        # from frames this agent reads between or ahead of its own turns.
+        self.viewer_turn_callback = None
         self.suppress_status_output = False
         self._print_fn = None
         # Inert private attributes main's CLI writes (CALLMAP §3.2).
@@ -787,6 +790,7 @@ class GatewayAgent:
                 params = self._submit_params(user_message, persist_user_message, turn_author)
                 if self._stop(turn)():
                     raise CallStopped("prompt.submit")
+                self._state().mark_own(params["submission_id"])
                 receipt = self.connection.call("prompt.submit", **{**params, "session_id": turn.session_id})
             except CallStopped:  # main moved on (a later turn, /new, Ctrl-C's bound) before the submit
                 self._give_back_turn_route()  # nothing was sent: the pick is still owed
@@ -844,6 +848,17 @@ class GatewayAgent:
             params = frame.get("params") if isinstance(frame, dict) else None
             if isinstance(params, dict) and params.get("session_id") == self.session_id:
                 missed_start(self._state(), params)
+                self._paint_viewer_turn(params)
+
+    def _paint_viewer_turn(self, params):
+        """Another surface's turn read inside this agent's own turn: after the terminal printed its prompt."""
+        from hermes_cli.gateway_tools_notify import viewer_turn_event
+        event = viewer_turn_event(self._state(), params, behind_own=True)
+        if event is not None and self.viewer_turn_callback is not None and not self.suppress_status_output:
+            try:
+                self.viewer_turn_callback(event)
+            except Exception:  # health: allow BLE001 -- a paint failure must never drop this agent's own turn
+                logger.debug("painting another surface's turn failed", exc_info=True)
 
     def _generation_done(self):
         self._generation = None
@@ -910,6 +925,7 @@ class GatewayAgent:
             if self._admission and admission and admission != self._admission:
                 from hermes_cli.gateway_tools_notify import missed_start
                 missed_start(self._state(), params)  # a /queue turn run ahead of this one: painted after it
+                self._paint_viewer_turn(params)  # another surface's turn run ahead of this one: painted now
                 continue
             if params.get("execution_generation") is not None:
                 self._generation = params["execution_generation"]
@@ -1179,12 +1195,20 @@ class GatewayAgent:
         """A gateway server→client request (``sudo``, ``secret``, the ``vault.*`` prompts, ``clarify``): main's own modal
         answers it on this (agent) thread, through the callback HermesCLI registered for the turn; the
         answer travels only in the JSON-RPC response frame."""
+        # health: allow PLC0415 -- the vault store costs ~30 ms of CLI startup; only a server request needs it
+        from agent.vault_backends.unlock import VaultPromptUnavailable
         method = frame["method"]
         self._open_request = (frame["id"], method, threading.get_ident())
         try:
             answer = _SERVER_REQUESTS[method](self, frame.get("params") or {})
-        except Exception:  # health: allow BLE001 -- a broken modal is a skip, never a hung tool
-            logger.debug("server request %s failed", method, exc_info=True)
+        except Exception as exc:  # health: allow BLE001 -- a broken modal is a skip, never a hung tool
+            if not isinstance(exc, VaultPromptUnavailable):
+                logger.debug("server request %s failed", method, exc_info=True)
+            if method.startswith("vault."):
+                # No vault panel answered (none registered, it timed out, it broke): an error response,
+                # so the gateway reports the prompt unavailable instead of reading the user's decline.
+                self.connection.reply(frame["id"], error={"code": -32000, "message": "prompt not answered"})
+                return
             answer = {"outcome": "cancelled"} if method == "clarify" else ""
         finally:
             self._open_request = None
@@ -1239,18 +1263,14 @@ class GatewayAgent:
     def _ask_vault_unlock(self, params):
         """Main's masked password-manager unlock panel, through the callback HermesCLI registered."""
         from agent.vault_backends.unlock import get_unlock_prompt_callback
-        callback = get_unlock_prompt_callback()
-        if callback is None:
-            return ""
+        callback = _vault_panel(get_unlock_prompt_callback())
         return callback(str(params.get("backend") or ""), str(params.get("display_name") or "")) or ""
 
     def _ask_vault_save_login(self, params):
         """Main's two-step "save this login" panel. The gateway stores the login in the vault, so the
         identifier and password go back as one JSON string in the response frame, as the cards send it."""
         from agent.vault_backends.unlock import get_save_login_prompt_callback
-        callback = get_save_login_prompt_callback()
-        if callback is None:
-            return ""
+        callback = _vault_panel(get_save_login_prompt_callback())
         answer = callback(str(params.get("origin") or ""), str(params.get("site") or ""))
         if not isinstance(answer, dict) or not answer.get("password"):
             return ""
@@ -1262,9 +1282,7 @@ class GatewayAgent:
     def _ask_vault_code(self, params):
         """Main's one-time-code panel, through the callback HermesCLI registered."""
         from agent.vault_backends.unlock import get_code_prompt_callback
-        callback = get_code_prompt_callback()
-        if callback is None:
-            return ""
+        callback = _vault_panel(get_code_prompt_callback())
         return callback(str(params.get("site") or ""), str(params.get("hint") or "")) or ""
 
     # -- result --------------------------------------------------------------------------------
@@ -1497,6 +1515,15 @@ def clarify_reply(callback, params) -> dict:
 
 
 _SECRET_LOCK = threading.Lock()
+def _vault_panel(callback):
+    """The turn's registered vault panel; none registered means nobody can answer, not a decline."""
+    if callback is None:
+        # health: allow PLC0415 -- the vault store costs ~30 ms of CLI startup; only a vault request needs it
+        from agent.vault_backends.unlock import VaultPromptUnavailable
+        raise VaultPromptUnavailable
+    return callback
+
+
 _SERVER_REQUESTS = {
     "sudo": GatewayAgent._ask_sudo,
     "secret": GatewayAgent._ask_secret,

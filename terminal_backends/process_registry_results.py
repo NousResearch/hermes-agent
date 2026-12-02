@@ -14,6 +14,7 @@ from hermes_dir_acl import make_user_dir
 from hermes_constants import get_hermes_home
 from persistence import STORE_FAILURES
 from utils import atomic_json_write
+from utils.text import strip_ansi
 
 logger = logging.getLogger("terminal_backends.process_registry")
 
@@ -24,6 +25,12 @@ _RESULT_FIELDS = (
     "parent_session_id", "started_at", "exit_code", "completion_reason",
     "termination_source", "notify_on_complete",
 )
+
+
+def output_tail(session, n: int) -> str:
+    """Last *n* chars of a session's output with ANSI sequences stripped. The buffer is masked as it
+    fills (``ProcessSession._append_locked``), so this cut cannot split a registered secret."""
+    return strip_ansi(session.output_buffer[-n:])
 
 
 def _result_paths():

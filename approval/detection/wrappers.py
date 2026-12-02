@@ -152,8 +152,9 @@ def _timeout_duration_end(command: str, pos: int) -> int:
     return end if _WRAPPER_DURATION_RE.fullmatch(word) else pos
 
 
-def _wrapper_prefix_end(command: str, start: int) -> int:
-    """Offset where the real program after any leading wrappers begins (*start* when none)."""
+def _wrapper_prefix_end(command: str, start: int, wrappers: list[int] | None = None) -> int:
+    """Offset where the real program after any leading wrappers begins (*start* when none). *wrappers*
+    collects the offset of each wrapper word in the chain (not its option values)."""
     from approval.detection.patterns import (
         _ENV_ASSIGNMENT_RE, _deobfuscate_shell_word_for_detection, _read_shell_word,
     )
@@ -183,6 +184,8 @@ def _wrapper_prefix_end(command: str, start: int) -> int:
             return ws if seen_prefix else start
         wrapper_start = ws if seen_prefix else start
         seen_prefix, pos = True, we
+        if wrappers is not None:
+            wrappers.append(ws)
         while True:  # this wrapper's options / assignments / leading positional
             pos = _skip_redirects(command, pos)
             ows, owe, oword = _read_shell_word(command, pos)

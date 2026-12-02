@@ -291,6 +291,30 @@ def _has_full_write_baseline(resolved: str, task_id: str) -> bool:
     return baseline is not None and _file_version(resolved) == baseline
 
 
+def _refresh_full_write_baseline_if_content_matches(resolved: str, task_id: str) -> bool:
+    """Refresh a full baseline after a metadata-only external touch.
+
+    ``mtime`` and ``ctime`` identify a filesystem version but not its bytes. A
+    process which rewrites exactly the same bytes must not turn a known-safe
+    overwrite into a stale-write refusal. The digest in the full baseline is
+    authoritative here; metadata remains part of the refreshed snapshot so a
+    later content change is still rejected.
+    """
+    with _read_tracker_lock:
+        task_data = _read_tracker.get(task_id) or {}
+        baseline = task_data.get("full_write_baselines", {}).get(str(resolved))
+    current = _file_version(resolved)
+    if baseline is None or current is None or current[-1] != baseline[-1]:
+        return False
+    with _read_tracker_lock:
+        task_data = _read_tracker.get(task_id) or {}
+        baselines = task_data.get("full_write_baselines", {})
+        if baselines.get(str(resolved)) != baseline:
+            return False
+        baselines[str(resolved)] = current
+    return True
+
+
 _READ_COVERAGE_RANGES_CAP = 256
 
 

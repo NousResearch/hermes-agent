@@ -24,7 +24,10 @@ from tools.binary_extensions import (
 )
 from tools.file_tools_paths import (
     _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
-from tools.file_tools_read_tracking import _has_full_write_baseline, _read_mtime_drifted
+from tools.file_tools_read_tracking import (
+    _has_full_write_baseline, _read_mtime_drifted,
+    _refresh_full_write_baseline_if_content_matches,
+)
 
 # Prefixes matched after realpath. macOS: /private/var mirrors /var — block the
 # sensitive subtrees only; a blanket "/private/var/" refuses every temp-file
@@ -552,12 +555,17 @@ def _stale_overwrite_blocker(filepath: str, resolved: str | None, task_id: str) 
     """
     if file_state.guard_disabled():
         return None
+    # A metadata-only touch (for example a same-byte rewrite by an editor) is
+    # not an edit that can clobber newer content. Refresh the known full-file
+    # snapshot before the mtime-based coordination checks below.
+    if resolved and _refresh_full_write_baseline_if_content_matches(resolved, task_id):
+        return None
     stale = file_state.check_stale(task_id, resolved) if resolved else None
     if stale:
         return stale
     if _read_mtime_drifted(filepath, task_id):
         return (
-            f"{filepath} was modified since you last read it (external edit or "
+            f"{filepath} content changed since you last read it (external edit or "
             "concurrent agent). Re-read the file before writing.")
     if not resolved or _has_full_write_baseline(resolved, task_id):
         return None

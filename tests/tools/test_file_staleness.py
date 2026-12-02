@@ -124,6 +124,20 @@ class TestStalenessCheck(unittest.TestCase):
         with open(self._tmpfile) as f:
             self.assertEqual(f.read(), "merged\n")
 
+    def test_write_file_allows_same_content_after_external_mtime_change(self):
+        """A same-byte rewrite only changes metadata, so it refreshes the baseline."""
+        original = "same bytes\n"
+        with open(self._tmpfile, "w") as f:
+            f.write(original)
+        self.assertNotIn("error", json.loads(read_file_tool(self._tmpfile, task_id="t1")))
+
+        _modify_externally(self._tmpfile, original)
+
+        written = json.loads(write_file_tool(self._tmpfile, "replacement\n", task_id="t1"))
+        self.assertNotIn("error", written)
+        with open(self._tmpfile) as f:
+            self.assertEqual(f.read(), "replacement\n")
+
     def test_write_file_requires_full_unredacted_read_of_existing_file(self):
         """Existing file with no baseline is refused untouched: never read, only
         patched, read partially, or read redacted (the «redacted:…» sentinel must

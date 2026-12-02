@@ -13,6 +13,7 @@ The cron subsystem provides scheduled task execution — from simple one-shot de
 | File | Purpose |
 |------|---------|
 | `cron/jobs.py` | Job model, storage, atomic read/write to `jobs.json` |
+| `cron/jobs_time.py` | Per-job `timezone` / `grace_minutes` knobs: validation, tolerant reads, due-scan zone |
 | `cron/scheduler.py` | Scheduler loop — due-job detection, execution, repeat tracking |
 | `tools/cronjob_tools.py` | Model-facing `cronjob_manage` tool registration and handler |
 | `gateway/run.py` | Gateway integration — cron ticking in the long-running loop |
@@ -30,6 +31,28 @@ Four schedule formats are supported:
 | **ISO timestamp** | `2025-01-15T09:00:00` | One-shot, fires at the exact time |
 
 The model-facing surface is a single `cronjob_manage` tool with action-style operations: `create`, `list`, `update`, `pause`, `resume`, `run`, `remove`.
+
+## Per-job timezone
+
+`compute_next_run(schedule, last_run_at, *, timezone=...)` resolves the zone as *job pin → profile
+`timezone` → base offset*, and **every** caller that advances `next_run_at` passes the job's pin
+(the advance sites, the claim path, resume/re-arm, the recovery paths, and the quota/unreachable
+planners). One missed site shows up as a burst re-run or a skipped slot, because the stored instant
+and the expression would be interpreted in different zones.
+
+The dispatch path needs the pin just as much as the compute does. `_evaluate_due_job` builds its
+`_DueJob` with `_ensure_aware(raw, zone_for_job(job))`, which gives every downstream predicate the
+job's clock; a job with a pinned zone **skips `_repair_timezone_shifted_cron` entirely**. That
+repair exists for jobs that FOLLOW the profile zone across a zone change: for a pinned job its
+stored offset legitimately differs from the profile's, and the repair's wall-clock comparison
+(`_stored_wall_clock_is_future`) then reads a due occurrence as still-in-the-future and re-anchors
+to the next one — the job silently never fires. This is why a fix to `compute_next_run` alone is
+not enough.
+
+`timezone` and `grace_minutes` are top-level record fields (not inside `schedule`), validated by
+`jobs_time.normalize_*` at both the create and update door. A corrupt persisted value degrades to
+the profile zone with one warning per value — the 60s scan must not die on one bad record. No
+migration is needed: the keys simply do not exist in older stores, and every reader uses `.get()`.
 
 ## Job Storage
 
@@ -281,7 +304,18 @@ create/update a cron job
     one-shot
 ```
 
-Config (all non-secret; on hosted agents Nous sets these at provision time):
+On hosted instances that callback lands on the dashboard, which hands it to the
+gateway over the gateway's local control socket (`cron-fire` verb,
+`gateway/cron_fire.py`), so scheduled jobs keep firing with the API server
+channel switched off. The verb admits fires only for the scheduler the gateway
+actually started (on a multi-profile host that is the built-in ticker, which
+takes no external fire), delivers a secondary profile's fire through that
+profile's own bot, and counts each fire as running work from admission to the
+end of its run, so a shutdown drain waits for a fire that is still being
+claimed.
+
+Config (all non-secret; on hosted agents Nous sets these at provision time, in the root
+Hermes home's `config.yaml`, and every profile reads the `cron.chronos.*` keys from there):
 
 | key | meaning |
 |---|---|
@@ -389,7 +423,7 @@ Most platforms also accept an optional thread/topic as a third segment: `platfor
 | DingTalk | `dingtalk` or `dingtalk:<chat_id>` | Bare name delivers to DingTalk |
 | WeCom | `wecom` or `wecom:<chat_id>` | Bare name delivers to WeCom |
 | BlueBubbles | `bluebubbles` or `bluebubbles:<chat_guid>` | Bare name delivers to iMessage via BlueBubbles |
-| QQ Bot | `qqbot` or `qqbot:<chat_id>` | Bare name delivers to QQ (Tencent) via Official API v2 |
+| QQ Bot (plugin) | `qqbot` or `qqbot:<chat_id>` | Bare name delivers to `QQBOT_HOME_CHANNEL`; from the official `qqbot` plugin (installed by default) |
 | Bot Chat | `bot-chat` or `bot-chat:<profile>` | Inject into a local profile's canonical Bot Chat (the bot responds) |
 
 Platforms in the first group have explicit, validated target syntax — named channels (`#channel`), topics/threads, room/user IDs, group IDs, or phone numbers. The remaining platforms accept the generic `platform:<chat_id>` form (the value after the colon is used verbatim as the destination ID); a bare platform name always delivers to the home channel.
@@ -405,6 +439,8 @@ For **Telegram topics**, use `telegram:<chat_id>:<thread_id>` (e.g., `telegram:-
 By default (`cron.wrap_response: true`), cron deliveries are wrapped with:
 - A header identifying the cron job name and task
 - A footer noting the agent cannot see the delivered message in conversation
+
+`_should_wrap_cron_response(job, user_cfg)` in `cron/scheduler_delivery.py` makes the decision: a bool `wrap_response` stored on the job overrides the global setting, and `None` (the default) inherits it. `normalize_wrap_response` in `cron/jobs_tristate.py` only ever stores true, false or None.
 
 The `[SILENT]` prefix in a cron response suppresses delivery entirely — useful for jobs that only need to write to files or perform side effects.
 

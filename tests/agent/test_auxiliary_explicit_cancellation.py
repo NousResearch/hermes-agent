@@ -495,7 +495,7 @@ def test_bedrock_silent_nonstream_request_is_isolated_without_close_wakeup() -> 
     release = threading.Event()
     runtime_client = _BedrockRuntimeClient(started, release)
     reset_client_cache()
-    _bedrock_runtime_client_cache["us-test-1"] = runtime_client
+    _bedrock_runtime_client_cache[("us-test-1", None)] = runtime_client
     client = aux.BedrockAuxiliaryClient("us-test-1", "bedrock-test")
     try:
         exc, elapsed = _cancel_silent_request(client, started, _invoke_generic)
@@ -554,8 +554,8 @@ def test_isolated_provider_worker_inherits_protection_and_progress_hook() -> Non
 
 
 def test_isolated_provider_worker_inherits_caller_contextvars() -> None:
-    from tools.approval import get_current_session_key
-    from tools.approval_context import reset_current_session_key, set_current_session_key
+    from approval.gate import get_current_session_key
+    from approval.context import reset_current_session_key, set_current_session_key
 
     arbitrary = contextvars.ContextVar("isolated-provider-test", default="missing")
     arbitrary_token = arbitrary.set("caller-value")

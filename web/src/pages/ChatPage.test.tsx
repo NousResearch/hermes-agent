@@ -353,6 +353,23 @@ describe("ChatPage", () => {
     return container.querySelector(".hermes-chat-xterm-host")!;
   }
 
+  it("lets composing keydowns reach the terminal before stopping propagation", async () => {
+    const host = await renderChat();
+    const textarea = document.createElement("textarea");
+    host.appendChild(textarea);
+    const terminalKeydown = vi.fn();
+    const ancestorKeydown = vi.fn();
+    textarea.addEventListener("keydown", terminalKeydown);
+    container.addEventListener("keydown", ancestorKeydown);
+
+    textarea.dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, key: "Process", keyCode: 229 }),
+    );
+
+    expect(terminalKeydown).toHaveBeenCalledOnce();
+    expect(ancestorKeydown).not.toHaveBeenCalled();
+  });
+
   function textPasteEvent(text: string) {
     const paste = new Event("paste", { bubbles: true, cancelable: true });
     Object.defineProperty(paste, "clipboardData", {

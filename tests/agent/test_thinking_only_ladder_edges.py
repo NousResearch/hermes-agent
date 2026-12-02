@@ -238,3 +238,16 @@ def test_fallback_after_a_primary_error_mid_ladder_gets_a_fresh_ladder(tmp_path,
     result, _, _ = _run(tmp_path, monkeypatch, "RRX", fallback="RRA", fallback_requests=fallback_requests)
     assert result["final_response"] == "VISIBLE-ANSWER"
     assert _hints(fallback_requests) == ["-", _FIRST_HINT, _SECOND_HINT]
+
+
+@pytest.mark.parametrize("high_cost", [False, True], ids=["ordinary", "high-cost"])
+def test_a_blank_before_the_ladder_keeps_the_hinted_retry(tmp_path, monkeypatch, reasoning_stops, high_cost):
+    # A blank before the first reminder must not use up the retry after the final hint; the
+    # total cost ceiling still applies to an expensive request.
+    from agent import empty_response_guard
+
+    if high_cost:
+        monkeypatch.setattr(empty_response_guard, "empty_retry_budget", lambda *args: 1)
+    result, sent, _ = _run(tmp_path, monkeypatch, "ERRRA")
+    assert len(sent) == (4 if high_cost else 5)
+    assert ("VISIBLE-ANSWER" in (result["final_response"] or "")) == (not high_cost)

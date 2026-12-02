@@ -25,6 +25,7 @@ def _agent():
     a._strip_think_blocks.side_effect = lambda t: t or ""
     a._last_content_with_tools = None
     a._thinking_prefill_retries = 2
+    a._empty_retries_at_first_reminder = 0
     a._fallback_chain = None
     a._empty_content_retries = 0
     a._emit_diagnostic_status = MagicMock()

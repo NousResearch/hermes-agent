@@ -132,7 +132,9 @@ def _retry_empty(
     # hint would re-send the turn's original request.
     in_ladder = observed_generation or getattr(agent, "_thinking_prefill_retries", 0) >= 2
     if empty_candidate and in_ladder:
-        budget = min(budget, _empty_guard.REASONING_ONLY_RETRY_BUDGET)
+        # Earlier unhinted retries still count against the total cost budget.
+        spent_before_ladder = getattr(agent, "_empty_retries_at_first_reminder", 0)
+        budget = min(cost_budget, spent_before_ladder + _empty_guard.REASONING_ONLY_RETRY_BUDGET)
     deterministic = empty_candidate and _empty_guard.deterministic_empty(agent)
     if not (empty_candidate and agent._empty_content_retries < budget and not deterministic):
         return None, None, deterministic
@@ -365,6 +367,8 @@ def recover_empty_response(
     # A blank reply to the first reminder is still part of this recovery: dropping back to a
     # plain empty retry would re-send the original request.
     if agent._thinking_prefill_retries < 2 and (_has_structured or agent._thinking_prefill_retries == 1):
+        if agent._thinking_prefill_retries == 0:
+            agent._empty_retries_at_first_reminder = agent._empty_content_retries
         agent._thinking_prefill_retries += 1
         logger.info(
             "No visible response — requesting completion (%d/2)",

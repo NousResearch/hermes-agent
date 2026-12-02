@@ -179,6 +179,8 @@ def test_deny_projection_preserves_data_and_path_rules(deny_config):
     # env ignores a comment word and everything after `\\c`: a bare `$` there does not stop it.
     "env -S '${SYNTHETIC} sudo -n id -u # $IGNORED'", r"env -S '${SYNTHETIC} sudo -n id -u \c $IGNORED'",
     "env -S 'su${SYNTHETIC}do -n id -u'",
+    # env reads on past an assignment: the empty expansion after it still leaves sudo as the command.
+    "env -S 'A=${SYNTHETIC} ${OTHER} sudo -n id -u'",
     'env -S \'"${SYNTHETIC}sudo" -n id -u\'',
     # zsh and dash run the rest after a missing first command such as `-x`; bash and ksh reject `-x` (sh varies).
     # With `--`, bash, sh, zsh, ksh and dash all ran the rest in local probes.

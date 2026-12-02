@@ -9,6 +9,7 @@ import shlex
 from approval.detection import parser_budget as _parser_budget
 
 _ENV_SPLIT_EXPANSION_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
+_ENV_SPLIT_ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _ENV_SPLIT_MARKER_RE = re.compile("\0(\\d+|Q)\0")  # \0N\0: the Nth expansion; \0Q\0: a quote opened here
 
 
@@ -116,8 +117,26 @@ def _split_env_string_unresolved(payload: str) -> list[str] | None:
     args = _split_env_string(marked)
     if args is None:
         return None
-    first = 0  # leading fields that vanish; dropped with one slice
+    first = _executable_field(args)
+    def _expand(found: re.Match) -> str:
+        if found.group(1) == "Q":
+            return ""
+        index = int(found.group(1))
+        return names[index] if index < len(names) else ""  # a literal NUL-digit-NUL in the payload is data, not a marker
+
+    return [_ENV_SPLIT_MARKER_RE.sub(_expand, arg) for arg in args[first:]]
+
+
+def _executable_field(args: list[str]) -> int:
+    """Index of the executable field: past leading ``NAME=value`` fields (env sets them and reads on,
+    so ``A=${X} ${Y} sudo`` runs sudo) and fields made only of unquoted expansions, which vanish.
+    The assignments are dropped from the projection: rebuilt with quotes (``'A=${X}'``) a shell
+    walker would read one as the command. *args* has the executable field's markers dropped in place."""
+    first = 0
     while first < len(args):
+        if _ENV_SPLIT_ASSIGNMENT_RE.match(args[first]):
+            first += 1
+            continue
         matches = list(_ENV_SPLIT_MARKER_RE.finditer(args[first]))
         if not matches:
             break
@@ -127,14 +146,8 @@ def _split_env_string_unresolved(payload: str) -> list[str] | None:
             break
         if any(found.group(1) == "Q" for found in matches):
             break
-        first += 1
-    def _expand(found: re.Match) -> str:
-        if found.group(1) == "Q":
-            return ""
-        index = int(found.group(1))
-        return names[index] if index < len(names) else ""  # a literal NUL-digit-NUL in the payload is data, not a marker
-
-    return [_ENV_SPLIT_MARKER_RE.sub(_expand, arg) for arg in args[first:]]
+        first += 1  # vanishes
+    return first
 
 
 def _env_split_payload(tokens: list[str], _depth: int = 0, *, unresolved: bool = False,

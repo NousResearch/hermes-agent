@@ -17,16 +17,19 @@ _MODEL = "claude-opus-5"
 _OTHER = "claude-sonnet-5"
 
 
-def _seed(cooldowns):
-    row = {"id": "key00000", "label": "primary", "auth_type": "api_key", "priority": 0,
-           "access_token": "sk-ant-api03-ONE", "base_url": "https://api.anthropic.com", "source": "manual",
-           "model_cooldowns": cooldowns}
-    (get_hermes_home() / "auth.json").write_text(json.dumps(
-        {"version": 1, "providers": {}, "credential_pool": {"anthropic": [row]}}))
+def _row(idx, **health):
+    return {"id": f"key0000{idx}", "label": f"key{idx}", "auth_type": "api_key", "priority": idx,
+            "access_token": f"sk-ant-api03-K{idx}", "base_url": "https://api.anthropic.com", "source": "manual",
+            **health}
+
+
+def _seed(cooldowns, **health):
+    (get_hermes_home() / "auth.json").write_text(json.dumps({"version": 1, "providers": {}, "credential_pool": {
+        "anthropic": [_row(0, model_cooldowns=cooldowns, **health)]}}))
 
 
 def _disk_cooldowns():
-    (row,) = read_credential_pool("anthropic")
+    row = next(r for r in read_credential_pool("anthropic") if r["id"] == "key00000")
     return row.get("model_cooldowns") or {}
 
 
@@ -57,3 +60,33 @@ def test_a_cooldown_the_session_records_after_the_reset_is_saved():
                                      credential_id="key00000")
     assert _disk_cooldowns() == {_OTHER: other_reset}
     assert session.entries()[0].model_cooldowns == {_OTHER: other_reset}
+
+
+def test_a_reset_elsewhere_lifts_a_credential_wide_bench_and_its_model_cooldowns_together():
+    now = time.time()
+    _seed({_MODEL: now + 6 * 86400}, last_status="exhausted", last_status_at=now - 60, last_error_code=429,
+          last_error_reset_at=now + 3600)
+    session = cp.load_pool("anthropic")  # live session: benched everywhere, and on _MODEL for six days
+    assert session.reclaim("key00000", model=_MODEL) is None
+
+    assert cp.load_pool("anthropic").reset_statuses() == 1  # `hermes auth reset anthropic` in another terminal
+
+    back = session.reclaim("key00000", model=_MODEL)
+    assert back is not None and not back.model_cooldowns
+    session._persist()
+    assert _disk_cooldowns() == {}
+
+
+def test_a_model_only_cooldown_another_pool_records_steers_this_pools_next_pick():
+    (get_hermes_home() / "auth.json").write_text(json.dumps({"version": 1, "providers": {}, "credential_pool": {
+        "anthropic": [_row(0), _row(1)]}}))
+    session, other = cp.load_pool("anthropic"), cp.load_pool("anthropic")
+    reset_at = time.time() + 600
+
+    other.mark_exhausted_and_rotate(status_code=429, error_context={"reset_at": reset_at}, model=_MODEL,
+                                   credential_id="key00000")
+    assert _disk_cooldowns() == {_MODEL: reset_at}
+
+    assert session.select(model=_MODEL).id == "key00001"
+    assert session.reclaim("key00000", model=_MODEL) is None
+    assert session.select(model=_OTHER) is not None  # the bench is per model: siblings stay available

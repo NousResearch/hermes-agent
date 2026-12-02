@@ -57,6 +57,7 @@ import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings 
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 import { SessionRowSlot } from './session-row-slots'
 import { sessionRowKey } from './simplified-session-identity'
+import { groupSessionBranches } from './simplified-session-tree'
 
 /** An agent card's cap: its most recent chats, stepped "Show more" (+10) and paired "Show less". */
 export interface SessionListCap {
@@ -282,6 +283,8 @@ interface SessionRowProps extends Omit<
   selected: boolean
   surface: ListSurface
   now: number
+  /** TUI-style stem (`├─ ` / `└─ `) of a row nested under its fork parent. */
+  branchStem?: string
   /** Drag bindings and the keyboard move, when the list can be reordered. */
   sortable?: ReturnType<typeof useSortableBindings>
   onMove?: (step: -1 | 1) => void
@@ -336,7 +339,7 @@ function handEscapeToListDrag() {
   window.addEventListener('blur', off, { once: true })
 }
 
-function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }: SessionRowProps) {
+function SessionRow({ row, selected, surface, now, branchStem, sortable, onMove, ...props }: SessionRowProps) {
   const { t } = useI18n()
   const navigate = useStableNavigate()
   const rowRef = useRef<HTMLDivElement | null>(null)
@@ -412,6 +415,7 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
     <div
       aria-current={selected ? 'page' : undefined}
       className="portal-session-row"
+      data-branch={branchStem ? '' : undefined}
       data-working={liveTurn ? 'true' : undefined}
       onClick={event => {
         recordIaAction(OPEN_METRIC[surface])
@@ -496,6 +500,11 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
       }}
       ref={attachRow}
     >
+      {branchStem && (
+        <span aria-hidden className="portal-session-stem" data-slot="session-branch-stem">
+          {branchStem}
+        </span>
+      )}
       <SessionRowMark row={row} state={dotState} />
       {/* Wrappers with no box: a row no plugin decorates (or one it declines) keeps its geometry. */}
       <span className="contents" data-slot="session-row-leading">
@@ -639,16 +648,26 @@ export function SimplifiedSessionList({
   const partition = (rows: SessionInfo[]) =>
     props.showAgent ? [rows] : [rows.filter(isPinned), rows.filter(row => !isPinned(row))]
 
-  const ordered = partition(sessions).flat()
+  const parts = partition(sessions)
+  const ordered = parts.flat()
+  // Forks and delegate runs nest under their parent within a partition, as in the classic sidebar.
+  // The cap, the drag and Alt+arrow work on top-level rows; a nested row rides with its parent.
+  const groups = parts.map(groupSessionBranches)
+
+  const topRows = groups.flat().map(group => group.row)
 
   // A search lists every match; otherwise the cap keeps the selected chats and chats with a live
   // turn unconditionally, and bounds extra unread rows (backend or client dot) so unread bursts
   // never swallow sibling agents.
   const foldAt = cap && !cap.showAll && !props.searching ? cap.limit + (cap.extra ?? 0) : null
-  const opened = ordered.filter(isSelected).map(row => sessionRowKey(row))
+  // A nested child is opened through its top-level parent: the group is what the cap keeps.
+  const opened = groups
+    .flat()
+    .filter(group => isSelected(group.row) || group.children.some(child => isSelected(child.session)))
+    .map(group => sessionRowKey(group.row))
 
   if (foldAt !== null) {
-    const indexOf = new Map(ordered.map((row, index) => [sessionRowKey(row), index]))
+    const indexOf = new Map(topRows.map((row, index) => [sessionRowKey(row), index]))
     // A key leaves once its chat is gone or back inside the visible window.
     const pastFold = (key: string) => (indexOf.get(key) ?? -1) >= foldAt
     const held = visited.held.filter(key => opened.includes(key))
@@ -665,15 +684,21 @@ export function SimplifiedSessionList({
   const keep = (row: SessionInfo) =>
     isSelected(row) || hasLiveTurn(dots[row.id] ?? 'idle') || visited.keys.includes(sessionRowKey(row))
 
+  // A parent stays past the cap while any row nested under it would (selected, mid-turn, or held).
+  const keepGroup = new Map(
+    groups.flat().map(group => [group.row, keep(group.row) || group.children.some(child => keep(child.session))])
+  )
+
   const fold = resolveSessionFold(
-    ordered,
+    topRows,
     cap,
     Boolean(props.searching),
-    keep,
+    row => keepGroup.get(row) ?? keep(row),
     row => (dots[row.id] ?? 'idle') === 'unread',
     now
   )
-  const { shown } = fold
+
+  const shown = new Set(fold.shown)
   const reorder = props.searching ? undefined : onReorder
 
   // Rows past the cap and in the other partition keep their places: only the moved ones trade slots.
@@ -725,7 +750,9 @@ export function SimplifiedSessionList({
     target: () => queryVisible<HTMLElement>(UNPIN_DROP_SELECTOR)
   }
 
-  const lists = partition(shown).map((rows, part) => {
+  const lists = groups.map((partGroups, part) => {
+    const visible = partGroups.filter(group => shown.has(group.row))
+    const rows = visible.map(group => group.row)
     const keys = rows.map(row => sessionRowKey(row))
     // The unpinned chats of an agent's list can also be carried onto Pinned, even a lone one; and
     // a pinned chat can be carried back out of Pinned, so a lone pinned one is draggable too.
@@ -736,7 +763,7 @@ export function SimplifiedSessionList({
     // Which way this list carries a chat out of it — onto Pinned, or out of it: one or the other.
     const outside = unpinnable ? unpinDrop : pinnable ? pinDrop : undefined
 
-    const list = rows.map((row, index) => (
+    const list = visible.flatMap(({ children, row }, index) => [
       <Row
         {...props}
         key={keys[index]}
@@ -745,8 +772,20 @@ export function SimplifiedSessionList({
         row={row}
         selected={isSelected(row)}
         surface={surface}
-      />
-    ))
+      />,
+      // Nested rows are not reorderable on their own: their place is under their parent.
+      ...children.map(child => (
+        <SessionRow
+          {...props}
+          branchStem={child.branchStem}
+          key={sessionRowKey(child.session)}
+          now={now}
+          row={child.session}
+          selected={isSelected(child.session)}
+          surface={surface}
+        />
+      ))
+    ])
 
     // Each partition owns its drag context, so a drag cannot cross into the other.
     return (

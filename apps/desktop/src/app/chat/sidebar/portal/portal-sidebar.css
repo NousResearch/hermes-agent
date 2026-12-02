@@ -665,6 +665,21 @@ button.portal-section-title:hover {
   border-radius: var(--portal-sidebar-chat-radius);
 }
 
+/* A fork or delegate run nested under its parent: indented, led by the classic sidebar's tree stem. */
+.portal-session-row[data-branch] {
+  padding-inline-start: calc(var(--portal-sidebar-bleed) + 0.875rem);
+}
+
+.portal-session-stem {
+  flex-shrink: 0;
+  margin-inline-end: calc(var(--portal-sidebar-dot-gap) * -0.5);
+  color: var(--ui-text-quaternary);
+  font-family: var(--portal-font-mono);
+  font-size: var(--portal-type-micro-size);
+  line-height: 1;
+  white-space: pre;
+}
+
 /* A row lifted to be reordered rides over its neighbours wearing the hover rule. */
 .portal-session-item[data-dragging] {
   z-index: 1;

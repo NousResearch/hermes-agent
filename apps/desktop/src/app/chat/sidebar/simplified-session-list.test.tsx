@@ -21,19 +21,20 @@ import { makeCwdSession } from '@/test/session-info'
 
 import { closeSubagentPopover, PortalSubagentPopoverHost } from './portal/portal-subagent-popover'
 import { clearTypeTransitions } from './portal/portal-type-label'
-import { SimplifiedSessionList } from './simplified-session-list'
+import { type SessionListCap, SimplifiedSessionList } from './simplified-session-list'
 
 const noop = () => {}
 
 // A real picker value (the row menu's Appearance submenu writes PROFILE_SWATCHES).
 const SWATCH = PROFILE_SWATCHES[0]
 
-function mount(sessions: SessionInfo[]) {
+function mount(sessions: SessionInfo[], cap?: SessionListCap) {
   return render(
     <MemoryRouter><StableNavigateProvider><RootTooltipProvider>
       <SimplifiedSessionList
         activeSessionId={null}
         ambiguousIds={new Set()}
+        cap={cap}
         onArchiveSession={noop}
         onBranchSession={noop}
         onDeleteSession={noop}
@@ -830,5 +831,65 @@ describe('active running indicators (HADESK-284)', () => {
     } finally {
       vi.restoreAllMocks()
     }
+  })
+})
+
+describe('nested rows', () => {
+  const row = (id: string, overrides: Partial<SessionInfo> = {}) =>
+    makeCwdSession('/www/app', { connection_id: 'local', id, profile: 'default', title: id, ...overrides })
+
+  /** Each rendered row's title, with its tree stem when it has one. */
+  const rendered = (container: HTMLElement) =>
+    [...container.querySelectorAll('.portal-session-row')].map(el => {
+      const stem = el.querySelector('[data-slot="session-branch-stem"]')?.textContent ?? ''
+
+      return `${stem}${el.querySelector('[data-slot="session-title"]')?.textContent}`
+    })
+
+  it('draws a delegate run and a /branch fork under their parent, indented with the tree stem', () => {
+    const parent = row('parent', { last_active: 3_000 })
+    const other = row('other', { last_active: 2_000 })
+    const sub = row('sub', { last_active: 1_000, parent_session_id: 'parent', source: 'subagent' })
+    const fork = row('fork', { _branched_from: 'parent', last_active: 900, parent_session_id: 'parent' })
+
+    $sessions.set([parent, other, sub, fork])
+    const { container } = mount([parent, other, sub, fork])
+
+    expect(rendered(container)).toEqual(['parent', '├─ sub', '└─ fork', 'other'])
+    expect(container.querySelectorAll('.portal-session-row[data-branch]')).toHaveLength(2)
+  })
+
+  it('keeps a /new continuation and an orphaned child as top-level rows', () => {
+    const parent = row('parent', { last_active: 3_000 })
+    const reset = row('reset', { _reset_from: 'parent', last_active: 2_000, parent_session_id: 'parent' })
+    const orphan = row('orphan', { last_active: 1_000, parent_session_id: 'not-listed', source: 'subagent' })
+
+    $sessions.set([parent, reset, orphan])
+    const { container } = mount([parent, reset, orphan])
+
+    expect(rendered(container)).toEqual(['parent', 'reset', 'orphan'])
+  })
+
+  it('nests only under a parent of the same owner, and under a parent whose live id compression rotated', () => {
+    const parent = row('tip', { _lineage_root_id: 'root', last_active: 3_000 })
+    const sub = row('sub', { last_active: 2_000, parent_session_id: 'root', source: 'subagent' })
+    const twin = row('elsewhere', { last_active: 1_000, parent_session_id: 'root', profile: 'research', source: 'subagent' })
+
+    $sessions.set([parent, sub, twin])
+    const { container } = mount([parent, sub, twin])
+
+    expect(rendered(container)).toEqual(['tip', '└─ sub', 'elsewhere'])
+  })
+
+  it('folds a parent and its nested rows together: they do not spend the cap', () => {
+    const parent = row('parent', { last_active: 3_000 })
+    const sub = row('sub', { last_active: 2_500, parent_session_id: 'parent', source: 'subagent' })
+    const other = row('other', { last_active: 2_000 })
+    const cap: SessionListCap = { limit: 1, onToggle: noop, showAll: false }
+
+    $sessions.set([parent, sub, other])
+    const { container } = mount([parent, sub, other], cap)
+
+    expect(rendered(container)).toEqual(['parent', '└─ sub'])
   })
 })

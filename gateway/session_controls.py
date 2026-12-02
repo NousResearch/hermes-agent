@@ -551,6 +551,7 @@ class AuthorityConnection:
         if type(hidden) is not bool:
             raise AuthorityRefusal('invalid_params', field='hidden', detail='must be a boolean')
         ref = title and resolve_titled_session(self.authority, self.actor, title, missing_ok=True)
+        reused = bool(ref)
         if (not ref and title == 'Bot Chat'
                 and not any(params.get(name) is True for name in BYPASS_FIELDS)
                 and staged_creation_follows(self.authority, self.actor, params.get('request_id'))):
@@ -589,7 +590,11 @@ class AuthorityConnection:
                 await tracked_write(self.authority, partial(title_new_session, self.authority, ref, title))
             if hidden:
                 await tracked_write(self.authority, partial(store.sessions.set_hidden, ref.session_id, True))
-        return await self.resume(ref, {})
+        snapshot = await self.resume(ref, {})
+        # A titled create answers whether it minted the session: the caller owes a reused one the
+        # strict resume policy check. Read off the resolve above, never off the transcript (a reused
+        # session may still be empty).
+        return snapshot if title is None else {**snapshot, 'created': not reused}
 
     async def ping(self, ref, params):
         if not self.actor.capabilities:
@@ -606,7 +611,7 @@ class AuthorityConnection:
                 'authority_epoch': self.authority.epoch,
                 'capabilities': ['durable-admission-v1', 'event-replay-v1', 'local-cli-create-v1', 'acp-editor-policy-v1',
                                  'acp-session-mcp-v1', 'clarify-batch-v1', 'plugin-rpc-v1', 'session-client-v1', 'session-transcript-v1', 'session-list-picker-v1',
-                                 'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1'],
+                                 'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1', 'titled-create-outcome-v1'],
                 'session_create': {'sources': sorted(SURFACES),
                                    'parameters': sorted(CREATE_FIELDS | {'title'})},
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.

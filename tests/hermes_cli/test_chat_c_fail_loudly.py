@@ -27,19 +27,19 @@ def isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(home))
     from hermes_cli import gateway_session_store
 
-    def create_titled(title):
+    def create_titled(title, launch=None):
         from persistence_assembly import open_persistence, profile_scope
         from tests.fixtures.storage_seed import seed_session
         with open_persistence(profile_scope()) as store:
             sid = "local-" + "ab" * 32
             seed_session(store, sid, "local", title=title)
-            return sid
+            return gateway_session_store.TitledSession(sid, True)
     monkeypatch.setattr(gateway_session_store, "create_titled_session", create_titled)
     return home
 
 
 def _create_titled_session(title):
-    from hermes_cli.main import _create_titled_session as fn
+    from hermes_cli.titled_continue import create_titled_for_tui as fn
 
     return fn(title)
 
@@ -146,8 +146,10 @@ class TestChatCFailLoudlyOnStderr:
         import hermes_cli.gateway_session_store as store_mod
 
         created = []
-        monkeypatch.setattr(store_mod, "create_titled_session",
-                            lambda title: created.append(title) or "local-" + "a" * 64, raising=False)
+        monkeypatch.setattr(
+            store_mod, "create_titled_session",
+            lambda title, launch=None, creation=None: created.append(title) or store_mod.TitledSession("local-" + "a" * 64, True),
+            raising=False)
         args = type(
             "Args",
             (),

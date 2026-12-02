@@ -81,6 +81,11 @@ def _make_runner(store, adapter):
         return None
 
     runner._publish_local_control = _no_publish
+    # The revived-route gates main's _loop_wakeup_fire_one consults: the fake adapter is the
+    # delivery adapter and the saved sender stays authorized; no Relay priming in this fake.
+    runner._delivery_adapter_for = lambda source: adapter
+    runner._revived_sender_authorized = lambda source, kind, sid: True
+    runner._prime_revived_route = lambda adapter, source: None
 
     async def _exec(fn, *args):
         return fn(*args)
@@ -290,6 +295,7 @@ class TestLoopManagerCoalesce:
         mgr.abandon_tick()  # rollback of the landed tick (same index re-renders)
         mgr.state.next_due_at = time.time() - 1  # interval elapsed
         loops.save_loop(SID, mgr.state)
+        mgr.refresh()  # the tick lifecycle is compare-and-set on the stored row: re-read it
 
         assert mgr.fire_tick() is None  # coalesced — no second '#1' prompt
         state = loops.load_loop(SID)
@@ -309,6 +315,7 @@ class TestLoopManagerCoalesce:
         mgr.abandon_tick(msg1)  # raised after persist: rolled back WITH the landed stamp
         mgr.state.next_due_at = time.time() - 1
         loops.save_loop(SID, mgr.state)
+        mgr.refresh()  # CAS lifecycle: the direct store write replaces the row the manager read
 
         assert mgr.fire_tick() is None  # coalesced claim
         state = loops.load_loop(SID)
@@ -324,6 +331,7 @@ class TestLoopManagerCoalesce:
         assert state.ticks_fired == 0 and state.awaiting_response is False
         mgr.state.next_due_at = time.time() - 1  # interval elapsed
         loops.save_loop(SID, mgr.state)
+        mgr.refresh()  # CAS lifecycle: re-read the row before the next claim
         assert mgr.fire_tick() == msg1  # same index, not blocked — nothing ever landed
 
     def test_old_state_rows_without_landed_fields_round_trip(self, loop_env):

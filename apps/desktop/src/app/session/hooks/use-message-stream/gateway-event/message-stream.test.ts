@@ -10,6 +10,7 @@ import type { GatewayEventName } from '@hermes/shared'
 
 import { CanonicalDesktopProtocol } from '@/api/canonical-protocol'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { $petActivity } from '@/store/pet'
 import { $activeGatewayProfile } from '@/store/profile'
 import { clearAllPrompts, sessionApprovalRequests, setApprovalRequest } from '@/store/prompts'
 import {
@@ -243,5 +244,47 @@ describe('message.complete and open approvals', () => {
     ).toEqual(['folder', 'site'])
 
     clearAllPrompts()
+  })
+})
+
+describe('pet review row during prefill', () => {
+  it('opens the thinking bracket on a non-empty thinking.delta', () => {
+    $petActivity.set({})
+    const ctx = context('thinking.delta')
+    ctx.isActiveEvent = true
+    ctx.payload = { text: '🧠 Thinking...' }
+
+    expect(handleMessageStreamEvent(ctx)).toBe(true)
+    expect($petActivity.get().reasoning).toBe(true)
+  })
+
+  it('closes it when the call returns with an empty thinking.delta', () => {
+    $petActivity.set({ reasoning: true })
+    const ctx = context('thinking.delta')
+    ctx.isActiveEvent = true
+    ctx.payload = { text: '' }
+
+    expect(handleMessageStreamEvent(ctx)).toBe(true)
+    expect($petActivity.get().reasoning).toBe(false)
+  })
+
+  it('leaves review as soon as the first token streams', () => {
+    $petActivity.set({ reasoning: true })
+    const ctx = context('message.delta')
+    ctx.isActiveEvent = true
+    ctx.payload = { text: 'Hello' }
+
+    expect(handleMessageStreamEvent(ctx)).toBe(true)
+    expect($petActivity.get().reasoning).toBe(false)
+  })
+
+  it('ignores both on a background session', () => {
+    $petActivity.set({})
+    const thinking = context('thinking.delta')
+    thinking.payload = { text: '🧠 Thinking...' }
+    thinking.isActiveEvent = false
+    handleMessageStreamEvent(thinking)
+
+    expect($petActivity.get().reasoning).toBeUndefined()
   })
 })

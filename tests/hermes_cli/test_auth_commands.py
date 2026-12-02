@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import sys
 import time
 from unittest.mock import patch
 
@@ -943,6 +944,33 @@ def test_auth_refresh_alias_oauth_pool_names_the_provider_that_renews_it(tmp_pat
     assert "not a refreshable" not in message
 
 
+def test_auth_remove_builtin_pool_beside_same_named_custom_provider(tmp_path, monkeypatch, capsys):
+    """`auth remove fireworks 1` with a custom provider named "Fireworks" is a canonical removal: the
+    built-in row and its .env key go, the explicit `custom:fireworks` pool stays."""
+    hermes_home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.delenv("FIREWORKS_API_KEY", raising=False)
+    _write_auth_store(tmp_path, {"version": 1, "providers": {}, "credential_pool": {
+        "fireworks": [{"id": "fw1", "label": "fw-env", "auth_type": "api_key", "priority": 0,
+                       "source": "env:FIREWORKS_API_KEY", "access_token": "fw-env-secret"}],
+        "custom:fireworks": [{"id": "c1", "label": "proxy-key", "auth_type": "api_key", "priority": 0,
+                              "source": "manual", "access_token": "proxy-secret"}]}})
+    (hermes_home / ".env").write_text("FIREWORKS_API_KEY=fw-env-secret\n", encoding="utf-8")
+    (hermes_home / "config.yaml").write_text(
+        "custom_providers:\n  - name: Fireworks\n    base_url: http://127.0.0.1:9/v1\n")
+
+    from hermes_cli.main import main
+
+    monkeypatch.setattr(sys, "argv", ["hermes", "auth", "remove", "fireworks", "1"])
+    main()
+
+    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))
+    assert not payload["credential_pool"].get("fireworks")
+    assert payload["credential_pool"]["custom:fireworks"][0]["id"] == "c1"
+    assert "FIREWORKS_API_KEY" not in (hermes_home / ".env").read_text(encoding="utf-8-sig")
+    assert "still reads it" not in capsys.readouterr().out
+
+
 def test_interactive_remove_prefers_exact_stored_alias_pool(tmp_path, monkeypatch):
     hermes_home = tmp_path / "hermes"
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
@@ -960,7 +988,7 @@ def test_interactive_remove_prefers_exact_stored_alias_pool(tmp_path, monkeypatc
         },
     )
     monkeypatch.setattr("hermes_cli.auth._plugin_aliases", lambda: {"foo": "bar"})
-    answers = iter(("foo", "1"))
+    answers = iter(("Foo", "1"))  # the pool `auth list` shows, matched regardless of case
     monkeypatch.setattr("hermes_cli.auth_commands._ask", lambda *args: next(answers))
 
     from hermes_cli.auth_commands import _interactive_remove
@@ -1075,21 +1103,27 @@ def test_logout_resets_codex_config_when_auth_state_already_cleared(tmp_path, mo
     assert "base_url: https://openrouter.ai/api/v1" in config_text
 
 
-@pytest.mark.parametrize(("typed", "provider"), [("OpenAI-Codex", "openai-codex"), ("grok-oauth", "xai-oauth")])
-def test_auth_logout_clears_the_provider_auth_add_accepts_under_that_name(tmp_path, monkeypatch, typed, provider):
+@pytest.mark.parametrize(("typed", "provider", "custom_name"), [
+    ("OpenAI-Codex", "openai-codex", None), ("grok-oauth", "xai-oauth", None),
+    # A custom provider named like a built-in must not retarget the logout onto `custom:<name>`.
+    ("anthropic", "anthropic", "Anthropic"), ("openai-codex", "openai-codex", "OpenAI Codex")])
+def test_auth_logout_clears_the_provider_auth_add_accepts_under_that_name(
+        tmp_path, monkeypatch, typed, provider, custom_name):
     """`hermes auth logout` takes the same spellings as `auth add`/`status` and clears the login it names."""
     hermes_home = tmp_path / "hermes"
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     _write_auth_store(tmp_path, {
         "version": 1, "active_provider": provider,
         "providers": {provider: {"tokens": {"access_token": "a", "refresh_token": "r"}}}})
-    (hermes_home / "config.yaml").write_text(f"model:\n  provider: {provider}\n")
+    custom = (f"custom_providers:\n  - name: {custom_name}\n    base_url: http://127.0.0.1:9/v1\n"
+              if custom_name else "")
+    (hermes_home / "config.yaml").write_text(f"{custom}model:\n  provider: {provider}\n")
 
-    from types import SimpleNamespace
     from hermes_cli.auth import _load_auth_store
-    from hermes_cli.auth_commands import auth_logout_command
+    from hermes_cli.main import main
 
-    auth_logout_command(SimpleNamespace(provider=typed))
+    monkeypatch.setattr(sys, "argv", ["hermes", "auth", "logout", typed])
+    main()
 
     store = _load_auth_store()
     assert provider not in store.get("providers", {})

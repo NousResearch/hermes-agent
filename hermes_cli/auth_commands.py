@@ -85,9 +85,17 @@ _PROVIDER_ALIASES = {
     "xai-oauth": "xai-oauth", "x-ai-oauth": "xai-oauth", "xai-grok-oauth": "xai-oauth"}
 
 
+def _builtin_provider_id(normalized: str) -> str | None:
+    """The built-in provider id a name or alias spells, or None (aliases of generic ``custom`` excluded)."""
+    candidate = _PROVIDER_ALIASES.get(normalized) or auth_mod._plugin_aliases().get(normalized) or normalized
+    return candidate if candidate == "openrouter" or auth_mod.is_known_auth_provider(candidate) else None
+
+
 def _normalize_provider(provider: str) -> str:
+    # Built-in ids win: a custom provider named "Anthropic" must not retarget `auth logout anthropic`
+    # or `auth remove fireworks` onto `custom:<name>`; `custom:<name>` stays the explicit spelling.
     normalized = (provider or "").strip().lower()
-    return (_PROVIDER_ALIASES.get(normalized) or _resolve_custom_provider_input(normalized)
+    return (_builtin_provider_id(normalized) or _resolve_custom_provider_input(normalized)
             or auth_mod._plugin_aliases().get(normalized) or normalized)
 
 
@@ -105,9 +113,9 @@ def _resolve_listed_pool(provider: str) -> str:
     Pool edits (remove, reset, priority, refresh) act on the pool `auth list` displayed under that name;
     normalizing first retargets an alias-named pool onto the canonical provider's rows."""
     raw_provider = (provider or "").strip()
-    if raw_provider in _stored_pool_keys():
-        return raw_provider
-    return _normalize_provider(raw_provider)
+    wanted = raw_provider.casefold()
+    exact = next((key for key in _stored_pool_keys() if key.casefold() == wanted), None)
+    return exact or _normalize_provider(raw_provider)
 
 
 def _migrate_legacy_custom_pool_key(provider: str, legacy_key: str) -> None:

@@ -92,6 +92,7 @@ import {
   extractWakeText,
   getContextInfo,
   openViewOnceEnvelope,
+  planQuotedMediaDownload,
   getMessageContent,
   inboundReadReceiptKeys,
   inferMediaType,
@@ -2334,6 +2335,22 @@ async function startSocket() {
         } catch {}
         // View-once with empty/withheld payload: stay completely silent (no spam auto-reply).
         if (_isVOEmpty) {
+          // Local patch (NOT upstream): remember the stub. The payload bytes
+          // never arrived, but the message id + key did — keeping them lets a
+          // later quote resolution know this id was a withheld view-once
+          // (instead of an unknown message) and lets /rvo report cacheHit
+          // honestly. The downloadable fields, when WhatsApp provides them
+          // at all, come from the quoted copy at quote time.
+          try {
+            viewOnceCache.remember(msg.key.remoteJid, msg.key.id, {
+              message: null,
+              key: msg.key,
+              timestamp: msg.messageTimestamp,
+              sender: msg.key.participant || msg.key.remoteJid,
+              senderName: '',
+              stub: true,
+            });
+          } catch {}
           if (WHATSAPP_DEBUG) {
             console.log(JSON.stringify({
               event: 'viewonce_empty_ignored_silent',
@@ -2932,7 +2949,7 @@ async function startSocket() {
           document: DOCUMENT_CACHE_DIR,
           audio: AUDIO_CACHE_DIR,
         },
-        lookupQuotedMedia: async (quotedChatId, quotedMessageId, quotedMsgContent) => {
+        lookupQuotedMedia: async (quotedChatId, quotedMessageId, quotedMsgContent, quotedMeta = {}) => {
           let cached = quotedMediaCache.get(quotedChatId, quotedMessageId);
           if (cached?.hasMedia && cached.mediaUrls?.length) {
             return cached;
@@ -2942,20 +2959,68 @@ async function startSocket() {
           let targetMsg = stored;
           let sc = stored ? getMessageContent(stored) : null;
           let mediaMsg = sc?.imageMessage || sc?.videoMessage || sc?.documentMessage || sc?.audioMessage;
+          let source = mediaMsg ? 'store' : null;
 
           // Try Source 2: quoted payload re-sent by WhatsApp inside contextInfo.quotedMessage!
           if (!mediaMsg && quotedMsgContent && typeof quotedMsgContent === 'object') {
             const qc = getMessageContent({ message: quotedMsgContent });
             const qMedia = qc?.imageMessage || qc?.videoMessage || qc?.documentMessage || qc?.audioMessage;
             if (qMedia) {
-              targetMsg = { message: quotedMsgContent };
+              // Local patch (NOT upstream): carry the full message key. The
+              // keyless { message } shape used before could never drive a
+              // media-retry re-upload (updateMediaMessage encrypts the retry
+              // request against message.key), so a quoted copy whose
+              // url/directPath WhatsApp withheld was unrecoverable even when
+              // its mediaKey survived.
+              targetMsg = {
+                key: {
+                  id: quotedMessageId,
+                  remoteJid: quotedChatId,
+                  fromMe: Boolean(quotedMeta?.fromMe),
+                  participant: quotedMeta?.participant || undefined,
+                },
+                message: quotedMsgContent,
+              };
               sc = qc;
               mediaMsg = qMedia;
+              source = 'quoted';
             }
           }
 
           if (mediaMsg && sock) {
+            const plan = planQuotedMediaDownload(mediaMsg);
             try {
+              console.log(JSON.stringify({
+                event: 'quoted_media_resolve',
+                chatId: redactWhatsAppId(quotedChatId),
+                messageId: quotedMessageId,
+                source,
+                action: plan.action,
+                ...plan.fields,
+              }));
+            } catch {}
+            if (plan.action === 'unrecoverable') {
+              // WhatsApp withheld url, directPath AND mediaKey (the opened
+              // view-once case): no download and no re-upload is possible.
+              // Report it as unrecoverable so the agent explains the limit
+              // instead of asking the user to quote the same message again.
+              return {
+                hasMedia: false,
+                mediaUrls: [],
+                body: '',
+                unrecoverable: true,
+                unrecoverableReason: plan.fields.viewOnce
+                  ? 'view_once_fields_withheld'
+                  : 'media_fields_withheld',
+              };
+            }
+            try {
+              if (plan.action === 'reupload') {
+                // Fields withheld but mediaKey present: ask the phone to
+                // re-upload (media-retry), which repopulates directPath/url
+                // on the media object, then download normally.
+                await sock.updateMediaMessage(targetMsg);
+              }
               const isImg = Boolean(sc.imageMessage);
               const isAud = Boolean(sc.audioMessage);
               const isVid = Boolean(sc.videoMessage);
@@ -2977,6 +3042,18 @@ async function startSocket() {
               }
             } catch (err) {
               console.warn('[bridge] on-demand download of quoted media failed:', err?.message || err);
+              if (plan.action === 'reupload') {
+                // The phone refused or could not re-upload (e.g. the media
+                // is gone from the sender device): same honest outcome as
+                // withheld fields.
+                return {
+                  hasMedia: false,
+                  mediaUrls: [],
+                  body: '',
+                  unrecoverable: true,
+                  unrecoverableReason: 'media_reupload_failed',
+                };
+              }
             }
           }
           return cached;

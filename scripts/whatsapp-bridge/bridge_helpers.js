@@ -379,6 +379,57 @@ export function openViewOnceEnvelope(rawMessage) {
   return { message, mediaType, caption: media.caption || '' };
 }
 
+/**
+ * Local patch (NOT upstream): describe which download fields a media payload
+ * actually carries, without exposing any value. Quoted copies of view-once
+ * media can arrive with the media object present but its url/directPath
+ * withheld by WhatsApp (empty string / absent), which Baileys rejects with
+ * "No valid media URL or directPath present in message" — and its automatic
+ * re-upload only fires on HTTP 404/410, never on that 400. Field presence is
+ * what decides whether a direct download, a media-retry re-upload, or no
+ * recovery at all is possible.
+ */
+export function describeMediaDownloadFields(mediaMsg) {
+  const media = mediaMsg && typeof mediaMsg === 'object' ? mediaMsg : {};
+  const nonEmpty = (v) => typeof v === 'string' && v.length > 0;
+  const key = media.mediaKey;
+  let keyState = 'absent';
+  if (key !== undefined && key !== null) {
+    const len = typeof key === 'string'
+      ? key.length
+      : (typeof key?.length === 'number' ? key.length : (typeof key?.byteLength === 'number' ? key.byteLength : 0));
+    keyState = len > 0 ? 'present' : 'empty';
+  }
+  return {
+    hasUrl: nonEmpty(media.url),
+    hasDirectPath: nonEmpty(media.directPath),
+    hasThumbnailDirectPath: nonEmpty(media.thumbnailDirectPath),
+    keyState,
+    viewOnce: media.viewOnce === true,
+  };
+}
+
+/**
+ * Local patch (NOT upstream): decide how a quoted media payload can be
+ * downloaded, mirroring Baileys' own rules (downloadContentFromMessage needs
+ * a non-empty directPath or url; updateMediaMessage's media-retry re-upload
+ * needs the mediaKey to encrypt the retry request):
+ *   - 'direct'        a usable url/directPath is present
+ *   - 'reupload'      fields withheld but mediaKey present: ask the phone to
+ *                     re-upload via updateMediaMessage, then download
+ *   - 'unrecoverable' neither: WhatsApp withheld everything downloadable
+ */
+export function planQuotedMediaDownload(mediaMsg) {
+  const fields = describeMediaDownloadFields(mediaMsg);
+  if (fields.hasDirectPath || fields.hasUrl || fields.hasThumbnailDirectPath) {
+    return { action: 'direct', fields };
+  }
+  if (fields.keyState === 'present') {
+    return { action: 'reupload', fields };
+  }
+  return { action: 'unrecoverable', fields };
+}
+
 export function pollCreationMessageSecret(pollCreation) {
   return pollCreation?.message?.messageContextInfo?.messageSecret
     || pollCreation?.messageContextInfo?.messageSecret
@@ -653,6 +704,7 @@ export async function extractBridgeEvent({
   let quotedText = textFromQuotedMessage(contextInfo?.quotedMessage);
   let quotedMediaUrls = [];
   let quotedMediaType = '';
+  let quotedMediaUnrecoverable = false;
 
   // contextInfo.quotedMessage only ever carries a thumbnail-sized stub for
   // media (or nothing for an uncaptioned attachment) — never a way to
@@ -661,7 +713,15 @@ export async function extractBridgeEvent({
   // reply to an uncaptioned photo/video/document/voice note still gives the
   // agent the original file, not just silence.
   if (quotedMessageId && typeof lookupQuotedMedia === 'function') {
-    const original = await lookupQuotedMedia(quotedRemoteJid || chatId, quotedMessageId, contextInfo?.quotedMessage);
+    const quotedFromMe = Boolean(
+      quotedParticipant && botIds.some((id) => normalizeWhatsAppId(id) === quotedParticipant),
+    );
+    const original = await lookupQuotedMedia(
+      quotedRemoteJid || chatId,
+      quotedMessageId,
+      contextInfo?.quotedMessage,
+      { participant: quotedParticipant, fromMe: quotedFromMe },
+    );
     if (original) {
       if (original.hasMedia && original.mediaUrls?.length) {
         quotedMediaUrls = original.mediaUrls;
@@ -677,6 +737,16 @@ export async function extractBridgeEvent({
             sticker: 'sent a sticker',
           }[original.mediaType] || 'sent media';
         }
+      } else if (original.unrecoverable) {
+        // Local patch (NOT upstream): the quoted media exists but WhatsApp
+        // withheld every downloadable field from this device (the opened
+        // view-once case). Say so in the event instead of leaving the agent
+        // to guess — a generic "quote it again" reply is wrong when the user
+        // already quoted it; the honest answer is that this copy cannot be
+        // recovered and the sender would need to re-send it as normal media.
+        quotedMediaUnrecoverable = true;
+        const note = '[quoted media could not be recovered: WhatsApp withheld its download fields from this device]';
+        quotedText = quotedText ? `${quotedText}\n${note}` : note;
       } else if (original.body && !quotedText) {
         quotedText = original.body;
       }
@@ -902,6 +972,7 @@ export async function extractBridgeEvent({
     quotedText,
     quotedMediaUrls,
     quotedMediaType,
+    quotedMediaUnrecoverable,
     hasQuotedMessage,
     botIds,
     readReceiptKey: {

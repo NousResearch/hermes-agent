@@ -4,8 +4,8 @@ name: atlas-sidecar-chrome
 title: "Sidecar for Chrome"
 repo: https://github.com/AtlasOmnia/sidecar-chrome
 subdir: plugins/atlas-sidecar-chrome
-docs_url: https://github.com/AtlasOmnia/sidecar-chrome/tree/958706704fbc15a3132b2057c2671909a3e48269#readme
-sha: "958706704fbc15a3132b2057c2671909a3e48269"
+docs_url: https://github.com/AtlasOmnia/sidecar-chrome/tree/e45c6eab5a167a9ea115ff340d7c70e22a612074#readme
+sha: "e45c6eab5a167a9ea115ff340d7c70e22a612074"
 version: "0.4.6.2"
 description: >-
   Sidecar for Chrome by Atlas Omnia — your Hermes agent works in your own signed-in Chrome,
@@ -18,9 +18,12 @@ description: >-
   atlas-sidecar-chrome), which installs this pinned commit; the README's Git-URL command
   is an alternative that installs the repository's current default branch instead.
   Hermes installs only the plugin, which must load inside the Hermes gateway
-  (plugins.isolation: in_process). Download sidecar-chrome-extension-<version>.zip and
-  SHA256SUMS from https://github.com/AtlasOmnia/sidecar-chrome/releases (unsigned, no
-  attestation; checksums show integrity, not publisher identity), load it unpacked in
+  (plugins.isolation: in_process). For this source revision build the companion extension
+  with scripts/package_extension.py or load its extension/ directory directly. The older
+  published 0.4.6.2 ZIP does not contain the new always-confirm download-open behavior.
+  The manifest version is unchanged; identify source builds by revision and checksum.
+  Published releases remain at https://github.com/AtlasOmnia/sidecar-chrome/releases
+  (unsigned, no attestation; checksums show integrity, not publisher identity). Load unpacked in
   chrome://extensions (Developer mode, Chrome 140+; no Web Store, no automatic update),
   then run /sidecar-chrome pair and enter the code in the side panel. Panel chat is
   optional and needs the same profile's loopback API server and its API_SERVER_KEY
@@ -46,8 +49,11 @@ description: >-
   written where private permissions cannot be verified. Any program running as your OS
   user can read this state. The extension has broad permissions (<all_urls>, scripting,
   tabs, downloads, downloads.open, clipboardRead/Write, notifications) and acts as your
-  signed-in account. Ordinary reads are never prompted; Ask for risky actions is the
-  default and YOLO removes ordinary action prompts. Field redaction is heuristic and
+  signed-in account. Ordinary reads generally do not prompt; user-tab sharing warnings still ask; Ask for risky actions is the
+  default and YOLO removes ordinary action and cross-site read-to-write prompts.
+  Downloaded-file opens always require fresh target-bound approval, even in YOLO; site
+  grants and unattended runs cannot approve them. OS handlers may execute code outside
+  Chrome; approval is not a sandbox or a file-content integrity check. Field redaction is heuristic and
   screenshot pixels are not redacted. Page content, screenshots and chat go to your
   configured model provider and Hermes history. Cron jobs act only on granted sites and
   the profile's own agent tabs by default and fail with needs_approval instead of waiting
@@ -66,13 +72,13 @@ category: tools
 requires_hermes: ">=0.23.1"
 readme: true
 screenshots:
-  - https://raw.githubusercontent.com/AtlasOmnia/sidecar-chrome/958706704fbc15a3132b2057c2671909a3e48269/docs/images/sidecar-chrome-teaser.png
-  - https://raw.githubusercontent.com/AtlasOmnia/sidecar-chrome/958706704fbc15a3132b2057c2671909a3e48269/docs/images/sidecar-chrome-approvals.png
+  - https://raw.githubusercontent.com/AtlasOmnia/sidecar-chrome/e45c6eab5a167a9ea115ff340d7c70e22a612074/docs/images/sidecar-chrome-teaser.png
 platforms: [macos, windows]  # Linux and WSL forwarding untested; plugin unit CI also runs on Ubuntu
 known_issues:
   - >-
     Hermes installs only the plugin. The companion extension is a manual unpacked install
-    from the GitHub release (zip plus SHA256SUMS, unsigned, no attestation); enterprise
+    built from this pinned source for the new download-open policy. The published
+    0.4.6.2 ZIP is older and does not require download-open approval in YOLO (unsigned, no attestation); enterprise
     policy can block unpacked extensions, and there is no automatic update. After updating
     the unpacked files, Reload it in chrome://extensions; pairings and grants normally
     remain, earlier agent-tab provenance does not (use fresh tabs).
@@ -91,7 +97,9 @@ known_issues:
     so a run not confirmed stopped can continue with the profile's full tools.
   - >-
     Approvals are Sidecar's own, in the side panel: ordinary reads are not prompted in
-    either Ask mode, YOLO skips ordinary action prompts, and site grants bound unattended
+    either Ask mode. YOLO skips ordinary action and cross-site read-to-write prompts;
+    user-tab sharing warnings still ask, and every downloaded-file open needs fresh
+    approval. Site grants never approve an open. Site grants bound unattended
     work but are not an origin sandbox for attended chat. The cross-site read-to-write
     guard sees browser tool calls only, not data leaving through other Hermes tools, the
     same site, other sessions or profiles. Field redaction is heuristic; screenshot pixels
@@ -110,6 +118,11 @@ known_issues:
     Hermes release changes them, panel chat turns off and the key is not sent, while the
     browser tools keep working. Model-route checks for the optional local-model-only mail
     policy were traced against Hermes 0.23.5; doctor warns on other versions.
+    Confirmed at upstream 4bb614c8a4af8cb9b08652aaf089b98efa3cbf69: removal of the private
+    provider resolver table leaves affected model routes unknown; local-model-only mail
+    content is refused and route/cron diagnostics are incomplete. This pre-existing
+    compatibility limitation is not fixed by replacing PyYAML. Current-main compatibility
+    is not claimed; public credential-free runtime lookups are requested upstream.
   - >-
     Mail lanes: the Outlook on the web adapter depends on the site's UI and supports only
     its read and draft operations; drafts are never sent by the lane, but opening compose
@@ -124,10 +137,15 @@ known_issues:
     Address-bar typing is not covered by the used-tab guard. Chrome internal, store and
     protected pages cannot be controlled.
   - >-
-    Evidence: the plugin and extension code last changed in 0.4.6; 0.4.6.1 and 0.4.6.2
-    change only documentation, tests, example strings and version strings. 0.4.6.2 local
+    Evidence for this source candidate: YAML readers use real hermes_yaml.safe_load;
+    22 no-PyYAML tests at b52fd3e pass with real 0.23.1, 0.23.5 and snapshot 4bb614c parsers.
+    Download-open enforcement and copy at 460adc4 have independent inert-Chrome review: 1114
+    extension and 63 panel tests pass; deterministic package/source parity is verified.
+    Python at efb79a3 on Hermes 0.23.5: 543 passed, 16 Windows-only skips, 227 subtests.
+    No native OS handler or new live Chrome acceptance is claimed for these fixes.
+    Historical 0.4.6.2 release evidence (not a receipt for this changed source): local
     suites on macOS: Python 3.11 and 3.13 each 522 passed, 23 skipped; extension
-    1069/1069, side panel 58/58. Repository CI at the pinned commit: unit on macOS, Ubuntu
+    1069/1069, side panel 58/58. Historical release CI: unit on macOS, Ubuntu
     and Windows with Python 3.11 and 3.13, plus release binding. The 0.4.6 code was also
     tested with Hermes importable (528 passed, 16 skipped, including a differential test
     against Hermes's provider resolvers: 0 mismatches). No live Chrome or real-site run was

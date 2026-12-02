@@ -28,6 +28,9 @@ from approval.detection.patterns import detect_hardline_command
         "prlimit --output RESOURCE shutdown now",
         "prlimit -o RESOURCE shutdown now",
         "flock /tmp/hermes.lock shutdown now",
+        # `--` ends flock's options; the lock file still comes before the program.
+        "flock -- /tmp/hermes.lock shutdown now",
+        "flock -n -- /tmp/hermes.lock shutdown now",
         "unbuffer shutdown now",
         "xargs shutdown now",
         "command shutdown now",
@@ -56,6 +59,14 @@ def test_wrapper_prefixes_reach_the_hardline_floor(cmd):
         # Reattaching to a session named like a command starts no program.
         "screen -r reboot",
         "screen -x reboot",
+        # List modes read the next word as a session-name filter.
+        "screen -list reboot",
+        "screen -ls reboot",
+        "screen -wipe reboot",
+        "screen -dls reboot",
+        # After `--`, flock's first operand is the lock FILE (here named reboot); ls is the program.
+        "flock -- reboot ls",
+        "flock -n -- reboot ls",
         'echo "bash -c\'shutdown now\'" is just data',
     ],
 )

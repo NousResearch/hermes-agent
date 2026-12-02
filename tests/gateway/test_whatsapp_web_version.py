@@ -99,6 +99,13 @@ def test_pairing_reads_the_pin_the_gateway_bridge_gets_for_every_layout(tmp_path
             assert web_version_from_config(home) == gateway_pin, doc
             assert (gateway_pin is None) == (not sites), doc
 
+    # A config.yaml the gateway cannot process (a malformed block of another platform) is ignored
+    # by both, never a pairing crash.
+    broken = {"whatsapp": {"web_version": _PIN}, "platforms": {"telegram": {"extra": None}}}
+    (home / "config.yaml").write_text(json.dumps(broken), encoding="utf-8")
+    gateway_pin = WhatsAppAdapter(load_gateway_config().platforms[Platform.WHATSAPP])._web_version_pin
+    assert web_version_from_config(home) == gateway_pin
+
 
 def test_malformed_pin_refuses_before_any_bridge_starts(tmp_path, monkeypatch):
     from hermes_cli.web_routers import messaging

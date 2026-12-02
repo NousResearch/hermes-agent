@@ -529,7 +529,12 @@ def yaml_platform_extra(home: Path, name: str) -> dict:
     """The ``PlatformConfig.extra`` config.yaml gives platform *name*, built with the gateway loader's
     own merge and precedence (every block layout, authored ``platforms.<name>.extra`` winning) but
     with no side effect: no env bridging and no plugin hooks. For launchers outside the gateway
-    (pairing) that must read a platform setting exactly as the gateway will."""
+    (pairing) that must read a platform setting exactly as the gateway will; a config.yaml the
+    gateway cannot process gives ``{}``, as the gateway then ignores it too."""
+    return with_yaml_fallback(home, lambda: _yaml_platform_extra(home, name), dict)
+
+
+def _yaml_platform_extra(home: Path, name: str) -> dict:
     yaml_cfg = read_yaml_layers(home)
     gateway_section = yaml_cfg.get("gateway")
     platforms = merge_platform_sections(yaml_cfg, gateway_section, {})

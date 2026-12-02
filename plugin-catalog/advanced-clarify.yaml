@@ -1,16 +1,16 @@
 name: advanced-clarify
-title: Advanced Clarify
+title: Advanced Clarify by catduckgnaf
 repo: "https://github.com/catduckgnaf/hermes-advanced-plugins"
-sha: "c48fe58f6b9565b4f2b48edf62c95f2c27b5b768"
+sha: "1f76ea049c492eb0a5969e30f7db629006419a25"
 subdir: advanced-clarify
-description: "Clarify for places with no live chat. Core clarify only works while you are in the chat; Kanban workers, cron runs and host scripts have nobody to ask. Agents call clarify_later (question, why, options, recommendation) and scripts call hermes clarify ask --key KEY or hermes clarify clear --key KEY. You get one Telegram message with buttons; repeats edit that message (seen 5x, last 06:15) instead of sending new ones; your answer flows back, and a Kanban worker's card is commented and unblocked. A runbooks file explains each alert key in one auditable place (why, what is needed, options that answer, snooze, ack or open a Kanban card for an owner profile), and check commands or TTLs close items by themselves. Every question also has Revise: reply with what should change instead of snoozing, stored as the answer revise: <text>, carried to a worker's card or into a card for the runbook owner. /clarify-review walks open items one question at a time. clarify_spool.py is a stdlib-only ask/clear/answer for scripts that cannot wait for Hermes start-up. Part of Hermes Advanced Plugins. Disclosure — writes only under the root home's plugin-data/advanced-clarify (a spool of small JSON files and clarify.db) and reads runbooks.yaml there; in the gateway it sends, edits and answers Telegram callbacks through the gateway's own bot to one owner chat, with a CallbackQueryHandler scoped to acl: buttons and a MessageHandler that only takes an owner's text reply to a question or Revise prompt it sent (both usable only by allow_from owners, neither stops core's handlers for anything else); runs hermes kanban comment, unblock and create through the public CLI, hermes send only when the spool is not writable, and the check commands you write in runbooks.yaml as the gateway user with a 30 s timeout (questions from tools and scripts can never carry a command); no model calls, no other network, no telemetry, no credentials read."
+description: "Advanced plugins by catduckgnaf. Lets workers, cron jobs and scripts ask questions through Telegram buttons or typed Revise replies. Inboxes are profile-local by default; shared inboxes require explicit opt-in, and only configured owner_ids can answer. Disclosure: writes its spool and database under plugin-data/advanced-clarify; sends and edits Telegram messages using the gateway bot, invokes the public Hermes CLI for card follow-through and fallback sends, and runs owner-configured runbook checks with a 30 second timeout. No model calls or telemetry."
 maintainer: catduckgnaf
 tier: community
 category: automation
 requires_hermes: ">=0.23.5"
 docs_url: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-clarify#readme
 version: "1.1.0"
-image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/c48fe58f6b9565b4f2b48edf62c95f2c27b5b768/assets/advanced-clarify.jpg
+image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/1f76ea049c492eb0a5969e30f7db629006419a25/assets/advanced-clarify.jpg
 readme: true
 platforms: [linux, macos]
 capabilities:

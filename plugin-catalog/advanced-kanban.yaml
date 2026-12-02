@@ -1,16 +1,16 @@
 name: advanced-kanban
-title: Advanced Kanban
+title: Advanced Kanban by catduckgnaf
 repo: "https://github.com/catduckgnaf/hermes-advanced-plugins"
-sha: "c48fe58f6b9565b4f2b48edf62c95f2c27b5b768"
+sha: "1f76ea049c492eb0a5969e30f7db629006419a25"
 subdir: advanced-kanban
-description: "Kanban waits become dependencies, so no card ever parks or needs waking. A worker that has to wait on CI for a commit or PR head, an Actions run, a new PR review, a PR merging, or a time calls kanban_wait_then: it creates an unassigned WAIT gate card (the dispatcher never runs it) and a follow-up card for the next step that depends on the current card and the gate, with the same assignee, workspace, skills and model. The worker completes its card normally. After dispatcher ticks the plugin closes each gate when its condition is met or its deadline passes, writing the outcome (failing checks, review text, merge state, timeout) as the gate's result; stock dependency promotion then starts the follow-up, whose worker sees the outcome under Parent task results. Archive a gate to stop waiting. One tool, one hook. Part of Hermes Advanced Plugins. Disclosure — runs the gh CLI read-only (pr view, run view, api check-runs and commit status) under the gateway user's existing gh login, from a short-lived background thread after dispatcher ticks, at most every 2 minutes per open gate; imports the private core modules hermes_cli.kanban_db and hermes_cli.kanban_db_connect (create_task, get_task, complete_task, connect; validate warns about it); writes only the Kanban cards it creates; no other network calls, no credentials, no telemetry."
+description: "Advanced plugins by catduckgnaf. Turns waits for CI, workflow runs, reviews, merges or time into a blocked, unassigned WAIT gate and a dependent follow-up card. Dispatcher ticks close the gate with the outcome when the condition is met or its deadline passes. Disclosure: runs the gh CLI read-only under the gateway user's existing login, at most every two minutes per open gate; imports private core Kanban database modules; writes its own Kanban cards. No telemetry."
 maintainer: catduckgnaf
 tier: community
 category: automation
 requires_hermes: ">=0.23.5"
 docs_url: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-kanban#readme
 version: "1.0.3"
-image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/c48fe58f6b9565b4f2b48edf62c95f2c27b5b768/assets/advanced-kanban.jpg
+image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/1f76ea049c492eb0a5969e30f7db629006419a25/assets/advanced-kanban.jpg
 readme: true
 platforms: [linux, macos]
 capabilities:

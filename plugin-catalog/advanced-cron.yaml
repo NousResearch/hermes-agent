@@ -1,21 +1,22 @@
 name: advanced-cron
-title: Advanced Cron
+title: Advanced Cron by catduckgnaf
 repo: "https://github.com/catduckgnaf/hermes-advanced-plugins"
-sha: "c48fe58f6b9565b4f2b48edf62c95f2c27b5b768"
+sha: "1f76ea049c492eb0a5969e30f7db629006419a25"
 subdir: advanced-cron
-description: "Nothing a cron job does gets lost in a bot chat. A failed routine otherwise shows only as a needs-you card in a profile's bot chat. In the root gateway, after dispatcher ticks, Advanced Cron reads the cron failure incidents of every profile and sends one Telegram notice per new or re-opened incident (profile, job, failure type, error, last good run, next run) with Rerun, Fix (a Kanban card for the owning profile), Snooze 1d and Ack (which also acknowledges the core incident and clears the bot-chat card). Repeats edit the same message and recovery marks it resolved. Uses Advanced Clarify for the message and buttons when it is enabled, otherwise plain hermes send with the exact commands. Optional bot_chat_output (off by default): copy or redirect jobs that deliver to a bot chat, undoable with one command; local delivery is never touched. /cron-review walks open incidents. Part of Hermes Advanced Plugins. Disclosure — reads each profile's cron/executions.db (SQLite mode=ro) and cron/jobs.json read-only, because the CLI has no machine-readable incident listing; imports no Hermes module; writes only under the root home's plugin-data/advanced-cron (state.json, a lock); runs only the public hermes CLI (clarify ask/clear/list, cron run, cron incidents ack, kanban create, cron edit for redirect and undo, send), and nothing acts unless you press a button, answer /cron-review, run its CLI or turn on redirect; no model calls, no other network, no telemetry, no credentials."
+description: "Advanced plugins by catduckgnaf. Sends notices for cron failure incidents with rerun, fix, snooze and acknowledge actions. Only the gateway profile is monitored by default; a profiles allowlist opts into other profiles. Optional bot chat copy or redirect is off by default. Disclosure: reads selected profiles' cron databases and job metadata, writes plugin state, and invokes public Hermes CLI commands for notices and actions. The optional halt matcher uses fixed wording and does not import private guardrail code. No telemetry."
 maintainer: catduckgnaf
 tier: community
 category: automation
 requires_hermes: ">=0.23.5"
 docs_url: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-cron#readme
 version: "1.2.0"
-image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/c48fe58f6b9565b4f2b48edf62c95f2c27b5b768/assets/advanced-cron.jpg
+image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/1f76ea049c492eb0a5969e30f7db629006419a25/assets/advanced-cron.jpg
 readme: true
 platforms: [linux, macos]
 capabilities:
   provides_tools: []
   provides_hooks:
     - on_kanban_dispatch_tick
+    - transform_llm_output
   provides_middleware: []
   requires_env: []

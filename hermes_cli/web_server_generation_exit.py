@@ -46,7 +46,7 @@ def user_session_open() -> Optional[str]:
         import tui_gateway.server as gateway
         from hermes_cli.web_server import app
         from hermes_cli.web_server_chat import PTY_REGISTRY
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
 
         sockets = getattr(app.state, "live_sockets", None)  # counted at the ASGI boundary when supervised
         if sockets is not None and sockets.live_count():

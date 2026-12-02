@@ -69,7 +69,7 @@ def test_leased_generation_is_reported_instead_of_silently_kept(tmp_path, monkey
     for name in ("held", "selected", "unused"):
         venv = state / "environments" / name / "venv"
         venv.mkdir(parents=True)
-        (venv / "pyvenv.cfg").write_text("version = 3.11")
+        (venv / "pyvenv.cfg").write_text(f"version = {sys.version_info[0]}.{sys.version_info[1]}", encoding="utf-8")
         site_packages(venv).mkdir(parents=True)
         (venv.parent / ".lease-managed").touch()
 

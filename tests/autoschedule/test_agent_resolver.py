@@ -178,6 +178,7 @@ def test_explain_selection_renders_the_reasons(monkeypatch):
     resolver.workload_manager.register_agent(agent)
 
     best = resolver.resolve_agent(_task())
+    assert best is not None  # narrows Optional for explain_selection
     explanation = resolver.explain_selection(best)
 
     assert agent.agent_id in explanation

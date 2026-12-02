@@ -100,17 +100,23 @@ class TaskPrioritizer:
         # Deadline pressure
         deadline = context.get("deadline")
         if deadline and self.config.deadlines:
-            days_until = (deadline - datetime.now()).days
-            if days_until <= 0:
+            # Compare in HOURS, not truncated days: (delta).days floors toward
+            # zero, so a deadline 12 hours out reads 0 days and used to fall
+            # into the OVERDUE branch — wrong label AND the doubled pressure
+            # meant for something already past. The tier labels below are in
+            # hours, so the comparison must be too.
+            delta = deadline - datetime.now()
+            hours_until = delta.total_seconds() / 3600.0
+            if delta.total_seconds() <= 0:
                 score += self.weights.deadline_pressure * 2
                 reasons.append("OVERDUE deadline")
-            elif days_until <= 1:
+            elif hours_until <= 24:
                 score += self.weights.deadline_pressure * 1.5
                 reasons.append("Deadline within 24 hours")
-            elif days_until <= 3:
+            elif hours_until <= 72:
                 score += self.weights.deadline_pressure
                 reasons.append("Deadline within 3 days")
-            elif days_until <= 7:
+            elif hours_until <= 168:
                 score += self.weights.deadline_pressure * 0.5
                 reasons.append("Deadline within a week")
 

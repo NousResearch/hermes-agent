@@ -355,7 +355,7 @@ class MCPServerRunMixin:
                 fresh.get(k) == config.get(k) for k in self._REMOTE_REBIND_KEYS):
             return config
         logger.info("MCP server '%s': definition changed in config.yaml (%s -> %s); rebuilding with the new one",
-                    self.name, _errors._shown_url(config.get("url")), _errors._shown_url(fresh.get("url")))
+                    self.name, _errors._shown_url(str(config.get("url"))), _errors._shown_url(str(fresh.get("url"))))
         self._config = fresh
         self._auth_type = (fresh.get("auth") or "").lower().strip()
         self._sse_fallback = False  # latched for the old endpoint

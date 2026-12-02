@@ -135,12 +135,16 @@ def _workflow_runs(repository: str, run=output) -> list[dict]:
 
 
 def classify_runs(runs: list[dict], *, claimed_at: datetime | None = None,
-                  now: datetime | None = None, has_draft: bool = False) -> tuple[str, dict | None]:
+                  now: datetime | None = None, has_draft: bool = False,
+                  jobs: dict[str, str | None] | None = None, waivers: list[dict] = ()) -> tuple[str, dict | None]:
     """Keep failed claims live until two failed-job retries are exhausted.
 
     Success with a draft on the attempt ref is green: the final tag moves to
     publish. A missing draft after success is an error, because the tool is
-    the only thing that deletes drafts; abandonment is the marker ref.
+    the only thing that deletes drafts; abandonment is the marker ref. A
+    finished red run whose latest-attempt ``jobs`` are red only where this
+    run's ``waivers`` name them, with the final gate green, is green too
+    (waiver.waived_green): a waived job that fails its rerun leaves the run red.
     """
     if not runs:
         if claimed_at is None:
@@ -156,7 +160,8 @@ def classify_runs(runs: list[dict], *, claimed_at: datetime | None = None,
         raise ValueError("Stable workflow run attempt is invalid")
     if latest.get("status") != "completed":
         return "running", None
-    if latest.get("conclusion") == "success":
+    if latest.get("conclusion") == "success" or (
+            jobs is not None and waiver.waived_green(jobs, list(waivers), latest["id"])):
         if not has_draft:
             raise ValueError("Stable workflow succeeded without a draft release")
         return "green", None
@@ -255,6 +260,14 @@ def _waivers(refs: dict[str, dict[str, str]], claim_tag: str, commit: str, run=o
     return records
 
 
+def _waived_run_jobs(repository: str, latest: dict | None, waivers: list[dict], run=output) -> dict | None:
+    """The latest attempt's jobs of a finished red run a waiver names, else None (nothing read)."""
+    if (latest is None or latest.get("status") != "completed" or latest.get("conclusion") == "success"
+            or not any(entry["runId"] == latest.get("id") for entry in waivers)):
+        return None
+    return waiver.latest_jobs(repository, latest["id"], run)
+
+
 def discover(repository: str, run=output) -> list[dict]:
     """Derive every stable claim state from remote refs and GitHub objects."""
     from scripts.releases.stable import is_claim_run, tagger_epoch, validate_claim, validate_final
@@ -308,6 +321,7 @@ def discover(repository: str, run=output) -> list[dict]:
             raise ValueError(f"{claim_tag} owns multiple GitHub releases")
         release = family_releases[0] if family_releases else None
         final_ref = refs.get(tag)
+        waivers = _waivers(refs, claim_tag, commit, run)
         needs_retarget = False
         final = None
         retry = None
@@ -345,15 +359,18 @@ def discover(repository: str, run=output) -> list[dict]:
             matching_runs = [row for row in workflow_runs if is_claim_run(
                 title=row.get("display_title"), head_branch=row.get("head_branch"),
                 head_sha=row.get("head_sha"), claim_tag=claim_tag, commit=commit)]
+            latest = max(matching_runs, key=lambda row: row.get("run_attempt", 0), default=None)
+            jobs = _waived_run_jobs(repository, latest, waivers, run)
             state, retry = classify_runs(
                 matching_runs,
                 claimed_at=datetime.fromtimestamp(claim_epoch, tz=UTC),
-                has_draft=release is not None,
+                has_draft=release is not None, jobs=jobs, waivers=waivers,
             )
-            latest = max(matching_runs, key=lambda row: row.get("run_attempt", 0), default=None)
             why = ("no Stable Release run yet" if latest is None else
                    f"run {latest.get('id')} attempt {latest.get('run_attempt')} "
                    f"{latest.get('status')}/{latest.get('conclusion') or '-'}")
+            if jobs is not None and state == "green":
+                why += "; every red job is waived"
             why += f"; draft {'on ' + claim_tag if release is not None else 'missing'}"
             if retry:
                 why += f"; failed-job retry due (attempt {retry['attempt'] + 1} of {MAX_ATTEMPTS})"
@@ -377,7 +394,7 @@ def discover(repository: str, run=output) -> list[dict]:
             "candidate_manifest_sha256": final["candidateManifestSha256"] if final else None,
             "docker_manifest_digest": final["dockerManifestDigest"] if final else None,
             "retry": retry if final_ref is None else None,
-            "waivers": _waivers(refs, claim_tag, commit, run),
+            "waivers": waivers,
         })
 
     # Attempt order inside a version: git lists refs by name (rc.10 before rc.2), and
@@ -569,7 +586,7 @@ def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
             with group(f"Repair {record['version']}: retarget release {record['release_id']} "
                        f"onto {record['tag']} and publish it"):
                 stable.edit_draft_release(repository, record["release_id"], record["tag"],
-                                          record["commit"], run=run)
+                                          record["commit"], waivers=record["waivers"], run=run)
                 stable.publish_release_draft(repository, record["release_id"], record["tag"],
                                              run=run)
     if any(record["needs_retarget"] for record in records):

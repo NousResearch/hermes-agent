@@ -289,8 +289,12 @@ In that rerun, the acceptance and final gates read the attempt's waivers for
 their own run ID and treat a waived job's red as passed, whether its rerun fails
 again or passes. Every other job is judged as before, and a run with no red test
 job reads no waiver at all. The rest of the graph (staging, publication, the
-final gate) runs, the run goes green, and `publish` proceeds as usual: a rerun
-after attempt 3 is attempt 4, which the sequencer accepts as soon as it is green.
+final gate) runs, and `publish` proceeds as usual. A waived job that fails its
+rerun still leaves the workflow run's conclusion `failure`; the sequencer then
+reads that run's latest-attempt jobs and treats it as green only when
+`Stable release is green` passed and every job that did not pass is one a waiver
+for that run names (any other red, a summary gate included, keeps it red). A
+rerun after attempt 3 is attempt 4, which the sequencer accepts the same way.
 `publish` opens the release notes with one line per waived job:
 `Published with waived test: <job> (<reason>, waived by @<login>)`. A waiver
 cannot help a build, staging or Docker red, and a code fix still needs a new

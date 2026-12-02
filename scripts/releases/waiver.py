@@ -44,8 +44,11 @@ WAIVABLE = {
 # Summary gates that only repeat an upstream red; a waiver never needs to name them.
 GATES = frozenset({"All release acceptance checks pass", "All artifact publication succeeded",
                    "Stable release is green"})
+# The final gate job: its success says every required job passed or was waived.
+COMPLETE = "Stable release is green"
 # A timed-out job ends `cancelled`; a reusable-workflow caller reports either result.
 FAILED = frozenset({"failure", "timed_out", "cancelled"})
+_PASSED = frozenset({"success", "skipped", "neutral"})
 _REF = re.compile(r"waived-(?P<attempt>rc\.[1-9][0-9]*-v[^/]+)-(?P<index>[1-9][0-9]*)")
 _KEYS = {"schema", "version", "attempt", "attemptRef", "runId", "runAttempt", "jobs", "reason", "waivedBy"}
 
@@ -178,6 +181,27 @@ def apply(needs: dict, waivers: list[dict], run_id: int,
         excused[caller] = {**row, "result": "success"}
         notes.extend(f"{caller}: {row['result']} waived {line}" for line in lines[caller])
     return excused, notes
+
+
+def latest_jobs(repository: str, run_id: int | str, run) -> dict[str, str | None]:
+    """``{job name: conclusion}`` for every job of the run's latest attempt."""
+    rows = run(["gh", "api", "--paginate", f"repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page=100",
+                "--jq", ".jobs[] | [.name, .conclusion] | @json"])
+    return {name: result for name, result in map(json.loads, (rows or "").splitlines())}
+
+
+def waived_green(jobs: dict[str, str | None], waivers: list[dict], run_id: int) -> bool:
+    """A finished red run that is green but for waived tests.
+
+    The final gate passed in the latest attempt, and every job of that attempt that did not
+    pass is one a waiver of this run names. The workflow run still concludes ``failure`` when
+    a waived job fails its rerun, so publication asks this instead. A summary gate is never
+    named by a waiver, so a red one keeps the run red.
+    """
+    named = {name for entry in waivers if entry["runId"] == run_id
+             for names in entry["jobs"].values() for name in names}
+    red = {name for name, result in jobs.items() if result not in _PASSED}
+    return bool(named) and jobs.get(COMPLETE) == "success" and red <= named
 
 
 def release_note(waivers: list[dict]) -> str:

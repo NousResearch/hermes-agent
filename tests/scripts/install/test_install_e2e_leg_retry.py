@@ -13,18 +13,16 @@ import subprocess
 import sys
 from pathlib import Path
 
+import psutil
 import pytest
-
-# The workroot sweep reads `ps` here and Win32_Process on Windows; the Windows arm runs in the
-# Windows install/update E2E legs themselves.
-pytestmark = pytest.mark.platforms("posix")
 
 ROOT = Path(__file__).resolve().parents[3]
 LEG_RETRY = ROOT / "tests" / "install" / "e2e-assets" / "leg_retry.py"
 
 # One phase of a fake leg. It counts its runs, logs into the evidence dir, and fails, passes,
 # or classifies a known failure as FAKE_PLAN says for this run of this phase. A first failure
-# leaves a process running from the workroot behind, as a crashed install leaves its gateway.
+# leaves a process behind, as a crashed install leaves its gateway; its command line names
+# nothing of the leg, so only the phase's own process tree identifies it.
 DRIVER = r'''
 import json, os, subprocess, sys
 from pathlib import Path
@@ -42,7 +40,7 @@ with open(os.environ["GITHUB_OUTPUT"], "a") as out:
     if outcome == "known":
         out.write("known_failure=fixture-known\n")
 if outcome == "fail" and seen[phase] == 1:
-    gateway = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)", str(work / "gateway")],
+    gateway = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"],
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     (work / "gateway.pid").write_text(str(gateway.pid))
 sys.exit(1 if outcome == "fail" else 0)
@@ -61,7 +59,7 @@ def _leg(tmp_path: Path, plan: dict) -> tuple[subprocess.CompletedProcess, dict]
            "FAKE_PLAN": json.dumps(plan), "GITHUB_OUTPUT": str(paths["output"]),
            "GITHUB_STEP_SUMMARY": str(paths["summary"])}
     result = subprocess.run(
-        [sys.executable, str(LEG_RETRY), "--workroot", str(work), "--archive", f"{logs}={logs / 'attempt-1'}",
+        [sys.executable, str(LEG_RETRY), "--archive", f"{logs}={logs / 'attempt-1'}",
          "--keep", "recording.mkv", "--phase", "stage", "--phase", "install", "--phase", "upgrade",
          "--phase", "verify-stamp", "--", sys.executable, str(driver), "{phase}"],
         env=env, capture_output=True, text=True, encoding="utf-8", timeout=120, check=False)
@@ -69,17 +67,39 @@ def _leg(tmp_path: Path, plan: dict) -> tuple[subprocess.CompletedProcess, dict]
 
 
 def _alive(pid: int) -> bool:
-    return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True,
-                          check=False).stdout.strip() not in ("", "Z", "Z+")
+    try:
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
 
 
+def _flaky_leg_stops_only_its_own_processes(tmp_path: Path):
+    # Not the leg's, though its command line names the leg's workroot.
+    outsider = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)", str(tmp_path / "work")],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        result, paths = _leg(tmp_path, {"upgrade": ["fail", "pass"]})
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert not _alive(int((paths["work"] / "gateway.pid").read_text())), \
+            "the failed pass's leftover process survived into the retry"
+        assert _alive(outsider.pid), "the cleanup killed a process the leg never started"
+    finally:
+        outsider.kill()
+        outsider.wait()
+    return result, paths
+
+
+@pytest.mark.platforms("windows")
+def test_a_failed_windows_pass_stops_the_processes_its_phases_started(tmp_path):
+    _flaky_leg_stops_only_its_own_processes(tmp_path)
+
+
+@pytest.mark.platforms("posix")
 def test_a_leg_that_fails_once_reruns_every_phase_from_a_clean_workroot_and_is_flagged_flaky(tmp_path):
-    result, paths = _leg(tmp_path, {"upgrade": ["fail", "pass"]})
-    assert result.returncode == 0, result.stdout + result.stderr
+    result, paths = _flaky_leg_stops_only_its_own_processes(tmp_path)
     counts = json.loads(paths["counts"].read_text())
     # The retry starts over at stage: the phases share state, so nothing is resumed.
     assert counts == {"stage": 2, "install": 2, "upgrade": 2, "verify-stamp": 1}
-    assert not _alive(int((paths["work"] / "gateway.pid").read_text())), "the failed pass's workroot process survived into the retry"
     # Both passes' evidence ships; the running recording stays where its recorder writes it.
     assert sorted(p.name for p in (paths["logs"] / "attempt-1").iterdir()) == [
         "install-1.log", "stage-1.log", "upgrade-1.log"]
@@ -90,6 +110,7 @@ def test_a_leg_that_fails_once_reruns_every_phase_from_a_clean_workroot_and_is_f
     assert "upgrade_run=2" in outputs and "upgrade_run=1" not in outputs and "flaky=true" in outputs
 
 
+@pytest.mark.platforms("posix")
 def test_a_leg_that_fails_twice_fails_and_a_known_failure_is_never_retried(tmp_path):
     (tmp_path / "red").mkdir()
     red, paths = _leg(tmp_path / "red", {"install": ["fail", "fail"]})

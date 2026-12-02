@@ -7,7 +7,7 @@ Stable Release run to finish before GitHub lets anyone rerun it.
 A pass is the driver command run once per ``--phase`` (``{phase}`` in the command is
 replaced), or once when no phase is given. The phases share state through the workroot
 (install, then update), so a failed pass is never resumed: before the second pass every
-process started from a ``--workroot`` is stopped, the first pass's evidence is moved
+process the first pass's phases started is stopped, the first pass's evidence is moved
 aside (``--archive SRC=DST`` moves SRC's entries into DST, ``--keep`` names the entries,
 like the running screen recording, that stay put), files the first pass created at an
 ``--absent`` path are deleted, and each ``--user-env`` variable gets back its value from
@@ -21,13 +21,22 @@ outputs to a private file, and only the deciding pass's outputs reach GITHUB_OUT
 
 The leg passes only when one whole pass passes. A pass on the second try is printed as
 a FLAKY warning in the job log and the step summary, so flakes stay visible.
+
+A phase's processes are known by how they were started, never by their command text: on
+POSIX each phase leads its own session and process group, and the cleanup kills those
+groups; on Windows each phase runs in its own Job Object, which every descendant joins, and
+the cleanup terminates those jobs. What leaves the tree on purpose survives the cleanup: a
+POSIX daemon that calls setsid() or a macOS app opened through LaunchServices (``open``),
+and a Windows process started by a service or the shell on the phase's behalf (Task
+Scheduler, COM, ShellExecute through explorer), or one spawned in the instant between
+CreateProcess and the job assignment.
 """
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -39,8 +48,6 @@ _POWERSHELL = ["powershell", "-NoProfile", "-NonInteractive", "-Command"]
 def _parse(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run one install/update E2E leg with one clean retry.")
     parser.add_argument("--phase", action="append", default=[], help="run the command once per phase")
-    parser.add_argument("--workroot", action="append", default=[], type=Path,
-                        help="stop every process started from here before the retry")
     parser.add_argument("--archive", action="append", default=[], metavar="SRC=DST",
                         help="move SRC's entries into DST before the retry")
     parser.add_argument("--keep", action="append", default=[], help="entry of an archived dir that stays")
@@ -68,69 +75,87 @@ def _outputs(path: Path) -> dict[str, str]:
     return {key.strip(): value.strip() for key, sep, value in pairs if sep}
 
 
-def run_pass(command: list[str], phases: list[str], scratch: Path) -> tuple[int, str, Path]:
-    """One whole leg: (exit code, phase it stopped in, the pass's merged step outputs)."""
+class _WindowsJobs:
+    """Each phase in its own Job Object: every process it starts joins the job, and stays in
+    it after the phase exits, so terminating the job stops exactly the phase's processes."""
+
+    _PROCESS_SET_QUOTA, _PROCESS_TERMINATE = 0x0100, 0x0001
+
+    def __init__(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        self._ctypes = ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        self._kernel32 = kernel32
+
+    def _check(self, result):
+        if not result:
+            raise self._ctypes.WinError(self._ctypes.get_last_error())
+        return result
+
+    def start(self, argv: list[str], env: dict[str, str]) -> tuple[subprocess.Popen, int]:
+        job = self._check(self._kernel32.CreateJobObjectW(None, None))
+        process = subprocess.Popen(argv, env=env)
+        handle = self._check(self._kernel32.OpenProcess(self._PROCESS_SET_QUOTA | self._PROCESS_TERMINATE,
+                                                        False, process.pid))
+        try:
+            self._check(self._kernel32.AssignProcessToJobObject(job, handle))
+        finally:
+            self._kernel32.CloseHandle(handle)
+        return process, job
+
+    def stop(self, job: int) -> None:
+        self._kernel32.TerminateJobObject(job, 1)
+        self._kernel32.CloseHandle(job)
+
+
+class _PosixGroups:
+    """Each phase leads its own session and process group; killing the group stops every
+    process still in it, including the ones whose parent already exited."""
+
+    def start(self, argv: list[str], env: dict[str, str]) -> tuple[subprocess.Popen, int]:
+        process = subprocess.Popen(argv, env=env, start_new_session=True)
+        return process, process.pid
+
+    def stop(self, group: int) -> None:
+        try:
+            os.killpg(group, signal.SIGKILL)  # windows-footgun: ok — POSIX-only class, Windows uses _WindowsJobs
+        except ProcessLookupError:
+            pass  # the whole group already exited
+
+
+def run_pass(command: list[str], phases: list[str], scratch: Path, owners) -> tuple[int, str, Path, list[int]]:
+    """One whole leg: (exit code, phase it stopped in, the pass's merged step outputs, the
+    owner handle of each phase's processes)."""
     merged = scratch / "outputs"
     merged.write_text("", encoding="utf-8")
+    started: list[int] = []
     for phase in phases or [""]:
         output = scratch / f"output-{phase or 'leg'}"
         output.write_text("", encoding="utf-8")
         argv = [part.replace("{phase}", phase) for part in command]
         print(f"::group::leg phase {phase or 'all'}: {' '.join(argv)}", flush=True)
         try:
-            code = subprocess.run(argv, env={**os.environ, "GITHUB_OUTPUT": str(output)}, check=False).returncode
+            process, owner = owners.start(argv, {**os.environ, "GITHUB_OUTPUT": str(output)})
+            started.append(owner)
+            code = process.wait()
         finally:
             print("::endgroup::", flush=True)
         with merged.open("a", encoding="utf-8") as sink:
             sink.write(output.read_text(encoding="utf-8-sig"))
         if code != 0:
-            return code, phase, merged
+            return code, phase, merged, started
         if _outputs(output).get("known_failure"):
-            return 0, phase, merged
-    return 0, "", merged
-
-
-def _workroot_pids(roots: list[Path]) -> set[int]:
-    """Processes whose executable or command line names a workroot: the leg's own installs."""
-    if os.name == "nt":
-        query = ("Get-CimInstance Win32_Process | ForEach-Object { "
-                 "'{0}`t{1} {2}' -f $_.ProcessId, $_.ExecutablePath, $_.CommandLine }")
-        listing = subprocess.run([*_POWERSHELL, query], capture_output=True, text=True, encoding="utf-8",
-                                 errors="replace", check=False).stdout
-        rows = (line.partition("\t") for line in listing.splitlines())
-    else:
-        listing = subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True,
-                                 encoding="utf-8", errors="replace", check=False).stdout
-        rows = (line.strip().partition(" ") for line in listing.splitlines())
-    # Windows paths are case-insensitive; POSIX paths are not.
-    fold = str.lower if os.name == "nt" else str
-    needles = [fold(str(root.resolve())) for root in roots]
-    found = {int(pid) for pid, _sep, text in rows
-             if pid.strip().isdigit() and any(needle in fold(text) for needle in needles)}
-    return found - _ancestors()
-
-
-def _ancestors() -> set[int]:
-    """This helper and the shells above it, whose command lines may name a workroot too."""
-    pids, pid = {os.getpid()}, os.getppid()
-    while pid > 1 and pid not in pids:
-        pids.add(pid)
-        if os.name == "nt":
-            break  # The step's shell is the direct parent; Windows reuses parent ids freely.
-        parent = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True,
-                                encoding="utf-8", check=False).stdout.strip()
-        pid = int(parent) if parent.isdigit() else 0
-    return pids
-
-
-def stop_workroot_processes(roots: list[Path]) -> list[int]:
-    pids = sorted(_workroot_pids(roots))
-    for pid in pids:
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
-        else:
-            subprocess.run(["kill", "-KILL", str(pid)], capture_output=True, check=False)
-    return pids
+            return 0, phase, merged, started
+    return 0, "", merged, started
 
 
 def archive(pairs: list[tuple[Path, Path]], keep: set[str]) -> None:
@@ -171,7 +196,7 @@ def _append(env_name: str, text: str) -> None:
 
 
 def _passed(outputs: Path, flaky: str | None) -> int:
-    _append("GITHUB_OUTPUT", outputs.read_text(encoding="utf-8"))
+    _append("GITHUB_OUTPUT", outputs.read_text(encoding="utf-8-sig"))
     if flaky:
         note = f"FLAKY: this install/update leg passed on retry. {flaky}; its evidence is under attempt-1/."
         print(f"::warning title=FLAKY install/update leg::{note}", flush=True)
@@ -180,10 +205,12 @@ def _passed(outputs: Path, flaky: str | None) -> int:
     return 0
 
 
-def _clean(args: argparse.Namespace, fresh: list[Path], user_env: dict[str, str | None]) -> None:
+def _clean(args: argparse.Namespace, fresh: list[Path], user_env: dict[str, str | None],
+           owners, started: list[int]) -> None:
     """Undo what the failed pass left behind, so the retry starts where the first pass did."""
-    stopped = stop_workroot_processes(args.workroot)
-    print(f"retry cleanup: stopped processes {json.dumps(stopped)}", flush=True)
+    for owner in started:
+        owners.stop(owner)
+    print(f"retry cleanup: stopped the processes of {len(started)} phase(s) of attempt 1", flush=True)
     archive(args.archive, set(args.keep))
     for path in fresh:
         _remove(path)
@@ -195,18 +222,19 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse(sys.argv[1:] if argv is None else argv)
     fresh = [path for path in args.absent if not (path.exists() or path.is_symlink())]
     user_env = {name: _user_env(name) for name in args.user_env}
+    owners = _WindowsJobs() if os.name == "nt" else _PosixGroups()
     with tempfile.TemporaryDirectory(prefix="leg-retry-") as scratch:
         first, second = Path(scratch) / "attempt-1", Path(scratch) / "attempt-2"
         first.mkdir()
         second.mkdir()
-        code, phase, outputs = run_pass(args.command, args.phase, first)
+        code, phase, outputs, started = run_pass(args.command, args.phase, first, owners)
         if code == 0:
             return _passed(outputs, None)
         failure = f"Attempt 1 failed in phase '{phase or 'all'}' (exit {code})"
         print(f"::warning title=install/update leg retry::{failure}; rerunning every phase from a clean "
               "workroot", flush=True)
-        _clean(args, fresh, user_env)
-        retry, retry_phase, outputs = run_pass(args.command, args.phase, second)
+        _clean(args, fresh, user_env, owners, started)
+        retry, retry_phase, outputs, _started = run_pass(args.command, args.phase, second, owners)
         if retry == 0:
             return _passed(outputs, failure)
     note = f"failed on both attempts. {failure}, attempt 2 in phase '{retry_phase or 'all'}' (exit {retry})"

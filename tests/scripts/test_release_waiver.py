@@ -182,3 +182,33 @@ def test_publication_reads_the_attempts_waivers_and_skips_a_malformed_one():
     # An attempt without waivers reads exactly as before.
     (plain,) = discover("example/hermes-agent", _discover_run({"rc.1-v0.22.1": tags["rc.1-v0.22.1"]}))
     assert plain["waivers"] == []
+
+
+def test_a_waived_run_that_ends_red_is_green_for_publication_only_while_every_red_is_waived():
+    from scripts.releases.sequencer import discover
+    from tests.scripts.test_release_sequencer import _claim_message, _discover_run
+
+    tags = {"rc.1-v0.22.1": ("1" * 40, COMMIT, _claim_message("0.22.1", 1, COMMIT)),
+            "waived-rc.1-v0.22.1-1": ("2" * 40, COMMIT, _waiver())}
+    draft = {"id": 9, "tag_name": "rc.1-v0.22.1", "draft": True, "prerelease": False}
+    # The waived leg failed its rerun: the final gate passed, the workflow run still ended red,
+    # on its last automatic attempt.
+    red_run = {"id": RUN_ID, "run_attempt": 3, "status": "completed", "conclusion": "failure",
+               "head_branch": "rc.1-v0.22.1", "head_sha": COMMIT}
+
+    def state(jobs: dict) -> str:
+        base = _discover_run(tags, releases=[draft], workflow_runs=[red_run])
+
+        def run(argv):
+            if argv[:3] == ["gh", "api", "--paginate"] and f"/actions/runs/{RUN_ID}/jobs" in argv[3]:
+                return "".join(json.dumps([name, result]) + "\n" for name, result in jobs.items())
+            return base(argv)
+        (record,) = discover("example/hermes-agent", run)
+        return record["state"]
+
+    green = {LEG: "failure", CI_JOB: "success", "All release acceptance checks pass": "success",
+             "Stable release is green": "success"}
+    assert state(green) == "green"
+    # A red no waiver names keeps it red, and so does a final gate that did not pass.
+    assert state({**green, "nix / build": "failure"}) == "burned"
+    assert state({**green, "Stable release is green": "failure"}) == "burned"

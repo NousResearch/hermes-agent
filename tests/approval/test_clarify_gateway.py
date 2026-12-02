@@ -32,11 +32,11 @@ class TestClarifyPrimitive:
     def test_scoped_resolution_requires_the_exact_owning_session(self, tmp_path):
         """An explicit session key binds resolution across profiles, platforms, chats and threads."""
         from dataclasses import replace
+        from approval import clarify_gateway as cm
         from gateway.config import Platform
         from gateway.run import _profile_runtime_scope
         from gateway.session import SessionSource, build_session_key
         from hermes_constants import get_hermes_home
-        from tools import clarify_gateway as cm
 
         source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", thread_id="7")
         homes = [tmp_path / name for name in ("alpha", "beta")]
@@ -63,7 +63,7 @@ class TestClarifyPrimitive:
 
     def test_button_choice_resolves_wait(self):
         """Existing plugins still unblock the waiter through the documented two-argument API."""
-        from tools import clarify_gateway as cm
+        from approval import clarify_gateway as cm
 
         cm.register("id1", "sk1", "Pick one", ["A", "B", "C"])
 

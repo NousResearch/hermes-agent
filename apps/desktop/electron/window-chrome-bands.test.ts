@@ -2,7 +2,13 @@ import assert from 'node:assert/strict'
 
 import { test } from 'vitest'
 
-import { CLASSIC_TITLEBAR_HEIGHT, PORTAL_TITLEBAR_HEIGHT, SHELL_CHOICE_KEY, windowButtonPosition } from './window-chrome'
+import {
+  CLASSIC_TITLEBAR_HEIGHT,
+  PORTAL_OVERLAY_HEIGHT,
+  PORTAL_TITLEBAR_HEIGHT,
+  SHELL_CHOICE_KEY,
+  windowButtonPosition
+} from './window-chrome'
 import { createWindowChromeBands } from './window-chrome-bands'
 
 function fakeWindow() {
@@ -45,10 +51,15 @@ test('a shell flip moves every open shell window to its new band; the Browser st
   assert.deepEqual(relaid, [chat, browser, browser])
 })
 
-test('only macOS seats traffic lights', () => {
+test('only macOS seats traffic lights, and Windows/Linux Portal uses the 34px overlay band height', () => {
   const bands = createWindowChromeBands({ isMac: false, portal: true, relayout: () => undefined })
   const win = fakeWindow()
 
   bands.track(win, 'chat')
   assert.deepEqual(win.positions, [])
+  assert.equal(bands.overlayHeightFor('chat'), PORTAL_OVERLAY_HEIGHT)
+  assert.equal(bands.overlayHeightFor('browser'), CLASSIC_TITLEBAR_HEIGHT)
+
+  bands.applyPreferences({ [SHELL_CHOICE_KEY]: 'false' })
+  assert.equal(bands.overlayHeightFor('chat'), CLASSIC_TITLEBAR_HEIGHT)
 })

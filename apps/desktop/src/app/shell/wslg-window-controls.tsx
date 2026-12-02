@@ -2,9 +2,8 @@ import type { CSSProperties, PointerEvent } from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
 import { cn } from '@/lib/utils'
-import { usePortalShell } from '@/store/shell-variant'
 
-import { PORTAL_CHAT_BAR_HEIGHT, TITLEBAR_HEIGHT } from './titlebar'
+import { TITLEBAR_HEIGHT } from './titlebar'
 import { useTitlebarHeight } from './use-touch-titlebar'
 interface WslgWindowControlsProps {
   isFullscreen: boolean
@@ -29,9 +28,8 @@ const stopTitlebarDrag = (event: PointerEvent<HTMLButtonElement>) => event.stopP
 
 export function WslgWindowControls({ isFullscreen, isMaximized }: WslgWindowControlsProps) {
   const controls = window.hermesDesktop?.windowControls
-  const portal = usePortalShell()
   const titlebarHeight = useTitlebarHeight()
-  const captionHeight = portal ? PORTAL_CHAT_BAR_HEIGHT : Math.max(TITLEBAR_HEIGHT, titlebarHeight)
+  const captionHeight = Math.max(TITLEBAR_HEIGHT, titlebarHeight)
 
   if (!controls || isFullscreen) {
     return null

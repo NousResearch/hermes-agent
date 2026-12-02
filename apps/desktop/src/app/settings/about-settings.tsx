@@ -19,14 +19,17 @@ import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 import {
   $desktopVersion,
+  $prestageUpdates,
   checkBackendUpdates,
   openUpdateOverlayFor,
   refreshDesktopVersion,
+  refreshPrestagePreference,
+  setPrestagePreference,
   startActiveUpdate,
   type UpdateTarget
 } from '@/store/updates'
 
-import { ListRow, SectionHeading, SettingsContent } from './primitives'
+import { ListRow, SectionHeading, SettingsContent, ToggleRow } from './primitives'
 import {
   SettingsCard,
   SettingsDisclosure,
@@ -77,6 +80,7 @@ function AppUpdatesSettings({ includeUninstall }: AppUpdatesSettingsProps): Reac
   // Refresh the running version when About opens or the active gateway changes.
   useEffect((): void => {
     void refreshDesktopVersion()
+    void refreshPrestagePreference()
 
     if (showBackend) {
       void checkBackendUpdates()
@@ -104,6 +108,7 @@ function AppUpdatesSettings({ includeUninstall }: AppUpdatesSettingsProps): Reac
             <div className="grid gap-3" id={settingElementId(SETTING_IDS.about.updates)}>
               <UpdateStatusCard target="client" version={version} />
               <UpdateChannelRow />
+              <PrestageUpdatesRow />
               {/* Client and remote backend updates are independent. Only the client has release notes. */}
               {showBackend && <UpdateStatusCard showReleaseNotes={false} target="backend" version={version} />}
             </div>
@@ -139,6 +144,7 @@ function RedesignAbout({ clientOwned, includeUninstall, showBackend, version }: 
             <AppVersionRow clientOwned={clientOwned} separateGateway={showBackend} version={version} />
             {showBackend && <GatewayVersionRow />}
             {!clientOwned && <UpdateChannelRow />}
+            {!clientOwned && <PrestageUpdatesRow />}
           </SettingsCard>
         </SettingsGroup>
         {version && (
@@ -171,7 +177,7 @@ function UpdateRowAction({ canCheck, target }: UpdateRowActionProps): ReactEleme
   if (view.updateAvailable) {
     return (
       <Button onClick={() => startActiveUpdate(target)} size="sm">
-        {t.updates.updateNow}
+        {view.readyToRestart ? t.updates.restartToUpdate : t.updates.updateNow}
       </Button>
     )
   }
@@ -231,6 +237,24 @@ function GatewayVersionRow(): ReactElement {
       action={<UpdateRowAction canCheck target="backend" />}
       description={statusDescription(lead, view, lastChecked)}
       title={pages.about.gateway}
+    />
+  )
+}
+
+function PrestageUpdatesRow(): ReactElement | null {
+  const { t } = useI18n()
+  const pref = useStore($prestageUpdates)
+
+  if (!pref?.supported) {
+    return null
+  }
+
+  return (
+    <ToggleRow
+      checked={pref.enabled}
+      description={t.settings.about.prestageDesc}
+      label={t.settings.about.prestageTitle}
+      onChange={on => void setPrestagePreference(on)}
     />
   )
 }

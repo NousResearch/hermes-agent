@@ -376,3 +376,65 @@ it('pinned channel feeds skip pre-stop staging and preserve verified App Install
   expect(result.handedOff).toBe(true)
   expect(events).toEqual(['prepare', 'verify-prepared', 'teardown', 'open', 'quit'])
 })
+
+it('pre-stages MSIX in the background while Hermes runs so apply skips staging and restarts immediately', async (): Promise<void> => {
+  const events: string[] = []
+  let registeredHandoff: unknown
+
+  const { deps } = makeDeps({
+    appVersion: '26.1130.23.2922',
+    run: async () => ({ code: 0, stdout: JSON.stringify({ available: true }) }),
+    installer: {
+      prepare: async (): Promise<string> => {
+        events.push('prepare-descriptor')
+
+        return 'C:\\temp\\canary.appinstaller'
+      },
+      open: async (): Promise<string> => {
+        events.push('open-appinstaller')
+
+        return ''
+      }
+    },
+    stagePackage: async () => {
+      events.push('stage-msix')
+
+      return {
+        stagedFullName: 'NousResearch.HermesBundledCanary_26.1201.2.4413_x64__e60prshbsznhj',
+        version: '26.1201.2.4413'
+      }
+    },
+    teardownBundledBackend: (): void => {
+      events.push('teardown')
+    },
+    registerPendingRelaunch: async (_from, handoff) => {
+      events.push('register-relaunch')
+      registeredHandoff = handoff
+
+      return { automatic: true, cancel: async () => undefined }
+    },
+    quit: (): void => {
+      events.push('quit')
+    }
+  })
+
+  const strategy = new AppInstallerStrategy(deps)
+  expect(strategy.canPrestage).toBe(true)
+  expect(await strategy.prepare()).toEqual({ version: '26.1201.2.4413' })
+  expect(events).toEqual(['prepare-descriptor', 'stage-msix'])
+  expect(await strategy.check()).toMatchObject({
+    updateAvailable: true,
+    preparedVersion: '26.1201.2.4413',
+    prestageStatus: 'ready',
+    prestageSupported: true
+  })
+
+  events.length = 0
+  const result = await strategy.apply()
+  expect(result.handedOff).toBe(true)
+  expect(events).toEqual(['register-relaunch', 'teardown', 'quit'])
+  expect(registeredHandoff).toEqual({
+    stagedPackageFullName: 'NousResearch.HermesBundledCanary_26.1201.2.4413_x64__e60prshbsznhj',
+    fallbackInstallerFile: 'C:\\temp\\canary.appinstaller'
+  })
+})

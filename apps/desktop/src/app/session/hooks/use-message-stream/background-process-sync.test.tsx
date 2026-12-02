@@ -62,6 +62,25 @@ describe('event-driven background process sync', () => {
     })
   })
 
+  it('reads a bridged tool_call by its calls entry, as the backend runs it, when a legacy name is also set', async () => {
+    emit({
+      payload: {
+        args: {
+          calls: [{ arguments: { action: 'kill', session_id: 'proc-1' }, name: 'process_manage' }],
+          name: 'web_search'
+        },
+        name: 'tool_call',
+        tool_id: 't3'
+      },
+      session_id: SID,
+      type: 'tool.complete'
+    })
+
+    await waitFor(() => {
+      expect($backgroundStatusBySession.get()[SID]).toHaveLength(1)
+    })
+  })
+
   it('refreshes background processes on delegate_task and subagent.complete (handoff / child background work)', async () => {
     emit({
       payload: { name: 'delegate_task', result: { status: 'success' }, tool_id: 't-del' },

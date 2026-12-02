@@ -1,5 +1,6 @@
 """Dashboard actions scrub launch credentials without unscoped reads (#130663)."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -11,7 +12,7 @@ from hermes_constants import (
     reset_hermes_home_override,
     set_hermes_home_override,
 )
-from tools import env_passthrough, terminal_scope
+from terminal_backends import env_passthrough, terminal_scope
 from tui_gateway import launch_profile_policy
 
 
@@ -40,6 +41,7 @@ def action_homes(tmp_path, monkeypatch):
     (["doctor"], "doctor"),
     (["backup", "create"], "backup"),
     (["skills", "update"], "skills-update"),
+    pytest.param(["curator", "run"], "curator-run", id="curator-run"),
 ])
 @pytest.mark.parametrize("routed", [False, True], ids=["unscoped", "routed"])
 @pytest.mark.parametrize("env_only", [False, True], ids=["dotenv", "service-environment"])
@@ -48,7 +50,8 @@ def test_multiplexed_actions_spawn_isolated_children_and_restore_caller_scope(
 ):
     from hermes_cli import web_server_gateway
     from hermes_cli.web_routers._common import spawn_profile_action
-    from tools.environments.local import build_subprocess_env
+    from hermes_cli.web_routers.status import run_curator
+    from terminal_backends.local import build_subprocess_env
 
     if env_only:
         for home in action_homes.values():
@@ -66,7 +69,7 @@ def test_multiplexed_actions_spawn_isolated_children_and_restore_caller_scope(
     popen = Mock(return_value=SimpleNamespace(pid=12345))
     monkeypatch.setattr(web_server_gateway.subprocess, "Popen", popen)
     monkeypatch.setattr(web_server_gateway, "_ACTION_LOG_DIR", action_homes["default"] / "logs")
-    for attr in ("_ACTION_PROCS", "_ACTION_COMMANDS", "_ACTION_IDS", "_ACTION_RESULTS"):
+    for attr in ("_ACTION_PROCS", "_ACTION_COMMANDS", "_ACTION_IDS", "_ACTION_RESULTS", "_ACTION_LOG_STARTS"):
         monkeypatch.setattr(web_server_gateway, attr, {})
     try:
         if not routed:
@@ -74,9 +77,12 @@ def test_multiplexed_actions_spawn_isolated_children_and_restore_caller_scope(
             with pytest.raises(secret_scope.UnscopedSecretError):
                 build_subprocess_env(scrub_secrets=True)
         for target in ("alpha", "beta", "alpha", "default"):
-            result = spawn_profile_action(
-                target, argv, name, log_msg="action failed", prefix="action failed",
-            )
+            if name == "curator-run":
+                result = asyncio.run(run_curator(profile=target))
+            else:
+                result = spawn_profile_action(
+                    target, argv, name, log_msg="action failed", prefix="action failed",
+                )
             assert result == {"ok": True, "pid": popen.return_value.pid, "name": name}
             command = popen.call_args.args[0]
             assert command[-len(argv) - 2:] == ["-p", target, *argv]

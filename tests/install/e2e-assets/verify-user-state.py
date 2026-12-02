@@ -31,6 +31,10 @@ Two things are deliberately NOT failed on:
   (the schema-columns memo moves whenever a release changes the session schema),
   so it is advisory, except the subdirs backup keeps because nothing can rebuild
   them (delivered media, the citations ledger), which stay judged.
+* ``profiles/<name>/logs/**`` is the product's own diagnostics, as the home's
+  ``logs/`` is (never walked here): a gateway serving every profile appends to a
+  profile's ``agent.log`` whenever it logs for that profile, inside the verified
+  window or not, so it is advisory.
 
 Ownership: the ``plugins/**`` trees belong to verify-plugin-preservation.py —
 that contract (nothing deleted or modified, additions tolerated) is already
@@ -63,6 +67,7 @@ PLUGIN_ROOT = "plugins"
 SKILLS_ROOT = "skills"
 SKILL_ARCHIVE = ".archive"
 CACHE_DIR = "cache"
+LOGS_DIR = "logs"
 # hermes_cli.backup._KEPT_CACHE_SUBDIRS: durable artifacts nothing can rebuild.
 KEPT_PROFILE_CACHE_SUBDIRS = frozenset({
     "images", "audio", "videos", "documents", "screenshots", "citations", "generated"})
@@ -163,7 +168,7 @@ def _is_bundled_skill(rel: str, *, profiles: bool) -> bool:
     if not profiles:
         return parts[0] == SKILLS_ROOT and not (
             len(parts) > 1 and parts[1] == SKILL_ARCHIVE)
-    if _is_profile_cache(parts):
+    if _is_profile_cache(parts) or _is_profile_logs(parts):
         return True
     if len(parts) >= 3 and parts[2] == SKILLS_ROOT:
         return not (len(parts) > 3 and parts[3] == SKILL_ARCHIVE)
@@ -185,6 +190,14 @@ def _is_profile_cache(parts: list[str]) -> bool:
         parts = parts[1:]
     return (len(parts) >= 3 and parts[1] == CACHE_DIR
             and parts[2] not in KEPT_PROFILE_CACHE_SUBDIRS)
+
+
+def _is_profile_logs(parts: list[str]) -> bool:
+    """An entry under a profile's logs/ (see the module docstring); same *parts* shapes
+    as _is_profile_cache."""
+    if parts and parts[0] == PROFILES_DIR:
+        parts = parts[1:]
+    return len(parts) >= 3 and parts[1] == LOGS_DIR
 
 
 def _env_key_hashes(path: str) -> dict[str, str]:

@@ -99,6 +99,21 @@ def _normalize_provider(provider: str) -> str:
             or auth_mod._plugin_aliases().get(normalized) or normalized)
 
 
+def _typed_provider(provider: str, *, listed: bool = False) -> str:
+    """Resolve the provider a user typed; say so when a built-in shadows a custom provider of that name.
+
+    The built-in wins (see ``_normalize_provider``), so a key meant for a proxy named ``OpenRouter``
+    would silently go to openrouter.ai; the hint names the ``custom:`` spelling that reaches it."""
+    target = _resolve_listed_pool(provider) if listed else _normalize_provider(provider)
+    normalized = (provider or "").strip().lower()
+    builtin = _builtin_provider_id(normalized)
+    custom = _resolve_custom_provider_input(normalized) if builtin else None
+    if custom and target not in (custom, ""):
+        print(f'note: "{provider.strip()}" is the built-in {target} provider; use {custom} for the '
+              f'custom provider of the same name.', file=sys.stderr)
+    return target
+
+
 def _stored_pool_keys() -> list[str]:
     """Credential-pool keys holding rows in auth.json: the names `auth list` displays."""
     credential_pool = auth_mod._load_auth_store().get("credential_pool")
@@ -429,7 +444,7 @@ def _add_api_key_credential(args, provider: str, pool) -> PooledCredential:
 
 
 def auth_add_command(args) -> None:
-    provider = _normalize_provider(getattr(args, "provider", ""))
+    provider = _typed_provider(getattr(args, "provider", ""))
     if dispatch_plugin_auth("add", args, provider):
         return
     configured_provider = _configured_provider_entry(provider)
@@ -538,7 +553,7 @@ def _report_priority(provider: str, pool, moved, requested: int, verb: str, prep
 
 def auth_priority_command(args) -> None:
     """`hermes auth priority <provider> <target> <priority>`: reorder one pooled credential."""
-    provider = _resolve_listed_pool(getattr(args, "provider", ""))
+    provider = _typed_provider(getattr(args, "provider", ""), listed=True)
     pool = load_pool(provider)
     index, matched, error = pool.resolve_target(getattr(args, "target", None))
     if matched is None or index is None:
@@ -562,7 +577,7 @@ def _is_free_tier_entry(entry) -> bool:
 
 
 def auth_list_command(args) -> None:
-    provider_filter = _resolve_listed_pool(getattr(args, "provider", "") or "")
+    provider_filter = _typed_provider(getattr(args, "provider", "") or "", listed=True)
     if provider_filter:
         providers = [provider_filter]
     else:
@@ -616,7 +631,7 @@ def _print_oauth_heal_notices() -> None:
 
 
 def auth_remove_command(args) -> None:
-    provider = _resolve_listed_pool(getattr(args, "provider", ""))
+    provider = _typed_provider(getattr(args, "provider", ""), listed=True)
     target = getattr(args, "target", None)
     target = getattr(args, "index", None) if target is None else target
     pool = load_pool(provider)
@@ -656,7 +671,7 @@ def auth_remove_command(args) -> None:
 
 
 def auth_reset_command(args) -> None:
-    provider = _resolve_listed_pool(getattr(args, "provider", ""))
+    provider = _typed_provider(getattr(args, "provider", ""), listed=True)
     target = getattr(args, "target", None)
     pool = load_pool(provider)
     if target is None or not str(target).strip():
@@ -684,7 +699,7 @@ def auth_refresh_command(args) -> None:
     # Plugin refresh handlers register under the canonical id; the pool is the one `auth list` shows.
     if dispatch_plugin_auth("refresh", args, _normalize_provider(getattr(args, "provider", ""))):
         return
-    provider = _resolve_listed_pool(getattr(args, "provider", ""))
+    provider = _typed_provider(getattr(args, "provider", ""), listed=True)
     target = getattr(args, "target", None)
     pool = load_pool(provider)
     entries = pool.entries()
@@ -744,7 +759,7 @@ def _moved_auth_hint(action: str, provider: str) -> str:
 
 
 def auth_status_command(args) -> None:
-    provider = _normalize_provider(getattr(args, "provider", "") or "")
+    provider = _typed_provider(getattr(args, "provider", "") or "")
     if not provider:
         raise SystemExit("Provider is required. Example: `hermes auth status nous`.")
     if dispatch_plugin_auth("status", args, provider):
@@ -789,7 +804,7 @@ def auth_status_command(args) -> None:
 def auth_logout_command(args) -> None:
     # Normalized like `auth add`/`status`: the store is keyed by canonical id, so a raw
     # `OpenAI-Codex` cleared nothing yet still reset the config and reported a logout.
-    provider = _normalize_provider(getattr(args, "provider", None) or "") or None
+    provider = _typed_provider(getattr(args, "provider", None) or "") or None
     if dispatch_plugin_auth("logout", args, provider or ""):
         return
     if moved := _moved_auth_hint("logout", provider or ""):
@@ -833,7 +848,7 @@ def _profile_disconnect_account(provider: str, sub: str | None) -> bool:
 def auth_disconnect_command(args) -> None:
     """``hermes auth disconnect <provider> [--sub SUB]``: revoke remote grant + wipe local credentials."""
     raw_provider = getattr(args, "provider", None)
-    provider = _normalize_provider(raw_provider or "")
+    provider = _typed_provider(raw_provider or "")
     if dispatch_plugin_auth("disconnect", args, provider):
         return
     if _profile_disconnect_account(provider, getattr(args, "sub", None)):

@@ -478,8 +478,20 @@ def telemetry_provenance(skill_name: str, record: Optional[dict[str, Any]] = Non
 
 def _emit_skill_lifecycle(skill_name: str, action: str, *, record: Optional[dict[str, Any]] = None,
                           task_id: Optional[str] = None, session_id: Optional[str] = None) -> None:
-    """Best-effort lifecycle hook after an authoritative state change; facts absent from *record* go as None."""
+    """Best-effort lifecycle hook after an authoritative state change; facts absent from *record* go as None.
+
+    A caller with no session in scope (skill auto-load, the cron prompt build, the ``installed``
+    emit) inherits the session bound for THIS turn rather than emitting an unattributable event:
+    ``bound_session_env`` has no ``os.environ`` fallback, so outside a bound turn this stays empty
+    and the event goes out session-less instead of borrowing the process's or another session's id.
+    """
     facts = record or {}
+    if not session_id:
+        try:
+            from gateway.session_context import bound_session_env
+            session_id = bound_session_env("HERMES_SESSION_ID") or None
+        except Exception:
+            session_id = None
     try:
         from hermes_cli.lifecycle import has_hook, invoke_hook
         if has_hook("on_skill_lifecycle"):

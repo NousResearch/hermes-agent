@@ -59,6 +59,20 @@ class TestConnectCooldownHelpers:
         assert d2 == now + mcp_mod._CONNECT_RETRY_BASE_BACKOFF_SEC * 2
         assert mcp_mod._server_connect_failures["bad"] == 2
 
+    def test_failure_count_clamps_without_float_overflow(self):
+        # Regression (t_86b8f84b): in a long-lived process a chronically failing server's
+        # consecutive-failure counter grew past 1023, and
+        # ``_CONNECT_RETRY_BASE_BACKOFF_SEC * (2 ** (n - 1))`` raised
+        # OverflowError("int too large to convert to float"). It escaped _record_connect_failure
+        # -> _note_connect_failure -> the whole discovery pass, so cron jobs lost ALL MCP tools.
+        mcp_mod._server_connect_failures["bad"] = 1024
+        now = 1000.0
+        with patch("tools.mcp_tool.time.monotonic", return_value=now):
+            _mcp_discovery._record_connect_failure("bad")  # would raise before the clamp
+        assert mcp_mod._server_connect_failures["bad"] == _mcp_discovery._CONNECT_RETRY_FAILURE_COUNT_CAP
+        d = mcp_mod._server_connect_retry_after["bad"]
+        assert d == now + mcp_mod._CONNECT_RETRY_MAX_BACKOFF_SEC
+
 
 @pytest.mark.skipif(not mcp_mod._MCP_AVAILABLE, reason="mcp SDK not installed")
 class TestRegisterMcpServersIsolation:

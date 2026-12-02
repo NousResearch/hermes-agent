@@ -28,6 +28,13 @@ logger = logging.getLogger("tools.mcp_tool")
 # ``mcp.discovery_concurrency`` overrides it, 0 = unlimited (#117373).
 _DISCOVERY_CONNECT_CONCURRENCY = 4
 
+# Ceiling for the counted consecutive connect failures feeding the geometric retry backoff.
+# The cooldown itself is already capped by ``_CONNECT_RETRY_MAX_BACKOFF_SEC``; the ceiling only
+# keeps the counter out of the range where ``BASE * 2 ** (n - 1)`` overflows float (n >= 1024),
+# which once raised OverflowError out of ``discover_mcp_tools`` and stripped every MCP server
+# from every cron run of a process with a chronically failing server.
+_CONNECT_RETRY_FAILURE_COUNT_CAP = 32
+
 
 def _discovery_connect_concurrency() -> int:
     """``mcp.discovery_concurrency`` from config (0 = unlimited); a non-integer or negative value
@@ -47,7 +54,12 @@ def _discovery_connect_concurrency() -> int:
 def _record_connect_failure(server_name: str) -> None:
     """Stamp a geometric, capped retry cooldown after a failed connect (under ``_lock``)."""
     key = _server_key(server_name)
-    n = _core._server_connect_failures.get(key, 0) + 1
+    # Clamp the counted failures: the backoff is capped by _CONNECT_RETRY_MAX_BACKOFF_SEC long
+    # before the clamp engages (30s * 2**10 >> 600s), but an unclamped counter crosses 1023 in a
+    # long-lived process whose server fails chronically, and the shift overflows float at that
+    # point -- OverflowError("int too large to convert to float") escaped the discovery pass and
+    # cost EVERY configured MCP server to every cron job (t_86b8f84b).
+    n = min(_core._server_connect_failures.get(key, 0) + 1, _CONNECT_RETRY_FAILURE_COUNT_CAP)
     _core._server_connect_failures[key] = n
     backoff = min(_core._CONNECT_RETRY_BASE_BACKOFF_SEC * (2 ** (n - 1)), _core._CONNECT_RETRY_MAX_BACKOFF_SEC)
     _core._server_connect_retry_after[key] = time.monotonic() + backoff

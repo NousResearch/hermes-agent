@@ -697,7 +697,7 @@ def _build_anthropic_client_from_runtime(agent, rt: dict[str, Any]) -> None:
     agent._anthropic_api_key = rt["anthropic_api_key"]
     agent._anthropic_base_url = rt["anthropic_base_url"]
     agent._anthropic_client = build_anthropic_client(
-        rt["anthropic_api_key"], rt["anthropic_base_url"],
+        rt["anthropic_api_key"], rt["anthropic_base_url"], requested_provider=agent.requested_provider,
         timeout=get_provider_request_timeout(agent.provider, agent.model), provider=agent.provider,
     )
     agent._is_anthropic_oauth = rt["is_anthropic_oauth"]

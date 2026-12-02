@@ -321,10 +321,10 @@ it('/status reads through the gateway', async () => {
   expect(request.mock.calls.map(([method]) => method)).not.toContain('session.status')
 })
 
-it('/stop is session-scoped; /reload-mcp runs the owner\'s session-scoped reload.mcp (T10)', async () => {
+it('/stop is session-scoped; /reload mcp runs the owner\'s session-scoped reload.mcp (T10)', async () => {
   const { request, slash, sys } = harness()
 
-  for (const cmd of ['/stop', '/reload-mcp', '/reload-mcp now', '/reload-mcp always']) {
+  for (const cmd of ['/stop', '/reload mcp', '/reload mcp now', '/reload mcp always']) {
     slash(cmd)
     await flush()
   }
@@ -340,7 +340,9 @@ it('/stop is session-scoped; /reload-mcp runs the owner\'s session-scoped reload
   const notices = sys.mock.calls.map(([text]) => String(text))
 
   expect(notices.some(line => /not available/.test(line))).toBe(false)
-  expect(notices).toContain('Reloading MCP refreshes every chat of this profile.')
+  expect(notices).toContain(
+    'Reloading MCP refreshes every chat in this profile and may invalidate prompt caches. Run /reload mcp now to confirm.'
+  )
   expect(notices).toContain('MCP servers reconciled (no server changes)')
 })
 
@@ -415,12 +417,12 @@ it('/fast <mode> is the owner\'s session-scoped config.set like main', async () 
   expect(getUiState().info).toMatchObject({ fast: true, service_tier: 'priority' })
 })
 
-it('/theme and /indicator write the profile through the owner\'s config.set like main', async () => {
+it('/theme and /statusbar indicator write the profile through the owner\'s config.set like main', async () => {
   const { request, slash, sys } = harness()
 
   slash('/theme dark')
   await flush()
-  slash('/indicator ascii')
+  slash('/statusbar indicator ascii')
   await flush()
 
   expect(request).toHaveBeenCalledWith('config.set', { key: 'theme', value: 'dark' })
@@ -505,10 +507,11 @@ it('/timestamps toggles display.timestamps on the owner (config.set) and the tra
 it('explains profile-wide MCP confirmation in the active language without confirming it', async () => {
   activateZh()
   const { request, slash, sys } = harness()
-  slash('/reload-mcp')
+  slash('/reload mcp')
   await flush()
-  expect(sys).toHaveBeenCalledWith('重载 MCP 会刷新此配置档的所有会话，并可能使提示缓存失效。运行 /reload-mcp now 确认。')
-  expect(sys).toHaveBeenCalledWith('Reloading MCP refreshes every chat of this profile.')
+  expect(sys.mock.calls).toEqual([
+    ['重载 MCP 会刷新此配置档的所有会话，并可能使提示缓存失效。运行 /reload mcp now 确认。']
+  ])
   expect(request.mock.calls.filter(([method]) => method === 'reload.mcp')).toEqual([
     ['reload.mcp', { session_id: 'owner' }]
   ])

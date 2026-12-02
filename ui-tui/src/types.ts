@@ -253,8 +253,13 @@ export interface PanelSection {
 export interface SlashCatalog {
   canon: Record<string, string>
   categories: SlashCategory[]
-  descriptionKeys: Record<string, string>
+  /** Registry commands only (`/name` and every alias): `slash_exec` is false when the shared
+   *  gateway's slash.exec refuses the bare command, so only a client-local handler can run it. */
+  commands?: Record<string, { slash_exec?: boolean | null }>
+  descriptionKeys?: Record<string, string>
   pairs: [string, string][]
+  /** `/old` (lowercase, hyphen spelling) -> localized notice; see `retiredSlashNotice`. */
+  retired?: Record<string, string>
   skillCount: number
   sub: Record<string, string[]>
 }

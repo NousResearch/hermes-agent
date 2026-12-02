@@ -5,6 +5,7 @@ import { Card, CardContent } from "@nous-research/ui/ui/components/card";
 import { ConfirmDialog } from "@nous-research/ui/ui/components/confirm-dialog";
 import { Spinner } from "@nous-research/ui/ui/components/spinner";
 import {
+  accessAfterMove,
   applyOutcome,
   backendMigrationApi,
   blockerAdvice,
@@ -24,6 +25,7 @@ import {
   replacesConfigFile,
   stepWords,
   viewOf,
+  webappCommand,
   type BackendMigrationPlan,
   type BackendMigrationPlanResponse,
   type MigrateCommands,
@@ -200,13 +202,13 @@ export function BackendMigrationCard({ initial }: { initial?: BackendMigrationPl
         </div>
 
         {p && foundBackend(p) && !finished && (
-          <PlanDetails plan={p} profile={profile} busy={busy} onMove={(force) => setConfirm({ force })}
+          <PlanDetails plan={p} profile={profile} commands={commands} busy={busy} onMove={(force) => setConfirm({ force })}
             onShowSteps={() => void showStepsAnyway()} />
         )}
 
         {refusal && <RefusalNotice refusal={refusal} />}
 
-        {view && <Progress view={view} profile={profile} commands={commands} onCheckAgain={followed ? checkAgain : undefined}
+        {view && <Progress view={view} plan={p} profile={profile} commands={commands} onCheckAgain={followed ? checkAgain : undefined}
           onTryAgain={tryAgain} />}
       </CardContent>
 
@@ -215,7 +217,7 @@ export function BackendMigrationCard({ initial }: { initial?: BackendMigrationPl
         onCancel={() => setConfirm(null)}
         onConfirm={() => void move(confirm?.force ?? false)}
         title={copy.confirmTitle}
-        description={confirmText(p, confirm?.force ?? false, copy)}
+        description={confirmText(p, confirm?.force ?? false, profile, commands, copy)}
         confirmLabel={copy.confirmMove}
         cancelLabel={t.common.cancel}
       />
@@ -223,20 +225,48 @@ export function BackendMigrationCard({ initial }: { initial?: BackendMigrationPl
   );
 }
 
-function confirmText(p: BackendMigrationPlan | null | undefined, force: boolean, copy: Translations["backendMigration"]): string {
-  const stops = (p?.takes_over ?? []).map((item) => ` ${item}`).join("");
-  // Forced: the chats and gateways the plan named are stopped; messaging is down until the gateway service runs.
-  return formatTranslation(copy.confirmBody, {
-    address: p?.old_address ?? copy.thisAddress,
-    forced: force ? copy.confirmInterrupt : "",
-    stops,
-  });
+/** How to get in at the moved address. */
+function wayIn(
+  plan: BackendMigrationPlan | null | undefined,
+  webapp: string,
+  copy: Translations["backendMigration"],
+): string {
+  const access = accessAfterMove(plan);
+  if (access === "launch") return formatTranslation(copy.accessLaunch, { command: webapp });
+  if (access === "stays") return copy.accessStays;
+  if (access === "signIn") return copy.signInAtSameAddress;
+  return formatTranslation(copy.accessUnknown, { command: webapp });
+}
+
+function confirmText(
+  plan: BackendMigrationPlan | null | undefined,
+  force: boolean,
+  profile: string | null,
+  commands: MigrateCommands | null,
+  copy: Translations["backendMigration"],
+): string {
+  const address = plan?.old_address ?? copy.thisAddress;
+  const after = plan?.keep_webapp_address
+    ? plan.old_address && plan.old_address === plan.new_address
+      ? formatTranslation(copy.confirmStayAt, { address })
+      : copy.confirmStayOther
+    : formatTranslation(copy.confirmReplacement, { address });
+  return [
+    formatTranslation(copy.confirmBody, { address }),
+    after,
+    wayIn(plan, webappCommand(profile, commands), copy),
+    force ? copy.confirmInterrupt : "",
+    ...(plan?.takes_over ?? []),
+    copy.confirmRollback,
+    formatTranslation(copy.confirmUndo, { command: migrateCommand(profile, "--restore", commands) }),
+  ].filter(Boolean).join(" ");
 }
 
 /** What the move would change, what blocks it, and the Move / Move anyway buttons. */
-function PlanDetails({ plan: p, profile, busy, onMove, onShowSteps }: {
+function PlanDetails({ plan: p, profile, commands, busy, onMove, onShowSteps }: {
   plan: BackendMigrationPlan;
   profile: string | null;
+  commands: MigrateCommands | null;
   busy: boolean;
   onMove: (force: boolean) => void;
   onShowSteps: () => void;
@@ -252,7 +282,7 @@ function PlanDetails({ plan: p, profile, busy, onMove, onShowSteps }: {
   return (
     <>
       <ul className="list-disc pl-6 text-muted-foreground">
-        {impactLines(p, copy).map((line) => (
+        {impactLines(p, copy, profile, commands).map((line) => (
           <li key={line}>{line}</li>
         ))}
       </ul>
@@ -319,8 +349,9 @@ function CommandText({ template, command }: { template: string; command: string 
   ));
 }
 
-function Progress({ view, profile, commands, onCheckAgain, onTryAgain }: {
+function Progress({ view, plan, profile, commands, onCheckAgain, onTryAgain }: {
   view: PollView;
+  plan: BackendMigrationPlan | null | undefined;
   profile: string | null;
   commands: MigrateCommands | null;
   onCheckAgain?: () => void;
@@ -329,6 +360,7 @@ function Progress({ view, profile, commands, onCheckAgain, onTryAgain }: {
   const { t, format } = useI18n();
   const copy = t.backendMigration;
   const status = migrateCommand(profile, "--status", commands);
+  const webapp = webappCommand(profile, commands);
   const checkAgain = onCheckAgain && (
     <div>
       <Button size="sm" ghost className="uppercase" onClick={onCheckAgain}>
@@ -353,16 +385,7 @@ function Progress({ view, profile, commands, onCheckAgain, onTryAgain }: {
         </div>
       );
     case "signInAgain":
-      return (
-        <div className="flex flex-col gap-2" data-slot="backend-migration-signin">
-          <span>{copy.signInAgainDetail}</span>
-          <div>
-            <Button size="sm" className="uppercase" onClick={() => window.location.assign(`${HERMES_BASE_PATH}/`)}>
-              {copy.signInAgain}
-            </Button>
-          </div>
-        </div>
-      );
+      return <SignInAgain plan={plan} webapp={webapp} />;
     case "unknown":
     case "unreachable":
       return (
@@ -388,7 +411,7 @@ function Progress({ view, profile, commands, onCheckAgain, onTryAgain }: {
       return (
         <div className="text-success" data-slot="backend-migration-done">
           {view.address ? format(copy.doneAt, { address: view.address }) : copy.doneSame}{" "}
-          {copy.signInAtSameAddress}{" "}
+          {wayIn(plan, webapp, copy)}{" "}
           <CommandText template={copy.undoCommand} command={migrateCommand(profile, "--restore", commands)} />
         </div>
       );
@@ -423,6 +446,34 @@ function Progress({ view, profile, commands, onCheckAgain, onTryAgain }: {
         </div>
       );
   }
+}
+
+/** The address restarted and refused this page: how to get back in, which on a loopback address with no
+ *  sign-in is `hermes webapp`, never a sign-in that does not exist there. */
+function SignInAgain({ plan, webapp }: { plan: BackendMigrationPlan | null | undefined; webapp: string }) {
+  const { t } = useI18n();
+  const copy = t.backendMigration;
+  const access = accessAfterMove(plan);
+  const reload = access === "launch" || access === "stays";
+  return (
+    <div className="flex flex-col gap-2" data-slot="backend-migration-signin">
+      {access === "launch" ? (
+        <span><CommandText template={copy.resumeLaunch} command={webapp} /></span>
+      ) : access === "stays" ? (
+        <span>{copy.resumeStays}</span>
+      ) : (
+        <span>
+          {copy.signInAgainDetail}
+          {access === "unknown" && <>{" "}<CommandText template={copy.resumeUnknown} command={webapp} /></>}
+        </span>
+      )}
+      <div>
+        <Button size="sm" className="uppercase" onClick={() => window.location.assign(`${HERMES_BASE_PATH}/`)}>
+          {reload ? copy.reload : copy.signInAgain}
+        </Button>
+      </div>
+    </div>
+  );
 }
 
 /** Engine steps to follow by hand: the save-both-files warning first when a step replaces or removes

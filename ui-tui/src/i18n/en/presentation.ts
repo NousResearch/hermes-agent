@@ -38,6 +38,8 @@ export const presentationEn = {
     fetchUrl: 'fetch URL',
     gitLog: 'git log',
     directory: 'directory',
+    verboseDetails: 'Control agent detail visibility',
+    verboseDensity: 'Toggle compact display mode',
     globalMode: 'global mode',
     cycleGlobalMode: 'cycle global mode',
     sectionOverride: 'section override',

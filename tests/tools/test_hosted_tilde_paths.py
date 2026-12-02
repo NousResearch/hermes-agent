@@ -12,7 +12,7 @@ import pytest
 
 from tests.tools.test_sandbox_scope_conformance import A, host_dir as _conformance_host_dir
 from tests.tools.test_sandbox_scope_conformance import provider as _conformance_provider
-from tools.environments import sandbox_conformance as c
+from terminal_backends import conformance as c
 
 provider = _conformance_provider  # the recording-sandbox fixture, by its name
 host_dir = _conformance_host_dir
@@ -56,7 +56,7 @@ def test_hosted_write_then_read_of_a_tilde_path_address_the_sandbox_home(provide
 
 
 def test_hosted_patch_of_a_tilde_path_addresses_the_sandbox_home(provider, host_home, declared_home):
-    from tools.hosted_tool_policy import HOSTED_TOOL_ALLOWLIST
+    from tools.context import HOSTED_TOOL_ALLOWLIST
     assert "patch" in HOSTED_TOOL_ALLOWLIST
     with c._bind(A):
         patched = c.call_tool("patch", {"path": "~/x", "old_string": "a", "new_string": "b"}, task_id="t")
@@ -239,7 +239,8 @@ def test_local_recorded_tilde_cwd_still_anchors_at_the_profile_home(monkeypatch,
     """Outside a hosted scope a recorded ``~`` session cwd is returned as recorded and expands to this host's
     profile home, as it always did."""
     from pathlib import Path
-    from tools import file_tools_paths, terminal_tool
+    from tools import terminal_tool
+    from terminal_backends import workspace_paths as file_tools_paths
 
     monkeypatch.setenv("TERMINAL_ENV", "local")
     monkeypatch.delenv("TERMINAL_CWD", raising=False)
@@ -294,7 +295,7 @@ def test_local_scope_tilde_still_expands_to_the_profile_home(monkeypatch, host_h
     from agent.runtime_scope import bind_state
     from hermes_constants import get_hermes_home
     from hermes_scope import Principal, Scope
-    from tools.file_tools_paths import _expand_tilde
+    from terminal_backends.workspace_paths import _expand_tilde
 
     monkeypatch.setattr("hermes_constants.get_subprocess_home", lambda: host_home)
     for scope in (None, Scope("local", str(get_hermes_home()), Principal("local"))):

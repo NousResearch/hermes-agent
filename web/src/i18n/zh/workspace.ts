@@ -2,7 +2,7 @@ import type { TranslationOverride } from '@hermes/shared/i18n'
 import type { Translations } from '../types'
 
 export const workspaceZh: TranslationOverride<
-  Pick<Translations, 'sessions' | 'analytics' | 'models' | 'modelSettings' | 'logs' | 'channels' | 'cron' | 'profiles'>
+  Pick<Translations, 'sessions' | 'analytics' | 'models' | 'modelSettings' | 'logs' | 'channels' | 'channelsCatalog' | 'cron' | 'profiles'>
 > = {
   sessions: {
     reasoningAction: "操作",
@@ -235,6 +235,19 @@ export const workspaceZh: TranslationOverride<
     lines: '行数',
     noLogLines: '未找到日志记录'
   },
+  channelsCatalog: {
+    title: "可安装",
+    hint: "来自 Hermes 插件目录的消息平台。安装后会添加并启用其插件，然后打开设置。",
+    badgeOfficial: "官方",
+    badgeVerified: "已验证",
+    disclosure: "披露：",
+    lazyInstallsOff: "自动安装插件已关闭（security.allow_lazy_installs）。",
+    run: "运行：",
+    install: "安装",
+    installing: "正在安装…",
+    installed: (title: string) => `${title} 已安装。输入其凭据以完成连接。`,
+    installFailed: (title: string) => `无法安装 ${title}`,
+  },
   channels: {
     relay: {
       via: '通过 Team Gateway 连接',
@@ -271,6 +284,7 @@ export const workspaceZh: TranslationOverride<
     enablePlatform: '启用 {name}',
     errorToast: '错误：{error}',
     failedToRestart: '重启失败：{error}',
+    loadFailed: '无法加载渠道：{error}',
     failedToSave: '保存失败：{error}',
     fixHighlightedFields: '请先修正标出的字段，再保存。',
     invalidTelegramBotToken: '请粘贴 @BotFather 提供的完整令牌（例如 123456789:ABC…）。',

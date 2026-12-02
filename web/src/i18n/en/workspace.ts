@@ -3,6 +3,7 @@ import type { Translations } from '../types'
 export const workspaceEn: Pick<
   Translations,
   'sessions' | 'analytics' | 'models' | 'modelSettings' | 'logs' | 'channels' | 'cron' | 'profiles'
+  | 'channelsCatalog'
 > = {
   sessions: {
     reasoningAction: "Action",
@@ -245,6 +246,19 @@ export const workspaceEn: Pick<
     lines: 'Lines',
     noLogLines: 'No log lines found'
   },
+  channelsCatalog: {
+    title: "Available to install",
+    hint: "Messaging platforms from the Hermes plugin catalog. Installing one adds and enables its plugin, then opens its setup.",
+    badgeOfficial: "Official",
+    badgeVerified: "Verified",
+    disclosure: "Disclosure:",
+    lazyInstallsOff: "Automatic plugin installs are off (security.allow_lazy_installs).",
+    run: "Run:",
+    install: "Install",
+    installing: "Installing…",
+    installed: (title: string) => `${title} installed. Enter its credentials to connect it.`,
+    installFailed: (title: string) => `Could not install ${title}`,
+  },
   channels: {
     relay: {
       via: 'Via Team Gateway',
@@ -282,6 +296,7 @@ export const workspaceEn: Pick<
     enablePlatform: 'Enable {name}',
     errorToast: 'Error: {error}',
     failedToRestart: 'Failed to restart: {error}',
+    loadFailed: 'Could not load channels: {error}',
     failedToSave: 'Failed to save: {error}',
     fixHighlightedFields: 'Fix the highlighted fields before saving.',
     invalidTelegramBotToken: 'Paste the complete token from @BotFather (for example, 123456789:ABC…).',

@@ -492,6 +492,7 @@ class SessionStatusDetails(Result):
     tokens: int
     agent_running: bool
     project: str
+    egress: list[str] | None = None
 
 
 class SessionStatusResult(Result):
@@ -523,7 +524,7 @@ class SessionUsageParams(SessionParams):
 class SessionUsageResult(Usage):
     credits_lines: list[str] | None = None
     credits_usage_window: bool | None = None
-    # The route is Nous inference: the /topup CTA applies (the balance shows whenever Nous is signed in).
+    # The route is Nous inference: the /billing topup CTA applies (the balance shows whenever Nous is signed in).
     nous_route: bool | None = None
 
 

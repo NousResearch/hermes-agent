@@ -38,6 +38,7 @@ def shell_step(tmp_path, r2_server, job, name, env, *, script=None):
         f'r2.s3_endpoint=lambda _: "http://127.0.0.1:{r2_server.server_port}"\n'
         'args=sys.argv[1:]\n'
         'assert args[:2] == ["-m", "scripts.releases.handoff"] or args[:2] == ["-m", "scripts.releases.upload_summary"] or '
+        'args[:2] == ["-m", "scripts.bundles.msix_autoupdate"] or '
         'args[:1] in (["scripts/render-builds-table.py"], ["-"]), args\n'
         'if args[:1] == ["-m"]:\n'
         '    sys.argv=args[1:]\n'

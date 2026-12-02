@@ -180,6 +180,13 @@ def _serialized_replacement(method):
     return wrapped
 
 
+class PluginHomeMoved(RuntimeError):
+    """No profile name leads to a plugin manager's directory any more: a linked profile was repointed, renamed out of
+    its root or removed while the process ran (``PluginManager.owner_home``). Its plugin work is refused until a
+    restart opens the profile again: the directory alone reads as an unmarked profile, so a marked profile's
+    run-elsewhere marker would go unseen and its own launcher and files would be used."""
+
+
 @contextmanager
 def _plugin_home_scope(home: Path):
     """Bind discovery and loading to the manager's immutable Hermes home."""
@@ -228,8 +235,17 @@ def missing_python_dependencies(manifest: Any) -> list[str]:
 
     A requirement whose environment marker excludes this interpreter is never missing: PM does not
     install it here, so reporting it would ask for a restart or repair that can never help."""
-    return [req for req in _declared_requirements(manifest)
-            if _applies_here(req) and _dist_installed(req) is False]
+    return _missing(_declared_requirements(manifest))
+
+
+def missing_dependencies_in(plugin_dir: Path) -> list[str]:
+    """:func:`missing_python_dependencies` for a plugin directory, read without a manifest (a memory
+    provider resolved by name)."""
+    return _missing(_directory_requirements(Path(plugin_dir)))
+
+
+def _missing(requirements: tuple[str, ...]) -> list[str]:
+    return [req for req in requirements if _applies_here(req) and _dist_installed(req) is False]
 
 
 def _declared_requirements(manifest: Any) -> tuple[str, ...]:
@@ -241,9 +257,13 @@ def _declared_requirements(manifest: Any) -> tuple[str, ...]:
     path = getattr(manifest, "path", None)
     if not path or not Path(path).is_dir():
         return tuple(getattr(manifest, "python_dependencies", None) or ())
+    return _directory_requirements(Path(path))
+
+
+def _directory_requirements(path: Path) -> tuple[str, ...]:
     from pm.plugin_declarations import read_python_declaration
     try:
-        return read_python_declaration(Path(path)).install_requirements
+        return read_python_declaration(path).install_requirements
     except (OSError, ValueError):  # a declaration PM cannot read is refused at admission, not ours to report
         return ()
 
@@ -382,7 +402,7 @@ class PluginLoaderMixin:
         this a load that raised or overran its deadline at startup stays down until a forced re-discovery
         (#126356). True when a loader was re-armed."""
         from hermes_cli.plugins_discovery import _get_disabled_plugins, _get_enabled_plugins, gate_manifest
-        with self._discovery_lock, _plugin_home_scope(self.home_path):
+        with self._discovery_lock, _plugin_home_scope(self.owner_home):
             failed = next((p.manifest for p in self._plugins.values()
                            if p.error and not p.enabled and p.manifest.kind == "platform"
                            and self._platform_name_from_manifest(p.manifest) == platform_name), None)
@@ -398,6 +418,10 @@ class PluginLoaderMixin:
             self._register_deferred_platform(failed)
             return True
 
+    def failed_loads(self) -> list[LoadedPlugin]:
+        """The plugins whose import or ``register()`` raised or overran its deadline in the last sweep."""
+        return [p for p in list(self._plugins.values()) if p.load_failed]
+
     @_serialized_replacement
     def _lease_deferred_platform(self, manifest: PluginManifest, lookup_key: str) -> bool:
         """Publish the deferred loader as a ledger-owned lease; False when the registry refused it."""
@@ -409,7 +433,7 @@ class PluginLoaderMixin:
             def _loader(_manifest: PluginManifest = manifest) -> None:
                 # Lock before checking cancellation: if an unload won the race it restored the predecessor
                 # and this loader must publish nothing; if loading won, unload waits and disposes the set.
-                with self._discovery_lock, _plugin_home_scope(self.home_path):
+                with self._discovery_lock, _plugin_home_scope(self.owner_home):
                     if platform_registry.is_deferred_load_cancelled(platform_name, scope=scope):
                         return
                     self._load_plugin_scoped(_manifest)
@@ -578,7 +602,7 @@ class PluginLoaderMixin:
 
     def _load_plugin(self, manifest: PluginManifest) -> None:
         """Import a plugin module and call its ``register(ctx)`` function."""
-        with self._discovery_lock, _plugin_home_scope(self.home_path):
+        with self._discovery_lock, _plugin_home_scope(self.owner_home):
             self._load_plugin_scoped(manifest)
 
     def _load_plugin_scoped(self, manifest: PluginManifest) -> None:
@@ -657,6 +681,7 @@ class PluginLoaderMixin:
             self._dispose_registrations(owned)
             self._forget_registrations(owned)
             loaded.error = _load_error_text(exc)
+            loaded.load_failed = True
             # register() may have subscribed before raising; a failed plugin must leave no callable reachable
             # from later event dispatch.
             self._remove_plugin_subscriptions(plugin_key)

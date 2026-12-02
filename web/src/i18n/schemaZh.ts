@@ -38,6 +38,9 @@ export const SCHEMA_ZH_LABEL: Record<string, string> = {
   'vault.key_storage': '凭据保险库 → 密钥存储方式',
   'display.cli_layout': '显示 → 经典命令行布局',
   'display.program_status': '显示 → 向终端报告运行状态',
+  'display.program_resume': '显示 → 向终端报告会话恢复信息',
+  'approvals.approvers_only': '审批 → 仅允许指定审批人',
+  'onboarding.step': '初始设置 → 当前步骤',
   'agent.codex_request_compression': 'Agent → 压缩 Codex 请求',
   'skills.index_desc_limit': '技能 → 索引描述字符上限',
   'telegram.extra.dm_topic_auto_transfer': 'Telegram → 扩展 → 私聊自动转入新话题',
@@ -372,6 +375,7 @@ export const SCHEMA_ZH_LABEL: Record<string, string> = {
 // repeated under a Chinese label.
 export const SCHEMA_ZH_DESCRIPTION: Record<string, string> = {
   'display.program_status': '向支持 OSC 7501 的终端发送空闲、运行中、等待输入、完成或失败状态。',
+  'display.program_resume': '向支持 OSC 7577 的终端报告恢复当前会话所需的信息。',
   'agent.codex_request_compression': '向官方 Codex 服务发送压缩请求。服务拒绝压缩请求时，Hermes 会改用 JSON 重试。',
   'skills.index_desc_limit': '技能索引中每条描述的字符上限。上限越高，便于判断技能是否适用，也会占用更多 token。',
   'prompt_caching.cache_ttl': '为 Anthropic 提示词缓存指定有效期。可使用自动选择、5 分钟或 1 小时，也可关闭。',

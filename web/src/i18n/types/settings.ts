@@ -1,5 +1,24 @@
 export interface SettingsTranslations {
   backendMigration: {
+    dashboardPages: string
+    pagesStayAt: string
+    pagesOldAddressStops: string
+    pagesReplaced: string
+    accessStays: string
+    accessLaunchPlan: string
+    accessLaunch: string
+    accessUnknown: string
+    keepDashboardManual: string
+    keepDashboardRestore: string
+    confirmStayAt: string
+    confirmStayOther: string
+    confirmReplacement: string
+    confirmRollback: string
+    confirmUndo: string
+    resumeLaunch: string
+    resumeStays: string
+    resumeUnknown: string
+    reload: string
     title: string
     confirmTitle: string
     confirmMove: string
@@ -15,7 +34,6 @@ export interface SettingsTranslations {
     takeOldAddress: string
     signInSameCredentials: string
     everyoneSignsIn: string
-    newWebapp: string
     buildWebapp: string
     autoStart: string
     downtime: string

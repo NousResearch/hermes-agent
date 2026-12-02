@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.hermes_cli.test_plugin_host import _home_with_plugins
+from tests.hermes_cli.plugin_host_support import _home_with_plugins
 
 TERN = {'name': 'hermes-tern', 'version': '0.4.1'}
 
@@ -324,7 +324,7 @@ async def test_a_delegated_child_reads_no_client_or_viewers_of_its_parent_s_turn
     from gateway.session_context import clear_session_vars
     from gateway.session_surface import surface_turn_scope
     from hermes_cli.plugin_session import session_viewers, turn_client
-    from tools.delegate_tool_child_run import _ChildRun
+    from agent.subagents.child_run import _ChildRun
     _authority, client = await _served_session(tmp_path, monkeypatch)
     seen = []
 
@@ -483,7 +483,7 @@ def test_the_ctx_session_accessors_answer_what_the_functions_answer(tmp_path, mo
     from agent.side_question import answer_side_question
     from hermes_cli import plugin_session
     from hermes_cli.plugins import PluginManager
-    from model_tools import handle_function_call
+    from tools.calls import handle_function_call
     from run_agent import AIAgent
     from tools.registry import registry
     from tools.skill_provenance import reset_current_write_origin, set_current_write_origin

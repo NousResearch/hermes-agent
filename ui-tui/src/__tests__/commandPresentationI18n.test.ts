@@ -20,11 +20,11 @@ it('the session catalog refresh retains built-in presentation keys and custom de
 
   const response = {
     pairs: [
-      ['/density', 'Toggle compact display mode'],
+      ['/logs', 'Show recent gateway log lines'],
       ['/custom', 'My command']
     ],
-    description_keys: { '/density': 'density' },
-    categories: [{ name: 'Session', key: 'session', pairs: [['/density', 'Toggle compact display mode']] }]
+    description_keys: { '/logs': 'logs' },
+    categories: [{ name: 'Session', key: 'session', pairs: [['/logs', 'Show recent gateway log lines']] }]
   }
 
   const setCatalog = vi.fn()
@@ -41,14 +41,15 @@ it('help localizes the wire category key while preserving a custom command descr
     canon: {},
     sub: {},
     skillCount: 0,
-    descriptionKeys: { '/density': 'density' },
+    descriptionKeys: { '/logs': 'logs' },
     pairs: [],
     categories: [
       {
         name: 'Session',
         key: 'session',
         pairs: [
-          ['/density', 'Toggle compact display mode'],
+          ['/logs', 'Show recent gateway log lines'],
+          ['/handoff', 'Hand off the session'],
           ['/custom', 'My command']
         ]
       }
@@ -57,6 +58,7 @@ it('help localizes the wire category key while preserving a custom command descr
 
   const ctx = {
     local: { catalog },
+    offers: (command: string) => command !== '/handoff',
     transcript: { panel },
     ui: { theme: { brand: { helpHeader: 'help' } } }
   } as unknown as SlashRunCtx
@@ -68,7 +70,7 @@ it('help localizes the wire category key while preserving a custom command descr
         expect.objectContaining({
           title: '会话',
           rows: [
-            ['/density', '切换紧凑显示模式'],
+            ['/logs', '显示最近的网关日志'],
             ['/custom', 'My command']
           ]
         })

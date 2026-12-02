@@ -219,6 +219,19 @@ export interface WorkspaceTranslations {
   }
 
   // ── Channels page ──
+  channelsCatalog: {
+    title: string;
+    hint: string;
+    badgeOfficial: string;
+    badgeVerified: string;
+    disclosure: string;
+    lazyInstallsOff: string;
+    run: string;
+    install: string;
+    installing: string;
+    installed: (title: string) => string;
+    installFailed: (title: string) => string;
+  }
   channels: {
     relay: {
       via: string
@@ -255,6 +268,7 @@ export interface WorkspaceTranslations {
     enablePlatform: string
     errorToast: string
     failedToRestart: string
+    loadFailed: string
     failedToSave: string
     fixHighlightedFields: string
     invalidTelegramBotToken: string

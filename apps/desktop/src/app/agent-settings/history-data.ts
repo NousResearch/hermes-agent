@@ -98,8 +98,7 @@ interface AgentGroupChatFacts {
  *  sessions a room drives are hidden `bot_room` plumbing — so History lists the rooms themselves:
  *  a canonical gateway room (bound, then opened by its key) or a Desktop room record (by name). */
 export type AgentGroupChat =
-  | (AgentGroupChatFacts & { kind: 'gateway'; room: CanonicalRoom })
-  | (AgentGroupChatFacts & { kind: 'local' })
+  (AgentGroupChatFacts & { kind: 'gateway'; room: CanonicalRoom }) | (AgentGroupChatFacts & { kind: 'local' })
 
 /** Whether a stored member descriptor is this owner: members are keyed `connectionId::profile`
  *  (`botRosterKey`), and the unsourced descriptors legacy rooms hold are this machine's own
@@ -158,6 +157,7 @@ export function agentGroupChats(
   // A disbanded room can still arrive in a `groups.list` that started before the disband: the room's
   // own tombstone and this window's disband set both retire it, as the Bots roster does.
   const disbanded = $disbandedGatewayRooms.get()
+
   const gateway: AgentGroupChat[] = gatewayRooms
     .filter(room => !room.disbanded_at && !disbanded.has(canonicalGroupKey(owner, room.room_id)))
     .map(room => ({

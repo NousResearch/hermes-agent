@@ -1,5 +1,13 @@
 import { useStore } from '@nanostores/react'
-import { createContext, type CSSProperties, type ReactNode, useContext, useEffect, useLayoutEffect, useRef } from 'react'
+import {
+  createContext,
+  type CSSProperties,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef
+} from 'react'
 
 import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
 import { ShellSheetScrim } from '@/app/shell/shell-sheet-view'
@@ -270,7 +278,9 @@ export function OverlayView({
       // so a fixed overlay mounted inside a zone would read 0 and bleed to
       // the edges. Re-pin the real height at the overlay root.
       // Classic's card insets from its compact band on every host, as on main.
-      style={inTile ? undefined : ({ '--titlebar-height': `${page ? titlebarHeight : TITLEBAR_HEIGHT}px` } as CSSProperties)}
+      style={
+        inTile ? undefined : ({ '--titlebar-height': `${page ? titlebarHeight : TITLEBAR_HEIGHT}px` } as CSSProperties)
+      }
       // A redesign page's container is programmatically focused (usePageOverlayFocus) so Tab enters
       // the page; it is not a control, so it stays out of the tab order and draws no focus ring.
       tabIndex={page && !inTile ? -1 : undefined}

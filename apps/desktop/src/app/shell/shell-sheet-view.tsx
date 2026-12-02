@@ -70,6 +70,7 @@ function restoreAttr(el: HTMLElement, name: string, prev: string | null) {
     el.setAttribute(name, prev)
   }
 }
+
 /** Behaviour every redesign sheet shares (DESIGN.md › Responsive), mounted once by the redesigned
  *  shell: choosing a destination (any navigation) closes the sheet; focus moves into a sheet when it
  *  opens and returns to what opened it when it closes; Esc closes the band's own sheets (the pane
@@ -140,6 +141,7 @@ export function ShellSheetController() {
       }
     }
   }, [shellSheet])
+
   return null
 }
 

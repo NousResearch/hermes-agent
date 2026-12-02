@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { normalizePreviewAddress, PreviewBrowserBar } from './preview-browser-bar'
+
 const baseProps = {
   canGoBack: false,
   canGoForward: false,

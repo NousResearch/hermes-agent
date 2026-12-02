@@ -22,19 +22,23 @@ const SWATCH = PROFILE_SWATCHES[0]
 
 function mount(sessions: SessionInfo[]) {
   return render(
-    <MemoryRouter><StableNavigateProvider><RootTooltipProvider>
-      <SimplifiedSessionList
-        activeSessionId={null}
-        ambiguousIds={new Set()}
-        onArchiveSession={noop}
-        onBranchSession={noop}
-        onDeleteSession={noop}
-        onResumeSession={noop}
-        onUpdate={noop}
-        pinnedIds={new Set()}
-        sessions={sessions}
-      />
-    </RootTooltipProvider></StableNavigateProvider></MemoryRouter>
+    <MemoryRouter>
+      <StableNavigateProvider>
+        <RootTooltipProvider>
+          <SimplifiedSessionList
+            activeSessionId={null}
+            ambiguousIds={new Set()}
+            onArchiveSession={noop}
+            onBranchSession={noop}
+            onDeleteSession={noop}
+            onResumeSession={noop}
+            onUpdate={noop}
+            pinnedIds={new Set()}
+            sessions={sessions}
+          />
+        </RootTooltipProvider>
+      </StableNavigateProvider>
+    </MemoryRouter>
   )
 }
 
@@ -143,6 +147,7 @@ describe('the settled row mark', () => {
     const { $subagentsBySession } = await import('@/store/subagents')
     const { clearAllSessionStates, publishSessionState } = await import('@/store/session-states')
     const { createClientSessionState } = await import('@/lib/chat-runtime')
+
     const session = makeCwdSession('/www/app', {
       connection_id: 'local',
       id: 'sub-parent',

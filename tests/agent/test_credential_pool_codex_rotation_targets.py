@@ -115,6 +115,41 @@ def test_unmatched_401_rotation_refreshes_an_expired_codex_token(load, monkeypat
     assert not auth_codex._codex_access_token_is_expiring(nxt.access_token, 0)
 
 
+def test_a_429_rotation_onto_an_expired_anthropic_login_never_holds_the_pool_lock_across_a_post(tmp_path, monkeypatch):
+    """Only Codex/xAI refresh POSTs release the pool lock; an Anthropic one in a rotation stalled every session."""
+    from agent import anthropic_credentials
+
+    home = tmp_path / "hermes"
+    home.mkdir()
+    rows = [{"id": rid, "label": rid, "auth_type": "oauth", "priority": prio, "source": "manual:dashboard_pkce",
+             "access_token": f"sk-ant-oat01-{rid}", "refresh_token": f"rt-{rid}",
+             "expires_at_ms": int((time.time() + exp) * 1000)} for rid, exp, prio in (("ok", 3600, 0), ("old", -60, 1))]
+    (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"anthropic": rows}}), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    from agent.credential_pool import load_pool
+    pool, lock_free = load_pool("anthropic"), []
+
+    def take_and_release():
+        if pool._lock.acquire(timeout=2):
+            pool._lock.release()
+            lock_free.append(True)
+        else:
+            lock_free.append(False)
+
+    def refresh(refresh_token, **_kw):  # another session must still get the pool lock during the POST
+        probe = threading.Thread(target=take_and_release)
+        probe.start()
+        probe.join()
+        return {"access_token": "sk-ant-oat01-new", "refresh_token": refresh_token + "-next",
+                "expires_at_ms": int((time.time() + 3600) * 1000)}
+
+    monkeypatch.setattr(anthropic_credentials, "refresh_anthropic_oauth_pure", refresh)
+
+    nxt = pool.mark_exhausted_and_rotate(status_code=429, credential_id="ok")
+
+    assert nxt is not None and nxt.id == "old" and False not in lock_free
+
+
 def test_rotation_never_returns_a_row_removed_during_its_refresh(load, monkeypatch):
     def remove_while_refreshing(access_token, refresh_token, **_kw):
         if refresh_token == "rt-0":  # `hermes auth remove` from another thread lands mid-refresh

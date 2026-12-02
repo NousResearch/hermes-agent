@@ -227,10 +227,14 @@ class CredentialPoolSelectionMixin:
     ) -> Optional[PooledCredential]:
         """The entry a rotation hands out, never one in ``exclude_ids`` (the entries it moves away from).
 
-        An entry whose access token is expiring is refreshed before it is returned (#142473), or the caller retries
-        an expired bearer and gives up; the refresh runs outside the pool lock like ``select``'s deferred refresh,
-        and only the entry finally returned is counted as used. An entry whose refresh fails is skipped.
+        A Codex/xAI entry whose access token is expiring is refreshed before it is returned (#142473), or the caller
+        retries an expired bearer and gives up; that POST runs outside the pool lock (``_post_outside_pool_lock``),
+        and only the entry finally returned is counted as used. An entry whose refresh fails is skipped. Other
+        providers' refreshes hold the pool lock across their POST, which would stall every session on this pool, so
+        their rows rotate as before and a 401 refreshes them.
         """
+        from agent.credential_pool import _TOKENS_SINGLETON_PROVIDERS
+        refreshes = self.provider in _TOKENS_SINGLETON_PROVIDERS
         tried, refreshed_ids = set(exclude_ids), set()
         while True:
             # Every pass re-reads the live rows: a row removed or benched during the refresh is never returned.
@@ -242,7 +246,7 @@ class CredentialPoolSelectionMixin:
                     self._current_id = None
                     self._log_no_available_entries()
                     return None
-                if entry.id in refreshed_ids or not self._entry_needs_refresh(entry):
+                if entry.id in refreshed_ids or not (refreshes and self._entry_needs_refresh(entry)):
                     self._last_no_entries_log_at = None
                     entry = self._record_pick(entry, available)
                     break

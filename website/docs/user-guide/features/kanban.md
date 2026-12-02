@@ -106,7 +106,7 @@ They look similar; they are not the same primitive.
 | Resumability | A finished or stopped child continues on its own conversation with `action="continue"`. Automatic resume is opt-in (`delegation.auto_resume`) | Block → unblock → re-run; crash → reclaim |
 | Human in the loop | The child cannot ask questions. You can steer or stop it while it runs | Comment / unblock at any point |
 | Agents per task | One subagent per task; one call takes several tasks | N agents over task's life (retry, review, follow-up) |
-| Audit trail | Each child's transcript is stored as a session under the parent's. The parent's context holds only the child's summary | Rows in SQLite until the task is deleted. `hermes kanban gc` prunes old events of done and archived tasks |
+| Audit trail | Each child's transcript is stored as a session under the parent's. The parent's context holds only the child's summary | Rows in SQLite until the task is deleted. `hermes kanban gc` prunes old events of done and archived tasks; `hermes kanban auto-archive` moves `done` tasks older than the threshold to `archived` (soft, reversible via `unarchive`) |
 | Coordination | Hierarchical (caller → callee) | Any profile reads and comments on any task on the board. A dispatched worker changes only its own card |
 
 **One-sentence distinction:** `delegate_task` runs child agents inside one conversation and returns their summaries to it; Kanban is a work queue where every handoff is a row any profile (or human) can read.
@@ -1000,6 +1000,8 @@ hermes kanban specify [<id> | --all] [--tenant T]      # flesh out a triage-colu
         [--author NAME] [--json]                       #   into a full spec and promote to todo
 hermes kanban gc [--event-retention-days N]            # workspaces + old events + old logs
         [--log-retention-days N]                       #   (negative N is rejected; 0 disables that sweep)
+hermes kanban auto-archive [--threshold-days N]        # archive 'done' tasks past the age threshold on every
+        [--dry-run] [--json]                           #   active board (cron-facing cleanup; default 14 days)
 ```
 
 All commands are also available as a slash command in the interactive CLI and in the messaging gateway (see [`/kanban` slash command](#kanban-slash-command) below).

@@ -453,6 +453,16 @@ _SPECS = [
         _arg("--log-retention-days", type=_nonnegative_int, default=30,
              help="Delete worker log files older than N days (default: 30; 0 disables)"),
     ], help="Garbage-collect archived-task workspaces, old events, and old logs"),
+    _cmd("auto-archive", [
+        _arg("--threshold-days", type=_nonnegative_int, default=14,
+             help="Archive 'done' tasks whose completed_at is at least this "
+                  "many days old (default: 14; 0 archives every done task "
+                  "immediately)"),
+        _arg("--dry-run", action="store_true",
+             help="Report what would be archived without changing any task"),
+        _json_flag(),
+    ], help="Scan every active board and archive 'done' tasks past the age "
+            "threshold (cron-facing cleanup job; see Anforderungen.md of t_75e57be4)"),
     _cmd("repair", [_json_flag(help="Emit the repair report as JSON")],
          help="Check kanban.db integrity and auto-repair index-only corruption",
          description=(

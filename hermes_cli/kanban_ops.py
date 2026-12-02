@@ -353,6 +353,42 @@ def _cmd_gc(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_auto_archive(args: argparse.Namespace) -> int:
+    """Archive 'done' tasks older than --threshold-days across every active
+    board (cron-facing; see kanban_auto_archive.run_auto_archive)."""
+    from hermes_cli import kanban_auto_archive as kaa
+
+    threshold_days = getattr(args, "threshold_days", kaa.DEFAULT_THRESHOLD_DAYS)
+    dry_run = bool(getattr(args, "dry_run", False))
+    try:
+        summary = kaa.run_auto_archive(threshold_days=threshold_days, dry_run=dry_run)
+    except ValueError as exc:
+        return _err(f"kanban auto-archive: {exc}", 2)
+
+    if getattr(args, "json", False):
+        _print_json(summary)
+        return 0 if summary["total_errors"] == 0 else 1
+
+    tag = " (dry run)" if dry_run else ""
+    print(
+        f"Auto-archive complete{tag}: {summary['total_archived']} archived, "
+        f"{summary['total_skipped']} skipped, {summary['total_checked']} checked "
+        f"across {len(summary['boards'])} board(s) in {summary['duration_seconds']}s"
+    )
+    for report in summary["boards"]:
+        if report["error"]:
+            print(f"  {report['board']}: ERROR - {report['error']}", file=sys.stderr)
+            continue
+        label = "would archive" if dry_run else "archived"
+        print(
+            f"  {report['board']}: checked={report['checked']} {label}="
+            f"{report['archived']} skipped={report['skipped']}"
+        )
+        for tid in report["archived_ids"]:
+            print(f"    {label} {tid}")
+    return 0 if summary["total_errors"] == 0 else 1
+
+
 def _cmd_repair(args: argparse.Namespace) -> int:
     """Integrity check + narrow index-REINDEX auto-repair. Dispatched BEFORE
     the auto ``kb.init_db()`` (init refuses corrupt DBs). Exit 0 = healthy /

@@ -273,3 +273,44 @@ def test_pack_pilot_site_packages_packs_passive_marker_sdks_and_rejects_data_fil
         hpkg_packages.pack_site_package_hpkg(bad_site, "lark_oapi", Path(sys.executable))
     assert (bad_site / "lark_oapi" / "__init__.py").is_file()
     assert not (bad_site / "lark_oapi.hpkg").exists()
+
+
+def test_pack_site_package_hpkg_verifies_pep420_namespace_packages(tmp_path: Path):
+    """PEP 420 namespace packages (such as mistralai 2.x, which has no top-level __init__.py)
+    import via NamespaceLoader at the root and zipimporter on their concrete subpackages."""
+    from scripts.bundles import hpkg_packages
+
+    site = tmp_path / "site-packages"
+    sub = site / "mistralai" / "client"
+    sub.mkdir(parents=True)
+    (sub / "__init__.py").write_text('"""Synthetic mistralai.client."""\nCLIENT_OK = True\n', encoding="utf-8")
+    (sub / "py.typed").write_text("", encoding="utf-8")
+    dist = site / "mistralai-2.10.1.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: mistralai\nVersion: 2.10.1\n", encoding="utf-8"
+    )
+    subprocess.run(
+        [sys.executable, "-I", "-m", "compileall", "-q", "-f",
+         "--invalidation-mode", "unchecked-hash", str(site / "mistralai")],
+        check=True,
+    )
+
+    result = hpkg_packages.pack_site_package_hpkg(site, "mistralai", Path(sys.executable))
+    assert result is not None
+    assert (site / "mistralai.hpkg").is_file()
+    assert not (site / "mistralai").exists()
+
+    probe = (
+        "import importlib.metadata, inspect, site, sys\n"
+        "site.addsitedir(sys.argv[1])\n"
+        "import mistralai, mistralai.client\n"
+        "assert type(mistralai.__loader__).__name__ == 'NamespaceLoader', mistralai.__loader__\n"
+        "assert any('mistralai.hpkg' in str(p) for p in mistralai.__path__), list(mistralai.__path__)\n"
+        "assert type(mistralai.client.__loader__).__name__ == 'zipimporter', mistralai.client.__loader__\n"
+        "assert mistralai.client.CLIENT_OK is True\n"
+        "assert importlib.metadata.version('mistralai') == '2.10.1'\n"
+        "assert 'Synthetic mistralai.client' in inspect.getsource(mistralai.client)\n"
+    )
+    proc = subprocess.run([sys.executable, "-I", "-S", "-c", probe, str(site)], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr

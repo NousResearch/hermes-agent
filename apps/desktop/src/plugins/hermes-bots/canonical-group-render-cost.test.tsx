@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { atom } from 'nanostores'
-import type { ComponentProps } from 'react'
+import { memo, type ComponentProps } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { type CanonicalGroupEvent, CanonicalGroupHistory } from './canonical-group-history'
@@ -33,9 +33,9 @@ const messageTextRenders = vi.hoisted(() => ({ count: 0 }))
 vi.mock('./canonical-group-history', async importOriginal => {
   const real = await importOriginal<typeof History>()
 
-  return { ...real, CanonicalGroupHistory: (props: Parameters<typeof real.CanonicalGroupHistory>[0]) => { historyRenders.count++
+  return { ...real, CanonicalGroupHistory: memo((props: Parameters<typeof real.CanonicalGroupHistory>[0]) => { historyRenders.count++
 
-    return real.CanonicalGroupHistory(props) } }
+    return <real.CanonicalGroupHistory {...props} /> }) }
 })
 vi.mock('@hermes/plugin-sdk', async () => {
   const { pluginSdkMock, createGroupGateway } = await import('./group-test-utils')
@@ -126,6 +126,7 @@ it('does not rescan the log for handoffs on each keystroke in the composer', asy
   await vi.waitFor(() => expect(input.disabled).toBe(false))
   const scans = handoffScans.count
   const outcomes = outcomeRuns.count
+  const renders = historyRenders.count
 
   for (const text of ['h', 'he', 'hel', 'hell', 'hello']) {
     await act(async () => { fireEvent.change(input, { target: { value: text } }) })
@@ -134,6 +135,7 @@ it('does not rescan the log for handoffs on each keystroke in the composer', asy
   expect(input.value).toBe('hello')
   expect(handoffScans.count - scans).toBe(0)
   expect(outcomeRuns.count - outcomes).toBe(0)
+  expect(historyRenders.count - renders).toBe(0)
 })
 
 it('does not re-render unchanged message bodies when the room appends an event', () => {

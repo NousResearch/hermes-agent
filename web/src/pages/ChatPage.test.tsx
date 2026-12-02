@@ -421,11 +421,18 @@ describe("ChatPage", () => {
   });
 
   // Android IMEs (Gboard, SwiftKey, Samsung Keyboard) report every key as a
-  // keydown with keyCode 229 / key "Process". xterm handles those keys from
-  // its own keydown listener on the hidden textarea (CompositionHelper diffs
-  // the textarea), so the #52111 guard on the terminal host may shield the
-  // React root from the event but must not stop it before the textarea.
-  it("lets a keyCode-229 keydown reach the xterm textarea while shielding the React root", async () => {
+  // keydown with keyCode 229 and/or key "Process". xterm handles those keys
+  // from its own keydown listener on the hidden textarea (CompositionHelper
+  // diffs the textarea), so the #52111 guard on the terminal host may shield
+  // the React root from the event but must not stop it before the textarea.
+  // Each half of the guard's predicate gets its own case (browsers send
+  // 229/"Unidentified" as well as 0/"Process"), and an ordinary key is the
+  // negative control: the guard must not shield the React root from it.
+  it.each([
+    { label: "keyCode 229 / key Unidentified", keyCode: 229, key: "Unidentified", shielded: true },
+    { label: "keyCode 0 / key Process", keyCode: 0, key: "Process", shielded: true },
+    { label: "keyCode 8 / key Backspace", keyCode: 8, key: "Backspace", shielded: false },
+  ])("lets a $label keydown reach the xterm textarea (React root shielded: $shielded)", async ({ keyCode, key, shielded }) => {
     const host = await renderChat();
     const textarea = host.querySelector("textarea")!;
     const seenByTextarea = vi.fn();
@@ -436,14 +443,15 @@ describe("ChatPage", () => {
       const keydown = new KeyboardEvent("keydown", {
         bubbles: true,
         cancelable: true,
-        key: "Process",
-        keyCode: 229,
+        key,
+        keyCode,
       });
+      expect(keydown.keyCode).toBe(keyCode);
       await act(async () => {
         textarea.dispatchEvent(keydown);
       });
       expect(seenByTextarea).toHaveBeenCalledTimes(1);
-      expect(seenByReactRoot).not.toHaveBeenCalled();
+      expect(seenByReactRoot).toHaveBeenCalledTimes(shielded ? 0 : 1);
     } finally {
       textarea.removeEventListener("keydown", seenByTextarea, true);
       container.removeEventListener("keydown", seenByReactRoot);

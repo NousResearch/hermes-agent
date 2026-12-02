@@ -29,7 +29,49 @@ def test_session_budget_reads_user_configuration(tmp_path, monkeypatch):
         assert "Session children cap reached (1/1" in second["error"]
         assert run_child.call_count == 1
     finally:
-        cleanup_session_budget(parent.session_id)
+        cleanup_session_budget(parent.session_id, store_home=home)
+
+
+def test_identical_session_ids_keep_independent_budgets_across_profiles(tmp_path, monkeypatch):
+    from agent.subagents.config import cleanup_session_budget
+    from persistence_assembly import open_persistence, profile_scope
+    from session_retention import after_sessions_removed
+    from tests.fixtures.storage_seed import seed_session
+
+    home_a = tmp_path / "profile-a"
+    home_b = tmp_path / "profile-b"
+    home_a.mkdir()
+    home_b.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home_b))
+    session_id = "shared-session-id"
+    parent_a, parent_b = _make_mock_parent(), _make_mock_parent()
+    parent_a.session_id = parent_b.session_id = session_id
+    try:
+        with (
+            open_persistence(profile_scope(home=home_a)) as store_a,
+            open_persistence(profile_scope(home=home_b)) as store_b,
+            patch("agent.subagents.config._load_config", return_value={"max_children_per_session": 1}),
+            patch("agent.subagents.spawn._run_single_child", return_value=TestSessionChildrenCap._completed_result()),
+        ):
+            parent_a.persistence, parent_b.persistence = store_a, store_b
+            seed_session(store_a, session_id, "cli")
+            seed_session(store_b, session_id, "cli")
+
+            for parent in (parent_a, parent_b):
+                assert "results" in json.loads(delegate_task(goal="Use this profile's slot", parent_agent=parent))
+                rejected = json.loads(delegate_task(goal="Over this profile's cap", parent_agent=parent))
+                assert "Session children cap reached (1/1" in rejected["error"]
+
+            removed = store_a.sessions.delete(session_id, media_root=str(home_a))
+            assert removed == (session_id,)
+            after_sessions_removed(store_a, home_a, removed, reason="delete")
+            rejected = json.loads(delegate_task(goal="Still over the cap in profile B", parent_agent=parent_b))
+            assert "Session children cap reached (1/1" in rejected["error"]
+            seed_session(store_a, session_id, "cli")
+            assert "results" in json.loads(delegate_task(goal="Use the cleared slot in profile A", parent_agent=parent_a))
+    finally:
+        cleanup_session_budget(session_id, store_home=home_a)
+        cleanup_session_budget(session_id, store_home=home_b)
 
 
 class TestDelegateRequirements(unittest.TestCase):
@@ -255,6 +297,7 @@ class TestSessionChildrenCap(unittest.TestCase):
 
     @patch("agent.subagents.spawn._run_single_child")
     def test_cleanup_removes_session_entry(self, mock_run):
+        from hermes_constants import get_hermes_home, hermes_home_key
         from agent.subagents.spawn import (
             _session_children_counts,
             _session_children_lock,
@@ -264,6 +307,8 @@ class TestSessionChildrenCap(unittest.TestCase):
         mock_run.return_value = self._completed_result()
         parent = _make_mock_parent()
         parent.session_id = "session-cleanup-test"
+        home = get_hermes_home()
+        budget_key = (hermes_home_key(home), parent.session_id)
 
         with patch(
             "agent.subagents.config._load_config",
@@ -273,9 +318,9 @@ class TestSessionChildrenCap(unittest.TestCase):
 
         self.assertIn("results", result)
         with _session_children_lock:
-            self.assertIn(parent.session_id, _session_children_counts)
-        cleanup_session_budget(parent.session_id)
+            self.assertIn(budget_key, _session_children_counts)
+        cleanup_session_budget(parent.session_id, store_home=home)
         with _session_children_lock:
-            self.assertNotIn(parent.session_id, _session_children_counts)
-        cleanup_session_budget("never-existed")
-        cleanup_session_budget("")
+            self.assertNotIn(budget_key, _session_children_counts)
+        cleanup_session_budget("never-existed", store_home=home)
+        cleanup_session_budget("", store_home=home)

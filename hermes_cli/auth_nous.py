@@ -922,13 +922,22 @@ def _apply_nous_refreshed_tokens(
     # (#135518 review). Unknown stays unknown until a device-code login records it.
 
 
+#: Longest refresh-session horizon taken from a token response; beyond it the value is invalid.
+_NOUS_REFRESH_HORIZON_MAX_SECONDS = 10 * 366 * 86400
+
+
 def nous_refresh_expires_at(token_data: dict[str, Any], now: datetime) -> Optional[str]:
-    """The refresh-session horizon a token response reports (``refresh_token_expires_in``), as ISO."""
+    """The refresh-session horizon a token response reports (``refresh_token_expires_in``), as ISO.
+
+    Optional metadata, read after the Portal has already redeemed the old refresh token: an absent,
+    malformed or out-of-range value is ``None`` (ignored), never an error that would lose the
+    rotated token before it is saved."""
     from hermes_cli.auth import _coerce_ttl_seconds
-    if token_data.get("refresh_token_expires_in") is None:
+    reported = token_data.get("refresh_token_expires_in")
+    if reported is None or isinstance(reported, bool):
         return None
-    ttl = _coerce_ttl_seconds(token_data.get("refresh_token_expires_in"))
-    return _iso_after(now, ttl) if ttl > 0 else None
+    ttl = _coerce_ttl_seconds(reported)
+    return _iso_after(now, ttl) if 0 < ttl <= _NOUS_REFRESH_HORIZON_MAX_SECONDS else None
 
 
 def _healed_nous_inference_url(refreshed: dict[str, Any]) -> str:

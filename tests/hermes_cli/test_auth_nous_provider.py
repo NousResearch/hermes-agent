@@ -1231,6 +1231,41 @@ class TestDeviceCodeGrantLifetime:
         again = refresh_nous_oauth_from_state(refreshed, force_refresh=True)
         assert again["refresh_expires_at"] == refreshed["refresh_expires_at"]
 
+    @pytest.mark.parametrize("reported", [10**12, 1e300, True, -5, "soon"])
+    def test_an_invalid_portal_horizon_never_costs_the_rotated_token(self, tmp_path, monkeypatch, reported):
+        """``refresh_token_expires_in`` is optional metadata: an out-of-range or malformed value is
+        ignored (the last known horizon stays), and the rotated refresh token is still saved. The
+        Portal has already redeemed the old one, so losing the new one forces a re-login."""
+        from datetime import timedelta
+
+        from hermes_cli import auth, auth_nous
+        from tests.fakes.providers.catalog_oauth import make_jwt
+
+        home = tmp_path / "hermes"
+        home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setenv("HERMES_SHARED_AUTH_DIR", str(tmp_path / "shared"))
+        horizon = (datetime.now(UTC) + timedelta(days=20)).isoformat()
+        past = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
+        state = {"portal_base_url": auth.DEFAULT_NOUS_PORTAL_URL, "client_id": "hermes-cli",
+                 "token_type": "Bearer", "scope": auth.DEFAULT_NOUS_SCOPE,
+                 "access_token": make_jwt("old", ttl_s=-300), "refresh_token": "r1",
+                 "obtained_at": past, "expires_at": past, "refresh_expires_at": horizon}
+        (home / "auth.json").write_text(json.dumps(
+            {"version": 1, "active_provider": "nous", "providers": {"nous": state}}))
+
+        def rotate(**_kw):
+            return {"access_token": make_jwt("fresh"), "refresh_token": "r2", "expires_in": 3600,
+                    "token_type": "Bearer", "scope": auth.DEFAULT_NOUS_SCOPE,
+                    "refresh_token_expires_in": reported}
+
+        monkeypatch.setattr(auth, "_refresh_access_token", rotate)
+        monkeypatch.setattr(auth_nous, "_refresh_access_token", rotate)
+        auth.resolve_nous_access_token()
+        saved = json.loads((home / "auth.json").read_text())["providers"]["nous"]
+        assert saved["refresh_token"] == "r2"
+        assert saved["refresh_expires_at"] == horizon
+
     def test_cli_status_command_prints_the_deadline(self, capsys, monkeypatch):
         """End-to-end through the command the issue names.
 

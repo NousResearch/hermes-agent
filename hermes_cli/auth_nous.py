@@ -559,11 +559,27 @@ def _merge_shared_nous_oauth_state(state: dict[str, Any]) -> bool:
                 refresh_token_fp=_token_fingerprint(state.get("refresh_token")))
             _write_shared_nous_state(state, renewal=True)
         return False
+    # A copy without expiry metadata keeps this profile's only when it rotates the SAME grant: a
+    # sibling's new approval is a new grant, and inheriting the old one's deadline warns it expires.
+    same_grant = _same_nous_grant(shared, state)
     for key in _NOUS_SHARED_STATE_KEYS:
         value = shared.get(key)
         if value not in {None, ""}:
             state[key] = value
+        elif key in _NOUS_GRANT_EXPIRY_KEYS and not same_grant:
+            state.pop(key, None)
     return True
+
+
+#: Per-grant expiry metadata: true of one Portal approval, never of a later one.
+_NOUS_GRANT_EXPIRY_KEYS = frozenset({"grant_obtained_at", "refresh_expires_at"})
+
+
+def _same_nous_grant(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """True when *a* and *b* are provably rotations of one Portal grant: the access token's ``sid``
+    (the refresh session, stable across rotation, new on every approval) is known and equal."""
+    sid = _decode_jwt_claims(a.get("access_token")).get("sid")
+    return sid not in (None, "") and sid == _decode_jwt_claims(b.get("access_token")).get("sid")
 
 
 def _nous_shared_shape(src: dict[str, Any]) -> dict[str, Any]:

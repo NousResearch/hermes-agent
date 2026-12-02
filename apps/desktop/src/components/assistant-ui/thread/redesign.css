@@ -103,7 +103,7 @@
    the same scroll of a long chat, and why the redesign scrolled worse than classic. */
 :root[data-shell='portal'] [data-slot='aui_sticky-prompt-edge'] {
   position: absolute;
-  top: var(--sticky-prompt-edge);
+  top: calc(var(--sticky-prompt-edge) * 1px);
   right: var(--portal-scrollbar-size);
   left: 0;
   display: block;

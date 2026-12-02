@@ -19,7 +19,7 @@
  *   node bridge.js --port 3000 --session ~/.hermes/whatsapp/session
  */
 
-import { makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, fetchLatestWaWebVersion, downloadMediaMessage, getAggregateVotesInPollMessage, decryptPollVote, getKeyAuthor, jidNormalizedUser } from '@whiskeysockets/baileys';
+import { makeWASocket, useMultiFileAuthState, DisconnectReason, DEFAULT_CONNECTION_CONFIG, fetchLatestBaileysVersion, fetchLatestWaWebVersion, downloadMediaMessage, getAggregateVotesInPollMessage, decryptPollVote, getKeyAuthor, jidNormalizedUser } from '@whiskeysockets/baileys';
 import express from 'express';
 import { Boom } from '@hapi/boom';
 import pino from 'pino';
@@ -41,7 +41,6 @@ import {
   buildPollPayload,
   createCloseBackoff,
   createReconnectScheduler,
-  createVersionResolver,
   createVersionSelector,
   installConsoleStamps,
   pairCloseFailure,
@@ -439,13 +438,14 @@ function emitPairEvent(event) {
 const scheduleReconnect = createReconnectScheduler(() => startSocket());
 const selectWAVersion = createVersionSelector({
   override: WA_VERSION_OVERRIDE,
-  resolve: createVersionResolver([fetchLatestBaileysVersion, fetchLatestWaWebVersion]),
+  fetchers: [fetchLatestBaileysVersion, fetchLatestWaWebVersion],
+  fallback: DEFAULT_CONNECTION_CONFIG.version,
 });
 const closeBackoff = createCloseBackoff();
 // What the current socket presented, for close messages and /health.
 let waVersion = { version: null, source: 'not connected yet' };
 let versionRefusals = 0;
-const describeWaVersion = () => `WhatsApp Web ${waVersion.version ? waVersion.version.join('.') : 'default'} (${waVersion.source})`;
+const describeWaVersion = () => `WhatsApp Web ${waVersion.version ? waVersion.version.join('.') : 'unknown'} (${waVersion.source})`;
 
 async function confirmPasskeyCode(code, signal) {
   const terminal = createInterface({ input: process.stdin, output: process.stdout });

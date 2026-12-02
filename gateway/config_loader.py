@@ -525,29 +525,6 @@ def read_yaml_layers(home: Path) -> dict:
     return managed_scope.apply_managed_overlay(yaml_cfg)
 
 
-def yaml_platform_extra(home: Path, name: str) -> dict:
-    """The ``PlatformConfig.extra`` config.yaml gives platform *name*, built with the gateway loader's
-    own merge and precedence (every block layout, authored ``platforms.<name>.extra`` winning) but
-    with no side effect: no env bridging and no plugin hooks. For launchers outside the gateway
-    (pairing) that must read a platform setting exactly as the gateway will; a config.yaml the
-    gateway cannot process gives ``{}``, as the gateway then ignores it too."""
-    return with_yaml_fallback(home, lambda: _yaml_platform_extra(home, name), dict)
-
-
-def _yaml_platform_extra(home: Path, name: str) -> dict:
-    yaml_cfg = read_yaml_layers(home)
-    gateway_section = yaml_cfg.get("gateway")
-    platforms = merge_platform_sections(yaml_cfg, gateway_section, {})
-    block = _coerce_dict(platforms.get(name))
-    extra = {**{k: v for k, v in block.items() if k not in PlatformConfig._TYPED_KEYS}, **_coerce_dict(block.get("extra"))}
-    gateway_platforms = gateway_section.get("platforms") if isinstance(gateway_section, dict) else None
-    section, toplevel = platform_section(yaml_cfg, name, gateway_platforms)
-    if isinstance(section, dict):
-        effective = _authored_wins(snapshot_authored_extra(platforms).get(name, {}), section, name, toplevel=toplevel)
-        extra.update(_bridged_keys(Platform(name), effective, {}, root_block=toplevel))
-    return extra
-
-
 def with_yaml_fallback(home: Path, read: Callable[[], T], fallback: Callable[[], T], *, strict: bool = False) -> T:
     """``read()``, under the gateway loader's rule for a config.yaml it cannot process: any failure
     (unreadable or invalid YAML, a malformed platform block such as ``extra: null``) is warned about

@@ -414,3 +414,15 @@ def test_roster_resolves_default_to_root_home_over_stray_directory(tmp_path):
     assert homes["researcher"] == home / "profiles" / "researcher"
     names = [name for name, _ in roster]
     assert names.count("default") == 1
+
+
+def test_swallow_logs_warning_on_import_error(caplog):
+    def _missing():
+        raise ModuleNotFoundError("No module named 'ruamel'")
+
+    with caplog.at_level("WARNING", logger="bots.roster_probe"):
+        result = bot_mode_probe._swallow(_missing, False)
+
+    assert result is False
+    assert any("No module named 'ruamel'" in rec.message for rec in caplog.records)
+

@@ -12,11 +12,14 @@ helpers shared by ``bot_mode_dm`` and ``bot_relay``.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import threading
 from collections.abc import Collection
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 _PROTOCOL_HEADING = "## Messaging other agents"
 # The legacy section through the next H2 heading (or EOF), plus the blank lines before it.
@@ -57,6 +60,9 @@ def _swallow(fn, default):
     """``fn()`` or ``default`` on any exception — the probe must never crash a prompt build."""
     try:
         return fn()
+    except ImportError as exc:
+        logger.warning("roster_probe suppressed import error: %s", exc)
+        return default
     except Exception:
         return default
 

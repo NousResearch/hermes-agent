@@ -6,6 +6,8 @@ export const dePluginUpdate: PluginUpdateTranslations = {
   capabilitiesHint:
     'Wähle die erlaubten Berechtigungen. Nicht ausgewählte bleiben aus. Plugins laufen als normales Python, nicht in einer Sandbox.',
   capabilityUnavailable: 'auf diesem Hermes nicht verfügbar',
+  pinInspectionFailed: (pin, reason) => `Commit ${pin} konnte nicht geprüft werden: ${reason}`,
+  pinInspectionMismatch: pin => `Commit ${pin} wurde nicht geprüft. Wiederhole die Prüfung vor der Installation.`,
   folderAccess: {
     title: 'Ordnerzugriff',
     hint: (name: string) => `${name} darf Dateien in diesen Ordnern lesen und ändern. Ein Widerruf gilt sofort.`,

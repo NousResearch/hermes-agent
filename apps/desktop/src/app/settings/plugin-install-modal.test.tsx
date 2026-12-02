@@ -460,6 +460,9 @@ describe('A raw git URL', () => {
   })
 
   it('pins a custom install to a full commit SHA and refuses anything shorter', async () => {
+    probePluginRepo.mockImplementation(async ({ ref }) => ({
+      ok: true, agent: true, agentName: 'plugin', desktop: false, warnings: [], sha: ref || 'a'.repeat(40)
+    }))
     requestGateway.mockImplementation(async method =>
       method === 'plugins.manage' ? { ok: true, plugin_name: 'plugin', plugins: [] } : { plugins: [] }
     )
@@ -471,7 +474,8 @@ describe('A raw git URL', () => {
     expect(installButton().disabled).toBe(true)
     const sha = 'ABCDEF0123456789abcdef0123456789abcdef01'
     fireEvent.change(pin, { target: { value: ` ${sha} ` } })
-    expect(installButton().disabled).toBe(false)
+    await waitFor(() => expect(installButton().disabled).toBe(false))
+    expect(probePluginRepo).toHaveBeenLastCalledWith({ identifier: 'https://github.com/example/plugin', ref: sha.toLowerCase() })
     fireEvent.click(installButton())
     await waitFor(() => expect(installCalls()[0]?.[1]).toMatchObject({ enable: true, ref: sha.toLowerCase() }))
   })

@@ -5511,6 +5511,8 @@
     "skills.plugins.loadFailed",
     "skills.plugins.localFilesSection",
     "skills.plugins.pageBlurb",
+    "skills.plugins.pinInspectionFailed",
+    "skills.plugins.pinInspectionMismatch",
     "skills.plugins.pinnedBadge",
     "skills.plugins.pinnedProvenance",
     "skills.plugins.pluginOptions",

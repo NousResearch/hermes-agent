@@ -547,7 +547,7 @@ const INSTALL_DESKTOP_UNSUPPORTED_CODES = new Set([4017, -32601])
  *  (the browser-hosted app); native Desktop inspects in Electron. Never rejects. */
 export async function inspectAgentPlugin(
   request: GatewayRequest,
-  opts: { identifier: string; catalogName?: string; profile?: string | null }
+  opts: { identifier: string; catalogName?: string; profile?: string | null; ref?: string }
 ): Promise<AgentPluginInspection> {
   try {
     const result = await request<{
@@ -567,7 +567,7 @@ export async function inspectAgentPlugin(
         {
           action: 'inspect',
           identifier: opts.identifier,
-          ...(opts.catalogName ? { catalog_name: opts.catalogName } : {})
+          ...(opts.catalogName ? { catalog_name: opts.catalogName } : opts.ref ? { ref: opts.ref } : {})
         },
         opts.profile
       ),

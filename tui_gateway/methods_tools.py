@@ -1758,7 +1758,7 @@ def _plugins_inspect(rid, params):
     if not ident and not catalog_name:
         return _err(rid, 4019, "plugins.inspect requires 'identifier', 'repo', or 'catalog_name'")
     inspect = _tools_mod("hermes_cli.plugins_cmd_inspect").inspect_plugin_source
-    return _ok(rid, inspect(ident, catalog_name=catalog_name or None))
+    return _ok(rid, inspect(ident, catalog_name=catalog_name or None, ref=params.get("ref")))
 
 
 def _plugins_install_desktop(rid, params):

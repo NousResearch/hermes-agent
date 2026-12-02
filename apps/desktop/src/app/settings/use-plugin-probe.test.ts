@@ -17,6 +17,24 @@ const deferred = <T>() => {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('usePluginProbe', () => {
+  it('passes the requested pin to both native inspection and host disclosure', async () => {
+    const pin = 'c'.repeat(40)
+
+    const capabilities = {
+      declared: ['conversation.cards'], supported: ['conversation.cards'], unsupported: [],
+      hash: 'b'.repeat(64), descriptions: { 'conversation.cards': 'Post cards' }
+    }
+
+    const probePluginRepo = vi.fn(async () => ({ ...found('native'), sha: pin, declaredCapabilities: capabilities.declared }))
+    const gateway = vi.fn(async () => ({ ...found('host'), sha: pin, capabilities }))
+    vi.stubGlobal('hermesDesktop', { probePluginRepo })
+    const { result } = renderHook(() => usePluginProbe('unavailable', gateway))
+    act(() => result.current.start('owner/repo', pin))
+    await waitFor(() => expect(result.current.probe?.capabilities).toEqual(capabilities))
+    expect(probePluginRepo).toHaveBeenCalledWith({ identifier: 'owner/repo', ref: pin })
+    expect(gateway).toHaveBeenCalledWith('owner/repo', pin)
+  })
+
   it('answers unavailable when neither Electron nor the gateway can inspect', async () => {
     const { result } = renderHook(() => usePluginProbe('unavailable here'))
 

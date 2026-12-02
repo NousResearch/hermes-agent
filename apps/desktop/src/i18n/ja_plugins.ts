@@ -60,6 +60,8 @@ export const jaPluginsTab = {
   capabilitiesHint:
     '許可する権限を選択してください。未選択の権限は無効のままです。プラグインは通常の Python として動作し、サンドボックスではありません。',
   capabilityUnavailable: 'この Hermes では利用できません',
+  pinInspectionFailed: (pin, reason) => `コミット ${pin} を検査できませんでした: ${reason}`,
+  pinInspectionMismatch: pin => `コミット ${pin} は未検査です。インストール前に再確認してください。`,
   pageBlurb:
     'プラグインはこのアプリ、エージェント、または両方を拡張できます。それぞれに独立したスイッチがあります。',
   restartRequired: '再起動が必要',

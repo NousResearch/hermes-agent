@@ -976,8 +976,9 @@ def test_auth_remove_builtin_pool_beside_same_named_custom_provider(tmp_path, mo
 
 @pytest.mark.parametrize(("custom_config", "reach"), [
     ("custom_providers:\n  - name: OpenRouter\n    base_url: http://127.0.0.1:9/v1\n", "use custom:openrouter for"),
-    # A `providers:` key that is itself a built-in alias has no spelling that reaches it: never recommend it.
-    ("providers:\n  or:\n    name: OpenRouter\n    base_url: http://127.0.0.1:9/v1\n", "rename the `providers.or` key")])
+    # A `providers:` key that is itself a built-in alias can't be typed; its legacy `custom:<name>` pool
+    # is what the runtime still reads, so that is the spelling to recommend (never "rename").
+    ("providers:\n  or:\n    name: OpenRouter\n    base_url: http://127.0.0.1:9/v1\n", "use custom:openrouter for")])
 def test_auth_add_builtin_name_shared_with_a_custom_provider_names_the_custom_spelling(
         tmp_path, monkeypatch, capsys, custom_config, reach):
     """`auth add OpenRouter` keeps the built-in, but says how to reach the same-named custom provider,

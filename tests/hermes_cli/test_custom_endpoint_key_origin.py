@@ -100,6 +100,26 @@ class TestDesktopEndpointEdit:
         return self.client.post("/api/providers/custom-endpoints", json={
             "id": "myep", "name": "myep", "base_url": base_url, "model": "m", "make_default": False, **extra})
 
+    def test_custom_endpoint_delete_preserves_key_when_config_is_invalid(self):
+        from hermes_cli.config import get_config_path, get_env_path
+
+        path = "/api/providers/custom-endpoints"
+        assert self.client.get(path).status_code == 200  # Prime the last-good configuration.
+        env_path = get_env_path()
+        before = env_path.read_bytes()
+        assert b"HERMES_CUSTOM_MYEP_API_KEY=" in before
+
+        # The last-good config can still resolve the row, but the writer must
+        # refuse to replace a malformed file.
+        config_path = get_config_path()
+        malformed = b"providers: [\n"
+        config_path.write_bytes(malformed)
+        response = self.client.delete(f"{path}/myep")
+
+        assert response.status_code == 500
+        assert config_path.read_bytes() == malformed
+        assert env_path.read_bytes() == before
+
     def test_new_origin_without_a_key_is_refused_and_nothing_changes(self):
         from hermes_cli.config import get_config_path, get_env_path, load_config
 

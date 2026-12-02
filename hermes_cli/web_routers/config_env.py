@@ -969,9 +969,10 @@ def delete_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
             from hermes_cli.config_secret_refs import dashboard_endpoint_key_env, env_still_referenced
             env_var = (dashboard_endpoint_key_env(entry, provider_key) if entry is not None
                        else custom_endpoint_key_env(provider_key))
+            # If the write is refused, the saved endpoint still needs its credential.
+            save_config(cfg)
             if not env_still_referenced(cfg, env_var):  # another block may still read the key
                 remove_env_value(env_var)
-            save_config(cfg)
             response = _custom_endpoint_response(cfg)
         response["ok"] = True
         return response

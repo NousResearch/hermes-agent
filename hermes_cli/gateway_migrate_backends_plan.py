@@ -1355,7 +1355,7 @@ def _plan_body(plan: BackendPlan) -> list[str]:
     if plan.shows_steps:
         steps = [s["title"] for s in plan.step_titles() if s["name"] != "preflight"]
         lines += ["", "  Steps:", *[f"    {n}. {s}" for n, s in enumerate(steps, 1)]]
-    lines += ["  Any failure after step 1 undoes what was changed and verifies the old backend answers again.",
-              "  After a move, clients notice: one re-sign-in (new cookies); the browser gets the Webapp instead of the old "
-              "dashboard UI; old-protocol WebSocket clients and loopback page-token clients stop working."]
-    return lines
+    from hermes_cli.gateway_migrate_backends_browser import after_move_lines
+    new = format_address(plan.new_host, plan.new_port) if plan.new_host is not None else "its address"
+    return lines + ["  Any failure after step 1 undoes what was changed and verifies the old backend answers again.",
+                    *after_move_lines(plan, hermes_command(plan.home, powershell=plan.powershell), old, new)]

@@ -535,7 +535,7 @@ def _bundled_platform_tools(manifest: dict) -> set[str]:
     if manifest.get("kind") != "platform" or not name:
         return set()
     from gateway.platform_registry import core_ships_platform
-    from toolsets import _HERMES_CORE_TOOLS, TOOLSETS
+    from tools.toolsets import _HERMES_CORE_TOOLS, TOOLSETS
 
     bundle = TOOLSETS.get(f"hermes-{name}")
     if bundle is None or not core_ships_platform(name):

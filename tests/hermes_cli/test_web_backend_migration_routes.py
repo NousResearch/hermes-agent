@@ -54,6 +54,9 @@ class FakeHost(SystemHost):
     def unit_props(self, unit, scope):
         return {"UnitFileState": "enabled", "ActiveState": "active", "ControlGroup": f"/fake/{unit}"}
 
+    def unit_environment(self, unit, scope):  # not the host's systemctl: macOS has none
+        return {}, None
+
     def process_env(self, pid):
         return {"HERMES_DASHBOARD_BASIC_AUTH_USERNAME": "spike", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD": _PASSWORD}
 
@@ -291,6 +294,7 @@ def test_a_named_profile_is_planned_moved_and_followed_in_its_own_home(home, wor
     plan = client.get("/api/gateway/migrate/backends/plan", params={"profile": "work"})
     assert plan.status_code == 200, plan.text
     assert plan.json()["profile"] == "work" and plan.json()["run"]["state"] == "none"
+    assert plan.json()["commands"]["webapp"] == "hermes -p work webapp"  # the standard root: no pin
 
     started = client.post("/api/gateway/migrate/backends/apply", params={"profile": "work"}, json={})
     assert started.status_code == 200, started.text
@@ -675,7 +679,8 @@ def test_commands_carry_the_engines_root_pin_for_a_profile_outside_the_standard_
     plan = client.get("/api/gateway/migrate/backends/plan?profile=work").json()
     status = client.get("/api/gateway/migrate/backends/status?profile=work").json()
     want = {"status": f"{pinned} gateway migrate --backends --status",
-            "restore": f"{pinned} gateway migrate --backends --restore"}
+            "restore": f"{pinned} gateway migrate --backends --restore",
+            "webapp": f"{pinned} webapp"}
     assert plan["commands"] == want and status["commands"] == want
     r = client.post("/api/gateway/migrate/backends/apply?profile=work", json={})
     assert r.json()["status_command"] == want["status"]

@@ -7,10 +7,10 @@ import json
 import logging
 import mimetypes
 from typing import Any, Dict, List, Optional, Tuple
-from tools.ansi_strip import strip_unicode_tags
+from utils.text import strip_unicode_tags
 from tools.mcp.common import exact_mcp_identifier, mcp_field
 from tools.mcp.schema import mcp_prefixed_tool_name
-from tools.tool_output_truncate import truncate_head_tail
+from tools.results import truncate_head_tail
 
 logger = logging.getLogger("tools.mcp.client")
 

@@ -333,7 +333,7 @@ def ask_form(asker: FormAsker, server_name: str, message: str, schema: Any,
     """Ask the user for *schema*'s fields; returns accept + validated content, decline or cancel.
     *ended* turns true once the elicitation has been answered without this form (its deadline
     passed): no further question opens after that."""
-    from tools.human_input_hooks import human_input_request
+    from approval.human_input_hooks import human_input_request
 
     fields = parse_form(schema)
     header = f"{server_name} asks: {message}"

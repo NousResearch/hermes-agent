@@ -38,7 +38,7 @@ def test_worker_spawned_process_output_and_exit_survive_the_spawner(tmp_path):
         import json, os
         from agent import runtime_session_store
         runtime_session_store._worker_process = True
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
         session = process_registry.spawn_local({COMMAND!r}, cwd={str(tmp_path)!r})
         print(json.dumps(session.id), flush=True)
         os._exit(0)
@@ -47,7 +47,7 @@ def test_worker_spawned_process_output_and_exit_survive_the_spawner(tmp_path):
     session_id = json.loads(out.stdout.strip().splitlines()[-1])
     adopter = textwrap.dedent(f'''
         import json
-        from tools.process_registry import ProcessRegistry
+        from terminal_backends.process_registry import ProcessRegistry
         registry = ProcessRegistry()
         registry.recover_from_checkpoint()
         print(json.dumps(registry.wait({session_id!r}, timeout=30)))

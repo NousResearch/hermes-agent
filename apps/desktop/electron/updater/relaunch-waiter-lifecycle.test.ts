@@ -8,6 +8,7 @@ import path from 'node:path'
 import { test, vi } from 'vitest'
 
 import {
+  buildRelaunchWaiterArgs,
   POWERSHELL_PATH,
   RELAUNCH_WAITER_LOG_TAIL_BYTES,
   type RelaunchWaiterHandle,
@@ -305,4 +306,33 @@ test('the script log report keeps only this attempt, reads a bounded suffix, and
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('buildRelaunchWaiterArgs appends staged registration parameters only when provided', (): void => {
+  const base = {
+    processId: 42,
+    processStartTimeMs: 1_000_000,
+    identityName: 'NousResearch.HermesBundled',
+    scriptPath: 'C:\\temp\\update-relaunch-waiter.ps1'
+  }
+
+  const plain = buildRelaunchWaiterArgs(base, 'C:\\temp\\ready.txt')
+  assert.equal(plain.includes('-StagedPackageFullName'), false)
+  assert.equal(plain.includes('-FallbackInstallerFile'), false)
+
+  const staged = buildRelaunchWaiterArgs(
+    {
+      ...base,
+      stagedPackageFullName: 'NousResearch.HermesBundled_26.1201.2.4413_x64__e60prshbsznhj',
+      fallbackInstallerFile: 'C:\\Users\\hermes\\update.appinstaller'
+    },
+    'C:\\temp\\ready.txt'
+  )
+
+  assert.deepEqual(staged.slice(-4), [
+    '-StagedPackageFullName',
+    'NousResearch.HermesBundled_26.1201.2.4413_x64__e60prshbsznhj',
+    '-FallbackInstallerFile',
+    'C:\\Users\\hermes\\update.appinstaller'
+  ])
 })

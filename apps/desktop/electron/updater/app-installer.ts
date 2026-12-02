@@ -21,10 +21,16 @@ import {
 
 import type { ChannelTarget } from './channel'
 import { channelPublicBase } from './channel-protocol'
+import type { StagedMsixResult, StageMsixProgress } from './msix-stage'
 import { applyPackagedHandoff } from './packaged-handoff'
 import type { RelaunchRegistration } from './relaunch'
 
 import type { UpdaterApplyResultWire, UpdaterStatusWire } from './index'
+
+export interface StagedMsixHandoff {
+  stagedPackageFullName?: string
+  fallbackInstallerFile?: string
+}
 
 export interface AppInstallerStrategyDeps {
   /** Absolute path to the bundled payload python (tools/<entry>/python.exe). */
@@ -40,6 +46,15 @@ export interface AppInstallerStrategyDeps {
   /** The App Installer feed base URL; empty when nothing configured it. */
   feedBaseUrl: string
   installer: { prepare: (url: string) => Promise<string>; open: (file: string) => Promise<string> }
+  /**
+   * Optional pre-stop MSIX stager (`AddPackageByUriAsync` with `DeferRegistrationWhenPackagesAreInUse`).
+   * Runs while Hermes and its bundled backend stay live; returning `null` falls back to App Installer UI.
+   */
+  stagePackage?: (
+    descriptorFile: string,
+    descriptorUrl: string,
+    onProgress: (progress: StageMsixProgress) => void
+  ) => Promise<StagedMsixResult | null>
   /** Graceful backend teardown before the package swap. */
   teardownBundledBackend: () => void | Promise<void>
   restoreBundledBackend: () => Promise<void>
@@ -50,7 +65,7 @@ export interface AppInstallerStrategyDeps {
   /** Quit the app (after handing the swap to the OS). */
   quit: () => void
   /** Retain marker and waiter ownership until the OS accepts the handoff. */
-  registerPendingRelaunch: (fromVersion: string) => Promise<RelaunchRegistration>
+  registerPendingRelaunch: (fromVersion: string, handoff?: StagedMsixHandoff) => Promise<RelaunchRegistration>
 }
 
 export interface CheckOutcome {
@@ -154,11 +169,8 @@ export class AppInstallerStrategy {
       return { ok: true, manual: true, bundled: true, mechanism: this.mechanism }
     }
 
-    this.deps.emitUpdateProgress({
-      stage: 'restart',
-      message: 'Applying the Hermes update — the window will close and the App Installer will finish.',
-      percent: 100
-    })
+    let stagedHandoff: StagedMsixHandoff | undefined
+    let automaticRelaunch = true
 
     return applyPackagedHandoff(
       {
@@ -166,27 +178,77 @@ export class AppInstallerStrategy {
         restore: this.deps.restoreBundledBackend,
         emitProgress: this.deps.emitUpdateProgress,
         relaunch: {
-          register: (): Promise<RelaunchRegistration> => this.deps.registerPendingRelaunch(this.deps.appVersion),
-          onManual: (): void =>
+          register: (): Promise<RelaunchRegistration> =>
+            this.deps.registerPendingRelaunch(this.deps.appVersion, stagedHandoff),
+          onManual: (): void => {
+            automaticRelaunch = false
             this.deps.emitUpdateProgress({
               stage: 'restart',
               percent: 100,
               message: 'Automatic relaunch could not be registered. Reopen Hermes after App Installer finishes.'
             })
+          }
         }
       },
       async (stop: () => Promise<void>): Promise<UpdaterApplyResultWire> => {
+        const appinstallerUrl =
+          sourceUri ||
+          `${feedBaseUrl.replace(/\/+$/, '')}/${win32AppInstallerFeedPath(this.deps.channel, this.deps.light)}${this.deps.channel}.appinstaller`
+
+        const file = await this.deps.installer.prepare(appinstallerUrl)
+        await this.deps.feed?.verifyPrepared(file)
+
+        if (this.deps.stagePackage && !this.deps.feed) {
+          this.deps.emitUpdateProgress({
+            stage: 'fetch',
+            message: 'Downloading and staging the Hermes update.',
+            percent: null
+          })
+
+          const staged = await this.deps.stagePackage(file, appinstallerUrl, this.deps.emitUpdateProgress)
+
+          if (staged?.alreadyCurrent) {
+            return { ok: true, updateAvailable: false, bundled: true, mechanism: this.mechanism }
+          }
+
+          if (staged?.stagedFullName) {
+            stagedHandoff = { stagedPackageFullName: staged.stagedFullName, fallbackInstallerFile: file }
+          }
+        }
+
+        if (stagedHandoff) {
+          this.deps.emitUpdateProgress({
+            stage: 'restart',
+            message: 'Restarting Hermes to finish installing the update.',
+            percent: 100
+          })
+          await stop()
+
+          if (!automaticRelaunch) {
+            // Waiter could not start; hand the already-staged update to App Installer UI.
+            const error = await this.deps.installer.open(file)
+
+            if (error) {
+              throw new Error(`App Installer could not open: ${error}`)
+            }
+          }
+
+          this.deps.quit()
+
+          return { ok: true, manual: false, bundled: true, handedOff: true, mechanism: this.mechanism }
+        }
+
+        this.deps.emitUpdateProgress({
+          stage: 'restart',
+          message: 'Applying the Hermes update — the window will close and the App Installer will finish.',
+          percent: 100
+        })
         await triggerAppInstallerUpdate(
           feedBaseUrl,
           this.deps.channel,
           this.deps.light,
           {
-            prepare: async (url: string): Promise<string> => {
-              const file = await this.deps.installer.prepare(url)
-              await this.deps.feed?.verifyPrepared(file)
-
-              return file
-            },
+            prepare: async (): Promise<string> => file,
             open: this.deps.installer.open
           },
           stop,

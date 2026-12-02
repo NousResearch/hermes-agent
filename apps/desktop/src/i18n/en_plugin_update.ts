@@ -6,6 +6,8 @@ export const enPluginUpdate: PluginUpdateTranslations = {
   capabilitiesHint:
     'Choose the powers to allow. Unchecked powers stay off. Plugins run as regular Python, not in a sandbox.',
   capabilityUnavailable: 'not available on this Hermes',
+  pinInspectionFailed: (pin, reason) => `Could not inspect commit ${pin}: ${reason}`,
+  pinInspectionMismatch: pin => `Commit ${pin} has not been inspected. Retry the review before installing.`,
   folderAccess: {
     title: 'Folder access',
     hint: (name: string) => `${name} can read and change files in these folders. Revoking takes effect at once.`,

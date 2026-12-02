@@ -102,12 +102,104 @@ it('declining all capabilities still installs with an explicit empty approval', 
   expect(installs()[0][1]).toMatchObject({ capability_consent: { approved: [] } })
 })
 
-it('refuses to submit a capability review for a different custom pin', async () => {
+it('refuses to submit a capability review for a different custom pin and explains the mismatch', async () => {
   open(false)
   await screen.findByRole('checkbox', { name: /conversation.cards/ })
   const pin = screen.getByRole('textbox', { name: /pin/i })
-  fireEvent.change(pin, { target: { value: 'c'.repeat(40) } })
+  const requested = 'c'.repeat(40)
+  fireEvent.change(pin, { target: { value: requested } })
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain(requested))
+  expect(screen.getByRole('alert').textContent).toMatch(/review|inspect/i)
+  expect((screen.queryByRole('button', { name: /^Install$/ }) as HTMLButtonElement | null)?.disabled ?? true).toBe(true)
+})
+
+it('re-inspects a custom pin, clears prior choices and installs with that revisions disclosure', async () => {
+  const requested = 'c'.repeat(40)
+  const revised = { ...capabilities, hash: 'd'.repeat(64) }
+  let resolve!: (value: unknown) => void
+  const pending = new Promise(done => { resolve = done })
+  requestGateway.mockImplementation(async (_method, params) =>
+    params?.action === 'inspect'
+      ? params.ref ? pending : { ok: true, agent: true, desktop: false, sha: SHA, capabilities }
+      : params?.action === 'install' ? { ok: true, plugin_name: 'demo' } : { plugins: [] }
+  )
+  open(false)
+  fireEvent.click(await screen.findByRole('checkbox', { name: /conversation.cards/ }))
+  fireEvent.change(screen.getByRole('textbox', { name: /pin/i }), { target: { value: requested } })
+  await waitFor(() => expect(requestGateway).toHaveBeenCalledWith(
+    'plugins.manage', expect.objectContaining({ action: 'inspect', ref: requested }), expect.any(Number)
+  ))
+  expect(screen.queryByRole('checkbox', { name: /conversation.cards/ })).toBeNull()
+  await act(async () => resolve({ ok: true, agent: true, desktop: false, sha: requested, capabilities: revised }))
+  expect((await screen.findByRole('checkbox', { name: /conversation.cards/ }) as HTMLInputElement).checked).toBe(false)
+  expect((screen.getByRole('button', { name: /^Install$/ }) as HTMLButtonElement).disabled).toBe(false)
+  fireEvent.click(screen.getByRole('button', { name: /^Install$/ }))
+  await waitFor(() => expect(installs()).toHaveLength(1))
+  expect(installs()[0][1]).toMatchObject({
+    ref: requested, capability_consent: { sha: requested, hash: revised.hash, approved: [] }
+  })
+})
+
+it('drops a late pin review after editing to an invalid pin, then re-reviews when cleared', async () => {
+  const requested = 'c'.repeat(40)
+  let resolve!: (value: unknown) => void
+  const pending = new Promise(done => { resolve = done })
+  requestGateway.mockImplementation(async (_method, params) =>
+    params?.action === 'inspect'
+      ? params.ref ? pending : { ok: true, agent: true, desktop: false, sha: SHA, capabilities }
+      : { plugins: [] }
+  )
+  open(false)
+  fireEvent.click(await screen.findByRole('checkbox', { name: /conversation.cards/ }))
+  const pin = screen.getByRole('textbox', { name: /pin/i })
+  fireEvent.change(pin, { target: { value: requested } })
+  fireEvent.change(pin, { target: { value: 'bad' } })
+  await act(async () => resolve({ ok: true, agent: true, desktop: false, sha: requested, capabilities }))
+  expect(screen.queryByRole('checkbox', { name: /conversation.cards/ })).toBeNull()
   expect((screen.getByRole('button', { name: /^Install$/ }) as HTMLButtonElement).disabled).toBe(true)
+  fireEvent.change(pin, { target: { value: '' } })
+  expect((await screen.findByRole('checkbox', { name: /conversation.cards/ }) as HTMLInputElement).checked).toBe(false)
+})
+
+it('names the exact pin and inspection failure without installing', async () => {
+  const requested = 'c'.repeat(40)
+  requestGateway.mockImplementation(async (_method, params) =>
+    params?.action === 'inspect'
+      ? params.ref
+        ? { ok: false, error: 'Git fetch failed: unknown revision' }
+        : { ok: true, agent: true, desktop: false, sha: SHA, capabilities }
+      : { plugins: [] }
+  )
+  open(false)
+  await screen.findByRole('checkbox', { name: /conversation.cards/ })
+  fireEvent.change(screen.getByRole('textbox', { name: /pin/i }), { target: { value: requested } })
+  await waitFor(() => {
+    expect(screen.getByRole('alert').textContent).toContain(requested)
+    expect(screen.getByRole('alert').textContent).toContain('unknown revision')
+  })
+  expect(installs()).toHaveLength(0)
+  expect(screen.queryByRole('button', { name: /^Install$/ })).toBeNull()
+})
+
+it('refuses a pin mismatch even when the inspected revision declares no capabilities', async () => {
+  requestGateway.mockImplementation(async (_method, params) =>
+    params?.action === 'inspect' ? { ok: true, agent: true, desktop: false, sha: SHA, warnings: [] } : { plugins: [] }
+  )
+  open(false)
+  const pin = await screen.findByRole('textbox', { name: /pin/i })
+  await waitFor(() => expect((screen.getByRole('button', { name: /^Install$/ }) as HTMLButtonElement).disabled).toBe(false))
+  fireEvent.change(pin, { target: { value: 'c'.repeat(40) } })
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('c'.repeat(40)))
+  expect(screen.queryByRole('button', { name: /^Install$/ })).toBeNull()
+})
+
+it('keeps catalog inspection bound to the catalog entry with no arbitrary pin input', async () => {
+  open()
+  await screen.findByRole('checkbox', { name: /conversation.cards/ })
+  fireEvent.click(screen.getByRole('button', { name: /Advanced/ }))
+  expect(screen.queryByRole('textbox', { name: /pin/i })).toBeNull()
+  const inspections = requestGateway.mock.calls.filter(([, params]) => params?.action === 'inspect')
+  expect(inspections.every(([, params]) => params.catalog_name === 'demo' && !params.ref)).toBe(true)
 })
 
 it('waits for a late disclosure to paint before an install click can grant it', async () => {

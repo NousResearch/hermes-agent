@@ -17,6 +17,8 @@ export const zhHantCapabilities = {
       capabilitiesTitle: '主機能力',
       capabilitiesHint: '選擇要允許的能力。未勾選的能力維持關閉。外掛以一般 Python 執行，不在沙箱中。',
       capabilityUnavailable: '此 Hermes 不支援',
+      pinInspectionFailed: (pin, reason) => `無法檢查提交 ${pin}：${reason}`,
+      pinInspectionMismatch: pin => `尚未檢查提交 ${pin}。請重新檢查後再安裝。`,
       ...zhHantPluginPreviewAccess,
       ...zhHantPluginUpdateAll,
       pageBlurb: '外掛可以擴充本應用程式、代理，或兩者 — 每一部分都有自己的開關。',

@@ -5254,6 +5254,8 @@
     "skills.plugins.legacyBackend",
     "skills.plugins.loadFailed",
     "skills.plugins.pageBlurb",
+    "skills.plugins.pinInspectionFailed",
+    "skills.plugins.pinInspectionMismatch",
     "skills.plugins.pinnedBadge",
     "skills.plugins.pinnedProvenance",
     "skills.plugins.portableBadge",

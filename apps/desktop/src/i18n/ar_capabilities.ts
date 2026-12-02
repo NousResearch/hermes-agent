@@ -29,6 +29,8 @@ export const arCapabilities = {
       capabilitiesHint:
         'اختر القدرات المسموح بها. تبقى القدرات غير المحددة معطلة. تعمل الإضافات كبرامج Python عادية، لا في بيئة معزولة.',
       capabilityUnavailable: 'غير متاح على هذا Hermes',
+      pinInspectionFailed: (pin, reason) => `تعذر فحص الإيداع ${pin}: ${reason}`,
+      pinInspectionMismatch: pin => `لم يتم فحص الإيداع ${pin}. أعد المراجعة قبل التثبيت.`,
       ...arPluginPreviewAccess,
       ...arPluginUpdateAll,
       pageBlurb: 'يمكن للإضافة توسيع هذا التطبيق أو الوكيل أو كليهما — ولكل جزء مفتاح تشغيل مستقل.',

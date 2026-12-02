@@ -5,6 +5,8 @@ export const zhPluginUpdate = {
   capabilitiesTitle: '主机能力',
   capabilitiesHint: '选择要允许的能力。未勾选的能力保持关闭。插件以普通 Python 运行，不在沙箱中。',
   capabilityUnavailable: '此 Hermes 不支持',
+  pinInspectionFailed: (pin, reason) => `无法检查提交 ${pin}：${reason}`,
+  pinInspectionMismatch: pin => `尚未检查提交 ${pin}。请重新检查后再安装。`,
   updateToPin: (sha: string) => `更新到 ${sha}`,
   updateFailed: (name: string) => `无法更新 ${name}`,
   updated: (name: string) => `${name} 已更新到当前目录固定提交。重启网关后生效。`,

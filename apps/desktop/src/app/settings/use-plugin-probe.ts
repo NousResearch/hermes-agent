@@ -4,7 +4,7 @@ import type { ProbeResult } from './plugin-install-run'
 
 const NO_PROBE: Promise<null> = Promise.resolve(null)
 
-export type GatewayProbe = (repo: string) => Promise<ProbeResult>
+export type GatewayProbe = (repo: string, ref?: string) => Promise<ProbeResult>
 
 /** Inspect a repository once per request. `settled()` lets Install wait on an inspection still running, and a
  *  newer start (or `cancel`) turns every older answer stale, so a late result never paints over newer intent.
@@ -22,8 +22,7 @@ export function usePluginProbe(unavailableMessage: string, gatewayProbe?: Gatewa
     gateway.current = gatewayProbe
   }, [gatewayProbe])
 
-  // `ref` is a catalog pick's pin, which Electron reads the repository at; the backend reads a catalog
-  // entry at its own pin.
+  // Both inspection doors must read the same requested commit before showing its powers.
   const start = useCallback(
     (repo: string, ref?: string) => {
       const mine = ++token.current
@@ -42,7 +41,7 @@ export function usePluginProbe(unavailableMessage: string, gatewayProbe?: Gatewa
               return native
             }
 
-            const host = await viaGateway(repo)
+            const host = await viaGateway(repo, ...(ref ? [ref] : []))
 
             if (!host.ok || !host.capabilities) {
               return native
@@ -52,7 +51,7 @@ export function usePluginProbe(unavailableMessage: string, gatewayProbe?: Gatewa
             return { ...native, ...(host.sha ? { sha: host.sha } : {}), capabilities: host.capabilities }
           })
         : viaGateway
-          ? viaGateway(repo)
+          ? viaGateway(repo, ...(ref ? [ref] : []))
           : Promise.resolve({
               ok: false,
               agent: false,

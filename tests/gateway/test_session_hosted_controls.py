@@ -34,10 +34,11 @@ def test_unknown_discard_is_exact_and_never_requeues(tmp_path, monkeypatch):
         tasks.recover_room(db, recovered, placement='profile', clock=lambda: later)
         # Only the remote canonical boundary is substituted; the room task/lease is real.
         calls = []
-        rpc = SimpleNamespace(ref=SimpleNamespace(session_id='session'),
-            info=lambda **kw: {'status': 'unknown'},
+        rpc = SimpleNamespace(info=lambda **kw: {'status': 'unknown'},
             discard=lambda **kw: calls.append(kw) or {'discarded': True})
         monkeypatch.setattr(service, '_resolve_member_transport', lambda *args: rpc)
+        monkeypatch.setattr(service.runtime, '_resume_exact', lambda actual, room_id, profile: (
+            'session' if actual is rpc and room_id == 'room' and profile == 'default' else None))
         monkeypatch.setattr(service.runtime, 'publish_terminal', None)
         args = dict(room_id='room', task_id='task', member_id='one', execution_generation=1)
         with monkeypatch.context() as scoped:

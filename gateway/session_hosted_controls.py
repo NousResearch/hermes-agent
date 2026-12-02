@@ -41,11 +41,18 @@ class HostedControls:
         if task['status'] not in {'indeterminate', 'deferred'}:
             raise AuthorityRefusal('stale_generation')
         rpc = self._resolve_member_transport(binding, task)
+        profile = task['payload']['target_profile']
+        ref = getattr(rpc, 'ref', None)
+        # A cross-profile owner transport has no cached ref until it resolves
+        # the canonical room session.
+        session_id = ref.session_id if ref is not None else self.runtime._resume_exact(
+            rpc, binding.room_id, profile)
         # Canonical receipt commits first. If the driver write fails, exact
         # RPC replay must recover it rather than invent another execution.
-        discarded = rpc.discard(profile=task['payload']['target_profile'], source='bot_room',
-                                session_id=rpc.ref.session_id, expected_task_id=task['identity'].task_id,
-                                execution_generation=task['execution_generation'])
+        discarded = (rpc.discard(profile=profile, source='bot_room', session_id=session_id,
+                                 expected_task_id=task['identity'].task_id,
+                                 execution_generation=task['execution_generation'])
+                     if session_id is not None else {})
         lease = self.runtime._ensure_lease(binding)
         if task['status'] == 'deferred':
             # A deferred row cannot settle directly. Reopen it only after the

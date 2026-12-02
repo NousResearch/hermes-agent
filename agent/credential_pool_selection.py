@@ -451,7 +451,9 @@ class CredentialPoolSelectionMixin:
 
 
 def _health(row: dict[str, Any]) -> tuple:
-    return row.get("last_status"), row.get("last_status_at"), row.get("status_cleared_at")
+    cooldowns = row.get("model_cooldowns")  # a model-only 429 changes nothing else on the row
+    return (row.get("last_status"), row.get("last_status_at"), row.get("status_cleared_at"),
+            tuple(sorted(cooldowns.items())) if isinstance(cooldowns, dict) else None)
 
 
 def persisted_row(rows, entry_id: str) -> dict[str, Any]:
@@ -477,11 +479,14 @@ def _reconciled(entry: PooledCredential, row: dict[str, Any], counters: bool, *,
         status["last_status_at"] = _parse_absolute_timestamp(status["last_status_at"])
         if (status["last_status"], status["last_status_at"]) != (entry.last_status, entry.last_status_at):
             updates = status
-        # A `hermes auth reset` run elsewhere cleared this pool's model cooldowns too: holding on to them would
-        # write them back on the next save or cooldown (#148937).
+        # Model cooldowns are health too: another pool's model-only 429 benches the model here as well, and a
+        # `hermes auth reset` run elsewhere cleared this pool's (#148937), which a later write must not put back.
+        cooldowns = merged.get("model_cooldowns") or None
+        if cooldowns != (entry.model_cooldowns or None):
+            updates["model_cooldowns"] = cooldowns
         cleared = _parse_absolute_timestamp(row.get("status_cleared_at"))
         if cleared and cleared > (entry.status_cleared_at or 0.0):
-            updates.update(model_cooldowns=row.get("model_cooldowns") or None, status_cleared_at=cleared)
+            updates["status_cleared_at"] = cleared
     if int(row.get("request_count") or 0) > entry.request_count:  # counts only grow: never write older ones back
         updates["request_count"] = int(row["request_count"])
     if counters:

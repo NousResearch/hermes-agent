@@ -28,8 +28,8 @@ groups; on Windows each phase runs in its own Job Object, which every descendant
 the cleanup terminates those jobs. What leaves the tree on purpose survives the cleanup: a
 POSIX daemon that calls setsid() or a macOS app opened through LaunchServices (``open``),
 and a Windows process started by a service or the shell on the phase's behalf (Task
-Scheduler, COM, ShellExecute through explorer), or one spawned in the instant between
-CreateProcess and the job assignment.
+Scheduler, COM, ShellExecute through explorer). A Windows phase starts suspended and only
+resumes once it is in its job, so not even its first child can be born outside it.
 """
 from __future__ import annotations
 
@@ -40,6 +40,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 _POWERSHELL = ["powershell", "-NoProfile", "-NonInteractive", "-Command"]
@@ -79,14 +80,29 @@ class _WindowsJobs:
     """Each phase in its own Job Object: every process it starts joins the job, and stays in
     it after the phase exits, so terminating the job stops exactly the phase's processes."""
 
-    _PROCESS_SET_QUOTA, _PROCESS_TERMINATE = 0x0100, 0x0001
+    _PROCESS_SET_QUOTA, _PROCESS_TERMINATE, _PROCESS_SUSPEND_RESUME = 0x0100, 0x0001, 0x0800
+    _CREATE_SUSPENDED = 0x00000004
+    _BASIC_ACCOUNTING = 1  # JobObjectBasicAccountingInformation
+    # TerminateJobObject only starts the kills; the retry must not begin before they land.
+    _STOP_DEADLINE_S = 30.0
 
     def __init__(self) -> None:
         import ctypes
         from ctypes import wintypes
 
+        class _Accounting(ctypes.Structure):  # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+            _fields_ = [("times", ctypes.c_int64 * 4), ("page_faults", wintypes.DWORD),
+                        ("total", wintypes.DWORD), ("active", wintypes.DWORD),
+                        ("terminated", wintypes.DWORD)]
+
         self._ctypes = ctypes
+        self._accounting = _Accounting
+        ntdll = ctypes.WinDLL("ntdll")
+        ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
+        self._ntdll = ntdll
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.QueryInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                                       wintypes.DWORD, ctypes.c_void_p]
         kernel32.CreateJobObjectW.restype = wintypes.HANDLE
         kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
         kernel32.OpenProcess.restype = wintypes.HANDLE
@@ -103,18 +119,41 @@ class _WindowsJobs:
 
     def start(self, argv: list[str], env: dict[str, str]) -> tuple[subprocess.Popen, int]:
         job = self._check(self._kernel32.CreateJobObjectW(None, None))
-        process = subprocess.Popen(argv, env=env)
-        handle = self._check(self._kernel32.OpenProcess(self._PROCESS_SET_QUOTA | self._PROCESS_TERMINATE,
-                                                        False, process.pid))
+        # Suspended until it is in the job: a phase that spawns at once cannot outrun the assignment.
+        process = subprocess.Popen(argv, env=env, creationflags=self._CREATE_SUSPENDED)
+        access = self._PROCESS_SET_QUOTA | self._PROCESS_TERMINATE | self._PROCESS_SUSPEND_RESUME
+        handle = self._check(self._kernel32.OpenProcess(access, False, process.pid))
         try:
             self._check(self._kernel32.AssignProcessToJobObject(job, handle))
+            status = self._ntdll.NtResumeProcess(handle)
+            if status != 0:
+                raise OSError(f"NtResumeProcess failed: NTSTATUS {status:#x}")
+        except BaseException:
+            self._kernel32.TerminateJobObject(job, 1)
+            self._kernel32.CloseHandle(job)
+            raise
         finally:
             self._kernel32.CloseHandle(handle)
         return process, job
 
+    def _active(self, job: int) -> int:
+        info = self._accounting()
+        self._check(self._kernel32.QueryInformationJobObject(
+            job, self._BASIC_ACCOUNTING, self._ctypes.byref(info), self._ctypes.sizeof(info), None))
+        return info.active
+
     def stop(self, job: int) -> None:
-        self._kernel32.TerminateJobObject(job, 1)
-        self._kernel32.CloseHandle(job)
+        """Terminate the job and wait until none of its processes is left."""
+        try:
+            self._kernel32.TerminateJobObject(job, 1)
+            deadline = time.monotonic() + self._STOP_DEADLINE_S
+            while self._active(job) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            if self._active(job):
+                print(f"::warning::a phase's processes were still exiting after {self._STOP_DEADLINE_S:.0f}s",
+                      flush=True)
+        finally:
+            self._kernel32.CloseHandle(job)
 
 
 class _PosixGroups:

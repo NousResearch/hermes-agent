@@ -14,7 +14,7 @@ permissions: {}
 
 jobs:
   analyze:
-    name: Analyze (${{ matrix.language }})
+    name: Analyze (${{ matrix.language }}${{ matrix.category-suffix }})
     runs-on: blacksmith-2vcpu-ubuntu-2404
     permissions:
       actions: read
@@ -35,6 +35,18 @@ jobs:
             custom-queries: |-
               queries:
                 - uses: ./.github/codeql/suites/javascript-extra.qls
+          # Rust is the bootstrap installer, which ships for two targets. CodeQL analyses
+          # one target per database and skips code gated to any other (#[cfg(windows)],
+          # #[cfg(target_os = "macos")]), so each shipped target gets its own scan. The
+          # runner's own Linux target would analyse neither.
+          - language: rust
+            rust-target: x86_64-pc-windows-msvc
+            category-suffix: '-windows'
+            custom-queries: ''
+          - language: rust
+            rust-target: aarch64-apple-darwin
+            category-suffix: '-macos'
+            custom-queries: ''
           - language: python
             custom-queries: |-
               queries:
@@ -46,6 +58,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Read by the Rust extractor; the other languages have no target.
+      - name: Select the Rust target
+        if: matrix.rust-target
+        env:
+          RUST_TARGET: ${{ matrix.rust-target }}
+        run: |
+          rustup target add "$RUST_TARGET"
+          echo "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET=$RUST_TARGET" >> "$GITHUB_ENV"
 
       - name: Init CodeQL
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
@@ -65,6 +86,9 @@ jobs:
               - '**/__tests__/**'
               # Developer evaluation harnesses; not part of the shipped package.
               - 'evals/**'
+              # Contributor email mappings, one file per address. Some addresses end in a
+              # source-file extension (.rs, .sh); they are data, not code.
+              - 'contributors/**'
               # Committed build output; the source is scanned instead.
               - 'plugins/*/dashboard/dist/**'
             ${{ matrix.custom-queries }}
@@ -83,4 +107,4 @@ jobs:
       - name: CodeQL Analysis
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
-          category: '/language:${{ matrix.language }}'
+          category: '/language:${{ matrix.language }}${{ matrix.category-suffix }}'

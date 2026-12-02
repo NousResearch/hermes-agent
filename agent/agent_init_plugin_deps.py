@@ -34,8 +34,8 @@ def warn_dependency_blocked_plugins(say=None) -> None:
                 or _unavailable_warning_key(key, kind) in _warned_unavailable_providers):
             continue
         if missing := missing_python_dependencies(loaded.manifest):
-            state = "failed to load" if loaded.load_failed else "anything needing them fails"
+            state = "is enabled but failed to load" if loaded.load_failed else "is loaded but will fail when used"
             _warn_once(key, (
-                f"⚠ Plugin '{loaded.manifest.name or key}' is enabled but {state}: its Python "
+                f"⚠ Plugin '{loaded.manifest.name or key}' {state}: its Python "
                 f"dependencies are missing from the environment Hermes runs in ({', '.join(missing)}). "
                 "Run `hermes pm repair`, then restart Hermes."), say=say, kind=kind)

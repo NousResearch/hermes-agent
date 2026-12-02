@@ -313,6 +313,7 @@ class TestRunHelper:
         rc, out, err = env_probe._run([sys.executable, "-c", "raise SystemExit(3)"])
         assert rc == 3
         assert out == ""
+        assert err == ""
 
     def test_run_file_not_found(self, monkeypatch):
         """Missing binary → (-1, '', 'not found')."""
@@ -330,6 +331,7 @@ class TestRunHelper:
                                 env_probe.subprocess.TimeoutExpired(cmd="x", timeout=3)))
         rc, out, err = env_probe._run(["slow-cmd"])
         assert rc == -1
+        assert out == ""
         assert err == "timeout"
 
     def test_run_oserror(self, monkeypatch):
@@ -338,6 +340,7 @@ class TestRunHelper:
                             lambda *a, **kw: (_ for _ in ()).throw(OSError("boom")))
         rc, out, err = env_probe._run(["bad-cmd"])
         assert rc == -1
+        assert out == ""
         assert "oserror" in err
 
 
@@ -468,24 +471,26 @@ class TestBuildProbeLineEdgeCases:
 
 
 class TestCacheBehaviour:
-    """Cover force_refresh and the cache-set path."""
+    """Cover probe caching across terminal backends and failures."""
 
-    def test_force_refresh_reprobes(self, monkeypatch):
-        """force_refresh=True clears cache and re-probes."""
+    def test_cached_local_probe_stays_hidden_from_remote_backend(self, monkeypatch):
+        line = "Python toolchain: python3=missing."
         calls = []
-        def counting_version(b):
-            calls.append(b)
-            return "3.12.4" if b == "python3" else None
-        monkeypatch.setattr(env_probe, "_python_version_of", counting_version)
-        monkeypatch.setattr(env_probe, "_has_pip_module", lambda b: True)
-        monkeypatch.setattr(env_probe, "_detect_pep668", lambda b: False)
-        monkeypatch.setattr(env_probe, "_pip_python_version", lambda: "3.12")
-        monkeypatch.setattr(env_probe.shutil, "which", lambda name: None)
 
-        env_probe.get_environment_probe_line()
-        env_probe.get_environment_probe_line(force_refresh=True)
-        # 2 calls on first probe + 2 on refresh = 4
-        assert len(calls) == 4
+        def probe():
+            calls.append(line)
+            return line
+
+        monkeypatch.setattr(env_probe, "_build_probe_line", probe)
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        assert env_probe.get_environment_probe_line() == line
+
+        monkeypatch.setenv("TERMINAL_ENV", "ssh")
+        assert env_probe.get_environment_probe_line() == ""
+
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        assert env_probe.get_environment_probe_line() == line
+        assert calls == [line]
 
     def test_probe_exception_returns_empty(self, monkeypatch):
         """If _build_probe_line raises, the exception is swallowed → empty string."""

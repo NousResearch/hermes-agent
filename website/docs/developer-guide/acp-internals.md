@@ -32,6 +32,17 @@ hermes acp / hermes-acp / python -m acp_adapter
 
 Stdout is reserved for ACP JSON-RPC transport. Human-readable logs go to stderr.
 
+### Gateway terminal projection
+
+`acp_adapter/gateway_server.py` waits for the completion of the exact submitted
+admission. A cancelled admission returns `stopReason: cancelled`; a failed
+admission raises an ACP request error rather than reporting `end_turn`. Ordinary
+completion still returns `end_turn`. Cancellation while waiting for the model
+suppresses the local `Operation interrupted: waiting for model response` status
+message; actual partial assistant text remains visible. Terminal outcomes come
+from the gateway's structured execution result, not from assistant prose or a
+session-wide cancellation flag.
+
 ## Major components
 
 ### `HermesACPAgent`
@@ -185,13 +196,13 @@ ACP temporarily installs an approval callback on the terminal tool during prompt
 
 ## Current limitations
 
-- ACP sessions are persisted to the shared `~/.hermes/state.db` (SessionDB) and transparently restored across process restarts; they appear in `session_search`
+- ACP sessions are persisted to the shared `~/.hermes/state.db` (through `persistence_assembly.open_persistence`) and transparently restored across process restarts; they appear in `session_search`
 - non-text prompt blocks are currently ignored for request text extraction
 - editor-specific UX varies by ACP client implementation
 
 ## Related files
 
 - `tests/acp_adapter/` — ACP test suite
-- `toolsets.py` — `hermes-acp` toolset definition
+- `tools/toolsets.py` — `hermes-acp` toolset definition
 - `hermes_cli/main.py` — `hermes acp` CLI subcommand
 - `pyproject.toml` — `[acp]` optional dependency + `hermes-acp` script

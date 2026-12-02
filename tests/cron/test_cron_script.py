@@ -168,7 +168,7 @@ class TestRunJobScript:
 
     def test_script_subprocess_env_sanitized(self, cron_env, monkeypatch):
         """Cron scripts must not inherit Hermes provider env (SECURITY.md §2.3)."""
-        from tools.environments.local_env_policy import _HERMES_PROVIDER_ENV_BLOCKLIST
+        from terminal_backends.local_env_policy import _HERMES_PROVIDER_ENV_BLOCKLIST
         from cron.scheduler_script import _run_job_script
 
         # sorted() so the probed var is deterministic across runs
@@ -289,7 +289,7 @@ class TestRunJobScript:
         )
         # Run the bootstrap with the current interpreter (stands in for the
         # base python.exe on Windows; the semantics are interpreter-agnostic).
-        result = subprocess.run(argv, capture_output=True, text=True)
+        result = subprocess.run(argv, capture_output=True, text=True, check=False)
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == "42"
 
@@ -316,7 +316,7 @@ class TestRunJobScript:
         argv = _windows_cron_bootstrap_argv(
             sys.executable, {"VIRTUAL_ENV": str(venv)}, str(script)
         )
-        result = subprocess.run(argv, capture_output=True, text=True)
+        result = subprocess.run(argv, capture_output=True, text=True, check=False)
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == "sibling ok"
 
@@ -778,7 +778,9 @@ class TestScriptTimeoutTreeKill:
         def is_live(pid):
             try:
                 process = psutil.Process(pid)
-                return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
+                # 'dead' = mid-reap (exited); see test_script_termination_reaps_descendants.
+                return process.is_running() and process.status() not in (
+                    psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD)
             except (psutil.NoSuchProcess, psutil.ZombieProcess):
                 return False
 

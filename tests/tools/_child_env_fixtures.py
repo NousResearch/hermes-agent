@@ -25,8 +25,8 @@ def child_env(monkeypatch, tmp_path):
                 HERMES_RUNTIME_DIR=str(tmp_path / "runtime"),
                 TERMINAL_ENV="local", TERMINAL_CWD=str(tmp_path), LANG="C.UTF-8")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    from tools import env_passthrough
-    from tools.environments import local
+    from terminal_backends import env_passthrough
+    from terminal_backends import local
     monkeypatch.setattr(local, "_read_terminal_shell_init_config", lambda: ([], False))
     monkeypatch.setattr(env_passthrough, "_config_passthrough", {})
     # The skill-registered allowlist is a process-wide set (see #90004): the
@@ -106,5 +106,5 @@ class RunToCompletionEnv:
     def execute(self, command, cwd=None, timeout=30, stdin_data=None):
         result = subprocess.run([self.bash, "-c", command], cwd=cwd or self.root,
                                 env=self.env, input=stdin_data or "", timeout=timeout,
-                                capture_output=True, text=True, encoding="utf-8")
+                                capture_output=True, text=True, encoding="utf-8", check=False)
         return {"returncode": result.returncode, "output": result.stdout + result.stderr}

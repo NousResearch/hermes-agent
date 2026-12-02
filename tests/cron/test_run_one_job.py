@@ -1,6 +1,6 @@
 """Characterization + unit tests for the `run_one_job` shared helper (Phase 4A).
 
-`tick`'s per-job body (`_process_job`) is the execute → save → deliver → mark
+`tick`'s per-job body (`_process_job`) is the execute → save → enqueue → mark
 sequence that fires ONE due job. Phase 4A extracts it into a module-level
 `run_one_job(job, *, adapters=None, loop=None, verbose=False)` so the external
 Chronos provider's `fire_due` can reuse the IDENTICAL body — no duplicated
@@ -29,15 +29,16 @@ def _patch_pipeline(monkeypatch, *, success=True, output="out", final="final res
         calls.append(("save", jid))
         return f"/tmp/{jid}.txt"
 
-    def fake_deliver(job, content, adapters=None, loop=None, **kwargs):
-        calls.append(("deliver", job["id"]))
+    def fake_deliver(execution_id, job, content, **kwargs):
+        calls.append(("enqueue", job["id"]))
+        return {"status": "pending"}
 
     def fake_mark(jid, ok, err=None, delivery_error=None, **_kw):
         calls.append(("mark", jid, ok))
 
     monkeypatch.setattr(s, "run_job", fake_run_job)
     monkeypatch.setattr(s, "save_job_output", fake_save)
-    monkeypatch.setattr(s, "_deliver_result", fake_deliver)
+    monkeypatch.setattr("cron.delivery_queue.enqueue", fake_deliver)
     monkeypatch.setattr(s, "mark_job_run", fake_mark)
     return calls
 
@@ -47,7 +48,7 @@ def _patch_pipeline(monkeypatch, *, success=True, output="out", final="final res
 def test_tick_skips_job_when_durable_fire_claim_is_lost(monkeypatch):
     """A manual/external fire that wins the shared CAS must exclude ticker."""
     calls = _patch_pipeline(monkeypatch)
-    monkeypatch.setattr(s, "get_due_jobs", lambda: [{"id": "j1", "name": "t"}])
+    monkeypatch.setattr(s, "get_due_jobs", lambda: [{"id": "j1", "name": "t", "deliver": "telegram"}])
     monkeypatch.setattr(s, "claim_job_for_fire", lambda _job_id: False)
 
     assert s.tick(verbose=False, sync=True) == 0
@@ -55,14 +56,14 @@ def test_tick_skips_job_when_durable_fire_claim_is_lost(monkeypatch):
 
 
 def test_run_one_job_success_sequence(monkeypatch):
-    """The extracted helper runs the same execute→save→deliver→mark sequence
+    """The extracted helper runs the same execute→save→enqueue→mark sequence
     for a successful job."""
     calls = _patch_pipeline(monkeypatch)
 
-    ok = s.run_one_job({"id": "j2", "name": "t"})
+    ok = s.run_one_job({"id": "j2", "name": "t", "deliver": "telegram"})
 
     assert ok is True
-    assert [c[0] for c in calls] == ["run_job", "save", "deliver", "mark"]
+    assert [c[0] for c in calls] == ["run_job", "save", "enqueue", "mark"]
     assert calls[-1] == ("mark", "j2", True)
 
 
@@ -76,24 +77,34 @@ def test_run_one_job_agent_declared_failure_uses_failure_bookkeeping(monkeypatch
     ok = s.run_one_job({"id": "declared-failure", "name": "delegate", "deliver": "telegram"})
 
     assert ok is True
-    assert [call[0] for call in calls] == ["run_job", "save", "deliver", "mark"]
+    assert [call[0] for call in calls] == ["run_job", "save", "enqueue", "mark"]
     assert calls[-1] == ("mark", "declared-failure", False)
 
 
-def test_run_one_job_agent_declared_failure_is_delivered_verbatim(monkeypatch):
+@pytest.mark.parametrize("evidence", [
+    "The export subagent timed out after 30 minutes waiting on the database.",
+    "Yesterday's export logged [blocked_config] before the worker stopped.",
+    "Yesterday's export logged [blocked_config:silent] before the worker stopped.",
+])
+def test_run_one_job_agent_declared_failure_is_delivered_verbatim(monkeypatch, evidence):
     """The agent's own evidence reaches the operator as written, not re-diagnosed by the
     provider-error heuristics (a child that "timed out" is not a model-service timeout)."""
+    from cron.incidents import list_incidents
+
     delivered = []
-    evidence = "The export subagent timed out after 30 minutes waiting on the database."
     _patch_pipeline(monkeypatch, final=f"[CRON_FAILURE]\n{evidence}")
+    # Delivery rides the durable queue on the canonical path; the composed content is what lands.
     monkeypatch.setattr(
-        s, "_deliver_result", lambda job, content, **kw: delivered.append(content))
+        "cron.delivery_queue.enqueue",
+        lambda execution_id, job, content, **kw: delivered.append(content) or {"status": "pending"})
 
     s.run_one_job({"id": "verbatim", "name": "nightly export", "deliver": "telegram"})
 
     assert len(delivered) == 1
     assert evidence.rstrip(".") in delivered[0]
     assert "model service" not in delivered[0]
+    (incident,) = list_incidents()
+    assert (incident["failure_type"], incident["error"]) == ("agent", evidence)
 
 
 def test_run_one_job_marker_mentioned_in_report_stays_successful(monkeypatch):
@@ -106,6 +117,23 @@ def test_run_one_job_marker_mentioned_in_report_stays_successful(monkeypatch):
     s.run_one_job({"id": "quoted-marker", "name": "delegate", "deliver": "telegram"})
 
     assert calls[-1] == ("mark", "quoted-marker", True)
+
+
+@pytest.mark.parametrize("failure_types", [("agent", "auth"), ("auth", "agent")], ids=["agent-first", "runtime-first"])
+def test_incident_type_follows_the_source_of_the_failure(monkeypatch, failure_types):
+    from cron.incidents import list_incidents
+
+    # Identical evidence on the same job refreshes the same incident.
+    evidence = "HTTP 401 Unauthorized"
+    for expected_type in failure_types:
+        if expected_type == "agent":
+            _patch_pipeline(monkeypatch, final=f"[CRON_FAILURE]\n{evidence}")
+        else:
+            _patch_pipeline(monkeypatch, success=False, final="", error=evidence)
+
+        s.run_one_job({"id": "incident-source", "name": "daily report", "deliver": "local"})
+        (incident,) = list_incidents()
+        assert (incident["failure_type"], incident["error"]) == (expected_type, evidence)
 
 
 def test_run_one_job_exception_delivers_failure_alert(monkeypatch):
@@ -306,8 +334,12 @@ def test_run_one_job_exception_after_delivery_does_not_redeliver(monkeypatch):
     ok = s.run_one_job({"id": "j5", "name": "once", "deliver": "telegram"})
 
     assert ok is False
+    assert delivered == [], "bookkeeping failure must not send a second alert"
+    assert s.drain_delivery_queue(adapters={}, loop=None) == 1
     assert delivered == [("j5", "final response")]
-    assert mark_calls[0] == (("j5", True, None), {"delivery_error": None})
+    assert s.drain_delivery_queue(adapters={}, loop=None) == 0
+    assert mark_calls[0] == (("j5", True, None), {
+        "delivery_error": None, "execution_id": "exec-j5", "status": "delivery_queued"})
     assert mark_calls[1] == (
         ("j5", False, "bookkeeping boom"),
         {"delivery_error": None},
@@ -365,7 +397,7 @@ def test_run_one_job_keyboard_interrupt_skips_delivery_and_reraises(monkeypatch)
 
 def test_run_one_job_installs_secret_scope_under_multiplex(monkeypatch, tmp_path):
     """Regression: under profile isolation (multiplex active), run_one_job must
-    keep one profile secret scope active through execution and delivery so
+    keep one profile secret scope active through execution and delivery handoff so
     credential reads do not fail closed or fall through to another profile,
     then tear the scope down after the complete job lifecycle.
 
@@ -391,15 +423,16 @@ def test_run_one_job_installs_secret_scope_under_multiplex(monkeypatch, tmp_path
     def fake_deliver(*args, **kwargs):
         scope_during_delivery["scope"] = ss.current_secret_scope()
         scope_during_delivery["base_url"] = ss.get_secret("OPENROUTER_BASE_URL")
+        return {"status": "pending"}
 
     monkeypatch.setattr(s, "run_job", fake_run_job)
     monkeypatch.setattr(s, "save_job_output", lambda jid, out: f"/tmp/{jid}.txt")
-    monkeypatch.setattr(s, "_deliver_result", fake_deliver)
+    monkeypatch.setattr("cron.delivery_queue.enqueue", fake_deliver)
     monkeypatch.setattr(s, "mark_job_run", lambda *a, **k: None)
 
     ss.set_multiplex_active(True)
     try:
-        ok = s.run_one_job({"id": "j7", "name": "t"})
+        ok = s.run_one_job({"id": "j7", "name": "t", "deliver": "telegram"})
     finally:
         ss.set_multiplex_active(False)
 

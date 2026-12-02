@@ -15,7 +15,7 @@ import {
   DialogHeader,
   DialogTitle
 } from '@/components/ui/dialog'
-import { Field } from '@/components/ui/field'
+import { Field, FieldHint } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
@@ -27,6 +27,7 @@ import {
   getWebhooks,
   setWebhookEnabled,
   type WebhookRoute,
+  type WebhookSignature,
   type WebhooksResponse
 } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -37,6 +38,7 @@ import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { runGatewayRestart } from '@/store/system-actions'
 
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
+import { usePageFrameCopy } from '../overlays/page-frame-copy'
 import {
   Panel,
   PanelAddButton,
@@ -54,6 +56,7 @@ import {
 import { ListRow } from '../settings/primitives'
 
 const DELIVER_OPTIONS: readonly string[] = ['log', 'telegram', 'discord', 'slack', 'email', 'github_comment']
+const SIGNATURE_OPTIONS: readonly WebhookSignature[] = ['generic', 'github', 'gitlab', 'linear']
 
 interface CreatedWebhook {
   secret: string
@@ -95,6 +98,7 @@ export function WebhooksView({ onClose }: WebhooksViewProps) {
 function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebhooksViewProps) {
   const { t } = useI18n()
   const w = t.webhooks
+  const frame = usePageFrameCopy()
   const queryClient = useQueryClient()
   const queryKey = useMemo(() => ['webhooks', backendProfile] as const, [backendProfile])
   const ownerActive = useRef(true)
@@ -126,6 +130,7 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
   const [events, setEvents] = useState('')
   const [deliver, setDeliver] = useState('log')
   const [deliverOnly, setDeliverOnly] = useState(false)
+  const [signature, setSignature] = useState<WebhookSignature>('generic')
   const [prompt, setPrompt] = useState('')
   const [skills, setSkills] = useState('')
   const [creating, setCreating] = useState(false)
@@ -242,6 +247,7 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
     setEvents('')
     setDeliver('log')
     setDeliverOnly(false)
+    setSignature('generic')
     setPrompt('')
     setSkills('')
   }, [])
@@ -283,6 +289,7 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
           events: eventsList.length ? eventsList : undefined,
           name: name.trim(),
           prompt: prompt.trim() || undefined,
+          signature,
           skills: skillsList.length ? skillsList : undefined
         },
         backendProfile
@@ -305,7 +312,7 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
         setCreating(false)
       }
     }
-  }, [backendProfile, deliver, deliverOnly, description, events, name, prompt, reload, resetForm, skills, w])
+  }, [backendProfile, deliver, deliverOnly, description, events, name, prompt, reload, resetForm, signature, skills, w])
 
   const handleToggle = useCallback(
     async (subName: string, nextEnabled: boolean) => {
@@ -425,6 +432,13 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
 
   return (
     <Panel onClose={onClose}>
+      <PanelHeader
+        hideInClassic={loading || !subscriptions.length}
+        // The redesign names the page, not a count ("Subscriptions (0)"); the list shows what exists.
+        simplifiedTitle={frame.webhooksTitle}
+        subtitle={w.hint}
+        title={w.subscriptions(subscriptions.length)}
+      />
       {loading ? (
         <PageLoader label={w.loading} />
       ) : subscriptions.length === 0 ? (
@@ -450,7 +464,6 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
         </>
       ) : (
         <>
-          <PanelHeader subtitle={w.hint} title={w.subscriptions(subscriptions.length)} />
           {banners}
           <PanelBody>
             <PanelList
@@ -587,6 +600,22 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
                   </div>
                 </Field>
               </div>
+
+              <Field htmlFor="webhook-signature" label={w.fieldSignature}>
+                <Select onValueChange={value => setSignature(value as WebhookSignature)} value={signature}>
+                  <SelectTrigger className="h-9 rounded-md" id="webhook-signature">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {SIGNATURE_OPTIONS.map(opt => (
+                      <SelectItem key={opt} value={opt}>
+                        {w.signatureOptions[opt] ?? opt}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <FieldHint>{w.fieldSignatureHint}</FieldHint>
+              </Field>
 
               <DialogFooter>
                 <Button disabled={creating} size="sm" type="submit">

@@ -3,12 +3,25 @@ name: CodeQL
 # Weekly CodeQL scan of main (and on manual dispatch). Findings land in the
 # Security tab (Code scanning > CodeQL), one category per language.
 # Tests are excluded: everything under tests/ and tests-js/ (not shipped code).
+#
+# After a scheduled or dispatched scan, the `drift` job compares each category's alert
+# counts with the scan before it and flags large moves (scripts/ci/codeql_alert_drift.py).
+#
+# codeql-canaries.yml calls this file with `canaries: true`. That run also scans the
+# detection canaries in .github/codeql/canaries, checks each one, compares its counts with
+# main, and uploads nothing. How the pieces fit: .github/codeql/README.md.
 
 on:
   schedule:
     # Mondays, 07:45 UTC.
     - cron: '45 7 * * 1'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      canaries:
+        description: Scan and check the detection canaries, and upload nothing.
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -68,6 +81,11 @@ jobs:
           rustup target add "$RUST_TARGET"
           echo "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET=$RUST_TARGET" >> "$GITHUB_ENV"
 
+      # The Actions canary is a workflow, and CodeQL reads workflows only from .github/workflows.
+      - name: Put the Actions canary where CodeQL reads workflows
+        if: inputs.canaries && matrix.language == 'actions'
+        run: cp .github/codeql/canaries/actions/*.yml .github/workflows/
+
       - name: Init CodeQL
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
@@ -89,6 +107,9 @@ jobs:
               # Contributor email mappings, one file per address. Some addresses end in a
               # source-file extension (.rs, .sh); they are data, not code.
               - 'contributors/**'
+              # Detection canaries are flagged on purpose. A canary run swaps this entry for a
+              # path that matches nothing, so the canaries are scanned there and only there.
+              - '${{ inputs.canaries && '.github/codeql/no-canaries-ignored-in-this-run' || '.github/codeql/canaries/**' }}'
               # Committed build output; the source is scanned instead.
               - 'plugins/*/dashboard/dist/**'
             ${{ matrix.custom-queries }}
@@ -108,3 +129,75 @@ jobs:
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: '/language:${{ matrix.language }}${{ matrix.category-suffix }}'
+          # A canary run reports canaries as alerts by design, so it must never upload.
+          upload: ${{ inputs.canaries && 'never' || 'always' }}
+          output: ${{ runner.temp }}/codeql-sarif
+
+      - name: Check the canaries
+        if: inputs.canaries
+        env:
+          LANGUAGE: ${{ matrix.language }}
+          VARIANT: ${{ matrix.category-suffix }}
+        run: python3 scripts/ci/check_codeql_canaries.py --language "$LANGUAGE" --variant="$VARIANT" "$RUNNER_TEMP/codeql-sarif"
+
+      # Advisory. A change to the CodeQL setup is meant to move counts; the summary shows
+      # by how much, so an exclusion that hides more than intended is seen in review.
+      - name: Compare alert counts with the default branch
+        if: ${{ !cancelled() && inputs.canaries }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CATEGORY: '/language:${{ matrix.language }}${{ matrix.category-suffix }}'
+          BASELINE: refs/heads/${{ github.event.repository.default_branch }}
+        run: >-
+          python3 scripts/ci/codeql_alert_drift.py --sarif "$RUNNER_TEMP/codeql-sarif"
+          --category "$CATEGORY" --baseline-ref "$BASELINE"
+
+  # Scheduled and dispatched scans only: compares what was just uploaded with the scan before.
+  drift:
+    name: Alert-count drift
+    needs: analyze
+    if: ${{ !cancelled() && !inputs.canaries }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare each category with its previous scan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/codeql_alert_drift.py --ref "$GITHUB_REF" --fail-on-drift
+
+  # A scheduled run has no pull request to turn red, so a failure opens (or adds to) one issue.
+  notify:
+    name: Report a failed scheduled run
+    needs: [analyze, drift]
+    if: ${{ failure() && github.event_name == 'schedule' }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Open or update the maintenance issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # org/team-slug to mention, set as a repository variable. Empty: no mention.
+          CODEQL_NOTIFY_TEAM: ${{ vars.CODEQL_NOTIFY_TEAM }}
+          REASON: >-
+            ${{ inputs.canaries && 'The weekly CodeQL canary run failed' ||
+            (needs.analyze.result == 'failure' && 'The weekly CodeQL scan failed' ||
+            'The weekly CodeQL scan reported alert-count drift') }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 scripts/ci/codeql_maintenance_issue.py --reason "$REASON" --run-url "$RUN_URL"

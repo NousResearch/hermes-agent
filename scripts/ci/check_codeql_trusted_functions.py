@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Fail when a function the CodeQL setup trusts has changed since it was last reviewed.
+
+The local CodeQL queries and model pack stop reporting data that has passed through a few
+named functions: validators such as ``get_profile_dir`` and masking helpers such as
+``mask_secret``. CodeQL trusts them by name. If one is renamed, the scan gets noisy and
+someone notices. If one is weakened (a validator that stops validating), the scan stays quiet
+and nobody does. This check closes that gap: ``.github/codeql/trusted-functions.json`` records
+a hash of each trusted function, and a change to one fails here until the hash is updated.
+The pin file is under ``.github/``, so updating it needs a code-owner review, which is the
+point: someone confirms the function still does what the queries assume.
+
+    python scripts/ci/check_codeql_trusted_functions.py            # check
+    python scripts/ci/check_codeql_trusted_functions.py --update   # re-pin after review
+
+The hash covers the code only. Comments, blank lines and the docstring can change freely.
+
+Exit codes: 0 = all pinned code unchanged, 1 = something changed or is missing, 2 = bad pin file.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import hashlib
+import io
+import json
+import sys
+import tokenize
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+PIN_FILE = ".github/codeql/trusted-functions.json"
+
+
+def _find(tree: ast.Module, name: str) -> ast.stmt | None:
+    """The module-level function, class or assignment called ``name``."""
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == name:
+            return node
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == name for target in node.targets
+        ):
+            return node
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == name:
+            return node
+    return None
+
+
+def code_hash(source: str, name: str) -> str | None:
+    """sha256 of ``name``'s code in ``source``: no docstring, comments or blank lines.
+
+    Works on source lines, not on an AST dump, so the hash is the same on every Python version.
+    """
+    node = _find(ast.parse(source), name)
+    if node is None:
+        return None
+    first = min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])
+    skip: set[int] = set()
+    body = getattr(node, "body", None)
+    if isinstance(body, list) and body and isinstance(body[0], ast.Expr) \
+            and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
+        skip.update(range(body[0].lineno, (body[0].end_lineno or body[0].lineno) + 1))
+    comment_at = {
+        token.start[0]: token.start[1]
+        for token in tokenize.generate_tokens(io.StringIO(source).readline)
+        if token.type == tokenize.COMMENT
+    }
+    kept = []
+    for number, line in enumerate(source.splitlines()[first - 1:node.end_lineno], start=first):
+        if number in comment_at:
+            line = line[:comment_at[number]]
+        if number in skip or not line.strip():
+            continue
+        kept.append(line.rstrip())
+    return hashlib.sha256("\n".join(kept).encode("utf-8")).hexdigest()
+
+
+def check(root: Path, entries: list[dict]) -> list[str]:
+    problems: list[str] = []
+    for entry in entries:
+        label = f"{entry['file']}::{entry['name']}"
+        path = root / entry["file"]
+        if not path.is_file():
+            problems.append(f"{label}: file not found")
+            continue
+        actual = code_hash(path.read_text(encoding="utf-8"), entry["name"])
+        if actual is None:
+            problems.append(f"{label}: not found (renamed or removed?)")
+        elif actual != entry.get("sha256"):
+            problems.append(f"{label}: code changed")
+        entry["_actual"] = actual
+    return problems
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    parser.add_argument("--update", action="store_true", help="record the current hashes")
+    parser.add_argument("--root", type=Path, default=REPO, help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+
+    pin_path = args.root / PIN_FILE
+    try:
+        pins = json.loads(pin_path.read_text(encoding="utf-8"))
+        entries = pins["trusted"]
+        for entry in entries:
+            if not all(isinstance(entry.get(key), str) for key in ("file", "name", "trusted_for")):
+                raise ValueError(f"entry needs file, name and trusted_for: {entry!r}")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"::error::{PIN_FILE}: unreadable or malformed ({exc!r})")
+        return 2
+    if not entries:
+        print(f"::error::{PIN_FILE}: lists no trusted functions")
+        return 2
+
+    problems = check(args.root, entries)
+    if args.update:
+        missing = [p for p in problems if "not found" in p]
+        if missing:
+            for problem in missing:
+                print(f"::error::CodeQL trusted function {problem}")
+            return 1
+        for entry in entries:
+            entry["sha256"] = entry.pop("_actual")
+        pin_path.write_text(json.dumps(pins, indent=2) + "\n", encoding="utf-8")
+        print(f"Updated {PIN_FILE}: {len(entries)} entries, {len(problems)} changed.")
+        return 0
+
+    for problem in problems:
+        print(f"::error::CodeQL trusted function {problem}")
+    if problems:
+        print(
+            "\nThe CodeQL queries treat data that has passed through these functions as safe.\n"
+            "Each entry's `trusted_for` in the pin file says what the queries assume.\n"
+            "  1. Confirm the function still guarantees that. If it no longer does, change the\n"
+            "     query or model under .github/codeql/ that trusts it, in this PR.\n"
+            "  2. Run: python scripts/ci/check_codeql_trusted_functions.py --update\n"
+            f"  3. Commit {PIN_FILE}. A code owner reviews it."
+        )
+        return 1
+    print(f"CodeQL trusted functions: {len(entries)} pinned, all unchanged.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

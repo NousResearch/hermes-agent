@@ -33,12 +33,19 @@ const resolvePython = () => {
 // execFile's error text is `Command failed: …` followed by the child's stderr, hence the line match.
 export const isTerminalBootstrapFailure = (message: string) => /^gateway unavailable: /m.test(message)
 
+// gateway_bootstrap.py answers within its start deadline (60 s, hermes_cli/gateway_runtime.py
+// DEFAULT_ENSURE_TIMEOUT), cold boot included. The helper is killed only after that plus interpreter
+// start, dependency activation and the ticket mint, so a slow start ends in its verdict, not a kill.
+const BOOTSTRAP_ENSURE_DEADLINE_MS = 60_000
+const BOOTSTRAP_HELPER_GRACE_MS = 15_000
+
 export const bootstrapLocalGateway = async (start: boolean, recover = false): Promise<GatewayConnection> => {
   const root = process.env.HERMES_PYTHON_SRC_ROOT ?? resolve(import.meta.dirname, '../../')
 
   const { stdout } = await promisify(execFile)(resolvePython(),
     [pythonHelperPath('gateway_bootstrap.py', root), ...(start ? ['--start'] : recover ? ['--recover'] : [])],
-    { cwd: root, env: { ...process.env, PYTHONPATH: root, HERMES_PYTHON_SRC_ROOT: root }, timeout: 40_000, maxBuffer: 1024 * 1024 })
+    { cwd: root, env: { ...process.env, PYTHONPATH: root, HERMES_PYTHON_SRC_ROOT: root },
+      timeout: BOOTSTRAP_ENSURE_DEADLINE_MS + BOOTSTRAP_HELPER_GRACE_MS, maxBuffer: 1024 * 1024 })
 
   return JSON.parse(stdout) as GatewayConnection
 }

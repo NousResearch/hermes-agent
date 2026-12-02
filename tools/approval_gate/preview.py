@@ -135,7 +135,7 @@ def write_file_preview(args: dict, task_id: str) -> str:
 
 
 def _plan_key(path, old_string, new_string, replace_all) -> tuple[str, str]:
-    from tools.approval_context import _approval_tool_call_id
+    from approval.context import _approval_tool_call_id
     fields = json.dumps([path, old_string, new_string, bool(replace_all)], ensure_ascii=False, default=str)
     return _approval_tool_call_id.get(), hashlib.sha256(fields.encode("utf-8")).hexdigest()
 

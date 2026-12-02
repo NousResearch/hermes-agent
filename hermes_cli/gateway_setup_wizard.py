@@ -43,7 +43,7 @@ _PLATFORMS = [
              "password": False, "is_allowlist": True,
              "help": "Your user ID from step 4 above (26 characters, not your @username)."},
             {"name": "MATTERMOST_HOME_CHANNEL",
-             "prompt": "Home channel ID (for cron/notification delivery, or empty to set later with /set-home)",
+             "prompt": "Home channel ID (for cron/notification delivery, or empty to set later with /sethome)",
              "password": False, "help": "Channel ID where Hermes delivers cron results and notifications."},
             {"name": "MATTERMOST_REPLY_MODE",
              "prompt": "Reply mode — 'off' for flat messages, 'thread' for threaded replies (default: off)",
@@ -343,7 +343,7 @@ def _builtin_setup_fn(key: str):
     """Resolve a built-in platform's setup function; late-bound to dodge the hermes_cli.setup cycle."""
     from hermes_cli import setup as _s
     return {
-        # telegram/discord/slack/whatsapp/dingtalk/feishu/wecom setup_fns come from their plugins.
+        # telegram/discord/slack/whatsapp/feishu setup_fns come from their plugins.
         "webhooks": _gw().setup_platforms._setup_webhooks,
     }.get(key)
 

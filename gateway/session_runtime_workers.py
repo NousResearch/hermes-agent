@@ -1,7 +1,11 @@
 """Physical worker liveness and cooperative Stop across every served authority."""
 import asyncio
+from contextlib import suppress
+import logging
 
 from gateway.session_authorities import all_authorities
+
+logger = logging.getLogger(__name__)
 
 
 def executing_sessions(authority):
@@ -74,15 +78,31 @@ def side_agents(authority):
             if not _abandoned(holder)]
 
 
+def interrupt_for_stop(authority, agent, message, tool_reason=None):
+    """Hard-interrupt one agent for a profile/runtime stop. Its raise must not abort the stop of every
+    other turn: it is logged once per agent until the stop join ends (the join re-polls until its
+    deadline). Returns False when it raised."""
+    from agent.interrupt_compat import request_hard_interrupt
+    try:
+        return request_hard_interrupt(agent, message, tool_reason=tool_reason)
+    except Exception:
+        failed = getattr(authority, '_stop_interrupt_failures', None)
+        if failed is None:
+            failed = authority._stop_interrupt_failures = {}
+        if id(agent) not in failed:
+            failed[id(agent)] = agent  # held until the join ends, so no other agent takes this id meanwhile
+            logger.warning('Stop interrupt of %s raised; the stop continues', type(agent).__name__, exc_info=True)
+        return False
+
+
 def interrupt_side_agents(runner, reason):
     """Hard-interrupt every counted side agent's holder across served authorities (the stop
     drain waits for them, so its timed-out interrupt must reach them). Returns how many."""
-    from agent.interrupt_compat import request_hard_interrupt
     count = 0
     for authority in all_authorities(runner):
         for _, holder in side_agents(authority):
             if holder and holder[0] is not None:
-                count += bool(request_hard_interrupt(holder[0], reason))
+                count += bool(interrupt_for_stop(authority, holder[0], reason))
     return count
 
 
@@ -190,24 +210,51 @@ def physical_workers(authority):
             yield worker, holder
 
 
+def track_owner_thread(authority, thread):
+    """*thread* (not yet started) does this profile's store work outside any turn: retirement waits
+    for it (``join_authority_work``) before the store and the reservation are released."""
+    threads = getattr(authority, '_owner_threads', None)
+    if threads is None:
+        threads = authority._owner_threads = []
+    threads[:] = [*owner_threads(authority), thread]
+
+
+def untrack_owner_thread(authority, thread):
+    """Drop *thread* from the owner threads (one that never started)."""
+    threads = getattr(authority, '_owner_threads', [])
+    if thread in threads:
+        threads.remove(thread)
+
+
+def owner_threads(authority):
+    """The tracked owner threads that have not finished (one not yet started counts as running)."""
+    return [thread for thread in getattr(authority, '_owner_threads', ())
+            if thread.is_alive() or thread.ident is None]
+
+
 def stop_authority_work(authority):
     from gateway.run_runtime import stop_authority_turns
-    from agent.interrupt_compat import request_hard_interrupt
     stop_authority_turns(authority, in_process=True)
     for _, holder in [*physical_workers(authority), *side_agents(authority)]:
         if holder and holder[0] is not None:
-            request_hard_interrupt(holder[0], 'Profile runtime is stopping')
+            interrupt_for_stop(authority, holder[0], 'Profile runtime is stopping')
     for cancel in getattr(authority, '_cron_cancellations', {}).values():
         cancel.set()
 
 
 async def join_authority_work(authority, timeout):
     deadline = asyncio.get_running_loop().time() + timeout
-    while True:
-        stop_authority_work(authority)
-        if (not list(physical_workers(authority)) and not list(executing_sessions(authority))
-                and not mutation_tasks(authority) and not side_agents(authority)):
-            return
-        if asyncio.get_running_loop().time() >= deadline:
-            raise TimeoutError('Profile workers did not stop; ownership retained')
-        await asyncio.sleep(.05)
+    try:
+        while True:
+            stop_authority_work(authority)
+            if (not list(physical_workers(authority)) and not list(executing_sessions(authority))
+                    and not mutation_tasks(authority) and not side_agents(authority)
+                    and not owner_threads(authority)):
+                return
+            if asyncio.get_running_loop().time() >= deadline:
+                raise TimeoutError('Profile workers did not stop; ownership retained')
+            await asyncio.sleep(.05)
+    finally:
+        # A retained (timed-out) authority must not keep the agents interrupt_for_stop logged alive.
+        with suppress(AttributeError):
+            del authority._stop_interrupt_failures

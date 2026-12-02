@@ -80,6 +80,13 @@ class TelegramHeldInboundMixin:
         if getattr(event, _ARRIVAL_ATTR, None) is None:
             setattr(event, _ARRIVAL_ATTR, next(_ARRIVALS))
 
+    def holds_unadmitted_input(self) -> bool:
+        """Telegram's own buffers a process stop would lose (``gateway.run_watchers_idle.any_buffered_input``):
+        albums and photo bursts before their flush, a flush committed but not dispatched, held updates."""
+        return bool(self._media_group_events or self._media_group_tasks or self._pending_photo_batches
+                    or self._pending_photo_batch_tasks or getattr(self, "_committed_flush_tasks", None)
+                    or self._held_inbound_events)
+
     def _salvage_buffered_inbound(self) -> None:
         """Hold every buffered batch (text, photo burst, album) at teardown, before the maps are cleared."""
         for events, where in (

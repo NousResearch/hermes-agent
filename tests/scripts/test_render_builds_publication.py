@@ -50,11 +50,13 @@ def test_tag_publication_pending_rerun_stale_and_dry_run(monkeypatch, r2_server,
     version = release_version(tag)
     prefix = f'releases/tag/{tag}/'
     visible = [f'HermesBundled-{version}-mac-arm64.dmg', f'HermesBundled-{version}-win-x64.msix',
-               f'HermesBundled-{version}-win-arm64.msix', f'HermesLight-{version}-win-x64.msix']
+               f'HermesBundled-{version}-win-arm64.msix', f'HermesBundled-{version}-linux-x86_64.AppImage',
+               f'HermesBundled-{version}-linux-arm64.AppImage', f'HermesLight-{version}-win-x64.msix']
     hidden = [f'HermesBundled-{version}-mac-arm64.zip', f'HermesBundled-{version}-win.msixbundle',
               f'HermesBundled-{version}-win-x64.msix.blockmap', 'latest.yml',
-              'HermesBundled-9.9.9-win-x64.msix', f'HermesBundled-{version}-linux-x64.AppImage',
-              f'HermesBundled-{version}-linux-arm64.AppImage', 'canary-linux-arm64.yml']
+              'HermesBundled-9.9.9-win-x64.msix', f'HermesBundled-{version}-mac-x86_64.dmg',
+              f'HermesBundled-{version}-linux-x64.dmg', 'canary-linux.yml', 'canary-linux-arm64.yml',
+              'stable-linux.yml']
     for name in visible + hidden:
         r2_server.store[prefix + name] = (name.encode(), '"e"')
     r2_server.store['releases/tag/v9.9.9/HermesBundled-9.9.9-win-x64.msix'] = (b'neighbor', '"e"')
@@ -81,7 +83,11 @@ def test_tag_publication_pending_rerun_stale_and_dry_run(monkeypatch, r2_server,
     assert set(re.findall(r'href="(http[^"]+)"', page)) == expected | {release_url}
     assert recorded_build(page) == tag and 'Bundle environment' not in page
     assert all(name not in page and name not in body for name in hidden)
-    assert 'Linux' not in body.split('Native install/chat smoke')[0]
+    downloads_block = body.split('Native install/chat smoke')[0]
+    assert '| Linux (AppImage) | x86 (64-bit) | [AppImage](' in downloads_block
+    assert '| Linux (AppImage) | ARM (arm64 / aarch64) | [AppImage](' in downloads_block
+    assert '<td>Linux (AppImage)</td><td>x86 (64-bit)</td>' in page
+    assert '<td>Linux (AppImage)</td><td>ARM (arm64 / aarch64)</td>' in page
     for url in expected:
         with urlopen(url, timeout=5) as response:
             assert response.read() == unquote(url.rsplit('/', 1)[1]).encode()
@@ -148,20 +154,23 @@ def test_failed_linux_builds_still_advance_the_channel_page(monkeypatch, r2_serv
     r2_server.store['releases/canary/index.html'] = (b'previous good page', '"e"')
     monkeypatch.setenv('RELEASE_NEEDS', json.dumps({
         'build-win32-x64': {'result': 'success'}, 'termux-deb': {'result': 'success'},
-        'build-linux-x64': {'result': 'failure'}, 'build-linux-arm64': {'result': 'skipped'}}))
+        'build-linux-x64': {'result': 'failure'}, 'build-linux-arm64': {'result': 'skipped'},
+        'smoke-linux-x64': {'result': 'failure'}, 'smoke-linux-arm64': {'result': 'skipped'}}))
     monkeypatch.setattr(sys, 'argv', ['renderer', '--tag', tag, '--r2-base-url', base])
     assert rbt.main() == 0
     page = r2_server.store['releases/canary/index.html'][0].decode()
     for output in (page, release_body['body']):
-        assert 'Build incomplete' not in output and 'build-linux' not in output
+        assert 'Build incomplete' not in output and 'build-linux' not in output and 'smoke-linux' not in output
         assert rbt.r2.public_url_for(base, key) in output
 
     monkeypatch.setenv('RELEASE_NEEDS', json.dumps({
-        'termux-deb': {'result': 'failure'}, 'build-linux-x64': {'result': 'failure'}}))
+        'termux-deb': {'result': 'failure'}, 'build-linux-x64': {'result': 'failure'},
+        'smoke-linux-arm64': {'result': 'failure'}}))
     r2_server.store['releases/canary/index.html'] = (b'previous good page', '"e"')
     assert rbt.main() == 0
     assert r2_server.store['releases/canary/index.html'][0] == b'previous good page'
-    assert 'termux-deb (failure)' in release_body['body'] and 'build-linux' not in release_body['body']
+    assert 'termux-deb (failure)' in release_body['body']
+    assert 'build-linux' not in release_body['body'] and 'smoke-linux' not in release_body['body']
 
 
 def test_attempt_page_warns_and_canary_page_does_not():
@@ -182,6 +191,13 @@ def test_exact_version_and_flat_name_boundaries(version, name):
     names = [name, 'HermesBundled-1.2.3+canary.20260817T000000Z-win-x64.msix', 'HermesBundled-1.2.4-win-x64.msix', name + '.blockmap']
     assert rbt.filter_names_for_version(names, version) == [name]
     assert rbt.parse_assets([name])['HermesBundled'][('win', 'x64')] == (name, 'msix')
+
+
+def test_linux_rows_list_only_the_appimage_names_the_build_produces():
+    produced = 'HermesBundled-1.2.3-linux-x86_64.AppImage'
+    unproduced = 'HermesBundled-1.2.3-linux-x64.AppImage'
+    assert rbt.parse_assets([produced, unproduced])['HermesBundled'][('linux', 'x64')] == (produced, 'AppImage')
+    assert rbt.filter_names_for_version([produced, unproduced], '1.2.3') == [produced]
 
 
 def test_attempt_archive_objects_are_listed_by_their_plain_version(monkeypatch):

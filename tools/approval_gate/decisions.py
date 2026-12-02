@@ -99,7 +99,7 @@ def mint(decision_id: str, tool: str, digest: str, approved_by: str) -> None:
 
 
 def _pending_key(tool_call_id: str, tool: str, digest: str) -> tuple[str, str, str, str, str]:
-    from tools.approval_context import get_current_session_key
+    from approval.context import get_current_session_key
     return str(get_hermes_home()), get_current_session_key(), tool_call_id, tool, digest
 
 
@@ -204,7 +204,7 @@ def run_once(tool: str, args: dict, decision_id: str, apply: Callable[[], Any],
 def apply_approved(entry, args: dict, kwargs: dict, normalize: Callable[[Any], str | dict]) -> str | dict:
     """Dispatch for a tool that declared ``apply``: only from a decision the gate approved for
     these exact args, and at most once per decision."""
-    from tools.approval_context import _approval_tool_call_id
+    from approval.context import _approval_tool_call_id
     from tools.registry import _kwargs_accepted_by, tool_error
     decision_id = _take_queued(_approval_tool_call_id.get(), entry.name, args_digest(args))
     if decision_id is None:

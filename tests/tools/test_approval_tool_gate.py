@@ -11,8 +11,8 @@ import pytest
 
 import hermes_cli.config as hc
 from model_tools import handle_function_call
-from tools import approval
-from tools.approval_context import (
+from approval import gate as approval
+from approval.context import (
     reset_current_session_key, reset_hermes_interactive_context, set_current_session_key,
     set_hermes_interactive_context,
 )
@@ -151,7 +151,7 @@ _UNREAD = "\n".join(['v=$(grep -o "[^\\"]*" f)'] * 500)  # benign, but the hardl
 
 
 def test_unread_command_stays_human_only_under_a_bypass(gate_env, monkeypatch):
-    from tools import approval_context
+    from approval import context as approval_context
 
     assert approval.hardline_scan_incomplete(_UNREAD)
     monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "off")
@@ -286,7 +286,7 @@ def test_delegated_child_tool_calls_are_gated(gate_env):
 def test_background_delegation_runs_synchronously_while_every_call_is_asked(gate_env, monkeypatch):
     """A background child would outlive the turn that hosts its prompts; under scope: all it runs
     inside the turn instead, so its approval requests reach the user."""
-    from tools import delegate_tool_dispatch as dispatch
+    from agent.subagents import batch as dispatch
 
     ran = []
     monkeypatch.setattr(dispatch, "_execute_and_aggregate", lambda batch: ran.append(batch) or {"results": []})
@@ -306,7 +306,7 @@ def test_default_scope_keeps_background_delegation(gate_env):
 def test_unreachable_human_is_a_definitive_denial_not_a_pending_prompt(gate_env, monkeypatch):
     """A background subagent outlives the parent's turn: the gateway approval callback is gone.
     The call must be refused at once with a do-not-retry reason, and nothing parked."""
-    from tools.approval_context import get_current_session_key
+    from approval.context import get_current_session_key
 
     token = set_hermes_interactive_context(False)
     monkeypatch.setenv("HERMES_EXEC_ASK", "1")
@@ -345,7 +345,7 @@ def test_backend_path_link_does_not_ride_a_workspace_grant(gate_env, monkeypatch
     that points outside must not ride the workspace grant."""
     from pathlib import Path, PurePosixPath
 
-    from tools import file_tools_paths
+    from terminal_backends import workspace_paths as file_tools_paths
 
     workspace, outside = gate_env["workspace"], gate_env["outside"]
     (workspace / "link.txt").symlink_to(outside / "secret.txt")

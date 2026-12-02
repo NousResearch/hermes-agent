@@ -5,6 +5,7 @@ gateway.platforms.*.
 """
 
 import re
+import time
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -155,6 +156,13 @@ class MessageEvent:
     # The producer of this turn's input when Hermes produced it itself (``TURN_ORIGINS``), set by that
     # producer (``set_turn_origin``) and carried by its committed admission; never ingress metadata.
     _turn_origin: Optional[str] = field(default=None, init=False, repr=False, compare=False)
+    # When this process received the event (``timestamp`` may be the platform's clock). ``/mute``
+    # judges a message by when it arrived, not when a text batch flushed it (``gateway.chat_mute``).
+    # Init fields (keyword-only) so a ``dataclasses.replace`` copy (plugin rewrite, envelope) keeps it.
+    _received_at: float = field(default_factory=time.time, kw_only=True, repr=False, compare=False)
+    # A turn the gateway already accepted (queued, or produced by a slash command): ``/mute`` never
+    # re-judges it on replay, so a ``/queue`` sent while muted still runs.
+    _mute_exempt: bool = field(default=False, kw_only=True, repr=False, compare=False)
 
     def set_turn_origin(self, origin: Any) -> None:
         """Name the Hermes producer of this event's input; any value outside ``TURN_ORIGINS`` is none."""
@@ -192,6 +200,55 @@ class MessageEvent:
         """One turn now answers *other* too: an addressed message wins, then an unknown one."""
         if self.reply_expected is not True and other.reply_expected is not False:
             self.reply_expected = other.reply_expected
+
+    def _burst_sender(self) -> Optional[tuple[str, ...]]:
+        source = self.source  # duck-typed sources (relay, tests) may omit fields: getattr throughout
+        if source is None:
+            return None
+        platform = getattr(source, "platform", None)
+        platform = str(getattr(platform, "value", platform) or "").lower()
+        sender = getattr(source, "user_id_alt", None) or getattr(source, "user_id", None)
+        if sender:
+            return (platform, str(sender))
+        if getattr(source, "chat_type", None) in {"dm", "private"} and getattr(source, "chat_id", None):
+            return (platform, "dm", str(source.chat_id))
+        return None
+
+    def same_burst_sender(self, other: "MessageEvent") -> bool:
+        """True when both events came from one known sender, so a busy burst may join them."""
+        mine = self._burst_sender()
+        return mine is not None and mine == other._burst_sender()
+
+    def _replies_to_message(self) -> bool:
+        # The quote is what reaches the model; an id alone (a Matrix thread's falling-back
+        # in_reply_to, a Telegram quote nothing could recover) carries no reply context.
+        return bool(self.reply_to_text)
+
+    def reply_context(self) -> tuple:
+        return (self.reply_to_message_id, self.reply_to_text, self.reply_to_author_id,
+                self.reply_to_author_name, bool(self.reply_to_is_own_message))
+
+    def reply_context_conflicts(self, other: "MessageEvent") -> bool:
+        """True when both events reply to a message and their reply contexts differ. A merged
+        event has room for only one reply context."""
+        return (self._replies_to_message() and other._replies_to_message()
+                and self.reply_context() != other.reply_context())
+
+    def absorb_reply_context(self, other: "MessageEvent") -> None:
+        """One turn now answers *other* too: take its reply context if this event has none."""
+        if self._replies_to_message() or not other._replies_to_message():
+            return
+        (self.reply_to_message_id, self.reply_to_text, self.reply_to_author_id,
+         self.reply_to_author_name, self.reply_to_is_own_message) = other.reply_context()
+
+    def absorb_debounced_text(self, other: "MessageEvent") -> None:
+        """This held (debounced) turn now carries *other*'s text as well."""
+        if other.text:
+            self.text = f"{self.text}\n{other.text}" if self.text else other.text
+        self.absorb_reply_expected(other)
+        self.absorb_reply_context(other)  # reply_to_* stays the quote; answers anchor on message_id
+        if (latest_message_id := getattr(other, "message_id", None)) is not None:
+            self.message_id = str(latest_message_id)
 
     def absorb_turn_input(self, other: "MessageEvent") -> None:
         """One turn now carries *other*'s input too. A turn merged from two senders has no single

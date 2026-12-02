@@ -149,18 +149,34 @@ def read(repository: str, claim_tag: str, commit: str, run) -> list[dict]:
     return waivers
 
 
-def apply(needs: dict, waivers: list[dict], run_id: int) -> tuple[dict, list[str]]:
-    """``needs`` with each waived red test caller of this run read as passed, and a line per waiver."""
-    excused, notes = dict(needs), []
+def apply(needs: dict, waivers: list[dict], run_id: int,
+          failed_jobs: frozenset[str] | set[str]) -> tuple[dict, list[str]]:
+    """``needs`` with each waived red test caller of this run read as passed, and a line per waiver.
+
+    ``failed_jobs`` are the run's failed job names now (latest attempt). A caller's red is
+    excused only while every failed job under it is one a waiver names: the rerun of failed
+    jobs can turn a sibling leg red, and a red nobody read is never waived.
+    """
+    waived: dict[str, set[str]] = {}
+    lines: dict[str, list[str]] = {}
     for waiver in waivers:
         if waiver["runId"] != run_id:
             continue
         for caller, names in waiver["jobs"].items():
-            row = needs.get(caller)
-            if caller in WAIVABLE and isinstance(row, dict) and row.get("result") in FAILED:
-                excused[caller] = {**row, "result": "success"}
-                notes.append(f"{caller}: {row['result']} waived ({'; '.join(names)}): "
-                             f"{waiver['reason']}, waived by {waiver['waivedBy']}")
+            waived.setdefault(caller, set()).update(names)
+            lines.setdefault(caller, []).append(
+                f"({'; '.join(names)}): {waiver['reason']}, waived by {waiver['waivedBy']}")
+    excused, notes = dict(needs), []
+    for caller, names in waived.items():
+        row = needs.get(caller)
+        if caller not in WAIVABLE or not isinstance(row, dict) or row.get("result") not in FAILED:
+            continue
+        unread = sorted(job for job in failed_jobs if caller_of(job) == caller and job not in names)
+        if unread:
+            notes.append(f"{caller}: NOT waived, a red no waiver names: {'; '.join(unread)}")
+            continue
+        excused[caller] = {**row, "result": "success"}
+        notes.extend(f"{caller}: {row['result']} waived {line}" for line in lines[caller])
     return excused, notes
 
 

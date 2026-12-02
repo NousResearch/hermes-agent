@@ -536,6 +536,10 @@ jobs:
             transitions-win32, windows-packaged, macos-packaged-arm64,
             bootstrap-version]
     runs-on: blacksmith-4vcpu-ubuntu-2404
+    # actions: read lists the run's jobs when a waiver is recorded (scripts/releases/waiver.py).
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:

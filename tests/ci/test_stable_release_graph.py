@@ -351,11 +351,18 @@ def test_lane_inputs_reach_the_workflows_they_configure():
     for name in ("acceptance", "publication", "complete"):
         gate_step = next(step for step in jobs[name]["steps"]
                          if "scripts.releases.stable gate" in step.get("run", ""))
-        # The lane inputs reach every gate; acceptance and complete also name the claim so a
-        # stable gate can read its waivers (scripts/releases/waiver.py).
-        assert gate_step["env"].items() >= {"RELEASE_NEEDS": "${{ toJSON(needs) }}",
-                                            "LANES": "${{ needs.admit.outputs.lanes }}",
-                                            "POLICY": "${{ needs.admit.outputs.policy }}"}.items(), name
+        lanes = {"RELEASE_NEEDS": "${{ toJSON(needs) }}",
+                 "LANES": "${{ needs.admit.outputs.lanes }}",
+                 "POLICY": "${{ needs.admit.outputs.policy }}"}
+        # acceptance and complete also name the claim so a stable gate can read its waivers
+        # (scripts/releases/waiver.py); publication reads none.
+        waivers = {"GH_TOKEN": "${{ github.token }}",
+                   "RELEASE_CLAIM_TAG": "${{ needs.admit.outputs.claim-tag }}",
+                   "RELEASE_COMMIT": "${{ needs.admit.outputs.commit }}"}
+        expected = lanes if name == "publication" else {**lanes, **waivers}
+        assert gate_step["env"] == expected, name
+        if name != "publication":  # the gate lists the run's jobs when a waiver is recorded
+            assert jobs[name]["permissions"].get("actions") == "read", name
         gated = gate_step["run"].split(" gate ", 1)[1].split()
         assert set(gated) <= set(direct_needs(jobs, name)), name
 

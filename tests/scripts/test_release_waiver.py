@@ -27,10 +27,12 @@ def _waiver(**overrides) -> dict:
             **overrides}
 
 
-def _github(waivers: list[dict], *, commit: str = COMMIT):
-    """``gh api`` answering the git refs API for the claim's waiver tags."""
+def _github(waivers: list[dict], *, commit: str = COMMIT, failed: tuple[str, ...] = (LEG,)):
+    """``gh api`` answering the git refs API for the claim's waiver tags, and the run's jobs."""
     def run(argv):
         assert argv[:2] == ["gh", "api"], argv
+        if argv[2] == "--paginate" and f"/actions/runs/{RUN_ID}/jobs" in argv[3]:
+            return "".join(json.dumps([name, "failure"]) + "\n" for name in failed)
         if "/git/matching-refs/tags/waived-rc.1-v0.22.1-" in argv[2]:
             return json.dumps([{"ref": f"refs/tags/waived-rc.1-v0.22.1-{n}",
                                 "object": {"type": "tag", "sha": f"{n}" * 40}} for n in range(1, len(waivers) + 1)])
@@ -40,7 +42,8 @@ def _github(waivers: list[dict], *, commit: str = COMMIT):
     return run
 
 
-def _gate(tmp_path, results: dict, waivers: list[dict] | None, *, commit: str = COMMIT):
+def _gate(tmp_path, results: dict, waivers: list[dict] | None, *, commit: str = COMMIT,
+          failed: tuple[str, ...] = (LEG,)):
     """The gate over REQUIRED; ``waivers`` None means the workflow names no claim."""
     needs = {name: {"result": results.get(name, "success")} for name in REQUIRED}
     env = {"RELEASE_NEEDS": json.dumps(needs), "LANES": json.dumps(lane_set.flags(lane_set.DEFAULT)),
@@ -51,7 +54,7 @@ def _gate(tmp_path, results: dict, waivers: list[dict] | None, *, commit: str = 
     def no_lookup(argv):
         raise AssertionError(f"the gate looked up waivers it had no reason to read: {argv}")
 
-    stable.gate(REQUIRED, env, run=no_lookup if waivers is None else _github(waivers, commit=commit))
+    stable.gate(REQUIRED, env, run=no_lookup if waivers is None else _github(waivers, commit=commit, failed=failed))
 
 
 def test_a_waiver_for_a_failed_test_job_makes_the_gate_pass_and_nothing_else(tmp_path):
@@ -70,6 +73,11 @@ def test_a_waiver_for_a_failed_test_job_makes_the_gate_pass_and_nothing_else(tmp
         _gate(tmp_path, {"install-e2e": "failure", "ci": "failure"}, [_waiver()])
     with pytest.raises(ValueError, match="candidates-win32-x64=failure"):
         _gate(tmp_path, {"install-e2e": "failure", "candidates-win32-x64": "failure"}, [_waiver()])
+    # The rerun of failed jobs turned a sibling leg of the waived caller red: nobody read it.
+    sibling = "Install and update E2E / linux: installer-script -> hermes-update (v0.22.0) / e2e"
+    with pytest.raises(ValueError, match="install-e2e=failure"):
+        _gate(tmp_path, {"install-e2e": "failure"}, [_waiver()], failed=(LEG, sibling))
+    assert f"NOT waived, a red no waiver names: {sibling}" in (tmp_path / "summary.md").read_text()
     # A waiver tag that is not on the claim's commit is refused, not trusted.
     with pytest.raises(ValueError, match="does not point at"):
         _gate(tmp_path, {"install-e2e": "failure"}, [_waiver()], commit="d" * 40)

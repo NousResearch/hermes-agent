@@ -257,3 +257,228 @@ def test_python_runners_use_sys_executable_with_timeout(tmp_path, monkeypatch):
     cmd, timeout = seen[0]
     assert cmd[0] == sys.executable
     assert timeout is not None and timeout > 0
+
+
+# --- the security audit ladder ----------------------------------------------------
+
+
+def _npm_scripts(root: Path, scripts: dict | None = None) -> Path:
+    import json
+
+    (root / "package.json").write_text(json.dumps({"scripts": scripts or {}}))
+    return root
+
+
+def test_security_check_red_npm_audit_is_a_failure(tmp_path, monkeypatch):
+    _npm_scripts(tmp_path)
+    _inject(monkeypatch, {("npm", "audit"): _Result(1, stdout="", stderr="3 high")})
+
+    result = VerificationEngine()._run_security_check(_project(tmp_path))
+
+    assert result.success is False
+    assert result.error == "3 high"
+    assert result.verification_type is VerificationType.SECURITY_CHECK
+
+
+def test_security_check_runs_every_audit_the_project_shape_needs(tmp_path, monkeypatch):
+    """MEASURED: a project that is BOTH node and python runs BOTH audits — the
+    npm branch only returns on a NON-ZERO exit, so a clean audit continues into
+    the pip-audit branch."""
+    _npm_scripts(tmp_path)
+    (tmp_path / "requirements.txt").write_text("x\n")
+    seen = []
+
+    def recording_run(cmd, **kwargs):
+        seen.append(cmd)
+        return _Result(0)
+
+    monkeypatch.setattr(
+        "autoschedule.verification.verification_engine.subprocess.run", recording_run
+    )
+
+    result = VerificationEngine()._run_security_check(_project(tmp_path))
+
+    assert seen == [
+        ["npm", "audit", "--audit-level=high"],
+        ["python", "-m", "pip-audit"],
+    ]
+    assert result.success is True
+
+
+def test_security_check_red_pip_audit_is_a_failure(tmp_path, monkeypatch):
+    (tmp_path / "requirements.txt").write_text("x\n")
+    _inject(monkeypatch, {("python", "-m", "pip-audit"): _Result(1, stderr="CVE-2024")})
+
+    result = VerificationEngine()._run_security_check(_project(tmp_path))
+
+    assert result.success is False
+    assert result.error == "CVE-2024"
+
+
+def test_security_check_red_cargo_audit_is_a_failure(tmp_path, monkeypatch):
+    (tmp_path / "Cargo.toml").write_text("[package]\nname='p'\n")
+    _inject(monkeypatch, {("cargo", "audit"): _Result(1, stderr="RUSTSEC-1")})
+
+    result = VerificationEngine()._run_security_check(_project(tmp_path))
+
+    assert result.success is False
+    assert result.error == "RUSTSEC-1"
+
+
+def test_security_check_is_green_with_nothing_to_audit(tmp_path):
+    result = VerificationEngine()._run_security_check(_project(tmp_path))
+
+    assert (result.success, result.output) == (
+        True,
+        "No security vulnerabilities found",
+    )
+
+
+def test_security_check_an_audit_tool_that_cannot_launch_reads_green(
+    tmp_path, monkeypatch
+):
+    """MEASURED, REPORTED: every audit branch has `except Exception: pass`, so an
+    audit tool that cannot even be launched reads as 'no vulnerabilities found'.
+    The security check cannot distinguish 'audited and clean' from 'never
+    audited' — the same fail-open family as a canned success=True."""
+    _npm_scripts(tmp_path)
+
+    def boom(cmd, **kwargs):
+        raise OSError("npm not installed")
+
+    monkeypatch.setattr(
+        "autoschedule.verification.verification_engine.subprocess.run", boom
+    )
+
+    result = VerificationEngine()._run_security_check(_project(tmp_path))
+
+    assert (result.success, result.output) == (
+        True,
+        "No security vulnerabilities found",
+    )
+
+
+# --- the runners' failure paths ---------------------------------------------------
+
+
+def test_a_missing_npm_script_is_green_not_failed(tmp_path):
+    """MEASURED, REPORTED: a script the package.json does not declare reads
+    success=True with an explanatory message. The runner cannot distinguish
+    'this project has no build step' from 'the build step exists and passed'."""
+    _npm_scripts(tmp_path, {"test": "jest"})
+
+    result = VerificationEngine()._run_npm_script(
+        tmp_path, "build", "Build", VerificationType.BUILD
+    )
+
+    assert result.success is True
+    assert result.output == "Script 'build' not found in package.json"
+    assert result.verification_type is VerificationType.BUILD
+
+
+def test_a_corrupt_package_json_fails_closed(tmp_path):
+    """MEASURED: the whole method is inside a try/except, so unreadable JSON
+    becomes a FAILED result rather than crashing the verification cycle."""
+    _npm_scripts(tmp_path)
+    (tmp_path / "package.json").write_text("not json at all {")
+
+    result = VerificationEngine()._run_npm_script(
+        tmp_path, "build", "Build", VerificationType.BUILD
+    )
+
+    assert result.success is False
+    assert result.verification_type is VerificationType.BUILD
+
+
+def test_python_tests_fail_closed_on_a_subprocess_exception(tmp_path, monkeypatch):
+    def boom(cmd, **kwargs):
+        raise OSError("no such runner")
+
+    monkeypatch.setattr(
+        "autoschedule.verification.verification_engine.subprocess.run", boom
+    )
+
+    result = VerificationEngine()._run_python_tests(tmp_path)
+
+    assert result.success is False
+    assert "no such runner" in result.error
+    assert result.verification_type is VerificationType.UNIT_TESTS
+
+
+def test_the_language_runners_fail_closed_on_an_exception(tmp_path, monkeypatch):
+    def boom(cmd, **kwargs):
+        raise OSError("toolchain missing")
+
+    monkeypatch.setattr(
+        "autoschedule.verification.verification_engine.subprocess.run", boom
+    )
+    engine = VerificationEngine()
+
+    for runner in (engine._run_cargo_tests, engine._run_go_tests):
+        result = runner(tmp_path)
+        assert result.success is False
+        assert "toolchain missing" in result.error
+
+
+def test_a_python_build_that_cannot_launch_reads_GREEN(tmp_path, monkeypatch):
+    """MEASURED, REPORTED — a real fail-open. Every other branch of _run_build
+    returns a FAILED result in its `except`; the python branch's `except` is
+    `pass`, so an EXCEPTION (not merely a non-zero exit) falls through every
+    later branch to the final 'No build configured' — success=True. A build
+    that cannot even be launched reads as GREEN."""
+    _python_project(tmp_path)
+
+    def boom(cmd, **kwargs):
+        raise OSError("python not on PATH")
+
+    monkeypatch.setattr(
+        "autoschedule.verification.verification_engine.subprocess.run", boom
+    )
+
+    result = VerificationEngine()._run_build(_project(tmp_path))
+
+    assert result.success is True
+    assert result.output == "No build configured"
+
+
+def test_a_red_python_build_is_reported_red(tmp_path, monkeypatch):
+    _python_project(tmp_path)
+    _inject(monkeypatch, {("python", "-m", "build"): _Result(1, stderr="bad sdist")})
+
+    result = VerificationEngine()._run_build(_project(tmp_path))
+
+    assert result.success is False
+    assert result.error == "bad sdist"
+
+
+def test_a_green_python_build_is_a_build_result_not_the_fallback(tmp_path, monkeypatch):
+    _python_project(tmp_path)
+    _inject(monkeypatch, {("python", "-m", "build"): _Result(0, stdout="built")})
+
+    result = VerificationEngine()._run_build(_project(tmp_path))
+
+    assert result.success is True
+    assert result.output == "built"  # NOT "No build configured"
+
+
+# --- delegation ---------------------------------------------------------------------
+
+
+def test_regression_check_delegates_to_the_unit_tests(tmp_path, monkeypatch):
+    """MEASURED: the regression check is literally the unit-test run, so it
+    reports UNIT_TESTS even when dispatched as REGRESSION_CHECK."""
+    _python_project(tmp_path)
+    seen = []
+
+    def recording_run(cmd, **kwargs):
+        seen.append(cmd)
+        return _Result(0)
+
+    monkeypatch.setattr(
+        "autoschedule.verification.verification_engine.subprocess.run", recording_run
+    )
+
+    result = VerificationEngine()._run_regression_check(_project(tmp_path))
+
+    assert seen == [[sys.executable, "-m", "pytest", "-v"]]
+    assert result.verification_type is VerificationType.UNIT_TESTS

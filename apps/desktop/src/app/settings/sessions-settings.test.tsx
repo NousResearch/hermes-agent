@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setSessionArchived } from '@/hermes'
@@ -9,8 +10,12 @@ import { $messagingSessions, $sessions, setMessagingSessions, setSessions } from
 import type { SessionInfo } from '@/types/hermes'
 
 import { SessionsSettings } from './sessions-settings'
+import { settingsPagesCopy } from './settings-pages-copy'
 
-vi.mock('@/i18n', () => ({ useI18n: () => ({ t: en }) }))
+vi.mock('@/i18n', () => ({
+  isBundledLocale: (locale: string) => locale === 'en',
+  useI18n: () => ({ locale: 'en', t: en })
+}))
 
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -64,6 +69,7 @@ afterEach(() => {
 describe('SessionsSettings unarchive', () => {
   it('restores a messaging-source session into $messagingSessions, not $sessions', async () => {
     render(<SessionsSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: settingsPagesCopy('en').archiveChats.view }))
     const button = await screen.findByRole('button', { name: en.settings.sessions.unarchive })
 
     await act(async () => fireEvent.click(button))
@@ -75,14 +81,34 @@ describe('SessionsSettings unarchive', () => {
   })
 })
 
+describe('SessionsSettings archive deep link', () => {
+  it('opens the archive once for a link to a chat it does not list, then lets Hide close it', async () => {
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=sessions&session=not-archived']}>
+        <SessionsSettings />
+      </MemoryRouter>
+    )
+    const copy = settingsPagesCopy('en').archiveChats
+
+    fireEvent.click(await screen.findByRole('button', { name: copy.hide }))
+
+    expect(await screen.findByRole('button', { name: copy.view })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: en.settings.sessions.unarchive })).toBeNull()
+  })
+})
+
 describe('Archive & retention refresh', () => {
   it.each([
     ['returning to the window', () => window.dispatchEvent(new Event('focus'))],
     ['a gateway session change', notifySessionsChanged]
-  ] as const)('updates the count and rows after an external prune on %s', async (_label, refresh) => {
-    render(<SessionsSettings subpage="archived" />)
+  ] as const)('updates the open archive after an external prune on %s', async (_label, refresh) => {
+    render(
+      <MemoryRouter>
+        <SessionsSettings subpage="archived" />
+      </MemoryRouter>
+    )
+    fireEvent.click(await screen.findByRole('button', { name: settingsPagesCopy('en').archiveChats.view }))
     await screen.findByText('archived room')
-    expect(screen.getByText('1')).toBeTruthy()
 
     listEveryArchivedSession.mockResolvedValue([])
     vi.useFakeTimers()
@@ -98,11 +124,15 @@ describe('Archive & retention refresh', () => {
 
     await screen.findByText(en.settings.sessions.emptyArchivedTitle)
     expect(screen.queryByText('archived room')).toBeNull()
-    expect(screen.queryByText('1')).toBeNull()
   })
 
   it('keeps a restored session out of an older archive read', async () => {
-    render(<SessionsSettings subpage="archived" />)
+    render(
+      <MemoryRouter>
+        <SessionsSettings subpage="archived" />
+      </MemoryRouter>
+    )
+    fireEvent.click(await screen.findByRole('button', { name: settingsPagesCopy('en').archiveChats.view }))
     const restore = await screen.findByRole('button', { name: en.settings.sessions.unarchive })
     const inFlight = Promise.withResolvers<SessionInfo[]>()
     listEveryArchivedSession.mockReturnValueOnce(inFlight.promise).mockResolvedValue([])

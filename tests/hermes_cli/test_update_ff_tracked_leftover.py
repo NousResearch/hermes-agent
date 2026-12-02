@@ -16,6 +16,7 @@ import hermes_cli.main as cli_main
 from hermes_cli import update_cmd, update_cmd_git
 
 _TRACKED = "plugin-catalog/board-insights.yaml"
+_QUOTED = "plugin-catalog/böard insights.yaml"  # git quotes it in plain --name-only output
 
 
 def _git(cwd, *args):
@@ -25,19 +26,19 @@ def _git(cwd, *args):
     ).stdout
 
 
-def _checkout(tmp_path, old_bytes: bytes, new_bytes: bytes):
+def _checkout(tmp_path, old_bytes: bytes, new_bytes: bytes, tracked_name: str = _TRACKED):
     """A checkout at ``old`` whose ``origin/main`` is ``new``; *_bytes* are the stored blobs."""
     repo = tmp_path / "repo"
     (repo / "plugin-catalog").mkdir(parents=True)
     _git(tmp_path, "init", "-q", "-b", "main", str(repo))
     (repo / ".gitattributes").write_text("* text=auto\n*.yaml text eol=lf\n", encoding="utf-8")
-    tracked = repo / _TRACKED
+    tracked = repo / tracked_name
     shas = []
     for content in (old_bytes, new_bytes):
         tracked.write_bytes(content)
-        blob = _git(repo, "hash-object", "-w", "--no-filters", _TRACKED).strip()
+        blob = _git(repo, "hash-object", "-w", "--no-filters", "--", tracked_name).strip()
         _git(repo, "add", ".gitattributes")
-        _git(repo, "update-index", "--add", "--cacheinfo", f"100644,{blob},{_TRACKED}")
+        _git(repo, "update-index", "--add", "--cacheinfo", f"100644,{blob},{tracked_name}")
         _git(repo, "commit", "-qm", "c")
         shas.append(_git(repo, "rev-parse", "HEAD").strip())
     old, new = shas
@@ -48,29 +49,34 @@ def _checkout(tmp_path, old_bytes: bytes, new_bytes: bytes):
 
 def test_a_file_git_cannot_make_clean_no_longer_stops_the_fast_forward(tmp_path, monkeypatch):
     """A CRLF blob under ``eol=lf`` is dirty however often it is stashed or reset; the update lands,
-    the tree ends clean, and no stash is left behind for bytes the target already carries."""
+    the tree ends clean, no stash is left behind for bytes the target already carries, and an
+    unrelated untracked file the first stash left on disk is still there."""
     repo, old, new = _checkout(tmp_path, b"name: board\r\nrepo: x\r\n", b"name: board\nrepo: x\n")
     assert _git(repo, "status", "--porcelain") == f" M {_TRACKED}\n"
+    (repo / "notes.txt").write_bytes(b"mine\n")
     monkeypatch.setattr(cli_main, "PROJECT_ROOT", repo)
 
     update_cmd._move_checkout_to(["git"], "main", "origin/main", new, old)
 
     assert _git(repo, "rev-parse", "HEAD").strip() == new
-    assert _git(repo, "status", "--porcelain") == ""
+    assert _git(repo, "status", "--porcelain") == "?? notes.txt\n"
+    assert (repo / "notes.txt").read_bytes() == b"mine\n"
     assert _git(repo, "stash", "list") == ""
 
 
-def test_a_write_after_the_park_stash_is_never_reset(tmp_path, monkeypatch):
-    """A stash holding the same filename must not license resetting bytes written after it."""
-    repo, old, new = _checkout(tmp_path, b"upstream-old\n", b"upstream-new\n")
-    (repo / _TRACKED).write_bytes(b"before-stash\n")
+@pytest.mark.parametrize("name", [_TRACKED, _QUOTED])
+def test_a_write_after_the_park_stash_is_never_reset(tmp_path, monkeypatch, name):
+    """A stash holding the same filename must not license resetting bytes written after it, also
+    for a name git quotes in its plain output."""
+    repo, old, new = _checkout(tmp_path, b"upstream-old\n", b"upstream-new\n", name)
+    (repo / name).write_bytes(b"before-stash\n")
     monkeypatch.setattr(cli_main, "PROJECT_ROOT", repo)
     real = update_cmd_git._git_run
 
     def redirty_after_push(git_cmd, args, cwd=None, **kwargs):
         result = real(git_cmd, args, cwd=cwd, **kwargs)
         if list(args)[:2] == ["stash", "push"] and result.returncode == 0 and cwd is not None:
-            (Path(cwd) / _TRACKED).write_bytes(b"after-stash\n")
+            (Path(cwd) / name).write_bytes(b"after-stash\n")
         return result
 
     monkeypatch.setattr(update_cmd_git, "_git_run", redirty_after_push)
@@ -79,7 +85,7 @@ def test_a_write_after_the_park_stash_is_never_reset(tmp_path, monkeypatch):
         update_cmd._move_checkout_to(["git"], "main", "origin/main", new, old)
 
     assert _git(repo, "rev-parse", "HEAD").strip() == old
-    assert (repo / _TRACKED).read_bytes() == b"after-stash\n"
+    assert (repo / name).read_bytes() == b"after-stash\n"
     stash_patch = _git(repo, "stash", "show", "-p")
     assert "before-stash" in stash_patch
     assert "after-stash" not in stash_patch

@@ -4,9 +4,10 @@ The classic pruner (``worktree_ops._prune_stale_worktree_trees``) never removes 
 unpushed tree at any age, so leftovers of finished lanes pile up forever. This sweep keeps its
 tiers and classifier, then removes an idle dirty/unpushed tree only after archiving its full
 working state to ``refs/hermes/archive/<tree>`` (``worktree_archive``); a failed archive keeps
-the tree. Never touched, at any age or budget: Kanban ``t_<hex>`` trees, trees whose ``hermes``
-lock owner still runs, trees any live process sits in (cwd or open file), and trees with file or
-ref activity younger than their tier, and trees holding anything an archive cannot carry
+the tree. Never touched, at any age or budget: active/non-terminal Kanban ``t_<hex>`` trees
+(board DB eligibility check; terminal/orphaned kanban trees are eligible for native sweep),
+trees whose ``hermes`` lock owner still runs, trees any live process sits in (cwd or open file),
+and trees with file or ref activity younger than their tier, and trees holding anything an archive cannot carry
 (``worktree_retention.removal_blocker``: a submodule, an embedded repository, a per-worktree ref,
 an untracked file over the size cap). With
 ``archive_dirty: false`` and no size budget the classic pruner runs unchanged.
@@ -271,9 +272,16 @@ def plan_sweep(repo_root: str, max_age_hours: int = 24, settings: Optional[dict]
         except OSError:
             continue
         kanban = re.match(r"^t_[0-9a-f]+$", entry.name)
+        kanban_eligible_reason = ""
+        if kanban:
+            from hermes_cli.worktree_gc import kanban_worktree_eligibility
+
+            eligible, kanban_eligible_reason = kanban_worktree_eligibility(entry.name)
+            if not eligible:
+                decisions.append(Decision(entry.name, str(entry), "skip-kanban", kanban_eligible_reason, round(age, 1)))
+                continue
         pinned = None if kanban else pin_reason(str(entry), pins)
-        action, reason = (("skip-kanban", "owned by kanban gc") if kanban else ("skip-resumable", pinned) if pinned
-                          else ("skip-young", "younger than its age tier"))
+        action, reason = ("skip-resumable", pinned) if pinned else ("skip-young", "younger than its age tier")
         decisions.append(Decision(entry.name, str(entry), action, reason, round(age, 1)))
     verdicts = ops._classify_prune_candidates(repo_root, candidates) if candidates else []
     # archive_dirty: false is the classic pruner verbatim (I6), which has no process check.

@@ -41,8 +41,10 @@ def _context_under(tmp_path, source, *, finite=None):
     from gateway.session_finite import finite_turn_scope
     from gateway.session_policy import build_policy, policy_scope
 
-    # ``kanban`` is not a creation surface: the board's worker policy is a CLI policy carrying that source.
-    policy = build_policy({"source": "cli" if source == "kanban" else source, "cwd": str(tmp_path), "model": "m"}, {})
+    # ``kanban`` and ``a2a`` are not creation surfaces: the board's worker and the A2A forwarder mint a CLI
+    # policy carrying that source (gateway.session_a2a.build_forward_policy).
+    base = "cli" if source in ("kanban", "a2a") else source
+    policy = build_policy({"source": base, "cwd": str(tmp_path), "model": "m"}, {})
     policy = replace(policy, source=source)
     with policy_scope(policy):
         if finite is None:
@@ -52,7 +54,7 @@ def _context_under(tmp_path, source, *, finite=None):
 
 
 @pytest.mark.parametrize(("source", "expected"), [
-    ("oneshot", "automation"), ("tool", "automation"), ("kanban", "automation"),
+    ("oneshot", "automation"), ("tool", "automation"), ("kanban", "automation"), ("a2a", "automation"),
     ("cli", "primary"), ("gui", "primary"),
 ])
 def test_a_session_nobody_types_is_automation(tmp_path, source, expected):

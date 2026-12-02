@@ -34,6 +34,10 @@ ATTENDED_SOURCES = UI_TRANSPORT_SOURCES | {"cli", "acp"}
 # external memory providers are told ``agent_context="automation"`` (``memory_runs_unattended``).
 AUTOMATED_SOURCES = ("cron", "webhook", "push", "kanban", "tool", ONESHOT_SOURCE)
 
+# A session another agent drives over A2A (gateway.session_a2a): its turns are that agent's words, not the
+# user's, but the session list keeps showing it, so it joins the memory rule without joining AUTOMATED_SOURCES.
+A2A_SOURCE = "a2a"
+
 
 def create_surface(source: str) -> str:
     """The ``session.create`` label for a session source: ``desktop`` is the Desktop's platform name for
@@ -71,10 +75,11 @@ def finite_run() -> Optional[bool]:
 
 
 def memory_runs_unattended(platform: Optional[str]) -> bool:
-    """Nobody types this session: an automated source owns it. Session-scoped on purpose: the gateway reuses one
+    """Nobody types this session: an automated source or another agent (A2A) owns it. Session-scoped on purpose: the gateway reuses one
     agent across a session's turns, so a finite turn on a person's conversation (``-c -q``) and a typed turn on a
     reopened one-shot session are the memory manager's per-turn call, not the label's."""
-    return owning_session_source(platform) in AUTOMATED_SOURCES
+    source = owning_session_source(platform)
+    return source in AUTOMATED_SOURCES or source == A2A_SOURCE
 
 
 def turn_daybreak_surface() -> Optional[bool]:

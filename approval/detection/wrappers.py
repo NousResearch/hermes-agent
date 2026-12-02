@@ -22,7 +22,12 @@ import re
 _WRAPPER_WORDS = frozenset({
     "sudo", "doas", "env", "exec", "nohup", "setsid", "time",
     "command", "builtin", "nice", "ionice", "stdbuf", "timeout", "xargs",
+    # From Yuan Li's wrapper list in #131590.
+    "prlimit", "flock", "unbuffer", "screen", "tmux",
 })
+
+# Positional words a wrapper reads before the program: `flock /tmp/x.lock reboot` locks the file first.
+_WRAPPER_LEADING_POSITIONALS = {"flock": 1}
 
 _MULTI_CALL_WORDS = frozenset({"busybox", "toybox"})
 
@@ -35,6 +40,9 @@ _WRAPPER_STR_OPERAND = {
     "env": {"-u", "-C", "-a", "-S",
             "--unset", "--chdir", "--argv0", "--split-string"},
     "exec": {"-a"},
+    "flock": {"-w", "-E", "--wait", "--timeout", "--conflict-exit-code"},
+    "prlimit": {"-p", "--pid"},
+    "screen": {"-S", "-c", "-e", "-h", "-p", "-s", "-t", "-T"},
     "ionice": {"-c", "-p", "--class", "--pid"},
     "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
     "time": {"-f", "-o", "--format", "--output"},
@@ -152,6 +160,12 @@ def _timeout_duration_end(command: str, pos: int) -> int:
     return end if _WRAPPER_DURATION_RE.fullmatch(word) else pos
 
 
+def _is_leading_positional(base: str, word: str, remaining: int) -> bool:
+    """Whether *word* is a positional the wrapper reads before its program: timeout's duration,
+    flock's lock file (*remaining* counts those still unread)."""
+    return remaining > 0 or (base == "timeout" and bool(_WRAPPER_DURATION_RE.fullmatch(word)))
+
+
 def _wrapper_prefix_end(command: str, start: int, wrappers: list[int] | None = None) -> int:
     """Offset where the real program after any leading wrappers begins (*start* when none). *wrappers*
     collects the offset of each wrapper word in the chain (not its option values)."""
@@ -186,6 +200,7 @@ def _wrapper_prefix_end(command: str, start: int, wrappers: list[int] | None = N
         seen_prefix, pos = True, we
         if wrappers is not None:
             wrappers.append(ws)
+        positionals = _WRAPPER_LEADING_POSITIONALS.get(base, 0)
         while True:  # this wrapper's options / assignments / leading positional
             pos = _skip_redirects(command, pos)
             ows, owe, oword = _read_shell_word(command, pos)
@@ -218,8 +233,8 @@ def _wrapper_prefix_end(command: str, start: int, wrappers: list[int] | None = N
             if base == "env" and _ENV_ASSIGNMENT_RE.fullmatch(oword):
                 pos = owe
                 continue
-            if base == "timeout" and _WRAPPER_DURATION_RE.fullmatch(oword):
-                pos = owe  # leading duration positional
+            if _is_leading_positional(base, oword, positionals):
+                positionals, pos = max(positionals - 1, 0), owe
                 continue
             break
 

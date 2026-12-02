@@ -148,6 +148,37 @@
   }
 }
 
+/* Windows/Linux/WSLg native caption bar: seat the rounded workspace frame and overlays cleanly
+   below the 34px OS window-controls band so min/max/close hover boxes never overhang the card's
+   top edge or rounded corner, and full-page plugins never collide with OS caption buttons. */
+:root[data-shell='portal'][data-window-controls-bar] {
+  --portal-workspace-inset-top: var(--titlebar-band-height, 34px);
+}
+
+:root[data-shell='portal'][data-window-controls-bar] [data-overlay-surface][data-page-surface]::before {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  inset: 0 0 auto;
+  block-size: var(--portal-workspace-inset-top);
+  -webkit-app-region: drag;
+}
+
+@media (max-width: 639.98px) {
+  :root[data-shell='portal'][data-window-controls-bar] [data-slot='layout-cover'] {
+    margin-block-start: var(--portal-workspace-inset-top);
+  }
+
+  :root[data-shell='portal'][data-window-controls-bar] [data-contrib-shell]::before {
+    content: '';
+    position: fixed;
+    z-index: 1;
+    inset: 0 0 auto;
+    block-size: var(--portal-workspace-inset-top);
+    -webkit-app-region: drag;
+  }
+}
+
 /* A workspace page's own shell repaints the page background; on the frame the panel's veiled art
    is that background. */
 :root[data-shell='portal'] [data-tree-group][data-zone-page] :is([data-page-surface], .page-search-body) {

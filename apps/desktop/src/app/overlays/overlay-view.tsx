@@ -162,7 +162,7 @@ function PortalOverlayChrome({
         </Button>
       </div>
       {(titlebarActions || !hideClose) && (
-        <div className="pointer-events-auto absolute end-[max(var(--portal-space-tight),var(--titlebar-tools-right,0px))] top-[var(--portal-space-tight)] z-20 flex items-center gap-1.5 [-webkit-app-region:no-drag]">
+        <div className="pointer-events-auto absolute end-[var(--portal-space-tight)] top-[var(--portal-space-tight)] z-20 flex items-center gap-1.5 [-webkit-app-region:no-drag]">
           {titlebarActions}
           {!hideClose && (
             <Button

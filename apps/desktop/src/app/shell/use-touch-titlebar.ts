@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
 
 import { $widthClass } from '@/app/redesign/breakpoints'
@@ -8,6 +9,12 @@ import { $touchPointer, TOUCH_POINTER_QUERY } from '@/lib/touch-interaction'
 import { $connection } from '@/store/session'
 import { $portalShell, usePortalShell } from '@/store/shell-variant'
 
+/** True when Portal reserves a dedicated 34px top window-controls band above the rounded frame
+ *  (Windows/Linux/WSLg desktop, non-fullscreen). macOS seats traffic lights in the left rail. */
+export const $portalNativeCaptionBar = computed([$portalShell, $connection], (portal, connection) =>
+  Boolean(portal && !connection?.isFullscreen && (connection?.nativeOverlayWidth ?? 0) > 0)
+)
+
 /** Browser touch chrome needs a 44px band, not Electron's compact 34px band. */
 export function useTouchTitlebar(): boolean {
   const touch = useMediaQuery(TOUCH_POINTER_QUERY)
@@ -15,22 +22,24 @@ export function useTouchTitlebar(): boolean {
   return hostHas('touchSizedControls') && touch
 }
 
-/** This window's titlebar band (see titlebarBandHeight): touch sizing in classic, and the workspace
- *  frame's inset in the redesign, which has no band of its own. */
+/** This window's titlebar band (see titlebarBandHeight): touch sizing in classic, the 34px OS
+ *  caption band above the Portal frame on Windows/Linux/WSLg, and the 6px frame inset otherwise. */
 export function useTitlebarHeight(): number {
   const portal = usePortalShell()
   const touch = useTouchTitlebar()
+  const nativeOverlay = useStore($portalNativeCaptionBar)
 
-  return titlebarBandHeight({ portal, touch })
+  return titlebarBandHeight({ nativeOverlay, portal, touch })
 }
 
 /** The band body-portalled and event-time readers place against. Classic's readers (find bar, toast
  *  stack, floating HUDs, pets, floating panes) have always used its compact band, touch or not, as on
  *  main; only the redesign's band follows touch sizing (`$touchPointer` is already browser-host only,
- *  the same host `touchSizedControls` names). The redesign's answer is the workspace frame's inset,
- *  which every body-portalled surface sits on. */
-export const $titlebarBandHeight = computed([$portalShell, $touchPointer], (portal, touch) =>
-  titlebarBandHeight({ portal, touch: portal && touch })
+ *  the same host `touchSizedControls` names). On Windows/Linux/WSLg Portal reserves the 34px band
+ *  above the rounded frame so caption buttons never overhang the card. */
+export const $titlebarBandHeight = computed(
+  [$portalShell, $touchPointer, $portalNativeCaptionBar],
+  (portal, touch, nativeOverlay) => titlebarBandHeight({ nativeOverlay, portal, touch: portal && touch })
 )
 
 /** The band outside React (geometry read at event time). */
@@ -59,10 +68,19 @@ export function installTitlebarBandProperty(root: HTMLElement = document.documen
     root.style.setProperty('--titlebar-band-height', `${height}px`)
   )
 
+  const stopCaptionBar = $portalNativeCaptionBar.subscribe(active => {
+    if (active) {
+      root.setAttribute('data-window-controls-bar', '')
+    } else {
+      root.removeAttribute('data-window-controls-bar')
+    }
+  })
+
   const stopStart = $portalBandStart.subscribe(start => root.style.setProperty('--portal-band-start', `${start}px`))
 
   return () => {
     stopHeight()
+    stopCaptionBar()
     stopStart()
   }
 }

@@ -17,6 +17,7 @@ from agent.redaction.url import url_carries_secret
 from tools.tool_backend_helpers import selection_error, selection_exists
 from utils.url_safety import normalize_url_for_request
 from tools.web_tools_rescue import _rescue_eligible, _rescue_extract
+from tools.web_tools_chain import call_extract, extract_via_chain, fallback_chain, is_chain_served
 
 logger = logging.getLogger("tools.web_tools")
 
@@ -160,7 +161,6 @@ async def _fetch_with_rescue(provider, fetch_urls: list[str], format: Optional[s
     failed (backend outage, not per-page problems): an origin HTTP 4xx/5xx is the page's own answer,
     so a batch with one never triggers it. Returns ``(results, rescued)``.
     """
-    from tools.web_tools_chain import call_extract, extract_via_chain, fallback_chain
     timeout = _extract_timeout_seconds()
     raised = False
     try:
@@ -234,7 +234,6 @@ async def _dispatch_extract(provider, fetch_urls: list[str], format: Optional[st
     # counts because Keenable/Firecrawl put the requested URL there when ``url`` is the redirect target.
     # An entry naming no requested URL is served but not cached (a miss re-fetches; a mis-key poisons).
     # A fallback-chain entry is served but not cached under the primary's key (never sticky).
-    from tools.web_tools_chain import is_chain_served
     for fetched in results:
         if is_chain_served(fetched):
             continue

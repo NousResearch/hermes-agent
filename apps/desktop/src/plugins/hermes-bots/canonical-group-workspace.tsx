@@ -876,7 +876,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4" data-room-transcript="" ref={scroller} role="log">
         {/* Anchored to the composer like a chat thread: a short room sits at the bottom, not the top. */}
         <div className="mx-auto flex min-h-full w-full max-w-[var(--portal-conversation-column,48rem)] flex-col justify-end gap-1.5 py-5" data-room-transcript-column="">
-          <CanonicalGroupHistory avatarFor={avatarFor} binding={binding} disabled={!visible} downloads={offersGroupMethod(methods, 'groups.attachment.download')} events={events} members={members} onReply={replyTo}
+          <CanonicalGroupHistory avatarFor={avatarFor} binding={binding} disabled={!visible} downloads={offersGroupMethod(methods, 'groups.attachment.download')} events={events} members={members} onReply={replyTo} scrollRef={scroller}
             pause={pause} />
           <CanonicalGroupTyping connectionId={binding.connectionId} labels={labels} members={members} statuses={statuses} />
           {(driver?.pending_actions || []).map(action => {

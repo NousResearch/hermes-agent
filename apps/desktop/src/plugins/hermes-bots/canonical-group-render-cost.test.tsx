@@ -14,6 +14,15 @@ const request = vi.hoisted(() => vi.fn())
 const handoffScans = vi.hoisted(() => ({ count: 0 }))
 const cycleRuns = vi.hoisted(() => ({ count: 0 }))
 const outcomeRuns = vi.hoisted(() => ({ count: 0 }))
+const virtualizerMeasure = vi.hoisted(() => vi.fn())
+vi.mock('@tanstack/react-virtual', () => ({
+  useVirtualizer: ({ count, estimateSize, getItemKey }: { count: number; estimateSize: () => number; getItemKey: (index: number) => string | number }) => ({
+    getTotalSize: () => count * estimateSize(),
+    getVirtualItems: () => Array.from({ length: Math.min(count, 24) }, (_, index) => ({ index, key: getItemKey(index), start: index * estimateSize() })),
+    measure: virtualizerMeasure,
+    measureElement: () => undefined
+  })
+}))
 vi.mock('./group-room-status', async importOriginal => {
   const real = await importOriginal<typeof RoomStatus>()
 
@@ -63,7 +72,7 @@ const members = [{ member_id: 'ops', profile: 'ops', handle: 'ops', display_name
 const binding = { connectionId: 'local', profile: 'team', roomId: 'busy', roomName: 'Room' }
 
 beforeEach(() => { Object.defineProperty(window, 'hermesDesktop', { configurable: true, writable: true, value: undefined }) })
-afterEach(() => { cleanup(); request.mockReset(); localStorage.clear(); vi.useRealTimers(); handoffScans.count = 0; cycleRuns.count = 0; outcomeRuns.count = 0; historyRenders.count = 0; messageTextRenders.count = 0 })
+afterEach(() => { cleanup(); request.mockReset(); localStorage.clear(); vi.useRealTimers(); handoffScans.count = 0; cycleRuns.count = 0; outcomeRuns.count = 0; historyRenders.count = 0; messageTextRenders.count = 0; virtualizerMeasure.mockReset() })
 
 it('ticks only the working member’s time, never re-deriving the room each second', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
@@ -155,6 +164,28 @@ it('does not re-render unchanged message bodies when the room appends an event',
   expect(messageTextRenders.count).toBe(3)
 })
 
+it('keeps a long room journal virtualized', () => {
+  const events = Array.from({ length: 500 }, (_, index) => ({
+    seq: index + 1,
+    event_id: `m${index + 1}`,
+    kind: 'message.member',
+    actor: { kind: 'member', id: 'ops' },
+    payload: { text: `message ${index + 1}`, thread_id: 't' }
+  } satisfies CanonicalGroupEvent))
+
+  const view = render(<CanonicalGroupHistory binding={binding} events={events} members={members} />)
+
+  expect(view.container.querySelectorAll('[data-index]').length).toBeLessThan(40)
+})
+
+it('keeps measured row heights when events receive a new array identity', () => {
+  const events = [{ seq: 1, event_id: 'm1', kind: 'message.member', actor: { kind: 'member', id: 'ops' }, payload: { text: 'long message', thread_id: 't' } }] satisfies CanonicalGroupEvent[]
+  const view = render(<CanonicalGroupHistory binding={binding} events={events} members={members} />)
+
+  view.rerender(<CanonicalGroupHistory binding={binding} events={[...events]} members={members} />)
+
+  expect(virtualizerMeasure).not.toHaveBeenCalled()
+})
 
 it('moves the round strip when only groups.state changes (the log stays the same)', async () => {
   let round = 0

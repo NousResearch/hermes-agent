@@ -80,6 +80,25 @@ def test_orphaned_admission_is_consumed_not_deferred_forever(tmp_path, monkeypat
         secret_scope.reset_multiplex_context(token)
 
 
+def test_recovered_result_of_a_deleted_job_is_not_published(tmp_path, monkeypatch):
+    """The operator deleted the job before its receipt was recovered: retiring the admission must
+    not deliver its result or re-create the output directory ``remove_job`` just deleted. The live
+    tail refuses the same side effects (its fire-claim fence finds no record); recovery only has no
+    claim to fence, so it must check the record itself."""
+    from cron import delivery_queue
+
+    with jobs.use_cron_store(tmp_path / 'cron'):
+        monkeypatch.setattr('cron.delivery_queue.DELIVERY_DB', tmp_path / 'deliveries.db')
+        job, execution, journal = pending_origin_receipt(tmp_path, monkeypatch)
+        jobs.remove_job(job['id'])
+        scheduler_authority.reconcile_pending()
+        assert not journal.exists()
+        assert delivery_queue.get_status(execution['id']) is None
+        assert not jobs._job_output_dir(job['id']).exists()
+        row = executions.get_execution(execution['id'])
+        assert row is not None and row['status'] == 'failed', row
+
+
 def test_recovery_restores_the_outer_scope_it_ran_inside(tmp_path, monkeypatch):
     outer = {'SLACK_HOME_CHANNEL': 'D0OUTER'}
     token = secret_scope.set_multiplex_context(True)

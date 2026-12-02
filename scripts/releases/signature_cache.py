@@ -290,16 +290,22 @@ def _upload_entry(
     entry_key: str,
     signed: Path,
 ) -> int:
-    r2.put_object(
-        creds,
-        base,
-        bucket,
-        f"{prefix}{policy}/{entry_key}/{signed.name}",
-        str(signed),
-        r2.amz_timestamp(),
-        "application/octet-stream",
-        {"If-None-Match": "*"},
-    )
+    try:
+        r2.put_object(
+            creds,
+            base,
+            bucket,
+            f"{prefix}{policy}/{entry_key}/{signed.name}",
+            str(signed),
+            r2.amz_timestamp(),
+            "application/octet-stream",
+            {"If-None-Match": "*"},
+        )
+    except ValueError:
+        # After a listing succeeded outside a disposable run, put_object's only ValueError
+        # is a lost If-None-Match race: a concurrent build stored this entry after our
+        # listing, its signature with another timestamp. The cache has the entry.
+        return 0
     return signed.stat().st_size
 
 

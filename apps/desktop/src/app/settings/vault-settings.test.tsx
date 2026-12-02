@@ -155,6 +155,35 @@ describe('VaultSettings', () => {
     )
   })
 
+  it('puts each Added date in its own trailing cell, not after a different-length origin', async () => {
+    requestGateway.mockImplementation(async (method: string) =>
+      method === 'vault.list'
+        ? {
+            items: [
+              LOGIN_ITEM,
+              {
+                ...LOGIN_ITEM,
+                id: 'vault_short',
+                label: 'A',
+                identifier: 'a',
+                origin: 'https://a.co'
+              }
+            ]
+          }
+        : {}
+    )
+    renderVault()
+
+    const dates = await screen.findAllByText(/^Added /)
+    expect(dates).toHaveLength(2)
+
+    for (const date of dates) {
+      expect(date.getAttribute('data-slot')).toBe('vault-added')
+      expect(date.parentElement?.className).toContain('w-full')
+      expect(date.className).toContain('whitespace-nowrap')
+    }
+  })
+
   it('deletes an item through the confirm dialog', async () => {
     requestGateway.mockImplementation(async (method: string) =>
       method === 'vault.list' ? { items: [LOGIN_ITEM] } : { removed: true }

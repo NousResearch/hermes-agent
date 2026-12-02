@@ -928,9 +928,10 @@ def build_execute_code_schema(enabled_sandbox_tools: set | None = None,
         "Limits: 5-minute timeout, max 50 tool calls per call. Stdout over "
         "50KB shows head/tail inline; the FULL text is auto-saved to a file whose path rides in the result.\n\n"
         f"{cwd_note}\n\n"
-        "Helpers (import from hermes_tools): json_parse(text) — tolerant json.loads; "
-        "shell_quote(s) — shlex.quote; retry(fn, max_attempts=3, delay=2) — backoff; "
-        "parallel([(tool, args), ...]) — one batch, reads run concurrently, results in order."
+        "Helpers: `from hermes_tools import json_parse, shell_quote, retry, parallel`. "
+        "json_parse(text) — tolerant json.loads; shell_quote(s) — shlex.quote; "
+        "retry(fn, max_attempts=3, delay=2) — backoff; parallel([(tool, args), ...]) — "
+        "one round trip, reads concurrent."
     )
     return {
         "name": "execute_code",

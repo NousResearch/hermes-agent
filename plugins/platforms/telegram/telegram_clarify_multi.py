@@ -63,7 +63,7 @@ async def handle_multi_token(adapter: Any, query: Any, clarify_id: str, token: s
         return True
     selected = adapter._clarify_multi.setdefault(clarify_id, set())
     if is_toggle:
-        await _toggle(adapter, query, clarify_id, entry, selected, idx, user_display)
+        await _toggle(adapter, query, prompt, clarify_id, entry, selected, idx, user_display)
         return True
     # The tool strips the "(Recommended)" display label per item when it decodes the array.
     labels = [str(entry.choices[i]).strip() for i in sorted(selected) if i < len(entry.choices)]
@@ -75,7 +75,7 @@ async def handle_multi_token(adapter: Any, query: Any, clarify_id: str, token: s
     return True
 
 
-async def _toggle(adapter: Any, query: Any, clarify_id: str, entry: Any, selected: set[int], idx: int,
+async def _toggle(adapter: Any, query: Any, prompt: Any, clarify_id: str, entry: Any, selected: set[int], idx: int,
                   user_display: str) -> None:
     """Flip *idx* only once Telegram may show the new ticks, so Send never submits a pick the card hides."""
     from telegram.error import TelegramError
@@ -85,8 +85,8 @@ async def _toggle(adapter: Any, query: Any, clarify_id: str, entry: Any, selecte
     from approval.clarify_gateway import get_pending
     failure = None
     try:
-        await query.edit_message_reply_markup(
-            reply_markup=multi_keyboard(adapter, clarify_id, len(entry.choices), selected ^ {idx}))
+        await adapter._edit_clarify_keyboard(
+            query, prompt, multi_keyboard(adapter, clarify_id, len(entry.choices), selected ^ {idx}))
     except TelegramError as exc:
         failure = exc
     # A reset or timeout while the edit was in flight retired this question: retire the card too.
@@ -113,7 +113,7 @@ async def resolve_clarify_choice(adapter: Any, query: Any, clarify_id: str, prom
     """Resolve the pending entry with *resolved_text* and replace the prompt body with *shown*
     (default: the same text); an entry already gone gets the expired notice."""
     from plugins.platforms.telegram.callback_answer import answer_callback
-    from plugins.platforms.telegram.telegram_clarify_binding import log_resolved
+    from plugins.platforms.telegram.telegram_clarify_binding import card_text, log_resolved
     shown = resolved_text if shown is None else shown
     adapter._clarify_state.pop(clarify_id, None)
     adapter._clarify_multi.pop(clarify_id, None)
@@ -124,6 +124,6 @@ async def resolve_clarify_choice(adapter: Any, query: Any, clarify_id: str, prom
         logger.warning("Telegram clarify button: resolve_gateway_clarify returned False (id=%s)", clarify_id)
         return
     await answer_callback(query, f"✓ {shown[:60]}")
-    body = html.escape(query.message.text or "")
-    await adapter._edit_html_quiet(query, f"❓ {body}\n\n<b>{html.escape(user_display)}:</b> {html.escape(shown)}")
+    body = html.escape(card_text(query, prompt))
+    await adapter._edit_clarify_card(query, prompt, f"❓ {body}\n\n<b>{html.escape(user_display)}:</b> {html.escape(shown)}")
     log_resolved(query, clarify_id, prompt, shown, user_display)

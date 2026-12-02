@@ -91,7 +91,8 @@ class TestTelegramSendClarify:
         # State carries the session key *and* the identity of the message that rendered the
         # buttons, so a callback can be matched against it (#102957).
         assert adapter._clarify_state["cid1"] == _ClarifyPrompt(
-            session_key="sk1", chat_id="12345", message_id="100", thread_id=None)
+            session_key="sk1", chat_id="12345", message_id="100", thread_id=None,
+            text="Which option?")
 
 
         # The button label should be short ("1"), not the long choice
@@ -241,7 +242,8 @@ class TestTelegramClarifyPromptBinding:
         cm.register(clarify_id, session_key, "Recover the worker?", ["keep running", "stop the worker"])
         adapter._clarify_state[clarify_id] = _ClarifyPrompt(
             session_key=session_key, chat_id=str(self.ASK_CHAT_ID),
-            message_id=str(self.ASK_MESSAGE_ID), thread_id=None)
+            message_id=str(self.ASK_MESSAGE_ID), thread_id=None,
+            text="Recover the worker?")
 
     def _tap(self, chat_id, message_id, *, clarify_id="cid-bind", token="1"):
         query = AsyncMock()
@@ -334,6 +336,138 @@ class TestTelegramClarifyPromptBinding:
         assert entry.event.is_set()
         assert entry.response == "stop the worker"
         assert "cid-bind" not in adapter._clarify_state
+
+    @pytest.mark.asyncio
+    async def test_inaccessible_message_callback_still_resolves(self):
+        """#162919 — DM topics deliver an InaccessibleMessage: it has ``chat.id`` and
+        ``message_id`` but no ``chat_id``, so the binding must fall back to ``chat.id``."""
+        from approval import clarify_gateway as cm
+
+        adapter = _make_adapter()
+        self._ask(adapter)
+        update, query = self._tap(self.ASK_CHAT_ID, self.ASK_MESSAGE_ID)
+        # PTB 22.8 InaccessibleMessage: chat.id present, chat_id absent (spec restricts getattr).
+        msg = MagicMock(spec=["chat", "message_id", "message_thread_id", "text"])
+        msg.chat = MagicMock()
+        msg.chat.id = self.ASK_CHAT_ID
+        msg.message_id = self.ASK_MESSAGE_ID
+        msg.message_thread_id = None
+        msg.text = "Recover the worker?"
+        query.message = msg
+
+        await self._deliver(adapter, update)
+
+        with cm._lock:
+            entry = cm._entries.get("cid-bind")
+        assert entry.event.is_set()
+        assert entry.response == "stop the worker"
+        assert "cid-bind" not in adapter._clarify_state
+        query.answer.assert_awaited_once()
+        assert "invalid_choice" not in str(query.answer.call_args)
+        # With a message on the tap, the card is edited in place and the keyboard removed.
+        query.edit_message_text.assert_awaited_once()
+        assert "stop the worker" in query.edit_message_text.call_args.kwargs["text"]
+
+    @pytest.mark.asyncio
+    async def test_none_message_in_private_dm_still_resolves(self):
+        """#162919 — a DM-topic callback can carry ``message=None``; the authorized DM owner
+        whose id equals the prompt's chat id may still answer a valid pending ``clarify_id``."""
+        from approval import clarify_gateway as cm
+
+        adapter = _make_adapter()
+        self._ask(adapter)
+        update, query = self._tap(self.ASK_CHAT_ID, self.ASK_MESSAGE_ID)
+        query.message = None
+        query.from_user.id = str(self.ASK_CHAT_ID)  # the private DM is owned by the caller
+
+        await self._deliver(adapter, update)
+
+        with cm._lock:
+            entry = cm._entries.get("cid-bind")
+        assert entry.event.is_set()
+        assert entry.response == "stop the worker"
+        assert "cid-bind" not in adapter._clarify_state
+        query.answer.assert_awaited_once()
+        # No message on the tap: the card is still replaced through the bot so the keyboard is
+        # gone and the question + chosen option stay visible (#162919).
+        bot = adapter._bot
+        assert bot is not None
+        edit = bot.edit_message_text
+        edit.assert_awaited_once()
+        kwargs = edit.call_args.kwargs
+        assert kwargs["chat_id"] == self.ASK_CHAT_ID
+        assert kwargs["message_id"] == self.ASK_MESSAGE_ID
+        assert kwargs["reply_markup"] is None
+        assert "Recover the worker?" in kwargs["text"]
+        assert "stop the worker" in kwargs["text"]
+
+    @pytest.mark.asyncio
+    async def test_none_message_question_escaped_once(self):
+        """#162919 — the stored question is plain, so a quote in it is escaped only once."""
+        from approval import clarify_gateway as cm
+
+        adapter = _make_adapter()
+        question = "Fix Bob's & Alice's job?"
+        cm.register("cid-esc", "sk-esc", question, ["a", "b"])
+        adapter._clarify_state["cid-esc"] = _ClarifyPrompt(
+            session_key="sk-esc", chat_id=str(self.ASK_CHAT_ID),
+            message_id=str(self.ASK_MESSAGE_ID), thread_id=None, text=question)
+        update, query = self._tap(self.ASK_CHAT_ID, self.ASK_MESSAGE_ID, clarify_id="cid-esc")
+        query.message = None
+        query.from_user.id = str(self.ASK_CHAT_ID)
+
+        await self._deliver(adapter, update)
+
+        bot = adapter._bot
+        assert bot is not None
+        text = bot.edit_message_text.call_args.kwargs["text"]
+        assert "Bob&#x27;s &amp; Alice&#x27;s" in text
+        assert "&amp;#x27;" not in text
+
+    @pytest.mark.asyncio
+    async def test_none_message_multi_select_toggle_still_updates(self):
+        """#162919 — a message-less toggle is admitted, so its markup must be updated via the bot."""
+        from approval import clarify_gateway as cm
+
+        adapter = _make_adapter()
+        cm.register("cid-multi", "sk-multi", "Pick", ["red", "green"], multi_select=True)
+        adapter._clarify_state["cid-multi"] = _ClarifyPrompt(
+            session_key="sk-multi", chat_id=str(self.ASK_CHAT_ID),
+            message_id=str(self.ASK_MESSAGE_ID), thread_id=None, text="Pick")
+        update, query = self._tap(self.ASK_CHAT_ID, self.ASK_MESSAGE_ID, clarify_id="cid-multi", token="t0")
+        query.message = None
+        query.from_user.id = str(self.ASK_CHAT_ID)
+        # PTB cannot edit a message-less CallbackQuery; it fails before raising TelegramError.
+        query.edit_message_reply_markup.side_effect = ValueError("message is None")
+
+        await self._deliver(adapter, update)
+
+        assert adapter._clarify_multi.get("cid-multi") == {0}
+        bot = adapter._bot
+        assert bot is not None
+        bot.edit_message_reply_markup.assert_awaited_once()
+        kwargs = bot.edit_message_reply_markup.call_args.kwargs
+        assert kwargs["chat_id"] == self.ASK_CHAT_ID
+        assert kwargs["message_id"] == self.ASK_MESSAGE_ID
+
+    @pytest.mark.asyncio
+    async def test_none_message_in_group_does_not_resolve(self):
+        """The None-message fallback is private-DM only: a group chat id never equals a user id."""
+        from approval import clarify_gateway as cm
+
+        adapter = _make_adapter()
+        self._ask(adapter)  # prompt.chat_id is the DM owner's id
+        update, query = self._tap(self.ASK_CHAT_ID, self.ASK_MESSAGE_ID)
+        query.message = None
+        query.from_user.id = "999"  # not the prompt's chat owner
+
+        await self._deliver(adapter, update)
+
+        with cm._lock:
+            entry = cm._entries.get("cid-bind")
+        assert not entry.event.is_set()
+        assert entry.response is None
+        assert "cid-bind" in adapter._clarify_state
 
     @pytest.mark.asyncio
     async def test_prompt_without_a_bound_message_stays_answerable(self):

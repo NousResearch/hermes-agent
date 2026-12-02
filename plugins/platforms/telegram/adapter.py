@@ -3896,7 +3896,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                     rows = [[InlineKeyboardButton(str(idx + 1), callback_data=f"cl:{clarify_id}:{idx}")] for idx in range(len(choices))]
                     rows.append([InlineKeyboardButton(t("platform.telegram.prompt.other"), callback_data=f"cl:{clarify_id}:other")])
                     keyboard = InlineKeyboardMarkup(rows)
-            return text, keyboard, lambda msg: self._clarify_state.__setitem__(clarify_id, ClarifyPrompt.from_sent(session_key, msg))
+            return text, keyboard, lambda msg: self._clarify_state.__setitem__(clarify_id, ClarifyPrompt.from_sent(session_key, msg, text=question))
         return await self._send_prompt(
             "send_clarify", chat_id, metadata, build, parse_mode=ParseMode.HTML, thread_id=self._metadata_thread_id(metadata))
 
@@ -4221,13 +4221,43 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         with contextlib.suppress(Exception):
             await answer_callback(query, _toast("platform.telegram.prompt.expired_toast"))
         await self._edit_html_quiet(
-            query, f"❓ {_html.escape(query.message.text or '')}\n\n<i>{_html.escape(t('platform.telegram.prompt.expired_body'))}</i>")
+            query, f"❓ {_html.escape(getattr(query.message, 'text', None) or '')}\n\n<i>{_html.escape(t('platform.telegram.prompt.expired_body'))}</i>")
 
     @staticmethod
     async def _edit_html_quiet(query, text: str) -> None:
         """HTML edit with the keyboard removed; failures ignored (non-fatal)."""
         with contextlib.suppress(Exception):
             await query.edit_message_text(text=text, parse_mode=ParseMode.HTML, reply_markup=None)
+
+    async def _edit_clarify_card(self, query, prompt, text: str) -> None:
+        """Replace a clarify card's body and drop its keyboard, even when the tap carries no message."""
+        if getattr(query, "message", None) is not None:
+            return await self._edit_html_quiet(query, text)
+        chat_id, message_id = getattr(prompt, "chat_id", None), getattr(prompt, "message_id", None)
+        bot = self._bot
+        if not chat_id or not message_id or bot is None:
+            return
+        try:
+            await bot.edit_message_text(
+                chat_id=int(chat_id), message_id=int(message_id), text=text,
+                parse_mode=ParseMode.HTML, reply_markup=None)
+        except Exception:
+            # A missing/uneditable message must still lose its buttons (#162919).
+            logger.debug("[%s] clarify card edit without a message failed", self.name, exc_info=True)
+            with contextlib.suppress(Exception):
+                await bot.edit_message_reply_markup(
+                    chat_id=int(chat_id), message_id=int(message_id), reply_markup=None)
+
+    async def _edit_clarify_keyboard(self, query, prompt, reply_markup) -> None:
+        """Update a clarify card's keyboard even when the tap carries no message (#162919)."""
+        if getattr(query, "message", None) is not None:
+            return await query.edit_message_reply_markup(reply_markup=reply_markup)
+        chat_id, message_id = getattr(prompt, "chat_id", None), getattr(prompt, "message_id", None)
+        bot = self._bot
+        if not chat_id or not message_id or bot is None:
+            return
+        await bot.edit_message_reply_markup(
+            chat_id=int(chat_id), message_id=int(message_id), reply_markup=reply_markup)
 
     async def _edit_md_quiet(self, query, text_md: str) -> None:
         """MarkdownV2 edit with the keyboard removed; failures ignored (non-fatal)."""
@@ -4472,9 +4502,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 await self._notify_clarify_expired(query, user_display)
                 return
             await answer_callback(query, _toast("platform.telegram.prompt.type_answer"))
-            await self._edit_html_quiet(
-                query,
-                f"❓ {query.message.text or ''}\n\n"
+            from plugins.platforms.telegram.telegram_clarify_binding import card_text
+            await self._edit_clarify_card(
+                query, prompt,
+                f"❓ {card_text(query, prompt)}\n\n"
                 f"<i>{_html.escape(t('platform.telegram.prompt.awaiting_typed', user=user_display))}</i>")
             return
         # Numeric choice → resolve immediately with the chosen text

@@ -527,6 +527,7 @@ class TestWhisperHallucinationFilter:
         assert is_whisper_hallucination("Bye.") is True
         assert is_whisper_hallucination("  Thank you.  ") is True  # with whitespace
         assert is_whisper_hallucination("you") is True
+        assert is_whisper_hallucination("Terima kasih.") is True  # Indonesian, on silence
 
     def test_real_speech_not_filtered(self):
         from speech.voice_mode_transcript import is_whisper_hallucination
@@ -534,6 +535,7 @@ class TestWhisperHallucinationFilter:
         assert is_whisper_hallucination("Hello, how are you?") is False
         assert is_whisper_hallucination("Thank you for your help with the project.") is False
         assert is_whisper_hallucination("Can you explain this code?") is False
+        assert is_whisper_hallucination("Terima kasih atas bantuannya") is False
 
 
 # ============================================================================

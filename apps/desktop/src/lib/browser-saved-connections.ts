@@ -1,4 +1,4 @@
-import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+import { GatewayReauthRequiredError, LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import type {
   DesktopConnectionsRegistry,
@@ -8,7 +8,7 @@ import type {
   HermesConnection
 } from '@/global'
 import { createServedProfiles, SERVED_SET_READ_TIMEOUT_MS, type ServedProfiles } from '@/lib/browser-served-profiles'
-import { browserApi, type BrowserBootstrap, websocketUrl } from '@/lib/browser-transport'
+import { browserApi, BrowserApiError, type BrowserBootstrap, websocketUrl } from '@/lib/browser-transport'
 import { BACKEND_BOOT_WAIT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 
 /**
@@ -193,8 +193,33 @@ export function createBrowserSavedConnections({
     return relayBootstrap(bootstrap, connectionId)
   }
 
+  // The relay refuses a socket whose saved credential the gateway no longer accepts before opening
+  // it, so the browser sees only a failed dial and would redial forever. A REST call through the
+  // relay says so (409 relay_reconnect), so it is asked first and the refusal parks the socket as a
+  // sign-in until the connection is updated or opened again. Any other failure leaves the dial, and
+  // its retries, to the reconnect loop.
+  const assertCredentialAccepted = async (connectionId: string) => {
+    try {
+      await browserApi(bootstrapFor(connectionId), {
+        path: '/api/profiles/active',
+        timeoutMs: SERVED_SET_READ_TIMEOUT_MS
+      })
+    } catch (error) {
+      const refusal = relayRefusal(error)
+
+      if (refusal?.error === 'relay_reconnect') {
+        throw new GatewayReauthRequiredError(
+          refusal.detail || `${gateway(connectionId)?.label ?? connectionId} no longer accepts the saved credential.`,
+          { cause: error }
+        )
+      }
+    }
+  }
+
   const socketUrl = async (connectionId: string, path: RelayedSocketPath, profile?: null | string) => {
     const relayed = bootstrapFor(connectionId)
+
+    await assertCredentialAccepted(connectionId)
 
     const minted = await browserApi<null | { ticket?: string }>(bootstrap, {
       method: 'POST',
@@ -361,5 +386,23 @@ export function createBrowserSavedConnections({
     rosterAgents,
     serves,
     socketUrl
+  }
+}
+
+/** The relay's own refusal body (`{error, detail}`) behind a failed relayed request, if any. */
+function relayRefusal(error: unknown): null | { detail?: string; error?: string } {
+  if (!(error instanceof BrowserApiError) || error.status !== 409) {
+    return null
+  }
+
+  try {
+    const body = JSON.parse(error.body) as { detail?: unknown; error?: unknown }
+
+    return {
+      detail: typeof body.detail === 'string' ? body.detail : undefined,
+      error: typeof body.error === 'string' ? body.error : undefined
+    }
+  } catch {
+    return null
   }
 }

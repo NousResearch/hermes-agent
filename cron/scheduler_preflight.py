@@ -196,6 +196,15 @@ def _primary_profile_routes_for_current_home() -> list:
     return _primary_route_tables_for_current_home()[0]
 
 
+def _resolved_profile_dir(name: str):
+    try:
+        from hermes_cli.profiles import get_profile_dir
+
+        return _sched.Path(get_profile_dir(name)).expanduser().resolve(strict=False)
+    except Exception:  # health: allow BLE001 -- invalid or unresolvable profile names match no home
+        return None
+
+
 def _primary_route_tables_for_current_home():
     """``(this profile's routes, the shared bot's dispatch routes for every profile)`` from ONE
     read of the primary home's routes, so a send is never judged against a satellite table and a
@@ -208,7 +217,6 @@ def _primary_route_tables_for_current_home():
         if primary_home.expanduser().resolve(strict=False) == current_home:
             return [], []  # this IS the primary home — nothing to consult
 
-        from hermes_cli.profiles import resolved_profile_dir
         shared = _ROUTE_PASS.get()
         if shared is None or not shared.open:
             routes, dirs = _primary_routes(primary_home), {}
@@ -221,7 +229,7 @@ def _primary_route_tables_for_current_home():
             # ``profile_matches_home`` with each route's side resolved once per pass, not once per
             # served profile (two ``resolve()`` per route per profile was the pass's largest cost).
             if name not in dirs:
-                dirs[name] = resolved_profile_dir(name)
+                dirs[name] = _resolved_profile_dir(name)
             return dirs[name] == current_home
 
         return ([route for route in routes if route.enabled and serves_here(route.profile)],

@@ -45,9 +45,12 @@ def _make_event(
 
 @pytest.fixture
 def whatsapp_text_batch_policy():
+    from gateway.platform_registry import platform_registry
     from hermes_cli.plugins import discover_plugins
 
     discover_plugins()
+    # Discovery leases the lazy loader. The gateway resolves it before creating an adapter.
+    assert platform_registry.get(Platform.WHATSAPP.value) is not None
 
 
 # =====================================================================

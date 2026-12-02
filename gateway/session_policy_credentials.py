@@ -9,8 +9,9 @@ from agent.credential_persistence import fingerprint_secret_value
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
-# (session, path) pairs already reported as dropped: the ref is never pruned, so without this every
-# turn of a long-lived session re-logs the same mismatch.
+# (reference, key) pairs already reported (a dropped path, the auxiliary task or fallback it disabled): the
+# ref is never pruned, so without this every turn of a long-lived session re-logs the same mismatch. Keyed by
+# the reference (it names its session), so a re-bind that drops again is a new report.
 _REPORTED_DROPS = set()
 PREFIX = 'profile-config-v1:'
 _ABSENT = object()
@@ -66,6 +67,7 @@ class RecoveredSecrets(dict):
     in config.yaml since the session started (never supplied; the policy disables what used them)."""
     dropped = ()
     session = None
+    reported_as = None  # the _REPORTED_DROPS key of this reference
 
 
 def policy_identity(policy, unhashed=()):
@@ -216,16 +218,18 @@ def _binding(config, path):
 
 def _profile_env_reader(home):
     """``name -> value`` for the endpoint overrides the runtime resolver reads with ``get_secret``, from
-    the session's own profile *home*: its secret scope, then (single-profile only, as ``get_secret``
-    falls through) the process env a launcher injected. Built on first use: most checks never ask."""
+    the session's own profile *home*: ``owner_secret_scope`` (the launch profile keeps its launcher-
+    injected env under multiplexing, a secondary sees only its own files), then (single-profile only,
+    as ``get_secret`` falls through) the process env. Built on first use: most checks never ask."""
     import os
 
-    from agent.secret_scope import build_profile_secret_scope, is_multiplex_active
+    from agent.secret_scope import is_multiplex_active
+    from tui_gateway.launch_profile_policy import owner_secret_scope
     scope = []
 
     def read(name):
         if not scope:
-            scope.append(build_profile_secret_scope(home))
+            scope.append(owner_secret_scope(home))
         value = scope[0].get(name)
         if value is None and not is_multiplex_active():
             value = os.environ.get(name)
@@ -233,14 +237,17 @@ def _profile_env_reader(home):
     return read
 
 
-def _builtin_effective_url(identity, own, read_env):
+def _builtin_effective_url(identity, own, read_env, main):
     """Where the built-in resolver sends a route naming built-in *identity* with *own* ``base_url``
     (``''`` for none): the launch route's effective endpoint, env override included, never only the
-    compiled-in default host (an ``OPENROUTER_BASE_URL`` mirror is where that key went)."""
+    compiled-in default host (an ``OPENROUTER_BASE_URL`` mirror is where that key went). *main*: the
+    block is the ``model:`` route; every other route (auxiliary task, fallback, alias) hands its own
+    ``base_url`` to the client as ``explicit_base_url``, which wins over every override."""
     if identity == 'openrouter':
         from hermes_constants import OPENROUTER_BASE_URL
-        # _resolve_openrouter_runtime's precedence: CUSTOM_BASE_URL > the block's own > mirror > default.
-        return (read_env('CUSTOM_BASE_URL') or own or read_env('OPENROUTER_BASE_URL')
+        # _resolve_openrouter_runtime's precedence: explicit > CUSTOM_BASE_URL > the block's own > mirror > default.
+        explicit = '' if main else own
+        return (explicit or read_env('CUSTOM_BASE_URL') or own or read_env('OPENROUTER_BASE_URL')
                 or OPENROUTER_BASE_URL)
     from hermes_cli.auth import PROVIDER_REGISTRY
     pconfig = PROVIDER_REGISTRY.get(identity)
@@ -269,7 +276,8 @@ def _pre_151775_route(model_cfg, config, read_env):
         return None
     builtin = _canonical(name)
     own = str(model_cfg.get('base_url') or '').strip().rstrip('/')
-    if _url(_builtin_effective_url(builtin, own, read_env)) != _url(url):
+    main = model_cfg is config.get('model')  # the frozen tree's own block, not an equal copy
+    if _url(_builtin_effective_url(builtin, own, read_env, main)) != _url(url):
         return None
     return builtin, own
 
@@ -352,7 +360,7 @@ def secrets_moved(ref, secrets, sections):
     return frozen != {path: _fingerprint(value) for path, value in secrets.items()}
 
 
-def _refuse_or_drop(path, value, route, session, dropped):
+def _refuse_or_drop(path, value, route, session, dropped, reported_as):
     """A frozen secret at *path* the profile changed or removed (*value*): refuse the session when it is
     its own route's credential, else record it in *dropped* (never supplied again)."""
     if tuple(path) in route:
@@ -363,11 +371,18 @@ def _refuse_or_drop(path, value, route, session, dropped):
                                + ' config.yaml since this session started')
     # Any other secret (an MCP env token, an unused provider's key) is simply no longer
     # supplied: the frozen tree holds None there, never the profile's new value.
-    if (session, tuple(path)) not in _REPORTED_DROPS:
-        _REPORTED_DROPS.add((session, tuple(path)))
-        logger.warning('Session %s: frozen config secret %s no longer matches the profile '
-                       'config; skipping it', session, path)
+    _warn_once(reported_as, tuple(path), 'Session %s: frozen config secret %s no longer matches the profile '
+               'config; skipping it', session, path)
     dropped.append(tuple(path))
+
+
+def _warn_once(reported_as, key, message, *args):
+    """Log *message* the first time this process sees *key* for the reference *reported_as*: every turn
+    re-reads the same never-pruned reference, so a drop and what it disables would otherwise re-log."""
+    if (reported_as, key) in _REPORTED_DROPS:
+        return
+    _REPORTED_DROPS.add((reported_as, key))
+    logger.warning(message, *args)
 
 
 def recover_config_secrets(authority, policy, skip=None):
@@ -396,6 +411,7 @@ def recover_config_secrets(authority, policy, skip=None):
         config = _load_gateway_config(home / 'config.yaml') if any(path[0] is not None for path, _ in entries) else {}
         route = None  # computed on the first mismatch only: an unchanged source never needs it
         values, dropped = RecoveredSecrets(), []
+        reported_as = hashlib.sha256(ref.encode()).hexdigest()
         frozen = None  # parsed on the first legacy entry only
         for path, fingerprint in entries:
             value, lookup = config, path
@@ -410,10 +426,10 @@ def recover_config_secrets(authority, policy, skip=None):
             if actual is None or not hmac.compare_digest(actual, fingerprint):
                 if route is None:
                     route = _route_paths(policy)
-                _refuse_or_drop(path, value, route, source.get('session'), dropped)
+                _refuse_or_drop(path, value, route, source.get('session'), dropped, reported_as)
                 continue
             values[tuple(path)] = value
-        values.dropped, values.session = tuple(dropped), source.get('session')
+        values.dropped, values.session, values.reported_as = tuple(dropped), source.get('session'), reported_as
         return values
     except AuthorityRefusal:
         raise
@@ -463,11 +479,12 @@ def _entry_owner_path(entry, config):
     return named_custom_provider_config_path(provider, config) if provider else None
 
 
-def disable_dropped_secrets(config, dropped, session=None):
+def disable_dropped_secrets(config, dropped, session=None, reported_as=None):
     """Disable, in the session's effective *config*, whatever authenticated with a *dropped* frozen
     secret, instead of leaving it with a null key (null means 'resolve another credential' and would
     send another account's key). A fallback using it is removed from the chain; an ``auxiliary.<task>``
-    override using it is replaced by the session's primary route (``provider: main``). Never substitutes."""
+    override using it is replaced by the session's primary route (``provider: main``). Never substitutes.
+    Each is logged once per *reported_as* (``RecoveredSecrets.reported_as``)."""
     if not dropped:
         return config
     from agent.auxiliary_task_config import _AUX_ROUTE_KEYS
@@ -478,8 +495,9 @@ def disable_dropped_secrets(config, dropped, session=None):
             # The task's own route is gone with its key: the session's primary route, its own credential.
             auxiliary[task] = {**{k: v for k, v in block.items() if k not in _AUX_ROUTE_KEYS
                                   and k != 'fallback_chain'}, 'provider': 'main'}
-            logger.warning('Session %s: auxiliary task %s returned to the primary route: its credential '
-                           'changed in config.yaml since this session started', session, task)
+            _warn_once(reported_as, ('auxiliary-route', task), 'Session %s: auxiliary task %s returned to the '
+                       'primary route: its credential changed in config.yaml since this session started',
+                       session, task)
     owners = {path[:2] for path in dropped if path[0] in ('providers', 'custom_providers') and len(path) > 2}
     for section in ('fallback_providers', 'fallback_model'):
         raw = config.get(section)
@@ -495,10 +513,10 @@ def disable_dropped_secrets(config, dropped, session=None):
             own = any(path[:len(prefix)] == prefix for path in dropped)
             owner = _entry_owner_path(entry, config) if isinstance(entry, dict) and owners else None
             if own or (owner is not None and tuple(owner) in owners):
-                logger.warning('Session %s: fallback %s/%s removed: its credential changed in config.yaml '
-                               'since this session started', session,
-                               (entry or {}).get('provider') if isinstance(entry, dict) else '?',
-                               (entry or {}).get('model') if isinstance(entry, dict) else '?')
+                _warn_once(reported_as, ('fallback', section, index), 'Session %s: fallback %s/%s removed: its '
+                           'credential changed in config.yaml since this session started', session,
+                           (entry or {}).get('provider') if isinstance(entry, dict) else '?',
+                           (entry or {}).get('model') if isinstance(entry, dict) else '?')
                 continue
             kept.append(entry)
         if single:

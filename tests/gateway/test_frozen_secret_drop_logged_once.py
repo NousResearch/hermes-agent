@@ -58,3 +58,40 @@ def test_another_session_with_the_same_drop_is_reported_too(tmp_path, monkeypatc
         owner, policy = _session(tmp_path, monkeypatch, sid)
         creds.recover_config_secrets(owner(), policy)
     assert _warnings(caplog) == 2
+
+
+ROUTED = {'model': {'provider': 'custom', 'api_key': 'route-token', 'base_url': 'http://127.0.0.1:9/v1'},
+          'providers': {'p2': {'base_url': 'http://127.0.0.1:9/p2', 'api_key': 'p2-token'}},
+          'fallback_providers': [{'provider': 'p2', 'model': 'fb'}],
+          'auxiliary': {'vision': {'provider': 'custom', 'base_url': 'http://127.0.0.1:9/aux',
+                                   'api_key': 'aux-token', 'model': 'v'}}}
+
+
+def test_a_dropped_auxiliary_or_fallback_key_is_reported_once_across_turns(tmp_path, monkeypatch, caplog):
+    """Every ``policy.config(...)`` re-disables the task and the fallback whose key changed; the
+    'returned to the primary route' / 'fallback removed' warnings are logged once per session."""
+    from gateway.session_policy import bind_launch_key, build_policy
+    caplog.set_level(logging.WARNING, logger=creds.__name__)
+    home = tmp_path / 'profile'
+    home.mkdir()
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    (home / 'config.yaml').write_text(json.dumps(ROUTED))
+
+    def owner():
+        return SimpleNamespace(db=SimpleNamespace(db_path=home / 'state.db'), profile_id='owned',
+                               persistence=SimpleNamespace(scope=profile_scope(home=home)),
+                               instance_id='new', epoch=2)
+    private = {}
+    policy = build_policy({'cwd': str(home), 'model': 'm1'}, ROUTED, private_secrets=private)
+    policy = bind_launch_key(owner(), 'drop-routes', policy, None, config_secrets=private)
+    rotated = json.loads(json.dumps(ROUTED))
+    rotated['auxiliary']['vision']['api_key'] = 'aux-rotated'
+    rotated['providers']['p2']['api_key'] = 'p2-rotated'
+    (home / 'config.yaml').write_text(json.dumps(rotated))
+    for _ in range(3):
+        config = policy.config(owner())
+        assert config['auxiliary']['vision']['provider'] == 'main'  # still disabled every turn
+        assert config.get('fallback_providers') == []
+    messages = [r.getMessage() for r in caplog.records]
+    assert sum('returned to the primary route' in m for m in messages) == 1
+    assert sum('fallback p2/fb removed' in m for m in messages) == 1

@@ -1,8 +1,8 @@
 name: waltrack
 title: Waltrack
 repo: https://github.com/waltrack/hermes-plugin-waltrack
-sha: 704ff80cda6f4512e2c73741d4e5ececdd65e412
-version: "1.0.0"
+sha: 657756c5be43718424b8473c9c8cb6e5b5b2b749
+version: "1.0.1"
 description: "Walmart prices for Hermes through the Waltrack API: search walmart.com, read a product's price history, and keep a watchlist that checks prices on a schedule and emails on drops and restocks. Disclosure — sends the tool arguments to www.waltrack.dev with your WALTRACK_API_KEY. Searching, price history and the watchlist are free; each price check of a tracked product uses 1 Waltrack credit and each alert email a few (stated in each tool description). waltrack_track_product, waltrack_update_tracking, waltrack_check_now and waltrack_stop_tracking change your Waltrack watchlist, and Waltrack emails the account owner on price alerts; waltrack_stop_tracking removes a tracked product and its price history from your Waltrack watchlist without a Hermes approval prompt. Reads the key only through Hermes's secret scope. Registers 9 tools, no hooks or middleware, writes no files, starts no processes, has no telemetry or self-updater, and uses only the Python standard library."
 maintainer: waltrack
 tier: community

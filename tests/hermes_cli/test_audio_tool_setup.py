@@ -1,7 +1,7 @@
 """Audio is opt-in and setup reaches the shared auxiliary model picker."""
 
 from hermes_cli import main_provider_setup, tools_config, tools_config_providers
-from toolsets import resolve_toolset
+from tools.toolsets import resolve_toolset
 
 
 def test_audio_enablement_requires_setup_and_routes_to_audio_picker(monkeypatch):

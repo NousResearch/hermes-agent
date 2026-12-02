@@ -206,34 +206,92 @@ def test_uncontended_reseed_is_unchanged(tmp_path):
     assert store["providers"]["nous"]["refresh_token"] == "FRESH-rt"
 
 
-def test_lock_created_mid_transaction_is_honoured(tmp_path, monkeypatch):
-    """No lock file yet (nothing has locked this store), so the re-seed runs unlocked; a Hermes writer
-    that creates and takes the lock before our replace must still win: the replace is skipped and the
-    transaction redone under the lock (here: declined, since the writer keeps holding it)."""
-    fcntl = pytest.importorskip("fcntl")
-    monkeypatch.setattr(mod, "LOCK_TIMEOUT_SECONDS", 0.2)
+# The re-seed child stops right before its os.replace until the parent drops a "go" file; the writer
+# child is a real hermes_cli.auth load-modify-save under _auth_store_lock.
+_PAUSED_RESEED = """
+import importlib.util, os, sys, time
+spec = importlib.util.spec_from_file_location("rb", sys.argv[1])
+rb = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rb)
+real_replace = os.replace
+def paused_replace(src, dst):
+    open(sys.argv[3] + ".ready", "w").close()
+    deadline = time.monotonic() + 20
+    while not os.path.exists(sys.argv[3] + ".go") and time.monotonic() < deadline:
+        time.sleep(0.02)
+    real_replace(src, dst)
+os.replace = paused_replace
+print(rb.reseed_if_terminal(sys.argv[2], os.environ["SEED"]))
+"""
+
+_HERMES_WRITER = """
+from hermes_cli import auth
+with auth._auth_store_lock():
+    store = auth._load_auth_store()
+    store["providers"]["other"] = {"api_key": "writer-row"}
+    auth._save_auth_store(store)
+print("committed")
+"""
+
+
+@pytest.mark.platforms("posix")  # the lock primitive under test is flock
+def test_first_writer_race_keeps_the_concurrent_hermes_write(tmp_path):
+    """No auth.lock exists yet (nothing has locked this store). The re-seed must still create and take
+    the store lock before reading: a Hermes writer that commits between the re-seed's read and its
+    replace must either wait for it or be read by it, never have its row erased."""
+    import subprocess
+    import sys
+    import time
+
     home = tmp_path / "home"
     home.mkdir()
     auth = _write_auth(home, {"nous": _terminal_nous_state()})
-    before = Path(auth).read_text()
-    held = []
-    real_fsync = os.fsync
+    assert not (home / "auth.lock").exists()
+    sync = str(tmp_path / "sync")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_")}
+    env.update(HERMES_HOME=str(home), SEED=_FRESH_SEED, PYTHONPATH=str(_SCRIPT.parents[1]))
 
-    def writer_arrives(fd):
-        real_fsync(fd)
-        if not held:
-            held.append(os.open(str(Path(auth).with_suffix(".lock")), os.O_CREAT | os.O_RDWR, 0o600))
-            fcntl.flock(held[0], fcntl.LOCK_EX)
-
-    monkeypatch.setattr(mod.os, "fsync", writer_arrives)
+    reseed = subprocess.Popen(
+        [sys.executable, "-c", _PAUSED_RESEED, str(_SCRIPT), auth, sync],
+        env=env, stdout=subprocess.PIPE, text=True)
+    deadline = time.monotonic() + 20
+    while not os.path.exists(sync + ".ready"):
+        assert reseed.poll() is None and time.monotonic() < deadline, "re-seed never reached its replace"
+        time.sleep(0.02)
+    writer = subprocess.Popen([sys.executable, "-c", _HERMES_WRITER], env=env, stdout=subprocess.PIPE, text=True)
     try:
-        result = mod.reseed_if_terminal(auth, _FRESH_SEED)
+        writer.wait(timeout=3)  # unlocked re-seed: the writer commits now; locked: it waits on us
+    except subprocess.TimeoutExpired:
+        pass
+    Path(sync + ".go").touch()
+    reseed_out, _ = reseed.communicate(timeout=30)
+    writer_out, _ = writer.communicate(timeout=30)
+
+    assert reseed_out.strip() == "reseeded"
+    assert writer_out.strip() == "committed"
+    providers = json.loads(Path(auth).read_text())["providers"]
+    assert providers.get("other") == {"api_key": "writer-row"}, "the re-seed erased a concurrent commit"
+    assert providers["nous"]["refresh_token"] == "FRESH-rt"
+
+
+@pytest.mark.platforms("posix")  # file mode bits; root bypasses them
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root opens any file")
+def test_read_only_existing_lock_is_still_taken(tmp_path, monkeypatch):
+    """A lock file this user cannot write (created by another account sharing the store) is still the
+    agreed lock: the re-seed takes it and proceeds, and a holder of it still excludes the re-seed."""
+    fcntl = pytest.importorskip("fcntl")
+    monkeypatch.setattr(mod, "LOCK_TIMEOUT_SECONDS", 0.2)
+    auth = _write_auth(tmp_path, {"nous": _terminal_nous_state()})
+    lock = Path(auth).with_suffix(".lock")
+    lock.write_text(" ")
+    lock.chmod(0o444)
+    held = os.open(str(lock), os.O_RDONLY)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert mod.reseed_if_terminal(auth, _FRESH_SEED) == "lock_unavailable"
     finally:
-        for fd in held:
-            os.close(fd)
-    assert result == "lock_unavailable"
-    assert Path(auth).read_text() == before
-    assert sorted(p.name for p in home.iterdir()) == ["auth.json", "auth.lock"], "no temp survives"
+        os.close(held)
+    assert mod.reseed_if_terminal(auth, _FRESH_SEED) == "reseeded"
 
 
 def _symlinked_homes(tmp_path):

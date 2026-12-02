@@ -46,7 +46,7 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timezone, UTC
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Iterator, Optional
 
 try:  # POSIX only; the container runs Linux, but this module is imported by tests on any host.
     import fcntl
@@ -152,9 +152,6 @@ def _seed_is_newer(local_nous: Any, seed_nous: dict) -> bool:
 # not block the container, and declining to re-seed is always recoverable — the next boot retries.
 LOCK_TIMEOUT_SECONDS = 10.0
 
-# _reseed's answer when the store lock file was created while it ran unlocked; never returned to callers.
-_LOCK_APPEARED = "lock_appeared"
-
 
 def _store_lock_path(auth_path: str) -> str:
     """The lock file ``hermes_cli.auth`` takes for *auth_path*.
@@ -172,18 +169,29 @@ def _store_lock_path(auth_path: str) -> str:
     return link_lock
 
 
+def _open_lock_fd(lock_path: str) -> int:
+    """Open (creating when absent) *lock_path* as ``hermes_cli/auth.py::_file_lock`` does. A lock file this
+    account cannot write (another account sharing the store made it) is opened read-only: flock needs no
+    write access, and that existing file is the lock every other writer takes."""
+    try:
+        return os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o666)
+    except PermissionError:
+        return os.open(lock_path, os.O_RDONLY)
+
+
 @contextlib.contextmanager
-def _existing_lock_held(lock_path: str) -> Iterator[bool]:
+def _store_lock_held(lock_path: str) -> Iterator[bool]:
     """``fcntl.flock(LOCK_EX)`` on *lock_path*, the primitive ``hermes_cli/auth.py::_file_lock`` uses.
 
-    Never creates the file: this script leaves no file behind in the home that was not there before.
-    Yields True while held, False when it could not be taken within ``LOCK_TIMEOUT_SECONDS`` (or at all),
-    so the caller declines instead of racing the gateway's token rotation."""
+    Creates the lock file on first use, exactly like the first ``hermes_cli.auth`` writer would: without a
+    lock there is nothing for that writer to wait on. Yields True while held, False when it could not be
+    taken within ``LOCK_TIMEOUT_SECONDS`` (or at all), so the caller declines instead of racing the
+    gateway's token rotation."""
     if fcntl is None:  # pragma: no cover - non-POSIX
         yield False
         return
     try:
-        fd = os.open(lock_path, os.O_RDONLY)
+        fd = _open_lock_fd(lock_path)
     except OSError:
         yield False
         return
@@ -234,25 +242,18 @@ def reseed_if_terminal(auth_path: str, seed_raw: str) -> str:
         # Blank volume — this is the normal first-boot case, not a re-seed.
         return "no_auth_file"
 
-    # The read, the terminal/newer decision and the replace are ONE transaction: the gateway rotates
-    # refresh tokens through hermes_cli.auth under the store lock, and an unlocked read-modify-replace
-    # here reverts a rotation that landed after our read. A store no Hermes process has locked yet has
-    # no lock file, and we do not create one; instead the replace is skipped if one appears meanwhile,
-    # and the transaction is redone under it. A writer creates the lock before it refreshes over the
-    # network, so a rotation cannot both start after that check and land before our replace.
-    lock_path = _store_lock_path(auth_path)
-    if not os.path.exists(lock_path):
-        result = _reseed(auth_path, seed_nous, lambda: os.path.exists(lock_path))
-        if result != _LOCK_APPEARED:
-            return result
-    with _existing_lock_held(lock_path) as locked:
+    # The read, the terminal/newer decision and the replace are ONE transaction under the store lock,
+    # taken before the read even when no Hermes process has created the lock yet: the gateway rotates
+    # refresh tokens (and every other writer saves) through hermes_cli.auth under that lock, and an
+    # unlocked read-modify-replace here erases whatever they commit after our read.
+    with _store_lock_held(_store_lock_path(auth_path)) as locked:
         if not locked:
             return "lock_unavailable"
-        return _reseed(auth_path, seed_nous, lambda: False)
+        return _reseed(auth_path, seed_nous)
 
 
-def _reseed(auth_path: str, seed_nous: Any, lock_appeared: Callable[[], bool]) -> str:
-    """The auth.json transaction itself; ``lock_appeared()`` is asked right before the replace."""
+def _reseed(auth_path: str, seed_nous: Any) -> str:
+    """The auth.json transaction itself; the caller holds the store lock."""
     try:
         with open(auth_path, "r", encoding="utf-8-sig") as fh:
             store = json.load(fh)
@@ -294,9 +295,6 @@ def _reseed(auth_path: str, seed_nous: Any, lock_appeared: Callable[[], bool]) -
             json.dump(store, fh)
             fh.flush()
             os.fsync(fh.fileno())
-        if lock_appeared():
-            os.unlink(tmp_path)
-            return _LOCK_APPEARED
         os.replace(tmp_path, target)
     except BaseException:
         try:

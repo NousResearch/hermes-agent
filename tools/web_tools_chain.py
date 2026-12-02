@@ -14,6 +14,9 @@ import inspect
 import logging
 from typing import Any, Optional
 
+from agent import web_search_registry
+from tools.web_tools_rescue import _policy_blocked_result
+
 logger = logging.getLogger("tools.web_tools")
 
 _ERROR_SNIPPET = 300
@@ -26,7 +29,7 @@ def _snippet(error: Any) -> str:
 def fallback_chain(capability: str, primary: str) -> list[str]:
     """Ordered, de-duplicated ``web.<capability>_fallback_chain`` names, the primary excluded.
     A bare string is a one-element chain."""
-    from tools.web_tools import _load_web_config
+    from tools.web_tools import _load_web_config  # health: allow PLC0415 -- late facade seam; web_tools imports this sibling
     raw = _load_web_config().get(f"{capability}_fallback_chain")
     names = [raw] if isinstance(raw, str) else raw if isinstance(raw, (list, tuple)) else []
     primary = (primary or "").strip().lower()
@@ -45,9 +48,8 @@ def chain_summary(chain_errors: list[dict]) -> str:
 
 def _chain_provider(name: str, capability: str):
     """``(provider, None)`` when *name* can serve *capability* now, else ``(None, skip_reason)``."""
-    from agent.web_search_registry import get_provider
-    from tools.web_tools import _provider_is_ready
-    provider = get_provider(name)
+    from tools.web_tools import _provider_is_ready  # health: allow PLC0415 -- late facade seam; web_tools imports this sibling
+    provider = web_search_registry.get_provider(name)
     if provider is None:
         return None, "skipped: no registered web provider has that name"
     supports = provider.supports_search() if capability == "search" else provider.supports_extract()
@@ -114,14 +116,6 @@ async def call_extract(provider, urls: list[str], format: Optional[str], timeout
     return await (asyncio.wait_for(coro, timeout=timeout) if timeout > 0 else coro)
 
 
-def _retryable(entry: dict) -> bool:
-    """A failed entry another backend might serve: not the page's own HTTP answer, not a policy block."""
-    from plugins.web._common import is_origin_http_error
-    from tools.web_tools_rescue import _policy_blocked_result
-    error = entry.get("error")
-    return bool(error) and not is_origin_http_error(error) and not _policy_blocked_result(entry)
-
-
 def _by_requested_url(results: list[dict], urls: list[str]) -> list[Optional[dict]]:
     """Align *results* to *urls*: positional when the provider kept parity, else matched on ``url`` or
     ``metadata.sourceURL`` (None where the provider returned nothing for a URL)."""
@@ -164,13 +158,15 @@ async def extract_via_chain(primary: str, urls: list[str], results: list[dict], 
                             timeout: float) -> tuple[list[dict], bool]:
     """Re-send only the URLs *primary* failed to the chain backends, in order; partial success stays.
     Returns ``(results aligned to urls, any_served)``; unchanged when no chain is configured."""
-    from tools.web_tools_extract import _NO_RESULT_ERROR, _result_entry
+    from tools.web_tools_extract import (  # health: allow PLC0415 -- extract imports this sibling; reuse its result and origin-error contract
+        _NO_RESULT_ERROR, _backend_failed_whole_batch, _result_entry)
     chain = fallback_chain("extract", primary)
     if not chain:
         return results, False
     aligned = [r if r is not None else _result_entry(u, _NO_RESULT_ERROR)
                for u, r in zip(urls, _by_requested_url(results, urls))]
-    pending = [i for i, r in enumerate(aligned) if _retryable(r)]
+    pending = [i for i, r in enumerate(aligned)
+               if _backend_failed_whole_batch([r]) and not _policy_blocked_result(r)]
     if not pending:
         return aligned, False
     primary_error = aligned[pending[0]].get("error")

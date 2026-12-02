@@ -357,12 +357,7 @@ const ActiveThreadTimeline: FC = () => {
         height: `min(${railEntries.length * 0.4375}rem, 50%)`
       }}
     >
-      <TimelineRail
-        activeIndex={activeIndex}
-        entries={railEntries}
-        loadingId={loadingId}
-        onJump={jumpTo}
-      />
+      <TimelineRail activeIndex={activeIndex} entries={railEntries} loadingId={loadingId} onJump={jumpTo} />
     </div>
   )
 }

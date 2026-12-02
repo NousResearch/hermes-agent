@@ -365,11 +365,13 @@ it('the redesign names the bots the authority will not seat instead of claiming 
 it('the redesign names the agents it leaves out beside the ones it offers, and a search finds them', async () => {
   // The redesign's Agents page hosts Bots: no pane. Only `default` is seated by this gateway here.
   $botsPaneHosted.set(false)
+
   const agents: RosterRow[] = [
     { name: 'default', connectionId: 'local' },
     { name: 'ops', connectionId: 'local' },
     { name: 'research', connectionId: 'local' }
   ]
+
   answer({ driver: true, persistent_process: true, seatable_profiles: ['default'] })
   render(<CreateGroupChatDialog onClose={vi.fn()} open roster={agents} />)
 

@@ -6,8 +6,17 @@ import { Dialog, DialogContent, DialogTitle } from './dialog'
 
 afterEach(cleanup)
 
-function PageDialog({ banner, preventReturn = false, autoFocus = false }: { banner?: string; preventReturn?: boolean; autoFocus?: boolean }) {
+function PageDialog({
+  banner,
+  preventReturn = false,
+  autoFocus = false
+}: {
+  banner?: string
+  preventReturn?: boolean
+  autoFocus?: boolean
+}) {
   const [open, setOpen] = useState(false)
+
   return (
     <div data-page-surface>
       <button onClick={() => setOpen(true)}>Edit settings</button>
@@ -29,6 +38,7 @@ it.each([
   ['Save failed', true]
 ] as const)('restores a programmatic page dialog opener with banner %s and autofocus %s', async (banner, autoFocus) => {
   render(<PageDialog autoFocus={autoFocus} banner={banner} />)
+
   for (const name of ['Edit settings', 'Edit another setting']) {
     const opener = screen.getByRole('button', { name })
     opener.focus()

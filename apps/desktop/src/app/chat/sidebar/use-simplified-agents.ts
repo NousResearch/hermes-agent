@@ -26,7 +26,9 @@ export interface SimplifiedAgent {
 
 /** The backend owner an agent stands for: its machine and the profile that machine serves (a
  *  roster agent may be listed under another name). */
-export function agentOwner(agent: Pick<SimplifiedAgent, 'connectionId' | 'profile' | 'targetProfile'>): AgentSidebarOwner {
+export function agentOwner(
+  agent: Pick<SimplifiedAgent, 'connectionId' | 'profile' | 'targetProfile'>
+): AgentSidebarOwner {
   return { connectionId: agent.connectionId, profile: agent.targetProfile || agent.profile }
 }
 

@@ -66,6 +66,7 @@ export function useHudTranscriptBand(rootRef: RefObject<HTMLDivElement | null>):
       // Single DOM read pass before mutating style/attributes so we never force a sync reflow.
       const bar = root.querySelector<HTMLElement>('[data-slot="composer-dock"]')
       const barHeight = bar?.getBoundingClientRect().height ?? 0
+
       const visible = hudTranscriptHeight({
         barHeight,
         contentHeight: contentSpan,

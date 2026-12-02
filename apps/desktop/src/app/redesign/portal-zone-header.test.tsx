@@ -25,7 +25,13 @@ const panes = () => {
       data: { placement: 'main', newTab: () => {} },
       render: () => null
     }),
-    registry.register({ area: 'panes', id: 'test-tool', title: 'Tool', data: { placement: 'main' }, render: () => null })
+    registry.register({
+      area: 'panes',
+      id: 'test-tool',
+      title: 'Tool',
+      data: { placement: 'main' },
+      render: () => null
+    })
   ]
 
   return () => act(() => disposers.forEach(dispose => dispose()))

@@ -172,7 +172,11 @@ export function ItemTable({ chats, filter, items, onOpen, onOpenChat }: ItemTabl
                 <td className="library-col-location">
                   <div className="flex min-w-0 items-center gap-1.5">
                     <span className="min-w-0 flex-1 truncate">
-                      {link ? <span className="library-url">{hostPathLabel(item.value)}</span> : <PathText path={item.value} />}
+                      {link ? (
+                        <span className="library-url">{hostPathLabel(item.value)}</span>
+                      ) : (
+                        <PathText path={item.value} />
+                      )}
                     </span>
                     <CopyButton
                       appearance="icon"

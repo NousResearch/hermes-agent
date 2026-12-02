@@ -146,8 +146,19 @@ it('hides store-bound tools through their stores, so a later Show brings them ba
   $layoutTree.set(DEFAULT_TREE)
   const $files = atom(true)
   const $terminal = atom(true)
-  bindPaneVisibility('files', $files, () => $files.set(false), () => $files.set(true))
-  bindToolPaneCollapse('terminal', $terminal, () => $terminal.set(false), () => $terminal.set(true), atom(false))
+  bindPaneVisibility(
+    'files',
+    $files,
+    () => $files.set(false),
+    () => $files.set(true)
+  )
+  bindToolPaneCollapse(
+    'terminal',
+    $terminal,
+    () => $terminal.set(false),
+    () => $terminal.set(true),
+    atom(false)
+  )
   prepareDeveloperToolPanel('terminal')
   revealTreePane('terminal')
 
@@ -181,7 +192,10 @@ it('keeps one panel when it is closed and reopened with a Browser tab in it', ()
 
   prepareDeveloperToolPanel('files')
   const panel = findGroupOfPane($layoutTree.get()!, 'files')!
-  moveTreePane(browser, { groupId: $layoutTree.get() ? findGroupOfPane($layoutTree.get()!, 'workspace')!.id : '', pos: 'right' })
+  moveTreePane(browser, {
+    groupId: $layoutTree.get() ? findGroupOfPane($layoutTree.get()!, 'workspace')!.id : '',
+    pos: 'right'
+  })
   prepareDeveloperToolPanel(browser)
   expect(findGroupOfPane($layoutTree.get()!, browser)?.id).toBe(panel.id)
 

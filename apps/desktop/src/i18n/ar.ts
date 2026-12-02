@@ -18,7 +18,7 @@ export const arOverrides = {
   simplifiedAgents: simplifiedAgentsCopy['ar'],
   gatewayGroupOpen: {
     opening: 'جارٍ فتح محادثة المجموعة…',
-    lookupFailed: "تعذّر العثور على هذه المجموعة على البوابة. حاول مجددًا.",
+    lookupFailed: 'تعذّر العثور على هذه المجموعة على البوابة. حاول مجددًا.',
     missing: 'لم تعد محادثة المجموعة هذه موجودة.'
   },
 

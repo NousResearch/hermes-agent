@@ -62,15 +62,7 @@ interface ProjectRowProps {
   renderChats: (sessions: SessionInfo[]) => ReactNode
 }
 
-function PortalProjectRow({
-  agent,
-  allAgentSessionIds,
-  open,
-  owner,
-  project,
-  renderChats,
-  sessions
-}: ProjectRowProps) {
+function PortalProjectRow({ agent, allAgentSessionIds, open, owner, project, renderChats, sessions }: ProjectRowProps) {
   const { t } = useI18n()
   const p = t.sidebar.projects
   const copy = usePortalProjectsCopy()
@@ -150,7 +142,9 @@ function PortalProjectRow({
       {project.name}
     </span>
   )
+
   const rowTooltip = project.path ? `${project.name} — ${project.path}` : project.name
+
   return (
     <div className="portal-project-group" data-open={open || undefined} data-slot="portal-project-group">
       <div className="portal-project-item">

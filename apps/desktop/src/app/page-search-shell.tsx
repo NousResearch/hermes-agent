@@ -223,8 +223,8 @@ export function PageSearchShell({
   searchTrailingAction,
   ...props
 }: PageSearchShellProps) {
-  const redesigned =
-    usePortalShell() && [Boolean(pageTitle), hideHeader, headerless].some(Boolean)
+  const redesigned = usePortalShell() && [Boolean(pageTitle), hideHeader, headerless].some(Boolean)
+
   const search = !searchHidden && onSearchChange && (
     <SearchField
       containerClassName={redesigned ? 'w-full min-w-0' : 'max-w-[45vw]'}
@@ -248,6 +248,7 @@ export function PageSearchShell({
   ) : null
 
   const singleScroll = redesigned && !headerless
+
   const showStickyBar =
     singleScroll && !hideHeader && [tabs?.length, search, searchTrailingAction, filters].some(Boolean)
 

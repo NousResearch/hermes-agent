@@ -414,6 +414,7 @@ describe('titlebar app-action cluster', () => {
       render: () => null,
       title: 'files'
     })
+
     $shellChoice.set(true)
     $narrowViewport.set(true)
     $narrowOverlayPaneIds.set(new Set())
@@ -459,6 +460,7 @@ describe('titlebar app-action cluster', () => {
       render: () => null,
       title: 'files'
     })
+
     $shellChoice.set(true)
     $narrowViewport.set(true)
     $narrowOverlayPaneIds.set(new Set())
@@ -468,11 +470,13 @@ describe('titlebar app-action cluster', () => {
     $hiddenTreePanes.set(new Set(['files']))
     const hiddenAtReveal: boolean[] = []
     const intents: unknown[] = []
+
     const listener = (event: Event) => {
       // The overlay's matcher reads the hidden set synchronously as the event fires.
       hiddenAtReveal.push($hiddenTreePanes.get().has('files'))
       intents.push((event as CustomEvent).detail)
     }
+
     window.addEventListener(PANE_TOGGLE_REVEAL_EVENT, listener)
 
     try {

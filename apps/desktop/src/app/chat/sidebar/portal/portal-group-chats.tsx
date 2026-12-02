@@ -53,14 +53,16 @@ function useSeenGatewayRooms(): GatewayGroupRoom[] {
 
   // Read as the section renders and never subscribed to, here or anywhere: the write below runs on
   // every render, and a subscriber would turn it into a loop.
-  const earlier = $seenGroupRooms.get().filter(
-    room =>
-      room.binding.connectionId === connectionId &&
-      room.binding.profile !== profile &&
-      (!agents.size || agents.has(room.binding.profile)) &&
-      !ids.has(room.room.room_id) &&
-      !disbanded.has(room.key)
-  )
+  const earlier = $seenGroupRooms
+    .get()
+    .filter(
+      room =>
+        room.binding.connectionId === connectionId &&
+        room.binding.profile !== profile &&
+        (!agents.size || agents.has(room.binding.profile)) &&
+        !ids.has(room.room.room_id) &&
+        !disbanded.has(room.key)
+    )
 
   // Newest first, whichever agent is active: opening another agent does not reorder the rows.
   const rooms = [...earlier, ...current].sort((a, b) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key))
@@ -123,9 +125,7 @@ export function PortalNewGroupChatAction() {
           <Plus aria-hidden />
         </Button>
       </Tip>
-      {creating && (
-        <CreateGroupChatDialog onClose={closeDialog} onCreated={onCreated} open roster={roster} />
-      )}
+      {creating && <CreateGroupChatDialog onClose={closeDialog} onCreated={onCreated} open roster={roster} />}
     </>
   )
 }

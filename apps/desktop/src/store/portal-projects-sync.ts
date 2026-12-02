@@ -59,16 +59,19 @@ async function moveWorkspaceSession(owner: AgentSidebarOwner, sessionId: string,
   )
 
   $sessions.set(
-    $sessions.get().map(row =>
-      sessionMatchesStoredId(row, sessionId) &&
-      (row.connection_id ?? null) === (owner.connectionId ?? null) &&
-      (row.profile || 'default').toLowerCase() === (owner.profile || 'default').toLowerCase()
-        ? { ...row, cwd }
-        : row
-    )
+    $sessions
+      .get()
+      .map(row =>
+        sessionMatchesStoredId(row, sessionId) &&
+        (row.connection_id ?? null) === (owner.connectionId ?? null) &&
+        (row.profile || 'default').toLowerCase() === (owner.profile || 'default').toLowerCase()
+          ? { ...row, cwd }
+          : row
+      )
   )
   refreshActiveProjectStores(owner)
 }
+
 /** Pull backend `projects.db` projects for an agent and merge them into `$portalAgentProjects`.
  *  Deduplicates concurrent requests per agent and degrades quietly when offline or unsupported. */
 export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void> {

@@ -1,7 +1,9 @@
 """Unitalk image generation: image models served by the Unitalk LiteLLM gateway.
 
-The gateway (``/v1/images/generations``, OpenAI-compatible) proxies FAL and other image backends
-and bills the customer's own ``UNITALK_API_KEY``; Unitalk's FAL credential stays on the gateway.
+The gateway (``/v1/images/generations`` and ``/v1/images/edits``, OpenAI-compatible) proxies FAL and
+other image backends and bills the customer's own ``UNITALK_API_KEY``; Unitalk's FAL credential stays
+on the gateway. Source images (``image_url`` first, then ``reference_image_urls``) route to the model's
+``edit`` id; LiteLLM sends them to fal as ``image_urls`` and calls the fal ``/edit`` endpoint.
 
 The catalog is the set of gateway models verified to generate end to end, filtered by the
 gateway's live ``/v1/models`` so a model the gateway drops leaves the picker. The gateway lists
@@ -19,8 +21,9 @@ from typing import Any, Optional
 from agent.secret_scope import get_secret
 from agent.image_gen_provider import DEFAULT_ASPECT_RATIO, resolve_aspect_ratio, success_response
 from plugins.image_gen._common import (
-    StaticImageGenProvider, catalog_rows, error_factory, import_openai, load_image_gen_config,
-    materialize_image, openai_importable, prompt_required_error, record_token_usage, size_for)
+    StaticImageGenProvider, catalog_rows, collect_source_images, error_factory, import_openai,
+    load_image_gen_config, materialize_image, named_image_file, openai_importable, prompt_required_error,
+    record_token_usage, size_for)
 
 logger = logging.getLogger(__name__)
 
@@ -28,17 +31,27 @@ GATEWAY_BASE_URL = "https://llmgateway.unitalk.ai/v1"
 KEY_ENV = "UNITALK_API_KEY"
 DEFAULT_MODEL = "fal_ai/fal-ai/nano-banana-pro"
 
+# ``edit``: the gateway id ``/v1/images/edits`` takes for this model (LiteLLM appends fal's ``/edit`` to an
+# id that lacks it, so Nano Banana reuses its generation id). ``max_images``: source images per edit,
+# the image being edited included — the counts the FAL catalog publishes for each family.
 MODELS: dict[str, dict[str, Any]] = {
     "fal_ai/fal-ai/nano-banana-pro": {
-        "display": "Nano Banana Pro", "speed": "~18s", "strengths": "Default — reasoning depth, text rendering"},
+        "display": "Nano Banana Pro", "speed": "~18s", "strengths": "Default — reasoning depth, text rendering",
+        "edit": "fal_ai/fal-ai/nano-banana-pro", "max_images": 2},
     "google/nano-banana-2.1": {
-        "display": "Nano Banana 2.1", "speed": "~17s", "strengths": "Fast general-purpose images"},
+        "display": "Nano Banana 2.1", "speed": "~17s", "strengths": "Fast general-purpose images",
+        "edit": "google/nano-banana-2.1", "max_images": 14},
     "fal_ai/openai/gpt-image-2.6/flare/text-to-image": {
-        "display": "GPT Image 2.6 Flare", "speed": "~16s", "strengths": "Everyday generation, prompt adherence"},
+        "display": "GPT Image 2.6 Flare", "speed": "~16s", "strengths": "Everyday generation, prompt adherence",
+        "edit": "fal_ai/openai/gpt-image-2.6/flare/edit", "max_images": 16},
     "fal_ai/openai/gpt-image-2.6/sunburst/text-to-image": {
-        "display": "GPT Image 2.6 Sunburst", "speed": "~34s", "strengths": "Precision generation, fine detail"},
+        "display": "GPT Image 2.6 Sunburst", "speed": "~34s", "strengths": "Precision generation, fine detail",
+        "edit": "fal_ai/openai/gpt-image-2.6/sunburst/edit", "max_images": 16},
     "fal_ai/fal-ai/bytedance/seedream/v4.5/text-to-image": {
-        "display": "Seedream 4.5", "speed": "~10s", "strengths": "Photorealism, fast"},
+        "display": "Seedream 4.5", "speed": "~10s", "strengths": "Photorealism, fast",
+        "edit": "fal-ai/bytedance/seedream/v4.5/edit", "max_images": 10},
+    # No edit: fal's Ideogram edit endpoint takes a singular ``image_url`` and LiteLLM sends ``image_urls``
+    # (the gateway answers 422 "image_url: Field required").
     "ideogram/v4.5": {
         "display": "Ideogram 4.5", "speed": "~14s", "strengths": "Typography and text in images"},
 }
@@ -112,17 +125,19 @@ class UnitalkImageGenProvider(StaticImageGenProvider):
         return catalog_rows({mid: meta for mid, meta in MODELS.items() if mid in listed}, self.catalog_fields)
 
     def capabilities(self) -> dict[str, Any]:
-        """The gateway serves editing under separate model ids; this backend is text-to-image."""
-        return {"modalities": ["text"], "max_reference_images": 0}
+        """The configured model's surface: editing when the gateway serves it an edit id."""
+        meta = MODELS.get(_resolve_model(), {})
+        if not meta.get("edit"):
+            return {"modalities": ["text"], "max_reference_images": 0}
+        return {"modalities": ["text", "image"], "max_reference_images": int(meta["max_images"])}
 
-    def generate(self, prompt: str, aspect_ratio: str = DEFAULT_ASPECT_RATIO, **kwargs: Any) -> dict[str, Any]:
+    def generate(
+        self, prompt: str, aspect_ratio: str = DEFAULT_ASPECT_RATIO, *, image_url: Optional[str] = None,
+        reference_image_urls: Optional[list[str]] = None, **kwargs: Any,
+    ) -> dict[str, Any]:
         prompt = (prompt or "").strip()
         aspect = resolve_aspect_ratio(aspect_ratio)
         fail = error_factory("unitalk", aspect)
-        if kwargs.get("image_url") or kwargs.get("reference_image_urls"):
-            return fail(
-                "Unitalk image generation is text-to-image only; image_url and "
-                "reference_image_urls are unsupported.", "modality_unsupported", prompt=prompt)
         if not prompt:
             return prompt_required_error("unitalk", aspect)
         api_key = _api_key()
@@ -133,14 +148,27 @@ class UnitalkImageGenProvider(StaticImageGenProvider):
         if err:
             return err
         model_id = _resolve_model()
+        meta = MODELS.get(model_id, {})
         size = size_for(aspect)
         fail = error_factory("unitalk", aspect, model=model_id, prompt=prompt)
+        sources = collect_source_images(image_url, reference_image_urls, limit=meta.get("max_images"))
+        if sources and not meta.get("edit"):
+            return fail(
+                f"{meta.get('display', model_id)} cannot edit images through Unitalk; pick an edit-capable "
+                "model in Capabilities → Tools → Image Generation, or omit image_url.", "modality_unsupported")
+        request: dict[str, Any] = {"model": meta["edit"] if sources else model_id, "prompt": prompt, "size": size, "n": 1}
+        if sources:
+            try:
+                request["image"] = [named_image_file(ref) for ref in sources]
+            except Exception as exc:
+                return fail(f"Could not load source image for editing: {exc}", "io_error")
+        verb, call = ("editing", "edit") if sources else ("generation", "generate")
         client = openai.OpenAI(api_key=api_key, base_url=GATEWAY_BASE_URL)
         try:
-            response = client.images.generate(model=model_id, prompt=prompt, size=size, n=1)
+            response = getattr(client.images, call)(**request)
         except Exception as exc:
-            logger.debug("Unitalk image generation failed", exc_info=True)
-            return fail(f"Unitalk image generation failed: {exc}", "api_error")
+            logger.debug("Unitalk image %s failed", verb, exc_info=True)
+            return fail(f"Unitalk image {verb} failed: {exc}", "api_error")
         finally:
             close = getattr(client, "close", None)
             if callable(close):
@@ -160,7 +188,7 @@ class UnitalkImageGenProvider(StaticImageGenProvider):
             return err
         return success_response(
             image=image_ref, model=model_id, prompt=prompt, aspect_ratio=aspect, provider="unitalk",
-            extra={"size": size})
+            modality="image" if sources else "text", extra={"size": size, "source_images": len(sources)})
 
 
 def register(ctx) -> None:

@@ -127,7 +127,7 @@ def busy_ledger() -> Optional[str]:
             return "session:" + ",".join(str(sid) for sid in busy_sessions)
         from agent.subagents.background import active_count
         from cron.scheduler import get_running_job_ids
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
         if active_count():
             return "delegation"
         if process_registry.has_any_active() or process_registry.pending_watchers:

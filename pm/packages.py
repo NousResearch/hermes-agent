@@ -22,6 +22,7 @@ from pm.package import (
     InstallError,
     Package,
     StatePackage,
+    _absent_reason,
     _missing_reason,
     _probe_reason,
     unpack_deb,
@@ -1493,8 +1494,8 @@ class Ripgrep(BinaryPackage):
         if target == "linux-arm64-bionic":
             return Package.verify(self, entry, target)
         # Ahead of the probe: without the DLL, rg.exe --version can sit on the loader's missing-DLL dialog.
-        if target == "win32-arm64" and not (entry / "vcruntime140.dll").is_file():
-            return "vcruntime140.dll is missing beside rg.exe"
+        if target == "win32-arm64" and not (dll := entry / "vcruntime140.dll").is_file():
+            return _absent_reason(dll, entry, "vcruntime140.dll is missing beside rg.exe")
         return super().verify(entry, target)
 
     def fetch_url(self, version: str, target: str) -> str:

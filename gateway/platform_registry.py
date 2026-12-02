@@ -210,6 +210,8 @@ class PlatformEntry:
     thread_reply_anchor: bool = False
     # Native voice bubbles need Ogg/Opus: auto-TTS writes ``.ogg`` and send_voice gets Opus.
     opus_voice: bool = False
+    # Replies to merged text bursts anchor on the newest inbound message with an id.
+    latest_text_reply_anchor: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.adapter_factory, AdapterFactory) and self.adapter_factory.name != self.name:
@@ -219,8 +221,8 @@ class PlatformEntry:
 def registered_trait(platform, field_name: str, default: Any = None) -> Any:
     """*field_name* of the loaded entry for *platform* (a ``Platform`` or its value), else *default*.
 
-    For the transport traits (``binds_port_fn``, ``listen_port``, ``thread_reply_anchor``, ``opus_voice``):
-    they describe the adapter's implementation, not a profile, so an entry another profile loaded answers
+    Transport traits such as ``thread_reply_anchor`` describe the adapter's implementation,
+    so an entry another profile loaded answers
     when the current scope has none (a plugin installed only in a secondary; a turn routed to a profile
     without it). Never imports a deferred adapter: the caller may be on the event loop."""
     name = str(getattr(platform, "value", platform) or "").strip().lower()

@@ -1,33 +1,17 @@
-"""Rapid text-burst merging for pending message events.
+"""Shared text-burst merging for pending and adapter-batched messages."""
 
-Split from ``base.py``: that file is over its line cap and may only shrink.
-"""
-from typing import Optional
-
+from gateway.platform_registry import registered_trait
 from gateway.platforms.event import MessageEvent
+from gateway.platforms.helpers import append_text
 
 
-def _append_text(existing: Optional[str], new: Optional[str]) -> str:
-    """Join two text parts with a newline when both are non-empty."""
-    return f"{existing}\n{new}" if existing else (new or "")
-
-
-def absorb_burst_reply_anchor(existing: MessageEvent, event: MessageEvent) -> None:
-    """Point a merged turn's reply anchor at the latest inbound message.
-
-    Otherwise the bot's reply quotes an earlier message in the burst (issue #59582).
-    """
-    latest_message_id = getattr(event, "message_id", None)
-    latest_anchor = latest_message_id or getattr(event, "reply_to_message_id", None)
-    if latest_message_id is not None:
-        existing.message_id = str(latest_message_id)
-    if latest_anchor is not None and hasattr(existing, "reply_to_message_id"):
-        existing.reply_to_message_id = str(latest_anchor)
-
-
-def merge_text_burst(existing: MessageEvent, event: MessageEvent) -> None:
-    """Fold a same-type text follow-up into the pending turn (issue #59582)."""
+def merge_text_burst(existing: MessageEvent, event: MessageEvent, *, always_absorb_quote: bool = True) -> None:
+    """Append a text chunk and let opted-in platforms answer its newest inbound message."""
     if event.text:
-        existing.text = _append_text(existing.text, event.text)
+        existing.text = append_text(existing.text, event.text)
     existing.absorb_turn_input(event)
-    absorb_burst_reply_anchor(existing, event)
+    latest_reply = registered_trait(getattr(event.source, "platform", None), "latest_text_reply_anchor", False)
+    if always_absorb_quote or latest_reply:
+        existing.absorb_reply_context(event)
+    if latest_reply and not event.internal and event.message_id:
+        existing.message_id = event.message_id

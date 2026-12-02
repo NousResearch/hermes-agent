@@ -14,6 +14,43 @@ if TYPE_CHECKING:
     from pm.store import Store
 
 
+def denied_store_entry(exc: BaseException, root: Path) -> Optional[Path]:
+    """The store entry under *root* that *exc* was refused on, when this user cannot even list it.
+
+    An elevated (Administrator) install can publish an entry whose permissions name no entry for
+    the user at all (#126860): every later rename, read or launch by the user is refused, however
+    often it is retried. A file another process holds open still lists, so this tells the two apart.
+    """
+    if not isinstance(exc, PermissionError):
+        return None
+    base = Path(native(root))
+    for name in (exc.filename, exc.filename2):
+        if not name:
+            continue
+        try:
+            first = Path(native(name)).relative_to(base).parts[:1]
+        except ValueError:
+            continue
+        if not first:
+            continue
+        entry = Path(root) / first[0]
+        try:
+            os.listdir(entry)
+        except PermissionError:
+            return entry
+        except OSError:
+            continue
+    return None
+
+
+def denied_entry_remedy(entry: Path) -> str:
+    """The one step that gives this user back an entry they are locked out of."""
+    if os.name == "nt":
+        return (f'open PowerShell with "Run as administrator" and run: icacls "{native(entry)}" /reset /t /c /q '
+                "(it gives the entry the tools folder's permissions back), then run the command again")
+    return f"give this user read access to {native(entry)} again (chown/chmod), then run the command again"
+
+
 class InstallError(RuntimeError):
     def __init__(self, package: str, cause: str, remedy: str = ""):
         self.package = package
@@ -392,15 +429,11 @@ def _missing_reason(binary: Path, entry: Path) -> str:
     rel = binary.relative_to(entry).as_posix()
     try:
         listing = _entry_listing(entry)
-    except OSError as exc:
-        # is_file() reads an unlistable entry as absent. That entry is
-        # unverifiable, not missing: on Windows it is typically one published
-        # from an elevated session, which a plain reinstall cannot replace.
-        return (
-            f"cannot verify {rel}: {native(entry)} is not readable by this user "
-            f"({exc.strerror or exc}); if it was installed from an elevated (admin) shell, "
-            f"restore this user's access to it or re-run that install elevated"
-        )
+    except PermissionError as exc:
+        # is_file() reads an unlistable entry as absent. That entry is unverifiable, not missing:
+        # on Windows it is typically one published from an elevated session (#126860), which a
+        # plain reinstall cannot replace either.
+        return f"cannot verify {rel}: this user cannot open {native(entry)} ({exc.strerror or exc}); {denied_entry_remedy(entry)}"
     return f"{rel} missing under {native(entry)}; {listing}"
 
 

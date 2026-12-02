@@ -19,7 +19,7 @@ from pm.environments import remember_inherited_path
 from pm.filesystem import native, remove_tree, retry_held
 from pm.lock import Facts, Lockfile
 from pm.nix_admission import REMEDY as NIX_REMEDY, NixPackage, nix_package
-from pm.package import InstallError, Package, Runner, StatePackage, compose_env
+from pm.package import InstallError, Package, Runner, StatePackage, compose_env, denied_entry_remedy, denied_store_entry
 from pm.plugin_inputs import Candidates, Members, PluginInput, Selection, StagedUpdate
 from pm.registry import get_package, walk
 from pm.store import (Store, current_target, digest_matches, entry_component, fetch_entry_name, merge_tree,
@@ -560,7 +560,9 @@ def _install(
             except (InstallError, DownloadPaused):
                 raise
             except Exception as e:
-                raise InstallError(package.name, f"install failed: {e}") from e
+                denied = denied_store_entry(e, store.root)
+                raise InstallError(package.name, f"install failed: {e}",
+                                   denied_entry_remedy(denied) if denied is not None else "") from e
 
         _log_repair(package, previous, version, artifacts)
     return entry

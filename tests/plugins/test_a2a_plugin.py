@@ -1212,7 +1212,7 @@ class TestInboundRoundTrip:
 
         async def run():
             from gateway.platforms.event import ProcessingOutcome
-
+            from tests.waiting import async_wait_until
             assert await adapter.connect() is True
             failed_before = protocol.metrics.tasks_failed
             completed_before = protocol.metrics.tasks_completed
@@ -1222,10 +1222,12 @@ class TestInboundRoundTrip:
             assert task["status"]["state"] == "TASK_STATE_WORKING"
             assert adapter.tasks.get(tid)["state"] == "TASK_STATE_WORKING"
             assert protocol.metrics.tasks_failed == failed_before
-            # The turn itself fails: only now is the task FAILED, counted once.
+            # The turn itself fails: only now is the task FAILED, counted once. The counter is
+            # incremented in the settle thread, so poll it instead of racing it.
             await adapter.on_processing_complete(SimpleNamespace(message_id=tid), ProcessingOutcome.FAILURE)
+            await async_wait_until(lambda: protocol.metrics.tasks_failed == failed_before + 1, timeout=5,
+                                   what="the failed turn to be counted once")
             assert adapter.tasks.get(tid)["state"] == "TASK_STATE_FAILED"
-            assert protocol.metrics.tasks_failed == failed_before + 1
             assert protocol.metrics.tasks_completed == completed_before
             await adapter.disconnect()
 

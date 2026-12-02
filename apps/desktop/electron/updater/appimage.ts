@@ -79,26 +79,9 @@ export class AppImageStrategy implements UpdaterStrategy {
     }
 
     const run = (async (): Promise<{ version: string } | null> => {
-      const { info, status } = await this.checkRelease()
+      const outcome = await this.prepareRelease()
 
-      if (!status.updateAvailable) {
-        this.prepared = null
-
-        return null
-      }
-
-      if (this.prepared?.version === info.version) {
-        return this.prepared
-      }
-
-      if (!(this.deps.canReplace ?? appImageReplaceable)(this.deps.appImage)) {
-        return null
-      }
-
-      await this.deps.updater.downloadUpdate()
-      this.prepared = { version: info.version }
-
-      return this.prepared
+      return outcome.kind === 'ready' ? { version: outcome.version } : null
     })()
 
     this.preparing = run
@@ -110,6 +93,30 @@ export class AppImageStrategy implements UpdaterStrategy {
         this.preparing = null
       }
     }
+  }
+
+  private async prepareRelease(): Promise<
+    { kind: 'ready'; version: string } | { kind: 'up-to-date' } | { kind: 'not-replaceable'; info: UpdateInfo }
+  > {
+    const { info, status } = await this.checkRelease()
+
+    if (!status.updateAvailable) {
+      this.prepared = null
+
+      return { kind: 'up-to-date' }
+    }
+
+    if (!(this.deps.canReplace ?? appImageReplaceable)(this.deps.appImage)) {
+      return { kind: 'not-replaceable', info }
+    }
+
+    if (this.prepared?.version !== info.version) {
+      this.prepared = null
+      await this.deps.updater.downloadUpdate()
+      this.prepared = { version: info.version }
+    }
+
+    return { kind: 'ready', version: info.version }
   }
 
   private async checkRelease(): Promise<{ status: UpdaterStatusWire; info: UpdateInfo }> {
@@ -168,23 +175,15 @@ export class AppImageStrategy implements UpdaterStrategy {
           emitProgress: this.deps.emitProgress
         },
         async (stop: () => Promise<void>): Promise<UpdaterApplyResultWire> => {
-          const { status, info } = await this.checkRelease()
+          const outcome = await this.prepareRelease()
 
-          if (!status.updateAvailable) {
-            this.prepared = null
-
+          if (outcome.kind === 'up-to-date') {
             // Without updateAvailable: false the app announces a new version on restart.
             return { ok: true, updateAvailable: false, mechanism: this.mechanism }
           }
 
-          if (!(this.deps.canReplace ?? appImageReplaceable)(this.deps.appImage)) {
-            return this.notReplaceable(info)
-          }
-
-          if (this.prepared?.version !== info.version) {
-            this.prepared = null
-            await this.deps.updater.downloadUpdate()
-            this.prepared = { version: info.version }
+          if (outcome.kind === 'not-replaceable') {
+            return this.notReplaceable(outcome.info)
           }
 
           await stop()

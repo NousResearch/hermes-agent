@@ -17,6 +17,26 @@ function Write-JsonLine([hashtable]$Payload) {
   [Console]::Out.Flush()
 }
 
+# Windows checks a newly installed or updated package's files at its first launch (AppXDeploymentServer
+# event 8100, closed by 8101, or by 8104 when it fails). Staging the next version of the family during
+# that check makes it fail, and App Integrity then terminates the running app, this stager included
+# (seen on Win11 22631). The check took 2 to 6 minutes on a test VM, so wait for it rather than guess a
+# delay. An unreadable or empty log reads as no check in progress.
+function Test-ValidationPending([string]$FullName) {
+  try {
+    $events = @(Get-WinEvent -ErrorAction Stop -FilterHashtable @{
+        LogName = 'Microsoft-Windows-AppXDeploymentServer/Operational'
+        Id = 8100, 8101, 8104
+        StartTime = (Get-Date).AddDays(-1)
+      } | Where-Object { [string]$_.Message -like "*$FullName*" })
+  } catch {
+    return $false
+  }
+  # Record ids order a log's events; several can share a timestamp.
+  $latest = $events | Sort-Object RecordId | Select-Object -Last 1
+  return [bool]($latest -and $latest.Id -eq 8100)
+}
+
 try {
   $current = Get-AppxPackage -Name $IdentityName | Select-Object -First 1
   if (-not $current) {
@@ -32,6 +52,19 @@ try {
   if ([string]$current.Version -eq $TargetVersion) {
     Write-JsonLine @{ event = 'done'; ok = $true; alreadyCurrent = $true; version = $TargetVersion }
     exit 0
+  }
+
+  $installedFullName = [string]$current.PackageFullName
+  if (Test-ValidationPending $installedFullName) {
+    Write-JsonLine @{ event = 'progress'; stage = 'fetch'; percent = $null; message = 'Waiting for Windows to finish checking this version of Hermes.' }
+    $deadline = (Get-Date).AddMinutes(10)
+    while (Test-ValidationPending $installedFullName) {
+      if ((Get-Date) -gt $deadline) {
+        Write-JsonLine @{ event = 'error'; ok = $false; error = 'Windows is still checking this version of Hermes. Try the update again in a few minutes.' }
+        exit 1
+      }
+      Start-Sleep -Seconds 5
+    }
   }
 
   $familyName = [string]$current.PackageFamilyName

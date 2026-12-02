@@ -11,7 +11,7 @@ from gateway.wake import persist_delegation_delivery
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_read import conversation, transcript_rows
 from tests.fixtures.storage_seed import seed_messages, seed_session
-from tools.delegate_tool_dispatch import _resolve_async_wake_sid
+from agent.subagents.batch import _resolve_async_wake_sid
 
 
 @pytest.mark.asyncio

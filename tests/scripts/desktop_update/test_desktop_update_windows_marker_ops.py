@@ -91,7 +91,7 @@ def test_marker_op_withdraw(tmp_path: Path, sleeper: subprocess.Popen) -> None:
 
 HARNESS = r"""
 param([string]$MarkerPs1, [string]$Marker, [string]$Body, [string]$Action, [string]$InstallRoot = '', [int]$Heartbeat = 300,
-      [string]$StaleCt = '')
+      [string]$StaleCt = '', [string]$Exited = '')
 $MarkerPath = $Marker
 $NoMarkerCleanup = $false
 function Write-HandoffLog([string]$Message) { [Console]::Error.WriteLine($Message) }
@@ -104,7 +104,8 @@ if ($StaleCt) {   # "<pid>:<ct>": what the cache kept for an earlier incarnation
 $own = Format-Ct (Get-LiveProcessCt $PID).Ct
 [System.IO.File]::WriteAllText($MarkerPath, $Body.Replace('{self}', "$PID").Replace('{selfct}', $own))
 $script:MarkerClaim = 'claimed'
-if ($Action -eq 'release') { Invoke-MarkerRelease }
+$exitedDelegate = if ($Exited) { @{ Pid = [int64]$Exited.Split(' ')[0]; CtText = $Exited.Split(' ')[1] } } else { $null }
+if ($Action -eq 'release') { Invoke-MarkerRelease $exitedDelegate }
 if ($Action -eq 'heartbeat') { $script:MarkerHeartbeatSeconds = 0; Update-MarkerHeartbeat }
 [Console]::Out.Write("$PID $own")
 """
@@ -150,6 +151,26 @@ def test_release_rereads_a_cached_delegate_identity_before_handing_over(
     stale = f'{{self}}\n{started}\nct:{{selfct}}\ndelegate:{sleeper.pid} ct:5.000\nrun:desk-3\n'
     _harness(tmp_path, stale, 'release', '-StaleCt', f'{sleeper.pid}:5.0')
     assert not (tmp_path / MARKER).exists(), (tmp_path / MARKER).read_bytes()
+
+
+@pytest.mark.platforms('windows')
+@pytest.mark.parametrize('exited', ['this delegate', 'an earlier delegate'])
+def test_release_never_hands_the_claim_to_a_delegate_the_caller_saw_exit(
+    tmp_path: Path, sleeper: subprocess.Popen, exited: str,
+) -> None:
+    """The custodian saw its delegate exit (or find it gone before it could pin it); by the
+    release, Windows may have given that pid to a process that reads live. That delegate is
+    dead to the release whatever the pid shows now; a delegate line naming another identity
+    is still judged by its pid."""
+    dct = _creation_time(sleeper.pid)
+    started = int(time.time()) - 60
+    seen_ct = dct if exited == 'this delegate' else '5.000'
+    _harness(tmp_path, f'{{self}}\n{started}\nct:{{selfct}}\ndelegate:{sleeper.pid} ct:{dct}\nrun:desk-3\n',
+             'release', '-Exited', f'{sleeper.pid} {seen_ct}')
+    if exited == 'this delegate':
+        assert not (tmp_path / MARKER).exists(), (tmp_path / MARKER).read_bytes()
+    else:
+        assert (tmp_path / MARKER).read_bytes().decode() == f'{sleeper.pid}\n{started}\nct:{dct}\nrun:desk-3\n'
 
 
 @pytest.mark.platforms('windows')

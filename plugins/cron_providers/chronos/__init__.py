@@ -20,13 +20,28 @@ from ._nas_client import NasCronClientError
 logger = logging.getLogger("cron.chronos")
 
 
-def _cfg(*keys: str, default: Any = "") -> Any:
-    """Read a cron.chronos.* config value (no network)."""
+_root_refusal_logged = False
+
+
+def _cfg(key: str) -> Any:
+    """Read ``cron.chronos.<key>`` from the ROOT config (no network; see ``settings.py``).
+
+    A refused root read (a managed worker serving a named profile) is a real misconfiguration,
+    not an absent key: it is logged once per process before the caller falls back to the ticker.
+    """
+    global _root_refusal_logged
+    from hermes_cli.config_effective import RootConfigUnavailable
+
+    from .settings import chronos_settings
     try:
-        from hermes_cli.config import cfg_get, load_config
-        return cfg_get(load_config(), *keys, default=default)
+        return chronos_settings().get(key) or ""
+    except RootConfigUnavailable as exc:
+        if not _root_refusal_logged:
+            _root_refusal_logged = True
+            logger.warning("Chronos cannot read the root config (%s); the built-in ticker fires jobs instead", exc)
+        return ""
     except Exception:
-        return default
+        return ""
 
 
 class ChronosCronScheduler(CronScheduler):
@@ -51,7 +66,7 @@ class ChronosCronScheduler(CronScheduler):
     def is_available(self) -> bool:
         """Config presence only — NO network: portal URL, publicly reachable callback URL and a
         Nous login; otherwise the resolver falls back to the built-in ticker."""
-        if not (_cfg("cron", "chronos", "portal_url") and _cfg("cron", "chronos", "callback_url")):
+        if not (_cfg("portal_url") and _cfg("callback_url")):
             return False
         # Stored-token presence only (no refresh); refresh-aware token resolved at provision time.
         try:
@@ -60,10 +75,16 @@ class ChronosCronScheduler(CronScheduler):
         except Exception:
             return False
 
+    def verify_fire(self, token: str) -> dict[str, Any] | None:
+        """The NAS-minted fire JWT checked against this agent's ``cron.chronos`` settings: the same
+        verifier and inputs the dashboard and api_server fire routes use."""
+        from .verify import fire_verification_settings, get_fire_verifier
+        return get_fire_verifier()(token=token, **fire_verification_settings())
+
     def _get_client(self):
         if self._client is None:
             from ._nas_client import NasCronClient
-            self._client = NasCronClient(_cfg("cron", "chronos", "portal_url"))
+            self._client = NasCronClient(_cfg("portal_url"))
         return self._client
 
     def _reconcile_logged(self, log, what: str) -> None:
@@ -109,7 +130,7 @@ class ChronosCronScheduler(CronScheduler):
             return
         self._get_client().provision(
             job_id=job_id, fire_at=fire_at, dedup_key=f"{job_id}:{fire_at}",
-            agent_callback_url=str(_cfg("cron", "chronos", "callback_url") or ""))
+            agent_callback_url=str(_cfg("callback_url")))
         with self._lock:
             self._armed[job_id] = fire_at
 

@@ -13,7 +13,7 @@ from aiohttp.abc import AbstractResolver
 
 from gateway.config import PlatformConfig
 from gateway.platforms.helpers import ssrf_checked_aiohttp_get
-from tools import url_safety
+from utils import url_safety
 
 PUBLIC_HOST = "redirector.test"
 INTERNAL_BODY = b"internal-only-body"

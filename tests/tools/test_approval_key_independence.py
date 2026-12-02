@@ -9,7 +9,7 @@ class TestApprovalKeyIndependence:
 
     def test_ssh_config_approval_does_not_authorize_shell_rc(self, tmp_path, monkeypatch):
         from agent.file_safety import is_write_approval_required
-        import tools.approval as _approval
+        import approval.gate as _approval
         import tools.file_tools as ft
 
         fake_home = tmp_path / "home"
@@ -48,7 +48,7 @@ class TestApprovalKeyIndependence:
         _approval.clear_session("test-key-independence")
 
     def test_shell_rc_approval_does_not_authorize_ssh_config(self, tmp_path, monkeypatch):
-        import tools.approval as _approval
+        import approval.gate as _approval
         import tools.file_tools as ft
 
         fake_home = tmp_path / "home"
@@ -81,7 +81,7 @@ class TestApprovalKeyIndependence:
         _approval.clear_session("test-key-independence-2")
 
     def test_mixed_batch_requires_both_keys(self, tmp_path, monkeypatch):
-        import tools.approval as _approval
+        import approval.gate as _approval
         import tools.file_tools as ft
 
         fake_home = tmp_path / "home"
@@ -115,7 +115,7 @@ class TestApprovalKeyIndependence:
         _approval.clear_session("test-key-mixed")
 
     def test_mixed_batch_passes_when_both_keys_approved(self, tmp_path, monkeypatch):
-        import tools.approval as _approval
+        import approval.gate as _approval
         import tools.file_tools as ft
 
         fake_home = tmp_path / "home"
@@ -172,7 +172,7 @@ class TestApprovalKeyIndependence:
 
     def test_relocated_startup_path_keeps_ssh_config_classification(self, tmp_path, monkeypatch):
         from agent.file_safety import write_approval_key
-        from tools.approval_shell_rc import _rewrite_resolved_shell_rc_paths
+        from approval.detection.shell_rc import _rewrite_resolved_shell_rc_paths
 
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setenv("HERMES_REAL_HOME", str(tmp_path))

@@ -6,7 +6,7 @@ description: "Run the pi coding agent from Hermes as a worker. The plugin adds t
 maintainer: Akshxdev
 tier: community
 category: tools
-requires_hermes: ">=0.22.0"
+requires_hermes: ">=0.22.3"
 version: "0.2.0"
 docs_url: https://github.com/Akshxdev/hermes-pi-lane#readme
 image: https://raw.githubusercontent.com/Akshxdev/hermes-pi-lane/5848f3a290bab04b93b9a223a95983a2b3fcd1c3/assets/banner-catalog.png

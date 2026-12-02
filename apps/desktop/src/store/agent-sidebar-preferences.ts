@@ -3,6 +3,7 @@ import type { WritableAtom } from 'nanostores'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 
 import { dropPortalAgentAvatar, rekeyPortalAgentAvatar } from './portal-agent-avatar'
+import { dropPortalProjectOrder, rekeyPortalProjectOrder } from './portal-agent-order'
 export interface AgentSidebarOwner {
   connectionId: string | null
   profile: string
@@ -119,6 +120,12 @@ function rekeyAgentEntries(from: string, to?: string): void {
   rekeyAgentEntry($sidebarAgentExpanded, from, to)
   rekeyAgentEntry($portalAgentChatOrder, from, to)
   rekeyAgentEntry($portalAgentShowAll, from, to)
+
+  if (to === undefined) {
+    dropPortalProjectOrder(from)
+  } else {
+    rekeyPortalProjectOrder(from, to)
+  }
 }
 
 export function setSidebarAgentHidden(owner: AgentSidebarOwner, hidden: boolean): void {

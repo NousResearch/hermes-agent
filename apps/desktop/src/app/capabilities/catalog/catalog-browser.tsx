@@ -4,6 +4,7 @@ import { memo, type ReactNode, useDeferredValue, useEffect, useRef, useState } f
 import { PageLoader } from '@/components/page-loader'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { ErrorState } from '@/components/ui/error-state'
 import { Masonry } from '@/components/ui/masonry'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -53,6 +54,8 @@ interface CatalogBrowserProps {
   matchInstalled?: (entry: CatalogEntry) => CatalogEntry | undefined
   actions?: ReactNode
   headerActions?: ReactNode
+  /** Menu rows for the narrow-header kebab; omitted = header actions stay inline. */
+  headerActionsMenu?: ReactNode
   installedPending?: boolean
   notice?: ReactNode
   renderInstalledDetail?: (entry: CatalogEntry) => ReactNode
@@ -182,6 +185,7 @@ function CatalogSortSelect({
 function CatalogSearchHeader({
   actions,
   cardView,
+  headerActionsMenu,
   hints,
   kind,
   query,
@@ -190,6 +194,7 @@ function CatalogSearchHeader({
 }: {
   actions: ReactNode
   cardView: boolean
+  headerActionsMenu?: ReactNode
   hints: CatalogBrowserProps['searchHints']
   kind: CatalogKind
   query: CatalogBrowserProps['query']
@@ -199,6 +204,19 @@ function CatalogSearchHeader({
   const { t } = useI18n()
   const c = t.catalog
   const viewToggleLabel = cardView ? c.listView : c.cardView
+
+  // A header that supplies menu rows collapses them, plus the view toggle, into
+  // the narrow kebab. Without them, the search field renders both inline.
+  const menuActions = headerActionsMenu ? (
+    <>
+      {headerActionsMenu}
+      <DropdownMenuSeparator />
+      <DropdownMenuItem onSelect={onToggleView}>
+        <Codicon name={cardView ? 'list-unordered' : 'extensions'} size="0.875rem" />
+        {viewToggleLabel}
+      </DropdownMenuItem>
+    </>
+  ) : undefined
 
   return (
     <header className="catalog-search-header shrink-0" data-catalog-header>
@@ -214,6 +232,8 @@ function CatalogSearchHeader({
           </>
         }
         hints={hints}
+        menuActions={menuActions}
+        menuLabel={t.assistant.thread.moreActions}
         onChange={value => onQueryChange?.(value)}
         placeholder={kind === 'plugins' ? c.searchPlugins : c.searchSkills}
         scope={kind === 'plugins' ? t.skills.tabPlugins : t.skills.tabSkills}
@@ -320,6 +340,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   matchInstalled,
   actions,
   headerActions,
+  headerActionsMenu,
   installedPending,
   notice,
   renderInstalledDetail,
@@ -457,6 +478,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
           <CatalogSearchHeader
             actions={headerActions}
             cardView={cardView}
+            headerActionsMenu={headerActionsMenu}
             hints={searchHints}
             kind={kind}
             onQueryChange={onQueryChange}

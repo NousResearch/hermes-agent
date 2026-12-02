@@ -61,7 +61,7 @@ export const HOST_CAPABILITIES = Object.freeze({
   tabStartupProfile: 'browser',
   /** A tap outside a revealed narrow overlay closes it. */
   tapOutsideDismiss: 'browser',
-  /** Controls and the titlebar grow to touch size (44px). */
+  /** Composer controls and the titlebar grow to a touch-sized target. */
   touchSizedControls: 'browser',
   /** A session token may ride a URL (plugin socket, file download link). */
   urlTokenAuth: 'native',

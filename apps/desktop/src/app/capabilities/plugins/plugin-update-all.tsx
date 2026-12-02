@@ -3,6 +3,8 @@ import { useEffect } from 'react'
 
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
 import { Button } from '@/components/ui/button'
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
+import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { Loader2, RefreshCw } from '@/lib/icons'
@@ -19,8 +21,15 @@ import { $gatewayState } from '@/store/session'
 
 import { CatalogSwitch } from '../catalog/catalog-switch'
 
-/** Plugins tab header: "Update all" and the profile's auto-update switch (`plugins.auto_apply`). */
-export function PluginUpdateAllActions({ scope }: { scope: null | string }) {
+/** Plugins tab header: "Update all" and the profile's auto-update switch (`plugins.auto_apply`).
+ *  `variant="menu"` renders the same controls as kebab menu rows for narrow headers. */
+export function PluginUpdateAllActions({
+  scope,
+  variant = 'inline'
+}: {
+  scope: null | string
+  variant?: 'inline' | 'menu'
+}) {
   const { t } = useI18n()
   const p = t.skills.plugins
   const { requestGateway } = useGatewayRequest()
@@ -57,6 +66,31 @@ export function PluginUpdateAllActions({ scope }: { scope: null | string }) {
     } catch (err) {
       notifyError(err, p.updateAllFailed)
     }
+  }
+
+  if (variant === 'menu') {
+    return (
+      <>
+        {autoForScope && (
+          <DropdownMenuItem
+            onSelect={event => {
+              // Keep the menu open so the switch is seen flipping.
+              event.preventDefault()
+              void setPluginAutoUpdate(requestGateway, scope, !autoForScope.autoApply).catch(err =>
+                notifyError(err, p.autoUpdateFailed)
+              )
+            }}
+          >
+            <span className="min-w-0 flex-1 truncate">{p.autoUpdate}</span>
+            <Switch checked={autoForScope.autoApply} className="pointer-events-none shrink-0" size="xs" tabIndex={-1} />
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuItem disabled={running} onSelect={() => void updateAll()}>
+          {running ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+          {running ? p.updatingAll : p.updateAll}
+        </DropdownMenuItem>
+      </>
+    )
   }
 
   return (

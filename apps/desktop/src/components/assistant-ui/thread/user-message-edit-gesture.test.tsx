@@ -24,7 +24,13 @@ afterEach(() => {
 
 stubThreadViewportSize()
 
-function Harness({ onEdit }: { onEdit: (message: AppendMessage) => Promise<void> }) {
+function Harness({
+  onEdit,
+  onRestoreToMessage
+}: {
+  onEdit: (message: AppendMessage) => Promise<void>
+  onRestoreToMessage?: () => Promise<void>
+}) {
   const repository = ExportedMessageRepository.fromArray([userMessage(), assistantMessage()])
 
   const runtime = useIncrementalExternalStoreRuntime<ThreadMessage>({
@@ -39,7 +45,7 @@ function Harness({ onEdit }: { onEdit: (message: AppendMessage) => Promise<void>
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <Thread cwd={null} gateway={null} sessionId="session-1" />
+      <Thread cwd={null} gateway={null} onRestoreToMessage={onRestoreToMessage} sessionId="session-1" />
     </AssistantRuntimeProvider>
   )
 }
@@ -69,6 +75,25 @@ describe('edit send arrow — macOS click gesture (blur races cancel)', () => {
     expect(screen.queryByRole('textbox', { name: 'Edit message' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Edit message' }))
     expect(await screen.findByRole('textbox', { name: 'Edit message' })).toBeTruthy()
+  })
+  it('keeps Edit and Restore inside one compact row in the touch bubble', async () => {
+    $touchPointer.set(true)
+    render(<Harness onEdit={vi.fn(async () => {})} onRestoreToMessage={vi.fn(async () => {})} />)
+    await screen.findByText('edit me please')
+
+    const edit = screen.getByRole('button', { name: 'Edit message' })
+    const restore = screen.getByRole('button', { name: 'Restore checkpoint' })
+    const bubble = edit.closest('[data-slot="aui_user-touch-bubble"]')
+    const actions = edit.closest('[data-slot="aui_user-touch-actions"]')
+
+    expect(bubble).toBeTruthy()
+    expect(actions).toBeTruthy()
+    // Both controls belong to the bubble's own footer, never the outer wrapper
+    // where the desktop hover cluster anchors them (the touch regression).
+    expect(bubble!.contains(edit)).toBe(true)
+    expect(bubble!.contains(restore)).toBe(true)
+    expect(actions!.contains(edit)).toBe(true)
+    expect(actions!.contains(restore)).toBe(true)
   })
   it('sends without an uncaught "Composer is not available" when the arrow-click blurs the editor', async () => {
     const uncaught: unknown[] = []

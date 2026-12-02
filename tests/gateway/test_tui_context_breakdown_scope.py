@@ -133,3 +133,20 @@ async def test_context_breakdown_measures_only_the_compression_tips_model_histor
     assert actual['categories'] == expected['categories'], actual
     assert actual['estimated_total'] == expected['estimated_total']
     assert '\n'.join(render_context_breakdown_lines(expected, grid=False)) in await reads._exec(owner, sid, 'context')
+
+
+@pytest.mark.asyncio
+async def test_agentless_breakdown_draws_the_meter_against_the_models_window(owner):
+    """Stored usage has no window, so an idle session's status-bar meter showed a bare token total until a
+    turn rebuilt the agent. The window is the one the session's model resolves to, and occupancy is the
+    estimate, labelled as one."""
+    (owner.home / 'config.yaml').write_text('model: {default: fake-model, provider: custom, '
+                                            'base_url: "http://127.0.0.1:9/v1", context_length: 200000}\n')
+    sid, stored = await _agentless_session(owner, 'window', {'version': 'v', 'tools': []})
+    owner.authority.persistence.sessions.update_model(stored, 'fake-model', 'custom', base_url='http://127.0.0.1:9/v1')
+
+    payload = await owner.call('session.context_breakdown', session_id=sid)
+    assert payload['context_max'] == 200000, payload
+    assert payload['context_used'] == payload['estimated_total'] > 0, payload
+    assert payload['context_percent'] == round(payload['estimated_total'] / 200000 * 100), payload
+    assert payload['context_estimated'] is True and payload['context_source'] == 'local_estimate', payload

@@ -296,14 +296,16 @@ def stage_uv_cache(source: Path, destination: Path) -> None:
     symlinks into ``archive-v0/``, and they ship as links. Following them
     stored every unpacked wheel a second time and gave the seeded machine
     cache directories where uv renames its own links (#141891).
+
+    The builder's editable caches (``sdists-v*/editable``) are copied too:
+    ``prune_uv_cache_to_lock`` reads their pointers to find the editable
+    wheel buckets, then drops both.
     """
     def ignore(directory: str, names: list[str]) -> set[str]:
         path = Path(directory)
         parts = path.relative_to(source).parts
         if not parts or not parts[0].startswith("sdists-v"):
             return set()
-        if len(parts) == 1 and "editable" in names:
-            return {"editable"}
         # Source trees live under a revision selected by a sibling pointer.
         if "src" in names and (path / "src").is_dir() and any(
             (path.parent / pointer).is_file() for pointer in ("revision.http", "revision.rev")

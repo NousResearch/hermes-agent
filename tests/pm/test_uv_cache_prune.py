@@ -16,6 +16,7 @@ import zipfile
 import pytest
 
 from pm.uv_cache_prune import prune_uv_cache_to_lock
+from scripts.bundles.native import stage_uv_cache
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -336,12 +337,17 @@ def test_pruned_cache_supports_offline_editable_sync_with_build_backend_not_in_l
         server.server_close()
         thread.join(timeout=5)
 
-    # Prune the cache as bundle staging does, then rebuild from a fresh workspace path
+    # Stage and prune the cache as the bundle does, then rebuild from a fresh workspace path
     # (as Venv.apply does in environments/<gen>/workspace) so uv must invoke the build backend.
-    prune_uv_cache_to_lock(cache, project)
-    assert not list(cache.glob("sdists-v*/editable"))
-    assert not list(cache.glob("archive-v0/*/__editable__*.pth"))
-    assert not list(cache.glob("archive-v0/*/editable_app-0.1.0.dist-info"))
+    # The backend's editable wheel holds editable_app.pth, not a PEP 660 __editable__*.pth, so
+    # only the sdists-v*/editable pointers identify its bucket.
+    shipped = tmp_path / "shipped-cache"
+    stage_uv_cache(cache, shipped)
+    prune_uv_cache_to_lock(shipped, project)
+    assert not list(shipped.glob("sdists-v*/editable"))
+    assert not list(shipped.glob("archive-v0/*/editable_app.pth"))
+    assert not list(shipped.glob("archive-v0/*/editable_app-0.1.0.dist-info"))
+    env["UV_CACHE_DIR"] = str(shipped)
     rebuild_workspace = tmp_path / "rebuild-workspace"
     shutil.copytree(project, rebuild_workspace, ignore=shutil.ignore_patterns(".venv"))
 

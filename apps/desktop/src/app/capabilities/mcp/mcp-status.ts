@@ -16,6 +16,11 @@ export type ServerStatus = 'error' | 'needs-auth' | 'off' | 'ok' | 'probing' | '
 export const okProbe = (probe: Probe | undefined): McpTestResult | null =>
   probe && probe !== 'probing' && probe.ok ? probe : null
 
+// The probe's own connect-timeout sentence names `oauth.timeout` as one of its bounds
+// (hermes_cli/mcp_config.py::_probe_single_server): a server that never answered is
+// unreachable, not signed out, so that sentence must not read as an auth failure.
+const CONNECT_TIMEOUT_RE = /^Connecting to MCP server '.+' timed out after \d+s\b/
+
 export interface ServerCost {
   tokens: null | number
   uses: null | number
@@ -62,7 +67,9 @@ export function statusOf(server: McpServerEntry, probe: Probe | undefined): Serv
     return 'ok'
   }
 
-  return NEEDS_AUTH_RE.test(probe.error ?? '') ? 'needs-auth' : 'error'
+  const error = probe.error ?? ''
+
+  return !CONNECT_TIMEOUT_RE.test(error) && NEEDS_AUTH_RE.test(error) ? 'needs-auth' : 'error'
 }
 
 export const STATUS_DOT = {
@@ -75,13 +82,16 @@ export const STATUS_DOT = {
 } satisfies Record<ServerStatus, string>
 
 export function canAuthenticate(server: McpServerEntry, status: ServerStatus): boolean {
+  // Static headers are the auth only when the entry doesn't ask for OAuth: a gateway
+  // can take an OAuth sign-in plus a provider key header on the same entry.
   const hasHeaderAuth = server.headers instanceof Object
 
   return (
     // oxlint-disable-next-line anti-slop/no-runtime-typeof -- SAFETY: `server` is a hand-editable mcp.json entry; this is where its `url` becomes a string.
     typeof server.url === 'string' &&
-    !hasHeaderAuth &&
-    (server.auth === 'oauth' ? status === 'needs-auth' || status === 'error' : !server.auth && status === 'needs-auth')
+    (server.auth === 'oauth'
+      ? status === 'needs-auth' || status === 'error'
+      : !server.auth && !hasHeaderAuth && status === 'needs-auth')
   )
 }
 

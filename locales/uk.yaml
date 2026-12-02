@@ -135,13 +135,13 @@ gateway:
     branched_thread_many: "⑂ Гілку **{title}** створено в новому треді ({count} повідомлень скопійовано)\nТред: {thread}\nОригінал: `{parent}` — цей чат залишається на ньому\nГілка: `{new}`\nВикористовуйте `/branch --here`, щоб розгалузити в цьому чаті."
     thread_fallback: "Тут не вдалося створити тред, тому гілка замінила сесію цього чату."
   commands:
-    usage: "Використання: `/commands [page]`"
+    usage: "Використання: `/help [page]`"
     skill_header: "⚡ **Команди навичок**:"
     default_desc: "Команда навички"
     none: "Немає доступних команд."
     header: "📚 **Команди** (всього {total}, сторінка {page}/{total_pages})"
-    nav_prev: "`/commands {page}` ← попередня"
-    nav_next: "наступна → `/commands {page}`"
+    nav_prev: "`/{command} {page}` ← попередня"
+    nav_next: "наступна → `/{command} {page}`"
     out_of_range: "_(Запитана сторінка {requested} поза межами, показано сторінку {page}.)_"
   compress:
     not_enough: "Недостатньо розмови для стиснення (потрібно щонайменше 4 повідомлення)."
@@ -218,7 +218,7 @@ gateway:
   help:
     header: "📖 **Команди Hermes**\n"
     skill_header: "\n⚡ **Команди навичок** ({count} активних):"
-    more_use_commands: "\n... і ще {count}. Використайте `/commands` для повного списку зі сторінками."
+    more_use_commands: "\n... і ще {count}. Використайте `/help 1` для повного списку зі сторінками."
   insights:
     invalid_days: "Недійсне значення --days: {value}"
     error: "Помилка при формуванні аналітики: {error}"
@@ -308,9 +308,9 @@ gateway:
     more_lines: "\n_... (ще {count} рядків)_"
     block: "💭 **Міркування:**\n```\n{reasoning}\n```\n\n{response}"
   reload_mcp:
-    cancelled: "🟡 /reload-mcp скасовано. MCP-інструменти без змін."
-    always_followup: "ℹ️ Наступні виклики `/reload-mcp` виконуватимуться без підтвердження. Увімкнути знову можна через `approvals.mcp_reload_confirm: true` у config.yaml."
-    confirm_prompt: "⚠️ **Підтвердження /reload-mcp**\n\nПерезавантаження MCP-серверів перебудовує набір інструментів для цього сеансу та **інвалідує кеш промпта провайдера** — наступне повідомлення повторно надішле всі вхідні токени. На моделях із довгим контекстом або високим рівнем міркувань це може бути дорого.\n\nОберіть:\n• **Схвалити один раз** — перезавантажити зараз\n• **Завжди схвалювати** — перезавантажити та назавжди приховати цей запит\n• **Скасувати** — залишити MCP-інструменти без змін\n\n_Текстова альтернатива: відповідайте `/approve`, `/always` або `/cancel`._"
+    cancelled: "🟡 /reload mcp скасовано. MCP-інструменти без змін."
+    always_followup: "ℹ️ Наступні виклики `/reload mcp` виконуватимуться без підтвердження. Увімкнути знову можна через `approvals.mcp_reload_confirm: true` у config.yaml."
+    confirm_prompt: "⚠️ **Підтвердження /reload mcp**\n\nПерезавантаження MCP-серверів перебудовує набір інструментів для цього сеансу та **інвалідує кеш промпта провайдера** — наступне повідомлення повторно надішле всі вхідні токени. На моделях із довгим контекстом або високим рівнем міркувань це може бути дорого.\n\nОберіть:\n• **Схвалити один раз** — перезавантажити зараз\n• **Завжди схвалювати** — перезавантажити та назавжди приховати цей запит\n• **Скасувати** — залишити MCP-інструменти без змін\n\n_Текстова альтернатива: відповідайте `/approve`, `/always` або `/cancel`._"
     header: "🔄 **MCP-сервери перезавантажено**\n"
     reconnected: "♻️ Перепідключено: {names}"
     added: "➕ Додано: {names}"
@@ -386,6 +386,11 @@ gateway:
     more_untracked: "\n... і ще {count}"
     untracked_label: "**Невідстежувані:**"
     truncated_note: "\n... (скорочено — всього {lines} рядків; використайте /diff --stat для зведення)"
+  mute:
+    unmuted: "🔊 Звук чату увімкнено — я знову слухаю."
+    usage: "Використання: `/mute [duration]` — наприклад, `/mute`, `/mute 30m`, `/mute 2h`."
+    muted_timed: "🔇 Заглушено на {remaining}. Доти я ігноруватиму повідомлення в цьому чаті — слеш-команди працюють, `/mute` зніме раніше."
+    muted_indefinite: "🔇 Заглушено. Я ігноруватиму повідомлення в цьому чаті, доки ви не надішлете `/mute` — слеш-команди працюють."
   set_home:
     save_failed: "Не вдалося зберегти головний канал: {error}"
     success: "✅ Головний канал встановлено на **{name}** (ID: {chat_id}).\nCron-завдання та міжплатформні повідомлення доставлятимуться сюди."
@@ -479,6 +484,7 @@ gateway:
     stopped: "⚡ Зупинено. Можна продовжити цей сеанс."
     no_active: "Немає активного завдання для зупинки."
     force_stopped_pending: "⚡ Примусово зупинено. Агент ще запускався — сеанс розблоковано."
+    processes_stopped: "Також зупинено фонових процесів цього чату: {count}."
   title:
     db_unavailable: "База даних сеансів недоступна."
     warn_prefix: "⚠️ {error}"
@@ -559,6 +565,9 @@ gateway:
     label_cost_included: "Вартість: включено"
     label_context: "Контекст: {used} / {total} ({pct}%)"
     label_compressions: "Стиснень: {count}"
+    label_prompt_cache: "Кеш промпту: {state}"
+    cache_live: "активний, лишилося {remaining} (до {until})"
+    cache_cold: "холодний (наступне повідомлення заново обробить увесь промпт)"
     breakdown_header: "🧩 **Розбивка контексту** _(оцінка)_"
     breakdown_line: "• {label}: ~{count} ({pct}%)"
     breakdown_cat_system_prompt: "Системний промпт"
@@ -587,6 +596,7 @@ gateway:
     mode_log: "⚙️ Прогрес інструментів: **LOG** — тихо в чаті; виклики інструментів записуються до ~/.hermes/logs/tool_calls.log."
     saved_suffix: "_(збережено для **{platform}** — набуде чинності з наступного повідомлення)_"
     save_failed: "_(не вдалося зберегти у конфігурацію: {error})_"
+    usage: "Використання: `/verbose` перемикає показ ходу інструментів; `/verbose {modes}` задає його."
   voice:
     enabled_voice_only: "Голосовий режим увімкнено.\nЯ відповідатиму голосом, коли ви надсилатимете голосові повідомлення.\nВикористайте /voice tts, щоб отримувати голосові відповіді на всі повідомлення."
     disabled_text: "Голосовий режим вимкнено. Лише текстові відповіді."
@@ -831,7 +841,7 @@ gateway:
     no_command: "Для швидкої команди '/{command}' не визначено команду."
     unsupported_type: "Швидка команда '/{command}' має непідтримуваний тип (підтримуються: 'exec', 'alias')."
     no_target: "Для швидкої команди '/{command}' не визначено ціль."
-  unknown_command: "Невідома команда `/{command}`. Введіть /commands, щоб побачити доступні команди, або надішліть текст повторно без початкової косої риски, щоб відправити його як звичайне повідомлення."
+  unknown_command: "Невідома команда `/{command}`. Введіть /help, щоб побачити доступні команди, або надішліть текст повторно без початкової косої риски, щоб відправити його як звичайне повідомлення."
   session:
     auto_reset_notice: "◐ Сеанс скинуто після зупинки. Історію розмови очищено.\nВикористайте /resume, щоб переглянути й відновити попередній сеанс.\n"
     auto_reset_context_exhausted: "\n\n🔄 Сеанс автоматично скинуто — розмова перевищила максимальний розмір контексту, і стиснути її далі не вдалося. Ваше наступне повідомлення почне новий сеанс."
@@ -885,6 +895,8 @@ gateway:
     db_fts_corrupt: "⚠️ База даних сеансів повідомила про пошкодження, обмежене пошуковим індексом (FTS5); таблиці повідомлень не пошкоджено. Повідомлення можуть не зберігатися, доки його не полагоджено: виконайте `hermes {profile_arg}doctor --fix`, потім перезапустіть шлюз. Не запускайте інструменти відновлення й не відновлюйте резервну копію, якщо `hermes {profile_arg}doctor` не підтвердить пошкодження."
     db_then_restart: "{action} Потім `hermes {profile_arg}gateway restart`."
     db_unavailable: "⚠️ База даних сеансів недоступна — повідомлення можуть не зберігатися, а /resume буде порожнім. Причина: {cause}. {action}"
+  nous_grant:
+    expiring: "⚠️ Вхід цього шлюзу в Nous Portal спливає {when} (приблизно через {days} дн.). Після цього моделі Nous та інструменти Tool Gateway тут перестануть працювати. Щоб поновити вхід, надішли мені /login в особистому повідомленні або виконай `hermes auth add nous --type oauth` на хості."
   cron_store:
     unwritable: "⚠️ Сховище cron {store} недоступне для запису ({error}) з {since}. Заплановані завдання пропускаються, доки запис знову не стане можливим. Виправлення: {fix}."
     recovered: "✅ Сховище cron {store} знову доступне для запису; пропущено запусків: {skipped}, кожне завдання буде виконано один раз."
@@ -896,19 +908,19 @@ gateway:
     tier_admin: "Рівень: **адміністратор**\nСлеш-команди: усі доступні"
     tier_user: "Рівень: користувач\nСлеш-команди, які ви можете виконувати: {commands}"
   platform:
-    usage: "Використання: /platform <list|pause|resume> [name]\n  /platform list — показати стан платформ\n  /platform pause <name> — припинити повторні спроби для збійної платформи\n  /platform resume <name> — повернути призупинену платформу в чергу"
+    usage: "Використання: /platforms <list|pause|resume> [name]\n  /platforms list — показати стан платформ\n  /platforms pause <name> — припинити повторні спроби для збійної платформи\n  /platforms resume <name> — повернути призупинену платформу в чергу"
     header: "**Платформи шлюзу**"
     connected: "Підключено: {platforms}"
     reason_default: "призупинено"
-    reason_manual: "призупинено через /platform pause"
-    item_paused: "  · {name} — ПРИЗУПИНЕНО ({reason}). Відновити: `/platform resume {name}`."
+    reason_manual: "призупинено через /platforms pause"
+    item_paused: "  · {name} — ПРИЗУПИНЕНО ({reason}). Відновити: `/platforms resume {name}`."
     item_retrying: "  · {name} — повторна спроба (спроба {attempts})"
     none_failed: "Збійні/призупинені: (немає)"
-    usage_action: "Використання: /platform {action} <name>"
+    usage_action: "Використання: /platforms {action} <name>"
     unknown: "Невідома платформа: {name}"
     not_queued_pause: "{name} не в черзі повторних спроб (платформа або підключена, або не ввімкнена)."
     already_paused: "{name} уже призупинено."
-    paused: "✓ {name} призупинено. Відновіть через `/platform resume {name}` або скиньте командою `hermes gateway restart`."
+    paused: "✓ {name} призупинено. Відновіть через `/platforms resume {name}` або скиньте командою `hermes gateway restart`."
     not_queued_resume: "{name} не в черзі повторних спроб — нічого відновлювати."
     already_retrying: "{name} уже повторює спроби — відновлення не потрібне."
     resumed: "✓ {name} відновлено — повторна спроба на наступному циклі спостерігача."
@@ -927,18 +939,6 @@ gateway:
     unknown_subcommand: "Невідома підкоманда /memory. Використовуйте: pending, approve <id>, reject <id>, approval <on|off>."
   approvals:
     admin_only: "Лише адміністратори шлюзу можуть змінювати постійний режим схвалення."
-  heartbeat:
-    unavailable: "Heartbeat недоступний (немає сеансу)."
-    paused: "⏸ Heartbeat призупинено: {prompt}"
-    none_set: "Heartbeat не задано."
-    no_resume: "Немає heartbeat для відновлення."
-    resumed: "▶ Heartbeat відновлено (кожні {interval}): {prompt}"
-    cleared: "✓ Heartbeat очищено."
-    usage: "Використання: /heartbeat every <interval> <prompt>  (напр. /heartbeat every 10m Перевір CI)\nТакож: /heartbeat status | pause | resume | clear"
-    interval_too_small: "Інтервал надто малий — мінімум {min_seconds}с."
-    prompt_required: "Використання: /heartbeat every <interval> <prompt> — промпт обов'язковий."
-    invalid_prefix: "Недійсний heartbeat"
-    set: "♥ Heartbeat задано (кожні {interval}): {prompt}\nСпрацьовує як звичайний хід, щойно цей сеанс простоює й інтервал минув. Діє, поки працює шлюз — для довготривалих розкладів використовуйте `hermes cron`."
   refine:
     unavailable: "/refine недоступний (немає сеансу)."
     nothing_yet: "Поки нема що опрацьовувати — спочатку надішліть повідомлення."
@@ -952,8 +952,8 @@ gateway:
     start_failed: "Не вдалося запустити /review: {error}"
   subgoal:
     no_goal: "Немає активної цілі. Задайте її через /goal <text>."
-    usage_remove: "Використання: /subgoal remove <n>"
-    remove_not_int: "/subgoal remove: <n> має бути цілим числом (індекс від 1)."
+    usage_remove: "Використання: /goal remove <n>"
+    remove_not_int: "/goal remove: <n> має бути цілим числом (індекс від 1)."
     removed: "✓ Видалено підціль {index}: {text}"
     cleared_one: "✓ Очищено {count} підціль."
     cleared_other: "✓ Очищено {count} підцілей."
@@ -970,7 +970,12 @@ gateway:
     complete: "Експорт завершено."
     failed: "Помилка експорту сеансу: {error}"
   sessions:
-    usage_search: "Використання: `/sessions search <query>`"
+    usage_search: "Використання: `/resume search <query>`"
+    listing_empty: "Сесій не знайдено.\nВикористайте `/title Моя сесія`, щоб назвати цей чат, або `/resume full`, щоб включити сесії без назви."
+    listing_current: "(поточна)"
+    listing_footer_pick: "Продовжити: `{command} 1` (номер вище), `/resume <назва>` або `/resume <id сесії>`."
+    listing_footer_ids: "Продовжити: `/resume <назва>` або `/resume <id сесії>`."
+    listing_footer_more: "Більше: `/resume all`, `/resume full`, `/resume search <запит>`."
     all_requires_admin: "_Примітка: `all` (список між чатами) потребує налаштованого адміністратора; показано лише сеанси цього чату._"
     title_matching: "Сеанси за запитом «{query}»"
     title_all: "Сеанси"
@@ -978,6 +983,10 @@ gateway:
   codex_runtime:
     config_load_failed: "❌ Не вдалося завантажити конфігурацію: {error}"
   topup:
+    billing_usage: "Використання: /billing [topup|upgrade]"
+    upgrade_link: "Змініть тариф на порталі: {url}"
+    billing_unreachable: "Не вдалося зв'язатися зі службою оплати — перевірте з'єднання та повторіть."
+    team_account: "Цей обліковий запис належить до {org}. Команди мають один спільний баланс · щоб поповнити його, скористайтеся /billing topup."
     header: "💳 **Баланс Nous**"
     portal_link: "Керуйте оплатою на порталі: {url}"
     hint: "Поповніть баланс і керуйте оплатою у браузері — після цього баланс тут оновиться."
@@ -1022,8 +1031,6 @@ platform:
       video_failed: "⚠️ Не вдалося доставити вкладене відео."
       file_failed: "⚠️ Не вдалося доставити вкладений файл ({name})."
       attachment_failed: "⚠️ Не вдалося доставити вкладення."
-  weixin:
-    voice_as_attachment: "[голосове повідомлення як вкладення]"
   signal:
     batch_pacing_notice: "(Надходять ще зображення — пауза ~{wait} через ліміт частоти Signal, пакет {batch}/{total}.)"
     wait_seconds: "{count} с"
@@ -1146,6 +1153,8 @@ platform:
         description: "Показати доступні команди"
       insights:
         arg_days: "Кількість днів для аналізу (за замовчуванням: 7)"
+      reload:
+        arg_target: "Що перезавантажити"
       reload_skills:
         description: "Пересканувати ~/.hermes/skills/ на нові або видалені навички"
       voice:
@@ -1408,34 +1417,6 @@ platform:
     reaction:
       unauthorized: "Ці елементи керування доступні лише авторизованому користувачу Matrix."
       not_requester: "Ці елементи керування доступні лише користувачу, який запросив цю дію."
-  feishu:
-    clarify:
-      title: "Hermes потребує вашої відповіді"
-      other: "✏️ Інше (ввести відповідь)"
-      awaiting_typed: "Очікуємо текстову відповідь від {user}…"
-    picker:
-      apply_error: "Помилка застосування вибору: {error}"
-    approval:
-      action_session: "На сеанс"
-      action_always: "Завжди"
-      resolved_once: "Схвалено один раз"
-      resolved_session: "Схвалено на сеанс"
-      resolved_always: "Схвалено назавжди"
-      resolved_deny: "Відхилено"
-      resolved_fallback: "Вирішено"
-      resolved_by_user: "{icon} **{label}** — {user}"
-    update_prompt:
-      title: "☤ Оновлення потребує вашої відповіді"
-      default_hint: "\n\nЗа замовчуванням: `{default}`"
-      answer_yes: "✓ Так"
-      answer_no: "✗ Ні"
-      word_yes: "Так"
-      word_no: "Ні"
-      answered_title: "{icon} Відповідь на запит оновлення: {answer}"
-      answered_by: "Відповів(ла) **{user}**"
-    media:
-      gif_downgraded: "[GIF надіслано як файл]"
-      gif_downgraded_caption: "[GIF надіслано як файл]\n{caption}"
   google_chat:
     clarify:
       other_button: "Інше / ввести відповідь"
@@ -1493,21 +1474,9 @@ platform:
       expired: "Термін дії цього запиту минув — надішліть повідомлення ще раз."
     standalone:
       attachments_not_deliverable: "[Згенеровано вкладень: {count}; не можна доставити з cron]"
-  wecom:
-    media:
-      kind_image: "Зображення"
-      kind_video: "Відео"
-      kind_voice: "Голосове повідомлення"
-      file_too_large: "Розмір файлу {size_mb} МБ перевищує ліміт WeCom у 20 МБ, тому надіслати його не можна. Спробуйте стиснути файл або зменшити його розмір."
-      voice_format_downgraded: "Формат голосу {content_type} не підтримується (WeCom приймає лише AMR); надіслано як файл."
-      size_downgraded: "{label}: розмір {size_mb} МБ перевищує ліміт {cap}; надіслано як файл."
   email:
     image_line: "Зображення: {url}"
     standalone_subject: "Hermes Agent"
-  dingtalk:
-    emotion:
-      thinking: "🤔Думаю"
-      done: "🥳Готово"
   irc:
     quit_message: "Hermes Agent завершує роботу"
     standalone_quit: "доставлено"
@@ -1518,6 +1487,11 @@ platform:
     prompt_other: "✏️ Інше (ввести відповідь)"
     prompt_expired: ⌛ Цей запит більше не очікує відповіді. Надішліть відповідь звичайним повідомленням.
 slash:
+  folded:
+    goal-add: "Додати або керувати додатковими критеріями активної цілі"
+    model-runtime: "Перемкнути середовище codex app-server для моделей OpenAI/Codex"
+    status-egress: "Показати стан вихідного проксі Docker"
+    help-pages: "Переглянути всі команди та навички (посторінково)"
   rewind:
     description: "Відкотитися до попереднього запиту, щоб відредагувати й надіслати його знову, або відгалузитися звідти (Esc Esc)"
   approve:
@@ -1584,14 +1558,8 @@ slash:
     description: "Стиснути контекст розмови (додайте 'here [N]', щоб зберегти останні N ходів; --preview показує, що станеться)"
   rollback:
     description: "Перелічити або відновити контрольні точки файлової системи (ручні правки зберігаються; --all перезаписує їх)"
-  snapshot:
-    description: "Створити або відновити знімки конфігурації та стану Hermes"
-  export:
-    description: "Експортувати профіль (конфігурація, навички, тема) в архів для обміну"
-  import:
-    description: "Імпортувати спільний архів профілю як новий профіль"
   stop:
-    description: "Зупинити всі фонові процеси, що виконуються"
+    description: "Перериває поточний хід і зупиняє фонові субагенти та процеси цього сеансу"
   discard:
     description: "Відкинути хід, втрачений під час перезапуску Hermes, щоб черга цього чату продовжилася"
   pause:
@@ -1610,8 +1578,6 @@ slash:
     description: "Вставити повідомлення після наступного виклику інструмента без переривання"
   goal:
     description: "Задати постійну ціль, над якою Hermes працює між ходами до її досягнення"
-  heartbeat:
-    description: "Задати повторюваний запит, що повертається в цей сеанс під час простою"
   refine:
     description: "Переглянути цю розмову зараз і зберегти висновки в пам'яті та навичках"
   review:
@@ -1622,12 +1588,8 @@ slash:
     description: "Записати план реалізації в markdown до .hermes/plans/, нічого не виконуючи"
   moa:
     description: "Виконати один запит через типовий пресет Mixture of Agents, потім повернути вашу модель"
-  subgoal:
-    description: "Додати або керувати додатковими критеріями активної цілі"
   status:
     description: "Показати відомості про сеанс, модель, токени та контекст"
-  egress:
-    description: "Показати стан вихідного проксі Docker"
   context:
     description: "Показати детальний огляд контекстного вікна: індикатор використання, розбивка за категоріями, статистика стиснення та пропускна здатність"
   whoami:
@@ -1640,22 +1602,16 @@ slash:
     description: "Показати поточну конфігурацію"
   model:
     description: "Змінити модель (у межах сеансу; --global щоб зберегти)"
-  codex-runtime:
-    description: "Перемкнути середовище codex app-server для моделей OpenAI/Codex"
   personality:
     description: "Задати попередньо визначену особистість"
   statusbar:
     description: "Перемкнути рядок стану з контекстом і моделлю"
-  battery:
-    description: "Перемкнути кольоровий індикатор батареї в рядку стану"
   timestamps:
     description: "Перемкнути позначки часу [HH:MM] у повідомленнях і /history"
   diff:
     description: "Показати зміни git у робочому каталозі"
   verbose:
     description: "Перемикати показ прогресу інструментів: off -> new -> all -> verbose"
-  focus:
-    description: "Перемкнути режим фокусу — показувати лише ваш запит і фінальну відповідь"
   footer:
     description: "Перемкнути нижній колонтитул шлюзу з метаданими середовища у фінальних відповідях"
   yolo:
@@ -1668,8 +1624,6 @@ slash:
     description: "Швидкий режим — OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast)"
   skin:
     description: "Показати або змінити оформлення (тему) інтерфейсу"
-  indicator:
-    description: "Вибрати стиль індикатора зайнятості TUI"
   voice:
     description: "Перемкнути голосовий режим"
   wake:
@@ -1688,8 +1642,6 @@ slash:
     description: "Перелічити набори навичок (псевдоніми /<name> для кількох навичок)"
   pet:
     description: "Перемкнути або взяти улюбленця petdex (/pet, /pet list, /pet <slug>)"
-  hatch:
-    description: "Згенерувати нового улюбленця petdex за описом"
   learn:
     description: "Вивчити багаторазову навичку з будь-чого, що ви опишете (каталоги, URL, цей чат, нотатки)"
   init:
@@ -1705,17 +1657,11 @@ slash:
   kanban:
     description: "Дошка спільної роботи для кількох профілів (завдання, зв'язки, коментарі)"
   reload:
-    description: "Перезавантажити змінні .env у поточний сеанс"
-  reload-mcp:
-    description: "Перезавантажити MCP-сервери з конфігурації"
-  reload-skills:
-    description: "Пересканувати ~/.hermes/skills/ на нові встановлені чи видалені навички"
+    description: "Перезавантажити .env, MCP-сервери (mcp) або навички (skills)"
   browser:
     description: "Підключити браузерні інструменти до вашого браузера на базі Chromium через CDP"
   plugins:
     description: "Перелічити встановлені плагіни та їхній стан"
-  commands:
-    description: "Переглянути всі команди та навички (посторінково)"
   help:
     description: "Показати доступні команди (/help skills — команди навичок, /help <text> — фільтр)"
   palette:
@@ -1724,16 +1670,14 @@ slash:
     description: "Плавно перезапустити шлюз після завершення активних запусків"
   usage:
     description: "Показати використання токенів і обмеження швидкості; `reset` активує накопичене скидання ліміту Codex"
-  subscription:
-    description: "Переглянути ваш тариф Nous і змінити його в браузері"
   login:
     description: "Увійти з обліковим записом Nous (ваші конектори зберігаються)"
-  topup:
-    description: "Показати ваш баланс Nous і керувати оплатою на порталі"
+  backup:
+    description: "Знімки стану та архіви профілів для обміну (snapshot, export, import)"
+  billing:
+    description: "Баланс і тариф Nous; `topup` поповнює кредити, `upgrade` змінює тариф"
   platforms:
-    description: "Показати стан шлюзу та платформ обміну повідомленнями"
-  platform:
-    description: "Призупинити, відновити або перелічити несправну платформу шлюзу"
+    description: "Показати стан платформ обміну повідомленнями; призупинити або відновити перепідключення збійної платформи"
   copy:
     description: "Скопіювати останню відповідь асистента в буфер обміну"
   paste:
@@ -1777,6 +1721,7 @@ cli:
     placeholder_busy_interrupt: "пишіть, щоб перенаправити цей хід · Tab ставить у чергу на потім"
     placeholder_busy_queue: "пишіть, щоб поставити повідомлення в чергу після цього ходу"
   billing:
+    subcommand_usage: "Використання: /billing [topup|upgrade]"
     load_failed: "{label}: {error}"
     load_failed_label: "Не вдалося завантажити дані оплати"
     not_logged_in: "Ви не ввійшли в Nous Portal."
@@ -1809,9 +1754,9 @@ cli:
     plan_free: "Безкоштовний"
     renews_suffix: " · поновлення {date}"
     plan_line: "План: {plan}{renews}"
-    free_models_only_hint: "> Безкоштовний · лише безкоштовні моделі. Виконайте /subscription, щоб отримати доступ до платних моделей."
-    low_balance_usage: "! Низький баланс · залишилось {amount}. Виконайте /topup або /subscription."
-    usage_cta: "Виконайте /subscription, щоб змінити план · /topup, щоб поповнити баланс"
+    free_models_only_hint: "> Безкоштовний · лише безкоштовні моделі. Виконайте /billing upgrade, щоб отримати доступ до платних моделей."
+    low_balance_usage: "! Низький баланс · залишилось {amount}. Виконайте /billing topup або /billing upgrade."
+    usage_cta: "Виконайте /billing upgrade, щоб змінити план · /billing topup, щоб поповнити баланс"
     choice_cancel: "Скасувати"
     choice_back: "Назад"
     choice_go_back: "Повернутися"
@@ -1911,16 +1856,16 @@ cli:
     monthly_cap_reached: "🔴 Досягнуто місячної межі витрат."
     try_again_in_min: " (спробуйте знову через ~{minutes} хв)"
     too_many_charges: "🟡 Зараз надто багато платежів{mins}. Це не збій оплати."
-    remote_spending_needs_approval: "🔴 Remote Spending потребує схвалення — виконайте /topup, щоб дозволити, а потім повторіть."
+    remote_spending_needs_approval: "🔴 Remote Spending потребує схвалення — виконайте /billing topup, щоб дозволити, а потім повторіть."
     your_topup: "ваше поповнення"
     charge_stepup_explain: "Щоб списувати кошти з цього термінала, один раз дозвольте Remote Spending. У браузері відкриється сторінка авторизації, після чого {amount} продовжиться тут же."
     charge_stepup_noninteractive: "Виконайте `hermes portal` і дозвольте Remote Spending, потім повторіть."
-    charge_stepup_declined: "Кошти не списано. Виконайте /topup, коли захочете дозволити Remote Spending."
+    charge_stepup_declined: "Кошти не списано. Виконайте /billing topup, коли захочете дозволити Remote Spending."
     charge_stepup_not_granted: "Не вдалося дозволити Remote Spending — це має схвалити адміністратор або власник організації. Кошти з вашої картки не списано."
-    allowed_but_org_off: "Remote Spending дозволено для цього термінала, але для цієї організації воно все ще вимкнене. Адміністратор оплати може увімкнути його на сторінці Hermes Agent у порталі, після чого виконайте /topup знову."
+    allowed_but_org_off: "Remote Spending дозволено для цього термінала, але для цієї організації воно все ще вимкнене. Адміністратор оплати може увімкнути його на сторінці Hermes Agent у порталі, після чого виконайте /billing topup знову."
     allowed_no_card: "Remote Spending дозволено — але картку ще не збережено."
     topup_on_portal_to_continue: "Щоб продовжити, поповніть рахунок і керуйте оплатою на порталі."
-    allowed_run_topup: "Remote Spending дозволено. Виконайте /topup, щоб продовжити."
+    allowed_run_topup: "Remote Spending дозволено. Виконайте /billing topup, щоб продовжити."
     choice_resume_topup: "Відновити поповнення на {amount}"
     desc_resume_topup: "завершити відкладену покупку"
     resume_topup_title: "Відновіть своє поповнення"
@@ -1958,7 +1903,7 @@ cli:
     load_failed_label: "Не вдалося завантажити підписку"
     team_header: "Командна підписка"
     a_team_org: "командна організація"
-    team_connected: "Цей термінал підключено до {org}. Команди працюють зі спільним балансом · щоб поповнити його, скористайтеся /topup."
+    team_connected: "Цей термінал підключено до {org}. Команди працюють зі спільним балансом · щоб поповнити його, скористайтеся /billing topup."
     personal_note: "Особисті підписки прив'язані до вашого особистого облікового запису."
     your_plan: "ваш план"
     cancels: "скасовується"
@@ -1979,7 +1924,7 @@ cli:
     low_balance: "! Низький баланс · залишилося {amount}. Поповніть або підвищте план, щоб робота не обірвалася посередині."
     plan_changes_need_admin: "Змінювати план може лише адміністратор або власник організації."
     manage_url_line: "Керування підпискою: {url}"
-    open_then_rerun: "Відкрийте посилання в браузері, а потім знову виконайте /subscription."
+    open_then_rerun: "Відкрийте посилання в браузері, а потім знову виконайте /billing upgrade."
     start_subscription: "Оформити підписку"
     choose_plan: "Оберіть план"
     start_opens_portal: "Оформлення підписки відкриє портал, де можна додати картку."
@@ -1988,7 +1933,7 @@ cli:
     cancelled_no_plan_started: "🟡 Скасовано. План не оформлено."
     opening_portal_to_start: "Відкриваю портал, щоб оформити {plan}…"
     open_url_to_start: "Відкрийте цю URL-адресу, щоб оформити {plan}: {url}"
-    finish_in_browser: "Завершіть у браузері, а потім знову виконайте /subscription."
+    finish_in_browser: "Завершіть у браузері, а потім знову виконайте /billing upgrade."
     manage_your_subscription: "Керування підпискою"
     desc_open_subscription_page: "відкрити сторінку підписки в браузері"
     choice_copy_link: "Копіювати посилання"
@@ -2044,14 +1989,14 @@ cli:
     pending_scheduled: "Заплановано — сьогодні ваш план не змінюється. Він діє до кінця розрахункового періоду, а потім перемикається."
     pending_cancel_scheduled: "Заплановано — ваш план залишається активним до кінця розрахункового періоду, а потім скасовується. Сьогодні нічого не змінюється."
     pending_resumed: "Скасовано — ви залишаєтеся на поточному плані."
-    rerun_to_review: "Щоб переглянути, будь-коли знову виконайте /subscription."
+    rerun_to_review: "Щоб переглянути, будь-коли знову виконайте /billing upgrade."
     stepup_explain: "Щоб змінити план із термінала, одноразово дозвольте Remote Spending. Відкриється браузер для авторизації, після чого зміна продовжиться прямо тут."
-    stepup_noninteractive: "Виконайте `hermes portal` і дозвольте Remote Spending, а потім знову виконайте /subscription."
+    stepup_noninteractive: "Виконайте `hermes portal` і дозвольте Remote Spending, а потім знову виконайте /billing upgrade."
     stepup_declined: "Змін не внесено. Дозвольте Remote Spending, коли будете готові."
     stepup_not_granted: "Не вдалося дозволити Remote Spending — для цієї організації це має схвалити адміністратор або власник."
     remote_spending_not_allowed_yet: "🟡 Remote Spending ще не дозволено. Дозвольте його, а потім повторіть."
     upgrade_ambiguous: "🟡 Не вдалося підтвердити підвищення — кошти з вашої картки могли бути списані або ні."
-    rerun_to_check_plan: "Знову виконайте /subscription, щоб перевірити свій план, перш ніж повторювати спробу."
+    rerun_to_check_plan: "Знову виконайте /billing upgrade, щоб перевірити свій план, перш ніж повторювати спробу."
   model:
     switched: "✓ Модель змінено: {model}"
     acting_model: "Діюча модель (оплачується за цей запуск): {model}"
@@ -2422,7 +2367,7 @@ cli:
   secret:
     bell_sudo: "пароль sudo"
     sudo_timeout: "⏱ Час вийшов — продовжуємо без sudo"
-    sudo_received: "✓ Пароль отримано (кешовано на сеанс)"
+    sudo_received: "✓ Пароль отримано (зберігається в пам'яті, передається sudo у цьому сеансі, а не моделі; вивід команди й надалі передається моделі)"
     sudo_skipped: "⏭ Пропущено"
     bell_unlock: "розблокувати {name}"
     stays_locked: "⏭ {name} залишається заблокованим"
@@ -2505,6 +2450,9 @@ cli:
     invalid_count: "(._.) Недійсне число {value} — використовуйте /undo або /undo N."
     removes_last_exchange: "Це видаляє з історії останній обмін репліками (ваше повідомлення та відповідь асистента)."
     removes_last_turns: "Це видаляє з історії останні {count} ходів користувача."
+  viewer_turn:
+    continued_on: "── продовжено в {surface} ──"
+    continued_elsewhere: "── продовжено в іншому місці ──"
   resume:
     tool_calls_one: "[{count} виклик інструмента: {names}]"
     tool_calls_other: "[{count} викликів інструментів: {names}]"
@@ -2570,7 +2518,7 @@ cli:
     delivering_leftover_steer: "⏩ Передаємо залишок /steer як наступний хід: '{preview}'"
     reasoning_label: "Міркування"
     reasoning_more_lines: "... (ще {count} рядків — /reasoning full, щоб показати)"
-    billing_cta_nous: "Виконайте [bold]/topup[/], щоб додати кредити, або [bold]/subscription[/], щоб змінити план."
+    billing_cta_nous: "Виконайте [bold]/billing topup[/], щоб додати кредити, або [bold]/billing upgrade[/], щоб змінити план."
     billing_cta_provider: "Додайте кредити через {provider}"
     your_provider: "вашого провайдера"
     billing_cta_switch: "Або змініть провайдера через [bold]/model <model> --provider <provider>[/]."
@@ -2664,7 +2612,7 @@ cli:
     battery_none_nothing_shown: "батареї не виявлено, тому тут нічого не показуватиметься"
     battery_currently: " — зараз {reading}"
     battery_state: "Індикатор батареї {state}{detail}"
-    battery_usage: "Використання: /battery [on|off|status]"
+    battery_usage: "Використання: /statusbar battery [on|off|status]"
     battery_on: "Індикатор батареї увімкнено{detail}"
     battery_off: "Індикатор батареї вимкнено"
     latency_label: "{value} с"
@@ -2682,6 +2630,8 @@ cli:
     ctx_fallback: " за замовчуванням"
     ctx_unknown: "ctx --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● активний"
+    cache_cold: "○ холодний"
     stash_header_one: "📌 Схованка ({count} елемент)"
     stash_header_other: "📌 Схованка ({count} елементів)"
     stash_footer: "↑↓ Enter=відновити  D=видалити  Esc"
@@ -2767,7 +2717,7 @@ cli:
       valid_scope: "Область:         типово лише для сеансу, --global щоб зберегти"
       effort_set: "✓ Зусилля міркувань встановлено на '{effort}' {scope}"
     indicator:
-      usage: "Використання: /indicator [{styles}]"
+      usage: "Використання: /statusbar indicator [{styles}]"
       status: "Стиль індикатора зайнятості: {style}"
       unknown_style: "(._.) Невідомий стиль індикатора: {arg}"
       label: "Стиль індикатора зайнятості"
@@ -2787,7 +2737,7 @@ cli:
       progress_save: "┊ зберігаємо…"
       progress_drawing: "┊ малюємо {state}…"
       describe_prompt: "(o_o) Опишіть свого улюбленця: "
-      usage: "(o_o) Використання: /hatch <description>  (напр. /hatch крихітна кіберлисиця)"
+      usage: "(o_o) Використання: /pet hatch <description>  (напр. /pet hatch крихітна кіберлисиця)"
       default_name: "Улюбленець"
       designing: "(o_o) Створюємо дизайн '{concept}'… (близько хвилини викликів моделі зображень)"
       base_failed: "(x_x) Не вдалося згенерувати базовий вигляд: {error}"
@@ -2827,9 +2777,9 @@ cli:
       chat_turn_undone: "Хід чату скасовано відповідно до відновленого стану файлів."
     snapshot:
       unknown_subcommand: "Невідома підкоманда: {subcommand}"
-      usage: "Використання: /snapshot [list|create [label]|restore <id>|prune [N]]"
+      usage: "Використання: /backup snapshot [list|create [label]|restore <id>|prune [N]]"
       none_yet: "Знімків стану ще немає."
-      create_hint: "Створити: /snapshot create [label]"
+      create_hint: "Створити: /backup snapshot create [label]"
       list_header: "Знімки стану ({dir}/state-snapshots/):"
       col_num: "#"
       col_id: "ID"
@@ -2838,21 +2788,21 @@ cli:
       col_label: "Мітка"
       created: "Знімок створено: {snapshot_id}"
       nothing_to_snapshot: "Файлів стану для знімка не знайдено."
-      usage_restore: "Використання: /snapshot restore <snapshot-id>"
+      usage_restore: "Використання: /backup snapshot restore <snapshot-id>"
       most_recent: "Найновіший: {snapshot_id}"
       invalid_number: "Недійсний номер знімка. Використовуйте 1-{max}."
       restored: "Стан відновлено з: {snapshot_id}"
       restart_recommended: "Рекомендовано перезапустити процеси шлюзу та панелі керування, щоб вони підхопили зміни state.db."
       not_found: "Знімок не знайдено: {snapshot_id}"
       restore_incomplete: "Знімок {snapshot_id} відновлено не повністю: деякі файли відхилено (див. журнали)"
-      usage_prune: "Використання: /snapshot prune [keep-count]"
+      usage_prune: "Використання: /backup snapshot prune [keep-count]"
       pruned: "Видалено старих знімків: {deleted} (залишено {keep})."
     export:
-      usage: "Використання: /export [profile] [-o output.tar.gz]"
+      usage: "Використання: /backup export [profile] [-o output.tar.gz]"
       exported: "✓ '{name}' експортовано до {path}"
-      share_hint: "Поділіться: інший користувач виконує /import або `hermes profile import <archive>`."
+      share_hint: "Поділіться: інший користувач виконує /backup import або `hermes profile import <archive>`."
     import:
-      usage: "Використання: /import <archive.tar.gz> [--name <name>]"
+      usage: "Використання: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ Профіль '{name}' імпортовано до {path}"
       wrapper_created: "Обгортку створено: {path}"
       use_it: "Використання: hermes -p {name}"
@@ -2938,7 +2888,7 @@ cli:
       resumed_other: "↻ Сеанс {session_id}{title} відновлено ({count} повідомлень користувача, усього {total})"
       resumed_empty: "↻ Сеанс {session_id}{title} відновлено — повідомлень немає, починаємо з чистого аркуша."
       not_found: "Сеанс не знайдено: {target}"
-      not_found_hint: "Використайте /sessions або `hermes sessions list`, щоб переглянути доступні сеанси."
+      not_found_hint: "Використайте /resume або `hermes sessions list`, щоб переглянути доступні сеанси."
       compressed_redirect: "Сеанс {session_id} було стиснуто в {resolved_id}; відновлюємо сеанс-нащадок із вашою стенограмою."
     sessions:
       none_yet: "(._.) Попередніх сеансів ще немає."
@@ -3115,20 +3065,6 @@ cli:
       remote_gateway: "/browser connect і /browser disconnect керують браузером Chromium на хості шлюзу — доступно лише з локальним шлюзом."
       checking: "Перевірка віддаленого налагодження браузера Chromium за адресою {url}..."
       status_gateway_default: "🌐 Браузер: типовий браузер шлюзу (немає активного CDP-з'єднання)"
-    heartbeat:
-      label: "Heartbeats"
-      paused: "⏸ Heartbeat призупинено: {prompt}"
-      none_set: "Heartbeat не налаштовано."
-      none_to_resume: "Немає heartbeat для відновлення."
-      resumed: "▶ Heartbeat відновлено (кожні {interval}): {prompt}"
-      cleared: "✓ Heartbeat очищено."
-      usage: "Використання: /heartbeat every <interval> <prompt>   (напр. /heartbeat every 10m Перевір CI)"
-      usage_also: "Також: /heartbeat status | pause | resume | clear"
-      interval_too_small: "Інтервал надто малий — мінімум {min_seconds}с."
-      prompt_required: "Використання: /heartbeat every <interval> <prompt> — запит обов'язковий."
-      invalid_label: "Недійсний heartbeat"
-      set: "♥ Heartbeat встановлено (кожні {interval}): {prompt}"
-      set_note: "Спрацьовує як звичайний хід, коли сеанс простоює і минув інтервал. Керування: /heartbeat pause | resume | clear; діє лише доки працює цей процес Hermes — для постійних розкладів використовуйте `hermes cron`."
     refine:
       nothing_yet: "Поки що немає чого доопрацьовувати — спочатку надішліть повідомлення."
       empty: "Поки що немає чого доопрацьовувати — розмова порожня."
@@ -3147,8 +3083,8 @@ cli:
       goal_defers_note: "Примітка: цим сеансом керує активний /goal — пробудження циклу відкладаються, доки ціль не завершиться, не буде призупинена або відкладена."
     subgoal:
       no_goal: "Немає активної цілі. Встановіть її через /goal <text>."
-      usage_remove: "Використання: /subgoal remove <n>"
-      remove_needs_int: "/subgoal remove: <n> має бути цілим числом (нумерація з 1)."
+      usage_remove: "Використання: /goal remove <n>"
+      remove_needs_int: "/goal remove: <n> має бути цілим числом (нумерація з 1)."
       removed: "✓ Підціль {index} видалено: {text}"
       cleared_one: "✓ Очищено {count} підціль."
       cleared_other: "✓ Очищено {count} підцілей."
@@ -3171,7 +3107,7 @@ cli:
       editor_failed: "(>_<) Не вдалося відкрити редактор: {error}"
       empty: "(._.) Порожній запит — нічого не надіслано."
     focus:
-      usage: "Використання: /focus [on|off|status]"
+      usage: "Використання: /verbose focus [on|off|status]"
     toggle:
       save_failed: "Не вдалося зберегти налаштування {setting} у config.yaml"
     footer:
@@ -3218,6 +3154,7 @@ cli:
     type_help: "Введіть /help для повного списку."
     ambiguous: "Неоднозначна команда: {command}"
     did_you_mean_many: "Ви мали на увазі: {candidates}?"
+    messaging_only: "{command} працює в чатах месенджерів (Telegram, Discord, Slack, …), а не в CLI — нічого не надіслано."
   config:
     title: "(^_^) Конфігурація"
     loaded: "(завантажено)"
@@ -3308,7 +3245,7 @@ cli:
   mcp_watch:
     changed_reload_skipped: "🔄 Конфігурацію MCP-серверів змінено — перезавантаження пропущено (автоперезавантаження вимкнено)."
     not_applied_run: "Нові налаштування ще НЕ застосовано. Щоб застосувати їх зараз, виконайте:"
-    cache_note: "⚠️  Примітка: /reload-mcp перебудовує набір інструментів та інвалідує кеш промптів провайдера (наступне повідомлення повторно надішле всі вхідні токени)."
+    cache_note: "⚠️  Примітка: /reload mcp перебудовує набір інструментів та інвалідує кеш промптів провайдера (наступне повідомлення повторно надішле всі вхідні токени)."
     changed_reloading: "🔄 Конфігурацію MCP-серверів змінено — перепідключення..."
   plugin:
     command_error: "Помилка команди плагіна: {error}"
@@ -3320,7 +3257,7 @@ cli:
     timed_out: "Час очікування швидкої команди минув (30с)"
     error: "Помилка швидкої команди: {error}"
   reload_mcp:
-    title: "⚠️  /reload-mcp — попередження про інвалідацію кешу промптів"
+    title: "⚠️  /reload mcp — попередження про інвалідацію кешу промптів"
     detail: "Перезавантаження MCP-серверів перебудовує набір інструментів для цього сеансу\nта інвалідує кеш промптів провайдера. Наступне повідомлення повторно\nнадішле всі вхідні токени (може бути дорого на моделях із довгим контекстом\nабо високим рівнем міркувань)."
     choice_once: "Схвалити один раз"
     choice_once_hint: "перезавантажити зараз"
@@ -3329,7 +3266,7 @@ cli:
     choice_cancel: "Скасувати"
     choice_cancel_hint: "залишити MCP-інструменти без змін"
     unchanged: "MCP-інструменти без змін."
-    always_msg: "🔒 Наступні виклики /reload-mcp виконуватимуться без підтвердження."
+    always_msg: "🔒 Наступні виклики /reload mcp виконуватимуться без підтвердження."
     once_verb: "перезавантаження"
     reloading: "🔄 Перезавантаження MCP-серверів..."
     reconnected: "♻️  Перепідключено: {names}"
@@ -3390,6 +3327,7 @@ cli:
     label_current_context: "Поточний контекст:"
     label_messages: "Повідомлень:"
     label_compressions: "Стиснень:"
+    label_prompt_cache: "Кеш промпту:"
   verbose:
     label_off: "Прогрес інструментів: OFF"
     detail_off: "тихий режим, лише остаточна відповідь."
@@ -3399,6 +3337,7 @@ cli:
     detail_all: "показувати кожен виклик інструмента."
     label_verbose: "Прогрес інструментів: VERBOSE"
     detail_verbose: "повні аргументи, результати та блоки роздумів."
+    usage: "Використання: /verbose [off|new|all|verbose] · /verbose focus [on|off|status]"
   whoami:
     you_label: "Ви:"
     you_value: "cli (локальний термінал)"
@@ -3637,7 +3576,7 @@ tips:
   t022: "/browser connect під'єднує інструменти браузера до вашого запущеного браузера на основі Chromium через CDP."
   t023: "/plugins показує встановлені плагіни та їхній стан."
   t024: "/cron керує запланованими завданнями — налаштуйте повторювані запити з доставкою на будь-яку платформу."
-  t025: "/reload-mcp перезавантажує конфігурацію MCP-серверів на льоту, без перезапуску."
+  t025: "/reload mcp перезавантажує конфігурацію MCP-серверів на льоту, без перезапуску."
   t026: "/usage показує використання токенів, розбивку вартості та тривалість сеансу."
   t027: "/insights показує аналітику використання за останні 30 днів."
   t028: "/paste перевіряє, чи є в буфері обміну зображення, і прикріплює його до вашого наступного повідомлення."
@@ -3898,7 +3837,7 @@ tips:
   t283: "Карантин навичок у ~/.hermes/skills/.hub/quarantine/ зберігає навички, що очікують перевірки безпеки."
   t284: "/steer <prompt> вставляє нотатку після наступного виклику інструмента — скеруйте напрямок посеред завдання, не перериваючи його."
   t285: "/goal <text> задає постійну ціль у стилі Ralph-циклу — Hermes автоматично продовжує хід за ходом, доки суддя не визнає її виконаною."
-  t286: "/snapshot create [label] зберігає повний знімок стану конфігурації Hermes; /snapshot restore <id> пізніше відкочує до нього."
+  t286: "/backup snapshot create [label] зберігає повний знімок стану конфігурації Hermes; /backup snapshot restore <id> пізніше відкочує до нього."
   t287: "/copy [N] копіює останню відповідь асистента в буфер обміну або N-ту з кінця, якщо вказати число."
   t288: "/redraw примусово перемальовує весь інтерфейс, усуваючи зсуви термінала після зміни розміру в tmux або артефактів виділення мишею."
   t289: "/agents (псевдонім /tasks) показує активних агентів і запущені фонові завдання в поточному сеансі."
@@ -3953,11 +3892,11 @@ tips:
   t338: "/status показує зведення про сеанс: ID, назву, модель, використання токенів і час, що минув."
   t339: "/image <path> прикріплює локальний файл зображення до вашого наступного запиту без вставляння чи перетягування."
   t340: "/platforms показує стан підключення шлюзу та платформ обміну повідомленнями прямо з чату."
-  t341: "/commands виводить посторінково повний список слеш-команд і встановлених навичок — зручно на платформах без автодоповнення по Tab."
+  t341: "/help виводить посторінково повний список слеш-команд і встановлених навичок — зручно на платформах без автодоповнення по Tab."
   t342: "/toolsets перелічує всі доступні набори інструментів, щоб ви знали, що приймає -t/--toolsets."
   t343: "/voice tts вмикає режим лише TTS — агент відповідає вголос, а ви й далі вводите запити з клавіатури."
-  t344: "/reload-skills повторно сканує ~/.hermes/skills/, тож скопійовані туди навички з'являються без перезапуску сеансу."
-  t345: "/indicator kaomoji|emoji|unicode|ascii обирає стиль індикатора зайнятості TUI, який показується під час роботи агента."
+  t344: "/reload skills повторно сканує ~/.hermes/skills/, тож скопійовані туди навички з'являються без перезапуску сеансу."
+  t345: "/statusbar indicator kaomoji|emoji|unicode|ascii обирає стиль індикатора зайнятості TUI, який показується під час роботи агента."
   t346: "/debug upload завантажує зведення (версії, ключі конфігурації, лічильники помилок; без тексту журналів) і повертає посилання для поширення — працює і в чаті."
   t347: "hermes -z \"<prompt>\" — найчистіший одноразовий запуск: лише фінальна відповідь у stdout і нічого більше — ідеально для конвеєрів у скриптах."
   t348: "hermes chat --pass-session-id вставляє ID сеансу в системний промпт, щоб агент міг на нього посилатися."
@@ -4003,10 +3942,10 @@ tips:
     p10: "Постав нагадування або заплануй повторюване завдання"
     p11: "Введіть /, щоб переглянути команди, або Ctrl+P для палітри"
 
-# Window plans (Nous subscription with included usage): picker words, limit lines, Large-model notice.
+# Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
 plan_usage:
   level_free: "Безкоштовно"
-  level_top_tier: "Велика"
+  basis_line: "1× = ціна {model}"
   resets_in: "скидання через {duration}"
   resets_soon: "скоро скидання"
   limit_reached: "Досягнуто {name} · {resets}"
@@ -4018,13 +3957,13 @@ plan_usage:
   then_credits_large: "великі моделі тепер використовують ваші кредити (оплата за використання)"
   then_wait: "до скидання лише безкоштовні моделі"
   then_wait_large: "великі моделі призупинено до скидання"
-  large_notice: "Велика модель: витрачає більше ліміту плану на повідомлення."
-  large_notice_credits: "Велика модель: витрачає більше кредитів на повідомлення (оплата за використання)."
-  large_notice_limit: "Велика модель: досягнуто {name} ({resets})."
-  large_notice_limit_stops: "Велика модель: досягнуто {name} ({resets}), до скидання вона не запуститься."
-  large_notice_percent: "Велика модель: витрачає більше ліміту плану на повідомлення. Місячний ліміт великих моделей: використано {percent}."
 shared:
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Файли, змінені у скасованих ходах: {files}. Виконайте /rollback, щоб переглянути контрольні точки й відновити одну."
     more: "ще {count}"
+commands:
+  retired: "`/{old}` тепер `/{new}`."
+  platforms_messaging_only: "`/platforms {action}` діє на адаптер запущеного шлюзу: надішліть команду з чату месенджера."
+  backup_usage: "Використання: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — знімки стану й конфігурації Hermes\n/backup export [profile] [-o output.tar.gz] — експорт профілю в архів для обміну\n/backup import <archive.tar.gz> [--name <name>] — імпорт спільного архіву профілю як нового профілю"
+  reload_usage: "Використання: /reload <mcp|skills>\n/reload mcp — Перезавантажити MCP-сервери з конфігурації\n/reload skills — Пересканувати ~/.hermes/skills/ на нові встановлені чи видалені навички"

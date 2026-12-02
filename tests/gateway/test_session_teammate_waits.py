@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 from gateway.session_pending_controls import PendingControls
 from gateway.session_teammate_waits import bot_delivery_list
-from tools.bot_delivery_status import FAILED_VISIBLE_SECONDS, list_sender_deliveries
+from bots.delivery_status import FAILED_VISIBLE_SECONDS, list_sender_deliveries
 
 
 def _profile(root: Path, name: str) -> Path:
@@ -67,7 +67,7 @@ def test_lists_only_this_senders_unsettled_deliveries_and_never_writes(tmp_path)
 
 
 def test_a_poll_reparses_only_receipts_written_since_the_last_one(tmp_path, monkeypatch):
-    import tools.bot_delivery_status as status
+    import bots.delivery_status as status
 
     root = tmp_path / "hermes"
     _profile(root, "default")

@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 # Heartbeat cadence keeping the caller's inactivity watchdog at bay while a manual
 # `cronjob(action="run")` executes in-process (comfortably below HERMES_AGENT_TIMEOUT).
-# Mirrors the 10s cadence of tools/environments/base.py::touch_activity_if_due (delegate_task's heartbeat
+# Mirrors the 10s cadence of terminal_backends/environment.py::touch_activity_if_due (delegate_task's heartbeat
 # uses 30s) — comfortably below the 1800s default HERMES_AGENT_TIMEOUT. See #76502.
 _CRON_RUN_HEARTBEAT_INTERVAL = 10.0
 # Hard ceiling: with HERMES_CRON_TIMEOUT=0 a truly hung run would otherwise mask the
@@ -62,7 +62,9 @@ from cron.job_args import (
     _validate_context_from_refs,
     _validate_cron_base_url,
     _validate_cron_script_path)
-from tools.delegate_tool_config import _get_max_async_children
+from cron.inbox import default_deliver as _inbox_default_deliver
+from cron.inbox import script_job_error as _inbox_script_job_error
+from agent.subagents.config import _get_max_async_children
 from tools.registry import registry, tool_error
 
 
@@ -287,7 +289,7 @@ def _run_heartbeat(job_name: str):
         # job runs, so the watchdog sees a working tool instead of a silent one — mirrors the delegate_task
         # heartbeat pattern. Best-effort: if no activity callback is registered (direct Python callers,
         # tests), behavior is unchanged.
-        from tools.environments.base import get_activity_callback
+        from terminal_backends.environment import get_activity_callback
         # Capture on THIS thread: the callback is thread-local (installed by the tool
         # executor), so a freshly spawned thread cannot read it.
         activity_cb = get_activity_callback()
@@ -493,7 +495,7 @@ def _background_session_key(session_id: Optional[str]) -> str:
     """Routing key for a detached completion, captured on THIS thread (contextvars don't
     cross the pool). Empty string = no durable consumer."""
     try:
-        from tools.approval_context import get_current_session_key
+        from approval.context import get_current_session_key
         session_key = get_current_session_key(default="")
     except Exception:
         session_key = ""
@@ -614,7 +616,7 @@ def _try_dispatch_background_run(
         pass
 
     try:
-        from tools.async_delegation import _current_origin_session_id, dispatch_async_delegation
+        from agent.subagents.background import _current_origin_session_id, dispatch_async_delegation
         origin_session_id = _current_origin_session_id()
     except Exception as e:
         logger.warning(
@@ -703,6 +705,7 @@ def _action_create(a: dict[str, Any]) -> str:
         or _validate_bot_chat_deliver(deliver)
         # failure_deliver shares deliver's grammar and validators.
         or _validate_bot_chat_deliver(_normalize_deliver_param(a["failure_deliver"]))
+        or _inbox_script_job_error(_no_agent, deliver, _normalize_deliver_param(a["failure_deliver"]))
         or (a["context_from"] and _validate_context_from_refs(
             [a["context_from"]] if isinstance(a["context_from"], str) else a["context_from"])))
     if error:
@@ -716,7 +719,10 @@ def _action_create(a: dict[str, Any]) -> str:
     try:
         job = create_job_with_scheduler_registration(
             prompt=prompt or "", schedule=a["schedule"], name=a["name"], repeat=a["repeat"],
-            deliver=_resolve_cron_context_deliver(deliver),
+            # A Desktop/Web chat that is not the Bot Chat files agent results into the Inbox
+            # (cron/inbox.py); a script-only job writes no run session to file, so it keeps its default.
+            deliver=(_resolve_cron_context_deliver(deliver) if _no_agent
+                     else _inbox_default_deliver(_resolve_cron_context_deliver(deliver))),
             origin=_origin_from_env(a["schedule"]),
             skills=canonical_skills,
             model=_normalize_optional_job_value(a["model"]), provider=_normalize_optional_job_value(a["provider"]),
@@ -1012,6 +1018,11 @@ def _action_update(job: dict[str, Any], a: dict[str, Any]) -> str:
             return tool_error(error, success=False)
     if not updates:
         return tool_error("No updates provided.", success=False)
+    # Checked on the job as it will be stored: either field may be the one this update changes.
+    inbox_error = _inbox_script_job_error(bool(_pick(updates, job, "no_agent")),
+                                          _pick(updates, job, "deliver"), _pick(updates, job, "failure_deliver"))
+    if inbox_error:
+        return tool_error(inbox_error, success=False)
     updated = update_job(job["id"], updates)
     _notify_provider_jobs_changed_safe()
     # An update can switch modes or delivery — echo the same guidance as create.
@@ -1172,7 +1183,7 @@ Jobs run in a fresh session with no current-chat context, so prompts must be sel
             },
             "deliver": {
                 "type": "string",
-                "description": "Where the job's output is POSTED as a one-way message (the job itself always runs in a fresh session with no chat context). Omit to address the chat/topic this job was created from. Otherwise: 'local' (save only, no delivery), 'all' (every connected home channel, resolved at fire time), 'bot-chat' or 'bot-chat:<profile>' (inject into a Bot Chat as a real message), 'room:<room_id>' (post into a Bot Mode Group Chat; it starts a round only for members the output @mentions), or platform:chat_id:thread_id (e.g. 'telegram:-1001234567890:17585'). Comma-combine like 'origin,all'. From a local chat (CLI, TUI or Desktop) the default writes the result into that chat's history as a note, seen when the chat is reopened and by its next turn, not as a live message."
+                "description": "Where the job's output is POSTED as a one-way message (the job itself always runs in a fresh session with no chat context). Omit to address the chat/topic this job was created from. Otherwise: 'local' (save only, no delivery), 'all' (every connected home channel, resolved at fire time), 'bot-chat' or 'bot-chat:<profile>' (inject into a Bot Chat as a real message), 'room:<room_id>' (post into a Bot Mode Group Chat; it starts a round only for members the output @mentions), 'inbox' (file the run into the Desktop/Web Inbox, where the user can reply to it), or platform:chat_id:thread_id (e.g. 'telegram:-1001234567890:17585'). Comma-combine like 'origin,all'. From a CLI or TUI chat the default writes the result into that chat's history as a note, seen when the chat is reopened and by its next turn, not as a live message; from a Desktop/Web chat (not Bot Chat) the default is 'inbox'."
             },
             "failure_deliver": {
                 "type": "string",

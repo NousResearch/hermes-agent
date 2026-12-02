@@ -15,6 +15,7 @@ import pytest
 from gateway.config import Platform, PlatformConfig
 from tests.gateway.test_multiplex_hot_serve_live import control, start_daemon, stop, tail
 from tests.waiting import wait_until
+from tests.fixtures.child_env import hermes_child_env
 
 
 def _free_port():
@@ -47,7 +48,7 @@ def test_single_profile_gateway_starts_restarts_and_stops_a_platform_live(tmp_pa
     root.mkdir(mode=0o700)
     (root / "config.yaml").write_text("gateway:\n  multiplex_profiles: false\n", encoding="utf-8")
     repo = Path(__file__).resolve().parents[2]
-    env = {k: os.environ[k] for k in ("PATH", "LANG", "TZ") if k in os.environ}
+    env = hermes_child_env(("PATH", "LANG", "TZ"))
     env.update(HOME=str(user), HERMES_HOME=str(root), PYTHONPATH=str(repo), PYTHONUNBUFFERED="1")
     mux = {"root": root, "env": env, "log": tmp_path / "gateway.log"}
     proc, _desc = start_daemon(mux)
@@ -87,7 +88,7 @@ def test_a_platform_configured_by_the_launch_environment_survives_a_reconcile(tm
     (root / "config.yaml").write_text("gateway:\n  multiplex_profiles: false\n", encoding="utf-8")
     port = _free_port()
     repo = Path(__file__).resolve().parents[2]
-    env = {k: os.environ[k] for k in ("PATH", "LANG", "TZ") if k in os.environ}
+    env = hermes_child_env(("PATH", "LANG", "TZ"))
     env.update(HOME=str(user), HERMES_HOME=str(root), PYTHONPATH=str(repo), PYTHONUNBUFFERED="1",
                WEBHOOK_ENABLED="true", WEBHOOK_PORT=str(port))
     mux = {"root": root, "env": env, "log": tmp_path / "gateway.log"}
@@ -107,6 +108,11 @@ def _closed_port():
     return f"http://127.0.0.1:{port}"
 
 
+def _default_listener_env() -> dict:
+    """The default profile's webhook listener: a named profile's LINE is served at /p/<profile>/ on it."""
+    return {"WEBHOOK_ENABLED": "true", "WEBHOOK_PORT": str(_free_port())}
+
+
 @pytest.mark.platforms("linux")
 @pytest.mark.spawns_gateway_lookalike
 def test_named_profile_restart_with_the_same_token_comes_back_up_live(tmp_path):
@@ -123,11 +129,12 @@ def test_named_profile_restart_with_the_same_token_comes_back_up_live(tmp_path):
     dotenv = named / ".env"
     dotenv.write_text("LINE_CHANNEL_ACCESS_TOKEN=same-token\nLINE_CHANNEL_SECRET=first\n", encoding="utf-8")
     repo = Path(__file__).resolve().parents[2]
-    env = {k: os.environ[k] for k in ("PATH", "LANG", "TZ") if k in os.environ}
+    env = hermes_child_env(("PATH", "LANG", "TZ"))
     closed = _closed_port()
     env.update(HOME=str(user), HERMES_HOME=str(root), PYTHONPATH=str(repo), PYTHONUNBUFFERED="1",
                HERMES_GATEWAY_LOCK_DIR=str(tmp_path / "locks"), HTTPS_PROXY=closed, HTTP_PROXY=closed,
-               https_proxy=closed, http_proxy=closed, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+               https_proxy=closed, http_proxy=closed, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1",
+               **_default_listener_env())
     mux = {"root": root, "env": env, "log": tmp_path / "gateway.log"}
     proc, _desc = start_daemon(mux)
     try:
@@ -157,11 +164,12 @@ def test_a_named_profile_rescan_leaves_its_restart_for_the_next_answer(tmp_path)
     (named / "config.yaml").write_text("platforms:\n  line:\n    token: same-token\n", encoding="utf-8")
     dotenv = named / ".env"
     dotenv.write_text("LINE_CHANNEL_ACCESS_TOKEN=same-token\nLINE_CHANNEL_SECRET=first\n", encoding="utf-8")
-    env = {k: os.environ[k] for k in ("PATH", "LANG", "TZ") if k in os.environ}
+    env = hermes_child_env(("PATH", "LANG", "TZ"))
     closed = _closed_port()
     env.update(HOME=str(user), HERMES_HOME=str(root), PYTHONPATH=str(Path(__file__).resolve().parents[2]),
                PYTHONUNBUFFERED="1", HERMES_GATEWAY_LOCK_DIR=str(tmp_path / "locks"), HTTPS_PROXY=closed,
-               HTTP_PROXY=closed, https_proxy=closed, http_proxy=closed, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+               HTTP_PROXY=closed, https_proxy=closed, http_proxy=closed, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1",
+               **_default_listener_env())
     mux = {"root": root, "env": env, "log": tmp_path / "gateway.log"}
     proc, _desc = start_daemon(mux)
     try:
@@ -650,8 +658,8 @@ def test_racing_reconciles_report_each_change_to_exactly_one_ask(tmp_path, monke
     assert gw.settled_ask()["started"] == []  # taken: asked again about the same files, nothing is new
 
 
-_NAMED_FRESH = [p.value.upper() for p in (Platform.FEISHU, Platform.DINGTALK, Platform.WECOM, Platform.BLUEBUBBLES,
-                                          Platform.QQBOT, Platform.WHATSAPP)]
+_NAMED_FRESH = [p.value.upper() for p in (Platform.TELEGRAM, Platform.WHATSAPP_CLOUD, Platform.SMS, Platform.BLUEBUBBLES,
+                                          Platform.DISCORD, Platform.WHATSAPP)]
 
 
 def _named_steps(gw, monkeypatch, answers, running, fresh):
@@ -721,7 +729,7 @@ def test_every_named_profile_change_is_reported_to_exactly_one_ask(tmp_path, mon
     _settle_both(gw, answers, running)
     _assert_reported_once(gw, answers)
     if script.startswith("edit_b ask_b secret_b rescan_b"):  # the restart the rescan applied, in the next answer
-        assert [answer["restarted"] for answer in answers[:3]] == [[], ["feishu"], []], answers
+        assert [answer["restarted"] for answer in answers[:3]] == [[], ["telegram"], []], answers
     assert {p.value for p in gw.runner._profile_adapters["b"]} == {
         n.lower() for n in gw._lines(".env", "START_", "b")} == set(gw.named_started)
 
@@ -761,14 +769,14 @@ def test_a_named_profile_its_apply_parks_answers_that_its_platforms_stopped(tmp_
     """A save the multiplexer refuses parks the profile and stops its bots: the answer says so, never the
     ``connected`` an earlier ask's apply left in the ledger."""
     gw = _FileDrivenPrimary(tmp_path, reconcile_loop, monkeypatch=monkeypatch)
-    gw.edit("START_FEISHU=1", "b")
+    gw.edit("START_TELEGRAM=1", "b")
     first = gw.settled_ask(gw.ask_named)
-    assert first["started"] == ["feishu"] and first["platforms"] == {"feishu": "connected"}, first
+    assert first["started"] == ["telegram"] and first["platforms"] == {"telegram": "connected"}, first
     gw.edit("OPEN_POLICY=1", "b")
     answer = gw.settled_ask(gw.ask_named)
     assert gw.parked == ["b"] and "b" not in gw.runner._served_profile_homes
     assert answer["applied"] is False and answer["reason"] == "not_served", answer
-    assert answer["platforms"] == {} and answer["stopped"] == ["feishu"], answer
+    assert answer["platforms"] == {} and answer["stopped"] == ["telegram"], answer
 
 
 def test_a_drained_change_comes_with_the_state_after_it(tmp_path, reconcile_loop):
@@ -869,7 +877,7 @@ def test_an_unreadable_config_keeps_the_running_platforms_until_it_is_fixed(tmp_
     config = root / "config.yaml"
     config.write_text(_webhook_yaml(first), encoding="utf-8")
     repo = Path(__file__).resolve().parents[2]
-    env = {k: os.environ[k] for k in ("PATH", "LANG", "TZ") if k in os.environ}
+    env = hermes_child_env(("PATH", "LANG", "TZ"))
     env.update(HOME=str(user), HERMES_HOME=str(root), PYTHONPATH=str(repo), PYTHONUNBUFFERED="1")
     mux = {"root": root, "env": env, "log": tmp_path / "gateway.log"}
     proc, _desc = start_daemon(mux)
@@ -899,6 +907,39 @@ def test_an_unreadable_config_keeps_the_running_platforms_until_it_is_fixed(tmp_
 
 @pytest.mark.platforms("linux")
 @pytest.mark.spawns_gateway_lookalike
+def test_a_named_profile_port_binder_with_no_default_listener_is_not_started_live(tmp_path):
+    """Under multiplex a named profile's LINE binds no port: it is served at /p/b/ on the default's
+    api_server or webhook listener. With neither on the default, the live reconcile does not start it
+    as "connected" while nothing listens; it reports why it is not served."""
+    user, root = tmp_path / "user", tmp_path / "state"
+    user.mkdir()
+    root.mkdir(mode=0o700)
+    (root / "config.yaml").write_text("gateway:\n  multiplex_profiles: true\n", encoding="utf-8")
+    named = root / "profiles" / "b"
+    named.mkdir(parents=True, mode=0o700)
+    (named / "config.yaml").write_text("platforms:\n  line:\n    token: same-token\n", encoding="utf-8")
+    (named / ".env").write_text("LINE_CHANNEL_ACCESS_TOKEN=same-token\nLINE_CHANNEL_SECRET=s\n", encoding="utf-8")
+    repo = Path(__file__).resolve().parents[2]
+    env = {k: os.environ[k] for k in ("PATH", "LANG", "TZ") if k in os.environ}
+    closed = _closed_port()
+    env.update(HOME=str(user), HERMES_HOME=str(root), PYTHONPATH=str(repo), PYTHONUNBUFFERED="1",
+               HERMES_GATEWAY_LOCK_DIR=str(tmp_path / "locks"), HTTPS_PROXY=closed, HTTP_PROXY=closed,
+               https_proxy=closed, http_proxy=closed, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+    mux = {"root": root, "env": env, "log": tmp_path / "gateway.log"}
+    proc, _desc = start_daemon(mux)
+    try:
+        answer = control(root, "reconcile-platforms", {"home": str(named)}, timeout=20)
+        assert answer["profile"] == "b" and answer["started"] == [], (answer, tail(mux))
+        assert answer["platforms"].get("line") != "connected", (answer, tail(mux))
+        assert "the default runs neither. Not starting it" in tail(mux), tail(mux)
+        assert "line connected (profile: b)" not in tail(mux), tail(mux)
+        assert proc.poll() is None, tail(mux)
+    finally:
+        stop(proc, expect=None)
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.spawns_gateway_lookalike
 def test_an_unreadable_named_profile_config_keeps_its_platforms(tmp_path):
     """The same for a multiplexed named profile: its rescan keeps the last good config and adapters."""
     user, root = tmp_path / "user", tmp_path / "state"
@@ -911,11 +952,12 @@ def test_an_unreadable_named_profile_config_keeps_its_platforms(tmp_path):
     (named / "config.yaml").write_text(good, encoding="utf-8")
     (named / ".env").write_text("LINE_CHANNEL_ACCESS_TOKEN=same-token\nLINE_CHANNEL_SECRET=s\n", encoding="utf-8")
     repo = Path(__file__).resolve().parents[2]
-    env = {k: os.environ[k] for k in ("PATH", "LANG", "TZ") if k in os.environ}
+    env = hermes_child_env(("PATH", "LANG", "TZ"))
     closed = _closed_port()
     env.update(HOME=str(user), HERMES_HOME=str(root), PYTHONPATH=str(repo), PYTHONUNBUFFERED="1",
                HERMES_GATEWAY_LOCK_DIR=str(tmp_path / "locks"), HTTPS_PROXY=closed, HTTP_PROXY=closed,
-               https_proxy=closed, http_proxy=closed, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+               https_proxy=closed, http_proxy=closed, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1",
+               **_default_listener_env())
     mux = {"root": root, "env": env, "log": tmp_path / "gateway.log"}
     proc, _desc = start_daemon(mux)
     try:
@@ -992,3 +1034,31 @@ def test_explicit_gateway_config_is_not_reconciled_from_home_files(tmp_path, mon
     answer = asyncio.run(runner.reconcile_profile_platforms(None, reason="control-socket"))
     assert answer["applied"] is True and answer["changed"] is False and answer["stopped"] == [], answer
     assert retired == [] and runner.adapters.get(Platform.WEBHOOK) is live
+
+
+def test_a_platform_plugin_that_loaded_while_the_gateway_started_is_started(tmp_path, monkeypatch):
+    """A default-plugins pass finishing in the background installs a platform plugin after boot read its
+    config but before the runner subscribed to plugin loads: the boot config has no entry for it and its
+    loaded event reached nobody. The watcher's start reconciles, so the platform starts without a restart."""
+    from gateway.config import load_gateway_config
+    from gateway.platform_registry import PlatformEntry, platform_registry
+    from gateway.run import GatewayRunner
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("platforms:\n  latechat:\n    enabled: true\n", encoding="utf-8")
+    runner = GatewayRunner(load_gateway_config())  # boot's read: nobody registers latechat yet
+    assert "latechat" not in {p.value for p in runner.config.platforms}
+    started: list[str] = []
+
+    async def _hot_start(items):
+        started.extend(platform.value for platform, *_rest in items)
+
+    runner._hot_start_primary_platforms = _hot_start
+    platform_registry.register(PlatformEntry(name="latechat", label="Late Chat", adapter_factory=lambda cfg: None,
+                                             check_fn=lambda: True, source="plugin"))
+    try:
+        runner._running = True
+        asyncio.run(runner._start_primary_platform_watch())
+    finally:
+        platform_registry.unregister("latechat")
+    assert started == ["latechat"]

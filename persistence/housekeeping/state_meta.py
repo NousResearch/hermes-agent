@@ -41,6 +41,13 @@ class StateMetaRepository(Protocol):
         """Upsert ``key`` to ``value`` in this scope: a first write creates, a later write overwrites, and a following ``get`` reads the latest value. Empty ``key`` raises ``ValueError`` before any store access; a read-only assembly refuses with a typed store error and writes nothing."""
         ...
 
+    def replace(self, key: str, expected: str, value: str) -> bool:
+        """Compare-and-set: write ``value`` only when ``key`` still holds exactly ``expected``; ``True`` when it wrote,
+        ``False`` (nothing written) when the key holds anything else or was never set. The check and the write are one
+        store operation, so a writer that read ``expected`` loses cleanly to any write made since. Empty ``key`` raises
+        ``ValueError`` before any store access; a read-only assembly refuses with a typed store error."""
+        ...
+
     def list_prefix(self, prefix: str) -> tuple[StateMetaEntry, ...]:
         """Every key in this scope that starts with ``prefix`` (wildcard characters are literal; ASCII letters match either case, every other character only itself), with its value, in the order the keys were first stored (``set`` on a stored key keeps its place); an unmatched prefix reads an empty tuple. Empty ``prefix`` raises ``ValueError`` before any store access: this is a bounded read, never an enumeration. Read-only assemblies serve this read."""
         ...

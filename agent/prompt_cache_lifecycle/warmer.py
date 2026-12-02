@@ -634,6 +634,7 @@ class PromptCacheWarmer:
             run.refreshing = False
         miss = self._record(run, message, decision, sent_at, reserved)
         self._set_in_flight(None)  # the reply is folded: the clock is the touch again (a miss renewed nothing)
+        self._announce()
         if miss is not None and not miss.startswith("cache refresh missed"):
             self._stop_if_current(run, miss)
             return
@@ -677,6 +678,16 @@ class PromptCacheWarmer:
                 return
             run.deadline_at, run.ttl_s = window
             self._schedule(run)
+
+    def _announce(self) -> None:
+        """Tell the chat's owner a keep-alive moved the clock and the session totals (usually between turns, when
+        nothing else publishes), so its viewers' live/cold indicator follows the renewed window."""
+        callback = getattr(self.agent, "prompt_cache_callback", None)
+        if callable(callback):
+            try:
+                callback()
+            except Exception:  # health: allow BLE001 -- a viewer refresh must never stop warming; logged
+                logger.debug("%sprompt cache: owner refresh failed", self._prefix(), exc_info=True)
 
     def _miss_ends_warming(self, run: _Run, message: Any) -> bool:
         """Whether this keep-alive miss ends warming for the session. Not when the reply came from another

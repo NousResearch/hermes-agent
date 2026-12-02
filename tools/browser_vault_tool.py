@@ -1211,8 +1211,14 @@ def _fill_bound_page(backend: Any, handle: str, meta: Any, page_origin: str, eff
     # Register the secret bytes with the model-egress redaction boundary
     # BEFORE they touch the page: any later browser_* result (including
     # browser_cdp Runtime.evaluate reads) that echoes them is scrubbed.
-    # Address values are not secrets but the card fields are: register every payment value.
-    for value in (secret.values() if meta.kind == "payment" else [secret.get("password", "")]):
+    # Address values are not secrets, and neither are the non-credential payment fields:
+    # cardholder name, billing postal code and the expiry month/year are PII, not secrets,
+    # and exact-match redaction of a two-digit expiry month poisons the whole output
+    # stream (every matching time/price fragment becomes the redaction marker).
+    # Register only what a page echo could actually leak: the PAN and the CSC.
+    payment_secret_values = ([secret.get("card_number", ""), secret.get("cvc", "")]
+                             if meta.kind == "payment" else [secret.get("password", "")])
+    for value in payment_secret_values:
         register_vault_redaction_value(value)
 
     # Trusted typing (CDP ``Input.insertText``) types the identifier when the task's CDP supervisor

@@ -20,7 +20,7 @@ from agent.file_safety import HOME_CREDENTIAL_DIRS
 from hermes_cli.archive_safe import archive_root_dirs, make_targz, normalize_archive_parts, safe_extract_targz
 from hermes_cli import config_backend as _config_backend
 from hermes_cli.profiles_config import _migrate_profile_config_if_outdated
-from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, PM_RUNTIME_ROOT_DIRS, SECRET_CACHE_STORES, provider_plugin_snapshot_dir
+from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, SECRET_CACHE_STORES, provider_plugin_snapshot_dir
 from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry, delete_failed_error, delete_incomplete_message, record_delete_finished, wait_profile_unowned
 from hermes_cli.profiles_export_scrub import (
     GATEWAY_CONNECTION_STORE_RE as _GATEWAY_CONNECTION_STORE_RE, GATEWAY_CONNECTION_STORES as _GATEWAY_CONNECTION_STORES,
@@ -65,15 +65,15 @@ _CLONE_ALL_STRIP: list[str] = [
     "bot-desktop/browser-profile/SingletonSocket",
 ]
 
-# Infrastructure excluded from --clone-all ONLY when the source is the default profile
-# (``~/.hermes``): git checkout (+ ~3 GB venv), worktrees, sibling profiles, shared bins,
-# npm packages, and the managed local-models trees — GGUF weights (tens of GB), the
-# llama.cpp runtime binaries and the managed Node install, all re-downloadable on demand
-# and resolved from the default root only. Named profiles never hold these at root, so the
-# gate avoids silently dropping user data from a named-profile source. Export uses a root
-# allow-list instead (``_DEFAULT_EXPORT_INCLUDE_ROOT``): an archive is a portable snapshot,
-# a clone must run. The runtime trio is ``LOCAL_RUNTIME_ROOT_DIRS``, shared with
-# ``hermes_cli.backup._EXCLUDED_ROOT_DIRS`` so the two lists cannot drift.
+# Infrastructure excluded from --clone-all ONLY when the source is the default profile (``~/.hermes``):
+# git checkout (+ ~3 GB venv), worktrees, sibling profiles, shared bins, npm packages, and the managed
+# local-models trees — GGUF weights (tens of GB), the llama.cpp runtime binaries and the managed Node
+# install, all re-downloadable on demand and resolved from the default root only. Named profiles never
+# hold these at root, so the gate avoids silently dropping user data from a named-profile source. Export
+# uses a root allow-list instead (``_DEFAULT_EXPORT_INCLUDE_ROOT``): an archive is a portable snapshot, a
+# clone must run. ``LOCAL_RUNTIME_ROOT_DIRS`` is shared with ``hermes_cli.backup._EXCLUDED_ROOT_DIRS`` so
+# the lists cannot drift; ``HOST_MANAGED_ROOT_DIRS`` (Hermes Cloud's root-owned portal-recovery/, a
+# volume's lost+found/) is the host's, unreadable to the agent, and left out of backups by the same rule.
 _CLONE_ALL_DEFAULT_EXCLUDE_ROOT: frozenset[str] =  frozenset({
     "hermes-agent",
     ".worktrees",
@@ -84,7 +84,7 @@ _CLONE_ALL_DEFAULT_EXCLUDE_ROOT: frozenset[str] =  frozenset({
     # (install/profile bucket split; see test_install_bucket_separation).
     ".hermes-runtime",
     "node",
-}) | LOCAL_RUNTIME_ROOT_DIRS
+}) | LOCAL_RUNTIME_ROOT_DIRS | HOST_MANAGED_ROOT_DIRS
 
 # Per-profile history excluded from --clone-all for ANY source: SQLite session store
 # (+wal/shm, can reach many GB), session dirs, `hermes backup` archives, quick-backup
@@ -1200,7 +1200,7 @@ def _copytree_keep_junctions(src: Path, dst: Path, ignore, dirs_exist_ok: bool =
 
     def _ignore(directory: str, names: list[str]) -> set:
         ignored = set(ignore(directory, names))
-        for name in names:
+        for name in [n for n in names if n not in ignored]:  # an excluded junction stays excluded
             target = _junction_target(os.path.join(directory, name))
             if target is not None:
                 junctions[os.path.join(directory, name)] = target
@@ -1235,7 +1235,7 @@ def _clone_all_into(source_dir: Path, profile_dir: Path, canon: str) -> Optional
     # refresh revokes the pair for every sibling. Drop the copies; the clone reads the root
     # grant through the credential-pool fallback.
     from hermes_cli.auth import strip_cloned_single_use_oauth_grants
-    stripped = strip_cloned_single_use_oauth_grants(profile_dir)
+    stripped = strip_cloned_single_use_oauth_grants(profile_dir, source_profile_dir=source_dir)
     if any(stripped.values()):
         logger.info(
             "profile %s: dropped cloned single-use OAuth grants %s "
@@ -1636,7 +1636,7 @@ def _stop_bot_desktop(profile_dir: Path) -> None:
     override so the runtime reads THIS profile's bot-desktop/ state, whichever profile invoked the op.
     A failure here is logged, never fatal: the profile op is what the user asked for."""
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from tools.bot_desktop import runtime
+    from bots.desktop import runtime
     if not runtime.is_supported_host():
         return
     token = set_hermes_home_override(profile_dir)
@@ -1646,7 +1646,7 @@ def _stop_bot_desktop(profile_dir: Path) -> None:
             # The screen a human's exclusion protected is gone; on rename the directory (lease.json
             # included) moves with the profile, and a human lease for a dead viewer would fence the
             # agent out of the renamed profile's next screen until someone force-released it.
-            from tools.bot_desktop import lease
+            from bots.desktop import lease
             lease.release()
     except Exception as e:
         logger.warning("Could not stop the Bot Desktop of %s: %s", profile_dir, e)

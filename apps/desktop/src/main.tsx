@@ -1,5 +1,7 @@
 // Loaded by src/entry.ts once the machine's shared UI preferences hydrated.
 import './styles.css'
+// The redesign's tokens: after styles.css, whose `:root.dark` rules they tie on specificity.
+import './app/redesign/tokens/index.css'
 // Install the loopback browser host before any store/App modules evaluate.
 // Electron preload remains authoritative when its bridge already exists.
 import './lib/browser-desktop-bridge-install'
@@ -30,17 +32,21 @@ import { createRoot } from 'react-dom/client'
 import { HashRouter } from 'react-router'
 
 import App from './app'
+import { installTitlebarBandProperty } from './app/shell/use-touch-titlebar'
 import { RootErrorBoundary } from './components/error-boundary'
 import { HapticsProvider } from './components/haptics-provider'
 import { RootTooltipProvider } from './components/ui/tooltip'
 import { ProfileI18nProvider as I18nProvider } from './i18n/profile-provider'
 import { installClipboardShim } from './lib/clipboard'
+import { installPortalBootAttributes } from './lib/portal-boot'
 import { queryClient } from './lib/query-client'
 import { installRendererAnimationPauseState } from './lib/renderer-loop-pause'
 import { installSelectionCopyColorGuard } from './lib/selection-copy-colors'
 import { isTransparentWindow } from './lib/transparent-windows'
 import { startUiPreferencesSync } from './lib/ui-preferences/sync'
 import { installBrowserTabTitle } from './store/browser-tab-title'
+import { installShellAttribute } from './store/shell-variant'
+import { installVisitorAccess } from './store/visitor-access'
 import { ThemeProvider } from './themes/context'
 
 installClipboardShim()
@@ -52,6 +58,18 @@ installSelectionCopyColorGuard()
 installBrowserTabTitle()
 // One preferences store per machine, shared by native Desktop and its Webapp (#145213).
 startUiPreferencesSync(window.hermesDesktop?.uiPreferences)
+// <html data-shell> gates every redesign rule, including body-portalled surfaces;
+// set it before the first render and keep it in step with runtime toggles.
+installShellAttribute()
+// The redesign's boot installers (accent, density, artwork, scale, sheets, browser chrome) follow
+// the RESOLVED shell: `?shell=classic` AND a stored classic rollback both skip them on every
+// launch, so a broken redesign installer can never crash a classic boot. A session switched back
+// to the redesign installs them then, at most once.
+installPortalBootAttributes()
+// Whether this visitor must sign up before anything runs: settled from the serving page, once.
+installVisitorAccess()
+// Body-portalled surfaces clear the band through this root property, in every window.
+installTitlebarBandProperty()
 
 // The perf probe ships in dev, and in a production build ONLY when explicitly
 // opted in (VITE_PERF_PROBE=1) — this lets the perf harness measure a real,

@@ -91,7 +91,7 @@ async def worker_delegation_request(connection, ref, params):
                 execution_id=params['execution_id'], session_id=ref.session_id,
                 delegation_id=params['payload']['event']['delegation_id'])
             if event is not None:
-                from tools.process_registry import process_registry
+                from terminal_backends.process_registry import process_registry
                 # Queueing after commit can repeat after a lost ACK. Existing
                 # token-guarded claims arbitrate delivery; never ACK at publication.
                 process_registry.completion_queue.put(dict(event) | {'restored': True})

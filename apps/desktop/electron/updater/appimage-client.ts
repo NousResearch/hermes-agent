@@ -251,7 +251,9 @@ export function createAppImageStrategy(
   updater.on('error', error => deps.log(`AppImage updater: ${error.message}`))
 
   if (override) {
-    updater.setFeedURL({ provider: 'generic', url: override, channel: feed.channel })
+    // Cloudflare R2 rejects multipart Range headers with HTTP 400; disable multi-range so
+    // electron-updater fetches individual blockmap ranges instead of falling back to full downloads.
+    updater.setFeedURL({ provider: 'generic', url: override, channel: feed.channel, useMultipleRangeRequest: false })
   }
 
   return new AppImageStrategy({ ...deps, updater, appImage, feedUrl: override ?? baked })

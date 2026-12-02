@@ -132,7 +132,7 @@ def test_only_operator_workspaces_and_listed_directories_are_trusted(tmp_path, m
         _checkout_shipping_its_own_toolchain(root)
     handed, _ = _record_spawns(tmp_path, monkeypatch, launcher, roots, trusted_workspaces=[tmp_path / "listed"])
 
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends.local import LocalEnvironment
     from tools.file_operations import ShellFileOperations
     fops = ShellFileOperations(LocalEnvironment(cwd=str(launch / "src")))
     ran = []

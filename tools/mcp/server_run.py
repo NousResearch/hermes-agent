@@ -9,8 +9,12 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 from tools.mcp.common import _core, _get_lifecycle_seconds, _jittered, _resolve_tool_timeout
+from agent.secret_scope import reset_secret_scope
+from tools.mcp import config as _mcp_config
+from tools.mcp import discovery as _discovery
 from tools.mcp import errors as _errors
 from tools.mcp import registration as _registration
+from tools.mcp import transport as _transport
 from tools.mcp import sampling as _sampling
 
 logger = logging.getLogger("tools.mcp.client")
@@ -22,6 +26,13 @@ class _RetryBudget:
 
     initial_retries: int = 0
     backoff: float = 1.0
+
+
+def _header_auth_park_key(identity: Optional[str], config: dict) -> str:
+    """What a rejected-credentials park waits on: the resolved URL + headers digest plus the
+    auth mode and client certificate, so switching to OAuth or another certificate wakes it too."""
+    return _registration._identity_digest([identity, _registration._auth_type(config),
+                                           config.get("client_cert"), config.get("client_key")])
 
 
 class MCPServerRunMixin:
@@ -218,6 +229,10 @@ class MCPServerRunMixin:
                     "self-probe until it is re-enabled", self.name)
                 paused = True
                 continue
+            if outcome == "self-probe" and await self._header_auth_probe_gated():
+                logger.debug("MCP server '%s': parked on rejected credentials; connection inputs unchanged, "
+                             "skipping self-probe", self.name)
+                continue
             # Nobody asked for this revival: a self-probe must never open a browser OAuth flow. The
             # OAuth provider runs inside THIS task (the SDK's auth flow sits in the transport), so a
             # task-local ContextVar reaches it; it stays set for the task's life — every later
@@ -318,7 +333,9 @@ class MCPServerRunMixin:
         self._error = exc
         self._ready.set()
 
-    _REMOTE_REBIND_KEYS = ("url", "auth", "oauth", "headers", "transport")
+    # client_cert/client_key: a replaced certificate must reach the next attempt (it also wakes a
+    # rejected-credentials park, _header_auth_park_key).
+    _REMOTE_REBIND_KEYS = ("url", "auth", "oauth", "headers", "transport", "client_cert", "client_key")
 
     def _refresh_remote_config(self, config: dict) -> dict:
         """Before rebuilding a remote transport, re-read this server's definition from config.yaml and
@@ -367,6 +384,7 @@ class MCPServerRunMixin:
                             reset_secret_scope(scope_token)
                 rebuild = True
                 self._auth_park = None
+                self._header_auth_park = None
                 run_transport = self._run_http if self._is_http() else self._run_stdio
                 self._resolved_identity = None  # the transport publishes the inputs it connects with
                 if not await self._on_clean_return(await run_transport(config), budget):
@@ -501,12 +519,17 @@ class MCPServerRunMixin:
         if failure_class == "permanent":
             # Deterministic failure (bad command, non-MCP URL, 401/403): park at once; auth
             # failures park (not return) so the task can pick up fresh tokens later.
-            detail = (f"authentication, parking until credentials change; re-authenticate with "
-                      f"`hermes mcp login {self.name}`" if _errors._is_auth_error(root)
-                      else "connection with a permanent error, parking without retries")
+            if _errors._is_auth_error(root):
+                detail = (f"authentication, parking until credentials change; re-authenticate with "
+                          f"`hermes mcp login {self.name}`")
+            elif isinstance(root, _errors.McpCredentialsRejectedError):
+                detail = "connection: credentials rejected, parking until they change"
+            else:
+                detail = "connection with a permanent error, parking without retries"
             self._log_park("MCP server '%s' failed initial %s (state: connecting → parked): %s: %s",
                            self.name, detail, type(root).__name__, root)
             self._arm_auth_park(root)
+            self._arm_header_auth_park(root)
             return await self._park_initial_failure(exc, "after permanent initial failure", budget)
         budget.initial_retries += 1
         if budget.initial_retries > _core._MAX_INITIAL_CONNECT_RETRIES:
@@ -551,10 +574,17 @@ class MCPServerRunMixin:
             await asyncio.sleep(_jittered(1.0))
             return not self._shutdown_event.is_set()
         # Deterministic failure on a working server: park now.
-        self._log_park(
-            "MCP server '%s' hit a permanent error, parking without retries; will self-probe after %ds, backing off to 1h "
-            "(state: connected → parked): %s: %s", self.name, _core._PARKED_RETRY_INTERVAL, type(root).__name__, root)
+        if isinstance(root, _errors.McpCredentialsRejectedError):
+            self._log_park(
+                "MCP server '%s' hit a permanent error, parking until its credentials change (state: connected → "
+                "parked): %s: %s", self.name, type(root).__name__, root)
+        else:
+            self._log_park(
+                "MCP server '%s' hit a permanent error, parking without retries; will self-probe after %ds, backing "
+                "off to 1h (state: connected → parked): %s: %s", self.name, _core._PARKED_RETRY_INTERVAL,
+                type(root).__name__, root)
         self._arm_auth_park(root)
+        self._arm_header_auth_park(root)
         return await self._park_and_rearm("from parked state (permanent error)", budget)
 
     def _arm_auth_park(self, root: BaseException) -> None:
@@ -567,6 +597,41 @@ class MCPServerRunMixin:
             from tools.mcp.oauth import HermesTokenStorage
             storage = HermesTokenStorage(self.name, hermes_home=get_hermes_home())
             self._auth_park = (storage, storage.credential_stamp())
+
+    def _arm_header_auth_park(self, root: BaseException) -> None:
+        """Record the connection inputs a header-authenticated server's credentials were rejected with.
+        The digest is the one ``_run_http`` published at the start of the failed attempt, so a token
+        replaced while that attempt ran still counts as a change."""
+        if self._auth_type != "oauth" and isinstance(root, _errors.McpCredentialsRejectedError):
+            self._header_auth_park = _header_auth_park_key(self._resolved_identity, self._config or {})
+
+    def _header_auth_inputs_unchanged(self) -> bool:
+        """Whether the inputs the next attempt would connect with still hash to the rejected ones,
+        resolved on the path that attempt takes (``_refresh_remote_config`` re-reads the config,
+        ``_run_http`` resolves and hashes it). A missing entry or an unavailable live endpoint counts as
+        changed: the probe runs and reports why. The caller binds the owner's secret scope."""
+        fresh = (_mcp_config._load_mcp_config() or {}).get(self.name)
+        if not isinstance(fresh, dict) or "url" not in fresh:
+            return False
+        try:
+            inputs, _names = _transport._connect_inputs(self.name, fresh)
+            key = _header_auth_park_key(_registration._identity_digest(inputs), fresh)
+        except Exception:  # unresolvable (no live endpoint, a malformed edit): the probe runs and reports it
+            logger.debug("MCP server '%s': cannot resolve its connection inputs; letting the parked probe run",
+                         self.name, exc_info=True)
+            return False
+        return key == self._header_auth_park
+
+    async def _header_auth_probe_gated(self) -> bool:
+        """True while parked on rejected header credentials whose inputs have not changed."""
+        if self._header_auth_park is None:
+            return False
+        scope_token = await _discovery._install_owner_secret_scope()
+        try:
+            return self._header_auth_inputs_unchanged()
+        finally:
+            if scope_token is not None:
+                reset_secret_scope(scope_token)
 
     async def start(self, config: dict):
         """Create the background Task and wait until ready (or failed)."""

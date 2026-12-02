@@ -156,7 +156,8 @@ def _configure_mcp_tools_interactive(config: dict):
 
 def _apply_toolset_change(config: dict, platform: str, toolset_names: list[str], action: str):
     """Add or remove built-in toolsets for a platform."""
-    from hermes_cli.tools_config import _get_platform_tools, _save_platform_tools
+    from hermes_cli.tools_config import _save_platform_tools
+    from tools.toolsets import _get_platform_tools
 
     enabled = _get_platform_tools(config, platform, include_default_mcp_servers=False)
     updated = enabled - set(toolset_names) if action == "disable" else enabled | set(toolset_names)
@@ -187,7 +188,8 @@ def _apply_mcp_change(config: dict, targets: list[str], action: str) -> set[str]
 def _print_tools_list(enabled_toolsets: set, mcp_servers: dict, platform: str = "cli", stripped: dict | None = None):
     """Print a summary of enabled/disabled toolsets and MCP tool filters. ``stripped`` is
     ``tools_config.toolsets_partially_stripped`` output: enabled rows that agent.disabled_toolsets cuts down."""
-    from hermes_cli.tools_config import CONFIGURABLE_TOOLSETS, _get_effective_configurable_toolsets
+    from hermes_cli.tools_config import _get_effective_configurable_toolsets
+    from tools.toolsets import CONFIGURABLE_TOOLSETS
 
     effective_all = _get_effective_configurable_toolsets()
     effective = [(k, l, d) for (k, l, d) in effective_all if _toolset_allowed_for_platform(k, platform)]
@@ -229,7 +231,7 @@ def _known_tool_platforms() -> set[str]:
     """Return built-in plus discovered plugin platform names. Plugin platforms register at runtime, not
     in the static CLI display registry, and must be recognized so an active plugin platform can audit
     its authority."""
-    from hermes_cli.tools_config import PLATFORMS
+    from tools.toolsets import PLATFORMS
 
     known = set(PLATFORMS)
     try:
@@ -245,13 +247,14 @@ def _known_tool_platforms() -> set[str]:
 
 def tools_disable_enable_command(args):
     """Enable, disable, or list tools for a platform."""
-    from hermes_cli.tools_config import CONFIGURABLE_TOOLSETS, _get_platform_tools, _get_plugin_toolset_keys, load_config, save_config
+    from hermes_cli.tools_config import load_config, save_config
+    from tools.toolsets import CONFIGURABLE_TOOLSETS, _get_platform_tools, _get_plugin_toolset_keys
 
     action = args.tools_action
     platform = getattr(args, "platform", "cli")
     config = load_config()
 
-    from hermes_cli.tools_config import PLATFORMS
+    from tools.toolsets import PLATFORMS
     valid_platforms = PLATFORMS if platform in PLATFORMS else _known_tool_platforms()  # built-ins load no plugin
     if platform not in valid_platforms:
         _print_error(f"Unknown platform '{platform}'. Valid: {', '.join(sorted(valid_platforms))}")

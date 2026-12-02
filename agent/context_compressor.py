@@ -55,16 +55,20 @@ from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque
 from agent.context_default_record import last_defaulted_context_length
 from agent.redact import redact_derived_text, redact_sensitive_text
 from session_rules import turns as _turns
-from session_rules.turns import drop_stale_api_content
+from session_rules.turns import carry_summary_into_replay_sidecars, drop_stale_api_content
 from persistence.core.errors import PersistenceError
 from tools.todo_tool import TODO_INJECTION_HEADER
-from tools.tool_result_storage import strip_archive_list
+from tools.patch_parser import patch_shape
+from tools.results import strip_archive_list
 from session_rules.turns import _content_text_for_contains, is_compaction_summary_message, user_originated_turn_view
 from session_rules.turns import (
     _BACKGROUND_PROCESS_NOTIFICATION_PREFIX,
     _DB_PERSISTED_MARKER,
+    _HANDOFF_MARKER_PREFIX,
     _HISTORICAL_SUMMARY_PREFIXES,
+    _HISTORICAL_TASK_SECTION_RE,
     _IMAGE_PART_TYPES,
+    _INFLIGHT_TASK_REPLAY_HEADER,
     _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT,
     _MERGED_PRIOR_CONTEXT_HEADER,
     _MERGED_SUMMARY_DELIMITER,
@@ -507,20 +511,6 @@ def _prune_stale_reasoning_replay(messages: list[dict[str, Any]]) -> int:
         pruned.update(drop_shadowed_checkpoints(messages, key, before=last_user_idx))
     return len(pruned)
 
-
-# Prefixes the copy of a still-running user task that compaction re-states after
-# the handoff boundary (#100818). A cron run's only user turn is the job prompt
-# in the protected head, so compaction leaves it BEFORE the summary — and
-# SUMMARY_PREFIX tells the model to do nothing when no user message follows.
-# When the task is merged onto a carrier (the carrier ends the list, so a
-# standalone user row would break alternation), the header right after the
-# summary end marker is what ContextCompressor._has_merged_inflight_replay
-# detects -- from content alone, so it survives SessionDB reload.
-_INFLIGHT_TASK_REPLAY_HEADER = (
-    "[STILL IN PROGRESS — this is the active request, restated after the "
-    "compaction boundary because it was not finished yet. Continue it; do not "
-    "start over.]"
-)
 
 _SALVAGE_SUMMARY_MAX_CHARS = 8_000
 _SALVAGE_KEEP_RECENT_TOOLS = 2
@@ -1095,12 +1085,6 @@ _PATH_MENTION_RE = re.compile(r"(?:/|~/?|[A-Za-z]:\\)[^\s`'\")\]}<>]+")
 # MEDIA delivery directives must not reach the summarizer — if one leaks into the summary, the downstream
 # model may re-emit it as an active directive on the next turn, triggering bogus attachment sends (#14665).
 _MEDIA_DIRECTIVE_RE = re.compile(r"MEDIA:\S+")
-# Pre-#44454 alias. A summarizer that still emits it must be replaced, not prepended.
-_LEGACY_ACTIVE_TASK_HEADING = "## Active Task"
-_TASK_SNAPSHOT_HEADINGS = (HISTORICAL_TASK_HEADING, _LEGACY_ACTIVE_TASK_HEADING)
-_HISTORICAL_TASK_SECTION_RE = re.compile(
-    rf"(?ms)^(?:{'|'.join(re.escape(heading) for heading in _TASK_SNAPSHOT_HEADINGS)})\s*\n.*?(?=^## |\Z)"
-)
 
 
 def _redact_compaction_text(text: Any) -> str:
@@ -1311,6 +1295,16 @@ def _restated_request_text(content: Any) -> str:
     text = _content_text_for_contains(content).strip()
     if _INFLIGHT_TASK_REPLAY_HEADER in text:
         text = text.rsplit(_INFLIGHT_TASK_REPLAY_HEADER, 1)[1].strip()
+    return text
+
+
+def _request_text_as_typed(content: Any) -> str:
+    """The request a user turn carries, byte for byte: what follows the last in-flight replay frame and the
+    newline that ends it. A re-statement repeats it verbatim, so the one transcript row showing it (#131104)
+    keeps the user's indentation and trailing text."""
+    text = _content_text_for_contains(content)
+    if _INFLIGHT_TASK_REPLAY_HEADER in text:
+        text = text.rsplit(_INFLIGHT_TASK_REPLAY_HEADER, 1)[1].removeprefix("\n")
     return text
 
 
@@ -1865,7 +1859,8 @@ _TOOL_RESULT_SUMMARIZERS = {
     "read_file": _sum_template("[read_file] read {path} from line {offset} ({content_len:,} chars)", path="?", offset=1),
     "write_file": _sum_write_file,
     "search_files": _sum_search_files,
-    "patch": _sum_template("[patch] {mode} in {path} ({content_len:,} chars result)", mode="replace", path="?"),
+    "patch": lambda name, args, *rest, _sum=_sum_template("[patch] {shape} in {path} ({content_len:,} chars result)", path="?"):
+        _sum(name, {**args, "shape": getattr(patch_shape(args), "value", "replace")}, *rest),
     **dict.fromkeys(
         ("browser_navigate", "browser_click", "browser_snapshot", "browser_type", "browser_scroll", "browser_vision"),
         _sum_browser,
@@ -1894,8 +1889,6 @@ def _json_dict(text: Any) -> dict:
     """Parse ``text`` as a JSON object; ``{}`` for empty, invalid, or non-object input."""
     try:
         parsed = json.loads(text) if text else {}
-    # Just-loaded / actively-referenced skills survive verbatim (#32106). Pass-4 pressure demotion overrides
-    # this.
     except (json.JSONDecodeError, TypeError):
         return {}
     return parsed if isinstance(parsed, dict) else {}
@@ -1991,8 +1984,8 @@ def _memory_provider_section(memory_context: str) -> str:
 _SECTION_INSTRUCTIONS: dict[bool, dict[str, str]] = {
     True: {
         "language": (
-            "Write the summary in the same language the user was using in the "
-            "conversation — do not translate or switch to English. "
+            "Write the summary in the language of the user's own messages (not assistant replies, earlier "
+            "summaries, or tool output) — do not translate or switch to English. "
         ),
         "historical_task": """[THE SINGLE MOST IMPORTANT FIELD. Identify the user's most recent unfulfilled
 input precisely, but summarize it in your own words rather than copying long
@@ -2032,9 +2025,8 @@ If no outstanding task exists, write "None."]""",
     },
     False: {
         "language": (
-            "This session contains no user-authored turns. Write the summary in the dominant language of the "
-            "source turns; if they are mixed, use the language of the most recent natural-language assistant "
-            "turn. Do not translate, invent a user, or attribute any request to a user. "
+            "This session contains no user-authored turns. Write the summary in the dominant natural language of "
+            "the source turns being summarized. Do not translate, invent a user, or attribute any request to a user. "
         ),
         "historical_task": f"""[NO user-authored turn exists in this session. Write exactly:
 {_NO_USER_TASK_SENTINEL}
@@ -3587,6 +3579,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             has_user_turn = self._transcript_has_real_user_turn(turns_to_summarize)
         messages = self._build_summary_prompt(content_to_summarize, summary_budget, focus_topic, memory_context, has_user_turn)
         messages[1:1] = typed_turns
+        messages[-1]["content"] += self._summary_language_anchor(turns_to_summarize) if has_user_turn else ""
         try:
             content = self._call_summary_llm(messages, prompt_started_at)
             # Strip <think> blocks: they would be stored, injected, and compounded on every iterative update.
@@ -3594,8 +3587,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             content = strip_think_blocks(None, content).strip() or content
             # The summarizer may echo secrets verbatim; redact the output too.
             summary = _redact_compaction_text(content.strip())
-            # Restore any [SKILL_PRUNED] marker the summarizer paraphrased away.
-            # See #32106.
+            # Restore any [SKILL_PRUNED] marker the summarizer paraphrased away (#32106).
             summary = _reinject_pruned_skill_markers(summary, _pruned_skill_names)
             summary = self._ground_historical_task_snapshot(summary, turns_to_summarize)
             summary = self._augment_summary_lean(summary, turns_to_summarize)
@@ -3796,8 +3788,8 @@ Write only the summary body. Do not include any preamble or prefix."""
         # Auth/permission/quota failures are not retryable: flag so compress() preserves the
         # session. A distinct summary_model still gets the one-shot main-model fallback.
         if access_error:
-            # Field name kept for caller compatibility; now covers the whole access/quota class.
-            self._last_summary_auth_failure = True
+            self._last_summary_auth_failure = True  # name kept for callers; covers the access/quota class
+            self._clear_fallback_latch_after_access_error()  # #138469
         if kind.json_decode and not kind.model_not_found and not kind.timeout:
             logger.error(
                 "Context compression failed: auxiliary LLM returned a non-JSON response. provider=%s "
@@ -3868,7 +3860,8 @@ Write only the summary body. Do not include any preamble or prefix."""
         # Drop merged prior-tail content up to the delimiter so it never leaks into the next prompt.
         if _MERGED_SUMMARY_DELIMITER in text:
             text = text.split(_MERGED_SUMMARY_DELIMITER, 1)[1].strip()
-        for prefix in (SUMMARY_PREFIX, LEGACY_SUMMARY_PREFIX, *_HISTORICAL_SUMMARY_PREFIXES):
+        # Exact prefixes first; the bare marker last catches an adopted paraphrased echo (#132934).
+        for prefix in (SUMMARY_PREFIX, LEGACY_SUMMARY_PREFIX, *_HISTORICAL_SUMMARY_PREFIXES, _HANDOFF_MARKER_PREFIX):
             if text.startswith(prefix):
                 text = text[len(prefix):].lstrip()
                 break
@@ -3886,20 +3879,21 @@ Write only the summary body. Do not include any preamble or prefix."""
         return f"{SUMMARY_PREFIX}\n{text}" if text else SUMMARY_PREFIX
 
     @staticmethod
-    def _starts_with_summary_prefix(text: str) -> bool:
-        """Return True if *text* begins with any known handoff prefix."""
-        return _turns._starts_with_summary_prefix(text)
+    def _starts_with_summary_prefix(text: str, paraphrased: bool = False) -> bool:
+        """Return True if *text* begins with any known handoff prefix (or, when *paraphrased*, a paraphrased handoff head)."""
+        return _turns._starts_with_summary_prefix(text, paraphrased)
 
     @classmethod
-    def classify_summary_content(cls, content: Any) -> Optional[str]:
+    def classify_summary_content(cls, content: Any, paraphrased: bool = False) -> Optional[str]:
         """Classify how *content* relates to a compaction summary.
         Returns ``"standalone"`` (whole message is a handoff), ``"merged"`` (preserved content +
-        delimiter + summary body), or None."""
-        return _turns.classify_summary_content(content)
+        delimiter + summary body), or None. *paraphrased* enables the marker+vocabulary fallback;
+        pass it only for rows known to be model output (a user may paste the marker)."""
+        return _turns.classify_summary_content(content, paraphrased)
 
     @classmethod
-    def _is_context_summary_content(cls, content: Any) -> bool:
-        return _turns._is_context_summary_content(content)
+    def _is_context_summary_content(cls, content: Any, paraphrased: bool = False) -> bool:
+        return _turns._is_context_summary_content(content, paraphrased)
 
     @staticmethod
     def _has_compressed_summary_metadata(message: Any) -> bool:
@@ -4251,25 +4245,8 @@ Write only the summary body. Do not include any preamble or prefix."""
 
     @classmethod
     def _has_merged_inflight_replay(cls, message: Any) -> bool:
-        """Recognize the active request on a handoff, including after DB reload.
-
-        Detection is content-only, anchored on the last summary end marker: the
-        explicit replay after it is authoritative; a request quoted inside the
-        historical summary is not.
-        """
-        if not cls._is_context_summary_message(message):
-            return False
-        text = _content_text_for_contains(message.get("content"))
-        # The LAST end marker is the real handoff boundary: a merged-into-tail
-        # carrier can embed an older carrier (marker + replay) in its prior
-        # context, ahead of the new summary's own marker.
-        _, boundary, remainder = text.rpartition(_SUMMARY_END_MARKER)
-        rest = remainder.lstrip()
-        return bool(
-            boundary
-            and rest.startswith(_INFLIGHT_TASK_REPLAY_HEADER)
-            and rest.removeprefix(_INFLIGHT_TASK_REPLAY_HEADER).strip()
-        )
+        """Recognize the active request on a handoff, including after DB reload (content-only)."""
+        return _turns.carrier_restates_inflight_request(message)
 
     @classmethod
     def _find_inflight_user_task(
@@ -4382,9 +4359,9 @@ Write only the summary body. Do not include any preamble or prefix."""
             return compressed
 
         # Keep any reply pointer: the restated task still needs its disambiguation.
-        task_text = _restated_request_text(inflight.get("content"))
-        if not task_text:
+        if not _restated_request_text(inflight.get("content")):
             return compressed
+        task_text = _request_text_as_typed(inflight.get("content"))
 
         if not self.quiet_mode:
             logger.info(
@@ -4443,12 +4420,12 @@ Write only the summary body. Do not include any preamble or prefix."""
             first = next(i for i, msg in enumerate(compressed) if msg.get("role") != "system")
             if len(compressed) != before and compressed[first].get("role") != "user":
                 if _template_visible_role(carrier) is None:
-                    # Carrier merged into a tail assistant(tool_calls) row:
-                    # moving it would split it from its tool results. Keep
-                    # the head row this cycle (pre-dedup layout).
+                    # Carrier merged into a tail assistant(tool_calls) row: moving it would split it from its
+                    # tool results. Keep the head row and append no replay: the tool results after the
+                    # summary keep the turn in flight, and one row holds the uid (#131104).
                     compressed[:] = kept
-                else:
-                    compressed.insert(first, compressed.pop(compressed.index(carrier)))
+                    return compressed
+                compressed.insert(first, compressed.pop(compressed.index(carrier)))
             # The summary role was picked against a head that ended on the row
             # just removed: an assistant carrier would now open the visible
             # sequence (or follow an assistant). Use the _force_user_leading
@@ -4468,11 +4445,9 @@ Write only the summary body. Do not include any preamble or prefix."""
             # header after its end marker lets _has_merged_inflight_replay
             # (used by _ensure_compressed_has_user_turn) see intent as present
             # instead of inserting a second copy of the same request.
-            carrier["content"] = _append_text_to_content(
-                carrier.get("content"),
-                "\n\n" + _INFLIGHT_TASK_REPLAY_HEADER + "\n" + task_text,
-            )
-            drop_stale_api_content(carrier)
+            restated = "\n\n" + _INFLIGHT_TASK_REPLAY_HEADER + "\n" + task_text
+            carrier["content"] = _append_text_to_content(carrier.get("content"), restated)
+            carry_summary_into_replay_sidecars(carrier, suffix=restated)
             # The carrier absorbed a durable user turn: record its uid (merge witness).
             record_absorbed_message(carrier, inflight)
             return compressed
@@ -4903,18 +4878,19 @@ Write only the summary body. Do not include any preamble or prefix."""
         if force_user_leading and summary_role == "user":
             # Anthropic/Bedrock: summary must lead the first visible message; the real request
             # follows the end marker.
-            msg["content"] = _append_text_to_content(old_content, summary + "\n\n" + _SUMMARY_END_MARKER + "\n\n", prepend=True)
+            prefix, suffix = summary + "\n\n" + _SUMMARY_END_MARKER + "\n\n", ""
+            msg["content"] = _append_text_to_content(old_content, prefix, prepend=True)
         else:
             # Old tail content is kept as delimited reference BEFORE the summary; the end marker goes last.
+            prefix = _MERGED_PRIOR_CONTEXT_HEADER + "\n"
             suffix = "\n\n" + _MERGED_SUMMARY_DELIMITER + "\n\n" + summary + "\n\n" + _SUMMARY_END_MARKER
             msg["content"] = _append_text_to_content(
-                _append_text_to_content(old_content, suffix, prepend=False),
-                _MERGED_PRIOR_CONTEXT_HEADER + "\n", prepend=True,
+                _append_text_to_content(old_content, suffix, prepend=False), prefix, prepend=True,
             )
         # Frontends use this to detect a summary-prefixed message.
         msg[COMPRESSED_SUMMARY_METADATA_KEY], msg[COMPRESSED_SUMMARY_HAS_USER_TURN_KEY] = True, bool(self._summary_has_user_turn)
-        # Rewritten content: drop the stale api_content sidecar so replay can't resend pre-merge bytes.
-        drop_stale_api_content(msg)
+        # The converters replay native sidecars instead of content: carry the added text into them.
+        carry_summary_into_replay_sidecars(msg, prefix=prefix, suffix=suffix)
 
     def _finalize_compressed(
         self, compressed: list[dict[str, Any]], messages: list[dict[str, Any]], n_messages: int,
@@ -5121,43 +5097,6 @@ Write only the summary body. Do not include any preamble or prefix."""
                 self._merge_summary_into_tail_row(msg, summary, summary_role, force_user_leading)
             compressed.append(msg)
         return compressed
-
-
-def _handoff_carries_live_user_content(message: Any) -> bool:
-    """True when a summary-bearing row still carries a live user ask (pre-filter with ``is_compaction_summary_message``)."""
-    return isinstance(message, dict) and ContextCompressor._strip_context_summary_handoff_message(message) is not None
-
-
-def reference_handoff_would_drive_next_model_call(messages: Optional[list[dict[str, Any]]]) -> bool:
-    """True when the next model call would be driven only by a handoff; trailing tool rows mean an in-flight exchange."""
-    if not messages:
-        return False
-
-    last_driving_handoff = -1
-    for index, message in enumerate(messages):
-        if not is_compaction_summary_message(message):
-            continue
-        merged_completed_assistant = (
-            isinstance(message, dict) and message.get("role") == "assistant"
-            and ContextCompressor.classify_summary_content(message.get("content")) == "merged"
-            and message.get("finish_reason") == "stop" and not message.get("tool_calls")
-        )
-        # Embedded live ask or pending tool_calls -> not a sole-handoff driver.
-        if not (_handoff_carries_live_user_content(message) and not merged_completed_assistant):
-            last_driving_handoff = index
-    if last_driving_handoff < 0:
-        return False
-    for message in messages[last_driving_handoff + 1 :]:
-        if not isinstance(message, dict):
-            continue
-        role = message.get("role")
-        if (
-            role == "tool" or (role == "assistant" and message.get("tool_calls"))
-            or ContextCompressor._is_real_user_turn(message)
-            or (is_compaction_summary_message(message) and _handoff_carries_live_user_content(message))
-        ):
-            return False
-    return True
 
 
 def is_user_originated_turn(message: Any) -> bool:

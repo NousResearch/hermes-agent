@@ -223,7 +223,7 @@ def test_adopted_connection_uses_callers_parallel_policy(connected, tmp_path, mo
 
 @pytest.mark.parametrize("connected", ["http-sse-response"], indirect=True)
 def test_overlapping_progress_stays_with_its_caller(connected):
-    from agent.tool_progress_relay import bound_tool_progress
+    from tools.context import bound_tool_progress
 
     http, connect = connected
     _, handler = connect()

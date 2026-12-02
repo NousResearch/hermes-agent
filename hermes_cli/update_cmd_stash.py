@@ -351,8 +351,13 @@ def _note_parked_leftover(git_cmd, cwd: Path, ref: str, target_sha: str, saved=N
 
     paths = sorted(saved if saved is not None else (_stash_tracked_names(git_cmd, cwd, ref) or ()))
     selector = _resolve_stash_selector(git_cmd, cwd, ref) if paths else None
+    pathspec = _pathspec(paths)
+    # ``ref`` is the worktree snapshot; ``ref^2`` is the index, whose staged version is unique
+    # unless HEAD (``ref^1``) or the target already holds it.
     if (selector is not None
-            and _git_run(git_cmd, ["diff", "--quiet", ref, target_sha, *_pathspec(paths)]).returncode == 0
+            and _git_run(git_cmd, ["diff", "--quiet", ref, target_sha, *pathspec]).returncode == 0
+            and any(_git_run(git_cmd, ["diff", "--quiet", f"{ref}^2", other, *pathspec]).returncode == 0
+                    for other in (f"{ref}^1", target_sha))
             and _git_run(git_cmd, ["stash", "drop", selector]).returncode == 0):
         print(f"→ {', '.join(paths)} blocked the update; the new version has the same content, so it was replaced.")
         return

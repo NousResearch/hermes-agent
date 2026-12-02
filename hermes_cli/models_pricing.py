@@ -473,8 +473,12 @@ def _remember_provider_cache_key(provider: str, cache_key: str) -> None:
     _pricing_provider_cache_keys[(_pricing_profile_key(), provider)] = cache_key
 
 
+def _openrouter_pricing_cache_key(api_key: str) -> str:
+    """The key ``fetch_models_with_pricing`` writes OpenRouter's catalog under for *api_key*."""
+    return _OPENROUTER_PRICING_BASE + _pricing_auth_fingerprint(api_key)
+
+
 def _fetch_openrouter_pricing(*, force_refresh: bool = False) -> dict[str, dict[str, Any]]:
-    _remember_provider_cache_key("openrouter", _OPENROUTER_PRICING_BASE)
     return fetch_models_with_pricing(
         api_key=_resolve_openrouter_api_key(),
         base_url=_OPENROUTER_PRICING_BASE,
@@ -687,8 +691,12 @@ def _cached_only_pricing(normalized: str) -> dict[str, dict[str, str]]:
     if normalized == "deepinfra":
         cache_key, _url = _deepinfra_catalog_url()
         return _fetch_deepinfra_pricing() if cache_key in _deepinfra_catalog_cache else {}
+    if normalized == "openrouter":
+        # The entry the fetch writes for this profile's CURRENT key: never the bare endpoint an
+        # anonymous fetch filled, nor a rotated-away key's catalog.
+        return _cached_catalog(_openrouter_pricing_cache_key(_resolve_openrouter_api_key())) or {}
     cache_key = _pricing_provider_cache_keys.get((_pricing_profile_key(), normalized))
-    if cache_key is None and normalized in ("openrouter", "ai-gateway", "fireworks"):
+    if cache_key is None and normalized in ("ai-gateway", "fireworks"):
         cache_key = _STATIC_PRICING_SCOPES[normalized]()
     return (_cached_catalog(cache_key) or {}) if cache_key else {}
 

@@ -9,7 +9,8 @@ from typing import Any, Optional
 from session_rules.turns import (
     _DB_PERSISTED_MARKER as _DB_PERSISTED_MARKER_KEY, MODEL_ONLY_DISPLAY_METADATA_KEY, split_user_originated_turn,
     sanitize_context, MESSAGE_UID, TOOL_CALL_UIDS, index_tool_call_uids, message_uid_or_none, resolve_tool_call_uid,
-    mint_uid, coalesce_tool_call_id,
+    mint_uid, coalesce_tool_call_id, COMPRESSED_SUMMARY_METADATA_KEY, INFLIGHT_TASK_RESTATEMENT, _INFLIGHT_TASK_REPLAY_HEADER,
+    restates_inflight_request,
 )
 from persistence.sqlite._state.common import _ended_by_compression, _json_or
 from persistence.sqlite._holder import StoreHolder
@@ -19,6 +20,9 @@ from persistence.sqlite._schema_ddl import (
 from persistence.sqlite.conversation._store.sql_common import _COMPRESSION_LOCK_ROW_SQL, _ENDED_ROW_SQL, _in_one_read, _placeholders
 from functools import partial
 from persistence.sqlite.conversation._store.compaction_display import later_tool_copy_ids, not_a_later_tool_copy_sql
+from persistence.sqlite.conversation._store.replayed_user import (
+    _canonical_replayed_user_content, _exact_replayed_user_clone_key, _find_duplicate_replayed_user_message,
+)
 from persistence.sqlite.conversation._store.core import REACTIONS_METADATA_KEY, _CONTENT_JSON_PREFIX, _CONVERSATION_ROW_COLUMNS
 from persistence.sqlite.conversation._store.identity import (
     _absorbed_uids_json, _restore_identity_columns, _stable_tool_key, _tool_call_uid_map, _tool_call_uid_or_none,
@@ -29,7 +33,7 @@ from persistence.sqlite.conversation._store.messages_sql import (
     _DISPLAY_ACTIVE_CLAUSE, _DISPLAY_INDEX_MISSING_SQL, _DISPLAY_META_ROW_SQL, _INSERT_MESSAGE_SQL, _INVALID,
     _LIVE_IDENTITY_SQL, _MESSAGE_SCHEMA_KEYS, _MESSAGE_WRITE_COLUMNS, _RESET_COUNTERS_SQL, _SET_CODEX_REASONING_SQL,
     _SET_COUNTERS_SQL, _SET_DISPLAY_META_SQL, _SHADOWED_CHECKPOINT_ROWS_SQL, _TURN_LEASE_ROW_SQL, _coerce_timestamp,
-    _parse_tool_calls, _scrub_surrogates, _stale_holder, _tool_calls_count, _tool_calls_len, logger,
+    _lineage_rows_sql, _parse_tool_calls, _scrub_surrogates, _stale_holder, _tool_calls_count, _tool_calls_len, logger,
 )
 from persistence.sqlite.conversation._store.rules import (
     CANONICAL_ROW, DATA_USE, DB_ROW_SNAPSHOT, TOOL_CALL_UID, _is_checkpoint_item, _newest_checkpoint_carrier,
@@ -1077,14 +1081,43 @@ def _display_identity(key: tuple[Any, ...]) -> bytes:
     return hashlib.sha256(repr(key).encode("utf-8", "surrogatepass")).digest()
 
 
+# The frame's ASCII lead: a JSON-encoded parts list stores the frame's em dash as ``\u2014``.
+_REPLAY_FRAME_GATE = _INFLIGHT_TASK_REPLAY_HEADER.split(" \u2014", 1)[0]
+_REPLAY_FRAME_SCAN = len(_INFLIGHT_TASK_REPLAY_HEADER) + 200  # leading whitespace / a JSON list's first part
+
+
+def _restated_uids(row) -> tuple[str, ...]:
+    """The uids of the request *row* re-states after a compaction cut it mid-turn, else ``()``.
+
+    The standalone re-statement keeps the request's uid; a carrier that took it after its end marker
+    records it in ``absorbed_message_uids``. Either is a copy of the request, not a new message."""
+    if row["_compressed_summary"]:
+        carrier = {"role": row["role"], "content": _decode_content(row["content"]), COMPRESSED_SUMMARY_METADATA_KEY: True}
+        return _uid_list(row["absorbed_message_uids"]) if restates_inflight_request(carrier) else ()
+    raw, metadata = row["content"], row["display_metadata"]
+    # Cheap gate first (every row passes here): a user row whose stored text (or a JSON list's first part)
+    # opens with the frame, or that carries the flag.
+    if row["role"] != "user" or not (
+            (isinstance(raw, str) and _REPLAY_FRAME_GATE in raw[:_REPLAY_FRAME_SCAN])
+            or (metadata and INFLIGHT_TASK_RESTATEMENT in metadata)):
+        return ()
+    restated = restates_inflight_request(
+        {"role": "user", "content": _decode_content(raw), "display_metadata": _decode_display_metadata(metadata)})
+    return (row["message_uid"],) if restated else ()
+
+
 def _fold_summary_carrier(row, key: Any, first_by_uid: dict) -> Any:
     """The display identity both display reads give *row*, scanning rows in ``id`` order.
 
     A compaction carrier keeps its message's ``message_uid`` but not its content (the prior tail
-    wrapped around the summary), so it is a copy of the first row with that uid: shown once."""
+    wrapped around the summary), so it is a copy of the first row with that uid: shown once. A
+    re-stated in-flight request is likewise a copy of the request it repeats (#131104)."""
     uid = row["message_uid"]
     if not uid:
         return key
+    restated = (first_by_uid[u] for u in _restated_uids(row) if u in first_by_uid)
+    if (folded := next(restated, None)) is not None:
+        return folded
     if row["_compressed_summary"]:
         return first_by_uid.get(uid, key)
     first_by_uid.setdefault(uid, key)
@@ -1171,7 +1204,8 @@ def _reconcile_display_orders(holder: StoreHolder, conn, session_id: str) -> Non
     while True:
         rows = conn.execute(
             "SELECT id, role, content, timestamp, tool_call_id, tool_calls, tool_name, "
-            "display_kind, display_metadata, display_order, display_identity, message_uid, _compressed_summary "
+            "display_kind, display_metadata, display_order, display_identity, message_uid, absorbed_message_uids, "
+            "_compressed_summary "
             "FROM messages INDEXED BY idx_messages_session_id "
             "WHERE session_id = ? AND id > ? AND (active = 1 OR compacted = 1) "
             "ORDER BY id LIMIT 1000",
@@ -1361,7 +1395,7 @@ def get_messages(holder: StoreHolder, session_id: str, include_inactive: bool = 
         # (display_order is per-segment and not comparable across segments, so the per-segment
         # display_order paging below does not apply across a lineage.)
         display = include_compacted and not include_inactive  # removed rows too: see drop_removed
-        sql = f"SELECT * FROM messages WHERE session_id IN ({_placeholders(session_ids)}){active_clause} ORDER BY id ASC"
+        sql = _lineage_rows_sql("*", session_ids, active_clause)
         rows = _dedupe_display_generations(holder, _display_set(holder, sql, session_ids) if display
                                            else holder._read_all(sql, session_ids), drop_removed=display)
         rows = rows[::-1][offset:][:limit][::-1] if latest else rows[offset:][:limit]
@@ -1469,18 +1503,16 @@ def _fetch_conversation_rows(holder: StoreHolder, session_ids: list[str], active
     """``_CONVERSATION_ROW_COLUMNS`` rows for *session_ids* ORDER BY id (timestamps are not monotonic
     and would break tool-call adjacency). ``with_compacted``: the display set (``active_clause`` is
     ignored) with the ``compacted`` column, plus the removed rows' identities for ``drop_removed``."""
-    sql = (f"SELECT {'session_id, ' if with_session_id or with_compacted else ''}{'compacted, display_order, ' if with_compacted else ''}"
-           f"{_CONVERSATION_ROW_COLUMNS} "
-           f"FROM messages WHERE session_id IN ({_placeholders(session_ids)})"
-           f"{_DISPLAY_ACTIVE_CLAUSE if with_compacted else active_clause} ORDER BY id")
+    columns = (f"{'session_id, ' if with_session_id or with_compacted else ''}{'compacted, display_order, ' if with_compacted else ''}"
+               f"{_CONVERSATION_ROW_COLUMNS}")
+    sql = _lineage_rows_sql(columns, session_ids, _DISPLAY_ACTIVE_CLAUSE if with_compacted else active_clause)
     return _display_set(holder, sql, session_ids) if with_compacted else holder._read_all(sql, tuple(session_ids))
 
 
-_REMOVED_IDENTITIES_SQL = (
-    "SELECT session_id, id, role, timestamp, tool_call_id, tool_calls, tool_name, display_kind, display_metadata, "
+_REMOVED_IDENTITY_COLUMNS = (
+    "session_id, id, role, timestamp, tool_call_id, tool_calls, tool_name, display_kind, display_metadata, "
     "message_uid, absorbed_message_uids, display_identity, active, compacted, "
-    "CASE WHEN display_identity IS NULL THEN content END AS content "
-    "FROM messages WHERE session_id IN ({ids}) AND active = 0 AND compacted = 0 ORDER BY id")
+    "CASE WHEN display_identity IS NULL THEN content END AS content")
 
 
 def _with_removed_identities(holder: StoreHolder, rows, session_ids: list[str], conn=None) -> list[Any]:
@@ -1489,7 +1521,7 @@ def _with_removed_identities(holder: StoreHolder, rows, session_ids: list[str], 
     to show: no body (a legacy row without a stored display identity keeps its content for the key).
     *conn*: read on the caller's transaction, else on a read of its own (*holder* is a store holder or a
     worker's compression view)."""
-    sql = _REMOVED_IDENTITIES_SQL.format(ids=_placeholders(session_ids))
+    sql = _lineage_rows_sql(_REMOVED_IDENTITY_COLUMNS, session_ids, " AND active = 0 AND compacted = 0")
     removed = conn.execute(sql, tuple(session_ids)).fetchall() if conn is not None else holder._read_all(sql, tuple(session_ids))
     return sorted([*rows, *removed], key=lambda row: row["id"]) if removed else list(rows)
 
@@ -1767,47 +1799,6 @@ def get_conversation_root(holder: StoreHolder, session_id: str) -> str:
     return chain[0] if chain and chain[0] else session_id
 
 
-def _canonical_replayed_user_content(msg: dict[str, Any]) -> tuple[Any, bool]:
-    """Return canonical live content and whether *msg* is composite."""
-    if msg.get("role") != "user":
-        return None, False
-    handoff, live_view = split_user_originated_turn(msg)
-    is_composite = handoff is not None and live_view is not None
-    return live_view.get("content") if is_composite else msg.get("content"), is_composite
-
-
-def _exact_replayed_user_clone_key(timestamp: Any, content: Any) -> Optional[tuple[Any, str]]:
-    """Return a hashable key for a column-exact rotation clone."""
-    if timestamp is None or content in (None, "", []):
-        return None
-    try:
-        return timestamp, json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    except (TypeError, ValueError):
-        return None
-
-
-def _find_duplicate_replayed_user_message(messages: list[dict[str, Any]],
-                                          msg: dict[str, Any]) -> Optional[tuple[int, bool]]:
-    """Adjacent replay duplicate ``(index, prefer_current)`` or None. Rotation may persist the current ask
-    in the parent and again inside a composite child carrier: carriers compare by canonical live payload,
-    ordinary users by exact string. The child carrier wins (it owns the durable row id and scaffold)."""
-    if msg.get("role") != "user":
-        return None
-    canonical = _canonical_replayed_user_content
-    content, prefer_current = canonical(msg)
-    if content in (None, "", []):
-        return None
-    for index in range(len(messages) - 1, -1, -1):
-        prev = messages[index]
-        if prev.get("role") == "user":
-            prev_content, prev_is_composite = canonical(prev)
-            if prev_content == content and (prefer_current or prev_is_composite or isinstance(content, str)):
-                return index, prefer_current
-        elif prev.get("role") == "assistant" and (prev.get("content") or prev.get("tool_calls")):
-            return None
-    return None
-
-
 def get_active_message_ids(holder: StoreHolder, session_id: str) -> list[int]:
     """Ordered physical active ids for rewind CAS checks (includes legacy harness rows projections omit)."""
     return [int(row[0]) for row in holder._read_all(_ACTIVE_IDS_SQL, (session_id,))]
@@ -1883,6 +1874,16 @@ def has_gateway_input_owner(holder: StoreHolder, session_id: str, owner: str) ->
         "AND CASE WHEN json_valid(display_metadata) "
         "THEN json_extract(display_metadata, '$.gateway_input_owner') END = ? LIMIT 1",
         (session_id, owner)) is not None
+
+
+def gateway_input_owner_row(holder: StoreHolder, session_id: str, owner: str) -> Optional[int]:
+    """Row id of the newest active, unobserved ``user`` row carrying the accepted-input marker, or ``None``."""
+    row = holder._read_one(
+        "SELECT id FROM messages WHERE session_id = ? AND role = 'user' AND observed = 0 AND active = 1 "
+        "AND CASE WHEN json_valid(display_metadata) "
+        "THEN json_extract(display_metadata, '$.gateway_input_owner') END = ? ORDER BY id DESC LIMIT 1",
+        (session_id, owner))
+    return None if row is None else int(row[0])
 
 
 def has_platform_message_id(holder: StoreHolder, session_id: str, platform_message_id: str) -> bool:

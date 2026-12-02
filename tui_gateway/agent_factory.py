@@ -257,7 +257,7 @@ def _persist_live_session_runtime(session: dict | None) -> None:
 def _load_approval_mode() -> str:
     """Effective ``approvals.mode`` via the gate's own ``_get_approval_mode`` (a raw re-read missed the
     managed overlay and ``${VAR}`` expansion)."""
-    from tools.approval_context import _get_approval_mode
+    from approval.context import _get_approval_mode
     mode = _get_approval_mode()
     return mode if mode in _APPROVAL_MODES else "manual"
 
@@ -341,7 +341,7 @@ def _gui_surface_toolsets(platform: str) -> set[str]:
     """Toolsets that exist because of the CLIENT (off ``_HERMES_CORE_TOOLS``; this is the one gate).
     ``platform`` is the SESSION's source, never a process env var: the desktop may drive a URL/cloud
     backend where ``HERMES_DESKTOP`` is unset (AGENTS.md surface rule)."""
-    from toolsets import CLIENT_SURFACE_TOOLSETS
+    from tools.toolsets import CLIENT_SURFACE_TOOLSETS
     return set(CLIENT_SURFACE_TOOLSETS) if platform == "desktop" else {"project"}
 
 
@@ -385,7 +385,7 @@ def _resolve_explicit_toolsets(explicit: list[str], validate_toolset) -> list[st
         return built_in
     try:  # (enabled, disabled) MCP server names from raw config; both empty on any failure
         from hermes_cli.config import read_raw_config
-        from tools.mcp_tool_common import mcp_server_enabled
+        from tools.mcp.common import mcp_server_enabled
         raw_cfg = read_raw_config()
         mcp_servers = raw_cfg.get("mcp_servers") if isinstance(raw_cfg.get("mcp_servers"), dict) else {}
         mcp_names, mcp_disabled = set(), set()
@@ -422,7 +422,7 @@ def _load_enabled_toolsets(platform: str | None = None) -> list[str] | None:
             if selection is not None:
                 return sorted(_with_session_toolsets(selection, session_platform))
     try:
-        from toolsets import validate_toolset
+        from tools.toolsets import validate_toolset
     except Exception:
         validate_toolset = None
     if explicit and validate_toolset is not None:
@@ -433,7 +433,8 @@ def _load_enabled_toolsets(platform: str | None = None) -> list[str] | None:
         fallback_notice = "[tui] no valid HERMES_TUI_TOOLSETS entries; using configured CLI toolsets"
     try:
         from hermes_cli.config import load_config
-        from hermes_cli.tools_config import _get_platform_tools, _platform_toolsets_explicitly_saved
+        from hermes_cli.tools_config import _platform_toolsets_explicitly_saved
+        from tools.toolsets import _get_platform_tools
         cfg = load_config()
         # include_default_mcp_servers=True is the runtime variant (the agent must be able to call
         # default MCP servers); the config-editing variant would silently drop MCP tools from the TUI.
@@ -541,13 +542,19 @@ def _resolve_runtime_with_fallback(
     except AuthError as primary_exc:
         chain = _fallback_entries(_load_fallback_model() if fallback_model is None else fallback_model)
         for entry in chain:
-            fb_provider = str(entry.get("provider") or "").strip() if isinstance(entry, dict) else ""
-            fb_model = str(entry.get("model") or "").strip() if isinstance(entry, dict) else ""
+            fb_provider = str(entry["provider"]).strip()
+            fb_model = str(entry["model"]).strip()
             if not fb_provider or not fb_model:
                 continue
             try:
-                runtime = resolve_runtime_provider(**fallback_entry_runtime_kwargs(entry))
-                if candidate_pool_exhausted(fb_provider, fb_model, pool=runtime.get("credential_pool")):
+                kwargs = fallback_entry_runtime_kwargs(entry)
+                runtime = resolve_runtime_provider(**kwargs)
+                entry_key = kwargs.get("explicit_api_key")
+                # An explicit credential can still serve the route when the default pool is benched.
+                uses_entry_key = entry_key and runtime.get("api_key") == entry_key
+                if not uses_entry_key and candidate_pool_exhausted(
+                    fb_provider, fb_model, pool=runtime.get("credential_pool"),
+                ):
                     logging.getLogger(__name__).warning(
                         "Fallback skip: %s/%s credential pool is exhausted", fb_provider, fb_model,
                     )
@@ -587,7 +594,7 @@ def _resolve_agent_model_runtime(model_override, provider_override, fallback_mod
         if provider_norm == "custom" and override_base_url:
             # Failing identity recovery, still hand base_url to the direct-alias branch so pool/env credentials resolve.
             resolve_kwargs["explicit_base_url"] = override_base_url
-        resolve_kwargs.update(requested=requested_provider, target_model=model or None)
+        resolve_kwargs["target_model"] = model or None
         overrides = {k: model_override.get(k) for k in ("base_url", "api_key", "api_mode")}
         if not provider_norm and requested_provider:
             # The healed entry supplies its own endpoint and wire; the row's may be stamps from misrouted turns.
@@ -598,9 +605,18 @@ def _resolve_agent_model_runtime(model_override, provider_override, fallback_mod
             model = model_override
         if provider_override:
             requested_provider = provider_override
-        resolve_kwargs = {"requested": requested_provider, "target_model": model or None}
+        resolve_kwargs = {"target_model": model or None}
         overrides = {}
     from agent.route_binding import StartupPrimary, apply_persisted_runtime_overrides
+    from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES
+    from hermes_cli.runtime_provider import resolve_requested_provider
+    # Keep the session's original provider even if the profile's default changes during fallback.
+    primary_provider = resolve_requested_provider(requested_provider)
+    resolve_kwargs["requested"] = primary_provider
+    if primary_provider in LLAMACPP_ALIASES:
+        # The alias supplies the current endpoint and its own key, even after a fallback.
+        overrides.pop("base_url", None)
+        overrides.pop("api_key", None)
     resolution = _resolve_runtime_with_fallback(resolve_kwargs, fallback_model)
     if resolution.fallback_route is not None:
         if not resolution.selected_model:
@@ -608,12 +624,10 @@ def _resolve_agent_model_runtime(model_override, provider_override, fallback_mod
         # Same pre-agent switch the messaging gateway surfaces (#74349); _make_agent pops it onto the
         # agent's one-shot notice so the TUI/Desktop user sees which provider actually answered.
         from hermes_cli.fallback_config import pre_agent_fallback_notice
-        # requested_provider=None means resolve_runtime_provider read the persisted config provider;
-        # ``model: <id>`` (string shorthand) names no provider.
-        cfg_model = _load_cfg().get("model")
-        primary_provider = requested_provider or (cfg_model.get("provider") if isinstance(cfg_model, dict) else None)
         resolution.runtime["_fallback_notice"] = pre_agent_fallback_notice(
-            primary_provider, model, resolution.runtime.get("provider"), resolution.selected_model)
+            primary_provider if primary_provider != "auto" else None,
+            model, resolution.runtime.get("provider"), resolution.selected_model,
+        )
         resolution.runtime["_pre_agent_primary"] = StartupPrimary(
             model, resolve_kwargs, overrides, resolution.fallback_route,
         )
@@ -665,7 +679,7 @@ def _make_agent(
     from agent.shell_hooks import register_from_config
     register_from_config(cfg)
     system_prompt = _startup_system_prompt(cfg, session_id or key)
-    fallback_model = _load_fallback_model()
+    fallback_model = _load_fallback_model() or []
     model, runtime = _resolve_agent_model_runtime(model_override, provider_override, fallback_model)
     fallback_notice = runtime.pop("_fallback_notice", None)
     pre_agent_primary = runtime.pop("_pre_agent_primary", None)

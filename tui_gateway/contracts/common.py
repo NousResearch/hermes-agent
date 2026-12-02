@@ -52,6 +52,8 @@ class Usage(OpenModel):
     cost_usd: float | None = None
     cost_status: str | None = None
     plan_gauge: PlanGauge | None = None
+    # When the prompt cache goes cold, epoch seconds (a past value, 0 included: cold now); absent = unknown.
+    cache_warm_until: float | None = None
 
 
 class ProjectRef(Result):
@@ -187,7 +189,7 @@ class TranscriptMessage(OpenModel):
 
 
 class SubagentStatus(WireEnum):
-    """Lifecycle of one delegated child (``tools/delegate_tool_child_run.py``); ``failed`` /
+    """Lifecycle of one delegated child (``agent/subagents/child_run.py``); ``failed`` /
     ``error`` / ``timeout`` / ``interrupted`` / ``completed`` are terminal."""
 
     queued = "queued"
@@ -206,7 +208,7 @@ TERMINAL_SUBAGENT_STATUSES = frozenset({
 
 
 class PendingApproval(OpenModel):
-    """One unresolved ``tools/approval.py`` gateway queue entry as ``server._approval_request_payload``
+    """One unresolved ``approval/gate.py`` gateway queue entry as ``server._approval_request_payload``
     renders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool."""
 
     request_id: str | None = None
@@ -256,6 +258,18 @@ class AccountOwner(Params):
 ConnectorOwner = Annotated[SessionOwner | AccountOwner, Field(discriminator="type")]
 
 
+class CanonicalClientIdentity(Params):
+    """A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64
+    printable ASCII without spaces, ``kind`` is 1-32 characters (``desktop``, ``webapp``, ``tui`` and
+    ``mobile`` are known; another is kept off the label, not refused). Attribution only: on
+    ``session.create`` (owners advertising ``session-client-v1``) and in the per-connection hello
+    (``client.capabilities`` ``client``)."""
+
+    name: str
+    version: str | None = None
+    kind: str | None = None
+
+
 class OkResult(Result):
     ok: bool = True
 
@@ -291,9 +305,7 @@ class PlanUsage(Result):
     kind: str
     plan: str | None = None
     gauges: list[PlanUsageGauge] = Field(default_factory=list)
-    # Ids the gateway labels ``top_tier`` (Large).
-    top_tier_model_ids: list[str] = Field(default_factory=list)
-    # Ids billed to a subscription the account holds: ``free`` in ``usage_levels`` (never dimmed), no "Free" tag.
+    # Ids billed to a subscription the account holds: in ``usage_free_models`` (never dimmed), no "Free" chip.
     subscription_model_ids: list[str] = Field(default_factory=list)
     featured_model_ids: list[str] = Field(default_factory=list)
     paused_reason: str | None = None

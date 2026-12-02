@@ -48,18 +48,28 @@ def desktop_chain(tmp_path, monkeypatch):
     return entry.id
 
 
-@pytest.mark.parametrize(("cooldown", "expected"), [(540, _BACKUP_ALIAS), (660, _LATER_MODEL)])
-def test_startup_fallback_respects_the_retry_horizon(desktop_chain, cooldown, expected):
+@pytest.mark.parametrize(("cooldown", "entry_key", "expected"), [
+    (540, None, _BACKUP_ALIAS),
+    (660, None, _LATER_MODEL),
+    (660, "sk-test-explicit-fallback-key", _BACKUP_ALIAS),
+])
+def test_startup_fallback_respects_the_retry_horizon(desktop_chain, cooldown, entry_key, expected):
     backup = load_pool("deepseek")
     entry = backup.select(model=_BACKUP_MODEL)
     assert entry is not None
     _bench(backup, entry.id, cooldown)
+    if entry_key:
+        cfg = server._load_cfg()
+        cfg["fallback_providers"][0]["api_key"] = entry_key
+        save_config(cfg)
 
     resolution = server._resolve_runtime_with_fallback({
         "requested": "anthropic", "target_model": _PRIMARY_MODEL,
     })
 
     assert resolution.selected_model == expected
+    if entry_key:
+        assert resolution.runtime["api_key"] == entry_key
 
 
 @pytest.fixture
@@ -99,9 +109,9 @@ def test_transient_fallback_stays_turn_scoped_until_the_configured_primary_recov
     assert any("Primary model restored" in str(notice) for notice in notices)
 
 
-def test_live_chain_removal_leaves_the_remaining_fallback_reachable(desktop_agent):
+def test_live_config_edits_update_the_chain_but_keep_the_session_primary(desktop_agent, desktop_chain):
     save_config({
-        "model": {"provider": "anthropic", "default": _PRIMARY_MODEL},
+        "model": {"provider": "openrouter", "default": _LATER_MODEL},
         "fallback_providers": [{"provider": "openrouter", "model": _LATER_MODEL}],
     })
     server._sync_agent_fallback_with_config("fallback-test", {"agent": desktop_agent})
@@ -109,6 +119,10 @@ def test_live_chain_removal_leaves_the_remaining_fallback_reachable(desktop_agen
     assert not desktop_agent._restore_primary_runtime()
     assert desktop_agent._try_activate_fallback()
     assert (desktop_agent.provider, desktop_agent.model) == ("openrouter", _LATER_MODEL)
+
+    load_pool("anthropic").reset_status(desktop_chain)
+    assert desktop_agent._restore_primary_runtime()
+    assert (desktop_agent.provider, desktop_agent.model) == ("anthropic", _PRIMARY_MODEL)
 
 
 @pytest.mark.parametrize("one_turn", [True, False])

@@ -46,7 +46,7 @@ def admit_surface(params):
     if surface:
         committed['surface'] = surface
     if context:
-        committed['voice_context'] = context[:_VOICE_CONTEXT_LIMIT]
+        committed['voice_context'] = context[-_VOICE_CONTEXT_LIMIT:]  # keep the newest tail
     if interrupted:
         committed['interrupted'] = True
     if voice_turn:

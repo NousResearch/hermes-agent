@@ -21,6 +21,7 @@ from agent.credential_pool import (
 from agent.credential_pool_admin import CredentialNotSavedError
 import hermes_cli.auth as auth_mod
 from hermes_cli.auth import PROVIDER_REGISTRY
+from hermes_cli.auth_zai_kimi import added_key_base_url, configured_model_base_url
 from hermes_cli.auth_plugin_providers import (
     canonical_registry_rows, dispatch_plugin_auth, is_refreshable_oauth_provider, plugin_missing_auth_handler_error)
 from hermes_constants import OPENROUTER_BASE_URL
@@ -167,7 +168,10 @@ def _migrate_legacy_custom_pool_key(provider: str, legacy_key: str) -> None:
         pass
 
 
-def _provider_base_url(provider: str) -> str:
+def _provider_base_url(provider: str, api_key: str = "") -> str:
+    """The base URL a credential added now is stored with. With *api_key*, a provider whose endpoint
+    follows from the key gets the key's endpoint (#91846): its registry default bills or rejects Kimi
+    Code and Z.AI Coding Plan keys."""
     if provider == "openrouter":
         # A providers.openrouter proxy entry is what the name means: a key added now is the proxy's.
         return str((_configured_provider_entry(provider) or {}).get("base_url") or "").strip() or OPENROUTER_BASE_URL
@@ -178,7 +182,12 @@ def _provider_base_url(provider: str) -> str:
     if configured is not None:
         return str(configured.get("base_url") or "").strip()
     pconfig = PROVIDER_REGISTRY.get(provider)
-    return pconfig.inference_base_url if pconfig else ""
+    if pconfig is None:
+        return ""
+    from hermes_cli.config import load_config_readonly
+    if not api_key or configured_model_base_url(provider, load_config_readonly):
+        return pconfig.inference_base_url
+    return added_key_base_url(provider, api_key, pconfig.inference_base_url, auth_mod.provider_env_base_url(pconfig))
 
 
 def _is_known_provider(provider: str, configured_provider: dict | None) -> bool:
@@ -442,7 +451,7 @@ def _add_api_key_credential(args, provider: str, pool) -> PooledCredential:
     label = label or default_label
     entry = PooledCredential(
         provider=provider, id=uuid.uuid4().hex[:6], label=label, auth_type=AUTH_TYPE_API_KEY,
-        priority=0, source=SOURCE_MANUAL, access_token=token, base_url=_provider_base_url(provider))
+        priority=0, source=SOURCE_MANUAL, access_token=token, base_url=_provider_base_url(provider, token))
     entry = pool.add_entry(entry)
     print(f'Added {provider} credential #{len(pool.entries())}: "{label}"')
     return entry

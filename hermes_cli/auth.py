@@ -34,7 +34,7 @@ from hermes_constants import OPENROUTER_BASE_URL, hermes_home_key, mkdir_under_h
 from agent.credential_persistence import sanitize_borrowed_credential_payload
 from utils import atomic_json_write, env_float, file_cache_version, is_truthy_value
 from hermes_cli.auth_zai_kimi import (
-    ZAI_ENDPOINTS, detect_zai_endpoint)
+    ZAI_ENDPOINTS, cached_endpoints_only, detect_zai_endpoint)
 from hermes_cli.auth_declared_providers import (
     provider_env_base_url, resolve_declared_api_key_provider, resolve_provider_base_url)
 from hermes_cli.auth_model_picker import (

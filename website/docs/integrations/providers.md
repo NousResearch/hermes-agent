@@ -307,6 +307,8 @@ Base URLs can be overridden with `NOVITA_BASE_URL`, `GLM_BASE_URL`, `KIMI_BASE_U
 
 :::note Z.AI Endpoint Auto-Detection
 When using the Z.AI / GLM provider, Hermes automatically probes multiple endpoints (global, China, coding variants) to find one that accepts your API key. You don't need to set `GLM_BASE_URL` manually — the working endpoint is detected and cached automatically.
+
+Detection runs in the background, so a request never waits for it. Until a key has a verdict, its requests use the stored URL (the generic endpoint, unless `hermes auth add` already detected it). After that they use the endpoint the detection found, preferring a Coding Plan endpoint over the wallet-billed generic one. A generic pick is rechecked in the background every 5 minutes, then less often, up to once an hour. A Coding Plan pick is only re-detected when a request on it fails with an auth or plan error.
 :::
 
 ### OpenAI GPT-6.2 Astra and Sol

@@ -33,6 +33,8 @@ from agent.credential_persistence import (
 )
 import hermes_cli.auth as auth_mod
 from hermes_cli.auth_oauth_grants import owned_profile_reads_root_state, uses_single_use_refresh_grants
+from hermes_cli.auth_zai_kimi import (
+    KEY_ROUTED_PROVIDERS, env_key_base_url, repair_key_routed_pool_base_urls, report_key_routed_failure)
 from hermes_cli.auth import (
     CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
     PROVIDER_REGISTRY,
@@ -43,7 +45,6 @@ from hermes_cli.auth import (
     _load_auth_store,
     _load_provider_state,
     _load_provider_state_with_source,
-    resolve_provider_base_url,
     _same_path,
     _save_auth_store,
     _save_provider_state,
@@ -1158,6 +1159,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         failure_reason: Optional[str] = None, bench: bool = False,
     ) -> PooledCredential:
         normalized_error = _normalize_error_context(error_context, (entry.access_token, entry.refresh_token, entry.agent_key))
+        report_key_routed_failure(self.provider, entry, status_code, error_context, _load_config_safe)  # starts no wait
         # Permanent OAuth failures become STATUS_DEAD, not STATUS_EXHAUSTED: otherwise a revoked credential re-enters
         # rotation every hour and fails immediately until the user removes it (#32849); a row whose refresh grant just
         # went DEAD stays DEAD on the 401 that follows. A ``bench`` (refresh-cap) verdict skips the terminal check:
@@ -2088,7 +2090,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         token refresh runs outside the pool lock."""
         with self._lock:
             plan = self._mark_failed_entry(**failure)
-        return None if plan is None else self._rotate_to(*plan)
+        # The retry's row goes to the endpoint its key works on (``_key_routed``), outside the lock.
+        return None if plan is None else self._key_routed(self._rotate_to(*plan))
 
     def _mark_failed_entry(
         self,
@@ -2286,8 +2289,8 @@ def _upsert_entry(entries: list[PooledCredential], provider: str, source: str, p
                 field_updates[key] = value
         elif key in _EXTRA_KEYS and existing.extra.get(key) != value:
             extra_updates[key] = value
-    # A rotated token makes the old exhaustion/error state stale.
-    if token_changed and existing.last_status is not None:
+    # A rotated token, or a key-routed row moved to its key's endpoint, makes the old error state stale.
+    if (token_changed or ("base_url" in field_updates and provider in KEY_ROUTED_PROVIDERS)) and existing.last_status:
         field_updates.update(_CLEAR_STATUS)
     if field_updates or extra_updates:
         if extra_updates:
@@ -2648,8 +2651,6 @@ def _env_payload(*, env_var: str, token: str, base_url: str) -> dict[str, Any]:
     return payload
 
 
-_ENV_SEED_PROFILE_BASE_URL = frozenset({"kimi-coding", "zai"})
-
 
 def _env_key_var_candidates(env_vars: list[str], entries: list[PooledCredential]) -> list[str]:
     """*env_vars*, their numbered siblings, and the ``env:VAR`` names already persisted.
@@ -2712,9 +2713,7 @@ def _seed_from_env(provider: str, entries: list[PooledCredential]) -> tuple[bool
         token = get_env_prefer_dotenv(env_var)
         if not token:
             continue
-        base_url = env_url or pconfig.inference_base_url
-        if provider in _ENV_SEED_PROFILE_BASE_URL:
-            base_url = resolve_provider_base_url(provider, token, pconfig.inference_base_url, env_url, bundled_only=True)
+        base_url = env_key_base_url(provider, token, pconfig, env_url, _load_config_safe)
         seed.upsert(f"env:{env_var}", _env_payload(env_var=env_var, token=token, base_url=base_url))
     return seed.result
 
@@ -2809,6 +2808,7 @@ def load_pool(provider: str) -> CredentialPool:
         for payload in raw_entries
     )
     entries = [PooledCredential.from_dict(provider, payload) for payload in raw_entries]
+    repair_key_routed_pool_base_urls(provider, entries, _load_config_safe)
     raw_needs_auth_normalization = any(
         isinstance(payload, dict)
         and _normalize_pool_auth_type(

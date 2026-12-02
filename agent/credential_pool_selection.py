@@ -267,7 +267,19 @@ class CredentialPoolSelectionMixin:
                 entry, _ = self._select_under_lock(model=model, endpoint_url=endpoint_url)
         if entry is not None:
             self._unmatched_rotation_streak = 0
-        return entry
+        return self._key_routed(entry)
+
+    def _key_routed(self, entry: Optional[PooledCredential]) -> Optional[PooledCredential]:
+        """*entry*, which a request is about to use, at the endpoint its key works on (a pick, a
+        ``commit``, a rotation target). A Z.AI key takes its cached verdict and, when a detection is
+        due, starts it in the background: the request never waits. A row that moves drops its error
+        state, which it earned on the old endpoint. Runs outside the pool lock."""
+        if entry is None:
+            return None
+        from agent.credential_pool import _CLEAR_STATUS, _load_config_safe
+        from hermes_cli.auth_zai_kimi import key_routed_base_url
+        routed_url = key_routed_base_url(self.provider, entry, _load_config_safe)
+        return self._adopt(entry, base_url=routed_url, **_CLEAR_STATUS) if routed_url else entry
 
     def _select_under_lock(
         self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None,
@@ -422,7 +434,8 @@ class CredentialPoolSelectionMixin:
             if entry is None:
                 return None
             self._last_no_entries_log_at = None
-            return self._record_pick(entry, available)
+            entry = self._record_pick(entry, available)
+        return self._key_routed(entry)
 
     def peek(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None) -> Optional[PooledCredential]:
         from agent.credential_pool import credential_pool_entry_serves_endpoint

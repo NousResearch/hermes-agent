@@ -477,6 +477,7 @@ def _warn_builtin_name_owned_by_entry(provider_raw: str, providers, issues: list
 def _validate_auxiliary_config(config_path, issues: list) -> None:
     """Resolve every routed ``auxiliary.<task>`` block through the real entry point the tasks use and report
     the ones that fail — an unresolvable block otherwise silently runs the task on the main model (#116055)."""
+    from hermes_cli.auth_zai_kimi import cached_endpoints_only
     from hermes_cli.config import read_user_config_raw
     from hermes_cli.left_core_migration import provider_install_hint
     from hermes_cli.runtime_provider import resolve_runtime_provider
@@ -488,7 +489,8 @@ def _validate_auxiliary_config(config_path, issues: list) -> None:
     for task, block in sorted(routed.items()):
         provider, model, base_url, api_key = (str(block.get(k) or "").strip() or None for k in ("provider", "model", "base_url", "api_key"))
         try:
-            runtime = resolve_runtime_provider(requested=provider, target_model=model, explicit_api_key=api_key, explicit_base_url=base_url)
+            with cached_endpoints_only():  # a config check sends no request (no Z.AI endpoint probe)
+                runtime = resolve_runtime_provider(requested=provider, target_model=model, explicit_api_key=api_key, explicit_base_url=base_url)
         except Exception as exc:
             reason, moved = str(exc).splitlines()[0], provider_install_hint(provider or "")
             _fail_and_issue(f"auxiliary.{task}.provider '{provider}' does not resolve", f"({reason})",

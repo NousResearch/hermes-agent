@@ -66,6 +66,7 @@ def check_runtime_readiness(requested=None, *, strict_profile_scope=False, resol
     stays a strict single-provider check so onboarding can verify the provider just connected
     without another provider's fallback masking a failed connection. Both branches report the model.
     """
+    from hermes_cli.auth_zai_kimi import cached_endpoints_only
     from hermes_cli.config import load_config
     from hermes_cli.main import _has_any_provider_configured
     from hermes_cli.runtime_provider import resolve_runtime_provider, resolve_runtime_with_fallback
@@ -76,14 +77,16 @@ def check_runtime_readiness(requested=None, *, strict_profile_scope=False, resol
         configured_model = str(cfg_model.get('default') or cfg_model.get('model') or '') or None
     else:
         configured_model = cfg_model if isinstance(cfg_model, str) and cfg_model else None
-    if resolve is not None:
-        model, runtime = resolve()
-    elif requested:
-        model = configured_model
-        runtime = resolve_runtime_provider(requested=requested, target_model=configured_model)
-    else:
-        runtime, entry = resolve_runtime_with_fallback(config, target_model=configured_model)
-        model = (entry or {}).get('model') or configured_model or runtime.get('model')
+    # A verdict on the runtime sends no request: a Z.AI key takes its cached endpoint, not a probe.
+    with cached_endpoints_only():
+        if resolve is not None:
+            model, runtime = resolve()
+        elif requested:
+            model = configured_model
+            runtime = resolve_runtime_provider(requested=requested, target_model=configured_model)
+        else:
+            runtime, entry = resolve_runtime_with_fallback(config, target_model=configured_model)
+            model = (entry or {}).get('model') or configured_model or runtime.get('model')
     configured = bool(_has_any_provider_configured(strict_profile_scope=strict_profile_scope))
     provider = runtime.get('provider') or 'provider'
     source = str(runtime.get('source') or '')

@@ -26,17 +26,27 @@ def zai_home(tmp_path, monkeypatch):
     for name in ("GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY", "GLM_BASE_URL"):
         monkeypatch.delenv(name, raising=False)
     import hermes_cli.auth_zai_kimi as zai_kimi
-    monkeypatch.setattr(zai_kimi, "_zai_probe_failed_until", {})
+    monkeypatch.setattr(zai_kimi, "_zai_jobs", {})
+    monkeypatch.setattr(zai_kimi, "_zai_next_job_at", {})
     # A key with Coding Plan quota and wallet balance: every endpoint answers 200.
     probed = []
     monkeypatch.setattr(zai_kimi.httpx, "post", lambda url, **_kw: probed.append(url) or _Resp(200))
     return home, probed
 
 
+def _settle():
+    """Wait for the background detections (a test may; a request never does)."""
+    import hermes_cli.auth_zai_kimi as zai_kimi
+    for job in list(zai_kimi._zai_jobs.values()):
+        job.join(10)
+
+
 def test_coding_plan_endpoint_wins_when_every_endpoint_accepts_the_key(zai_home, monkeypatch):
     monkeypatch.setenv("GLM_API_KEY", "id.planandwallet")
     from hermes_cli.auth import resolve_api_key_provider_credentials
 
+    resolve_api_key_provider_credentials("zai")
+    _settle()
     assert resolve_api_key_provider_credentials("zai")["base_url"] == "https://api.z.ai/api/coding/paas/v4"
 
 
@@ -60,22 +70,29 @@ def test_finished_higher_priority_probe_wins_when_yielded_last(zai_home, monkeyp
     ("coding-global", "https://api.z.ai/api/coding/paas/v4", 200, "https://api.z.ai/api/coding/paas/v4"),
 ])
 def test_generic_pick_cached_by_the_old_order_is_probed_again(zai_home, monkeypatch, cached_id, cached_url, status, expected):
+    """A generic pick cached by an older version is rechecked once in the background (only the
+    endpoints ranked above it); the request keeps the cached pick meanwhile, and a recheck that
+    finds nothing better keeps it (a China-only key stays off the Global registry default)."""
     home, _probed = zai_home
     from hermes_cli import auth
     import hermes_cli.auth_zai_kimi as zai_kimi
     monkeypatch.setattr(zai_kimi.httpx, "post", lambda url, **_kw: _Resp(status))
-    # Count detections, not HTTP calls: a won detection leaves its slower probes running.
     detections = []
-    detect = auth.detect_zai_endpoint
-    monkeypatch.setattr(auth, "detect_zai_endpoint", lambda *a, **kw: detections.append(1) or detect(*a, **kw))
+    run = zai_kimi._run_zai_detection
+    monkeypatch.setattr(zai_kimi, "_run_zai_detection", lambda *a: detections.append(a[2]) or run(*a))
     key = "id.planandwallet"
     cached = {"base_url": cached_url, "endpoint_id": cached_id, "key_hash": hashlib.sha256(key.encode()).hexdigest()[:16]}
     store = {"version": 1, "providers": {"zai": {"detected_endpoint": cached}}}
     (home / "auth.json").write_text(json.dumps(store), encoding="utf-8")
     monkeypatch.setenv("GLM_API_KEY", key)
 
+    assert auth.resolve_api_key_provider_credentials("zai")["base_url"] == cached_url  # it does not wait
+    _settle()
     assert auth.resolve_api_key_provider_credentials("zai")["base_url"] == expected
+    # A new process (empty in-memory backoff) does not repeat the recheck within its window.
+    monkeypatch.setattr(zai_kimi, "_zai_next_job_at", {})
     assert auth.resolve_api_key_provider_credentials("zai")["base_url"] == expected
+    _settle()
     assert len(detections) == (0 if cached_id.startswith("coding-") else 1)
 
 
@@ -94,9 +111,13 @@ def test_generic_pick_after_a_coding_plan_outage_is_probed_again(zai_home, monke
     monkeypatch.setattr(zai_kimi.httpx, "post",
                         lambda url, **_kw: _Resp(200) if coding_up or "/coding/" not in url else _Resp(outage_status, outage_body))
     monkeypatch.setenv("GLM_API_KEY", "id.planandwallet")
+    resolve_api_key_provider_credentials("zai")
+    _settle()
     assert resolve_api_key_provider_credentials("zai")["base_url"] == "https://api.z.ai/api/paas/v4"
 
     coding_up.append(1)
-    later = _time.time() + zai_kimi._ZAI_PROBE_FAILURE_TTL_SECONDS + 1
+    later = _time.time() + zai_kimi._ZAI_RECHECK_MIN_SECONDS + 1
     monkeypatch.setattr(zai_kimi.time, "time", lambda: later)
+    assert resolve_api_key_provider_credentials("zai")["base_url"] == "https://api.z.ai/api/paas/v4"
+    _settle()
     assert resolve_api_key_provider_credentials("zai")["base_url"] == "https://api.z.ai/api/coding/paas/v4"

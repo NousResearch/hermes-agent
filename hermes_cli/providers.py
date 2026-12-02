@@ -547,7 +547,8 @@ def custom_provider_aliases(display_name: str, provider_key: str = "") -> frozen
         if not raw:
             continue
         normalized = raw.replace(" ", "-")
-        aliases.update({raw, normalized, custom_provider_slug(normalized)})
+        # ``custom:<raw name>`` is what /model used to save for names with spaces (#159470)
+        aliases.update({raw, normalized, f"custom:{raw}", custom_provider_slug(normalized)})
         if normalized.startswith("custom:"):
             suffix = normalized.split(":", 1)[1]
             if suffix:

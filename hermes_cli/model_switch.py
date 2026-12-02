@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple, Optional
 
 from hermes_cli.providers import (
-    LLAMACPP_ALIASES, ProviderDef, custom_provider_aliases, determine_api_mode, get_label,
+    LLAMACPP_ALIASES, ProviderDef, custom_provider_aliases, custom_provider_slug, determine_api_mode, get_label,
     host_mandated_api_mode, is_aggregator, normalize_provider, resolve_provider_full)
 from hermes_cli.model_normalize import normalize_model_for_provider
 from agent.models_dev import (
@@ -975,7 +975,8 @@ def _configured_provider_matches(
     # row declares still routes to the shared endpoint instead of falling through to the current
     # provider.
     rows = {slug: _configured_provider_identity(slug, cfg) for slug, cfg in candidates}
-    entries = [(f"custom:{e['name']}", e) for e in _custom_entries(custom_providers)
+    entries = [(custom_provider_slug(e["name"], str(e.get("provider_key") or "")), e)
+               for e in _custom_entries(custom_providers)
                if isinstance(e.get("name"), str) and e["name"].strip()]
 
     matches: dict[str, str] = {}

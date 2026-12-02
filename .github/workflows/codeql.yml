@@ -73,6 +73,8 @@ jobs:
                   id:
                     # Replaced by hermes/py/credential-in-output in the local query pack.
                     - py/clear-text-logging-sensitive-data
+                    # Replaced by hermes/py/credential-in-storage in the local query pack.
+                    - py/clear-text-storage-sensitive-data
                     # Replaced by hermes/py/path-injection in the local query pack.
                     - py/path-injection
                     # Replaced by hermes/py/weak-sensitive-data-hashing in the local query pack.

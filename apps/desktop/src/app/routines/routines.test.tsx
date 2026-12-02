@@ -308,15 +308,17 @@ describe('the run history', () => {
   })
 
   it('offers each run’s View in the row, and says what went wrong in place for a run with no chat', async () => {
+    const completed = run('cron_job-brief_1', { profile: 'default' })
+    const openSession = vi.fn()
     api.getCronJobRuns.mockResolvedValue([
-      run('cron_job-brief_1'),
+      completed,
       { id: 'cron_output:job-brief:1', source: 'cron_output', started_at: 1_699_990_000, title: 'FAILED · Script exited 1' }
     ])
     selectRoutine({ id: brief.id, profile: 'default' })
     render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
-          <RoutinesPage onClose={vi.fn()} onOpenSession={vi.fn()} />
+          <RoutinesPage onClose={vi.fn()} onOpenSession={openSession} />
         </MemoryRouter>
       </QueryClientProvider>
     )
@@ -324,7 +326,8 @@ describe('the run history', () => {
     const [, first, second] = within(table).getAllByRole('row')
 
     expect(within(first).getByText('52s')).toBeTruthy()
-    expect(within(first).getByRole('button', { name: copy.actions.view })).toBeTruthy()
+    fireEvent.click(within(first).getByRole('button', { name: copy.actions.view }))
+    expect(openSession).toHaveBeenCalledWith(completed.id, completed)
     expect(within(second).getByText(copy.runChips.failed)).toBeTruthy()
     fireEvent.click(within(second).getByRole('button', { name: copy.actions.viewError }))
     expect(screen.getByText('Script exited 1')).toBeTruthy()

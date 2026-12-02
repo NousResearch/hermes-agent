@@ -39,6 +39,7 @@ import {
   requestSessionSearchFocus,
   setSidebarOpen
 } from '@/store/layout'
+import { $portalAgentProjects, $portalProjectExpanded } from '@/store/portal-projects'
 import type * as ProfileModule from '@/store/profile'
 import {
   $activeGatewayProfile,
@@ -1008,6 +1009,72 @@ describe('Portal sidebar', () => {
       expect(within(screen.getByRole('group', { name: /^Research ·/ })).queryByText('Older plan')).toBeNull()
     } finally {
       vi.restoreAllMocks()
+    }
+  })
+
+  it('keeps routine runs out of resting agent chat groups without hiding pins or search results', () => {
+    const project = { id: 'work', name: 'Work project', createdAt: 100 }
+    const owner = agentSidebarKey({ connectionId: null, profile: 'default' })
+    const previousProjects = $portalAgentProjects.get()
+    const previousExpanded = $portalProjectExpanded.get()
+    $portalAgentProjects.set({
+      [owner]: {
+        projects: [project],
+        sessionProject: { 'project-chat': project.id, 'project-run': project.id }
+      }
+    })
+    $portalProjectExpanded.set({ [project.id]: true })
+    $sessions.set([
+      makeSessionInfo({ id: 'loose-chat', title: 'Loose human chat', last_active: 100, profile: 'default' }),
+      makeSessionInfo({ id: 'project-chat', title: 'Project human chat', last_active: 101, profile: 'default' })
+    ])
+    $cronSessions.set([
+      ...Array.from({ length: AGENT_CHAT_CAP + 1 }, (_, index) =>
+        makeSessionInfo({
+          id: `loose-run-${index}`,
+          title: `Loose scheduled run ${index}`,
+          last_active: 200 + index,
+          profile: 'default',
+          source: 'cron'
+        })
+      ),
+      makeSessionInfo({
+        id: 'project-run',
+        title: 'Project scheduled run',
+        last_active: 300,
+        profile: 'default',
+        source: 'cron'
+      }),
+      makeSessionInfo({
+        id: 'pinned-run',
+        title: 'Pinned scheduled run',
+        last_active: 301,
+        profile: 'default',
+        pinned: true,
+        source: 'cron'
+      })
+    ])
+    vi.spyOn(apiClient, 'hermesApi').mockResolvedValue({ results: [] })
+
+    try {
+      mount()
+      const agent = within(screen.getByRole('group', { name: /^default ·/ }))
+      const pins = within(screen.getByRole('region', { name: 'Pinned' }))
+      expect(agent.queryByText('Loose scheduled run 1')).toBeNull()
+      expect(agent.queryByText('Project scheduled run')).toBeNull()
+      expect(agent.getByText('Loose human chat')).toBeTruthy()
+      expect(agent.getByText('Project human chat')).toBeTruthy()
+      expect(agent.getByText(/2 chats$/)).toBeTruthy()
+      expect(agent.queryByRole('button', { name: 'Show more' })).toBeNull()
+      expect(pins.getByText('Pinned scheduled run')).toBeTruthy()
+
+      searchFor('Loose scheduled run 1')
+      fireEvent.click(agent.getByText('Loose scheduled run 1'))
+      expect(resume).toHaveBeenCalledWith('loose-run-1', expect.objectContaining({ profile: 'default', source: 'cron' }))
+    } finally {
+      cleanup()
+      $portalAgentProjects.set(previousProjects)
+      $portalProjectExpanded.set(previousExpanded)
     }
   })
 

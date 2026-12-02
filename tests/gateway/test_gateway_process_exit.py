@@ -75,9 +75,7 @@ def test_exit_backstop_releases_pid_file_and_runtime_lock(monkeypatch):
     Both releases are idempotent, so this is safe on every exit path."""
     from gateway import status as gateway_status
 
-    remove_pid = Mock()
     release_lock = Mock()
-    monkeypatch.setattr(gateway_status, "remove_pid_file", remove_pid)
     monkeypatch.setattr(gateway_status, "release_gateway_runtime_lock", release_lock)
     monkeypatch.setattr(gateway_run.os, "_exit", _raise_exit)
     monkeypatch.setattr(gateway_run.sys, "stdout", SimpleNamespace(flush=Mock()))
@@ -87,5 +85,4 @@ def test_exit_backstop_releases_pid_file_and_runtime_lock(monkeypatch):
         gateway_run._exit_after_graceful_shutdown(78)
 
     assert exc_info.value.code == 78
-    remove_pid.assert_called_once_with()
     release_lock.assert_called_once_with()

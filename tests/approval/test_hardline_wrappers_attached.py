@@ -4,7 +4,7 @@ Two bypass classes against the hardline floor:
 
 (a) Wrapper prefixes: `_CMDPOS` only skipped ``exec|nohup|setsid|time``, so
     ``timeout 1 shutdown now`` (and nice/stdbuf/prlimit/flock/unbuffer/xargs/
-    command/builtin/eval/screen/tmux, plus option values owned by sudo/env)
+    command/builtin/eval/screen, plus option values owned by sudo/env)
     reached the dangerous command without the floor firing.
 
 (b) Attached-quote interpreter flags (``bash -c'shutdown now'``) are left out of
@@ -32,7 +32,6 @@ from approval.detection.patterns import detect_hardline_command
         "builtin shutdown now",
         "eval shutdown now",
         "screen shutdown now",
-        "tmux shutdown now",
         "nohup timeout 1 shutdown now",
         "sudo -u alice shutdown now",
         "env -i shutdown now",

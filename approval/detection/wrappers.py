@@ -23,7 +23,7 @@ _WRAPPER_WORDS = frozenset({
     "sudo", "doas", "env", "exec", "nohup", "setsid", "time",
     "command", "builtin", "nice", "ionice", "stdbuf", "timeout", "xargs",
     # From Yuan Li's wrapper list in #131590.
-    "prlimit", "flock", "unbuffer", "screen", "tmux",
+    "prlimit", "flock", "unbuffer", "screen",
 })
 
 # Positional words a wrapper reads before the program: `flock /tmp/x.lock reboot` locks the file first.

@@ -78,6 +78,214 @@ def test_zai_success_is_persisted_and_reused(monkeypatch):
     assert calls == ["glm-cache-test"]
 
 
+@pytest.mark.parametrize("answer", [
+    {"id": "cn", "base_url": "https://open.bigmodel.cn/api/paas/v4", "model": "glm-5", "label": "China"},
+    None,
+])
+@pytest.mark.parametrize("persist_fails", [False, True])
+def test_concurrent_zai_resolutions_of_one_key_probe_once(monkeypatch, answer, persist_fails):
+    import threading
+
+    from hermes_cli import auth_zai_kimi
+    from tests.waiting import wait_until
+
+    default = "https://api.z.ai/api/paas/v4"
+    monkeypatch.setattr(auth_zai_kimi, "_zai_probe_failed_until", {})
+    monkeypatch.setattr(auth_zai_kimi, "_zai_unpersisted_endpoints", {})
+    monkeypatch.setattr(auth_zai_kimi, "_zai_probe_outcomes", {})
+    if persist_fails:
+        monkeypatch.setattr("hermes_cli.auth._save_auth_store", lambda *a, **k: (_ for _ in ()).throw(OSError("ro")))
+    lookups, calls, release = [], [], threading.Event()
+    real_known = auth_zai_kimi._zai_cached_endpoint
+
+    def counting_known(key_hash, default_url):
+        known = real_known(key_hash, default_url)
+        lookups.append(key_hash)
+        return known
+
+    def detect(api_key, timeout=8.0):
+        calls.append(api_key)
+        assert release.wait(timeout=30)
+        return answer
+
+    monkeypatch.setattr(auth_zai_kimi, "_zai_cached_endpoint", counting_known)
+    monkeypatch.setattr("hermes_cli.auth.detect_zai_endpoint", detect)
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(
+        auth_zai_kimi.detect_cached_zai_base_url("glm-shared", default))) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    try:
+        wait_until(lambda: len(lookups) >= 5 and calls, timeout=10)
+    finally:
+        release.set()
+        for thread in threads:
+            thread.join(timeout=10)
+    assert not any(thread.is_alive() for thread in threads)
+    assert results == [answer["base_url"] if answer else default] * 4
+    assert calls == ["glm-shared"]
+
+
+def test_zai_waiter_reuses_the_probe_it_waited_for_after_auth_json_changed(monkeypatch):
+    import threading
+
+    from hermes_cli import auth, auth_zai_kimi
+    from tests.waiting import wait_until
+
+    monkeypatch.setattr(auth_zai_kimi, "_zai_probe_failed_until", {})
+    monkeypatch.setattr(auth_zai_kimi, "_zai_unpersisted_endpoints", {})
+    monkeypatch.setattr(auth_zai_kimi, "_zai_probe_outcomes", {})
+    endpoint, calls, release = "https://a.example/v4", [], threading.Event()
+
+    def detect(api_key, timeout=8.0):
+        calls.append(api_key)
+        assert release.wait(timeout=30)
+        return {"id": "a", "base_url": endpoint, "model": "glm-5", "label": "A"}
+
+    real_probe = auth_zai_kimi._zai_probe_and_persist
+
+    def probe_then_overwrite(*args):
+        result = real_probe(*args)
+        with auth._auth_store_lock():  # another key's probe replaces the one detected endpoint slot
+            store = auth._load_auth_store()
+            auth._store_provider_state(store, "zai", {}, set_active=False)
+            auth._save_auth_store(store)
+        return result
+
+    default = "https://api.z.ai/api/paas/v4"
+    results, past_guard = [], threading.Event()
+    waiter = threading.Thread(target=lambda: results.append(auth_zai_kimi.detect_cached_zai_base_url("glm-a", default)))
+
+    class Guard:  # the waiter has taken its start time and is about to block on the key's lock
+        def __init__(self):
+            self.inner = threading.Lock()
+
+        def __enter__(self):
+            self.inner.acquire()
+
+        def __exit__(self, *exc):
+            self.inner.release()
+            if threading.current_thread() is waiter:
+                past_guard.set()
+
+    monkeypatch.setattr("hermes_cli.auth.detect_zai_endpoint", detect)
+    monkeypatch.setattr(auth_zai_kimi, "_zai_probe_and_persist", probe_then_overwrite)
+    monkeypatch.setattr(auth_zai_kimi, "_zai_probe_locks_guard", Guard())
+    first = threading.Thread(target=lambda: results.append(auth_zai_kimi.detect_cached_zai_base_url("glm-a", default)))
+    first.start()
+    wait_until(lambda: calls, timeout=10)
+    waiter.start()
+    assert past_guard.wait(10)
+    release.set()
+    first.join(10)
+    waiter.join(10)
+    assert results == [endpoint, endpoint]
+    assert calls == ["glm-a"]
+
+
+def test_zai_caller_still_in_its_first_lookup_reuses_a_probe_finishing_meanwhile(monkeypatch):
+    import threading
+
+    from hermes_cli import auth, auth_zai_kimi
+
+    monkeypatch.setattr(auth_zai_kimi, "_zai_probe_failed_until", {})
+    monkeypatch.setattr(auth_zai_kimi, "_zai_unpersisted_endpoints", {})
+    monkeypatch.setattr(auth_zai_kimi, "_zai_probe_outcomes", {})
+    endpoint, calls = "https://a.example/v4", []
+
+    def detect(api_key, timeout=8.0):
+        calls.append(api_key)
+        return {"id": "a", "base_url": endpoint, "model": "glm-5", "label": "A"}
+
+    real_probe, real_known = auth_zai_kimi._zai_probe_and_persist, auth_zai_kimi._zai_cached_endpoint
+
+    def probe_then_overwrite(*args):
+        result = real_probe(*args)
+        with auth._auth_store_lock():  # another key's probe replaces the one detected endpoint slot
+            store = auth._load_auth_store()
+            auth._store_provider_state(store, "zai", {}, set_active=False)
+            auth._save_auth_store(store)
+        return result
+
+    in_lookup, resume, late = threading.Event(), threading.Event(), []
+
+    def known(key_hash, default_url):
+        if threading.current_thread() is late[0] and not in_lookup.is_set():
+            in_lookup.set()
+            assert resume.wait(30)
+        return real_known(key_hash, default_url)
+
+    monkeypatch.setattr("hermes_cli.auth.detect_zai_endpoint", detect)
+    monkeypatch.setattr(auth_zai_kimi, "_zai_probe_and_persist", probe_then_overwrite)
+    monkeypatch.setattr(auth_zai_kimi, "_zai_cached_endpoint", known)
+    default = "https://api.z.ai/api/paas/v4"
+    results = []
+    late.append(threading.Thread(target=lambda: results.append(auth_zai_kimi.detect_cached_zai_base_url("glm-a", default))))
+    late[0].start()
+    try:
+        assert in_lookup.wait(10)
+        assert auth_zai_kimi.detect_cached_zai_base_url("glm-a", default) == endpoint
+    finally:
+        resume.set()
+        late[0].join(10)
+    assert results == [endpoint]
+    assert calls == ["glm-a"]
+
+
+def test_zai_waiter_in_another_profile_probes_for_its_own_profile(monkeypatch, tmp_path):
+    import threading
+
+    from hermes_cli import auth_zai_kimi
+    from tests.waiting import wait_until
+
+    monkeypatch.setattr(auth_zai_kimi, "_zai_probe_failed_until", {})
+    monkeypatch.setattr(auth_zai_kimi, "_zai_unpersisted_endpoints", {})
+    monkeypatch.setattr(auth_zai_kimi, "_zai_probe_outcomes", {})
+    endpoint, calls, release = "https://a.example/v4", [], threading.Event()
+
+    def detect(api_key, timeout=8.0):
+        calls.append(api_key)
+        assert release.wait(timeout=30)
+        return {"id": "a", "base_url": endpoint, "model": "glm-5", "label": "A"}
+
+    default = "https://api.z.ai/api/paas/v4"
+    results, past_guard = [], threading.Event()
+    other = threading.Thread(target=lambda: results.append(auth_zai_kimi.detect_cached_zai_base_url("glm-a", default)))
+    real_home = auth_zai_kimi.get_hermes_home
+
+    def home():  # the second caller resolves under another profile
+        return tmp_path / "other-profile" if threading.current_thread() is other else real_home()
+
+    class Guard:
+        def __init__(self):
+            self.inner = threading.Lock()
+
+        def __enter__(self):
+            self.inner.acquire()
+
+        def __exit__(self, *exc):
+            self.inner.release()
+            if threading.current_thread() is other:
+                past_guard.set()
+
+    monkeypatch.setattr("hermes_cli.auth.detect_zai_endpoint", detect)
+    monkeypatch.setattr(auth_zai_kimi, "get_hermes_home", home)
+    monkeypatch.setattr(auth_zai_kimi, "_zai_probe_locks_guard", Guard())
+    first = threading.Thread(target=lambda: results.append(auth_zai_kimi.detect_cached_zai_base_url("glm-a", default)))
+    first.start()
+    try:
+        wait_until(lambda: calls, timeout=10)
+        other.start()
+        assert past_guard.wait(10)
+        wait_until(lambda: len(calls) == 2, timeout=10)  # not blocked behind the first profile's probe
+    finally:
+        release.set()
+        first.join(10)
+        if other.is_alive() or other.ident:
+            other.join(10)
+    assert results == [endpoint, endpoint]
+
+
 def test_discovered_hookless_kimi_reregistration_keeps_bundled_routing(tmp_path):
     home = tmp_path / "home"
     plugin = home / "plugins" / "model-providers" / "kimi-coding"

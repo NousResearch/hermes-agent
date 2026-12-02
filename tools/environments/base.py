@@ -637,6 +637,15 @@ class BaseEnvironment(ABC):
         old workspace state (lobehub/lobehub#19329 class)."""
         self._recreated_notice_pending = True
 
+    def _effective_exec_cwd(self, cwd: str) -> str:
+        """The cwd the wrapper script will ``cd`` into: the caller's explicit
+        *cwd*, else the session's tracked ``self.cwd``. Backends that can check
+        the target directory exists (Local) override this so a directory deleted
+        under a live session never reaches the script's ``cd`` — a stale target
+        there fails the command with exit 126 even though ``Popen`` spawned
+        fine in a usable ancestor."""
+        return cwd or self.cwd
+
     # --- Unified execute() ---
     def execute(
         self,
@@ -668,7 +677,7 @@ class BaseEnvironment(ABC):
             from tools.terminal_tool_sudo import _rewrite_compound_background
             exec_command = _rewrite_compound_background(exec_command)
         effective_timeout = timeout or self.timeout
-        effective_cwd = cwd or self.cwd
+        effective_cwd = self._effective_exec_cwd(cwd)
 
         # Merge sudo stdin with caller stdin.
         effective_stdin = sudo_stdin + (stdin_data or "") if sudo_stdin is not None else stdin_data

@@ -1096,6 +1096,20 @@ class LocalEnvironment(BaseEnvironment):
                 self.cwd, safe_cwd)
         self.cwd = safe_cwd
 
+    def _effective_exec_cwd(self, cwd: str) -> str:
+        """Heal a vanished session cwd BEFORE the wrapper script embeds its
+        ``cd``. ``_recover_cwd`` (and so ``Popen(cwd=...)``) only runs inside
+        ``_run_bash``, after ``execute()`` has already wrapped the script with
+        the stale target — the script-level ``cd <deleted dir>`` then fails the
+        command with exit 126 and wedges every later call. Seen live when the
+        24h scratch pruner removed a session's tracked cwd mid-session and
+        every terminal call failed until an explicit workdir was passed.
+        An explicit caller cwd is passed through untouched: a workdir the
+        caller named should fail loudly, not silently run somewhere else."""
+        if not cwd and not _cwd_usable(self.cwd):
+            self._recover_cwd()
+        return cwd or self.cwd
+
     def _run_bash(self, cmd_string: str, *, login: bool = False, timeout: int = 120,
                   stdin_data: str | None = None) -> subprocess.Popen:
         bash = _find_bash()

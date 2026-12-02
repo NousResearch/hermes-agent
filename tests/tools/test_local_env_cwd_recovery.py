@@ -10,6 +10,7 @@ Regression coverage for https://github.com/NousResearch/hermes-agent/issues/1755
 import pytest
 
 import os
+import shlex
 import shutil
 import tempfile
 from unittest.mock import MagicMock, patch
@@ -53,6 +54,9 @@ def _make_fake_popen(captured: dict, fds: list):
     def fake_popen(cmd, **kwargs):
         captured["cwd"] = kwargs.get("cwd")
         captured["env"] = kwargs.get("env", {})
+        # LocalEnvironment passes ``[bash, "-c", script]`` positionally; keep
+        # the pieces so tests can inspect the wrapped script's ``cd`` target.
+        captured["cmd"] = cmd
         read_fd, write_fd = os.pipe()
         os.close(write_fd)
         stdout = os.fdopen(read_fd, "rb", buffering=0)
@@ -128,6 +132,68 @@ class TestRunBashCwdRecovery:
         assert captured["cwd"] == str(tmp_path)
         assert env.cwd == str(tmp_path)
         assert not any("missing on disk" in rec.message for rec in caplog.records)
+
+
+class _ScriptCaptured(BaseException):
+    """Raised by a patched ``_run_bash`` to unwind ``execute`` at the one seam
+    under test: the wrapped script it hands to the shell. Keeps the test off
+    ``execute``'s downstream I/O (the wait loop touches the real hermes home
+    under this test runner — see the home-I/O guard)."""
+
+
+class TestWrapperScriptCwdHealed:
+    """The wrapper script's embedded ``cd`` must never target a deleted dir.
+
+    ``_recover_cwd`` heals ``Popen(cwd=...)``, but the script was wrapped with
+    the stale target inside ``execute()`` before ``_run_bash`` ever ran: the
+    script-level ``cd <deleted dir>`` then fails the command with exit 126 and
+    wedges every later terminal call. Seen live in December 2026 — the 24h
+    scratch pruner removed a session's tracked cwd mid-session and every
+    workdir-less terminal call failed with
+    ``bash: line 4: cd: <dir>: No such file or directory`` until the caller
+    started passing an explicit workdir.
+    """
+
+    def _wrapped_script(self, env: LocalEnvironment, command: str, cwd: str = "") -> str:
+        """Run ``execute`` up to the shell spawn and return the wrapped script."""
+        captured: dict = {}
+
+        def _raise_at_spawn(cmd_string, **kwargs):
+            raise _ScriptCaptured(cmd_string)
+
+        with patch.object(env, "_run_bash", side_effect=_raise_at_spawn):
+            with pytest.raises(_ScriptCaptured) as excinfo:
+                env.execute(command, cwd=cwd)
+        captured["script"] = excinfo.value.args[0]
+        return captured["script"]
+
+    def test_script_cd_targets_usable_dir_when_session_cwd_vanished(self, tmp_path):
+        wedged = tmp_path / "wedge-repro"
+        wedged.mkdir()
+
+        with patch.object(LocalEnvironment, "init_session", autospec=True, return_value=None):
+            env = LocalEnvironment(cwd=str(wedged), timeout=10)
+
+        # The scratch pruner (or the tool call itself) deleted the working dir.
+        shutil.rmtree(wedged)
+        assert not os.path.isdir(env.cwd)
+
+        script = self._wrapped_script(env, "echo hello")
+
+        assert f"builtin cd -- {shlex.quote(str(tmp_path))}" in script
+        assert str(wedged) not in script
+
+    def test_explicit_caller_cwd_is_embedded_unchanged(self, tmp_path):
+        """An explicit workdir the caller named must fail loudly rather than
+        silently running somewhere else: it reaches the script verbatim."""
+        target = tmp_path / "named-but-gone"
+
+        with patch.object(LocalEnvironment, "init_session", autospec=True, return_value=None):
+            env = LocalEnvironment(cwd=str(tmp_path), timeout=10)
+
+        script = self._wrapped_script(env, "echo hello", cwd=str(target))
+
+        assert f"builtin cd -- {shlex.quote(str(target))}" in script
 
 
 class TestUpdateCwdRejectsMissingPaths:

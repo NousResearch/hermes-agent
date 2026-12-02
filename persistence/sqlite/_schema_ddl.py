@@ -476,7 +476,7 @@ CREATE INDEX IF NOT EXISTS idx_messages_assistant_calls_by_session
 -- of MB per call.
 CREATE INDEX IF NOT EXISTS idx_state_meta_local_lineage ON state_meta({LOCAL_LINEAGE_LEN_EXPR});
 -- Local-policy target lookups (live_listing_facts, session_current_segments,
--- retire_local_receipts). Each gateway.local_policy.v1:* receipt embeds a
+-- retire_local_receipts, and the boot scan local_receipt_ids). Each gateway.local_policy.v1:* receipt embeds a
 -- tens-of-KB config/skills snapshot; this partial index carries the key and the routed target,
 -- so those lookups never read the receipt blob or JSON-parse it.
 CREATE INDEX IF NOT EXISTS idx_state_meta_local_policy_target

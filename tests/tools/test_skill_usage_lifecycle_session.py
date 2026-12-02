@@ -3,8 +3,11 @@
 Memory providers that attribute skill activity to a conversation can only file an event when a
 session id arrives with it.  Several emitters have no session at the call site — skill
 auto-load (``agent.skill_commands``), the cron prompt build (``cron.scheduler_prompt``) and the
-``installed`` emit — so the hook fired with ``session_id=""`` and those events were
-unattributable by construction.  The emitter now falls back to the session the host binds per
+``installed`` emit from the Skills Hub and the ``set_state`` archived/stale/restored emits used
+by the curator (``agent.curator``) and bundled sync — so the hook fired with ``session_id=""``
+and those events were unattributable by construction: four of the seven emit sites in this
+module.  The fix sits in the emitter rather than at each call site, so a future emitter cannot
+reintroduce the gap.  The emitter now falls back to the session the host binds per
 turn in ``gateway.session_context``, read *without* the ``os.environ`` fallback so a caller
 outside a turn can never borrow another session's id.
 """
@@ -64,7 +67,23 @@ def test_emit_without_any_kwargs_inherits_the_ambient_session(skills_home, captu
     assert captured_hooks[-1]["task_id"] == ""
 
 
-def test_explicit_session_id_beats_the_ambient_one(skills_home, captured_hooks):
+def test_curator_state_change_inherits_the_ambient_session(skills_home, captured_hooks):
+    """``set_state`` is the curator / bundled-sync path: it emits with a ``record`` and no identity
+    kwargs at all — the shape that silently lost every archived/stale/restored event."""
+    from gateway.session_context import scoped_current_session_id
+    import tools.skill_usage as mod
+
+    mod.record_created("demo-skill", agent_created=True)   # only curation-eligible skills change state
+    captured_hooks.clear()
+    with scoped_current_session_id("sess-ambient"):
+        mod.set_state("demo-skill", mod.STATE_ARCHIVED)
+
+    assert captured_hooks, "set_state never fired on_skill_lifecycle"
+    assert captured_hooks[-1]["action"] == "archived"
+    assert captured_hooks[-1]["session_id"] == "sess-ambient"
+
+
+def test_explicit_session_id_beats_the_ambient_session(skills_home, captured_hooks):
     """A caller that knows the session it worked for stays authoritative."""
     from gateway.session_context import scoped_current_session_id
     import tools.skill_usage as mod

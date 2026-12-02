@@ -149,7 +149,7 @@ def _launchd_gateway_command(tmp_path, monkeypatch, *, store, profile=""):
 
 @pytest.mark.platforms("linux", "macos")  # launchd ProgramArguments are POSIX shell-quoted
 @pytest.mark.parametrize("case,reason", [
-    ("store", None), ("inline", None), ("store_profile", "profile_mismatch"),
+    ("store", None), ("inline", None), ("system_wrapper", None), ("store_profile", "profile_mismatch"),
     ("chained_shell", "service_identity_unverified"), ("substituted_shell", "service_identity_unverified"),
     ("extra_jxa", "service_identity_unverified"), ("foreign_osascript", "service_identity_unverified"),
     ("tampered_bootstrap", "service_identity_unverified"), ("arbitrary_inline", "service_identity_unverified"),
@@ -210,6 +210,11 @@ def test_launchd_verifies_the_osascript_wrapped_command_the_installer_writes(cas
         argv[4] = edited
     if case == "extra_jxa":
         argv[4] += ' $.system("id");'
+    if case == "system_wrapper":  # written before #162613; a loaded job keeps it until the plist is refreshed
+        from hermes_cli.gateway_launchd import launchd_shell_command
+        shell = launchd_shell_command(command, tmp_path / "logs" / "gateway.log", tmp_path / "logs" / "gateway.error.log")
+        argv[4] = (f'ObjC.import("stdlib"); const status=$.system({json.dumps(shell)}); const signal=status & 127; '
+                   "$.exit(status === -1 ? 1 : signal === 0 ? (status >> 8) & 255 : 128 + signal);")
     if case == "foreign_osascript":
         argv[0] = str(tmp_path / "osascript")
     env = dict(HERMES_HOME=str(home if case != "other_home" else tmp_path / "elsewhere" / ".hermes"),

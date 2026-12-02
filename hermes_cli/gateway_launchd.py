@@ -225,6 +225,11 @@ def _gateway_run_command() -> list[str]:
                            python=_gw().get_python_path())
 
 
+def launchd_shell_command(command: list[str], stdout_log: Path, stderr_log: Path) -> str:
+    """The shell command the launchd wrapper starts: ``command`` exec'd with its output appended to the logs."""
+    return f"exec {shlex.join(command)} >> {shlex.quote(str(stdout_log))} 2>> {shlex.quote(str(stderr_log))}"
+
+
 def launchd_program_arguments(command: list[str], stdout_log: Path, stderr_log: Path) -> list[str]:
     """launchd ``ProgramArguments`` that run ``command`` with a Local Network identity macOS accepts (#71206).
 
@@ -240,18 +245,36 @@ def launchd_program_arguments(command: list[str], stdout_log: Path, stderr_log: 
     Standard Additions' ``do shell script`` polls WindowServer for a user-cancel event while it waits.
     That is appropriate for a short interactive script but, for the gateway's process lifetime, burns CPU
     and keeps a WindowServer event connection busy (external-display wake stalls ~10s on macOS 27, #123595).
-    JXA calling libc ``system()`` waits in the kernel instead while retaining osascript as the responsible
-    process. The shell's ``exec`` keeps the gateway in the launchd job's process group, so ``launchctl
-    bootout`` / ``kickstart -k`` still deliver SIGTERM to it. stdout/stderr are appended inside the shell
-    command because ``system()`` otherwise inherits osascript's plist log handles. The encoded wait status
-    is translated back to a process exit code so KeepAlive's ``SuccessfulExit`` semantics are preserved.
+    JXA calling libc instead sleeps in the kernel while retaining osascript as the responsible process.
+
+    launchd signals only the job's own PID (osascript) on ``bootout`` / ``kickstart -k`` and counts the
+    job stopped once that PID exits, so osascript must outlive the gateway (#162613): a wrapper that died
+    on SIGTERM left the draining gateway reparented to launchd beside the job's next instance. ``popen()``
+    starts the shell in the job's process group and the shell reports its PID before ``exec``. osascript
+    then holds the signals stderr_timestamp forwards blocked, relays each pending one to the child, and
+    polls ``waitpid()`` once a second; JXA has no signal handler to wake it, and macOS drops a
+    default-ignored SIGCHLD rather than leave it to ``sigwait()``. launchd's SIGKILL past ``ExitTimeOut``
+    still reaches osascript alone; stderr_timestamp then kills the gateway. stdout/stderr are appended
+    inside the shell command so the child does not write to osascript's plist log handles. The encoded
+    wait status is translated back to a process exit code so KeepAlive's ``SuccessfulExit`` semantics
+    are preserved.
     """
-    shell = f"exec {shlex.join(command)} >> {shlex.quote(str(stdout_log))} 2>> {shlex.quote(str(stderr_log))}"
     javascript = (
-        'ObjC.import("stdlib"); '
-        f"const status=$.system({json.dumps(shell)}); "
-        "const signal=status & 127; "
-        "$.exit(status === -1 ? 1 : signal === 0 ? (status >> 8) & 255 : 128 + signal);"
+        'ObjC.import("stdlib"); ObjC.import("unistd"); ObjC.import("signal"); ObjC.import("sys/wait"); '
+        'ObjC.bindFunction("popen", ["void *", ["char *", "char *"]]); '
+        'ObjC.bindFunction("fgetc", ["int", ["void *"]]); '
+        f"const command={json.dumps(launchd_shell_command(command, stdout_log, stderr_log))}; "
+        'const shell=$.popen("echo $$; " + command, "r"); '
+        "let pid=0; for (let c; (c=$.fgetc(shell)) >= 48 && c <= 57;) pid=pid * 10 + c - 48; "
+        "const relayed=Ref(), pending=Ref(), received=Ref(), status=Ref(); $.sigemptyset(relayed); "
+        "[$.SIGHUP, $.SIGINT, $.SIGTERM, $.SIGUSR1, $.SIGUSR2].forEach(s => $.sigaddset(relayed, s)); "
+        "$.sigprocmask($.SIG_BLOCK, relayed, null); "
+        "let reaped=-1; "
+        "while (pid && (reaped=$.waitpid(pid, status, 1)) === 0) { $.sigpending(pending); "
+        "if (pending[0] & relayed[0]) { $.sigwait(relayed, received); $.kill(pid, received[0]); } "
+        "else $.sleep(1); } "
+        "const signal=status[0] & 127; "
+        "$.exit(reaped !== pid ? 1 : signal === 0 ? (status[0] >> 8) & 255 : 128 + signal);"
     )
     return ["/usr/bin/osascript", "-l", "JavaScript", "-e", javascript]
 

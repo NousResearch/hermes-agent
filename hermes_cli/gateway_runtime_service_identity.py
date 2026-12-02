@@ -241,25 +241,37 @@ def _verify_launchd_argv(argv: list[str], home: Path) -> None:
     verify_gateway_argv(command, home, wrapped=wrapped)
 
 
+# The wrapper written before #162613; a loaded job keeps it until the plist is refreshed. Its libc
+# system() left the gateway running when launchd stopped osascript.
+_SYSTEM_WRAPPER_SCRIPT = ('ObjC.import("stdlib"); const status=$.system({}); const signal=status & 127; '
+                          '$.exit(status === -1 ? 1 : signal === 0 ? (status >> 8) & 255 : 128 + signal);')
+
+
 def _launchd_command(argv: list[str]) -> tuple[list[str], bool]:
     """``(command, wrapped)``: the command the launchd job runs, and whether it came out of the Local
     Network wrapper (gateway_launchd.launchd_program_arguments, #71206). The wrapper is accepted only when
     the installer regenerates it byte for byte from the inner command and the two log paths it carries,
-    so no shell operator, substitution, extra JXA or foreign osascript rides along."""
+    so no shell operator, substitution, extra JXA or foreign osascript rides along. The pre-#162613
+    ``system()`` wrapper is regenerated the same way."""
     if argv[:1] != ["/usr/bin/osascript"]:
         return argv, False
-    from hermes_cli.gateway_launchd import launchd_program_arguments
+    from hermes_cli.gateway_launchd import launchd_program_arguments, launchd_shell_command
     # Recover the inputs, then let the installer rebuild the whole argv: the comparison is the check.
-    script, opener = argv[-1], "$.system("
-    try:
-        shell = json.JSONDecoder().raw_decode(script, script.index(opener) + len(opener))[0]
-        tokens = shlex.split(shell) if isinstance(shell, str) else []
-    except ValueError:
-        tokens = []
+    script, tokens = argv[-1], []
+    for opener in ("const command=", "$.system("):
+        if opener in script:
+            try:
+                shell = json.JSONDecoder().raw_decode(script, script.index(opener) + len(opener))[0]
+                tokens = shlex.split(shell) if isinstance(shell, str) else []
+            except ValueError:
+                pass
+            break
     if len(tokens) < 6 or tokens[0] != "exec" or tokens[-4] != ">>" or tokens[-2] != "2>>":
         _unverified("the osascript wrapper is not the installer's")
-    command = tokens[1:-4]
-    if launchd_program_arguments(command, Path(tokens[-3]), Path(tokens[-1])) != argv:
+    command, logs = tokens[1:-4], (Path(tokens[-3]), Path(tokens[-1]))
+    current = launchd_program_arguments(command, *logs)
+    legacy = [*current[:-1], _SYSTEM_WRAPPER_SCRIPT.format(json.dumps(launchd_shell_command(command, *logs)))]
+    if argv not in (current, legacy):
         _unverified("the osascript wrapper is not the installer's")
     return command, True
 

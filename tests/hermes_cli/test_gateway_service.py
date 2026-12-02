@@ -30,11 +30,11 @@ from gateway.restart import (
 
 
 def _osascript_exec_argv(program_args: list[str]) -> list[str]:
-    """The argv the launchd JXA wrapper's libc ``system()`` hands to ``exec``."""
+    """The argv the launchd JXA wrapper's shell hands to ``exec``."""
     assert program_args[:4] == ["/usr/bin/osascript", "-l", "JavaScript", "-e"], program_args
     assert len(program_args) == 5, program_args
     script = program_args[4]
-    start = script.index("$.system(") + len("$.system(")
+    start = script.index("const command=") + len("const command=")
     shell, _ = json.JSONDecoder().raw_decode(script, start)
     exec_, *argv = shlex.split(shell)
     assert exec_ == "exec", shell

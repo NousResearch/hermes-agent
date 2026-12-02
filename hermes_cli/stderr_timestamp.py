@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -93,6 +94,31 @@ def _install_signal_forwarders(proc: subprocess.Popen[bytes]) -> dict[int, objec
     return previous
 
 
+def _kill_child_when_parent_exits(proc: subprocess.Popen[bytes], parent: int) -> None:
+    """SIGKILL the child if ``parent`` exits first: a gateway run under launchd's osascript wrapper.
+
+    launchd stops a job by signalling its own PID, the osascript wrapper
+    (gateway_launchd.launchd_program_arguments), and past ``ExitTimeOut`` SIGKILLs that PID alone.
+    A gateway still running then is reparented and outlives its job beside the next instance
+    (#162613). The wrapper otherwise waits for this process, so it never exits first.
+    """
+    if parent == 1 or not hasattr(select, "kqueue"):
+        return  # launchd's own child (a plist without the wrapper), or not macOS
+    queue = select.kqueue()
+    try:
+        queue.control([select.kevent(parent, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT)], 0)
+    except ProcessLookupError:
+        proc.kill()
+        return
+
+    def _wait_for_parent() -> None:
+        queue.control(None, 1)
+        proc.kill()
+
+    # health: allow HX012 -- stdlib-only launcher boot file; the watcher reads no profile state
+    threading.Thread(target=_wait_for_parent, daemon=True).start()
+
+
 def _is_hermes_gateway_run_argv(command: Sequence[str]) -> bool:
     """True for Hermes ``gateway run`` argv this wrapper is allowed to upgrade.
 
@@ -171,10 +197,12 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     log_path: Path = args.error_log
+    parent = os.getppid()
+    command = _prepare_child_command(args.command)
 
     try:
         proc = subprocess.Popen(
-            _prepare_child_command(args.command),
+            command,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env={**os.environ, **_child_launchd_label_env()},
@@ -185,6 +213,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 127
 
     assert proc.stdout is not None and proc.stderr is not None
+    if EXTERNAL_SUPERVISOR_FLAG in command:
+        _kill_child_when_parent_exits(proc, parent)
     stdout_pump = threading.Thread(target=_copy_stdout_with_timestamps, args=(proc.stdout,), daemon=True)
     stdout_pump.start()
     previous_handlers = _install_signal_forwarders(proc)

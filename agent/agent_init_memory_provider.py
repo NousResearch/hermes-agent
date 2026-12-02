@@ -9,6 +9,7 @@ from typing import Any
 
 from agent.agent_init_params import _GATEWAY_IDENTITY_PARAMS
 from agent.agent_init_session import agent_interface
+from agent.session_source import memory_runs_unattended
 from hermes_constants import get_hermes_home
 
 logger = logging.getLogger("run_agent")
@@ -113,6 +114,13 @@ def _stored_transcript_kwargs(agent) -> dict[str, Any]:
     return {"resumed": resumed, "message_count": count}
 
 
+def _memory_agent_context(platform) -> str:
+    """``cron`` / ``subagent`` by platform; ``automation`` for a run nobody types; else ``primary``."""
+    if platform in ("cron", "subagent"):
+        return platform
+    return "automation" if memory_runs_unattended(platform) else "primary"
+
+
 def _memory_provider_init_kwargs(agent, platform) -> dict[str, Any]:
     """Scoping kwargs for ``MemoryManager.initialize_all`` (status_callback is CLI-only:
     gateway status travels a different path and the indicator no-ops without it)."""
@@ -121,9 +129,9 @@ def _memory_provider_init_kwargs(agent, platform) -> dict[str, Any]:
         "platform": platform or "cli",
         "hermes_home": str(get_hermes_home()),
         # platform="cron" (scheduler) / "subagent" (delegate_task) → providers skip writes (MemoryProvider.initialize);
-        # a fork that loads a provider only for the checkpoint gate names its scope (memory_agent_context).
-        "agent_context": getattr(agent, "memory_agent_context", None)
-        or (platform if platform in ("cron", "subagent") else "primary"),
+        # a fork that loads a provider only for the checkpoint gate names its scope (memory_agent_context); a run
+        # nobody types (a script's one-shot run, a board worker, a hook) is "automation".
+        "agent_context": getattr(agent, "memory_agent_context", None) or _memory_agent_context(platform),
     }
     # Documented in MemoryProvider.initialize: forks tell their shape apart by platform + parent.
     if getattr(agent, "_parent_session_id", None):

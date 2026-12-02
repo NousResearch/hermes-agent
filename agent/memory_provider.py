@@ -123,7 +123,7 @@ class MemoryProvider(ABC):
 
         kwargs always include ``hermes_home`` (profile-scoped storage; never hardcode
         ``~/.hermes``) and ``platform``; may include ``agent_context`` ("primary" |
-        "subagent" | "cron" | "flush" — skip writes for non-primary contexts),
+        "subagent" | "cron" | "flush" | "automation" — skip writes for non-primary contexts),
         ``agent_identity``, ``agent_workspace``, ``parent_session_id``, ``user_id``, ``user_id_alt``.
         Agent builds also pass ``resumed`` (bool: an earlier turn of this session id ran) and
         ``message_count`` (int: messages already stored for it, which on TUI/Desktop can include the

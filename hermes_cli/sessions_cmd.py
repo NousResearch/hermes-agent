@@ -14,6 +14,7 @@ import sys
 from functools import partial
 from pathlib import Path
 
+from agent.session_source import AUTOMATED_SOURCES
 from hermes_cli.cli_output import print_truncated
 from hermes_cli.sessions_cmd_browse import _relative_time, _session_browse_picker
 from persistence.core.errors import PersistenceError, PermanentStoreError, AuthorityRefusal, SessionWriteGuarded
@@ -333,9 +334,9 @@ def _default_exclude(args):
     return None if getattr(args, "source", None) else ["tool"]
 
 
-# Sources nobody types into: a cron tick writes a row every run (most stay empty), webhook and push
-# deliveries one each. They buried the conversations you resume, so the human list leaves them out.
-_AUTOMATED_SOURCES = ("cron", "webhook", "push", "kanban", "tool", "oneshot")
+# Sources nobody types into (agent.session_source.AUTOMATED_SOURCES): a cron tick writes a row every run
+# (most stay empty), webhook and push deliveries one each. They buried the conversations you resume, so the
+# human list leaves them out.
 
 
 def _listing_scope(args) -> dict:
@@ -345,7 +346,7 @@ def _listing_scope(args) -> dict:
     source = getattr(args, "source", None)
     show_all = getattr(args, "all", False)
     unfiltered = show_all or bool(source)
-    exclude = None if show_all else _default_exclude(args) if source else list(_AUTOMATED_SOURCES)
+    exclude = None if show_all else _default_exclude(args) if source else list(AUTOMATED_SOURCES)
     return dict(source=source, exclude_sources=exclude, min_message_count=0 if unfiltered else 1,
                 order_by_last_active=True)
 

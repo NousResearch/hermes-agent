@@ -29,6 +29,11 @@ DAYBREAK_SOURCES = UI_TRANSPORT_SOURCES | {"cli"}
 # A person reads the turn as it runs: not cron, batch, a messaging chat, or a one-shot run.
 ATTENDED_SOURCES = UI_TRANSPORT_SOURCES | {"cli", "acp"}
 
+# Sources nobody types into: a scheduler tick, a webhook or push delivery, a board worker, a third-party tool's
+# launch, a script's one-shot run. The session list hides them, and their prompts are not the user's words, so
+# external memory providers are told ``agent_context="automation"`` (``memory_runs_unattended``).
+AUTOMATED_SOURCES = ("cron", "webhook", "push", "kanban", "tool", ONESHOT_SOURCE)
+
 
 def create_surface(source: str) -> str:
     """The ``session.create`` label for a session source: ``desktop`` is the Desktop's platform name for
@@ -45,6 +50,31 @@ def session_source_for(platform: Optional[str]) -> str:
     if single_query and not source and (platform or "cli") == "cli":
         return ONESHOT_SOURCE
     return source or platform or "cli"
+
+
+def owning_session_source(platform: Optional[str]) -> str:
+    """The source of the session being run: a gateway-owned session's frozen launch policy (a ``hermes chat -q``
+    the daemon runs is ``oneshot`` there, never in this process's env), else ``session_source_for``."""
+    from gateway.session_policy import active_policy
+    return getattr(active_policy(), "source", None) or session_source_for(platform)
+
+
+def finite_run() -> Optional[bool]:
+    """Whether the running turn is a finite one (``chat -q`` / ``-z`` off a terminal, ``-c -q``): the gateway
+    admission's flag, bound for the turn on the owner and in a managed worker, else the standalone single-query
+    marker. ``None`` when nothing says (an interactive or library run)."""
+    from gateway.session_finite import finite_turn_required
+    finite = finite_turn_required()
+    if finite is not None:
+        return finite
+    return True if get_session_env("HERMES_SINGLE_QUERY_SESSION", "") == "1" else None
+
+
+def memory_runs_unattended(platform: Optional[str]) -> bool:
+    """Nobody types this session: an automated source owns it. Session-scoped on purpose: the gateway reuses one
+    agent across a session's turns, so a finite turn on a person's conversation (``-c -q``) and a typed turn on a
+    reopened one-shot session are the memory manager's per-turn call, not the label's."""
+    return owning_session_source(platform) in AUTOMATED_SOURCES
 
 
 def turn_daybreak_surface() -> Optional[bool]:

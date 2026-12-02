@@ -17,7 +17,7 @@ import pytest
 
 from tests.installation_launcher_fixture import publish_fixture_launcher
 from tests.scripts.desktop_update.legacy_desktop_reader import legacy_read
-from tests.scripts.desktop_update.windows_handoff_support import _HeldLock
+from tests.scripts.desktop_update.windows_handoff_support import _HeldLock, _dead_pid
 
 ROOT = Path(__file__).resolve().parent.parent.parent.parent
 SCRIPT = ROOT / 'scripts/desktop-update/windows.ps1'
@@ -121,12 +121,6 @@ def _live_protected_owner() -> tuple[int, str]:
             excluded.add(owner)
     pytest.fail('no live SYSTEM/protected process stayed CIM-readable across attempts: '
                 + ', '.join(str(pid) for pid in sorted(excluded)))
-
-
-def _dead_pid() -> int:
-    proc = subprocess.Popen([sys.executable, '-c', 'pass'])
-    proc.wait()
-    return proc.pid
 
 
 def _run(home: Path, *args: str, install: Path | None = None, timeout: int = 120):

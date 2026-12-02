@@ -155,6 +155,49 @@ def board(tmp_path, monkeypatch):
     scratch.close()
 
 
+@pytest.mark.parametrize("source_status", ["ready", "review"])
+@pytest.mark.parametrize("path,admission", [
+    (path, admission)
+    for path in ("crash", "ttl", "stale", "runtime")
+    for admission in (None, ("queued", None), ("started", None), ("unknown", None), ("terminal", "interrupted"))
+] + [("orphan", ("terminal", "interrupted"))])
+def test_dead_owner_effect_is_parked_without_retaining_the_claim(board, path, admission, source_status):
+    run = board.dead_attempt("t_uncertain", admission=admission, worker_bound=path == "crash")
+    board.event("t_uncertain", run, "claimed", {"source_status": source_status}, NOW)
+    board.conn.execute("UPDATE tasks SET max_runtime_seconds = 1 WHERE id = 't_uncertain'")
+    if path == "orphan":
+        board.conn.execute("UPDATE tasks SET claim_expires = NULL WHERE id = 't_uncertain'")
+    board.conn.commit()
+    recover = {
+        "crash": kbd.detect_crashed_workers,
+        "ttl": kb.release_stale_claims,
+        "stale": lambda conn: kbd.detect_stale_running(conn, stale_timeout_seconds=1),
+        "runtime": kbd.enforce_max_runtime,
+        "orphan": kbd.reconcile_orphaned_running,
+    }[path]
+    assert recover(board.conn)
+    row = board.state("t_uncertain")
+    assert (row["status"], row["block_kind"]) == ("blocked", "needs_input")
+    assert (row["claim_lock"], row["worker_pid"], row["current_run_id"]) == (None, None, None)
+    assert board.conn.execute("SELECT ended_at FROM task_runs WHERE id = ?", (run,)).fetchone()[0]
+    kb.recompute_ready(board.conn)
+    assert kb.claim_task(board.conn, "t_uncertain") is None
+    assert any(e["kind"] == "blocked" and "reconcile" in e["payload"] for e in board.events("t_uncertain"))
+
+
+@pytest.mark.parametrize("admission", [("terminal", "cancelled"), ("terminal", "rejected")])
+def test_definitely_unexecuted_owner_admission_can_retry(board, admission):
+    cancelled = admission == ("terminal", "cancelled")
+    board.dead_attempt("t_unexecuted", admission=("queued", None) if cancelled else admission, worker_bound=True)
+    if cancelled:
+        record = board.store.admissions.match(session_id="sess-1")[0]
+        board.store.admissions.cancel(
+            epoch=board.store.runtime.begin_epoch(instance_id="cancel"), admission_id=record.admission_id)
+    assert kbd.detect_crashed_workers(board.conn) == ["t_unexecuted"]
+    assert board.state("t_unexecuted")["status"] == "ready"
+    assert kb.claim_task(board.conn, "t_unexecuted") is not None
+
+
 # --- the incident shape is named by diagnostics and reclaimed by the platform's own paths --
 
 def test_dead_attempt_behind_an_unresolved_receipt_is_named_and_reclaimed(board):
@@ -173,7 +216,7 @@ def test_dead_attempt_behind_an_unresolved_receipt_is_named_and_reclaimed(board)
 
     assert kb.release_stale_claims(board.conn) == 2
     row = board.state("t_ghost")
-    assert (row["status"], row["claim_lock"], row["worker_pid"], row["current_run_id"]) == ("ready", None, None, None)
+    assert (row["status"], row["claim_lock"], row["worker_pid"], row["current_run_id"]) == ("blocked", None, None, None)
     run = board.conn.execute("SELECT status, outcome FROM task_runs WHERE task_id = 't_ghost'").fetchone()
     assert tuple(run) == ("reclaimed", "reclaimed")
     assert board.state("t_live")["status"] == "running"
@@ -215,7 +258,7 @@ def test_a_settled_admission_is_proof_even_while_the_owner_gateway_is_alive(boar
     assert owner_attempt_provably_over(board.conn, "t_bound") is False
     assert kb.release_stale_claims(board.conn) == 2
     row = board.state("t_gateway")
-    assert (row["status"], row["claim_lock"], row["worker_pid"]) == ("ready", None, None)
+    assert (row["status"], row["claim_lock"], row["worker_pid"]) == ("blocked", None, None)
     run = board.conn.execute(
         "SELECT outcome, error FROM task_runs WHERE task_id = 't_gateway'").fetchone()
     assert run["outcome"] == "reclaimed"
@@ -308,7 +351,7 @@ def test_a_timed_out_managed_run_is_booked_timed_out_not_left_for_the_crash_swee
 
         assert kbd.enforce_max_runtime(board.conn, signal_fn=sigterm_ends_the_attempt) == ["t_slow"]
         outcome = board.conn.execute("SELECT outcome FROM task_runs WHERE id = ?", (run,)).fetchone()[0]
-        assert (board.state("t_slow")["status"], outcome) == ("ready", "timed_out")
+        assert (board.state("t_slow")["status"], outcome) == ("blocked", "timed_out")
         assert kbd.detect_crashed_workers(board.conn) == []
     finally:
         for child in (worker, interpreter):
@@ -329,7 +372,7 @@ def test_an_exited_unreaped_owner_no_longer_holds_the_slot(board):
             time.sleep(0.02)
         board.dead_attempt("t_ghost", owner_pid=child.pid, owner_birth=birth)
         assert kb.release_stale_claims(board.conn) == 1
-        assert board.state("t_ghost")["status"] == "ready"
+        assert board.state("t_ghost")["status"] == "blocked"
     finally:
         child.wait()
 

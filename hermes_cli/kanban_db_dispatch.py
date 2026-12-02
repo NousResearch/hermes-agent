@@ -1427,7 +1427,7 @@ def _record_task_failure(
             + ("claim_lock = NULL, claim_expires = NULL, worker_pid = NULL, worker_started_at = NULL, "
                if release_claim else "")
             + "consecutive_failures = ?, last_failure_error = ? "
-            "WHERE id = ? AND status IN ('running', 'ready', 'review')",
+            "WHERE id = ? AND status IN ('running', 'ready', 'review', 'blocked')",
             (failures, error, task_id),
         )
         payload = {

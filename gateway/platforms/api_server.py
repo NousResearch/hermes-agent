@@ -1575,6 +1575,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             ("POST", "/api/jobs", self._handle_create_job),
             ("GET", "/api/jobs/{job_id}", self._handle_get_job),
             ("PATCH", "/api/jobs/{job_id}", self._handle_update_job),
+            ("GET", "/api/jobs/{job_id}/control", self._handle_inspect_job_control),
+            ("POST", "/api/jobs/{job_id}/control", self._handle_job_control),
             ("DELETE", "/api/jobs/{job_id}", self._handle_delete_job),
             ("POST", "/api/jobs/{job_id}/pause", self._handle_pause_job),
             ("POST", "/api/jobs/{job_id}/resume", self._handle_resume_job),
@@ -3269,7 +3271,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     ) -> tuple:
         """Shared /api/jobs prelude: auth → (drain) → cron available → (job_id). Returns (job_id, err)."""
         auth_err = self._check_auth(request)
-        if auth_err:
+        if auth_err is not None:
             return None, auth_err
         if check_draining:
             draining = self._draining_response()
@@ -3306,12 +3308,12 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
 
     async def _job_lookup_or_mutate(self, request: web.Request, fn, *, notify: bool) -> web.Response:
         job_id, err = self._cron_request_guard(request, need_job_id=True)
-        return err if err else self._job_response(fn, job_id, notify=notify)
+        return err if err is not None else self._job_response(fn, job_id, notify=notify)
 
     async def _handle_list_jobs(self, request: web.Request) -> web.Response:
         """GET /api/jobs — list all cron jobs."""
         _, err = self._cron_request_guard(request)
-        if err:
+        if err is not None:
             return err
         try:
             include_disabled = request.query.get("include_disabled", "").lower() in {"true", "1"}
@@ -3322,7 +3324,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     async def _handle_create_job(self, request: web.Request) -> web.Response:
         """POST /api/jobs — create a new cron job."""
         _, err = self._cron_request_guard(request)
-        if err:
+        if err is not None:
             return err
         try:
             body = await request.json()
@@ -3338,7 +3340,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             if not schedule:
                 return web.json_response({"error": "Schedule is required"}, status=400)
             prompt_err = self._validate_cron_prompt(prompt)
-            if prompt_err:
+            if prompt_err is not None:
                 return prompt_err
             if repeat is not None and (not isinstance(repeat, int) or repeat < 1):
                 return web.json_response({"error": "Repeat must be a positive integer"}, status=400)
@@ -3373,7 +3375,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     async def _handle_delete_job(self, request: web.Request) -> web.Response:
         """DELETE /api/jobs/{job_id} — delete a cron job."""
         job_id, err = self._cron_request_guard(request, need_job_id=True)
-        if err:
+        if err is not None:
             return err
         try:
             if not _cron_remove(job_id):
@@ -3391,10 +3393,20 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         """POST /api/jobs/{job_id}/resume — resume a paused cron job."""
         return await self._job_lookup_or_mutate(request, _cron_resume, notify=True)
 
+    async def _handle_inspect_job_control(self, request: web.Request) -> web.Response:
+        """GET /api/jobs/{job_id}/control — inspect the exact ID's typed control state."""
+        from gateway.platforms.api_server_cron_jobs import handle_inspect_job_control
+        return await handle_inspect_job_control(self, request)
+
+    async def _handle_job_control(self, request: web.Request) -> web.Response:
+        """POST /api/jobs/{job_id}/control — atomically guard, mutate, and receipt pause/resume."""
+        from gateway.platforms.api_server_cron_jobs import handle_job_control
+        return await handle_job_control(self, request)
+
     async def _handle_run_job(self, request: web.Request) -> web.Response:
         """POST /api/jobs/{job_id}/run — trigger immediate execution."""
         job_id, err = self._cron_request_guard(request, need_job_id=True, check_draining=True)
-        if err:
+        if err is not None:
             return err
         # Optional transient per-run context (standalone `hermes cron run` /
         # cronjob(action='run', prompt=...)) — same cap + scan as a stored prompt.
@@ -3406,7 +3418,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             if raw_prompt is not None:
                 extra_prompt = str(raw_prompt)
                 prompt_err = self._validate_cron_prompt(extra_prompt)
-                if prompt_err:
+                if prompt_err is not None:
                     return prompt_err
                 extra_prompt = extra_prompt or None
         return self._job_response(

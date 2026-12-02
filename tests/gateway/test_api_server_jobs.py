@@ -10,7 +10,11 @@ Covers:
 - Cron module unavailability (501 when _CRON_AVAILABLE is False)
 """
 
+import asyncio
+from contextlib import asynccontextmanager
+import json
 import logging
+import uuid
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -62,8 +66,16 @@ def _create_app(adapter: APIServerAdapter) -> web.Application:
     app.router.add_delete("/api/jobs/{job_id}", adapter._handle_delete_job)
     app.router.add_post("/api/jobs/{job_id}/pause", adapter._handle_pause_job)
     app.router.add_post("/api/jobs/{job_id}/resume", adapter._handle_resume_job)
+    app.router.add_get("/api/jobs/{job_id}/control", adapter._handle_inspect_job_control)
+    app.router.add_post("/api/jobs/{job_id}/control", adapter._handle_job_control)
     app.router.add_post("/api/jobs/{job_id}/run", adapter._handle_run_job)
     return app
+
+
+@asynccontextmanager
+async def _cron_available():
+    with patch(f"{_MOD}._CRON_AVAILABLE", True):
+        yield
 
 
 @pytest.fixture
@@ -459,6 +471,258 @@ class TestRunJob:
                 mock_trigger.assert_not_called()
 
 
+def _use_real_cron_store(monkeypatch, tmp_path):
+    from cron import jobs
+
+    cron_dir = tmp_path / "cron"
+    monkeypatch.setattr("cron.jobs.CRON_DIR", cron_dir)
+    monkeypatch.setattr("cron.jobs.JOBS_FILE", cron_dir / "jobs.json")
+    monkeypatch.setattr("cron.jobs.OUTPUT_DIR", cron_dir / "output")
+    return jobs
+
+
+class TestExactJobControl:
+    @pytest.mark.asyncio
+    async def test_inspect_and_pause_return_typed_versioned_receipt(
+            self, adapter, tmp_path, monkeypatch):
+        jobs = _use_real_cron_store(monkeypatch, tmp_path)
+        job = jobs.create_job(prompt="p", schedule="1h", name="owned")
+        occurrence_id = str(uuid.uuid4())
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli, _cron_available():
+            inspected = await cli.get(f"/api/jobs/{job['id']}/control")
+            assert inspected.status == 200
+            assert await inspected.json() == {
+                "version": "1", "jobId": job["id"], "state": "active"}
+
+            response = await cli.post(
+                f"/api/jobs/{job['id']}/control",
+                json={
+                    "action": "pause",
+                    "expectedState": "active",
+                    "occurrenceId": occurrence_id,
+                },
+            )
+            assert response.status == 200
+            receipt = (await response.json())["receipt"]
+            assert receipt == {
+                "version": "1",
+                "occurrenceId": occurrence_id,
+                "jobId": job["id"],
+                "previousState": "active",
+                "currentState": "paused",
+                "action": "pause",
+                "replay": False,
+                "committedAt": receipt["committedAt"],
+            }
+            assert jobs.get_job(job["id"])["state"] == "paused"
+            payload = json.loads((tmp_path / "cron" / "jobs.json").read_text())
+            assert payload["control_ledger"][0]["receipt"] == receipt
+            assert (tmp_path / "cron" / "jobs.json").stat().st_mode & 0o077 == 0
+
+    @pytest.mark.asyncio
+    async def test_exact_replay_is_stable_and_conflicting_reuse_is_409(
+            self, adapter, tmp_path, monkeypatch):
+        jobs = _use_real_cron_store(monkeypatch, tmp_path)
+        job = jobs.create_job(prompt="p", schedule="1h", name="owned")
+        occurrence_id = str(uuid.uuid4())
+        body = {
+            "action": "pause", "expectedState": "active", "occurrenceId": occurrence_id}
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli, _cron_available():
+            first = await cli.post(f"/api/jobs/{job['id']}/control", json=body)
+            first_receipt = (await first.json())["receipt"]
+            replay = await cli.post(f"/api/jobs/{job['id']}/control", json=body)
+            replay_receipt = (await replay.json())["receipt"]
+            assert replay.status == 200
+            assert replay_receipt == {**first_receipt, "replay": True}
+            assert replay_receipt["committedAt"] == first_receipt["committedAt"]
+
+            conflict = await cli.post(
+                f"/api/jobs/{job['id']}/control",
+                json={
+                    "action": "resume",
+                    "expectedState": "paused",
+                    "occurrenceId": occurrence_id,
+                },
+            )
+            assert conflict.status == 409
+            assert jobs.get_job(job["id"])["state"] == "paused"
+
+    @pytest.mark.asyncio
+    async def test_body_is_closed_and_uuid_is_typed(self, adapter, tmp_path, monkeypatch):
+        jobs = _use_real_cron_store(monkeypatch, tmp_path)
+        job = jobs.create_job(prompt="p", schedule="1h", name="owned")
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli, _cron_available():
+            extra = await cli.post(
+                f"/api/jobs/{job['id']}/control",
+                json={
+                    "action": "pause",
+                    "expectedState": "active",
+                    "occurrenceId": str(uuid.uuid4()),
+                    "prompt": "not part of this API",
+                },
+            )
+            bad_uuid = await cli.post(
+                f"/api/jobs/{job['id']}/control",
+                json={
+                    "action": "pause",
+                    "expectedState": "active",
+                    "occurrenceId": "not-a-uuid",
+                },
+            )
+            bad_action_type = await cli.post(
+                f"/api/jobs/{job['id']}/control",
+                json={
+                    "action": ["pause"],
+                    "expectedState": "active",
+                    "occurrenceId": str(uuid.uuid4()),
+                },
+            )
+            bad_state_type = await cli.post(
+                f"/api/jobs/{job['id']}/control",
+                json={
+                    "action": "pause",
+                    "expectedState": {"state": "active"},
+                    "occurrenceId": str(uuid.uuid4()),
+                },
+            )
+            assert extra.status == bad_uuid.status == 400
+            assert bad_action_type.status == bad_state_type.status == 400
+            assert jobs.get_job(job["id"])["enabled"] is True
+
+    @pytest.mark.asyncio
+    async def test_stale_expected_state_does_not_mutate_or_book_occurrence(
+            self, adapter, tmp_path, monkeypatch):
+        jobs = _use_real_cron_store(monkeypatch, tmp_path)
+        job = jobs.create_job(prompt="p", schedule="1h", name="owned", paused=True)
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli, _cron_available():
+            response = await cli.post(
+                f"/api/jobs/{job['id']}/control",
+                json={
+                    "action": "pause",
+                    "expectedState": "active",
+                    "occurrenceId": str(uuid.uuid4()),
+                },
+            )
+            assert response.status == 409
+            assert (await response.json())["currentState"] == "paused"
+        payload = json.loads((tmp_path / "cron" / "jobs.json").read_text())
+        assert payload.get("control_ledger", []) == []
+
+    @pytest.mark.asyncio
+    async def test_invalid_and_nonexistent_exact_ids_are_rejected(
+            self, adapter, tmp_path, monkeypatch):
+        _use_real_cron_store(monkeypatch, tmp_path)
+        app = _create_app(adapter)
+        body = {
+            "action": "pause",
+            "expectedState": "active",
+            "occurrenceId": str(uuid.uuid4()),
+        }
+        async with TestClient(TestServer(app)) as cli, _cron_available():
+            invalid = await cli.post("/api/jobs/not-a-job/control", json=body)
+            missing = await cli.post("/api/jobs/aabbccddeeff/control", json=body)
+            assert invalid.status == 400
+            assert missing.status == 404
+
+    @pytest.mark.asyncio
+    async def test_profile_stores_isolate_jobs_and_occurrences(self, adapter, tmp_path):
+        from cron import jobs
+
+        home_a, home_b = tmp_path / "a", tmp_path / "b"
+        occurrence_id = str(uuid.uuid4())
+        body = {
+            "action": "pause", "expectedState": "active", "occurrenceId": occurrence_id}
+        with jobs.use_cron_store(home_a):
+            job_a = jobs.create_job(prompt="p", schedule="1h", name="owned-a")
+            app = _create_app(adapter)
+            async with TestClient(TestServer(app)) as cli, _cron_available():
+                committed = await cli.post(f"/api/jobs/{job_a['id']}/control", json=body)
+                assert committed.status == 200
+        with jobs.use_cron_store(home_b):
+            job_b = jobs.create_job(prompt="p", schedule="1h", name="owned-b")
+            app = _create_app(adapter)
+            async with TestClient(TestServer(app)) as cli, _cron_available():
+                missing = await cli.get(f"/api/jobs/{job_a['id']}/control")
+                independent = await cli.post(f"/api/jobs/{job_b['id']}/control", json=body)
+                assert missing.status == 404
+                assert independent.status == 200
+                assert (await independent.json())["receipt"]["replay"] is False
+
+    @pytest.mark.asyncio
+    async def test_concurrent_exact_duplicates_commit_once(
+            self, adapter, tmp_path, monkeypatch):
+        jobs = _use_real_cron_store(monkeypatch, tmp_path)
+        job = jobs.create_job(prompt="p", schedule="1h", name="owned")
+        body = {
+            "action": "pause",
+            "expectedState": "active",
+            "occurrenceId": str(uuid.uuid4()),
+        }
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli, _cron_available():
+            responses = await asyncio.gather(*[
+                cli.post(f"/api/jobs/{job['id']}/control", json=body)
+                for _ in range(2)
+            ])
+            receipts = [(await response.json())["receipt"] for response in responses]
+        assert {receipt["replay"] for receipt in receipts} == {False, True}
+        assert receipts[0]["committedAt"] == receipts[1]["committedAt"]
+        payload = json.loads((tmp_path / "cron" / "jobs.json").read_text())
+        assert len(payload["control_ledger"]) == 1
+
+    @pytest.mark.asyncio
+    async def test_control_ledger_retains_every_receipt_for_exact_replay(
+            self, adapter, tmp_path, monkeypatch):
+        jobs = _use_real_cron_store(monkeypatch, tmp_path)
+        job = jobs.create_job(prompt="p", schedule="1h", name="owned")
+        requests = [
+            ("pause", "active", str(uuid.uuid4())),
+            ("resume", "paused", str(uuid.uuid4())),
+            ("pause", "active", str(uuid.uuid4())),
+        ]
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli, _cron_available():
+            for action, state, occurrence_id in requests:
+                response = await cli.post(
+                    f"/api/jobs/{job['id']}/control",
+                    json={
+                        "action": action,
+                        "expectedState": state,
+                        "occurrenceId": occurrence_id,
+                    },
+                )
+                assert response.status == 200
+        payload = json.loads((tmp_path / "cron" / "jobs.json").read_text())
+        assert [entry["occurrence_id"] for entry in payload["control_ledger"]] == [
+            request[2] for request in requests
+        ]
+
+    @pytest.mark.asyncio
+    async def test_atomic_persistence_failure_leaves_job_and_ledger_unchanged(
+            self, adapter, tmp_path, monkeypatch):
+        jobs = _use_real_cron_store(monkeypatch, tmp_path)
+        job = jobs.create_job(prompt="p", schedule="1h", name="owned")
+        original = (tmp_path / "cron" / "jobs.json").read_bytes()
+        app = _create_app(adapter)
+        with patch("cron.jobs._stage_jobs_payload", side_effect=OSError("disk full")):
+            async with TestClient(TestServer(app)) as cli, _cron_available():
+                response = await cli.post(
+                    f"/api/jobs/{job['id']}/control",
+                    json={
+                        "action": "pause",
+                        "expectedState": "active",
+                        "occurrenceId": str(uuid.uuid4()),
+                    },
+                )
+                assert response.status == 500
+        assert (tmp_path / "cron" / "jobs.json").read_bytes() == original
+        assert jobs.get_job(job["id"])["enabled"] is True
+
+
 # ---------------------------------------------------------------------------
 # 17. test_auth_required
 # ---------------------------------------------------------------------------
@@ -475,6 +739,13 @@ class TestAuthRequired:
                     "name": "test", "schedule": "* * * * *",
                 })
                 assert resp.status == 401
+
+    @pytest.mark.asyncio
+    async def test_exact_control_requires_auth(self, auth_adapter):
+        app = _create_app(auth_adapter)
+        async with TestClient(TestServer(app)) as cli, _cron_available():
+            response = await cli.get(f"/api/jobs/{VALID_JOB_ID}/control")
+            assert response.status == 401
 
 
     @pytest.mark.asyncio

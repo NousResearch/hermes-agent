@@ -37,6 +37,7 @@ from gateway.restart import GATEWAY_SERVICE_RESTART_EXIT_CODE
 from gateway.restart_when_idle import background_units
 from gateway.run_idle_exit import _attaching, _ledger_busy, _profile_start_busy, _served_homes, _store_gates_busy
 from gateway.runtime_downgrade_exit import _stop_or_exit
+from gateway.run_watchers_idle import any_buffered_input
 from hermes_cli._startup_fast import project_root_str
 from pm.generation_retirement import superseded_reason
 
@@ -67,6 +68,9 @@ def _dashboard_mount_busy() -> Optional[str]:
     registries = getattr(web.app.state, "_host_terminal_registries", ()) if web is not None else ()
     if any(registry.open_count() for registry in list(registries)):
         return "host terminal open"
+    mcp = sys.modules.get("hermes_cli.web_server_mcp")
+    if mcp is not None and mcp.pending_oauth_flow_count():
+        return "MCP sign-in in progress"
     return None
 
 
@@ -86,8 +90,10 @@ def restart_blocker(runner) -> Optional[str]:
             return "client attaching"
         if runner._draining or not runner._running:
             return "already stopping"
-        if runner._active_work_count():
+        if runner._active_work_count() or runner._active_api_worker_count():
             return "agent work in flight"
+        if any_buffered_input(runner):
+            return "message waiting for a turn"
         if background_units(runner) or runner._scale_to_zero_has_live_background_work():
             return "background work in flight"
         return (_dashboard_mount_busy() or _approval_pending() or _cron_running() or _ledger_busy(runner)
@@ -124,10 +130,14 @@ async def dependency_generation_watcher(runner, *, project_root: Optional[Path] 
         if seen >= _CONFIRMATIONS:
             # Disk-reading ledgers off the loop, then the loop-only facts again right before acting.
             blocker = await asyncio.to_thread(blocker_fn, runner) or blocker_fn(runner)
+            # The pin is read again on the loop too: an update or publication that started during
+            # the idle check owns the install now, and stopping would race it.
             if blocker is None:
-                _begin_restart(runner, f"Gateway: {reason}")
-                return
-            if blocker != waiting_on:
+                if reason_fn(root) is not None:
+                    _begin_restart(runner, f"Gateway: {reason}")
+                    return
+                seen = 0
+            elif blocker != waiting_on:
                 logger.info("Gateway restart for a new dependency generation waits: %s", blocker)
             waiting_on = blocker
         await asyncio.sleep(poll_s)

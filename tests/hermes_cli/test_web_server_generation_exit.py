@@ -303,3 +303,27 @@ def test_a_console_command_outliving_its_timeout_still_holds_the_dashboard(tmp_p
     finally:
         release.set()
         client.close()
+
+
+def test_an_mcp_sign_in_or_a_lifted_pin_holds_the_dashboard(tmp_path, fence, monkeypatch):
+    """An MCP OAuth flow's callback state lives only in this process, so a restart mid-sign-in sends
+    the user to "OAuth flow expired"; and a pin that lifted (an update or publication started) by the
+    frozen re-check cancels the exit instead of committing it on the earlier reading."""
+    from types import SimpleNamespace
+
+    from hermes_cli import web_server_mcp
+    from hermes_cli.web_server_generation_exit import GenerationObserver, start_generation_watchdog, user_session_open
+
+    monkeypatch.setitem(web_server_mcp._mcp_oauth_flows, "f", SimpleNamespace(worker_done=False))
+    assert user_session_open() == "MCP sign-in"
+    assert _retire_once(tmp_path, fence) is False
+    web_server_mcp._mcp_oauth_flows["f"].worker_done = True
+    assert user_session_open() == ""
+
+    readings = iter(["superseded", "superseded"])  # the two confirmations, then the install is owned
+    server = SimpleNamespace(should_exit=False)
+    observer = GenerationObserver(tmp_path, reason=lambda root: next(readings, None), collect=lambda root: None)
+    start_generation_watchdog(server, project_root=tmp_path, observe=observer, fence=fence, poll_s=0,
+                              max_polls=2).join(30)
+    assert server.should_exit is False
+    assert fence.prepare().get("ok"), "a cancelled retirement reopens admission"

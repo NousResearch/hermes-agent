@@ -46,6 +46,7 @@ def user_session_open() -> Optional[str]:
         import tui_gateway.server as gateway
         from hermes_cli.web_server import app
         from hermes_cli.web_server_chat import PTY_REGISTRY
+        from hermes_cli.web_server_mcp import pending_oauth_flow_count
         from terminal_backends.process_registry import process_registry
 
         sockets = getattr(app.state, "live_sockets", None)  # counted at the ASGI boundary when supervised
@@ -60,6 +61,8 @@ def user_session_open() -> Optional[str]:
                 return "chat session"
         if process_registry.has_any_active() or process_registry.pending_watchers:
             return "background process"
+        if pending_oauth_flow_count():
+            return "MCP sign-in"
         return ""
     except Exception:  # health: allow BLE001 -- an unreadable session table keeps the dashboard up
         _log.debug("dashboard session probe failed; staying up", exc_info=True)
@@ -98,8 +101,9 @@ class GenerationObserver:
         return f"Dashboard: {reason}."
 
     def confirm(self) -> bool:
-        """Nothing open, read again while the fence holds admission frozen."""
-        return self._sessions() == ""
+        """Still superseded (an update or publication may have started since) and nothing open, read
+        again while the fence holds admission frozen."""
+        return self._reason(self._root) is not None and self._sessions() == ""
 
 
 def start_generation_watchdog(server, *, project_root: Path, observe: Optional[GenerationObserver] = None,

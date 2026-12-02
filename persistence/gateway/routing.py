@@ -234,18 +234,8 @@ def resume_route(
 
 
 @runtime_checkable
-class RoutingRepository(Protocol):
-    """Gateway routing index, routing peers and Telegram DM topic state of the bound store."""
-
-    # ── writes ──────────────────────────────────────────────────────────────
-
-    def upsert_routing_entry(self, session_key: str, entry_json: str, *, routing_scope: str = "") -> None:
-        """Insert or replace the entry under ``session_key`` in ``routing_scope``. An empty key or entry is a silent no-op; a retired route (``route_retired``) is silently skipped inside the same write."""
-        ...
-
-    def replace_routing_entries(self, entries: Mapping[str, str], *, routing_scope: str = "") -> set[str]:
-        """Replace ``routing_scope``'s whole index with ``entries`` in one write (keys absent from ``entries`` go; other routing scopes are untouched). Pairs with an empty key or entry are dropped; retired routes are skipped, and their keys are returned so the sessions.json mirror leaves them out too."""
-        ...
+class WebhookHandoffRouting(Protocol):
+    """Optional routing capability for atomic handoff in a shared session and routing store."""
 
     def reserve_webhook_thread(
         self, *, epoch: int, admission_id: str, generation: int, session_id: str,
@@ -271,6 +261,21 @@ class RoutingRepository(Protocol):
         index must share this store. An occupied destination, changed origin, obsolete
         admission, or replay returns False without moving either route.
         """
+        ...
+
+
+@runtime_checkable
+class RoutingRepository(Protocol):
+    """Gateway routing index, routing peers and Telegram DM topic state of the bound store."""
+
+    # ── writes ──────────────────────────────────────────────────────────────
+
+    def upsert_routing_entry(self, session_key: str, entry_json: str, *, routing_scope: str = "") -> None:
+        """Insert or replace the entry under ``session_key`` in ``routing_scope``. An empty key or entry is a silent no-op; a retired route (``route_retired``) is silently skipped inside the same write."""
+        ...
+
+    def replace_routing_entries(self, entries: Mapping[str, str], *, routing_scope: str = "") -> set[str]:
+        """Replace ``routing_scope``'s whole index with ``entries`` in one write (keys absent from ``entries`` go; other routing scopes are untouched). Pairs with an empty key or entry are dropped; retired routes are skipped, and their keys are returned so the sessions.json mirror leaves them out too. Only the difference is written: a route whose entry is unchanged keeps its row as it was."""
         ...
 
     def fence_retired_routes(self, session_ids: Iterable[str], *, namespace: str, expiring: Iterable[str] = ()) -> None:

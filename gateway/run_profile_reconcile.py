@@ -66,6 +66,19 @@ def profile_serve_signature(home: Path) -> tuple:
     return tuple(sig)
 
 
+async def record_served_profiles_off_loop(runner, active: str, profile_homes) -> None:
+    """``runner._record_served_profiles`` with any missing signature hashed in a worker first, so
+    ``_note_served_profiles``'s refill (the launch profile at startup) reads no file on the loop."""
+    profile_homes = list(profile_homes)
+    sigs = getattr(runner, "_served_profile_signatures", None)
+    sigs = sigs if isinstance(sigs, dict) else {}
+    missing = [(str(name), Path(home)) for name, home in profile_homes if not sigs.get(str(name))]
+    if missing:
+        fresh = await asyncio.to_thread(lambda: {name: profile_serve_signature(home) for name, home in missing})
+        runner._served_profile_signatures = {**sigs, **fresh}
+    runner._record_served_profiles(active, profile_homes)
+
+
 def _added_profile_blocker(launch: Path) -> Optional[str]:
     """Why a single-profile boot must not start multiplexing now that a second profile exists: the
     ``gateway.auto_multiplex_migration: false`` opt-out on the default profile, else boot's preflight."""
@@ -238,8 +251,13 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
             added = [n for n in live if n not in known and n != active and (retry_parked or n not in parked)]
             removed = [n for n in known if n not in live and n != active]
             unreadable = getattr(self, "_unreadable_signatures", None) or {}
-            changed = [n for n in live if n in known and n != active and n not in added
-                       and profile_serve_signature(live[n]) not in (sigs.get(n), unreadable.get(n))]
+            # Signatures hash each served profile's ``config.yaml``/``.env`` (``always_digest``), so
+            # they are read in a worker thread: this runs on the loop every cycle, and a slow read
+            # there parked the liveness watchdog until it hard-killed the gateway (exit 75).
+            candidates = [n for n in live if n in known and n != active and n not in added]
+            live_signatures = (await asyncio.to_thread(
+                lambda: {n: profile_serve_signature(live[n]) for n in candidates}) if candidates else {})
+            changed = [n for n in candidates if live_signatures[n] not in (sigs.get(n), unreadable.get(n))]
             current = {n: h for n, h in live.items() if n in known or n == active}
             return await self._apply_profile_changes(
                 current, added, removed, changed, reason=reason, live=live, result=result)
@@ -288,7 +306,8 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         for name in added + changed:
             # Only acknowledge the configuration observed before connecting;
             # a setup save during an awaited handshake needs another scan.
-            scan_signature = profile_serve_signature(current[name])
+            # Off the loop for the same reason as the watcher's signatures above.
+            scan_signature = await asyncio.to_thread(profile_serve_signature, current[name])
             if name in changed:
                 self._drop_stale_platform_verdicts(name)
             try:
@@ -334,7 +353,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
             await self._unserve_profile(name, current.pop(name))
             result["removed"].append(name)
             added = [n for n in added if n != name]
-        self._record_served_profiles(active, list(current.items()))
+        await record_served_profiles_off_loop(self, active, list(current.items()))
         # ``_note_served_profiles`` fills a missing signature with the current one; that refill
         # would park a transiently-failed profile exactly like the config-error case above.
         for name in transient_failed:
@@ -417,10 +436,13 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                     # that detail) instead of "only one profile exists".
                     record_multiplex_decision(MultiplexDecision(False, "guard", blocker))
                 return False
+            # Hashed before the switch below: an await after it would let a rescan see multiplexing
+            # armed with no served set yet.
+            launch_signature = await asyncio.to_thread(profile_serve_signature, launch)
             if not self._running or getattr(self, "_draining", False):
-                return False  # shutdown began during the preflight await
+                return False  # shutdown began during the preflight awaits
             from hermes_constants import hermes_home_key
-            from tools.mcp_tool_scope import rekey_unscoped_connections
+            from tools.mcp.scope import rekey_unscoped_connections
             from tui_gateway.launch_profile_policy import activate_multi_profile_hosting
             activate_multi_profile_hosting()
             rekey_unscoped_connections(hermes_home_key(launch))
@@ -433,6 +455,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                 adapter.set_message_handler(self._primary_message_handler())
                 adapter.set_busy_session_handler(self._primary_busy_session_handler())
                 adapter.set_platform_event_handler(self._primary_platform_event_handler())
+            self._served_profile_signatures = {**(self._served_profile_signatures or {}), "default": launch_signature}
             self._record_served_profiles("default", [("default", launch)])
             log_multiplex_decision(MultiplexDecision(True, "default", "a second profile was created"))
             logger.info("[MULTIPLEX] A second profile exists; serving every profile from this process (no restart)")
@@ -486,11 +509,11 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         from contextvars import copy_context
         with _log_suppressed(logging.DEBUG, "log routing refresh failed", exc_info=True):
             _enable_multiplex_log_routing(self.config)
-        from tools.mcp_oauth import suppress_interactive_oauth
+        from tools.mcp.oauth import suppress_interactive_oauth
         loop = asyncio.get_running_loop()
         for profile_name, profile_home in profile_homes:
             try:
-                from tools.mcp_tool_discovery import discover_mcp_tools
+                from tools.mcp.discovery import discover_mcp_tools
                 with _profile_runtime_scope(Path(profile_home)), suppress_interactive_oauth():
                     await loop.run_in_executor(None, copy_context().run, discover_mcp_tools)
             except Exception:
@@ -594,7 +617,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                 # ``_profile_runtime_scope`` home/secret override stays visible in the worker.
                 with _log_suppressed(logging.DEBUG, "scoped MCP shutdown failed", exc_info=True):
                     from hermes_constants import hermes_home_key
-                    from tools.mcp_tool_lifecycle import shutdown_mcp_servers
+                    from tools.mcp.lifecycle import shutdown_mcp_servers
                     await asyncio.to_thread(shutdown_mcp_servers, scope=hermes_home_key(home))
                 with _log_suppressed(logging.DEBUG, "profile log handler release failed", exc_info=True):
                     from hermes_logging import release_profile_log_handlers
@@ -621,7 +644,7 @@ def _profile_lifecycle_verb(runner, *, serve: bool):
                 if name not in known:
                     return {"error": f"profile '{name}' is not served"}
                 await runner._unserve_profile(name, known.pop(name))
-                runner._record_served_profiles(active, list(known.items()))
+                await record_served_profiles_off_loop(runner, active, list(known.items()))
                 return {"unserved": name, "served_profiles": runner.served_profile_names()}
             installed = dict(profiles_to_serve(True, include_parked=True))
             if name not in installed:
@@ -688,8 +711,8 @@ def _mcp_config_reconciler(runner=None):
     primed: set = set()
 
     def _reconcile_current(label: str) -> None:
-        from tools.mcp_oauth import suppress_interactive_oauth
-        from tools.mcp_tool_discovery import reconcile_mcp_servers_with_config
+        from tools.mcp.oauth import suppress_interactive_oauth
+        from tools.mcp.discovery import reconcile_mcp_servers_with_config
         if label not in primed:
             primed.add(label)
             return  # first tick: startup discovery already reflects this config (or is still running)

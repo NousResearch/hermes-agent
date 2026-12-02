@@ -94,8 +94,10 @@ def test_platform_plugin_seams_are_public_and_exist(tmp_path):
     """The documented platform-plugin helpers import cleanly AND raise no private-import finding."""
     import importlib
 
+    from hermes_agent.compat.paths import current_module
+
     for module, name in _PLATFORM_PLUGIN_SEAMS:
-        assert hasattr(importlib.import_module(module), name), f"{module}.{name}"
+        assert hasattr(importlib.import_module(current_module(module)), name), f"{module}.{name}"
     imports = "".join(f"from {module} import {name}\n" for module, name in _PLATFORM_PLUGIN_SEAMS)
     plugin = _plugin(tmp_path / "chatplat", {"adapter.py": imports})
 

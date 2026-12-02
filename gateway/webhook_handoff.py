@@ -8,6 +8,7 @@ from gateway.platforms.api_server_store import authority_store
 from gateway.response_filters import is_autonomous_silence_response
 from gateway.session_identity import identity_of
 from persistence import AuthorityRefusal
+from persistence.gateway.routing import WebhookHandoffRouting
 
 logger = logging.getLogger(__name__)
 legacy_webhook_reply = ContextVar("legacy_webhook_reply", default=None)
@@ -112,6 +113,9 @@ async def publish_handoff(authority, record, result, event):
     routing = store._routing_persistence
     if routing is None or persistence.scope != routing.scope:
         return False
+    handoff = persistence.routing
+    if not isinstance(handoff, WebhookHandoffRouting):
+        return False
     envelope = record.payload["native_text_v1"]
     origin = envelope["route"]
     entry = store.lookup_by_session_key(origin)
@@ -134,10 +138,10 @@ async def publish_handoff(authority, record, result, event):
     create, resolve = prepared
     claim = dict(epoch=authority.epoch, admission_id=record.admission_id, generation=record.generation,
                  session_id=record.target_session_id, routing_scope=store._routing_scope(), origin_key=origin)
-    if not persistence.routing.reserve_webhook_thread(**claim, home_id=home["chat_id"]):
+    if not handoff.reserve_webhook_thread(**claim, home_id=home["chat_id"]):
         return False
     thread_id = await create()
-    if not persistence.routing.advance_webhook_handoff(
+    if not handoff.advance_webhook_handoff(
         epoch=authority.epoch, admission_id=record.admission_id, state="created", thread_id=thread_id,
     ):
         return False

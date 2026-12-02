@@ -2051,8 +2051,17 @@ jobs:
               --commit "$RELEASE_COMMIT" \
               --name windows-universal --root apps/desktop/release --include '*.msixbundle'
           else
+            # The candidate manifest downloads metadata only, never these multi-GB bundles, so the
+            # per-arch bundles' uap13:AutoUpdate facts ride the handoff, bound to their digests.
+            # A commit claim feeds no channel, and a claimed payload older than the recorder has
+            # none to run (this checkout is the payload): both stage no verdict.
+            if [ -z "$HERMES_BUILD_COMMIT" ] && [ -f scripts/bundles/msix_autoupdate.py ]; then
+              python -m scripts.bundles.msix_autoupdate record --release-dir apps/desktop/release
+            fi
+            includes=(--include '*.msixbundle')
+            if [ -f apps/desktop/release/windows-autoupdate.json ]; then includes+=(--include windows-autoupdate.json); fi
             python -m scripts.releases.handoff stage --tag "${HERMES_ARCHIVE_TAG:-$HERMES_PAYLOAD_TAG}" --commit "$RELEASE_COMMIT" \
-              --name windows-universal --root apps/desktop/release --include '*.msixbundle'
+              --name windows-universal --root apps/desktop/release "${includes[@]}"
           fi
 
       - name: Stage the stable win32-bundle receipt

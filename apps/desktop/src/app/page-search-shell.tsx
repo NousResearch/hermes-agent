@@ -1,8 +1,36 @@
-import type { ReactNode } from 'react'
+import './page-search-shell.css'
+
+import { createContext, type ReactNode, useContext, useState } from 'react'
+import { createPortal } from 'react-dom'
 
 import { SearchField } from '@/components/ui/search-field'
 import { ResponsiveTabs } from '@/components/ui/tab-dropdown'
 import { cn } from '@/lib/utils'
+import { usePortalShell } from '@/store/shell-variant'
+
+import { PageHeader, PageHeaderSentinel, PageStickyBar, PageTabs, usePageStickyTitle } from './redesign/page-header'
+
+/**
+ * The slot a redesigned page shell puts in its slim sticky bar. A page's own search and filters
+ * (the Connections toolbar, the catalog's search and filter rows) register their content here so
+ * they stay reachable while the page scrolls, instead of being pinned outside the scroller or
+ * scrolled away with it. Null in classic, embedded and headerless surfaces: those render in flow.
+ * The node is null for the one render before the bar's slot div mounts; the controls wait for it
+ * rather than flashing in the body first.
+ */
+const PageStickyControlsContext = createContext<{ node: HTMLElement | null } | null>(null)
+
+/** Renders a page's search/filter controls in the shell's sticky bar when there is one, and in the
+ *  page body (the classic, embedded layout) when there is not. */
+export function PageStickyControls({ children }: { children: ReactNode }) {
+  const slot = useContext(PageStickyControlsContext)
+
+  if (!slot) {
+    return <>{children}</>
+  }
+
+  return slot.node ? createPortal(children, slot.node) : null
+}
 
 // Tabs are data, not nodes: the shell owns their presentation so every page
 // gets the same behavior — a centered TextTab row on wide viewports that
@@ -16,10 +44,17 @@ export interface PageShellTab {
 
 interface PageSearchShellProps extends React.ComponentProps<'section'> {
   children: ReactNode
+  /** Full-page V2 heading. Embedded surfaces omit it. */
+  pageTitle?: string
+  /** A drill-down surface draws its own header (back link and title); the shell omits its own. */
+  hideHeader?: boolean
+  /** Embedded inside a parent page tab: omit page title/description but keep search & trailing actions. */
+  headerless?: boolean
+  pageDescription?: string
   tabs?: PageShellTab[]
   activeTab?: string
   onTabChange?: (id: string) => void
-  /** Secondary filters shown full-width on their own row below (expands). */
+  /** Secondary filters: pinned with the tabs and search on a redesigned page. */
   filters?: ReactNode
   /** Header search; a shell that hides it (or whose tabs own their search) omits these. */
   onSearchChange?: (value: string) => void
@@ -56,9 +91,125 @@ function ShellTabs({
   )
 }
 
+/** The page's tab row in the shape its shell needs: the redesign's `PageTabs` (which the slim sticky
+ *  bar holds) or classic's responsive row (which the header holds). */
+function ShellTabStrip({
+  activeTab,
+  onTabChange,
+  pageTitle,
+  redesigned,
+  tabs,
+  tabsAlign
+}: {
+  activeTab?: string
+  onTabChange?: (id: string) => void
+  pageTitle?: string
+  redesigned: boolean
+  tabs?: PageShellTab[]
+  tabsAlign: 'center' | 'start'
+}) {
+  if (!tabs?.length) {
+    return null
+  }
+
+  return redesigned ? (
+    <PageTabs
+      label={pageTitle!}
+      onChange={id => onTabChange?.(id)}
+      tabs={tabs}
+      value={activeTab ?? tabs[0]?.id ?? ''}
+    />
+  ) : (
+    <ShellTabs activeTab={activeTab} align={tabsAlign} onTabChange={onTabChange} tabs={tabs} />
+  )
+}
+
+interface ShellHeaderProps {
+  hideHeader: boolean
+  headerless: boolean
+  redesigned: boolean
+  /** The redesigned single-scroller: the H1 scrolls, the slim bar holds tabs and search. */
+  singleScroll: boolean
+  pageTitle?: string
+  pageDescription?: string
+  search: React.ReactNode
+  searchHidden: boolean
+  searchTrailingAction?: React.ReactNode
+  tabStrip: React.ReactNode
+  tabsAlign: 'center' | 'start'
+}
+
+function ShellHeader({
+  hideHeader,
+  headerless,
+  redesigned,
+  singleScroll,
+  pageTitle,
+  pageDescription,
+  search,
+  searchHidden,
+  searchTrailingAction,
+  tabStrip,
+  tabsAlign
+}: ShellHeaderProps) {
+  if (hideHeader) {
+    return null
+  }
+
+  if (headerless) {
+    if (!search && !searchTrailingAction) {
+      return null
+    }
+
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
+        {search && <div className="page-header-search">{search}</div>}
+        {searchTrailingAction}
+      </div>
+    )
+  }
+
+  if (redesigned) {
+    // In the single-scroller the tabs, search and trailing controls live in the slim sticky bar;
+    // only the title, description and any other page action scroll with the content.
+    return (
+      <PageHeader
+        actions={
+          singleScroll
+            ? undefined
+            : (search || searchTrailingAction) && (
+                <>
+                  {search && <div className="page-header-search">{search}</div>}
+                  {searchTrailingAction}
+                </>
+              )
+        }
+        className="page-header"
+        description={pageDescription}
+        tabs={singleScroll ? undefined : tabStrip}
+        title={pageTitle!}
+      />
+    )
+  }
+
+  return (
+    <ClassicPageHeader
+      actions={searchTrailingAction}
+      search={search}
+      searchHidden={searchHidden}
+      tabs={tabStrip}
+      tabsAlign={tabsAlign}
+    />
+  )
+}
+
 export function PageSearchShell({
   children,
   className,
+  pageTitle,
+  hideHeader = false,
+  headerless = false,
+  pageDescription,
   tabs,
   activeTab,
   onTabChange,
@@ -72,12 +223,52 @@ export function PageSearchShell({
   searchTrailingAction,
   ...props
 }: PageSearchShellProps) {
-  const hasTabs = (tabs?.length ?? 0) > 0
+  const redesigned =
+    usePortalShell() && [Boolean(pageTitle), hideHeader, headerless].some(Boolean)
+  const search = !searchHidden && onSearchChange && (
+    <SearchField
+      containerClassName={redesigned ? 'w-full min-w-0' : 'max-w-[45vw]'}
+      hints={searchHints}
+      onChange={onSearchChange}
+      placeholder={searchPlaceholder ?? ''}
+      value={searchValue ?? ''}
+      variant={redesigned ? 'box' : 'underline'}
+    />
+  )
+
+  const tabStrip = tabs?.length ? (
+    <ShellTabStrip
+      activeTab={activeTab}
+      onTabChange={onTabChange}
+      pageTitle={pageTitle}
+      redesigned={redesigned}
+      tabs={tabs}
+      tabsAlign={tabsAlign}
+    />
+  ) : null
+
+  const singleScroll = redesigned && !headerless
+  const showStickyBar =
+    singleScroll && !hideHeader && [tabs?.length, search, searchTrailingAction, filters].some(Boolean)
+
+  // The single scroller's sentinel: once it leaves the top, the sticky bar carries the page name.
+  const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null)
+  const [sentinelNode, setSentinelNode] = useState<HTMLDivElement | null>(null)
+  const titleCollapsed = usePageStickyTitle(scrollNode, sentinelNode)
+
+  // A page's own search/filters (Connections, the catalog tabs) render into the bar only when there
+  // is one; classic, embedded and headerless surfaces keep them in the page body, unchanged.
+  const [stickySlot, setStickySlot] = useState<HTMLElement | null>(null)
 
   return (
     <section
       {...props}
-      className={cn('flex h-full min-w-0 flex-col overflow-hidden bg-(--ui-chat-surface-background)', className)}
+      className={cn(
+        'flex h-full min-w-0 flex-col overflow-hidden bg-(--ui-chat-surface-background)',
+        { 'page-redesigned': redesigned, 'page-single-scroll': singleScroll },
+        className
+      )}
+      data-page-surface={redesigned || undefined}
     >
       {/*
         Header lives in the page body, below the window chrome (the shell floats
@@ -94,33 +285,114 @@ export function PageSearchShell({
         draggable titlebar strip that is `calc()`'d around the icon clusters
         (see app-shell.tsx), so window dragging still works here.
       */}
-      <div className="shrink-0">
-        {(hasTabs || !searchHidden) && (
-          <div className={cn('grid items-center gap-3 px-3 pb-2 pt-[calc(var(--titlebar-height)+0.5rem)]', tabsAlign === 'start' ? 'grid-cols-[minmax(0,1fr)_auto_auto] px-6 pt-[calc(var(--titlebar-height)+1.5rem)]' : 'grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]')}>
-            <div className={cn('flex min-w-0 items-center justify-start', tabsAlign === 'start' ? 'col-start-2 row-start-1 justify-end' : '', searchHidden && tabsAlign === 'start' && 'hidden')}>
-              {!searchHidden && onSearchChange && (
-                <SearchField
-                  containerClassName="max-w-[45vw]"
-                  hints={searchHints}
-                  onChange={onSearchChange}
-                  placeholder={searchPlaceholder ?? ''}
-                  value={searchValue ?? ''}
-                />
-              )}
-            </div>
-            {hasTabs ? (
-              <div className={cn('flex min-w-0 items-center', tabsAlign === 'start' ? 'col-start-1 row-start-1 justify-start' : 'justify-center')} data-tour="page-tabs">
-                <ShellTabs activeTab={activeTab} align={tabsAlign} onTabChange={onTabChange} tabs={tabs!} />
-              </div>
-            ) : (
-              <span />
-            )}
-            <div className={cn('flex min-w-0 items-center justify-end', tabsAlign === 'start' && 'col-start-3 row-start-1')}>{searchTrailingAction}</div>
+      {singleScroll ? (
+        <div className="page-scroll" data-slot="page-scroll" ref={setScrollNode}>
+          <ShellHeader
+            headerless={headerless}
+            hideHeader={hideHeader}
+            pageDescription={pageDescription}
+            pageTitle={pageTitle}
+            redesigned={redesigned}
+            search={search}
+            searchHidden={searchHidden}
+            searchTrailingAction={searchTrailingAction}
+            singleScroll
+            tabsAlign={tabsAlign}
+            tabStrip={tabStrip}
+          />
+          {showStickyBar ? (
+            <>
+              <PageHeaderSentinel ref={setSentinelNode} />
+              <PageStickyBar showTitle={titleCollapsed} tabs={tabStrip} title={pageTitle}>
+                <div className="page-sticky-slot" ref={setStickySlot} />
+                {search && <div className="page-header-search">{search}</div>}
+                {searchTrailingAction}
+                {filters ? <div className="page-sticky-filters">{filters}</div> : null}
+              </PageStickyBar>
+            </>
+          ) : null}
+          <PageStickyControlsContext.Provider value={showStickyBar ? { node: stickySlot } : null}>
+            <div className="page-search-body">{children}</div>
+          </PageStickyControlsContext.Provider>
+        </div>
+      ) : (
+        <>
+          <div className="shrink-0">
+            <ShellHeader
+              headerless={headerless}
+              hideHeader={hideHeader}
+              pageDescription={pageDescription}
+              pageTitle={pageTitle}
+              redesigned={redesigned}
+              search={search}
+              searchHidden={searchHidden}
+              searchTrailingAction={searchTrailingAction}
+              singleScroll={false}
+              tabsAlign={tabsAlign}
+              tabStrip={tabStrip}
+            />
+            {filters ? <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 pb-2">{filters}</div> : null}
           </div>
-        )}
-        {filters ? <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 pb-2">{filters}</div> : null}
-      </div>
-      <div className="min-h-0 flex-1 overflow-hidden bg-(--ui-chat-surface-background)">{children}</div>
+          <div className="page-search-body min-h-0 flex-1 overflow-hidden bg-(--ui-chat-surface-background)">
+            {children}
+          </div>
+        </>
+      )}
     </section>
+  )
+}
+
+function ClassicPageHeader({
+  tabsAlign,
+  searchHidden,
+  tabs,
+  search,
+  actions
+}: {
+  tabsAlign: 'center' | 'start'
+  searchHidden: boolean
+  tabs: ReactNode
+  search: ReactNode
+  actions: ReactNode
+}) {
+  if (!tabs && searchHidden) {
+    return null
+  }
+
+  return (
+    <div
+      className={cn(
+        'grid items-center gap-3 px-3 pb-2 pt-[calc(var(--titlebar-height)+0.5rem)]',
+        tabsAlign === 'start'
+          ? 'grid-cols-[minmax(0,1fr)_auto_auto] px-6 pt-[calc(var(--titlebar-height)+1.5rem)]'
+          : 'grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]'
+      )}
+    >
+      <div
+        className={cn(
+          'flex min-w-0 items-center justify-start',
+          tabsAlign === 'start' ? 'col-start-2 row-start-1 justify-end' : '',
+          searchHidden && tabsAlign === 'start' && 'hidden'
+        )}
+      >
+        {search}
+      </div>
+      {tabs ? (
+        <div
+          className={cn(
+            'flex min-w-0 items-center',
+            tabsAlign === 'start' ? 'col-start-1 row-start-1 justify-start' : 'justify-center'
+          )}
+          data-tour="page-tabs"
+        >
+          {tabs}
+        </div>
+      ) : (
+        <span />
+      )}
+      <div className={cn('flex min-w-0 items-center justify-end', tabsAlign === 'start' && 'col-start-3 row-start-1')}>
+        {actions}
+      </div>
+    </div>
   )
 }

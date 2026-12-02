@@ -236,7 +236,7 @@ def _is_cache_exempt_host(url: str) -> bool:
 def _is_local_dev_url(url: str) -> bool:
     """True for loopback/private/LAN URLs — never cached: they are the user's own fast-changing dev servers.
     Hostname heuristics only, no DNS: this is a freshness decision, not a security boundary (SSRF enforcement
-    lives in tools/url_safety.py, which blocks these by default anyway)."""
+    lives in utils/url_safety.py, which blocks these by default anyway)."""
     try:
         host = (urlparse(url).hostname or "").strip("[]").lower()
         # Unparseable → don't cache; single-label (no "." / ":") == LAN name, not public DNS.
@@ -320,7 +320,7 @@ def extract_cache_put(
         file_path = _entry_file_path(url, format, provider)
         if len(content) > MAX_STORED_TEXT_CHARS or file_path is None:
             return False
-        from tools.spill_safety import write_text_exclusive
+        from utils.spill_safety import write_text_exclusive
         write_text_exclusive(file_path, content, private=False, overwrite=True)
         with _index_lock:
             index = _load_index()

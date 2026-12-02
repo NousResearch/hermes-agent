@@ -477,8 +477,14 @@ async def test_webhook_discord_handoff(mode, model, monkeypatch, caplog):
             if mode in {"default", "failed"}:
                 assert authority.persistence.sessions.get(receipt.target_session_id).end_reason == "webhook_complete"
             if mode == "success":
-                runner.session_store._persist_routing_data(*stale_snapshot)
-                runner.session_store._save_entries()
+                store = runner.session_store
+                origin_key = receipt.payload["native_text_v1"]["route"]
+                assert origin_key in stale_snapshot[0]
+                store._persist_routing_data(*stale_snapshot)
+                routes = authority.persistence.routing.load_routing_entries(routing_scope=store._routing_scope())
+                assert origin_key not in routes
+                assert origin_key not in json.loads((store.sessions_dir / "sessions.json").read_text())
+                store._save_entries()
             if mode in {"success", "ambiguous", "wrong_guild", "cancelled_create", "publish_unknown"}:
                 authority = await check_restart(mode, runner, authority, receipt)
             if mode in {"silent_marker", "silent_blank"}:

@@ -328,6 +328,9 @@
   /* Room for the focus outline inside the scroll box. */
   padding: 0.1875rem;
   margin: -0.1875rem;
+}
+
+:root[data-shell='portal'] .portal-rail-group:not(.portal-rail-plugins) {
   scrollbar-width: none;
 }
 
@@ -335,6 +338,57 @@
   gap: var(--portal-rail-gap);
 }
 
+/* Quiet horizontal hairline separating built-in destinations from plugin pages. */
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-divider {
+  inline-size: 1.5rem;
+  block-size: 1px;
+  flex-shrink: 0;
+  background-color: var(--portal-stroke-divider);
+}
+
+/* Plugin destinations scroll independently under the divider with a subtle design-system thumb and
+   edge fade so built-in destinations stay pinned and overflowing plugins remain discoverable.
+   Balanced gutters keep plugin buttons centred on the exact same vertical axis as core buttons. */
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins {
+  --scroll-fade-pad: 0.1875rem;
+  --scroll-fade-size: 1rem;
+  inline-size: 100%;
+  min-block-size: 0;
+  flex: 1 1 0;
+  margin-inline: 0;
+  padding-inline: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable both-edges;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  :root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins {
+    scrollbar-color: var(--portal-stroke-control) transparent;
+    scrollbar-width: thin;
+  }
+}
+
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins::-webkit-scrollbar {
+  width: var(--portal-scrollbar-size);
+}
+
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: var(--portal-radius-round);
+  background: var(--portal-stroke-control);
+  background-clip: content-box;
+}
+
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins:hover::-webkit-scrollbar-thumb {
+  background: var(--portal-stroke-strong);
+  background-clip: content-box;
+}
+
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins::-webkit-scrollbar-thumb:hover {
+  background: var(--ui-text-secondary);
+  background-clip: content-box;
+}
 /* Short (breakpoints.ts SHORT_QUERY: a landscape phone, a raised keyboard): the rail's rhythm
    tightens and the whole rail scrolls as one column, destinations and footer alike, so every
    destination stays reachable however little height the window has. */
@@ -353,7 +407,8 @@
     padding-block: var(--portal-rail-top) var(--portal-space-compact);
   }
 
-  :root[data-shell='portal'] .portal-rail-group {
+  :root[data-shell='portal'] .portal-rail-group,
+  :root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins {
     flex: none;
     gap: var(--portal-space-tight);
     overflow: visible;

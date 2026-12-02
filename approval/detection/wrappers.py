@@ -61,6 +61,8 @@ _WRAPPER_NUM_OPERAND = {
 # Lookup / query modes name a program without running it (`command -v reboot`, `ionice -p 1`).
 _WRAPPER_QUERY_OPTIONS = {
     "command": {"-v", "-V"}, "ionice": {"-p", "--pid", "--pgid", "--uid"},
+    # `screen -r name` / `-x name` reattach to a session called name; they start no program.
+    "screen": {"-r", "-x"},
     # `sudo -k cmd` / `--reset-timestamp cmd` still run cmd; only these modes take no command.
     "sudo": {"-l", "--list", "-v", "--validate", "-K", "--remove-timestamp"},
 }

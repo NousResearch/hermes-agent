@@ -2670,6 +2670,14 @@ export interface ProjectsArchiveParams {
   profile?: string | null
   id: string
   restore?: boolean
+  include_sessions?: boolean
+}
+/** ``sessions``: chats archived (or restored) with the group; ``skipped_running``: chats left unarchived because a turn or question was in flight. */
+export interface ProjectsArchiveResult {
+  projects: ProjectInfo[]
+  active_id?: string | null
+  sessions?: number
+  skipped_running?: number
 }
 /** No ``id`` (or null) clears the active project. */
 export interface ProjectsSetActiveParams {
@@ -6791,8 +6799,8 @@ export interface RpcMethods {
   'project.facts': { params: ProjectFactsParams; result: ProjectFactsResult }
   /** Attach a folder to a project (optionally as its primary path). */
   'projects.add_folder': { params: ProjectsAddFolderParams; result: ProjectResult }
-  /** Archive (or with ``restore`` un-archive) a project; answers the full listing. */
-  'projects.archive': { params: ProjectsArchiveParams; result: ProjectsPayload }
+  /** Archive (or with ``restore`` un-archive) a project; with ``include_sessions`` also the chats it owns (restore returns exactly the chats the archive took). Answers the full listing. */
+  'projects.archive': { params: ProjectsArchiveParams; result: ProjectsArchiveResult }
   /** Create a project from a name + folders; duplicate primary paths are refused (5063). */
   'projects.create': { params: ProjectsCreateParams; result: OptionalProjectResult }
   /** Delete a project and its folders; answers the full listing. */

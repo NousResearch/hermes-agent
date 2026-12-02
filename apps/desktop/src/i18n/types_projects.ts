@@ -43,6 +43,15 @@ export interface SidebarProjectsTranslations {
   createFailed: string
   staleBackend: string
   deleteConfirm: string
+  menuArchiveGroup: string
+  menuRestoreGroup: string
+  archiveGroupConfirm: string
+  archivedGroups: string
+  archiveGroupTitle: (name: string) => string
+  archiveGroupBody: (count: number) => string
+  archiveGroupSkipped: (count: number) => string
+  archiveGroupFailed: string
+  restoreGroupFailed: string
   startWork: string
   newWorktreeTitle: string
   newWorktreeDesc: string

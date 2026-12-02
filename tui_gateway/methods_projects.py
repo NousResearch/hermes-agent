@@ -104,8 +104,23 @@ def _(rid, params, pdb, conn) -> dict:
 @_projects_method("projects.archive")
 def _(rid, params, pdb, conn) -> dict:
     proj = _require_project(pdb, conn, params)
-    (pdb.restore_project if params.get("restore") else pdb.archive_project)(conn, proj.id)
-    return _ok(rid, _projects_payload(conn))
+    restore = bool(params.get("restore"))
+    if not params.get("include_sessions"):
+        (pdb.restore_project if restore else pdb.archive_project)(conn, proj.id)
+        return _ok(rid, _projects_payload(conn))
+    from tui_gateway import project_archive
+    from session_retention import emit_session_deleted
+    with _profile_db(params, writer=True) as db, _persistence_for(db) as persistence:
+        if persistence is None:
+            return _db_unavailable_error(rid, code=_E_PROJECTS)
+        if restore:
+            count, skipped = project_archive.restore_group(pdb, conn, persistence, proj.id), 0
+        else:
+            count, skipped = project_archive.archive_group(
+                pdb, conn, persistence, proj.id, _project_tree_sessions(persistence, None), git_probe.resolve,
+                _busy_session_keys(),
+                lambda ids, key: emit_session_deleted(persistence.scope.profile_dir, ids, reason="archive", primary=key))
+    return _ok(rid, {**_projects_payload(conn), "sessions": count, "skipped_running": skipped})
 
 
 @_projects_method("projects.delete")
@@ -349,19 +364,30 @@ def _project_tree_row(entry) -> dict:
         "is_active": False, "cwd": s.cwd, "git_branch": s.git_branch, "git_repo_root": s.git_repo_root}
 
 
-def _project_tree_inputs(
-    persistence, session_limit: int, *, include_discovered: bool
-) -> tuple[list[dict], list[dict], list[dict], str | None]:
-    """Gather (sessions, projects, discovered_repos, active_id) for build_tree.
-    ``include_discovered`` is the zero-session-repo overview tier; drill-in skips it (and
-    the distinct-cwd scan + git probes) on that per-turn path."""
+def _busy_session_keys() -> set[str]:
+    """Stored keys of live sessions mid-turn or waiting on the user — never archived under them."""
+    return {s["session_key"] for sid, s in list(_sessions.items())
+            if s.get("session_key") and (s.get("running") or _open_requests(sid))}
+
+
+def _project_tree_sessions(persistence, session_limit: int | None) -> list[dict]:
+    """The sidebar's session rows (``limit=None``: all of them), archived ones excluded."""
     # compact_rows: selecting the system-prompt blob only to drop it costs tens of MB of reads.
     from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
     rows = persistence.sessions.list_sessions(
         SessionQuery(order=SessionOrder.LAST_ACTIVE, min_message_count=1, include_children=False,
                      exclude_sources=tuple(_PROJECT_TREE_EXCLUDED_SOURCES), include_archived=False),
         SessionWindow(limit=session_limit, offset=0), compact_rows=True)
-    sessions = [_project_tree_row(r) for r in rows]
+    return [_project_tree_row(r) for r in rows]
+
+
+def _project_tree_inputs(
+    persistence, session_limit: int, *, include_discovered: bool
+) -> tuple[list[dict], list[dict], list[dict], str | None]:
+    """Gather (sessions, projects, discovered_repos, active_id) for build_tree.
+    ``include_discovered`` is the zero-session-repo overview tier; drill-in skips it (and
+    the distinct-cwd scan + git probes) on that per-turn path."""
+    sessions = _project_tree_sessions(persistence, session_limit)
     # Parallel-warm the git cache so build_tree's resolver doesn't cold-probe each cwd in turn.
     git_probe.warm_roots(s["cwd"] for s in sessions if s.get("cwd"))
     from hermes_cli import projects_db as pdb

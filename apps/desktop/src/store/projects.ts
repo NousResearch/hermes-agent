@@ -26,7 +26,7 @@ import {
   isActivePrimary
 } from '@/store/gateway'
 import { setGatewayProjectAppearance } from '@/store/gateway-project-looks'
-import { $sidebarShowAllSessions, setSidebarAgentsGrouped } from '@/store/layout'
+import { $sidebarShowAllSessions, $sidebarShowArchived, setSidebarAgentsGrouped } from '@/store/layout'
 import { notify } from '@/store/notifications'
 import {
   $activeGatewayProfile,
@@ -58,6 +58,7 @@ import {
 import type { ProjectInfo, ProjectsPayload } from '@/types/hermes'
 
 import { recordFeatureUse } from './desktop-metrics'
+import { loadArchivedSessions } from './sidebar-archive'
 
 // First-class, per-profile Projects (named, multi-folder workspaces). State is
 // served by the live gateway's `projects.*` JSON-RPC methods, which wrap the
@@ -1399,6 +1400,90 @@ export async function deleteProject(id: string): Promise<void> {
     )
   })
   void refreshProjectTree()
+}
+
+const reloadArchivedIfShown = (): void => {
+  if ($sidebarShowArchived.get()) {
+    void loadArchivedSessions()
+  }
+}
+
+interface ProjectGroupArchiveResult extends ProjectsPayload {
+  sessions: number
+  skipped_running: number
+}
+
+// "Archive group": the project and every chat it owns leave the sidebar in one
+// backend call (archiving only the project would let its chats resurface under
+// an auto project of the parent repo). Same optimistic shape as deleteProject;
+// a failure restores the project, its chats and the open view, and says so.
+export async function archiveProjectGroup(id: string): Promise<void> {
+  const context = await activeProjectsContext(writableProjectProfile())
+  const snap = snapshotProjects()
+  const sessionsBefore = $sessions.get()
+  const owned = new Set(snap.tree.find(node => node.id === id)?.sessionIds ?? [])
+  const kickToIntro = openSessionBelongsToProject(id, snap.projects)
+
+  $projects.set(snap.projects.map(project => (project.id === id ? { ...project, archived: true } : project)))
+  $projectTree.set(snap.tree.filter(node => node.id !== id))
+  $sessions.set(sessionsBefore.filter(session => !owned.has(session.id)))
+
+  if (snap.active === id) {
+    $activeProjectId.set(null)
+  }
+
+  if (kickToIntro) {
+    requestFreshSession()
+  }
+
+  try {
+    await persistOrRollback(snap, async () => {
+      const result = await gatewayRequestOn<ProjectGroupArchiveResult>(
+        context.gateway,
+        'projects.archive',
+        projectParams({ id, include_sessions: true }, context.profile)
+      )
+
+      applyPayload(result)
+
+      if (result.skipped_running > 0) {
+        notify({ kind: 'warning', message: translateNow('sidebar.projects.archiveGroupSkipped', result.skipped_running) })
+      }
+    })
+  } catch (err) {
+    $sessions.set(sessionsBefore)
+    notify({ kind: 'error', message: translateNow('sidebar.projects.archiveGroupFailed') })
+    throw err
+  }
+
+  void refreshProjectTree()
+  reloadArchivedIfShown()
+}
+
+// "Restore group": the project and exactly the chats its archive took.
+export async function restoreProjectGroup(id: string): Promise<void> {
+  const context = await activeProjectsContext(writableProjectProfile())
+  const snap = snapshotProjects()
+
+  $projects.set(snap.projects.map(project => (project.id === id ? { ...project, archived: false } : project)))
+
+  try {
+    await persistOrRollback(snap, async () => {
+      applyPayload(
+        await gatewayRequestOn<ProjectGroupArchiveResult>(
+          context.gateway,
+          'projects.archive',
+          projectParams({ id, include_sessions: true, restore: true }, context.profile)
+        )
+      )
+    })
+  } catch (err) {
+    notify({ kind: 'error', message: translateNow('sidebar.projects.restoreGroupFailed') })
+    throw err
+  }
+
+  reconcileProjects()
+  reloadArchivedIfShown()
 }
 
 export async function setActiveProject(id: null | string): Promise<void> {

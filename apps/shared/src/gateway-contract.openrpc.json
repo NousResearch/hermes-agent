@@ -2780,7 +2780,7 @@
     },
     {
       "name": "projects.archive",
-      "summary": "Archive (or with ``restore`` un-archive) a project; answers the full listing.",
+      "summary": "Archive (or with ``restore`` un-archive) a project; with ``include_sessions`` also the chats it owns (restore returns exactly the chats the archive took). Answers the full listing.",
       "params": [
         {
           "name": "params",
@@ -2792,7 +2792,7 @@
       "result": {
         "name": "result",
         "schema": {
-          "$ref": "#/components/schemas/ProjectsPayload"
+          "$ref": "#/components/schemas/ProjectsArchiveResult"
         }
       }
     },
@@ -33864,12 +33864,57 @@
             "default": false,
             "title": "Restore",
             "type": "boolean"
+          },
+          "include_sessions": {
+            "default": false,
+            "title": "Include Sessions",
+            "type": "boolean"
           }
         },
         "required": [
           "id"
         ],
         "title": "ProjectsArchiveParams",
+        "type": "object"
+      },
+      "ProjectsArchiveResult": {
+        "additionalProperties": false,
+        "description": "``sessions``: chats archived (or restored) with the group; ``skipped_running``: chats left\nunarchived because a turn or question was in flight.",
+        "properties": {
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectInfo"
+            },
+            "title": "Projects",
+            "type": "array"
+          },
+          "active_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Active Id"
+          },
+          "sessions": {
+            "default": 0,
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "skipped_running": {
+            "default": 0,
+            "title": "Skipped Running",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "projects"
+        ],
+        "title": "ProjectsArchiveResult",
         "type": "object"
       },
       "ProjectsCreateParams": {

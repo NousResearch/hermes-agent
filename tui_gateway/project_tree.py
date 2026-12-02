@@ -345,6 +345,16 @@ def _project_for_session(
     return max((index.match(t) for t in candidates), key=lambda hit: hit[1])[0]
 
 
+def sessions_owned_by(
+        project_id: str, projects: list[dict], sessions: list[dict],
+        resolve: Optional[Resolve] = None) -> list[dict]:
+    """The rows ``build_tree`` files under explicit project ``project_id`` (same folder
+    index, longest-prefix rule); archived projects own nothing."""
+    index = _FolderIndex([p for p in projects if not p.get("archived")])
+    return [s for s in sessions if (owner := _project_for_session(s, index, resolve))
+            and owner["id"] == project_id]
+
+
 def _project_node(
     pid: str, label: str, path: Optional[str], repos: list[dict], session_count: int,
     last_active: float, preview_sessions: list[dict], sessions: Optional[list[dict]] = None,

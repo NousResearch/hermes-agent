@@ -4,6 +4,7 @@ import json
 import pytest
 
 from tools.cronjob_tools import (
+    CRONJOB_SCHEMA,
     _scan_cron_prompt,
     check_cronjob_requirements,
     cronjob,
@@ -298,6 +299,49 @@ class TestUnifiedCronjobTool:
         resumed = json.loads(cronjob(action="resume", job_id=job_id))
         assert resumed["success"] is True
         assert resumed["job"]["state"] == "scheduled"
+
+    def _job_id(self) -> str:
+        created = json.loads(cronjob(action="create", prompt="Check", schedule="every 1h"))
+        return created["job_id"]
+
+    def test_pause_stamps_default_reason_when_none_given(self):
+        from cron.jobs import get_job
+
+        job_id = self._job_id()
+        out = json.loads(cronjob(action="pause", job_id=job_id))
+        assert out["success"] is True
+        assert out["job"]["state"] == "paused"
+        assert get_job(job_id)["paused_reason"] == "manual pause with no reason recorded"
+
+    def test_pause_accepts_reason_key(self):
+        from cron.jobs import get_job
+
+        job_id = self._job_id()
+        cronjob(action="pause", job_id=job_id, reason="disk maintenance")
+        assert get_job(job_id)["paused_reason"] == "disk maintenance"
+
+    def test_pause_accepts_documented_paused_reason_key(self):
+        """A schema-following model sends the documented ``paused_reason``; the handler must
+        not silently drop it to null (upstream #141009)."""
+        from cron.jobs import get_job
+
+        job_id = self._job_id()
+        cronjob(action="pause", job_id=job_id, paused_reason="maintenance window")
+        assert get_job(job_id)["paused_reason"] == "maintenance window"
+
+    def test_pause_reason_key_wins_when_both_given(self):
+        from cron.jobs import get_job
+
+        job_id = self._job_id()
+        cronjob(action="pause", job_id=job_id, reason="primary", paused_reason="secondary")
+        assert get_job(job_id)["paused_reason"] == "primary"
+
+    def test_schema_documents_reason_for_pause_and_cancel(self):
+        props = CRONJOB_SCHEMA["parameters"]["properties"]
+        assert "reason" in props
+        reason_desc = props["reason"]["description"].lower()
+        assert "pause" in reason_desc and "cancel" in reason_desc
+        assert "pause" in props["paused_reason"]["description"].lower()
 
 
     @staticmethod

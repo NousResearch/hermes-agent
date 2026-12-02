@@ -321,7 +321,7 @@ hermes cron tick
 
 What they do:
 
-- `pause` — keep the job but stop scheduling it
+- `pause` — keep the job but stop scheduling it. The pause always records a reason: a supplied one persists verbatim, a reasonless one stores "manual pause with no reason recorded" (mirroring the `--paused` create stamp). A recurring `no_agent` job left paused past the threshold — default 48h, `HERMES_CRON_PAUSED_OVERDUE_HOURS`, `0` disables — earns exactly one overdue alert on its own delivery target: paused is not green, and a parked script lane cannot self-report
 - `resume` — re-enable the job. A recurring job whose slot came due while it was paused keeps that slot due, so the next tick fires one catch-up run (or logs the skip when `cron.catch_up_missed: false`) instead of silently jumping to the next occurrence; otherwise the next future run is computed
 - `run` — trigger the job on the next scheduler tick. A manual run is an extra fire: the scheduled run still happens and the `repeat` count is not spent, so test-firing an `in 30m` reminder keeps the real one (a run once the slot is already due is that scheduled run)
 - `cancel` — stop the job's **current** run (see [Stopping a run in flight](#stopping-a-run-in-flight))

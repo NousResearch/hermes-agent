@@ -4,11 +4,17 @@ import concurrent.futures
 import contextlib
 import logging
 import time
+from typing import Optional
 
 from cron import store_health
 from cron.constants import is_recurring
 
 logger = logging.getLogger("cron.scheduler")
+
+# Paused-overdue alert pass: default 48h == 2880 laps of the 60s ticker
+# (TICKER_INTERVAL_SECONDS); HERMES_CRON_PAUSED_OVERDUE_HOURS overrides, <= 0 disables.
+_PAUSED_OVERDUE_DEFAULT_HOURS = 48.0
+_PAUSED_OVERDUE_ENV = "HERMES_CRON_PAUSED_OVERDUE_HOURS"
 
 # Log the yield at most once per episode (reset when the skew changes) to avoid per-interval spam.
 _YIELD_LOG_INTERVAL_SECONDS = 3600.0
@@ -80,6 +86,81 @@ def _advance_or_drop_recurring(_sched, due_jobs: list) -> list:
         return [j for j in due_jobs if not is_recurring(j)]
 
 
+def _paused_overdue_threshold_hours() -> Optional[float]:
+    """Threshold in hours for the paused-overdue pass; None disables it.
+
+    Reads the profile-scoped ``HERMES_CRON_*`` knob (same convention as
+    ``HERMES_CRON_TIMEOUT``); unset falls back to 48h, a non-numeric value warns and falls
+    back, ``<= 0`` disables the pass.
+    """
+    from cron.env_settings import cron_env_setting
+
+    raw = (cron_env_setting(_PAUSED_OVERDUE_ENV, "") or "").strip()
+    if not raw:
+        return _PAUSED_OVERDUE_DEFAULT_HOURS
+    try:
+        hours = float(raw)
+    except ValueError:
+        logger.warning("%s=%r is not a number; falling back to the %gh default",
+                       _PAUSED_OVERDUE_ENV, raw, _PAUSED_OVERDUE_DEFAULT_HOURS)
+        return _PAUSED_OVERDUE_DEFAULT_HOURS
+    return None if hours <= 0 else hours
+
+
+def _alert_overdue_paused_jobs() -> None:
+    """One overdue alert per pause episode for parked no-agent recurring jobs.
+
+    A paused job never enters the due scan (``is_job_runnable`` gates it), so a no-agent
+    lane — whose healthy outcome is silence — cannot self-report and a parked one looks
+    identical to an idle one (83573a5a2d0b0ebb: a watch lane sat paused 3 days while its
+    inbound backlog accumulated unseen). Dedupe rides the job record:
+    ``paused_overdue_alerted_at`` is stamped BEFORE sending (at-most-once) and is superseded
+    by any newer ``paused_at``, so each episode re-arms with no clear-on-resume door.
+    """
+    from cron import jobs as _jobs
+    from cron.scheduler_delivery import _deliver_result
+
+    threshold_hours = _paused_overdue_threshold_hours()
+    if threshold_hours is None:
+        return
+    now = _jobs._hermes_now()
+    threshold_seconds = threshold_hours * 3600.0
+    for job in _jobs.load_jobs():
+        if not job.get("no_agent") or not is_recurring(job) or not _jobs._has_pause_marker(job):
+            continue
+        paused_at = _jobs._parse_aware(job.get("paused_at"))
+        if paused_at is None:
+            continue  # state-only marker: nothing to age yet
+        paused_seconds = _jobs._elapsed_seconds(now, paused_at)
+        if paused_seconds < threshold_seconds:
+            continue
+        paused_hours = paused_seconds / 3600.0
+        marker = _jobs._parse_aware(job.get("paused_overdue_alerted_at"))
+        if marker is not None and not _jobs._instant_before(marker, paused_at):
+            continue  # this episode already alerted (aware instants, never lexical ISO)
+        name = job.get("name") or job["id"]
+        reason = (job.get("paused_reason") or "").strip() or "manual pause with no reason recorded"
+        text = (
+            f"Cron job '{name}' ({job['id']}) has been paused for {paused_hours:.1f}h "
+            f"(paused_at {job.get('paused_at')}; threshold {threshold_hours:.0f}h). "
+            f"Paused is not green: this no-agent lane is not running. Reason on file: {reason}"
+        )
+        try:
+            _jobs.update_job(job["id"], {"paused_overdue_alerted_at": now.isoformat()})
+        except Exception as exc:
+            logger.warning("Job '%s': cannot stamp paused-overdue marker: %s", name, exc)
+            continue
+        logger.warning("Paused-overdue: job '%s' parked %.1fh (paused_at %s; reason: %s)",
+                       name, paused_hours, job.get("paused_at"), reason)
+        try:
+            error = _deliver_result(job, text)
+        except Exception as exc:
+            logger.warning("Job '%s': paused-overdue alert delivery raised: %s", name, exc)
+            continue
+        if error:
+            logger.warning("Job '%s': paused-overdue alert delivery failed: %s", name, error)
+
+
 def _pre_dispatch_housekeeping(_sched, headless: bool) -> None:
     """Admission reconcile, legacy upgrade drain and dead-owner reap, run under the tick lock
     before due jobs are read."""
@@ -94,6 +175,11 @@ def _pre_dispatch_housekeeping(_sched, headless: bool) -> None:
         drain_legacy_pending()
     except Exception as _legacy_exc:
         _sched.logger.warning("Legacy Bot Chat pending drain failed: %s", _legacy_exc, exc_info=True)
+    # Paused jobs never reach the due scan, so their overdue check must ride the tick itself.
+    try:
+        _alert_overdue_paused_jobs()
+    except Exception as _paused_exc:
+        _sched.logger.warning("Paused-overdue alert pass failed: %s", _paused_exc, exc_info=True)
     _sched._maybe_reap_dead_owners()
 
 

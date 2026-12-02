@@ -1044,7 +1044,11 @@ def _action_cancel(job: dict[str, Any], a: dict[str, Any]) -> str:
 _JOB_ACTIONS = {
     "remove": _action_remove, "update": _action_update,
     "run": _action_run, "run_now": _action_run, "trigger": _action_run,
-    "pause": lambda job, a: _job_state_result(pause_job(job["id"], reason=a["reason"])),
+    # Accept either key: the handler arg 'reason' AND the schema-documented 'paused_reason' —
+    # a schema-following model must not have its reason silently dropped (#141009). An empty
+    # pause_job reason is stamped with the audit default at the chokepoint.
+    "pause": lambda job, a: _job_state_result(
+        pause_job(job["id"], reason=a["reason"] or a.get("paused_reason"))),
     "resume": lambda job, a: _job_state_result(resume_job(job["id"])),
     "cancel": _action_cancel,
 }
@@ -1151,7 +1155,8 @@ Jobs run in a fresh session with no current-chat context, so prompts must be sel
         "type": "object",
         "properties": {
             "paused": {"type": "boolean", "description": "Create only: persist disabled atomically. Resume to schedule; explicit run remains available. Default false."},
-            "paused_reason": {"type": "string", "description": "Create only: auditable reason; requires paused=true."},
+            "paused_reason": {"type": "string", "description": "Create/pause: auditable reason. On create requires paused=true; on pause either this or 'reason' is persisted as the pause reason."},
+            "reason": {"type": "string", "description": "For pause/cancel: auditable reason. On pause, either this or 'paused_reason' is persisted; on cancel it labels the stopped run."},
             "action": {
                 "type": "string",
                 "description": "One of: create, list, update, pause, resume, remove, run, cancel. When action=create, the 'schedule' and 'prompt' fields are REQUIRED."

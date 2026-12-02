@@ -533,6 +533,29 @@ class TestUpdateJob:
 
 
 class TestPauseResumeJob:
+    def test_pause_without_reason_stamps_audit_default(self, tmp_cron_dir):
+        """A reasonless manual pause must still SUCCEED and persist a non-empty
+        paused_reason. A null reason made a parked lane indistinguishable from an
+        unexplained halt — the backlog witness sat 3 days with paused_reason null
+        while inbound findings accumulated unseen (feedback 83573a5a2d0b0ebb)."""
+        job = create_job(prompt="Park me", schedule="every 1h")
+        paused = pause_job(job["id"])
+        assert paused is not None
+        assert paused["enabled"] is False
+        assert paused["state"] == "paused"
+        assert paused["paused_reason"] == "manual pause with no reason recorded"
+        assert get_job(job["id"])["paused_reason"] == "manual pause with no reason recorded"
+
+    def test_pause_with_blank_reason_stamps_audit_default(self, tmp_cron_dir):
+        job = create_job(prompt="Park me", schedule="every 1h")
+        paused = pause_job(job["id"], reason="   ")
+        assert paused["paused_reason"] == "manual pause with no reason recorded"
+
+    def test_pause_with_reason_persists_verbatim(self, tmp_cron_dir):
+        job = create_job(prompt="Park me", schedule="every 1h")
+        paused = pause_job(job["id"], reason="ops freeze")
+        assert paused["paused_reason"] == "ops freeze"
+
     def test_pause_sets_state(self, tmp_cron_dir):
         job = create_job(prompt="Pause me", schedule="every 1h")
         paused = pause_job(job["id"], reason="user paused")

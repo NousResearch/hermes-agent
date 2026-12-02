@@ -1,0 +1,178 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type * as SessionsApi from '@/api/sessions'
+import type * as GatewayStore from '@/store/gateway'
+
+const getSessionMutationSnapshot = vi.fn()
+const setSessionProjectMembershipRemote = vi.fn()
+const requestGatewayForAgent = vi.fn().mockResolvedValue({ projects: [] })
+
+vi.mock('@/api/sessions', async importOriginal => ({
+  ...(await importOriginal<typeof SessionsApi>()),
+  getSessionMutationSnapshot: (...args: unknown[]) => getSessionMutationSnapshot(...args),
+  setSessionProjectMembershipRemote: (...args: unknown[]) => setSessionProjectMembershipRemote(...args)
+}))
+vi.mock('@/store/gateway', async importOriginal => ({
+  ...(await importOriginal<typeof GatewayStore>()),
+  activeGatewayConnectionId: () => null,
+  requestGatewayForAgent: (...args: unknown[]) => requestGatewayForAgent(...args)
+}))
+
+import {
+  $portalAgentProjects,
+  $portalProjectBackendSupport,
+  $portalProjectImportDismissed,
+  agentPortalProjectsFor,
+  DETACHED_PORTAL_PROJECT,
+  dismissPortalProjectImport,
+  legacyPortalProjectImportCandidates,
+  mergeBackendPortalProjects,
+  moveSessionToPortalProject,
+  recordPortalBackendProjectSupport
+} from '@/store/portal-projects'
+import { importLegacyPortalProjectMemberships } from '@/store/portal-projects-import'
+import { $sessions } from '@/store/session'
+
+const owner = { connectionId: null, profile: 'hermes-contributor' }
+
+beforeEach(() => {
+  window.localStorage.clear()
+  $portalAgentProjects.set({})
+  $portalProjectBackendSupport.set({})
+  $portalProjectImportDismissed.set({})
+  $sessions.set([])
+  getSessionMutationSnapshot.mockReset()
+  setSessionProjectMembershipRemote.mockReset()
+  requestGatewayForAgent.mockClear()
+})
+
+describe('legacy localStorage project membership import', () => {
+  it('fences every candidate on its exact mutation-snapshot revision, skips non-null/404, and preserves conflicts/transient errors', async () => {
+    recordPortalBackendProjectSupport(owner, true)
+    mergeBackendPortalProjects(owner, [
+      { id: 'p_bundles', name: 'Bundles' },
+      { id: 'p_webapp', name: 'Webapp UI/UX' }
+    ])
+
+    // Seed 6 legacy localStorage filings (including sessions NOT in $sessions page 1):
+    // - s-import: backend NULL -> should import with exact snapshot revision & generation
+    // - s-detach: local "" and backend NULL -> should import { state: 'detached' }
+    // - s-already: backend already assigned 'p_webapp' -> skip & clear local entry
+    // - s-deleted: backend exists: false -> skip & clear local entry
+    // - s-conflict: backend NULL at snapshot time, but PATCH gets 409 revision_conflict -> NEVER refetch fence; keep local entry
+    // - s-transient: PATCH fails with 503 -> keep local entry for later retry
+    moveSessionToPortalProject(owner, 's-import', 'p_bundles')
+    moveSessionToPortalProject(owner, 's-detach', null, { detach: true })
+    moveSessionToPortalProject(owner, 's-already', 'p_bundles')
+    moveSessionToPortalProject(owner, 's-deleted', 'p_bundles')
+    moveSessionToPortalProject(owner, 's-conflict', 'p_bundles')
+    moveSessionToPortalProject(owner, 's-transient', 'p_webapp')
+
+    // Only s-import is loaded in $sessions page 1; the other 5 are older than page 1.
+    $sessions.set([{ id: 's-import', profile: 'hermes-contributor', project_id: null, started_at: 1 } as never])
+
+    const candidates = legacyPortalProjectImportCandidates(
+      agentPortalProjectsFor($portalAgentProjects.get(), owner),
+      true
+    )
+
+    expect(candidates).toHaveLength(6)
+
+    getSessionMutationSnapshot.mockImplementation(async (sid: string) => {
+      switch (sid) {
+        case 's-import':
+          return { exists: true, project_id: null, runtime_generation: 3, runtime_revision: 7, session_id: sid }
+
+        case 's-detach':
+          return { exists: true, project_id: null, runtime_generation: null, runtime_revision: 4, session_id: sid }
+
+        case 's-already':
+          return { exists: true, project_id: 'p_webapp', runtime_generation: 1, runtime_revision: 2, session_id: sid }
+
+        case 's-deleted':
+          return { exists: false, project_id: null, runtime_generation: null, runtime_revision: 0, session_id: sid }
+
+        case 's-conflict':
+          return { exists: true, project_id: null, runtime_generation: 2, runtime_revision: 9, session_id: sid }
+
+        case 's-transient':
+          return { exists: true, project_id: null, runtime_generation: 1, runtime_revision: 5, session_id: sid }
+
+        default:
+          throw new Error(`unexpected sid ${sid}`)
+      }
+    })
+
+    setSessionProjectMembershipRemote.mockImplementation(async (sid: string, membership: unknown) => {
+      if (sid === 's-import') {
+        return { ok: true, project_id: 'p_bundles', revision: 8 }
+      }
+
+      if (sid === 's-detach') {
+        return { ok: true, project_id: DETACHED_PORTAL_PROJECT, revision: 5 }
+      }
+
+      if (sid === 's-conflict') {
+        throw new Error('409 revision_conflict')
+      }
+
+      if (sid === 's-transient') {
+        throw new Error('503 storage_unavailable')
+      }
+
+      throw new Error(`unexpected write for ${sid}: ${JSON.stringify(membership)}`)
+    })
+
+    const summary = await importLegacyPortalProjectMemberships(owner, { silent: true })
+    expect(summary).toEqual({ failed: 1, imported: 2, missing: 1, skipped: 2 })
+
+    // Verify exact snapshot fence on s-import (revision 7, generation 3) and s-detach (revision 4, no generation).
+    expect(setSessionProjectMembershipRemote).toHaveBeenCalledWith(
+      's-import',
+      { project_id: 'p_bundles', state: 'assigned' },
+      { profile: 'hermes-contributor' },
+      {
+        identity: expect.objectContaining({
+          expected_generation: 3,
+          expected_revision: 7,
+          request_id: expect.any(String)
+        })
+      }
+    )
+    expect(setSessionProjectMembershipRemote).toHaveBeenCalledWith(
+      's-detach',
+      { state: 'detached' },
+      { profile: 'hermes-contributor' },
+      {
+        identity: expect.objectContaining({
+          expected_revision: 4,
+          request_id: expect.any(String)
+        })
+      }
+    )
+    // Snapshot was fetched ONCE per candidate (never re-fetched on s-conflict!).
+    expect(getSessionMutationSnapshot).toHaveBeenCalledTimes(6)
+    expect(setSessionProjectMembershipRemote).toHaveBeenCalledTimes(4)
+
+    // Loaded $sessions row updated for s-import.
+    expect($sessions.get()[0].project_id).toBe('p_bundles')
+
+    // Settled entries (imported, already-non-null, deleted) cleared; conflict & transient kept intact.
+    const remaining = agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject
+    expect(remaining).toEqual({
+      's-conflict': 'p_bundles',
+      's-transient': 'p_webapp'
+    })
+  })
+
+  it('persists dismissal per owner without discarding unimported local entries', () => {
+    recordPortalBackendProjectSupport(owner, true)
+    mergeBackendPortalProjects(owner, [{ id: 'p_bundles', name: 'Bundles' }])
+    moveSessionToPortalProject(owner, 's-1', 'p_bundles')
+
+    dismissPortalProjectImport(owner)
+    expect(Object.values($portalProjectImportDismissed.get())).toEqual([true])
+    expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject).toEqual({ 's-1': 'p_bundles' })
+  })
+})

@@ -106,6 +106,7 @@ export type {
   ProfilesResponse,
   ProjectFolder,
   ProjectInfo,
+  ProjectMembershipEdit,
   ProjectsPayload,
   RelayLinkCode,
   RelayLinkCodeState,

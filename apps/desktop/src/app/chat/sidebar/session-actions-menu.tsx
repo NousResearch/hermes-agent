@@ -37,11 +37,15 @@ import { activeGateway } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
 import {
   $portalAgentProjects,
+  $portalOptimisticSessionProject,
+  $portalProjectBackendSupport,
   agentPortalProjectsFor,
   openPortalCreateProjectDialog,
+  ownerSupportsProjectMembership,
+  portalOptimisticKey,
   resolvePortalProjectForSession
 } from '@/store/portal-projects'
-import { moveSessionToPortalProjectSynced } from '@/store/portal-projects-sync'
+import { moveSessionToPortalProjectSynced, restorePortalSessionMembershipSynced } from '@/store/portal-projects-sync'
 import {
   $projectTree,
   applyRenamedSessionTitle,
@@ -301,6 +305,8 @@ function PortalMoveToProjectItems({
   title: string
 }) {
   const allProjects = useStore($portalAgentProjects)
+  const backendSupport = useStore($portalProjectBackendSupport)
+  const optimisticMap = useStore($portalOptimisticSessionProject)
   const session = useStore($sessions).find(row => sessionMatchesStoredId(row, sessionId))
   const owner = {
     connectionId: ownerRoute?.connectionId ?? null,
@@ -308,12 +314,23 @@ function PortalMoveToProjectItems({
   }
   const agentLabel = owner.profile
   const entry = agentPortalProjectsFor(allProjects, owner)
-  const currentProjectId = resolvePortalProjectForSession(entry, { cwd: session?.cwd, id: sessionId })
+  const backendSupportsProjectId = ownerSupportsProjectMembership(owner, session ? [session] : undefined, backendSupport)
+  const optimistic = optimisticMap[portalOptimisticKey(owner, sessionId)]
+  const sessionProbe = {
+    cwd: session?.cwd,
+    id: sessionId,
+    ...(session && Object.hasOwn(session, 'project_id') ? { project_id: session.project_id } : {})
+  }
+  const currentProjectId = resolvePortalProjectForSession(entry, sessionProbe, undefined, {
+    backendSupportsProjectId,
+    optimistic
+  })
+  const activeProjects = entry.projects.filter(project => !project.archived)
 
   return (
     <>
       <div className="portal-project-submenu-heading">{agentLabel} projects</div>
-      {entry.projects.map(project => {
+      {activeProjects.map(project => {
         const active = project.id === currentProjectId
 
         return (
@@ -328,18 +345,25 @@ function PortalMoveToProjectItems({
               const previousProject = currentProjectId
                 ? (entry.projects.find(item => item.id === currentProjectId) ?? null)
                 : null
-              moveSessionToPortalProjectSynced(owner, sessionId, project)
-              notify({
-                action: {
-                  label: 'Undo',
-                  onClick: () =>
-                    moveSessionToPortalProjectSynced(owner, sessionId, previousProject, {
-                      detach: previousProject === null
-                    })
-                },
-                durationMs: 4_000,
-                kind: 'success',
-                message: `Moved to ${project.name}.`
+              const prior = {
+                backendSupported: backendSupportsProjectId,
+                fallbackProject: previousProject,
+                storedProjectId: session?.project_id
+              }
+              void moveSessionToPortalProjectSynced(owner, sessionId, project).then(ok => {
+                if (!ok) {
+                  return
+                }
+
+                notify({
+                  action: {
+                    label: 'Undo',
+                    onClick: () => void restorePortalSessionMembershipSynced(owner, sessionId, prior)
+                  },
+                  durationMs: 4_000,
+                  kind: 'success',
+                  message: `Moved to ${project.name}.`
+                })
               })
             }}
           >
@@ -361,15 +385,25 @@ function PortalMoveToProjectItems({
             const previousProject = currentProjectId
               ? (entry.projects.find(item => item.id === currentProjectId) ?? null)
               : null
-            moveSessionToPortalProjectSynced(owner, sessionId, null, { detach: true })
-            notify({
-              action: {
-                label: 'Undo',
-                onClick: () => moveSessionToPortalProjectSynced(owner, sessionId, previousProject)
-              },
-              durationMs: 4_000,
-              kind: 'info',
-              message: 'Removed from project.'
+            const prior = {
+              backendSupported: backendSupportsProjectId,
+              fallbackProject: previousProject,
+              storedProjectId: session?.project_id
+            }
+            void moveSessionToPortalProjectSynced(owner, sessionId, null, { detach: true }).then(ok => {
+              if (!ok) {
+                return
+              }
+
+              notify({
+                action: {
+                  label: 'Undo',
+                  onClick: () => void restorePortalSessionMembershipSynced(owner, sessionId, prior)
+                },
+                durationMs: 4_000,
+                kind: 'info',
+                message: 'Removed from project.'
+              })
             })
           }}
         >
@@ -377,7 +411,7 @@ function PortalMoveToProjectItems({
           <span>Remove from project</span>
         </kit.Item>
       ) : null}
-      {entry.projects.length > 0 && <kit.Separator />}
+      {activeProjects.length > 0 && <kit.Separator />}
       <kit.Item
         onSelect={() => {
           triggerHaptic('selection')

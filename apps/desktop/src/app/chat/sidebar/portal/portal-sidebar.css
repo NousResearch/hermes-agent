@@ -1785,6 +1785,26 @@ button.portal-section-title:hover {
   margin-bottom: 0.25rem;
 }
 
+.portal-project-import-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  margin: 0.125rem var(--portal-sidebar-chat-end) 0.25rem var(--portal-sidebar-chat-start);
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--portal-stroke-control);
+  border-radius: var(--portal-sidebar-row-radius);
+  background: var(--portal-surface-control);
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-meta-size);
+  line-height: 1.35;
+}
+
+.portal-project-import-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
 .portal-project-item {
   position: relative;
   display: flex;

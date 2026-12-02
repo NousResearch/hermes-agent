@@ -1,6 +1,7 @@
 import { replaceEqualDeep } from '@tanstack/react-query'
 import { atom, computed } from 'nanostores'
 
+import { setSessionProjectMembershipRemote } from '@/api/sessions'
 import type { NewSessionPlacement } from '@/app/chat/new-session-drag'
 import {
   excludeProjectSessions,
@@ -28,6 +29,7 @@ import {
 import { setGatewayProjectAppearance } from '@/store/gateway-project-looks'
 import { $sidebarShowAllSessions, setSidebarAgentsGrouped } from '@/store/layout'
 import { notify } from '@/store/notifications'
+import { ownerSupportsProjectMembership } from '@/store/portal-projects'
 import {
   $activeGatewayProfile,
   $newChatProfile,
@@ -798,16 +800,16 @@ interface WorkspaceMovePayload {
 }
 
 // Re-home a stored session into another project's root folder — the fix for a
-// chat created in the wrong directory. The backend replaces cwd + git identity
-// (so the tree's grouping follows) and re-anchors any live agent bound to the
-// row; here we mirror the move into the `$sessions` cache so both the flat list
-// and the grouped tree reflect it before the next authoritative refresh.
+// chat created in the wrong directory. Runs `session.workspace.move` first (so
+// a mid-turn `session_busy` refusal aborts cleanly before changing membership),
+// then updates `sessions.project_id` on `project_id`-capable backends.
 export async function moveSessionToProject(
   sessionId: string,
   projectId: string,
   profile?: null | string
 ): Promise<void> {
-  const cwd = projectRootCwd($projectTree.get().find(node => node.id === projectId))
+  const node = $projectTree.get().find(item => item.id === projectId)
+  const cwd = projectRootCwd(node)
 
   if (!cwd) {
     throw new Error(translateNow('sidebar.projects.moveNoFolder'))
@@ -825,13 +827,54 @@ export async function moveSessionToProject(
   })
 
   const moved = res.cwd || cwd
-  setSessions(prev =>
-    prev.map(s =>
-      sessionMatchesStoredId(s, sessionId)
-        ? { ...s, cwd: moved, git_branch: res.branch ?? null, git_repo_root: res.git_repo_root ?? null }
-        : s
+  const patchSessionRow = (extra?: { project_id?: string | null }) => {
+    setSessions(prev =>
+      prev.map(s =>
+        sessionMatchesStoredId(s, sessionId)
+          ? {
+              ...s,
+              cwd: moved,
+              git_branch: res.branch ?? null,
+              git_repo_root: res.git_repo_root ?? null,
+              ...extra
+            }
+          : s
+      )
     )
-  )
+  }
+  patchSessionRow()
+
+  const ownerProfile = (profile || $activeGatewayProfile.get() || 'default').trim() || 'default'
+  const owner = { connectionId: activeGatewayConnectionId(), profile: ownerProfile }
+  const ownerRows = $sessions.get().filter(s => (s.profile || 'default').toLowerCase() === ownerProfile.toLowerCase())
+
+  if (ownerSupportsProjectMembership(owner, ownerRows)) {
+    const isExplicitProject = Boolean(
+      node ? !node.isAuto && !node.isNoProject : $projects.get().some(project => project.id === projectId)
+    )
+    const membership = isExplicitProject
+      ? ({ project_id: projectId, state: 'assigned' } as const)
+      : ({ state: 'auto' } as const)
+
+    try {
+      const updated = await setSessionProjectMembershipRemote(sessionId, membership, {
+        ...(owner.connectionId ? { connectionId: owner.connectionId } : {}),
+        profile: ownerProfile
+      })
+      patchSessionRow({
+        project_id: Object.hasOwn(updated, 'project_id')
+          ? (updated.project_id ?? null)
+          : isExplicitProject
+            ? projectId
+            : null
+      })
+    } catch (err) {
+      void refreshProjectTree()
+      const detail = err instanceof Error ? err.message : String(err ?? '')
+      throw new Error(`Moved chat folder, but failed to update project membership: ${detail}`, { cause: err })
+    }
+  }
+
   void refreshProjectTree()
 }
 

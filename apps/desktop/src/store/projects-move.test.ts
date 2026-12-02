@@ -1,0 +1,113 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type * as SessionsApi from '@/api/sessions'
+import type * as GatewayStore from '@/store/gateway'
+
+const gwRequest = vi.fn()
+const setSessionProjectMembershipRemote = vi.fn()
+
+vi.mock('@/api/sessions', async importOriginal => ({
+  ...(await importOriginal<typeof SessionsApi>()),
+  setSessionProjectMembershipRemote: (...args: unknown[]) => setSessionProjectMembershipRemote(...args)
+}))
+vi.mock('@/store/gateway', async importOriginal => ({
+  ...(await importOriginal<typeof GatewayStore>()),
+  activeGateway: () => ({ request: (...args: unknown[]) => gwRequest(...args) }),
+  activeGatewayConnectionId: () => 'local',
+  ensureActiveGatewayOpen: async () => ({ request: (...args: unknown[]) => gwRequest(...args) })
+}))
+
+import { $portalProjectBackendSupport, recordPortalBackendProjectSupport } from '@/store/portal-projects'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $projects, $projectTree, moveSessionToProject } from '@/store/projects'
+import { $sessions } from '@/store/session'
+
+const owner = { connectionId: 'local', profile: 'default' }
+
+beforeEach(() => {
+  $portalProjectBackendSupport.set({})
+  $activeGatewayProfile.set('default')
+  $projects.set([])
+  $projectTree.set([])
+  $sessions.set([])
+  gwRequest.mockReset()
+  setSessionProjectMembershipRemote.mockReset()
+})
+
+describe('Classic moveSessionToProject ordering and membership sync', () => {
+  it('runs session.workspace.move first, then sets explicit project_id on project_id-capable backends', async () => {
+    recordPortalBackendProjectSupport(owner, true)
+    $projectTree.set([
+      { id: 'p_app', isAuto: false, label: 'App', path: '/work/app', repos: [], sessionCount: 0 },
+      { id: '/work/auto', isAuto: true, label: 'auto', path: '/work/auto', repos: [], sessionCount: 0 }
+    ])
+    $sessions.set([{ cwd: '/work/old', id: 's-1', profile: 'default', project_id: null, started_at: 1 } as never])
+
+    const callOrder: string[] = []
+    gwRequest.mockImplementation(async (method: string) => {
+      callOrder.push(method)
+
+      if (method === 'session.workspace.move') {
+        return { branch: 'main', cwd: '/work/app', git_repo_root: '/work/app' }
+      }
+
+      return { projects: [] }
+    })
+    setSessionProjectMembershipRemote.mockImplementation(async (_id: string, membership: unknown) => {
+      callOrder.push(`membership:${JSON.stringify(membership)}`)
+
+      return { ok: true, project_id: 'p_app', revision: 2 }
+    })
+
+    await moveSessionToProject('s-1', 'p_app')
+
+    expect(callOrder.slice(0, 2)).toEqual([
+      'session.workspace.move',
+      'membership:{"project_id":"p_app","state":"assigned"}'
+    ])
+    expect($sessions.get()[0]).toMatchObject({ cwd: '/work/app', project_id: 'p_app' })
+
+    // Moving to an isAuto repo clears explicit project_id back to auto (NULL).
+    callOrder.length = 0
+    setSessionProjectMembershipRemote.mockResolvedValueOnce({ ok: true, project_id: null, revision: 3 })
+    await moveSessionToProject('s-1', '/work/auto')
+    expect(setSessionProjectMembershipRemote).toHaveBeenLastCalledWith(
+      's-1',
+      { state: 'auto' },
+      { connectionId: 'local', profile: 'default' }
+    )
+    expect($sessions.get()[0].project_id).toBeNull()
+  })
+
+  it('aborts on session_busy before attempting any membership edit', async () => {
+    recordPortalBackendProjectSupport(owner, true)
+    $projectTree.set([{ id: 'p_app', isAuto: false, label: 'App', path: '/work/app', repos: [], sessionCount: 0 }])
+    $sessions.set([{ cwd: '/work/old', id: 's-1', profile: 'default', project_id: 'p_old', started_at: 1 } as never])
+    const busyErr = Object.assign(new Error('busy'), { data: { reason: 'session_busy' } })
+    gwRequest.mockRejectedValueOnce(busyErr)
+
+    await expect(moveSessionToProject('s-1', 'p_app')).rejects.toThrow()
+    expect(setSessionProjectMembershipRemote).not.toHaveBeenCalled()
+    expect($sessions.get()[0]).toMatchObject({ cwd: '/work/old', project_id: 'p_old' })
+  })
+
+  it('keeps committed cwd and reports partial completion if the second membership write fails', async () => {
+    recordPortalBackendProjectSupport(owner, true)
+    $projectTree.set([{ id: 'p_app', isAuto: false, label: 'App', path: '/work/app', repos: [], sessionCount: 0 }])
+    $sessions.set([{ cwd: '/work/old', id: 's-1', profile: 'default', project_id: null, started_at: 1 } as never])
+    gwRequest.mockImplementation(async (method: string) => {
+      if (method === 'session.workspace.move') {
+        return { branch: 'main', cwd: '/work/app', git_repo_root: '/work/app' }
+      }
+
+      return { projects: [] }
+    })
+    setSessionProjectMembershipRemote.mockRejectedValueOnce(new Error('409 revision_conflict'))
+
+    await expect(moveSessionToProject('s-1', 'p_app')).rejects.toThrow(
+      /Moved chat folder, but failed to update project membership/
+    )
+    expect($sessions.get()[0].cwd).toBe('/work/app')
+  })
+})

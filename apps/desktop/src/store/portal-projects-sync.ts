@@ -1,5 +1,10 @@
+import {
+  isInvalidProjectError,
+  isUnsupportedProjectMembershipError,
+  setSessionProjectMembershipRemote
+} from '@/api/sessions'
 import type { SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-groups'
-import type { SessionInfo } from '@/hermes'
+import type { ProjectMembershipEdit, SessionInfo } from '@/hermes'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
@@ -8,18 +13,26 @@ import {
   $portalProjectSessions,
   applyBackendProjectTreeCounts,
   type BackendProjectRecord,
+  clearLegacyPortalSessionProjectEntries,
+  clearPortalOptimisticSessionProject,
   createPortalProject,
   type CreatePortalProjectResult,
   deletePortalProject,
+  DETACHED_PORTAL_PROJECT,
   dropPortalProjectSessions,
   mergeBackendPortalProjects,
   moveSessionToPortalProject,
+  observePortalBackendSessionsSupport,
+  ownerSupportsProjectMembership,
   patchPortalProject,
   PORTAL_PROJECT_NAME_MAX,
   type PortalProject,
   portalProjectCacheKey,
   projectInfoToPortalProject,
+  recordPortalBackendProjectSupport,
   renamePortalProject,
+  setPortalOptimisticSessionProject,
+  setPortalProjectExpanded,
   setPortalProjectSessionsFailed,
   setPortalProjectSessionsLoaded,
   setPortalProjectSessionsLoading,
@@ -54,6 +67,115 @@ function isOfflineOrUnsupportedRpc(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err ?? '')
 
   return /not open|not connected|timed out|connection closed|method not found|unknown method|-32601/i.test(msg)
+}
+
+export function scopeForPortalOwner(owner: AgentSidebarOwner): { connectionId?: string; profile: string } {
+  const connectionId = owner.connectionId ?? activeGatewayConnectionId() ?? undefined
+
+  return {
+    ...(connectionId ? { connectionId } : {}),
+    profile: owner.profile || 'default'
+  }
+}
+
+export function sessionRowMatchesPortalOwner(
+  row: Pick<SessionInfo, 'connection_id' | 'profile'>,
+  owner: AgentSidebarOwner
+): boolean {
+  const ownerProfile = (owner.profile || 'default').toLowerCase()
+  const rowProfile = (row.profile || 'default').toLowerCase()
+
+  if (rowProfile !== ownerProfile) {
+    return false
+  }
+
+  const rowConn = row.connection_id ?? null
+  const ownerConn = owner.connectionId ?? null
+
+  return (
+    rowConn === ownerConn ||
+    (ownerConn === 'local' && rowConn === null) ||
+    (ownerConn === null && rowConn === 'local')
+  )
+}
+
+export function patchLoadedSessionProjectId(
+  owner: AgentSidebarOwner,
+  sessionId: string,
+  projectId: string | null
+): void {
+  const current = $sessions.get()
+  let changed = false
+  const next = current.map(row => {
+    if (sessionMatchesStoredId(row, sessionId) && sessionRowMatchesPortalOwner(row, owner)) {
+      if (row.project_id === projectId && Object.hasOwn(row, 'project_id')) {
+        return row
+      }
+
+      changed = true
+
+      return { ...row, project_id: projectId }
+    }
+
+    return row
+  })
+
+  if (changed) {
+    $sessions.set(next)
+  }
+}
+
+function ownerLoadedSessions(owner: AgentSidebarOwner): SessionInfo[] {
+  return $sessions.get().filter(row => sessionRowMatchesPortalOwner(row, owner))
+}
+
+function membershipToStoredValue(membership: ProjectMembershipEdit): string | null {
+  if (membership.state === 'assigned') {
+    return membership.project_id
+  }
+
+  return membership.state === 'detached' ? DETACHED_PORTAL_PROJECT : null
+}
+
+/** Persist a metadata-only project membership edit (`PATCH /api/sessions/{id}`) without touching `cwd`. */
+export async function persistPortalSessionMembership(
+  owner: AgentSidebarOwner,
+  sessionId: string,
+  membership: ProjectMembershipEdit
+): Promise<boolean> {
+  const optimistic = membershipToStoredValue(membership)
+  setPortalOptimisticSessionProject(owner, sessionId, optimistic)
+
+  if (membership.state === 'assigned') {
+    setPortalProjectExpanded(membership.project_id, true)
+  }
+
+  try {
+    const res = await setSessionProjectMembershipRemote(sessionId, membership, scopeForPortalOwner(owner))
+    recordPortalBackendProjectSupport(owner, true)
+    const confirmed = Object.hasOwn(res, 'project_id') ? (res.project_id ?? null) : optimistic
+    patchLoadedSessionProjectId(owner, sessionId, confirmed)
+    clearPortalOptimisticSessionProject(owner, sessionId)
+    clearLegacyPortalSessionProjectEntries(owner, [sessionId])
+    void syncPortalAgentProjects(owner)
+    refreshActiveProjectStores(owner)
+
+    return true
+  } catch (err) {
+    clearPortalOptimisticSessionProject(owner, sessionId)
+
+    if (isUnsupportedProjectMembershipError(err)) {
+      recordPortalBackendProjectSupport(owner, false)
+    }
+
+    if (isInvalidProjectError(err)) {
+      notifyError(err, 'Project no longer exists or is archived')
+    } else {
+      notifyError(err, 'Could not update chat project')
+    }
+
+    return false
+  }
 }
 
 /** Owner-routed `session.workspace.move`: updates the backend session's workspace `cwd` directly
@@ -147,6 +269,7 @@ export function fetchPortalProjectSessions(
           ? Math.max(rows.length, node.sessionCount)
           : rows.length
 
+      observePortalBackendSessionsSupport(owner, rows)
       setPortalProjectSessionsLoaded(owner, projectId, rows, sessionIds, sessionCount)
     })
     .catch(() => {
@@ -193,7 +316,10 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
       }
 
       if (treeResult.status === 'fulfilled') {
-        const explicit = (treeResult.value?.projects ?? []).filter(node => !node.isAuto && !node.isNoProject)
+        const allNodes = treeResult.value?.projects ?? []
+        const previewRows = allNodes.flatMap(node => node.previewSessions ?? [])
+        observePortalBackendSessionsSupport(owner, previewRows)
+        const explicit = allNodes.filter(node => !node.isAuto && !node.isNoProject)
         const changedHydratedIds = applyBackendProjectTreeCounts(owner, explicit)
         const expanded = $portalProjectExpanded.get()
 
@@ -251,6 +377,19 @@ export async function createPortalProjectSynced(
 
     if (res?.project) {
       const mapped = projectInfoToPortalProject(res.project)
+      const backendCapable = ownerSupportsProjectMembership(owner, ownerLoadedSessions(owner))
+
+      if (options.moveSessionId && backendCapable) {
+        const result = upsertPortalProject(owner, mapped)
+        void persistPortalSessionMembership(owner, options.moveSessionId, {
+          project_id: mapped.id,
+          state: 'assigned'
+        })
+        refreshActiveProjectStores(owner)
+
+        return result
+      }
+
       const result = upsertPortalProject(owner, mapped, options.moveSessionId)
 
       if (options.moveSessionId && mapped.path) {
@@ -274,15 +413,31 @@ export async function createPortalProjectSynced(
   return createPortalProject(owner, name, options.moveSessionId, folder)
 }
 
+export interface PortalDeleteRestoreMove {
+  sessionId: string
+  previousProjectId?: string
+  previousProjectPath?: string | null
+  previousStoredProjectId?: string | null
+  backendSupported?: boolean
+}
+
 export function deletePortalProjectSynced(
   owner: AgentSidebarOwner,
   project: Pick<PortalProject, 'backend' | 'id'>,
-  restoreMove?: { sessionId: string; previousProjectId?: string; previousProjectPath?: string | null }
+  restoreMove?: PortalDeleteRestoreMove
 ): void {
-  deletePortalProject(owner, project.id, restoreMove)
+  const backendCapable =
+    restoreMove?.backendSupported ?? ownerSupportsProjectMembership(owner, ownerLoadedSessions(owner))
+  deletePortalProject(owner, project.id, backendCapable ? undefined : restoreMove)
   dropPortalProjectSessions(owner, project.id)
 
-  if (restoreMove?.previousProjectPath) {
+  if (restoreMove && backendCapable) {
+    void restorePortalSessionMembershipSynced(owner, restoreMove.sessionId, {
+      backendSupported: true,
+      fallbackProject: null,
+      storedProjectId: restoreMove.previousStoredProjectId
+    })
+  } else if (restoreMove?.previousProjectPath) {
     void moveWorkspaceSession(owner, restoreMove.sessionId, restoreMove.previousProjectPath).catch(() => {})
   }
 
@@ -408,20 +563,75 @@ export function addPortalProjectFolderSynced(
 }
 
 /** Move a session to a portal project (or detach back to loose chats when `project` is null).
- *  When moving into a backend folder-backed project, also updates the session's workspace cwd. */
-export function moveSessionToPortalProjectSynced(
+ *  On `project_id`-capable backends, persists metadata-only `project_membership` via
+ *  `PATCH /api/sessions/{id}` without moving workspace `cwd`. On older backends lacking `project_id`,
+ *  falls back to local state + legacy `session.workspace.move` for folder-backed projects.
+ *  Resolves to `true` when the move succeeded and `false` when a backend write failed. */
+export async function moveSessionToPortalProjectSynced(
   owner: AgentSidebarOwner,
   sessionId: string,
   project: Pick<PortalProject, 'backend' | 'id' | 'path'> | null,
-  options?: { detach?: boolean }
-): string | undefined {
-  const previous = moveSessionToPortalProject(owner, sessionId, project?.id ?? null, options)
+  options?: { detach?: boolean; resetToAuto?: boolean }
+): Promise<boolean> {
+  if (project && !project.backend) {
+    moveSessionToPortalProject(owner, sessionId, project.id, options)
 
-  if (project?.backend && project.path) {
-    void moveWorkspaceSession(owner, sessionId, project.path)
-      .then(() => syncPortalAgentProjects(owner))
-      .catch(err => notifyError(err, 'Could not move chat folder'))
+    return true
   }
 
-  return previous
+  if (ownerSupportsProjectMembership(owner, ownerLoadedSessions(owner))) {
+    const membership: ProjectMembershipEdit = options?.resetToAuto
+      ? { state: 'auto' }
+      : project
+        ? { project_id: project.id, state: 'assigned' }
+        : options?.detach
+          ? { state: 'detached' }
+          : { state: 'auto' }
+
+    return persistPortalSessionMembership(owner, sessionId, membership)
+  }
+
+  moveSessionToPortalProject(owner, sessionId, project?.id ?? null, options)
+
+  if (project?.backend && project.path) {
+    try {
+      await moveWorkspaceSession(owner, sessionId, project.path)
+      void syncPortalAgentProjects(owner)
+    } catch (err) {
+      notifyError(err, 'Could not move chat folder')
+
+      return false
+    }
+  }
+
+  return true
+}
+
+export interface PortalMembershipUndoTarget {
+  backendSupported: boolean
+  storedProjectId: string | null | undefined
+  fallbackProject: Pick<PortalProject, 'backend' | 'id' | 'path'> | null
+}
+
+/** Exact Undo restore: on capable backends, restores the exact prior `sessions.project_id` tri-state
+ *  (`assigned`, `detached`, or `auto` / `NULL`); on older backends, uses the legacy local/cwd Undo. */
+export async function restorePortalSessionMembershipSynced(
+  owner: AgentSidebarOwner,
+  sessionId: string,
+  prior: PortalMembershipUndoTarget
+): Promise<boolean> {
+  if (prior.backendSupported || ownerSupportsProjectMembership(owner, ownerLoadedSessions(owner))) {
+    const membership: ProjectMembershipEdit =
+      prior.storedProjectId === DETACHED_PORTAL_PROJECT
+        ? { state: 'detached' }
+        : typeof prior.storedProjectId === 'string' && prior.storedProjectId
+          ? { project_id: prior.storedProjectId, state: 'assigned' }
+          : { state: 'auto' }
+
+    return persistPortalSessionMembership(owner, sessionId, membership)
+  }
+
+  return moveSessionToPortalProjectSynced(owner, sessionId, prior.fallbackProject, {
+    detach: prior.fallbackProject === null
+  })
 }

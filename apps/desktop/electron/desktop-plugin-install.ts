@@ -528,7 +528,7 @@ function insecureSchemeWarnings(gitUrl: string): { warnings: string[]; insecure:
 }
 
 export interface PluginProbeOptions {
-  /** A catalog pick's pinned commit: the repository is read there, as the install will check it out. The
+  /** A catalog or user-supplied pin: read the repository there, as the install will check it out. The
    *  default branch may have moved, dropped the plugin folder, or never held the pin at all. */
   ref?: string
 }
@@ -546,7 +546,7 @@ export async function probePluginRepo(
     const pin = ref?.trim().toLowerCase()
 
     if (pin !== undefined && !COMMIT_SHA.test(pin)) {
-      throw new Error('A catalog pin must be a full 40-character commit SHA.')
+      throw new Error('A pinned revision must be a full 40-character commit SHA.')
     }
 
     const { gitUrl, subdir } = resolvePluginGitUrl(identifier)
@@ -557,7 +557,7 @@ export async function probePluginRepo(
       if (pin) {
         await checkoutCommit(gitBin, cloneRoot, pin).catch(err => {
           throw new Error(
-            `The catalog's pinned commit (${pin.slice(0, 12)}) could not be checked out. ${err instanceof Error ? err.message : String(err)}`
+            `The pinned commit (${pin.slice(0, 12)}) could not be checked out. ${err instanceof Error ? err.message : String(err)}`
           )
         })
       }

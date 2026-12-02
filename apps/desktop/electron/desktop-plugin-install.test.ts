@@ -246,7 +246,14 @@ describe('probePluginRepo', () => {
       agentName: 'pinned-agent',
       sha: pin
     })
-    expect(await probePluginRepo('git', identifier, { ref: 'main' })).toMatchObject({ ok: false })
+    expect(await probePluginRepo('git', identifier, { ref: 'main' })).toMatchObject({
+      ok: false,
+      error: 'A pinned revision must be a full 40-character commit SHA.'
+    })
+    const missing = await probePluginRepo('git', identifier, { ref: 'f'.repeat(40) })
+    expect(missing.ok).toBe(false)
+    expect(missing.error).toContain('The pinned commit (ffffffffffff) could not be checked out.')
+    expect(missing.error).not.toContain('catalog')
   }, 30_000)
 
   it('reports the manifest capability ids as declared, and an empty declaration as empty', async () => {

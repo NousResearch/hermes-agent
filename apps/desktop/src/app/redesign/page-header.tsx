@@ -1,14 +1,7 @@
 import './portal-page-header.css'
 
 import { useStore } from '@nanostores/react'
-import {
-  type ComponentProps,
-  type KeyboardEvent,
-  type ReactNode,
-  useEffect,
-  useRef,
-  useState
-} from 'react'
+import { type ComponentProps, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
@@ -94,14 +87,7 @@ interface PageStickyBarProps extends Omit<ComponentProps<'div'>, 'title'> {
  * pinned header block. `position: sticky` (portal-page-header.css) needs the page's single scroller
  * and no `backdrop-filter`: the fill is the page surface.
  */
-export function PageStickyBar({
-  children,
-  className,
-  showTitle = false,
-  tabs,
-  title,
-  ...props
-}: PageStickyBarProps) {
+export function PageStickyBar({ children, className, showTitle = false, tabs, title, ...props }: PageStickyBarProps) {
   const { t } = useI18n()
   const navOpen = useStore($openSheet) === 'nav'
 
@@ -166,10 +152,9 @@ export function usePageStickyTitle(root: HTMLElement | null, sentinel: HTMLEleme
       return
     }
 
-    const observer = new IntersectionObserver(
-      entries => setCollapsed(entries.some(entry => !entry.isIntersecting)),
-      { root }
-    )
+    const observer = new IntersectionObserver(entries => setCollapsed(entries.some(entry => !entry.isIntersecting)), {
+      root
+    })
 
     observer.observe(sentinel)
 
@@ -224,6 +209,7 @@ export function PageTabs({ label, onChange, tabs, value, variant = 'underline' }
     const rtl = getComputedStyle(event.currentTarget).direction === 'rtl'
     const step = STEP[(rtl && MIRRORED[event.key]) || event.key]
     const current = tabs.findIndex(tab => tab.id === value)
+
     if (!step || current < 0) {
       return
     }

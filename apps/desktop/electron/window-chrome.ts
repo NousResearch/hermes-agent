@@ -28,6 +28,7 @@ export function portalShellPreferred(
 ): boolean {
   return enabled && values?.[SHELL_CHOICE_KEY] !== 'false'
 }
+
 export function windowTitlebarHeight({ kind, portal }: { kind: WindowChromeKind; portal: boolean }): number {
   return portal && kind === 'chat' ? PORTAL_TITLEBAR_HEIGHT : CLASSIC_TITLEBAR_HEIGHT
 }

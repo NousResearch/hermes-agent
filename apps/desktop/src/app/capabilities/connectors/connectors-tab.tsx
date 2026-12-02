@@ -293,9 +293,7 @@ export function ConnectorsTab({
           notices={notices}
           onAddServer={() => setAddOpen(true)}
           onCloseCard={() => setOpenKey(null)}
-          onConnect={(card, alias) =>
-            connectAccount(card, false, alias === undefined ? undefined : { alias })
-          }
+          onConnect={(card, alias) => connectAccount(card, false, alias === undefined ? undefined : { alias })}
           onDisconnectApp={disconnectApp}
           onGiveUp={opId => void write(connector.giveUp(opId))}
           onInstall={(card, env) => void startInstall(card, env)}

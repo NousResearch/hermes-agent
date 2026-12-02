@@ -55,13 +55,18 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
       advancedRef.current.open = true
     }
   }, [pendingSetting])
+
   return (
     <SettingsContent>
       <p className="appearance-overview-intro" data-slot="page-description">
         {copy.intro}
       </p>
       <div className="appearance-overview" data-slot="appearance-overview">
-        <section aria-label={t.settings.appearance.themeTitle} className="appearance-mode-section appearance-make-it-yours" id={settingElementId(ids.theme)}>
+        <section
+          aria-label={t.settings.appearance.themeTitle}
+          className="appearance-mode-section appearance-make-it-yours"
+          id={settingElementId(ids.theme)}
+        >
           <div className="global-settings-section-head">
             <h3>{t.settings.appearance.themeTitle}</h3>
             <span>{forHost(pages.savedHere)}</span>

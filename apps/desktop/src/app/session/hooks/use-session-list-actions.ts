@@ -234,9 +234,15 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
       // Drop any non-messaging source the broad exclude didn't catch (custom
       // sources) — those stay in local recents, not a platform section.
-      const rows = dropRemovalRaced(dropTombstoned(
-        stampMessagingRowsWithListServer(result.sessions.filter(s => isMessagingSource(s.source)), listServer)
-      ), removalSnapshot)
+      const rows = dropRemovalRaced(
+        dropTombstoned(
+          stampMessagingRowsWithListServer(
+            result.sessions.filter(s => isMessagingSource(s.source)),
+            listServer
+          )
+        ),
+        removalSnapshot
+      )
 
       setMessagingListServer(listServer)
 
@@ -311,9 +317,10 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         return
       }
 
-      const incoming = dropRemovalRaced(dropTombstoned(
-        stampMessagingRowsWithListServer(result.sessions.filter(inPlatform), listServer)
-      ), removalSnapshot)
+      const incoming = dropRemovalRaced(
+        dropTombstoned(stampMessagingRowsWithListServer(result.sessions.filter(inPlatform), listServer)),
+        removalSnapshot
+      )
 
       setMessagingListServer(listServer)
 
@@ -529,7 +536,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
               carryForwardFailedProfileSessions(
                 $messagingSessions.get(),
                 stampMessagingRowsWithListServer(
-                  (result.messaging.sessions ?? []).filter(s => isMessagingSource(s.source)), listServer
+                  (result.messaging.sessions ?? []).filter(s => isMessagingSource(s.source)),
+                  listServer
                 ),
                 messagingErrors
               )
@@ -556,11 +564,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         // a newer switch owns its wipe-raised barrier. Switch generation, not
         // activation epoch, preserves release after a failed source activation;
         // an explicit owner predicate can still revoke that right.
-        if (
-          shouldPublish() &&
-          refreshSessionsRequestRef.current === requestId &&
-          isCurrentGatewaySwitch(switchToken)
-        ) {
+        if (shouldPublish() && refreshSessionsRequestRef.current === requestId && isCurrentGatewaySwitch(switchToken)) {
           setSessionsLoading(false)
         }
       }

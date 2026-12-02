@@ -47,13 +47,7 @@ import { $unreadSessionCount } from '@/store/session-dot-state'
 import { usePortalShell } from '@/store/shell-variant'
 import { $titlebarAppActionsSide, type BandToolId, TITLEBAR_FIXED_TOOLS } from '@/store/titlebar-app-actions'
 
-import {
-  $workspaceIsPage,
-  type AppView,
-  appViewForPath,
-  hidesFixedTitlebarClusters,
-  isOverlayView
-} from '../routes'
+import { $workspaceIsPage, type AppView, appViewForPath, hidesFixedTitlebarClusters, isOverlayView } from '../routes'
 
 import { $sidebarRevealSurface, useBandHiddenTools } from './band-tools'
 import {
@@ -209,6 +203,7 @@ export function useSidebarEdges(): { left: SidebarEdge; right: SidebarEdge } {
   const [shownOverlayId = FILE_BROWSER_PANE_ID] = overlayPanes
   const leftOverlayId = overlayPanes.has(CHAT_SIDEBAR_PANE_ID) ? shownOverlayId : CHAT_SIDEBAR_PANE_ID
   const rightOverlayId = overlayPanes.has(CHAT_SIDEBAR_PANE_ID) ? FILE_BROWSER_PANE_ID : shownOverlayId
+
   const edge = (id: string, dockedOpen: boolean, toggleDocked: () => void): SidebarEdge => {
     const open = overlayChrome ? overlayPanes.has(id) : dockedOpen
     const revealMode = open ? 'close' : 'open'
@@ -226,9 +221,7 @@ export function useSidebarEdges(): { left: SidebarEdge; right: SidebarEdge } {
             // send the reveal. `restoreTreePane` runs the owning store's opener ahead of the reveal,
             // so `bindPaneVisibility` clears the hide instead of re-applying it.
             if (revealMode === 'open') {
-              const pane = registry
-                .getArea('panes')
-                .find(c => c.id === id || paneChrome(c).revealAliases?.includes(id))
+              const pane = registry.getArea('panes').find(c => c.id === id || paneChrome(c).revealAliases?.includes(id))
 
               if (pane && ($dismissedPanes.get().has(pane.id) || $hiddenTreePanes.get().has(pane.id))) {
                 restoreTreePane(pane.id)
@@ -392,7 +385,11 @@ function PortalParkedBand({ leftTools = [], tools = [] }: Pick<TitlebarControlsP
 export function TitlebarControls(props: TitlebarControlsProps) {
   const portal = usePortalShell()
 
-  return portal ? <PortalParkedBand leftTools={props.leftTools} tools={props.tools} /> : <ClassicTitlebarControls {...props} />
+  return portal ? (
+    <PortalParkedBand leftTools={props.leftTools} tools={props.tools} />
+  ) : (
+    <ClassicTitlebarControls {...props} />
+  )
 }
 
 function ClassicTitlebarControls({ leftTools = [], tools = [], onOpenSettings }: TitlebarControlsProps) {

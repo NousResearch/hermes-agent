@@ -235,6 +235,7 @@ describe('portal-projects store', () => {
       folder: '/repo/app',
       moveSessionId: 's-move'
     })
+
     expect(created?.project.id).toBe('p_app')
     expect(created?.project.path).toBe('/repo/app')
     expect(created?.project.backend).toBe(true)
@@ -365,6 +366,7 @@ describe('portal-projects store', () => {
       removedIds: new Set(),
       searching: false
     })
+
     expect(view.count).toBe(5)
     expect(view.hydrated).toBe(false)
   })

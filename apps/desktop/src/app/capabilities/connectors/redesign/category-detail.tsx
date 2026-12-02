@@ -9,11 +9,7 @@ import type { ConnectorCardModel } from '../types'
 import { useConnectionsCopy } from './connections-copy'
 import { ConnectorAppRow } from './connections-directory'
 import { ConnectionsToolbar } from './connections-filter'
-import {
-  type ConnectionsFilterState,
-  EMPTY_CONNECTIONS_FILTER,
-  groupCardsBySubgroup
-} from './filter-logic'
+import { type ConnectionsFilterState, EMPTY_CONNECTIONS_FILTER, groupCardsBySubgroup } from './filter-logic'
 import { categoryOfCard, type ConnectionCategoryId, type ConnectionInterfaceMode } from './taxonomy'
 
 export interface ConnectionsCategoryDetailProps {

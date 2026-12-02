@@ -56,10 +56,10 @@ def _full_rewrite(store, entries, scope):
     return store.holder()._execute_write(_do)
 
 
-def _corpus(rng):
+def _corpus(rng, size=80):
     """Sessions, retirement markers (scoped and unscoped), route fences (permanent, expiring, aged out),
     routing rows in the saved scope and another one, and a save mixing kept, changed, new, retired,
-    dropped and empty pairs."""
+    dropped and empty pairs, over *size* routing keys."""
     ids = [f"s{i}" for i in range(60)]
     sessions = [(sid, "cli", OLD) for sid in rng.sample(ids, 30)]
     meta = [(f"gateway.retired_session.v1.{sid}",
@@ -68,12 +68,12 @@ def _corpus(rng):
     for sid in rng.sample(ids, 12):
         fence = {"retired_at": rng.choice([OLD, NOW - 10]), **({"expires": True} if rng.random() < 0.5 else {})}
         meta.append((f"{ROUTE_FENCE_PREFIX}{rng.choice(['main', 'one'])}:{sid}", json.dumps(fence)))
-    keys = [f"agent:{rng.choice(['main', 'one', 'two'])}:local:dm:k{i}" for i in range(80)]
+    keys = [f"agent:{rng.choice(['main', 'one', 'two'])}:local:dm:k{i}" for i in range(size)]
     entry = {k: json.dumps({"session_id": rng.choice(ids), "v": rng.randrange(3)}) for k in keys}
-    routing = [(SCOPE, k, entry[k], OLD) for k in rng.sample(keys, 50)]
-    routing += [(OTHER, k, entry[k], OLD) for k in rng.sample(keys, 25)]  # same keys in two scopes
+    routing = [(SCOPE, k, entry[k], OLD) for k in rng.sample(keys, size * 5 // 8)]
+    routing += [(OTHER, k, entry[k], OLD) for k in rng.sample(keys, size * 5 // 16)]  # same keys in two scopes
     save = {k: entry[k] if rng.random() < 0.6 else json.dumps({"session_id": rng.choice(ids), "v": 9})
-            for k in rng.sample(keys, 55)}
+            for k in rng.sample(keys, size * 11 // 16)}
     save[""] = entry[keys[0]]
     save[keys[-1]] = ""
     return (sessions, meta, routing), save, rng.sample(ids, 4)
@@ -102,9 +102,10 @@ def _sweep(store, ids):
     store.routing.sweep_routing_entries_for_sessions(ids[2:])
 
 
-@pytest.mark.parametrize("seed", range(30))
-def test_delta_save_lands_mains_table_and_return(open_store, seed):
-    state, save, _ = _corpus(random.Random(seed))
+# Two stores whose save spans three statement batches (5,000 routes each), kept/changed/retired on every side.
+@pytest.mark.parametrize("seed,size", [(seed, 80) for seed in range(30)] + [(100, 16_000), (101, 16_000)])
+def test_delta_save_lands_mains_table_and_return(open_store, seed, size):
+    state, save, _ = _corpus(random.Random(seed), size)
     old, new = open_store(), open_store()
     for store in (old, new):
         _seed(store, *state)
@@ -153,6 +154,25 @@ def test_delta_save_under_concurrent_fence_and_sweep_lands_a_serial_order(open_s
                 step(ref, ids)
         outcomes.append((returned, _entries(_table(ref))))
     assert (got["save"], _entries(_table(live))) in outcomes
+
+
+def test_sweep_keeps_a_route_a_save_repointed_after_the_sweep_read_it(open_store, monkeypatch):
+    # The exact gap: the sweep has read a route naming the swept session, then a save re-points that
+    # key at a live session before the sweep deletes. The live route must survive.
+    store = open_store()
+    key = "agent:main:telegram:dm:1"
+    store.routing.replace_routing_entries({key: json.dumps({"session_id": "dead"})}, routing_scope=SCOPE)
+    repo = type(store.routing)
+    read = repo._routing_entries_for_sessions
+
+    def read_then_repoint(self, ids):
+        found = read(self, ids)
+        store.routing.replace_routing_entries({key: json.dumps({"session_id": "live"})}, routing_scope=SCOPE)
+        return found
+    monkeypatch.setattr(repo, "_routing_entries_for_sessions", read_then_repoint)
+
+    assert store.routing.sweep_routing_entries_for_sessions(["dead"]) == 0
+    assert store.routing.load_routing_entries(routing_scope=SCOPE) == {key: json.dumps({"session_id": "live"})}
 
 
 def test_save_round_trips_do_not_grow_with_the_index(open_store):

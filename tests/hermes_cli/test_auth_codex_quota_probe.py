@@ -577,10 +577,14 @@ def test_pool_instances_probing_one_cooling_row_spend_its_refresh_token_once(tmp
 
     pools = [load_pool("openai-codex") for _ in range(4)]
     barrier = threading.Barrier(len(pools))
+    results: list = []
 
     def _select(pool):
         barrier.wait()
-        pool.select()
+        try:
+            results.append(pool.select())
+        except BaseException as exc:  # surfaced by the assertion below, not lost in the thread
+            results.append(exc)
 
     threads = [threading.Thread(target=_select, args=(pool,)) for pool in pools]
     for thread in threads:
@@ -588,6 +592,8 @@ def test_pool_instances_probing_one_cooling_row_spend_its_refresh_token_once(tmp
     for thread in threads:
         thread.join(30)
 
+    assert not any(thread.is_alive() for thread in threads)
+    assert results == [None] * len(pools)  # every selector finished; the 100%-used login stays benched
     assert spent == ["rf-old"]
     row = json.loads((hermes_home / "auth.json").read_text())["credential_pool"]["openai-codex"][0]
     assert (row["refresh_token"], row["last_status"]) == ("rf-1", "exhausted")  # rotated, cooldown kept

@@ -550,16 +550,24 @@ def test_pool_selection_keeps_probe_rotated_tokens_when_quota_restored(tmp_path,
     assert disk["credential_pool"]["openai-codex"][0]["refresh_token"] == "rf-new"
 
 
-def test_pool_instances_probing_one_cooling_row_spend_its_refresh_token_once(tmp_path, monkeypatch):
+@pytest.mark.parametrize("source", ["manual:device_code", "device_code"])
+def test_pool_instances_probing_one_cooling_row_spend_its_refresh_token_once(tmp_path, monkeypatch, source):
     """Direct integrations load a pool per request, so N instances (or processes) probe the same expired cooling
     row at once. The pre-probe refresh spends a single-use token: it must run under the store lock and re-read
-    the row, or every instance POSTs it and OpenAI answers ``refresh_token_reused`` (the login is lost)."""
+    the row, or every instance POSTs it and OpenAI answers ``refresh_token_reused`` (the login is lost).
+
+    A ``device_code`` row is the ``hermes auth`` singleton: the winner writes the renewed pair there too, and the
+    other instances adopting it must keep the 429 cooldown, not treat a token rotation as a re-login."""
     import threading
 
     now = time.time()
     hermes_home = tmp_path / "hermes"
     store = _expired_jwt_pool_store(now)
-    store["credential_pool"]["openai-codex"][0]["source"] = "manual:device_code"
+    row = store["credential_pool"]["openai-codex"][0]
+    row["source"] = source
+    if source == "device_code":
+        store["providers"]["openai-codex"] = {"auth_mode": "chatgpt", "tokens": {
+            "access_token": row["access_token"], "refresh_token": row["refresh_token"]}}
     _write_auth_store(hermes_home, store)
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     spent: list = []

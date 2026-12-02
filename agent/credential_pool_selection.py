@@ -441,6 +441,11 @@ def _health(row: dict[str, Any]) -> tuple:
     return row.get("last_status"), row.get("last_status_at"), row.get("status_cleared_at")
 
 
+def persisted_row(rows, entry_id: str) -> dict[str, Any]:
+    """The row *entry_id* among stored pool *rows* (``read_credential_pool(provider)``), or ``{}``."""
+    return next((row for row in rows if isinstance(row, dict) and row.get("id") == entry_id), {})
+
+
 def seen_in_store(rows) -> dict[str, tuple]:
     """``_store_seen`` for the store *rows* a pool was loaded from or wrote."""
     return {row["id"]: _health(row) for row in rows if isinstance(row, dict) and row.get("id")}

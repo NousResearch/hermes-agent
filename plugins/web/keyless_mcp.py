@@ -55,7 +55,7 @@ _RING_EXHAUSTED_MARKER = "all keyless vendors unavailable"
 # call. A ContextVar (not a module global) so concurrent web calls on other
 # threads/tasks are unaffected, and so the override cannot leak past the
 # `with` block that set it.
-_forced_keyed: "ContextVar[Optional[str]]" = ContextVar(
+_forced_keyed: ContextVar[Optional[str]] = ContextVar(
     "hermes_web_forced_keyed", default=None
 )
 

@@ -88,6 +88,7 @@ describe('Appearance overview', () => {
       expect(radio.checked).toBe(true)
       expect(modePref.resolve(profile)).toBe(name.toLowerCase())
     }
+
     for (const [name, scale] of [
       ['Small', 100],
       ['Large', 125],
@@ -124,12 +125,15 @@ describe('Appearance overview', () => {
   it('renders one text-size control in the redesign and keeps the classic percentage row', () => {
     // Redesign: the single text-size control is the overview's three named steps.
     const redesign = renderPage()
+
     const redesignRow = redesign.container.ownerDocument.getElementById(
       settingElementId(SETTING_IDS.appearance.chatTextScale)
     )!
+
     const redesignOptions = within(redesignRow)
       .getAllByRole('button')
       .map(button => button.textContent)
+
     expect(redesignOptions).toEqual(['Small', 'Default', 'Large'])
     fireEvent.click(redesign.container.querySelector('details summary')!)
     expect(screen.queryByText('Chat Text Size')).toBeNull()
@@ -138,12 +142,15 @@ describe('Appearance overview', () => {
     // Classic: the same deep-link id lands on ChatTextScaleRow with the full percentage presets.
     $shellChoice.set(false)
     const classic = renderPage('typography')
+
     const classicRow = classic.container.ownerDocument.getElementById(
       settingElementId(SETTING_IDS.appearance.chatTextScale)
     )!
+
     const classicOptions = within(classicRow)
       .getAllByRole('button')
       .map(button => button.textContent)
+
     expect(within(classicRow).getByText('Chat Text Size')).toBeTruthy()
     expect(classicOptions).toEqual(['90%', '100%', '110%', '125%', '150%', '175%'])
   })

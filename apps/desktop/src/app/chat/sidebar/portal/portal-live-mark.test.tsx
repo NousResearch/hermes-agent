@@ -190,7 +190,9 @@ describe('collapsed sidebar containers surface live work', () => {
 
     expect(heading.dataset.working).toBe('true')
     expect(heading.querySelector('.arc-border.arc-row')).not.toBeNull()
-    expect(heading.querySelector('[data-slot="collapsed-live-status"][data-state="working"] .portal-row-spinner')).not.toBeNull()
+    expect(
+      heading.querySelector('[data-slot="collapsed-live-status"][data-state="working"] .portal-row-spinner')
+    ).not.toBeNull()
     collapsed.unmount()
 
     // When another chat inside the collapsed agent needs input, needs-input outranks working and drops the arc.
@@ -313,7 +315,9 @@ describe('a folded header and the chat rows inside it', () => {
       </MemoryRouter>
     )
 
-    const folded = header.container.querySelector<HTMLElement>(`[data-slot="collapsed-live-status"][data-state="${state}"]`)
+    const folded = header.container.querySelector<HTMLElement>(
+      `[data-slot="collapsed-live-status"][data-state="${state}"]`
+    )
     const row = rows.container.querySelector<HTMLElement>(`[data-slot="session-status"][data-state="${state}"]`)
 
     expect(folded).not.toBeNull()

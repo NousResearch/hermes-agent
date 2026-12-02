@@ -36,6 +36,7 @@ export function WslgWindowControls({ isFullscreen, isMaximized }: WslgWindowCont
   if (!controls || isFullscreen) {
     return null
   }
+
   // Call the bridge with NO arguments: contextBridge structured-clones every
   // argument into the preload world and a React SyntheticEvent (DOM nodes,
   // nativeEvent, functions) is not cloneable, so `onClick={controls.minimize}`

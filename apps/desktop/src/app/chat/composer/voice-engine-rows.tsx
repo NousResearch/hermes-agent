@@ -14,6 +14,7 @@ import { requestRoute } from '@/store/recovery-requests'
 import { $voiceLiveStatus, selectedVoiceChatMode, setVoiceChatMode } from '@/store/voice-live'
 
 const VOICE_SETTINGS_ROUTE = '/settings?tab=config:voice'
+
 /**
  * Which engine the next voice conversation mounts: the chained
  * speech-to-text → Hermes → speech loop, or GPT-Live delegating to Hermes.
@@ -67,9 +68,7 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
         >
           <span className="flex min-w-0 flex-col">
             <span>{t.settings.subpages.voiceConversation}</span>
-            <span className="text-muted-foreground truncate text-xs">
-              {status.reason ?? c.voiceEngineLiveNeedsKey}
-            </span>
+            <span className="text-muted-foreground truncate text-xs">{status.reason ?? c.voiceEngineLiveNeedsKey}</span>
           </span>
         </DropdownMenuItem>
       )}

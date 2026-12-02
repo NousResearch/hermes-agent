@@ -1113,6 +1113,7 @@ describe('useDesktopIntegrations', () => {
     it('HADESK-234: refreshes sessions once when a secondary gateway becomes reachable in $fleetRoster or opens, marks it hydrating, and does not loop on steady roster polls', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       let resolveRefresh!: () => void
+
       const refreshSessions = vi.fn(
         () =>
           new Promise<void>(resolve => {

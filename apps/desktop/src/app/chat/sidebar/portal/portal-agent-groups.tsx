@@ -112,6 +112,7 @@ const DROP_TARGET = [
 
 /** The dragged element's dimmed state, so the source card/group reads as lifted. */
 const DRAGGING = 'opacity-60'
+
 /** An agent block inside its machine (1250:37611): colour tile, name over a second line, then the
  *  menu and a new chat (hover/focus affordances) and the disclosure, with its chats underneath. */
 function AgentCard({
@@ -134,7 +135,8 @@ function AgentCard({
   const c = useHiddenAgentCopy()
   const hydratingConnections = useStore($hydratingSecondaryConnections)
   const toggleLabel = `${open ? t.common.collapse : t.common.expand}: ${agent.label}`
-  const hydrating = chats.value === 0 && !chats.more && Boolean(agent.connectionId && hydratingConnections.has(agent.connectionId))
+  const hydrating =
+    chats.value === 0 && !chats.more && Boolean(agent.connectionId && hydratingConnections.has(agent.connectionId))
   const collapsedLive = useCollapsedLiveState(open, collapsedSessions)
 
   const chatSummary = chats.more
@@ -144,8 +146,10 @@ function AgentCard({
       : hydrating
         ? t.common.loading
         : t.simplifiedAgents.noChats
+
   const summary =
     projectCount > 0 ? `${projectCount === 1 ? '1 project' : `${projectCount} projects`} · ${chatSummary}` : chatSummary
+
   const headerItems = useContributions(SIDEBAR_PROFILE_GROUP_HEADER_AREA)
   // The disclosure is offered only when folding would hide something: chats or plugin chrome.
   const foldable = listed || headerItems.length > 0
@@ -385,6 +389,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   const isHidden = (agent: SimplifiedAgent) => hidden.has(agentKey(agent))
 
   const hiddenAgents = agents.filter(isHidden)
+
   const isPinnedAgent = (agent: SimplifiedAgent) => {
     if (!botMode) {
       return false
@@ -400,6 +405,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
 
   for (const agent of agents) {
     const group = groups.get(agent.connectionId) ?? []
+
     const keep = query
       ? agentMatches(props.agents, agent, query)
       : props.filtering

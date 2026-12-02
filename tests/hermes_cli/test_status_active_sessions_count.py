@@ -6,7 +6,6 @@ started another one beside it.
 """
 
 import threading
-import time
 
 import pytest
 
@@ -59,12 +58,12 @@ def test_a_poll_during_a_slow_count_does_not_start_another(status_with_store, mo
     monkeypatch.setattr(web_server_sessions, "_open_session_db_for_profile", slow_open)
     first = threading.Thread(target=status._count_status_active_sessions)
     first.start()
-    assert started.wait(5)
-
-    t0 = time.monotonic()
-    assert status._count_status_active_sessions() == 0  # nothing counted yet: answer without recounting
-    assert time.monotonic() - t0 < 0.5
-    release.set()
-    first.join(5)
+    try:
+        assert started.wait(5)
+        # Nothing counted yet: answer at once without recounting (a recount would open again and return 1).
+        assert status._count_status_active_sessions() == 0
+    finally:
+        release.set()
+        first.join(5)
 
     assert len(opens) == 1

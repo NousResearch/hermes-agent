@@ -91,3 +91,20 @@ def test_a_write_after_the_park_stash_is_never_reset(tmp_path, monkeypatch, name
     assert "before-stash" in stash_patch
     assert "after-stash" not in stash_patch
 
+
+def test_the_park_stash_is_kept_while_it_holds_unique_staged_content(tmp_path, monkeypatch):
+    """The worktree already matches the target, but the index holds a version that exists nowhere
+    else; dropping the park stash would lose it."""
+    repo, old, new = _checkout(tmp_path, b"upstream-old\n", b"upstream-new\n", "notes.yaml")
+    (repo / "notes.yaml").write_bytes(b"staged-only\n")
+    _git(repo, "add", "notes.yaml")
+    (repo / "notes.yaml").write_bytes(b"upstream-new\n")
+    monkeypatch.setattr(cli_main, "PROJECT_ROOT", repo)
+
+    update_cmd._move_checkout_to(["git"], "main", "origin/main", new, old)
+
+    assert _git(repo, "rev-parse", "HEAD").strip() == new
+    stashes = _git(repo, "stash", "list", "--format=%H").split()
+    assert len(stashes) == 1
+    assert _git(repo, "show", f"{stashes[0]}^2:notes.yaml") == "staged-only\n"
+

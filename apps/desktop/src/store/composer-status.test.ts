@@ -8,6 +8,7 @@ import {
   reconcileBackgroundProcesses,
   refreshBackgroundProcesses,
   resetBackgroundPollingGuard,
+  resetSessionBackground,
   stopBackgroundProcess
 } from './composer-status'
 import { $gateway } from './gateway'
@@ -370,6 +371,7 @@ describe('refreshBackgroundProcesses dead-session guard hardenings', () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     $gateway.set(null as never)
     resetBackgroundPollingGuard()
   })
@@ -446,5 +448,80 @@ describe('refreshBackgroundProcesses dead-session guard hardenings', () => {
     resolveFirst({ processes: [] })
     await older
     expect(items()).toEqual([expect.objectContaining({ id: 'bg-1', state: 'running' })])
+  })
+
+  it('applies overlapping slow reads in order instead of dropping every one', async () => {
+    type ProcessListResponse = { processes: Record<string, unknown>[] }
+    const pending: ((value: ProcessListResponse) => void)[] = []
+
+    const request = vi.fn(() => new Promise<ProcessListResponse>(resolve => pending.push(resolve)))
+
+    // A finished row arms its linger timer; keep it off the real clock.
+    vi.useFakeTimers()
+    $gateway.set({ request } as never)
+    reconcileBackgroundProcesses(SID, [running('bg-1')])
+
+    // Each read outlives the 5s poll, so the next one starts before it answers.
+    const first = refreshBackgroundProcesses(SID)
+    const second = refreshBackgroundProcesses(SID)
+
+    pending[0]({ processes: [exited('bg-1', 0)] })
+    await first
+    expect(items()).toEqual([expect.objectContaining({ id: 'bg-1', state: 'done' })])
+
+    const third = refreshBackgroundProcesses(SID)
+    pending[1]({ processes: [exited('bg-1', 0)] })
+    pending[2]({ processes: [exited('bg-1', 0)] })
+    await Promise.all([second, third])
+    expect(items()).toEqual([expect.objectContaining({ id: 'bg-1', state: 'done' })])
+  })
+
+  it('keeps an older successful read when a newer overlapping read fails', async () => {
+    type ProcessListResponse = { processes: Record<string, unknown>[] }
+    let resolveOlder!: (value: ProcessListResponse) => void
+    let rejectNewer!: (error: Error) => void
+    let call = 0
+
+    const request = vi.fn(() => {
+      call += 1
+
+      return call === 1
+        ? new Promise<ProcessListResponse>(resolve => {
+            resolveOlder = resolve
+          })
+        : new Promise<ProcessListResponse>((_resolve, reject) => {
+            rejectNewer = reject
+          })
+    })
+
+    $gateway.set({ request } as never)
+
+    const older = refreshBackgroundProcesses(SID)
+    const newer = refreshBackgroundProcesses(SID)
+
+    rejectNewer(new Error('socket closed'))
+    await newer
+    resolveOlder({ processes: [running('bg-2')] })
+    await older
+    expect(items()).toEqual([expect.objectContaining({ id: 'bg-2', state: 'running' })])
+  })
+
+  it('drops a read that was still in flight when the session background was reset', async () => {
+    let resolveRead!: (value: { processes: Record<string, unknown>[] }) => void
+
+    const request = vi.fn(
+      () =>
+        new Promise<{ processes: Record<string, unknown>[] }>(resolve => {
+          resolveRead = resolve
+        })
+    )
+
+    $gateway.set({ request } as never)
+
+    const read = refreshBackgroundProcesses(SID)
+    resetSessionBackground(SID)
+    resolveRead({ processes: [running('bg-abandoned')] })
+    await read
+    expect(items()).toEqual([])
   })
 })

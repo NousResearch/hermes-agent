@@ -429,10 +429,14 @@ export function reconcileBackgroundProcesses(sid: string, procs: GatewayProcessE
   writeBackground(sid, next, Date.now())
 }
 
-// Monotonic per-session refresh counter: an earlier in-flight `process.list`
-// that resolves slowly (e.g. from mount before a background spawn) must never
-// overwrite a newer snapshot that already saw the running process.
-const refreshSeqBySession = new Map<string, number>()
+// Per-session `process.list` ordering: each call takes the next issued number,
+// and a response applies only if it is newer than the last one applied (or the
+// floor a rewind reset raised). A slow earlier read (e.g. from mount before a
+// background spawn) never overwrites a newer snapshot, while overlapping reads
+// that each outlive the 5s poll still land, and a newer read that fails doesn't
+// discard an older success.
+const refreshIssuedBySession = new Map<string, number>()
+const refreshAppliedBySession = new Map<string, number>()
 
 // Coalesce `agent.terminal.output` discovery probes per (session, process) so a
 // burst of output chunks from a newly spawned process triggers at most one
@@ -493,8 +497,8 @@ export async function refreshBackgroundProcesses(sid: string): Promise<void> {
     return
   }
 
-  const seq = (refreshSeqBySession.get(sid) ?? 0) + 1
-  refreshSeqBySession.set(sid, seq)
+  const seq = (refreshIssuedBySession.get(sid) ?? 0) + 1
+  refreshIssuedBySession.set(sid, seq)
 
   try {
     const result = await requestForOwnedSession<{ processes?: GatewayProcessEntry[] }>(
@@ -504,10 +508,11 @@ export async function refreshBackgroundProcesses(sid: string): Promise<void> {
       { session_id: sid }
     )
 
-    if (refreshSeqBySession.get(sid) !== seq) {
+    if (seq <= (refreshAppliedBySession.get(sid) ?? 0)) {
       return
     }
 
+    refreshAppliedBySession.set(sid, seq)
     reconcileBackgroundProcesses(sid, result?.processes ?? [])
     // The binding answered, so it is healthy: refund the stored session's
     // recovery budget (a heal that stuck must not count against the next one).
@@ -591,7 +596,8 @@ export function resetSessionBackground(sid: string) {
     return
   }
 
-  refreshSeqBySession.set(sid, (refreshSeqBySession.get(sid) ?? 0) + 1)
+  // Every read already in flight belongs to the abandoned timeline.
+  refreshAppliedBySession.set(sid, refreshIssuedBySession.get(sid) ?? 0)
   const prefix = `${sid}\0`
 
   for (const key of outputProbeAtByKey.keys()) {

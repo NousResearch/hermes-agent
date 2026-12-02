@@ -367,7 +367,7 @@ function saveCreatedAgentAppearance({
 
   if (!remoteTarget) {
     saveBotMeta(
-      activeConnectionId ? { connectionId: activeConnectionId, name: slug } : slug,
+      activeConnectionId && activeConnectionId !== 'local' ? { connectionId: activeConnectionId, name: slug } : slug,
       {
         shape: savedShape,
         color: color ?? undefined,

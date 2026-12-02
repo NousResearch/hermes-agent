@@ -13,10 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
-try:
-    import discord
-except ImportError:  # the adapter does not start without discord.py
-    discord = None
+from plugins.platforms.discord.discord_runtime import is_channel
 
 _MAX_RECORDS = 2000
 
@@ -105,7 +102,7 @@ class DiscordThreadTitlesMixin:
 
     def _guild_channel_labels(self, channel: Any) -> tuple[str, str | None]:
         """``(chat_name, chat_topic)`` for a guild channel or thread, as a message posted there gets them."""
-        if isinstance(channel, discord.Thread):
+        if is_channel(channel, "Thread"):
             return self._format_thread_chat_name(channel), self._get_effective_topic(channel, is_thread=True)
         name, guild = getattr(channel, "name", str(channel.id)), getattr(channel, "guild", None)
         return (f"{guild.name} / #{name}" if guild else name), self._get_effective_topic(channel)

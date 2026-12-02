@@ -584,3 +584,119 @@ async def test_skill_handler_known_and_unknown_produce_same_rejection(
     assert known_kwargs == unknown_kwargs
 
 
+# ---------------------------------------------------------------------------
+# Startup-window regression: discord.py installed after this module imported
+# ---------------------------------------------------------------------------
+#
+# ``platform_registry`` installs discord.py on first use and connects afterwards, in the same
+# process. A module whose body ran during that window kept ``discord = None`` in its globals for
+# the rest of the process, so every slash invocation raised
+# ``AttributeError: 'NoneType' object has no attribute 'DMChannel'`` and Discord answered
+# "The application did not respond".
+
+
+def test_discord_module_does_not_cache_a_failed_import(monkeypatch):
+    """A resolve that fails during the install window must succeed once the install lands."""
+    import importlib
+
+    from plugins.platforms.discord import discord_runtime
+
+    real_import = importlib.import_module
+    installed = {"value": False}
+
+    def flaky(name, *args, **kwargs):
+        if name == "discord" and not installed["value"]:
+            raise ModuleNotFoundError("No module named 'discord'")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(discord_runtime.importlib, "import_module", flaky)
+    assert discord_runtime.discord_module() is None
+    installed["value"] = True
+    assert discord_runtime.discord_module() is not None
+
+
+def test_is_channel_falls_back_to_the_class_name(monkeypatch):
+    """Without discord.py the verdict must not raise, and a DM must keep its identity: read as a
+    guild channel it takes the channel allowlist path, which fails closed on a missing id."""
+    from plugins.platforms.discord import discord_runtime
+
+    monkeypatch.setattr(discord_runtime, "discord_module", lambda: None)
+
+    class DMChannel:
+        pass
+
+    assert discord_runtime.is_channel(DMChannel(), "DMChannel") is True
+    assert discord_runtime.is_channel(object(), "DMChannel") is False
+    assert discord_runtime.is_channel(None, "DMChannel") is False
+
+
+def test_gate_survives_a_discord_import_that_failed_at_module_load():
+    """Reproduces the field failure: the module body runs while ``import discord`` still raises.
+
+    The module is reloaded with discord.py unimportable — the platform registry's install window —
+    and the verdict is then evaluated once discord.py is back. The old module-level import had
+    cached ``None`` by then and raised ``AttributeError`` reading ``discord.DMChannel``.
+    """
+    import importlib
+
+    import discord
+
+    from plugins.platforms.discord import adapter_slash_auth
+
+    interaction = _make_interaction("100200300", in_dm=True)
+    sys.modules["discord"] = None  # `import discord` raises, as before the install finished
+    try:
+        module = importlib.reload(adapter_slash_auth)
+    finally:
+        sys.modules["discord"] = discord
+    try:
+        verdict = _gate(module.DiscordSlashAuthMixin)._evaluate_slash_authorization(interaction)
+    finally:
+        importlib.reload(adapter_slash_auth)  # leave the shared module clean for later tests
+
+    assert verdict == (True, None)
+
+
+@pytest.mark.asyncio
+async def test_thread_slash_survives_a_missing_discord_module(adapter, monkeypatch):
+    """The thread branch read ``discord.Thread`` from the same global: parent-channel
+    authorization must still resolve by class name."""
+    from plugins.platforms.discord import discord_runtime
+
+    monkeypatch.setattr(discord_runtime, "discord_module", lambda: None)
+    monkeypatch.setenv("DISCORD_ALLOWED_CHANNELS", "5555")
+    interaction = _make_interaction(
+        "100200300", channel_id=9999, in_thread=True, parent_channel_id=5555,
+    )
+    assert await adapter._check_slash_authorization(interaction, "/help") is True
+
+
+class _GateStub:
+    """Minimal host for the mixin: the gate's own gates answered permissively."""
+
+    _allowed_user_ids: set = set()
+    _allowed_role_ids: set = set()
+
+    def _refresh_live_gates(self):
+        pass
+
+    def _discord_channel_keys_from_channel(self, channel, parent_id=None):
+        return set()
+
+    def _get_allowed_channels(self):
+        return set()
+
+    def _get_ignored_channels(self):
+        return set()
+
+    def _get_parent_channel_id(self, channel):
+        return getattr(channel, "parent_id", None)
+
+    def _is_allowed_user(self, user_id, **kwargs):
+        return True
+
+
+def _gate(mixin):
+    return type("_Gate", (_GateStub, mixin), {})()
+
+

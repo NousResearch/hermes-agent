@@ -1,12 +1,13 @@
 """Slash-command authorization verdict for the Discord adapter: the on_message gates, side-effect free."""
 from __future__ import annotations
 
-from typing import Any, Callable, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Optional, Tuple
 
-try:
+from plugins.platforms.discord.discord_runtime import is_channel
+
+# discord.py is resolved at call time by discord_runtime; this import is for annotations only.
+if TYPE_CHECKING:
     import discord
-except ImportError:  # the adapter does not start without discord.py
-    discord = None
 
 
 class DiscordSlashAuthMixin:
@@ -30,7 +31,7 @@ class DiscordSlashAuthMixin:
         """
         self._refresh_live_gates()  # a config.yaml edit applies to the next invocation
         chan_obj = getattr(interaction, "channel", None)
-        in_dm = isinstance(chan_obj, discord.DMChannel) if chan_obj is not None else False
+        in_dm = is_channel(chan_obj, "DMChannel")
         channel_ids: set = set()
         channel_keys: set = set()
         # Channel scope mirrors on_message; DMs use on_message's DM lockdown path instead.
@@ -39,7 +40,7 @@ class DiscordSlashAuthMixin:
             if chan_id_raw is not None:
                 channel_ids.add(str(chan_id_raw))
                 # Threads: also test the parent channel, as on_message does.
-                if isinstance(chan_obj, discord.Thread):
+                if is_channel(chan_obj, "Thread"):
                     parent_id = self._get_parent_channel_id(chan_obj)
                     if parent_id:
                         channel_ids.add(str(parent_id))
@@ -47,7 +48,7 @@ class DiscordSlashAuthMixin:
             channel_keys = self._discord_channel_keys_from_channel(
                 chan_obj,
                 self._get_parent_channel_id(chan_obj)
-                if isinstance(chan_obj, discord.Thread)
+                if is_channel(chan_obj, "Thread")
                 else None,
             )
             allowed = self._get_allowed_channels()

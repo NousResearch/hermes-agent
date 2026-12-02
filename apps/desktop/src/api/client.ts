@@ -71,7 +71,9 @@ const ATTACH_REQUIRED = new Set([
   'prompt.cancel',
   'session.rewind',
   'prompt.steer_queued',
-  'prompt.replace_queued'
+  'prompt.replace_queued',
+  'file.attach',
+  'image.attach_bytes'
 ])
 
 // A branch is a CAS mutation on the PARENT: an un-attached parent (right-click on a sidebar row

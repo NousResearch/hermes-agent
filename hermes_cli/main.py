@@ -657,6 +657,7 @@ from hermes_cli.main_dashboard import (
     _install_hangup_protection,
     _is_electron_packaged_web_dist,
     _maybe_setup_dashboard_auth_interactively,
+    _start_dashboard_server,
     _dashboard_validate_serve_args,
     _read_ssh_session_token_file,
     _report_dashboard_status,
@@ -927,7 +928,7 @@ def _auth_store_logged_in(auth_file: Path, registry, strict_profile_scope: bool)
         if active and not (
             strict_profile_scope and active_config and active_config.auth_type == "api_key"
         ):
-            return bool(get_auth_status(active).get("logged_in"))
+            return bool((st := get_auth_status(active)).get("logged_in") or st.get("needs_refresh"))
     except Exception:
         pass
     return False
@@ -2445,11 +2446,8 @@ def cmd_dashboard(args):
     from hermes_cli.dashboard_procs import BACKEND_LOCK_NAME
     from hermes_cli.web_server import start_server
 
-    # Interactive auth setup: if this bind will engage the auth gate but no
-    # provider is registered yet, offer to configure one here (TTY only)
-    # instead of hard-failing inside start_server. Non-interactive callers
-    # (Docker/s6, CI, --no-open pipelines) fall through to start_server's
-    # fail-closed SystemExit unchanged.
+    # Interactive auth setup: a gated bind with no provider offers to configure one (TTY only).
+    # Non-interactive callers (Docker/s6, CI) get start_server's fail-closed refusal.
     _maybe_setup_dashboard_auth_interactively(args)
     if _headless_backend:
         from hermes_cli.observability.shared_metrics_process import begin_process
@@ -2457,7 +2455,8 @@ def cmd_dashboard(args):
 
     # The in-browser Chat tab (embedded TUI over PTY/WebSocket) is always
     # available — desktop and dashboard both rely on `/api/ws` + `/api/pty`.
-    start_server(
+    _start_dashboard_server(
+        start_server,
         host=args.host,
         port=args.port,
         open_browser=not args.no_open,
@@ -2631,7 +2630,7 @@ def _chat_runs_at_gateway(args) -> bool:
 def _prepare_agent_startup(args) -> None:
     """Discover plugins/MCP/hooks for commands that can run an agent turn."""
     # --yolo chokepoint: HERMES_YOLO_MODE must be set before any discovery
-    # below imports tools.approval, which freezes _YOLO_MODE_FROZEN at import.
+    # below imports approval.gate, which freezes _YOLO_MODE_FROZEN at import.
     # main() sets it earlier too, but other launchers (Termux fast-CLI) reach
     # here directly, so the guarantee lives where the import is triggered.
     # See #7994.
@@ -3290,7 +3289,7 @@ def main():
         cmd_version(args)
         return
 
-    # --yolo must be set *before* plugin discovery: tools.approval freezes
+    # --yolo must be set *before* plugin discovery: approval.gate freezes
     # _YOLO_MODE_FROZEN at import; set later (inside cmd_chat) it does nothing.
     if getattr(args, "yolo", False):
         os.environ["HERMES_YOLO_MODE"] = "1"

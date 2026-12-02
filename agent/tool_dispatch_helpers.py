@@ -19,11 +19,12 @@ from typing import Any, Dict, List, Optional
 from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE
 from agent.message_metadata import stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
+from tools.patch_parser import PatchShape, patch_shape
 from tools.results import (
     FILE_MUTATING_TOOL_NAMES as _FILE_MUTATING_TOOLS,
     tool_may_have_side_effect,
 )
-from tools.threat_patterns import scan_for_threats
+from approval.threat_patterns import scan_for_threats
 from session_rules.turns import _is_multimodal_tool_result, _is_text_part, _multimodal_text_summary
 
 logger = logging.getLogger(__name__)
@@ -151,7 +152,7 @@ def _peel_bridge_call(tool_name: str, function_args: dict) -> tuple[str, dict]:
     bridge call stays a sequential barrier and fails at dispatch as before.
     """
     try:
-        from tools.tool_search import (
+        from tools.deferral import (
             CONNECTOR_BATCH_SENTINEL,
             TOOL_CALL_NAME,
             is_connector_name,
@@ -288,7 +289,7 @@ def _extract_parallel_scope_paths(
     if tool_name not in _PATH_SCOPED_TOOLS:
         return []
 
-    if tool_name == "patch" and (function_args.get("mode") or "replace") == "patch":
+    if tool_name == "patch" and patch_shape(function_args) is PatchShape.V4A:
         raw_paths = _extract_file_mutation_targets(tool_name, function_args)
     else:
         raw_path = function_args.get("path")
@@ -341,19 +342,17 @@ _V4A_MOVE_HEADER = re.compile(r'^\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)$', re
 
 
 def _extract_file_mutation_targets(tool_name: str, args: dict[str, Any]) -> list[str]:
-    """File paths a ``write_file`` / ``patch`` call targets: ``args["path"]`` in replace mode,
-    every ``*** Update/Add/Delete/Move File:`` header in V4A patch mode."""
+    """File paths a ``write_file`` / ``patch`` call targets: ``args["path"]`` for a write or a
+    find-and-replace, every ``*** Update/Add/Delete/Move File:`` header in a V4A patch."""
     if tool_name not in _FILE_MUTATING_TOOLS:
         return []
-    mode = "replace" if tool_name == "write_file" else (args.get("mode") or "replace")
-    if mode == "replace":
+    shape = PatchShape.REPLACE if tool_name == "write_file" else patch_shape(args)
+    if shape is PatchShape.REPLACE:
         p = args.get("path")
         return [str(p)] if p else []
-    if mode != "patch":
+    if shape is None:
         return []
-    body = args.get("patch") or ""
-    if not isinstance(body, str) or not body:
-        return []
+    body = args["patch"]
     paths = [m.group(1).strip() for m in _V4A_FILE_HEADER.finditer(body)]
     for m in _V4A_MOVE_HEADER.finditer(body):
         paths.extend((m.group(1).strip(), m.group(2).strip()))

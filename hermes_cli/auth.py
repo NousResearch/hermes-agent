@@ -50,7 +50,7 @@ default_httpx_verify = _default_verify
 from hermes_cli.auth_oauth_grants import (
     SINGLE_USE_REFRESH_POOL_PROVIDERS, _oauth_heal_clean_marks, _oauth_heal_notices,
     consume_oauth_heal_notices, heal_forked_single_use_oauth_grants,
-    strip_cloned_single_use_oauth_grants)
+    strip_cloned_single_use_oauth_grants, uses_single_use_refresh_grants)
 from hermes_cli.auth_nous import (
     NOUS_SESSION_TERMINAL, NOUS_SESSION_UNKNOWN, NOUS_SESSION_VALID, _ALLOWED_NOUS_INFERENCE_HOSTS,
     _agent_key_is_usable, _apply_nous_refreshed_tokens, _assert_nous_inference_jwt_usable,
@@ -84,8 +84,8 @@ from hermes_cli.auth_codex import (
     _import_codex_cli_tokens, _is_codex_rate_limit_shaped, _login_openai_codex,
     _probe_codex_quota_restored, _read_codex_tokens, _refresh_codex_auth_tokens,
     _refresh_expired_codex_probe_token, _save_codex_tokens, clear_codex_pool_quota_cooldowns,
-    refresh_codex_oauth_pure, resolve_codex_runtime_credentials)
-from hermes_cli.auth_openrouter import _openrouter_pkce_login
+    refresh_codex_oauth_pure, resolve_codex_catalog_credentials, resolve_codex_runtime_credentials)
+from hermes_cli.auth_openrouter import _openrouter_pkce_login, get_openrouter_auth_status
 from hermes_cli.guest_handoff import note_store_write
 from hermes_cli.auth_qwen import (
     _qwen_access_token_is_expiring, _qwen_base_url, _qwen_cli_auth_path, _read_qwen_cli_tokens,
@@ -1520,7 +1520,7 @@ def _logged_in_oauth_active_provider(*, skip_free_tier: bool = False) -> Optiona
             from hermes_cli.anon_auth import free_inference_active, has_guest
             if has_guest() and (skip_free_tier or not free_inference_active()):
                 return None  # this guest carries no inference here (or is being discounted): not a login
-        if _maybe and _maybe in PROVIDER_REGISTRY and get_auth_status(_maybe).get("logged_in"):
+        if _maybe and _maybe in PROVIDER_REGISTRY and ((st := get_auth_status(_maybe)).get("logged_in") or st.get("needs_refresh")):
             return _maybe
     except Exception as e:
         logger.debug("Could not pre-read active auth provider: %s", e)
@@ -2025,9 +2025,9 @@ def get_xai_oauth_auth_status() -> dict[str, Any]:
         resolve=lambda: resolve_xai_oauth_runtime_credentials(refresh_if_expiring=False))
 
 
-def get_api_key_provider_status(provider_id: str) -> dict[str, Any]:
-    """Status snapshot for API-key providers (z.ai, Kimi, MiniMax)."""
-    pconfig = _registry_lookup(provider_id)
+def get_api_key_provider_status(provider_id: str, pconfig: Optional[ProviderConfig] = None) -> dict[str, Any]:
+    """Status snapshot for API-key providers; ``pconfig`` serves one PROVIDER_REGISTRY omits."""
+    pconfig = pconfig or _registry_lookup(provider_id)
     if not pconfig or pconfig.auth_type != "api_key":
         return {"configured": False}
     api_key, key_source = _resolve_api_key_provider_secret(provider_id, pconfig)
@@ -2131,7 +2131,7 @@ def get_auth_status(provider_id: Optional[str] = None) -> dict[str, Any]:
 # auth_type-keyed fallbacks below.
 _BESPOKE_STATUS_FUNCTIONS: dict[str, str] = {
     **{pid: flow.status_fn for pid, flow in OAUTH_PROVIDER_FLOWS.items()},
-    "azure-foundry": "_get_azure_foundry_auth_status"}
+    "azure-foundry": "_get_azure_foundry_auth_status", "openrouter": "get_openrouter_auth_status"}
 _STATUS_BY_AUTH_TYPE: dict[str, str] = {
     "external_process": "get_external_process_provider_status",
     "api_key": "get_api_key_provider_status",

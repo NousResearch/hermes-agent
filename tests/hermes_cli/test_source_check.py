@@ -551,6 +551,44 @@ def test_github_calls_carry_the_configured_token_and_retry_anonymously_on_401(in
     assert github_authorizations(installation, url)[-2:] == ["Bearer ghp_fixture", None]
 
 
+def test_the_desktop_probe_entry_sends_the_home_dotenv_token(installation, monkeypatch, capsys):
+    """The Desktop runs ``main()`` in a bare interpreter whose environment carries no
+    GITHUB_TOKEN while the token lives in ``--home``'s ``.env`` (#139087): the probe must
+    load that file, so the check runs on the authenticated quota."""
+    import json
+    import sys
+
+    from hermes_cli import source_check
+
+    root, _linked, home, _base, head, responses, _requests, _git = installation
+    url = "/repos/fixture/fork/commits/main"
+    responses[url] = (200, head)
+    (home / ".env").write_text("GITHUB_TOKEN=ghp_home_dotenv\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["source_check", "--install-root", str(root), "--home", str(home),
+                                      "--branch", "main", "--force"])
+    source_check.main()
+    assert json.loads(capsys.readouterr().out)["behind"] == 0
+    assert github_authorizations(installation, url) == ["Bearer ghp_home_dotenv"]
+
+
+def test_the_desktop_probe_entry_never_resolves_external_secret_sources(installation, monkeypatch, capsys):
+    """The probe needs only the home ``.env``; a configured password-manager source (up to
+    120s per helper) must not run inside a background update check."""
+    import sys
+
+    from hermes_cli import env_loader, source_check
+
+    root, _linked, home, _base, head, responses, _requests, _git = installation
+    responses["/repos/fixture/fork/commits/main"] = (200, head)
+    resolved = []
+    monkeypatch.setattr(env_loader, "_apply_external_secret_sources", lambda home_path: resolved.append(home_path))
+    monkeypatch.setattr(sys, "argv", ["source_check", "--install-root", str(root), "--home", str(home),
+                                      "--branch", "main", "--force"])
+    source_check.main()
+    capsys.readouterr()
+    assert resolved == []
+
+
 def test_branch_tip_failure_names_the_cause(installation):
     from hermes_cli.source_check import check_for_updates
     root, _linked, home, _base, _head, responses, _requests, _git = installation

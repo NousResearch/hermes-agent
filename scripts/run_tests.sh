@@ -337,7 +337,7 @@ _pf86="$(awk 'BEGIN { for (name in ENVIRON) if (tolower(name) == "programfiles(x
 #     leg red), HERMES_E2E_GIT_OBJECTS names an extra object store for its
 #     smart-HTTP origin, HERMES_E2E_KEEP_ROOT keeps its sandbox roots.
 #   * HERMES_TEST_SSH_HOST / _USER / _PORT / _KEY and HERMES_TEST_DOCKER_IMAGE
-#     arm the real-backend tests (tests/tools/test_ssh_environment.py,
+#     arm the real-backend tests (tests/terminal_backends/test_ssh_environment.py,
 #     tests/tools/test_docker_backend_real.py); remote-backends.yml points them at
 #     a throwaway sshd container and a small public image. The key is a
 #     per-run throwaway, never a credential.

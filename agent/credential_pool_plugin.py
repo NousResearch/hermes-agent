@@ -115,10 +115,39 @@ def main_login_entry(provider: str, main_runtime: Optional[Mapping[str, Any]], p
     login = (main_runtime or {}).get("api_key") if (main_runtime or {}).get("provider") == provider else None
     if not isinstance(login, str) or not login.strip() or not pool_is_per_profile(provider):
         return None
-    pool = pool or load_pool(provider)
+    return runtime_row(pool or load_pool(provider), login)
+
+
+def main_pool_row(provider: str, main_runtime: Optional[Mapping[str, Any]], pool: Optional[CredentialPool]
+                  ) -> Optional[PooledCredential]:
+    """The row of *pool* a side task sends: the main runtime's pooled login (main_login_entry), else the row whose
+    key the main runtime sends. A fresh read of the pool names another row under ``round_robin`` (main's pick moved
+    the saved order) or ``random``, so the side task would bill another key than its conversation."""
+    if pool is None:
+        return None
+    return main_login_entry(provider, main_runtime, pool) or runtime_row(pool, (main_runtime or {}).get("api_key"))
+
+
+def runtime_row(pool: CredentialPool, api_key: Any) -> Optional[PooledCredential]:
+    """The row of *pool* still in rotation that sends *api_key* (the main runtime's key), else None."""
+    if not isinstance(api_key, str) or not api_key.strip():
+        return None
     with pool._lock:
         available, _pending = pool._available_entries()
-    return next((entry for entry in available if entry.runtime_api_key == login), None)
+    return next((entry for entry in available if entry.runtime_api_key == api_key), None)
+
+
+def _expiry_skew_ms(provider: str) -> int:
+    try:
+        from providers import get_provider_profile
+
+        profile = get_provider_profile(provider)
+        margin = getattr(profile, "proactive_refresh_margin_seconds", None)
+        if margin is not None and int(margin) > 0:
+            return int(margin) * 1000
+    except (AttributeError, ImportError, TypeError, ValueError):
+        logger.debug("Using default expiry skew for provider %s", provider, exc_info=True)
+    return _EXPIRY_SKEW_MS
 
 
 def plugin_row_is_expiring(entry: PooledCredential, *, unreadable: bool = False) -> bool:
@@ -131,7 +160,9 @@ def plugin_row_is_expiring(entry: PooledCredential, *, unreadable: bool = False)
     ``ya29.*``) with no JWT ``exp`` to decode, so without this a long session sends the dead bearer.
     """
     try:
-        return entry.expires_at_ms is not None and int(entry.expires_at_ms) <= int(time.time() * 1000) + _EXPIRY_SKEW_MS
+        return entry.expires_at_ms is not None and int(entry.expires_at_ms) <= int(time.time() * 1000) + _expiry_skew_ms(
+            entry.provider
+        )
     except (TypeError, ValueError, OverflowError):
         if (entry.provider, entry.id) not in _UNREADABLE_EXPIRY_WARNED:
             if len(_UNREADABLE_EXPIRY_WARNED) >= 256:  # bound the set; a row may warn again after a reset

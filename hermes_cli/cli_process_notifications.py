@@ -41,7 +41,7 @@ class CLIProcessNotificationsMixin:
             # notification turn itself; this viewer only paints it (IPS-086).
             queue_admitted_turn(self, store)
             return
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
         from agent.subagents.background import claim_event_delivery, complete_event_delivery
         from agent.completion_notices.rendering import (
             HEARTBEAT_DISPLAY_KIND, ProcessNotificationBatch, TimelineNotification, group_process_notifications,
@@ -76,7 +76,7 @@ class CLIProcessNotificationsMixin:
     def _tui_unwrap_input(self, user_input):
         """Unwrap ``_VoiceInputMessage`` / ``_SeededQueryMessage`` -> ``(text_or_tuple, is_voice_input, is_seeded_query)``."""
         from cli import _VoiceInputMessage, _SeededQueryMessage
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
         from agent.completion_notices.rendering import (
             PROCESS_COMPLETE_DISPLAY_KIND, ProcessNotificationBatch, TimelineNotification)
         if isinstance(user_input, ProcessNotificationBatch):

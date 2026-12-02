@@ -92,6 +92,10 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     from agent.route_verdicts import reset_route_verdicts, save_primary_route_verdicts
     save_primary_route_verdicts(agent)  # before the swap: stamped with the endpoint that earned them
     old_model, old_provider, old_base_url = agent.model, agent.provider, agent.base_url
+    # Remember an explicitly configured key so the pre-request Anthropic refresh does not replace it.
+    from hermes_cli.fallback_config import resolve_entry_api_key
+    agent._explicit_route_api_key = resolve_entry_api_key(entry) or None
+    agent._explicit_route_entry = entry  # its key_env is re-read on refresh, so a rotated key follows
     # Clear the per-config context_length override so the new model's own context window is
     # resolved instead of the previous model's stale value (#22387).
     agent._config_context_length = None
@@ -182,6 +186,7 @@ def reinstall_primary_runtime(
     )
     from agent.route_verdicts import restore_primary_route_verdicts
     restore_primary_route_verdicts(agent, rt)
+    agent._explicit_route_api_key = agent._explicit_route_entry = None
     agent._fallback_activated = False
     agent._fallback_index = 0
     agent._rate_limit_backoff_count = 0

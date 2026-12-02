@@ -47,7 +47,7 @@ from utils import atomic_replace, fast_safe_load, file_cache_version, file_signa
 from hermes_cli.config_set_scalars import _SCALAR_WORDS, _coerce_float, _coerce_int, _quoted_bool
 from hermes_cli.config_issues import ConfigIssue, _issue
 from hermes_cli.config_credential_values import (
-    _check_non_ascii_credential, refuse_redacted_config_credentials, refuse_redacted_env_value)
+    _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials)
 from hermes_cli.config_backend import (
     ConfigWriteError, config_cache_version, config_destination, config_exists, config_version,
     get_config_backend, probe_config_readable, read_config_doc, supports_file_tooling,
@@ -2485,14 +2485,11 @@ def _env_line_defines_key(line: str, key: str, *, is_windows: Optional[bool] = N
 
 
 def _publish_env_value(key: str, value: Optional[str]) -> None:
-    """Publish a just-persisted ``.env`` change to the live process.
+    """Publish a just-persisted ``.env`` change to the live process (and hand the key to ``.env``).
     Under a multiplexed gateway a routed profile's write must not land in the SHARED
     ``os.environ`` where every profile sees it; the installed scope mapping is updated instead so
     same-turn reads see the change. All other callers keep the legacy ``os.environ`` publish.
-
-    ``save_env_value`` / ``remove_env_value`` already target the right file (``get_env_path()`` honors the
-    profile-home override), but the in-process mirror historically went straight to ``os.environ``. See
-    #77490, #88441.
+    The file write already honors the profile-home override; this mirror must too (#77490, #88441).
     """
     try:
         from agent.secret_scope import current_secret_scope, serves_routed_profile
@@ -2505,6 +2502,8 @@ def _publish_env_value(key: str, value: Optional[str]) -> None:
     # routed profile's value never reaches the shared process env.
     targets = [scope] if isinstance(scope, dict) else []
     if not routed and not is_launch_only_env_key(key) and (scope is None or isinstance(scope, dict)):
+        from hermes_cli.env_loader import disown_launch_value
+        disown_launch_value(key)  # .env owns it now, so /reload drops it once the line goes (#69738)
         targets.append(os.environ)
     for target in targets:
         if value is None:
@@ -2555,9 +2554,7 @@ def save_env_value(key: str, value: str, env_path: Optional[Path] = None):
     if _env_write_blocked(key, "set"):
         return
     validate_env_var_name_for_write(key)
-    value = value.replace("\n", "").replace("\r", "")
-    refuse_redacted_env_value(key, value)
-    value = _check_non_ascii_credential(key, value)
+    value = normalize_env_value_for_write(key, value)
     ensure_hermes_home()
     env_path = Path(env_path) if env_path is not None else get_env_path()
     with _env_write_lock(env_path):
@@ -2649,16 +2646,17 @@ def save_env_value_secure(key: str, value: str) -> dict[str, Any]:
 def reload_env() -> int:
     """Re-read .env into os.environ (returns the change count); drop a removed var Hermes knows, unless unreadable."""
     from hermes_cli.config_env_routing import loaded_plugin_env
-    from hermes_cli.env_loader import dotenv_unreadable
+    from hermes_cli.env_loader import disown_launch_value, dotenv_unreadable, launch_supplied
     env_vars = load_env()
     count = 0
-    for key, value in env_vars.items():
-        if not is_launch_only_env_key(key) and os.environ.get(key) != value:  # launch-only: never from .env (#135200)
-            os.environ[key] = value
+    for key in (k for k in env_vars if not is_launch_only_env_key(k)):  # launch-only: never from .env (#135200)
+        disown_launch_value(key)  # .env names it, even at the launch value: deleting the line drops it
+        if os.environ.get(key) != env_vars[key]:
+            os.environ[key] = env_vars[key]
             count += 1
     known = set() if dotenv_unreadable(get_env_path()) else set(OPTIONAL_ENV_VARS) | _EXTRA_ENV_KEYS | loaded_plugin_env()
-    for key in known - set(env_vars):  # launch-only: never read from .env, so never dropped for its absence
-        if not is_launch_only_env_key(key) and os.environ.pop(key, None) is not None:
+    for key in known - set(env_vars):  # launch-only and launch-supplied (docker -e, #69738): not .env's to drop
+        if not is_launch_only_env_key(key) and not launch_supplied(key) and os.environ.pop(key, None) is not None:
             count += 1
     return count
 

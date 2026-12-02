@@ -165,7 +165,7 @@ def _located_systemd_run(monkeypatch, path="/opt/managed/bin/systemd-run"):
 def test_a_detached_run_uses_the_managed_systemd_run_and_the_shared_child_env(tmp_path, monkeypatch):
     """The transient unit is started with the resolver's systemd-run (not a bare PATH lookup), and its env
     comes from build_subprocess_env, pinned to this home."""
-    from tools.environments import local
+    from terminal_backends import local
     _located_systemd_run(monkeypatch)
     built: list[dict] = []
     real_build = local.build_subprocess_env

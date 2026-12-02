@@ -18,8 +18,8 @@ from gateway.session_context import (
     reset_session_vars,
     set_session_vars,
 )
-from tools import approval as approval_module
-from tools import approval_context
+from approval import gate as approval_module
+from approval import context as approval_context
 
 
 class _FakeCronAgent:

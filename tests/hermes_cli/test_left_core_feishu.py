@@ -122,7 +122,7 @@ def test_a_feishu_disable_survives_the_automatic_install(tmp_path, monkeypatch):
 def test_a_platform_keeps_exactly_the_feishu_toolsets_it_selected(tmp_path):
     """Resolved per toolset: a saved ``feishu_doc`` alone kept the comment tools off; ``hermes-feishu``
     (or a composite) carried both; a platform with no saved list had neither."""
-    from hermes_cli.tools_config import _enabled_plugin_toolsets
+    from tools.toolsets import _enabled_plugin_toolsets
     selections = {"telegram": ["hermes-telegram", "feishu_doc"], "slack": ["web", "hermes-feishu"],
                   "discord": ["web"], "feishu": ["web"]}  # core re-added feishu_* to Feishu's own saved list
     rows = "".join(f"  {p}: [{', '.join(sel)}]\n" for p, sel in selections.items())
@@ -141,7 +141,7 @@ def test_a_string_saved_selection_counts_as_use(tmp_path):
 
 
 def test_a_home_with_both_catalog_platforms_keeps_each_ones_tools_off_on_the_other(tmp_path):
-    from hermes_cli.tools_config import _enabled_plugin_toolsets
+    from tools.toolsets import _enabled_plugin_toolsets
     home = _home(tmp_path, env=_CREDS + "YUANBAO_APP_ID=a\nYUANBAO_APP_SECRET=s\n")
     lcm.migrate_home(home, install=lambda n: {"ok": True}, say=lambda m: None)
     config = lcm_homes._read_config(home)
@@ -158,7 +158,7 @@ def test_the_notice_names_host_isolation(tmp_path):
 
 def test_child_processes_keep_the_feishu_strip_set():
     """Core's blocklist carried every FEISHU_* name it declared; it still does with the adapter gone."""
-    from tools.environments.local_env_policy import _ADAPTER_SECRET_ENV, _HERMES_PROVIDER_ENV_BLOCKLIST
+    from terminal_backends.local_env_policy import _ADAPTER_SECRET_ENV, _HERMES_PROVIDER_ENV_BLOCKLIST
     assert {n for n in _HERMES_PROVIDER_ENV_BLOCKLIST if n.startswith("FEISHU_")} == {
         "FEISHU_ALLOWED_USERS", "FEISHU_ALLOW_ALL_USERS", "FEISHU_APP_ID", "FEISHU_APP_SECRET", "FEISHU_DOMAIN",
         "FEISHU_ENCRYPT_KEY", "FEISHU_HOME_CHANNEL", "FEISHU_HOME_CHANNEL_NAME", "FEISHU_VERIFICATION_TOKEN"}
@@ -167,9 +167,9 @@ def test_child_processes_keep_the_feishu_strip_set():
 
 def test_explicit_legacy_feishu_bundle_selects_the_installed_plugin_tools(monkeypatch, tmp_path):
     from hermes_constants import hermes_home_key, reset_hermes_home_override, set_hermes_home_override
-    from model_tools import _apply_toolset_selection
+    from tools.toolsets import _apply_toolset_selection
     from tools import registry as registry_module
-    from toolsets import validate_toolset
+    from tools.toolsets import validate_toolset
 
     registry = registry_module.ToolRegistry()
     monkeypatch.setattr(registry_module, "registry", registry)

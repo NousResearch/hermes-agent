@@ -12,7 +12,7 @@ from typing import Dict, Optional, Set
 from utils import normalize_proxy_url
 from agent.proxy_bypass import is_loopback_host, should_bypass_proxy
 from agent import runtime_cwd as _runtime_cwd
-from tools.mcp.errors import _MCP_HTTP_MAX_BODY_BYTES, NonMcpEndpointError, _apply_identity_header, _describe_http_failure, _handshake_answered_with_unsupported_version, _handshake_rejected_as_modern, _is_streamable_http_rejection, _make_http_rejection_recorder, _make_mcp_body_cap_transport, _make_redirect_header_stripper, _resolve_client_cert, _unwrap_exception_group
+from tools.mcp.errors import _MCP_HTTP_MAX_BODY_BYTES, NonMcpEndpointError, McpCredentialsRejectedError, _apply_identity_header, _credentials_rejected_error, _describe_http_failure, _handshake_answered_with_unsupported_version, _handshake_rejected_as_modern, _is_streamable_http_rejection, _make_http_rejection_recorder, _make_mcp_body_cap_transport, _make_redirect_header_stripper, _resolve_client_cert, _unwrap_exception_group
 from tools.mcp.lifecycle import _filter_mcp_children, _leader_start_time, _orphan_stdio_pid_servers, _orphan_stdio_pids, _stdio_pgids, _stdio_pids, _stdio_starttimes
 from hermes_cli.process_identity import own_process_groups, register_child, release_process_groups
 from tools.mcp.common import _core
@@ -227,7 +227,9 @@ class MCPServerTransportMixin:
                                                   timeout=connect_timeout)
         mode = str((self._config or {}).get("protocol", "auto")).lower().strip()
         if mode in ("stateless", "modern", "2026-07-28"):
-            return await attempt("discover", "initialize", lambda exc: True,
+            # A 401/403 to the configured credentials is no protocol mismatch: the legacy retry
+            # would only resend the refused token.
+            return await attempt("discover", "initialize", lambda exc: not self._credentials_rejection_recorded(),
                                  "MCP server '%s': server/discover rejected (%s) despite "
                                  "protocol=%s — falling back to the legacy handshake", mode)
         if mode in ("legacy", "handshake"):
@@ -566,6 +568,7 @@ class MCPServerTransportMixin:
             return _httpx_mod.AsyncClient(
                 follow_redirects=True,
                 timeout=timeout if timeout is not None else _httpx_mod.Timeout(30.0, read=300.0),
+                event_hooks={"response": [_make_http_rejection_recorder(self._http_rejection)]},
                 transport=_make_mcp_body_cap_transport(_httpx_mod, inner_transport),
                 **_present(mounts=_mcp_proxy_mounts(_httpx_mod, url, ssl_verify, client_cert, self.name),
                            headers=headers, auth=auth))
@@ -610,6 +613,33 @@ class MCPServerTransportMixin:
                     yield streams
         return _owned_client_streams()
 
+    def _credentials_rejection(self, handshake_before) -> Optional[McpCredentialsRejectedError]:
+        """The verdict for a 401/403 the recorder saw while this attempt connected with configured
+        header credentials, else None. OAuth is excluded: its provider takes the 401 inside its own
+        flow, and the hook records it too. ``initialize_result`` marks a finished handshake, not
+        ``session`` (``tools.mcp.health`` clears that mid-session): ``_negotiate_session`` assigns a
+        new object only on success, so a 401 on a later call is no verdict on connecting."""
+        if not self._credentials_rejection_recorded() or self.initialize_result is not handshake_before:
+            return None
+        return _credentials_rejected_error(self.name, self._http_rejection)
+
+    def _credentials_rejection_recorded(self) -> bool:
+        """Whether this attempt's configured header credentials drew a 401/403 (OAuth excluded). With
+        no configured header nothing the user configured was refused (a headerless or mTLS-only
+        server's 403): the ordinary permanent park and its scheduled self-probes apply."""
+        return (self._auth_type != "oauth" and self._sends_header_credentials
+                and self._http_rejection.get("status") in (401, 403))
+
+    async def _serve_sse(self, common: tuple, connect_timeout: float, handshake_before):
+        """Serve over SSE; a 401/403 to the configured header credentials parks like Streamable HTTP's."""
+        try:
+            return await self._serve_transport(self._sse_transport(*common), "SSE", connect_timeout)
+        except Exception as exc:
+            rejected = self._credentials_rejection(handshake_before)
+            if rejected is not None:
+                raise rejected from exc
+            raise
+
     async def _run_http(self, config: dict):
         """Run the server using HTTP/StreamableHTTP (or SSE) transport."""
         if not _core._ensure_mcp_sdk():
@@ -626,6 +656,7 @@ class MCPServerTransportMixin:
         # Hash the endpoint this attempt connects to: a second read of the runtime file could
         # publish another endpoint's identity alongside this session.
         self._resolved_identity = _registration._identity_digest(inputs)
+        self._sends_header_credentials = bool(configured_header_names)  # a 401/403 can judge only these
         url, headers = inputs
         logger.debug("MCP server '%s': connecting to %s", self.name, url)
         self._http_rejection = {}  # last 4xx/5xx the owned client saw this attempt (recorder hook)
@@ -636,18 +667,22 @@ class MCPServerTransportMixin:
         connect_timeout = config.get("connect_timeout", _core._DEFAULT_CONNECT_TIMEOUT)
         common = (url, headers, connect_timeout, config.get("ssl_verify", True), _resolve_client_cert(self.name, config),
                   self._build_oauth_auth(url, config), bool(config.get("strict_redirect_headers")))
+        handshake_before = self.initialize_result
         if config.get("transport") == "sse":
-            return await self._serve_transport(self._sse_transport(*common), "SSE", float(connect_timeout))
+            return await self._serve_sse(common, float(connect_timeout), handshake_before)
         if self._sse_fallback:
             # A prior connect already proved this server SSE-only: skip the doomed Streamable
             # HTTP attempt on reconnects instead of flapping into the retry budget.
             logger.info("MCP server '%s': using latched SSE fallback transport", self.name)
-            return await self._serve_transport(self._sse_transport(*common), "SSE", float(connect_timeout))
+            return await self._serve_sse(common, float(connect_timeout), handshake_before)
         transport = self._streamable_http_transport(*common, configured_header_names)
         label = "HTTP" if _core._MCP_NEW_HTTP else "legacy HTTP"
         try:
             return await self._serve_transport(transport, label, float(connect_timeout))
         except Exception as exc:
+            rejected = self._credentials_rejection(handshake_before)
+            if rejected is not None:
+                raise rejected from exc
             # The SDK folds a non-2xx it cannot parse into ``-32603 Server returned an error response``;
             # the recorder hook kept the status/URL/body the server actually sent (#114350, #113359).
             http_detail = _describe_http_failure(exc, self._http_rejection)
@@ -677,6 +712,9 @@ class MCPServerTransportMixin:
                 if self._ever_connected:  # SSE session was live and dropped: transient, keep the latch
                     raise
                 self._sse_fallback = False
+                rejected = self._credentials_rejection(handshake_before)
+                if rejected is not None:  # the SSE endpoint refused the configured credentials
+                    raise rejected from sse_exc
                 raise ConnectionError(
                     f"MCP server '{self.name}': both Streamable HTTP and SSE transports failed "
                     f"(Streamable HTTP: {http_detail}; SSE: "

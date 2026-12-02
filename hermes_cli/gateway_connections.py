@@ -198,7 +198,7 @@ def _token_preview(value: str) -> Optional[str]:
 
 
 def _public_connection(entry: dict) -> dict:
-    rest = {k: v for k, v in entry.items() if k not in ("token", "headers")}
+    rest = {k: v for k, v in entry.items() if k not in ("token", "headers", "ownerTokens")}
     token = _plain(entry.get("token"))
     headers = entry.get("headers")
     return {**rest, "tokenSet": bool(token), "tokenPreview": _token_preview(token),

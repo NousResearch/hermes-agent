@@ -255,9 +255,9 @@ def prompt_timeout_s(turn, kind) -> int | None:
         return None
     # Both readers fall back to their defaults themselves; they never raise.
     if kind == "approval":
-        from tools.approval_context import _get_approval_timeout
+        from approval.context import _get_approval_timeout
         seconds = int(_get_approval_timeout())
     else:
-        from tools.clarify_gateway import get_clarify_timeout
+        from approval.clarify_gateway import get_clarify_timeout
         seconds = int(get_clarify_timeout())
     return seconds if seconds > 0 else None

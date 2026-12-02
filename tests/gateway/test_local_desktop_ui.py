@@ -14,7 +14,7 @@ from gateway import local_desktop_ui, local_viewer_events, session_server_reques
 from gateway.config import Platform
 from gateway.session_context import clear_session_vars, set_session_vars
 from tools import desktop_ui
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 
 _ANSWERS = {
     "preview.read": {"value": "page text"},

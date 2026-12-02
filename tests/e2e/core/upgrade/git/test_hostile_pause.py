@@ -22,11 +22,12 @@ and the durable pause record ``update_pause_record`` keeps in the root hermes ho
     new commit.
 (g) the dependency sync fails after the commit (contract amendment A6): the release's dependency
     preparation raises while a toggle exists and changes ``uv.lock``'s bytes (the dependency stamp),
-    so the venv is stale at the new HEAD. The update exits 0 with a ``dependencies`` follow-up and
-    the paused gateway stays stopped (the tree gate holds it: it would boot new code on stale
-    dependencies). A ``hermes gateway run`` launched then (the replayed argv) syncs the owed
-    dependencies in its own launch before serving; the next ``hermes`` launch adopts that gateway
-    instead of starting a twin, and the record is discharged.
+    so the venv is stale at the new HEAD. The update exits 0 with a ``dependencies`` follow-up, the
+    failed sync is on record against the new inputs, and the paused gateway is restarted on the
+    new commit (on the previous dependency generation) with a notice naming the remedy, instead of
+    staying stopped until a later launch syncs (#145470). The record is discharged, and the next
+    ``hermes`` launch keeps that gateway instead of starting a twin. (Cell (f) covers the hold
+    while no sync has failed yet.)
 (i) the checkout move itself fails before the commit point (the release adds a file under a
     directory the user cannot write): the paused gateway is restarted on the OLD code, and the
     update's exit code and receipt outcome equal those of the same failing update run with no
@@ -53,6 +54,7 @@ from typing import Iterator
 import pytest
 
 import hermes_yaml as yaml
+from hermes_cli.venv_sync import _sync_inputs_digest
 from tests.e2e.core.upgrade import _helpers as H
 from tests.e2e.core.upgrade.git import _git_world as G
 from tests.e2e.core.upgrade import _install_helpers as I
@@ -68,6 +70,7 @@ UPDATE_TIMEOUT = 1500
 _DEPS_MARK = "# e2e (test_hostile_pause): slow dependency sync toggle"
 BREAK_DEPS = ".e2e-break-deps-sync"
 DEPS_OWED = "dependencies not installed yet"  # update_completion._settle_after_commit
+PREVIOUS_DEPS = "The dependency sync for this code failed"  # update_cmd_windows._resume_unless_torn
 _BREAK_MARK = "# e2e (test_hostile_pause): failing dependency sync toggle"
 _BREAK_DEPS = f"""    {_BREAK_MARK}
     if __import__("os").path.exists(__import__("os").path.join(__import__("os").path.expanduser("~"), "{BREAK_DEPS}")):
@@ -450,7 +453,13 @@ def test_sigkill_after_commit_before_restart_next_launch_restarts_on_new_code(w)
         assert int(served["pid"]) != gw_pid and len(gws) == 1, f"lost or duplicated gateway:\n{diag}"
 
 
-def test_deps_failure_after_commit_holds_the_paused_set_until_a_launch_syncs(w):
+def _failed_syncs(w: G.World) -> list[tuple[str, list[str]]]:
+    """Every install's ``venv_sync`` failed-sync record (``attempts``, ``inputs digest``)."""
+    return [(p.parent.name, _read(p).split())
+            for p in sorted((w.sb.hermes_home / "installs").glob("*/source-completion-attempts"))]
+
+
+def test_deps_failure_after_commit_resumes_the_paused_set_on_the_previous_dependencies(w):
     w.reset_clean()
     toggle = w.sb.home / BREAK_DEPS
     # As users run: the suite-wide HERMES_DISABLE_LAZY_INSTALLS also turns off each launch's
@@ -478,35 +487,40 @@ def _deps_failure_cell(w: G.World, toggle: Path) -> None:
         finally:
             toggle.unlink(missing_ok=True)
         out = G.output(cp)
-        held = _gateways(host)
-        rec_after_update = _record(w)
-        diag = _diag(w, host, cp, before=before, gateways_after_update=held)
+        resumed = None
+        with contextlib.suppress(AssertionError):
+            resumed = H.wait_for(lambda: _serving(w, target), timeout=60, interval=1.0, what="a gateway on the release")
+        gws = _gateways(host)
+        failed = _failed_syncs(w)
+        inputs = _sync_inputs_digest(w.checkout)
+        diag = _diag(w, host, cp, before=before, resumed=resumed, gateways_after_update=gws,
+                     failed_syncs=failed, inputs=inputs,
+                     resume_log=_read(w.sb.hermes_home / "logs" / "gateway-update-resume.log")[-4000:])
         assert w.head() == target, f"premise: the release never committed:\n{diag}"
         assert DEPS_OWED in out, f"premise: the dependency sync did not fail after the commit:\n{diag}"
         assert cp.returncode == 0, f"A6: a dependency failure after the commit failed the update:\n{diag}"
         assert PAUSED in out, f"premise: the gateway was not paused:\n{diag}"
-        assert not held, f"a paused gateway was started on the new code with stale dependencies:\n{diag}"
-        assert any((r.get("token") or {}).get("resume_needed") for r in rec_after_update), \
-            f"the held set is not owed in the durable record:\n{diag}"
-
-        # The replayed argv's own launch: does it sync the owed dependencies before importing?
-        log = w.sb.root / "gateway-g2.log"
-        host.spawn([w.sb.hermes, "gateway", "run"], log=log)
-        served = None
-        with contextlib.suppress(AssertionError):
-            served = H.wait_for(lambda: _serving(w, target), timeout=600, interval=1.0, what="a gateway on the release")
-        launch_log = _read(log)
-        status = _ns_cli(host, w, "status", timeout=600)
-        time.sleep(3.0)
-        gws = _gateways(host)
-        diag = _diag(w, host, None, served=served, gateways=gws, launch_log=launch_log[-4000:],
-                     status=G.output(status)[-3000:], launch_log_after=_read(log)[len(launch_log):][-4000:],
-                     resume_log=_read(w.sb.hermes_home / "logs" / "gateway-update-resume.log")[-4000:],
-                     gateway_log=_read(w.sb.hermes_home / "logs" / "gateway.log")[-6000:])
-        assert served and int(served["pid"]) != gw_pid, f"the gateway's own launch did not come up on the release:\n{diag}"
-        assert len(gws) == 1, f"the next launch started a twin beside the running gateway:\n{diag}"
+        assert any(int(n[0]) >= 1 and n[1:2] == [inputs] for _, n in failed), \
+            f"the failed dependency step is not on record against the release's inputs:\n{diag}"
+        assert resumed and int(resumed["pid"]) != gw_pid and len(gws) == 1, \
+            f"a failed dependency sync left the paused gateway stopped (#145470):\n{diag}"
+        assert PREVIOUS_DEPS in out and RESTARTED in out and out.index(PREVIOUS_DEPS) < out.index(RESTARTED), \
+            f"the resume did not say, before restarting, that the gateway runs on the previous dependencies:\n{diag}"
         assert not [r for r in _record(w) if (r.get("token") or {}).get("resume_needed")], \
             f"the record still owes a gateway that is serving:\n{diag}"
+
+        # The next launch syncs the owed dependencies; it keeps the resumed gateway, starts no twin.
+        status = _ns_cli(host, w, "status", timeout=600)
+        time.sleep(3.0)
+        after = _serving(w, target)
+        gws = _gateways(host)
+        diag = _diag(w, host, None, resumed=resumed, after=after, gateways=gws, status=G.output(status)[-3000:],
+                     failed_syncs=_failed_syncs(w),
+                     gateway_log=_read(w.sb.hermes_home / "logs" / "gateway.log")[-6000:])
+        assert after and int(after["pid"]) == int(resumed["pid"]) and len(gws) == 1, \
+            f"the next launch did not keep exactly the resumed gateway:\n{diag}"
+        assert not [r for r in _record(w) if (r.get("token") or {}).get("resume_needed")], \
+            f"the next launch re-owes a gateway that is serving:\n{diag}"
 
 
 def test_desktop_handoff_update_pauses_and_restarts_through_the_same_path(w):

@@ -1574,9 +1574,10 @@ def _creds_for_current_provider(st: _Switch) -> None:
         ):
             st.base_url, st.api_key = st.current_base_url, st.current_api_key
             st.api_mode = determine_api_mode(st.current_provider, st.base_url)
-        elif not st.api_key and (not st.base_url or base_url_origin(st.base_url) == base_url_origin(st.current_base_url)):
-            # No key re-resolved for the provider the session already runs on (#44490): keep its key, on its origin.
-            st.api_key, st.base_url = st.current_api_key, st.base_url or st.current_base_url
+        elif not st.api_key or not st.base_url:
+            # Nothing re-resolved for the provider the session already runs on (#44490): keep its key on its origin.
+            same_origin = not st.base_url or base_url_origin(st.base_url) == base_url_origin(st.current_base_url)
+            st.api_key, st.base_url = st.api_key or (st.current_api_key if same_origin else ""), st.base_url or st.current_base_url
 
 
 def _fell_back_to_openrouter_default(st: _Switch) -> bool:

@@ -194,7 +194,12 @@ Selecting a local model as your main model uses the standard
   targets. Unsupported backend/target pairs fail before any download.
 - `backend: auto` prefers CUDA for NVIDIA and Vulkan for AMD and Intel GPUs,
   then falls back to the builds listed above for your platform (CPU when no
-  GPU is found). Behind a Vulkan or HIP engine, a discrete card is sized from
+  GPU is found). The CUDA engine is built with CUDA 13.5, so on an NVIDIA
+  driver that supports an older CUDA, auto uses Vulkan instead and logs why:
+  GPUs the build has no native code for (Turing, A100, Hopper, GB200/GB300)
+  cannot load it on such a driver. Update the driver to get CUDA back, or set
+  `backend: cuda` if your card is one the build compiles for. Behind a Vulkan
+  or HIP engine, a discrete card is sized from
   its own memory (system RAM is spill space) and each launch subtracts what
   other programs hold on it; an integrated GPU shares system RAM and is sized
   from that. Quickstart installs the engine before choosing the model, so the

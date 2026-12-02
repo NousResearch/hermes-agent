@@ -40,3 +40,12 @@ def test_llamacpp_backends_have_pins_for_their_supported_targets():
             # Upstream's Linux builds link the system OpenMP runtime, which minimal hosts lack.
             if target in ("linux-x64", "linux-arm64"):
                 assert any("/libgomp1_" in a["url"] and a["url"].endswith(".deb") for a in artifacts)
+
+
+def test_llamacpp_pin_loads_inkling_2_looped_models():
+    """inkling2_loop landed in b12600 (ggml-org/llama.cpp#32694), and a build without the
+    loop-slot fix (#32704) loads it but produces garbage; b12642 is the tag verified to carry
+    both (NousResearch/hermes-agent#159100)."""
+    lock = Lockfile(paths.lockfile_path())
+    for backend in ("cpu", "cuda", "vulkan", "metal", "hip"):
+        assert int(lock.version(f"llamacpp-{backend}")) >= 12642

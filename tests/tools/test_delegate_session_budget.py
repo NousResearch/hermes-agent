@@ -33,7 +33,12 @@ def test_session_budget_reads_user_configuration(tmp_path, monkeypatch):
 
 
 def test_identical_session_ids_keep_independent_budgets_across_profiles(tmp_path, monkeypatch):
-    from agent.subagents.config import cleanup_session_budget
+    from agent.subagents.config import (
+        _session_children_counts,
+        _session_children_lock,
+        cleanup_session_budget,
+    )
+    from hermes_constants import hermes_home_key
     from persistence_assembly import open_persistence, profile_scope
     from session_retention import after_sessions_removed
     from tests.fixtures.storage_seed import seed_session
@@ -44,6 +49,8 @@ def test_identical_session_ids_keep_independent_budgets_across_profiles(tmp_path
     home_b.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home_b))
     session_id = "shared-session-id"
+    budget_a = (hermes_home_key(home_a), session_id)
+    budget_b = (hermes_home_key(home_b), session_id)
     parent_a, parent_b = _make_mock_parent(), _make_mock_parent()
     parent_a.session_id = parent_b.session_id = session_id
     try:
@@ -62,13 +69,16 @@ def test_identical_session_ids_keep_independent_budgets_across_profiles(tmp_path
                 rejected = json.loads(delegate_task(goal="Over this profile's cap", parent_agent=parent))
                 assert "Session children cap reached (1/1" in rejected["error"]
 
+            with _session_children_lock:
+                assert _session_children_counts[budget_a] == _session_children_counts[budget_b] == 1
             removed = store_a.sessions.delete(session_id, media_root=str(home_a))
             assert removed == (session_id,)
             after_sessions_removed(store_a, home_a, removed, reason="delete")
+            with _session_children_lock:
+                assert budget_a not in _session_children_counts
+                assert _session_children_counts[budget_b] == 1
             rejected = json.loads(delegate_task(goal="Still over the cap in profile B", parent_agent=parent_b))
             assert "Session children cap reached (1/1" in rejected["error"]
-            seed_session(store_a, session_id, "cli")
-            assert "results" in json.loads(delegate_task(goal="Use the cleared slot in profile A", parent_agent=parent_a))
     finally:
         cleanup_session_budget(session_id, store_home=home_a)
         cleanup_session_budget(session_id, store_home=home_b)

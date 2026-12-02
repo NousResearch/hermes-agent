@@ -168,13 +168,20 @@ def merge_model_cooldown_kinds(cooldowns: dict[str, float], *rows: dict[str, Any
     return kinds or None
 
 
-def merge_row_model_cooldowns(entry: dict[str, Any], disk_entry: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+def merge_row_model_cooldowns(
+    entry: dict[str, Any], disk_entry: dict[str, Any], base_fingerprint: Optional[str] = None,
+) -> tuple[dict[str, Any], bool]:
     """``(entry with the store row's model cooldowns merged in, whether entry is a re-login)``.
 
     Each writer observed only its own models, so the latest reset per model wins, with its kind. A
     changed secret (token, or a borrowed row's fingerprint) is a re-login that cleared its benches on
-    purpose: the old key's cooldowns are never copied back onto the new one.
+    purpose: the old key's cooldowns are never copied back onto the new one. Only a change this writer
+    made counts: a borrowed row whose stored fingerprint moved off the one this writer read
+    (*base_fingerprint*) holds a peer's newer key, which keeps its place and its cooldowns.
     """
+    disk_fingerprint = disk_entry.get("secret_fingerprint")
+    if base_fingerprint and disk_fingerprint and disk_fingerprint != base_fingerprint:
+        entry = {**entry, "secret_fingerprint": disk_fingerprint}
     mem, disk = (row.get("access_token") or row.get("secret_fingerprint") or "" for row in (entry, disk_entry))
     if mem and disk and mem != disk:
         return entry, True

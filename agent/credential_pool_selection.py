@@ -243,7 +243,12 @@ class CredentialPoolSelectionMixin:
         from agent.credential_pool import PooledCredential
         from hermes_cli import auth as auth_mod
         rows = auth_mod._entry_ids(written)
+        read_fingerprints = getattr(self._persisted_token_pairs, "fingerprints", {})
         self._persisted_token_pairs = auth_mod._token_pairs_by_id(written)
+        for entry in self._entries:  # the store kept a peer's newer key: this pool still holds the one it read
+            if entry.id in read_fingerprints and entry.extra.get("secret_fingerprint") != (
+                    self._persisted_token_pairs.fingerprints.get(entry.id)):
+                self._persisted_token_pairs.fingerprints[entry.id] = read_fingerprints[entry.id]
         if self._store_seen is not None:
             self._store_seen = seen_in_store(written)
         for entry in self._entries:
@@ -459,6 +464,15 @@ def _health(row: dict[str, Any]) -> tuple:
 def persisted_row(rows, entry_id: str) -> dict[str, Any]:
     """The row *entry_id* among stored pool *rows* (``read_credential_pool(provider)``), or ``{}``."""
     return next((row for row in rows if isinstance(row, dict) and row.get("id") == entry_id), {})
+
+
+class TokenBases(dict):
+    """Row id -> token pair a pool last read from the store, plus ``fingerprints``: row id -> the borrowed-secret
+    fingerprint it read (those rows store no token), the version its next write is compared against."""
+
+    def __init__(self, pairs: dict[str, tuple[Any, Any]], fingerprints: dict[str, str]) -> None:
+        super().__init__(pairs)
+        self.fingerprints = fingerprints
 
 
 def seen_in_store(rows) -> dict[str, tuple]:

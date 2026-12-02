@@ -15,6 +15,7 @@ import codecs
 import os
 import threading
 from collections import OrderedDict
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from pathlib import Path
 from typing import Callable, Dict, Mapping, Optional, Tuple
@@ -106,9 +107,35 @@ def override_home_secret(name: str) -> Optional[str]:
     """*name* as the HERMES_HOME override's own scope would hold it (its ``.env``, secret sources,
     managed ``.env`` last), for a read that runs under that override with no scope bound; None when
     that profile does not hold it, never the launch profile's ``os.environ`` value."""
-    from hermes_constants import get_hermes_home_override
+    from hermes_constants import get_hermes_home_override, hermes_home_key
     override = get_hermes_home_override()
-    return build_profile_secret_scope(Path(override)).get(name) if override else None
+    if not override:
+        return None
+    memo = _OVERRIDE_SCOPE_MEMO.get()
+    if memo is None:
+        return build_profile_secret_scope(Path(override)).get(name)
+    key = hermes_home_key(override)
+    if key not in memo:
+        memo[key] = build_profile_secret_scope(Path(override))
+    return memo[key].get(name)
+
+
+# One config read (expansion, its env snapshot, a cache-hit check) resolves many refs; building the
+# override home's scope per ref re-read its .env and secret sources once per reference.
+_OVERRIDE_SCOPE_MEMO: ContextVar[Optional[dict[str, dict[str, str]]]] = ContextVar(
+    "_OVERRIDE_SCOPE_MEMO", default=None)
+
+
+@contextmanager
+def override_scope_read():
+    """Within this block (also usable as a decorator) ``override_home_secret`` builds each override
+    home's scope at most once; nested blocks share the outermost memo."""
+    token = _OVERRIDE_SCOPE_MEMO.set({}) if _OVERRIDE_SCOPE_MEMO.get() is None else None
+    try:
+        yield
+    finally:
+        if token is not None:
+            _OVERRIDE_SCOPE_MEMO.reset(token)
 
 
 def _bound_secrets():

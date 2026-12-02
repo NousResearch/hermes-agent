@@ -208,6 +208,7 @@ export const arChrome = {
     noMatch: query => `لا توجد جلسات تطابق "${query}"`,
     results: 'النتائج',
     pinned: 'المثبتة',
+    resizePinned: 'تغيير حجم المثبتة (انقر نقرًا مزدوجًا لإعادة الضبط)',
     sessions: 'الجلسات',
     terminal: 'الطرفية',
     files: 'الملفات',

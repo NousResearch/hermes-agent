@@ -9,7 +9,7 @@ def test_complete_task_records_summary_when_result_omitted(tmp_path):
     conn = kanban_db_connect.connect(tmp_path / "tasks.db")
     task_id = kanban_db.create_task(conn, title="Summary only")
 
-    assert kanban_db.complete_task(conn, task_id, summary="Completed via summary") is True
+    assert kanban_db.complete_task(conn, task_id, result="   ", summary="Completed via summary") is True
     task = kanban_db.get_task(conn, task_id)
     assert task.result == "Completed via summary"
 

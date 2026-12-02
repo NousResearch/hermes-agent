@@ -2630,7 +2630,7 @@ def complete_task(
         conn, task_id, metadata, summary=summary, result=result,
     )
     handoff_summary = summary if summary is not None else result
-    recorded_result = result if result is not None else handoff_summary
+    recorded_result = result if (result and result.strip()) else handoff_summary
     acceptance = prepare_acceptance(conn, task_id, expected_run_id, metadata)
     if acceptance is False:
         return False

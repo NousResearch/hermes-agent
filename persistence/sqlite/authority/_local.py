@@ -16,6 +16,7 @@ from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES
 from persistence.core.errors import AuthorityRefusal
 from persistence.core.identity import SessionId
 from persistence.sqlite._schema_ddl import LOCAL_POLICY_GLOB_LITERAL, local_policy_target_expr
+from persistence.sqlite._state.common import key_prefix_range
 from session_rules.legacy_local import not_client_labels
 from session_rules.local_create import same_create_retry
 
@@ -172,8 +173,10 @@ def legacy_adoption_scan(holder, owner):
             f" OR (source NOT IN ({','.join('?' * len(refused))}) AND ifnull(session_key,'')=''"
             " AND ifnull(chat_id,'')='' AND ifnull(origin_json,'')='') ORDER BY started_at, id",
             local + refused)]
+        # Both prefixes seek the key index (LIKE cannot); writers store them in this exact case.
         bound = {row[0] for row in conn.execute(
-            'SELECT key FROM state_meta WHERE key LIKE ? OR key LIKE ?', (POLICY_PREFIX + '%', LEGACY_PREFIX + '%'))}
+            f'SELECT key FROM state_meta WHERE key GLOB {LOCAL_POLICY_GLOB_LITERAL} OR (key >= ? AND key < ?)',
+            key_prefix_range(LEGACY_PREFIX))}
     return ids, {key[len(prefix):] for key in bound for prefix in (POLICY_PREFIX, LEGACY_PREFIX) if key.startswith(prefix)}
 
 
@@ -395,8 +398,9 @@ def local_session_ids(holder):
     """Every id holding a creation receipt, in store order."""
     from ..conversation._store.local import POLICY_PREFIX
     with holder._read_ctx() as conn:
+        # Store order is key order, as the old full key-index scan read it; the receipt index serves it unsorted.
         return [row[0][len(POLICY_PREFIX):] for row in conn.execute(
-            'SELECT key FROM state_meta WHERE key LIKE ?', (POLICY_PREFIX + '%',))]
+            f'SELECT key FROM state_meta WHERE key GLOB {LOCAL_POLICY_GLOB_LITERAL} ORDER BY key')]
 
 
 def local_lineages(holder):

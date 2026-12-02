@@ -112,7 +112,8 @@ except ImportError:
 from gateway.config import Platform, PlatformConfig
 from gateway.display_config import resolve_display_setting
 from gateway.platforms import (
-    api_server_room_dispatch as _room_dispatch, api_server_room_grants as _room_grants, api_server_runs as _api_runs)
+    api_server_room_dispatch as _room_dispatch, api_server_room_grants as _room_grants,
+    api_server_runs as _api_runs, api_server_slash as _api_slash)
 from gateway.platforms.api_server_openai_routes import OpenAICompatRoutesMixin
 from gateway.platforms.api_server_memory_sessions import ApiServerMemorySessions
 from gateway.platforms.api_server_bot_chat import reset_local_title_owner
@@ -3018,6 +3019,49 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             logger.info("Session SSE client disconnected while a live Bot Chat held the turn")
         return response
 
+    async def _maybe_session_slash_reply(self, ctx: dict[str, Any]) -> Optional[str]:
+        """Dispatch the turn's user message as a slash command, or None when it is not one.
+
+        Slash dispatch is consulted BEFORE the live-Bot-Chat hand-off so an HTTP client always gets
+        command behaviour on this surface; a non-command returns None and every existing session-chat
+        path runs unchanged."""
+        return await _api_slash.dispatch_session_slash_command(
+            self, session_id=ctx["session_id"], message=ctx["user_message"],
+            gateway_session_key=ctx["gateway_session_key"])
+
+    def _session_slash_response(self, ctx: dict[str, Any], reply: str) -> web.Response:
+        """JSON reply for a slash command on the synchronous chat route. The reply is carried as the
+        assistant message but never written to the transcript (slash replies are transient on every
+        other platform)."""
+        session_id = ctx["session_id"]
+        return web.json_response(
+            {"object": "hermes.session.chat.completion", "status": "completed", "session_id": session_id,
+             "message": {"role": "assistant", "content": reply}, "usage": {}, "runtime": {}},
+            headers=self._session_headers(session_id, ctx["gateway_session_key"]))
+
+    async def _stream_session_slash(self, request: web.Request, ctx: dict[str, Any], reply: str) -> web.StreamResponse:
+        """SSE reply for a slash command: emit the handler output as normal assistant content, then
+        close with the standard terminal frames."""
+        session_id, gateway_session_key = ctx["session_id"], ctx["gateway_session_key"]
+        message_id = f"msg_{uuid.uuid4().hex}"
+        run_id = f"run_{uuid.uuid4().hex}"
+        events = _SessionEventQueue(session_id, run_id)
+        response = await self._prepare_sse_response(request, session_id, gateway_session_key)
+        frames = (
+            ("run.started", {"user_message": {"role": "user", "content": ctx["user_message"]}, "runtime": {}}),
+            ("message.started", {"message": {"id": message_id, "role": "assistant"}}),
+            ("assistant.completed", {"session_id": session_id, "message_id": message_id,
+                                     "content": reply, "runtime": {}}),
+            ("run.completed", {"session_id": session_id, "message_id": message_id,
+                               "usage": {}, "runtime": {}}),
+            ("done", {}))
+        try:
+            for name, payload in frames:
+                await response.write(_sse_frame(events.payload(name, payload)[1], event=name, ensure_ascii=False))
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError):
+            logger.info("Session SSE client disconnected during slash command /%s", ctx["user_message"])
+        return response
+
     @_admit_api_agent_request
     async def _handle_session_chat(self, request: web.Request) -> web.Response:
         """POST /api/sessions/{session_id}/chat — one synchronous agent turn (plus the delivery lanes'
@@ -3032,6 +3076,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         ctx, err = await self._prepare_session_chat(request)
         if err is not None:
             return err
+        slash_reply = await self._maybe_session_slash_reply(ctx)
+        if slash_reply is not None:
+            return self._session_slash_response(ctx, slash_reply)
         from gateway.platforms.api_server_openai_routes import _response_status
         handed_off = await self._answer_through_live_bot_chat(ctx)
         if handed_off is not None:
@@ -3074,6 +3121,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         ctx, err = await self._prepare_session_chat(request)
         if err is not None:
             return err
+        slash_reply = await self._maybe_session_slash_reply(ctx)
+        if slash_reply is not None:
+            return await self._stream_session_slash(request, ctx, slash_reply)
         handed_off = await self._stream_through_live_bot_chat(request, ctx)
         if handed_off is not None:
             return handed_off

@@ -33,7 +33,9 @@ def warn_dependency_blocked_plugins(say=None) -> None:
         if (loaded.manifest.source == "bundled"
                 or _unavailable_warning_key(key, kind) in _warned_unavailable_providers):
             continue
-        if missing := missing_python_dependencies(loaded.manifest):
+        if loaded.missing_dependencies is None:  # once per sweep, not per turn: a process keeps its environment
+            loaded.missing_dependencies = tuple(missing_python_dependencies(loaded.manifest))
+        if missing := loaded.missing_dependencies:
             state = "is enabled but failed to load" if loaded.load_failed else "is loaded but will fail when used"
             _warn_once(key, (
                 f"⚠ Plugin '{loaded.manifest.name or key}' {state}: its Python "

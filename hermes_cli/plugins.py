@@ -240,6 +240,9 @@ class LoadedPlugin:
     load_failed: bool = False  # its import or register() raised or overran its deadline
     # Bundled platform recorded as a not-yet-imported loader (see _register_deferred_platform).
     deferred: bool = False
+    # Declared requirements this process cannot import, read once per sweep by the turn-start
+    # notice (agent_init_plugin_deps); None until then. A rediscovery builds fresh entries.
+    missing_dependencies: Optional[tuple[str, ...]] = None
 
 
 def _resolve_hook_callback_timeout() -> float:

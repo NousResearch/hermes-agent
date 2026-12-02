@@ -67,10 +67,14 @@ def _surface_texts(db, sid):
     return {name: [text(m) for m in rows if m.get("display_kind") != "hidden"] for name, rows in reads.items()}
 
 
-def _assert_request_shown_once(db, sid, request):
+def _assert_request_shown_once(db, sid, request, *, skip=()):
     for surface, texts in _surface_texts(db, sid).items():
-        shown = [text for text in texts if request[:40] in text]
-        assert shown == [request], (surface, shown)
+        if surface in skip:
+            continue
+        shown = [text for text in texts if _ACTIVE_REQUEST[:40] in text]
+        # The timeline preview flattens whitespace by design; the transcripts keep it.
+        expected = " ".join(request.split()) if surface == "timeline" else request
+        assert shown == [expected], (surface, shown)
         assert not any(_INFLIGHT_TASK_REPLAY_HEADER[:18] in text for text in texts), surface
 
 
@@ -133,22 +137,46 @@ def test_carrier_restatement_shows_the_request_once(db, monkeypatch):
     _assert_request_shown_once(db, "sid", _ACTIVE_REQUEST)
 
 
-def test_restatement_written_before_the_flag_shows_once(db):
-    """Most stored re-statements predate the display_metadata flag: the frame alone names them."""
+_INDENTED = "    def shard():\n        return 1\nInspect every shard and preserve the active request exactly."
+
+
+def _framed(text):
+    return f"{_INFLIGHT_TASK_REPLAY_HEADER}\n{text}"
+
+
+def _carrier(prior):
+    from session_rules.turns import _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER, SUMMARY_PREFIX
+
+    return (f"{_MERGED_PRIOR_CONTEXT_HEADER}\n{prior}\n\n{_MERGED_SUMMARY_DELIMITER}\n\n{SUMMARY_PREFIX}\n"
+            "## Goal\nshards")
+
+
+@pytest.mark.parametrize("shape", ["text", "parts", "indented", "carrier_prior", "steer"])
+def test_stored_restatement_shapes_show_the_request_once(db, shape):
+    """Rows written before the flag (most stored ones), multimodal parts, a prompt whose indentation matters,
+    a later carrier merged into the re-statement row, and a /steer re-statement."""
+    from agent.prompt_builder import STEER_DISPLAY_KIND, STEER_MARKER_CLOSE, STEER_MARKER_OPEN
     from persistence.conversation.messages import NewMessage
     from session_rules.turns import SUMMARY_PREFIX, _SUMMARY_END_MARKER
     from tests.fixtures.storage_read import conversation
     from tests.fixtures.storage_seed import seed_messages, seed_session
 
+    typed = _INDENTED if shape == "indented" else _ACTIVE_REQUEST
+    stored = f"{STEER_MARKER_OPEN}\n{typed}\n{STEER_MARKER_CLOSE}" if shape == "steer" else typed
+    extra = {"display_kind": STEER_DISPLAY_KIND} if shape == "steer" else {}
     seed_session(db, "sid", "cli")
     seed_messages(db, "sid", {"role": "user", "content": "older"}, {"role": "assistant", "content": "done"},
-                  {"role": "user", "content": _ACTIVE_REQUEST})
-    request = conversation(db, "sid")[-1]
-    db.messages.compact("sid", [NewMessage.from_live(m) for m in (
-        {"role": "assistant", "content": f"{SUMMARY_PREFIX}\n## Goal\nshards\n\n{_SUMMARY_END_MARKER}",
-         "_compressed_summary": True},
-        {"role": "user", "content": f"{_INFLIGHT_TASK_REPLAY_HEADER}\n{_ACTIVE_REQUEST}",
-         "message_uid": request["message_uid"]},
-    )])
+                  {"role": "user", "content": stored, **extra})
+    uid = conversation(db, "sid")[-1]["message_uid"]
+    summary = {"role": "assistant", "content": f"{SUMMARY_PREFIX}\n## Goal\nshards\n\n{_SUMMARY_END_MARKER}",
+               "_compressed_summary": True}
+    replay = {"role": "user", "content": _framed(stored), "message_uid": uid, **extra}
+    if shape == "parts":
+        replay["content"] = [{"type": "text", "text": _INFLIGHT_TASK_REPLAY_HEADER + "\n"}, {"type": "text", "text": typed}]
+    rows = [summary, replay]
+    if shape == "carrier_prior":
+        rows = [{"role": "user", "content": _carrier(_framed(typed)), "message_uid": uid, "_compressed_summary": True}]
+    db.messages.compact("sid", [NewMessage.from_live(m) for m in rows])
 
-    _assert_request_shown_once(db, "sid", _ACTIVE_REQUEST)
+    # The CLI recap prints a /steer row with its markers and the timeline lists none, re-stated or not.
+    _assert_request_shown_once(db, "sid", typed, skip=("cli --resume recap", "timeline") if shape == "steer" else ())

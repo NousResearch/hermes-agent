@@ -122,6 +122,46 @@ const STATUS_RANK: Record<SessionStatusBucket, number> = {
 /** Loudest first — what ordering by status sorts on. */
 export const sessionStatusRank = (state?: SessionDotState): number => STATUS_RANK[sessionStatusBucket(state)]
 
+export type LiveSessionDotState = 'background' | 'delegating' | 'needs-input' | 'stalled' | 'working'
+
+const LIVE_STATE_RANK: Record<LiveSessionDotState, number> = {
+  'needs-input': 0,
+  working: 1,
+  stalled: 2,
+  delegating: 3,
+  background: 4
+}
+
+export function dominantLiveDotState(
+  sessions: readonly { id: string }[],
+  states: Readonly<Record<string, SessionDotState>>
+): LiveSessionDotState | null {
+  let best: LiveSessionDotState | null = null
+  let bestRank = Infinity
+
+  for (const session of sessions) {
+    const state = states[session.id]
+
+    if (!state || !hasLiveTurn(state)) {
+      continue
+    }
+
+    const liveState = state as LiveSessionDotState
+    const rank = LIVE_STATE_RANK[liveState]
+
+    if (rank < bestRank) {
+      best = liveState
+      bestRank = rank
+
+      if (rank === 0) {
+        break
+      }
+    }
+  }
+
+  return best
+}
+
 let dotStates: Readonly<Record<string, SessionDotState>> = {}
 
 export const $sessionDotStateById = computed(

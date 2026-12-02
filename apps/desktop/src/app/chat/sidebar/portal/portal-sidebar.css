@@ -754,25 +754,39 @@ button.portal-section-title:hover {
 }
 
 /* The 5px leading dot (notif 16292:15533): quiet when settled, full ink for the open chat, green for
-   unread news (1252:38769), the live tones while a turn runs or waits. */
+   unread news (1252:38769), brand spinner + arc while a turn runs, orange while waiting. */
 .portal-row-mark {
-  display: grid;
+  display: inline-flex;
   flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
   width: var(--portal-sidebar-dot);
   height: var(--portal-sidebar-dot);
-  place-items: center;
 }
 
-.portal-row-mark > span,
-.portal-row-mark > span > span {
+.portal-row-mark > span:not(.portal-row-spinner),
+.portal-row-mark > span:not(.portal-row-spinner) > span {
   display: block;
   width: 100%;
   height: 100%;
   border-radius: 50%;
 }
 
+.portal-row-mark > .portal-row-spinner {
+  flex-shrink: 0;
+  width: 0.75rem;
+  height: 0.75rem;
+  color: var(--portal-text-brand);
+  font-size: var(--portal-type-meta-size);
+}
+
 .portal-row-mark[data-state='idle'] > span > span {
   background: var(--portal-sidebar-dot-ink);
+}
+
+.portal-row-mark[data-state='draft'] > span > span {
+  background: transparent;
+  border: 1px solid var(--portal-sidebar-dot-ink);
 }
 
 .portal-row-mark[data-state='unread'] > span > span {
@@ -783,7 +797,8 @@ button.portal-section-title:hover {
   background: var(--portal-sidebar-row-selected-ink);
 }
 
-.portal-row-mark[data-state='working'] > span > span {
+/* Agent Screen uses data-state="working" for an agent-held live screen (DESIGN.md: green). */
+.portal-agent-screen .portal-row-mark[data-state='working'] > span:not(.portal-row-spinner) > span {
   background: var(--portal-sidebar-green);
 }
 
@@ -825,6 +840,41 @@ button.portal-section-title:hover {
     animation: none;
   }
 }
+
+.portal-sidebar .portal-session-row > .arc-border.arc-row {
+  --arc-c0: transparent;
+  --arc-c1: var(--portal-text-brand);
+  --arc-radius: var(--portal-sidebar-chat-radius);
+}
+
+.portal-sidebar .portal-project-row > .arc-border.arc-row {
+  --arc-c0: transparent;
+  --arc-c1: var(--portal-text-brand);
+  --arc-radius: var(--portal-sidebar-row-radius);
+}
+
+.portal-sidebar [data-slot='agent-heading'] > .arc-border.arc-row {
+  --arc-c0: transparent;
+  --arc-c1: var(--portal-text-brand);
+  --arc-radius: var(--portal-sidebar-agent-radius);
+}
+
+:root.dark .portal-sidebar [data-slot='agent-heading'][data-active-agent] > .arc-border.arc-row {
+  --arc-c1: var(--portal-sidebar-row-selected-ink);
+}
+
+:root.dark
+  .portal-sidebar
+  [data-slot='agent-heading'][data-active-agent]
+  .portal-collapsed-live-mark
+  > .portal-row-spinner {
+  color: var(--portal-sidebar-row-selected-ink);
+}
+
+.portal-collapsed-live-mark {
+  margin-inline: 0.25rem;
+}
+
 /* Trailing actions take the meta label's place on hover, keyboard focus or an open menu. The box is a
    pointer's 28px square on the row's end inset; the row keeps its height (30px at the tightest, the
    compact density), and the touch target below still replaces it wholesale. */
@@ -1742,6 +1792,7 @@ button.portal-section-title:hover {
 }
 
 .portal-project-row {
+  position: relative;
   display: flex;
   width: 100%;
   min-height: var(--portal-sidebar-chat-row);
@@ -1804,6 +1855,7 @@ button.portal-section-title:hover {
   transform: rotate(90deg);
 }
 
+.portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-collapsed-live-mark,
 .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-count,
 .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-chevron {
   opacity: 0;

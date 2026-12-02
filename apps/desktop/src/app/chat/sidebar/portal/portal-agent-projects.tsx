@@ -60,6 +60,7 @@ import { ProjectAppearancePicker } from '../projects/project-appearance'
 import { startSimplifiedAgentSession } from '../simplified-new-session-model'
 import type { SimplifiedAgent } from '../use-simplified-agents'
 
+import { PortalCollapsedLiveMark, PortalCollapsedRunningArc, useCollapsedLiveState } from './portal-live-mark'
 import { usePortalProjectsCopy } from './portal-projects-copy'
 
 /** Custom MIME type keeps project reorders from claiming agent, machine, or session drags. */
@@ -222,6 +223,7 @@ function PortalProjectMenu({
 
 interface ProjectRowHeaderProps {
   checkTruncation: (node: HTMLSpanElement | null) => void
+  collapsedLive: ReturnType<typeof useCollapsedLiveState>
   count: number
   draft: string
   onCancelRename: () => void
@@ -239,6 +241,7 @@ interface ProjectRowHeaderProps {
 /** The project's name row: an inline rename field or the disclosure button. */
 function ProjectRowHeader({
   checkTruncation,
+  collapsedLive,
   count,
   draft,
   onCancelRename,
@@ -292,10 +295,12 @@ function ProjectRowHeader({
       aria-expanded={open}
       className="portal-project-row"
       data-slot="portal-project-row"
+      data-working={collapsedLive.workingAttr}
       onClick={onToggle}
       onFocus={event => checkTruncation(event.currentTarget.querySelector('.portal-project-name'))}
       type="button"
     >
+      <PortalCollapsedRunningArc state={collapsedLive.state} />
       <Codicon aria-hidden className="portal-project-icon" name={iconName} size="0.875rem" style={iconStyle} />
       {truncated || project.path ? (
         <Tip label={rowTooltip} placement="row">
@@ -304,6 +309,7 @@ function ProjectRowHeader({
       ) : (
         labelSpan
       )}
+      <PortalCollapsedLiveMark state={collapsedLive.state} />
       <span className="portal-project-count">{count}</span>
       <ChevronRight aria-hidden className="portal-project-chevron" />
     </button>
@@ -400,6 +406,7 @@ function PortalProjectRow({
   const p = t.sidebar.projects
   const copy = usePortalProjectsCopy()
   const hasDraftHere = useStoreSelector($pendingPortalProjectForNewChat, pending => pending?.projectId === project.id)
+  const collapsedLive = useCollapsedLiveState(open, sessions)
   const [truncated, setTruncated] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
@@ -498,6 +505,7 @@ function PortalProjectRow({
       >
         <ProjectRowHeader
           checkTruncation={checkTruncation}
+          collapsedLive={collapsedLive}
           count={count}
           draft={draft}
           onCancelRename={cancelRename}

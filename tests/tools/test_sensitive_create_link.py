@@ -1,6 +1,6 @@
 """touch/mkdir/ln into credential, SSH, or shell-rc paths (#85321)."""
 
-from tools.approval import detect_dangerous_command
+from approval.gate import detect_dangerous_command
 
 
 class TestSensitiveCreateLinkPattern:
@@ -26,7 +26,7 @@ class TestSensitiveCreateLinkPattern:
             assert dangerous is True, command
             assert key is not None, command
 
-    def test_relocations_follow_profile_scope_without_launch_fallback(self, tmp_path, monkeypatch):
+    def test_relocations_follow_profile_scope_without_launch_fallback(self, monkeypatch):
         from pathlib import Path
         from agent.file_safety import is_write_approval_required
         from agent.secret_scope import (

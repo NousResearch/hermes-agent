@@ -91,5 +91,3 @@ def _rewrite_resolved_shell_rc_paths(command: str) -> str:
             command = re.sub(_WRITE_TARGET_START + re.escape(candidate) + _WRITE_TARGET_BOUNDARY,
                              lambda match: paths[path], command)
     return command
-
-

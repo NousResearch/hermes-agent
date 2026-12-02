@@ -11,10 +11,10 @@ import os
 import re
 import shlex
 import tempfile
-from typing import Any
 import unicodedata
+from typing import Any
 
-from tools.approval_shell_rc import (
+from approval.detection.shell_rc import (
     _HERMES_CONFIG_PATH, _HERMES_ENV_PATH,
     _CREDENTIAL_FILES, _SECRET_CREDENTIAL_FILES, _SHELL_RC_FILES, _SSH_SENSITIVE_PATH,
     _WRITE_TARGET_BOUNDARY, _rewrite_resolved_shell_rc_paths,
@@ -926,8 +926,6 @@ def _approval_key_aliases(pattern_key: str) -> set[str]:
     """All approval keys for this pattern: the description plus the historical regex-derived key
     older allowlist/session entries may still use."""
     return _PATTERN_KEY_ALIASES.get(pattern_key, {pattern_key})
-
-
 
 
 # ---- Detection ----------------------------------------------------------------------------

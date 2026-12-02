@@ -18,6 +18,7 @@ export function TreeNode({
   railSide,
   root,
   rootRow,
+  hasShownSibling = false,
   topEdge = false,
   leftEdge = false,
   rightEdge = false
@@ -27,6 +28,9 @@ export function TreeNode({
   railSide?: 'left' | 'right'
   root?: boolean
   rootRow?: boolean
+  /** Another zone in the parent split is on screen, so this one may fold even
+   *  when it hosts the uncloseable workspace. */
+  hasShownSibling?: boolean
   topEdge?: boolean
   leftEdge?: boolean
   rightEdge?: boolean
@@ -35,6 +39,7 @@ export function TreeNode({
     <TreeSplit leftEdge={leftEdge} node={node} rightEdge={rightEdge} root={root} rootRow={rootRow} topEdge={topEdge} />
   ) : (
     <TreeGroup
+      hasShownSibling={hasShownSibling}
       leftEdge={leftEdge}
       node={node}
       parentAxis={parentAxis}

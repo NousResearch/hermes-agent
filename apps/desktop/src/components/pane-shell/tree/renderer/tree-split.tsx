@@ -780,6 +780,9 @@ export function TreeSplit({
             )}
             {!narrowCollapsed && (
               <TreeNode
+                hasShownSibling={tracks.some(
+                  (t, j) => j !== i && !t.collapsed && !t.minimized && !t.narrowCollapsed
+                )}
                 leftEdge={leftEdge && (!horizontal || i === visibleOrder[0])}
                 node={child}
                 parentAxis={axis}

@@ -142,34 +142,22 @@ jobs:
           mode: start
           output: ${{ runner.temp }}/e2e-logs/recording.mkv
 
-      - name: Stage serve repo (main -> ${{ inputs.install-ref }})
-        run: |
-          set -euo pipefail
-          tests/install/macos-desktop-e2e.sh --phase stage \
-            --update-method '${{ inputs.update-method }}' \
-            --install-ref '${{ inputs.install-ref }}' \
-            --update-ref '${{ inputs.update-ref }}' \
-            --dmg-url '${{ inputs.dmg-url }}'
-        env:
-          HERMES_E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
-
-      - name: Install ${{ inputs.install-ref }} via Hermes-Setup.dmg
-        run: |
-          set -euo pipefail
-          tests/install/macos-desktop-e2e.sh --phase install \
-            --update-method '${{ inputs.update-method }}' \
-            --install-ref '${{ inputs.install-ref }}' \
-            --dmg-url '${{ inputs.dmg-url }}'
-        env:
-          HERMES_E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
-
-      - name: Update ${{ inputs.install-ref }} -> ${{ inputs.update-ref }} (${{ inputs.update-method }})
+      # The whole leg is ONE step: stage -> install -> update share the workroot, so
+      # e2e-assets/leg_retry.py reruns all three from a clean workroot when any fails (first
+      # pass's logs move to attempt-1/, the running recording stays). A known failure exits 0
+      # and is never retried; a pass on the retry is flagged FLAKY in the log and summary.
+      - name: Install ${{ inputs.install-ref }} via Hermes-Setup.dmg, update to ${{ inputs.update-ref }} (${{ inputs.update-method }})
         id: update
         run: |
           set -euo pipefail
-          tests/install/macos-desktop-e2e.sh --phase update \
+          python3 tests/install/e2e-assets/leg_retry.py \
+            --workroot "$RUNNER_TEMP/hermes-macos-desktop-e2e" \
+            --archive "$HERMES_E2E_LOG_DIR=$HERMES_E2E_LOG_DIR/attempt-1" --keep recording.mkv \
+            --phase stage --phase install --phase update -- \
+            tests/install/macos-desktop-e2e.sh --phase '{phase}' \
             --update-method '${{ inputs.update-method }}' \
             --install-ref '${{ inputs.install-ref }}' \
+            --update-ref '${{ inputs.update-ref }}' \
             --dmg-url '${{ inputs.dmg-url }}'
         env:
           HERMES_E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs

@@ -3,7 +3,7 @@ import path from 'node:path'
 
 import { downloadPinnedArtifact } from './artifact'
 import type { ChannelTarget } from './channel'
-import { type NativeCommandResult, runChannelPowerShell } from './channel-native'
+import { type NativeCommandResult, READ_SAFE_XML_PS, runChannelPowerShell } from './channel-native'
 
 /** Verify downloaded bytes and native metadata before App Installer can stop the backend. */
 export async function verifyPreparedChannelInstaller(
@@ -31,11 +31,7 @@ export async function verifyPreparedChannelInstaller(
       String.raw`
 $ErrorActionPreference='Stop'
 $p=[Console]::In.ReadToEnd() | ConvertFrom-Json
-function Read-SafeXml($stream) {
-  $settings=[Xml.XmlReaderSettings]::new(); $settings.DtdProcessing=[Xml.DtdProcessing]::Prohibit; $settings.XmlResolver=$null
-  $reader=[Xml.XmlReader]::Create($stream,$settings)
-  try { $xml=[Xml.XmlDocument]::new(); $xml.XmlResolver=$null; $xml.Load($reader); return ,$xml } finally { $reader.Dispose() }
-}
+${READ_SAFE_XML_PS}
 $stream=[IO.File]::OpenRead($p.file)
 try { $xml=Read-SafeXml $stream } finally { $stream.Dispose() }
 $root=$xml.DocumentElement

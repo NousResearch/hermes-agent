@@ -1,13 +1,16 @@
-import { type ChildProcess, spawn } from 'node:child_process'
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { type NativeCommandResult, runChannelCommand } from './channel-native'
 import {
+  type AppInstallerMainEntry,
   buildStageMsixArgs,
-  parseAppInstallerDescriptor,
+  checkAppInstallerMainEntry,
+  readAppInstallerMainEntry,
   STAGE_MSIX_SCRIPT,
   stageMsixPackage,
   type StageMsixProgress
@@ -25,6 +28,16 @@ const CANARY_BUNDLE_XML = `<?xml version="1.0" encoding="utf-8"?>
   </UpdateSettings>
 </AppInstaller>`
 
+const CANARY_ENTRY: AppInstallerMainEntry = {
+  kind: 'MainBundle',
+  name: 'NousResearch.HermesBundledCanary',
+  publisher: 'CN=Nous Research, O=Nous Research',
+  version: '26.1201.2.4413',
+  uri: 'https://updates.example/releases/win32/canary/HermesBundled-26.1201.2.4413-win.msixbundle'
+}
+
+const canaryReader = async (): Promise<NativeCommandResult> => ({ stdout: JSON.stringify(CANARY_ENTRY), stderr: '' })
+
 const tempDirs: string[] = []
 
 afterEach((): void => {
@@ -37,56 +50,184 @@ afterEach((): void => {
   }
 })
 
-describe('parseAppInstallerDescriptor', () => {
-  it('extracts MainBundle metadata when origin and identity match', () => {
-    const parsed = parseAppInstallerDescriptor(
-      `\uFEFF${CANARY_BUNDLE_XML}`,
-      FEED_URL,
-      'NousResearch.HermesBundledCanary'
-    )
-
-    expect(parsed).toEqual({
-      kind: 'MainBundle',
-      name: 'NousResearch.HermesBundledCanary',
-      publisher: 'CN=Nous Research, O=Nous Research',
-      version: '26.1201.2.4413',
-      uri: 'https://updates.example/releases/win32/canary/HermesBundled-26.1201.2.4413-win.msixbundle'
-    })
+describe('checkAppInstallerMainEntry', () => {
+  it('accepts a MainBundle on the feed origin for the installed identity', () => {
+    expect(checkAppInstallerMainEntry(CANARY_ENTRY, FEED_URL, 'NousResearch.HermesBundledCanary')).toEqual(CANARY_ENTRY)
   })
 
-  it('extracts MainPackage metadata and decodes XML entities', () => {
-    const xml = `<!-- comment --><AppInstaller Version="0.0.2.0" Uri="${FEED_URL}">
-      <MainPackage Name="NousResearch.HermesChannel1" Publisher="CN=Nous &amp; Co" Version="0.0.2.0" Uri="https://updates.example/releases/channel-builds/abc/win32/app.msix" />
-    </AppInstaller>`
-
-    expect(parseAppInstallerDescriptor(xml, FEED_URL, 'NousResearch.HermesChannel1')).toEqual({
-      kind: 'MainPackage',
-      name: 'NousResearch.HermesChannel1',
-      publisher: 'CN=Nous & Co',
-      version: '0.0.2.0',
-      uri: 'https://updates.example/releases/channel-builds/abc/win32/app.msix'
-    })
-  })
-
-  it('rejects DTD declarations, cross-origin URIs, bad versions, and identity mismatches', () => {
+  it('rejects cross-origin URIs, bad versions, identity mismatches, and missing attributes', () => {
     expect(() =>
-      parseAppInstallerDescriptor(`<!DOCTYPE AppInstaller [<!ENTITY x "y">]>${CANARY_BUNDLE_XML}`, FEED_URL)
-    ).toThrow(/DTD/)
-
-    const crossOrigin = CANARY_BUNDLE_XML.replace(
-      'https://updates.example/releases/win32/canary/HermesBundled-26.1201.2.4413-win.msixbundle',
-      'https://evil.example/HermesBundled-26.1201.2.4413-win.msixbundle'
+      checkAppInstallerMainEntry(
+        { ...CANARY_ENTRY, uri: 'https://evil.example/HermesBundled-26.1201.2.4413-win.msixbundle' },
+        FEED_URL
+      )
+    ).toThrow(/origin mismatch/)
+    expect(() => checkAppInstallerMainEntry({ ...CANARY_ENTRY, version: '26.99999.2.4413' }, FEED_URL)).toThrow(
+      /Out-of-range/
     )
-
-    expect(() => parseAppInstallerDescriptor(crossOrigin, FEED_URL)).toThrow(/origin mismatch/)
-
-    const badVersion = CANARY_BUNDLE_XML.replaceAll('26.1201.2.4413', '26.99999.2.4413')
-    expect(() => parseAppInstallerDescriptor(badVersion, FEED_URL)).toThrow(/Out-of-range/)
-
-    expect(() => parseAppInstallerDescriptor(CANARY_BUNDLE_XML, FEED_URL, 'NousResearch.HermesBundled')).toThrow(
+    expect(() => checkAppInstallerMainEntry({ ...CANARY_ENTRY, version: '26.1201.2' }, FEED_URL)).toThrow(
+      /Invalid Windows package version/
+    )
+    expect(() => checkAppInstallerMainEntry(CANARY_ENTRY, FEED_URL, 'NousResearch.HermesBundled')).toThrow(
       /identity mismatch/
     )
+    expect(() => checkAppInstallerMainEntry({ ...CANARY_ENTRY, publisher: ' ' }, FEED_URL)).toThrow(
+      /missing required attributes/
+    )
+    expect(() => checkAppInstallerMainEntry({ ...CANARY_ENTRY, kind: 'Package' }, FEED_URL)).toThrow(
+      /Unexpected App Installer main entry/
+    )
   })
+})
+
+describe('readAppInstallerMainEntry', () => {
+  it('hands the reader an ASCII-only path so the OEM code page cannot mangle it', async () => {
+    const file = 'C:\\Users\\Zoë 用户\\AppData\\Roaming\\Hermes\\updates\\canary.appinstaller'
+    const inputs: string[] = []
+
+    const entry = await readAppInstallerMainEntry(file, async (_script, input) => {
+      inputs.push(input)
+
+      return canaryReader()
+    })
+
+    expect(entry).toEqual(CANARY_ENTRY)
+    expect(inputs).toHaveLength(1)
+    expect(inputs[0]).toMatch(/^[\x20-\x7e]*$/)
+    expect(JSON.parse(inputs[0])).toEqual({ file })
+  })
+
+  it('rejects reader output that is not one main entry', async () => {
+    for (const stdout of ['null', '{"kind":"MainBundle"}', JSON.stringify({ ...CANARY_ENTRY, uri: null })]) {
+      await expect(
+        readAppInstallerMainEntry('update.appinstaller', async () => ({ stdout, stderr: '' }))
+      ).rejects.toThrow('App Installer descriptor reader returned no MainBundle or MainPackage')
+    }
+
+    await expect(
+      readAppInstallerMainEntry('update.appinstaller', async () => ({
+        stdout: JSON.stringify({ error: 'root must be AppInstaller' }),
+        stderr: ''
+      }))
+    ).rejects.toThrow('App Installer descriptor rejected: root must be AppInstaller')
+  })
+})
+
+// The same descriptors through the real XML reader, wherever a PowerShell is installed (CI's Linux
+// runners ship pwsh). Hand-rolled tag matching read every one of the hostile cases differently.
+const powershell = ['pwsh', 'powershell'].find(
+  shell => spawnSync(shell, ['-NoProfile', '-Command', 'exit 0']).status === 0
+)
+
+const runRealPowerShell = (script: string, input: string): Promise<NativeCommandResult> =>
+  runChannelCommand(
+    powershell!,
+    ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+    30_000,
+    input
+  )
+
+const descriptor = (body: string, root = 'xmlns="http://schemas.microsoft.com/appx/appinstaller/2018"'): string =>
+  `<?xml version="1.0" encoding="utf-8"?>\n<AppInstaller ${root} Version="26.1201.2.4413" Uri="${FEED_URL}">\n${body}\n</AppInstaller>`
+
+const BUNDLE_ATTRS =
+  'Name="NousResearch.HermesBundledCanary" Publisher="CN=Nous Research, O=Nous Research" Version="26.1201.2.4413"'
+
+const BUNDLE_URI = 'https://updates.example/releases/win32/canary/HermesBundled-26.1201.2.4413-win.msixbundle'
+const BUNDLE = `<MainBundle ${BUNDLE_ATTRS} Uri="${BUNDLE_URI}" />`
+
+describe.skipIf(!powershell)('stageMsixPackage with the real descriptor reader', () => {
+  async function stageFrom(xml: string): Promise<{ packageUri: string | undefined; result: Promise<unknown> }> {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'msix-stage-xml-'))
+    tempDirs.push(dir)
+    const descriptorFile = path.join(dir, 'update.appinstaller')
+    fs.writeFileSync(descriptorFile, xml, 'utf8')
+    let packageUri: string | undefined
+
+    const result = stageMsixPackage(
+      {
+        descriptorFile,
+        descriptorUrl: FEED_URL,
+        identityName: 'NousResearch.HermesBundledCanary',
+        scriptPath: realScriptPath
+      },
+      {
+        command: runRealPowerShell,
+        spawn: (_command, args, opts): ChildProcess => {
+          packageUri = args[args.indexOf('-PackageUri') + 1]
+
+          return spawn(
+            process.execPath,
+            [
+              '-e',
+              `console.log(JSON.stringify({ event: 'done', ok: true, stagedFullName: 'NousResearch.HermesBundledCanary_26.1201.2.4413_x64__e60prshbsznhj', version: '26.1201.2.4413' }))`
+            ],
+            opts
+          )
+        }
+      }
+    )
+
+    await result.catch((): void => {})
+
+    return { packageUri, result }
+  }
+
+  it.each([
+    ['a BOM-prefixed canary descriptor', `\uFEFF${CANARY_BUNDLE_XML}`, BUNDLE_URI],
+    [
+      'character references in the package URI',
+      descriptor(
+        `<MainBundle ${BUNDLE_ATTRS} Uri="https://updates.example/releases/win32/canary/HermesBundled&#45;26.1201.2.4413-win.msixbundle" />`
+      ),
+      BUNDLE_URI
+    ],
+    [
+      'a ">" inside a quoted attribute',
+      descriptor(
+        `<MainBundle Name="NousResearch.HermesBundledCanary" Publisher="CN=Nous Research > Ops" Version="26.1201.2.4413" Uri="${BUNDLE_URI}" />`
+      ),
+      BUNDLE_URI
+    ],
+    ['a commented-out second MainBundle', descriptor(`<!-- ${BUNDLE} -->\n${BUNDLE}`), BUNDLE_URI]
+  ])(
+    'stages %s from the descriptor App Installer reads',
+    async (_name, xml, expectedUri) => {
+      const { packageUri, result } = await stageFrom(xml)
+
+      await expect(result).resolves.toMatchObject({ stagedFullName: expect.stringContaining('_26.1201.2.4413_') })
+      expect(packageUri).toBe(expectedUri)
+    },
+    30_000
+  )
+
+  const ONE_MAIN = 'rejected: it must declare exactly one MainBundle or MainPackage'
+
+  it.each([
+    ['a DTD', CANARY_BUNDLE_XML.replace('?>\n', '?>\n<!DOCTYPE AppInstaller [<!ENTITY x "y">]>\n'), 'DTD'],
+    ['a MainBundle only inside CDATA', descriptor(`<![CDATA[${BUNDLE}]]>`), ONE_MAIN],
+    ['a MainBundle nested under another element', descriptor(`<UpdateSettings>${BUNDLE}</UpdateSettings>`), ONE_MAIN],
+    [
+      'a MainBundle in a foreign namespace',
+      descriptor(`<x:MainBundle xmlns:x="urn:example:other" ${BUNDLE_ATTRS} Uri="${BUNDLE_URI}" />`),
+      ONE_MAIN
+    ],
+    ['two MainBundles', descriptor(`${BUNDLE}\n${BUNDLE}`), ONE_MAIN],
+    [
+      'a root other than AppInstaller',
+      CANARY_BUNDLE_XML.replaceAll('AppInstaller', 'AppInstallerX'),
+      'rejected: root must be AppInstaller'
+    ]
+  ])(
+    'refuses %s before the stager starts',
+    async (_name, xml, reason) => {
+      const { packageUri, result } = await stageFrom(xml)
+
+      await expect(result).rejects.toThrow(reason)
+      expect(packageUri).toBeUndefined()
+    },
+    30_000
+  )
 })
 
 describe('stageMsixPackage', () => {
@@ -132,6 +273,7 @@ describe('stageMsixPackage', () => {
         onProgress: event => progress.push(event)
       },
       {
+        command: canaryReader,
         spawn: (command, args, opts): ChildProcess => {
           capturedCommand = command
           capturedArgs = args
@@ -190,6 +332,7 @@ describe('stageMsixPackage', () => {
           scriptPath: realScriptPath
         },
         {
+          command: canaryReader,
           spawn: (_command, args, opts): ChildProcess => {
             capturedStageDir = path.dirname(args[args.indexOf('-File') + 1])
 
@@ -223,6 +366,7 @@ describe('stageMsixPackage', () => {
         scriptPath: realScriptPath
       },
       {
+        command: canaryReader,
         spawn: (_command, _args, opts): ChildProcess =>
           spawn(
             process.execPath,
@@ -257,6 +401,7 @@ describe('stageMsixPackage', () => {
             scriptPath: realScriptPath
           },
           {
+            command: canaryReader,
             spawn: (_command, _args, opts): ChildProcess =>
               spawn(
                 process.execPath,

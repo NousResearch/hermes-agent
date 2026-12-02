@@ -3,6 +3,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
+import { type NativeCommandResult, READ_SAFE_XML_PS, runChannelPowerShell } from './channel-native'
 import { channelPublicBase } from './channel-protocol'
 import { POWERSHELL_PATH } from './relaunch-waiter'
 
@@ -53,7 +54,8 @@ export type SpawnStager = (
 
 export interface StageMsixDeps {
   spawn?: SpawnStager
-  readFile?: (file: string) => Promise<string>
+  /** Runs the descriptor reader script (`runChannelPowerShell` by default). */
+  command?: (script: string, input: string) => Promise<NativeCommandResult>
 }
 
 const WINDOWS_QUAD_RE = /^\d+\.\d+\.\d+\.\d+$/
@@ -69,37 +71,63 @@ function assertStagedPackageFullName(fullName: string, expectedIdentity: string)
   return trimmed
 }
 
-const ENTITY_MAP: Readonly<Record<string, string>> = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: "'"
+/** One MainBundle/MainPackage as .NET's XML reader saw it, before any policy check. */
+export interface AppInstallerMainEntry {
+  kind: string
+  name: string
+  publisher: string
+  version: string
+  uri: string
 }
 
-function decodeXmlEntities(raw: string): string {
-  return raw.replace(/&(?:(amp|lt|gt|quot|apos)|#(\d+)|#x([0-9a-fA-F]+));/g, (match, named, dec, hex): string => {
-    if (named) {
-      return ENTITY_MAP[named] ?? match
-    }
+/**
+ * Reads the descriptor with `Read-SafeXml` and keeps only a MainBundle/MainPackage that is a direct
+ * child of the `AppInstaller` root and in its namespace, the element App Installer itself installs.
+ */
+export const APPINSTALLER_MAIN_ENTRY_PS = String.raw`
+$ErrorActionPreference='Stop'
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+${READ_SAFE_XML_PS}
+try {
+  $p=[Console]::In.ReadToEnd() | ConvertFrom-Json
+  $stream=[IO.File]::OpenRead($p.file)
+  try { $xml=Read-SafeXml $stream } finally { $stream.Dispose() }
+  $root=$xml.DocumentElement
+  if ($root.LocalName -cne 'AppInstaller') { throw 'root must be AppInstaller' }
+  $main=@($root.ChildNodes | Where-Object { $_.NamespaceURI -ceq $root.NamespaceURI -and $_.LocalName -cin @('MainBundle','MainPackage') })
+  if ($main.Count -ne 1) { throw 'it must declare exactly one MainBundle or MainPackage' }
+  $entry=[ordered]@{ kind=$main[0].LocalName; name=$main[0].GetAttribute('Name'); publisher=$main[0].GetAttribute('Publisher'); version=$main[0].GetAttribute('Version'); uri=$main[0].GetAttribute('Uri') }
+} catch { $entry=@{ error=$_.Exception.Message } }
+[Console]::Out.Write(($entry | ConvertTo-Json -Compress))
+`
 
-    const codePoint = dec ? Number.parseInt(dec, 10) : Number.parseInt(hex, 16)
-
-    return Number.isFinite(codePoint) && codePoint > 0 && codePoint <= 0x10ffff
-      ? String.fromCodePoint(codePoint)
-      : match
-  })
+// Windows PowerShell 5.1 reads piped stdin in the console code page: a raw UTF-8 non-ASCII
+// profile path no longer opens, so the path travels as JSON \u escapes.
+function asciiJson(value: unknown): string {
+  return JSON.stringify(value).replace(
+    /[\u007f-\uffff]/g,
+    (char: string): string => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`
+  )
 }
 
-function parseAttributes(tagBody: string): Record<string, string> {
-  const attrs: Record<string, string> = {}
-  const re = /([A-Za-z_][A-Za-z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
+/** Read the downloaded descriptor's one MainBundle/MainPackage with a real XML parser. */
+export async function readAppInstallerMainEntry(
+  file: string,
+  command: (script: string, input: string) => Promise<NativeCommandResult> = runChannelPowerShell
+): Promise<AppInstallerMainEntry> {
+  const { stdout } = await command(APPINSTALLER_MAIN_ENTRY_PS, asciiJson({ file }))
+  const entry = JSON.parse(stdout.trim()) as Record<string, unknown> | null
+  const fields = ['kind', 'name', 'publisher', 'version', 'uri'] as const
 
-  for (let m = re.exec(tagBody); m !== null; m = re.exec(tagBody)) {
-    attrs[m[1]] = decodeXmlEntities(m[2] ?? m[3] ?? '')
+  if (typeof entry?.error === 'string') {
+    throw new Error(`App Installer descriptor rejected: ${entry.error}`)
   }
 
-  return attrs
+  if (!entry || typeof entry !== 'object' || fields.some((field): boolean => typeof entry[field] !== 'string')) {
+    throw new Error('App Installer descriptor reader returned no MainBundle or MainPackage')
+  }
+
+  return entry as unknown as AppInstallerMainEntry
 }
 
 function assertWindowsQuad(version: string): void {
@@ -113,34 +141,23 @@ function assertWindowsQuad(version: string): void {
 }
 
 /**
- * Parse and authority-check the `<MainBundle>` or `<MainPackage>` entry from a
- * downloaded `.appinstaller` XML file. Rejects DTDs, cross-origin artifact URIs,
- * malformed versions, and package-identity mismatches before WinRT touches the URI.
+ * Authority-check the descriptor's MainBundle/MainPackage before WinRT touches its URI: required
+ * attributes, a native quad version, a package URI on the feed's origin, and the installed identity.
  */
-export function parseAppInstallerDescriptor(
-  xml: string,
+export function checkAppInstallerMainEntry(
+  entry: AppInstallerMainEntry,
   descriptorUrl: string,
   expectedIdentity?: string
 ): ParsedAppInstallerDescriptor {
-  const cleaned = xml.replace(/^\uFEFF/, '')
-
-  if (/<!(?:DOCTYPE|ENTITY)\b/i.test(cleaned)) {
-    throw new Error('App Installer descriptor must not contain DTD declarations')
+  if (entry.kind !== 'MainBundle' && entry.kind !== 'MainPackage') {
+    throw new Error(`Unexpected App Installer main entry: ${entry.kind}`)
   }
 
-  const stripped = cleaned.replace(/<!--[\s\S]*?-->/g, '')
-  const matches = [...stripped.matchAll(/<(?:[A-Za-z0-9_-]+:)?(MainBundle|MainPackage)\b([^>]*?)\/?\s*>/g)]
-
-  if (matches.length !== 1) {
-    throw new Error('App Installer descriptor must declare exactly one MainBundle or MainPackage')
-  }
-
-  const kind = matches[0][1] as 'MainBundle' | 'MainPackage'
-  const attrs = parseAttributes(matches[0][2])
-  const name = attrs.Name?.trim() || ''
-  const publisher = attrs.Publisher?.trim() || ''
-  const version = attrs.Version?.trim() || ''
-  const uri = attrs.Uri?.trim() || ''
+  const kind = entry.kind
+  const name = entry.name.trim()
+  const publisher = entry.publisher.trim()
+  const version = entry.version.trim()
+  const uri = entry.uri.trim()
 
   if (!name || !publisher || !version || !uri) {
     throw new Error(`App Installer ${kind} is missing required attributes`)
@@ -218,7 +235,6 @@ export async function stageMsixPackage(
   options: StageMsixOptions,
   deps: StageMsixDeps = {}
 ): Promise<StagedMsixResult | null> {
-  const readFile = deps.readFile ?? ((file: string): Promise<string> => fs.promises.readFile(file, 'utf8'))
   const spawn = deps.spawn ?? (nodeSpawn as unknown as SpawnStager)
   const log = options.log ?? ((): void => {})
   const timeoutMs = options.timeoutMs ?? DEFAULT_STAGE_MSIX_TIMEOUT_MS
@@ -229,8 +245,12 @@ export async function stageMsixPackage(
     return null
   }
 
-  const xml = await readFile(options.descriptorFile)
-  const descriptor = parseAppInstallerDescriptor(xml, options.descriptorUrl, options.identityName)
+  const descriptor = checkAppInstallerMainEntry(
+    await readAppInstallerMainEntry(options.descriptorFile, deps.command),
+    options.descriptorUrl,
+    options.identityName
+  )
+
   const stageDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'hermes-msix-stage-'))
   const copiedScript = path.join(stageDir, STAGE_MSIX_SCRIPT)
 

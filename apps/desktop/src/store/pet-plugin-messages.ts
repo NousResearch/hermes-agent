@@ -83,10 +83,16 @@ export function sanitizePetText(value: unknown, max = PET_MESSAGE_MAX_CHARS): st
   return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text
 }
 
-function clampTtl(ttlMs: unknown): number {
-  const n = typeof ttlMs === 'number' && Number.isFinite(ttlMs) ? ttlMs : PET_MESSAGE_DEFAULT_TTL_MS
+/** A duration from untrusted plugin input: non-numbers take `fallback`, then clamp to [min, max]. */
+export function clampTtl(
+  ttlMs: unknown,
+  fallback = PET_MESSAGE_DEFAULT_TTL_MS,
+  min = PET_MESSAGE_MIN_TTL_MS,
+  max = PET_MESSAGE_MAX_TTL_MS
+): number {
+  const n = typeof ttlMs === 'number' && Number.isFinite(ttlMs) ? ttlMs : fallback
 
-  return Math.min(PET_MESSAGE_MAX_TTL_MS, Math.max(PET_MESSAGE_MIN_TTL_MS, Math.round(n)))
+  return Math.min(max, Math.max(min, Math.round(n)))
 }
 
 function allowSay(pluginId: string, now: number): boolean {

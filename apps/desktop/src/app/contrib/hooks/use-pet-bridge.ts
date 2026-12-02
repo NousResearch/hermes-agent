@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 
 import { setPetActivity } from '@/store/pet'
 import { setPetScale } from '@/store/pet-gallery'
+import { startPetNap } from '@/store/pet-nap'
 import { setPetOverlayOpenAppHandler, setPetOverlayScaleHandler, setPetOverlaySubmitHandler } from '@/store/pet-overlay'
 import { $sessions } from '@/store/session'
 import { $attentionSessionIds, $workingSessionIds } from '@/store/session-states'
@@ -91,4 +92,6 @@ export function usePetBridge({ requestGateway, resumeSession, submitText }: PetB
 
     return $workingSessionIds.listen(syncPetBusyFromSessions)
   }, [])
+
+  useEffect(startPetNap, [])
 }

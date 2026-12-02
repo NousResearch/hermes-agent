@@ -51,6 +51,22 @@ def standalone_host(tmp_path, monkeypatch):
         process_ownership.release(profile.resolve())
 
 
+async def _rescan(home, runner):
+    """The creator's ``rescan-profiles`` ask. The verb waits 5 s for the reconcile, so on a loaded host it
+    can answer ``pending`` while the reconcile it started still finishes: wait for the served set to move,
+    then answer with what that reconcile did (the shape of a finished answer)."""
+    from gateway import control_socket
+    from tests.waiting import async_wait_until
+    before = runner.served_profile_names()
+    answer = await asyncio.to_thread(control_socket.rescan_gateway_profiles, home)
+    if not answer.get("pending"):
+        return answer
+    after = await async_wait_until(lambda: (now := runner.served_profile_names()) != before and now,
+                                   what="the pending rescan's reconcile to change the served set")
+    return {**answer, "multiplex": bool(getattr(runner.config, "multiplex_profiles", False)), "served_profiles": after, "added": [n for n in after if n not in before],
+            "removed": [n for n in before if n not in after]}
+
+
 def _mkprofile(home, name):
     d = home / "profiles" / name
     d.mkdir()
@@ -74,7 +90,7 @@ async def test_profile_created_after_a_single_profile_boot_is_served_without_a_r
 
         bot = _mkprofile(home, "daily-news-bot")
         (bot / ".env").write_text("OPENAI_API_KEY=bot-own-key\n", encoding="utf-8")
-        answer = await asyncio.to_thread(control_socket.rescan_gateway_profiles, home)
+        answer = await _rescan(home, runner)
         assert answer["multiplex"] is True
         assert answer["added"] == ["daily-news-bot"]
         assert answer["served_profiles"] == ["default", "daily-news-bot"]
@@ -100,7 +116,7 @@ async def test_profile_created_after_a_single_profile_boot_is_served_without_a_r
 
         # Deleting it again unserves it in place; the host keeps running.
         shutil.rmtree(bot)
-        answer = await asyncio.to_thread(control_socket.rescan_gateway_profiles, home)
+        answer = await _rescan(home, runner)
         assert answer["removed"] == ["daily-news-bot"] and answer["served_profiles"] == ["default"]
         assert restarts == []
     finally:

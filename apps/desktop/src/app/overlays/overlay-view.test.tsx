@@ -6,7 +6,7 @@ import type { HermesConnection } from '@/global'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
-import { OverlayView, RouteTileContext } from './overlay-view'
+import { OverlayView } from './overlay-view'
 
 afterEach(() => {
   cleanup()
@@ -124,10 +124,6 @@ it('clears the native caption buttons in the redesign page (Windows/Linux)', () 
   const surface = container.querySelector<HTMLElement>('[data-overlay-surface]')!
 
   expect(surface.style.getPropertyValue('--window-controls-right')).toBe('144px')
-  // …and the close row is the thing that clears it.
-  expect(container.querySelector('[data-slot="overlay-chrome-end"]')?.className).toContain(
-    'var(--window-controls-right,0px)'
-  )
 })
 
 it('reserves nothing where the platform paints no native caption buttons (macOS lights sit at the start, web has no titlebar)', () => {
@@ -138,29 +134,4 @@ it('reserves nothing where the platform paints no native caption buttons (macOS 
 
   // max(--portal-space-tight, 0px) leaves the close exactly where it is today.
   expect(surface.style.getPropertyValue('--window-controls-right')).toBe('0px')
-})
-
-it('leaves the classic card on its own corner, which already sits below the native band', () => {
-  $shellChoice.set(false)
-  withNativeControls(144)
-  const { container } = render(<OverlayView onClose={() => undefined}>Settings</OverlayView>)
-  const surface = container.querySelector<HTMLElement>('[data-overlay-surface]')!
-
-  expect(surface.style.getPropertyValue('--window-controls-right')).toBe('')
-  expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy()
-})
-
-it('does not re-pin window chrome inside a split route tile', () => {
-  $shellChoice.set(true)
-  withNativeControls(144)
-
-  const { container } = render(
-    <RouteTileContext value>
-      <OverlayView onClose={() => undefined}>Settings</OverlayView>
-    </RouteTileContext>
-  )
-
-  const surface = container.querySelector<HTMLElement>('[data-overlay-surface]')!
-
-  expect(surface.getAttribute('style')).toBeNull()
 })

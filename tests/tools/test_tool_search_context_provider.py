@@ -1,6 +1,6 @@
 """Regression coverage for provider-aware context sizing in the tool-search gate.
 
-``model_tools._resolve_active_context_length()`` feeds ``should_activate``'s
+``tools.deferral._resolve_active_context_length()`` feeds ``should_activate``'s
 window-fraction check. Providers like Codex OAuth enforce a lower context
 window than the direct API for the same slug (e.g. gpt-5.5 is 1.05M on the
 API but 272K on the Codex route), and ``get_model_context_length()`` only
@@ -30,7 +30,7 @@ def _model_cfg(**overrides):
 class TestResolveActiveContextLengthProviderAware:
     def test_passes_provider_base_url_and_key_from_runtime(self):
         """Resolved runtime credentials must reach get_model_context_length."""
-        import model_tools
+        from tools import deferral
 
         captured = {}
 
@@ -46,7 +46,7 @@ class TestResolveActiveContextLengthProviderAware:
                    return_value={"base_url": "https://chatgpt.com/backend-api/codex",
                                  "api_key": "tok-live"}) as mock_rt, \
              patch("agent.model_metadata.get_model_context_length", side_effect=fake_get_ctx):
-            ctx = model_tools._resolve_active_context_length()
+            ctx = deferral._resolve_active_context_length()
 
         assert ctx == 272_000
         assert captured["provider"] == "openai-codex"
@@ -60,7 +60,7 @@ class TestResolveActiveContextLengthProviderAware:
         """Runtime resolution raising must not zero the gate — the resolver is
         still called with the configured provider/base_url and an empty key so
         static provider-aware fallbacks apply."""
-        import model_tools
+        from tools import deferral
 
         captured = {}
 
@@ -73,7 +73,7 @@ class TestResolveActiveContextLengthProviderAware:
              patch("hermes_cli.runtime_provider.resolve_runtime_provider",
                    side_effect=RuntimeError("no credentials")), \
              patch("agent.model_metadata.get_model_context_length", side_effect=fake_get_ctx):
-            ctx = model_tools._resolve_active_context_length()
+            ctx = deferral._resolve_active_context_length()
 
         assert ctx == 272_000
         assert captured["provider"] == "openai-codex"
@@ -83,7 +83,7 @@ class TestResolveActiveContextLengthProviderAware:
     def test_no_provider_configured_skips_runtime_resolution(self):
         """Without a provider in config, behavior matches the legacy path: no
         runtime resolution attempt, resolver called with empty routing."""
-        import model_tools
+        from tools import deferral
 
         captured = {}
 
@@ -95,7 +95,7 @@ class TestResolveActiveContextLengthProviderAware:
                    return_value={"model": {"model": "some-model"}}), \
              patch("hermes_cli.runtime_provider.resolve_runtime_provider") as mock_rt, \
              patch("agent.model_metadata.get_model_context_length", side_effect=fake_get_ctx):
-            ctx = model_tools._resolve_active_context_length()
+            ctx = deferral._resolve_active_context_length()
 
         assert ctx == 200_000
         assert captured["provider"] == ""
@@ -103,7 +103,7 @@ class TestResolveActiveContextLengthProviderAware:
 
     def test_config_context_length_still_short_circuits(self):
         """Explicit model.context_length must keep winning (issue #46620)."""
-        import model_tools
+        from tools import deferral
 
         captured = {}
 
@@ -117,7 +117,7 @@ class TestResolveActiveContextLengthProviderAware:
                    return_value={"base_url": "https://chatgpt.com/backend-api/codex",
                                  "api_key": "tok"}), \
              patch("agent.model_metadata.get_model_context_length", side_effect=fake_get_ctx):
-            ctx = model_tools._resolve_active_context_length()
+            ctx = deferral._resolve_active_context_length()
 
         assert ctx == 150_000
         assert captured["config_ctx"] == 150_000
@@ -137,7 +137,7 @@ class TestResolveActiveContextLengthKeyCmd:
         return CommandTokenSource(f"{sys.executable} -c \"print('TOKEN-FROM-KEY-CMD')\"", "mingli")
 
     def test_callable_credential_reaches_resolver_unchanged(self):
-        import model_tools
+        from tools import deferral
 
         source = self._key_cmd_source()
         captured = {}
@@ -151,7 +151,7 @@ class TestResolveActiveContextLengthKeyCmd:
              patch("hermes_cli.runtime_provider.resolve_runtime_provider",
                    return_value={"base_url": "http://127.0.0.1:8765/v1", "api_key": source}), \
              patch("agent.model_metadata.get_model_context_length", side_effect=fake_get_ctx):
-            ctx = model_tools._resolve_active_context_length()
+            ctx = deferral._resolve_active_context_length()
 
         assert ctx == 131_072
         assert captured["api_key"] is source
@@ -159,7 +159,7 @@ class TestResolveActiveContextLengthKeyCmd:
         assert captured["provider"] == "mingli"
 
     def test_static_credential_is_still_a_stripped_string(self):
-        import model_tools
+        from tools import deferral
 
         captured = {}
 
@@ -172,7 +172,7 @@ class TestResolveActiveContextLengthKeyCmd:
              patch("hermes_cli.runtime_provider.resolve_runtime_provider",
                    return_value={"base_url": "http://127.0.0.1:8765/v1", "api_key": "  static-key \n"}), \
              patch("agent.model_metadata.get_model_context_length", side_effect=fake_get_ctx):
-            model_tools._resolve_active_context_length()
+            deferral._resolve_active_context_length()
 
         assert captured["api_key"] == "static-key"
 
@@ -180,7 +180,7 @@ class TestResolveActiveContextLengthKeyCmd:
         """End to end against a local endpoint, no resolver mocked: every probe the gate triggers
         (LM Studio ``/api/v1/models``, ``/v1/models/<model>``, ``/v1/models``, Ollama ``/api/show``)
         must carry the token the ``key_cmd`` printed, never the source's repr."""
-        import model_tools
+        from tools import deferral
 
         seen = []
 
@@ -214,7 +214,7 @@ class TestResolveActiveContextLengthKeyCmd:
                  patch("hermes_cli.runtime_provider.resolve_runtime_provider",
                        return_value={"base_url": base_url, "api_key": self._key_cmd_source()}), \
                  patch("agent.model_metadata.get_cached_context_length", return_value=None):
-                model_tools._resolve_active_context_length()
+                deferral._resolve_active_context_length()
         finally:
             server.shutdown()
             server.server_close()

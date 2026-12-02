@@ -23,6 +23,7 @@ test('first-run setup gate skips non-bootstrap backends', async () => {
   const gate = createFirstRunSetupGate({ promptChoice: backend => prompts.push(backend), stuckAfterMs: 0 })
 
   await gate.wait({ kind: 'remote' })
+  await gate.wait({ kind: 'python', local: 'bundled' })
   await gate.wait(null)
 
   assert.deepEqual(prompts, [])
@@ -103,6 +104,27 @@ test('repair reset clears the local install confirmation and shows the gate agai
 
   gate.continueLocal()
   await next
+})
+
+test('a previously ready local gateway only allows setup again for explicit repair', async () => {
+  const gate = createFirstRunSetupGate({ stuckAfterMs: 0 })
+  const initialSetup = gate.wait(bootstrapBackend)
+
+  gate.continueLocal()
+  await initialSetup
+  gate.markLocalGatewayReady()
+
+  await assert.rejects(gate.wait(bootstrapBackend), /Retry the gateway connection/)
+  // Installer entries outside the primary boot (secondary profiles, gateway restarts) ask the same question.
+  assert.throws(() => gate.refuseReinstallAfterReady(bootstrapBackend), /Retry the gateway connection/)
+  gate.refuseReinstallAfterReady(bootstrapBackend, true)
+
+  gate.resetForRepair()
+  const repair = gate.wait(bootstrapBackend, true)
+
+  assert.equal(gate.hasWaiter(), true)
+  gate.continueLocal()
+  assert.equal(await repair, 'continue-local')
 })
 
 test('remote apply settles the gated boot for remote re-resolution and hides the choice', async () => {

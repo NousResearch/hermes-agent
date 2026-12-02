@@ -11,7 +11,7 @@ interface DeepLinkHighlightOptions {
 
 // react-router's useSearchParams throws with no router context. Inside Settings
 // (every original caller) there always is one, so behavior is unchanged; when a
-// consumer is embedded OUTSIDE the router (e.g. McpTab in a plugin dialog) there
+// consumer is embedded OUTSIDE the router (a plugin dialog) there
 // is none, and this degrades to an inert [empty params, no-op setter] instead of
 // crashing. Router presence is stable for a mounted instance's lifetime, so the
 // try/catch never changes the hook count between renders (rules-of-hooks safe).
@@ -20,6 +20,17 @@ function useOptionalSearchParams(): ReturnType<typeof useSearchParams> {
     return useSearchParams()
   } catch {
     return [new URLSearchParams(), () => undefined]
+  }
+}
+
+/** Native disclosures keep their children mounted while closed: reveal every
+ *  `<details>` enclosing a deep-link target before focusing it. */
+export function openEnclosingDisclosures(element: HTMLElement): void {
+  let disclosure = element.parentElement?.closest('details')
+
+  while (disclosure) {
+    disclosure.open = true
+    disclosure = disclosure.parentElement?.closest('details')
   }
 }
 
@@ -60,6 +71,7 @@ export function useDeepLinkHighlight({
       const element = document.getElementById(elementId(target))
 
       if (element) {
+        openEnclosingDisclosures(element)
         element.scrollIntoView({ behavior: 'smooth', block })
 
         if (!element.hasAttribute('tabindex')) {

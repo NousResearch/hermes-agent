@@ -5,7 +5,7 @@ from unittest.mock import patch
 from hermes_cli.tools_config import _configure_mcp_tools_interactive
 
 # Patch targets: imports happen inside the function body, so patch at source
-_PROBE = "tools.mcp_tool_discovery.probe_mcp_server_tools"
+_PROBE = "tools.mcp.discovery.probe_mcp_server_tools"
 _CHECKLIST = "hermes_cli.curses_ui.curses_checklist"
 _SAVE = "hermes_cli.tools_config.save_config"
 
@@ -89,4 +89,3 @@ def test_empty_include_reopens_with_nothing_preselected():
     assert checklist.call_args.args[2] == set()
     mock_save.assert_not_called()
     assert config["mcp_servers"]["github"]["tools"] == {"include": []}
-

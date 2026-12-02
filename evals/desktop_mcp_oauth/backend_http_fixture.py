@@ -27,6 +27,8 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
+sys.path.append(str(Path(__file__).resolve().parents[2]))  # this checkout's tests.fixtures
+from tests.fixtures.child_env import hermes_child_env
 
 
 class Provider(ThreadingHTTPServer):
@@ -56,7 +58,7 @@ class ProviderHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def do_GET(self):  # noqa: N802
+    def do_GET(self):
         path = urlsplit(self.path).path
         self.server.events.append(["GET", path])
         if path.startswith("/.well-known/oauth-protected-resource"):
@@ -87,7 +89,7 @@ class ProviderHandler(BaseHTTPRequestHandler):
             return self.reply(302, headers={"Location": target})
         self.reply(405 if path == "/mcp" else 404)
 
-    def do_POST(self):  # noqa: N802
+    def do_POST(self):
         path = urlsplit(self.path).path
         self.server.events.append(["POST", path])
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
@@ -135,7 +137,7 @@ class ProviderHandler(BaseHTTPRequestHandler):
                                     "error": {"code": -32601, "message": "Method not found"}})
         self.reply(200, {"jsonrpc": "2.0", "id": request["id"], "result": results[method]})
 
-    def do_DELETE(self):  # noqa: N802
+    def do_DELETE(self):
         self.reply(200)
 
 
@@ -149,7 +151,7 @@ class CallbackHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
-    def do_GET(self):  # noqa: N802
+    def do_GET(self):
         self.server.callback = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
         self.send_response(200)
         self.end_headers()
@@ -184,7 +186,7 @@ def run_probe(repo, receipt):
     import httpx
     from hermes_constants import set_hermes_home_override, reset_hermes_home_override
     from tui_gateway import mcp_oauth_sessions as sessions
-    from tools.mcp_oauth import HermesTokenStorage
+    from tools.mcp.oauth import HermesTokenStorage
 
     owner = Path(os.environ["HERMES_HOME"])
     other = owner.parent / "other-profile"
@@ -306,7 +308,7 @@ def main():
         sys.path.insert(0, str(repo))
         logging.disable(logging.CRITICAL)
         from hermes_cli.mcp_config import _get_mcp_servers, _probe_single_server
-        from tools.mcp_oauth import suppress_interactive_oauth
+        from tools.mcp.oauth import suppress_interactive_oauth
         with suppress_interactive_oauth():
             tools = _probe_single_server("positive", _get_mcp_servers()["positive"])
         return 0 if any(name == "fixture_ping" for name, _ in tools) else 1
@@ -315,9 +317,8 @@ def main():
         with tempfile.TemporaryDirectory(prefix="hermes-oauth-http-") as temp:
             home = Path(temp)
             (home / ".hermes").mkdir()
-            env = {"PATH": os.environ.get("PATH", ""), "HOME": temp,
-                   "HERMES_HOME": str(home / ".hermes"), "LANG": "C.UTF-8", "TZ": "UTC",
-                   "PYTHONNOUSERSITE": "1"}
+            env = hermes_child_env(("PATH",), HOME=temp, HERMES_HOME=str(home / ".hermes"),
+                                   LANG="C.UTF-8", TZ="UTC", PYTHONNOUSERSITE="1")
             completed = subprocess.run([sys.executable, str(Path(__file__).resolve()),
                 "--repo", str(repo), "--output", str(output), "--isolated-worker"],
                 env=env, cwd=temp, stdin=subprocess.DEVNULL, timeout=180, check=False)

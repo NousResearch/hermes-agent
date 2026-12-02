@@ -37,6 +37,10 @@ name: Install & Update E2E (reusable)
 on:
   workflow_call:
     inputs:
+      commit:
+        description: Commit to test and build. Empty keeps the triggering commit.
+        type: string
+        default: ''
       install-method:
         description: 'How the starting version gets installed. Supported: installer-script (the real curl | install.sh one-liner) and installer-script+desktop (the same one-liner with --include-desktop).'
         required: true
@@ -50,6 +54,11 @@ on:
         required: false
         type: string
         default: refs/heads/main
+      update-ref:
+        description: 'What to update TO: HEAD (the commit under test), or NEXT -- a synthetic child of install-ref that the driver mints, so a leg that installs HEAD still has an update to take (HEAD''s own updater).'
+        required: false
+        type: string
+        default: HEAD
       leg-id:
         description: 'Artifact-safe matrix leg id (from generate-e2e-matrix.mjs legId). Names this leg''s logs + player artifacts so the report job can link a row to its zip.'
         required: true
@@ -63,7 +72,7 @@ on:
         description: 'Runner label.'
         required: false
         type: string
-        default: ubuntu-latest
+        default: blacksmith-4vcpu-ubuntu-2404
       timeout-minutes:
         description: 'Job timeout. A cold run installs real toolchains twice, and app-update legs add a full Electron build + launch.'
         required: false
@@ -92,9 +101,24 @@ jobs:
       # Full history: the driver bare-clones this checkout as the repo the
       # installer/updater talk to, and both OLD and HEAD must be reachable
       # in that clone. A shallow clone cannot serve either need.
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
+          ref: ${{ inputs.commit || github.sha }}
           fetch-depth: 0
+
+      # The checkout owns the chat driver, not OLD's installed Node/runtime.
+      - name: Set up driver tools only
+        uses: ./.github/actions/setup-pm
+        with:
+          toolchain: all
+          packages: ffmpeg
+          cache: false
+          cache-python: false
+          cache-node: false
+
+      - name: Install locked chat driver dependencies
+        shell: bash
+        run: just js-install-tests
 
       # One recording mechanism on every OS (Xvfb gives headless linux a
       # display; the same display serves any app the driver launches).
@@ -104,13 +128,35 @@ jobs:
           mode: start
           output: ${{ runner.temp }}/e2e-logs/recording.mkv
 
+      # leg_retry.py stops a first-pass gateway only once its start time proves it is the one
+      # gateway.pid records; off Linux that fingerprint is psutil's, as gateway.status reads it.
+      - name: Install the leg retry's dependency
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv="$(command -v uv || find "$HERMES_RUNTIME_DIR" -maxdepth 2 -name uv -type f | head -1)"
+          [ -n "$uv" ] || { echo "::error::uv not found under $HERMES_RUNTIME_DIR"; exit 1; }
+          "$uv" pip install --python "$HERMES_PYTHON" --quiet "psutil==7.2.2"
+          python3 -c "import psutil; print('leg retry dependency ready: psutil', psutil.__version__)"
+
+      # leg_retry.py runs the whole leg once more from a fresh workroot when it fails: it kills
+      # the first pass's process group and the detached gateway its HERMES_HOME records (that
+      # gateway would keep the first pass's mock URL), moves the workroot to <workroot>-attempt-1
+      # and the logs to attempt-1/, and leaves the running recording and its .state/.ctl in place.
+      # The leg passes only when a whole pass does; a pass on the retry is flagged FLAKY.
       - name: Run install + update E2E
         run: |
           set -euo pipefail
-          tests/install/installer-script-e2e.sh \
+          work="$RUNNER_TEMP/hermes-installer-script-e2e"  # installer-script-e2e.sh's WORK_ROOT
+          python3 tests/install/e2e-assets/leg_retry.py \
+            --archive "$HERMES_E2E_LOG_DIR=$HERMES_E2E_LOG_DIR/attempt-1" --keep recording.mkv \
+            --gateway-home "$work/home/.hermes" --archive "$work=$work-attempt-1" -- \
+            tests/install/installer-script-e2e.sh \
             --install-method '${{ inputs.install-method }}' \
             --update-method '${{ inputs.update-method }}' \
-            --install-ref '${{ inputs.install-ref }}'
+            --install-ref '${{ inputs.install-ref }}' \
+            --update-ref '${{ inputs.update-ref }}'
         env:
           # Outside the workspace on purpose: logs written into the repo
           # would trip the driver's own dirty-tree guard.
@@ -153,7 +199,7 @@ jobs:
         with:
           # Unique per leg: a matrix over releases runs this workflow several
           # times per route, and same-named artifacts collide.
-          name: ${{ steps.artifact.outputs.name }}-${{ github.sha }}
+          name: ${{ steps.artifact.outputs.name }}-${{ inputs.commit || github.sha }}
           path: ${{ runner.temp }}/e2e-logs
           retention-days: 14
           if-no-files-found: ignore

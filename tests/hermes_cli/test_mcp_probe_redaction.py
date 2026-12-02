@@ -5,7 +5,7 @@ import itertools
 import json
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 
 SYNTHETIC = "SYNTHETIC_MCP_BEARER_NOT_A_SECRET_123456"
@@ -168,7 +168,7 @@ class TestRedactMcpProbeText:
         assert "Digest ***" in out
 
     def test_shared_secret_header_vocabulary_is_fully_replaced(self):
-        from agent.redact import _SECRET_HEADER_NAMES
+        from agent.redact_headers import _SECRET_HEADER_NAMES
         from hermes_cli.mcp_config import redact_mcp_probe_text
 
         inner = _SECRET_HEADER_NAMES
@@ -196,8 +196,8 @@ class TestRedactMcpProbeText:
 
 class TestProbeHelperRedactsBeforeRaise:
     def test_probe_exception_leaving_helper_is_already_safe(self, monkeypatch):
-        import tools.mcp_tool_lifecycle as mcp_lifecycle
-        import tools.mcp_tool_loop as mcp_loop
+        import tools.mcp.lifecycle as mcp_lifecycle
+        import tools.mcp.loop as mcp_loop
         from hermes_cli.mcp_config import _probe_single_server
 
         monkeypatch.setattr(mcp_loop, "_ensure_mcp_loop", lambda: None)
@@ -215,8 +215,8 @@ class TestProbeHelperRedactsBeforeRaise:
         assert "Bearer ***" in str(caught.value)
 
     def test_probe_exception_redacts_opaque_api_key(self, monkeypatch):
-        import tools.mcp_tool_lifecycle as mcp_lifecycle
-        import tools.mcp_tool_loop as mcp_loop
+        import tools.mcp.lifecycle as mcp_lifecycle
+        import tools.mcp.loop as mcp_loop
         from hermes_cli.mcp_config import _probe_single_server
 
         monkeypatch.setattr(mcp_loop, "_ensure_mcp_loop", lambda: None)
@@ -234,8 +234,8 @@ class TestProbeHelperRedactsBeforeRaise:
         assert "X-Api-Key: ***" in str(caught.value)
 
     def test_probe_exception_redacts_digest_response_first(self, monkeypatch):
-        import tools.mcp_tool_lifecycle as mcp_lifecycle
-        import tools.mcp_tool_loop as mcp_loop
+        import tools.mcp.lifecycle as mcp_lifecycle
+        import tools.mcp.loop as mcp_loop
         from hermes_cli.mcp_config import _probe_single_server
 
         monkeypatch.setattr(mcp_loop, "_ensure_mcp_loop", lambda: None)
@@ -256,8 +256,8 @@ class TestProbeHelperRedactsBeforeRaise:
         assert "Digest ***" in str(caught.value)
 
     def test_probe_exception_redacts_python_mapping_api_key(self, monkeypatch):
-        import tools.mcp_tool_lifecycle as mcp_lifecycle
-        import tools.mcp_tool_loop as mcp_loop
+        import tools.mcp.lifecycle as mcp_lifecycle
+        import tools.mcp.loop as mcp_loop
         from hermes_cli.mcp_config import _probe_single_server
 
         monkeypatch.setattr(mcp_loop, "_ensure_mcp_loop", lambda: None)
@@ -368,7 +368,7 @@ class TestCmdMcpTestRedaction:
         out = capsys.readouterr().out
         _assert_fully_redacted(out)
         assert "Connection failed" in out
-        assert "Bearer ***" in out
+        assert "***" in out  # credential span masked, whichever redactor got it first
 
 
 class TestDashboardMcpTestRedaction:
@@ -379,7 +379,7 @@ class TestDashboardMcpTestRedaction:
             pytest.skip("fastapi/starlette not installed")
 
         from hermes_cli.web_server import app, _SESSION_HEADER_NAME, _SESSION_TOKEN
-        import hermes_cli.mcp_config as mcp_config
+        from hermes_cli import mcp_config
 
         _seed_config(tmp_path, {
             "ink": {"url": "https://mcp.example/mcp"},
@@ -410,7 +410,7 @@ class TestDashboardMcpTestRedaction:
             pytest.skip("fastapi/starlette not installed")
 
         from hermes_cli.web_server import app, _SESSION_HEADER_NAME, _SESSION_TOKEN
-        import hermes_cli.mcp_config as mcp_config
+        from hermes_cli import mcp_config
 
         _seed_config(tmp_path, {
             "ink": {"url": "https://mcp.example/mcp"},
@@ -452,7 +452,7 @@ class TestSiblingProbeConsumersRedact:
         out = capsys.readouterr().out
         _assert_fully_redacted(out)
         assert "Failed to connect" in out
-        assert "Bearer ***" in out
+        assert "***" in out  # credential span masked, whichever redactor got it first
 
     def test_mcp_login_redacts_probe_exception(self, tmp_path, capsys, monkeypatch):
         _seed_config(tmp_path, {
@@ -464,7 +464,7 @@ class TestSiblingProbeConsumersRedact:
 
         monkeypatch.setattr("hermes_cli.mcp_config._probe_single_server", boom)
         monkeypatch.setattr(
-            "tools.mcp_oauth.humanize_oauth_registration_error",
+            "tools.mcp.oauth.humanize_oauth_registration_error",
             lambda *a, **k: None,
         )
         from hermes_cli.mcp_config import cmd_mcp_login

@@ -1537,7 +1537,8 @@ export const deOverrides = {
       updates: 'Updates',
       channel: deUpdateChannel,
       prestageTitle: 'Updates im Hintergrund vorbereiten',
-      prestageDesc: 'App-Updates herunterladen und vorbereiten, während Hermes läuft, damit der Neustart nur Sekunden dauert.'
+      prestageDesc: 'App-Updates herunterladen und vorbereiten, während Hermes läuft, damit der Neustart nur Sekunden dauert.',
+      prestageFailed: 'Hintergrund-Update-Einstellung konnte nicht gespeichert werden'
     },
     config: {
       minimizeToTrayTitle: 'In den Infobereich minimieren',

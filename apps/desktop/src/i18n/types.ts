@@ -993,7 +993,13 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       screenRecording: string
       driverHealth: string
     }
-    about: { updates: string; channel: UpdateChannelCopy; prestageTitle: string; prestageDesc: string }
+    about: {
+      updates: string
+      channel: UpdateChannelCopy
+      prestageTitle: string
+      prestageDesc: string
+      prestageFailed: string
+    }
     config: {
       minimizeToTrayTitle: string
       minimizeToTrayDesc: string

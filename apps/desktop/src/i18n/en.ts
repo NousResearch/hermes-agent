@@ -1196,7 +1196,8 @@ export const en: Translations = {
       updates: 'Updates',
       channel: enUpdateChannel,
       prestageTitle: 'Prepare updates in the background',
-      prestageDesc: 'Download and stage app updates while Hermes runs so restarting takes seconds.'
+      prestageDesc: 'Download and stage app updates while Hermes runs so restarting takes seconds.',
+      prestageFailed: 'Could not save background update setting'
     },
     config: {
       minimizeToTrayTitle: 'Minimize to tray',

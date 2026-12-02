@@ -1541,7 +1541,8 @@ export const esOverrides = {
       updates: 'Actualizaciones',
       channel: esUpdateChannel,
       prestageTitle: 'Preparar actualizaciones en segundo plano',
-      prestageDesc: 'Descargar y preparar actualizaciones mientras Hermes se ejecuta para reiniciar en segundos.'
+      prestageDesc: 'Descargar y preparar actualizaciones mientras Hermes se ejecuta para reiniciar en segundos.',
+      prestageFailed: 'No se pudo guardar el ajuste de preparación en segundo plano'
     },
     config: {
       minimizeToTrayTitle: 'Minimizar a la bandeja',

@@ -3,7 +3,6 @@ resolved through the module object so test patches on ``hermes_cli.setup.<name>`
 
 import logging
 from tools import tool_backend_helpers
-from hermes_cli import nous_subscription
 
 logger = logging.getLogger("hermes_cli.setup")
 
@@ -167,7 +166,12 @@ def _modal_row(config, feats):
 
 
 def _skills_hub_row(config, feats):
-    ok = bool(_setup.get_env_value("GITHUB_TOKEN"))
+    # Late import: hermes_cli.setup is imported by many commands and this pulls in httpx + the
+    # skills guard. The .env read keeps a token saved earlier in this wizard run counted; the
+    # runtime chain adds GH_TOKEN, `gh auth login` and GitHub App credentials (#121131).
+    from tools.skills_hub_github import GitHubAuth
+
+    ok = bool(_setup.get_env_value("GITHUB_TOKEN")) or GitHubAuth().is_authenticated()
     return ("Skills Hub (GitHub)", ok, None if ok else "GITHUB_TOKEN")
 
 
@@ -196,6 +200,7 @@ def _print_section_header(title):
 def _print_setup_summary(config: dict, hermes_home):
     """Print the setup completion summary."""
     from hermes_constants import display_hermes_home as _dhh
+    from hermes_cli import nous_subscription
     # Provider readiness — the one thing setup must produce. A user who cancelled the API-key
     # prompt mid-wizard used to exit "successfully" with NO working model; say so loudly.
     try:

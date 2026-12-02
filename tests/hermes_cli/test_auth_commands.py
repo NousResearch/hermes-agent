@@ -115,6 +115,28 @@ def test_auth_add_api_key_persists_manual_entry(tmp_path, monkeypatch):
     assert entry["access_token"] == "sk-or-manual"
 
 
+def test_auth_add_with_a_closed_stdin_exits_cleanly_and_saves_nothing(tmp_path, monkeypatch):
+    """No answer at the key prompt (``< /dev/null``, Ctrl-D) is the designed exit, not a traceback (#136736)."""
+    import io
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    _write_auth_store(tmp_path, {"version": 1, "providers": {}})
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+
+    def _closed_stdin_getpass(prompt):
+        raise EOFError  # what getpass raises when stdin is exhausted
+
+    monkeypatch.setattr("getpass.getpass", _closed_stdin_getpass)
+    from types import SimpleNamespace
+    from hermes_cli.auth_commands import auth_add_command
+
+    with pytest.raises(SystemExit, match="No API key provided"):
+        auth_add_command(SimpleNamespace(provider="openrouter", auth_type="api-key", api_key=None, label=None))
+
+    payload = json.loads((tmp_path / "hermes" / "auth.json").read_text(encoding="utf-8-sig"))
+    assert not payload.get("credential_pool", {}).get("openrouter")
+
+
 def test_auth_add_migrates_legacy_prefixed_key_for_configured_provider(
     tmp_path, monkeypatch
 ):
@@ -735,6 +757,105 @@ def test_auth_remove_reindexes_priorities(tmp_path, monkeypatch):
     assert entries[0]["priority"] == 0
 
 
+def test_auth_remove_digit_target_is_an_index_not_a_label(tmp_path, monkeypatch):
+    """A pure-digit target resolves as the numbered position, never a label.
+
+    Labels are free-form, so an entry can be labelled "2"; before the reorder the
+    label match ran first and `auth remove 2` deleted that entry instead of the
+    credential shown as #2 in `auth list`. Duplicated numeric labels were worse:
+    the ambiguous-label error advised the numeric index, which could never be
+    reached. Pins both cases: the digit target picks the position, and a
+    numeric label on a different entry survives.
+    """
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_TOKEN", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    # Prevent pool auto-seeding from host env vars and file-backed sources
+    monkeypatch.setattr(
+        "agent.credential_pool._seed_from_singletons",
+        lambda provider, entries: (False, set()),
+    )
+    _write_auth_store(
+        tmp_path,
+        {
+            "version": 1,
+            "credential_pool": {
+                "anthropic": [
+                    {
+                        "id": "cred-1",
+                        "label": "2",
+                        "auth_type": "api_key",
+                        "priority": 0,
+                        "source": "manual",
+                        "access_token": "sk-ant-api-numericlabel",
+                    },
+                    {
+                        "id": "cred-2",
+                        "label": "real-two",
+                        "auth_type": "api_key",
+                        "priority": 1,
+                        "source": "manual",
+                        "access_token": "sk-ant-api-realtwo",
+                    },
+                    {
+                        "id": "cred-3",
+                        "label": "2",
+                        "auth_type": "api_key",
+                        "priority": 2,
+                        "source": "manual",
+                        "access_token": "sk-ant-api-duplabel",
+                    },
+                    {
+                        "id": "cred-4",
+                        "label": "99",
+                        "auth_type": "api_key",
+                        "priority": 3,
+                        "source": "manual",
+                        "access_token": "sk-ant-api-outofrange",
+                    },
+                ]
+            },
+        },
+    )
+
+    from agent.credential_pool import load_pool
+
+    pool = load_pool("anthropic")
+    assert len(pool.entries()) == 4
+    # "2" is a duplicated label AND a valid index: the index wins (old code
+    # dead-ended on the ambiguous-label error whose index advice was
+    # unreachable for a digit target).
+    index, entry, error = pool.resolve_target("2")
+    assert (index, entry.id) == (2, "cred-2")
+    # An out-of-range digit does not fall back to the matching label; the error
+    # names the shadowed label and the id escape hatch.
+    index, entry, error = pool.resolve_target("99")
+    assert index is None and 'labelled "99"' in error and "entry id" in error
+    # Non-digit labels still resolve, and a numeric-labelled entry stays
+    # reachable by its id.
+    assert pool.resolve_target("real-two")[0] == 2
+    assert pool.resolve_target("cred-1")[0] == 1
+    # Superscript digits satisfy isdigit() but not int(); they must not crash.
+    index, entry, error = pool.resolve_target("²")
+    assert index is None and error is not None
+    # Beyond int()'s str-digit cap the target cannot be an index; no traceback.
+    index, entry, error = pool.resolve_target("9" * 5000)
+    assert index is None and error is not None
+
+    from hermes_cli.auth_commands import auth_remove_command
+
+    class _Args:
+        provider = "anthropic"
+        target = "2"
+
+    auth_remove_command(_Args())
+
+    entries = json.loads((tmp_path / "hermes" / "auth.json").read_text())["credential_pool"]["anthropic"]
+    assert [e["label"] for e in entries] == ["2", "2", "99"]
+    assert "cred-2" not in {e["id"] for e in entries}
+
+
 def test_auth_remove_codex_migrates_legacy_dict_suppression(tmp_path, monkeypatch):
     """Removing a Codex credential must tolerate legacy dict suppression data."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
@@ -1034,3 +1155,21 @@ def test_openrouter_loopback_callback_binds_nonce_path_and_rejects_forged_redire
     assert seen["forged_status"] == 404
     assert seen["genuine_status"] == 200
     assert code == "good-code"
+
+
+def test_auth_list_shows_a_signed_out_login_as_out_of_rotation(tmp_path, monkeypatch, capsys):
+    """A dead row (revoked grant, signed-out CLI login) is skipped by every request; the list must say so."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    row = {"label": "work", "auth_type": "oauth", "source": "manual", "access_token": "tok", "last_status_at": 1.0}
+    _write_auth_store(tmp_path, {"version": 1, "providers": {}, "credential_pool": {"openrouter": [
+        {**row, "id": "dead01", "priority": 0, "last_status": "dead", "last_error_code": 401,
+         "last_error_reason": "invalid_token"},
+        {**row, "id": "live01", "label": "home", "priority": 1, "access_token": "tok2"}]}})
+
+    from hermes_cli.auth_commands import auth_list_command
+
+    auth_list_command(type("Args", (), {"provider": "openrouter"})())
+
+    lines = {line.split()[1]: line for line in capsys.readouterr().out.splitlines() if line.strip().startswith("#")}
+    assert "signed out" in lines["work"] and "left rotation" in lines["work"]
+    assert "signed out" not in lines["home"]

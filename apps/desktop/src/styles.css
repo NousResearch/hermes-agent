@@ -92,14 +92,6 @@
    (this variant) flatten everything into one shared scroll. See ChatSidebar. */
 @custom-variant compact (@media (max-height: 768px));
 
-@font-face {
-  font-family: 'Collapse';
-  font-style: normal;
-  font-weight: 700;
-  font-display: swap;
-  src: url('@nous-research/ui/fonts/Collapse-Bold.woff2') format('woff2');
-}
-
 /* JetBrains Mono — bundled terminal font (Apache-2.0) so bold/italic share the
    regular face's metrics instead of squeezing against a system fallback. */
 @font-face {
@@ -2014,17 +2006,76 @@ body.guest-pointer-lock :is(webview, iframe) {
   container-type: inline-size;
 }
 
-/* The display lettering an empty chat is titled with. Kept here beside
-   `.fit-text` rather than as utilities on the element: the two always travel
-   together, and the face is the whole point of the treatment — it must not be
-   something a class-merge or a missed scan can quietly drop, leaving the
-   wordmark rendered in body text. */
+/* The display lettering a bot's empty chat is titled with: its name, in the
+   app's own face. Kept here beside `.fit-text` rather than as utilities on the
+   element: the two always travel together. */
 .wordmark {
-  font-family: 'Collapse', var(--font-sans);
   font-weight: 700;
   line-height: 0.9;
   text-transform: uppercase;
   letter-spacing: 0.08em;
+}
+
+/* The wing Hermes' own empty chat is titled with, in Figma's brand blue on every
+   theme: it is a mark, not text, and its colour fringes are tuned to that blue.
+   It is the catalog banner's drawing (catalog-discovery.css): the upright wing
+   read as a luminance mask, laid on its side by Figma's 45° turn (Prod - Desktop
+   18563:14170). The box is the turned wing's ink, 1008.72 × 433.61 there; the
+   upright drawing sits in it where Figma centres it. Physical offsets on
+   purpose: the artwork does not mirror for right-to-left. It spans 48rem, less
+   in a narrow column or a short window. boot-failure.ts restates this geometry
+   inline, for when this stylesheet never loaded. */
+.brand-wing {
+  position: relative;
+  /* The fringes dodge against the wing alone, never the surface behind it. */
+  isolation: isolate;
+  color: #0000f2;
+  width: min(48rem, 100% - 1rem, 80vh);
+  aspect-ratio: 1008.72 / 433.61;
+  margin-inline: auto;
+}
+
+.brand-wing > * {
+  position: absolute;
+  top: 45.957%;
+  left: 48.262%;
+  width: 50.142%;
+  aspect-ratio: 78.1 / 156.92;
+  background: currentColor;
+  mask: url('./assets/catalog-wing-retro.svg') center / contain no-repeat;
+  mask-mode: luminance;
+  translate: -50% -50%;
+  rotate: 45deg;
+}
+
+/* Figma's colour fringes (G 18563:14174, R 18563:14177): the same drawing twice
+   more, green then red, colour-dodged. Figma sets them at .2, 2.81px right and
+   down and 4.68px left and 1.87px up of the wing in its 1008.72 × 433.61 box.
+   Here they are louder: twice those offsets (as shares of the box) at .45.
+   --wing-pull-x/-y is the pointer's pull (the Wing component sets it): green
+   leans toward the pointer and red away, so the split widens as it moves. */
+.brand-wing > :nth-child(n + 2) {
+  opacity: 0.45;
+  mix-blend-mode: color-dodge;
+}
+
+.brand-wing > :nth-child(2) {
+  top: calc(45.957% + 1.296%);
+  left: calc(48.262% + 0.558%);
+  background: #79f200;
+  translate: calc(-50% + var(--wing-pull-x, 0px)) calc(-50% + var(--wing-pull-y, 0px));
+}
+
+.brand-wing > :nth-child(3) {
+  top: calc(45.957% - 0.862%);
+  left: calc(48.262% - 0.928%);
+  background: #f20000;
+  translate: calc(-50% - var(--wing-pull-x, 0px)) calc(-50% - var(--wing-pull-y, 0px));
+}
+
+/* Only the settle back to rest eases; following the pointer is immediate. */
+.brand-wing:not([data-pulled]) > :nth-child(n + 2) {
+  transition: translate 0.6s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .fit-text > [aria-hidden] {
@@ -3973,6 +4024,40 @@ html[data-hud-window] [data-slot='popover-content'] {
 
 [data-hud-shell] [data-slot='composer-bounds'] *::-webkit-scrollbar {
   display: none;
+}
+
+/* On the Webapp, UI scale lives as CSS zoom on <html>. Floating UI skips
+   getScale() when a fixed popper's offsetParent is window (direct child of
+   body), double-scaling coordinates, available sizes, anchor widths and arrows
+   (#148414, #150502, #150729). Portaling into a full-viewport containing-block
+   host gives Floating UI an element offsetParent whose getScale() matches the
+   active CSS zoom, so every Radix primitive scales natively. */
+[data-browser-portal-host] {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  contain: layout;
+}
+
+/* Above mobile Sheet / find-bar z-50 layers, below --z-modal-backdrop (120). */
+[data-browser-portal-host='menu'] {
+  z-index: 60;
+}
+
+[data-browser-portal-host='select'] {
+  z-index: var(--z-modal-popover);
+}
+
+[data-browser-portal-host='tooltip'] {
+  z-index: var(--z-over-modal);
+}
+
+/* Non-modal popovers do not set inline pointer-events: auto; restore it on
+   interactive popper wrappers unless a modal layer has locked body pointer
+   events, while leaving tooltips pass-through. */
+body:not([style*='pointer-events: none']) > [data-browser-portal-host='menu'] > *,
+body:not([style*='pointer-events: none']) > [data-browser-portal-host='select'] > * {
+  pointer-events: auto;
 }
 
 /* CSS zoom scales viewport units too; browser shells must fit their parent. */

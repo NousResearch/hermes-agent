@@ -11,6 +11,7 @@ import { zhHantCommon } from './zh-hant_common'
 import { zhHantConnectors } from './zh-hant_connectors'
 import { zhHantDiagnostics } from './zh-hant_diagnostics'
 import { zhHantFirstRun } from './zh-hant_first_run'
+import { zhHantInbox } from './zh-hant_inbox'
 import { zhHantSettings } from './zh-hant_settings'
 
 export const zhHantOverrides = {
@@ -30,6 +31,9 @@ export const zhHantOverrides = {
     mostStarred: '星標最多',
     newest: '最新發布',
     recentlyUpdated: '最近更新',
+    mostUsed: '最常使用',
+    updateAvailable: '可更新',
+    updatesAvailable: (count: number) => `更新 · ${count}`,
     alphabetical: '名稱',
     sortBy: '排序方式',
     seeAll: '查看全部',
@@ -136,6 +140,7 @@ export const zhHantOverrides = {
     stripDetails: '詳細資訊'
   },
   firstRun: zhHantFirstRun,
+  inbox: zhHantInbox,
   intro: introZhHant,
   sessionImport: zhHantConnectors.sessionImport,
   common: zhHantCommon.common,

@@ -23,7 +23,7 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, MutableMapping, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, List, Mapping, MutableMapping, Optional, Sequence, Tuple
 
 SECRET_SOURCE_API_VERSION = 1
 
@@ -56,7 +56,7 @@ def source_child_env() -> dict[str, str]:
     ONLY the per-fetch view under multiplex, so no sibling profile's secrets leak."""
     source_env = get_source_environment()
     if source_env is os.environ:
-        from tools.environments.local import build_subprocess_env
+        from terminal_backends.local import build_subprocess_env
 
         return build_subprocess_env(scrub_secrets=False, inherit_profile_home=False)
     return dict(source_env)
@@ -64,7 +64,7 @@ def source_child_env() -> dict[str, str]:
 
 class ErrorKind(str, Enum):
     """Failure taxonomy for :class:`FetchResult.error`; lets the orchestrator apply
-    kind-dependent policy once (stale-cache fallback on NETWORK/TIMEOUT, never AUTH_FAILED)."""
+    kind-dependent policy once (stale-cache fallback on NETWORK/TIMEOUT/RATE_LIMITED, never AUTH_FAILED)."""
 
     NOT_CONFIGURED = "not_configured"    # enabled but missing token/project/map
     BINARY_MISSING = "binary_missing"    # helper CLI not found / not installed
@@ -74,6 +74,7 @@ class ErrorKind(str, Enum):
     NETWORK = "network"                  # transport-level failure
     EMPTY_VALUE = "empty_value"          # backend returned nothing for a ref
     TIMEOUT = "timeout"                  # fetch exceeded its wall-clock budget
+    RATE_LIMITED = "rate_limited"        # server throttled the request (429)
     INTERNAL = "internal"                # anything else (bug, unexpected shape)
 
 
@@ -130,6 +131,7 @@ _GENERIC_REMEDIATION = {
     ErrorKind.AUTH_EXPIRED: "Credentials expired — run `hermes secrets {name} setup` to re-authenticate.",
     ErrorKind.NETWORK: "Network problem reaching the secrets backend — check connectivity and retry.",
     ErrorKind.TIMEOUT: "Backend was slow — raise secrets.{name}.timeout_seconds if this recurs.",
+    ErrorKind.RATE_LIMITED: "Backend rate-limited the fetch — stagger restarts of profiles sharing one account.",
 }
 
 
@@ -203,7 +205,7 @@ class SecretSource(ABC):
 
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
-# Deliberately NOT tools.ansi_strip.strip_ansi: the optional terminator here
+# Deliberately NOT utils.text.strip_ansi: the optional terminator here
 # also strips *unterminated* OSC sequences (a CLI killed mid-write), which
 # strip_ansi leaves untouched.
 _ANSI_RE = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?)")
@@ -235,18 +237,40 @@ def run_cli(argv: Sequence[str], *, env: dict[str, str], timeout: float, label: 
         raise RuntimeError(f"failed to invoke {label}: {exc}") from exc
 
 
+# What a vault helper CLI needs from the parent: process location, locale, and
+# the standard proxy/TLS settings. Never a broad *_TOKEN/*_API_KEY pattern; each
+# caller adds its own auth names explicitly so the contract stays reviewable.
+_PROVIDER_ENV_BASE = (
+    "PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "SystemRoot", "APPDATA", "LOCALAPPDATA",
+    "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE",
+    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR",
+    "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY",
+    "https_proxy", "http_proxy", "all_proxy", "no_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+)
+
+
+def build_minimal_provider_env(source_env: Optional[Mapping[str, str]] = None, *,
+                               allow_env: Sequence[str] = (),
+                               extra_env: Optional[Mapping[str, str]] = None) -> dict[str, str]:
+    """Allowlisted env for a vault helper CLI child (never the full post-dotenv
+    ``os.environ``, which holds every provider credential). ``source_env``
+    defaults to the active per-fetch view so multiplex fetches stay profile-local."""
+    source = source_env if source_env is not None else get_source_environment()
+    env = {k: source[k] for k in (*_PROVIDER_ENV_BASE, *allow_env) if k in source}
+    if extra_env:
+        env.update(extra_env)
+    env["NO_COLOR"] = "1"
+    return env
+
+
 def run_secret_cli(argv: Sequence[str], *, allow_env: Sequence[str] = (), extra_env: Optional[dict[str, str]] = None,
                    timeout: float = DEFAULT_CLI_TIMEOUT_SECONDS) -> subprocess.CompletedProcess:
     """Run a secret-manager helper CLI with a minimal, allowlisted env (never the
     full post-dotenv ``os.environ``): PATH/HOME/locale basics plus ``allow_env``
     and ``extra_env``. ``NO_COLOR=1`` + ANSI-scrubbed stderr; stdin is /dev/null so
     a prompting helper fails fast. Pass user refs AFTER a ``--`` terminator."""
-    base_keep = ("PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "TMPDIR", "TEMP",
-                 "LANG", "LC_ALL", "XDG_CONFIG_HOME", "XDG_DATA_HOME")
-    env = {k: os.environ[k] for k in (*base_keep, *allow_env) if k in os.environ}
-    if extra_env:
-        env.update(extra_env)
-    env.setdefault("NO_COLOR", "1")
+    env = build_minimal_provider_env(os.environ, allow_env=allow_env, extra_env=extra_env)
 
     name = Path(str(argv[0])).name
     proc = run_cli(argv, env=env, timeout=timeout, label=name,

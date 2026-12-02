@@ -1,7 +1,7 @@
 name: cyoa-profile
 title: CYOA Profile
 repo: https://github.com/benohanlon/profile-md-template
-sha: 0f7f376f1489fd5e41a83d93d6867b2ff66ff074
+sha: 23df7a9d3b53010d7d10e3ea056174c6634d9688
 subdir: hermes
 version: "1.0.0"
 description: >-
@@ -13,8 +13,8 @@ maintainer: Ben O’Hanlon
 tier: community
 category: tools
 requires_hermes: ">=0.22.0"
-docs_url: https://github.com/benohanlon/profile-md-template/tree/0f7f376f1489fd5e41a83d93d6867b2ff66ff074/hermes
-image: https://raw.githubusercontent.com/benohanlon/profile-md-template/0f7f376f1489fd5e41a83d93d6867b2ff66ff074/hermes/marketplace-cover.jpg
+docs_url: https://github.com/benohanlon/profile-md-template/tree/23df7a9d3b53010d7d10e3ea056174c6634d9688/hermes
+image: https://raw.githubusercontent.com/benohanlon/profile-md-template/23df7a9d3b53010d7d10e3ea056174c6634d9688/hermes/marketplace-cover.jpg
 capabilities:
   provides_tools: []
   provides_hooks: []

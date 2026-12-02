@@ -278,7 +278,7 @@ jobs:
         run: |
           $work = [System.IO.Path]::GetFullPath($env:HERMES_E2E_WORKROOT)
           $shortcuts = @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop')) | ForEach-Object { Join-Path $_ 'Hermes.lnk' }
-          python tests\install\e2e-assets\leg_retry.py --workroot $work --archive "$work=$work-attempt-1" `
+          python tests\install\e2e-assets\leg_retry.py --archive "$work=$work-attempt-1" `
             --absent $shortcuts[0] --absent $shortcuts[1] --user-env Path `
             --phase stage --phase install --phase update --phase verify-stamp -- `
             powershell -NoProfile -ExecutionPolicy Bypass -File tests\install\windows-e2e.ps1 -Phase '{phase}' -InstallMethod $env:INSTALL_METHOD -Route $env:UPDATE_METHOD -InstallRef $env:INSTALL_REF -UpdateRef $env:UPDATE_REF -SetupExeUrl $env:SETUP_EXE_URL

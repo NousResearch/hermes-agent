@@ -151,7 +151,6 @@ jobs:
         run: |
           set -euo pipefail
           python3 tests/install/e2e-assets/leg_retry.py \
-            --workroot "$RUNNER_TEMP/hermes-macos-desktop-e2e" \
             --archive "$HERMES_E2E_LOG_DIR=$HERMES_E2E_LOG_DIR/attempt-1" --keep recording.mkv \
             --phase stage --phase install --phase update -- \
             tests/install/macos-desktop-e2e.sh --phase '{phase}' \

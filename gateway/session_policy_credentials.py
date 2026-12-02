@@ -214,25 +214,52 @@ def _binding(config, path):
     return _digest_binding(_endpoint_snapshot(config, path))
 
 
-def _builtin_default_url(identity):
-    """The endpoint a built-in route naming no ``base_url`` of its own is sent to, else ``''``."""
+def _profile_env_reader(home):
+    """``name -> value`` for the endpoint overrides the runtime resolver reads with ``get_secret``, from
+    the session's own profile *home*: its secret scope, then (single-profile only, as ``get_secret``
+    falls through) the process env a launcher injected. Built on first use: most checks never ask."""
+    import os
+
+    from agent.secret_scope import build_profile_secret_scope, is_multiplex_active
+    scope = []
+
+    def read(name):
+        if not scope:
+            scope.append(build_profile_secret_scope(home))
+        value = scope[0].get(name)
+        if value is None and not is_multiplex_active():
+            value = os.environ.get(name)
+        return str(value or '').strip()
+    return read
+
+
+def _builtin_effective_url(identity, own, read_env):
+    """Where the built-in resolver sends a route naming built-in *identity* with *own* ``base_url``
+    (``''`` for none): the launch route's effective endpoint, env override included, never only the
+    compiled-in default host (an ``OPENROUTER_BASE_URL`` mirror is where that key went)."""
     if identity == 'openrouter':
         from hermes_constants import OPENROUTER_BASE_URL
-        return OPENROUTER_BASE_URL
+        # _resolve_openrouter_runtime's precedence: CUSTOM_BASE_URL > the block's own > mirror > default.
+        return (read_env('CUSTOM_BASE_URL') or own or read_env('OPENROUTER_BASE_URL')
+                or OPENROUTER_BASE_URL)
     from hermes_cli.auth import PROVIDER_REGISTRY
-    return str(getattr(PROVIDER_REGISTRY.get(identity), 'inference_base_url', '') or '')
+    pconfig = PROVIDER_REGISTRY.get(identity)
+    env_var = str(getattr(pconfig, 'base_url_env_var', '') or '')
+    return (own or (read_env(env_var) if env_var else '')
+            or str(getattr(pconfig, 'inference_base_url', '') or ''))
 
 
-def _pre_151775_route(model_cfg, config):
+def _pre_151775_route(model_cfg, config, read_env):
     """``resolved_route`` as a gateway from before #151775 stamped it, for a route block whose bare
     built-in name (``openrouter``, ``anthropic``, any case) now resolves to the user's ``providers:``
     entry keyed the same (``custom:<key>``); None for every other route, and for one whose endpoint
     #151775 really moved.
 
     Before #151775 such a name meant the built-in: identity = its canonical id, URL = the block's own
-    ``base_url`` (``''`` when it names none, the built-in's default host). That build is accepted only
-    when the endpoint it sent the key to is the one the route resolves to now: a spelling change
-    alone is not a moved endpoint (#154342), a built-in host replaced by another entry URL is.
+    ``base_url`` (``''`` when it names none). That build is accepted only when the endpoint it sent
+    the key to (the built-in's effective endpoint, *read_env* supplying the profile's overrides) is
+    the one the route resolves to now: a spelling change alone is not a moved endpoint (#154342), a
+    built-in host or mirror replaced by another entry URL is.
     """
     from gateway.session_route_identity import _canonical, resolved_route
     from hermes_cli.runtime_provider_custom import builtin_name_user_entry
@@ -242,12 +269,12 @@ def _pre_151775_route(model_cfg, config):
         return None
     builtin = _canonical(name)
     own = str(model_cfg.get('base_url') or '').strip().rstrip('/')
-    if _url(own or _builtin_default_url(builtin)) != _url(url):
+    if _url(_builtin_effective_url(builtin, own, read_env)) != _url(url):
         return None
     return builtin, own
 
 
-def _pre_151775_binding(config, path):
+def _pre_151775_binding(config, path, read_env):
     """The digest a pre-#151775 gateway stamped for *path*, when it differs from today's only by that
     route-identity change; else None."""
     if not path or path[0] is None or _route_owner(config, path) is None:
@@ -255,7 +282,7 @@ def _pre_151775_binding(config, path):
     changed = []
 
     def resolve(model_cfg, cfg):
-        legacy = _pre_151775_route(model_cfg, cfg)
+        legacy = _pre_151775_route(model_cfg, cfg, read_env)
         if legacy is None:
             from gateway.session_route_identity import resolved_route
             return resolved_route(model_cfg, cfg)
@@ -265,13 +292,13 @@ def _pre_151775_binding(config, path):
     return _digest_binding(payload) if changed else None
 
 
-def _bound_matches(config, path, digest):
+def _bound_matches(config, path, digest, read_env):
     """Whether *digest* (frozen in ``bound``) still binds the secret at *path* to the endpoint the frozen
     *config* routes it to: today's binding, or the one a pre-#151775 gateway stamped for that same
     endpoint (#154342). Newly stamped bindings always use today's spelling."""
     if hmac.compare_digest(_binding(config, path), digest):
         return True
-    legacy = _pre_151775_binding(config, path)
+    legacy = _pre_151775_binding(config, path, read_env)
     return legacy is not None and hmac.compare_digest(legacy, digest)
 
 
@@ -308,9 +335,9 @@ def _check_scope(authority, source, policy, home, skip):
             raise AuthorityRefusal('launch_credentials_unavailable', field='config_secret_ref',
                                    detail='stamped by an older gateway for another session policy')
         return
-    config = json.loads(policy.config_json)
+    config, read_env = json.loads(policy.config_json), _profile_env_reader(home)
     for path, digest in source['bound']:
-        if path[0] not in skip and not _bound_matches(config, path, digest):
+        if path[0] not in skip and not _bound_matches(config, path, digest, read_env):
             raise AuthorityRefusal('launch_credentials_unavailable', field=_field(path),
                                    detail='its endpoint moved in the session policy without a re-bind')
 

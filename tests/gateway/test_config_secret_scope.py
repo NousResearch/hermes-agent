@@ -628,3 +628,29 @@ def _set(cfg, path, value):
     for key in path[:-1]:
         cfg = cfg[key]
     cfg[path[-1]] = value
+
+
+_MIRROR = 'https://mirror.example.test/api/v1'
+
+
+@pytest.mark.parametrize('entry_url, kept', [(_MIRROR, True), (_OR, False)], ids=['entry_is_mirror', 'mirror_moved_to_default'])
+def test_a_pre_151775_openrouter_binding_compares_the_launch_mirror_not_the_default_host(
+        tmp_path, monkeypatch, entry_url, kept):
+    """The profile's ``OPENROUTER_BASE_URL`` mirror is where a pre-#151775 ``provider: openrouter`` route
+    with no base_url sent its key. A same-keyed entry at that mirror is the same endpoint (kept); one at
+    OpenRouter's default host is a moved endpoint (refused), though it matches the compiled-in default."""
+    from persistence.core.errors import AuthorityRefusal
+    monkeypatch.delenv('OPENROUTER_BASE_URL', raising=False)
+    monkeypatch.delenv('CUSTOM_BASE_URL', raising=False)
+    (tmp_path / 'profile').mkdir()
+    (tmp_path / 'profile' / '.env').write_text(f'OPENROUTER_BASE_URL={_MIRROR}\n')
+    cfg = {'model': {'provider': 'openrouter', 'default': 'm', 'api_key': 'sk-or-v1-frozen'},
+           'providers': {'openrouter': {'base_url': entry_url}}}
+    owner, policy = _bind(tmp_path, monkeypatch, cfg)
+    legacy = _stamped_before_151775(policy, monkeypatch)
+    if kept:
+        assert legacy.config(owner())['model']['api_key'] == 'sk-or-v1-frozen'
+        return
+    with pytest.raises(AuthorityRefusal, match='launch_credentials_unavailable') as refused:
+        legacy.config(owner())
+    assert refused.value.field == 'model.api_key' and 'endpoint' in refused.value.detail

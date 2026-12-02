@@ -522,9 +522,12 @@ export async function refreshBackgroundProcesses(sid: string): Promise<void> {
     // A gone session never comes back under this runtime id: stop polling it,
     // or the 5s timer hammers the gateway with 4001s for the window's lifetime.
     // Unless the verdict is stale: a newer read already landed (or a rewind
-    // raised the floor), or the session rebound since this read went out.
+    // raised the floor), or the session rebound since this read went out. An
+    // accepted verdict raises the floor so an older success can't paint rows
+    // that nothing will poll again.
     if (isSessionGoneForBackgroundPolling(error)) {
       if (seq > (refreshAppliedBySession.get(sid) ?? 0) && sessionRebindCount(sid) === rebinds) {
+        refreshAppliedBySession.set(sid, seq)
         markSessionGone(sid)
       }
 

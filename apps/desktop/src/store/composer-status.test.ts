@@ -576,4 +576,29 @@ describe('refreshBackgroundProcesses dead-session guard hardenings', () => {
     await refreshBackgroundProcesses(SID)
     expect(request).toHaveBeenCalledTimes(3)
   })
+
+  it('drops an older success that lands after a newer read reported the session gone', async () => {
+    let resolveOlder!: (value: { processes: Record<string, unknown>[] }) => void
+    let call = 0
+
+    const request = vi.fn(() => {
+      call += 1
+
+      return call === 1
+        ? new Promise<{ processes: Record<string, unknown>[] }>(resolve => {
+            resolveOlder = resolve
+          })
+        : Promise.reject(new Error('session not found'))
+    })
+
+    $gateway.set({ request } as never)
+
+    const older = refreshBackgroundProcesses(SID)
+    await refreshBackgroundProcesses(SID)
+    resolveOlder({ processes: [running('bg-stale')] })
+    await older
+
+    // Nothing polls a gone session, so a painted row would never clear.
+    expect(items()).toEqual([])
+  })
 })

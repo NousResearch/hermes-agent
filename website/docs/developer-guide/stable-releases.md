@@ -285,10 +285,12 @@ and unless every `--job` is the exact name of a job that failed in that run's
 latest attempt and is an executed test leg of a test caller: `Full CI pipeline`,
 `nix`, `pm-bundle`, `termux-checks`, `windows-live`, `Install and update E2E`,
 `Bootstrap installer release identity`, `Windows signed-package acceptance` or
-`macOS arm64 signed-package acceptance`. A caller's planners and reporting jobs
+`macOS arm64 signed-package acceptance`. Under `Full CI pipeline` and `nix`, only
+the test suites in `scripts/releases/waiver.py` (`CI_SUITES`, `NIX_SUITES`) are
+legs; lints, guards and any job added later block until they are listed there.
+A caller's planners and reporting jobs
 (`Install and update E2E / Pick release tags`, `/ Expand combinations`,
-`/ Result chart`, `Full CI pipeline / Detect affected areas`, the
-`... plan` jobs) are never waivable, and a red one keeps its caller blocking:
+`/ Result chart`, `Full CI pipeline / Detect affected areas`) are never waivable, and a red one keeps its caller blocking:
 a matrix that never expanded tested nothing. Nor is a caller's aggregate gate
 (`Install and update E2E / Source matrix gate`,
 `Full CI pipeline / All required checks pass (v2)`): it is never named, and its

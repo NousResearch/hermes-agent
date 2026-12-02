@@ -12,7 +12,8 @@ import {
   portalShellPreferred,
   windowButtonPosition,
   type WindowChromeKind,
-  windowTitlebarHeight
+  windowTitlebarHeight,
+  windowTitlebarOverlayHeight
 } from './window-chrome'
 
 type ButtonPosition = ReturnType<typeof windowButtonPosition>
@@ -38,6 +39,7 @@ export function createWindowChromeBands<W extends BandWindow>({ isMac, portal, r
   const classicChromeWindows = new WeakSet<object>()
 
   const titlebarHeightFor = (kind: WindowChromeKind) => windowTitlebarHeight({ kind, portal: portalShell })
+  const overlayHeightFor = (kind: WindowChromeKind) => windowTitlebarOverlayHeight({ isMac, kind, portal: portalShell })
   const kindOf = (win?: null | object): WindowChromeKind => (win && classicChromeWindows.has(win) ? 'browser' : 'chat')
   const buttonPositionFor = (kind: WindowChromeKind) => windowButtonPosition(titlebarHeightFor(kind))
 
@@ -50,6 +52,7 @@ export function createWindowChromeBands<W extends BandWindow>({ isMac, portal, r
   return {
     buttonPositionFor,
     kindOf,
+    overlayHeightFor,
     titlebarHeightFor,
     /** Register a window drawn with a titlebar band and seat its traffic lights. */
     track(win: W, kind: WindowChromeKind) {

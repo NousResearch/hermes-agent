@@ -13,19 +13,22 @@ export const PORTAL_WORKSPACE_INSET_TOP = 6
 export const PORTAL_CHAT_BAR_HEIGHT = 48
 
 export interface TitlebarBandInput {
+  /** Native right-side caption controls (Windows/Linux/WSLg, non-fullscreen) occupy a 34px band above the Portal frame. */
+  nativeOverlay?: boolean
   portal: boolean
   /** A coarse pointer on the browser host (`$touchPointer`): native Desktop never reports one. */
   touch: boolean
 }
 
-/** The window's titlebar band height: classic 34 (touch 44); the redesign has no band, only the
- *  workspace frame's inset, so its body-portalled readers pin to that inset. */
-export function titlebarBandHeight({ portal, touch }: TitlebarBandInput): number {
+/** The window's titlebar band height: classic 34 (touch 44); in the redesign, 6px when no native
+ *  right-side caption buttons sit at the top edge (macOS, browser, fullscreen), or 34px above the
+ *  rounded workspace frame on Windows/Linux/WSLg so OS min/max/close never overhang the card. */
+export function titlebarBandHeight({ nativeOverlay = false, portal, touch }: TitlebarBandInput): number {
   if (!portal) {
     return touch ? TOUCH_TITLEBAR_HEIGHT : TITLEBAR_HEIGHT
   }
 
-  return PORTAL_WORKSPACE_INSET_TOP
+  return nativeOverlay ? TITLEBAR_HEIGHT : PORTAL_WORKSPACE_INSET_TOP
 }
 
 /** Permanent native drag target beside a top-edge tab strip. */

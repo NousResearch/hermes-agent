@@ -44,7 +44,6 @@ import { useI18n } from '@/i18n'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { isBrowserOwnedTouch } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
-import { $connection } from '@/store/session'
 import { closeAllOpenSessionTiles, setZoneParkedTiles } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -420,14 +419,6 @@ function shouldRenderPanelHeader(opts: {
   verticalCollapse: boolean
 }): boolean {
   return opts.headerVisible || (opts.topEdge && !opts.verticalCollapse && !opts.portal)
-}
-
-
-/** Reserves trailing width for Windows/Linux native caption buttons on the top-right Portal bar. */
-function PortalWcoSpacer() {
-  const width = useStore($connection)?.nativeOverlayWidth ?? 0
-
-  return width > 0 ? <div aria-hidden="true" className="shrink-0" style={{ width }} /> : null
 }
 function ClassicTitlebarTrailing({
   headerVisible,
@@ -1048,7 +1039,6 @@ export function TreeGroup({
               drop below the controls the band above them is free — the handle
               stays flexible and the whole row moves the window. The redesign
               has no window controls in this row: the bar itself is the handle. */}
-          {topEdge && rightEdge && portal && <PortalWcoSpacer />}
           {topEdge && !portal && (
             <ClassicTitlebarTrailing
               headerVisible={headerVisible}

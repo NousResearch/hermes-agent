@@ -1656,7 +1656,7 @@ function getTitleBarOverlayOptions(win?, kind: WindowChromeKind = windowChrome.k
   return titleBarOverlayOptions({
     platform: IS_MAC ? 'mac' : IS_WINDOWS ? 'windows' : IS_WSL ? 'wslg' : 'linux',
     darwinMajor: DARWIN_MAJOR,
-    titlebarHeight: windowChrome.titlebarHeightFor(kind),
+    titlebarHeight: windowChrome.overlayHeightFor(kind),
     color: TITLEBAR_OVERLAY_COLOR,
     foreground:
       rendererTitleBarTheme && isHexColor(rendererTitleBarTheme.foreground) ? rendererTitleBarTheme.foreground : null,

@@ -137,6 +137,39 @@ describe('titlebarBandHeight', () => {
     stop()
     $touchPointer.set(false)
   })
+
+  it('reserves the 34px top caption band above the Portal frame on Windows/Linux and clears it in fullscreen or macOS', () => {
+    const previousConnection = $connection.get()
+    const root = document.createElement('html')
+    const stop = installTitlebarBandProperty(root)
+    const baseConnection: HermesConnection = {
+      baseUrl: 'http://127.0.0.1:9119',
+      isFullscreen: false,
+      logs: [],
+      mode: 'local',
+      nativeOverlayWidth: 144,
+      token: '',
+      windowButtonPosition: null,
+      wsUrl: 'ws://127.0.0.1:9119'
+    }
+
+    try {
+      $connection.set(baseConnection)
+      expect(root.style.getPropertyValue('--titlebar-band-height')).toBe(`${TITLEBAR_HEIGHT}px`)
+      expect(root.hasAttribute('data-window-controls-bar')).toBe(true)
+
+      $connection.set({ ...baseConnection, isFullscreen: true })
+      expect(root.style.getPropertyValue('--titlebar-band-height')).toBe(`${PORTAL_WORKSPACE_INSET_TOP}px`)
+      expect(root.hasAttribute('data-window-controls-bar')).toBe(false)
+
+      $connection.set({ ...baseConnection, nativeOverlayWidth: 0, windowButtonPosition: { x: 11, y: 23 } })
+      expect(root.style.getPropertyValue('--titlebar-band-height')).toBe(`${PORTAL_WORKSPACE_INSET_TOP}px`)
+      expect(root.hasAttribute('data-window-controls-bar')).toBe(false)
+    } finally {
+      $connection.set(previousConnection)
+      stop()
+    }
+  })
 })
 
 describe('portalBandLeadingInset', () => {

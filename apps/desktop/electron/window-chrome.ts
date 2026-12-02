@@ -11,8 +11,10 @@ import { PORTAL_SHELL_RELEASE_ENABLED } from '../../shared/src/portal-shell-flag
 export const SHELL_CHOICE_KEY = 'hermes.desktop.agentShell.v1'
 /** Classic: Electron's compact band. */
 export const CLASSIC_TITLEBAR_HEIGHT = 34
-/** Redesign: Figma's 60px header (906:19463). */
+/** Redesign macOS traffic-light rail band (Figma's 60px header, 906:19463). */
 export const PORTAL_TITLEBAR_HEIGHT = 60
+/** Redesign Windows/Linux WCO band above the rounded workspace frame. */
+export const PORTAL_OVERLAY_HEIGHT = CLASSIC_TITLEBAR_HEIGHT
 /** Native traffic-light cluster height on macOS. */
 export const MACOS_TRAFFIC_LIGHTS_HEIGHT = 14
 
@@ -28,8 +30,29 @@ export function portalShellPreferred(
 ): boolean {
   return enabled && values?.[SHELL_CHOICE_KEY] !== 'false'
 }
+
 export function windowTitlebarHeight({ kind, portal }: { kind: WindowChromeKind; portal: boolean }): number {
   return portal && kind === 'chat' ? PORTAL_TITLEBAR_HEIGHT : CLASSIC_TITLEBAR_HEIGHT
+}
+
+/** Native titlebar overlay height per platform. macOS traffic lights live in the
+ *  60px rail band; Windows/Linux caption buttons occupy a dedicated 34px band
+ *  above the rounded Portal frame so hover boxes never overhang the card edge or
+ *  overlap full-page plugin headers. */
+export function windowTitlebarOverlayHeight({
+  isMac,
+  kind,
+  portal
+}: {
+  isMac: boolean
+  kind: WindowChromeKind
+  portal: boolean
+}): number {
+  if (portal && kind === 'chat') {
+    return isMac ? PORTAL_TITLEBAR_HEIGHT : PORTAL_OVERLAY_HEIGHT
+  }
+
+  return CLASSIC_TITLEBAR_HEIGHT
 }
 
 /** Traffic lights vertically centred in the band, and horizontally centred

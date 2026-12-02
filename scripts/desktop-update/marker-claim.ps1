@@ -214,9 +214,12 @@ function Add-MarkerDelegate([int[]]$Candidates) {
     }
 }
 
-function Invoke-MarkerRelease {
+function Invoke-MarkerRelease($ExitedDelegate = $null) {
     # Corpus 'release' under the lock: owner deletes, or hands the claim over
-    # to a live delegate; anything that is not ours is kept.
+    # to a live delegate; anything that is not ours is kept. $ExitedDelegate
+    # (@{ Pid; CtText }) is a delegate the caller already saw exit: probed by
+    # pid again here, a process that reused that pid could read live and be
+    # handed the marker.
     if ($NoMarkerCleanup -or $script:MarkerClaim -notin @('claimed', 'adopted')) { Stop-MarkerCustodian; return }
     # R6: never while a survivor of the update still holds the checkout lock --
     # the marker would read free while that process still mutates the checkout.
@@ -242,6 +245,9 @@ function Invoke-MarkerRelease {
     try {
         if (-not [System.IO.File]::Exists($MarkerPath)) { return }
         $info = ConvertFrom-MarkerText (Read-MarkerText)
+        if ($info -and $ExitedDelegate -and $info.DelegatePid -eq $ExitedDelegate.Pid -and $info.DelegateCtText -ceq $ExitedDelegate.CtText) {
+            $info.DelegatePid = 0
+        }
         $release = Get-MarkerReleaseAction $info (New-MarkerContext)
         switch ($release.Action) {
             'delete' { if (Remove-MarkerLocked) { Write-HandoffLog "removed update marker (owned)" } }
@@ -377,7 +383,10 @@ function Invoke-MarkerCustody([int]$Of) {
             Update-MarkerHeartbeat
             Start-Sleep -Seconds 1
         }
-        Invoke-MarkerRelease
+        # Past the wait the delegate was seen exited (or gone before the pin):
+        # the release must not judge its pid again.
+        $exited = if ($delegate) { @{ Pid = $info.DelegatePid; CtText = $info.DelegateCtText } } else { $null }
+        Invoke-MarkerRelease $exited
     } finally {
         if ($pin.Process) { $pin.Process.Dispose() }
     }

@@ -18,6 +18,7 @@ import pytest
 from tests.installation_launcher_fixture import publish_fixture_launcher
 from tests.scripts.desktop_update.legacy_desktop_reader import legacy_read
 from tests.scripts.desktop_update.windows_handoff_support import _HeldLock, _dead_pid, _wait_for_log
+from tests.waiting import wait_until
 
 ROOT = Path(__file__).resolve().parent.parent.parent.parent
 SCRIPT = ROOT / 'scripts/desktop-update/windows.ps1'
@@ -450,10 +451,13 @@ def test_custodian_releases_the_marker_when_another_process_reuses_the_update_pi
     )
     squatter = None
     try:
-        deadline = time.monotonic() + 120
-        while not (delegates := [line for line in _marker_lines(marker) if line.startswith('delegate:')]):
-            assert time.monotonic() < deadline and script.poll() is None, 'update child never started'
-            time.sleep(0.02)
+        # The pid file is written by the resumed update itself, so the delegate is running (the
+        # delegate line is published while it is still suspended).
+        wait_until(lambda: Path(str(hold) + '.pid').exists() or script.poll() is not None, timeout=120,
+                   what='the update child to start')
+        assert script.poll() is None, 'update child never started'
+        delegates = [line for line in _marker_lines(marker) if line.startswith('delegate:')]
+        assert delegates, _marker_lines(marker)
         delegate = int(delegates[0].split()[0].split(':')[1])
         subprocess.run(['taskkill', '/F', '/PID', str(script.pid)], capture_output=True, check=True)
         script.wait(timeout=30)
@@ -461,10 +465,8 @@ def test_custodian_releases_the_marker_when_another_process_reuses_the_update_pi
 
         hold.touch()   # the update exits; its pid is free for the next process unless still held
         squatter = _take_freed_pid(delegate, lambda: not marker.exists())
-        deadline = time.monotonic() + 30
-        while marker.exists():
-            assert time.monotonic() < deadline, (_marker_lines(marker), f'pid {delegate} reused: {squatter is not None}')
-            time.sleep(0.2)
+        wait_until(lambda: not marker.exists(), timeout=30, interval=0.2,
+                   what=f'the custodian to release the marker (pid {delegate} reused: {squatter is not None})')
     finally:
         hold.touch()
         if squatter is not None:

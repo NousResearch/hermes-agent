@@ -880,19 +880,35 @@ def extract_persisted_path(content: str) -> str | None:
     return match.group(1).strip() if match else None
 
 
-def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, env=None,
+def _result_text(content: Any) -> str:
+    """Serialized text of a tool result for size measurement and spillover.
+
+    A dict/list result (``search_files``, MCP-style payloads) has no meaningful ``len()``:
+    ``len({"total_count": 2923, "counts": {...}})`` is the number of keys, so a 25 KB
+    payload used to sail past every threshold and ride the whole session inline.
+    """
+    if isinstance(content, str):
+        return content
+    try:
+        return json.dumps(content, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return str(content)
+
+
+def maybe_persist_tool_result(content: Any, tool_name: str, tool_use_id: str, env=None,
                               config: BudgetConfig = DEFAULT_BUDGET,
-                              threshold: float | None = None) -> str:
+                              threshold: float | None = None) -> Any:
     """Layer 2: persist an oversized result, return preview + path. ``threshold`` overrides
     ``config.resolve_threshold(tool_name)``; falls back to inline truncation when no write
     location succeeds."""
     if threshold is None:
         threshold = config.resolve_threshold(tool_name)
-    if threshold == float("inf") or len(content) <= threshold:
+    raw_text = _result_text(content)
+    if threshold == float("inf") or len(raw_text) <= threshold:
         return content
     # The size decision above stays on the raw inline result (that is what cost context); the file
     # and the preview carry the pageable text inside an MCP envelope (#90426).
-    page = _pageable_text(content)
+    page = _pageable_text(raw_text)
     persisted_content = page.content
     filename = _safe_result_filename(tool_use_id)
     preview, has_more = _head_tail_preview(page, config.preview_size) or generate_preview(
@@ -922,7 +938,7 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
                 return _persisted(remote_path)
         except Exception as exc:
             logger.warning("Sandbox write failed for %s: %s", tool_use_id, exc)
-    return _inline_truncated(preview, tool_name, content)
+    return _inline_truncated(preview, tool_name, raw_text)
 
 
 def _inline_truncated(preview: str, tool_name: str, content: str) -> str:

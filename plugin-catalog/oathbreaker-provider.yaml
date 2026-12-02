@@ -1,0 +1,28 @@
+name: oathbreaker-provider
+title: Oathbreaker AI
+repo: https://github.com/Oathbreaker-AI/hermes-oathbreaker
+sha: 5f0bfad26271c9198abcefb1889248e111c3a3fe
+description: >-
+  Oathbreaker AI as a Hermes model provider (provider `oathbreaker`, aliases `oathbreaker-ai` and
+  `oathbreaker.ai`) over its prepaid OpenAI-compatible Chat Completions API: abliterated GLM-5.3,
+  GLM-5.3 Flash, DeepSeek V4.1 Flash (standard and Fast) and Kimi K3.1 Pro, with streaming, tool
+  calling and reasoning. The profile declares each model's 131,072-token context window so Hermes
+  compresses in time, maps Hermes reasoning effort onto the API's low/high/max `reasoning_effort`,
+  sets a 16,384-token output budget, and treats the API's `context_limit` refusal as context
+  overflow so Hermes compresses and retries. Disclosure: registers one model provider and nothing
+  else (no tools, hooks, middleware, commands, background threads, shell commands or file access).
+  Prompts, tool schemas and tool results go to https://oathbreaker.ai/v1 (or OATHBREAKER_BASE_URL if
+  set) through Hermes's own client with OATHBREAKER_API_KEY, which Hermes reads; the plugin itself
+  opens no connections and sends no telemetry.
+maintainer: Oathbreaker-AI
+tier: community
+category: models
+requires_hermes: ">=0.23.1"
+docs_url: https://github.com/Oathbreaker-AI/hermes-oathbreaker#readme
+version: "1.1.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - OATHBREAKER_API_KEY

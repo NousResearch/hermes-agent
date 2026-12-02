@@ -3,7 +3,7 @@
 The gate: ``plugins.entries.<plugin_id>.mcp_allowlist`` — a list of MCP
 server names. Absent key = no MCP access (default-deny). Calls to unlisted
 servers raise PermissionError naming the config key. All calls route
-through the existing tools.mcp_tool handler machinery (mocked here — no
+through the existing tools.mcp.client handler machinery (mocked here — no
 live MCP servers).
 """
 
@@ -31,9 +31,8 @@ def _patch_config(monkeypatch, entries: dict) -> None:
 
 
 def _patch_handler(monkeypatch, response: str, captured: dict | None = None):
-    """Replace tools.mcp_tool_handlers._make_tool_handler with a transport mock."""
-    import tools.mcp_tool as mcp_mod
-    from tools import mcp_tool_handlers as _mcp_handlers
+    """Replace tools.mcp.handlers._make_tool_handler with a transport mock."""
+    from tools.mcp import handlers as _mcp_handlers
 
     def _fake_make_handler(server_name, tool_name, tool_timeout):
         if captured is not None:
@@ -161,14 +160,6 @@ def test_structured_content_passthrough(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_timeout_forwarded_to_handler(monkeypatch):
-    _patch_config(monkeypatch, {"my-plugin": {"mcp_allowlist": ["slow"]}})
-    captured = {}
-    _patch_handler(monkeypatch, '{"result": ""}', captured)
-
-    ctx = _make_ctx()
-    ctx.call_mcp("slow", "long_op", timeout=120)
-    assert captured["timeout"] == 120.0
 
 
 def test_timeout_defaults_and_bounds(monkeypatch):

@@ -3,17 +3,18 @@ import { ExternalLink } from '@/lib/icons'
 
 import { Pill } from '../primitives'
 
-import { openExternal } from './open-external'
+import { externalActionLabel, openExternal } from './open-external'
 import type { BillingAccountRowView } from './use-billing-state'
 
 export function RowValue({ onAction, row }: { onAction?: () => void; row: BillingAccountRowView }) {
   // Destructure to a const so narrowing survives into the onClick closure below.
   const { action } = row
 
+  // Rendered as a ListRow `action`; the row owns wrapping and alignment.
   return (
-    <div className="flex min-w-0 flex-wrap items-center justify-start gap-2 @2xl:justify-end">
+    <>
       {row.value && (
-        <span className="min-w-0 truncate text-[length:var(--conversation-text-font-size)] font-medium text-foreground">
+        <span className="min-w-0 truncate text-[length:var(--conversation-text-font-size)] font-normal text-foreground">
           {row.value}
         </span>
       )}
@@ -39,10 +40,10 @@ export function RowValue({ onAction, row }: { onAction?: () => void; row: Billin
           type="button"
           variant="outline"
         >
-          {action.label}
+          {!action.disabled && action.url ? externalActionLabel(action.label) : action.label}
           {!action.disabled && action.url && <ExternalLink className="size-3.5" />}
         </Button>
       )}
-    </div>
+    </>
   )
 }

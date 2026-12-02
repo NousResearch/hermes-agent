@@ -85,6 +85,8 @@ hermes --tui
 
 快捷键与 [Classic CLI](cli.md#keybindings) 完全一致。仅有以下行为差异：
 
+- **`Ctrl+T`** — 将输入框上方的实时子智能体栏展开为完整 `/agents` 列表；**Enter/t** 查看实时日志，**`d`** 查看详细信息，**`e`** 引导，**`x`** 停止选中的工作者。可见行数随终端高度调整，关闭后保留输入草稿。
+- **`F7`** — 在多行预览和单行摘要之间切换，保留输入焦点，不写入配置。
 - **鼠标拖拽** — 以统一选区背景色高亮文本。
 - **`Cmd+V` / `Ctrl+V`** — 优先尝试普通文本粘贴，然后回退到 OSC52/原生剪贴板读取，最后在剪贴板或粘贴内容解析为图片时进行图片附件操作。
 - **`/terminal-setup`** — 安装本地 VS Code / Cursor / Windsurf 终端绑定，以在 macOS 上获得更好的 `Cmd+Enter` 和撤销/重做一致性。
@@ -99,10 +101,10 @@ hermes --tui
 | 命令 | TUI 行为 |
 |------|---------|
 | `/help` | 带分类命令的浮层，可用方向键导航 |
-| `/sessions` | 模态会话选择器——预览、标题、token 总量、内联恢复 |
+| `/resume` | 模态会话选择器——预览、标题、token 总量、内联恢复 |
 | `/model` | 按提供商分组的模态模型选择器，带费用提示 |
 | `/skin` | 实时预览——浏览时主题变更即时生效 |
-| `/details` | 切换详细工具调用详情（全局或按区块） |
+| `/verbose details` | 切换详细工具调用详情（全局或按区块） |
 | `/usage` | 丰富的 token / 费用 / 上下文面板 |
 | `/agents`（别名 `/tasks`） | 可观测性浮层——带终止/暂停控制的实时子 agent 树、按分支的费用/token/文件汇总、逐轮历史记录 |
 | `/reload` | 将 `~/.hermes/.env` 重新读入运行中的 TUI 进程，使新添加的 API 密钥无需重启即可生效 |
@@ -132,14 +134,14 @@ export HERMES_TUI_THEME=light
 
 ## 忙碌指示器样式
 
-状态栏忙碌指示器可插拔——默认在 agent 工作期间每 2.5 秒轮换一次 Hermes 的 kawaii 表情调色板。通过配置或 `/indicator` 斜杠命令选择不同样式：
+状态栏忙碌指示器可插拔——默认在 agent 工作期间每 2.5 秒轮换一次 Hermes 的 kawaii 表情调色板。通过配置或 `/statusbar indicator` 斜杠命令选择不同样式：
 
 ```yaml
 display:
   tui_status_indicator: kaomoji   # kaomoji | emoji | unicode | ascii
 ```
 
-或在会话中：`/indicator emoji`（等）。各样式附带匹配的字形宽度，轮换时状态栏其余部分不会抖动。
+或在会话中：`/statusbar indicator emoji`（等）。各样式附带匹配的字形宽度，轮换时状态栏其余部分不会抖动。
 
 ## 自动恢复
 
@@ -201,8 +203,8 @@ display:
 
 运行时切换：
 
-- `/details [hidden|collapsed|expanded|cycle]` — 设置全局模式
-- `/details <section> [hidden|collapsed|expanded|reset]` — 覆盖单个区块
+- `/verbose details [hidden|collapsed|expanded|cycle]` — 设置全局模式
+- `/verbose details <section> [hidden|collapsed|expanded|reset]` — 覆盖单个区块
   （区块：`thinking`、`tools`、`subagents`、`activity`）
 
 **默认可见性**
@@ -219,7 +221,7 @@ TUI 附带有主见的按区块默认值，将轮次以实时转录形式流式�
 - `display.sections.thinking: collapsed` — 将 thinking 折叠到箭头下
 - `display.sections.tools: collapsed` — 将工具调用折叠到箭头下
 - `display.sections.activity: collapsed` — 重新启用 activity 面板
-- 运行时使用 `/details <section> <mode>`
+- 运行时使用 `/verbose details <section> <mode>`
 
 在 `display.sections` 中显式设置的内容优先于默认值，因此现有配置保持不变。
 

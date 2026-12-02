@@ -16,6 +16,7 @@ export type SidebarActions = Pick<
   | 'onDeleteSession'
   | 'onLoadMoreMessaging'
   | 'onLoadMoreSessions'
+  | 'onRetrySessions'
   | 'onManageCronJob'
   | 'onNavigate'
   | 'onNewSessionInWorkspace'
@@ -31,7 +32,7 @@ export type ChatActions = Pick<
   | 'onAddUrl'
   | 'onAttachDroppedItems'
   | 'onAttachImageBlob'
-  | 'onAttachPrCommentUrl'
+  | 'onAttachPastedText'
   | 'onBranchInNewChat'
   | 'onCancel'
   | 'onDeleteSelectedSession'
@@ -46,6 +47,7 @@ export type ChatActions = Pick<
   | 'onRestoreToMessage'
   | 'onRetryResume'
   | 'onSteer'
+  | 'onSteerHidden'
   | 'onSubmit'
   | 'onThreadMessagesChange'
   | 'onToggleSelectedPin'
@@ -59,6 +61,9 @@ export type ChatActions = Pick<
  * the latest closure.
  */
 export interface WiringActions extends SidebarActions, ChatActions {
+  /** Re-home a chat's workspace: the primary's, or `sessionId` (a focused tile's runtime id). */
+  changeSessionCwd: (cwd: string, sessionId?: string) => Promise<void>
+  followDefaultModel: () => void
   /** Imperative access to the live gateway for controller-owned callbacks.
    *  Rendered surfaces subscribe to the active `$gateway` atom directly. */
   getGateway: () => ComponentProps<typeof ChatView>['gateway']
@@ -69,9 +74,10 @@ export interface WiringActions extends SidebarActions, ChatActions {
   toggleCommandCenter: () => void
 }
 
-/** The four wired surfaces the controller publishes; `WiredPane` renders one by
+/** The wired surfaces the controller publishes; `WiredPane` renders one by
  *  key inside a registered pane / chrome slot. */
 export interface WiringApi {
+  globalNav: ReactNode
   sidebar: ReactNode
   chatRoutes: ReactNode
   terminal: ReactNode

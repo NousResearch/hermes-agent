@@ -1,0 +1,18 @@
+name: limbic
+repo: https://github.com/dyiapanis/limbic
+sha: ed3e81530d5679386490b2afbfe9800773e2f1cc
+description: "Local long-term memory for Hermes agents: facts stay in one SQLite file on your machine, with bundled embedding and NLI models. Decays and reconsolidates organically with use; abstains rather than guessing. No LLM calls.\n\nDisclosures\n- Network: ~1.0GB of pinned, sha256-verified ONNX models download from huggingface.co on first session start (Arctic 2.0 L int8 ~570MB; MiniLMv2 NLI ~430MB). Optional spaCy models pip-install ~14.5MB from spaCy's GitHub releases — version not hash-pinned.\n- Local files: everything lives under HERMES_HOME (limbic.db, backup VACUUM snapshots) except the model cache ~/.cache/limbic, which is pruned at every model load — files not in the pinned manifest are deleted, so never point cache_dir at a shared folder. Faded facts are marked and removed only after a 7-day review window, never below the correction trust floor (0.30); room-shaped/platform ids are refused at the memory boundary (rejected_room_scoped) rather than minted into buckets.\n- forget: user-scoped two-step (list candidates, pick one) that appends a hash-only receipt (sha256, length, user id, fact id) to limbic.db.deletions.jsonl beside the database.\n- Store admission: verbatim self-repeat fragments are refused at the door; excerpts of past chats can be deliberately re-saved as lower-trust, provenance-marked memories with secrets redacted at the boundary.\n- Operator CLI adds entity hygiene: hermes limbic entities --gc (dry-run default, --apply commits; counts SQL re-measured) — agent surface is exactly remember, recall, forget — no shell commands, no background services, no stored credentials, no telemetry. Disclosure — Disclosures — Network: ~1.0GB of pinned, sha256-verified ONNX models download from huggingface.co on first session start (Arctic 2.0 L int8 ~570MB; MiniLMv2 NLI ~430MB); optional spaCy models pip-install ~14.5MB from spaCy's GitHub releases, version not hash-pinned. Local files: everything lives under HERMES_HOME (limbic.db, backup VACUUM snapshots) except the model cache ~/.cache/limbic, which is pruned at every model load (files not in the pinned manifest are deleted, so never point cache_dir at a shared folder). Faded facts are marked and removed only after a 7-day review window, never below the correction trust floor (0.30); room-shaped/platform ids are refused at the memory boundary (rejected_room_scoped). Session archive: in multi-user mode (a users manifest is configured), an explicit recall that finds no confident memory may read this profile's Hermes session archive (state.db, read-only) and show one excerpt of the asking user's own past messages with credential shapes redacted; such excerpts can be re-saved as lower-trust, provenance-marked memories. Store admission: verbatim self-repeat fragments are refused. forget: user-scoped two-step (list candidates, pick one) that appends a hash-only receipt (sha256, length, user id, fact id) to limbic.db.deletions.jsonl beside the database. Operator CLI adds entity hygiene: hermes limbic entities --gc (dry-run default, --apply commits). Agent surface is exactly remember, recall, forget: no shell commands, no background services, no stored credentials, no telemetry."
+maintainer: dyiapanis
+tier: community
+category: memory
+requires_hermes: ">=0.21.4"
+docs_url: https://github.com/dyiapanis/limbic#readme
+version: "0.9.11"
+image: https://raw.githubusercontent.com/dyiapanis/limbic/03ae74f6e1a1f323e65d8aed1c6f12cdcc8b3300/assets/banner.png
+readme: true
+platforms: [linux, macos, windows]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

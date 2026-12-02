@@ -6,16 +6,19 @@ print and issue strings to append. No printing inside workers — the caller pri
 
 from __future__ import annotations
 
+from pm import install_hint
 import concurrent.futures
+import errno
 import functools
 import os
-import sys
+import socket
 from typing import NamedTuple
+from urllib.parse import urlsplit
 
 from hermes_cli.colors import Colors, color
-from hermes_cli.models import _HERMES_USER_AGENT
+from hermes_cli.version_info import hermes_user_agent
 from hermes_constants import OPENROUTER_MODELS_URL
-from utils import base_url_host_matches
+from utils import base_url_host_matches, normalize_proxy_env_vars
 
 _APIKEY_PROVIDERS_CACHE: list | None = None
 
@@ -106,7 +109,7 @@ def _build_apikey_providers_list() -> list:
             if {_normalize_provider(a) for a in (_pp.name, *(_pp.aliases or ()))} & _dedicated_canonical:
                 continue
             # Key vars vs base-URL vars: the first found value goes out as Authorization: Bearer, never a URL.
-            _is_url = lambda v: v.endswith("_BASE_URL") or v.endswith("_URL")  # noqa: E731
+            _is_url = lambda v: v.endswith("_BASE_URL") or v.endswith("_URL")
             _key_vars = tuple(v for v in _pp.env_vars if not _is_url(v))
             if not _key_vars:
                 continue
@@ -132,7 +135,8 @@ _OPENROUTER_STATUS = {
 
 def _probe_openrouter() -> ProbeResult:
     name = "OpenRouter API"
-    key = os.getenv("OPENROUTER_API_KEY")
+    from hermes_cli.auth_openrouter import resolve_openrouter_api_key
+    key = resolve_openrouter_api_key()  # a `hermes auth add openrouter` key lives in the pool, not the env
     if not key:
         return _row(name, "warn", "(not configured)")
     try:
@@ -146,14 +150,65 @@ def _probe_openrouter() -> ProbeResult:
     return _row(name, "fail", detail, [issue] if issue else None)
 
 
+def _anthropic_probe_base() -> str:
+    """The base URL native-Anthropic traffic really goes to, in the runtime's order: a trusted config
+    ``model.base_url`` (provider anthropic), then the ``ANTHROPIC_BASE_URL`` the env pool rows carry."""
+    from hermes_cli.config import get_env_value_prefer_dotenv
+    from hermes_cli.runtime_provider import _anthropic_cfg_base_url
+    env_base = get_env_value_prefer_dotenv("ANTHROPIC_BASE_URL") or ""
+    return (_anthropic_cfg_base_url(_model_cfg()) or env_base).strip().rstrip("/")
+
+
+def _anthropic_gateway_key(base: str, key: str) -> str:
+    """The key chat sends to a non-anthropic.com *base*, or "" where chat refuses the route: a
+    ``providers:`` entry owning ``model.base_url`` supplies its own key, Foundry never gets the
+    Anthropic token (``runtime_provider._anthropic_env_runtime`` / ``anthropic_foundry_key``)."""
+    from hermes_cli.runtime_provider import _owned_url_credential, anthropic_foundry_key
+    declared, owned = _owned_url_credential(base, _model_cfg(), "anthropic")
+    if declared:
+        return str((owned() if callable(owned) else owned) or "")
+    return anthropic_foundry_key(_model_cfg(), base) if base_url_host_matches(base, "azure.com") else key
+
+
+def _is_anthropic_error_400(r) -> bool:
+    """A 400 proves route + auth only when the Messages API itself sent it (``{"type": "error",
+    "error": {...}}``); a proxy's HTML "Bad Host" 400 never reached Anthropic at all."""
+    try:
+        body = r.json()
+    except ValueError:
+        return False
+    return r.status_code == 400 and isinstance(body, dict) and body.get("type") == "error" and isinstance(body.get("error"), dict)
+
+
+def _probe_anthropic_gateway(name: str, base: str, key: str) -> ProbeResult:
+    """The runtime posts to <base>/v1/messages there and gateways commonly have no GET /v1/models
+    (#66756); probing api.anthropic.com instead 401s a gateway token as "invalid API key" (#143023).
+    *key* is already the one chat sends to *base* (:func:`_anthropic_gateway_key`)."""
+    host = urlsplit(base).hostname or base
+    if not key:
+        return _row(name, "fail", f"(no key configured for {host})")
+    r = _anthropic_messages_probe(base, key)
+    if r.status_code == 200 or _is_anthropic_error_400(r):
+        return _row(name, "ok", f"({host})")
+    if r.status_code in (401, 403):
+        return _row(name, "fail", f"({host} rejected the key: HTTP {r.status_code})")
+    return _row(name, "warn", f"(couldn't verify {host}: HTTP {r.status_code})")
+
+
 def _probe_anthropic() -> ProbeResult:
     name = "Anthropic API"
     from hermes_cli.auth import get_anthropic_key
+    from agent.anthropic_endpoints import _is_third_party_anthropic_endpoint
     key = get_anthropic_key()
-    if not key:
-        return _skip(name)
+    base = _anthropic_probe_base()
     try:
         import httpx
+        if _is_third_party_anthropic_endpoint(base):
+            # The route's key may be its owning entry's or Foundry's, with no ANTHROPIC_* key set at all.
+            route_key = _anthropic_gateway_key(base, key)
+            return _probe_anthropic_gateway(name, base, route_key) if key or route_key else _skip(name)
+        if not key:
+            return _skip(name)
         from agent.anthropic_adapter import _COMMON_BETAS, _OAUTH_ONLY_BETAS, _CONTEXT_1M_BETA
         from agent.anthropic_credentials import _is_oauth_token
         is_oauth = _is_oauth_token(key)
@@ -181,7 +236,15 @@ def _probe_apikey_provider(pname, env_vars, default_url, base_env, supports_heal
     try:
         import httpx
         base, url, headers = _apikey_request(key, base_env, default_url)
-        r = httpx.get(url, headers=headers, timeout=10)
+        if base.rstrip("/").endswith("/anthropic"):
+            # Anthropic-only gateway (no OpenAI-compat sibling, so no /models): probe the route the runtime uses.
+            r = _anthropic_messages_probe(base, key)
+            if _is_anthropic_error_400(r):  # still proves route + auth (#66756)
+                return _row(pname, "ok", label=label)
+            if r.status_code == 403:
+                return _row(pname, "fail", "(access denied)", [f"Check {env_vars[0]} in .env"], label=label)
+        else:
+            r = httpx.get(url, headers=headers, timeout=10)
         if pname == "Alibaba/DashScope" and not base and r.status_code == 401:
             r = httpx.get("https://dashscope.aliyuncs.com/compatible-mode/v1/models", headers=headers, timeout=10)
     except Exception as e:
@@ -191,9 +254,53 @@ def _probe_apikey_provider(pname, env_vars, default_url, base_env, supports_heal
     return _row(pname, "ok", label=label) if r.status_code == 200 else _row(pname, "warn", f"(HTTP {r.status_code})", label=label)
 
 
+def _anthropic_messages_probe(base: str, key: str):
+    """POST ``<base>/v1/messages`` with ``max_tokens=1`` exactly as the Anthropic adapter would: same
+    auth family (Bearer for Azure Foundry, else x-api-key) and the same ``api-version`` query. Azure
+    Foundry's ``/anthropic`` route 404s on ``GET /models`` even when chat works (#66756)."""
+    import httpx
+    from agent.anthropic_adapter import _base_client_kwargs
+    from agent.anthropic_endpoints import _requires_bearer_auth
+    normalized, kwargs = _base_client_kwargs(base, None)
+    auth = {"Authorization": f"Bearer {key}"} if _requires_bearer_auth(normalized) else {"x-api-key": key}
+    headers = {"anthropic-version": "2023-06-01", "User-Agent": hermes_user_agent(), **auth}
+    # The adapter merges the route's custom_providers[].extra_headers last (Cloudflare Access service
+    # tokens and the like); without them a protected gateway 403s doctor while chat works.
+    from hermes_cli.config import get_custom_provider_extra_headers
+    headers.update(get_custom_provider_extra_headers(base))
+    model = str(_model_cfg().get("default") or "").strip() or "claude-sonnet-4-5"
+    body = {"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "ping"}]}
+    return httpx.post(normalized + "/v1/messages", headers=headers, params=kwargs.get("default_query"), json=body, timeout=10)
+
+
+def _model_cfg() -> dict:
+    try:
+        from hermes_cli.config import load_config_readonly
+        model_cfg = (load_config_readonly() or {}).get("model")
+    except Exception:
+        return {}
+    return model_cfg if isinstance(model_cfg, dict) else {}
+
+
+def bedrock_is_configured_provider() -> bool:
+    """True when Bedrock (or an alias) is ``model.provider`` or an entry of the fallback chain. The doctor then
+    keeps boto3's EC2 metadata lookup: on an instance-role host that is where the Bedrock credential comes from
+    (#153434), and the Bedrock probe runs whether Bedrock is the primary or only a fallback."""
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.fallback_config import get_fallback_chain
+    from hermes_cli.providers import normalize_provider
+    config = load_config_readonly() or {}
+    model_cfg = config.get("model") if isinstance(config.get("model"), dict) else {}
+    providers = [str(model_cfg.get("provider") or "").strip(), *(e["provider"] for e in get_fallback_chain(config))]
+    return any(normalize_provider(p) == "bedrock" for p in providers if p)
+
+
 def _apikey_request(key: str, base_env, default_url) -> tuple:
     """(effective base, models URL, headers) for a generic Bearer-auth probe, with the per-vendor rewrites."""
     base = os.getenv(base_env, "") if base_env else ""
+    # Azure Foundry's base URL is per-resource and normally lives in config (model.base_url), not the env var.
+    if not base and base_env == "AZURE_FOUNDRY_BASE_URL" and str(_model_cfg().get("provider") or "").strip().lower() == "azure-foundry":
+        base = str(_model_cfg().get("base_url") or "").strip()
     # Kimi Code keys (sk-kimi-) → api.kimi.com/coding/v1 (OpenAI-compat surface exposing /models).
     if not base and key.startswith("sk-kimi-"):
         base = "https://api.kimi.com/coding/v1"
@@ -204,14 +311,23 @@ def _apikey_request(key: str, base_env, default_url) -> tuple:
     if base_url_host_matches(base, "api.kimi.com") and base.rstrip("/").endswith("/coding"):
         base = base.rstrip("/") + "/v1"
     url = (base.rstrip("/") + "/models") if base else default_url
-    headers = {"Authorization": f"Bearer {key}", "User-Agent": _HERMES_USER_AGENT}
+    headers = {"Authorization": f"Bearer {key}", "User-Agent": hermes_user_agent()}
     if base_url_host_matches(base, "api.kimi.com"):
         headers["User-Agent"] = "claude-code/0.1.0"
     # Google's Generative Language API rejects ``Authorization: Bearer <api-key>`` with 401
     # ACCESS_TOKEN_TYPE_UNSUPPORTED (reserved for OAuth 2 tokens); plain keys use ``x-goog-api-key``.
-    if url and base_url_host_matches(url, "generativelanguage.googleapis.com"):
-        headers.pop("Authorization", None)
-        headers["x-goog-api-key"] = key
+    if url and (base_url_host_matches(url, "generativelanguage.googleapis.com")
+                or base_url_host_matches(url, "aiplatform.googleapis.com")):
+        from agent.gemini_urls import is_vertex_express_base_url, normalize_gemini_base_url
+        root = url.rsplit("/models", 1)[0]
+        if base_url_host_matches(url, "generativelanguage.googleapis.com") or is_vertex_express_base_url(root):
+            # Normalize guarantees the version segment and completes an explicitly configured express
+            # aiplatform base to the publishers form; the key itself never decides the surface — AQ.
+            # keys exist for both AI Studio and Vertex express mode (#115306). The OAuth Vertex
+            # ``…/endpoints/openapi`` base is OpenAI-compatible and stays exactly as configured.
+            url = normalize_gemini_base_url(root) + "/models"
+            headers.pop("Authorization", None)
+            headers["x-goog-api-key"] = key
     return base, url, headers
 
 
@@ -232,8 +348,10 @@ def _probe_bedrock() -> ProbeResult:
         n = len(client.list_foundation_models().get("modelSummaries", []))
         return _row(name, "ok", f"({auth_var}, {region}, {n} models)", label=label)
     except ImportError:
-        pip = f"{sys.executable} -m pip install boto3"
-        return _row(name, "warn", f"(boto3 not installed — {pip})", [f"Install boto3 for Bedrock: {pip}"], label=label)
+        hint = ("From the Hermes environment, run: "
+                f"{install_hint('bedrock')}. "
+                "Then restart Hermes.")
+        return _row(name, "warn", "(boto3 not installed)", [hint], label=label)
     except Exception as e:
         err_name = type(e).__name__
         return _row(name, "warn", f"({err_name}: {e})", [f"AWS Bedrock: {err_name} — check IAM permissions for bedrock:ListFoundationModels"], label=label)
@@ -264,7 +382,9 @@ def _probe_azure_entra() -> ProbeResult:
     except Exception as exc:
         return _row(name, "warn", f"(adapter import failed: {exc})", [f"Azure Foundry adapter import failed: {exc}"], label=label)
     if not has_azure_identity_installed():
-        return _row(name, "warn", "(azure-identity not installed)", [f"Install azure-identity: {sys.executable} -m pip install azure-identity"], label=label)
+        return _row(name, "warn", "(azure-identity not installed)", ["From the Hermes environment, run: "
+                     f"{install_hint('azure-identity')}. "
+                     "Then restart Hermes."], label=label)
     entra_cfg = model_cfg.get("entra") or {}
     scope = (str(entra_cfg.get("scope") or "").strip() if isinstance(entra_cfg, dict) else "") or SCOPE_AI_AZURE_DEFAULT
     info = describe_active_credential(config=EntraIdentityConfig(scope=scope), timeout_seconds=10.0)
@@ -276,29 +396,116 @@ def _probe_azure_entra() -> ProbeResult:
     return _row(name, "warn", f"({err})", [f"Azure Foundry Entra: {err}. {hint}"], label=label)
 
 
+def _load_network_config() -> dict:
+    try:
+        from hermes_cli.config import load_config_readonly
+        net = (load_config_readonly() or {}).get("network")
+    except Exception:
+        return {}
+    return net if isinstance(net, dict) else {}
+
+
+def _tcp_connect(sockaddr, timeout: float) -> None:
+    """Open + close one IPv6 TCP connection; raises OSError (TimeoutError on a dead route)."""
+    with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as sock:
+        sock.settimeout(timeout)
+        sock.connect(sockaddr)
+
+
+_IPV6_PROBE_TIMEOUT = 2.0
+
+
+def _probe_ipv6_path() -> ProbeResult:
+    """Dead-IPv6-route detector (#114265): an advertised AAAA path that only times out makes every
+    serial connect burn its full timeout before IPv4 answers. Name the remedy instead of stalling."""
+    name = "IPv6 route"
+    if _load_network_config().get("force_ipv4"):
+        return _skip(name)  # IPv6 is never dialled
+    host = urlsplit(OPENROUTER_MODELS_URL).hostname
+    try:
+        infos = socket.getaddrinfo(host, 443, socket.AF_INET6, socket.SOCK_STREAM)
+    except OSError:
+        infos = []
+    if not infos:
+        return _skip(name)  # no AAAA record / no IPv6 resolver: nothing to test
+    try:
+        _tcp_connect(infos[0][4], _IPV6_PROBE_TIMEOUT)
+    except TimeoutError:
+        remedy = "set `network.force_ipv4: true` in config.yaml (or fix the IPv6 route)"
+        return _row(name, "warn", f"(IPv6 route to {host} advertised but dead: connect timed out after "
+                    f"{_IPV6_PROBE_TIMEOUT:g}s — {remedy})",
+                    [f"Dead IPv6 route: every IPv6-first connect stalls before IPv4 answers. Fix: {remedy}"])
+    except OSError as e:
+        if e.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EADDRNOTAVAIL):
+            return _row(name, "ok", "(no IPv6 route — IPv4 only)")  # fails fast, so no stall
+    return _row(name, "ok", f"(IPv6 path to {host} reachable)")  # refused/reset also prove a live path
+
+
+# /rate_limit is reachable by EVERY token type and does not count against the quota. /user answers
+# 403 "Resource not accessible by integration" for App installation tokens (the GITHUB_TOKEN every
+# Actions job exports), which would paint a valid token red.
+GITHUB_API_PROBE_URL = "https://api.github.com/rate_limit"
+
+
+def _probe_github_token() -> ProbeResult:
+    """Validate a configured ``GITHUB_TOKEN``/``GH_TOKEN`` against api.github.com (#115257).
+
+    A dead PAT in ``.env`` used to fail every git-auth clone with a message that never named the
+    token; the resolver now falls through to the gh CLI, and this row tells the user WHICH file
+    still carries the stale token so they can remove it.
+    """
+    name = "GitHub token"
+    from hermes_cli.config import get_env_value, load_env
+    var = next((v for v in ("GITHUB_TOKEN", "GH_TOKEN") if get_env_value(v)), None)
+    if var is None:
+        return _skip(name)  # the Skills Hub section already reports gh-CLI / no-token state
+    from hermes_cli.doctor import _DHH
+    where = f"{_DHH}/.env" if var in load_env() else "the environment"
+    try:
+        import httpx
+        r = httpx.get(GITHUB_API_PROBE_URL, timeout=10, headers={
+            "Authorization": f"Bearer {get_env_value(var)}", "User-Agent": hermes_user_agent(),
+            "Accept": "application/vnd.github+json"})
+    except Exception as e:
+        return _row(name, "fail", f"({e})", ["Check network connectivity"])
+    if r.status_code == 200:
+        return _row(name, "ok", f"({var} from {where} accepted by api.github.com)")
+    if r.status_code == 401:
+        return _row(name, "fail", f"({var} in {where} rejected by api.github.com — expired or revoked)",
+                    [f"{var} in {where} is expired or revoked: remove it (gh CLI login is used instead) or paste a fresh token"])
+    return _row(name, "fail", f"(HTTP {r.status_code} from api.github.com)")
+
+
 def build_probes() -> list:
     """(label, callable) pairs in display order."""
     global _APIKEY_PROVIDERS_CACHE
     if _APIKEY_PROVIDERS_CACHE is None:
         _APIKEY_PROVIDERS_CACHE = _build_apikey_providers_list()
     return [
+        ("IPv6 route", _probe_ipv6_path),
         ("OpenRouter API", _probe_openrouter), ("Anthropic API", _probe_anthropic),
         # functools.partial binds each row's args so every callable keeps its own provider.
         *((row[0], functools.partial(_probe_apikey_provider, *row)) for row in _APIKEY_PROVIDERS_CACHE),
         ("AWS Bedrock", _probe_bedrock), ("Azure Foundry (Entra ID)", _probe_azure_entra),
+        ("GitHub token", _probe_github_token),
     ]
 
 
-def run_probes(probes: list) -> list:
+def run_probes(probes: list, *, aws_imds: bool = False) -> list:
     """Run every probe in a thread pool; results in submission order.
 
     Probes are independent HTTP calls (series cost ~5s wall, 2s of it boto3's IMDS lookup);
     parallel collapses the section to roughly the slowest single probe without changing the output.
+    ``aws_imds=True`` keeps boto3's instance-metadata lookup for probes that must see an EC2 role.
     """
     # Disable boto3's EC2 instance-metadata probe (169.254.169.254, multi-second timeout off-EC2). Set on the
     # parent thread before submitting so it never races a worker; has_aws_credentials() already gates on real creds.
+    normalize_proxy_env_vars()  # a bracketed-IPv6 NO_PROXY entry ([::1], Clash Verge/mihomo) makes every bare
+    # trust_env client a probe builds raise InvalidURL at construction (#118159) — sanitize once, before any
+    # worker runs, so no probe ever reports "(Invalid port: :1])" as provider downtime.
     _imds_prev = os.environ.get("AWS_EC2_METADATA_DISABLED")
-    os.environ["AWS_EC2_METADATA_DISABLED"] = "true"
+    if not aws_imds:
+        os.environ["AWS_EC2_METADATA_DISABLED"] = "true"
     try:
         # 8 workers is plenty — each probe is one HTTP call plus a TLS handshake.
         with concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="doctor-probe") as ex:

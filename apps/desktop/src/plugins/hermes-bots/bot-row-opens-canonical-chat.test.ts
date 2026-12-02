@@ -11,24 +11,27 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type * as CanonicalChat from './canonical-chat'
 import type { RosterRow } from './types'
 
-const { openBotCanonicalChat, prepareBotSource } = vi.hoisted(() => ({
+const { notifyBotOpenFailure, openBotCanonicalChat, prepareBotSource } = vi.hoisted(() => ({
+  notifyBotOpenFailure: vi.fn(),
   openBotCanonicalChat: vi.fn(),
   prepareBotSource: vi.fn()
 }))
 
-vi.mock('./canonical-chat', () => ({
+vi.mock('./canonical-chat', async () => ({
   CANONICAL_CHAT_TITLE: 'Bot Chat',
   ensureBotMetadata: vi.fn(async () => ({})),
-  notifyBotOpenFailure: vi.fn(),
+  isStaleBotChatTile: (await vi.importActual<typeof CanonicalChat>('./canonical-chat')).isStaleBotChatTile,
+  notifyBotOpenFailure,
   openBotCanonicalChat,
   prepareBotSource,
   PROFILE_SESSION_LIST_LIMIT: 200
 }))
 
 const { host } = await import('@hermes/plugin-sdk')
-const { $openBotChat, $selectedBot } = await import('./bot-state')
+const { $openBotChat, $pendingBotOpen, $selectedBot } = await import('./bot-state')
 const { openRosterBot, trackInboundActivity } = await import('./roster-actions')
 const { $selectedStoredSessionId } = await import('@/store/session')
 
@@ -71,7 +74,7 @@ describe('a row click lands on the canonical chat, never a remembered side tab',
     })
   })
 
-  it('fronting an already-open Bot Chat refreshes its transcript in place', async () => {
+  it('fronting a busy, already-open Bot Chat refreshes its transcript in place', async () => {
     // The front is presentation-only: the pane keeps whatever transcript it
     // last painted, which can predate rows the bot wrote while the user was
     // elsewhere (a cron delivery, a teammate's message_agent, another bot's
@@ -82,11 +85,21 @@ describe('a row click lands on the canonical chat, never a remembered side tab',
       only?.includes('bot-chat-tip') ? 'bot-chat-tip' : null
     ) as never
     $selectedStoredSessionId.set('bot-chat-tip')
+    const busy = vi.spyOn(host.state.busy, 'get').mockReturnValue(true)
 
-    await expect(openRosterBot(canonicalBot)).resolves.toBe(true)
+    try {
+      await expect(openRosterBot(canonicalBot)).resolves.toBe(true)
 
-    expect(openBotCanonicalChat).toHaveBeenCalledWith(canonicalBot, expect.any(Function))
-    $selectedStoredSessionId.set(null)
+      expect(openBotCanonicalChat).toHaveBeenCalledWith(
+        canonicalBot,
+        // A fronting refresh re-pulls the transcript without navigating —
+        // background: true threads refreshInPlace (issue 121874).
+        { background: true, openingStillCurrent: expect.any(Function) }
+      )
+    } finally {
+      busy.mockRestore()
+      $selectedStoredSessionId.set(null)
+    }
   })
 
   it('resolves the registry when only a side thread is open', async () => {
@@ -97,7 +110,10 @@ describe('a row click lands on the canonical chat, never a remembered side tab',
 
     await expect(openRosterBot(canonicalBot)).resolves.toBe(true)
 
-    expect(openBotCanonicalChat).toHaveBeenCalledWith(canonicalBot, expect.any(Function))
+    expect(openBotCanonicalChat).toHaveBeenCalledWith(canonicalBot, {
+      intent: 'in-place',
+      openingStillCurrent: expect.any(Function)
+    })
     expect($openBotChat.get()?.openedSessionId).toBe('bot-chat-tip')
   })
 
@@ -107,6 +123,32 @@ describe('a row click lands on the canonical chat, never a remembered side tab',
     await expect(openRosterBot(bot)).resolves.toBe(false)
 
     expect($openBotChat.get()).toBeNull()
+  })
+
+  it('a null canonical open without a roster hint reports failure and keeps the current conversation', async () => {
+    // #130980: an empty relay roster must not turn a canonical miss into a side chat.
+    openBotCanonicalChat.mockResolvedValueOnce(null)
+    const newChat = vi.spyOn(host, 'newChat').mockImplementation(() => undefined)
+    const navigate = vi.spyOn(host, 'navigate').mockImplementation(() => undefined)
+    $selectedStoredSessionId.set('current-conversation')
+
+    try {
+      await expect(openRosterBot(bot)).resolves.toBe(false)
+
+      expect(newChat).not.toHaveBeenCalled()
+      expect(navigate).not.toHaveBeenCalled()
+      expect($selectedStoredSessionId.get()).toBe('current-conversation')
+      expect($openBotChat.get()).toBeNull()
+      expect($pendingBotOpen.get()).toBeNull()
+      expect(notifyBotOpenFailure).toHaveBeenCalledWith(expect.any(Error), bot, 'open', {
+        botName: 'Alpha',
+        explain: false
+      })
+    } finally {
+      newChat.mockRestore()
+      navigate.mockRestore()
+      $selectedStoredSessionId.set(null)
+    }
   })
 })
 
@@ -142,5 +184,39 @@ describe('the open Bot Chat follows its session on the gateway', () => {
 
     expect(openBotCanonicalChat).not.toHaveBeenCalled()
     $selectedStoredSessionId.set(null)
+  })
+
+  it('does not re-open a focused Bot Chat from roster activity while its turn is busy', () => {
+    $selectedBot.set('alpha')
+    $selectedStoredSessionId.set('bot-chat-tip')
+    const busy = vi.spyOn(host.state.busy, 'get').mockReturnValue(true)
+
+    try {
+      trackInboundActivity([activeBot(500)])
+      trackInboundActivity([activeBot(600)])
+
+      expect(openBotCanonicalChat).not.toHaveBeenCalled()
+    } finally {
+      busy.mockRestore()
+      $selectedStoredSessionId.set(null)
+    }
+  })
+})
+
+describe('opening a Bot Chat as a stacked tab (⌘-click / "Open Bot Chat in new tab")', () => {
+  // Two Bot Chats could never be open at once: every row click spent main, so
+  // the second bot replaced the first. A `tab` intent reaches the canonical
+  // open so the chat stacks beside whatever main holds; a plain click keeps
+  // its in-place meaning.
+  it('threads a tab intent into the canonical open', async () => {
+    await expect(openRosterBot(bot, { intent: 'tab' })).resolves.toBe(true)
+
+    expect(openBotCanonicalChat).toHaveBeenCalledWith(bot, expect.objectContaining({ intent: 'tab' }))
+  })
+
+  it('a plain click still opens in place', async () => {
+    await expect(openRosterBot(bot)).resolves.toBe(true)
+
+    expect(openBotCanonicalChat).toHaveBeenCalledWith(bot, expect.objectContaining({ intent: 'in-place' }))
   })
 })

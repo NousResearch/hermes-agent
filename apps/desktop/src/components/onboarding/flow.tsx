@@ -1,12 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 
+import { HandoffResult } from '@/components/free-tier/sign-in-dialog'
 import { ModelPickerDialog } from '@/components/model-picker'
 import { Button } from '@/components/ui/button'
 import { ErrorIcon } from '@/components/ui/error-state'
 import { Input } from '@/components/ui/input'
 import { Loader } from '@/components/ui/loader'
-import { getGlobalModelOptions } from '@/hermes'
+import { getGlobalModelOptions, profileScopeKey } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { ExternalLink, Loader2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
@@ -16,11 +17,15 @@ import {
   copyExternalCommand,
   type OnboardingContext,
   type OnboardingFlow,
+  type OnboardingSignedIn,
   recheckExternalSignin,
   setOnboardingCode,
   setOnboardingModel,
+  startManualOnboarding,
+  startProviderOAuth,
   submitOnboardingCode
 } from '@/store/onboarding'
+import type { OAuthProvider } from '@/types/hermes'
 
 import { DecodedLabel, GlyphText, HackeryButton, useScramble } from './glyph'
 import { providerTitle } from './providers'
@@ -52,20 +57,37 @@ export function FlowPanel({
   }
 
   if (flow.status === 'confirming_model') {
-    return <ConfirmingModelPanel flow={flow} leaving={leaving} onBegin={onBegin} profile={ctx.profile} />
+    return <ConfirmingModelPanel ctx={ctx} flow={flow} leaving={leaving} onBegin={onBegin} />
   }
 
   if (flow.status === 'error') {
+    // Recovery in the order a stuck user needs it: retry the same provider
+    // (when we know which one failed), fall back to a pasted API key, or go
+    // back to the provider list. Raw error text stays behind Details.
+    const failedProvider = flow.provider
+
     return (
       <div className="grid gap-3">
         <div className="flex items-center gap-1.5 text-sm text-destructive">
           <ErrorIcon className="shrink-0" size="0.875rem" />
           <span>{flow.message || t.onboarding.signInFailed}</span>
         </div>
-        <div className="flex justify-end">
-          <Button onClick={cancelOnboardingFlow} variant="outline">
+        {flow.detail ? (
+          <details className="text-xs text-muted-foreground">
+            <summary className="cursor-pointer select-none">{t.onboarding.errorDetails}</summary>
+            <pre className="mt-1 whitespace-pre-wrap wrap-break-word font-mono text-[0.6875rem]">{flow.detail}</pre>
+          </details>
+        ) : null}
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button onClick={cancelOnboardingFlow} variant="text">
             {t.onboarding.pickDifferentProvider}
           </Button>
+          <Button onClick={() => startManualOnboarding(null, ctx.scope ?? ctx.profile)} variant="outline">
+            {t.onboarding.useApiKeyInstead}
+          </Button>
+          {failedProvider ? (
+            <Button onClick={() => void startProviderOAuth(failedProvider, ctx)}>{t.onboarding.tryAgain}</Button>
+          ) : null}
         </div>
       </div>
     )
@@ -86,6 +108,7 @@ export function FlowPanel({
           placeholder={t.onboarding.pasteAuthCode}
           value={flow.code}
         />
+        <ProviderAccountNotice provider={flow.provider} />
         <FlowFooter left={<DocsLink href={flow.start.auth_url}>{t.onboarding.reopenAuthPage}</DocsLink>}>
           <CancelBtn />
           <Button disabled={!flow.code.trim()} onClick={() => void submitOnboardingCode(ctx)}>
@@ -99,7 +122,12 @@ export function FlowPanel({
   if (flow.status === 'external_pending') {
     return (
       <Step title={t.onboarding.signInWith(title)}>
-        <p className="text-sm text-muted-foreground">{t.onboarding.externalPending(title)}</p>
+        <p className="text-sm text-muted-foreground">
+          {/* Only the discontinued Qwen login's command saves a replacement provider instead of signing in. */}
+          {flow.provider.completion === 'saved_model'
+            ? t.onboarding.qwenOAuthDiscontinued
+            : t.onboarding.externalPending(title)}
+        </p>
         <CodeBlock copied={flow.copied} onCopy={() => void copyExternalCommand()} text={flow.provider.cli_command} />
         <FlowFooter
           left={
@@ -136,7 +164,7 @@ export function FlowPanel({
 
 function Step({ children, title }: { children: React.ReactNode; title: string }) {
   return (
-    <div className="grid gap-4">
+    <div className="grid min-w-0 gap-4">
       <h3 className="text-sm font-semibold">{title}</h3>
       {children}
     </div>
@@ -146,7 +174,7 @@ function Step({ children, title }: { children: React.ReactNode; title: string })
 // Device-code display: OTP-style — each character in its own readonly cell.
 // The whole row is the copy button (no side button, no checkmark); on copy the
 // cells flash emerald for feedback. Dashes render as quiet separators.
-function DeviceCode({ code, copied, onCopy }: { code: string; copied: boolean; onCopy: () => void }) {
+export function DeviceCode({ code, copied, onCopy }: { code: string; copied: boolean; onCopy: () => void }) {
   const { t } = useI18n()
 
   return (
@@ -184,9 +212,9 @@ function CodeBlock({ copied, onCopy, text }: { copied: boolean; onCopy: () => vo
 
   return (
     <div className="flex items-center justify-between gap-3 rounded-md border border-(--stroke-nous) px-3 py-2">
-      <code className="min-w-0 flex-1 truncate font-mono text-sm">
+      <code className="min-w-0 flex-1 break-all font-mono text-sm">
         <span className="mr-2 select-none text-muted-foreground">$</span>
-        {text}
+        <span data-selectable-text="true">{text}</span>
       </code>
       <Button onClick={onCopy} size="sm" variant="outline">
         {copied ? t.common.copied : t.onboarding.copy}
@@ -218,12 +246,12 @@ function ConfirmingModelPanel({
   flow,
   leaving,
   onBegin,
-  profile
+  ctx
 }: {
   flow: Extract<OnboardingFlow, { status: 'confirming_model' }>
   leaving: boolean
   onBegin: () => void
-  profile?: string
+  ctx: OnboardingContext
 }) {
   const { t } = useI18n()
   const scrambledModel = useScramble(flow.currentModel, leaving)
@@ -234,12 +262,13 @@ function ConfirmingModelPanel({
   // dropdown — gives us search, multi-provider listing if relevant, and
   // a familiar UI for users who'll see this picker again later.
   const [pickerOpen, setPickerOpen] = useState(false)
+  const changeButton = useRef<HTMLButtonElement>(null)
 
   // Pull pricing + tier for the just-picked default so the confirm card
   // shows the same $/Mtok + Free/Pro info the picker and CLI do.
   const options = useQuery({
-    queryKey: ['onboarding-model-options', flow.providerSlug],
-    queryFn: () => getGlobalModelOptions({ includeUnconfigured: true, explicitOnly: false })
+    queryKey: ['onboarding-model-options', profileScopeKey(ctx.scope ?? ctx.profile), flow.providerSlug],
+    queryFn: () => getGlobalModelOptions({ includeUnconfigured: true, explicitOnly: false }, ctx.scope ?? ctx.profile)
   })
 
   const providerRow = options.data?.providers?.find(
@@ -252,6 +281,8 @@ function ConfirmingModelPanel({
   return (
     <div className="grid place-items-center gap-7 py-6 text-center">
       <DecodedLabel leaving={leaving} text={t.onboarding.connectedProvider(flow.label)} />
+
+      {flow.signedIn ? <SignedInLines leaving={leaving} signedIn={flow.signedIn} /> : null}
 
       <div
         className={cn(
@@ -286,6 +317,7 @@ function ConfirmingModelPanel({
           className="mt-0.5 text-xs"
           disabled={flow.saving}
           onClick={() => setPickerOpen(true)}
+          ref={changeButton}
           size="inline"
           variant="text"
         >
@@ -318,14 +350,76 @@ function ConfirmingModelPanel({
         contentClassName="z-(--z-onboarding-popover)"
         currentModel={flow.currentModel}
         currentProvider={flow.providerSlug}
+        onCloseAutoFocus={event => {
+          if (changeButton.current?.isConnected) {
+            event.preventDefault()
+            changeButton.current.focus({ preventScroll: true })
+          }
+        }}
         onOpenChange={setPickerOpen}
-        onSelect={({ model }) => {
-          void setOnboardingModel(model)
+        onSelect={({ model, provider }) => {
+          // The picker lists models from every configured provider, not just
+          // the one the user just signed in with. Persist the assignment
+          // against the provider that actually serves the picked model (and
+          // sync the card label to it) — otherwise a foreign model gets
+          // paired with the sign-in provider and chat errors out.
+          const picked = options.data?.providers?.find(
+            p => String(p.slug).toLowerCase() === String(provider).toLowerCase()
+          )
+
+          void setOnboardingModel(model, provider, picked?.name)
           setPickerOpen(false)
         }}
         open={pickerOpen}
-        profile={profile}
+        ownerConnectionId={ctx.scope ? (ctx.scope.connectionId ?? null) : undefined}
+        profile={ctx.profile}
+        request={ctx.requestGateway}
       />
+    </div>
+  )
+}
+
+/** Which account the sign-in landed on and what moved: the free-tier result's own lines. */
+function SignedInLines({ leaving, signedIn: { email, handoff } }: { leaving: boolean; signedIn: OnboardingSignedIn }) {
+  const { t } = useI18n()
+
+  return (
+    <div
+      className={cn(
+        'grid justify-items-center gap-1.5 transition duration-[360ms] ease-out',
+        leaving ? 'opacity-0 saturate-0' : 'opacity-100 saturate-100'
+      )}
+    >
+      {email ? (
+        <p className="text-sm text-muted-foreground">
+          {t.freeTier.signedInAsLabel} <span className="font-medium text-foreground">{email}</span>
+        </p>
+      ) : null}
+      {handoff ? <HandoffResult handoff={handoff} /> : null}
+    </div>
+  )
+}
+
+/** Optional plan notice and links a provider plugin declares for its account card. */
+function ProviderAccountNotice({ provider }: { provider: OAuthProvider }) {
+  const links = provider.links?.filter(link => link.url && link.label) ?? []
+
+  if (!provider.plan_notice && links.length === 0) {
+    return null
+  }
+
+  return (
+    <div className="grid gap-1 text-xs text-muted-foreground">
+      {provider.plan_notice ? <p>{provider.plan_notice}</p> : null}
+      {links.length > 0 ? (
+        <div className="flex flex-wrap gap-x-2">
+          {links.map(link => (
+            <DocsLink href={link.url} key={link.url}>
+              {link.label}
+            </DocsLink>
+          ))}
+        </div>
+      ) : null}
     </div>
   )
 }

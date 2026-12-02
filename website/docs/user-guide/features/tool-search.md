@@ -117,7 +117,6 @@ tools:
       - session_search
       - image_generate
       - todo_list
-      - process_manage
       - cronjob_manage
       - text_to_speech
       - manage_connections

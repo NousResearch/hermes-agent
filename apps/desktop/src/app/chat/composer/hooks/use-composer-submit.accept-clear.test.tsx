@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { clearSessionDraft, mainComposerScope, takeSessionDraft } from '@/store/composer'
+import { $freshDraftKey, clearSessionDraft, mainComposerScope, rotateFreshDraftKey, takeSessionDraft } from '@/store/composer'
 import { readDraftRetry } from '@/store/composer-draft-retry'
 
 import { DRAFT_PERSIST_DEBOUNCE_MS, type QueueEditState } from '../composer-utils'
@@ -187,4 +187,29 @@ it('preserves an attachment added to the empty editor before a late rejection', 
   await act(async () => accept(false))
   expect(composerPlainText(editor).trim()).toBe('')
   expect(mainComposerScope.$attachments.get()).toEqual([next])
+})
+
+it('restores a rejected first send to its original fresh chat after another New Chat', async () => {
+  const previous = $freshDraftKey.get()
+  const first = rotateFreshDraftKey()
+  const { getByTestId, rerender, unmount } = render(<Harness scope={first} />)
+  const editor = getByTestId('editor')
+  typeAndSave(editor, 'first question')
+  act(() => submitDraft())
+  const sentId = lastSubmissionId
+  const second = rotateFreshDraftKey()
+
+  try {
+    rerender(<Harness scope={second} />)
+    await act(async () => accept(false))
+    expect(composerPlainText(editor).trim()).toBe('')
+    expect(takeSessionDraft(second).text).toBe('')
+    expect(takeSessionDraft(first).text).toBe('first question')
+    expect(readDraftRetry(first)?.id).toBe(sentId)
+  } finally {
+    unmount()
+    clearSessionDraft(first)
+    clearSessionDraft(second)
+    $freshDraftKey.set(previous)
+  }
 })

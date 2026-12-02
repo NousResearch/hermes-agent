@@ -1038,7 +1038,7 @@ def _move_checkout_to(git_cmd, branch, merge_ref, target_sha, pre_pull_sha) -> N
     if ancestry.returncode == 0:
         from hermes_cli.update_cmd_stash import _park_tracked_leftover_for_ff
 
-        parked = _park_tracked_leftover_for_ff(git_cmd)
+        parked = _park_tracked_leftover_for_ff(git_cmd, target_sha)
         if parked == "retry":
             merge_result = _git_run(git_cmd, ["merge", "--ff-only", target_sha])
             if merge_result.returncode == 0:

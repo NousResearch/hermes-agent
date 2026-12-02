@@ -473,7 +473,7 @@ def test_values_too_large_to_use_fall_back_and_the_turn_still_recovers(endpoint,
     (warning,) = [r.getMessage() for r in caplog.records if r.name == "agent.circling_guard"]
     assert "repetition_guard.circling.window_units -> 60" in warning
     assert "repetition_guard.circling.stale_ratio -> 0.95" in warning
-    assert "repetition_guard.circling.repeat_count -> 5" in warning
+    assert "repetition_guard.circling.repeat_count -> 3" in warning
 
 
 def test_zero_recovery_attempts_end_the_turn_on_the_first_cut(endpoint, guard_decisions):

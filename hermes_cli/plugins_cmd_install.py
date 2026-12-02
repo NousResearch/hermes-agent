@@ -737,7 +737,6 @@ def cmd_install(
     no_deps: bool = False,
     yes_deps: bool = False,
     brief: bool = False,
-    grant_capabilities: Optional[list[str]] = None,
 ) -> None:
     """Install a plugin from the curated catalog (bare name), a Git URL, or owner/repo shorthand.
 
@@ -846,12 +845,6 @@ def cmd_install(
         )
         should_enable = False
 
-    # The installed commit is now fixed: disclose that manifest and persist the reviewed grants before
-    # any selection or activation door (plugins.enabled, memory.provider, the live gateway) can read them.
-    # An unsupported or undeclared grant refuses here, with nothing selected.
-    from hermes_cli.plugins_cmd_capabilities import install_capability_consent
-    install_capability_consent(console, installed_name, installed_manifest, approved=grant_capabilities)
-
     # already_active is PM's selection (plugins.enabled): it settles dependency consent, not memory.provider.
     # An explicit --enable still selects the provider, repairing installs that listed it in plugins.enabled.
     activate = False
@@ -881,6 +874,10 @@ def cmd_install(
     from hermes_cli.plugin_provider_requests import requires_auth_notice
     if notice := requires_auth_notice(installed_manifest):
         console.print(f"[yellow]{notice}[/yellow]")
+    # Non-interactive installs and declines leave declared capabilities ungranted (fail closed).
+    declared_caps = _pc()._declared_capabilities_from_manifest(installed_manifest, installed_name)
+    if declared_caps:
+        _pc()._run_capability_consent(console, installed_name, declared_caps, context="install")
     if activate and not is_memory_provider:
         # Loads it into the running gateway now (handlers live) or says what needs a restart (#87770).
         # A "y" at the Enable-now prompt counts: without the nudge the gateway never loads the plugin
@@ -1100,7 +1097,7 @@ def _finish_dashboard_install(placed: tuple, *, entry, warnings: list, step, ena
     """Re-read the published tree under the existing update lock through consent and activation."""
     target, installed_manifest, installed_name = placed
     if capability_consent is not None:
-        from hermes_cli.plugin_capabilities import record_consent, validate_install_consent
+        from hermes_cli.plugin_capabilities import pending_capabilities, record_consent, validate_install_consent
         installed_manifest = _pc()._read_manifest(target)
         git_exe = _pc()._resolve_git_executable()
         installed_sha = _pc()._git_head_revision(target, git_exe) if git_exe else ""
@@ -1108,9 +1105,8 @@ def _finish_dashboard_install(placed: tuple, *, entry, warnings: list, step, ena
             validate_install_consent(installed_manifest, installed_sha, capability_consent)
         except _pc().PluginSourceMoved as exc:
             return {"ok": False, "error": str(exc), "source_moved": True}
-        record_consent(installed_name, capability_consent["approved"],
-                       _pc()._declared_capabilities_from_manifest(installed_manifest, installed_name),
-                       replace=True)  # the dialog reviewed every power, prior grants unchecked
+        declared = _pc()._declared_capabilities_from_manifest(installed_manifest, installed_name)
+        record_consent(installed_name, pending_capabilities(installed_name, declared), declared)
     deps = _pc()._python_dependency_summary(target, warnings)
     needs_python_sync = False
     if deps:

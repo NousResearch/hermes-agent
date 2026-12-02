@@ -15,8 +15,6 @@ export const zhHantCapabilities = {
     showAllToolsets: (count: number) => `顯示全部 ${count} 項`,
     plugins: {
       capabilitiesTitle: '主機能力',
-      capabilitiesHint: '已宣告且受支援的能力預設開啟。安裝前可關閉不需要的能力。外掛以一般 Python 執行，不在沙箱中。',
-      capabilityUnavailable: '此 Hermes 不支援',
       pinInspectionFailed: (pin, reason) => `無法檢查提交 ${pin}：${reason}`,
       pinInspectionMismatch: pin => `尚未檢查提交 ${pin}。請重新檢查後再安裝。`,
       ...zhHantPluginPreviewAccess,

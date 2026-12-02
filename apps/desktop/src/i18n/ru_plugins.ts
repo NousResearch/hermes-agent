@@ -93,9 +93,6 @@ export const ruPluginSettings = {
 /** Russian copy for the Capabilities ▸ Plugins tab: the page blurb and a plugin's folder access. */
 export const ruPluginsTab = {
   capabilitiesTitle: 'Возможности хоста',
-  capabilitiesHint:
-    'Заявленные и поддерживаемые возможности включены по умолчанию. Отключите ненужные перед установкой. Плагины выполняют обычный Python без песочницы.',
-  capabilityUnavailable: 'недоступно в этом Hermes',
   pinInspectionFailed: (pin, reason) => `Не удалось проверить коммит ${pin}: ${reason}`,
   pinInspectionMismatch: pin => `Коммит ${pin} не проверен. Повторите проверку перед установкой.`,
   pageBlurb:

@@ -38,10 +38,6 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
         "--yes-deps", action="store_true",
         help="Answer the Python dependency consent question yourself, so non-interactive installs "
              "(SSH automation, CI, Docker entrypoints) finish in one run instead of being refused")
-    plugins_install.add_argument(
-        "--grant-capability", action="append", metavar="CAPABILITY",
-        help="Explicitly grant this declared host capability after disclosure (repeat for a subset); "
-             "--enable and --yes-deps never grant host capabilities")
     _install_enable_group = plugins_install.add_mutually_exclusive_group()
     _install_enable_group.add_argument(
         "--enable", action="store_true",

@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
@@ -770,9 +771,26 @@ def _external_path_sources(document: dict, plugin_dir: Path, identity: Path):
             yield spec, (identity / relative).resolve().as_posix()
 
 
-# Written into each home's own copy by its install (catalog/origin records) or by tooling run in
-# it: they differ between two homes holding the same plugin, and no build reads them.
-_INSTALL_LOCAL = (".hermes-", ".pytest_cache", ".mypy_cache", ".ruff_cache")
+# The record a catalog install writes into each home's own copy at its root
+# (``hermes_cli.plugins_cmd_catalog.CATALOG_SIDECAR``): it carries that home's install details.
+# Every other entry the member copy keeps is a build input, whatever its name: a backend can
+# package a root dotfile (hatch ``force-include``).
+_INSTALL_RECORDS = frozenset({".hermes-catalog.json"})
+
+
+def _tree_entry(path: Path, relative: str) -> bytes:
+    """One entry of a member tree as its build sees it: kind, permission bits, link target or bytes.
+
+    A symlink and a file whose text is that link's target build different files, and so does a
+    file whose executable bit differs (wheels record the mode).
+    """
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode):
+        return b"l\0" + relative.encode() + b"\0" + os.readlink(path).encode() + b"\0"
+    if stat.S_ISDIR(info.st_mode):
+        return b"d\0" + relative.encode() + b"\0"
+    head = f"f{stat.S_IMODE(info.st_mode):o} {info.st_size}\0{relative}\0".encode()
+    return head + path.read_bytes()
 
 
 def _buildable_fingerprint(identity: Path, entry: Path, extras: Iterable[str],
@@ -799,14 +817,11 @@ def _buildable_fingerprint(identity: Path, entry: Path, extras: Iterable[str],
     for directory, dirs, files in os.walk(walk_root):
         skipped = set(_member_ignored(directory, dirs + files))
         if Path(directory) == Path(walk_root):
-            skipped.update(name for name in dirs + files if name.startswith(_INSTALL_LOCAL))
+            skipped |= _INSTALL_RECORDS
         dirs[:] = sorted(set(dirs) - skipped)
-        for name in [*dirs, *sorted(set(files) - skipped)]:
+        for name in sorted(set(dirs + files) - skipped):
             path = Path(directory) / name
-            if path.is_dir() and not path.is_symlink():
-                continue
-            h.update(path.relative_to(walk_root).as_posix().encode() + b"\0")
-            h.update((os.readlink(path).encode() if path.is_symlink() else path.read_bytes()) + b"\0")
+            h.update(_tree_entry(path, path.relative_to(walk_root).as_posix()))
     _project_member_metadata(document, declaration, None, extras, target)
     for _spec, path in _external_path_sources(document, entry, identity):
         h.update(path.encode() + b"\0")

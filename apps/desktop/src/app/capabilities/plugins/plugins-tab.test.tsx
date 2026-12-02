@@ -687,6 +687,29 @@ describe('PluginsTab', () => {
 
     expect(setToolsetEnabled).not.toHaveBeenCalled()
   })
+
+  it('collapses the plugin header actions into a kebab on mobile', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+    )
+
+    renderPlugins({ profile: null })
+
+    // The narrow header drops the inline cluster and the scope badge.
+    expect(screen.queryByRole('button', { name: 'Install from Git' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Update all/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Open Desktop plugins folder' })).toBeNull()
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'More actions' }), {
+      button: 0,
+      pointerType: 'mouse'
+    })
+
+    expect(await screen.findByRole('menuitem', { name: 'Install from Git' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /^Update all/ })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Open Desktop plugins folder' })).toBeTruthy()
+  })
 })
 
 describe('PluginsTab catalog UX', () => {

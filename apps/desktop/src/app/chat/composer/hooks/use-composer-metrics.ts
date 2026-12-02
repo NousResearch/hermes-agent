@@ -63,7 +63,7 @@ const sameFit = (a: ComposerFit, b: ComposerFit) =>
 const DESKTOP_CONTROL_PX = 24
 
 /** Collapse stages for a composer `width` wide. The browser host's touch layout
- *  grows the controls to 44px (styles.css), so it budgets the live
+ *  gives the controls a larger target (styles.css), so it budgets the live
  *  `--composer-control-size` token and splits into one column below two
  *  targets. Native Desktop keeps the compact stages and the row, as on main. */
 function composerFit(composer: HTMLElement, width: number): ComposerFit {

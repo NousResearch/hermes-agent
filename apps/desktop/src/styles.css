@@ -845,15 +845,15 @@
   }
 }
 
-/* Touch surfaces need a real finger-sized control lane. Keep desktop's
-   compact 24/26px rhythm, but promote the same composer actions to the 44px
-   minimum recommended for coarse pointers without adding a second
-   mobile-only component. The touch layout is the browser-hosted Desktop's;
-   native Desktop keeps its compact rhythm on a coarse pointer too. */
+/* Touch surfaces need a stable control lane. Keep desktop's compact 24/26px
+   glyph rhythm, but give the same composer actions a slightly larger 32px
+   target on coarse pointers — enough to hit comfortably without the 44px
+   boxes dominating a narrow composer. The touch layout is the browser-hosted
+   Desktop's; native Desktop keeps its compact rhythm on a coarse pointer too. */
 @media (hover: none), (pointer: coarse) {
   html[data-hermes-desktop-host='browser'] {
-    --composer-control-size: 2.75rem;
-    --composer-control-primary-size: 2.75rem;
+    --composer-control-size: 2rem;
+    --composer-control-primary-size: 2.25rem;
     --composer-voice-menu-size: var(--composer-control-size);
   }
 
@@ -1494,11 +1494,12 @@ button,
 }
 
 [data-slot='aui_user-message-root'] [data-slot='aui_user-touch-edit'],
-[data-slot='aui_user-message-root'] [data-slot='aui_user-touch-expand'] {
+[data-slot='aui_user-message-root'] [data-slot='aui_user-touch-expand'],
+[data-slot='aui_user-message-root'] [data-slot='aui_user-touch-actions'] button {
   -webkit-user-select: none;
   user-select: none;
-  min-width: 44px;
-  min-height: 44px;
+  min-width: 1.75rem;
+  min-height: 1.75rem;
 }
 
 img,

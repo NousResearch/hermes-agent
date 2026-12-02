@@ -1,9 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { DesktopUpdateStatus, DesktopVersionInfo, HermesConnection } from '@/global'
 import { en } from '@/i18n/en'
-import { $confirmRequest, settleConfirm } from '@/store/confirm'
+// import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+// import { $confirmRequest, settleConfirm } from '@/store/confirm'
 import type * as SessionStore from '@/store/session'
 import { $connection } from '@/store/session'
 import type * as UpdatesStore from '@/store/updates'
@@ -11,13 +12,10 @@ import {
   $backendUpdateStatus,
   $desktopVersion,
   $updateStatus,
-  checkBackendUpdates,
-  checkUpdates,
   refreshDesktopVersion,
-  setUpdateChannel,
-  startActiveUpdate,
   type UpdateApplyState
 } from '@/store/updates'
+// import { checkBackendUpdates, checkUpdates, setUpdateChannel, startActiveUpdate } from '@/store/updates'
 
 import { AboutSettings } from './about-settings'
 
@@ -94,6 +92,31 @@ describe('AboutSettings', (): void => {
     cleanup()
   })
 
+  it('renders the branded hero and tagline', (): void => {
+    render(<AboutSettings />)
+
+    expect(screen.getByRole('heading', { name: en.updates.appName })).toBeTruthy()
+    expect(screen.getByText(en.updates.version('1.2.3'))).toBeTruthy()
+    expect(
+      screen.getByText(
+        'Your AI collaborator that works in your tools, under your rules, to get things done. ' +
+          'It has its own identity and memory, can browse the web, execute code and build its own skills.'
+      )
+    ).toBeTruthy()
+    expect(refreshDesktopVersion).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the fixed package channel with no selector', (): void => {
+    $desktopVersion.set({ ...$desktopVersion.get()!, channel: 'canary' })
+    render(<AboutSettings />)
+    expect(screen.getByText(`${en.updates.version('1.2.3')} · ${en.updates.channels.canary}`)).toBeTruthy()
+    expect(screen.queryByRole('combobox')).toBeNull()
+  })
+
+  /*
+   * Hidden for now — the update cards, channel selector and version details are
+   * commented out in about-settings.tsx. Restore both together.
+
   it('shows shared version details and refreshes each remote gateway independently', (): void => {
     const { rerender } = render(<AboutSettings />)
 
@@ -125,13 +148,6 @@ describe('AboutSettings', (): void => {
     expect(screen.getByText(en.updates.latestBody)).toBeTruthy()
     expect(screen.queryByText(en.updates.latestBodyBackend)).toBeNull()
     expect(checkBackendUpdates).not.toHaveBeenCalled()
-  })
-
-  it('shows the fixed package channel with no selector', (): void => {
-    $desktopVersion.set({ ...$desktopVersion.get()!, channel: 'canary' })
-    render(<AboutSettings />)
-    expect(screen.getByText(`${en.updates.version('1.2.3')} · ${en.updates.channels.canary}`)).toBeTruthy()
-    expect(screen.queryByRole('combobox')).toBeNull()
   })
 
   it('lets a source checkout pick its channel and confirms the move to stable releases', async (): Promise<void> => {
@@ -210,4 +226,5 @@ describe('AboutSettings', (): void => {
     })
     expect(checkUpdates).toHaveBeenCalledTimes(1)
   })
+  */
 })

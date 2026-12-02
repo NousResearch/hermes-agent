@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import plugins.image_gen.openai as openai_plugin
+from plugins.image_gen._common import load_image_bytes
 
 
 # 1×1 transparent PNG — valid bytes for save_b64_image()
@@ -195,6 +196,8 @@ class TestEndpointConfig:
 
 
 class TestSourceImageLoading:
+    """Source loading lives in ``plugins.image_gen._common`` (shared by every edit-capable backend)."""
+
     def test_load_image_bytes_blocks_credential_store(self, tmp_path, monkeypatch):
         hermes_home = tmp_path / ".hermes"
         hermes_home.mkdir()
@@ -203,7 +206,7 @@ class TestSourceImageLoading:
         monkeypatch.setenv("HERMES_HOME", str(hermes_home))
 
         with pytest.raises(ValueError, match="credential store"):
-            openai_plugin._load_image_bytes(str(auth_json))
+            load_image_bytes(str(auth_json))
 
 
     def test_load_image_bytes_allows_legit_local_image(self, tmp_path, monkeypatch):
@@ -215,7 +218,7 @@ class TestSourceImageLoading:
         img = tmp_path / "pic.png"
         img.write_bytes(b"\x89PNG\r\n\x1a\nfake-image-bytes")
 
-        data, name = openai_plugin._load_image_bytes(str(img))
+        data, name = load_image_bytes(str(img))
         assert data == b"\x89PNG\r\n\x1a\nfake-image-bytes"
         assert name == "pic.png"
 

@@ -438,7 +438,7 @@ function SectionHeading({ count, title }) {
 function ScopeSelectorRow({ scope }) {
   const ScopeSelector = sdk.CapabilityScopeSelector
 
-  return scope && ScopeSelector
+  return scope && ScopeSelector && (scope.options?.length ?? 0) > 1
     ? jsx('div', { className: 'pd-scope-row', children: jsx(ScopeSelector, { scope }) })
     : null
 }
@@ -466,8 +466,7 @@ export function AppsDirectory({
   onOpen,
   onReconnect,
   onRetryAccounts,
-  scope,
-  scopeSelector
+  scope
 }) {
   const t = usePluginI18n(ID)
   const [view, setView] = useState('all')
@@ -640,6 +639,7 @@ export function AppsDirectory({
   return jsxs('div', {
     className: 'pd-directory',
     children: [
+      jsx(ScopeSelectorRow, { scope }),
       jsxs('div', {
         className: 'pd-toolbar',
         children: [
@@ -690,8 +690,7 @@ export function AppsDirectory({
             placeholder: t('search'),
             value: search,
             variant: 'box'
-          }),
-          scope && scopeSelector ? jsx(scopeSelector, { scope }) : null
+          })
         ]
       }),
       jsx(SegmentedControl, {
@@ -1183,7 +1182,6 @@ export function PipedreamAppsTab({ api, openExternal, copyText, scope, toast }) 
   // the export; the button just stays hidden there.
   const AddCustomMcpDialog = sdk.AddCustomMcpDialog
   const canAddCustomMcp = Boolean(AddCustomMcpDialog) && typeof host.getGateway === 'function'
-  const ScopeSelector = sdk.CapabilityScopeSelector
   const canEnableBackend = typeof host.requestProfile === 'function'
 
   // The installed local servers as the real old Connectors cards. The
@@ -1395,8 +1393,7 @@ export function PipedreamAppsTab({ api, openExternal, copyText, scope, toast }) 
         onReconnect: account =>
           setConnectTarget(account?.app ?? { name_slug: appSlugOf(account), name: appNameOf(account?.app) }),
         onRetryAccounts: () => void accountsQuery.refetch(),
-        scope,
-        scopeSelector: ScopeSelector
+        scope
       }),
       selectedApp
         ? jsx(AppDetailsDialog, {

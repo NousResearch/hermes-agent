@@ -6,8 +6,10 @@
  * on routing.ts, for the owner descriptors it dispatches through.
  */
 
+import * as sdk from '@hermes/plugin-sdk'
 import { atom, host, queryClient, useQuery, useValue } from '@hermes/plugin-sdk'
 
+import { isBackfilledFacePng } from './avatar-image'
 import { botsText } from './i18n'
 import { displayName } from './labels'
 import {
@@ -501,6 +503,38 @@ export async function readBotMetaFromServer(owner: RosterRow | string): Promise<
  *  a delta such as "drop this one room" never writes back another edit's stale list. */
 export type BotMetaRebase = (server: StoredBotMeta) => StoredBotMeta
 
+const parseOrbShape = typeof sdk !== 'undefined' && 'parseOrbShape' in sdk ? sdk.parseOrbShape : undefined
+const setPortalAgentAvatar =
+  typeof sdk !== 'undefined' && 'setPortalAgentAvatar' in sdk ? sdk.setPortalAgentAvatar : undefined
+const setProfileColor = typeof sdk !== 'undefined' && 'setProfileColor' in sdk ? sdk.setProfileColor : undefined
+
+/** Keep the Redesign sidebar, Overview, and Agent Settings in sync whenever a bot's orb,
+ *  mask color, or custom photo is saved through Bot Mode dialogs. */
+export function mirrorOrbAppearanceToPortal(name: string, patch: Pick<BotMeta, 'color' | 'image' | 'shape'>): void {
+  if (!name) {
+    return
+  }
+
+  if (patch.color !== undefined && setProfileColor) {
+    setProfileColor(name, patch.color || null)
+  }
+
+  if (!setPortalAgentAvatar) {
+    return
+  }
+
+  const orb = parseOrbShape?.(patch.shape)
+  const hasImageUpdate = 'image' in patch
+  const cleanImage = patch.image && !isBackfilledFacePng(patch.image) ? patch.image : null
+
+  if (orb || hasImageUpdate) {
+    setPortalAgentAvatar(name, {
+      ...(orb ? { index: orb.index, inverted: orb.inverted } : {}),
+      ...(hasImageUpdate ? { image: cleanImage } : {})
+    })
+  }
+}
+
 export async function saveBotMeta(
   owner: RosterRow | string,
   patch: StoredBotMeta,
@@ -509,6 +543,7 @@ export async function saveBotMeta(
   const { bot, key, name, route } = botOwner(owner)
   const prevMeta = $botMeta.get()[key] || {}
   const localPersistence = writeLocalBotMeta(key, route, patch)
+  mirrorOrbAppearanceToPortal(name, patch)
 
   // Server-side (source of truth when supported): profile.yaml ui_meta,
   // namespaced under this plugin's id — every client machine sees the same
@@ -952,17 +987,21 @@ async function reconcileBotMeta(rows: RosterRow[], fetchedAt: number): Promise<v
   )
 }
 
-export function useRoster() {
-  const activeConnectionId = useValue(host.state.connectionId)
-
-  return useQuery({
+/** The live roster query for one connection: the Bots pane's `useRoster` and the headless
+ *  publisher (`roster-publisher.ts`) observe the same cache entry with the same polling. */
+export function rosterQueryOptions(activeConnectionId: null | string | undefined) {
+  return {
     queryKey: [...ROSTER_KEY, activeConnectionId],
     queryFn: () => fetchRosterSnapshot(activeConnectionId),
     refetchInterval: 5000,
     staleTime: 5000,
     retry: ROSTER_QUERY_RETRY,
-    retryDelay: attempt => Math.min(15000, 1000 * 2 ** attempt)
-  })
+    retryDelay: (attempt: number) => Math.min(15000, 1000 * 2 ** attempt)
+  }
+}
+
+export function useRoster() {
+  return useQuery(rosterQueryOptions(useValue(host.state.connectionId)))
 }
 
 /** Fill the live connection's roster cache entry without mounting the Bots
@@ -1255,7 +1294,7 @@ function claimableRowHandle(bot: Partial<RosterRow>): string {
 
 /** Mark each default row whose source also lists a real `hermes` profile, so
  *  that profile keeps @hermes and the roster never shows two (the backend's
- *  `tools/bot_mode_probe._handle` applies the same rule). Rows group by
+ *  `bots/roster_probe._handle` applies the same rule). Rows group by
  *  connection; rows without one are the active source. */
 export function claimDefaultHandles<T extends Partial<RosterRow>>(rows: T[]): T[] {
   const taken = new Set(

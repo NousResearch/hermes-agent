@@ -18,6 +18,9 @@ from typing import Any
 
 import hermes_yaml as yaml
 
+if os.name != "nt":
+    import fcntl
+
 # Named for the package, not this module: log configs and log readers know the ``utils`` logger.
 logger = logging.getLogger("utils")
 
@@ -304,6 +307,35 @@ def fsync_directory(path: str | Path) -> None:
         os.close(fd)
 
 
+def publish_new_file(temporary: str | Path, path: str | Path) -> bool:
+    """Move the complete, synced *temporary* to *path* unless a file is already there; False when
+    one is, and the caller then reads that winner and removes *temporary*.
+
+    The hard-link-free way to publish a file exactly once (Termux's Python has no ``os.link``;
+    FAT, exFAT and some SMB shares refuse links): a reader only ever sees no file or the whole
+    content, and racing first writers agree on one winner. Windows ``rename`` never replaces an
+    existing file. POSIX ``rename`` does, so a sibling ``<name>.lock`` flock covers the check and
+    the replace.
+    """
+    path = Path(path)
+    if os.name == "nt":
+        try:
+            os.rename(temporary, path)
+        except FileExistsError:
+            return False
+        return True
+    fd = os.open(path.with_name(f"{path.name}.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        if path.exists():
+            return False
+        os.replace(temporary, path)
+        fsync_directory(path.parent)
+        return True
+    finally:
+        os.close(fd)  # closing the fd releases the flock
+
+
 def unlink_files_older_than(directory: str | Path, pattern: str, max_age_seconds: float, *,
                             now: float | None = None) -> int:
     """Delete regular files in *directory* matching *pattern* whose mtime is more than
@@ -542,6 +574,7 @@ def atomic_roundtrip_yaml_update(path: str | Path, key_path: str, value: Any) ->
     # blind splitting — same navigation as ``hermes config set``'s ``_set_nested``; otherwise
     # /model + TUI persistence wrote ``glm-5: {'3': ...}`` phantom siblings.
     # See #91607.
+    # health: allow HX018 -- the config writer's round-trip YAML path; it leaves utils when the YAML helpers get an owner
     from hermes_cli.config import _greedy_literal_match, _split_key_path
 
     path = Path(path)
@@ -612,6 +645,7 @@ def atomic_roundtrip_yaml_save(path: str | Path, new_state: dict, *,
     users' own comments (#92554).
     """
     from ruamel.yaml.comments import CommentedMap, CommentedSeq
+    # health: allow HX018 -- the config writer's round-trip YAML path; it leaves utils when the YAML helpers get an owner
     from hermes_cli.config import require_readable_config_before_write
 
     path = Path(path)
@@ -683,10 +717,12 @@ def load_yaml_file_readonly(path: str | Path) -> Any:
     path = Path(path)
     sig = file_cache_version(path)
     key = str(path)
-    with _YAML_FILE_CACHE_LOCK:
-        cached = _YAML_FILE_CACHE.get(key)
-        if cached is not None and cached[0] == sig:
-            return cached[1]
+    # Lock-free read: a single dict lookup is atomic under the GIL, and two racers parsing the same file
+    # produce the same value for the same signature, so last-writer-wins is safe. Only the store locks, which
+    # keeps the hot hit path (the gateway's watcher hits it ~590x/min) off a process-global mutex.
+    cached = _YAML_FILE_CACHE.get(key)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
     with open(path, encoding="utf-8") as f:
         data = fast_safe_load(f)
     with _YAML_FILE_CACHE_LOCK:

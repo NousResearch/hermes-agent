@@ -372,11 +372,15 @@ def _push_stash(git_cmd: list[str], cwd: Path, stash_name: str, prev_stash: str,
     if push.returncode != 0:
         if not stash_created:
             # No entry created: changes NOT saved — bail before touching HEAD.
-            print("✗ Could not stash local changes — update aborted.")
+            print("✗ Could not stash local changes — update aborted. Nothing was changed.")
             _print_first_line(push.stderr)
-            print("  Commit, stash, or clean up your local changes manually, then re-run `hermes update`.")
-            print("  (An index entry from `git add -N` is the usual cause of this error; `git add` the")
-            print("   paths it names, or `git reset` them, and the update will proceed.)")
+            if "Permission denied" in (push.stderr or ""):
+                # Intent-to-add entries are promoted before the push, so an unreadable file is
+                # what is left to name here (a key file another account owns, say).
+                print("  Git cannot read the file named above. Give your user read access to it, or move it")
+                print(f"  out of {cwd}, then re-run `hermes update`.")
+            else:
+                print("  Commit, stash, or clean up your local changes manually, then re-run `hermes update`.")
             raise subprocess.CalledProcessError(push.returncode, push.args, output=push.stdout, stderr=push.stderr)
         # Non-zero but entry created: push saved everything yet couldn't delete some untracked files
         # (e.g. root-owned dir). Not a failure — continue.

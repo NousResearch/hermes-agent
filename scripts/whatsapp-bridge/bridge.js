@@ -76,6 +76,10 @@ import {
   buildSafeQuoted,
   createReconnectScheduler,
   createVersionResolver,
+  createBackoffPolicy,
+  parseHistoryFetchAnchor,
+  selectHistoryAnchor,
+  decideProcessGuardAction,
   buildLocationPayload,
   buildTextSendPayload,
   createBoundedMessageStore,
@@ -106,6 +110,27 @@ import {
 
 // Stamp console lines so bridge.log output can be sequenced (#97021).
 installConsoleStamps();
+
+// Local patch (NOT upstream): survive undici content-length crashes.
+// A media download whose body is shorter than its content-length header
+// makes undici emit an unhandled 'error' event on the body Readable, which
+// Node raises as an uncaught exception and kills the bridge (9 times in
+// bridge.log before this guard). That single network class is tolerated
+// here — logged, process kept alive. Anything else still exits with code 1
+// so the gateway's bridge respawn path handles genuinely fatal faults.
+function installProcessGuards() {
+  const guard = (kind) => (err) => {
+    if (decideProcessGuardAction(err) === 'tolerate') {
+      console.error(`[bridge] tolerated network error via ${kind} (process kept alive): ${err?.message || err}`);
+      return;
+    }
+    console.error(`[bridge] fatal ${kind}:`, err);
+    process.exit(1);
+  };
+  process.on('unhandledRejection', guard('unhandledRejection'));
+  process.on('uncaughtException', guard('uncaughtException'));
+}
+installProcessGuards();
 
 // The unix timestamp (in seconds) when this bridge process initialized.
 // Used to drop offline backlog messages that arrived while the bot was offline.
@@ -1762,6 +1787,9 @@ function emitPairEvent(event) {
 }
 
 const scheduleReconnect = createReconnectScheduler(() => startSocket());
+// Local patch (NOT upstream): exponential backoff for 405 closes only
+// (2026-12-01 outage: fixed 3s retry produced ~5,915 attempts in ~12h).
+const backoff405 = createBackoffPolicy();
 const getWAVersion = createVersionResolver(fetchLatestBaileysVersion);
 
 async function confirmPasskeyCode(code, signal) {
@@ -1895,18 +1923,24 @@ async function startSocket() {
         process.exit(1);
       } else {
         // 515 = restart requested (common after pairing). Always reconnect.
+        // Local patch (NOT upstream): 405 closes back off exponentially
+        // (5s → 5min cap, jittered); all other reasons keep legacy delays.
         emitPairEvent({ event: 'disconnected', reason });
+        const backoffDelay = backoff405.nextDelay(reason);
         if (!PAIR_JSON) {
           if (reason === 515) {
             console.log('↻ WhatsApp requested restart (code 515). Reconnecting...');
+          } else if (backoffDelay !== null) {
+            console.log(`⚠️  Connection closed (reason: ${reason}). Reconnecting in ${Math.round(backoffDelay / 1000)}s (405 backoff attempt ${backoff405.attempts()})...`);
           } else {
             console.log(`⚠️  Connection closed (reason: ${reason}). Reconnecting in 3s...`);
           }
         }
-        scheduleReconnect(reason === 515 ? 1000 : 3000);
+        scheduleReconnect(reason === 515 ? 1000 : (backoffDelay ?? 3000));
       }
     } else if (connection === 'open') {
       connectionState = 'connected';
+      backoff405.reset();
       const connectedUser = sock?.user
         ? {
             id: sock.user.id || null,
@@ -2133,7 +2167,10 @@ async function startSocket() {
   // work for conversations that happened BEFORE the bridge started keeping its
   // own transcript. Contacts that ride along also top up the friend tier.
   sock.ev.on('messaging-history.set', ({ messages, contacts, isLatest }) => {
-    let stored = 0;
+    // Count NET-NEW rows: the store append is idempotent on message id, so a
+    // replayed chunk replaces rows instead of duplicating them; counting raw
+    // accepts would overstate what a gap-fill fetch actually recovered.
+    const beforeCounts = new Map();
     for (const m of Array.isArray(messages) ? messages : []) {
       const chatId = m?.key?.remoteJid;
       // Local patch (NOT upstream): ingest-stage media-key capture. A bulk
@@ -2149,12 +2186,13 @@ async function startSocket() {
       const text = extractMessageText(m);
       const mediaType = extractMessageMediaType(m);
       if (!text && !mediaType) continue;
-      if (recordHistory(chatId, m, {
+      if (!beforeCounts.has(chatId)) beforeCounts.set(chatId, historyStore.count(chatId));
+      recordHistory(chatId, m, {
         fromMe: Boolean(m.key?.fromMe),
         body: text,
         mediaType,
         sender: m.key?.participant || (m.key?.fromMe ? 'me' : ''),
-      })) stored += 1;
+      });
       // Local patch (NOT upstream): on-demand media keys (spec
       // DOC_ONDEMAND_SPEC.md §6.6). Capture the download key for sync'd media
       // too, when the payload carries one — capture is passive (one JSONL row,
@@ -2163,6 +2201,10 @@ async function startSocket() {
       try { MEDIA_ONDEMAND.capture(m, { source: 'history_sync' }); } catch {}
     }
     if (Array.isArray(contacts) && contacts.length) contactBook.ingest(contacts);
+    let stored = 0;
+    for (const [chatId, before] of beforeCounts) {
+      stored += Math.max(0, historyStore.count(chatId) - before);
+    }
     console.log(`[bridge] messaging-history.set: ${stored} message(s) stored${isLatest ? ' (latest chunk)' : ''}`);
   });
 
@@ -4122,6 +4164,15 @@ app.get('/history/chats', (req, res) => {
 // briefly, and returns what the transcript holds now.
 //
 //   POST /history/fetch {"chat":"<jid|number|name>","count":50}
+//   POST /history/fetch {"chat":"<jid>","count":200,"anchor":"newest"}
+//
+// `anchor` selects which stored message the fetch pages backward from:
+// "oldest" (default, original behavior) pulls history from before the
+// transcript starts; "newest" pulls the window immediately before the
+// newest stored message, which backfills a gap left by a bridge outage
+// once one post-gap message has been recorded. Results land via the
+// messaging-history.set handler, whose store append is idempotent on
+// message id, so replays never duplicate rows.
 app.post('/history/fetch', async (req, res) => {
   if (!sock || connectionState !== 'connected') {
     return res.status(503).json({ error: 'Not connected to WhatsApp' });
@@ -4132,7 +4183,12 @@ app.post('/history/fetch', async (req, res) => {
   try {
     const rawChat = String((req.body || {}).chat || '').trim();
     if (!rawChat) return res.status(400).json({ error: 'chat is required' });
-    const count = Math.min(Math.max(parseInt((req.body || {}).count, 10) || 50, 1), 200);
+    const anchorMode = parseHistoryFetchAnchor((req.body || {}).anchor);
+    if (anchorMode === null) {
+      return res.status(400).json({ error: 'anchor must be "oldest" or "newest"' });
+    }
+    const countCap = anchorMode === 'newest' ? 500 : 200;
+    const count = Math.min(Math.max(parseInt((req.body || {}).count, 10) || 50, 1), countCap);
 
     // Resolve a contact name the same way /history does.
     let chatId = rawChat;
@@ -4143,26 +4199,35 @@ app.post('/history/fetch', async (req, res) => {
       chatId = matches[0].jid;
     }
 
-    // The request needs an anchor: the OLDEST message we already know for this
-    // chat. With an empty transcript there is nothing to page back from.
+    // The request needs an anchor message we already know for this chat.
+    // With an empty transcript there is nothing to page back from.
     const known = historyStore.read(chatId, { limit: 500 });
-    if (!known.length) {
+    const anchorRow = selectHistoryAnchor(known, anchorMode);
+    if (!anchorRow) {
       return res.status(409).json({
         error: 'No anchor message for this chat yet — on-demand fetch needs at least one known message.',
         hint: 'Wait for a new message in that chat (it gets recorded), then retry.',
         chatId,
+        anchor: anchorMode,
       });
     }
-    const oldest = known[0];
-    await sock.fetchMessageHistory(count, { remoteJid: chatId, fromMe: Boolean(oldest.fromMe), id: oldest.id }, oldest.ts);
+    const totalBefore = historyStore.count(chatId);
+    await sock.fetchMessageHistory(count, { remoteJid: chatId, fromMe: Boolean(anchorRow.fromMe), id: anchorRow.id }, anchorRow.ts);
     // Give the server a moment to answer; the handler above stores whatever lands.
     await sleep(4000);
     const after = historyStore.read(chatId, { limit: 500 });
+    const totalAfter = historyStore.count(chatId);
     return res.json({
       success: true,
       chatId,
+      anchor: anchorMode,
+      anchorId: anchorRow.id,
+      anchorTs: anchorRow.ts,
       requested: count,
       count: after.length,
+      totalBefore,
+      totalAfter,
+      newStored: Math.max(0, totalAfter - totalBefore),
       messages: after.map((m) => ({
         ts: m.ts, time: new Date(m.ts || 0).toISOString(),
         fromMe: Boolean(m.fromMe), sender: m.sender || '', body: m.body || '', mediaType: m.mediaType || '',

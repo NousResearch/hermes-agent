@@ -391,6 +391,13 @@ export function createHistoryStore({
     return rows.slice(-n);
   }
 
+  /** Total stored rows for a chat (read() caps at perChatLimit; this does not). */
+  function count(chatId) {
+    const chatKey = keyOf(chatId);
+    if (!chatKey) return 0;
+    return readRows(chatKey).length;
+  }
+
   /** Chats that have a stored transcript, newest activity first. */
   function chats() {
     try {
@@ -415,5 +422,5 @@ export function createHistoryStore({
     try { unlinkSync(fileFor(chatKey)); return true; } catch { return false; }
   }
 
-  return { append, read, chats, clear, normalizeChatKey };
+  return { append, read, count, chats, clear, normalizeChatKey };
 }

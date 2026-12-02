@@ -1058,6 +1058,98 @@ export function createReconnectScheduler(startFn, {
 }
 
 /**
+ * Local patch (NOT upstream): exponential backoff for WhatsApp 405 closes.
+ *
+ * On 2026-12-01 WhatsApp rejected the bridge connection with reason 405 for
+ * ~12 hours. The fixed 3s retry produced ~5,915 close attempts that day and
+ * may have prolonged the rejection. 405 closes now back off exponentially
+ * (5s, 10s, 20s, … capped at 5 minutes, ±20% jitter) and the counter resets
+ * on the next successful connect. Every other close reason keeps its legacy
+ * delay: nextDelay() returns null for them and does not advance the counter.
+ */
+export function createBackoffPolicy({
+  baseMs = 5000,
+  factor = 2,
+  capMs = 300000,
+  jitterRatio = 0.2,
+  randomFn = Math.random,
+} = {}) {
+  let attempt = 0;
+  return {
+    nextDelay(reason) {
+      if (reason !== 405) return null;
+      const exponential = Math.min(capMs, baseMs * factor ** attempt);
+      attempt += 1;
+      const jitter = 1 + (randomFn() * 2 - 1) * jitterRatio;
+      return Math.round(exponential * jitter);
+    },
+    reset() {
+      attempt = 0;
+    },
+    attempts() {
+      return attempt;
+    },
+  };
+}
+
+/**
+ * Local patch (NOT upstream): history-fetch anchor selection.
+ *
+ * `fetchMessageHistory` pages BACKWARD from an anchor message. Anchoring on
+ * the OLDEST stored message (the original behavior) pulls history from
+ * before the transcript starts. Anchoring on the NEWEST stored message
+ * pulls the window immediately before it — which is how a gap left by a
+ * bridge outage (messages the phone has but the transcript missed) gets
+ * backfilled once one post-gap message has been recorded.
+ */
+export function parseHistoryFetchAnchor(value) {
+  if (value === undefined || value === null) return 'oldest';
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === '') return 'oldest';
+  if (normalized === 'oldest' || normalized === 'newest') return normalized;
+  return null;
+}
+
+export function selectHistoryAnchor(rows, mode) {
+  if (!Array.isArray(rows)) return null;
+  if (mode !== 'oldest' && mode !== 'newest') return null;
+  const usable = (row) => Boolean(row?.id) && Number.isFinite(Number(row?.ts));
+  if (mode === 'oldest') return rows.find(usable) || null;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (usable(rows[i])) return rows[i];
+  }
+  return null;
+}
+
+/**
+ * Local patch (NOT upstream): undici content-length crash guard.
+ *
+ * Baileys media downloads ride Node's undici fetch. When a CDN response body
+ * is shorter than its content-length header, undici emits an unhandled
+ * 'error' event on the body Readable (`TypeError: terminated`, cause
+ * `UND_ERR_RES_CONTENT_LENGTH_MISMATCH`), which Node turns into a process
+ * crash — observed 9 times in bridge.log, each time killing the bridge
+ * mid-conversation. That one network class is transient and local to a
+ * single media fetch, so the process guards tolerate it (log + keep
+ * running); every other error still exits so the gateway respawn path
+ * keeps working for genuinely fatal faults.
+ */
+export function isToleratedNetworkError(err) {
+  let current = err;
+  for (let depth = 0; depth <= 5 && current && typeof current === 'object'; depth++) {
+    if (current.code === 'UND_ERR_RES_CONTENT_LENGTH_MISMATCH') return true;
+    if (current.name === 'ResponseContentLengthMismatchError') return true;
+    current = current.cause;
+  }
+  return false;
+}
+
+export function decideProcessGuardAction(err) {
+  return isToleratedNetworkError(err) ? 'tolerate' : 'exit';
+}
+
+/**
  * Version resolution guard. fetchLatestBaileysVersion() is a plain fetch to
  * raw.githubusercontent.com with no AbortSignal; a stalled connection can
  * pend forever and wedge the reconnect path (the scheduler above cannot

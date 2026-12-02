@@ -1,6 +1,24 @@
 import { useI18n } from '@/i18n'
 import type { PluginCapabilityDisclosure } from '@/store/agent-plugins'
 
+import type { ProbeResult } from './plugin-install-run'
+
+interface CapabilityChoice {
+  probe: null | ProbeResult
+  approved: string[]
+}
+
+/** A new accepted inspection starts fresh; user choices belong only to the inspection on screen. */
+export function approvedPluginCapabilities(probe: null | ProbeResult, choice: null | CapabilityChoice): string[] {
+  if (choice?.probe === probe) {
+    return choice.approved
+  }
+
+  const disclosure = probe?.ok ? probe.capabilities : undefined
+
+  return disclosure?.declared.filter(cap => disclosure.supported.includes(cap)) ?? []
+}
+
 interface Props {
   disclosure?: PluginCapabilityDisclosure
   approved: string[]
@@ -8,7 +26,7 @@ interface Props {
   busy: boolean
 }
 
-/** Host-declared powers are opt-in, in the existing confirmation, never buried under Advanced. */
+/** Install consents to the checked powers; unsupported declarations remain unavailable. */
 export function PluginInstallCapabilities({ disclosure, approved, onChange, busy }: Props) {
   const { t } = useI18n()
   const copy = t.skills.plugins

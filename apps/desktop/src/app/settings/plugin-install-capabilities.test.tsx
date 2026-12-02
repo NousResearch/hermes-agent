@@ -55,11 +55,12 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
   closePluginInstallRequest()
   delete window.document.documentElement.dataset.hermesDesktopHost
 })
 
-function open(catalog = true) {
+function open(catalog = true, force = false) {
   render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -72,19 +73,22 @@ function open(catalog = true) {
       repo: 'example/demo',
       ...(catalog ? { catalogName: 'demo' } : {}),
       sha: SHA,
+      force,
       profile: 'research'
     })
   )
 }
 
-it('discloses powers outside Advanced and sends only the explicitly selected subset', async () => {
+it('pre-checks supported declarations and submits only the subset left checked', async () => {
   open()
   const cards = await screen.findByRole('checkbox', { name: /conversation.cards/ })
-  expect((cards as HTMLInputElement).checked).toBe(false)
+  expect((cards as HTMLInputElement).checked).toBe(true)
   expect(screen.getByText('Reads session and memory; spends tokens')).toBeTruthy()
   expect(screen.getByText(/not available on this Hermes/)).toBeTruthy()
   expect(screen.queryByRole('checkbox', { name: /skills.catalog/ })).toBeNull()
-  fireEvent.click(cards)
+  expect((screen.getByRole('checkbox', { name: /llm.session_fork/ }) as HTMLInputElement).checked).toBe(true)
+  expect(screen.getByText(/on by default.*turn.*off/i)).toBeTruthy()
+  fireEvent.click(screen.getByRole('checkbox', { name: /llm.session_fork/ }))
   fireEvent.click(screen.getByRole('button', { name: /^Install$/ }))
   await waitFor(() => expect(installs()).toHaveLength(1))
   expect(installs()[0][1]).toMatchObject({
@@ -96,7 +100,8 @@ it('discloses powers outside Advanced and sends only the explicitly selected sub
 
 it('declining all capabilities still installs with an explicit empty approval', async () => {
   open()
-  await screen.findByRole('checkbox', { name: /conversation.cards/ })
+  fireEvent.click(await screen.findByRole('checkbox', { name: /conversation.cards/ }))
+  fireEvent.click(screen.getByRole('checkbox', { name: /llm.session_fork/ }))
   fireEvent.click(screen.getByRole('button', { name: /^Install$/ }))
   await waitFor(() => expect(installs()).toHaveLength(1))
   expect(installs()[0][1]).toMatchObject({ capability_consent: { approved: [] } })
@@ -113,40 +118,69 @@ it('refuses to submit a capability review for a different custom pin and explain
   expect((screen.queryByRole('button', { name: /^Install$/ }) as HTMLButtonElement | null)?.disabled ?? true).toBe(true)
 })
 
-it('re-inspects a custom pin, clears prior choices and installs with that revisions disclosure', async () => {
+it('re-inspects a custom pin and resets ticks and unticks to the new revisions defaults', async () => {
   const requested = 'c'.repeat(40)
-  const revised = { ...capabilities, hash: 'd'.repeat(64) }
+
+  const revised = {
+    ...capabilities,
+    hash: 'd'.repeat(64),
+    declared: ['conversation.cards', 'llm.side_question', 'skills.catalog'],
+    supported: ['conversation.cards', 'llm.side_question'],
+    descriptions: { 'conversation.cards': 'Post display-only cards', 'llm.side_question': 'Ask a side question' }
+  }
+
   let resolve!: (value: unknown) => void
-  const pending = new Promise(done => { resolve = done })
+
+  const pending = new Promise(done => {
+    resolve = done
+  })
+
   requestGateway.mockImplementation(async (_method, params) =>
     params?.action === 'inspect'
-      ? params.ref ? pending : { ok: true, agent: true, desktop: false, sha: SHA, capabilities }
-      : params?.action === 'install' ? { ok: true, plugin_name: 'demo' } : { plugins: [] }
+      ? params.ref
+        ? pending
+        : { ok: true, agent: true, desktop: false, sha: SHA, capabilities }
+      : params?.action === 'install'
+        ? { ok: true, plugin_name: 'demo' }
+        : { plugins: [] }
   )
   open(false)
   fireEvent.click(await screen.findByRole('checkbox', { name: /conversation.cards/ }))
   fireEvent.change(screen.getByRole('textbox', { name: /pin/i }), { target: { value: requested } })
-  await waitFor(() => expect(requestGateway).toHaveBeenCalledWith(
-    'plugins.manage', expect.objectContaining({ action: 'inspect', ref: requested }), expect.any(Number)
-  ))
+  await waitFor(() =>
+    expect(requestGateway).toHaveBeenCalledWith(
+      'plugins.manage',
+      expect.objectContaining({ action: 'inspect', ref: requested }),
+      expect.any(Number)
+    )
+  )
   expect(screen.queryByRole('checkbox', { name: /conversation.cards/ })).toBeNull()
   await act(async () => resolve({ ok: true, agent: true, desktop: false, sha: requested, capabilities: revised }))
-  expect((await screen.findByRole('checkbox', { name: /conversation.cards/ }) as HTMLInputElement).checked).toBe(false)
+  expect(((await screen.findByRole('checkbox', { name: /conversation.cards/ })) as HTMLInputElement).checked).toBe(true)
+  expect((screen.getByRole('checkbox', { name: /llm.side_question/ }) as HTMLInputElement).checked).toBe(true)
+  expect(screen.queryByRole('checkbox', { name: /llm.session_fork/ })).toBeNull()
   expect((screen.getByRole('button', { name: /^Install$/ }) as HTMLButtonElement).disabled).toBe(false)
   fireEvent.click(screen.getByRole('button', { name: /^Install$/ }))
   await waitFor(() => expect(installs()).toHaveLength(1))
   expect(installs()[0][1]).toMatchObject({
-    ref: requested, capability_consent: { sha: requested, hash: revised.hash, approved: [] }
+    ref: requested,
+    capability_consent: { sha: requested, hash: revised.hash, approved: revised.supported }
   })
 })
 
 it('drops a late pin review after editing to an invalid pin, then re-reviews when cleared', async () => {
   const requested = 'c'.repeat(40)
   let resolve!: (value: unknown) => void
-  const pending = new Promise(done => { resolve = done })
+
+  const pending = new Promise(done => {
+    resolve = done
+  })
+
   requestGateway.mockImplementation(async (_method, params) =>
     params?.action === 'inspect'
-      ? params.ref ? pending : { ok: true, agent: true, desktop: false, sha: SHA, capabilities }
+      ? params.ref
+        ? pending
+        : { ok: true, agent: true, desktop: false, sha: SHA, capabilities }
       : { plugins: [] }
   )
   open(false)
@@ -158,7 +192,7 @@ it('drops a late pin review after editing to an invalid pin, then re-reviews whe
   expect(screen.queryByRole('checkbox', { name: /conversation.cards/ })).toBeNull()
   expect((screen.getByRole('button', { name: /^Install$/ }) as HTMLButtonElement).disabled).toBe(true)
   fireEvent.change(pin, { target: { value: '' } })
-  expect((await screen.findByRole('checkbox', { name: /conversation.cards/ }) as HTMLInputElement).checked).toBe(false)
+  expect(((await screen.findByRole('checkbox', { name: /conversation.cards/ })) as HTMLInputElement).checked).toBe(true)
 })
 
 it('names the exact pin and inspection failure without installing', async () => {
@@ -187,7 +221,9 @@ it('refuses a pin mismatch even when the inspected revision declares no capabili
   )
   open(false)
   const pin = await screen.findByRole('textbox', { name: /pin/i })
-  await waitFor(() => expect((screen.getByRole('button', { name: /^Install$/ }) as HTMLButtonElement).disabled).toBe(false))
+  await waitFor(() =>
+    expect((screen.getByRole('button', { name: /^Install$/ }) as HTMLButtonElement).disabled).toBe(false)
+  )
   fireEvent.change(pin, { target: { value: 'c'.repeat(40) } })
   await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('c'.repeat(40)))
   expect(screen.queryByRole('button', { name: /^Install$/ })).toBeNull()
@@ -229,4 +265,97 @@ it.each(['profile', 'connection'])('invalidates the review after an active %s sw
   )
   await waitFor(() => expect($pluginInstallRequest.get()).toBeNull())
   expect(installs()).toHaveLength(0)
+})
+
+it.each([
+  ['browser', true, false],
+  ['browser', false, false],
+  ['browser', true, true],
+  ['browser', false, true],
+  ['electron', true, false],
+  ['electron', false, false],
+  ['electron', true, true],
+  ['electron', false, true]
+] as const)('defaults to all supported declarations on %s, catalog=%s, force=%s', async (host, catalog, force) => {
+  if (host === 'electron') {
+    delete window.document.documentElement.dataset.hermesDesktopHost
+    vi.stubGlobal('hermesDesktop', {
+      probePluginRepo: vi.fn(async () => ({
+        ok: true,
+        agent: true,
+        desktop: false,
+        sha: SHA,
+        declaredCapabilities: capabilities.declared
+      }))
+    })
+  }
+
+  open(catalog, force)
+  const cards = (await screen.findByRole('checkbox', { name: /conversation.cards/ })) as HTMLInputElement
+  expect(cards.checked).toBe(true)
+  expect(screen.getAllByRole('checkbox').every(box => (box as HTMLInputElement).checked)).toBe(true)
+  expect(screen.queryByRole('checkbox', { name: /skills.catalog/ })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: /^Install$/ }))
+  await waitFor(() => expect(installs()).toHaveLength(1))
+  expect(installs()[0][1]).toMatchObject({
+    force,
+    capability_consent: { sha: SHA, hash: HASH, approved: capabilities.supported }
+  })
+})
+
+it('does not re-tick a user choice when an older inspection arrives after the new review', async () => {
+  const older = 'c'.repeat(40)
+  const newer = 'd'.repeat(40)
+  let resolve!: (value: unknown) => void
+
+  const pending = new Promise(done => {
+    resolve = done
+  })
+
+  requestGateway.mockImplementation(async (_method, params) =>
+    params?.action === 'inspect'
+      ? params.ref === older
+        ? pending
+        : {
+            ok: true,
+            agent: true,
+            desktop: false,
+            sha: params.ref || SHA,
+            capabilities: { ...capabilities, hash: params.ref ? 'e'.repeat(64) : HASH }
+          }
+      : params?.action === 'install'
+        ? { ok: true, plugin_name: 'demo' }
+        : { plugins: [] }
+  )
+  open(false)
+  await screen.findByRole('checkbox', { name: /conversation.cards/ })
+  const pin = screen.getByRole('textbox', { name: /pin/i })
+  fireEvent.change(pin, { target: { value: older } })
+  await waitFor(() =>
+    expect(requestGateway).toHaveBeenCalledWith(
+      'plugins.manage',
+      expect.objectContaining({ action: 'inspect', ref: older }),
+      expect.any(Number)
+    )
+  )
+  fireEvent.change(pin, { target: { value: newer } })
+  const cards = (await screen.findByRole('checkbox', { name: /conversation.cards/ })) as HTMLInputElement
+  expect(cards.checked).toBe(true)
+  fireEvent.click(cards)
+  await act(async () => resolve({ ok: true, agent: true, desktop: false, sha: older, capabilities }))
+  expect((screen.getByRole('checkbox', { name: /conversation.cards/ }) as HTMLInputElement).checked).toBe(false)
+  fireEvent.click(screen.getByRole('button', { name: /^Install$/ }))
+  await waitFor(() => expect(installs()).toHaveLength(1))
+  expect(installs()[0][1]).toMatchObject({
+    ref: newer,
+    capability_consent: { sha: newer, hash: 'e'.repeat(64), approved: ['llm.session_fork'] }
+  })
+})
+
+it('starts a new dialog with defaults rather than the previous dialogs unticks', async () => {
+  open()
+  fireEvent.click(await screen.findByRole('checkbox', { name: /conversation.cards/ }))
+  act(() => closePluginInstallRequest())
+  act(() => openPluginInstallRequest({ repo: 'example/demo', catalogName: 'demo', sha: SHA, profile: 'research' }))
+  expect(((await screen.findByRole('checkbox', { name: /conversation.cards/ })) as HTMLInputElement).checked).toBe(true)
 })

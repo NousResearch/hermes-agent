@@ -118,6 +118,28 @@ def test_cli_install_explicit_subset_and_noninteractive_pending(source, monkeypa
     assert "not available on this Hermes" in output.getvalue()
 
 
+def test_cli_interactive_enter_keeps_default_no(source, monkeypatch):
+    import io
+    from rich.console import Console
+    repo, _ = source
+    output = io.StringIO()
+    console = Console(file=output, width=160)
+    prompts = []
+
+    def enter(prompt="", **kwargs):
+        prompts.append(prompt)
+        return ""
+
+    monkeypatch.setattr(console, "input", enter)
+    monkeypatch.setattr(plugins_cmd, "_console", lambda: console)
+    monkeypatch.setattr(plugins_cmd, "_is_tty", lambda: True)
+    monkeypatch.setattr("hermes_cli.plugins_activation.report_activation", lambda *a: None)
+    plugins_cmd.cmd_install(repo.as_uri(), enable=True, yes_deps=True)
+    assert any("Grant these capabilities? [y/N]" in prompt for prompt in prompts)
+    assert not granted_capabilities("consent-demo")
+    assert "Declined" in output.getvalue()
+
+
 def test_added_capability_after_review_refuses_before_publication(source):
     repo, observations = source
     inspected, consent = review(repo, ["conversation.cards"])
@@ -331,9 +353,8 @@ def test_cli_unsupported_grant_refuses_before_any_selection(source, monkeypatch)
     assert "consent-demo" not in load_config().get("plugins", {}).get("enabled", [])
 
 
-# An install approval is the explicit set. The dialog shows a reinstall's earlier grants unchecked under
-# "Unchecked powers stay off", so every install door persists exactly the reviewed subset and revokes the
-# rest; only the update re-consent keeps the union (it reviews additions alone).
+# An explicit install approval is the whole set, so every install door persists exactly the reviewed
+# subset and revokes omitted grants. Update re-consent alone keeps the union (it reviews additions).
 def door_install(door, repo, approved, *, force):
     if door == "cli":
         plugins_cmd.cmd_install(repo.as_uri(), force=force, enable=True, yes_deps=True, grant_capabilities=approved)

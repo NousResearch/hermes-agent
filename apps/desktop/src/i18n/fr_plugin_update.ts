@@ -4,7 +4,7 @@ import type { PluginUpdateTranslations } from './types_plugin_update'
 export const frPluginUpdate: PluginUpdateTranslations = {
   capabilitiesTitle: 'Capacités de l’hôte',
   capabilitiesHint:
-    'Choisissez les capacités à autoriser. Les autres restent désactivées. Les plugins exécutent du Python normal, sans bac à sable.',
+    'Les capacités déclarées et prises en charge sont activées par défaut. Désactivez celles que vous ne souhaitez pas avant l’installation. Les plugins exécutent du Python normal, sans bac à sable.',
   capabilityUnavailable: 'non disponible sur ce Hermes',
   pinInspectionFailed: (pin, reason) => `Impossible d’inspecter le commit ${pin} : ${reason}`,
   pinInspectionMismatch: pin => `Le commit ${pin} n’a pas été inspecté. Relancez la vérification avant l’installation.`,

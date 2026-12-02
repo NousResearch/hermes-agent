@@ -45,6 +45,7 @@ from tools.file_tools_read_tracking import (
     _mark_full_write_baseline, _mark_verification_stale, _note_read_coverage, _note_read_served, _patch_failure_lock,
     _patch_failure_tracker, _read_tracker, _read_tracker_lock, _record_not_found,
     _record_patch_failure, _reset_patch_failures, _task_data, _update_read_timestamp, is_programmatic_read)
+from tools.file_tools_slices import available_symbol_names, build_file_map, build_symbol_window, source_symbols
 
 logger = logging.getLogger(__name__)
 
@@ -654,7 +655,85 @@ def _denied_or_directory_listing(resolved, task_id: str) -> str | None:
     return None
 
 
-def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default") -> str:
+_READ_FILE_MODES = {"full", "map", "window"}
+
+
+def _read_file_slice(file_ops, read_path: str, resolved_str: str, path: str, mode: str,
+                     symbol: str | None, task_id: str) -> str:
+    dedup_key = (resolved_str, mode, symbol or "")
+    task_data, cached_version, content_served_in_generation = _dedup_lookup(task_id, dedup_key)
+    version_before = _file_metadata(resolved_str) if _file_ops_uses_host_paths(file_ops) else None
+    if (cached_version is not None and not is_background_review()
+            and version_before == cached_version and content_served_in_generation):
+        return _dedup_stub_or_block(task_data, dedup_key, path)
+
+    raw = file_ops.read_file_raw(read_path)
+    result_dict = raw.to_dict()
+    if raw.error or raw.is_binary:
+        if isinstance(raw.error, str) and raw.error.startswith("File not found:"):
+            _record_not_found("read", resolved_str, task_id, json.dumps(result_dict, ensure_ascii=False))
+        return json.dumps(result_dict, ensure_ascii=False)
+
+    content: str = str(raw.content or "")
+    if mode == "map":
+        rendered, total_lines, map_truncated = build_file_map(path, content)
+        result_dict = {
+            "content": rendered,
+            "total_lines": total_lines,
+            "file_size": raw.file_size,
+            "truncated": map_truncated,
+            "mode": "map",
+        }
+        start_line = 1
+        shown_lines = 0
+    else:
+        try:
+            match, rendered, total_lines, start_line, end_line = build_symbol_window(
+                path, content, symbol or "")
+        except SyntaxError as exc:
+            return tool_error(f"Cannot build a symbol window for '{path}': Python syntax error at line {exc.lineno}.")
+        if match is None:
+            available = available_symbol_names(source_symbols(path, content))
+            suffix = f" Available symbols: {', '.join(available)}." if available else " No symbols were found."
+            return tool_error(f"Symbol '{symbol}' was not found in '{path}'.{suffix}")
+        shown_lines = end_line - start_line + 1
+        result_dict = {
+            "content": rendered,
+            "total_lines": total_lines,
+            "file_size": raw.file_size,
+            "truncated": start_line > 1 or end_line < total_lines,
+            "mode": "window",
+            "symbol": match.qualname,
+            "symbol_start": match.start,
+            "symbol_end": match.end,
+            "start_line": start_line,
+            "end_line": end_line,
+        }
+
+    unredacted = result_dict["content"]
+    result_dict["content"] = redact_sensitive_text(
+        unredacted, file_read=True, secret_file=_is_secret_file_arg(resolved_str))
+    redacted = result_dict["content"] != unredacted
+    result_dict.update(cell_read_fields(result_dict["content"], is_programmatic_read()))
+    count = _record_successful_read(
+        task_data, task_id, path, resolved_str, start_line, shown_lines,
+        dedup_key, partial=True, redacted=redacted, version_before=version_before)
+    if count >= 4:
+        return tool_error(
+            f"BLOCKED: You have read this exact file region {count} times in a row. "
+            "The content has NOT changed. You already have this information. "
+            "STOP re-reading and proceed with your task.",
+            path=path, already_read=count, **{GUARDRAIL_REFUSAL_KEY: True})
+    if count >= 3:
+        result_dict["_warning"] = (
+            f"You have read this exact file region {count} times consecutively. "
+            "The content has not changed since your last read. Use the information you already have. "
+            "If you are stuck in a loop, stop reading and proceed with writing or responding.")
+    return json.dumps(result_dict, ensure_ascii=False)
+
+
+def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default",
+                   mode: str = "full", symbol: str | None = None) -> str:
     """Read a file with pagination and line numbers.
 
     Guard order: NT/device-namespace prefix (raw string, no resolution) →
@@ -663,6 +742,14 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
     → negative-result cache → dedup stub → real read.
     """
     try:
+        if mode not in _READ_FILE_MODES:
+            return tool_error(
+                f"Unknown read_file mode {mode!r}. Expected one of: full, map, window.")
+        if mode == "window" and (not isinstance(symbol, str) or not symbol.strip()):
+            return tool_error("read_file mode='window' requires a non-empty 'symbol'.")
+        if isinstance(symbol, str):
+            symbol = symbol.strip()
+
         raw_offset = offset
         offset, limit = normalize_read_pagination(offset, limit)
         tail, limit = tail_request(raw_offset, limit)
@@ -721,6 +808,9 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
             return cached_not_found
         file_ops = _get_file_ops(task_id)
         read_path = resolved_str if _file_ops_uses_host_paths(file_ops) else path
+        if mode != "full":
+            return _read_file_slice(
+                file_ops, read_path, resolved_str, path, mode, symbol, task_id)
         offset = tail_offset(file_ops, read_path, tail, offset)
 
         # Dedup: identical (path, offset, limit) on an unchanged file returns a
@@ -1266,13 +1356,15 @@ READ_FILE_SCHEMA = {
     # Firecrawl key is set, and the response-time NEEDS-OCR warning
     # (read_extract.py) names the missing pages when it is not, so the
     # schema has nothing to pre-teach.
-    "description": "Read a text file with line numbers and pagination, or list a directory. Use this instead of cat/head/tail/ls in terminal. Output format: 'LINE_NUM|CONTENT'. Reads exceeding ~100K characters are truncated on a line boundary and return a next_offset; continue with offset to read the rest. Documents auto-extract to readable text: .ipynb, Office (.docx/.xlsx/.pptx and legacy .doc/.ppt/.xls), PDF (text layer), OpenDocument, RTF, EPUB, SQLite (.db/.sqlite: schema, row counts, first rows). Cannot read images/binary — use vision_analyze for images.",
+    "description": "Read a text file with line numbers and pagination, return a compact file map, show a symbol window, or list a directory. Use this instead of cat/head/tail/ls in terminal. mode='full' is the default paginated read; mode='map' lists Python def/class signatures or Markdown headings (and previews other files); mode='window' requires symbol and returns the complete symbol body with up to 120 surrounding lines. Output format: 'LINE_NUM|CONTENT'. Reads exceeding ~100K characters are truncated on a line boundary and return a next_offset; continue with offset to read the rest. Documents auto-extract to readable text: .ipynb, Office (.docx/.xlsx/.pptx and legacy .doc/.ppt/.xls), PDF (text layer), OpenDocument, RTF, EPUB, SQLite (.db/.sqlite: schema, row counts, first rows). Cannot read images/binary — use vision_analyze for images.",
     "parameters": {
         "type": "object",
         "properties": {
             "path": {"type": "string", "description": "File to read, or a directory to list with each entry's type and size (absolute, relative, or ~/path)"},
             "offset": {"type": "integer", "description": "Line number to start reading from (1-indexed); negative reads the last N lines", "default": 1},
-            "limit": {"type": "integer", "description": "Maximum number of lines to read. Reads are additionally capped at a ~100K-character budget with a next_offset continuation.", "default": DEFAULT_READ_LIMIT, "maximum": 2000}
+            "limit": {"type": "integer", "description": "Maximum number of lines to read. Reads are additionally capped at a ~100K-character budget with a next_offset continuation.", "default": DEFAULT_READ_LIMIT, "maximum": 2000},
+            "mode": {"type": "string", "enum": ["full", "map", "window"], "description": "full: existing paginated read; map: compact file structure (max 4000 chars); window: complete symbol body with up to 120 surrounding lines.", "default": "full"},
+            "symbol": {"type": "string", "description": "Function, class, qualified Python name, or Markdown heading required by mode='window'."}
         },
         "required": ["path"]
     }
@@ -1408,7 +1500,10 @@ SEARCH_FILES_SCHEMA = {
 
 def _handle_read_file(args, **kw):
     tid = kw.get("task_id") or "default"
-    return read_file_tool(path=args.get("path", ""), offset=args.get("offset", 1), limit=args.get("limit", DEFAULT_READ_LIMIT), task_id=tid)
+    return read_file_tool(
+        path=args.get("path", ""), offset=args.get("offset", 1),
+        limit=args.get("limit", DEFAULT_READ_LIMIT), task_id=tid,
+        mode=args.get("mode", "full"), symbol=args.get("symbol"))
 
 
 def _handle_write_file(args, **kw):

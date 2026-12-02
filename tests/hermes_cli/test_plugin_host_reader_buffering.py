@@ -3,6 +3,7 @@
 import io
 import json
 import subprocess
+import threading
 
 import hermes_yaml as yaml
 import pytest
@@ -42,6 +43,39 @@ class _CountingPipe(io.RawIOBase):
     def close(self):
         self._raw.close()
         super().close()
+
+
+class _BlockedPipe(io.RawIOBase):
+    """A host pipe whose read stays blocked until the test releases it."""
+
+    def __init__(self):
+        self.reading, self.release = threading.Event(), threading.Event()
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        self.reading.set()
+        self.release.wait()
+        return 0
+
+
+def test_close_does_not_wait_for_a_blocked_readline():
+    pipe = _BlockedPipe()
+    reader = plugin_host._PipeLineReader(pipe)
+    read_thread = threading.Thread(target=reader.readline, daemon=True)
+    close_thread = threading.Thread(target=reader.close, daemon=True)
+    try:
+        read_thread.start()
+        assert pipe.reading.wait(5), "readline() never reached the pipe"
+        close_thread.start()
+        close_thread.join(5)
+        # A reader that serialises close() behind readline() leaves a stopped host unkillable.
+        assert not close_thread.is_alive(), "close() waited for the blocked readline()"
+    finally:
+        pipe.release.set()
+        read_thread.join(5)
+        close_thread.join(5)
 
 
 @pytest.mark.platforms("posix")

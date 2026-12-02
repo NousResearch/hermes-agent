@@ -6,9 +6,12 @@ profile's ``.env`` and ``config.yaml`` there; on an antivirus-scanned Windows di
 the loop until the liveness watchdog exited the gateway with 75 (#153063).
 """
 import asyncio
+import gc
 import sys
 import threading
+import weakref
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -83,6 +86,44 @@ async def test_a_task_spawned_inside_the_body_reads_the_files_afresh(profile_hom
 
 async def _async_reenter(home: Path) -> str | None:
     return _reenter(home)
+
+
+@pytest.mark.asyncio
+async def test_a_chain_of_drained_follow_ups_keeps_no_finished_turn_alive(profile_home):
+    """The adapter drain starts each follow-up from inside its predecessor, copying its context.
+    Thirty chained turns must not keep the thirty finished tasks (and their prepared secrets)."""
+    from tests.gateway.test_busy_followup_guard_release import _Adapter, _event
+    from agent.prepared_scopes import _PREPARED
+
+    adapter = _Adapter()
+    adapter.gateway_runner = SimpleNamespace(
+        config=SimpleNamespace(multiplex_profiles=True),
+        _authorization_home_for_source=lambda _s: profile_home,
+        _resolve_profile_home_for_source=lambda _s: profile_home)
+    key = adapter._event_session_key(_event("0"))
+    sizes, tasks, done = [], [], asyncio.Event()
+
+    async def handler(event):
+        sizes.append(len(_PREPARED.get()))
+        tasks.append(weakref.ref(asyncio.current_task()))
+        turn = int(event.text)
+        if turn < 30:
+            adapter._pending_messages[key] = _event(str(turn + 1))
+        else:
+            done.set()
+
+    adapter._message_handler = handler
+    adapter._start_session_processing(_event("0"), key)
+    try:
+        await asyncio.wait_for(done.wait(), 10)
+        gc.collect()
+        retained = sum(ref() is not None for ref in tasks[:-1])
+    finally:
+        await adapter.cancel_background_tasks()
+
+    assert len(tasks) == 31
+    assert retained <= 1, f"{retained} finished follow-up tasks are still alive"
+    assert sizes[-1] == sizes[0], f"prepared records grew along the chain: {sizes}"
 
 
 @pytest.mark.asyncio

@@ -11,8 +11,10 @@ gateway with 75 (#153063).
 So a seam records what it prepared for the body it runs (:func:`remember_prepared`), and a synchronous
 bind of the same home and kind entered ON the event loop inside that body binds the record
 (:func:`prepared_for`) instead of reading the files again. A record is honoured only in the task that
-made it, so tasks the body spawns (drains, watchers) read afresh. Off the loop nothing changes: worker
-threads keep reading the files, which is where that I/O belongs. A Hermes ``.env`` write
+made it, so tasks the body spawns (drains, watchers) read afresh; it holds that task weakly, and a
+task entering its own scope drops the records it inherited, so a chain of follow-ups each spawned
+from its predecessor keeps no finished turn (or its secrets) alive. Off the loop nothing changes:
+worker threads keep reading the files, which is where that I/O belongs. A Hermes ``.env`` write
 (``invalidate_env_file_cache``) retires every record made before it.
 
 *kind* separates the two constructions of a home's scope: ``"profile"`` (a routed profile,
@@ -22,6 +24,7 @@ threads keep reading the files, which is where that I/O belongs. A Hermes ``.env
 from __future__ import annotations
 
 import asyncio
+import weakref
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -32,15 +35,15 @@ from hermes_constants import hermes_home_key
 
 ScopeKind = Literal["profile", "launch"]
 
-# ((kind, home key), .env invalidation generation when preparing began, owning task, (secrets, terminal policy)).
-_PREPARED: ContextVar[tuple[tuple[tuple[str, str], int, object, tuple], ...]] = ContextVar(
+# ((kind, home key), .env invalidation generation when preparing began, weakref to the owning task
+# or None (recorded outside a task: matches nothing), (secrets, terminal policy)).
+_PREPARED: ContextVar[tuple[tuple[tuple[str, str], int, Optional[weakref.ref], tuple], ...]] = ContextVar(
     "prepared_profile_scopes", default=())
-_NO_TASK = object()  # recorded outside any task: matches nothing
 
 
-def _current_task() -> object:
+def _current_task() -> Optional[asyncio.Task]:
     try:
-        return asyncio.current_task() or _NO_TASK
+        return asyncio.current_task()
     except RuntimeError:  # no running event loop on this thread
         return None
 
@@ -55,11 +58,11 @@ def prepared_for(home: Path | str, kind: ScopeKind = "profile") -> Optional[tupl
     if not entries:
         return None
     task = _current_task()
-    if task is None or task is _NO_TASK:
+    if task is None:
         return None
     key, generation = (kind, hermes_home_key(home)), env_file_generation()
-    for entry_key, entry_generation, entry_task, prepared in reversed(entries):
-        if entry_key == key and entry_task is task:
+    for entry_key, entry_generation, owner, prepared in reversed(entries):
+        if entry_key == key and owner is not None and owner() is task:
             return prepared if entry_generation == generation else None
     return None
 
@@ -67,10 +70,15 @@ def prepared_for(home: Path | str, kind: ScopeKind = "profile") -> Optional[tupl
 @contextmanager
 def remember_prepared(home: Path | str, prepared: tuple, generation: int,
                       kind: ScopeKind = "profile") -> Iterator[None]:
-    """Make *prepared* (built from ``.env`` generation *generation*, read before preparing began)
-    what :func:`prepared_for` answers for *home* and *kind* in this task, until the block exits."""
-    entry = ((kind, hermes_home_key(home)), generation, _current_task() or _NO_TASK, prepared)
-    token = _PREPARED.set((*_PREPARED.get(), entry))
+    """Make *prepared* (built from ``.env`` generation *generation*, read before preparing
+    began) what :func:`prepared_for` answers for *home* and *kind* in this task, until the block
+    exits. Records another task made (inherited through the context copy) are dropped here: they
+    never match in this task, and keeping them would chain every predecessor's snapshot."""
+    task = _current_task()
+    owner = weakref.ref(task) if task is not None else None
+    kept = tuple(e for e in _PREPARED.get() if task is not None and e[2] is not None and e[2]() is task)
+    entry = ((kind, hermes_home_key(home)), generation, owner, prepared)
+    token = _PREPARED.set((*kept, entry))
     try:
         yield
     finally:

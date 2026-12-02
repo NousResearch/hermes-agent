@@ -42,6 +42,24 @@ function targetKey(status: UpdaterStatusWire): string {
   return [status.mechanism ?? '', status.channel ?? '', status.latestTag ?? '', status.currentVersion ?? ''].join('|')
 }
 
+function normalizeVersion(version: null | string | undefined): string {
+  return (version ?? '').trim().replace(/^v/i, '')
+}
+
+function matchesTargetVersion(prepared: string | undefined, status: UpdaterStatusWire): boolean {
+  if (!prepared) {
+    return false
+  }
+
+  const target = normalizeVersion(status.latestTag)
+
+  if (!target) {
+    return true
+  }
+
+  return normalizeVersion(prepared) === target
+}
+
 /**
  * Coordinates opt-outtable background pre-download / pre-staging for packaged
  * desktop updaters (Linux AppImage, macOS Squirrel.Mac, Windows MSIX).
@@ -108,7 +126,8 @@ export class PrestageController {
 
     this.lastCheck = { status, strategy }
 
-    const prepared = status.updateAvailable ? (status.preparedVersion ?? strategy.preparedVersion?.()) : undefined
+    const candidate = status.updateAvailable ? (status.preparedVersion ?? strategy.preparedVersion?.()) : undefined
+    const prepared = matchesTargetVersion(candidate, status) ? candidate : undefined
 
     if (prepared) {
       return {
@@ -141,7 +160,7 @@ export class PrestageController {
     return this.inFlight ?? Promise.resolve()
   }
 
-  private maybeStart(status: UpdaterStatusWire, strategy: UpdaterStrategy): boolean {
+  private maybeStart(status: UpdaterStatusWire, strategy: UpdaterStrategy, retryOnStale = true): boolean {
     if (
       !this.isEnabled() ||
       this.applying ||
@@ -165,17 +184,23 @@ export class PrestageController {
     this.deps.log(`[updates] starting background pre-stage (${strategy.mechanism})`)
     this.deps.emitStatusPatch({ prestageStatus: 'staging', prestageSupported: true })
 
+    let staleResult = false
+
     const run = (async (): Promise<void> => {
       try {
         const result = await prepare()
+        const activeStatus = this.lastCheck?.status ?? status
 
-        if (result?.version) {
+        if (result?.version && matchesTargetVersion(result.version, activeStatus)) {
           this.deps.log(`[updates] background pre-stage ready: ${result.version}`)
           this.deps.emitStatusPatch({
             preparedVersion: result.version,
             prestageStatus: 'ready',
             prestageSupported: true
           })
+        } else if (result?.version) {
+          staleResult = true
+          this.deps.log(`[updates] discarding stale pre-stage (${result.version}); feed advanced`)
         } else {
           this.deps.emitStatusPatch({ prestageStatus: 'idle', prestageSupported: true })
         }
@@ -190,6 +215,10 @@ export class PrestageController {
     const tracked = run.finally(() => {
       if (this.inFlight === tracked) {
         this.inFlight = null
+      }
+
+      if (staleResult && retryOnStale && this.lastCheck && this.lastCheck.strategy === strategy) {
+        this.maybeStart(this.lastCheck.status, this.lastCheck.strategy, false)
       }
     })
 

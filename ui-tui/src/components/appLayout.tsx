@@ -454,6 +454,7 @@ const ComposerPane = memo(function ComposerPane({
       paddingX={1}
     >
       <QueuedMessages
+        blocker={composer.queueBlocker}
         cols={composer.cols}
         queued={composer.queuedDisplay}
         queueEditIdx={composer.queueEditIdx}
@@ -597,10 +598,13 @@ const StatusRulePane = memo(function StatusRulePane({
   status
 }: Pick<AppLayoutProps, 'composer' | 'status'> & { at: 'bottom' | 'top'; nativeMode: boolean }) {
   const ui = useStore($uiState)
+  const T = useT()
 
   if (ui.statusBar === 'off' || (nativeMode ? at !== 'top' : ui.statusBar !== at)) {
     return null
   }
+
+  const showQueueBlocked = composer.queueBlocker !== null && !ui.busy && ui.status === 'ready'
 
   return (
     <Box marginTop={at === 'top' ? 1 : 0}>
@@ -623,9 +627,9 @@ const StatusRulePane = memo(function StatusRulePane({
         onSessionCountClick={() => patchOverlayState({ sessions: true })}
         sessionStartedAt={status.sessionStartedAt}
         sessionTitle={status.sessionTitle}
-        status={ui.status}
+        status={showQueueBlocked ? T.canonical.queue.blockedStatus : ui.status}
         statusBarFields={ui.statusBarFields}
-        statusColor={status.statusColor}
+        statusColor={showQueueBlocked ? ui.theme.color.warn : status.statusColor}
         t={ui.theme}
         turnStartedAt={status.turnStartedAt}
         usage={ui.usage}

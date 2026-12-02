@@ -11,6 +11,8 @@
 
 export const isMac = process.platform === 'darwin'
 
+export const queueRetryShortcut = isMac ? 'Cmd+K' : 'Ctrl+K'
+
 /** True when the platform action-modifier is pressed (Cmd on macOS, Ctrl elsewhere). */
 export const isActionMod = (key: { ctrl: boolean; meta: boolean; super?: boolean }): boolean =>
   isMac ? key.meta || key.super === true : key.ctrl

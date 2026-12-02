@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
+import { hasInterpolation } from '@hermes/shared/interpolation'
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
@@ -35,6 +36,20 @@ export interface QueueItem {
 }
 
 export const queueItem = (text: string, display = text): QueueItem => ({ display, text })
+
+export type QueueBlocker = 'retryable' | 'discard-only'
+
+function getQueueBlocker(head: QueueItem | undefined): QueueBlocker | null {
+  if (!head?.failed || head.inFlight) {
+    return null
+  }
+
+  // A frozen payload bypasses shell processing in sendQueued. Without one, a
+  // retry can rerun an identityless shell call whose outcome we haven't seen.
+  const rerunsShell = head.preparedText === undefined && (head.text.startsWith('!') || hasInterpolation(head.text))
+
+  return head.legacyAttempted || rerunsShell ? 'discard-only' : 'retryable'
+}
 
 export function prependQueueItem(queue: QueueItem[], item: QueueItem): void {
   queue.unshift(item)
@@ -211,9 +226,11 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
   )
 
   const serverRows = (ui.info?.pending_submissions ?? []).filter(isServerQueued)
+  const localItems = queueRef.current
+  const queueBlocker = getQueueBlocker(localItems[0])
 
   const queuedDisplay = [
-    ...queueRef.current.map(item => `${item.failed ? t('canonical.queue.unconfirmedPrefix') : ''}${item.display}`),
+    ...localItems.map(item => `${item.failed ? t('canonical.queue.unconfirmedPrefix') : ''}${item.display}`),
     // A queued row reads as main's plain queue line; only an unknown execution keeps its status tag.
     ...serverRows.map(row =>
       row.status === 'queued'
@@ -434,7 +451,7 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
       // Editing a durable row re-admits the edited text as a new input once
       // the authority has retired the original. Until then the edit is a
       // durable local row; a refused retirement leaves it as an unconfirmed
-      // draft (Alt+K) instead of admitting a second copy behind the original.
+      // draft for manual retry instead of admitting a second copy behind the original.
       if (server) {
         if (server.status === 'unknown') {
           patchUiState({ status: t('canonical.queue.unknownExecution') })
@@ -512,6 +529,7 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
     stage,
     enqueue,
     prependQ,
+    queueBlocker,
     queueDraft,
     queueEditIdx,
     queueEditRef,

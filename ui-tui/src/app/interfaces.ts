@@ -14,7 +14,7 @@ import type { MutableRefObject, ReactNode, RefObject, SetStateAction } from 'rea
 
 import type { PasteEvent } from '../components/textInput.js'
 import type { GatewayClient } from '../gatewayClient.js'
-import type { QueueItem } from '../hooks/useQueue.js'
+import type { QueueBlocker, QueueItem } from '../hooks/useQueue.js'
 import type { ParsedVoiceRecordKey } from '../lib/platform.js'
 import type { RpcResult } from '../lib/rpc.js'
 import type { ActiveWidget } from '../sdk/types.js'
@@ -479,6 +479,7 @@ export interface ComposerState {
   inputBuf: string[]
   /** A collapsed paste is expanded inline for editing (Ctrl+P folds it back). */
   pasteExpanded: boolean
+  queueBlocker: QueueBlocker | null
   queueEditIdx: null | number
   queuedDisplay: string[]
   tokens: ComposerToken[]
@@ -680,6 +681,7 @@ export interface AppLayoutComposerProps {
   pagerPageSize: number
   /** null = no paste chip in the composer; else whether one is expanded for editing. */
   pasteHint: null | 'collapse' | 'expand'
+  queueBlocker: QueueBlocker | null
   queueEditIdx: null | number
   queuedDisplay: string[]
   submit: (value: string) => void

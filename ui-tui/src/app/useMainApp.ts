@@ -33,6 +33,7 @@ import { hasPasteChip } from '../domain/pasteExpand.js'
 import { composeTabTitle, fmtProjectCwdBranch, shortCwd } from '../domain/paths.js'
 import { type GatewayClient } from '../gatewayClient.js'
 import { useGitBranch } from '../hooks/useGitBranch.js'
+import type { QueueBlocker, QueueItem } from '../hooks/useQueue.js'
 import { pruneVirtualHeightCache, useVirtualHistory } from '../hooks/useVirtualHistory.js'
 import { t } from '../i18n/runtime.js'
 import { useT } from '../i18n/useT.js'
@@ -56,7 +57,7 @@ import { createServerRequestHandler } from './createServerRequestHandler.js'
 import { createSlashHandler } from './createSlashHandler.js'
 import { planGatewayRecovery } from './gatewayRecovery.js'
 import { getInputSelection } from './inputSelectionStore.js'
-import { type GatewayRpc, type SlashHandler, type StateSetter, type TranscriptRow, type UiState } from './interfaces.js'
+import type { ComposerActions, ComposerRefs, GatewayRpc, SlashHandler, StateSetter, TranscriptRow, UiState } from './interfaces.js'
 import { applyLiveSessionRoster, requestLiveSessions } from './liveSessions.js'
 import { applyControlSnapshot } from './loopStatus.js'
 import { $overlayState, capturePromptResponseGuard, hasSensitivePrompt, patchOverlayState } from './overlayStore.js'
@@ -289,6 +290,29 @@ function copyMeasuredHeights(
       cache.set(row.key, h)
     }
   }
+}
+
+function useQueueDrain(
+  { sid, busy, gatewayConnected }: Pick<UiState, 'sid' | 'busy' | 'gatewayConnected'>,
+  blocker: QueueBlocker | null,
+  { dequeue }: Pick<ComposerActions, 'dequeue'>,
+  { queueEditRef }: Pick<ComposerRefs, 'queueEditRef'>,
+  sendQueued: (item: QueueItem) => void
+) {
+  // Drain when the session settles, including paths without message.complete.
+  // Discarding an unconfirmed head can also unblock a session that's already idle.
+  useEffect(() => {
+    if (!sid || gatewayConnected === false || busy || blocker || queueEditRef.current !== null) {
+      return
+    }
+
+    const next = dequeue()
+
+    if (next) {
+      patchUiState({ busy: true, status: 'running…' })
+      sendQueued(next)
+    }
+  }, [sid, busy, gatewayConnected, blocker, queueEditRef, dequeue, sendQueued])
 }
 
 export function useMainApp(gw: GatewayClient) {
@@ -983,29 +1007,7 @@ export function useMainApp(gw: GatewayClient) {
 
   submitLiteralRef.current = submitLiteral
 
-  // Drain one queued message whenever the session settles (busy → false):
-  // agent turn ends, interrupt, shell.exec finishes, error recovered, or the
-  // session first comes up with pre-queued messages. Without this, shell.exec
-  // and error paths never emit message.complete, so anything enqueued while
-  // `!sleep` / a failed turn was running would stay stuck forever.
-  useEffect(() => {
-    if (
-      !ui.sid ||
-      ui.gatewayConnected === false ||
-      ui.busy ||
-      composerRefs.queueEditRef.current !== null ||
-      composerRefs.queueRef.current.length === 0
-    ) {
-      return
-    }
-
-    const next = composerActions.dequeue()
-
-    if (next) {
-      patchUiState({ busy: true, status: 'running…' })
-      sendQueued(next)
-    }
-  }, [ui.sid, ui.busy, ui.gatewayConnected, composerActions, composerRefs, sendQueued])
+  useQueueDrain(ui, composerState.queueBlocker, composerActions, composerRefs, sendQueued)
 
   const { pagerPageSize } = useInputHandlers({
     actions: {
@@ -1574,6 +1576,7 @@ export function useMainApp(gw: GatewayClient) {
           ? ('expand' as const)
           : null,
       queueEditIdx: composerState.queueEditIdx,
+      queueBlocker: composerState.queueBlocker,
       queuedDisplay: composerState.queuedDisplay,
       submit,
       updateInput,

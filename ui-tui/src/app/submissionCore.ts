@@ -6,6 +6,7 @@ import type { QueueItem } from '../hooks/useQueue.js'
 import { t } from '../i18n/runtime.js'
 import { stageImagePath } from '../lib/imageAttachments.js'
 import { pendingInputOwner, savePendingInput } from '../lib/pendingInputs.js'
+import { queueRetryShortcut } from '../lib/platform.js'
 import { markSessionPersisted } from '../lib/programResume.js'
 import type { Msg } from '../types.js'
 
@@ -238,7 +239,7 @@ function settleAdmissionReply(item: QueueItem, r: PromptSubmitResponse, ctx: Adm
   }
 
   if (!accepted && focused()) {
-    deps.sys(t('canonical.submit.admissionNotConfirmed'))
+    deps.sys(t('canonical.submit.admissionNotConfirmed', queueRetryShortcut))
     patchUiState({ status: t('canonical.submit.statusAdmissionUnconfirmed') })
   }
 }
@@ -499,7 +500,9 @@ export function submitPrompt(
           item.settle?.(false)
 
           if (focused()) {
-            deps.sys(t('canonical.submit.inputRetained', e.message))
+            deps.sys(item.legacyAttempted
+              ? t('canonical.submit.deliveryNotResent')
+              : t('canonical.submit.inputRetained', e.message, queueRetryShortcut))
             patchUiState({ status: t('canonical.submit.statusAdmissionUnconfirmed') })
           }
 

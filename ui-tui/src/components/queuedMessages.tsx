@@ -1,6 +1,8 @@
 import { Box, Text } from '@hermes/ink'
 
+import type { QueueBlocker } from '../hooks/useQueue.js'
 import { useT } from '../i18n/useT.js'
+import { queueRetryShortcut } from '../lib/platform.js'
 import { compactPreview } from '../lib/text.js'
 import type { Theme } from '../theme.js'
 
@@ -15,8 +17,8 @@ export function getQueueWindow(queueLen: number, queueEditIdx: number | null) {
   return { end, showLead: start > 0, showTail: end < queueLen, start }
 }
 
-export function QueuedMessages({ cols, queueEditIdx, queued, t }: QueuedMessagesProps) {
-  const T = useT().chatBits.queued
+export function QueuedMessages({ blocker, cols, queueEditIdx, queued, t }: QueuedMessagesProps) {
+  const { canonical, chatBits: { queued: T } } = useT()
 
   if (!queued.length) {
     return null
@@ -29,6 +31,12 @@ export function QueuedMessages({ cols, queueEditIdx, queued, t }: QueuedMessages
       <Text color={t.color.muted} dimColor>
         {`${T.header(queued.length)}${queueEditIdx !== null ? T.editing(queueEditIdx + 1) : ''}`}
       </Text>
+
+      {blocker && (
+        <Text color={t.color.warn}>
+          {blocker === 'retryable' ? canonical.queue.blockedRetry(queueRetryShortcut) : canonical.queue.blockedDiscard}
+        </Text>
+      )}
 
       {q.showLead && (
         <Text color={t.color.muted} dimColor>
@@ -59,6 +67,7 @@ export function QueuedMessages({ cols, queueEditIdx, queued, t }: QueuedMessages
 }
 
 interface QueuedMessagesProps {
+  blocker: QueueBlocker | null
   cols: number
   queueEditIdx: number | null
   queued: string[]

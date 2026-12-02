@@ -249,6 +249,10 @@ def _reprompt_leaked_tool_call(agent: Any, assistant_message: Any, finish_reason
         or not getattr(agent, "valid_tool_names", None)
     ):
         return False
+    visible = agent._strip_think_blocks(assistant_message.content or "").strip()
+    if visible and (classify_summary_content(visible, paraphrased=True) == "standalone"
+                    or visible.startswith(_MERGED_PRIOR_CONTEXT_HEADER)):
+        return False  # a compaction-handoff echo: main's handoff-echo retry handles it
     found = _find_leaked_tool_call(agent, assistant_message)
     if found is None:
         return False
@@ -281,49 +285,6 @@ def _reprompt_leaked_tool_call(agent: Any, assistant_message: Any, finish_reason
     _append_nudge_pair(agent, messages, agent._build_assistant_message(assistant_message, finish_reason),
                        leaked_tool_call_nudge(leak, where))
     return True
-
-
-def _promote_reasoning_only_stop(agent: Any, assistant_message: Any, finish_reason: Any, messages: Any,
-                                 api_call_count: Any) -> Optional[str]:
-    """The reasoning to return as the answer on a reasoning-only clean stop, else None.
-
-    Trusted routes only (elsewhere reasoning is private and takes the ladder): some parsers (vLLM
-    nemotron_v3 past ~500K prompt tokens) file the whole answer as reasoning when the closing
-    delimiter is missing; ``stop`` means generation is complete, so promote it BEFORE the ladder.
-    ``length`` (cut off mid-thought) stays on the continuation path. The promoted text is RETURNED
-    as the answer but never written into the assistant row's ``content``: chain-of-thought stored
-    as ordinary content is indistinguishable from a real reply on every history surface (#111761).
-    The row keeps ``content`` empty with the text in its reasoning fields and carries the promoted
-    text as the ``api_content`` sidecar, so the next turn still replays it byte-identically.
-    Anthropic thinking (signed ``thinking`` block, or a plugin's ``*.native_assistant`` carrier of
-    native Claude turns) is a summary written by a separate model, never the answer: it takes the
-    empty-response continuation instead."""
-    _content = assistant_message.content
-    if not (
-        finish_reason == "stop"
-        and not assistant_message.tool_calls
-        and (_content is None or (isinstance(_content, str) and not _content.strip()))
-        and not any(
-            isinstance(d, dict) and (
-                (d.get("type") in ("thinking", "redacted_thinking") and (d.get("signature") or d.get("data")))
-                or str(d.get("type") or "").endswith(".native_assistant")
-            )
-            for d in getattr(assistant_message, "reasoning_details", None) or ()
-        )
-        and answer_in_reasoning_capability(agent)
-    ):
-        return None
-    promoted = agent._extract_reasoning(assistant_message) or None
-    if promoted:
-        # WARNING, not INFO: a model that keeps ending turns this way is stalled
-        # (planning monologue, zero tool calls) while the turn reports "complete".
-        logger.warning(
-            "Reasoning-only clean stop (%d chars) — returning the reasoning as the final "
-            "response (model=%s provider=%s api_calls=%d tool_turns=%d)",
-            len(promoted), agent.model, agent.provider, api_call_count,
-            sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "assistant" and m.get("tool_calls")),
-        )
-    return promoted
 
 
 def finish_text_response(
@@ -363,7 +324,7 @@ def finish_text_response(
         final_response = None
         return _verdict("continue")
 
-    _promoted = _promote_reasoning_only_stop(agent, assistant_message, finish_reason, messages, api_call_count)
+    _promoted = _promoted_reasoning_answer(agent, assistant_message, finish_reason, messages, api_call_count)
     final_response = _promoted or assistant_message.content or ""
     # Unmute: _mute_post_response from a housekeeping tool turn must not silence
     # empty-response warnings on the final response path.

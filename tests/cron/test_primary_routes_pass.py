@@ -143,6 +143,53 @@ def test_racing_first_reads_keep_the_first_published_table(root, monkeypatch):
         assert shared.routes is early
 
 
+def test_transient_directory_failure_is_retried(root, monkeypatch):
+    from hermes_cli import profiles
+
+    original = profiles.get_profile_dir
+    available = False
+
+    def resolve(name):
+        if name == "sat-a" and not available:
+            raise OSError("temporary resolution failure")
+        return original(name)
+
+    monkeypatch.setattr(profiles, "get_profile_dir", resolve)
+    sat = root / "profiles" / "sat-a"
+    with preflight.primary_routes_pass():
+        assert _routes_for(sat) == []
+        available = True
+        assert _routes_for(sat) == ["sat-a-0", "sat-a-1"]
+
+
+@pytest.mark.parametrize("slow_fails", [False, True])
+def test_racing_directory_resolutions_keep_published_result(root, monkeypatch, slow_fails):
+    import contextvars
+    from concurrent.futures import ThreadPoolExecutor
+
+    sat = root / "profiles" / "sat-a"
+    started, release = threading.Event(), threading.Event()
+    original = preflight._resolved_profile_dir
+
+    def resolve(name):
+        if name == "sat-a" and not started.is_set():
+            started.set()
+            assert release.wait(10)
+            return None if slow_fails else root / "other"
+        return original(name)
+
+    monkeypatch.setattr(preflight, "_resolved_profile_dir", resolve)
+    with preflight.primary_routes_pass(), ThreadPoolExecutor(max_workers=1) as pool:
+        worker = pool.submit(contextvars.copy_context().run, _routes_for, sat)
+        try:
+            assert started.wait(10)
+            assert _routes_for(sat) == ["sat-a-0", "sat-a-1"]
+        finally:
+            release.set()
+        assert worker.result(timeout=10) == ["sat-a-0", "sat-a-1"]
+        assert _routes_for(sat) == ["sat-a-0", "sat-a-1"]
+
+
 def test_primary_home_inside_a_pass_consults_nothing(root, monkeypatch):
     reads, _ = _counting(monkeypatch)
     with preflight.primary_routes_pass():

@@ -155,7 +155,17 @@ class _RoutePass:
         self.open = True
         self.routes: list | None = None
         self.dirs: dict = {}
-        self.lock = threading.Lock()  # publishes the first read; the read itself runs unlocked
+        self.lock = threading.Lock()
+
+    def profile_dir(self, name: str):
+        cached = self.dirs.get(name)
+        if cached is not None:
+            return cached
+        resolved = _resolved_profile_dir(name)
+        with self.lock:
+            if resolved is None:
+                return self.dirs.get(name)
+            return self.dirs.setdefault(name, resolved)
 
 
 # The multiplex cron ticker asks for the primary's routes once per served profile per cycle. The
@@ -169,7 +179,7 @@ _ROUTE_PASS: contextvars.ContextVar[_RoutePass | None] = contextvars.ContextVar(
 def primary_routes_pass():
     """Inside the block, every profile's route lookup shares the first read of the primary's
     ``profile_routes`` published in it (a lookup racing that first read adopts it; a failed read
-    is retried) and one resolution of each route's profile directory; outside it, each
+    is retried) and the first successfully published directory for each profile name; outside it, each
     lookup reads fresh. The multiplex ticker takes one snapshot per cycle, not per profile.
     Recovery and legacy delivery can block between profiles: later profiles and workers that
     look up routes before the pass closes can therefore see a route revoked during that wait.
@@ -222,23 +232,14 @@ def _primary_route_tables_for_current_home():
 
         shared = _ROUTE_PASS.get()
         if shared is None or not shared.open:
-            routes, dirs = _primary_routes(primary_home), {}
-        else:
-            if shared.routes is None:
-                read = _primary_routes(primary_home)
-                with shared.lock:  # a job's worker can race the ticker here: the first table wins
-                    if shared.routes is None:
-                        shared.routes = read
-            routes, dirs = shared.routes, shared.dirs
-
-        def serves_here(name: str) -> bool:
-            # ``profile_matches_home`` with each route's side resolved once per pass, not once per
-            # served profile (two ``resolve()`` per route per profile was the pass's largest cost).
-            if name not in dirs:
-                dirs[name] = _resolved_profile_dir(name)
-            return dirs[name] == current_home
-
-        return ([route for route in routes if route.enabled and serves_here(route.profile)],
+            shared = _RoutePass()  # private to this lookup
+        if shared.routes is None:
+            read = _primary_routes(primary_home)
+            with shared.lock:
+                if shared.routes is None:
+                    shared.routes = read
+        routes = shared.routes
+        return ([route for route in routes if route.enabled and shared.profile_dir(route.profile) == current_home],
                 [route for route in routes if route.enabled and route.bot_profile is None])
     except Exception:
         logger.debug("primary-gateway profile-route lookup unavailable", exc_info=True)

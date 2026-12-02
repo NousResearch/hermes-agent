@@ -950,8 +950,8 @@ class ClientLifecycleMixin:
         try:
             from agent.anthropic_credentials import refresh_anthropic_token_for_failed_key, resolve_anthropic_token
             new_token = resolve_anthropic_token(model=self.model)
-        except Exception as exc:
-            logger.debug("Anthropic credential refresh failed: %s", exc)
+        except Exception:
+            logger.debug("Anthropic credential refresh failed", exc_info=True)
             return False
         new_token = new_token.strip() if isinstance(new_token, str) else ""
         if after_401 and new_token == current_key.strip():

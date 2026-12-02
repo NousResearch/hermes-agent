@@ -20,7 +20,7 @@ import {
 } from './bot-state'
 import { isStaleBotChatTile, notifyBotOpenFailure, openBotCanonicalChat, prepareBotSource } from './canonical-chat'
 import type { BotChatOpenIntent } from './canonical-chat'
-import { $botMeta, botActivitySession, botRosterKey, botSelectionKey, newBotChat } from './data'
+import { $botMeta, botActivitySession, botRosterKey, botSelectionKey } from './data'
 import { $groupChats, $groupChatWorkspace } from './group-chat'
 import { openGroupChat } from './group-chat-view'
 import { liveGroupChatNames } from './group-membership'
@@ -229,9 +229,15 @@ export interface OpenRosterBotOptions {
    *  (⌘/⌃-click, "Open in new tab") instead of loading it into main. An
    *  already-open Bot Chat is fronted either way. */
   intent?: BotChatOpenIntent
+  /** The name the clicked row shows (the redesign's agent rows read the profile name). A failure
+   *  toast names the agent with it and says why in its body, so it never names another agent. */
+  label?: string
 }
 
-export async function openRosterBot(bot: RosterRow, { intent = 'in-place' }: OpenRosterBotOptions = {}): Promise<boolean> {
+export async function openRosterBot(
+  bot: RosterRow,
+  { intent = 'in-place', label }: OpenRosterBotOptions = {}
+): Promise<boolean> {
   const generation = bumpBotOpenGeneration()
   const key = botRosterKey(bot)
   const meta = botRosterMeta(bot, $botMeta.get())
@@ -317,7 +323,7 @@ export async function openRosterBot(bot: RosterRow, { intent = 'in-place' }: Ope
     if (generation === getBotOpenGeneration()) {
       $openBotChat.set(null)
       restorePreviousGroup()
-      notifyBotOpenFailure(error, bot, 'reach')
+      notifyBotOpenFailure(error, bot, 'reach', label ? { botName: label, explain: true } : undefined)
     }
 
     settlePendingBotOpen(generation)
@@ -360,36 +366,22 @@ export async function openRosterBot(bot: RosterRow, { intent = 'in-place' }: Ope
 
       return true
     }
+
+    // A current click always lands on Bot Chat: openBotCanonicalChat finds it
+    // or creates it as the canonical row. Never fall through to a generic new
+    // chat — that opened an unrelated draft beside the real one (#130980).
+    throw new Error(`Could not confirm ${bot.name}'s Bot Chat registry — not opening another chat`)
   } catch (error) {
     if (generation === getBotOpenGeneration()) {
       $openBotChat.set(null)
       restorePreviousGroup()
-      notifyBotOpenFailure(error, bot, 'open', displayName(bot, meta))
+      notifyBotOpenFailure(error, bot, 'open', { botName: label || displayName(bot, meta), explain: Boolean(label) })
     }
 
     settlePendingBotOpen(generation)
 
     return false
   }
-
-  // An older Desktop without the profile-scoped draft API has no safe fallback:
-  // do not navigate the current workspace or create a draft on the wrong owner.
-  if (typeof host.newChat !== 'function') {
-    $openBotChat.set(null)
-    restorePreviousGroup()
-    settlePendingBotOpen(generation)
-
-    return false
-  }
-
-  $openBotChat.set({
-    key,
-    openedRegistryId: ''
-  })
-  newBotChat(bot)
-  settlePendingBotOpen(generation)
-
-  return true
 }
 
 /** Bot-open handoff: capture the selected group and retire its registered

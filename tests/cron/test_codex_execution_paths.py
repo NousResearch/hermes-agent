@@ -55,7 +55,7 @@ def _run_owned_job(job, tmp_path):
 
 def _patch_agent_bootstrap(monkeypatch):
     monkeypatch.setattr(
-        "model_tools.get_tool_definitions",
+        "tools.schemas.get_tool_definitions",
         lambda **kwargs: [
             {
                 "type": "function",
@@ -67,7 +67,7 @@ def _patch_agent_bootstrap(monkeypatch):
             }
         ],
     )
-    monkeypatch.setattr("model_tools.check_toolset_requirements", dict)
+    monkeypatch.setattr("tools.schemas.check_toolset_requirements", dict)
 
 def _codex_message_response(text: str):
     return SimpleNamespace(

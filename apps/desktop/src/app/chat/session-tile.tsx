@@ -59,6 +59,7 @@ import {
   sessionMatchesStoredId,
   sessionPinId
 } from '@/store/session'
+import { sessionNeedsInput } from '@/store/session-card-wait'
 import { isSessionRemovalPending } from '@/store/session-removal'
 import { requestForSessionProfile } from '@/store/session-request-router'
 import {
@@ -72,6 +73,7 @@ import {
   type SessionTile,
   sessionTileDelegate
 } from '@/store/session-states'
+import { usePortalShell } from '@/store/shell-variant'
 import type { SessionInfo } from '@/types/hermes'
 
 import type { SessionDragPayload } from './composer/inline-refs'
@@ -220,6 +222,7 @@ function buildTileView(storedSessionId: string): SessionView {
     $runtimeId,
     // Constant for the tile's lifetime — a plain atom, not a computed.
     $storedId: atom(storedSessionId),
+    $transcriptStoredId: atom(storedSessionId),
     $turnStartedAt: computed($state, state => state?.turnStartedAt ?? null)
   }
 }
@@ -457,6 +460,8 @@ function TileChat({
 }
 
 export function SessionTilePane({ storedSessionId }: { storedSessionId: string }) {
+  const { t } = useI18n()
+  const portal = usePortalShell()
   const tiles = useStore($sessionTiles)
   const tile = tiles.find(t => t.storedSessionId === storedSessionId)
   const ownerRoute = tile?.ownerRoute
@@ -593,10 +598,13 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
     return (
       <div className="grid h-full place-items-center p-4">
         <div className="max-w-[24rem] space-y-2 text-center font-mono text-[11px]">
-          <div className="text-(--ui-danger,#f87171)">Couldn't open this session</div>
+          {/* Classic keeps its fixed English; the redesign speaks the app's language. */}
+          <div className="text-(--ui-danger,#f87171)">
+            {portal ? t.desktop.sessionOpenFailed : "Couldn't open this session"}
+          </div>
           <div className="break-words text-(--ui-text-quaternary)">{tile.error}</div>
           <Button onClick={() => patchSessionTile(storedSessionId, { error: undefined })} size="sm" variant="outline">
-            Retry
+            {portal ? t.common.retry : 'Retry'}
           </Button>
         </div>
       </div>
@@ -789,12 +797,12 @@ function tileDragPayload(storedSessionId: string): SessionDragPayload {
 const $confirmCloseTile = atom<null | string>(null)
 
 /** The tile closer, gated: a quiet session closes immediately; a busy or
- *  input-blocked one asks first. One state read — the tile's runtime slice. */
+ *  input-blocked one asks first, and so does one with a folder or site card open. */
 export function requestCloseSessionTile(storedSessionId: string): void {
   const runtimeId = $sessionTiles.get().find(t => t.storedSessionId === storedSessionId)?.runtimeId
   const state = runtimeId ? $sessionStates.get()[runtimeId] : undefined
 
-  if (state?.busy || state?.awaitingResponse || state?.needsInput) {
+  if (state?.busy || state?.awaitingResponse || (runtimeId && sessionNeedsInput(state, runtimeId))) {
     $confirmCloseTile.set(storedSessionId)
   } else {
     closeSessionTile(storedSessionId)

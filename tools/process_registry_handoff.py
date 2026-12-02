@@ -12,8 +12,8 @@ def handoff_process(session_id: str, args: dict, task_id: Optional[str]) -> dict
     (child-owned process notices are suppressed and child teardown kills what it owns). Validated against the live spawn
     tree: the caller must be a registered child and must own the process; anything else is an error, never a silent
     no-op, so a PID mentioned in prose can't masquerade as a transfer."""
-    from tools.process_registry import process_registry
-    from tools.delegate_tool_registry import _active_subagents, _active_subagents_lock
+    from terminal_backends.process_registry import process_registry
+    from agent.subagents.registry import _active_subagents, _active_subagents_lock
     from tools.terminal_tool import _resolve_container_task_id
     with _active_subagents_lock:
         record = _active_subagents.get(str(task_id or ""))

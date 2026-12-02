@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import platform
 import time
 from pathlib import Path
 from typing import Any
@@ -59,6 +60,14 @@ def _project_root() -> Path:
     from hermes_cli.config import get_project_root
 
     return get_project_root()
+
+
+def client_os_name() -> str:
+    """``platform.system()``, except Android: Termux's Python reports ``Linux``, so the fleet could
+    not tell phones from Linux servers. CPython's own Android build reports ``Android`` already."""
+    from hermes_platform.host.runtime import is_termux
+
+    return "Android" if is_termux() else platform.system()
 
 
 def detect_client_install_method() -> str:
@@ -187,6 +196,17 @@ def local_model_provider_used(config: dict[str, Any]) -> str:
     if isinstance(auxiliary, dict):
         slots += [s for s in auxiliary.values() if isinstance(s, dict) and _aux_slot_routes_itself(s)]
     return "yes" if any(_slot_is_local(slot) for slot in slots) else "no"
+
+
+def install_hosting() -> str:
+    """``nous_cloud`` when the hosting platform says so (``HERMES_HOSTING``), else ``self_hosted``.
+    The variable's raw value is never recorded."""
+    import os
+
+    # Set by the hosting platform as container env (like HERMES_ENVIRONMENT_HINT): a fact about the
+    # machine, not a user setting, and config.yaml travels with a profile when it moves hosts.
+    value = _norm(os.environ.get("HERMES_HOSTING"))  # health: allow HX002 -- host-set machine fact, see above
+    return value if value in contract.HOSTINGS else "self_hosted"
 
 
 def install_v4_snapshot_fields(config: dict[str, Any]) -> dict[str, str]:

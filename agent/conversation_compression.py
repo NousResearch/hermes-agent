@@ -28,11 +28,15 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
-from agent.context_compressor_summary import _accepts_keyword_argument
+from agent.context_compressor_summary import accepts_keyword_argument
 from agent.context_engine import CompactionProgressText, automatic_compaction_status_message, sanitize_memory_context
 from agent.conversation_compression_codex import _compress_context_via_codex_app_server
 from agent.conversation_compression_deadline import resolve_context_compression_timeouts
-from agent.conversation_compression_scaffolding import _SYNTHETIC_USER_FLAGS, _message_text, is_user_role_scaffolding
+from agent.conversation_compression_scaffolding import (
+    _SYNTHETIC_USER_FLAGS, _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row,
+    _todo_snapshot_is_only_content, close_todo_snapshot, is_user_role_scaffolding,
+    strip_stale_todo_snapshot_from_merge_prefix,
+)
 from agent.conversation_compression_telemetry import (
     _emit_aborted_attempt_telemetry, _emit_blocked_attempt_telemetry, _emit_bypassed_attempt_telemetry,
     _emit_compression_attempt_telemetry, _record_committed_attempt_effect, _snapshot_compression_effect_input,
@@ -44,7 +48,7 @@ from agent.session_activity import ActivityProvenance, normalize_activity_proven
 from agent.usage_anchor import set_usage_anchor
 from process_identity import holder_namespace_token
 from session_rules.session_ids import new_session_id as mint_session_id
-from agent.conversation_compression_watermark import held_archive_watermark
+from agent.conversation_compression_watermark import held_archive_watermark, held_history_predates_commit
 from agent.conversation_compression_store import (
     _active_watermark, _capture_authoritative_cooldown_under_lease, _parent_deliberately_ended, _read_conversation,
     _reopen_orphaned_parent, _rollback_durable_cooldown, _session_was_rotated_by_compression,
@@ -169,7 +173,7 @@ def compaction_status_kind(kind: str, text: object) -> str:
 def _refresh_agent_tool_definitions(agent) -> bool:
     """Rebuild agent.tools at the compaction commit boundary (the only moment config reaches a forever-session's
     frozen tool schemas; the prompt cache is already invalid). Returns True when tools were added."""
-    from tools.mcp_tool_agent import refresh_agent_mcp_tools
+    from agent.tool_snapshot import refresh_agent_mcp_tools
     added = refresh_agent_mcp_tools(agent, content_aware=True)
     if added:
         logger.info("Compaction tool refresh added tools: %s", sorted(added))
@@ -188,7 +192,7 @@ _COMPRESSOR_ATTEMPT_STATE_FIELDS = (
     "_last_aux_model_failure_error", "_last_aux_model_failure_model", "_last_aux_resolved_model",
     "_summary_model_fallen_back", "summary_model",
     "_last_compression_telemetry", "_active_compression_telemetry", "_compression_telemetry_seed",
-    "_proactive_prune_rearm_tokens",
+    "_proactive_prune_rearm_tokens", "_proactive_prune_cold_credit",
 )
 
 _COMPRESSOR_COOLDOWN_STATE_FIELDS = ("_summary_failure_cooldown_until", "_last_summary_error", "_cooldown_persist_failed")
@@ -708,7 +712,7 @@ def _get_compress_timeout_executor():
     executor = _compress_timeout_executor
     if executor is not None:
         return executor
-    from tools.daemon_pool import DaemonThreadPoolExecutor
+    from agent.daemon_pool import DaemonThreadPoolExecutor
     with _compress_timeout_executor_lock:
         if _compress_timeout_executor is None:
             # Small pool sized for live compress + cancelled workers winding down, not asyncio's min(32, cpu+4).
@@ -1164,7 +1168,7 @@ def run_compress_context_with_progress_timeout(
     )
     # Sync mirror of gateway hygiene's run_in_executor + wait_for loop: offload,
     # poll idle budget + ceiling, fence-cancel on timeout so no late commit lands.
-    from tools.thread_context import propagate_context_to_thread
+    from tools.context import propagate_context_to_thread
     executor = _get_compress_timeout_executor()
     # Refuse rather than queue when the pool is full: a queued job would wait out
     # its budget unstarted and run stale later. Skip compression this cycle.
@@ -1340,11 +1344,11 @@ def _restore_messages_snapshot(messages: list, snapshot: Optional[list]) -> None
 
 
 def _restore_prune_rearm_tokens(compressor: Any, snapshot: dict) -> None:
-    """Restore ONLY the prune runway from the attempt snapshot.
+    """Restore ONLY the prune runway (and its cold credit) from the attempt snapshot.
     compress() zeroes it in memory while the durable copy only clears on a successful commit; a kept
     transcript keeps its cached prefix, and 0 would let the next prune break that cache."""
-    if "_proactive_prune_rearm_tokens" in snapshot:
-        compressor._proactive_prune_rearm_tokens = snapshot["_proactive_prune_rearm_tokens"]
+    for key in (k for k in ("_proactive_prune_rearm_tokens", "_proactive_prune_cold_credit") if k in snapshot):
+        setattr(compressor, key, snapshot[key])
 
 
 def compression_skipped_due_to_lock(agent: Any) -> bool:
@@ -1420,14 +1424,14 @@ def _automatic_compression_gate_blocks(
     blocked = getattr(type(compressor), "_automatic_compression_blocked", None)
     if not callable(blocked):
         return None
-    ignore = bypass_cooldown and _accepts_keyword_argument(blocked, "ignore_cooldown")
+    ignore = bypass_cooldown and accepts_keyword_argument(blocked, "ignore_cooldown")
     if not (blocked(compressor, ignore_cooldown=True) if ignore else blocked(compressor)):
         return None
     reason, reason_fn = None, getattr(compressor, "_compression_block_reason", None)
     if callable(reason_fn):  # engines predating it name no reason
         with _swallow('compression block-reason read failed', exc_info=True):
             reason = (
-                reason_fn(ignore_cooldown=True) if ignore and _accepts_keyword_argument(reason_fn, "ignore_cooldown")
+                reason_fn(ignore_cooldown=True) if ignore and accepts_keyword_argument(reason_fn, "ignore_cooldown")
                 else reason_fn()
             )
     reason = reason if isinstance(reason, str) and reason else "unknown"
@@ -1482,7 +1486,7 @@ def _rebind_session_context(session_id: str) -> None:
 
 def context_engine_persistence(hook, persistence):
     """``{"persistence": persistence}`` for a context engine hook that accepts that keyword, else ``{}``."""
-    return {"persistence": persistence} if _accepts_keyword_argument(hook, "persistence") else {}
+    return {"persistence": persistence} if accepts_keyword_argument(hook, "persistence") else {}
 
 
 def context_engine_session_db(agent, session_db):
@@ -2165,41 +2169,6 @@ def _compressed_has_busy_steer(messages: list) -> bool:
     return any(
         isinstance(msg, dict) and msg.get("role") == "tool" and _message_contains_busy_steer(msg) for msg in messages
     )
-
-
-def _strip_stale_todo_snapshot(content: Any) -> Any:
-    """Remove a previously merged todo-snapshot block from message content.
-    Snapshots are appended to the trailing user turn, so a surviving header is stale; stripping before
-    re-injection prevents accumulation across boundaries."""
-    from tools.todo_tool import TODO_INJECTION_HEADER
-    if isinstance(content, str):
-        idx = content.find(TODO_INJECTION_HEADER)
-        if idx == -1:
-            return content
-        return content[:idx].rstrip()
-    if isinstance(content, list):
-        cleaned = []
-        for part in content:
-            text = str(part.get("text") or "") if isinstance(part, dict) and part.get("type") == "text" else ""
-            idx = text.find(TODO_INJECTION_HEADER) if text else -1
-            if idx == -1:
-                cleaned.append(part)
-            elif stripped := text[:idx].rstrip():
-                cleaned.append({**part, "text": stripped})
-        return cleaned
-    return content
-
-
-def _todo_snapshot_is_only_content(content: Any, stripped: Any) -> bool:
-    """Return whether stripping the snapshot leaves no structured content.
-    Text snapshots trail a string; structured ones occupy their own text part, so only an empty remainder
-    proves the row was scaffolding alone. Text extraction is deliberately not used: image, audio and other
-    non-text parts must survive."""
-    if isinstance(content, str) and isinstance(stripped, str):
-        return not stripped.strip()
-    if isinstance(content, list) and isinstance(stripped, list):
-        return not stripped
-    return False
 
 
 def _replace_message_content(message: dict, content: Any) -> None:
@@ -2964,7 +2933,7 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
             if not isinstance(_todo_message, dict) or _todo_message.get("role") != "user":
                 continue
             _todo_content = _todo_message.get("content")
-            _todo_stripped = _strip_stale_todo_snapshot(_todo_content)
+            _todo_stripped = _strip_stale_todo_snapshot_from_row(_todo_message)
             if _todo_stripped == _todo_content:
                 continue
             if _todo_message.get("_todo_snapshot_synthetic") and _todo_snapshot_is_only_content(
@@ -2976,6 +2945,7 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
                     # assistant rows, so use the normal replay repair to keep metadata consistent.
                     agent._repair_message_sequence(compressed)
             else:
+                strip_stale_todo_snapshot_from_merge_prefix(_todo_message)
                 _replace_message_content(_todo_message, _todo_stripped)
                 # No longer todo-only scaffolding; other synthetic flags stay authoritative and
                 # _is_real_user_message() recomputes provenance from content + flags.
@@ -2991,6 +2961,8 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
         _reload_notice = _pruned_skill_reload_notice(compressed)
         if _reload_notice:
             todo_snapshot = f"{todo_snapshot}\n\n{_reload_notice}"
+        # Closes the block, so the next strip keeps a user turn merged after it (#137652).
+        todo_snapshot = close_todo_snapshot(todo_snapshot)
         # Fold the snapshot into a trailing REAL user msg (no synthetic user/user pair);
         # strip old snapshots first. Scaffolding tails must not absorb it (provenance).
         # Any snapshot merged at an earlier boundary is stripped first so repeated compactions refresh
@@ -3226,7 +3198,7 @@ def _publish_rotated_compaction(
                  else agent._session_db.get_session_title(agent.session_id))
     new_session_id = mint_session_id()
     from agent.context_compressor import _DB_PERSISTED_MARKER
-    from tools.approval_yolo import with_session_yolo
+    from approval.yolo import with_session_yolo
     child = dict(
         source=_compression_child_source(agent, old_session_id), model=agent.model,
         model_config=with_session_yolo(agent._session_init_model_config, old_session_id),
@@ -3566,7 +3538,7 @@ def _commit_compaction(
             # still needs (#118580), so hold it across the call.
             with _hold_attempt_telemetry(agent.context_compressor):
                 agent.commit_memory_session(original_messages)
-            from agent.context_compressor import PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY, stamp_db_persisted_markers
+            from agent.context_compressor import PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR, stamp_db_persisted_markers
             from hermes_cli.partial_compress import rejoin_compressed_head_and_tail
             if in_place:
                 # In-place compaction: same session_id; soft-archive old turns (active=0, still
@@ -3614,7 +3586,7 @@ def _commit_compaction(
                     verbatim_tail, persistence=store)
                 commit_compaction(
                     agent._session_db, store,
-                    agent.session_id, persisted, model_config_patch={PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY: None},
+                    agent.session_id, persisted, model_config_patch=dict(PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR),
                     watermark=_held_watermark(agent, lease.watermark, messages, verbatim_tail),
                     lock_holder=lease.holder, tail_count=tail_count, carried_messages=carried_messages,
                     covered_ids=covered_ids, unresolved_held=unresolved_held,
@@ -3918,13 +3890,13 @@ def _route_codex_compaction(
 
 
 def _refresh_main_credential(agent: Any) -> None:
-    """Re-resolve a rotating Anthropic OAuth token so the summary call never carries a revoked one."""
-    if getattr(agent, "api_mode", None) != "anthropic_messages":
-        return
+    """Re-resolve a rotating Anthropic OAuth token, then hand the compressor the agent's live key (#138469)."""
     refresh = getattr(agent, "_try_refresh_anthropic_client_credentials", None)
-    if callable(refresh):
+    if getattr(agent, "api_mode", None) == "anthropic_messages" and callable(refresh):
         with _swallow("pre-compression credential refresh failed: %s"):
             refresh()
+    if callable(adopt := getattr(getattr(agent, "context_compressor", None), "adopt_main_credential", None)):
+        adopt(agent)
 
 
 def _announce_compression_start(
@@ -4048,15 +4020,15 @@ def compress_context(
     except BaseException:
         lease.release()
         raise
-    if not current:
+    # A rotated parent adopts its live child; a contender queued behind a committed compaction holds pre-commit history (#134239).
+    _adopted = current and _adopt_if_parent_rotated(agent, lease, messages, system_message, attempt=attempt, approx_tokens=approx_tokens)
+    if _adopted:
+        return _adopted
+    if not current or (in_place and held_history_predates_commit(
+            lease.sid, messages, verbatim_tail, persistence=lease.store)):
         _emit_aborted_attempt_telemetry(agent, attempt.started_at, "snapshot_stale", attempt.seed)
         lease.release()
         return messages, _existing_system_prompt(agent, system_message)
-    _adopted = _adopt_if_parent_rotated(
-        agent, lease, messages, system_message, attempt=attempt, approx_tokens=approx_tokens,
-    )
-    if _adopted is not None:
-        return _adopted
 
     # Snapshot durable cooldown only once we own the lease. Runs for force=True
     # too but skips the automatic breaker gate: manual compression retries now.

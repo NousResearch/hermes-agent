@@ -87,4 +87,47 @@ describe('session tab keyboard focus ownership', () => {
     expect(document.activeElement).toBe(first.tab)
     expect(getActiveComposer()).toBe('main')
   })
+
+  it('ignores immediate tiny pointermove bounce-back caused by a layout shift, while allowing clicks and deliberate moves', () => {
+    const mountSurface = (id: string, target: string) => {
+      const zone = document.createElement('div')
+      zone.dataset.treeGroup = id
+      const transcript = document.createElement('div')
+      transcript.dataset.chatSurface = ''
+      transcript.dataset.composerSurfaceId = id
+      const host = document.createElement('div')
+      host.dataset.composerOwner = id
+      const editor = document.createElement('div')
+      editor.dataset.slot = 'composer-rich-input'
+      editor.tabIndex = -1
+      host.appendChild(editor)
+      zone.append(transcript, host)
+      document.body.appendChild(zone)
+      unregister.push(registerFloatingComposer(id, { groupId: id, target }))
+
+      return { editor, transcript }
+    }
+
+    const left = mountSurface('left', 'main')
+    const right = mountSurface('right', 'tile:right')
+
+    // Initial hover into left, then glide right into right pane.
+    left.transcript.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, buttons: 0, clientX: 60, clientY: 100 }))
+    expect(getActiveComposer()).toBe('main')
+
+    right.transcript.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, buttons: 0, clientX: 120, clientY: 100 }))
+    expect(getActiveComposer()).toBe('tile:right')
+
+    // Simulate a layout shift moving `left` back under the pointer: a 2px tremor must NOT ping-pong back to `left`.
+    left.transcript.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, buttons: 0, clientX: 118, clientY: 100 }))
+    expect(getActiveComposer()).toBe('tile:right')
+
+    // Deliberate travel (>= 24px) into `left` switches immediately.
+    left.transcript.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, buttons: 0, clientX: 80, clientY: 100 }))
+    expect(getActiveComposer()).toBe('main')
+
+    // A click (`pointerdown`) always switches immediately regardless of distance.
+    right.transcript.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1, clientX: 82, clientY: 100 }))
+    expect(getActiveComposer()).toBe('tile:right')
+  })
 })

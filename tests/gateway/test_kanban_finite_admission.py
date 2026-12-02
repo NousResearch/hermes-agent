@@ -14,7 +14,7 @@ def test_kanban_submission_enters_single_query_approval_context(tmp_path, monkey
     from hermes_cli import kanban_db as kb
     from hermes_cli.kanban_db_connect import connect
     from persistence_assembly import profile_scope
-    from tools.approval_context import _is_single_query_approval_context
+    from approval.context import _is_single_query_approval_context
 
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
     monkeypatch.setenv('HERMES_KANBAN_HOME', str(tmp_path))
@@ -120,8 +120,8 @@ def test_durable_kanban_admission_preserves_headless_policy_in_worker(kanban_own
     from gateway.session_kanban import run_task
     from gateway.session_managed_worker import _bootstrap, worker_turn_scope
     from gateway.session_policy import policy_for_source
-    from tools.approval import request_tool_approval
-    from tools.approval_context import _is_single_query_approval_context
+    from approval.gate import request_tool_approval
+    from approval.context import _is_single_query_approval_context
 
     owner = kanban_owner({**_CONFIG, 'approvals': {'mode': 'smart', 'single_query_mode': mode}})
     authority = owner.authority

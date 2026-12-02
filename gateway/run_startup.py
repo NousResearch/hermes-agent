@@ -24,14 +24,18 @@ from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource, build_session_key
 from gateway.restart import (
-    DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, GATEWAY_FATAL_CONFIG_EXIT_CODE, is_global_startup_conflict
+    DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, GATEWAY_FATAL_CONFIG_EXIT_CODE,
+    is_foreign_startup_conflict, is_global_startup_conflict,
 )
 from gateway.run_shutdown import _log_suppressed, _send_error
 from hermes_cli.observability.shared_metrics_busy import note_running_chat_owner
 from gateway.shutdown_watchdog import (
     DEFAULT_HEARTBEAT_INTERVAL_S, loop_heartbeat_forever,
 )
-from typing import Any, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
+
+if TYPE_CHECKING:
+    from gateway.status_report.reporter import StatusReporter
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
@@ -40,13 +44,15 @@ _HANDOFF_SHARED_CHAT_TYPES = frozenset({"group", "channel", "forum", "room", "su
 
 
 def recover_left_core_in(home: Path, *, hydrate_secrets: bool = True) -> list[str]:
-    """Install the catalog plugin of every feature that left core (Home Assistant) *home* uses, in
-    *home*'s runtime scope (its config, secrets and allow_lazy_installs); once per process per home.
-    Returns the installed plugin names. Blocking: call it off the event loop."""
+    """Install the catalog plugin of every feature that left core (Home Assistant) *home* uses, and every
+    catalog platform plugin whose credentials *home* has (:mod:`hermes_cli.catalog_platforms`), in *home*'s
+    runtime scope (its config, secrets and allow_lazy_installs); once per process per home and settings
+    fingerprint. Returns the installed plugin names. Blocking: call it off the event loop."""
     from gateway.run import _profile_runtime_scope
-    from hermes_cli.left_core_migration import recover_at_startup
+    from hermes_cli.catalog_platforms import recover_in
+    from hermes_cli.left_core_migration import defer_startup_notice, recover_at_startup
     with _profile_runtime_scope(Path(home), hydrate_secrets=hydrate_secrets):
-        return recover_at_startup(gateway_start=True)
+        return recover_at_startup(gateway_start=True) + recover_in(Path(home), report=defer_startup_notice)
 
 
 def recover_left_core_at_gateway_start() -> bool:
@@ -55,16 +61,18 @@ def recover_left_core_at_gateway_start() -> bool:
     secondary). Every secondary runs :func:`recover_left_core_in` before its plugins are discovered,
     so a platform plugin it gets starts its adapter in the same gateway start. True when a plugin
     that ships a gateway platform was installed: platform config loaded before it lacks the platform."""
-    from hermes_cli.left_core_migration import LEFT_CORE
+    from hermes_cli.left_core_migration import LEFT_CORE, gateway_start_lock_budget
     from hermes_constants import get_default_hermes_root, get_hermes_home
     # The launch home too runs in its own scope: a multiplexing config load already armed fail-closed
     # secret reads, so an unscoped install read of its own .env raised. Its sources were hydrated at boot.
     launch = Path(get_hermes_home())
-    installed = recover_left_core_in(launch, hydrate_secrets=False)
-    root = Path(get_default_hermes_root())
-    if root.resolve() != launch.resolve():
-        installed += recover_left_core_in(root)
-    return any(feature.platform and feature.plugin in installed for feature in LEFT_CORE)
+    with gateway_start_lock_budget():  # another installer holds the start back at most this long, in all
+        installed = recover_left_core_in(launch, hydrate_secrets=False)
+        root = Path(get_default_hermes_root())
+        if root.resolve() != launch.resolve():
+            installed += recover_left_core_in(root)
+    moved = {feature.plugin for feature in LEFT_CORE if not feature.platform}
+    return any(name not in moved for name in installed)  # every catalog platform install ships one
 
 
 
@@ -101,6 +109,8 @@ class GatewayStartupMixin:
     _startup_parked_platforms: bool = False
     # A startup platform failure was a live foreign token/profile holder (exit 78 when nothing else runs).
     _startup_ownership_conflict: bool = False
+    # A secondary-profile platform is queued to retry once the gateway runs: exiting 78 would strand it.
+    _startup_secondary_retry_queued: bool = False
 
     def _serving_state(self) -> str:
         return "degraded" if self._startup_parked_platforms else "running"
@@ -673,7 +683,8 @@ class GatewayStartupMixin:
         return scheduled
 
     def _startup_should_abort(self) -> bool:
-        return self._restart_requested or self._draining or self._shutdown_event.is_set()
+        from gateway.run_common import startup_should_abort
+        return startup_should_abort(self)
 
     async def _startup_teardown_adapter(self, adapter, platform) -> None:
         """Cancel an adapter's background tasks (best-effort) then disconnect it."""
@@ -693,16 +704,8 @@ class GatewayStartupMixin:
             return False
         if adapter is not None and platform is not None:
             await self._startup_teardown_adapter(adapter, platform)
-        stop_task = self._stop_task
-        current_task = asyncio.current_task()
-        if stop_task is not None and stop_task is not current_task:
-            await stop_task
-        elif not self._shutdown_event.is_set():
-            await self.stop(
-                restart=self._restart_requested, detached_restart=self._restart_detached,
-                service_restart=self._restart_via_service,
-            )
-        return True
+        from gateway.run_common import abort_startup_if_shutdown_requested
+        return await abort_startup_if_shutdown_requested(self, check=False)
 
     def _start_loop_liveness_guards(self, loop: asyncio.AbstractEventLoop) -> None:
         from gateway.run_startup_liveness import start_loop_liveness_guards
@@ -1013,8 +1016,8 @@ class GatewayStartupMixin:
     # allowlist / open-access opt-in; plugin platforms are appended at check time.
     _ALLOWLIST_ENV_PLATFORMS = (
         "TELEGRAM", "DISCORD", "WHATSAPP", "WHATSAPP_CLOUD", "SLACK", "SIGNAL", "EMAIL", "SMS",
-        "MATTERMOST", "MATRIX", "DINGTALK", "FEISHU", "WECOM", "WECOM_CALLBACK", "WEIXIN",
-        "BLUEBUBBLES", "QQ",
+        "MATTERMOST", "MATRIX",
+        "BLUEBUBBLES",
     )
     _BUILTIN_ALLOWED_USERS_VARS = tuple(f"{p}_ALLOWED_USERS" for p in _ALLOWLIST_ENV_PLATFORMS) + (
         "SIGNAL_GROUP_ALLOWED_USERS", "TELEGRAM_GROUP_ALLOWED_USERS",
@@ -1153,6 +1156,10 @@ class GatewayStartupMixin:
         except Exception:
             logger.log(level, fail_fmt, *fail_args, exc_info=True)
 
+    def _recover_process_checkpoints(self, process_registry) -> int:
+        return process_registry.recover_from_checkpoint() + self._recover_secondary_process_checkpoints(
+            process_registry)
+
     def _recover_secondary_process_checkpoints(self, process_registry) -> int:
         """Replay every SERVED secondary profile's ``processes.json`` under its own scope.
         The launch profile's file was already read by ``recover_from_checkpoint`` above."""
@@ -1184,17 +1191,18 @@ class GatewayStartupMixin:
         self.hooks.discover_and_load()
         # Recover background processes from checkpoint (crash recovery). ``_checkpoint_path`` is
         # scope-relative, so a served secondary's turn wrote ITS home's processes.json; recover each
-        # served profile's file under its scope or those processes are never re-adopted.
+        # served profile's file under its scope or those processes are never re-adopted. The pass
+        # reads every profile's checkpoint and probes each PID, so it runs in a worker thread: on
+        # the loop a slow disk held it past the liveness watchdog (#153063).
         with _log_suppressed(logging.WARNING, "Process checkpoint recovery: %s"):
-            from tools.process_registry import process_registry
-            recovered = process_registry.recover_from_checkpoint()
-            recovered += self._recover_secondary_process_checkpoints(process_registry)
+            from terminal_backends.process_registry import process_registry
+            recovered = await asyncio.to_thread(self._recover_process_checkpoints, process_registry)
             if recovered:
                 logger.info("Recovered %s background process(es) from previous run", recovered)
         # The gateway owns delegation state: replay durable completions the previous
         # process never delivered. Explicit here, never at tools import (clients).
         with _log_suppressed(logging.WARNING, "Could not restore async delegation completions: %s"):
-            from tools.async_delegation import restore_undelivered_completions
+            from agent.subagents.background import restore_undelivered_completions
             restore_undelivered_completions(process_registry.completion_queue)
         # Recover the turns the last process left marked (in flight, or reply not yet ledgered).
         # SKIP after a clean exit — the previous process already drained.
@@ -1228,9 +1236,7 @@ class GatewayStartupMixin:
     async def _start_prefilter_platforms(self) -> tuple[bool, int, list, list]:
         """Create + wire an adapter per enabled platform (no connects). Returns
         (aborted, enabled_platform_count, multiplex_skipped_platforms, pending_connects)."""
-        from gateway.run import _platform_has_bot_credential
         enabled_platform_count = 0
-        _multiplex_on = self._multiplex_on()
         _multiplex_skipped_platforms: list[Platform] = []
         _pending_connects = []  # (platform, platform_config, adapter); connected concurrently later
         for platform, platform_config in self.config.platforms.items():
@@ -1239,12 +1245,10 @@ class GatewayStartupMixin:
             if not platform_config.enabled:
                 continue
             # Multiplex: a platform enabled in the shared config.yaml may hold its token only in a
-            # secondary profile's .env; an empty primary would queue a reconnect loop that never heals.
-            # Starting that primary adapter with an empty token fails immediately and queues an infinite
-            # reconnect loop that can never heal (#64674). Secondary profiles still start their own adapters
-            # under _profile_runtime_scope with the real token -- skip the empty primary instead of failing
-            # loudly.
-            if _multiplex_on and not _platform_has_bot_credential(platform, platform_config):
+            # secondary profile's .env; an empty primary would queue a reconnect loop that never heals
+            # (#64674). Secondary profiles still start their own adapters under _profile_runtime_scope
+            # with the real token -- skip the empty primary instead of failing loudly.
+            if not self._primary_platform_wanted(platform, platform_config):
                 logger.info(
                     "Skipping %s on default profile: no bot credential in this "
                     "profile's secrets. Secondary multiplexed profiles that "
@@ -1253,27 +1257,10 @@ class GatewayStartupMixin:
                 _multiplex_skipped_platforms.append(platform)
                 continue
             enabled_platform_count += 1
-            adapter = await self._create_adapter_off_loop_deps(platform, platform_config)
-            if not adapter:
-                # Distinguish between missing builtin deps and missing plugin
-                if platform.value in {m.value for m in Platform.__members__.values()}:
-                    logger.warning("No adapter available for %s", platform.value)
-                else:
-                    logger.warning(
-                        "No adapter for '%s' -- is the plugin installed? "
-                        "(platform is enabled in config.yaml but no plugin registered it)", platform.value,
-                    )
-                # Only a platform that can heal on its own is queued for the reconnect watcher; either way
-                # flag it so the unserved enabled platform is visible.
-                heals = self._adapter_may_heal(platform, platform_config)
-                self._mark_adapter_unavailable(platform.value, platform, retrying=heals, needs_attention=True)
-                if heals:
-                    self._failed_platforms[platform] = self._startup_retry_entry(platform, None, platform_config)
-                continue
-            # Under multiplexing the default profile needs the same whole-handler runtime scope as a
-            # secondary (authorization and prompt rendering run before the agent-turn scope).
-            self._wire_adapter_handlers(adapter)
-            _pending_connects.append((platform, platform_config, adapter))
+            build_print = await asyncio.to_thread(self._primary_build_print, platform, platform_config)
+            adapter = await self._prepare_primary_adapter(platform, platform_config, build_print)
+            if adapter:
+                _pending_connects.append((platform, platform_config, adapter))
         return False, enabled_platform_count, _multiplex_skipped_platforms, _pending_connects
 
     async def _start_connect_pending(self, _pending_connects: list) -> Optional[list]:
@@ -1377,7 +1364,9 @@ class GatewayStartupMixin:
                 continue
             # A live foreign token holder is an ownership conflict, not a blip: retryable only for
             # MID-RUN reconnects; at startup route it non-retryable so the gateway exits 78, not deaf.
-            _conflict = is_global_startup_conflict(adapter.fatal_error_code)
+            # A holder on our OWN home (restart race) is the exception: the adapter keeps its
+            # retry and the reconnect watcher takes the lock once it is released (#131875).
+            _conflict = is_foreign_startup_conflict(adapter)
             if _conflict:
                 self._startup_ownership_conflict = True
             _retryable = adapter.fatal_error_retryable and not _conflict
@@ -1406,7 +1395,7 @@ class GatewayStartupMixin:
     ) -> tuple[bool, int]:
         """Bring up multiplexed secondary-profile adapters. Returns (aborted, connected_count)."""
         from gateway.run import MultiplexConfigError
-        from tools.process_registry import process_registry as _pr
+        from terminal_backends.process_registry import process_registry as _pr
         # The launch profile's durable completions replay here, not at import (#123265); the
         # secondaries' ledgers are replayed by _restore_secondary_completion_ledgers below.
         _pr.restore_completions()
@@ -1465,20 +1454,21 @@ class GatewayStartupMixin:
                 )
             return False
         if startup_nonretryable_errors and not startup_retryable_errors:
-            if self._startup_ownership_conflict:
+            if self._startup_ownership_conflict and not self._startup_secondary_retry_queued:
                 # Another gateway owns a token/profile: staying up would be a second, deaf owner.
                 reason = "; ".join(startup_nonretryable_errors)
                 logger.error("Gateway hit a non-retryable startup conflict: %s", reason)
                 self._startup_fail_fatal_config(reason)
                 return True
-            # Every platform is parked, but local clients and cron still need this gateway: exiting 78
-            # would take them all down over one unusable bot. Stay up degraded, like the mixed case.
+            # Every primary platform is parked, but local clients, cron and any queued secondary retry
+            # still need this gateway: exiting 78 would take them all down. Stay up degraded.
             self._startup_parked_platforms = True
             logger.error(
                 "%d configured platform(s) failed to start and are parked (fix the reported error, then "
                 "`hermes gateway restart`): %s. The gateway is DEGRADED — it serves local clients and "
-                "cron with no messaging platform.",
-                len(startup_nonretryable_errors), "; ".join(startup_nonretryable_errors),
+                "cron %s.", len(startup_nonretryable_errors), "; ".join(startup_nonretryable_errors),
+                "while secondary-profile platforms retry" if self._startup_secondary_retry_queued
+                else "with no messaging platform",
             )
             return False
         if startup_nonretryable_errors:
@@ -1596,7 +1586,7 @@ class GatewayStartupMixin:
         # Resume recovered process watchers. Detach the batch atomically (fresh list, not clear(): a
         # concurrent append during the yield must not be lost); yield every 100 to keep the loop live.
         with _log_suppressed(logging.ERROR, "Recovered watcher setup error: %s"):
-            from tools.process_registry import process_registry
+            from terminal_backends.process_registry import process_registry
             watchers = process_registry.pending_watchers
             process_registry.pending_watchers = []
             for i, watcher in enumerate(watchers):
@@ -1617,6 +1607,8 @@ class GatewayStartupMixin:
     _POST_RECONNECT_WATCHERS = (
         "_handoff_watcher", "_async_delegation_watcher", "_loop_wakeup_watcher", "_profile_reconcile_watcher",
         "_delegation_auto_resume_watcher")
+
+    _status_reporter: Optional[StatusReporter] = None
 
     def _start_spawn_background_watchers(self) -> None:
         """Spawn the long-lived supervised background watchers."""
@@ -1647,9 +1639,33 @@ class GatewayStartupMixin:
                 self._log_scale_to_zero_not_armed_reason()
         except Exception:
             logger.debug("scale-to-zero: arm check failed at startup", exc_info=True)
+        self._start_status_report_watcher()
         # Drain-control watcher: reconciles new-turn acceptance with the dashboard's ``.drain_request.json``
         # marker (prior-instantiation markers are ignored via epoch).
         self._spawn_supervised(self._drain_control_watcher, "drain_control_watcher")
+
+    def _start_status_report_watcher(self) -> None:
+        """Only when the launch environment carries the stamp; ``reporter`` is imported only then."""
+        from gateway.status_report.target import STATUS_REPORT_URL_ENV
+        if not os.environ.get(STATUS_REPORT_URL_ENV, "").strip():
+            return
+        from gateway.status_report.reporter import INTERVAL_S, status_reporter_from_launch_env
+        reporter = self._status_reporter = status_reporter_from_launch_env()
+        if reporter is not None:
+            logger.info("status report: on, reporting gateway status about every %.0fs", INTERVAL_S)
+            self._spawn_supervised(lambda: reporter.run(lambda: self._running), "status_report_watcher")
+
+    async def _suspend_after_status_goodbye(self, lever, *args) -> bool:
+        reporter = self._status_reporter
+        if reporter is not None:
+            try:
+                reporter.goodbye()
+            except Exception:
+                logger.debug("status report: goodbye not started", exc_info=True)
+        accepted = await asyncio.to_thread(lever, *args)
+        if reporter is not None and not accepted:
+            reporter.awake()  # staying awake: the receiver hears so now, not after the quiet minute
+        return accepted
 
     @staticmethod
     async def _start_flush_runtime_status() -> None:
@@ -1672,6 +1688,7 @@ class GatewayStartupMixin:
 
     async def _start_impl(self) -> bool:
         logger.info("Starting Hermes Gateway...")
+        await self._note_boot_platform_signature()  # before boot builds adapters from the config it read
         self._start_install_faulthandler()
         await self._start_log_startup_environment()
         if await self._abort_startup_if_shutdown_requested():
@@ -1690,7 +1707,7 @@ class GatewayStartupMixin:
         startup_nonretryable_errors: list[str] = []
         startup_retryable_errors: list[str] = []
         self._startup_parked_platforms = False  # fresh boot: no platform has failed yet
-        self._startup_ownership_conflict = False
+        self._startup_ownership_conflict = self._startup_secondary_retry_queued = False
         (
             _aborted, enabled_platform_count, _multiplex_skipped_platforms, _pending_connects
         ) = await self._start_prefilter_platforms()
@@ -1718,7 +1735,6 @@ class GatewayStartupMixin:
         if await self._abort_startup_if_shutdown_requested():
             return True
         self.delivery_router.adapters = self.adapters
-        self._wire_teams_pipeline_runtime()
         self._running = True
         self._install_plugin_message_injector()
         # A boot that could not start every configured platform is not a normal run: stamp ``degraded``

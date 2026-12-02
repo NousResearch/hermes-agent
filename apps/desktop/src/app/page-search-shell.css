@@ -1,0 +1,247 @@
+/* Keep list/detail controls usable when window chrome and the page header take most of the height. */
+@media (max-height: 600px) {
+  [data-page-surface]:not(.page-single-scroll):has(.master-detail) {
+    overflow-y: auto;
+  }
+
+  [data-page-surface] .page-search-body:has(.master-detail) {
+    min-height: 24rem;
+    flex-shrink: 0;
+  }
+}
+
+/* ── The redesigned page's ONE scroller ──
+   H1, description, artwork and page actions scroll with the body; the slim sticky bar
+   (PageStickyBar) holds the tabs, search and filters at the top. A page's own scroller inside this
+   one gives up its wheel and gutter: the outer scroll is the only one. */
+.page-redesigned .page-scroll {
+  display: block;
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable both-edges;
+}
+
+/* The title block ends in the page's gap to the bar, so the bar does not float in a doubled rhythm. */
+.page-redesigned .page-scroll > .page-header {
+  margin-bottom: var(--portal-page-header-gap);
+}
+
+/* Match `:root[data-shell='portal']` specificity so lazy-loaded tab stylesheets (connections.css)
+   cannot leave `overflow-y: auto; overscroll-behavior: contain` on inner wrappers and trap wheel
+   scrolling below the page header. */
+:root[data-shell='portal']
+  .page-redesigned
+  .page-scroll
+  :is(.conn-page, .conn-tools-page, .capabilities-scroll) {
+  overflow: visible;
+  overscroll-behavior: auto;
+  scrollbar-gutter: auto;
+}
+/* The bar's row is the page column (the header's), so its controls line up with the H1 above. */
+.page-redesigned .portal-page-sticky-row {
+  width: 100%;
+  max-width: var(--page-content-max-width);
+  margin-inline: auto;
+  padding-inline: var(--page-content-inset);
+}
+
+/* A page's own controls portal in here; without a box of their own they join the bar's flex row. */
+.page-redesigned .page-sticky-slot {
+  display: contents;
+}
+
+.page-redesigned .portal-page-sticky-controls :is(.catalog-search-header, .catalog-filter-bar) {
+  width: auto;
+  max-width: none;
+  margin-inline: 0;
+  padding: 0;
+}
+
+.page-redesigned .portal-page-sticky-controls .catalog-search-header {
+  min-width: 12rem;
+  max-width: 22rem;
+  flex: 1 1 16rem;
+}
+
+.page-redesigned .portal-page-sticky-controls .catalog-filter-bar {
+  min-width: 0;
+  flex: 0 0 auto;
+}
+.page-redesigned .portal-page-sticky-controls :is(.catalog-filter-row, .capability-search-v2) {
+  flex-wrap: nowrap;
+  gap: 0.5rem;
+}
+
+.page-redesigned .portal-page-sticky-controls .capability-search-v2 > :first-child {
+  min-width: 10rem;
+  flex: 1 1 auto;
+}
+
+.page-redesigned .portal-page-sticky-controls .capability-search-v2 [data-slot='search-field'] {
+  height: 2rem;
+  border-radius: var(--portal-radius-control);
+}
+
+.page-redesigned .portal-page-sticky-controls .capability-header-scope [data-slot='select-trigger'] {
+  height: 2rem;
+}
+
+.page-redesigned .portal-page-sticky-controls .conn-toolbar-wrap {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+/* Connections' own stylesheet sets `flex-wrap: wrap` and 2.5rem heights at `:root[data-shell='portal']`
+   specificity; normalize every sticky-bar control to one crisp 2rem height on one line. */
+:root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls .conn-toolbar {
+  flex-wrap: nowrap;
+  gap: 0.5rem;
+}
+
+:root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls .conn-search {
+  min-width: 10rem;
+  max-width: 24rem;
+  flex: 1 1 16rem;
+  height: 2rem;
+  border-radius: var(--portal-radius-control);
+}
+
+:root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls :is(.conn-filter-btn, .conn-add-btn),
+:root[data-shell='portal']
+  .page-redesigned
+  .portal-page-sticky-controls
+  :is(button, a)[data-size][data-variant][data-variant='secondary']:is(.conn-filter-btn, .conn-add-btn) {
+  height: 2rem;
+  padding-inline: 0.75rem;
+  border-radius: var(--portal-radius-control);
+  font-size: var(--portal-type-ui-size);
+}
+:root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls .conn-toolbar-extra {
+  flex-shrink: 0;
+  margin-inline-start: 0;
+  white-space: nowrap;
+}
+
+/* The bar is one row: category/source pickers and chip rails live inside the Filters popover so
+   they never wrap, clip mid-word, or crush the agent scope selector at the end of the bar. */
+.page-redesigned .portal-page-sticky-controls :is(.conn-chips-row, .catalog-filter-mode, .catalog-filter-chips) {
+  display: none;
+}
+.page-redesigned .portal-page-sticky-controls .page-header-search {
+  min-width: 10rem;
+  flex: 0 1 20rem;
+}
+
+@media (max-width: 639.98px) {
+  /* A phone has no room for one row of everything: the controls take the bar's second line. */
+  .page-redesigned .portal-page-sticky-controls {
+    flex-wrap: wrap;
+  }
+
+  .page-redesigned .portal-page-sticky-controls .page-header-search {
+    flex-basis: 100%;
+  }
+
+  .page-redesigned .portal-page-sticky-controls :is(.catalog-filter-row, .conn-toolbar) {
+    flex-wrap: wrap;
+  }
+}
+
+/* Redesigned page frame (Capabilities 919:9281): the shared page column (portal-pages.css) around the
+   one page header (redesign/page-header.tsx). Only the redesign renders these classes. */
+/* An empty page's card sits at the top of the page column (877:3596), not floating mid-canvas. */
+.page-search-empty {
+  width: 100%;
+  max-width: var(--page-content-max-width);
+  margin-inline: auto;
+  padding-inline: var(--page-content-inset);
+}
+
+/* A master-detail page (Messaging) shares the page's column and single outer scroller: give its
+   search row breathing room under the sticky bar and disarm nested `overscroll-contain` scrollers
+   so wheel scrolling works from anywhere over the list or detail pane. */
+:root[data-shell='portal'] .page-redesigned .page-scroll > .page-search-body:has(.master-detail) {
+  width: 100%;
+  max-width: var(--page-content-max-width);
+  margin-inline: auto;
+  padding-inline: var(--page-content-inset);
+  padding-block: 1.5rem var(--portal-page-end-space);
+}
+
+:root[data-shell='portal']
+  .page-redesigned
+  .page-scroll
+  > .page-search-body:has(.master-detail)
+  :is(
+    section,
+    .page-search-body,
+    .master-detail,
+    .master-detail aside,
+    .master-detail aside > div,
+    .master-detail main,
+    .master-detail main > div
+  ) {
+  height: auto;
+  overflow: visible;
+  overscroll-behavior: auto;
+  scrollbar-gutter: auto;
+}
+.page-header {
+  width: 100%;
+  max-width: var(--page-content-max-width);
+  margin-inline: auto;
+  padding: calc(var(--titlebar-height) + var(--portal-page-top)) var(--page-content-inset) 0;
+}
+
+/* The page header ends in the page's own gap to its content (24 under tabs, 32 without), so a
+   Capabilities tab's search row, the first thing under it, adds no top padding of its own (classic
+   keeps it). Its scrollers end in the page end space, as every page scroller does, and run to the
+   stage's floor to do it. */
+.page-redesigned .catalog-search-header {
+  padding-top: 0;
+}
+
+.page-redesigned .capabilities-page {
+  padding-block: 0;
+}
+
+/* The tab's rows keep the page's side inset at every width (16 on a phone), where classic's own
+   narrow rule (capabilities/ui/page.css) drops to 12. */
+.page-redesigned
+  :is(.capabilities-page, .catalog-search-header, .catalog-filter-bar, .catalog-filtered-results, .catalog-discovery) {
+  padding-inline: var(--page-content-inset);
+}
+
+
+/* Let Connections' scroller span the full stage width (same geometry as .capabilities-scroll on
+   Plugins & Skills): scrollbar at the stage edge, children centred on --page-content-max-width. */
+.page-redesigned .capabilities-page:has(> .conn-page) {
+  max-width: none;
+  padding-inline: 0;
+}
+.page-redesigned :is(.catalog-discovery, .capabilities-sections) {
+  padding-top: 1.5rem;
+  padding-bottom: var(--portal-page-end-space);
+}
+
+/* A header search (Messaging) keeps its field width at the H1 row's end. */
+.page-header-search {
+  width: 24rem;
+  max-width: 100%;
+}
+
+/* A header action (Library's refresh): the band's 30px chrome button. */
+.portal-page-header-actions .page-header-chrome-button {
+  width: var(--portal-row-chrome);
+  height: var(--portal-row-chrome);
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-surface-chrome);
+}
+
+.portal-page-header-actions .page-header-chrome-button:hover {
+  background: var(--portal-surface-chrome-hover);
+}
+

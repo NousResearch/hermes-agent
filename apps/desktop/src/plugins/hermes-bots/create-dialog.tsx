@@ -15,6 +15,7 @@ import {
   GlyphSpinner,
   host,
   Input,
+  PROFILE_ID_ARG_RE,
   queryClient,
   RowButton,
   SearchField,
@@ -39,10 +40,11 @@ import {
  */
 import { useEffect, useRef, useState } from 'react'
 
-import { avatarColor, blobatarSvg, botAppearance, BotFace } from './avatar'
+import { avatarColor, blobatarSvg, botAppearance, BotBadge, BotFace } from './avatar'
 import { isBackfilledFacePng } from './avatar-image'
 import { AvatarPicker } from './avatar-picker'
 import { $selectedBot } from './bot-state'
+import { $botsPaneHosted } from './bots-pane-host'
 import { createCanonicalChat } from './canonical-chat'
 import { canonicalMemberName } from './canonical-group-activity'
 import {
@@ -85,8 +87,6 @@ import { deleteBot } from './profile-ops'
 import { botRosterMeta } from './routing'
 import { composeSoul } from './soul'
 import type { BotMeta, ConnectionRow, RosterRow } from './types'
-
-const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
 
 /** Share one in-flight async operation across concurrent callers. Failures
  * clear the slot so a later attempt can retry. */
@@ -402,7 +402,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
   const [error, setError] = useState<null | string>(null)
   const { slug, title: botTitle } = botProfileIdentity(name, title)
   const descriptionText = [botTitle, description].filter(Boolean).join(' — ')
-  const valid = slug.length > 0 && NAME_RE.test(slug)
+  const valid = slug.length > 0 && PROFILE_ID_ARG_RE.test(slug)
 
   // Once the draft profile is materialized (Capabilities tab / MCP setup) it
   // shows up in the roster — its OWN slug must not read as "taken".
@@ -556,9 +556,10 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
         clone_from: cloneFrom === '__none__' ? null : remoteTarget ? 'default' : cloneFrom,
         no_skills: noSkills,
         // Shared (not copied) auth keeps ONE OAuth/token pool with the default
-        // profile, so refreshes can't invalidate each other. From a named launch
-        // profile the gateway copies its logins instead (single-use OAuth still
-        // read from the default profile). Older gateways ignore the param and copy.
+        // profile, so refreshes can't invalidate each other. A named clone source (for a
+        // fresh profile: a named launch profile) with its own auth.json has its logins copied
+        // instead (single-use OAuth still read from the default profile). Older gateways
+        // ignore the param and copy.
         share_auth: shareAuth,
         soul: composeSoul({
           name: slug,
@@ -1362,6 +1363,115 @@ function groupPlanProblem(reason: string | undefined, where: string, local: bool
   return words[reason ?? ''] ?? peerSetupText(reason ?? '', place, b.canonical)
 }
 
+/** The roster rows the picker does not offer (never an outage placeholder), matching `query`. */
+function unseatedGroupBots(roster: RosterRow[], selectable: RosterRow[], allMeta: Record<string, BotMeta>, query: string) {
+  return filterBots(roster.filter(bot => !bot?.ghost && !selectable.includes(bot)), allMeta, query)
+}
+
+/** Bots the group chat cannot seat, each named with the capability reason that keeps it out (not
+ *  seated by this connection's gateway, or a computer that isn't connected). */
+function GroupPickerUnseated({
+  allMeta,
+  bots,
+  connectionId,
+  lead
+}: {
+  allMeta: Record<string, BotMeta>
+  bots: RosterRow[]
+  connectionId: null | string
+  lead: string
+}) {
+  const b = useBots()
+
+  return (
+    <div className="grid gap-1 px-1.5 py-3 text-xs text-(--ui-text-tertiary)" data-testid="group-picker-unseated">
+      <p>{lead}</p>
+      <ul className="grid gap-0.5">
+        {bots.map(bot => (
+          <li key={botRosterKey(bot)}>
+            <span className="text-(--ui-text-secondary)">{displayName(bot, botRosterMeta(bot, allMeta))}</span>
+            {' — '}
+            {botOnConnection(bot, connectionId) ? b.group.unseatableHere : b.crossGateway.peerRouteMissing}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+/** The picker with nothing to offer: no bots at all, no match for the search, or bots the group
+ *  chat cannot seat. Only the redesign names the unseatable bots (a search's matches included, so a
+ *  search for an agent the sidebar lists never reads as "no match"); classic keeps its one line. */
+function GroupPickerEmpty({
+  allMeta,
+  connectionId,
+  portal,
+  query,
+  roster,
+  selectable
+}: {
+  allMeta: Record<string, BotMeta>
+  connectionId: null | string
+  portal: boolean
+  query: string
+  roster: RosterRow[]
+  selectable: RosterRow[]
+}) {
+  const b = useBots()
+  const unseated = unseatedGroupBots(roster, selectable, allMeta, portal ? query : '')
+
+  if (!portal || !unseated.length) {
+    return (
+      <div className="px-1.5 py-3 text-center text-xs text-(--ui-text-tertiary)">
+        {query ? b.group.noBotsMatch(query) : b.group.createBotFirst}
+      </div>
+    )
+  }
+
+  return <GroupPickerUnseated allMeta={allMeta} bots={unseated} connectionId={connectionId} lead={b.group.noSeatableBots} />
+}
+
+/** The picked bots as removable chips. The redesign keeps the row in place, empty included, so
+ *  the first pick never grows the dialog and moves it under the pointer. */
+function GroupPickedRow({
+  allMeta,
+  onRemove,
+  portal,
+  selected
+}: {
+  allMeta: Record<string, BotMeta>
+  onRemove: (bot: RosterRow) => void
+  portal: boolean
+  selected: RosterRow[]
+}) {
+  const b = useBots()
+
+  if (!selected.length && !portal) {
+    return null
+  }
+
+  return (
+    <div className={cn('flex flex-wrap gap-1', portal && 'min-h-5 items-center')} data-slot="group-picked">
+      {!selected.length && <span className="text-[0.6875rem] text-(--ui-text-quaternary)">{b.group.nonePicked}</span>}
+      {selected.map(bot => (
+        <Badge
+          asChild
+          className="rounded-full bg-(--chrome-action-hover) pl-2 pr-1.5 text-[0.6875rem] text-(--ui-text-secondary) transition-colors hover:text-foreground"
+          key={botRosterKey(bot)}
+          variant="muted"
+        >
+          <Tip label={b.group.removeFromSelection}>
+            <RowButton onClick={() => onRemove(bot)}>
+              {displayName(bot, botRosterMeta(bot, allMeta))}
+              <Codicon className="text-[0.6rem]" name="close" />
+            </RowButton>
+          </Tip>
+        </Badge>
+      ))}
+    </div>
+  )
+}
+
 /** Discord-style group chat creation: pick 2+ routable bots via checkboxes
  *  (with search), name the group, create. Every group chat is created on and run
  *  by this connection's gateway, which keeps it running with Desktop closed; bots
@@ -1373,6 +1483,8 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
   const allMeta: Record<string, BotMeta> = useValue($botMeta)
   const [peerCheck, setPeerCheck] = useState(0)
   const { capability, connectionId, mode, observedRoute, seatable, source } = useGroupCapability(open, peerCheck)
+  // The redesign (Bots live on its Agents page, no pane) names the agents the picker leaves out.
+  const portal = !useValue($botsPaneHosted)
 
   const intent = useRef<GroupCreationIntent>({})
   const [query, setQuery] = useState('')
@@ -1414,6 +1526,7 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
 
   const spansConnections = selectableRoster.some(bot => !botOnConnection(bot, connectionId))
   const visible: RosterRow[] = filterBots(selectableRoster, allMeta, query)
+  const unseated = unseatedGroupBots(roster, selectableRoster, allMeta, query)
   const atCap = selected.length >= GROUP_CHAT_MAX_MEMBERS
 
   const placeholder = selected.length
@@ -1522,27 +1635,7 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
           placeholder={b.group.searchToAddPlaceholder}
           value={query}
         />
-        {selected.length ? (
-          <div className="flex flex-wrap gap-1">
-            {selected.map(bot => (
-              <Badge
-                asChild
-                className="rounded-full bg-(--chrome-action-hover) pl-2 pr-1.5 text-[0.6875rem] text-(--ui-text-secondary) transition-colors hover:text-foreground"
-                key={botRosterKey(bot)}
-                variant="muted"
-              >
-                <Tip label={b.group.removeFromSelection}>
-                  <RowButton
-                    onClick={() => select(bot, false)}
-                  >
-                    {displayName(bot, botRosterMeta(bot, allMeta))}
-                    <Codicon className="text-[0.6rem]" name="close" />
-                  </RowButton>
-                </Tip>
-              </Badge>
-            ))}
-          </div>
-        ) : null}
+        <GroupPickedRow allMeta={allMeta} onRemove={bot => select(bot, false)} portal={portal} selected={selected} />
         <div className="max-h-64 min-h-0 overflow-y-auto overscroll-contain">
           <div className="grid gap-0.5 pr-2">
             {visible.length ? (
@@ -1561,7 +1654,7 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
                     )}
                     key={botRosterKey(bot)}
                   >
-                    <BotFace
+                    <BotBadge
                       color={avatarColor(color, bot.name)}
                       image={image && !isBackfilledFacePng(image) ? image : null}
                       name={bot.name}
@@ -1590,9 +1683,18 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
                 )
               })
             ) : (
-              <div className="px-1.5 py-3 text-center text-xs text-(--ui-text-tertiary)">
-                {query.trim() ? b.group.noBotsMatch(query.trim()) : b.group.createBotFirst}
-              </div>
+              <GroupPickerEmpty
+                allMeta={allMeta}
+                connectionId={connectionId}
+                portal={portal}
+                query={query.trim()}
+                roster={roster}
+                selectable={selectableRoster}
+              />
+            )}
+            {/* The redesign names the agents it leaves out, so "Pick 2" never hides why only one is offered. */}
+            {portal && visible.length > 0 && unseated.length > 0 && (
+              <GroupPickerUnseated allMeta={allMeta} bots={unseated} connectionId={connectionId} lead={b.group.cannotJoinHere} />
             )}
           </div>
         </div>

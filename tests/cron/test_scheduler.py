@@ -22,7 +22,7 @@ from cron.scheduler import (
     _summarize_cron_failure_for_delivery,
 )
 from cron.scheduler_delivery import _resolve_origin, _send_media_via_adapter
-from tools.env_passthrough import clear_env_passthrough
+from terminal_backends.env_passthrough import clear_env_passthrough
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
@@ -41,7 +41,7 @@ def _run_owned_job(job, tmp_path, db=None):
         persistence = storage_handle(tmp_path)
         seed_session(persistence, ref.session_id, "cron")
     else:
-        persistence = SimpleNamespace(scope=profile_scope(home=tmp_path), serves_same_store=lambda _store: True)
+        persistence = SimpleNamespace(scope=profile_scope(home=tmp_path), serves_same_store=lambda _store: True, sessions=db.sessions)
     authority = SimpleNamespace(
         persistence=persistence,
         sessions={ref.session_id: SimpleNamespace(source=SimpleNamespace(user_id="cron-owner"))},
@@ -170,7 +170,7 @@ class TestPerJobToolsetMcpMerge:
     def test_resolver_keeps_memory_from_platform_fallback(self):
         job = {"enabled_toolsets": None}
         with patch(
-            "hermes_cli.tools_config._get_platform_tools",
+            "tools.toolsets._get_platform_tools",
             return_value={"web", "memory", "file"},
         ):
             result = _resolve_cron_enabled_toolsets(job, {})
@@ -1115,7 +1115,7 @@ class TestRunJobConfigEnvVarExpansion:
              patch("persistence_assembly.open_persistence", return_value=fake_db), \
              patch("hermes_cli.runtime_provider.resolve_runtime_provider",
                    side_effect=resolve_runtime), \
-             patch("tools.mcp_tool_discovery.discover_mcp_tools", return_value=[]), \
+             patch("tools.mcp.discovery.discover_mcp_tools", return_value=[]), \
              patch("run_agent.AIAgent") as mock_agent_cls:
             mock_agent = MagicMock()
             mock_agent.run_conversation.return_value = {"final_response": "ok"}
@@ -1167,7 +1167,7 @@ class TestRunJobConfigEnvVarExpansion:
              patch("persistence_assembly.open_persistence", return_value=fake_db), \
              patch("hermes_cli.runtime_provider.resolve_runtime_provider",
                    side_effect=resolve_runtime), \
-             patch("tools.mcp_tool_discovery.discover_mcp_tools", return_value=[]), \
+             patch("tools.mcp.discovery.discover_mcp_tools", return_value=[]), \
              patch("run_agent.AIAgent") as mock_agent_cls:
             mock_agent = MagicMock()
             mock_agent.run_conversation.return_value = {"final_response": "ok"}
@@ -1316,13 +1316,13 @@ class TestRunJobSkillBacked:
 
         def _skill_view(name):
             assert name == "notion"
-            from tools.env_passthrough import register_env_passthrough
+            from terminal_backends.env_passthrough import register_env_passthrough
 
             register_env_passthrough(["NOTION_API_KEY"])
             return json.dumps({"success": True, "content": "# notion\nUse Notion."})
 
         def _run_conversation(prompt, *, task_id=None):
-            from tools.env_passthrough import get_all_passthrough
+            from terminal_backends.env_passthrough import get_all_passthrough
 
             assert isinstance(task_id, str)
             assert task_id.startswith("cron:skill-env-job:")

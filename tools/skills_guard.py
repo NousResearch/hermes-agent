@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import List, Tuple
 
 from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, raise_provider_key_reads
-from tools.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
+from approval.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
 
 
 SCANNER_VERSION = "skills-guard-v16"

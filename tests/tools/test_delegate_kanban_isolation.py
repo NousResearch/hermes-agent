@@ -76,7 +76,7 @@ def test_delegated_child_context_suppresses_env_gated_kanban_tools(monkeypatch, 
 
     import tools.kanban_tools
     from agent.delegation_context import delegated_child_context
-    from model_tools import _clear_tool_defs_cache, get_tool_definitions
+    from tools.schemas import _clear_tool_defs_cache, get_tool_definitions
     from tools.registry import invalidate_check_fn_cache
 
     invalidate_check_fn_cache()
@@ -101,11 +101,11 @@ def test_build_child_agent_strips_kanban_toolset_even_when_parent_is_worker(monk
             self._session_db = kwargs.get("session_db")
 
     import run_agent
-    from tools import delegate_tool
-    from tools import delegate_tool_config
+    from agent.subagents import spawn as delegate_tool
+    from agent.subagents import config as delegate_tool_config
 
     monkeypatch.setattr(run_agent, "AIAgent", FakeAgent)
-    monkeypatch.setattr("tools.delegate_tool_config._load_config", dict)
+    monkeypatch.setattr("agent.subagents.config._load_config", dict)
     monkeypatch.setattr(delegate_tool_config, "_load_config", dict)
 
     class Parent:
@@ -232,7 +232,7 @@ def test_delegate_child_kanban_cli_cannot_delete_parent_board(
     assert kb.board_exists("victim")
 
     from agent.delegation_context import delegated_child_context
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends.local import LocalEnvironment
 
     code = (
         "from hermes_cli import kanban; "
@@ -297,7 +297,7 @@ def test_child_attempting_default_complete_does_not_finish_parent_or_delete_work
     """Deterministic E2E: a delegated child cannot complete its parent task."""
     kb, tid, workspace, _attachments_root = _make_running_kanban_task(monkeypatch, tmp_path)
     from hermes_cli import kanban_db_connect as kbc
-    from tools import delegate_tool
+    from agent.subagents import spawn as delegate_tool
     from tools import kanban_tools
 
     class Parent:

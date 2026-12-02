@@ -129,6 +129,20 @@ export function OpenRouterProviderRow({ onClick }: { onClick: () => void }) {
   return <KeyProviderRow onClick={onClick} pitch={t.onboarding.openRouterPitch} title="OpenRouter" />
 }
 
+/** Signed-in account email for a provider row, from the status the backend
+ *  reports. Falls back to an email-shaped source label. */
+export function connectedAccountEmail(provider: Pick<OAuthProvider, 'status'>): null | string {
+  const direct = provider.status?.email?.trim() || provider.status?.account_email?.trim()
+
+  if (direct) {
+    return direct
+  }
+
+  const label = provider.status?.source_label?.trim()
+
+  return label && label.includes('@') ? label : null
+}
+
 export function ProviderRow({
   onSelect,
   provider
@@ -140,17 +154,25 @@ export function ProviderRow({
   const freeTier = provider.status?.free_tier === true
   const loggedIn = provider.status?.logged_in && !freeTier
   const Trail = provider.flow === 'external' ? Terminal : ChevronRight
+  const email = connectedAccountEmail(provider)
 
   return (
     <RowButton className={PROVIDER_ROW_CLASS} onClick={() => onSelect(provider)}>
       <div className="min-w-0">
         <div className="flex items-center gap-2">
           <span className="text-[length:var(--conversation-text-font-size)] font-semibold">
-            {freeTier ? t.freeTier.providerRowTitle : providerTitle(provider)}
+            {freeTier
+              ? t.freeTier.providerRowTitle
+              : !loggedIn && provider.sign_in_label
+                ? provider.sign_in_label
+                : providerTitle(provider)}
           </span>
           {freeTier ? <FreeTierTag /> : loggedIn ? <ConnectedTag /> : null}
         </div>
-        <p className="mt-1 text-xs leading-5 text-muted-foreground">{t.onboarding.flowSubtitles[provider.flow]}</p>
+        {loggedIn && email ? <p className="mt-0.5 truncate text-xs font-medium text-foreground/85">{email}</p> : null}
+        <p className="mt-1 text-xs leading-5 text-muted-foreground">
+          {provider.subtitle || t.onboarding.flowSubtitles[provider.flow]}
+        </p>
       </div>
       <Trail className="size-4 text-muted-foreground transition group-hover:text-foreground" />
     </RowButton>

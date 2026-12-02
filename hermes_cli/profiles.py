@@ -1200,7 +1200,7 @@ def _copytree_keep_junctions(src: Path, dst: Path, ignore, dirs_exist_ok: bool =
 
     def _ignore(directory: str, names: list[str]) -> set:
         ignored = set(ignore(directory, names))
-        for name in names:
+        for name in [n for n in names if n not in ignored]:  # an excluded junction stays excluded
             target = _junction_target(os.path.join(directory, name))
             if target is not None:
                 junctions[os.path.join(directory, name)] = target

@@ -1380,41 +1380,40 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             logger.debug("Failed to sync Nous entry from auth.json: %s", exc)
         return entry
 
-    def _sync_device_code_entry_to_auth_store(self, entry: PooledCredential) -> None:
-        """Write refreshed pool entry tokens back to auth.json ``providers.<id>``.
+    def _sync_device_code_entry_to_auth_store(self, entry: PooledCredential, *, spent: Optional[str] = None) -> bool:
+        """Write refreshed pool entry tokens back to auth.json ``providers.<id>``; False when ``spent`` refused it.
 
-        Otherwise the next ``load_pool()`` re-seeds the stale singleton state
-        over the fresh entry — potentially a consumed single-use refresh
-        token. Applies to Nous, OpenAI Codex and xAI OAuth singletons.
+        Otherwise the next ``load_pool()`` re-seeds the stale singleton state over the fresh entry — potentially a
+        consumed single-use refresh token. Applies to Nous, OpenAI Codex and xAI OAuth singletons. ``set_active=False``
+        everywhere: a sync-back is a token-rotation side effect, not the user choosing a provider.
 
-        ``set_active=False`` everywhere: a sync-back is a token-rotation side
-        effect, not the user choosing a provider; ``_save_provider_state``
-        would flip ``active_provider`` to whichever provider refreshed last.
+        #74339: decide the root write-through on WHERE the state resolved from (``_load_provider_state_with_source``),
+        not on whether the profile has a ``providers.<id>`` key — ``_store_provider_state`` creates that key
+        unconditionally, which self-sealed the check after the first refresh. A grant from the global root is written
+        back to root ONLY, so the profile never accrues a shadowing key that blocks the fallback and the write-through.
 
-        #74339: decide the root write-through on WHERE the state resolved
-        from (``_load_provider_state_with_source``), not on whether the
-        profile has a ``providers.<id>`` key — ``_store_provider_state``
-        creates that key unconditionally, which self-sealed the check after
-        the first refresh. When the grant came from the global root, write
-        back to root ONLY and skip the profile store so it never accrues a
-        shadowing key that blocks both the fallback and the write-through.
+        ``spent`` (the refresh token this rotation consumed) makes it a compare-and-swap: a singleton holding any other
+        refresh token that is not provably older was rotated past ours by a peer while the store locks were dropped.
+        Only singleton-seeded entries sync back; ``manual:*`` entries are independent credentials.
         """
-        # Only singleton-seeded entries sync back; ``manual:*`` entries are
-        # independent credentials and must not write to the singleton.
         if entry.source != "device_code" or self.provider not in ("nous", *_TOKENS_SINGLETON_PROVIDERS):
-            return
+            return True
         try:
             with _auth_store_lock():
                 auth_store = _load_auth_store()
                 state, source_path = _load_provider_state_with_source(auth_store, self.provider)
                 if not isinstance(state, dict):
-                    return
+                    return True
+                stored = str(((state.get("tokens") or {}).get("refresh_token")) or "")
+                if spent is not None and stored not in ("", spent, entry.refresh_token) and not (
+                        _singleton_predates_entry(state, entry)):
+                    return False
                 global_root = _global_auth_file_path()
                 is_from_root = bool(
                     source_path is not None and global_root is not None and _same_path(source_path, global_root)
                 )
                 if not self._apply_entry_to_singleton_state(entry, state):
-                    return
+                    return True
                 if is_from_root:
                     _write_through_provider_state_to_global_root(self.provider, state)
                 else:
@@ -1422,6 +1421,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                     _save_auth_store(auth_store)
         except Exception as exc:
             logger.debug("Failed to sync %s pool entry back to auth store: %s", self.provider, exc)
+        return True
 
     def _apply_entry_to_singleton_state(self, entry: PooledCredential, state: dict[str, Any]) -> bool:
         """Copy *entry*'s tokens into the provider's auth.json ``state`` in place."""
@@ -1672,10 +1672,12 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # Declare the cleared id: a borrowed row carries no access_token on disk, so the merge's token-change bypass
         # cannot apply and a plain persist would copy the still-binding cooldown back over this success.
         self._persist(status_cleared_ids=[updated.id])
-        # Sync back so _seed_from_singletons() on the next load_pool() sees
-        # fresh state instead of re-seeding consumed tokens.
-        self._sync_device_code_entry_to_auth_store(updated)
-        return updated
+        # The live row: the persist keeps a peer's newer pair. Sync it back (compare-and-swap) so the next load_pool()
+        # re-seeds fresh state, not consumed tokens; when a peer already rotated the singleton past ours, adopt it.
+        live = self._find(lambda e: e.id == updated.id) or updated
+        if not self._sync_device_code_entry_to_auth_store(live, spent=entry.refresh_token):
+            live = self._sync_entry_from_auth_store(live)
+        return live
 
     def _recover_failed_refresh(self, entry: PooledCredential, exc: Exception) -> Optional[PooledCredential]:
         """After a failed refresh POST: adopt a peer's rotation, quarantine a dead grant, or bench.

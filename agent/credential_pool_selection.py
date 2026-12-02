@@ -62,18 +62,29 @@ class CredentialPoolSelectionMixin:
         path's refresh). A deferred refresh (``select``'s pending entries, a rotation's replacement) comes in without
         the pool lock and must never block on it while holding the store locks: the holder may be waiting for them,
         and the two stalled until that waiter's flock timed out. So it waits for the store locks holding nothing (another
-        process's POST never stalls this pool), then only tries the pool lock; on a miss it lets go and waits for the
-        pool lock holding nothing. ``_post_outside_pool_lock`` keeps the same rule across the POST.
+        process's POST never stalls this pool), then only tries the pool lock. On a miss, or when this pool's own
+        traffic keeps the store locks busy, it takes the ordered path, the pool lock and then the store locks, instead
+        of retrying (that starved it); the caller re-reads the row inside, so a peer's rotation in between is adopted.
+        ``_post_outside_pool_lock`` keeps the same rule across the POST.
         """
         state = self.__dict__.setdefault("_refresh_tl", threading.local())
         outer = getattr(state, "stores", None)
-        while True:
-            stores = self._enter_store_locks(timeout_seconds)
-            if self._lock.acquire(blocking=False):
-                break
-            stores.close()
-            with self._lock:  # the holder finishes, or reaches its store wait, which now succeeds
-                pass
+        try:  # a short first wait: back-to-back pool-lock holders out-poll the flock and starved it for as long
+            stores = self._enter_store_locks(1.0)  # as their traffic lasted
+        except TimeoutError:
+            stores = None
+            if self._lock.acquire(blocking=False):  # an idle pool: another process holds the store, so wait for it
+                self._lock.release()                # holding nothing
+                stores = self._enter_store_locks(timeout_seconds)
+        if stores is None or not self._lock.acquire(blocking=False):
+            if stores is not None:
+                stores.close()
+            self._lock.acquire()
+            try:
+                stores = self._enter_store_locks(timeout_seconds)
+            except BaseException:
+                self._lock.release()
+                raise
         state.stores, state.timeout = stores, timeout_seconds
         try:
             yield
@@ -100,8 +111,9 @@ class CredentialPoolSelectionMixin:
 
         Pool consumers keep working during the POST. Afterwards the pool lock is only tried: if a holder is waiting for
         the store locks, the new pair is saved without the pool lock first (the spent token must never be the one on
-        disk once the store locks drop), then the locks are retaken in order. A caller that already held the pool lock
-        (the 401 path) keeps it throughout.
+        disk once the store locks drop), then the locks are retaken in order. A failed save is not fatal: the caller
+        keeps the rotated pair in memory and writes it again holding both locks. A caller that already held the pool
+        lock (the 401 path) keeps it throughout.
         """
         state = self.__dict__.get("_refresh_tl")
         if state is None or getattr(state, "stores", None) is None:
@@ -113,11 +125,15 @@ class CredentialPoolSelectionMixin:
             self._regain_pool_lock(state)
             raise
         if not self._lock.acquire(blocking=False):
-            from agent.credential_pool import _MARK_OK, persist_pool_entries
+            from agent.credential_pool import _MARK_OK, logger, persist_pool_entries
             saved = replace(rotated, **_MARK_OK)
-            persist_pool_entries(self.provider, [saved.to_dict()], status_cleared_ids=[saved.id],
-                                 token_bases={saved.id: (entry.access_token, entry.refresh_token)})
-            self._sync_device_code_entry_to_auth_store(saved)
+            try:
+                persist_pool_entries(self.provider, [saved.to_dict()], status_cleared_ids=[saved.id],
+                                     token_bases={saved.id: (entry.access_token, entry.refresh_token)})
+                self._sync_device_code_entry_to_auth_store(saved, spent=entry.refresh_token)
+            except OSError as exc:  # disk full, a lock timeout: the caller keeps the pair and saves it again
+                logger.warning("%s pool: saving a rotated pair before retaking the pool lock failed: %s",
+                               self.provider, exc)
             self._regain_pool_lock(state)
         return rotated
 

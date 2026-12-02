@@ -17,6 +17,27 @@ from typing import Any
 from typing import Iterator
 from typing import Optional
 
+
+def _review_handoff_is_still_finishing(conn: sqlite3.Connection, task_id: str) -> bool:
+    """Whether an unnamed review handoff still has its implementer draining."""
+    from hermes_cli import kanban_db as _kb
+    from hermes_cli.kanban_db_dispatch import _worker_alive
+
+    row = conn.execute(
+        "SELECT r.worker_pid, r.worker_started_at, e.payload "
+        "FROM task_runs r JOIN task_events e ON e.task_id = r.task_id "
+        "WHERE r.task_id = ? AND r.outcome = 'review_requested' "
+        "AND e.kind = 'review_requested' "
+        "AND NOT EXISTS (SELECT 1 FROM task_runs later "
+        "                WHERE later.task_id = r.task_id AND later.id > r.id) "
+        "ORDER BY e.id DESC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    if row is None or _kb._json_dict(row["payload"]).get("reviewer") is not None:
+        return False
+    return bool(row["worker_pid"] and _worker_alive(row["worker_pid"], row["worker_started_at"]))
+
+
 # Patterns in a failed run's recorded error that indicate a quota / auth
 # blocker. These errors won't resolve by retrying immediately — auto-block
 # instead. The auth family is a curated list, not an open `auth\w*` stem: that
@@ -75,6 +96,9 @@ def check_respawn_guard(
     ).fetchone()
     if row is None:
         return None
+
+    if lane == "review" and _review_handoff_is_still_finishing(conn, task_id):
+        return "handoff_still_finishing"
 
     now = int(time.time())
 

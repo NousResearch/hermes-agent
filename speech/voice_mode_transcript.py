@@ -20,6 +20,8 @@ def _voice_config() -> dict:
 # Whisper commonly hallucinates these phrases on silent/near-silent audio
 # (matched with trailing '.'/'!' stripped, so the bare form suffices).
 WHISPER_HALLUCINATIONS = {
+    # id: Whisper (groq/local) outputs "Terima kasih." on silence — user-confirmed 2026-11-02
+    "terima kasih",
     "thank you", "thanks for watching", "subscribe to my channel", "like and subscribe",
     "please subscribe", "thank you for watching", "bye", "you", "the end",
     # Non-English hallucinations (common on silence)

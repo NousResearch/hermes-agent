@@ -19,15 +19,39 @@ const FOCUS_TARGET = `${TERMINAL_FOCUS_SCOPE}:not(.invisible) .xterm-helper-text
 const REVEAL_FOCUS_ATTEMPTS = 3
 
 /**
- * Take keyboard focus for the active terminal once its pane has been revealed.
- *
- * Terminals stay mounted while the pane is hidden, so the activation effect
- * that calls `term.focus()` does not re-run on reveal. Every user reveal
- * (Ctrl+`, the palette row, the statusbar pill) has to claim the keyboard
- * itself and take it back if the composer wins the next frame.
+ * Take keyboard focus for the on-screen terminal. Every user reveal (Ctrl+`,
+ * the palette row, the statusbar pill) and every tab activation claims the
+ * keyboard itself and takes it back if the composer wins the next frame:
+ * terminals stay mounted while the pane is hidden or inactive, so the
+ * activation effect that calls `term.focus()` does not re-run for them.
  */
-function focusRevealedTerminal(): void {
+export function focusActiveTerminal(): void {
   scheduleFocusAttempt(REVEAL_FOCUS_ATTEMPTS)
+}
+
+// The pane-shell tab strip activates panes directly and never routes through
+// toggleTerminalPane, so a tap on the Terminal tab is a reveal the toggle
+// never hears about. One capture-phase listener sees the tap before the
+// strip's own handler; the rAF attempts then land after activation and after
+// the composer focus bus's macrotask steal. Guarded like every attempt: a
+// tap that leaves the pane hidden (middle-click close) focuses nothing.
+let stripFocusInstalled = false
+
+export function installTerminalStripFocus(): void {
+  if (stripFocusInstalled || typeof document === 'undefined') {
+    return
+  }
+
+  stripFocusInstalled = true
+  document.addEventListener(
+    'pointerdown',
+    event => {
+      if (event.target instanceof Element && event.target.closest('[data-tree-tab="terminal"]')) {
+        focusActiveTerminal()
+      }
+    },
+    { capture: true }
+  )
 }
 
 function scheduleFocusAttempt(attempts: number): void {
@@ -57,7 +81,7 @@ export function toggleTerminalPane(): void {
   trackArea('terminal_pane', revealed)
 
   if (revealed) {
-    focusRevealedTerminal()
+    focusActiveTerminal()
   }
 }
 

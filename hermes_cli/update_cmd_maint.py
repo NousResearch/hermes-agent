@@ -1024,7 +1024,8 @@ def _profile_skill_sync_status(r) -> str:
     if not r:
         return "sync failed"
     parts = []
-    for key, fmt in (("copied", "+{} new"), ("updated", "↑{} updated"), ("user_modified", "~{} user-modified")):
+    for key, fmt in (("copied", "+{} new"), ("updated", "↑{} updated"), ("baselined", "✓{} recorded"),
+                     ("user_modified", "~{} user-modified")):
         count = len(r.get(key, []))
         if count:
             parts.append(fmt.format(count))

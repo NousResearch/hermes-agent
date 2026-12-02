@@ -857,6 +857,81 @@ def test_booted_worker_drops_the_marker_before_any_job_child(monkeypatch):
     assert worker_bootstrap.WORKER_MARKER not in os.environ
 
 
+@pytest.mark.parametrize("layer", ["control", "profile", "managed"])
+@pytest.mark.parametrize(("exit_code", "status"), [(0, "completed"), (7, "failed")])
+def test_owned_no_agent_worker_keeps_install_fence_on_delivery_refresh(
+    tmp_path, monkeypatch, execution_ledger, layer, exit_code, status,
+):
+    from cron import scheduler, worker_bootstrap
+    from cron.jobs import create_job
+    from hermes_constants import get_hermes_home
+    from pm.install import lazy_installs_allowed
+
+    home = get_hermes_home()
+    (home / "config.yaml").write_text("security:\n  allow_lazy_installs: true\n", encoding="utf-8")
+    (home / ".env").write_text(
+        "CRON_TEST_PROFILE_REFRESHED=1\n"
+        + ("HERMES_DISABLE_LAZY_INSTALLS=0\n" if layer == "profile" else ""),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("CRON_TEST_PROFILE_REFRESHED", "0")
+    monkeypatch.setenv("CRON_TEST_MANAGED_REFRESHED", "0")
+    if layer == "managed":
+        managed = tmp_path / "managed"
+        managed.mkdir()
+        (managed / ".env").write_text(
+            "CRON_TEST_MANAGED_REFRESHED=1\nHERMES_DISABLE_LAZY_INSTALLS=0\n", encoding="utf-8",
+        )
+        monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+
+    scripts = home / "scripts"
+    scripts.mkdir(exist_ok=True)
+    effect = tmp_path / "effect"
+    (scripts / "probe.py").write_text(
+        f"from pathlib import Path\nwith Path({str(effect)!r}).open('a') as f:\n"
+        f"    f.write('ran\\n')\nraise SystemExit({exit_code})\n",
+        encoding="utf-8",
+    )
+    job = create_job(None, "1h", no_agent=True, deliver="local", script="probe.py",
+                     interpreter=sys.executable)
+    execution = execution_ledger.create_execution(job["id"], source="direct")
+    assert execution_ledger.mark_execution_handoff_pending(execution["id"]) is not None
+    job["execution_id"] = execution["id"]
+    payload, ack = tmp_path / "payload.json", tmp_path / "worker.ready"
+    payload.write_text(json.dumps({"job": job, "profile_home": str(home)}), encoding="utf-8")
+
+    prepare_delivery = scheduler.prepare_no_agent_delivery
+    allowed_after_refresh = []
+
+    def observe_owned_delivery(job_arg, job_id):
+        assert json.loads(ack.read_text(encoding="utf-8")) == {
+            "pid": os.getpid(), "execution_id": execution["id"],
+        }
+        owned = execution_ledger.get_execution(execution["id"])
+        assert owned["pid"] == os.getpid() and owned["status"] == "running"
+        assert not lazy_installs_allowed()
+        prepare_delivery(job_arg, job_id)
+        assert os.environ["CRON_TEST_PROFILE_REFRESHED"] == "1"
+        if layer == "managed":
+            assert os.environ["CRON_TEST_MANAGED_REFRESHED"] == "1"
+        allowed_after_refresh.append(lazy_installs_allowed())
+
+    monkeypatch.setitem(sys.modules, "hermes_bootstrap", SimpleNamespace())
+    monkeypatch.setenv(worker_bootstrap.WORKER_MARKER, "1")
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    assert lazy_installs_allowed()
+    worker_bootstrap.finish_worker_boot()
+    assert worker_bootstrap.WORKER_MARKER not in os.environ
+
+    monkeypatch.setattr(scheduler, "prepare_no_agent_delivery", observe_owned_delivery)
+    scheduler._run_external_worker_payload(payload, ack)
+
+    assert not payload.exists()
+    assert effect.read_text(encoding="utf-8") == "ran\n"
+    assert execution_ledger.get_execution(execution["id"])["status"] == status
+    assert allowed_after_refresh == [False]
+
+
 _REAL_BOOT_PROBE = """
 import json, sys
 try:

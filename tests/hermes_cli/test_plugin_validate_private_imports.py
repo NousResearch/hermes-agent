@@ -70,6 +70,15 @@ def test_documented_public_stdlib_and_own_package_imports_are_not_flagged(tmp_pa
     assert sites == ["__init__.py:12 hermes_cli.plugins.get_plugin_manager"], sites
 
 
+def test_memory_provider_config_schema_import_is_public(tmp_path):
+    """A memory provider's ``config_schema.py`` must import its types from plugins.memory.config_schema."""
+    plugin = _plugin(tmp_path / "recall", {"config_schema.py": (
+        "from plugins.memory.config_schema import KIND_SECRET, STORAGE_PROVIDER, ProviderConfigSchema, ProviderField\n"
+    )})
+
+    assert _private_warnings(validate_plugin_dir(plugin)) == []
+
+
 _PLATFORM_PLUGIN_SEAMS = (
     ("hermes_time", "deadline_clock"),
     ("gateway.platforms.access_policy_mixin", "OwnAccessPolicyMixin"),

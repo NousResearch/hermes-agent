@@ -1093,10 +1093,13 @@ def _restated_uids(row) -> tuple[str, ...]:
         carrier = {"role": row["role"], "content": _decode_content(row["content"]), COMPRESSED_SUMMARY_METADATA_KEY: True}
         return _uid_list(row["absorbed_message_uids"]) if restates_inflight_request(carrier) else ()
     raw, metadata = row["content"], row["display_metadata"]
-    # Cheap gate first: the frame opens the stored text (or the first part of a JSON list) or the row is flagged.
-    maybe = (isinstance(raw, str) and _INFLIGHT_TASK_REPLAY_HEADER in raw[:_REPLAY_FRAME_SCAN]) or (
-        bool(metadata) and INFLIGHT_TASK_RESTATEMENT in metadata)
-    restated = row["role"] == "user" and maybe and restates_inflight_request(
+    # Cheap gate first (every row passes here): a user row whose stored text (or a JSON list's first part)
+    # opens with the frame, or that carries the flag.
+    if row["role"] != "user" or not (
+            (isinstance(raw, str) and _INFLIGHT_TASK_REPLAY_HEADER in raw[:_REPLAY_FRAME_SCAN])
+            or (metadata and INFLIGHT_TASK_RESTATEMENT in metadata)):
+        return ()
+    restated = restates_inflight_request(
         {"role": "user", "content": _decode_content(raw), "display_metadata": _decode_display_metadata(metadata)})
     return (row["message_uid"],) if restated else ()
 

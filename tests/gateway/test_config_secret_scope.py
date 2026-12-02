@@ -654,3 +654,54 @@ def test_a_pre_151775_openrouter_binding_compares_the_launch_mirror_not_the_defa
     with pytest.raises(AuthorityRefusal, match='launch_credentials_unavailable') as refused:
         legacy.config(owner())
     assert refused.value.field == 'model.api_key' and 'endpoint' in refused.value.detail
+
+
+@pytest.mark.parametrize('served, kept', [('launch', True), ('secondary', False)], ids=['launch_profile', 'other_profile'])
+def test_a_launch_injected_openrouter_mirror_survives_multiplexing(tmp_path, monkeypatch, served, kept):
+    """A launcher (systemd ``Environment=``, docker ``-e``) injected ``OPENROUTER_BASE_URL`` with no ``.env``
+    line. Once the gateway multiplexes, the launch profile's pre-#151775 ``openrouter`` route still compares
+    that mirror (``owner_secret_scope``); another profile served by the same process never sees it."""
+    from agent import secret_scope
+    from persistence.core.errors import AuthorityRefusal
+    monkeypatch.delenv('CUSTOM_BASE_URL', raising=False)
+    monkeypatch.setenv('OPENROUTER_BASE_URL', _MIRROR)
+    cfg = {'model': {'provider': 'openrouter', 'default': 'm', 'api_key': 'sk-or-v1-frozen'},
+           'providers': {'openrouter': {'base_url': _MIRROR}}}
+    owner, policy = _bind(tmp_path, monkeypatch, cfg)
+    legacy = _stamped_before_151775(policy, monkeypatch)
+    if served == 'secondary':  # the process's own home is elsewhere: this profile is a served secondary
+        launch = tmp_path / 'launch'
+        launch.mkdir()
+        monkeypatch.setenv('HERMES_HOME', str(launch))
+    monkeypatch.setattr(secret_scope, '_MULTIPLEX_ACTIVE', True)
+    if kept:
+        assert legacy.config(owner())['model']['api_key'] == 'sk-or-v1-frozen'
+        return
+    with pytest.raises(AuthorityRefusal, match='launch_credentials_unavailable') as refused:
+        legacy.config(owner())
+    assert refused.value.field == 'model.api_key' and 'endpoint' in refused.value.detail
+
+
+@pytest.mark.parametrize('route', ['auxiliary', 'fallback'])
+def test_a_pre_151775_route_with_its_own_base_url_compares_that_url_not_custom_base_url(
+        tmp_path, monkeypatch, route):
+    """An auxiliary task or fallback names its own OpenRouter ``base_url``: its client passes it as
+    ``explicit_base_url``, which wins over ``CUSTOM_BASE_URL`` (that precedence is the ``model:`` route's).
+    A ``CUSTOM_BASE_URL`` pointing elsewhere is not where that key went, so the unchanged endpoint is kept."""
+    monkeypatch.delenv('OPENROUTER_BASE_URL', raising=False)
+    monkeypatch.delenv('CUSTOM_BASE_URL', raising=False)
+    (tmp_path / 'profile').mkdir()
+    (tmp_path / 'profile' / '.env').write_text('CUSTOM_BASE_URL=http://elsewhere.invalid/v1\n')
+    block = {'provider': 'openrouter', 'model': 'v', 'base_url': _MIRROR, 'api_key': 'sk-or-v1-frozen'}
+    cfg = {'model': {'provider': 'custom', 'default': 'm', 'base_url': 'http://127.0.0.1:9/v1'},
+           'providers': {'openrouter': {'base_url': _MIRROR}}}
+    if route == 'auxiliary':
+        cfg['auxiliary'], path = {'vision': block}, ('auxiliary', 'vision', 'api_key')
+    else:
+        cfg['fallback_providers'], path = [block], ('fallback_providers', 0, 'api_key')
+    owner, policy = _bind(tmp_path, monkeypatch, cfg)
+    legacy = _stamped_before_151775(policy, monkeypatch)
+    from gateway.session_policy_credentials import PREFIX, _binding
+    stored = dict((tuple(p), d) for p, d in json.loads(legacy.config_secret_ref[len(PREFIX):])['bound'])[path]
+    assert stored != _binding(json.loads(policy.config_json), path)
+    assert 'sk-or-v1-frozen' in json.dumps(legacy.config(owner()))

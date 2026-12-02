@@ -295,6 +295,8 @@ export function ChatBar({
   // The draft engine — detached source of truth (DOM + draftRef + edge
   // selectors); typing never re-renders the chrome. ChatBar owns `queueEditRef`
   // and threads it in so the draft↔queue coupling is an explicit dep, not a tangle.
+  const draft = useComposerDraft({ activeQueueSessionKey, focusKey, inputDisabled, queueEditRef, sessionId })
+
   const {
     activeQueueSessionKeyRef,
     clearDraft,
@@ -315,12 +317,7 @@ export function ChatBar({
     stashAt,
     syncDraftFromEditor,
     takeDraftRetry
-  } = useComposerDraft({ activeQueueSessionKey, focusKey, inputDisabled, queueEditRef, sessionId })
-
-  const readLiveDraft = useCallback(
-    () => (composingRef.current ? null : sanitizeComposerInput(liveComposerDraft(editorRef.current, draftRef.current))),
-    [draftRef, editorRef]
-  )
+  } = draft
 
   useComposerScreenshot({ sessionKey: activeQueueSessionKey, focusKey, onAttachImageBlob })
 
@@ -363,20 +360,17 @@ export function ChatBar({
     steerQueuedNow,
     stepQueuedEdit
   } = useComposerQueue({
+    ...draft,
     activeQueueSessionKey,
     attachments,
     backendSwitching: backendTransition !== null,
     busy,
-    clearDraft,
-    draftRef,
-    focusInput,
-    loadIntoComposer,
+    composingRef,
     onCancel,
     onSteer,
     onSubmit,
     queueEditRef,
     queueSessionKey,
-    readLiveDraft,
     sessionId
   })
 

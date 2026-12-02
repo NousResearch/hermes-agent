@@ -20,6 +20,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from agent.i18n import t
+from gateway.active_lease_io import release_soon
 from gateway.config import Platform
 from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
@@ -1418,20 +1419,21 @@ class GatewayInboundMixin(
             logger.info("Rejecting new active session %s: max_concurrent_sessions reached", _quick_key)
             return _limit_message
 
-        event, source, is_internal = self._hm_rescue_orphaned_fifo(event, source, is_internal, _quick_key)
-
-        _claim_state = self._session_state(_quick_key)
-        if _active_session_lease is not None:
-            _claim_state.turn.lease = _active_session_lease
-        _claim_state.turn.agent = _AGENT_PENDING_SENTINEL
-        _claim_state.turn.event = event
-        _claim_state.turn.started_ts = time.time()
-        from hermes_cli.observability.shared_metrics_gateway import start_reply_clock
-        start_reply_clock(source, internal=is_internal)
-        self._persist_active_agents()
-        _run_generation = self._begin_session_run_generation(_quick_key)
-
+        _run_generation = None
         try:
+            event, source, is_internal = self._hm_rescue_orphaned_fifo(event, source, is_internal, _quick_key)
+            _claim_state = self._session_state(_quick_key)
+            # Establish ownership before publishing the slot; setup has not yielded to another turn.
+            _run_generation = self._begin_session_run_generation(_quick_key)
+            if _active_session_lease is not None:
+                _claim_state.turn.lease = _active_session_lease
+            _claim_state.turn.agent = _AGENT_PENDING_SENTINEL
+            _claim_state.turn.event = event
+            _claim_state.turn.started_ts = time.time()
+            from hermes_cli.observability.shared_metrics_gateway import start_reply_clock
+            start_reply_clock(source, internal=is_internal)
+            self._persist_active_agents()
+
             from gateway.session_moa_turn import arm_admitted_moa
             arm_admitted_moa(self, _quick_key, event)  # restored by the finally below
             # Fail-open plugin consume inside the claimed slot (#129958), then the compression hold.
@@ -1458,23 +1460,28 @@ class GatewayInboundMixin(
                 logger.debug("post-turn hook failed: %s", _goal_exc)
             return _agent_result
         finally:
-            # One-shot restore (/moa, /model --once) must run on EVERY exit path (success,
-            # exception, interrupt); the generation guard makes a displaced turn's finalizer a no-op.
-            self._restore_pending_one_turn_model_override(_quick_key, _run_generation)
-            # SIGKILL/OOM skips finally, leaving the durable marker for the next unclean startup's
-            # recovery pass. A turn the adapter delivers hands its marker to that lifecycle, which
-            # clears it only once the reply is in the delivery ledger (else a kill in between
-            # left neither marker nor ledger row and the persisted reply was never sent).
+            if _run_generation is not None:
+                await self._hm_finalize_turn(event, _quick_key, _run_generation)
+            elif _active_session_lease is not None:
+                # Setup failed before the slot could take ownership of the lease.
+                release_soon(_active_session_lease)
+
+    async def _hm_finalize_turn(self, event: MessageEvent, session_key: str, run_generation: int) -> None:
+        try:
+            # A displaced turn's generation cannot restore a successor's one-shot override.
+            self._restore_pending_one_turn_model_override(session_key, run_generation)
+            # The adapter clears a handed-off marker only after reply delivery is recorded.
             if not getattr(event, "_turn_marker_handoff", False):
                 await self._clear_durable_active_turn(event)
-            # Release only this turn's generation. Eviction may immediately admit a replacement
-            # through the cold path; an unconditional release here would then clear the replacement
-            # sentinel/agent and lease. Reset/stop release their stale slot before installing a
-            # successor, preserving reset-zombie cleanup without granting gen-N successor authority.
-            self._release_running_agent_state(_quick_key, run_generation=_run_generation)
-            # Turn lease is keyed by (routing key, run generation) so this unwind can only free
-            # the lease its own turn acquired, never a newer turn's.
-            self._release_turn_lease(_quick_key, _run_generation)
+        finally:
+            # Cancellation during the marker clear must not strand either lease. Eviction may
+            # already have admitted a successor, so release only this turn's generation.
+            try:
+                self._release_running_agent_state(session_key, run_generation=run_generation)
+            except Exception:
+                logger.warning("Failed to release inbound running agent state", exc_info=True)
+            finally:
+                self._release_turn_lease(session_key, run_generation)
 
     def _restore_pending_one_turn_model_override(self, session_key: str, run_generation: int | None = None) -> None:
         """Restore the per-session model override captured by ``/model --once`` or ``/moa``.

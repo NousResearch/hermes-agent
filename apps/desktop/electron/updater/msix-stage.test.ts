@@ -230,9 +230,51 @@ describe.skipIf(!powershell)('stageMsixPackage with the real descriptor reader',
   )
 })
 
+const INSTALLED_FULL_NAME = 'NousResearch.HermesBundledCanary_26.1130.23.2922_x64__e60prshbsznhj'
+const OLDER_FULL_NAME = 'NousResearch.HermesBundledCanary_26.1129.4.1000_x64__e60prshbsznhj'
+const REACHED_WINRT = expect.objectContaining({ event: 'error', ok: false, error: 'the stager reached WinRT' })
+
+const WAITING_FOR_CHECK = {
+  event: 'progress',
+  stage: 'fetch',
+  percent: null,
+  message: 'Waiting for Windows to finish checking this version of Hermes.'
+}
+
+/**
+ * A fake Get-WinEvent over the AppXDeploymentServer validation events: (record id, event id, minutes after
+ * 17:00, package). Windows returns the newest first and can log several events in one millisecond.
+ */
+function fakeValidationLog(batches: Array<Array<[number, number, number, string]>>): string {
+  const toPs = (batch: Array<[number, number, number, string]>): string =>
+    `@(${batch
+      .map(
+        ([recordId, id, minute, fullName]) =>
+          `[pscustomobject]@{ RecordId = ${recordId}; Id = ${id}; TimeCreated = ([datetime]'2026-12-02T17:00:00Z').AddMinutes(${minute}); Message = 'Validation event ${id} on package ${fullName} with flags 0x102.' }`
+      )
+      .join(', ')})`
+
+  return `
+$global:reads = 0
+function Get-WinEvent {
+  param($FilterHashtable, $ErrorAction)
+  $batches = New-Object System.Collections.Generic.List[object]
+${batches.map(batch => `  $batches.Add(${toPs(batch)})`).join('\n')}
+  $batch = $batches[[Math]::Min($global:reads, $batches.Count - 1)]
+  $global:reads++
+  return $batch | Where-Object { $FilterHashtable.Id -contains $_.Id }
+}
+function Start-Sleep { param($Seconds) $global:slept++ }
+`
+}
+
 describe.skipIf(!powershell)('stage-msix-update.ps1 before it stages anything', () => {
-  // Faked Appx cmdlets: these paths end before the script loads WinRT.
-  function runStager(publisher: string, targetVersion: string): { status: number | null; lines: unknown[] } {
+  // Faked Appx cmdlets: these paths end before the script loads WinRT. `prelude` defines more fakes.
+  function runStager(
+    publisher: string,
+    targetVersion: string,
+    prelude = ''
+  ): { status: number | null; lines: unknown[]; stderr: string } {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'msix-stager-'))
     tempDirs.push(root)
     const quote = (value: string): string => `'${value.replaceAll("'", "''")}'`
@@ -242,11 +284,15 @@ describe.skipIf(!powershell)('stage-msix-update.ps1 before it stages anything', 
       `\uFEFF
 function Get-AppxPackage {
   param($Name)
-  return [pscustomobject]@{ Version = '26.1130.23.2922'; Publisher = 'CN=Nous Research, O=Nous Research'; PackageFamilyName = 'NousResearch.HermesBundledCanary_e60prshbsznhj'; Architecture = 'X64' }
+  return [pscustomobject]@{ Version = '26.1130.23.2922'; Publisher = 'CN=Nous Research, O=Nous Research'; PackageFamilyName = 'NousResearch.HermesBundledCanary_e60prshbsznhj'; PackageFullName = '${INSTALLED_FULL_NAME}'; Architecture = 'X64' }
 }
 function Add-Type { throw 'the stager reached WinRT' }
+$global:slept = 0
+${prelude}
 & ${quote(realScriptPath)} -PackageUri '${CANARY_ENTRY.uri}' -IdentityName 'NousResearch.HermesBundledCanary' -Publisher ${quote(publisher)} -TargetVersion ${quote(targetVersion)}
-exit $LASTEXITCODE
+$code = $LASTEXITCODE
+[Console]::Error.WriteLine("slept=$global:slept")
+exit $code
 `,
       'utf8'
     )
@@ -258,6 +304,7 @@ exit $LASTEXITCODE
 
     return {
       status: result.status,
+      stderr: result.stderr,
       lines: result.stdout
         .split(/\r?\n/)
         .filter(line => line.trim().startsWith('{'))
@@ -276,6 +323,86 @@ exit $LASTEXITCODE
         error: 'Descriptor publisher CN=Someone Else does not match the installed CN=Nous Research, O=Nous Research'
       }
     ])
+  }, 30_000)
+
+  it('waits while Windows checks the installed version, then stages', () => {
+    const { status, lines, stderr } = runStager(
+      'CN=Nous Research, O=Nous Research',
+      '26.1201.2.4413',
+      fakeValidationLog([
+        [[1, 8100, 0, INSTALLED_FULL_NAME]],
+        [[1, 8100, 0, INSTALLED_FULL_NAME]],
+        [
+          [4, 8101, 6, INSTALLED_FULL_NAME],
+          [3, 8100, 6, INSTALLED_FULL_NAME],
+          [2, 8101, 6, INSTALLED_FULL_NAME],
+          [1, 8100, 0, INSTALLED_FULL_NAME]
+        ]
+      ])
+    )
+
+    expect(lines).toEqual([WAITING_FOR_CHECK, REACHED_WINRT])
+    expect(status).toBe(1)
+    expect(stderr).toMatch(/^slept=1$/m)
+  }, 30_000)
+
+  it('gives up with Hermes still running when the check does not finish', () => {
+    const clock = `
+$global:now = [datetime]'2026-12-02T17:00:00Z'
+function Get-Date { $global:now }
+`
+
+    const { status, lines, stderr } = runStager(
+      'CN=Nous Research, O=Nous Research',
+      '26.1201.2.4413',
+      `${fakeValidationLog([[[1, 8100, 0, INSTALLED_FULL_NAME]]])}${clock}
+function Start-Sleep { param($Seconds) $global:slept++; $global:now = $global:now.AddSeconds($Seconds) }
+`
+    )
+
+    expect(lines).toEqual([
+      WAITING_FOR_CHECK,
+      {
+        event: 'error',
+        ok: false,
+        error: 'Windows is still checking this version of Hermes. Try the update again in a few minutes.'
+      }
+    ])
+    expect(status).toBe(1)
+    expect(stderr).toMatch(/^slept=121$/m)
+  }, 30_000)
+
+  it('stages at once when the check is over or belongs to another version', () => {
+    const { status, lines, stderr } = runStager(
+      'CN=Nous Research, O=Nous Research',
+      '26.1201.2.4413',
+      fakeValidationLog([
+        [
+          [3, 8100, 5, OLDER_FULL_NAME],
+          [2, 8104, 3, INSTALLED_FULL_NAME],
+          [1, 8100, 0, INSTALLED_FULL_NAME]
+        ]
+      ])
+    )
+
+    expect(lines).toEqual([REACHED_WINRT])
+    expect(status).toBe(1)
+    expect(stderr).toMatch(/^slept=0$/m)
+  }, 30_000)
+
+  it('stages at once when the deployment log cannot be read', () => {
+    const { status, lines, stderr } = runStager(
+      'CN=Nous Research, O=Nous Research',
+      '26.1201.2.4413',
+      `
+function Get-WinEvent { param($FilterHashtable, $ErrorAction) throw 'No events were found that match the specified selection criteria.' }
+function Start-Sleep { param($Seconds) $global:slept++ }
+`
+    )
+
+    expect(lines).toEqual([REACHED_WINRT])
+    expect(status).toBe(1)
+    expect(stderr).toMatch(/^slept=0$/m)
   }, 30_000)
 
   it('reports an already-current package without staging when the publisher matches', () => {

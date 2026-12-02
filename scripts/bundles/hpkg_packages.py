@@ -169,7 +169,12 @@ def _update_hpkg_pth(site_packages: Path, archive_name: str) -> Path:
 
 
 def _pick_import_probe_module(package_name: str, py_members: list[tuple[str, Path]]) -> str:
-    """Return the shallowest concrete module to verify via zipimport (supports PEP 420 namespaces)."""
+    """Return the shallowest concrete module to verify via zipimport (supports PEP 420 namespaces).
+
+    The archive holds file entries only. CPython 3.14's zipimport infers the namespace root's
+    directory from them (gh-59110); older interpreters do not, and the staged probe then fails
+    the build rather than shipping an archive they cannot import.
+    """
     root_init = f"{package_name}/__init__.py"
     if any(rel == root_init for rel, _ in py_members):
         return package_name

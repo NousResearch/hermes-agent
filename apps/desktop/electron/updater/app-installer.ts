@@ -45,6 +45,8 @@ export interface AppInstallerStrategyDeps {
   /** The App Installer feed base URL; empty when nothing configured it. */
   feedBaseUrl: string
   installer: { prepare: (url: string) => Promise<string>; open: (file: string) => Promise<string> }
+  /** Optional descriptor reader that extracts MainBundle/MainPackage Version so pre-staged MSIX invalidates on newer releases. */
+  readDescriptorVersion?: (descriptorFile: string) => Promise<string | null>
   /**
    * Optional pre-stop MSIX stager (`StagePackageByUriAsync`; the relaunch waiter registers the expected full name).
    * Runs while Hermes and its bundled backend stay live; returning `null` falls back to App Installer UI.
@@ -162,6 +164,16 @@ export class AppInstallerStrategy {
     )
   }
 
+  private async readLiveFeed(appinstallerUrl: string): Promise<{ file: string; version: string | null }> {
+    const file = await this.deps.installer.prepare(appinstallerUrl)
+
+    const version = this.deps.readDescriptorVersion
+      ? await this.deps.readDescriptorVersion(file).catch((): null => null)
+      : null
+
+    return { file, version: version?.trim() || null }
+  }
+
   async check(): Promise<UpdaterStatusWire> {
     if (this.deps.feed) {
       return {
@@ -181,11 +193,34 @@ export class AppInstallerStrategy {
       this.prepared = null
     }
 
+    let liveVersion: string | undefined
+
+    if (check.available && this.canPrestage && this.deps.readDescriptorVersion) {
+      const appinstallerUrl = await this.resolveAppInstallerUrl().catch((): null => null)
+
+      if (appinstallerUrl) {
+        const live = await this.readLiveFeed(appinstallerUrl).catch((): null => null)
+
+        if (live?.version) {
+          liveVersion = live.version
+
+          if (this.prepared && this.prepared.version !== liveVersion) {
+            this.prepared = null
+          }
+        }
+      }
+    }
+
     const status = appInstallerCheckToStatus(check, this.deps.appVersion)
-    const preparedVersion = check.available && this.prepared ? this.prepared.version : undefined
+
+    const preparedVersion =
+      check.available && this.prepared && (!liveVersion || this.prepared.version === liveVersion)
+        ? this.prepared.version
+        : undefined
 
     return {
       ...status,
+      latestTag: liveVersion ?? status.latestTag,
       prestageSupported: this.canPrestage,
       preparedVersion,
       prestageStatus: preparedVersion ? 'ready' : undefined
@@ -195,10 +230,6 @@ export class AppInstallerStrategy {
   async prepare(): Promise<{ version: string } | null> {
     if (!this.canPrestage || !this.deps.stagePackage) {
       return null
-    }
-
-    if (this.prepared) {
-      return { version: this.prepared.version }
     }
 
     if (this.preparing) {
@@ -214,7 +245,17 @@ export class AppInstallerStrategy {
         return null
       }
 
-      const file = await this.deps.installer.prepare(appinstallerUrl)
+      if (this.prepared && !this.deps.readDescriptorVersion) {
+        return { version: this.prepared.version }
+      }
+
+      const { file, version: liveVersion } = await this.readLiveFeed(appinstallerUrl)
+
+      if (this.prepared && (!liveVersion || this.prepared.version === liveVersion)) {
+        return { version: this.prepared.version }
+      }
+
+      this.prepared = null
       const staged = await stagePackage(file, appinstallerUrl, () => undefined)
 
       if (staged?.alreadyCurrent) {
@@ -290,6 +331,16 @@ export class AppInstallerStrategy {
       },
       async (stop: () => Promise<void>): Promise<UpdaterApplyResultWire> => {
         let file: string
+        let prefetchedFile: string | undefined
+
+        if (this.prepared && !this.deps.feed && this.deps.readDescriptorVersion) {
+          const live = await this.readLiveFeed(appinstallerUrl)
+
+          if (live.version && live.version !== this.prepared.version) {
+            this.prepared = null
+            prefetchedFile = live.file
+          }
+        }
 
         if (this.prepared && !this.deps.feed) {
           file = this.prepared.descriptorFile
@@ -298,7 +349,7 @@ export class AppInstallerStrategy {
             fallbackInstallerFile: file
           }
         } else {
-          file = await this.deps.installer.prepare(appinstallerUrl)
+          file = prefetchedFile ?? (await this.deps.installer.prepare(appinstallerUrl))
           await this.deps.feed?.verifyPrepared(file)
 
           if (this.deps.stagePackage && !this.deps.feed) {

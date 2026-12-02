@@ -10,10 +10,41 @@ import hermes_yaml
 import pytest
 
 from scripts.releases import r2, signature_cache
+from tests.ci import _gha_expr as gha
+from tests.ci.desktop_release_roles import DOWNLOADABLE_DISPATCHES, admitted
 
 pytest_plugins = ("tests.scripts.test_release_r2",)
 
 ROOT = Path(__file__).resolve().parents[2]
+_NO_DISPOSABLE = {"skip-signed": False, "disposable_run": "", "disposable_channel": ""}
+_TRUSTED_CANDIDATE = {**DOWNLOADABLE_DISPATCHES["candidate"], **_NO_DISPOSABLE}
+# Dispatches whose admitted commit is unreviewed code: the build runner must not hold the R2 writer.
+_UNTRUSTED_DISPATCHES = {
+    "commit-claim": {**_TRUSTED_CANDIDATE, "tag": "commit.20261026T180000Z-v0.33.0"},
+    "channel-claim": {**_TRUSTED_CANDIDATE, "tag": "channel.20261026T180000Z-v0.33.0"},
+    "build-commit": {**DOWNLOADABLE_DISPATCHES["commit"], **_NO_DISPOSABLE},
+    "channel": {**DOWNLOADABLE_DISPATCHES["channel"], **_NO_DISPOSABLE},
+    "disposable-channel": {**DOWNLOADABLE_DISPATCHES["channel"], "channel": "", "skip-signed": False,
+                           "disposable_run": "98765", "disposable_channel": "preview"},
+}
+
+
+def _signature_cache_steps() -> list[tuple[str, dict]]:
+    jobs = hermes_yaml.safe_load(
+        (ROOT / ".github/workflows/desktop-bundled-release.yml").read_text(encoding="utf-8")
+    )["jobs"]
+    return [(job_name, step) for job_name, job in jobs.items() for step in job.get("steps", [])
+            if "scripts.releases.signature_cache" in str(step.get("run", ""))]
+
+
+def _step_ctx(inputs: dict, target: str) -> dict:
+    return {
+        "inputs": inputs,
+        "needs": admitted(["validate"], channel=bool(inputs.get("channel") or inputs.get("disposable_channel"))),
+        "vars": {"CLOUDFLARE_R2_BUCKET": "hermes-releases"},
+        "matrix": {"target": {"label": target}},
+        "__status__": {"success": True, "always": True, "failure": False, "cancelled": False},
+    }
 
 
 def _sha(label: str) -> str:
@@ -163,7 +194,20 @@ def test_rejects_invalid_targets_and_sets_private_cache_control():
     assert r2.cache_control_for("ci-cache/signatures/v1/win32-x64/a/b/signed.exe") == "private, no-store"
 
 
-def test_workflow_wires_r2_signature_cache_and_gates_untrusted_saves():
+@pytest.mark.parametrize("dispatch", sorted(_UNTRUSTED_DISPATCHES))
+def test_r2_signature_cache_steps_never_run_for_unreviewed_commits(dispatch):
+    """Restore and save carry the production R2 writer, so neither may run on a runner building unreviewed code."""
+    steps = _signature_cache_steps()
+    assert {("restore" if " restore " in step["run"] else "save") for _job, step in steps} == {"restore", "save"}
+    for job_name, step in steps:
+        for target in ("win32-x64", "darwin-arm64"):
+            ctx = _step_ctx(_UNTRUSTED_DISPATCHES[dispatch], target)
+            assert not gha.condition(step.get("if"), ctx), (job_name, step["name"], dispatch)
+        # A trusted release candidate still restores and saves.
+        assert gha.condition(step.get("if"), _step_ctx(_TRUSTED_CANDIDATE, "win32-x64")), (job_name, step["name"])
+
+
+def test_workflow_wires_r2_signature_cache_and_l1_keys():
     jobs = hermes_yaml.safe_load(
         (ROOT / ".github/workflows/desktop-bundled-release.yml").read_text(encoding="utf-8")
     )["jobs"]
@@ -179,16 +223,6 @@ def test_workflow_wires_r2_signature_cache_and_gates_untrusted_saves():
                 assert "--best-effort" in run
             if "scripts.releases.signature_cache save" in run:
                 found_save.add(job_name)
-                expr = str(step.get("if", ""))
-                for guard in (
-                    "inputs.build_commit == ''",
-                    "inputs.channel == ''",
-                    "!startsWith(inputs.tag, 'commit.')",
-                    "!startsWith(inputs.tag, 'channel.')",
-                    "inputs.disposable_run == ''",
-                    "inputs.disposable_channel == ''",
-                ):
-                    assert guard in expr, f"{job_name}/{name} missing guard {guard!r}"
             if name == "Restore verified payload signatures":
                 assert "github.run_id" not in str((step.get("with") or {}).get("key", ""))
             if name == "Save verified payload signatures":

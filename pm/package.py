@@ -43,11 +43,16 @@ def denied_store_entry(exc: BaseException, root: Path) -> Optional[Path]:
     return None
 
 
+_POWERSHELL_SINGLE_QUOTES = "'\u2018\u2019\u201a\u201b"
+
+
 def denied_entry_remedy(entry: Path) -> str:
     """The one step that gives this user back an entry they are locked out of."""
     if os.name == "nt":
-        # Single quotes: a PowerShell literal, so a `$` or backtick in the path reaches icacls as is.
-        quoted = "'" + native(entry).replace("'", "''") + "'"
+        # A single-quoted PowerShell literal, so a `$` or backtick in the path reaches icacls as is.
+        # PowerShell ends that literal at any quote-class character (O’Neil), and reads one doubled
+        # as itself.
+        quoted = "'" + "".join(c * 2 if c in _POWERSHELL_SINGLE_QUOTES else c for c in native(entry)) + "'"
         return (f'open PowerShell with "Run as administrator" and run: icacls {quoted} /reset /t /c /q '
                 "(it gives the entry the tools folder's permissions back), then run the command again")
     return f"give this user read access to {native(entry)} again (chown/chmod), then run the command again"
@@ -428,15 +433,30 @@ def _entry_listing(entry: Path, limit: int = 12) -> str:
 def _missing_reason(binary: Path, entry: Path) -> str:
     """Why a package's expected binary is not where it should be — the
     diagnosis that tells you whether the pin's layout is wrong."""
-    rel = binary.relative_to(entry).as_posix()
     try:
         listing = _entry_listing(entry)
     except PermissionError as exc:
-        # is_file() reads an unlistable entry as absent. That entry is unverifiable, not missing:
-        # on Windows it is typically one published from an elevated session (#126860), which a
-        # plain reinstall cannot replace either.
-        return f"cannot verify {rel}: this user cannot open {native(entry)} ({exc.strerror or exc}); {denied_entry_remedy(entry)}"
-    return f"{rel} missing under {native(entry)}; {listing}"
+        return _locked_out_reason(binary, entry, exc)
+    return f"{binary.relative_to(entry).as_posix()} missing under {native(entry)}; {listing}"
+
+
+def _absent_reason(path: Path, entry: Path, absent: str) -> str:
+    """*absent* for a file ``is_file()`` did not find, unless this user cannot open *entry* at all."""
+    try:
+        os.listdir(entry)
+    except PermissionError as exc:
+        return _locked_out_reason(path, entry, exc)
+    except OSError:
+        pass  # no entry at all: the file is simply absent
+    return absent
+
+
+def _locked_out_reason(path: Path, entry: Path, exc: PermissionError) -> str:
+    # is_file() reads an unlistable entry as absent. That entry is unverifiable, not missing:
+    # on Windows it is typically one published from an elevated session (#126860), which a
+    # plain reinstall cannot replace either.
+    rel = path.relative_to(entry).as_posix()
+    return f"cannot verify {rel}: this user cannot open {native(entry)} ({exc.strerror or exc}); {denied_entry_remedy(entry)}"
 
 
 def _probe_reason(binary: Path, proc: subprocess.CompletedProcess) -> str:

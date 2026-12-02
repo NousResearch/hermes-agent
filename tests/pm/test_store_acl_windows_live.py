@@ -210,7 +210,9 @@ def test_an_entry_an_elevated_install_left_admin_only_names_the_command_that_giv
     if not process_is_elevated():
         pytest.skip("leaving an entry Administrators-only needs an elevated session")
     _, runtime, *_ = pm_env
-    runtime = runtime.parent / "tools $x `y"  # PowerShell would expand both inside double quotes
+    # PowerShell expands `$x` and the backtick inside double quotes, and ends a single-quoted
+    # literal at either apostrophe: a real profile folder can be named O’Neil.
+    runtime = runtime.parent / "tools $x `y O'Neil O\u2019Neil"
     monkeypatch.setenv("HERMES_RUNTIME_DIR", str(runtime))
     runtime.mkdir(parents=True)
     assert grant_user_access(runtime, elevated=True)
@@ -233,10 +235,11 @@ def test_an_entry_an_elevated_install_left_admin_only_names_the_command_that_giv
             ensure("faketool", base_env={}, explicit=True)
         assert isinstance(refused.value, InstallError), repr(refused.value)
         remedy = refused.value.remedy
-        assert f"icacls '{entry}' /reset /t /c /q" in remedy, str(refused.value)
-        fix = remedy.split("run: ", 1)[1].split(" (", 1)[0]
-        subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", fix],
-                       check=True, capture_output=True, stdin=subprocess.DEVNULL)
+        assert "run: icacls '" in remedy and "' /reset /t /c /q (" in remedy, str(refused.value)
+        fix = remedy.split("run: ", 1)[1].split(" (it gives", 1)[0]
+        ran = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", fix],
+                             capture_output=True, stdin=subprocess.DEVNULL, check=False)
+        assert ran.returncode == 0, (fix, ran.stdout.decode(errors="replace"), ran.stderr.decode(errors="replace"))
         with _as_this_user_without_elevation():
             ensure("faketool", base_env={}, explicit=True)
     finally:

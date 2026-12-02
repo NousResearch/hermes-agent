@@ -130,4 +130,73 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   assert.match(logs[0], /network down/);
 }
 
+// With several sources, the newest answer wins even when an older one claims
+// to be latest: the Baileys GitHub file answered `isLatest: true` with a build
+// WhatsApp had stopped accepting (405 on every connect) while web.whatsapp.com
+// already served a newer one.
+{
+  const logs = [];
+  const resolveVersion = createVersionResolver(
+    [
+      async () => ({ version: [2, 3000, 1043857760], isLatest: true }),
+      async () => ({ version: [2, 3000, 1056616254], isLatest: true }),
+    ],
+    { timeoutMs: 20, log: line => logs.push(line) },
+  );
+  assert.deepEqual(await resolveVersion(), [2, 3000, 1056616254]);
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /disagree/);
+}
+
+// An `isLatest: false` answer is the library's bundled build (what the
+// fetchers return when their request fails), so it never beats a real answer
+// and on its own counts as a failure.
+{
+  const logs = [];
+  const resolveVersion = createVersionResolver(
+    [
+      async () => ({ version: [2, 3000, 999999999999], isLatest: false, error: new Error('HTTP 429') }),
+      async () => ({ version: [2, 3000, 7], isLatest: true }),
+    ],
+    { timeoutMs: 20, log: line => logs.push(line) },
+  );
+  assert.deepEqual(await resolveVersion(), [2, 3000, 7]);
+
+  const bundledOnly = createVersionResolver(
+    async () => ({ version: [2, 3000, 1], isLatest: false, error: new Error('HTTP 503') }),
+    { timeoutMs: 20, log: line => logs.push(line) },
+  );
+  assert.equal(await bundledOnly(), null);
+  assert.match(logs.at(-1), /HTTP 503/);
+}
+
+// One stalled source does not hold up the others: the answer arrives within
+// the timeout bound.
+{
+  const resolveVersion = createVersionResolver(
+    [() => new Promise(() => {}), async () => ({ version: [2, 3000, 5] })],
+    { timeoutMs: 20, log: () => {} },
+  );
+  assert.deepEqual(await resolveVersion(), [2, 3000, 5]);
+}
+
+// The cache keeps the newest build seen: a later round where only an older
+// source answers does not step back to it.
+{
+  let round = 0;
+  const resolveVersion = createVersionResolver(
+    [
+      async () => ({ version: [2, 3000, 10] }),
+      async () => {
+        round += 1;
+        if (round === 1) return { version: [2, 3000, 20] };
+        throw new Error('sw.js unreachable');
+      },
+    ],
+    { timeoutMs: 20, log: () => {} },
+  );
+  assert.deepEqual(await resolveVersion(), [2, 3000, 20]);
+  assert.deepEqual(await resolveVersion(), [2, 3000, 20]);
+}
+
 console.log('bridge.reconnect.test.mjs: all assertions passed');

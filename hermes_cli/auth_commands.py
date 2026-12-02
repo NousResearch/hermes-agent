@@ -14,7 +14,7 @@ import uuid
 
 from agent.credential_pool import (
     AUTH_TYPE_API_KEY, AUTH_TYPE_OAUTH, CUSTOM_POOL_PREFIX, SOURCE_MANUAL,
-    SOURCE_MANUAL_DEVICE_CODE, STATUS_EXHAUSTED, STRATEGY_FILL_FIRST, STRATEGY_ROUND_ROBIN,
+    SOURCE_MANUAL_DEVICE_CODE, STATUS_DEAD, STATUS_EXHAUSTED, STRATEGY_FILL_FIRST, STRATEGY_ROUND_ROBIN,
     STRATEGY_RANDOM, STRATEGY_LEAST_USED, PooledCredential, _codex_principal_identity,
     _exhausted_until, _normalize_custom_pool_name, get_pool_strategy, label_from_token, list_custom_pool_providers,
     load_pool)
@@ -22,7 +22,7 @@ from agent.credential_pool_admin import CredentialNotSavedError
 import hermes_cli.auth as auth_mod
 from hermes_cli.auth import PROVIDER_REGISTRY
 from hermes_cli.auth_plugin_providers import (
-    dispatch_plugin_auth, is_refreshable_oauth_provider, plugin_missing_auth_handler_error)
+    canonical_registry_rows, dispatch_plugin_auth, is_refreshable_oauth_provider, plugin_missing_auth_handler_error)
 from hermes_constants import OPENROUTER_BASE_URL
 from hermes_cli.secret_prompt import masked_secret_prompt
 
@@ -122,7 +122,8 @@ def _migrate_legacy_custom_pool_key(provider: str, legacy_key: str) -> None:
 
 def _provider_base_url(provider: str) -> str:
     if provider == "openrouter":
-        return OPENROUTER_BASE_URL
+        # A providers.openrouter proxy entry is what the name means: a key added now is the proxy's.
+        return str((_configured_provider_entry(provider) or {}).get("base_url") or "").strip() or OPENROUTER_BASE_URL
     if provider.startswith(CUSTOM_POOL_PREFIX):
         from agent.credential_pool import _get_custom_provider_config
         return str((_get_custom_provider_config(provider) or {}).get("base_url") or "").strip()
@@ -141,8 +142,11 @@ def _is_known_provider(provider: str, configured_provider: dict | None) -> bool:
 def _unknown_provider_exit(provider: str) -> SystemExit:
     """Did-you-mean over the known provider ids plus the two commands that list/pick them."""
     import difflib
-    known = sorted(set(PROVIDER_REGISTRY) | {"openrouter"}
+    known = sorted({pid for pid, _ in canonical_registry_rows()} | {"openrouter"}
                    | {entry["name"] for entry in _get_custom_provider_entries()})
+    from hermes_cli.left_core_migration import provider_install_hint
+    if moved := provider_install_hint(provider):
+        return SystemExit(f"Unknown provider '{provider}'. {moved}")
     close = difflib.get_close_matches(provider, known, n=3, cutoff=0.5)
     hint = f" Did you mean {', '.join(close)}?" if close else ""
     return SystemExit(
@@ -176,6 +180,10 @@ def _classify_exhausted_status(entry) -> tuple[str, bool]:
 
 
 def _format_exhausted_status(entry) -> str:
+    if entry.last_status == STATUS_DEAD:
+        # A dead row has left rotation for good: say so, or the list reads as healthy while every request skips it.
+        reason = str(getattr(entry, "last_error_reason", "") or "").strip()
+        return f" signed out{f' {reason}' if reason else ''} (left rotation; sign in again)"
     if entry.last_status != STATUS_EXHAUSTED:
         return ""
     label, show_retry_window = _classify_exhausted_status(entry)
@@ -251,7 +259,8 @@ _OAUTH_ADD_SPECS: dict[str, _OAuthAddSpec] = {
         fields=lambda creds, provider: {
             "refresh_token": creds.get("refresh_token"),
             "expires_at_ms": creds.get("expires_at_ms"),
-            "base_url": _provider_base_url(provider)}),
+            # Minted by Anthropic's login, never a providers.anthropic proxy's (as openrouter_pkce).
+            "base_url": PROVIDER_REGISTRY[provider].inference_base_url}),
     "openai-codex": _OAuthAddSpec(
         login=_codex_login,
         token=lambda creds: creds["tokens"]["access_token"],
@@ -291,7 +300,8 @@ _OAUTH_ADD_SPECS: dict[str, _OAuthAddSpec] = {
             timeout_seconds=float(getattr(args, "timeout", None) or 300.0)),
         token=lambda creds: creds["api_key"],
         source=f"{SOURCE_MANUAL}:openrouter_pkce",
-        fields=lambda creds, provider: {"base_url": _provider_base_url(provider)},
+        # The PKCE key is minted by openrouter.ai, never a providers.openrouter proxy's.
+        fields=lambda creds, provider: {"base_url": OPENROUTER_BASE_URL},
         auth_type=AUTH_TYPE_API_KEY),
 }
 
@@ -312,18 +322,27 @@ def _add_nous_oauth_credential(args, provider: str) -> PooledCredential:
     def _persist(creds: dict, what: str) -> PooledCredential:
         # `--label` is embedded into providers.nous so label_from_token doesn't overwrite it on every
         # subsequent load_pool("nous").
+        from hermes_cli.anon_auth import settle_after_upgrade
+        from hermes_cli.guest_handoff import drain, result_lines
         entry = auth_mod.persist_nous_credentials(creds, label=custom_label)
+        handoff = drain()  # a replaced free tier hands its apps over once the save lands
+        settle_after_upgrade(creds)  # a config left on the free tier's route moves to the account
         shown_label = entry.label if entry is not None else label_from_token(
             creds.get("access_token", ""), f"{provider}-oauth-1")
         print(f'{what} {provider} OAuth {"device-code " if what == "Saved" else ""}credentials: "{shown_label}"')
+        for line in (line for view in handoff for line in result_lines(view)):
+            print(f"  {line}")
         return entry
 
     # Codex-style auto-import: a shared Nous credential at <hermes-root>/shared/nous_auth.json
     # (written by any previous login) makes `hermes --profile <name> auth add nous --type oauth`
     # a one-tap operation for multi-profile users.
     from hermes_cli.anon_auth import is_guest_state
+    from hermes_cli.auth_nous import nous_grant_expiring
 
-    if (shared := auth_mod._read_shared_nous_state()) and not is_guest_state(shared):
+    # A shared grant about to expire renews nothing when imported: ask for a fresh approval instead.
+    if ((shared := auth_mod._read_shared_nous_state()) and not is_guest_state(shared)
+            and not nous_grant_expiring(shared)):
         try:
             found = f"Found existing Nous OAuth credentials at {auth_mod._nous_shared_store_path()}"
         except RuntimeError:
@@ -350,7 +369,7 @@ def _add_nous_oauth_credential(args, provider: str) -> PooledCredential:
 
 def _unsuppress_provider_sources(provider: str) -> None:
     """Clear ALL suppressions for this provider — re-adding a credential is a strong signal the
-    user wants auth re-enabled. Covers env:* (shell-exported vars), gh_cli (copilot), claude_code,
+    user wants auth re-enabled. Covers env:* (shell-exported vars), provider CLI tokens, claude_code,
     qwen-cli, device_code (codex), etc. — one consistent re-engagement pattern."""
     try:
         suppressed = auth_mod._load_auth_store().get("suppressed_sources", {})
@@ -361,14 +380,18 @@ def _unsuppress_provider_sources(provider: str) -> None:
 
 
 def _add_api_key_credential(args, provider: str, pool) -> PooledCredential:
+    # Through ``_ask``: a closed stdin or Ctrl-C/Ctrl-D at either prompt is "no answer", which
+    # ends on a clean exit with nothing saved, not a traceback.
     token = ((getattr(args, "api_key", None) or "").strip()
-             or masked_secret_prompt("Paste your API key: ").strip())
+             or _ask("Paste your API key: ", masked_secret_prompt) or "")
     if not token:
         raise SystemExit("No API key provided.")
     default_label = f"api-key-{len(pool.entries()) + 1}"
     label = (getattr(args, "label", None) or "").strip()
     if not label and sys.stdin.isatty():
-        label = line_input(f"Label (optional, default: {default_label}): ").strip()
+        label = _ask(f"Label (optional, default: {default_label}): ", line_input)
+        if label is None:
+            raise SystemExit("Cancelled; no credential added.")
     label = label or default_label
     entry = PooledCredential(
         provider=provider, id=uuid.uuid4().hex[:6], label=label, auth_type=AUTH_TYPE_API_KEY,
@@ -518,7 +541,7 @@ def auth_list_command(args) -> None:
     else:
         credential_pool = auth_mod._load_auth_store().get("credential_pool")
         providers = sorted({
-            *PROVIDER_REGISTRY.keys(), "openrouter", *list_custom_pool_providers(),
+            *(pid for pid, _ in canonical_registry_rows()), "openrouter", *list_custom_pool_providers(),
             *(e["provider_key"] for e in _get_custom_provider_entries() if e["provider_key"]),
             *(credential_pool.keys() if isinstance(credential_pool, dict) else ())})
     for provider in providers:
@@ -681,7 +704,7 @@ def auth_status_command(args) -> None:
         return
     if moved := _moved_auth_hint("status", provider):
         raise SystemExit(moved)
-    if provider in auth_mod.SINGLE_USE_REFRESH_POOL_PROVIDERS:
+    if auth_mod.uses_single_use_refresh_grants(provider):
         load_pool(provider)  # runs the forked-grant heal first so the report reflects the consolidated grant
     status = auth_mod.get_auth_status(provider)
     _print_oauth_heal_notices()
@@ -702,6 +725,18 @@ def auth_status_command(args) -> None:
         value = status.get(key)
         if value:
             print(f"  {key}: {value}")
+    if provider == "nous":
+        from hermes_cli.guest_handoff import drain, handoff_status, status_lines
+        drain()   # a move left retrying gets its next try now
+        for line in status_lines(handoff_status()):
+            print(f"  {line}")
+    # A device-code grant dies on its own schedule whatever the token says, so an operator has to
+    # be told the date while a re-login is still possible. Without this the first sign of expiry
+    # is the refused refresh that takes the instance down (#135518).
+    if status.get("grant_expiring"):
+        print(f"  grant expires: {status.get('grant_expires_at')} "
+              f"(device-code grant, approved {status.get('grant_obtained_at')}) — "
+              f"re-login soon with `hermes auth add {provider} --type oauth`")
 
 
 def auth_logout_command(args) -> None:
@@ -712,7 +747,57 @@ def auth_logout_command(args) -> None:
         return
     if moved := _moved_auth_hint("logout", _normalize_provider(raw_provider or "")):
         raise SystemExit(moved)
+    if target_sub := str(getattr(args, "sub", None) or "").strip():
+        # The built-in logout clears the provider's whole credential set; refuse before touching it.
+        provider = _normalize_provider(raw_provider or "") or raw_provider
+        raise SystemExit(
+            f"Provider '{provider}' does not support targeted logout with --sub {target_sub!r}; "
+            f"nothing was changed. Use `hermes auth remove {provider} <target>` to remove one "
+            f"credential, or run `hermes auth logout {provider}` without --sub to log out entirely."
+        )
     auth_mod.logout_command(SimpleNamespace(provider=raw_provider))
+
+
+def _profile_disconnect_account(provider: str, sub: str | None) -> bool:
+    """Run the provider profile's ``disconnect_account(mode="disconnect", sub=...)`` — the same hook
+    Desktop/webapp call — so a plugin implements disconnect once. False = the profile declares none."""
+    from providers import get_provider_profile
+
+    profile = get_provider_profile(provider) if provider else None
+    disconnect_fn = getattr(profile, "disconnect_account", None)
+    if not callable(disconnect_fn):
+        return False
+    target_sub = str(sub or "").strip() or None
+    try:
+        outcome: dict[str, Any] = dict(disconnect_fn(mode="disconnect", sub=target_sub) or {})
+    except SystemExit:
+        raise
+    except Exception as exc:
+        raise SystemExit(f"{provider} disconnect failed: {type(exc).__name__}: {exc}") from exc
+    from hermes_cli.auth_plugin_providers import disconnect_refusal
+
+    if refused := disconnect_refusal(outcome, provider):
+        raise SystemExit(f"{refused[1]} Nothing was disconnected.")
+    revoked = outcome.get("revoked")
+    suffix = "" if revoked is None else (" (remote access revoked)" if revoked else " (remote revocation not confirmed)")
+    print(f"Disconnected {provider}{suffix}.")
+    return True
+
+
+def auth_disconnect_command(args) -> None:
+    """``hermes auth disconnect <provider> [--sub SUB]``: revoke remote grant + wipe local credentials."""
+    raw_provider = getattr(args, "provider", None)
+    provider = _normalize_provider(raw_provider or "")
+    if dispatch_plugin_auth("disconnect", args, provider):
+        return
+    if _profile_disconnect_account(provider, getattr(args, "sub", None)):
+        return
+    if moved := _moved_auth_hint("disconnect", provider):
+        raise SystemExit(moved)
+    raise SystemExit(
+        f"Provider '{provider or raw_provider}' does not support remote account disconnection via "
+        f"`hermes auth disconnect`. Use `hermes auth logout {provider or raw_provider}` instead."
+    )
 
 
 def _print_bedrock_status() -> None:
@@ -799,7 +884,7 @@ def _interactive_auth() -> None:
 def _pick_provider(prompt: str = "Provider") -> str:
     """Prompt for a provider name with auto-complete hints."""
     from providers import unlisted_provider_names
-    known = sorted((set(PROVIDER_REGISTRY) - unlisted_provider_names()) | {"openrouter"})
+    known = sorted(({pid for pid, _ in canonical_registry_rows()} - unlisted_provider_names()) | {"openrouter"})
     custom_display = [entry["name"] for entry in _get_custom_provider_entries()]
     print(f"\nKnown providers: {', '.join(known)}")
     if custom_display:
@@ -902,7 +987,7 @@ def auth_upgrade_command(args) -> None:
 _AUTH_ACTIONS = {
     "add": auth_add_command, "list": auth_list_command, "remove": auth_remove_command,
     "reset": auth_reset_command, "priority": auth_priority_command, "refresh": auth_refresh_command, "status": auth_status_command,
-    "logout": auth_logout_command, "upgrade": auth_upgrade_command}
+    "logout": auth_logout_command, "disconnect": auth_disconnect_command, "upgrade": auth_upgrade_command}
 
 
 def auth_command(args) -> None:

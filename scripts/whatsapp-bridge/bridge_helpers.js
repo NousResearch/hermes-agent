@@ -608,6 +608,47 @@ export function inboundReadReceiptKeys({ key, enabled }) {
   return [key];
 }
 
+// proto.WebMessageInfo.Status values (Baileys). PENDING is our own local state, never a receipt.
+const DELIVERY_STATUS_NAMES = { 0: 'error', 2: 'server_ack', 3: 'delivered', 4: 'read', 5: 'played' };
+const RECEIPT_TIMESTAMP_STATUS = [
+  ['playedTimestamp', 'played'], ['readTimestamp', 'read'], ['receiptTimestamp', 'delivered'],
+];
+
+/**
+ * Delivery/read status of a message Hermes sent, as a queue event for the adapter to log.
+ * `messages.update` carries `update.status` for 1:1 chats; `message-receipt.update` carries a
+ * per-recipient `receipt` for groups. Returns null for anything that is not a status change of
+ * one of our own sends (`isOwnSend(id)`), so human messages on the linked phone are never logged.
+ */
+export function deliveryStatusEvent({ key, update, receipt, isOwnSend }) {
+  if (!key?.fromMe || !key.id || !isOwnSend(key.id)) return null;
+  let status;
+  let at;
+  let recipientId = '';
+  if (receipt) {
+    const hit = RECEIPT_TIMESTAMP_STATUS.find(([field]) => receipt[field]);
+    if (!hit) return null;
+    [, status] = hit;
+    at = Number(receipt[hit[0]]) || 0;
+    recipientId = normalizeWhatsAppId(receipt.userJid || '');
+  } else {
+    status = DELIVERY_STATUS_NAMES[update?.status];
+    if (!status) return null;
+    at = Number(update.messageTimestamp) || 0;
+  }
+  const event = {
+    event: 'delivery_status',
+    messageId: key.id,
+    chatId: normalizeWhatsAppId(key.remoteJid || ''),
+    status,
+    timestamp: at || Math.floor(Date.now() / 1000),
+  };
+  if (recipientId) event.recipientId = recipientId;
+  const error = status === 'error' ? update?.messageStubParameters?.[0] : undefined;
+  if (error) event.error = String(error);
+  return event;
+}
+
 export function mediaPayloadForFile({ buffer, filePath, mediaType, caption, fileName }) {
   const ext = filePath.toLowerCase().split('.').pop();
   const type = mediaType || inferMediaType(ext);
@@ -696,32 +737,80 @@ export function createReconnectScheduler(startFn, {
   return scheduleReconnect;
 }
 
+/** Compare two `[major, minor, patch]` WhatsApp Web versions numerically. */
+export function compareWaVersions(a, b) {
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    const diff = (a[i] || 0) - (b[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
 /**
- * Version resolution guard. fetchLatestBaileysVersion() is a plain fetch to
- * raw.githubusercontent.com with no AbortSignal; a stalled connection can
- * pend forever and wedge the reconnect path (the scheduler above cannot
- * retry past an await that never settles). Bound the fetch and fall back to
- * the last known-good version, or the Baileys default before first success.
+ * Version resolution guard. Asks every source at once and connects with the
+ * newest build any of them reports.
+ *
+ * One source is not enough: fetchLatestBaileysVersion() reads a JSON file in
+ * the Baileys GitHub repo that is only bumped when someone commits it, and it
+ * answers `isLatest: true` whether or not WhatsApp still accepts that build.
+ * When WhatsApp raises its minimum, every connect closes with 405 while that
+ * fetch keeps "succeeding". fetchLatestWaWebVersion() reads web.whatsapp.com
+ * itself, so taking the highest answer follows WhatsApp without a pin.
+ *
+ * Each fetch is bounded: they are plain fetches with no AbortSignal, and a
+ * stalled one used to wedge the reconnect path (the scheduler above cannot
+ * retry past an await that never settles). An answer with `isLatest: false`
+ * is the build bundled in the library, which is what the fetchers return on
+ * failure, so it is ignored. The newest version seen so far is cached and
+ * reused when no source answers; before any success the resolver returns
+ * null and callers fall back to the Baileys default.
  */
-export function createVersionResolver(fetchVersionFn, {
+export function createVersionResolver(fetchVersionFns, {
   timeoutMs = 15000,
   log = console.log,
 } = {}) {
+  const fetchers = Array.isArray(fetchVersionFns) ? fetchVersionFns : [fetchVersionFns];
   let cachedVersion = null;
-  return async function resolveVersion() {
+
+  const bounded = async (fetchVersionFn) => {
     let timer = null;
     try {
-      const { version } = await Promise.race([
+      return await Promise.race([
         fetchVersionFn(),
         new Promise((_, reject) => {
           timer = setTimeout(() => reject(new Error('version fetch timed out')), timeoutMs);
         }),
       ]);
-      cachedVersion = version;
-    } catch (err) {
-      log(`⚠️  Baileys version fetch failed (${err?.message || err}); using ${cachedVersion ? 'cached version' : 'library default'}.`);
     } finally {
       if (timer) clearTimeout(timer);
+    }
+  };
+
+  return async function resolveVersion() {
+    const results = await Promise.allSettled(fetchers.map(bounded));
+    const answers = [];
+    const failures = [];
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        failures.push(result.reason?.message || String(result.reason));
+      } else if (!Array.isArray(result.value?.version) || result.value.isLatest === false) {
+        failures.push(result.value?.error?.message || 'stale or missing version');
+      } else {
+        answers.push(result.value.version);
+      }
+    }
+
+    if (answers.length === 0) {
+      log(`⚠️  WhatsApp Web version fetch failed (${failures.join('; ')}); using ${cachedVersion ? 'cached version' : 'library default'}.`);
+      return cachedVersion;
+    }
+
+    const newest = answers.reduce((best, v) => (compareWaVersions(v, best) > 0 ? v : best));
+    if (!cachedVersion || compareWaVersions(newest, cachedVersion) > 0) {
+      if (answers.length > 1 && answers.some(v => compareWaVersions(v, newest) !== 0)) {
+        log(`ℹ️  WhatsApp Web version sources disagree (${answers.map(v => v.join('.')).join(', ')}); using ${newest.join('.')}.`);
+      }
+      cachedVersion = newest;
     }
     return cachedVersion;
   };
@@ -737,14 +826,22 @@ export function formatLogStamp(date) {
 }
 
 /**
- * Stamp every console.log/warn/error line. The adapter captures stdout/stderr
+ * libsignal (inside Baileys) logs whole session objects on open/close/remove, and
+ * util.format prints their private, root and base keys. Keep the label only (#149860).
+ */
+function withoutSignalSessions(args) {
+  return args.map(arg => (arg?.constructor?.name === 'SessionEntry' ? '<SessionEntry>' : arg));
+}
+
+/**
+ * Stamp every console.log/info/warn/error line. The adapter captures stdout/stderr
  * verbatim into bridge.log, which otherwise cannot be sequenced (#97021).
  */
 export function installConsoleStamps(target = console) {
-  for (const method of ['log', 'warn', 'error']) {
+  for (const method of ['log', 'info', 'warn', 'error']) {
     const original = target[method].bind(target);
     target[method] = (...args) => {
-      const text = format(...args);
+      const text = format(...withoutSignalSessions(args));
       original('%s', text ? `${formatLogStamp(new Date())} ${text}` : text);
     };
   }

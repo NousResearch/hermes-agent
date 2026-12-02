@@ -1,3 +1,12 @@
+// Loaded once at collection, outside every test's budget: vi.resetModules() keeps each module's
+// transformed code, so the fresh copy a test imports only re-evaluates it. Without this the first
+// test pays the cold transform of the whole graph and times out on a loaded runner.
+import './live-sync'
+import './onboarding-intro'
+import './onboarding-presence'
+import './onboarding-run'
+import './session'
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { OnboardingRequest } from './onboarding-run'
@@ -101,5 +110,24 @@ describe('the launch due check', () => {
     await decided
 
     expect(backend.calls).toEqual(['onboarding.state'])
+  })
+
+  it('resets a skipped decision before a local check runs, and keeps a real local decision latched', async () => {
+    const { presence, run } = await freshStores()
+    const backend = slowBackend()
+
+    presence.markOnboardingDecided()
+    expect(presence.$onboardingDecided.get()).toBe(true)
+
+    run.resetPendingOnboardingDecision()
+    expect(presence.$onboardingDecided.get()).toBe(false)
+
+    const decided = run.decideOnboarding(backend.request, resume, { ensureProfile })
+    backend.answer({ eligible: false, run: false })
+    await decided
+
+    expect(presence.$onboardingDecided.get()).toBe(true)
+    run.resetPendingOnboardingDecision()
+    expect(presence.$onboardingDecided.get()).toBe(true)
   })
 })

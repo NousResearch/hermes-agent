@@ -1,4 +1,5 @@
 import type {
+  AppHandoffStatus,
   ConfigSchemaResponse,
   CustomEndpointsResponse,
   CustomEndpointUpdate,
@@ -319,13 +320,35 @@ export function listOAuthProviders(profile?: ProfileScope): Promise<OAuthProvide
   })
 }
 
+export interface DisconnectOAuthResult {
+  connections_url?: null | string
+  mode?: string
+  ok: boolean
+  provider: string
+  revoke_error?: null | string
+  revoked?: boolean
+}
+
 export function disconnectOAuthProvider(
   providerId: string,
-  profile?: null | string
-): Promise<{ ok: boolean; provider: string }> {
-  return hermesApi<{ ok: boolean; provider: string }>({
+  profile?: null | string,
+  options?: { mode?: 'disconnect' | 'sign_out'; sub?: string }
+): Promise<DisconnectOAuthResult> {
+  const params = new URLSearchParams()
+
+  if (options?.mode) {
+    params.set('mode', options.mode)
+  }
+
+  if (options?.sub) {
+    params.set('sub', options.sub)
+  }
+
+  const query = params.toString()
+
+  return hermesApi<DisconnectOAuthResult>({
     ...profileScoped(profile),
-    path: `/api/providers/oauth/${encodeURIComponent(providerId)}`,
+    path: `/api/providers/oauth/${encodeURIComponent(providerId)}${query ? `?${query}` : ''}`,
     method: 'DELETE'
   })
 }
@@ -353,14 +376,37 @@ export function submitOAuthCode(
   })
 }
 
+// A long-poll waits this long at most for a change (the backend caps it at 25 s); the request's own
+// timeout leaves room for the hold plus a slow answer.
+export const OAUTH_LONG_POLL_SECONDS = 25
+const OAUTH_LONG_POLL_TIMEOUT_MS = 45_000
+
+/** One sign-in poll. With `waitSeconds` it is a long-poll: the backend answers
+ *  once the session leaves `pending`, or after the wait with `pending`. */
 export function pollOAuthSession(
   providerId: string,
   sessionId: string,
-  profile?: ProfileScope
+  profile?: ProfileScope,
+  waitSeconds = 0
 ): Promise<OAuthPollResponse> {
+  const query = waitSeconds > 0 ? `?wait=${waitSeconds}` : ''
+
   return window.hermesDesktop.api<OAuthPollResponse>({
     ...capabilityScoped(profile),
-    path: `/api/providers/oauth/${encodeURIComponent(providerId)}/poll/${encodeURIComponent(sessionId)}`
+    path: `/api/providers/oauth/${encodeURIComponent(providerId)}/poll/${encodeURIComponent(sessionId)}${query}`,
+    ...(waitSeconds > 0 ? { timeoutMs: OAUTH_LONG_POLL_TIMEOUT_MS } : {})
+  })
+}
+
+/** The free tier's handoff after a Nous sign-in. A long-poll: given `since`
+ *  (the `updated_at` on screen) the backend answers once the record changes. */
+export function getNousHandoffStatus(since: null | string, profile?: ProfileScope): Promise<AppHandoffStatus> {
+  const query = new URLSearchParams({ wait: String(OAUTH_LONG_POLL_SECONDS), ...(since ? { since } : {}) })
+
+  return window.hermesDesktop.api<AppHandoffStatus>({
+    ...capabilityScoped(profile),
+    path: `/api/providers/oauth/nous/handoff?${query}`,
+    timeoutMs: OAUTH_LONG_POLL_TIMEOUT_MS
   })
 }
 

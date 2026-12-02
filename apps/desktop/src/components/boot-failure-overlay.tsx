@@ -4,21 +4,23 @@ import { type ComponentProps, lazy, type ReactNode, Suspense, useEffect, useStat
 
 import { Button } from '@/components/ui/button'
 import { DialogCloseButton } from '@/components/ui/dialog'
-import { DialogPortalContainerContext } from '@/components/ui/dialog-portal-context'
 import { ErrorIcon } from '@/components/ui/error-state'
 import { Loader } from '@/components/ui/loader'
 import { LogView } from '@/components/ui/log-view'
 import type { DesktopConnectionConfig, DesktopOauthLoginResult } from '@/global'
 import { useI18n } from '@/i18n'
+import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 import { reestablishCloudAgentSession } from '@/lib/cloud-agent-session'
 import { DESKTOP_DOCS_URL } from '@/lib/docs'
 import { openExternalLink } from '@/lib/external-link'
+import { hostHas } from '@/lib/host-capabilities'
 import { ChevronLeft, ExternalLink, FileText, Loader2, LogIn, RefreshCw, SlidersHorizontal, Wrench } from '@/lib/icons'
-import { $desktopBoot } from '@/store/boot'
+import { $desktopBoot, triggerInPlaceBootRetry } from '@/store/boot'
 import { notify, notifyError } from '@/store/notifications'
 import { $desktopOnboarding } from '@/store/onboarding'
 
 import { classifyLocalBootFailure, type LocalBootFailureCopy, localBootFailureCopy } from './boot-failure-cause'
+import { BootFailureModal } from './boot-failure-modal'
 import type { RemoteReauth } from './boot-failure-reauth'
 import {
   deriveProviderShape,
@@ -37,6 +39,142 @@ const GatewaySettings = lazy(() =>
 
 type BusyAction = 'local' | 'repair' | 'retry' | 'signin' | null
 type RecoveryView = 'connect' | 'recovery'
+type RecoveryVariant = ComponentProps<typeof Button>['variant']
+
+interface RecoveryAction {
+  key: string
+  label: string
+  onClick: () => void
+  icon?: ReactNode
+  variant?: RecoveryVariant
+  busy?: Exclude<BusyAction, null>
+}
+
+interface RecoveryActionsInput {
+  bootError: string | null
+  bundled: boolean
+  canManageGateway: boolean
+  cloudDown: boolean
+  copy: ReturnType<typeof useI18n>['t']['boot']['failure']
+  label: string
+  onOpenSettings: () => void
+  onRepair: () => void
+  onRetry: () => void
+  onSignIn: () => void
+  onSwitchLocal: () => void
+  remoteFailure: boolean
+  remoteReauth: RemoteReauth | null
+}
+
+function resolveRecoveryActions(input: RecoveryActionsInput): { actions: RecoveryAction[]; hint: string } {
+  const { canManageGateway, copy } = input
+
+  const settingsAction: RecoveryAction = {
+    key: 'settings',
+    label: copy.gatewaySettings,
+    onClick: input.onOpenSettings,
+    icon: <SlidersHorizontal />
+  }
+
+  const retryAction: RecoveryAction = {
+    key: 'retry',
+    label: copy.retry,
+    onClick: input.onRetry,
+    icon: <RefreshCw />,
+    busy: 'retry'
+  }
+
+  const localAction: RecoveryAction = {
+    key: 'local',
+    label: copy.useLocalGateway,
+    onClick: input.onSwitchLocal,
+    variant: 'secondary',
+    busy: 'local'
+  }
+
+  if (input.remoteReauth) {
+    const signInAction: RecoveryAction = {
+      key: 'signin',
+      label: copy.signOutAndSignIn,
+      onClick: input.onSignIn,
+      icon: <LogIn />,
+      busy: 'signin'
+    }
+
+    return canManageGateway
+      ? {
+          actions: [signInAction, { ...settingsAction, variant: 'secondary' }, localAction],
+          hint: copy.remoteSignInHint(input.label)
+        }
+      : { actions: [signInAction], hint: '' }
+  }
+
+  if (input.cloudDown) {
+    const portalAction: RecoveryAction = {
+      key: 'portal',
+      label: copy.cloudDownCheckPortal,
+      onClick: () => openExternalLink('https://portal.nousresearch.com'),
+      icon: <ExternalLink />
+    }
+
+    const discordAction: RecoveryAction = {
+      key: 'discord',
+      label: copy.cloudDownDiscord,
+      onClick: () => openExternalLink('https://discord.gg/NousResearch'),
+      variant: 'ghost'
+    }
+
+    return {
+      actions: canManageGateway
+        ? [
+            portalAction,
+            localAction,
+            { ...retryAction, variant: 'secondary' },
+            discordAction,
+            { ...settingsAction, variant: 'ghost' }
+          ]
+        : [portalAction, { ...retryAction, variant: 'secondary' }, discordAction],
+      hint: copy.cloudDownHint
+    }
+  }
+
+  if (!canManageGateway) {
+    return { actions: [retryAction], hint: '' }
+  }
+
+  if (input.remoteFailure) {
+    return {
+      actions: [settingsAction, { ...retryAction, variant: 'secondary' }, localAction],
+      hint: copy.remoteFailureHint
+    }
+  }
+
+  const damagedPayload = input.bundled && classifyLocalBootFailure(input.bootError) === 'installMissing'
+
+  const fixAction: RecoveryAction | null = damagedPayload
+    ? {
+        key: 'reinstall',
+        label: copy.reinstallApp,
+        onClick: () => openExternalLink(DESKTOP_DOCS_URL),
+        icon: <ExternalLink />,
+        variant: 'secondary'
+      }
+    : input.bundled
+      ? null
+      : {
+          key: 'repair',
+          label: copy.repairInstall,
+          onClick: input.onRepair,
+          icon: <Wrench />,
+          variant: 'secondary',
+          busy: 'repair'
+        }
+
+  return {
+    actions: [retryAction, ...(fixAction ? [fixAction] : []), { ...settingsAction, variant: 'ghost' }],
+    hint: damagedPayload ? copy.bundledReinstallHint : input.bundled ? '' : copy.repairHint
+  }
+}
 
 // A remote gateway whose access cookie has lapsed (e.g. the dashboard
 // restarted on the remote box) boots into this overlay with a reauth-shaped
@@ -45,46 +183,33 @@ type RecoveryView = 'connect' | 'recovery'
 // re-establish the remote session. The detection + copy helpers live in
 // ./boot-failure-reauth so they're unit-testable without a React render.
 
-// Recovery surface for a hard boot failure (gateway never came up, backend
-// exited during startup, bootstrap latched, …). Without this the app shell
-// renders dead — "gateway offline", no composer, only a toast — with no way
-// to retry, repair the install, switch the gateway, or find the logs.
-function BootFailureModal({
-  children,
-  onDismiss,
-  title
-}: {
-  children: ReactNode
-  onDismiss: () => void
-  title?: string
-}) {
-  const [contentNode, setContentNode] = useState<HTMLDivElement | null>(null)
+/** What the app shows over a failed startup: sign-in instructions for a signed-out Webapp tab,
+ * recovery steps for everything else. */
+export function StartupOverlay() {
+  const error = useStore($desktopBoot).error
+
+  return error?.includes(WEBAPP_LAUNCH_REQUIRED) ? <WebappSignInOverlay /> : <BootFailureOverlay />
+}
+
+/** A Webapp tab without a valid sign-in. The service is running, so there is nothing to recover or
+ * dismiss: only hermes webapp signs the tab in. */
+function WebappSignInOverlay() {
+  const copy = useI18n().t.boot.failure
 
   return (
-    <DialogPrimitive.Root
-      onOpenChange={open => {
-        if (!open) {
-          onDismiss()
-        }
-      }}
-      open
-    >
-      <DialogPrimitive.Portal>
-        <DialogPrimitive.Content aria-describedby={undefined} aria-modal="true" asChild ref={setContentNode}>
-          <div
-            className="fixed inset-0 z-(--z-setup) flex items-center justify-center bg-(--ui-chat-surface-background) p-6"
-            // Masks the whole app on boot failure — must stay filled under window
-            // glass. Contract: `[data-glass-opaque]` in styles.css.
-            data-glass-opaque=""
-          >
-            <DialogPortalContainerContext.Provider value={contentNode}>
-              {title ? <DialogPrimitive.Title className="sr-only">{title}</DialogPrimitive.Title> : null}
-              {children}
-            </DialogPortalContainerContext.Provider>
+    <BootFailureModal onDismiss={() => undefined}>
+      <div className="relative w-full max-w-[40rem] overflow-hidden rounded-xl border border-(--stroke-nous) bg-(--ui-chat-bubble-background) shadow-nous">
+        <div className="flex items-start gap-3 px-5 py-4">
+          <LogIn className="mt-0.5 size-5" />
+          <div>
+            <DialogPrimitive.Title asChild>
+              <h2 className="text-[0.9375rem] font-semibold tracking-tight">{copy.webappTitle}</h2>
+            </DialogPrimitive.Title>
+            <p className="mt-1 text-[0.8125rem] leading-5 text-(--ui-text-tertiary)">{copy.webappDescription}</p>
           </div>
-        </DialogPrimitive.Content>
-      </DialogPrimitive.Portal>
-    </DialogPrimitive.Root>
+        </div>
+      </div>
+    </BootFailureModal>
   )
 }
 
@@ -224,8 +349,23 @@ export function BootFailureOverlay() {
     return null
   }
 
+  const canManageGateway = hostHas('gatewayManagement')
+
   const retry = async () => {
     setBusy('retry')
+
+    if (!canManageGateway) {
+      if (triggerInPlaceBootRetry()) {
+        setBusy(null)
+
+        return
+      }
+
+      window.location.reload()
+
+      return
+    }
+
     await window.hermesDesktop?.resetBootstrap().catch(() => undefined)
     window.location.reload()
   }
@@ -353,124 +493,27 @@ export function BootFailureOverlay() {
     withProvider: copy.signInWithProvider
   })
 
-  // Recovery actions are shaped by the failure kind so the leading (primary)
-  // button is the one that actually fixes it: Sign in for a lapsed remote
-  // session, Connection settings for any other remote failure (local Retry /
-  // Repair can't revive a dead remote — Repair is dropped there), Retry for a
-  // local backend. Open logs is always appended.
-  type RecoveryVariant = ComponentProps<typeof Button>['variant']
-  interface RecoveryAction {
-    key: string
-    label: string
-    onClick: () => void
-    icon?: ReactNode
-    variant?: RecoveryVariant
-    busy?: Exclude<BusyAction, null>
-  }
-
-  const settingsAction: RecoveryAction = {
-    key: 'settings',
-    label: copy.gatewaySettings,
-    onClick: () => setView('connect'),
-    icon: <SlidersHorizontal />
-  }
-
-  const retryAction: RecoveryAction = {
-    key: 'retry',
-    label: copy.retry,
-    onClick: () => void retry(),
-    icon: <RefreshCw />,
-    busy: 'retry'
-  }
-
-  const localAction: RecoveryAction = {
-    key: 'local',
-    label: copy.useLocalGateway,
-    onClick: () => void switchToLocalGateway(),
-    variant: 'secondary',
-    busy: 'local'
-  }
-
-  let actions: RecoveryAction[]
-  let hint: string
   // The electron boot path flags a Nous Cloud backend-down (502/503/504) with
   // the structured isCloudBackendDown/statusCode it carries through boot
   // progress. When set, the recovery screen leads with the cloud-specific
   // guidance instead of the generic remote-failure copy (#85335).
   const cloudDown = Boolean(boot.isCloudBackendDown)
 
-  if (remoteReauth) {
-    actions = [
-      {
-        key: 'signin',
-        label: copy.signOutAndSignIn,
-        onClick: () => void signInRemote(),
-        icon: <LogIn />,
-        busy: 'signin'
-      },
-      { ...settingsAction, variant: 'secondary' },
-      localAction
-    ]
-    hint = copy.remoteSignInHint(label)
-  } else if (cloudDown) {
-    // A Nous Cloud agent is down — the user cannot restart the managed
-    // instance and Repair is local-only. Lead with the paths that actually
-    // resolve it: check the portal (status/instance controls), switch to the
-    // local gateway, retry, or get support on Discord. Portal/Discord are
-    // buttons (not URLs buried in the hint prose) so localized hints can't
-    // drift the links.
-    actions = [
-      {
-        key: 'portal',
-        label: copy.cloudDownCheckPortal,
-        onClick: () => openExternalLink('https://portal.nousresearch.com'),
-        icon: <ExternalLink />
-      },
-      localAction,
-      { ...retryAction, variant: 'secondary' },
-      {
-        key: 'discord',
-        label: copy.cloudDownDiscord,
-        onClick: () => openExternalLink('https://discord.gg/NousResearch'),
-        variant: 'ghost'
-      },
-      { ...settingsAction, variant: 'ghost' }
-    ]
-    hint = copy.cloudDownHint
-  } else if (remoteFailure) {
-    actions = [settingsAction, { ...retryAction, variant: 'secondary' }, localAction]
-    hint = copy.remoteFailureHint
-  } else {
-    // Local failure: Use-local is redundant with Retry (both re-target local), so
-    // it's dropped here; keep it for remote failures where it's the fall-back.
-    // A bundled install's payload is immutable, so there is no installer to
-    // re-run: Repair is dropped, and "Reinstall the app" is offered only when
-    // the payload itself is what's broken — a port clash or timeout on a
-    // bundled install is not fixed by reinstalling.
-    const damagedPayload: boolean = bundled && classifyLocalBootFailure(boot.error) === 'installMissing'
-
-    const fixAction: RecoveryAction | null = damagedPayload
-      ? {
-          key: 'reinstall',
-          label: copy.reinstallApp,
-          onClick: () => openExternalLink(DESKTOP_DOCS_URL),
-          icon: <ExternalLink />,
-          variant: 'secondary'
-        }
-      : bundled
-        ? null
-        : {
-            key: 'repair',
-            label: copy.repairInstall,
-            onClick: () => void repair(),
-            icon: <Wrench />,
-            variant: 'secondary',
-            busy: 'repair'
-          }
-
-    actions = [retryAction, ...(fixAction ? [fixAction] : []), { ...settingsAction, variant: 'ghost' }]
-    hint = damagedPayload ? copy.bundledReinstallHint : bundled ? '' : copy.repairHint
-  }
+  const { actions, hint } = resolveRecoveryActions({
+    bootError: boot.error,
+    bundled,
+    canManageGateway,
+    cloudDown,
+    copy,
+    label,
+    onOpenSettings: () => setView('connect'),
+    onRepair: () => void repair(),
+    onRetry: () => void retry(),
+    onSignIn: () => void signInRemote(),
+    onSwitchLocal: () => void switchToLocalGateway(),
+    remoteFailure,
+    remoteReauth
+  })
 
   if (view === 'connect') {
     return (

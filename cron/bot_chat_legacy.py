@@ -3,7 +3,7 @@
 ``defer`` parks one (a cross-profile target whose gateway is down or still starting), and
 the retired CLI lane left records of the same shape behind. Each still-``queued`` record is handed,
 under its own id, to the target profile's live owner through the canonical
-``tools.bot_live_delivery.deliver_to_live_owner`` door (idempotent per id). Records are
+``bots.live_delivery.deliver_to_live_owner`` door (idempotent per id). Records are
 never deleted: they keep their final status as evidence, exactly as the old drain did.
 A ``claimed`` record was an uncertain CLI turn and is never resent.
 """
@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+from hermes_dir_acl import make_user_dir
 
 from hermes_constants import get_hermes_home
 from utils import atomic_json_write
@@ -24,7 +25,7 @@ def defer(key: str, job: dict, content: str, home: Path, *, for_failure: bool) -
     """Park one never-admitted output under its delivery id; a later tick hands it to the owner."""
     import time
     root = get_hermes_home().resolve() / "cron" / "bot_chat_pending"
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    make_user_dir(root, parents=True, exist_ok=True, mode=0o700)
     path = root / f"{key}.json"
     if not path.exists():  # an existing record (queued or already transferred) keeps its status
         atomic_json_write(path, dict(
@@ -65,7 +66,7 @@ def _dispose(path: Path, record: dict) -> bool:
     from cron.scheduler_delivery import BOT_CHAT_POLICY_PLATFORM, bot_chat_message
     from gateway.warning_notifications import warning_notifications_enabled
     from hermes_cli.config_effective import load_user_config_effective
-    from tools.bot_live_delivery import deliver_to_live_owner, find_canonical_live_owner
+    from bots.live_delivery import deliver_to_live_owner, find_canonical_live_owner
 
     if reason := _malformed(record):
         record.update(status="ambiguous", error=reason)

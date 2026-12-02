@@ -194,6 +194,15 @@ class MicroCompactionMixin:
                 return cc._redact_compaction_text(typed.strip())[:_LANGUAGE_REFERENCE_CHARS]
         return ""
 
+    def _summary_language_anchor(self, turns: list[dict[str, Any]]) -> str:
+        """The language rule again, with the user's latest typed message as its reference, for the
+        END of a batch summary request; "" when *turns* hold no user message. The opening rule alone
+        loses to what the model reads last: an English previous summary, English tool output and the
+        English section template (#135470)."""
+        reference = self._micro_language_reference(turns)
+        return (f"\n\n{_cc()._SECTION_INSTRUCTIONS[True]['language']}The user's latest message, for its "
+                f"language only:\n{reference}") if reference else ""
+
     def _defrag_rolling_summary(self, messages: list[dict[str, Any]]) -> bool:
         """Re-summarize the rolling summary text and rewrite the marker in place.
         Transcript-shape-neutral (no splice, no cursor move). Returns True when it rewrote."""

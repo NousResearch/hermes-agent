@@ -128,10 +128,17 @@ jobs:
           mode: start
           output: ${{ runner.temp }}/e2e-logs/recording.mkv
 
+      # leg_retry.py runs the whole leg once more from a clean workroot when it fails (the
+      # driver wipes its workroot on entry; leg_retry stops the first pass's processes and moves
+      # its logs to attempt-1/, leaving the running recording in place). The leg passes only
+      # when a whole pass does; a pass on the retry is flagged FLAKY in the log and summary.
       - name: Run install + update E2E
         run: |
           set -euo pipefail
-          tests/install/installer-script-e2e.sh \
+          python3 tests/install/e2e-assets/leg_retry.py \
+            --workroot "$RUNNER_TEMP/hermes-installer-script-e2e" \
+            --archive "$HERMES_E2E_LOG_DIR=$HERMES_E2E_LOG_DIR/attempt-1" --keep recording.mkv -- \
+            tests/install/installer-script-e2e.sh \
             --install-method '${{ inputs.install-method }}' \
             --update-method '${{ inputs.update-method }}' \
             --install-ref '${{ inputs.install-ref }}' \

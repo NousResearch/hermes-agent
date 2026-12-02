@@ -77,7 +77,7 @@ def validated_profile(profile: str):
 @router.get("/canary/command")
 def command(arg: str):
     """EXPECT ALERT (py/command-line-injection)."""
-    subprocess.run("echo " + arg, shell=True, check=False)
+    subprocess.run("echo " + arg, shell=True, check=False, timeout=5)
 
 
 @router.get("/canary/ssrf")

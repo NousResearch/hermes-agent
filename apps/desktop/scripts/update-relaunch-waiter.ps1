@@ -107,7 +107,9 @@ try {
   }
 
   if ($StagedPackageFullName) {
-    $registered = Register-StagedPackage $StagedPackageFullName
+    # Hermes has already quit: a registration that throws must still reach the descriptor fallback.
+    try { $registered = Register-StagedPackage $StagedPackageFullName }
+    catch { Write-WaiterLog ('staged registration threw: ' + ($_ | Out-String).Trim()); $registered = $false }
     if (-not $registered) {
       if ($FallbackInstallerFile -and (Test-Path -LiteralPath $FallbackInstallerFile)) {
         Write-WaiterLog "staged registration failed; falling back to App Installer descriptor $FallbackInstallerFile"

@@ -1,0 +1,16 @@
+name: xmpp-platform
+repo: https://github.com/rickysinghmba/hermes-xmpp-platform
+sha: 45fe841398b68cb509e3f3b66511579ef38246e5
+description: "XMPP (Jabber) platform adapter for Hermes Agent: direct messages and multi-user chat rooms (XEP-0045) through any standard XMPP server such as Prosody or ejabberd, with mention gating in rooms, allowlists by verified address, and cron delivery. TLS with certificate checks is always on. Text only. Disclosure — connects only to the XMPP server of the configured account (XMPP_JID / XMPP_PASSWORD, read through Hermes's profile-scoped settings and sent only to that server during sign-in); messages and replies travel through that server and are not end-to-end encrypted; keeps one connection open inside the gateway; reads the CA file named in XMPP_CA_FILE if set; writes no files, runs no shell commands, starts no processes, no telemetry. In rooms a nickname is never treated as an identity: a member's real address is used only when the room reveals it. One Python dependency: slixmpp (>=1.10,<2)."
+maintainer: rickysinghmba
+tier: community
+category: platform
+requires_hermes: ">=0.23.5"
+docs_url: https://github.com/rickysinghmba/hermes-xmpp-platform#readme
+version: "0.1.0"
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

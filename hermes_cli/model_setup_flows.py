@@ -354,10 +354,6 @@ def _model_flow_nous(config, current_model="", args=None):
         return
     config = _nous_persist_selection(selected, creds)
     print(f"Default model set to: {selected} (via Nous Portal)")
-    if _usage is not None:
-        from hermes_cli.model_picker_usage import large_model_notice
-        if _notice := large_model_notice(selected, "nous"):
-            print(f"⚠ {_notice}")
     # Offer Tool Gateway enablement for paid subscribers
     prompt_enable_tool_gateway(config)
 
@@ -387,6 +383,11 @@ def _model_flow_openai_codex(config, current_model=""):
             from hermes_cli.auth import resolve_codex_runtime_credentials
             _creds = resolve_codex_runtime_credentials()
             _codex_token, _codex_base = _creds.get("api_key"), _creds.get("base_url")
+    if not _codex_token:
+        # Quota cooldown: listing still works with the cooling-down row's token.
+        with contextlib.suppress(Exception):
+            from hermes_cli.auth_codex import resolve_codex_catalog_credentials
+            _codex_token, _codex_base = resolve_codex_catalog_credentials()
 
     codex_models = get_codex_model_ids(access_token=_codex_token, base_url=_codex_base)
     selected = _prompt_model_selection(
@@ -427,12 +428,15 @@ def _model_flow_qwen_oauth(_config, current_model=""):
     from hermes_cli.main_provider_setup import _DEFAULT_QWEN_PORTAL_MODELS
     from hermes_cli.auth import (
         get_qwen_auth_status, resolve_qwen_runtime_credentials, _prompt_model_selection, DEFAULT_QWEN_BASE_URL)
+    from hermes_cli.auth_qwen import QWEN_OAUTH_DISCONTINUED
     from hermes_cli.models import fetch_api_models
     status = get_qwen_auth_status()
     if not status.get("logged_in"):
-        _say("Not logged into Qwen CLI OAuth.", "Run: qwen auth qwen-oauth",
+        error = status.get("error") or ""
+        _say("Qwen OAuth credentials unavailable.",
              *([f"Expected credentials file: {status.get('auth_file')}"] if status.get("auth_file") else []),
-             *([f"Error: {status.get('error')}"] if status.get("error") else []))
+             *([f"Error: {error}"] if error else []),
+             *([] if QWEN_OAUTH_DISCONTINUED in error else [QWEN_OAUTH_DISCONTINUED]))
         return
 
     # Try live model discovery, fall back to curated list.
@@ -649,36 +653,6 @@ def _select_zai_endpoint(current_base: str) -> str:
     return override.rstrip("/")
 
 
-_GEMINI_FREE_TIER_NOTICE = (
-    "", "❌ This Google API key is on the free tier (<= 250 requests/day for gemini-2.5-flash).",
-    "   Hermes typically makes 3-10 API calls per user turn (tool iterations + auxiliary tasks),",
-    "   so the free tier is exhausted after a handful of messages and cannot sustain",
-    "   an agent session.", "",
-    "   To use Gemini with Hermes, enable billing on your Google Cloud project and regenerate",
-    "   the key in a billing-enabled project: https://aistudio.google.com/apikey", "",
-    "   Alternatives with workable free usage: DeepSeek, OpenRouter (free models), Groq, Nous.", "",
-    "Not saving Gemini as the default provider.")
-
-
-def _gemini_tier_ok(existing_key: str, pconfig, base_url_env: str) -> bool:
-    """Gemini free-tier gate: free-tier daily quotas (<= 250 RPD for Flash) are exhausted in a
-    handful of agent turns, so refuse a free-tier key. The probe is best-effort; network or
-    auth errors fall through without blocking."""
-    try:
-        from agent.gemini_native_adapter import probe_gemini_tier
-    except Exception:
-        return True
-    print("  Checking Gemini API tier...")
-    tier = probe_gemini_tier(existing_key, _env_base_url(base_url_env) or pconfig.inference_base_url)
-    if tier == "free":
-        _say(*_GEMINI_FREE_TIER_NOTICE)
-        return False
-    # "unknown" (network/auth/unexpected response): don't block; the runtime 429 handler
-    # surfaces free-tier guidance if needed.
-    _say("  Tier check: paid ✓" if tier == "paid" else "  Tier check: could not verify (proceeding anyway).", "")
-    return True
-
-
 def _lmstudio_models(pconfig, curated, api_key, base_url):
     """LM Studio: live /api/v1/models probe only."""
     from hermes_cli.auth import AuthError
@@ -780,8 +754,14 @@ def _model_flow_api_key_provider(config, provider_id, current_model=""):
     _, existing_key, abort = _ensure_flow_api_key(provider_id, pconfig)
     if abort:
         return
-    if provider_id == "gemini" and existing_key and not _gemini_tier_ok(existing_key, pconfig, base_url_env):
-        return
+    if existing_key:
+        from providers import get_provider_profile
+
+        _profile = get_provider_profile(provider_id)
+        if _profile is not None and not _profile.validate_setup_api_key(
+            existing_key, base_url=_env_base_url(base_url_env) or pconfig.inference_base_url,
+        ):
+            return
 
     # Optional base URL override. Precedence: env var → config.yaml model.base_url → registry
     # default; reading config.yaml keeps a saved remote URL from being overwritten with
@@ -975,15 +955,47 @@ def _plugin_flow_external_process(provider_id: str, profile) -> tuple[str, str] 
     return str(creds.get("base_url") or profile.base_url or ""), ""
 
 
+def _auth_add_args(provider_id: str):
+    """``hermes auth add <provider_id>`` parsed by the real CLI parser, so the plugin sees the same
+    defaults (``timeout``, ``no_browser``, ``force_consent`` ...) as a direct ``auth add``."""
+    import argparse
+
+    from hermes_cli.subcommands.auth import build_auth_parser
+
+    parser = argparse.ArgumentParser(prog="hermes")
+    build_auth_parser(parser.add_subparsers(dest="command"), cmd_auth=lambda _args: None)
+    return parser.parse_args(["auth", "add", provider_id])
+
+
 def _plugin_flow_oauth(provider_id: str, profile) -> tuple[str, str] | None:
     from hermes_cli.auth import get_auth_status
-    from hermes_cli.auth_plugin_providers import plugin_missing_auth_handler_error
+    from hermes_cli.auth_plugin_providers import (
+        dispatch_plugin_auth,
+        plugin_auth_handler,
+        plugin_missing_auth_handler_error,
+    )
     status = get_auth_status(provider_id)
     if not status.get("logged_in"):
         missing = plugin_missing_auth_handler_error(provider_id, "add")
-        _say(f"  ⚠ Not signed in to {profile.display_name or provider_id}.",
-             f"  {missing.code if missing else status.get('hint') or f'Run `hermes auth add {provider_id}` to sign in.'}")
-        return None
+        if missing is not None:
+            _say(f"  ⚠ Not signed in to {profile.display_name or provider_id}.", f"  {missing.code}")
+            return None
+        if plugin_auth_handler(provider_id) is not None:
+            _say(f"  Starting sign-in for {profile.display_name or provider_id}...")
+            try:
+                handled = dispatch_plugin_auth("add", _auth_add_args(provider_id), provider_id)
+            except SystemExit as exc:
+                if exc.code == 130:  # Ctrl+C during sign-in: let the cancel reach the caller
+                    raise
+                if msg := str(exc).strip():
+                    _say(f"  ✗ {msg}")
+                return None
+            if handled:
+                status = get_auth_status(provider_id)
+        if not status.get("logged_in"):
+            _say(f"  ⚠ Not signed in to {profile.display_name or provider_id}.",
+                 f"  {status.get('hint') or f'Run `hermes auth add {provider_id}` to sign in.'}")
+            return None
     from agent.credential_pool import load_pool
     entry = load_pool(provider_id).select()
     base_url = (entry.runtime_base_url if entry else "") or status.get("base_url") or profile.base_url or ""

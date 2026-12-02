@@ -1,17 +1,21 @@
 """Stream and verify release objects through the signed R2 transport."""
 from __future__ import annotations
 
+import contextlib
+from contextvars import ContextVar
 import hashlib
 import json
 from pathlib import Path
 import hmac
 import http.client
+import io
 import os
 import re
 import sys
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone, UTC
-from typing import Callable, Iterable, cast
+from typing import Callable, Iterable, Iterator, cast
 from urllib.parse import quote, urlparse
 
 from scripts.releases.r2_scope import R2Scope
@@ -210,13 +214,103 @@ def _connection(url: str, timeout: float) -> http.client.HTTPConnection:
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     if parsed.scheme == "https":
         import ssl
-        return http.client.HTTPSConnection(
+        conn = http.client.HTTPSConnection(
             parsed.hostname, port, context=ssl.create_default_context(), timeout=timeout
         )
-    return http.client.HTTPConnection(parsed.hostname, port, timeout=timeout)
+    else:
+        conn = http.client.HTTPConnection(parsed.hostname, port, timeout=timeout)
+    if _ACTIVE_BUDGET.get() is not None:
+        conn.response_class = _BudgetedResponse
+    return conn
 
 
 _RETRYABLE_STATUSES = {500, 502, 503, 504}
+
+
+@dataclass(frozen=True)
+class _TimeBudget:
+    deadline: float
+    per_request_timeout: float
+
+
+_ACTIVE_BUDGET: ContextVar[_TimeBudget | None] = ContextVar("_r2_time_budget", default=None)
+
+
+@contextlib.contextmanager
+def time_budget(total_seconds: float, *, per_request_timeout: float | None = None) -> Iterator[None]:
+    """Bound wall time across R2 calls and retries in this scope.
+
+    Every socket wait while reading a response ends by the deadline, and the retries in
+    ``signed_request``, the downloads and ``put_object`` skip a sleep the time left cannot cover
+    (``copy_object``'s do not). Connecting (per address tried), the TLS handshake and each send
+    keep the timeout the connection opened with, at most ``per_request_timeout`` and the time left
+    then, so each of those steps can still run up to that long past the deadline."""
+    if total_seconds <= 0:
+        raise ValueError(f"total_seconds must be positive, got {total_seconds!r}")
+    per_req = total_seconds if per_request_timeout is None else per_request_timeout
+    if per_req <= 0:
+        raise ValueError(f"per_request_timeout must be positive, got {per_req!r}")
+    deadline = time.monotonic() + total_seconds
+    existing = _ACTIVE_BUDGET.get()
+    if existing is not None:
+        deadline = min(existing.deadline, deadline)
+        per_req = min(existing.per_request_timeout, per_req)
+    token = _ACTIVE_BUDGET.set(_TimeBudget(deadline=deadline, per_request_timeout=per_req))
+    try:
+        yield
+    finally:
+        _ACTIVE_BUDGET.reset(token)
+
+
+def _effective_timeout(default: float) -> float:
+    budget = _ACTIVE_BUDGET.get()
+    if budget is None:
+        return default
+    remaining = budget.deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("R2 request time budget exhausted")
+    return min(default, budget.per_request_timeout, remaining)
+
+
+class _BudgetedSocketReader(io.RawIOBase):
+    """Give every socket wait only the time the active budget has left.
+
+    A socket timeout bounds one wait, not one read: a peer that trickles header or body bytes keeps
+    each wait short while a single ``readline()`` or ``read(n)`` runs past the deadline."""
+
+    def __init__(self, sock, raw: io.RawIOBase) -> None:
+        super().__init__()
+        self._sock, self._raw, self._timeout = sock, raw, sock.gettimeout()
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int | None:
+        self._sock.settimeout(_effective_timeout(self._timeout))
+        return self._raw.readinto(buffer)
+
+    def close(self) -> None:
+        self._raw.close()
+        super().close()
+
+
+class _BudgetedResponse(http.client.HTTPResponse):
+    """Read the status line, headers and body under the active time budget."""
+
+    def __init__(self, sock, *args, **kwargs) -> None:
+        super().__init__(sock, *args, **kwargs)
+        self.fp = io.BufferedReader(_BudgetedSocketReader(sock, self.fp.detach()))
+
+
+def _retry_sleep(delay: float) -> bool:
+    """Sleep before a retry unless an active time budget would expire first."""
+    budget = _ACTIVE_BUDGET.get()
+    if budget is not None:
+        remaining = budget.deadline - time.monotonic()
+        if remaining <= delay:
+            return False
+    time.sleep(delay)
+    return True
 
 
 def signed_request(
@@ -240,13 +334,14 @@ def signed_request(
     query = parsed.query
     last: Response | None = None
     for attempt in range(1, tries + 1):
+        timeout = _effective_timeout(600.0)
         body_iter = body_iter_factory() if body_iter_factory is not None else None
         headers = r2_headers(
             method, parsed.netloc, parsed.path, query, body_hash, now, creds,
             content_type=content_type, content_length=content_length,
             extra_headers=extra_headers,
         )
-        conn = _connection(url, timeout=600.0)
+        conn = _connection(url, timeout=timeout)
         try:
             conn.request(
                 method,
@@ -257,9 +352,8 @@ def signed_request(
             res = conn.getresponse()
             data = res.read()
         except (OSError, http.client.HTTPException):
-            if attempt == tries:
+            if attempt == tries or not _retry_sleep(float(attempt)):
                 raise
-            time.sleep(float(attempt))
             continue
         finally:
             conn.close()
@@ -269,8 +363,7 @@ def signed_request(
         if 200 <= response.status < 300:
             return response
         last = response
-        if response.status in _RETRYABLE_STATUSES and attempt < tries:
-            time.sleep(1.0 * attempt)
+        if response.status in _RETRYABLE_STATUSES and attempt < tries and _retry_sleep(1.0 * attempt):
             continue
         raise R2RequestError(method, parsed.path, response.status, response.text())
     raise R2RequestError(method, parsed.path, last.status if last else 0)
@@ -322,14 +415,18 @@ def verify_remote_artifact(
 
 def download_object(
     creds: dict[str, str], base: str, bucket: str, key: str, file: Path, now: str,
-    *, expected_size: int, expected_sha256: str,
+    *, expected_size: int, expected_sha256: str, part_size: int | None = None, ranged: bool = False,
 ) -> None:
     url = R2Scope.configured().object_url(base, bucket, key)
     parsed = urlparse(url)
-    def headers(attempt: int) -> dict[str, str]:
-        return r2_headers("GET", parsed.netloc, parsed.path, "", EMPTY_SHA,
-                          now if attempt == 1 else amz_timestamp(), creds)
-    _download_url(url, file, headers, expected_size=expected_size, expected_sha256=expected_sha256)
+
+    def headers(attempt: int, range_header: str | None = None, *, fresh_timestamp: bool = False) -> dict[str, str]:
+        stamp = amz_timestamp() if (fresh_timestamp or attempt > 1) else now
+        extra = {"Range": range_header} if range_header is not None else None
+        return r2_headers("GET", parsed.netloc, parsed.path, "", EMPTY_SHA, stamp, creds, extra_headers=extra)
+
+    _download_url(url, file, headers, expected_size=expected_size, expected_sha256=expected_sha256,
+                  part_size=part_size, ranged=ranged)
 
 
 def public_artifact_url(base: str, key: str) -> str:
@@ -348,7 +445,7 @@ def public_artifact_url(base: str, key: str) -> str:
 def read_public_receipt(base: str, key: str) -> dict:
     url = public_artifact_url(base, key)
     parsed = urlparse(url)
-    conn = _connection(url, timeout=60.0)
+    conn = _connection(url, timeout=_effective_timeout(60.0))
     try:
         conn.request('GET', parsed.path)
         response = conn.getresponse()
@@ -367,23 +464,50 @@ class _TransferMismatch(ValueError):
     """A completed download whose size or SHA256 disagrees with its receipt."""
 
 
-def download_public_object(base: str, key: str, file: Path, *, expected_size: int, expected_sha256: str) -> None:
-    _download_url(public_artifact_url(base, key), file, lambda _attempt: {},
-                  expected_size=expected_size, expected_sha256=expected_sha256)
+def download_public_object(
+    base: str, key: str, file: Path, *, expected_size: int, expected_sha256: str,
+    part_size: int | None = None, ranged: bool = False,
+) -> None:
+    def headers(_attempt: int, range_header: str | None = None, *, fresh_timestamp: bool = False) -> dict[str, str]:
+        return {"Range": range_header} if range_header is not None else {}
+
+    _download_url(public_artifact_url(base, key), file, headers,
+                  expected_size=expected_size, expected_sha256=expected_sha256,
+                  part_size=part_size, ranged=ranged)
 
 
-def _download_url(url: str, file: Path, request_headers: Callable[[int], dict[str, str]],
-                  *, expected_size: int, expected_sha256: str) -> None:
+def _download_url(
+    url: str, file: Path, request_headers: Callable[..., dict[str, str]],
+    *, expected_size: int, expected_sha256: str, part_size: int | None = None, ranged: bool = False,
+) -> None:
     """Publish a download locally only after its exact receipt matches."""
-    import tempfile
+    from . import r2_multipart
 
     if type(expected_size) is not int or expected_size < 0 or not re.fullmatch(r"[a-f0-9]{64}", expected_sha256):
         raise ValueError("Invalid artifact size or SHA256")
+    effective_part_size = r2_multipart.DOWNLOAD_PART_SIZE if part_size is None else part_size
+    if effective_part_size <= 0:
+        raise ValueError("Download part_size must be positive")
     file = Path(file)
     file.parent.mkdir(parents=True, exist_ok=True)
+    if ranged and expected_size > effective_part_size:
+        if r2_multipart.download_file(
+            url, file, request_headers,
+            expected_size=expected_size, expected_sha256=expected_sha256, part_size=effective_part_size,
+        ):
+            return
+    _download_single(url, file, request_headers, expected_size=expected_size, expected_sha256=expected_sha256)
+
+
+def _download_single(
+    url: str, file: Path, request_headers: Callable[..., dict[str, str]],
+    *, expected_size: int, expected_sha256: str,
+) -> None:
+    import tempfile
+
     parsed = urlparse(url)
     for attempt in range(1, 4):
-        conn = _connection(url, timeout=600.0)
+        conn = _connection(url, timeout=_effective_timeout(600.0))
         temporary = None
         try:
             conn.request("GET", parsed.path, headers=request_headers(attempt))
@@ -406,19 +530,18 @@ def _download_url(url: str, file: Path, request_headers: Callable[[int], dict[st
         except _TransferMismatch:
             # The receipt is the authority: a body that disagrees with it is a bad transfer, so
             # fetch again; a stored object that really differs fails the same way three times.
-            if attempt == 3:
+            if attempt == 3 or not _retry_sleep(float(attempt)):
                 raise
         except R2RequestError as error:
-            if error.status not in _RETRYABLE_STATUSES or attempt == 3:
+            if error.status not in _RETRYABLE_STATUSES or attempt == 3 or not _retry_sleep(float(attempt)):
                 raise
         except (OSError, http.client.HTTPException):
-            if attempt == 3:
+            if attempt == 3 or not _retry_sleep(float(attempt)):
                 raise
         finally:
             conn.close()
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
-        time.sleep(float(attempt))
 
 
 def _stream_and_hash(url: str, creds: dict[str, str], now: str, algorithm: str):
@@ -428,7 +551,7 @@ def _stream_and_hash(url: str, creds: dict[str, str], now: str, algorithm: str):
     headers = r2_headers(
         "GET", parsed.netloc, parsed.path, parsed.query, EMPTY_SHA, now, creds
     )
-    conn = _connection(url, timeout=600.0)
+    conn = _connection(url, timeout=_effective_timeout(600.0))
     hash_obj = hashlib.new(algorithm)
     size = 0
     try:
@@ -547,13 +670,38 @@ def feed_dir_for(platform: str, channel: str) -> str:
     return f"releases/{platform}/{channel}"
 
 
+def channel_dmg_key_for(channel: str, arch: str = "arm64") -> str:
+    """The mutable unversioned macOS DMG alias for a release channel."""
+    return f"{feed_dir_for('darwin', channel)}/HermesBundled-mac-{arch}.dmg"
+
+
+def channel_msixbundle_key_for(channel: str, arch: str) -> str:
+    """The mutable unversioned single-arch Windows .msixbundle alias for a release channel."""
+    if arch not in ("x64", "arm64"):
+        raise ValueError(f"Unsupported Windows architecture for channel alias: {arch!r}")
+    return f"{feed_dir_for('win32', channel)}/HermesBundled-win-{arch}.msixbundle"
+
+
+_MUTABLE_WIN_ALIAS_KEYS = frozenset({
+    channel_msixbundle_key_for(channel, arch)
+    for channel in ("stable", "canary")
+    for arch in ("x64", "arm64")
+})
+
+
 def cache_control_for(key: str) -> str | None:
     """APT indexes are mutable; by-hash indexes and versioned packages are not."""
     if key.startswith("releases/channels/"):
         return "no-store"
     if key.startswith(("releases/channel-builds/", "releases/channel-identities/")):
         return "public, max-age=31536000, immutable"
-    if key.endswith((".appinstaller", ".html")) or key.startswith("releases/stable/") or (key.startswith("releases/darwin/") and key.endswith("-mac.yml")):
+    if (
+        key.endswith((".appinstaller", ".html"))
+        or key.startswith("releases/stable/")
+        or key in _MUTABLE_WIN_ALIAS_KEYS
+        or (key.startswith("releases/darwin/") and key.endswith(("-mac.yml", ".dmg")))
+        or (key.startswith("releases/linux/") and key.endswith(("-linux.yml", "-linux-arm64.yml")))
+    ):
         return "no-store"
     if not key.startswith("releases/termux/"):
         return None
@@ -665,8 +813,7 @@ def put_object(
                 )
                 response = None
                 break
-            if err.status in _RETRYABLE_STATUSES:
-                time.sleep(1.0)
+            if err.status in _RETRYABLE_STATUSES and _retry_sleep(1.0):
                 continue
             raise
     else:
@@ -703,6 +850,171 @@ def put_object(
     from scripts.releases.upload_summary import note
     note(key)
     print(f"OK r2: {key} ({size} bytes)")
+
+
+MAX_SINGLE_COPY_SIZE = 5 * 1024**3
+_RETRYABLE_COPY_CODES = frozenset({"InternalError", "SlowDown", "ServiceUnavailable", "RequestTimeout"})
+
+
+def head_object(
+    creds: dict[str, str],
+    base: str,
+    bucket: str,
+    key: str,
+    now: str,
+    fetcher: Callable[..., Response] | None = None,
+) -> Response | None:
+    """HEAD one object, or None when it does not exist."""
+    url = R2Scope.configured().object_url(base, bucket, key)
+    if fetcher is not None:
+        response = fetcher(method="HEAD", url=url, body_hash=EMPTY_SHA)
+        if response.status == 404:
+            return None
+        if response.status >= 400:
+            raise R2RequestError("HEAD", key, response.status, response.text())
+        return response
+    try:
+        return signed_request("HEAD", url, creds=creds, now=now)
+    except R2RequestError as err:
+        if err.status == 404:
+            return None
+        raise
+
+
+def _parse_copy_result(dest_key: str, response: Response) -> None:
+    from xml.etree import ElementTree as ET
+
+    text = response.text().strip()
+    if not text:
+        raise R2RequestError("PUT", dest_key, 502, "Empty CopyObject response")
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as exc:
+        raise R2RequestError("PUT", dest_key, 502, text) from exc
+    if root.tag.rsplit("}", 1)[-1] == "CopyObjectResult":
+        return
+    code = root.findtext("{*}Code") or ""
+    status = 503 if code in _RETRYABLE_COPY_CODES else 400
+    raise R2RequestError("PUT", dest_key, status, text)
+
+
+def _verify_copied_destination(
+    creds: dict[str, str],
+    base: str,
+    bucket: str,
+    dest_key: str,
+    expected_size: int,
+    meta_headers: dict[str, str],
+    fetcher: Callable[..., Response] | None,
+) -> None:
+    dest_head = head_object(creds, base, bucket, dest_key, amz_timestamp(), fetcher=fetcher)
+    if dest_head is None or dest_head.header("content-length") != str(expected_size):
+        remote = dest_head.header("content-length") if dest_head is not None else None
+        status = 502 if dest_head is None else dest_head.status
+        raise R2RequestError("HEAD", dest_key, status, f"size mismatch (remote {remote}, expected {expected_size})")
+    for header_name, expected_val in meta_headers.items():
+        if dest_head.header(header_name) != expected_val:
+            raise ValueError(f"Copied object metadata mismatch for {header_name}: {dest_key}")
+
+
+@dataclass(frozen=True)
+class CopySource:
+    """A CopyObject source checked against its receipt size and the single-copy limit. The copy
+    is conditional on this ETag, so it fails if the object changed after the check."""
+
+    key: str
+    size: int
+    etag: str
+
+
+def copy_source(
+    creds: dict[str, str],
+    base: str,
+    bucket: str,
+    key: str,
+    now: str,
+    *,
+    expected_size: int,
+    fetcher: Callable[..., Response] | None = None,
+) -> CopySource:
+    """Check a CopyObject source before anything is written: its path, the single-copy limit, and
+    that the object exists at its receipt size with an ETag to bind the copy to."""
+    relative_artifact_path(key)
+    if type(expected_size) is not int or expected_size <= 0 or expected_size > MAX_SINGLE_COPY_SIZE:
+        raise ValueError(f"CopyObject size must be between 1 and {MAX_SINGLE_COPY_SIZE} bytes")
+    head = head_object(creds, base, bucket, key, now, fetcher=fetcher)
+    if head is None:
+        raise R2RequestError("HEAD", key, 404)
+    if head.header("content-length") != str(expected_size):
+        raise ValueError(f"Source artifact size mismatch: {key}")
+    etag = head.header("etag")
+    if not etag:
+        raise R2RequestError("HEAD", key, 502, "missing ETag: the copy could not be bound to this object")
+    return CopySource(key=key, size=expected_size, etag=etag)
+
+
+def copy_object(
+    creds: dict[str, str],
+    base: str,
+    bucket: str,
+    source: CopySource,
+    dest_key: str,
+    now: str,
+    *,
+    content_type: str | None = None,
+    content_disposition: str | None = None,
+    metadata: dict[str, str] | None = None,
+    fetcher: Callable[..., Response] | None = None,
+) -> None:
+    """Server-side S3/R2 CopyObject of a checked source, with explicit metadata replacement and
+    HEAD verification."""
+    relative_artifact_path(dest_key)
+    scope = R2Scope.configured()
+    dest_url = scope.object_url(base, bucket, dest_key)
+    # R2's S3 CopyObject requires a leading slash on x-amz-copy-source.
+    extra: dict[str, str] = {
+        "x-amz-copy-source": f"/{bucket}/{encode_key_path(scope.key(source.key))}",
+        "x-amz-copy-source-if-match": source.etag,
+        "x-amz-metadata-directive": "REPLACE",
+    }
+    cache_control = cache_control_for(dest_key)
+    if cache_control:
+        extra["Cache-Control"] = cache_control
+    if content_disposition:
+        extra["Content-Disposition"] = content_disposition
+    meta_headers = {f"x-amz-meta-{k.lower()}": str(v) for k, v in (metadata or {}).items()}
+    extra.update(meta_headers)
+    resolved_type = content_type if content_type is not None else content_type_for(dest_key)
+    # One budget for HTTP errors, error documents sent with HTTP 200 and dropped connections:
+    # signed_request gets tries=1, as multipart completion does, so 503s cannot multiply.
+    for attempt in range(3):
+        req_now = now if attempt == 0 else amz_timestamp()
+        try:
+            response = (
+                fetcher(
+                    method="PUT", url=dest_url, body_hash=EMPTY_SHA, body=None,
+                    content_length=0, content_type=resolved_type, extra_headers=extra,
+                )
+                if fetcher is not None
+                else signed_request(
+                    "PUT", dest_url, body=None, body_hash=EMPTY_SHA, content_length=0,
+                    creds=creds, now=req_now, content_type=resolved_type, extra_headers=extra, tries=1,
+                )
+            )
+            if response.status >= 400:
+                raise R2RequestError("PUT", dest_key, response.status, response.text())
+            _parse_copy_result(dest_key, response)
+            break
+        except (R2RequestError, OSError, http.client.HTTPException) as err:
+            retryable = not isinstance(err, R2RequestError) or err.status in _RETRYABLE_STATUSES
+            if retryable and attempt < 2:
+                time.sleep(float(attempt + 1))
+                continue
+            raise
+    _verify_copied_destination(creds, base, bucket, dest_key, source.size, meta_headers, fetcher)
+    from scripts.releases.upload_summary import note
+    note(dest_key)
+    print(f"OK r2: copied {source.key} -> {dest_key} ({source.size} bytes)")
 
 
 def finalize(tag: str, dir: str, variant: str | None = None, archive: str | None = None,
@@ -941,6 +1253,8 @@ def stale_feed_bundle_keys(
         for key in keys:
             if not key.startswith(prefix):
                 continue
+            if key in _MUTABLE_WIN_ALIAS_KEYS:
+                continue  # primary per-arch channel aliases stay
             if not re.search(r"\.(?:msixbundle|msix)$", key, re.IGNORECASE):
                 continue  # pointers + metadata stay
             if key[len(prefix):] in referenced:
@@ -1051,7 +1365,12 @@ def prune(
     now = amz_timestamp()
 
     feed_xml_by_dir: dict[str, list[str]] = {}
-    protected: set[str] = set()
+    protected: set[str] = {
+        channel_page_key_for("stable"),
+        channel_page_key_for("canary"),
+        channel_dmg_key_for("stable"),
+        *_MUTABLE_WIN_ALIAS_KEYS,
+    }
     for key in [k for k in keys if k.endswith(".appinstaller")]:
         dir_key = key[: key.rfind("/")]
         xml = get_object(creds, base, bucket, key, now, fetcher=fetcher)
@@ -1071,6 +1390,17 @@ def prune(
             # objects the pruner is about to delete.
             raise RuntimeError(f"Cannot read Darwin feed {key}; refusing to prune")
         for reference in darwin_module.mac_feed_references(text):
+            protected.add(reference)
+
+    # Linux AppImage feeds protect their referenced AppImage objects too (embedded blockmap).
+    from . import linux as linux_module
+
+    for key in [k for k in keys if linux_module.is_linux_feed_key(k)]:
+        text = get_object(creds, base, bucket, key, now, fetcher=fetcher)
+        if text is None:
+            raise RuntimeError(f"Cannot read Linux feed {key}; refusing to prune")
+        protected.add(key)
+        for reference in linux_module.linux_feed_references(text):
             protected.add(reference)
 
     # The live canary's own objects (its archive, which its upgrade baseline points into, and its

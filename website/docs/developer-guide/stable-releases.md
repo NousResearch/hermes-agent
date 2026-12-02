@@ -62,11 +62,29 @@ run it again and let every mutation verify its current state before continuing.
 The final tag is the custody receipt. Never rebuild or replace accepted bytes to
 repair a pointer.
 
-Promotion replaces the stable downloads page at `releases/stable/index.html` on
-the R2 public origin. Canary tag builds own `releases/canary/index.html`, and
-a commit build owns only its claim archive's page,
-`releases/tag/commit.<stamp>-v<version>/index.html`. Pages list only staged,
-receipt-backed objects; an older run cannot regress a protected channel.
+Promotion replaces the stable downloads page at `releases/stable/index.html` and
+the unversioned stable macOS Apple Silicon installer at
+`releases/darwin/stable/HermesBundled-mac-arm64.dmg` (server-side R2 `CopyObject`
+from the accepted attempt archive, served with `Cache-Control: no-store` and
+`Content-Disposition: attachment; filename="HermesBundled-mac-arm64.dmg"`) on
+the R2 public origin, alongside `releases/darwin/stable/stable-mac.yml` and
+`releases/win32/stable/stable.appinstaller`. Canary tag builds own
+`releases/canary/index.html`, and a commit build owns only its claim archive's
+page, `releases/tag/commit.<stamp>-v<version>/index.html`. Pages list only
+staged, receipt-backed objects; an older run cannot regress a protected channel.
+Only the publication controller promotes stable. The standalone
+`python -m scripts.bundles.release_artifacts promote` refuses a stable candidate
+because it skips the published-release check, and
+`python -m scripts.releases.channel_releases` refuses the `stable` role because
+it skips the check of the candidate digest against the final release receipt.
+Both would also run outside the serialized `stable-release` group. Repair a partial stable publication by
+running Stable Release Publication again. A rerun repeats only an unfinished
+advance (a head, candidate pointer or Docker alias still behind); it never
+re-promotes a release that finished, so it never backfills the unversioned DMG
+or the downloads page. The DMG changes only with a full-desktop promotion. The
+page also changes when `complete` renders a full-desktop release, which can put
+it ahead of an older advance still pending; that promotion then leaves the
+newer page as it is.
 
 ## Run, publish, or abandon a stable release
 
@@ -135,7 +153,7 @@ lists every lane.
 | `windows-store` | on | the unsigned Microsoft Store bundle, submitted to Partner Center (needs no Azure signing) |
 | `macos-arm64` | on | macOS Apple Silicon DMG and ZIP |
 | `termux` | off | Termux (Android aarch64) APT package |
-| `linux` | off | diagnostic Linux x64 + arm64 AppImage builds (non-gating; on for canaries) |
+| `linux` | off | diagnostic Linux x64 + arm64 AppImage builds, install/chat smoke, and updater feeds (non-gating; on for canaries, opt-in on stable) |
 | `ci`, `nix`, `docker-tests`, `pm-bundle`, `windows-live`, `install-e2e`, `bootstrap-version` | on | the standalone suites |
 | `termux-checks` | on | Termux verification; runs only with `termux` |
 | `smoke` | on | native install and chat smoke of each built desktop package |
@@ -173,7 +191,8 @@ What a release publishes follows what it built:
   manifest with exactly the targets it built, and submits the Store bundle when
   `windows-store` is on. A Store-only release has no package rows, only the Store
   bundle file, and moves no channel. The protected R2 stable head, the App Installer and macOS
-  feeds, the APT channel, downloads page,
+  feeds, the unversioned stable macOS DMG (`releases/darwin/stable/HermesBundled-mac-arm64.dmg`),
+  the APT channel, downloads page (`releases/stable/index.html`),
   `releases/stable/release-candidates.json` and the signed-package baseline stay
   on the previous full release. Source checkouts of the official repository on
   `stable`, their default channel, do not stay: that channel is GitHub's latest
@@ -261,6 +280,15 @@ Immutable uploads accept an existing object only when its bytes match. If an
 archive object, final-tag digest, versioned Docker tag, or read-back differs, stop
 recovery rather than replacing the accepted candidate.
 
+Candidate assembly downloads only metadata, never the multi-GB bundles. So the
+Windows bundle job inspects the signed per-arch `.msixbundle` files it just
+built and stages what each one embeds (its `uap13:AutoUpdate` App Installer
+descriptor) as `windows-autoupdate.json` in the `windows-universal` receipt,
+keyed by each bundle's SHA256. Assembly records `windowsAutoUpdate` only when
+those digests are the receipt's own and both architectures point at this
+release's channel feed and bundle URL; a commit claim, which feeds no channel,
+records none.
+
 The candidate manifest binds the admitted claim epoch. Admission recomputes the
 stable Windows quad from that epoch and rejects a merely well-formed but incorrect
 MSIX, executable VERSIONINFO, or App Installer version. Native admission also
@@ -312,10 +340,16 @@ retain no downloadable job artifacts.
 
 The desktop workflow takes a `jobs` input with the groups `darwin-arm64`,
 `win32-arm64`, `win32-x64`, `win32-bundle`, `linux-x64`, `linux-arm64`, and
-`termux`. Stable calls it once per group, except the linux groups, whose
-diagnostic AppImage builds no lane selects yet, and the `termux` and any other
-group whose lane the
-claim leaves out, which it does not call. The Mac arch and the Windows bundle
+`termux`. Stable calls it once per group whose lane the claim selects (leaving
+out `termux`, `linux`, and any other disabled lane). The `linux` lane runs
+`candidates-linux-x64` and `candidates-linux-arm64` strictly outside
+`candidate-manifest` and `acceptance`: on canaries `publish-linux-updater`
+publishes `releases/linux/canary/canary-linux{,-arm64}.yml` one-way after
+`publish-canary` when both arches stage and pass smoke; on opt-in `--with linux`
+stable claims `stage-linux-evidence` records `releases/tag/<archive>/linux-evidence.json`
+under the same condition, and `scripts/releases/sequencer.py` reconciles
+`releases/linux/stable/` from it only after publication succeeds (a release with
+no evidence receipt leaves the stable feeds unchanged). The Mac arch and the Windows bundle
 stage a receipt, and each install arm starts from its own receipt as soon as
 its own bytes are staged. `acceptance` is the one join that blocks publication.
 
@@ -601,9 +635,9 @@ See [the bundled update contract](https://github.com/NousResearch/hermes-agent/b
   All applicable source CI jobs still run, regardless of changed paths.
 - OSV vulnerability findings retain their existing advisory policy. Required
   scanner execution failures are failures, not advisory findings.
-- Linux desktop AppImages, diagnostic canary builds, are not claimed as
-  shipped. Native Linux
-  PM bundles, Docker, Nix and install/update checks remain required.
+- Linux desktop AppImages (canary and opt-in `--with linux` stable builds)
+  remain diagnostic and non-gating until promoted out of `DIAGNOSTIC_LANES`.
+  Native Linux PM bundles, Docker, Nix and install/update checks remain required.
 - Housekeeping, autofix, comment and skills-index/deploy workflows are not
   release acceptance suites.
 

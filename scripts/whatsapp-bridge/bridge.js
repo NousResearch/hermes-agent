@@ -19,7 +19,7 @@
  *   node bridge.js --port 3000 --session ~/.hermes/whatsapp/session
  */
 
-import { makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, downloadMediaMessage, getAggregateVotesInPollMessage, decryptPollVote, getKeyAuthor, jidNormalizedUser, generateWAMessageFromContent, proto } from '@whiskeysockets/baileys';
+import { makeWASocket, useMultiFileAuthState, DisconnectReason, DEFAULT_CONNECTION_CONFIG, fetchLatestBaileysVersion, fetchLatestWaWebVersion, downloadMediaMessage, getAggregateVotesInPollMessage, decryptPollVote, getKeyAuthor, jidNormalizedUser, generateWAMessageFromContent, proto } from '@whiskeysockets/baileys';
 import express from 'express';
 import { Boom } from '@hapi/boom';
 import pino from 'pino';
@@ -74,13 +74,14 @@ import {
   addMentions,
   buildPollPayload,
   buildSafeQuoted,
+  createCloseBackoff,
   createReconnectScheduler,
-  createVersionResolver,
-  createBackoffPolicy,
+  createVersionSelector,
   createPairingCodeRequester,
   parseHistoryFetchAnchor,
   selectHistoryAnchor,
   decideProcessGuardAction,
+  pairCloseFailure,
   buildLocationPayload,
   buildTextSendPayload,
   createBoundedMessageStore,
@@ -97,6 +98,7 @@ import {
   mediaExtForMime,
   mediaPayloadForFile,
   normalizeWhatsAppId,
+  parseWaVersionOverride,
   pollCreationMessageFromPayload,
   pollUpdateForAggregation,
   isDirectBotCommand,
@@ -330,6 +332,14 @@ const PAIR_JSON = args.includes('--pair-json');
 // Only fires for an unpaired session; see createPairingCodeRequester.
 const PAIRING_CODE_ENABLED = /^(1|true|yes|on)$/i.test(String(process.env.WHATSAPP_PAIRING_CODE || ''));
 const PASSKEY_BROWSER = getArg('passkey-browser', '');
+let WA_VERSION_OVERRIDE = null;
+try {
+  WA_VERSION_OVERRIDE = parseWaVersionOverride(process.env.WHATSAPP_WEB_VERSION);
+} catch (error) {
+  emitPairEvent({ event: 'error', error: error.message });
+  if (!PAIR_JSON) console.error(error.message);
+  process.exit(1);
+}
 let passkeySigner;
 try {
   passkeySigner = await loadPasskeySigner(PASSKEY_BROWSER, {
@@ -1791,10 +1801,19 @@ function emitPairEvent(event) {
 }
 
 const scheduleReconnect = createReconnectScheduler(() => startSocket());
-// Local patch (NOT upstream): exponential backoff for 405 closes only
-// (2026-12-01 outage: fixed 3s retry produced ~5,915 attempts in ~12h).
-const backoff405 = createBackoffPolicy();
-const getWAVersion = createVersionResolver(fetchLatestBaileysVersion);
+const selectWAVersion = createVersionSelector({
+  override: WA_VERSION_OVERRIDE,
+  fetchers: [fetchLatestBaileysVersion, fetchLatestWaWebVersion],
+  fallback: DEFAULT_CONNECTION_CONFIG.version,
+});
+// Upstream v0.23.6 closeBackoff supersedes the local 405 backoff (gapfix):
+// same exponential policy, plus the refused-build hint. createBackoffPolicy
+// remains exported from bridge_helpers.js for the gapfix regression tests.
+const closeBackoff = createCloseBackoff();
+// What the current socket presented, for close messages and /health.
+let waVersion = { version: null, source: 'not connected yet' };
+let versionRefusals = 0;
+const describeWaVersion = () => `WhatsApp Web ${waVersion.version ? waVersion.version.join('.') : 'unknown'} (${waVersion.source})`;
 // Local patch (NOT upstream): one live 8-digit pairing code per process,
 // minted on the first QR event of an unpaired session. requestCode reads
 // the module-level sock so reconnects reuse the same attempt budget.
@@ -1824,7 +1843,9 @@ async function confirmPasskeyCode(code, signal) {
 
 async function startSocket() {
   const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR);
-  const version = await getWAVersion();
+  waVersion = await selectWAVersion();
+  const { version } = waVersion;
+  if (!PAIR_JSON) console.log(`Connecting with ${describeWaVersion()}.`);
 
   // A reconnect builds a NEW socket; drop the cached interactive sender so it
   // binds to the fresh socket instead of relaying on a dead one.
@@ -1948,26 +1969,40 @@ async function startSocket() {
           console.log('❌ Logged out. Delete session and restart to re-authenticate.');
         }
         process.exit(1);
+      } else if (PAIR_ONLY && pairCloseFailure(reason)) {
+        const error = `${pairCloseFailure(reason, lastDisconnect?.error?.message)} Tried ${describeWaVersion()}.`;
+        emitPairEvent({ event: 'error', error, reason });
+        if (!PAIR_JSON) console.log(`❌ ${error}`);
+        process.exit(1);
       } else {
         // 515 = restart requested (common after pairing). Always reconnect.
-        // Local patch (NOT upstream): 405 closes back off exponentially
-        // (5s → 5min cap, jittered); all other reasons keep legacy delays.
+        // 405 closes back off exponentially via closeBackoff (upstream
+        // v0.23.6; supersedes the local gapfix backoff).
         emitPairEvent({ event: 'disconnected', reason });
-        const backoffDelay = backoff405.nextDelay(reason);
+        const { delayMs, refused, hint } = closeBackoff.onClose(reason);
+        versionRefusals = refused;
         if (!PAIR_JSON) {
           if (reason === 515) {
             console.log('↻ WhatsApp requested restart (code 515). Reconnecting...');
-          } else if (backoffDelay !== null) {
-            console.log(`⚠️  Connection closed (reason: ${reason}). Reconnecting in ${Math.round(backoffDelay / 1000)}s (405 backoff attempt ${backoff405.attempts()})...`);
+          } else if (reason === 405) {
+            // A refused build, not a logout: the session stays as it is.
+            console.log(`⚠️  WhatsApp refused ${describeWaVersion()} (405, ${refused} in a row). `
+              + `Reconnecting in ${Math.round(delayMs / 1000)}s...`);
+            if (hint) {
+              console.log('   The session is kept: a 405 is not a logout, so do not re-pair. ' + (WA_VERSION_OVERRIDE
+                ? 'This build is pinned by whatsapp.web_version in config.yaml: update or remove the pin, then restart the gateway.'
+                : 'Run `hermes update`, or pin a current build with whatsapp.web_version in config.yaml and restart the gateway.'));
+            }
           } else {
-            console.log(`⚠️  Connection closed (reason: ${reason}). Reconnecting in 3s...`);
+            console.log(`⚠️  Connection closed (reason: ${reason}). Reconnecting in ${Math.round(delayMs / 1000)}s...`);
           }
         }
-        scheduleReconnect(reason === 515 ? 1000 : (backoffDelay ?? 3000));
+        scheduleReconnect(delayMs);
       }
     } else if (connection === 'open') {
       connectionState = 'connected';
-      backoff405.reset();
+      closeBackoff.onOpen();
+      versionRefusals = 0;
       const connectedUser = sock?.user
         ? {
             id: sock.user.id || null,
@@ -4273,6 +4308,11 @@ app.get('/health', (req, res) => {
     uptime: process.uptime(),
     scriptHash: SCRIPT_HASH,
     sendReadReceipts: SEND_READ_RECEIPTS,
+    waVersion: waVersion.version ? waVersion.version.join('.') : null,
+    waVersionSource: waVersion.source,
+    versionRefusals,
+    // path.resolve, not realpath: the adapter compares against os.path.abspath, which keeps symlinks.
+    session: path.resolve(SESSION_DIR),
     capabilities: { outboundMentions: true },
   });
 });

@@ -33,6 +33,7 @@ import {
   toggleTargetZoneTabStrip
 } from '@/components/pane-shell/tree/store'
 import { $workspaceOwnerLabels, workspaceOwnerTitle } from '@/components/pane-shell/workspace-scope'
+import { AppPromptOverlays } from '@/components/prompt-overlays'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { discoverBundledPlugins } from '@/contrib/plugins'
 import { Slot } from '@/contrib/react/slot'
@@ -56,6 +57,7 @@ import { TRANSCRIPT_DIRECTIVE_AREA, type TranscriptDirectiveContribution } from 
 import { setYoloEnabled } from '@/lib/yolo-session'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { watchDeadSessionPrune } from '@/store/dead-session-prune'
+import { watchInbox } from '@/store/inbox'
 import { $interfaceMode, $showsAdvancedChrome, setModeContext, toggleSimpleMode } from '@/store/interface-mode'
 import {
   $fileBrowserOpen,
@@ -95,7 +97,7 @@ import { watchSessionPins } from '@/store/session-pin-sync'
 import { $botChatScopes } from '@/store/session-states'
 import { watchUnreadWriteGuard } from '@/store/session-unread-remote'
 import { $statusbarVisible } from '@/store/statusbar-prefs'
-import { isBrowserWindow, isHudWindow } from '@/store/windows'
+import { isAuxiliaryWindow, isBrowserWindow, isHudWindow, isMainWindow } from '@/store/windows'
 
 import { BrowserPopoutShell } from '../chat/browser-popout-shell'
 import type { SessionDragPayload } from '../chat/composer/inline-refs'
@@ -479,6 +481,12 @@ watchSessionPins()
 // Release unread-write guards once a list page confirms the value we wrote.
 watchUnreadWriteGuard()
 
+// Scheduled-job results (sidebar Inbox row + new-result alerts). Session
+// windows/HUD/Browser render no sidebar; only the main window raises alerts.
+if (!isAuxiliaryWindow()) {
+  watchInbox({ announce: isMainWindow() })
+}
+
 // Drop local pins/drafts/queued prompts whose sessions no longer exist on the
 // backend — otherwise every boot re-requests the dead ids and 404s on each.
 watchDeadSessionPrune()
@@ -798,6 +806,7 @@ export function ContribController() {
         <AppContextMenu />
         <HudShell />
         <PluginPreviewConsentDialog />
+        <AppPromptOverlays />
       </ContribWiring>
     )
   }
@@ -807,6 +816,7 @@ export function ContribController() {
       <ContribWiring>
         <BrowserPopoutShell />
         <PluginPreviewConsentDialog />
+        <AppPromptOverlays />
       </ContribWiring>
     )
   }
@@ -823,6 +833,7 @@ export function ContribController() {
         {/* App-owned answer to a plugin's ctx.preview.executeJavaScript. Plugins
             run in every window kind, so each shell mounts it. */}
         <PluginPreviewConsentDialog />
+        <AppPromptOverlays />
         <div
           className="flex h-full min-h-0 w-screen flex-col bg-(--ui-bg-chrome) text-(--ui-text-primary)"
           // Window-glass hook: this div and the sidebar-wrapper above it are

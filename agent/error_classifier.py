@@ -697,6 +697,7 @@ _REASONING_REQUIRED_MARKERS = (
 # right recovery. Neither the strip rung nor its "unsupported" wording matches this message, so
 # without these markers the title lane fails outright instead of retrying at the floor.
 _REASONING_LEVEL_REJECTION_MARKERS = ("must be one of", "invalid value for")
+_REASONING_CONFLICT_MARKERS = ("conflicting values", "both provided", "mutually exclusive", "cannot be used together")
 
 
 def is_workspace_reasoning_rejection(error_msg: str) -> bool:
@@ -759,7 +760,13 @@ def is_reasoning_field_rejection(error_msg: str) -> bool:
     if token is None:
         return False
     near = msg[max(0, token.start() - 32):token.end() + 32]
-    return "unsupported" in near or any(m in msg for m in UNSUPPORTED_PARAM_MARKERS)
+    if "unsupported" in near or any(m in msg for m in UNSUPPORTED_PARAM_MARKERS):
+        return True
+    return any(
+        m in msg[max(0, match.start() - 64):match.end() + 96]
+        for match in _REASONING_FIELD_TOKEN.finditer(msg)
+        for m in _REASONING_CONFLICT_MARKERS
+    )
 
 
 def _billing_hints(error_msg: str) -> Verdict:

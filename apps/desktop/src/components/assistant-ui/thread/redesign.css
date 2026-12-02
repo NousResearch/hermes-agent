@@ -3,7 +3,7 @@
    turns and 20px between the blocks of one reply. Type is 14/1.6 before the
    user's text scale (Figma draws 13; the designer asked for 14 in the app). Figma draws no code, tables, quotes or cards beyond the
    routine card (491:42439); those take the same fills, radii and ink. */
-:root[data-shell='portal'] [data-slot='aui_thread-content'] {
+:root[data-shell='portal'] :is([data-slot='aui_thread-content'], [data-room-transcript]) {
   --conversation-text-base-size: 0.875rem;
   --conversation-tool-base-size: 0.75rem;
   --conversation-caption-base-size: 0.75rem;
@@ -36,10 +36,28 @@
   scrollbar-gutter: stable both-edges;
 }
 
-:root[data-shell='portal']:not(.dark) [data-slot='aui_thread-content'] {
+:root[data-shell='portal']:not(.dark) :is([data-slot='aui_thread-content'], [data-room-transcript]) {
   --portal-conversation-fill: var(--portal-raw-ink-2);
   --portal-conversation-tool-fill: var(--portal-raw-ink-2);
   --portal-conversation-dash: var(--portal-raw-ink-5);
+}
+
+/* Group chat room transcript uses the same user bubble & composer card tokens as regular chat. */
+:root[data-shell='portal'] [data-room-transcript] {
+  max-width: none;
+  padding-inline: 0;
+  padding-top: 0;
+}
+
+:root[data-shell='portal'] [data-room-transcript] [data-room-message='user'] .composer-human-message {
+  padding: 0.5rem 0.75rem;
+  line-height: var(--dt-line-height);
+}
+
+:root[data-shell='portal'] [data-room-composer-surface] {
+  border-radius: var(--portal-radius-panel);
+  background-color: var(--portal-composer-fill);
+  box-shadow: 0 0 0 1px var(--portal-stroke-hairline);
 }
 
 /* ── Turn rhythm ───────────────────────────────────────────────────────── */
@@ -85,7 +103,7 @@
    the same scroll of a long chat, and why the redesign scrolled worse than classic. */
 :root[data-shell='portal'] [data-slot='aui_sticky-prompt-edge'] {
   position: absolute;
-  top: var(--sticky-prompt-edge);
+  top: calc(var(--sticky-prompt-edge) * 1px);
   right: var(--portal-scrollbar-size);
   left: 0;
   display: block;

@@ -342,8 +342,8 @@ export const arBoot = {
     signInWith: provider => `تسجيل الدخول عبر ${provider}`,
     openedBrowser: provider => `فتحنا ${provider} في المتصفح.`,
     authorizeThere: 'صرّح لـ Hermes هناك.',
-    copyAuthCode: 'انسخ رمز التفويض وألصقه أدناه.',
-    pasteAuthCode: 'ألصق رمز التفويض',
+    copyAuthCode: 'إذا لم يعد المتصفح إلى هنا تلقائيًا، فانسخ رمز التفويض أو عنوان URL الكامل لإعادة التوجيه من شريط عنوان المتصفح وألصقه أدناه.',
+    pasteAuthCode: 'ألصق رمز التفويض أو عنوان URL لإعادة التوجيه',
     reopenAuthPage: 'إعادة فتح صفحة التفويض',
     waitingAuthorize: 'بانتظار التفويض...',
     externalPending: provider =>

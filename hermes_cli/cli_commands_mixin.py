@@ -1124,7 +1124,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
 
     def _save_write_approval(self, subsystem: str, enabled: bool):
         """Persist <subsystem>.write_approval to config (for /memory|/skills approval)."""
-        _save(f"{subsystem}.write_approval", bool(enabled))
+        return _save(f"{subsystem}.write_approval", bool(enabled))
 
     # ---- prompt-queueing handlers: /learn, /plan, /init -----------------------------------
     def _queue_prompt_turn(self, msg: str, command: str, ack: str = "") -> None:
@@ -1753,8 +1753,11 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             setattr(self, attr, value)
             if attr == "show_reasoning" and self.agent:
                 self.agent.reasoning_callback = self._current_reasoning_callback()
-            _save("display.platforms.cli.show_reasoning" if attr == "show_reasoning" else f"display.{attr}", value)  # T7
-            _cp(_accent_line(_t("reasoning.display_saved", headline=_t(f"reasoning.{headline_key}"))))
+            headline = _t(f"reasoning.{headline_key}")
+            if _save("display.platforms.cli.show_reasoning" if attr == "show_reasoning" else f"display.{attr}", value):  # T7
+                _cp(_accent_line(_t("reasoning.display_saved", headline=headline)))
+            else:
+                _cp(_dim_line(f"  {headline}"))
             if note_key:
                 _cp(_dim_line(f"  {_t(f'reasoning.{note_key}')}"))
             if attr == "reasoning_full" and value and not self.show_reasoning:

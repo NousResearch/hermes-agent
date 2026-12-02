@@ -41,7 +41,7 @@ from agent.auxiliary_fallback_recovery import reapply_repairs
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
 from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
 from agent.auxiliary_profile_gates import (
-    PROFILE_REASONING_KEYS, contains_profile_reasoning_fields, profile_forwards_max_tokens,
+    PROFILE_REASONING_KEYS, contains_profile_reasoning_fields, profile_forwards_max_tokens, resolve_aux_extra_body_reasoning,
 )
 from agent.auxiliary_structured_output import _route_key, _without_structured_output_format, remember_structured_output_rejection
 from agent.codex_headers import (
@@ -6418,27 +6418,14 @@ def _project_provider_profile(
 
 def _merge_aux_extra_body(
     extra_body: Optional[dict], projection: _ProfileProjection, reasoning_config: Optional[dict], provider_norm: str,
+    *, caller_disabled: bool = False,
 ) -> dict[str, Any]:
     """Caller extra_body + profile body/reasoning + generic reasoning fallback + Nous tags."""
-    merged_extra = dict(extra_body or {})
-    caller_reasoning_fields = {
-        key: value for key, value in merged_extra.items()
-        if str(key).strip().lower() in PROFILE_REASONING_KEYS and str(key).strip().lower() != "reasoning"
-    }
-    caller_disabled = isinstance(reasoning_config, dict) and reasoning_config.get("enabled") is False
-    if caller_disabled:
-        # The caller's thinking-off beats ``auxiliary.<task>.reasoning_effort`` (folded into
-        # ``extra_body.reasoning`` by _get_task_extra_body). Dropped BEFORE the profile merge so a
-        # profile that projects disabled reasoning onto its own wire (custom: top-level
-        # ``reasoning_effort=none``) never ships beside a task-level ``reasoning.effort`` — strict
-        # gateways 400 on the contradiction (#114020) — while a profile whose disabled shape IS
-        # ``extra_body.reasoning`` (OpenRouter) still lands it below.
-        merged_extra.pop("reasoning", None)
-    merged_extra.update(projection.body)
-    merged_extra.update(projection.reasoning_extra)
-    # Profiles supply route defaults, but an explicit vendor wire control in the task/call config
-    # is already provider-specific and must not be replaced by that default.
-    merged_extra.update(caller_reasoning_fields)
+    merged_extra = resolve_aux_extra_body_reasoning(
+        extra_body, projection_body=projection.body, projection_reasoning_extra=projection.reasoning_extra,
+        projection_top_level=projection.top_level, projection_handles_reasoning=projection.handles_reasoning,
+        reasoning_config=reasoning_config, caller_disabled=caller_disabled,
+    )
     if not projection.handles_reasoning:
         # ``reasoning_config`` is already clamped to the OpenAI-compat wire by _build_call_kwargs.
         from agent.reasoning_effort import generic_nested_reasoning
@@ -6512,10 +6499,11 @@ def _build_call_kwargs(
             extra_body.pop("reasoning")
             if reasoning_config is None:
                 reasoning_config = task_reasoning
+    caller_disabled = isinstance(reasoning_config, dict) and reasoning_config.get("enabled") is False
     reasoning_config = clamp_reasoning_config(known_reasoning_floor(reasoning_config, provider_norm, effective_base, model, task), chat_endpoint_efforts(model, effective_base))
     projection = _project_provider_profile(provider, provider_norm, model, effective_base, reasoning_config, data_use_requirement(messages))
     kwargs.update(projection.top_level)
-    merged_extra = _merge_aux_extra_body(extra_body, projection, reasoning_config, provider_norm)
+    merged_extra = _merge_aux_extra_body(extra_body, projection, reasoning_config, provider_norm, caller_disabled=caller_disabled)
     if "response_format" in merged_extra:
         from agent.auxiliary_structured_output import without_unsupported_response_format
         merged_extra = without_unsupported_response_format(merged_extra, provider_norm, effective_base, model, task)

@@ -4095,6 +4095,7 @@
                 "crash",
                 "credits",
                 "disk_full",
+                "free_plan_limit",
                 "free_tier_notice",
                 "gateway_auth_failed",
                 "gateway_error",
@@ -4130,6 +4131,7 @@
               "enum": [
                 "backend_disconnect",
                 "error_toast",
+                "limit_card_shown",
                 "notice_dismissed",
                 "renderer_crash",
                 "slow_frame"
@@ -4615,6 +4617,7 @@
                 "view.toggleSimpleMode",
                 "view.toggleStatusbar",
                 "view.toggleTabStrip",
+                "view_plans",
                 "workspace.newWorktree",
                 "workspace.openFolder"
               ]
@@ -5136,6 +5139,7 @@
                 "view.toggleSimpleMode",
                 "view.toggleStatusbar",
                 "view.toggleTabStrip",
+                "view_plans",
                 "voice_conversation",
                 "voice_dictation",
                 "webhooks",

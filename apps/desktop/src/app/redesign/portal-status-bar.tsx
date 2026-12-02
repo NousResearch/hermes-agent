@@ -1,7 +1,7 @@
 import './portal-status-bar.css'
 
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useEffect, useState } from 'react'
+import { createContext, type ReactNode, useContext, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router'
 
@@ -9,8 +9,10 @@ import {
   STATUSBAR_WAITING,
   StatusbarControls,
   type StatusbarItem,
-  StatusbarItemView
+  StatusbarItemView,
+  StatusbarVisibilityRows
 } from '@/app/shell/statusbar-controls'
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import { syncApprovalModeForProfile } from '@/store/approval-mode'
@@ -123,6 +125,12 @@ export function systemStatusItems(
   return items.filter(item => !CARRIED_BY_CHROME.has(item.id) && !(barOpen && onBar(item, contributed)))
 }
 
+/** Whether the open bar's frame owns the right-click menu root. The frame must stay the trigger —
+ *  chips, the gaps between them and the toggle are one target, and the bar can end up with no
+ *  chips at all — while the strip is the only place that knows what can be toggled, so it renders
+ *  the menu's content. */
+const PortalStatusBarMenuContext = createContext(false)
+
 /** The bar's frame, mounted once by the rail: the chips it is handed while open, and its toggle.
  *  Portalled to the body so it stands in the canvas under the workspace frame on every page. */
 export function PortalStatusBar({ children }: { children?: ReactNode }) {
@@ -145,9 +153,9 @@ export function PortalStatusBar({ children }: { children?: ReactNode }) {
     return null
   }
 
-  return createPortal(
+  const frame = (
     <div data-open={open || undefined} data-slot="portal-status-bar">
-      {children}
+      <PortalStatusBarMenuContext.Provider value={open}>{children}</PortalStatusBarMenuContext.Provider>
       <Tip label={<TipKeybindLabel actionId="view.toggleStatusbar" text={label} />}>
         <button
           aria-expanded={open}
@@ -159,7 +167,19 @@ export function PortalStatusBar({ children }: { children?: ReactNode }) {
           <span aria-hidden />
         </button>
       </Tip>
-    </div>,
+    </div>
+  )
+
+  return createPortal(
+    // Collapsed, the bar is just its toggle: there is no strip to publish what the menu would
+    // edit, so the menu waits for the bar to open. Open, the whole frame is the target.
+    open ? (
+      <ContextMenu>
+        <ContextMenuTrigger asChild>{frame}</ContextMenuTrigger>
+      </ContextMenu>
+    ) : (
+      frame
+    ),
     document.body
   )
 }
@@ -168,13 +188,39 @@ export function PortalStatusBar({ children }: { children?: ReactNode }) {
 export function PortalStatusBarItems(props: { contributed: ReadonlySet<string>; items: readonly StatusbarItem[] }) {
   const navigate = useNavigate()
   const hiddenIds = useStore($statusbarHiddenIds)
+  const inFrameMenu = useContext(PortalStatusBarMenuContext)
 
-  return (
+  // `statusBarItems` has already dropped hidden readouts, so the menu lists the raw candidates
+  // instead: a hidden one has to be there to be switched back on. Waiting readouts stay listed
+  // too — their toggle does not depend on a value having arrived.
+  const toggleItems = props.items.filter(
+    item => !item.hidden && item.toggleLabel && onBar(item, props.contributed)
+  )
+
+  const menu = (
+    <ContextMenuContent className="w-52">
+      <StatusbarVisibilityRows hiddenIds={hiddenIds} items={toggleItems} />
+    </ContextMenuContent>
+  )
+
+  const chips = (
     <div data-slot="portal-status-bar-items">
       {statusBarItems(props.items, props.contributed, hiddenIds).map(item => (
         <StatusbarItemView item={item} key={item.id} navigate={navigate} />
       ))}
+      {inFrameMenu && menu}
     </div>
+  )
+
+  // In the bar the frame is the target, so its toggle and empty space reach the menu even when
+  // every chip is hidden. Standalone (a test, another surface) the strip is its own target.
+  return inFrameMenu ? (
+    chips
+  ) : (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>{chips}</ContextMenuTrigger>
+      {menu}
+    </ContextMenu>
   )
 }
 

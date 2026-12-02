@@ -240,3 +240,44 @@ it('marks a plugin destination open on its nested routes, not on a sibling prefi
     dispose()
   }
 })
+
+it('separates plugin destinations behind a horizontal divider and scrollable plugin group', () => {
+  const mountNav = () =>
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <RootTooltipProvider>
+          <SimplifiedGlobalNav onNavigate={vi.fn()} />
+        </RootTooltipProvider>
+      </MemoryRouter>
+    )
+
+  // Without plugins: no divider and no plugin scroll container.
+  const initial = mountNav()
+  expect(screen.queryByRole('separator')).toBeNull()
+  expect(initial.container.querySelector("[data-slot='rail-plugins']")).toBeNull()
+  cleanup()
+
+  const dispose = registry.registerMany([
+    { area: SIDEBAR_NAV_AREA, id: 'p:board', source: 'plugin:p', data: { codicon: 'project', label: 'Board', path: '/board' } },
+    { area: SIDEBAR_NAV_AREA, id: 'p:notes', source: 'plugin:p', data: { codicon: 'note', label: 'Notes', path: '/notes' } }
+  ])
+
+  try {
+    const { container } = mountNav()
+    const divider = screen.getByRole('separator')
+    const core = container.querySelector<HTMLElement>("[data-slot='rail-core']")
+    const plugins = container.querySelector<HTMLElement>("[data-slot='rail-plugins']")
+
+    expect(core).toBeTruthy()
+    expect(plugins).toBeTruthy()
+    expect(plugins?.className).toContain('portal-rail-plugins')
+    expect(plugins?.className).toContain('scroll-fade-y')
+    expect(within(core!).queryByRole('button', { name: 'Board' })).toBeNull()
+    expect(within(plugins!).getAllByRole('button').map(b => b.getAttribute('aria-label'))).toEqual(['Board', 'Notes'])
+    expect(core!.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(divider.compareDocumentPosition(plugins!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  } finally {
+    cleanup()
+    dispose()
+  }
+})

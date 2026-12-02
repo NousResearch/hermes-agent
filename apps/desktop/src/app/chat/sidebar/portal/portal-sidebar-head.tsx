@@ -14,6 +14,8 @@ import { $bindings, bindingsFor } from '@/store/keybinds'
 import { SESSION_SEARCH_FOCUS_EVENT } from '@/store/layout'
 import { $unreadFinishedSessionIds, markAllSessionsRead } from '@/store/session'
 import { ackAllSessionsRead } from '@/store/session-unread'
+
+import { PortalFilterMenu } from './portal-filter-menu'
 // Brand marks, never translated: the product's wordmark over its maker (Top 16292:15498).
 const WORDMARK = 'Hermes'
 const WORDMARK_CAPTION = '// Nous Research'
@@ -90,6 +92,7 @@ export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
             </Button>
           </Tip>
         ) : null}
+        <PortalFilterMenu />
         <Tip label={t.sidebar.searchAria}>
           <Button
             aria-controls={search.open ? search.id : undefined}

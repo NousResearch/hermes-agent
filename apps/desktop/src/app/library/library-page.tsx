@@ -298,6 +298,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   if (isPreviewMissing(preview, previewIndex, previewMarkdown)) {
     closePreview()
   }
+
   const selectTab = useCallback(
     (next: ArtifactFilter) => {
       closePreview()
@@ -313,7 +314,11 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 
   const download = useCallback((item: ArtifactRecord) => void downloadItem(item, chatOfItem(chats, item)), [chats])
 
-  const openFileExternal = useCallback((item: ArtifactRecord) => void openFileItem(item, chatOfItem(chats, item)), [chats])
+  const openFileExternal = useCallback(
+    (item: ArtifactRecord) => void openFileItem(item, chatOfItem(chats, item)),
+    [chats]
+  )
+
   const openItem = useCallback(
     (item: ArtifactRecord) => {
       if (isMarkdownItem(item)) {

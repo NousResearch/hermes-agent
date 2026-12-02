@@ -55,12 +55,7 @@ export interface ConnectionToolsToolbarProps {
   tools: readonly ToolRowModel[]
 }
 
-export function ConnectionToolsToolbar({
-  appName,
-  filter,
-  onFilterChange,
-  tools
-}: ConnectionToolsToolbarProps) {
+export function ConnectionToolsToolbar({ appName, filter, onFilterChange, tools }: ConnectionToolsToolbarProps) {
   const copy = useConnectionsCopy()
   const field = useRef<HTMLInputElement>(null)
 
@@ -154,9 +149,7 @@ function areaSummary(filter: ConnectionToolsFilterState, areas: readonly AreaOpt
     return copy.tools.allAreas
   }
 
-  return filter.areas
-    .map(area => areas.find(option => option.area === area)?.label ?? areaName(area, copy))
-    .join(', ')
+  return filter.areas.map(area => areas.find(option => option.area === area)?.label ?? areaName(area, copy)).join(', ')
 }
 
 function countFacets(tools: readonly ToolRowModel[]): FacetCounts {
@@ -436,12 +429,9 @@ function AreaPicker({ areas, copy, filter, onFilterChange, onQueryChange, query 
             option={option}
           />
         ))}
-
       </div>
 
-      {visible.length === 0 ? (
-        <p className="conn-filter-area-empty">{copy.filters.noResultsQuery(query)}</p>
-      ) : null}
+      {visible.length === 0 ? <p className="conn-filter-area-empty">{copy.filters.noResultsQuery(query)}</p> : null}
     </div>
   )
 }
@@ -488,9 +478,7 @@ function ActiveToolsChips({ areas, copy, filter, onClear, onFilterChange }: Acti
 
   return (
     <div className="conn-tools-chips basis-full" data-slot="connection-tools-chips">
-      {filter.facets.length === 0 ? null : (
-        <span className="conn-chips-label">{copy.tools.permissionChipLabel}</span>
-      )}
+      {filter.facets.length === 0 ? null : <span className="conn-chips-label">{copy.tools.permissionChipLabel}</span>}
       {filter.facets.map(facet => (
         <FilterChip
           copy={copy}
@@ -508,16 +496,20 @@ function ActiveToolsChips({ areas, copy, filter, onClear, onFilterChange }: Acti
         </span>
       ) : null}
 
-      {filter.areas.length === 0 ? null : (
-        <span className="conn-chips-label">{copy.tools.areaChipLabel}</span>
-      )}
+      {filter.areas.length === 0 ? null : <span className="conn-chips-label">{copy.tools.areaChipLabel}</span>}
       {filter.areas.map(area => (
         <FilterChip
           copy={copy}
           key={area}
           label={areas.find(option => option.area === area)?.label ?? areaName(area, copy)}
           onRemove={() =>
-            onFilterChange({ areas: toggleToolAreaFilter(filter.areas, area, areas.map(option => option.area)) })
+            onFilterChange({
+              areas: toggleToolAreaFilter(
+                filter.areas,
+                area,
+                areas.map(option => option.area)
+              )
+            })
           }
         />
       ))}
@@ -547,12 +539,7 @@ function ActiveToolsChips({ areas, copy, filter, onClear, onFilterChange }: Acti
 
 function FilterChip({ copy, label, onRemove }: { copy: ConnectionsCopy; label: string; onRemove: () => void }) {
   return (
-    <button
-      aria-label={`${copy.search.clear}: ${label}`}
-      className="conn-chip"
-      onClick={onRemove}
-      type="button"
-    >
+    <button aria-label={`${copy.search.clear}: ${label}`} className="conn-chip" onClick={onRemove} type="button">
       <span className="conn-chip-label">{label}</span>
       <Codicon aria-hidden className="conn-chip-remove" name="close" size="0.75rem" />
     </button>

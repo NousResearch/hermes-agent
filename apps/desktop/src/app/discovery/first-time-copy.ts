@@ -153,7 +153,8 @@ const en: FirstTimeCopy = {
       },
       connections: {
         line: 'Connect your everyday apps.',
-        example: 'e.g. “check my gmail, add the meeting to my calendar, post the notes in slack and create tasks in Linear”'
+        example:
+          'e.g. “check my gmail, add the meeting to my calendar, post the notes in slack and create tasks in Linear”'
       }
     },
     style: {
@@ -229,7 +230,7 @@ const en: FirstTimeCopy = {
     back: 'Welcome back.',
     subtitleRetired: 'What would you like your agent to work on?',
     awayTitle: 'Good to see you again.',
-    awayLine: 'Your chats and Library are here whenever you need them.',
+    awayLine: 'Your chats and Library are here whenever you need them.'
   },
   account: {
     title: 'Create an Account',
@@ -313,7 +314,8 @@ const fr: FirstTimeCopy = {
       },
       connections: {
         line: 'Connectez vos applications du quotidien.',
-        example: 'ex. « consulte mes mails, ajoute la réunion à mon agenda, publie les notes sur Slack et crée les tâches dans Linear »'
+        example:
+          'ex. « consulte mes mails, ajoute la réunion à mon agenda, publie les notes sur Slack et crée les tâches dans Linear »'
       }
     },
     style: {
@@ -389,7 +391,7 @@ const fr: FirstTimeCopy = {
     back: 'Bon retour.',
     subtitleRetired: 'Sur quoi votre agent doit-il travailler ?',
     awayTitle: 'Ravi de vous revoir.',
-    awayLine: 'Vos discussions et votre Bibliothèque sont là quand vous en avez besoin.',
+    awayLine: 'Vos discussions et votre Bibliothèque sont là quand vous en avez besoin.'
   },
   account: {
     title: 'Créer un compte',
@@ -473,7 +475,8 @@ const de: FirstTimeCopy = {
       },
       connections: {
         line: 'Verbinde deine Alltags-Apps.',
-        example: 'z. B. „prüf meine Gmail, trag den Termin in meinen Kalender ein, poste die Notizen in Slack und leg Aufgaben in Linear an“'
+        example:
+          'z. B. „prüf meine Gmail, trag den Termin in meinen Kalender ein, poste die Notizen in Slack und leg Aufgaben in Linear an“'
       }
     },
     style: {
@@ -549,7 +552,7 @@ const de: FirstTimeCopy = {
     back: 'Willkommen zurück.',
     subtitleRetired: 'Woran soll dein Agent arbeiten?',
     awayTitle: 'Schön, dich wiederzusehen.',
-    awayLine: 'Deine Chats und deine Bibliothek sind da, wann immer du sie brauchst.',
+    awayLine: 'Deine Chats und deine Bibliothek sind da, wann immer du sie brauchst.'
   },
   account: {
     title: 'Konto erstellen',
@@ -634,7 +637,8 @@ const es: FirstTimeCopy = {
       },
       connections: {
         line: 'Conecta tus aplicaciones del día a día.',
-        example: 'p. ej. «revisa mi Gmail, añade la reunión a mi calendario, publica las notas en Slack y crea tareas en Linear»'
+        example:
+          'p. ej. «revisa mi Gmail, añade la reunión a mi calendario, publica las notas en Slack y crea tareas en Linear»'
       }
     },
     style: {
@@ -710,7 +714,7 @@ const es: FirstTimeCopy = {
     back: 'Hola de nuevo.',
     subtitleRetired: '¿En qué quieres que trabaje tu agente?',
     awayTitle: 'Qué bueno verte de nuevo.',
-    awayLine: 'Tus chats y tu Biblioteca están aquí cuando los necesites.',
+    awayLine: 'Tus chats y tu Biblioteca están aquí cuando los necesites.'
   },
   account: {
     title: 'Crear una cuenta',
@@ -870,7 +874,7 @@ const ja: FirstTimeCopy = {
     back: 'おかえりなさい。',
     subtitleRetired: 'エージェントに何を任せますか？',
     awayTitle: 'またお会いできてうれしいです。',
-    awayLine: 'チャットとライブラリはいつでもここにあります。',
+    awayLine: 'チャットとライブラリはいつでもここにあります。'
   },
   account: {
     title: 'アカウントを作成',
@@ -1030,7 +1034,7 @@ const zh: FirstTimeCopy = {
     back: '欢迎回来。',
     subtitleRetired: '你想让智能体做些什么？',
     awayTitle: '很高兴再次见到你。',
-    awayLine: '你的聊天和资料库随时都在这里。',
+    awayLine: '你的聊天和资料库随时都在这里。'
   },
   account: {
     title: '创建账户',
@@ -1190,7 +1194,7 @@ const zhHant: FirstTimeCopy = {
     back: '歡迎回來。',
     subtitleRetired: '你想讓代理做些什麼？',
     awayTitle: '很高興再次見到你。',
-    awayLine: '你的聊天和資料庫隨時都在這裡。',
+    awayLine: '你的聊天和資料庫隨時都在這裡。'
   },
   account: {
     title: '建立帳戶',
@@ -1274,7 +1278,8 @@ const ru: FirstTimeCopy = {
       },
       connections: {
         line: 'Подключите свои повседневные приложения.',
-        example: 'напр. «проверь мою почту Gmail, добавь встречу в календарь, опубликуй заметки в Slack и создай задачи в Linear»'
+        example:
+          'напр. «проверь мою почту Gmail, добавь встречу в календарь, опубликуй заметки в Slack и создай задачи в Linear»'
       }
     },
     style: {
@@ -1350,7 +1355,7 @@ const ru: FirstTimeCopy = {
     back: 'С возвращением.',
     subtitleRetired: 'Над чем поработать вашему агенту?',
     awayTitle: 'Рады видеть вас снова.',
-    awayLine: 'Ваши чаты и Библиотека здесь, когда понадобятся.',
+    awayLine: 'Ваши чаты и Библиотека здесь, когда понадобятся.'
   },
   account: {
     title: 'Создать аккаунт',
@@ -1434,7 +1439,8 @@ const ar: FirstTimeCopy = {
       },
       connections: {
         line: 'اربط تطبيقاتك اليومية.',
-        example: 'مثلًا: «تحقق من بريدي في Gmail، وأضف الاجتماع إلى تقويمي، وانشر الملاحظات في Slack، وأنشئ مهامًا في Linear»'
+        example:
+          'مثلًا: «تحقق من بريدي في Gmail، وأضف الاجتماع إلى تقويمي، وانشر الملاحظات في Slack، وأنشئ مهامًا في Linear»'
       }
     },
     style: {
@@ -1510,7 +1516,7 @@ const ar: FirstTimeCopy = {
     back: 'مرحبًا بعودتك.',
     subtitleRetired: 'على ماذا تريد أن يعمل وكيلك؟',
     awayTitle: 'سعداء برؤيتك مجددًا.',
-    awayLine: 'محادثاتك ومكتبتك هنا متى احتجت إليها.',
+    awayLine: 'محادثاتك ومكتبتك هنا متى احتجت إليها.'
   },
   account: {
     title: 'أنشئ حسابًا',

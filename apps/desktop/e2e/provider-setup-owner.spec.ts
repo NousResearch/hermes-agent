@@ -362,7 +362,7 @@ test('Settings provider setup stays on its gateway/profile across A → B → A'
 
     // A: inspect the local default through Settings, without changing it.
     await openProviderKeys(page)
-    await page.getByRole('button', { name: 'Close settings', exact: true }).click()
+    await page.keyboard.press('Escape')
     await selectGateway(page, REMOTE_ID, REMOTE_LABEL, PROFILE)
 
     for (const model of ['remote-first', 'remote-second']) {
@@ -414,12 +414,12 @@ test('Settings provider setup stays on its gateway/profile across A → B → A'
       expect(localProfiles()).toEqual([])
       expect(fs.readFileSync(path.join(remoteHermesHome, 'config.yaml'), 'utf8')).toBe(remoteDefault)
       await page.screenshot({ path: test.info().outputPath(`${model}-saved.png`) })
-      await page.getByRole('button', { name: 'Close settings', exact: true }).click()
+      await page.keyboard.press('Escape')
       await selectGateway(page, 'local', 'This device', 'default')
       await openProviderKeys(page)
       expect(configModel(python, localEnv, sandbox.hermesHome)).toMatchObject({ default: 'local-sentinel' })
       await page.screenshot({ path: test.info().outputPath(`${model}-back-on-local.png`) })
-      await page.getByRole('button', { name: 'Close settings', exact: true }).click()
+      await page.keyboard.press('Escape')
 
       if (model === 'remote-first') {
         await selectGateway(page, REMOTE_ID, REMOTE_LABEL, PROFILE)

@@ -28,25 +28,24 @@ function renderSettings(onClose: () => void) {
 
 const closeButton = () => screen.queryByRole('button', { name: 'Close settings' })
 
-it('closes the redesigned Settings from its band in a browser tab, which has no Back there', () => {
+// Settings is a rail destination, like Routines, Agents and Schedules: the rail is how you leave
+// it and Escape works on every host, so it draws no close of its own. Its floating one duplicated
+// the window's caption buttons, which own that corner.
+it('draws no close of its own in the redesign, where the window’s own controls own that corner', () => {
   $shellChoice.set(true)
-  document.documentElement.dataset.hermesDesktopHost = 'browser'
-  const close = vi.fn()
-  renderSettings(close)
+  renderSettings(vi.fn())
 
   expect(screen.queryByRole('button', { name: 'Back' })).toBeNull()
-  fireEvent.click(closeButton()!)
-  expect(close).toHaveBeenCalledOnce()
+  expect(closeButton()).toBeNull()
 })
 
-it('closes the redesigned Settings from its floating frame control, in the app too', () => {
+it('keeps Escape as the redesign’s way out of Settings', () => {
   $shellChoice.set(true)
   const close = vi.fn()
   renderSettings(close)
 
-  expect(screen.queryByRole('button', { name: 'Back' })).toBeNull()
-  expect(closeButton()).toBeTruthy()
-  fireEvent.click(closeButton()!)
+  fireEvent.keyDown(window, { key: 'Escape' })
+
   expect(close).toHaveBeenCalledOnce()
 })
 

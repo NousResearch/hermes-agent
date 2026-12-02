@@ -605,6 +605,13 @@ const MarkdownStreamingContext = createContext(false)
 
 const parseSettledMarkdownIntoBlocksCached = (markdown: string) => parseMarkdownIntoBlocksCached(markdown, false)
 
+const BARE_DIRECTIVE_RE = /^\s*::[a-z][a-z0-9-]{0,63}\s*$/
+
+/** Prose around a directive keeps its soft line breaks (`\n` back to `<br>`). */
+function proseWithBreaks(text: string): ReactNode[] {
+  return text.split('\n').flatMap((line, index) => (index === 0 ? [line] : [<br key={index} />, line]))
+}
+
 /**
  * Paragraph override. Almost always a plain `<p>` — but a paragraph that is
  * exactly one `::name{...}` directive claimed by a plugin renders as that
@@ -620,7 +627,11 @@ function MarkdownParagraph({
 }: ComponentProps<'p'> & { scratchpad?: boolean }) {
   const streaming = useContext(MarkdownStreamingContext)
   const plain = paragraphPlainText(children)
-  const resolved = useResolvedParagraph(scratchpad ? null : plain)
+  // A bare `::name` still streaming may be the first half of `::name{...}`:
+  // hold it back as text rather than mount an empty card that unmounts on the
+  // next chunk.
+  const heldBack = streaming && plain !== null && BARE_DIRECTIVE_RE.test(plain)
+  const resolved = useResolvedParagraph(scratchpad || heldBack ? null : plain)
   // A plugin's tool media renderer draws block content (a card, a viewer), which
   // a <p> cannot hold; a paragraph delivering a MEDIA: file becomes a <div> then.
   const blockMedia = useContributions(TOOL_MEDIA_RENDERER_AREA).length > 0 && holdsMediaLink(children)
@@ -639,7 +650,7 @@ function MarkdownParagraph({
             <TranscriptDirectiveLeaf key={index} streaming={streaming} text={segment.source} />
           ) : (
             <p className={paragraphClass} key={index} {...props}>
-              {segment.text.trim()}
+              {proseWithBreaks(segment.text.trim())}
             </p>
           )
         )}

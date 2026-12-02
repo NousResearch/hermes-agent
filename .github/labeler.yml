@@ -3,8 +3,9 @@
 # NOT here (human or bot judgement): P0-P4, bug, type/bug|feature|refactor|security|perf,
 # enhancement, from-*, sweeper:*, cause/*, needs-*, stale, hold, blocked, automerge, ci-reviewed, etc.
 # Globs marked heuristic are guesses from file names and need a precision check against upstream PRs.
-max-files-changed: 500
-changed-files-labels-limit: 6
+# Guards raised so reconcile PRs (~2,000 files across many areas) still get path labels.
+max-files-changed: 2500
+changed-files-labels-limit: 50
 
 comp/agent:
 - changed-files:

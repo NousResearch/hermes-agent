@@ -4,7 +4,7 @@ import { createContext, type CSSProperties, type ReactNode, useContext, useEffec
 import { useWindowControlsOverlayWidth } from '@/app/shell/hooks/use-window-controls-overlay-width'
 import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
 import { ShellSheetScrim } from '@/app/shell/shell-sheet-view'
-import { nativeWindowControlsWidth, TITLEBAR_HEIGHT } from '@/app/shell/titlebar'
+import { TITLEBAR_HEIGHT } from '@/app/shell/titlebar'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
 import { useTitlebarHeight } from '@/app/shell/use-touch-titlebar'
 import { Button } from '@/components/ui/button'
@@ -213,11 +213,8 @@ export function OverlayView({
   // end (below) would read 0 and put its close button on top of the native X on Windows/Linux.
   // Re-pin the real footprint here, exactly as --titlebar-height is re-pinned.
   const measuredControlsWidth = useWindowControlsOverlayWidth()
-
-  const nativeControlsWidth = nativeWindowControlsWidth(
-    measuredControlsWidth,
-    useStore($connection)?.nativeOverlayWidth
-  )
+  const reservedControlsWidth = useStore($connection)?.nativeOverlayWidth
+  const nativeControlsWidth = measuredControlsWidth ?? reservedControlsWidth ?? 0
 
   const closeOverlay = () => {
     triggerHaptic('close')

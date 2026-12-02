@@ -9,7 +9,6 @@ import { $shellChoice } from '@/store/shell-variant'
 import {
   bandEndsAtWindow,
   MACOS_TAHOE_DARWIN_MAJOR,
-  nativeWindowControlsWidth,
   PORTAL_RAIL_WIDTH,
   PORTAL_WORKSPACE_INSET_TOP,
   portalBandLeadingInset,
@@ -88,18 +87,6 @@ describe('bandEndsAtWindow', () => {
     expect(bandEndsAtWindow(144)).toBe(false)
     // macOS (lights at the start) and the browser report no overlay.
     expect(bandEndsAtWindow(0)).toBe(true)
-  })
-})
-
-describe('nativeWindowControlsWidth', () => {
-  it('trusts the live WCO measurement, falls back to the static reservation, then to none', () => {
-    // A measured width wins: DPI, host theme and window state all move the real footprint.
-    expect(nativeWindowControlsWidth(138, 144)).toBe(138)
-    // Before first layout / without the WCO API, the main process's reservation stands.
-    expect(nativeWindowControlsWidth(null, 144)).toBe(144)
-    // macOS keeps its lights at the start and the web app has no titlebar: nothing to clear.
-    expect(nativeWindowControlsWidth(null, 0)).toBe(0)
-    expect(nativeWindowControlsWidth(null, undefined)).toBe(0)
   })
 })
 

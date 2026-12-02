@@ -13,6 +13,7 @@ import { groupReasonText } from './group-reason-text'
 import { type RoomHandoff, roomHandoffs, type RoomLogEvent } from './group-room-status'
 import { fill, ROOM_AVATAR_SIZE, RoomActivityRow, RoomMessage, RoomNoticeRow } from './group-room-ui'
 
+const CopyButton = typeof sdk === 'undefined' ? undefined : sdk.CopyButton
 const MessageTextContent = typeof sdk === 'undefined' ? undefined : sdk.MessageTextContent
 
 export interface CanonicalGroupEvent {
@@ -265,13 +266,21 @@ function MessageRow({ author, avatarFor, binding, decorateText, disabled, event,
   const isUser = event.actor?.kind !== 'member'
   const text = event.payload.text || event.payload.content || ''
   const canReply = !!onReply && !!text && (!!member || typeof event.payload.thread_id === 'string')
+  const canCopy = !!CopyButton && !!text.trim()
   const face = isUser ? undefined : avatarFor?.(member?.profile || member?.handle || memberId || author || 'bot', ROOM_AVATAR_SIZE)
 
   const badge = isScheduledPost(event)
     ? <span className="shrink-0 rounded bg-(--ui-surface-2) px-1 text-[0.625rem] text-(--ui-text-secondary)">{labels.scheduledPost}</span>
     : undefined
 
-  return <RoomMessage actions={canReply ? <ReplyAction author={author ?? ''} event={event} member={isUser ? undefined : member} onReply={onReply!} text={text} /> : undefined}
+  const actions = canReply || canCopy ? (
+    <>
+      {canReply && <ReplyAction author={author ?? ''} event={event} member={isUser ? undefined : member} onReply={onReply!} text={text} />}
+      {canCopy && <CopyButton appearance="icon" buttonSize="icon-xs" className="text-(--ui-text-tertiary) hover:text-foreground" stopPropagation text={text} />}
+    </>
+  ) : undefined
+
+  return <RoomMessage actions={actions}
     author={author} avatar={face} badge={badge} handle={isUser ? undefined : member?.handle} isUser={isUser} timestampMs={eventTimeMs(event.created_at)}>
     <EventBody decorateText={decorateText} event={event} labels={labels} />
     <EventFiles binding={binding} disabled={disabled} event={event} />
@@ -300,7 +309,7 @@ function ReplyAction({ author, event, member, onReply, text }: {
   const thread = typeof event.payload.thread_id === 'string' ? event.payload.thread_id : undefined
 
   return <Tip label={label}>
-    <sdk.Button aria-label={label} className="text-(--ui-text-tertiary)" onClick={() => onReply(member, text, thread, author)} size="icon-xs" variant="ghost">
+    <sdk.Button aria-label={label} className="text-(--ui-text-tertiary) hover:text-foreground" onClick={() => onReply(member, text, thread, author)} size="icon-xs" variant="ghost">
       <Codicon name="reply" />
     </sdk.Button>
   </Tip>

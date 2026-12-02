@@ -747,10 +747,10 @@ export function compareWaVersions(a, b) {
 }
 
 // Pair-only closes a reconnect can fix: QR expired (408), network drop (428),
-// restart after the scan (515), service briefly down (503). Any other close
-// (405 refused build, 403, 411, 500 ...) repeats on every retry, so pairing
+// restart after the scan (515), upstream briefly down (502, 503, 504). Any other
+// close (405 refused build, 403, 411, 500 ...) repeats on every retry, so pairing
 // must stop with the code instead of looping with no QR.
-const PAIR_RETRYABLE_CLOSES = new Set([408, 428, 503, 515]);
+const PAIR_RETRYABLE_CLOSES = new Set([408, 428, 502, 503, 504, 515]);
 
 /** Error text for a pair-only close no reconnect can fix, or null when a reconnect may. */
 export function pairCloseFailure(reason, message = '') {
@@ -761,6 +761,8 @@ export function pairCloseFailure(reason, message = '') {
 }
 
 const WA_VERSION_KEY = 'whatsapp.web_version';
+// The login encoder writes each part as uint32: a larger number wraps on the wire.
+const WA_VERSION_PART_MAX = 2 ** 32 - 1;
 
 /**
  * The operator's WhatsApp Web version pin (config.yaml `whatsapp.web_version`, handed over as
@@ -770,7 +772,7 @@ const WA_VERSION_KEY = 'whatsapp.web_version';
 export function parseWaVersionOverride(raw) {
   const text = String(raw ?? '').trim();
   if (!text) return null;
-  if (!/^\d+\.\d+\.\d+$/.test(text)) {
+  if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(text) || text.split('.').some(part => Number(part) > WA_VERSION_PART_MAX)) {
     throw new Error(`${WA_VERSION_KEY} must be three dot-separated numbers such as 2.3000.1023456789; `
       + `got "${text}". Fix it, or remove it to use automatic version resolution.`);
   }
@@ -779,14 +781,20 @@ export function parseWaVersionOverride(raw) {
 
 /**
  * `{ version, source }` for the next connect: the pin when one is set (it skips the lookups, so it
- * keeps working while every version host is down), else the resolver's answer. `version: null`
- * means Baileys' built-in default, the build WhatsApp is most likely to refuse.
+ * keeps working while every version host is down), else the lookup's answer, else `fallback` (the
+ * build bundled with Baileys, the one WhatsApp is most likely to refuse). `source` says which, and
+ * whether a lookup answer is fresh or the last one seen while every source is failing.
  */
-export function createVersionSelector({ override = null, resolve }) {
+export function createVersionSelector({ override = null, fetchers = [], fallback = null, ...resolverOptions }) {
+  let lookup = 'none';
+  const resolve = createVersionResolver(fetchers, { ...resolverOptions, onResult: kind => { lookup = kind; } });
   return async function selectVersion() {
     if (override) return { version: override, source: `${WA_VERSION_KEY} in config.yaml` };
     const version = await resolve();
-    return { version, source: version ? 'automatic lookup' : 'Baileys built-in default' };
+    if (version) {
+      return { version, source: lookup === 'cached' ? 'last automatic lookup; version sources unreachable' : 'automatic lookup' };
+    }
+    return { version: fallback, source: 'Baileys built-in default; version sources unreachable' };
   };
 }
 
@@ -833,6 +841,7 @@ export function createCloseBackoff({ baseMs = 3000, maxMs = 300000, hintAfter = 
 export function createVersionResolver(fetchVersionFns, {
   timeoutMs = 15000,
   log = console.log,
+  onResult = () => {}, // 'fresh' | 'cached' | 'none': where this call's answer came from
 } = {}) {
   const fetchers = Array.isArray(fetchVersionFns) ? fetchVersionFns : [fetchVersionFns];
   let cachedVersion = null;
@@ -867,6 +876,7 @@ export function createVersionResolver(fetchVersionFns, {
 
     if (answers.length === 0) {
       log(`⚠️  WhatsApp Web version fetch failed (${failures.join('; ')}); using ${cachedVersion ? 'cached version' : 'library default'}.`);
+      onResult(cachedVersion ? 'cached' : 'none');
       return cachedVersion;
     }
 
@@ -877,6 +887,7 @@ export function createVersionResolver(fetchVersionFns, {
       }
       cachedVersion = newest;
     }
+    onResult('fresh');
     return cachedVersion;
   };
 }

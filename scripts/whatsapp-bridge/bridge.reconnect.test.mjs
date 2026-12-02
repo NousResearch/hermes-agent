@@ -222,20 +222,35 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 // version host is down); a malformed pin refuses with the fix instead of connecting with a guess.
 {
   let lookups = 0;
-  const resolve = async () => { lookups += 1; return [2, 3000, 5]; };
+  let up = true;
+  const fetchers = [async () => {
+    lookups += 1;
+    if (!up) throw new Error('unreachable');
+    return { version: [2, 3000, 5] };
+  }];
   assert.equal(parseWaVersionOverride(undefined), null);
   assert.equal(parseWaVersionOverride('  '), null);
-  assert.deepEqual(await createVersionSelector({ override: parseWaVersionOverride(''), resolve })(),
-    { version: [2, 3000, 5], source: 'automatic lookup' });
-  assert.equal(lookups, 1);
-  const pinned = createVersionSelector({ override: parseWaVersionOverride(' 2.3000.1023456789 '), resolve });
+  const automatic = createVersionSelector({ override: parseWaVersionOverride(''), fetchers, fallback: [2, 3000, 1], log: () => {} });
+  assert.deepEqual(await automatic(), { version: [2, 3000, 5], source: 'automatic lookup' });
+  up = false;
+  assert.deepEqual(await automatic(),
+    { version: [2, 3000, 5], source: 'last automatic lookup; version sources unreachable' });
+  assert.equal(lookups, 2);
+  const pinned = createVersionSelector({ override: parseWaVersionOverride(' 2.3000.1023456789 '), fetchers });
   assert.deepEqual(await pinned(), { version: [2, 3000, 1023456789], source: 'whatsapp.web_version in config.yaml' });
-  assert.equal(lookups, 1);
-  assert.deepEqual(await createVersionSelector({ resolve: async () => null })(),
-    { version: null, source: 'Baileys built-in default' });
-  for (const bad of ['2.3000', '2.3000.x', '2.3000.1.4', 'latest']) {
+  assert.equal(lookups, 2);
+  // Cold start with every source down names the bundled build it actually presents.
+  const cold = createVersionSelector({ fetchers, fallback: [2, 3000, 1], log: () => {} });
+  assert.deepEqual(await cold(), { version: [2, 3000, 1], source: 'Baileys built-in default; version sources unreachable' });
+  assert.deepEqual(parseWaVersionOverride('2.3000.4294967295'), [2, 3000, 4294967295]);
+  for (const bad of ['2.3000', '2.3000.x', '2.3000.1.4', 'latest', '٢.٣٠٠٠.١٢٣', '2.3000.4294967296']) {
     assert.throws(() => parseWaVersionOverride(bad), /whatsapp\.web_version must be three dot-separated numbers.*remove it/);
   }
+}
+
+// Pair-only keeps reconnecting through a transient upstream close (it can open next try).
+{
+  for (const code of [502, 504]) assert.equal(pairCloseFailure(code), null);
 }
 
 // -- createCloseBackoff ---------------------------------------------------

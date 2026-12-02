@@ -301,7 +301,9 @@ When WhatsApp refuses the build, the connection closes with **405**. A 405 is no
 Hermes never deletes the session for it:
 
 - **Gateway:** `bridge.log` names the build and where it came from on every connect and every 405
-  (`WhatsApp refused WhatsApp Web 2.3000.1023456789 (automatic lookup) (405, 3 in a row)`).
+  (`WhatsApp refused WhatsApp Web 2.3000.1023456789 (automatic lookup) (405, 3 in a row)`); the
+  source also says when the build is the last lookup answer or Baileys' bundled build because no
+  version source answered.
   Consecutive 405s back off from 3 seconds up to 5 minutes between attempts, each one looking the
   build up again, so the bridge recovers by itself once a source reports the new build. The
   bridge's `/health` reports `waVersion`, `waVersionSource` and `versionRefusals`.

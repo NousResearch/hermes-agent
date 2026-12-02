@@ -309,12 +309,22 @@ def allowed_marks(settings: OtlpSettings) -> list[str]:
     return sorted(SHARED_METRICS_MARKS) if settings.include_shared_metrics_marks else []
 
 
+def traces_endpoint(endpoint: str) -> str:
+    """Return the OTLP/HTTP trace signal URL, preserving any base path prefix (e.g. ``/api/public/otel``).
+
+    NeMo Relay only appends ``/v1/traces`` to bare origins; path-prefixed collectors such as Langfuse
+    (``.../api/public/otel``) and LangSmith (``.../otel``) require ``/v1/traces`` to be appended here.
+    """
+    base = endpoint.rstrip("/")
+    return base if base.endswith("/v1/traces") else f"{base}/v1/traces"
+
+
 def build_plugins_document(settings: OtlpSettings) -> dict[str, Any]:
     """The Relay plugins document (``version = 1`` host file, observability ``version = 4``)."""
     fenced = settings.content_mode == FENCED
     endpoint = {
         "type": "full",
-        "endpoint": settings.endpoint,
+        "endpoint": traces_endpoint(settings.endpoint),
         "transport": "http_binary",
         "mark_projection": "event",
         "mark_exclude_names": list(_MARK_EXCLUDE_NAMES),

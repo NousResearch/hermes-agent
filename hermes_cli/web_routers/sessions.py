@@ -739,7 +739,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     Desktop collapses other display-only rows; typed notices stay for the timeline.
     """
     from agent.compaction_display import project_compaction_message_for_display
-    from session_rules.turns import is_compaction_summary_message, withheld_prompt_text
+    from session_rules.turns import is_compaction_summary_message, restates_inflight_request, withheld_prompt_text
     from agent.conversation_compression import _extract_steer_text_from_message
     from agent.history_commentary import project_history_commentary
     from agent.prompt_builder import STEER_DISPLAY_KIND
@@ -780,6 +780,8 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
         if message.get("role") == "user" and (typed := withheld_prompt_text(message)) is not None:
             message = {**message, "display_content": typed}
         if not is_compaction_summary_message(message):
+            if restates_inflight_request(message):  # the request as typed, never the compaction frame
+                message = {**message, "display_content": project_compaction_message_for_display(message)["content"]}
             projected_messages.append(message)
             continue
         display_view = project_compaction_message_for_display(message)

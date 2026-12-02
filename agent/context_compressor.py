@@ -68,6 +68,7 @@ from session_rules.turns import (
     _HISTORICAL_SUMMARY_PREFIXES,
     _HISTORICAL_TASK_SECTION_RE,
     _IMAGE_PART_TYPES,
+    _INFLIGHT_TASK_REPLAY_HEADER,
     _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT,
     _MERGED_PRIOR_CONTEXT_HEADER,
     _MERGED_SUMMARY_DELIMITER,
@@ -510,20 +511,6 @@ def _prune_stale_reasoning_replay(messages: list[dict[str, Any]]) -> int:
         pruned.update(drop_shadowed_checkpoints(messages, key, before=last_user_idx))
     return len(pruned)
 
-
-# Prefixes the copy of a still-running user task that compaction re-states after
-# the handoff boundary (#100818). A cron run's only user turn is the job prompt
-# in the protected head, so compaction leaves it BEFORE the summary — and
-# SUMMARY_PREFIX tells the model to do nothing when no user message follows.
-# When the task is merged onto a carrier (the carrier ends the list, so a
-# standalone user row would break alternation), the header right after the
-# summary end marker is what ContextCompressor._has_merged_inflight_replay
-# detects -- from content alone, so it survives SessionDB reload.
-_INFLIGHT_TASK_REPLAY_HEADER = (
-    "[STILL IN PROGRESS — this is the active request, restated after the "
-    "compaction boundary because it was not finished yet. Continue it; do not "
-    "start over.]"
-)
 
 _SALVAGE_SUMMARY_MAX_CHARS = 8_000
 _SALVAGE_KEEP_RECENT_TOOLS = 2
@@ -4248,25 +4235,8 @@ Write only the summary body. Do not include any preamble or prefix."""
 
     @classmethod
     def _has_merged_inflight_replay(cls, message: Any) -> bool:
-        """Recognize the active request on a handoff, including after DB reload.
-
-        Detection is content-only, anchored on the last summary end marker: the
-        explicit replay after it is authoritative; a request quoted inside the
-        historical summary is not.
-        """
-        if not cls._is_context_summary_message(message):
-            return False
-        text = _content_text_for_contains(message.get("content"))
-        # The LAST end marker is the real handoff boundary: a merged-into-tail
-        # carrier can embed an older carrier (marker + replay) in its prior
-        # context, ahead of the new summary's own marker.
-        _, boundary, remainder = text.rpartition(_SUMMARY_END_MARKER)
-        rest = remainder.lstrip()
-        return bool(
-            boundary
-            and rest.startswith(_INFLIGHT_TASK_REPLAY_HEADER)
-            and rest.removeprefix(_INFLIGHT_TASK_REPLAY_HEADER).strip()
-        )
+        """Recognize the active request on a handoff, including after DB reload (content-only)."""
+        return _turns.carrier_restates_inflight_request(message)
 
     @classmethod
     def _find_inflight_user_task(

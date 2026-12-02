@@ -1,6 +1,6 @@
 name: looprunner
 repo: https://github.com/itxLikhith/looprunner
-sha: 5c77a280747ac26e3f00e610523ed5daaeec24c5
+sha: 909eb704f233df78eb0753095034ee743b9fc648
 description: >-
   Set-and-forget autonomous QA loop runner for any repository. Runs your verify
   command each round, diagnoses failures with the host LLM, applies a minimal fix

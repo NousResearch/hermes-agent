@@ -1024,3 +1024,31 @@ def test_changes_requested_supersedes_unnamed_handoff_drain_guard(
         assert (ok, implementer) == (True, "dev")
         assert kb.get_task(conn, tid).status == "ready"
         assert kbd.check_respawn_guard(conn, tid) is None
+
+
+def test_reopen_review_task_supersedes_living_unnamed_handoff_drain(
+    kanban_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reopening explicitly returns a still-draining unnamed handoff to ready."""
+    import hermes_cli.config as cfgmod
+    import hermes_cli.profiles as profmod
+
+    monkeypatch.setattr(profmod, "profile_exists", lambda name: True)
+    monkeypatch.setattr(
+        cfgmod, "load_config", lambda *args, **kwargs: {"kanban": {"review_dispatch": True}},
+    )
+    monkeypatch.setattr(kbd, "_worker_alive", lambda _pid, _started_at: True)
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="reopen draining handoff", assignee="dev")
+        claimed = kb.claim_task(conn, tid)
+        assert claimed is not None
+        assert kb.request_review(conn, tid, summary="ready", expected_run_id=claimed.current_run_id)
+        kbd._set_worker_pid(conn, tid, 123, run_id=claimed.current_run_id)
+        assert kbd.check_respawn_guard(conn, tid, lane="review") == "handoff_still_finishing"
+
+        assert kb.reopen_review_task(conn, tid)
+        reopened = kb.get_task(conn, tid)
+        assert reopened is not None
+        assert reopened.status == "ready"
+        assert kbd.check_respawn_guard(conn, tid) is None
+        assert tid in [task_id for task_id, _profile, _lane in kbd.dispatch_once(conn, dry_run=True).spawned]

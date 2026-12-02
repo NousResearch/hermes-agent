@@ -6,12 +6,15 @@ signed payload entries under ``ci-cache/signatures/v1/<target>/<policy>/<key>/``
 in R2 gives Windows and macOS release legs a durable L2 cache behind L1
 ``actions/cache``:
 
-- ``restore`` is strictly read-only against production ``ci-cache/`` (even in
-  disposable or commit-claim runs); every restored binary is still verified by
-  ``signtool verify /pa`` + PE content hash (Windows) or ``codesign --verify``
-  + TeamIdentifier (macOS) before use.
+- ``restore`` only reads production ``ci-cache/``; every restored binary is
+  still verified by ``signtool verify /pa`` + PE content hash (Windows) or
+  ``codesign --verify`` + TeamIdentifier (macOS) before use.
 - ``save`` uploads only newly signed entries missing from R2 using immutable
   ``If-None-Match: *`` puts. Disposable runs never write to the shared cache.
+
+Both steps get the production R2 credentials, which can write, so the release
+workflow runs them only on trusted release and candidate tag builds. Commit,
+channel and disposable builds keep their read-only L1 cache.
 
 Each R2 entry is one object, the signed binary: a put lands whole, so an
 interrupted save leaves the complete entry or nothing. Windows' local

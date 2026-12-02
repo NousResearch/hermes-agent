@@ -12,7 +12,8 @@ from hermes_cli.config_backend import ConfigIgnoredError, user_config_ignored
 
 # command -> the argparse values each of its dests must hold for it to run (empty: every form runs).
 _RUNS_IGNORING_CONFIG: dict[str, dict[str, frozenset[Any]]] = {
-    "chat": {}, "acp": {}, "status": {}, "dump": {}, "insights": {}, "usage": {},
+    "chat": {}, "status": {}, "dump": {}, "insights": {}, "usage": {},
+    "acp": {"setup": frozenset({False}), "setup_browser": frozenset({False})},  # the server, --check, --version
     "logs": {}, "prompt-size": {}, "completion": {},
     "doctor": {"fix": frozenset({False}), "ack": frozenset({None})},
     "config": {"config_command": frozenset({None, "show", "get", "path", "env-path", "check"})},

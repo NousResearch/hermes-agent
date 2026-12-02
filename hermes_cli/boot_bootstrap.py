@@ -259,9 +259,12 @@ def _home_runs_elsewhere() -> bool:
 
 def run_boot_bootstrap(project_root: Path) -> dict:
     """Bound home maintenance to one attempt per installed revision. A home whose profile a
-    plugin runs elsewhere gets none from this host and no record: it stays owed."""
+    plugin runs elsewhere, or whose config.yaml this run ignores, gets none and no record: it stays owed."""
     from hermes_cli import post_update
+    from hermes_cli.config_backend import user_config_ignored
 
+    if user_config_ignored():  # its config writes are refused: a migration here would be recorded as spent
+        return {"home": "config-ignored"}
     identity = current_install_identity(project_root)
     if not identity:
         return {"home": "skipped"}

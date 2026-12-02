@@ -363,6 +363,9 @@ async def _set_command_setting(connection, ref, params):
     _authorize_write(connection, ref, params)
     connection.authority.authorize(connection.actor, ref, 'session:control')
     value, scope = _word(params.get('value')), params.get('scope', 'session')
+    from hermes_cli.config_backend import ConfigIgnoredError, user_config_ignored
+    if scope == 'global' and user_config_ignored():  # every global form saves config.yaml, refused in this run
+        raise AuthorityRefusal('permission_denied', field='config', detail=str(ConfigIgnoredError()))
     if params['key'] == 'yolo':
         if scope != 'global':
             raise AuthorityRefusal('invalid_params')

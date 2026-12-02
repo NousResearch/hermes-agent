@@ -370,6 +370,53 @@ def test_stale_suppressed_fires_are_reaped_with_their_receipts(owner):
     asyncio.run(probe())
 
 
+def test_suppressed_cron_reap_reclaims_its_tombstones_past_the_horizon(owner):
+    """The reap's deletion tombstones (terminal admission, identity pointer, compacted result, sweep
+    marker) are reclaimed by a later reap pass once retired past the retry horizon, even a pass that
+    deletes nothing, so auto_prune is not needed to bound them; a user delete's marker and a live
+    fire's admission and result stay."""
+    from persistence.sqlite.conversation._store.retirement import RETIRED_PREFIX
+    from persistence.sqlite.conversation._store.terminal import ADMISSION_PREFIX, RESULT_PREFIX, identity_key
+    jobs = _jobs(owner.home)
+    media = str(owner.home / 'media')
+
+    async def probe():
+        _, authority, db = await _serve(owner.home)
+        try:
+            row = await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True)
+            live = await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True)
+            sid = row['target_session_id']
+            tombstones = (ADMISSION_PREFIX + row['admission_id'], RESULT_PREFIX + row['admission_id'],
+                          identity_key(row['principal_id'], sid, row['request_id']), RETIRED_PREFIX + sid)
+            fence = RETIRED_PREFIX + 'user-deleted'
+            month_ago = time.time() - 30 * 86400
+            db.state_meta.set(fence, json.dumps({'retired_at': month_ago}))
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                'UPDATE sessions SET started_at=started_at-?, last_activity_at=last_activity_at-?, '
+                'ended_at=ended_at-? WHERE id=?', (8 * 86400,) * 3 + (sid,)))
+            assert await asyncio.to_thread(db.maintenance.prune_suppressed_cron_sessions, media_root=media) == (sid,)
+
+            def present():
+                with raw_holder(db)._read_ctx() as conn:
+                    return {key for key in (*tombstones, fence, RESULT_PREFIX + live['admission_id'])
+                            if conn.execute('SELECT 1 FROM state_meta WHERE key=?', (key,)).fetchone()}
+            assert present() == {*tombstones, fence, RESULT_PREFIX + live['admission_id']}
+
+            def backdate(conn):  # the reap's tombstones were retired 8 days ago
+                conn.execute("UPDATE state_meta SET value=json_set(value, '$.retired_at', ?) "
+                             "WHERE json_valid(value) AND json_extract(value, '$.retired_at') IS NOT NULL "
+                             "AND key != ?", (time.time() - 8 * 86400, fence))
+            raw_holder(db)._execute_write(backdate)
+            assert await asyncio.to_thread(db.maintenance.prune_suppressed_cron_sessions, media_root=media) == ()
+            assert present() == {fence, RESULT_PREFIX + live['admission_id']}
+            assert [r['admission_id'] for r in _admissions(db)] == [live['admission_id']]
+            assert db.sessions.get(live['target_session_id']) is not None
+        finally:
+            _stop(authority, db)
+
+    asyncio.run(probe())
+
+
 def test_suppressed_fire_swept_past_the_age_floor_still_retries_and_recovers(owner):
     """A sweep 25 h after a suppressed fire (inside RETRY_HORIZON_S) keeps its row
     and receipt, so exact submit retry, recover and reconcile_pending still resolve it (#155300)."""

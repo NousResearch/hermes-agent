@@ -4,7 +4,11 @@ import json
 
 import pytest
 
-from agent.message_sanitization import _repair_tool_call_arguments
+from agent.message_sanitization import (
+    _insert_missing_commas,
+    _repair_tool_call_arguments,
+    parse_repaired_json,
+)
 class TestRepairToolCallArguments:
     """Verify each repair stage in the pipeline."""
 
@@ -46,6 +50,36 @@ class TestRepairToolCallArguments:
         # structure, then comma insertion retries on the closed text.
         result = _repair_tool_call_arguments('{"a": 1 "b": 2', "t")
         assert json.loads(result) == {"a": 1, "b": 2}
+
+    def test_inserted_comma_that_merges_two_entries_is_not_a_repair(self):
+        # Dropped `},{` between two calls: the two entry bodies read as ONE object with a
+        # missing separator. Inserting the comma makes it parse with `name`/`arguments`
+        # twice, and json.loads keeps only the LAST entry — the first call would vanish.
+        merged = '[{"name": "a", "arguments": {"x": 1} "name": "b", "arguments": {"y": 2}}]'
+        assert _insert_missing_commas(merged) == merged  # refused: text returned untouched
+        assert parse_repaired_json(merged) is None
+        three = ('[{"name": "a", "arguments": {"x": 1} "name": "b", "arguments": {"y": 2} '
+                 '"name": "c", "arguments": {"z": 3}}]')
+        assert parse_repaired_json(three) is None
+
+    def test_member_level_repeated_key_after_comma_insert_is_refused(self):
+        # Same mechanism one level down: {"a": 1 "a": 2} is not a separator between two
+        # members, it is one key given twice — which value did the model mean? Refuse on
+        # both the bridge and the native path (the native one falls back to its usual
+        # unrepairable handling, which the streaming path routes to the truncation ladder).
+        assert parse_repaired_json('{"a": 1 "a": 2}') is None
+        assert _repair_tool_call_arguments('{"a": 1 "a": 2}', "t") == "{}"
+
+    def test_duplicate_key_guard_applies_to_repaired_text_only(self):
+        # Scope boundary: strictly-valid input never reaches a repair, so its handling
+        # (json.loads keeps the last of repeated keys) is byte-identical to upstream —
+        # this PR's contract is the repair path, not re-validating what already parses.
+        strict_dup = '[{"name": "a", "arguments": {"x": 1},"name": "b", "arguments": {"y": 2}}]'
+        assert parse_repaired_json(strict_dup) == [{"name": "b", "arguments": {"y": 2}}]
+        # A trailing-comma strip is still repaired text, so a repeated key is still refused.
+        trailing_dup = ('[{"name": "a", "arguments": {"x": 1,},"name": "b", '
+                        '"arguments": {"y": 2},}]')
+        assert parse_repaired_json(trailing_dup) is None
 
     def test_trailing_comma_in_array(self):
         result = _repair_tool_call_arguments('{"a": [1, 2,]}', "t")

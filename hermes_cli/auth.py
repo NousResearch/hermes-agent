@@ -731,26 +731,26 @@ def _load_auth_store(auth_file: Optional[Path] = None) -> dict[str, Any]:
     except OSError:
         # Exists but unreadable (EMFILE, EACCES, EIO, stalled mount): contents are not bad, and this
         # module read-modify-writes everywhere, so an empty store here is one _save_auth_store()
-        # away from erasing every credential. Fail loudly.
+        # away from erasing every credential. Fail loudly, in fixed text: nothing read from the error.
         logger.warning(
             "auth: could not read %s, leaving the store on disk untouched "
             "rather than degrading to an empty one",
-            auth_file, exc_info=True)
+            auth_file)
         raise
-    except Exception as exc:
+    except Exception:  # health: allow BLE001 -- any parse failure is corruption; no traceback: it holds the file
         # Genuine corruption: unparseable JSON or non-UTF-8 bytes. Preserve a copy, but never
         # advertise a backup that was not written.
         corrupt_path = auth_file.with_suffix(".json.corrupt")
         try:
             shutil.copy2(auth_file, corrupt_path)
             preserved = True
-        except Exception:
+        except OSError:  # copy2's failures; fixed text below: its context is the parse error, whose doc is the file
             preserved = False
-            logger.debug("auth: could not preserve a copy of the corrupt store at %s", corrupt_path,
-                         exc_info=True)
+            logger.debug("auth: could not preserve a copy of the corrupt store at %s",
+                         corrupt_path)
         logger.warning(
-            "auth: failed to parse %s (%s), starting with empty store. %s %s",
-            auth_file, exc,
+            "auth: failed to parse %s, starting with empty store. %s %s",
+            auth_file,  # fixed text only: a JSON error's doc is the whole file
             "Corrupt file preserved at" if preserved else "A copy could NOT be preserved at",
             corrupt_path)
         return _empty_auth_store()

@@ -160,6 +160,7 @@ def _walk(path: Path, prefix: str = "", depth: int = 0, *, skip_names: frozenset
 # general sweep (``plugins_discovery.collect_directory_manifests``).
 BUNDLED_OWN_DISCOVERY = frozenset({
     "memory", "context_engine", "model-providers", "cron_providers", "computer_use", "config_backends",
+    "secret_store",
 })
 
 

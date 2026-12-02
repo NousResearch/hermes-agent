@@ -23,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from contextlib import contextmanager, suppress
+from contextlib import nullcontext, suppress
 from pathlib import Path
 from typing import Dict, Any, Literal, Optional, List, Tuple, Set
 
@@ -2391,7 +2391,6 @@ def _env_write_lock_holder(env_path: Path) -> Any:
         return _ENV_WRITE_LOCK_HOLDERS.setdefault(key, threading.local())
 
 
-@contextmanager
 def _env_write_lock(env_path: Path):
     """Serialize a whole ``.env`` read-modify-write cycle (#77187).
 
@@ -2409,16 +2408,17 @@ def _env_write_lock(env_path: Path):
     (credential_lifecycle takes ``_auth_store_lock`` around its own auth-store
     writes, NOT around ``save_env_value``) keeps a single ordering — no cycle.
     Without flock it degrades to a depth-only guard (as auth's locks do), never to a crash.
+    A thread that already holds it re-enters through a plain ``nullcontext``, whose exit never touches
+    an exception: the local secret store takes the lock around its writer boundary and calls these
+    writers inside it, so a failed write is caught inside the lock (``hermes_secret_port.local``).
     """
     from hermes_cli.auth import _file_lock
 
-    with _file_lock(
-        env_path.with_name(env_path.name + ".lock"),
-        _env_write_lock_holder(env_path),
-        15.0,
-        f"Timed out waiting for the environment file lock ({env_path})",
-    ):
-        yield
+    holder = _env_write_lock_holder(env_path)
+    if getattr(holder, "depth", 0) > 0:
+        return nullcontext()
+    return _file_lock(env_path.with_name(env_path.name + ".lock"), holder, 15.0,
+                      f"Timed out waiting for the environment file lock ({env_path})")
 
 
 def _write_env_lines(env_path: Path, lines: list, *, preserve_mode: bool, newline: Optional[str] = None) -> None:

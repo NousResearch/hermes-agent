@@ -5,6 +5,7 @@ import { leaveIntroOnLayout } from '@/components/onboarding/first-run/intro'
 import { toolCallOwnerMessageId } from '@/lib/chat-messages'
 import { connectorText, recordOf } from '@/lib/connector-tools'
 import { invalidateSlashCompletions } from '@/lib/slash-completion-cache'
+import { effectiveToolCall } from '@/lib/tool-media-renderers'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
 import { flashPetActivity, setPetActivity } from '@/store/pet'
 import { recordPreviewArtifact, reofferPreviewArtifact } from '@/store/preview-status'
@@ -101,60 +102,17 @@ export function handleToolProgressEvent({ deps, event, payload, sessionId }: Gat
 
 const BACKGROUND_PROCESS_TOOLS = new Set(['delegate_task', 'process', 'process_manage', 'terminal'])
 
-function bridgedToolNames(args: unknown): string[] {
-  if (!args || typeof args !== 'object') {
-    return []
-  }
-
-  const record = args as { calls?: unknown; name?: unknown }
-
-  if (typeof record.name === 'string' && record.name.trim()) {
-    return [record.name.trim()]
-  }
-
-  let calls: unknown = record.calls
-
-  if (typeof calls === 'string') {
-    try {
-      calls = JSON.parse(calls)
-    } catch {
-      return []
-    }
-  }
-
-  if (calls && typeof calls === 'object' && !Array.isArray(calls)) {
-    calls = [calls]
-  }
-
-  if (!Array.isArray(calls)) {
-    return []
-  }
-
-  const names: string[] = []
-
-  for (const entry of calls) {
-    const name = entry && typeof entry === 'object' ? (entry as { name?: unknown }).name : undefined
-
-    if (typeof name === 'string' && name.trim()) {
-      names.push(name.trim())
-    }
-  }
-
-  return names
-}
-
 function toolMayAffectBackgroundProcesses(payload: GatewayEventContext['payload']): boolean {
   const name = typeof payload?.name === 'string' ? payload.name.trim() : ''
 
-  if (BACKGROUND_PROCESS_TOOLS.has(name)) {
-    return true
-  }
+  // A deferred `tool_call` runs one inner tool; read it as the backend does
+  // (`calls` before the legacy `name`).
+  const ran =
+    name === 'tool_call'
+      ? effectiveToolCall({ args: payload?.args ?? payload?.arguments, toolName: name }).toolName
+      : name
 
-  if (name === 'tool_call') {
-    return bridgedToolNames(payload?.args ?? payload?.arguments).some(target => BACKGROUND_PROCESS_TOOLS.has(target))
-  }
-
-  return false
+  return BACKGROUND_PROCESS_TOOLS.has(ran ?? '')
 }
 
 /** A finished turn retires its live tool progress even if a tool.complete went missing. Runs for every

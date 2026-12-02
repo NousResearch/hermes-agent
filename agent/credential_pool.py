@@ -998,8 +998,12 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         ``next_available_at`` never run the early-reopen probe.
         """
         with self._lock:
-            available, _pending = self._available_entries(clear_expired=True, model=model)
-            return bool(available)
+            available, pending = self._available_entries(clear_expired=True, model=model)
+        if pending and not available:  # a cooling row whose expired token the probe needs rotated first
+            self._refresh_pending_entries(pending)
+            with self._lock:
+                available, _pending = self._available_entries(clear_expired=True, model=model)
+        return bool(available)
 
     def next_available_at(self, *, model: Optional[str] = None) -> Optional[float]:
         """Earliest epoch time (seconds) any entry re-enters rotation.
@@ -1668,11 +1672,17 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             logger.debug("Credential refresh failed for %s/%s: %s", self.provider, entry.id, exc)
             return self._recover_failed_refresh(entry, exc)
 
-        updated = replace(updated, **_MARK_OK)
+        return self._commit_rotation(entry, updated)
+
+    def _commit_rotation(self, entry: PooledCredential, updated: PooledCredential, *,
+                         clear_status: bool = True) -> PooledCredential:
+        """Save the pair ``updated`` rotated from ``entry`` and return the live row; ``clear_status`` lifts its status."""
+        if clear_status:
+            updated = replace(updated, **_MARK_OK)
         self._replace_entry(entry, updated)
         # Declare the cleared id: a borrowed row carries no access_token on disk, so the merge's token-change bypass
         # cannot apply and a plain persist would copy the still-binding cooldown back over this success.
-        self._persist(status_cleared_ids=[updated.id])
+        self._persist(status_cleared_ids=[updated.id] if clear_status else None)
         # The live row: the persist keeps a peer's newer pair. Sync it back (compare-and-swap) so the next load_pool()
         # re-seeds fresh state, not consumed tokens; when a peer already rotated the singleton past ours, adopt it.
         live = self._find(lambda e: e.id == updated.id) or updated
@@ -1858,47 +1868,6 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         except Exception as clear_exc:
             logger.debug("Failed to clear terminal Nous OAuth state: %s", clear_exc)
 
-    def _codex_quota_restored_upstream(self, entry: PooledCredential) -> bool:
-        """Live-check whether an exhausted Codex entry's quota reset early.
-
-        A Codex 429 persists a ``last_error_reset_at`` that can be days out
-        (weekly windows), but the window can reopen before then (redeemed
-        reset, plan upgrade, OpenAI reset) — issue #43747. Only fires for
-        429/quota-shaped errors; the probe is throttled per token (5 min) so
-        it is safe on the hot selection path.
-        """
-        if self.provider != "openai-codex" or entry.last_status != STATUS_EXHAUSTED:
-            return False
-        if not auth_mod._is_codex_rate_limit_shaped(
-            entry.last_error_code, entry.last_error_reason, entry.last_error_message, entry.failure_reason,
-        ):
-            return False
-        token = entry.access_token or ""
-        if not token:
-            return False
-        try:
-            # An exhausted entry is skipped by the refresh chain, so its stored token is usually
-            # expired by probe time (401 -> None -> cooldown kept, #89415): refresh it first.
-            fresh = auth_mod._refresh_expired_codex_probe_token(token, entry.refresh_token)
-            if fresh:
-                # Persist the rotated pair on both sides the way ``_refresh_entry`` does:
-                # ``last_refresh`` plus the singleton write-back, or the next selection's
-                # auth-store sync re-adopts the consumed pair from ``providers.openai-codex``
-                # and clears the cooldown with it.
-                entry = self._adopt(
-                    entry, access_token=fresh["access_token"], refresh_token=fresh["refresh_token"],
-                    last_refresh=fresh.get("last_refresh") or entry.last_refresh,
-                )
-                self._sync_device_code_entry_to_auth_store(entry)
-                token = entry.access_token or token
-            # The row keeps the canonical URL; a gateway key belongs to its route host (#121486).
-            from hermes_cli.auth_codex import _codex_pool_route_base_url
-            return bool(auth_mod._probe_codex_quota_restored(
-                token, base_url=_codex_pool_route_base_url(entry.base_url)))
-        except Exception:
-            logger.debug("Codex quota-restored probe failed", exc_info=True)
-            return False
-
     def _entry_needs_refresh(self, entry: PooledCredential) -> bool:
         if entry.auth_type != AUTH_TYPE_OAUTH:
             return False
@@ -1936,7 +1905,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         for index, entry in enumerate(pending):
             if index:
                 time.sleep(_REFRESH_SWEEP_SPACING_SECONDS)
-            self._refresh_entry(entry, force=False)
+            if entry.last_status == STATUS_EXHAUSTED:  # only the quota probe defers a cooling row
+                self._refresh_cooling_codex_grant(entry)
+            else:
+                self._refresh_entry(entry, force=False)
 
     def _reset_cleared_after(self, entry: PooledCredential) -> Optional[float]:
         """Epoch of a ``hermes auth reset`` persisted by another process AFTER *entry*'s status, else None."""
@@ -2023,14 +1995,14 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 continue
             if entry.last_status == STATUS_EXHAUSTED:
                 exhausted_until = _exhausted_until(entry, sole_credential=sole_credential)
-                # Codex quota windows can reopen EARLY; a throttled live probe
-                # lifts a stale cooldown (issue #43747).
-                if (
-                    exhausted_until is not None
-                    and now < exhausted_until
-                    and not (clear_expired and self._codex_quota_restored_upstream(entry))
-                ):
-                    continue
+                if exhausted_until is not None and now < exhausted_until:
+                    # Codex quota windows can reopen EARLY; a throttled live probe lifts a stale cooldown (#43747).
+                    # An expired token is rotated outside the lock first, and the caller's re-select probes with it.
+                    if clear_expired and self._codex_probe_needs_grant(entry):
+                        pending_refresh.append(entry)
+                        continue
+                    if not (clear_expired and self._codex_quota_restored_upstream(entry)):
+                        continue
                 if clear_expired:
                     # The probe may have rotated this row's single-use token pair: clear the
                     # cooldown on the live row, not on this pre-probe copy.

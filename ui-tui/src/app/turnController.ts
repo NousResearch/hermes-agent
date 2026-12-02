@@ -12,6 +12,7 @@ import { t } from '../i18n/runtime.js'
 import { appendToolShelfMessage, isToolShelfMessage } from '../lib/liveProgress.js'
 import { $turnOutcome, completionOutcome, errorOutcome } from '../lib/programStatus.js'
 import { hasReasoningTag, splitReasoning } from '../lib/reasoning.js'
+import { replyImagePaths } from '../lib/replyImages.js'
 import { rpcErrorMessage } from '../lib/rpc.js'
 import {
   boundedLiveRenderText,
@@ -31,7 +32,14 @@ import { resetFlowOverlays } from './overlayStore.js'
 import { pushSnapshot } from './spawnHistoryStore.js'
 import { captureDestination, isCurrentDestination } from './submissionDestination.js'
 import { archiveDoneTodos, getTurnState, patchTurnState, resetTurnState } from './turnStore.js'
-import { getUiState, patchUiState } from './uiStore.js'
+import { getUiState, patchUiState, sessionCwd } from './uiStore.js'
+
+// The local images a reply embeds (![alt](path), MEDIA:<path>) hang under it, like tool images.
+function replyImages(text: string, turn: number): Pick<Msg, 'imageRevision' | 'images'> {
+  const images = replyImagePaths(text, sessionCwd() || process.cwd())
+
+  return images.length ? { imageRevision: `reply-${turn}`, images } : {}
+}
 
 function toolTrailLines(
   done: ActiveTool | undefined,
@@ -198,6 +206,7 @@ class TurnController {
   private reasoningSegmentIndex: null | number = null
   private interimBoundaryIndex: null | number = null
   private activityId = 0
+  private replyImageTurns = 0
   private reasoningStreamingTimer: Timer = null
   private reasoningTimer: Timer = null
   private streamTimer: Timer = null
@@ -775,7 +784,7 @@ class TurnController {
     ]
 
     if (finalText) {
-      finalMessages.push({ role: 'assistant', text: finalText })
+      finalMessages.push({ role: 'assistant', text: finalText, ...replyImages(finalText, ++this.replyImageTurns) })
     }
 
     const wasInterrupted = this.interrupted

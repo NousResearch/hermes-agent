@@ -148,7 +148,7 @@ class TaskToolLog:
                         f'{MAX_LOG_BYTES} bytes for this run; the session transcript keeps every '
                         'tool call\n').encode()
                 self._capped = True
-            fd = os.open(self._path, os.O_WRONLY | os.O_APPEND)
+            fd = os.open(self._path, os.O_WRONLY | os.O_APPEND | getattr(os, 'O_BINARY', 0))
             try:
                 os.write(fd, data)
             finally:

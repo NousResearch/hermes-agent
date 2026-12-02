@@ -5,13 +5,15 @@ agent init names the dependency and the repair once per home, like the memory pr
 from agent import agent_init_memory_provider
 
 
-def _install_plugin(home, name, *, needs):
+def _install_plugin(home, name, *, needs, lazy=False):
     plugin = home / "plugins" / name
     plugin.mkdir(parents=True)
     (plugin / "plugin.yaml").write_text(
         f"name: {name}\nversion: '1.0'\npip_dependencies:\n  - {needs}\n", encoding="utf-8")
+    module = needs.split('>')[0].replace('-', '_')
     (plugin / "__init__.py").write_text(
-        f"import {needs.split('>')[0].replace('-', '_')}\n\ndef register(ctx):\n    pass\n", encoding="utf-8")
+        f"def register(ctx):\n    pass\n\ndef call():\n    import {module}\n" if lazy
+        else f"import {module}\n\ndef register(ctx):\n    pass\n", encoding="utf-8")
 
 
 def _setup(monkeypatch):
@@ -72,3 +74,24 @@ def test_helper_agents_built_first_leave_the_notice_for_the_users_chat(monkeypat
     chat.notice_callback = lambda notice: None  # the gateway wires it per turn, after __init__
     _turn_starts(chat)
     assert [platform for platform, _ in said] == ["telegram"], said
+
+
+def test_a_plugin_that_loads_but_imports_its_dependency_lazily_is_named_too(monkeypatch):
+    """The reporter's provider registered its tools and failed only when they ran ("not
+    initialized"): a plugin importing its dependency inside a tool loads fine, so a notice
+    keyed on failed loads never fired for it."""
+    from hermes_cli.plugins import discover_plugins
+    from hermes_constants import get_hermes_home
+
+    build, said = _setup(monkeypatch)
+    home = get_hermes_home()
+    _install_plugin(home, "lazydeps", needs="hermes-lazy-missing-package>=1", lazy=True)
+    (home / "config.yaml").write_text("plugins:\n  enabled: [lazydeps]\n", encoding="utf-8")
+    discover_plugins(force=True)
+
+    _turn_starts(build(platform="cli"))
+
+    assert len(said) == 1, said
+    message = said[0][1]
+    assert "lazydeps" in message and "hermes-lazy-missing-package>=1" in message, said
+    assert "failed to load" not in message and "`hermes pm repair`" in message, said

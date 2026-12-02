@@ -422,6 +422,10 @@ class PluginLoaderMixin:
         """The plugins whose import or ``register()`` raised or overran its deadline in the last sweep."""
         return [p for p in list(self._plugins.values()) if p.load_failed]
 
+    def ran(self) -> list[LoadedPlugin]:
+        """The plugins whose import ran in the last sweep: loaded, or failed (see ``failed_loads``)."""
+        return [p for p in list(self._plugins.values()) if p.load_failed or (p.enabled and not p.deferred)]
+
     @_serialized_replacement
     def _lease_deferred_platform(self, manifest: PluginManifest, lookup_key: str) -> bool:
         """Publish the deferred loader as a ledger-owned lease; False when the registry refused it."""

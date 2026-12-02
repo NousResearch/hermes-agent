@@ -1156,22 +1156,24 @@ def test_pack_uv_cache_archive_aligns_buckets_on_64k_boundaries_for_msix_deltas(
     assert raw1 != raw2
 
 
-def _next_bucket_offset_after_a_zip64_member(tmp_path: Path, monkeypatch, *, band: str, end_mod: int) -> int:
+def _next_bucket_offset_after_sized_member(tmp_path: Path, monkeypatch, *, band: str, end_mod: int) -> int:
     """Pack bucket a (1.bin of 10 bytes, then 2.bin) and bucket b; return b's first header offset.
 
     2.bin is sized so bucket a ends *end_mod* bytes past a 64 KiB block before padding. ZIP64_LIMIT
     shrinks to 200,000 bytes the way CPython's own ZIP64 tests shrink it: a ``past_limit`` 2.bin is
-    over it, a ``near_limit`` one is within the 5% below it, where zipfile writes a ZIP64 record too.
+    over it, a ``near_limit`` one is within the 5% below it, where zipfile writes a ZIP64 record too,
+    and a ``small`` one gets no record.
     """
     import zipfile
 
     limit = 200_000
     monkeypatch.setattr(zipfile, "ZIP64_LIMIT", limit)
-    floor = {"past_limit": limit + 1, "near_limit": int(limit / 1.05) + 1}[band]
-    # Unpadded, bucket a is two 30-byte headers, two 18-byte names, 1.bin, one 20-byte ZIP64 record and 2.bin.
-    fixed = 2 * 30 + 2 * len("archive-v0/a/1.bin") + 10 + 20
+    floor = {"past_limit": limit + 1, "near_limit": int(limit / 1.05) + 1, "small": 1_000}[band]
+    record = 0 if band == "small" else 20
+    # Unpadded, bucket a is two 30-byte headers, two 18-byte names, 1.bin, 2.bin's ZIP64 record and 2.bin.
+    fixed = 2 * 30 + 2 * len("archive-v0/a/1.bin") + 10 + record
     size = floor + (end_mod - fixed - floor) % 65_536
-    assert size * 1.05 > limit and (band == "past_limit" or size <= limit)
+    assert (size * 1.05 > limit) == bool(record) and (band == "past_limit" or size <= limit)
 
     cache = tmp_path / "cache"
     (cache / "archive-v0" / "a").mkdir(parents=True)
@@ -1191,7 +1193,22 @@ def _next_bucket_offset_after_a_zip64_member(tmp_path: Path, monkeypatch, *, ban
 def test_pack_uv_cache_archive_counts_the_zip64_record_zipfile_adds_below_the_limit(tmp_path, monkeypatch, end_mod):
     """Sized without that record, the padding left the next bucket 20 bytes off its block, or with
     the record overflowed the header's 65,535-byte extra field and the pack failed."""
-    offset = _next_bucket_offset_after_a_zip64_member(tmp_path, monkeypatch, band="near_limit", end_mod=end_mod)
+    offset = _next_bucket_offset_after_sized_member(tmp_path, monkeypatch, band="near_limit", end_mod=end_mod)
+
+    assert offset % 65_536 == 0
+
+
+@pytest.mark.parametrize("band, end_mod", [
+    ("past_limit", 5),
+    ("past_limit", 65_534),
+    ("near_limit", 65_534),
+    ("small", 65_534),
+], ids=["zip64-remainder-past-its-room", "zip64-after-a-1-to-3-byte-remainder",
+        "near-limit-after-a-1-to-3-byte-remainder", "no-zip64-after-a-1-to-3-byte-remainder"])
+def test_pack_uv_cache_archive_splits_padding_the_last_header_cannot_hold(tmp_path, monkeypatch, band, end_mod):
+    """A ZIP64 header has 65,515 bytes of extra field left, and padding is 0 or 4+ bytes. A remainder
+    over 65,515 bytes, or of 1-3 bytes (taken as one more block), is split with the member before."""
+    offset = _next_bucket_offset_after_sized_member(tmp_path, monkeypatch, band=band, end_mod=end_mod)
 
     assert offset % 65_536 == 0
 

@@ -138,6 +138,11 @@ def _zip_entry_span(rel: str, file_size: int) -> int:
     return 30 + len(rel.encode("utf-8")) + _zip64_extra_len(file_size) + file_size
 
 
+def _header_holds_pad(pad: int, file_size: int) -> bool:
+    """True when a member's Local File Header extra field holds *pad* bytes beside zipfile's ZIP64 record."""
+    return pad == 0 or 4 <= pad <= 65_535 - _zip64_extra_len(file_size)
+
+
 def _group_uv_cache_sections(entries: list[tuple[str, Path]]) -> list[list[tuple[str, Path]]]:
     sections: list[list[tuple[str, Path]]] = []
     current_key: tuple[int, str] | None = None
@@ -157,19 +162,26 @@ def _section_tail_pad(
     rel: str,
     file_size: int,
 ) -> bytes:
-    """Compute LFH-only zero padding so the next section starts on a 64 KiB MSIX block boundary."""
+    """Compute LFH-only zero padding so the next section starts on a 64 KiB MSIX block boundary.
+
+    Padding is 0 or 4+ bytes, and a ZIP64 header leaves 65,515 bytes of extra field. When the last
+    member can't take the whole remainder (1-3 bytes, or more than its room), the member before it
+    takes half of it (of it plus one block, for 1-3) and the last member the rest. A one-member
+    section can't split; uv buckets are unpacked wheels, with at least three dist-info files.
+    """
     last_index = len(section) - 1
     if index == last_index - 1:
         last_rel, last_candidate = section[last_index]
         last_size = last_candidate.stat().st_size
         projected = zf.fp.tell() + _zip_entry_span(rel, file_size) + _zip_entry_span(last_rel, last_size)
         rem = (_MSIX_BLOCK_BYTES - (projected % _MSIX_BLOCK_BYTES)) % _MSIX_BLOCK_BYTES
-        return _zip_pad_extra(4) if rem in (1, 2, 3) else b""
+        if _header_holds_pad(rem, last_size):
+            return b""
+        return _zip_pad_extra((rem + (_MSIX_BLOCK_BYTES if rem < 4 else 0)) // 2)
     if index == last_index:
         projected = zf.fp.tell() + _zip_entry_span(rel, file_size)
         rem = (_MSIX_BLOCK_BYTES - (projected % _MSIX_BLOCK_BYTES)) % _MSIX_BLOCK_BYTES
-        max_pad = 65_535 - _zip64_extra_len(file_size)
-        if 4 <= rem <= max_pad:
+        if _header_holds_pad(rem, file_size):
             return _zip_pad_extra(rem)
     return b""
 

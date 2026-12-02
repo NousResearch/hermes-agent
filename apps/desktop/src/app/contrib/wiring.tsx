@@ -155,6 +155,7 @@ import { useOverlayRouting } from '../shell/hooks/use-overlay-routing'
 import { useWindowControlsOverlayWidth } from '../shell/hooks/use-window-controls-overlay-width'
 import {
   bandEndsAtWindow,
+  nativeWindowControlsWidth,
   TITLEBAR_CHROME_CHANGED_EVENT,
   titlebarControlsPosition,
   titlebarControlsYNudge,
@@ -1223,7 +1224,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // Windows/WSLg reserve native min/max/close on the right (AppShell parity:
   // prefer the live WCO measurement, fall back to the static reservation).
   const measuredOverlayWidth = useWindowControlsOverlayWidth()
-  const nativeOverlayWidth = measuredOverlayWidth ?? connection?.nativeOverlayWidth ?? 0
+  const nativeOverlayWidth = nativeWindowControlsWidth(measuredOverlayWidth, connection?.nativeOverlayWidth)
 
   const titlebarChrome = {
     darwinMajor: connection?.darwinMajor ?? 0,

@@ -83,6 +83,20 @@ export function titlebarControlsYNudge({
  *  that corner (macOS keeps its lights at the start; the browser has none). */
 export const bandEndsAtWindow = (nativeOverlayWidth: number): boolean => nativeOverlayWidth <= 0
 
+/** Physical px the native caption buttons (min/max/close) reserve at the window's RIGHT edge: the
+ *  live WCO measurement, else the main process's static reservation, else none (macOS keeps its
+ *  traffic lights at the start and the web app has no titlebar). Unlike `titlebarToolsRightCss`,
+ *  this is the buttons' footprint itself, not an inset that also pads a free corner — so chrome
+ *  running flush to the window's end clears by exactly this much and nothing moves where the
+ *  corner is free. The buttons stay on the physical right in RTL too; callers map that to the
+ *  logical edge their layout uses. */
+export function nativeWindowControlsWidth(
+  measured: number | null,
+  reserved: number | null | undefined
+): number {
+  return measured ?? reserved ?? 0
+}
+
 /** Right-cluster inset — WCO width when present; macOS fullscreen matches left edge inset. */
 export function titlebarToolsRightCss(
   nativeOverlayWidth: number,

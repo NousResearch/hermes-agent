@@ -1,4 +1,4 @@
-// health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, Large/Free tags, the limit card), one key per string
+// health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, multiplier/Free chips, the limit card), one key per string
 import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import { defineLocale, type TranslationOverrides } from './define-locale'
@@ -822,7 +822,7 @@ export const zhOverrides = {
         '设置聊天消息和输入框的文字方向。“自动”根据每段的第一个字母判断；混合文本排列不对时，可手动选择方向。代码始终从左到右显示。',
       textDirection: { auto: '自动', rtl: '从右到左', ltr: '从左到右' },
       introSplashTitle: '开场标识',
-      introSplashDesc: '空白对话中显示的字标和提示语。',
+      introSplashDesc: '空白对话中显示的标志和提示语。',
       modelPricingTitle: '模型价格',
       modelPricingDesc: '在模型选择器中显示每百万 token 的输入、输出和缓存读取价格。',
       reactionsTitle: '消息回应',
@@ -3978,10 +3978,12 @@ export const zhOverrides = {
     limitThenWaitLarge: '在此之前大型模型已暂停',
     percentUsed: percent => `已用 ${percent}`,
     resetsIn: duration => `${duration}后重置`,
-    usageLevels: { free: '免费', top_tier: '大' },
+    usageFree: '免费',
+    usageBasis: model => `1× = ${model} 的价格`,
+    usageMultiplierTip: (multiplier, model) => `每次请求消耗的套餐用量约为 ${model} 的 ${multiplier}×。`,
+    usageLessTip: model => `每次请求消耗的套餐用量少于 ${model}。`,
     sectionRecommended: '推荐',
-    sectionOther: '其他模型',
-    largeFootnote: '大型模型也会消耗你的每月大型模型额度。'
+    sectionOther: '其他模型'
   },
 
   modelVisibility: {
@@ -4667,9 +4669,10 @@ export const zhOverrides = {
   prompts: {
     gatewayDisconnected: 'Hermes 网关未连接',
     sudoSendFailed: '无法发送 sudo 密码',
+    sudoRequestClosed: '命令已不再等待密码。请再运行一次。',
     secretSendFailed: '无法发送密钥',
     sudoTitle: '管理员密码',
-    sudoDesc: '输入 sudo 密码前，请先检查命令。密码会发送给执行命令的 agent，并在本次会话中缓存。',
+    sudoDesc: '输入 sudo 密码前，请先检查命令。Hermes 将密码保存在内存中，并传给 sudo 而不是模型，用于此命令及本次会话中之后的任何 sudo 命令。命令的输出仍会发送给模型。',
     sudoCommandUnavailable: '此 agent 未提供命令。如果无法在对话中确认，请取消。',
     sudoInstallDesc:
       'Hermes 需要你的 sudo 密码，以在网关主机上安装 Bot Screen 软件包（TigerVNC + Xfce）。它只会发送到该主机。',

@@ -143,7 +143,7 @@ Common options:
 | `--pass-session-id` | Pass the session ID into the system prompt. |
 | `--ignore-user-config` | Ignore `~/.hermes/config.yaml` and use built-in defaults. Credentials in `.env` are still loaded. Useful for isolated CI runs, reproducible bug reports, and third-party integrations. |
 | `--ignore-rules` | Skip auto-injection of `AGENTS.md`, `SOUL.md`, `.cursorrules`, persistent memory, and preloaded skills. Combine with `--ignore-user-config` for a fully isolated run. |
-| `--safe-mode` | Troubleshooting mode: disable ALL customizations — user config, rules/memory injection, plugins, shell hooks, and MCP servers (implies `--ignore-user-config` and `--ignore-rules`). The gateway freezes code defaults plus your explicit options into the session and runs the turn in an isolated worker process that never reads the profile, so a broken `config.yaml` cannot block it. Requires an explicit `--model` (there is no profile default to inherit); pair with `--provider custom --base-url <url> --api-key <key>` for a fully explicit endpoint. |
+| `--safe-mode` | Troubleshooting mode: disable user customizations — user config, rules/memory injection, user and third-party plugins, shell hooks, and MCP servers (implies `--ignore-user-config` and `--ignore-rules`). Bundled provider profiles still run, so their request rules apply; a broken bundled provider cannot be isolated by safe mode. The gateway freezes code defaults plus your explicit options into the session and runs the turn in an isolated worker process that never reads the profile, so a broken `config.yaml` cannot block it. Requires an explicit `--model` (there is no profile default to inherit); pair with `--provider custom --base-url <url> --api-key <key>` for a fully explicit endpoint. |
 | `--base-url <url>` / `--api-key <key>` | Explicit OpenAI-compatible endpoint and launch-only key for `--provider custom`. The key is held in the running gateway's memory for this session and never written to disk. |
 | `--source <tag>` | Session source tag for filtering (default: `cli`; one-shot runs default to `oneshot`, which pickers hide). Use `tool` for third-party integrations that should not appear in user session lists. An explicit `--source` is always stored as given, even for a one-shot run launched from inside a TUI or Desktop session. |
 | `--max-turns <N>` | Maximum tool-calling iterations per conversation turn (default: unlimited, or `agent.max_turns` in config). |
@@ -752,8 +752,13 @@ hermes usage --json                   # one JSON document on stdout
 
 Credentials resolve exactly as they do for `/usage` in a session with no live agent (the auth store, then
 the credential pool); the command never adds or refreshes a credential it would not use for chat. Exit code
-`0` on success; `1` with a single stderr line when no credential is configured for the provider, the provider
-has no usage endpoint, or the fetch fails (stdout stays empty).
+`0` on success; `1` with a single stderr line when nothing could be fetched (stdout stays empty). The line
+names the cause: `no credential is configured for it`, `every configured credential is cooling down or
+disabled`, `the provider has no usage endpoint`, or `the fetch failed: <error type>` (an HTTP error adds its
+status, for example `HTTPStatusError: HTTP 401 Unauthorized`; a connect error is just `ConnectError`).
+Exception messages are never printed: they are free text a transport or plugin chose. A
+failed fetch is also logged to `agent.log` and `errors.log`. When the usage endpoint rejects a stored OAuth
+login with HTTP 401, the command refreshes that same pool entry once and retries before giving up.
 
 `--json` schema (keys are stable; new keys may be added):
 

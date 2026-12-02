@@ -8,6 +8,7 @@ OpenRouter/bare-custom, Bedrock and external-process builders in
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import re
 from contextlib import contextmanager
@@ -1066,6 +1067,25 @@ def anthropic_discovery_token(api_key: Optional[str], base_url: Optional[str]) -
         from agent.anthropic_credentials import resolve_anthropic_token
         return key or resolve_anthropic_token() or ""
     return anthropic_foundry_key(_get_model_config(), str(base_url)) or None
+
+
+def anthropic_catalog_route(model_cfg: dict[str, Any]) -> dict[str, Optional[str]]:
+    """``base_url``/``api_key`` kwargs the Anthropic picker discovers with: ``model.*`` only when the
+    configured provider is anthropic, so another provider's endpoint never reaches the probe."""
+    if _models.normalize_provider(str(model_cfg.get("provider", "") or "")) != "anthropic":
+        return {"base_url": None, "api_key": None}
+    return {key: str(model_cfg.get(key, "") or "").strip() or None for key in ("base_url", "api_key")}
+
+
+def anthropic_catalog_headers_identity(model_cfg: dict[str, Any]) -> str:
+    """Catalog-cache identity part: every endpoint discovery may probe (the configured one, and the
+    read-only pool key's own endpoint it falls back to) with the route ``extra_headers`` sent there
+    (``anthropic-workspace-id`` picks the workspace). Read-only: deciding which endpoint wins would
+    resolve OAuth tokens, which may refresh. The caller hashes it; never log it."""
+    pool_key, pool_base = _models._resolve_anthropic_pool_catalog_credentials()
+    endpoints = [anthropic_catalog_route(model_cfg)["base_url"]] + ([pool_base] if pool_key else [])
+    routes = [(url, _config_mod.get_custom_provider_extra_headers(url or _ANTHROPIC_DEFAULT_BASE_URL)) for url in endpoints]
+    return "anthropic_catalog_routes=" + json.dumps([pool_key, routes], sort_keys=True)
 
 
 def _anthropic_env_runtime(requested_provider: str, model_cfg: dict[str, Any], target_model: str | None = None) -> dict[str, Any]:

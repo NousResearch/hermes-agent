@@ -47,6 +47,7 @@ import {
   toggleTargetZoneTabStrip
 } from '@/components/pane-shell/tree/store'
 import { $workspaceOwnerLabels, workspaceOwnerTitle } from '@/components/pane-shell/workspace-scope'
+import { AppPromptOverlays } from '@/components/prompt-overlays'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { discoverBundledPlugins } from '@/contrib/plugins'
 import { Slot } from '@/contrib/react/slot'
@@ -885,6 +886,7 @@ export function ContribController() {
         <AppContextMenu />
         <HudShell />
         <PluginPreviewConsentDialog />
+        <AppPromptOverlays />
       </ContribWiring>
     )
   }
@@ -894,6 +896,7 @@ export function ContribController() {
       <ContribWiring>
         <BrowserPopoutShell />
         <PluginPreviewConsentDialog />
+        <AppPromptOverlays />
       </ContribWiring>
     )
   }
@@ -910,6 +913,7 @@ export function ContribController() {
         {/* App-owned answer to a plugin's ctx.preview.executeJavaScript. Plugins
             run in every window kind, so each shell mounts it. */}
         <PluginPreviewConsentDialog />
+        <AppPromptOverlays />
         <div
           className="flex h-full min-h-0 w-screen flex-col bg-(--ui-bg-chrome) text-(--ui-text-primary)"
           // Window-glass hook: this div and the sidebar-wrapper above it are

@@ -11,7 +11,8 @@ Hermes tools are self-registering functions grouped into toolsets and executed t
 Primary files:
 
 - `tools/registry.py`
-- `model_tools.py`
+- `tools/schemas.py`
+- `tools/calls.py`
 - `tools/toolsets.py`
 - `tools/terminal_tool.py`
 - `terminal_backends/*`
@@ -20,7 +21,7 @@ Primary files:
 
 Each tool module calls `registry.register(...)` at import time.
 
-`model_tools.py` is responsible for importing/discovering tool modules and building the schema list used by the model.
+`tools/schemas.py` is responsible for importing/discovering tool modules and building the schema list used by the model; `tools/calls.py` runs one tool call.
 
 ### How `registry.register()` works
 
@@ -46,7 +47,7 @@ Each call creates a `ToolEntry` stored in the singleton `ToolRegistry._tools` di
 
 ### Discovery: `discover_builtin_tools()`
 
-When `model_tools.py` is imported, it calls `discover_builtin_tools()` from `tools/registry.py`. This function imports every module named in `_TOOL_MODULES`, the list of built-in tool modules, in order:
+When `tools/schemas.py` is imported, it calls `discover_builtin_tools()` from `tools/registry.py`. This function imports every module named in `_TOOL_MODULES`, the list of built-in tool modules, in order:
 
 ```python
 # tools/registry.py (simplified)
@@ -103,7 +104,7 @@ Toolsets are named bundles of tools. Hermes resolves them through:
 
 ### How `get_tool_definitions()` filters tools
 
-The main entry point is `model_tools.get_tool_definitions(enabled_toolsets, disabled_toolsets, quiet_mode)`:
+The main entry point is `tools.schemas.get_tool_definitions(enabled_toolsets, disabled_toolsets, quiet_mode)`:
 
 1. **If `enabled_toolsets` is provided** — only tools from those toolsets are included. Each toolset name is resolved via `resolve_toolset()` which expands composite toolsets into individual tool names.
 
@@ -132,7 +133,7 @@ Model response with tool_call
     ↓
 agent loop (`agent/conversation_loop.py`, via `run_agent.py`'s `AIAgent` facade)
     ↓
-model_tools.handle_function_call(name, args, task_id, user_task)
+tools.calls.handle_function_call(name, args, task_id, user_task)
     ↓
 [Agent-loop tools?] → handled directly by agent loop (todo, memory, session_search, delegate_task)
     ↓

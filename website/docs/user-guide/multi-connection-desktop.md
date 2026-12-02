@@ -34,7 +34,7 @@ redirect there). Three doors lead to it:
 
 ## The gateway registry
 
-The **Registered gateways** section of **Settings → Gateways** manages a named
+The **Saved connections** page of **Settings → Gateways** manages a named
 list of Hermes gateways. Its intro says it plainly: *"Manage this device and
 every Hermes gateway it can reach through remote, SSH, or Cloud connections."*
 Each entry is a *connection*:
@@ -42,7 +42,7 @@ Each entry is a *connection*:
 | Kind | What it is | Auth |
 |---|---|---|
 | **Local** | "The Hermes runtime managed by this app." | automatic |
-| **Remote gateway** | "A Hermes gateway reachable over HTTP(S) — LAN, Tailscale, or the internet." | session token or OAuth |
+| **Remote gateway** | "A Hermes gateway reachable over HTTP(S) — LAN, Tailscale, or the internet." | session token or sign-in |
 | **SSH** | "A Hermes install reached over SSH." The app opens the tunnel and starts the dashboard for you | SSH key + adopted token |
 | **Hermes Cloud** | "A hosted instance discovered through your Hermes Cloud account." | portal sign-in |
 
@@ -115,8 +115,8 @@ authentication; manage sign-in from the registered connection controls.
 
 ## Adding a connection, step by step
 
-1. Open **Settings → Gateways** and scroll to the connections registry (or
-   click the plug in the profile rail).
+1. Open **Settings → Gateways → Saved connections** (or click the plug in the
+   profile rail).
 2. Click **Add connection**.
 3. Pick the kind: **Local**, **Hermes Cloud**, **Remote gateway**, or **SSH**.
    (**Local** is disabled while the app-managed local entry exists — which is
@@ -128,12 +128,18 @@ authentication; manage sign-in from the registered connection controls.
    - *Remote gateway only:*
      - **Gateway URL** — the base URL of a running `hermes serve` backend,
        e.g. `http://homelab.lan:9119`. Reverse-proxy path prefixes work.
-     - **Authentication** — choose **Session token** or **OAuth**:
+     - **Authentication** — choose **Session token** (the default) or **Sign in**:
        - **Session token** — paste the dashboard session token from the
          remote gateway. When editing, *"Leave blank to keep the saved
          token."*
-       - **OAuth** — sign in through the Nous Portal browser flow; no token
-         to paste.
+       - **Sign in** (the OAuth path) — the common browser sign-in path, not
+         limited to Nous Portal. The app probes the entered gateway URL and
+         normally labels the action **Sign in with `<provider>`**. If all
+         advertised providers are password-based, it keeps the generic
+         **Sign in** label, which opens the backend's `/login` page in an app
+         window for the username and password. If probing fails or returns no
+         providers, the label remains **Sign in with your identity provider**.
+         The form itself never has username/password fields.
    - *SSH only:*
      - **SSH host** — one composite field in `user@host:22` form (user and
        port optional). Your SSH key is used; the app adopts a dashboard

@@ -7,13 +7,16 @@ stdout drain thread used by ``BaseEnvironment._wait_for_process``.
 
 import codecs
 import os
+import re
 import subprocess
 import threading
 import time
 from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Callable, Protocol
 
+from agent.redaction.exact_stream import ExactValueStreamScrubber
 from hermes_constants import get_hermes_home
 from terminal_backends.fd_wait import open_fd_waiter
 from tools.results import head_tail_split, truncation_notice
@@ -24,6 +27,15 @@ from hermes_cli._subprocess_compat import windows_hide_flags
 _UNBOUNDED_CAPTURE_CHARS = 2**63 - 1
 
 _SPILL_MAX_AGE_S = 7 * 86400
+
+
+@dataclass(frozen=True)
+class RawTextWatch:
+    """Messages looked for line by line in the raw stream before masking. *pattern* is searched in
+    whole lines only (``^`` anchors at a real line start); every match holds one of *cues* in lower,
+    upper or capitalized case, so a line without one is skipped unsearched."""
+    pattern: re.Pattern[str]
+    cues: tuple[str, ...]
 
 
 class _BoundedOutputCollector:
@@ -37,8 +49,32 @@ class _BoundedOutputCollector:
     # Longest control line held back (a path); past it the prefix is plain output.
     _CONTROL_SCAN_CHARS = 4096
 
-    def __init__(self, max_chars: int, spill_path: Path | None = None, control_marker: str = ""):
+    def __init__(self, max_chars: int, spill_path: Path | None = None, control_marker: str = "",
+                 scrubber: ExactValueStreamScrubber | None = None, trailing_markers: tuple[str, ...] = (),
+                 watch: RawTextWatch | None = None):
         self.max_chars = max(1, int(max_chars))
+        # The window and ``render`` cut raw text; a cut through a registered secret would leave a
+        # fragment the result-time exact scrub no longer matches, so values are masked on the way in.
+        self._scrubber = scrubber
+        # What reads the masked text must not read data the shell printed: the closing
+        # ``\n<marker>value<marker>\n`` lines (cwd, pipeline status; a 4-char password can sit in a
+        # path) are held raw and cut out into ``control_lines`` (marker -> value), never stored where
+        # the window could cut them, and the *watch* matches (sudo's own diagnostics, whose words a
+        # password can be) are looked for in the raw text, into ``seen``.
+        self._openers = tuple("\n" + marker for marker in trailing_markers if marker) if scrubber else ()
+        self._trail = ""
+        self._watch = watch if scrubber else None
+        self._watch_cues = tuple(case(cue) for cue in watch.cues
+                                 for case in (str.lower, str.upper, str.capitalize)) if self._watch else ()
+        # The raw line still open at the end of the last chunk; None while skipping a line too long to search.
+        self._watch_line: str | None = ""
+        # match -> [first, last] start offset in the stored (masked) text, so ``seen`` counts only the
+        # hits inside the head/tail window the model is shown, as a check on the rendered text would.
+        self._watch_hits: dict[str, list[int]] = {}
+        self._raw_chars = 0
+        self._fed_chars = 0
+        self.seen: set[str] = set()
+        self.control_lines: dict[str, str | None] = {}
         # The ``\n<marker>value<marker>\n`` line the wrapper prints before the command runs (so it
         # leads the stream) is cut out here, before the head/tail window can truncate it.
         self._control_marker = control_marker
@@ -135,6 +171,100 @@ class _BoundedOutputCollector:
             self._append_locked(text)
 
     def _append_locked(self, text: str) -> None:
+        if self._scrubber is None or not text:
+            self._store_locked(text)
+            return
+        if self._watch:
+            self._watch_raw(text, final=False)
+        raw = self._trail + text
+        cut = self._trailer_start(raw)
+        self._trail = raw[cut:]
+        if cut:
+            self._fed_chars += cut
+            self._store_locked(self._scrubber.feed(raw[:cut]))
+
+    # Longest open line kept for the watch; sudo's own lines are far shorter.
+    _WATCH_LINE_CHARS = 4096
+
+    def _watch_raw(self, text: str, *, final: bool) -> None:
+        """Search the lines *text* completes (all of it when *final*) for the watch pattern."""
+        start = self._raw_chars - len(self._watch_line or "")
+        self._raw_chars += len(text)
+        if self._watch_line is None:  # inside a line too long to search: resume after its end
+            skip = text.find("\n") + 1
+            if not skip:
+                return
+            self._watch_line, text, start = "", text[skip:], start + skip
+        window = self._watch_line + text
+        end = len(window) if final else window.rfind("\n") + 1
+        rest = window[end:]
+        self._watch_line = rest if len(rest) <= self._WATCH_LINE_CHARS else None
+        # Search only lines carrying a cue, so a verbose stream stays at memchr speed.
+        lines = window[:end]
+        if not any(cue in lines for cue in self._watch_cues):
+            return
+        # Raw text up to what the scrubber still holds is stored; masks only change lengths behind it.
+        stored = start + self._total_chars - (self._fed_chars - len(self._scrubber.held_back()))
+        for match in self._watch.pattern.finditer(lines):
+            at = stored + match.start()
+            hit = self._watch_hits.setdefault(match.group(), [at, at])
+            hit[0], hit[1] = min(hit[0], at), max(hit[1], at)
+
+    def _settle_seen(self, head_end: int, tail_start: int) -> None:
+        """Keep the watch hits wholly inside stored ``[0, head_end)`` or ``[tail_start, total)``."""
+        self.seen = {phrase for phrase, (first, last) in self._watch_hits.items()
+                     if first + len(phrase) <= head_end or last >= tail_start}
+
+    def _next_opener(self, text: str, start: int) -> int:
+        found = [at for opener in self._openers if (at := text.find(opener, start)) != -1]
+        return min(found, default=-1)
+
+    def _trailer_start(self, raw: str) -> int:
+        """Where the closing control lines may begin in *raw*: an opener (past the bound, it was the
+        command's own output), else the longest end that is a proper prefix of one."""
+        if not self._openers:
+            return len(raw)
+        bound = 2 * (self._CONTROL_SCAN_CHARS + 2 * max(map(len, self._openers)))
+        start = self._next_opener(raw, 0)
+        while start != -1 and len(raw) - start > bound:
+            start = self._next_opener(raw, start + 1)
+        if start != -1:
+            return start
+        held = 0
+        for opener in self._openers:
+            tail = raw[-(len(opener) - 1):]
+            at = tail.find("\n")
+            while at != -1 and not opener.startswith(tail[at:]):
+                at = tail.find("\n", at + 1)
+            held = max(held, len(tail) - at if at != -1 else 0)
+        return len(raw) - held
+
+    def _release_trail(self) -> None:
+        """The stream ended: cut each marker's control line out of the held text, then scrub the
+        rest. As ``_split_cwd_marker`` reads the output, only a marker's last line counts, and only a
+        whole ``\\n<marker>value<marker>`` line: any other marker text is the command's own output."""
+        segments, self._trail = [self._trail], ""
+        for opener in self._openers:
+            segments = self._cut_control_line(segments, opener)
+        for at, segment in enumerate(segments):
+            self._store_locked(self._scrubber.feed(segment) + (self._scrubber.flush() if at < len(segments) - 1 else ""))
+
+    def _cut_control_line(self, segments: list[str], opener: str) -> list[str]:
+        marker = opener[1:]
+        for index in range(len(segments) - 1, -1, -1):
+            text = segments[index]
+            at = text.rfind(opener)
+            while at != -1:
+                line_end = text.find("\n", at + len(opener))
+                line = text[at + len(opener):line_end if line_end != -1 else len(text)]
+                if line.find(marker) == len(line) - len(marker) >= 0:
+                    self.control_lines[marker] = line[:-len(marker)] or None  # a directory name may end in a space
+                    after = text[line_end + 1:] if line_end != -1 else ""
+                    return [*segments[:index], text[:at], after, *segments[index + 1:]]
+                at = text.rfind(opener, 0, at)
+        return segments
+
+    def _store_locked(self, text: str) -> None:
         if not text:
             return
         text_len = len(text)
@@ -173,17 +303,28 @@ class _BoundedOutputCollector:
                 self._tail[0] = first[excess:]
                 self._tail_chars -= excess
 
-    def render(self, *, suffix: str = "") -> str:
-        """Render within ``max_chars``, preserving a required status suffix."""
+    def render(self, *, suffix: str = "", final: bool = True) -> str:
+        """Render within ``max_chars``, preserving a required status suffix. ``final=False`` (a
+        snapshot of a stream that goes on) leaves a partial secret prefix held back, so a value
+        that completes in a later chunk is still masked whole."""
         with self._lock:
             self._release_pending(final=True)
+            if self._scrubber is not None and final:
+                if self._watch and self._watch_line:
+                    self._watch_raw("", final=True)
+                self._release_trail()
+                self._store_locked(self._scrubber.flush())
             if len(suffix) >= self.max_chars:
+                if final:
+                    self._settle_seen(0, self._total_chars + 1)
                 return suffix[-self.max_chars :]
 
             head = "".join(self._head)
             tail = "".join(self._tail)
             available = self.max_chars - len(suffix)
             if self._total_chars <= available:
+                if final:
+                    self._settle_seen(self._total_chars, 0)
                 return head + tail + suffix
 
             # The notice length depends on the omitted count, which depends on
@@ -199,17 +340,27 @@ class _BoundedOutputCollector:
             content_budget = max(0, available - len(notice))
             head_chars, tail_chars = head_tail_split(content_budget)
             rendered_tail = tail[-tail_chars:] if tail_chars else ""
+            if final:
+                self._settle_seen(head_chars, self._total_chars - len(rendered_tail))
             return head[:head_chars] + notice[:available] + rendered_tail + suffix
 
+    def held_back(self) -> str:
+        """The partial secret prefix a ``final=False`` render left out (raw; '' when none)."""
+        with self._lock:
+            return self._scrubber.held_back() + self._trail if self._scrubber is not None else ""
 
-def _new_output_collector(proc, bounded_capture: bool, control_marker: str = "") -> _BoundedOutputCollector:
+
+def _new_output_collector(proc, bounded_capture: bool, control_marker: str = "", *,
+                          trailing_markers: tuple[str, ...] = (), watch: RawTextWatch | None = None) -> _BoundedOutputCollector:
     """Build the collector for one ``_wait_for_process`` call. ``bounded_capture`` (foreground
     terminal path only) caps retention at ``tool_output.max_bytes`` and tees overflow to a
     spill file under ``$HERMES_HOME/cache/terminal-output`` (created only on actual overflow;
     spills older than 7 days are pruned opportunistically). Otherwise the collector is
-    effectively unbounded so internal consumers keep full-fidelity output."""
+    effectively unbounded so internal consumers keep full-fidelity output. *trailing_markers* and
+    *watch* matter only to the bounded (masking) collector: see ``_BoundedOutputCollector``."""
     if not bounded_capture:
         return _BoundedOutputCollector(_UNBOUNDED_CAPTURE_CHARS, control_marker=control_marker)
+    scrubber = ExactValueStreamScrubber()  # bound to this profile here, not on the drain thread
     try:
         from tools.results import get_max_bytes
         capture_limit = get_max_bytes()
@@ -218,7 +369,8 @@ def _new_output_collector(proc, bounded_capture: bool, control_marker: str = "")
     spill_path = None
     from tools.context import host_feature_enabled
     if not host_feature_enabled("tool_host_artifacts"):  # a hosted agent's output is never teed here
-        return _BoundedOutputCollector(capture_limit, control_marker=control_marker)
+        return _BoundedOutputCollector(capture_limit, control_marker=control_marker, scrubber=scrubber,
+                                       trailing_markers=trailing_markers, watch=watch)
     try:
         spill_dir = get_hermes_home() / "cache" / "terminal-output"
         spill_path = spill_dir / f"out-{int(time.time())}-{os.getpid()}-{id(proc) & 0xffff:x}.log"
@@ -232,12 +384,17 @@ def _new_output_collector(proc, bounded_capture: bool, control_marker: str = "")
                     pass
     except Exception:
         spill_path = None
-    return _BoundedOutputCollector(capture_limit, spill_path=spill_path, control_marker=control_marker)
+    return _BoundedOutputCollector(capture_limit, spill_path=spill_path, control_marker=control_marker,
+                                   scrubber=scrubber, trailing_markers=trailing_markers, watch=watch)
 
 
 def _finalize_wait_result(collector: _BoundedOutputCollector, rendered: str, returncode: int | None) -> dict:
     """Assemble a wait result, attaching spill metadata when overflow occurred."""
     result = {"output": rendered, "returncode": returncode}
+    if collector.seen:
+        result["raw_signals"] = sorted(collector.seen)
+    if collector.control_lines:
+        result["control_lines"] = dict(collector.control_lines)
     spill = collector.close_spill()
     if spill:
         result["output_total_chars"] = collector.total_chars

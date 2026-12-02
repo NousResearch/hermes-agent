@@ -224,8 +224,51 @@ def _is_pkce_row(row: dict[str, Any]) -> bool:
     return str(row.get("source") or "").endswith("hermes_pkce")
 
 
-def strip_cloned_single_use_oauth_grants(profile_dir: Path) -> dict[str, Any]:
+def _declared_single_use(provider_id: str) -> Optional[bool]:
+    """The bound home's ``single_use_refresh_token`` declaration for *provider_id*.
+
+    ``None`` when no profile declares the provider and no plugin failed to load: a built-in pool
+    with no provider profile. A failed plugin import may have owned the provider, so a miss then
+    fails closed (``True``).
+    """
+    from providers import get_provider_profile, plugin_load_errors
+
+    profile = get_provider_profile(provider_id)
+    if profile is not None:
+        return bool(getattr(profile, "single_use_refresh_token", False))
+    return True if plugin_load_errors() else None
+
+
+def _single_use_in_source(provider_id: str, source_profile_dir: Optional[Path]) -> bool:
+    """Whether a cloned *provider_id* grant is single-use, read in the active OR clone-source home.
+
+    A plugin installed only in the source profile is invisible to the active home's registry, so
+    its declaration is read with the source home bound as a profile scope: provider plugins load into
+    a per-home layer, so the active home's registry never gains the source's plugins. A lookup that
+    raises, or misses while a plugin failed to load, fails closed (strip): a dropped grant means a
+    fresh sign-in, a forked one is revoked.
+    """
+    if provider_id in SINGLE_USE_REFRESH_POOL_PROVIDERS:
+        return True
+    try:
+        declared = _declared_single_use(provider_id)
+        if declared is None and source_profile_dir is not None:
+            from agent.runtime_scope import bind_profile_scope
+
+            with bind_profile_scope(source_profile_dir, hydrate_secrets=False):
+                declared = _declared_single_use(provider_id)
+    except Exception:
+        logger.debug("Could not read the single-use declaration of %s", provider_id, exc_info=True)
+        return True
+    return bool(declared)
+
+
+def strip_cloned_single_use_oauth_grants(profile_dir: Path,
+                                         source_profile_dir: Optional[Path] = None) -> dict[str, Any]:
     """Remove forked single-use OAuth grants from a freshly cloned profile.
+
+    ``source_profile_dir`` is the home the credentials were copied from; plugins installed only
+    there still decide which providers use single-use refresh tokens.
 
     Called after any path that copies credential files between profiles (``hermes profile create
     --clone-all``, the dashboard/TUI ``mirror_credentials`` flow). API-key pool rows are kept — a
@@ -271,7 +314,7 @@ def strip_cloned_single_use_oauth_grants(profile_dir: Path) -> dict[str, Any]:
     if isinstance(pool, dict):
         for provider_id in list(pool):
             entries = pool.get(provider_id)
-            if not isinstance(entries, list) or not uses_single_use_refresh_grants(provider_id):
+            if not isinstance(entries, list) or not _single_use_in_source(provider_id, source_profile_dir):
                 continue
             kept = [e for e in entries if not _is_forkable_pool_row(provider_id, e)]
             if len(kept) != len(entries):

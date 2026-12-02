@@ -326,17 +326,17 @@ def label_from_token(token: str, fallback: str) -> str:
 
 
 def _codex_principal_identity(access_token: Any) -> Optional[tuple[str, str]]:
-    """``(chatgpt_account_id, sub)`` of a Codex access token, or None when either claim is missing.
-
+    """``(chatgpt_account_id, principal)`` of a Codex access token, or None when either is missing.
     Decoded without signature verification: this only decides whether two credentials Hermes
-    already holds belong to the same principal, never whether a token is valid. Both claims are
-    required because members of one ChatGPT workspace share ``chatgpt_account_id`` yet have their
-    own subjects and quotas.
+    already holds belong to the same principal, never whether a token is valid. The member
+    discriminator is ``chatgpt_user_id`` when present — unlike ``sub``, it survives an IdP
+    change on re-login (#144236); ``sub`` stays for older tokens without it.
     """
     claims = _decode_jwt_claims(access_token)
     auth_claims = claims.get("https://api.openai.com/auth") if isinstance(claims, dict) else None
     account_id = auth_claims.get("chatgpt_account_id") if isinstance(auth_claims, dict) else None
-    subject = claims.get("sub") if isinstance(claims, dict) else None
+    user_id = auth_claims.get("chatgpt_user_id") if isinstance(auth_claims, dict) else None
+    subject = user_id if isinstance(user_id, str) and user_id.strip() else claims.get("sub")
     if not (isinstance(account_id, str) and account_id.strip() and isinstance(subject, str) and subject.strip()):
         return None
     return account_id.strip(), subject.strip()
@@ -1184,13 +1184,13 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
     # ``invalid_grant``. These helpers adopt the fresher pair from wherever the
     # provider's token authority lives, clearing stale exhaustion state.
 
-    def _sync_anthropic_entry_from_credentials_file(self, entry: PooledCredential) -> PooledCredential:
-        """Sync a claude_code entry from ~/.claude/.credentials.json if tokens differ."""
+    def _sync_anthropic_entry_from_credentials_file(self, entry: PooledCredential, creds=None) -> PooledCredential:
+        """Sync a claude_code entry from ~/.claude/.credentials.json (or ``creds`` read already) if tokens differ."""
         if self.provider != "anthropic" or entry.source != "claude_code":
             return entry
         try:
             from agent.anthropic_credentials import read_claude_code_credentials
-            creds = read_claude_code_credentials()
+            creds = read_claude_code_credentials() if creds is None else creds
             if not creds:
                 return entry
             file_refresh = creds.get("refreshToken", "")
@@ -2826,14 +2826,14 @@ def _prune_stale_seeded_entries(
 
 
 def _seed_custom_pool(pool_key: str, entries: list[PooledCredential]) -> tuple[bool, set[str]]:
-    """Seed a custom endpoint pool from custom_providers config and model config."""
+    """Seed a custom endpoint pool from config; a placeholder api_key beside key_env/key_cmd is never seeded."""
     seed = _Seeder(pool_key, entries)
 
     cp_config = _get_custom_provider_config(pool_key)
     if cp_config:
         api_key = str(cp_config.get("api_key") or "").strip()
         name = str(cp_config.get("name") or "").strip()
-        if api_key:
+        if api_key and (auth_mod.has_usable_secret(api_key) or not any(cp_config.get(k) for k in ("key_env", "api_key_env", "key_cmd"))):
             seed.upsert(f"config:{name}", {
                 "auth_type": AUTH_TYPE_API_KEY,
                 "access_token": api_key,

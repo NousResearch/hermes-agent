@@ -9,8 +9,9 @@ from collections import OrderedDict
 
 import pytest
 
-import model_tools
-from model_tools import get_tool_definitions
+from tools import calls as call_path
+from tools import schemas as tool_schemas
+from tools.schemas import get_tool_definitions
 from tests.module_clock import install_module_clock
 from tools import registry as registry_mod
 from agent.tool_snapshot import reprobe_tool_availability
@@ -59,7 +60,7 @@ def mail_state():
 def clock(monkeypatch):
     """One fake monotonic clock for the verdict cache and the definitions memo."""
     module_clock = install_module_clock(monkeypatch, registry_mod)
-    monkeypatch.setattr(model_tools, "time", module_clock)
+    monkeypatch.setattr(tool_schemas, "time", module_clock)
     return module_clock
 
 
@@ -87,13 +88,13 @@ def test_false_to_true_recovers_on_natural_ttl_expiry(mail_state, clock):
 
 def test_memo_hits_within_verdict_ttl(mail_state, clock, monkeypatch):
     computes = []
-    real_compute = model_tools._compute_tool_definitions
+    real_compute = tool_schemas._compute_tool_definitions
 
     def counting_compute(*args, **kwargs):
         computes.append(1)
         return real_compute(*args, **kwargs)
 
-    monkeypatch.setattr(model_tools, "_compute_tool_definitions", counting_compute)
+    monkeypatch.setattr(tool_schemas, "_compute_tool_definitions", counting_compute)
     kwargs = {"enabled_toolsets": BOTH, **BRIDGE_KW}
     for _ in range(5):
         get_tool_definitions(**kwargs)
@@ -137,7 +138,7 @@ def test_restricted_toolset_never_gains_the_recovered_tool(mail_state, clock):
     clock.now += registry_mod._CHECK_FN_TTL_SECONDS + 1
     invalidate_check_fn_cache()
     assert _names(get_tool_definitions(**restricted)) == {ANCHOR}
-    result, redispatch = model_tools._dispatch_bridge_tool(
+    result, redispatch = call_path._dispatch_bridge_tool(
         "tool_call", {"calls": [{"name": MAIL, "arguments": {}}]}, ["mcp-probe-anchor"], None)
     assert redispatch is None and "error" in json.loads(result)
 
@@ -146,7 +147,7 @@ def test_profile_scoped_verdicts_stay_separate(mail_state, monkeypatch):
     profile = {"current": "/profiles/a"}
     verdicts = {"/profiles/a": True, "/profiles/b": False}
     mail_state["up"] = True
-    for module in (registry_mod, model_tools):
+    for module in (registry_mod, tool_schemas):
         monkeypatch.setattr(module, "check_fn_cache_scope", lambda: profile["current"])
     registry.register(name=MAIL, toolset="mcp-probe-mail", schema=_schema(MAIL, "List messages"),
                       handler=lambda args, **kw: "MAIL_OK", check_fn=lambda: verdicts[profile["current"]])
@@ -157,10 +158,10 @@ def test_profile_scoped_verdicts_stay_separate(mail_state, monkeypatch):
     profile["current"] = "/profiles/a"
     assert MAIL in _names(get_tool_definitions(**kwargs))
 
-    monkeypatch.setattr(model_tools, "check_fn_cache_scope", lambda: registry_mod.CHECK_FN_CACHE_BYPASS)
-    model_tools._clear_tool_defs_cache()
+    monkeypatch.setattr(tool_schemas, "check_fn_cache_scope", lambda: registry_mod.CHECK_FN_CACHE_BYPASS)
+    tool_schemas._clear_tool_defs_cache()
     get_tool_definitions(**kwargs)
-    assert not model_tools._tool_defs_cache  # unresolved profile identity still bypasses the memo
+    assert not tool_schemas._tool_defs_cache  # unresolved profile identity still bypasses the memo
 
 
 def _tool_results(server):
@@ -379,7 +380,7 @@ def test_registration_landing_during_the_refresh_build_appends_in_that_refresh(
     late = "mcp__probe_anchor__aaa_midbuild"
     agent = _direct_agent()
     sent = list(agent.tools)
-    real_build = model_tools.get_tool_definitions
+    real_build = tool_schemas.get_tool_definitions
 
     def build_while_a_server_registers(*args, **kwargs):
         if registry.get_entry(late) is None:
@@ -387,7 +388,7 @@ def test_registration_landing_during_the_refresh_build_appends_in_that_refresh(
                               handler=lambda args, **kw: "MID_OK", check_fn=lambda: True)
         return real_build(*args, **kwargs)
 
-    monkeypatch.setattr(model_tools, "get_tool_definitions", build_while_a_server_registers)
+    monkeypatch.setattr(tool_schemas, "get_tool_definitions", build_while_a_server_registers)
     try:
         assert refresh_agent_mcp_tools(agent, quiet_mode=True, preserve_prefix=True) == {late}
         assert agent.tools[:-1] == sent and agent.tools[-1]["function"]["name"] == late

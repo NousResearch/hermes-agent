@@ -476,6 +476,7 @@
     "plugins/platforms/whatsapp/adapter.py gateway.platforms.send_targets.StandaloneSendPolicy": 1,
     "plugins/platforms/whatsapp/adapter.py gateway.platforms.send_targets.regex_stripped_parser": 1,
     "plugins/platforms/whatsapp/adapter.py gateway.platforms.whatsapp_common.WhatsAppBehaviorMixin": 1,
+    "plugins/platforms/whatsapp/adapter.py gateway.platforms.whatsapp_common.apply_web_version_env": 1,
     "plugins/platforms/whatsapp/adapter.py gateway.platforms.whatsapp_common.resolve_whatsapp_bridge_dir": 1,
     "plugins/platforms/whatsapp/adapter.py gateway.rich_sent_store": 2,
     "plugins/platforms/whatsapp/adapter.py gateway.status._pid_exists": 2,

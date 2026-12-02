@@ -699,18 +699,18 @@ class TestCheckWebApiKey:
         for k in ("PERPLEXITY_API_KEY", "SEARXNG_URL", "BRAVE_SEARCH_API_KEY"):
             monkeypatch.delenv(k, raising=False)
         from tools.registry import invalidate_check_fn_cache
-        import model_tools
+        from tools import schemas as tool_schemas
 
         with patch("tools.web_tools._load_web_config", return_value={}):
             invalidate_check_fn_cache()
             names = {d["function"]["name"]
-                     for d in model_tools.get_tool_definitions(enabled_toolsets=["web"])}
+                     for d in tool_schemas.get_tool_definitions(enabled_toolsets=["web"])}
             assert names == set()
 
             monkeypatch.setenv("TAVILY_API_KEY", "tavily-test-key")
             invalidate_check_fn_cache()
             names = {d["function"]["name"]
-                     for d in model_tools.get_tool_definitions(enabled_toolsets=["web"])}
+                     for d in tool_schemas.get_tool_definitions(enabled_toolsets=["web"])}
             assert names == {"web_search", "web_extract"}
 
 

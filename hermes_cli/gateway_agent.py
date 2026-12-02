@@ -1195,12 +1195,20 @@ class GatewayAgent:
         """A gateway server→client request (``sudo``, ``secret``, the ``vault.*`` prompts, ``clarify``): main's own modal
         answers it on this (agent) thread, through the callback HermesCLI registered for the turn; the
         answer travels only in the JSON-RPC response frame."""
+        # health: allow PLC0415 -- the vault store costs ~30 ms of CLI startup; only a server request needs it
+        from agent.vault_backends.unlock import VaultPromptUnavailable
         method = frame["method"]
         self._open_request = (frame["id"], method, threading.get_ident())
         try:
             answer = _SERVER_REQUESTS[method](self, frame.get("params") or {})
-        except Exception:  # health: allow BLE001 -- a broken modal is a skip, never a hung tool
-            logger.debug("server request %s failed", method, exc_info=True)
+        except Exception as exc:  # health: allow BLE001 -- a broken modal is a skip, never a hung tool
+            if not isinstance(exc, VaultPromptUnavailable):
+                logger.debug("server request %s failed", method, exc_info=True)
+            if method.startswith("vault."):
+                # No vault panel answered (none registered, it timed out, it broke): an error response,
+                # so the gateway reports the prompt unavailable instead of reading the user's decline.
+                self.connection.reply(frame["id"], error={"code": -32000, "message": "prompt not answered"})
+                return
             answer = {"outcome": "cancelled"} if method == "clarify" else ""
         finally:
             self._open_request = None
@@ -1255,18 +1263,14 @@ class GatewayAgent:
     def _ask_vault_unlock(self, params):
         """Main's masked password-manager unlock panel, through the callback HermesCLI registered."""
         from agent.vault_backends.unlock import get_unlock_prompt_callback
-        callback = get_unlock_prompt_callback()
-        if callback is None:
-            return ""
+        callback = _vault_panel(get_unlock_prompt_callback())
         return callback(str(params.get("backend") or ""), str(params.get("display_name") or "")) or ""
 
     def _ask_vault_save_login(self, params):
         """Main's two-step "save this login" panel. The gateway stores the login in the vault, so the
         identifier and password go back as one JSON string in the response frame, as the cards send it."""
         from agent.vault_backends.unlock import get_save_login_prompt_callback
-        callback = get_save_login_prompt_callback()
-        if callback is None:
-            return ""
+        callback = _vault_panel(get_save_login_prompt_callback())
         answer = callback(str(params.get("origin") or ""), str(params.get("site") or ""))
         if not isinstance(answer, dict) or not answer.get("password"):
             return ""
@@ -1278,9 +1282,7 @@ class GatewayAgent:
     def _ask_vault_code(self, params):
         """Main's one-time-code panel, through the callback HermesCLI registered."""
         from agent.vault_backends.unlock import get_code_prompt_callback
-        callback = get_code_prompt_callback()
-        if callback is None:
-            return ""
+        callback = _vault_panel(get_code_prompt_callback())
         return callback(str(params.get("site") or ""), str(params.get("hint") or "")) or ""
 
     # -- result --------------------------------------------------------------------------------
@@ -1513,6 +1515,15 @@ def clarify_reply(callback, params) -> dict:
 
 
 _SECRET_LOCK = threading.Lock()
+def _vault_panel(callback):
+    """The turn's registered vault panel; none registered means nobody can answer, not a decline."""
+    if callback is None:
+        # health: allow PLC0415 -- the vault store costs ~30 ms of CLI startup; only a vault request needs it
+        from agent.vault_backends.unlock import VaultPromptUnavailable
+        raise VaultPromptUnavailable
+    return callback
+
+
 _SERVER_REQUESTS = {
     "sudo": GatewayAgent._ask_sudo,
     "secret": GatewayAgent._ask_secret,

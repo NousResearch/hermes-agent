@@ -657,6 +657,7 @@ from hermes_cli.main_dashboard import (
     _install_hangup_protection,
     _is_electron_packaged_web_dist,
     _maybe_setup_dashboard_auth_interactively,
+    _start_dashboard_server,
     _dashboard_validate_serve_args,
     _read_ssh_session_token_file,
     _report_dashboard_status,
@@ -2445,11 +2446,8 @@ def cmd_dashboard(args):
     from hermes_cli.dashboard_procs import BACKEND_LOCK_NAME
     from hermes_cli.web_server import start_server
 
-    # Interactive auth setup: if this bind will engage the auth gate but no
-    # provider is registered yet, offer to configure one here (TTY only)
-    # instead of hard-failing inside start_server. Non-interactive callers
-    # (Docker/s6, CI, --no-open pipelines) fall through to start_server's
-    # fail-closed SystemExit unchanged.
+    # Interactive auth setup: a gated bind with no provider offers to configure one (TTY only).
+    # Non-interactive callers (Docker/s6, CI) get start_server's fail-closed refusal.
     _maybe_setup_dashboard_auth_interactively(args)
     if _headless_backend:
         from hermes_cli.observability.shared_metrics_process import begin_process
@@ -2457,7 +2455,8 @@ def cmd_dashboard(args):
 
     # The in-browser Chat tab (embedded TUI over PTY/WebSocket) is always
     # available — desktop and dashboard both rely on `/api/ws` + `/api/pty`.
-    start_server(
+    _start_dashboard_server(
+        start_server,
         host=args.host,
         port=args.port,
         open_browser=not args.no_open,

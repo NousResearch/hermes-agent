@@ -103,6 +103,8 @@ export interface OAuthProviderLink {
 
 export interface OAuthProvider {
   cli_command: string
+  /** "I've signed in": `provider` sets this card's provider; `saved_model` keeps what `cli_command` saved. */
+  completion?: 'provider' | 'saved_model'
   connections_label?: string
   connections_url?: string
   disconnect_confirm?: string
@@ -1875,8 +1877,6 @@ export interface ModelAssignmentResponse {
   confirm_message?: string
   confirm_required?: boolean
   model?: string
-  /** Window plans, Large model: a warning to show (never a confirm). */
-  notice?: string
   ok: boolean
   provider?: string
   reset?: boolean

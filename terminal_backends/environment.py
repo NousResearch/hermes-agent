@@ -26,7 +26,7 @@ from hermes_constants import get_hermes_home
 from terminal_backends.teardown_scope import finalizer_must_hand_off, owner_scope, start_finalizer_worker
 from tools.context import consume_yield, is_interrupted, is_thread_interrupted
 from terminal_backends.environment_output import (
-    ProcessHandle, _finalize_wait_result, _new_output_collector, _start_drain_thread,
+    ProcessHandle, RawTextWatch, _finalize_wait_result, _new_output_collector, _start_drain_thread,
 )
 from terminal_backends.environment_session_env import (
     _SHELL_ENV_NAME_RE, _SNAP_TMP_SUFFIX, _cwd_fallback_marker, _cwd_marker, _pipe_marker, _snapshot_bootstrap_script, _split_cwd_marker,
@@ -34,10 +34,14 @@ from terminal_backends.environment_session_env import (
 )
 from terminal_backends.environment_processes import LongLivedProcessMixin
 from terminal_backends.environment_wait import _WaitTrace
+from terminal_backends.sudo import SUDO_DIAGNOSTIC_CUES, SUDO_DIAGNOSTIC_RE
 from terminal_backends.sudo_askpass import fill_timeout_token, sudo_askpass_supported_once
 from utils import atomic_json_write, env_var_enabled, file_signature, read_json_or_empty
 
 logger = logging.getLogger(__name__)
+
+# sudo's own diagnostics, read from the raw stream before the capture masks a password (sudo.py).
+_SUDO_WATCH = RawTextWatch(SUDO_DIAGNOSTIC_RE, SUDO_DIAGNOSTIC_CUES)
 
 # Opt-in debug tracing for the interrupt/activity/poll machinery
 # (HERMES_DEBUG_INTERRUPT=1). Off by default to avoid flooding gateway logs.
@@ -569,12 +573,13 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
     def _wait_for_process(
         self, proc: ProcessHandle, timeout: int = 120, *,
         bounded_capture: bool = False, watch_interrupt_tid: int | None = None,
-        output=None, yield_handler: Callable[[ProcessHandle, str], dict] | None = None) -> dict:
+        output=None, yield_handler: Callable[[ProcessHandle, str, str], dict] | None = None) -> dict:
         """Poll-based wait with interrupt checking and stdout draining (shared, not overridden).
-        ``yield_handler(proc, output_so_far)``: when the tool thread is asked to yield
+        ``yield_handler(proc, output_so_far, held_back)``: when the tool thread is asked to yield
         (``tools.context.request_yield`` — a user message arrived mid-command), the drain
         thread is stopped, the still-running process is handed to the handler and its dict
-        is returned as the result; the process is NOT killed.
+        is returned as the result; the process is NOT killed. ``held_back`` is a secret's partial
+        prefix the snapshot left out: it seeds the next reader, never a result.
         ``bounded_capture=True`` (foreground terminal-tool path only) retains at most
         ``tool_output.max_bytes`` in a head/tail window so a verbose subprocess cannot OOM the
         process; the default keeps full fidelity for internal consumers. Fires the activity
@@ -620,7 +625,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                     drain_stop.set()
                     drain_thread.join(timeout=1)
                     try:
-                        handed = yield_handler(proc, output.render())
+                        handed = yield_handler(proc, output.render(final=False), output.held_back())
                     except Exception:
                         logger.warning("yield-to-background handoff failed; continuing to wait", exc_info=True)
                         handed = None
@@ -700,7 +705,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         ``result["output"]``. ``result["cwd_observed"]``/``["cwd"]`` are set only when THIS
         command emitted a marker: a killed/timed-out command emits none. Concurrent callers
         must read ``result["cwd"]`` rather than ``self.cwd``."""
-        pipe_split = _split_cwd_marker(result.get("output", ""), self._pipe_marker) if self._pipe_marker else None
+        pipe_split = self._control_line(result, self._pipe_marker) if self._pipe_marker else None
         if pipe_split is not None:
             statuses, cleaned = pipe_split
             result["output"] = cleaned
@@ -708,7 +713,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                 result["pipeline_status"] = [int(s) for s in (statuses or "").split()]
             except ValueError:
                 pass
-        split = _split_cwd_marker(result.get("output", ""), self._cwd_marker)
+        split = self._control_line(result, self._cwd_marker)
         if split is None:
             return
         cwd_path, cleaned = split
@@ -716,6 +721,15 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             result["cwd_observed"] = True
             result["cwd"] = cwd_path
         result["output"] = cleaned
+
+    @staticmethod
+    def _control_line(result: dict, marker: str) -> tuple[str | None, str] | None:
+        """``(value, output without its line)`` for *marker*: as the bounded capture cut it out of
+        the raw stream (its masked output could no longer show the line), else split from the output."""
+        taken = result.get("control_lines", {})
+        if marker in taken:
+            return taken[marker], result.get("output", "")
+        return _split_cwd_marker(result.get("output", ""), marker)
 
     # --- Hooks ---
     def _before_execute(self) -> None:
@@ -749,7 +763,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         stdin_data: str | None = None,
         rewrite_compound_background: bool = True,
         bounded_capture: bool = False,
-        yield_handler: Callable[[ProcessHandle, str], dict] | None = None,
+        yield_handler: Callable[[ProcessHandle, str, str], dict] | None = None,
         allow_cwd_fallback: bool = False) -> dict:
         """Execute a command, return {"output": str, "returncode": int}. ``bounded_capture=True``
         caps retention at ``tool_output.max_bytes`` WHILE draining; only the foreground terminal
@@ -818,7 +832,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                 self._force_kill_process(spawned)
             # The fallback line leads the stream; pulled out before capture so truncation can't cut it.
             output = _new_output_collector(
-                spawned, bounded_capture, control_marker=self._cwd_fallback_marker if allow_cwd_fallback else "")
+                spawned, bounded_capture, control_marker=self._cwd_fallback_marker if allow_cwd_fallback else "",
+                trailing_markers=(self._pipe_marker, self._cwd_marker), watch=_SUDO_WATCH)
             output_holder.append(output)
             try:
                 return self._wait_for_process(

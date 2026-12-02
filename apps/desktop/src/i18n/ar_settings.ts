@@ -390,7 +390,7 @@ export const arSettings = {
         'كيف تحدد رسائل المحادثة وحقل الكتابة اتجاهها. «تلقائي» يتبع أول حرف في كل فقرة؛ اختر اتجاهًا عندما يظهر النص المختلط بترتيب خاطئ. تبقى الشيفرة دائمًا من اليسار إلى اليمين.',
       textDirection: { auto: 'تلقائي', rtl: 'من اليمين إلى اليسار', ltr: 'من اليسار إلى اليمين' },
       introSplashTitle: 'شاشة المقدمة',
-      introSplashDesc: 'الشعار النصي والعبارة التمهيدية في محادثة فارغة.',
+      introSplashDesc: 'الشعار والعبارة التمهيدية في محادثة فارغة.',
       modelPricingTitle: 'أسعار النماذج',
       modelPricingDesc: 'عرض أسعار الإدخال والإخراج وقراءة ذاكرة التخزين المؤقت لكل مليون رمز في منتقي النماذج.',
       reactionsTitle: 'تفاعلات الرسائل',
@@ -1103,10 +1103,12 @@ export const arSettings = {
     limitThenWaitLarge: 'النماذج الكبيرة متوقفة مؤقتًا حتى ذلك الحين',
     percentUsed: percent => `${percent} مستخدم`,
     resetsIn: duration => `يُعاد التعيين خلال ${duration}`,
-    usageLevels: { free: 'مجاني', top_tier: 'كبير' },
+    usageFree: 'مجاني',
+    usageBasis: model => `1× = سعر ${model}`,
+    usageMultiplierTip: (multiplier, model) => `يستهلك لكل طلب نحو ${multiplier}× من استخدام خطتك مقارنةً بـ ${model}.`,
+    usageLessTip: model => `يستهلك لكل طلب استخدامًا أقل من خطتك مقارنةً بـ ${model}.`,
     sectionRecommended: 'موصى بها',
-    sectionOther: 'نماذج أخرى',
-    largeFootnote: 'تستهلك النماذج الكبيرة أيضًا حدّك الشهري للنماذج الكبيرة.'
+    sectionOther: 'نماذج أخرى'
   },
   modelVisibility: {
     title: 'النماذج',

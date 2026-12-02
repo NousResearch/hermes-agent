@@ -117,7 +117,16 @@ export class GatewayEventHub {
  * child's stdin in the TUI. Kept separate from the socket so the channel never
  * holds a reference to a specific socket generation.
  */
-const socketTransport = (socket: WebSocketLike): JsonRpcTransport => ({ send: text => socket.send(text) })
+const socketTransport = (socket: WebSocketLike): JsonRpcTransport => ({
+  send: text => {
+    // A closing socket's `send` drops the frame without a word; say so, so the channel can tell.
+    if (socket.readyState !== WebSocket.OPEN) {
+      throw new Error('socket is not open')
+    }
+
+    socket.send(text)
+  }
+})
 
 interface SessionReplay {
   events: GatewayEvent[]

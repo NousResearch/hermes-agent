@@ -479,14 +479,16 @@ class GatewayConnection:
         self.closed = True
 
     # -- requests ----------------------------------------------------------------------------
-    def reply(self, request_id, result):
+    def reply(self, request_id, result=None, *, error=None):
         """Answer one of the gateway's server→client requests (the ``sudo`` prompt): a JSON-RPC
-        response frame with the request's own id. Never raises; a lost reply times out gateway-side."""
+        response frame with the request's own id, carrying ``error`` (the request went unanswered)
+        instead of ``result`` when given. Never raises; a lost reply times out gateway-side."""
         import json
         client, loop = self.client, self.loop
         if client is None or loop is None:
             return False
-        frame = json.dumps({"jsonrpc": "2.0", "id": request_id, "result": result})
+        frame = json.dumps({"jsonrpc": "2.0", "id": request_id,
+                            **({"error": error} if error is not None else {"result": result})})
         try:
             asyncio.run_coroutine_threadsafe(client.websocket.send(frame), loop).result(10)
         except Exception as exc:  # health: allow BLE001 -- the gateway's own wait bounds a lost answer

@@ -1,0 +1,99 @@
+"""Provider wordings that name a cause without the generic phrases the classifier keys on:
+invalid keys sent as HTTP 400, and context overflows phrased as input-length validation errors."""
+
+import pytest
+
+from agent.error_classifier import FailoverReason, classify_api_error
+from tests.agent.test_error_classifier import MockAPIError
+
+
+class TestInvalidKeyAs400:
+    """xAI and Google report a bad API key as HTTP 400, not 401; the credential is still the fault."""
+
+    @pytest.mark.parametrize("message, body, provider", [
+        ('Error code: 400 - {"code":"invalid-argument","error":"Incorrect API key provided. You can obtain '
+         'an API key from https://console.x.ai."}',
+         {"code": "invalid-argument", "error": "Incorrect API key provided."}, "xai"),
+        ('Error code: 400 - {"error":{"code":400,"message":"API key not valid. Please pass a valid API key.",'
+         '"status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}]}}',
+         {"error": {"code": 400, "message": "API key not valid. Please pass a valid API key.",
+                    "status": "INVALID_ARGUMENT", "details": [{"reason": "API_KEY_INVALID"}]}}, "gemini"),
+    ])
+    def test_400_invalid_key_rotates_like_401(self, message, body, provider):
+        result = classify_api_error(MockAPIError(message, status_code=400, body=body), provider=provider)
+        assert result.reason == FailoverReason.auth
+        assert result.should_rotate_credential is True
+        assert result.should_compress is False
+
+    @pytest.mark.parametrize("message, body, provider", [
+        ('Error code: 400 - {"code":"invalid-argument","error":"Unknown parameter: foo"}',
+         {"code": "invalid-argument", "error": "Unknown parameter: foo"}, "xai"),
+        # OpenRouter relaying the UPSTREAM's rejection of a BYOK key: the OpenRouter key itself is fine.
+        ("Error code: 400 - Provider returned error",
+         {"error": {"message": "Provider returned error", "code": 400, "metadata": {
+             "raw": '{"error":{"message":"API key not valid. Please pass a valid API key."}}',
+             "provider_name": "Google AI Studio"}}}, "openrouter"),
+    ])
+    def test_400_that_does_not_judge_this_key_does_not_rotate(self, message, body, provider):
+        result = classify_api_error(MockAPIError(message, status_code=400, body=body), provider=provider)
+        assert (result.reason, result.should_rotate_credential) == (FailoverReason.format_error, False)
+
+    def test_native_gemini_list_body_key_rejection_rotates(self):
+        """The Interactions builder unwraps Google's one-element-list body only into its message; the
+        exception keeps the raw list response, so the parsed ErrorInfo reason is the only key signal."""
+        import importlib
+        import httpx
+        interactions = importlib.import_module("plugins.model_providers.google.interactions")
+        body = [{"error": {"code": 400, "message": "Bad Request", "status": "INVALID_ARGUMENT", "details": [
+            {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID"}]}}]
+        response = httpx.Response(400, json=body, request=httpx.Request("POST", "https://example.invalid/v1beta"))
+        error = interactions.http_error(response, body_text=None, api_key="AQ." + "B" * 48,
+                                        base_url="https://example.invalid/v1beta")
+        result = classify_api_error(error, provider="gemini")
+        assert (result.reason, result.should_rotate_credential) == (FailoverReason.auth, True)
+
+    @pytest.mark.parametrize("message, body, provider", [
+        # LiteLLM proxy without a database cannot look up a virtual key (#150575).
+        ("Error code: 400 - No connected db.", {"error": {"message": "No connected db.", "code": "400"}}, "custom"),
+        ("Error code: 400 - No api key passed in.",
+         {"error": {"message": "No api key passed in.", "type": "auth_error", "code": "400"}}, "custom"),
+        # Gemini: only the structured ErrorInfo reason names the key; the message is generic (#150942).
+        ("Gemini HTTP 400 (INVALID_ARGUMENT): Bad Request",
+         {"error": {"code": 400, "message": "Bad Request", "status": "INVALID_ARGUMENT",
+                    "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID"}]}},
+         "gemini"),
+    ])
+    def test_400_key_rejection_without_key_wording_rotates(self, message, body, provider):
+        result = classify_api_error(MockAPIError(message, status_code=400, body=body), provider=provider)
+        assert (result.reason, result.should_rotate_credential) == (FailoverReason.auth, True)
+
+
+class TestInputLengthOverflowWordings:
+    """DeepInfra and HF TGI word a context overflow without any 'input token(s)' / 'context length'
+    phrase."""
+
+    @pytest.mark.parametrize("status,message", [
+        (400, 'Error code: 400 - {"detail":{"error":"requested input length 135000 exceeds maximum input length 131072"}}'),
+        (400, 'Error code: 400 - {"error":{"message":"Input validation error: `inputs` tokens + `max_new_tokens` must '
+              'be <= 131073. Given: 140000 `inputs` tokens and 4096 `max_new_tokens`","type":"invalid_request_error"}}'),
+        # TGI/TEI answer validation errors with 422.
+        (422, 'Input validation error: `inputs` must have less than 4096 tokens. Given: 5000'),
+        (422, 'Input validation error: `inputs` tokens + `max_new_tokens` must be <= 16000. Given: 220616 `inputs` tokens'),
+        # DashScope / Model Studio.
+        (400, '<400> InternalError.Algo.InvalidParameter: Range of input length should be [1, 129024]'),
+        # SiliconFlow code 20015.
+        (400, 'Error code: 400 - {"code":20015,"message":"length of prompt_tokens (51353) must be less than '
+              'max_seq_len (32768).","data":null}'),
+    ])
+    def test_input_length_rejection_compresses(self, status, message):
+        result = classify_api_error(MockAPIError(message, status_code=status), provider="custom")
+        assert result.reason == FailoverReason.context_overflow
+        assert result.should_compress is True
+
+    @pytest.mark.parametrize("status,message", [
+        (422, 'Input validation error: `temperature` must be strictly positive'),
+        (400, '<400> InvalidParameter: Range of top_p should be (0.0, 1.0]'),
+    ])
+    def test_sibling_validation_rejections_stay_format_errors(self, status, message):
+        result = classify_api_error(MockAPIError(message, status_code=status), provider="custom")
+        assert result.reason == FailoverReason.format_error

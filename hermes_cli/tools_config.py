@@ -335,7 +335,7 @@ def _platform_toolsets_explicitly_saved(config: dict, platform: str) -> bool:
 def _disabled_entry_tools(name: str) -> set[str]:
     """Tools one ``agent.disabled_toolsets`` entry removes at runtime: legacy names (``terminal_tools``)
     and the bundle/posture non-core delta included, which ``resolve_toolset`` alone gets wrong."""
-    from model_tools import _apply_toolset_selection
+    from tools.toolsets import _apply_toolset_selection
 
     universe: set[str] = set()
     _apply_toolset_selection(universe, [name], quiet_mode=True, disable=False)
@@ -351,7 +351,7 @@ def toolsets_partially_stripped(config: dict, enabled_toolsets: set[str]) -> dic
     tools survive, so inspection surfaces need this to say which ones did not. The hint offers
     ``hermes tools enable`` only when that save clears every entry (``_save_platform_tools`` coverage)."""
     from agent.skill_utils import parse_config_string_list
-    from model_tools import _apply_toolset_selection
+    from tools.toolsets import _apply_toolset_selection
     from tools.toolsets import resolve_toolset, validate_toolset
 
     disabled = [n.strip() for n in parse_config_string_list((config.get("agent") or {}).get("disabled_toolsets")) if n.strip()]
@@ -476,7 +476,7 @@ def _estimate_tool_tokens() -> dict[str, int]:
     scope = hermes_home_key()
     _tool_token_cache = _tool_token_cache or {}
     try:
-        import model_tools
+        import tools.schemas  # loads the tools whose schemas are counted
         from tools.registry import registry
         cache_key = (scope, registry._generation)
     except Exception:

@@ -10,7 +10,9 @@ import json
 import time
 from functools import partial
 
-from persistence.authority.runtime import COMPACTED_TARGET_DETAIL, ClaimHistory, SessionGone, mutation_receipt_key, parse_mutation
+from persistence.authority.runtime import (
+    COMPACTED_TARGET_DETAIL, ClaimHistory, SessionGone, mutation_receipt_key, parse_mutation, parse_project_membership,
+)
 from persistence.core.errors import AuthorityRefusal
 from session_rules.legacy_local import bindings_agree
 from session_rules.turns import typed_prompt_content
@@ -146,6 +148,12 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
                         affected.update(_set_session_title_in_transaction(
                             holder, conn, sid, value, source=TITLE_SOURCE_USER))
             result[key] = conn.execute('SELECT title FROM sessions WHERE id=?', (tip,)).fetchone()[0]
+        elif key == 'project_membership':
+            membership = parse_project_membership(value)
+            stored = membership.stored_value()
+            affected.update(_set_lineage_column_in_transaction(holder, conn, 'project_id', session_id, stored))
+            result['project_membership'] = membership.to_wire()
+            result['project_id'] = stored
         else:
             column = 'last_read_at' if key == 'unread' else key
             stored = (0.0 if value else time.time()) if key == 'unread' else int(value)

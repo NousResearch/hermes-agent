@@ -324,6 +324,18 @@ _INHERIT_PARENT_META_SQL = (
 )
 
 
+_INHERIT_PARENT_PROJECT_SQL = (
+    "UPDATE sessions\n                       SET "
+    + _inherit_col_sql("project_id")
+    + "\n                     WHERE id = ? AND parent_session_id IS NOT NULL"
+    + "".join(
+        f"\n                       AND COALESCE({_sql_json_extract('model_config', f'$.{marker}')}, '')"
+        "\n                           != parent_session_id"
+        for marker in ("_delegate_from", "_reset_from")
+    )
+)
+
+
 _FORK_EDGE_EXCLUSION_SQL = "".join(
     f"\n                       AND COALESCE({_sql_json_extract('model_config', f'$.{marker}')}, '')"
     "\n                           != parent_session_id"
@@ -374,6 +386,7 @@ def _inherit_parent_session_metadata(conn, session_id: str) -> None:
     batch outlives its coordinator's rotation, and two live rows holding one routing key is the
     shape reported in #92859."""
     conn.execute(_INHERIT_PARENT_META_SQL, (session_id,))
+    conn.execute(_INHERIT_PARENT_PROJECT_SQL, (session_id,))
     conn.execute(_INHERIT_PARENT_ROUTING_SQL, (session_id,))
 
 

@@ -130,6 +130,7 @@ def blank_session_row(session_id: str, *, lineage_kind: Any, model_config: Optio
         "last_activity_at": None,
         "last_activity_description": None,
         "last_activity_provenance": None,
+        "project_id": None,
     }
     for field in _SPEC_FIELDS:
         row[field] = None
@@ -302,6 +303,7 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             origin_json=json.dumps(row["origin"]) if row["origin"] else None,
             # The store keeps the pin content-addressed; only a joined read resolves the hash to its text.
             tool_names=pin if resolve_tool_pin or pin is None else hashlib.sha256(pin.encode("utf-8")).hexdigest(),
+            project_id=row.get("project_id"),
             **self._owned_columns(scope, row["session_id"]),
         )
 
@@ -463,12 +465,17 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         for field in ("cwd", "git_repo_root", "git_branch"):
             if row[field] is None:
                 row[field] = parent[field]
+        config = row["model_config"]
+        if row.get("project_id") is None and parent["session_id"] not in (
+            config.get("_delegate_from"),
+            config.get("_reset_from"),
+        ):
+            row["project_id"] = parent.get("project_id")
         if row.get("profile_name") is None and _same_key_namespace(parent["session_key"], row["session_key"]):
             row["profile_name"] = parent.get("profile_name")
         if parent["end_reason"] != END_REASON_COMPRESSION:
             return
         row["compression_fork"] = row["lineage_kind"] is SessionLineageKind.NONE and row["source"] != "tool"
-        config = row["model_config"]
         if parent["session_id"] in (config.get("_delegate_from"), config.get("_branched_from")):
             return
         for field in (*_ROUTING_FIELDS, "display_name", "origin", "transport_profile"):

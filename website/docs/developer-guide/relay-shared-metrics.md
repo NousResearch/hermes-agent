@@ -387,7 +387,7 @@ custom and unrecognized toolsets collapse to `other` rather than exporting
 tool or plugin names. The same terminal event also feeds
 `hermes.tool.usage.count` with `tool_name`, `outcome` and `error_class`.
 `tool_name` is exported only for tools declared in the repository's static
-`toolsets.TOOLSETS` (`toolsets.BUILTIN_TOOL_NAMES`, captured before any runtime
+`tools.toolsets.TOOLSETS` (`tools.toolsets.BUILTIN_TOOL_NAMES`, captured before any runtime
 custom toolset is created) and for the Tool Search bridge tools (`tool_search`,
 `tool_describe`, `tool_call`); MCP tools report `mcp`, hosted connector tools
 (`connectors__*`) report `connector` with tool category `connector`, and every
@@ -782,6 +782,7 @@ Once the ingest has accepted or refused a package, the database keeps only its
 send state and drops its copy of the body; the file is the local history copy.
 Each package records the Hermes version,
 OS family, architecture, and install method as bounded client resources.
+Termux reports its OS family as `android` (its Python reports Linux).
 Unrecognized platform or installation values are exported as `unknown`; raw
 platform strings, hostnames, and paths are never included. Fully packaged
 aggregate rows and successfully exported package rows and files are retained

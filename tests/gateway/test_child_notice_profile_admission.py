@@ -26,8 +26,8 @@ def _build_rig(monkeypatch, tmp_path, request, surface_a, mode):
     from gateway.run import _async_profile_runtime_scope
     from hermes_cli.profiles import get_profile_dir
     from hermes_constants import get_hermes_home
-    from tools import process_registry as pr_module
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends import process_registry as pr_module
+    from terminal_backends.process_registry import ProcessRegistry
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_BASE_HOME", str(tmp_path))
@@ -86,7 +86,7 @@ async def _for_each_leg(rig, owner, surface_a, path, consume):
     from gateway.run import _async_profile_runtime_scope, _profile_runtime_scope
     from gateway.session import SessionSource
     from hermes_constants import get_hermes_home
-    from tools.process_registry import ProcessSession
+    from terminal_backends.process_registry import ProcessSession
 
     runner, registry, homes = rig.runner, rig.registry, rig.homes
     handed_off = owner in {"handoff", "live_handoff"}

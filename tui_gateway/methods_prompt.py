@@ -247,7 +247,7 @@ def _consume_typed_stop_phrase(text, sid=None, *, emit: bool = True) -> bool:
         # server-side choke point every TUI submit passes through: this sidecar handler and the shared
         # owner's canonical prompt.submit. (The desktop's voice conversation is renderer-owned and never
         # flips the backend flag, so it handles its own typed stop client-side.)
-        from tools.voice_mode_transcript import is_voice_stop_phrase
+        from speech.voice_mode_transcript import is_voice_stop_phrase
         if not is_voice_stop_phrase(text):
             return False
     except Exception:  # an unreadable voice config never swallows the message: it reaches the agent
@@ -872,12 +872,12 @@ def _(rid, params: dict) -> dict:
         return stopped
     if params.get("interrupted"):
         # Client-side barge-in: latch so this turn's model message carries the note.
-        from tools.tts_streaming import mark_speech_interrupted
+        from speech.synthesis.streaming import mark_speech_interrupted
         mark_speech_interrupted()
     session, err = _sess_nowait(params, rid)
     if err:
         return err
-    from tools.bot_relay import DeliveryAuthor
+    from bots.relay import DeliveryAuthor
 
     # Only the relay handler can build a DeliveryAuthor. A dict here is a client claiming a sender.
     raw_author = params.get("_turn_author")
@@ -1545,9 +1545,9 @@ _PREVIEW_RESTART_HISTORY_NOTE = (
 # ── approvals ───────────────────────────────────────────────────────────────
 
 def _approval_reply(rid, result_key, call):
-    """``_ok({result_key: call(tools.approval)})``, 5004 on any failure."""
+    """``_ok({result_key: call(approval.gate)})``, 5004 on any failure."""
     try:
-        from tools import approval
+        from approval import gate as approval
         return _ok(rid, {result_key: call(approval)})
     except Exception as e:
         return _err(rid, 5004, str(e))
@@ -1563,7 +1563,7 @@ def _approval_respond_session_fallback(params: dict):
     request_id = str(params.get("request_id") or "")
     if request_id:
         try:
-            from tools.approval import list_gateway_approvals
+            from approval.gate import list_gateway_approvals
             with _sessions_lock:
                 live = list(_sessions.items())
             for sid, session in live:

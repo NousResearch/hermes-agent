@@ -1,4 +1,4 @@
-// health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, Large/Free tags, the limit card), one key per string
+// health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, multiplier/Free chips, the limit card), one key per string
 import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import { defineLocale, type TranslationOverrides } from './define-locale'
@@ -12,6 +12,7 @@ import { esErrorCodes } from './es_error_codes'
 import { esErrorLayers } from './es_error_layers'
 import { esFirstRun } from './es_first_run'
 import { esGatewayHost } from './es_gateway_host'
+import { esInbox } from './es_inbox'
 import { esLocalModels } from './es_local_models'
 import { esMemoryLayers } from './es_memory_layers'
 import { esModelMenu } from './es_model_menu'
@@ -36,6 +37,7 @@ export const esOverrides = {
     missing: "Este chat de grupo ya no existe."
   },
   sharedMetrics: esSharedMetrics,
+  inbox: esInbox,
   firstRun: esFirstRun,
   intro: introEs,
   connectors: esConnectorCard,
@@ -2248,6 +2250,14 @@ export const esOverrides = {
       removeTerminalRunning: provider => `Ejecutando la desconexión de ${provider} en el terminal…`,
       removedTitle: 'Cuenta eliminada',
       removedMessage: provider => `Se eliminó ${provider}.`,
+      revokeFailedTitle: 'Credenciales locales eliminadas: falló la revocación remota',
+      revokeFailedMessage: provider => `Se eliminó el inicio de sesión local de ${provider}, pero falló la revocación remota.`,
+      revokeFailedMessageWithUrl: (provider, url) => `Se eliminó el inicio de sesión local de ${provider}, pero falló la revocación remota. Revoca el acceso en ${url}.`,
+      manageConnections: 'Gestionar aplicaciones conectadas',
+      signOutLocal: 'Cerrar sesión en este dispositivo',
+      disconnectAccount: 'Desconectar cuenta',
+      signOutConfirm: 'Los demás dispositivos con esta cuenta seguirán conectados.',
+      disconnectConfirm: 'Esto revoca el acceso de Hermes en el proveedor y elimina las credenciales de este dispositivo.',
       failedRemove: provider => `No se pudo eliminar ${provider}`,
       noProviderKeys: 'No hay claves API de proveedores disponibles.',
       searchKeys: 'Buscar proveedores…',
@@ -3682,7 +3692,8 @@ export const esOverrides = {
       capabilities: 'Capacidades',
       messaging: 'Mensajería',
       artifacts: 'Artefactos',
-      cron: 'Tareas programadas'
+      cron: 'Tareas programadas',
+      inbox: 'Bandeja de entrada'
     },
     searchAria: 'Buscar sesiones',
     searchPlaceholder: 'Buscar sesiones…',
@@ -4528,10 +4539,13 @@ export const esOverrides = {
     limitThenWaitLarge: 'modelos grandes en pausa hasta entonces',
     percentUsed: (percent: string) => `${percent} usado`,
     resetsIn: (duration: string) => `se restablece en ${duration}`,
-    usageLevels: { free: 'Gratis', top_tier: 'Grande' },
+    usageFree: 'Gratis',
+    usageBasis: (model: string) => `1× = precio de ${model}`,
+    usageMultiplierTip: (multiplier: string, model: string) =>
+      `Usa unas ${multiplier}× veces el uso de tu plan por solicitud que ${model}.`,
+    usageLessTip: (model: string) => `Usa menos del uso de tu plan por solicitud que ${model}.`,
     sectionRecommended: 'Recomendados',
-    sectionOther: 'Otros modelos',
-    largeFootnote: 'Los modelos grandes también cuentan para tu límite mensual de modelos grandes.'
+    sectionOther: 'Otros modelos'
   },
   modelVisibility: {
     title: 'Modelos',
@@ -5420,10 +5434,11 @@ export const esOverrides = {
     gatewayDisconnected: 'Hermes está sin conexión ahora mismo. Reconéctate y vuelve a enviarlo.',
     reconnect: 'Reconectar',
     sudoSendFailed: 'No se pudo enviar la contraseña sudo',
+    sudoRequestClosed: 'El comando dejó de esperar la contraseña. Ejecútalo de nuevo.',
     secretSendFailed: 'No se pudo enviar el secreto',
     sudoTitle: 'Contraseña de administrador',
     sudoDesc:
-      'Revisa el comando antes de introducir tu contraseña de sudo. La contraseña se envía al agente que lo ejecuta y se guarda en caché durante esta sesión.',
+      'Revisa el comando antes de introducir tu contraseña de sudo. Hermes la guarda en memoria y se la pasa a sudo, no al modelo, para este comando y para cualquier comando sudo posterior en esta sesión. La salida del comando sigue llegando al modelo.',
     sudoCommandUnavailable: 'Este agente no indicó el comando. Cancela si no puedes verificarlo en la conversación.',
     sudoInstallDesc:
       'Hermes necesita tu contraseña de sudo para instalar los paquetes de Bot Screen (TigerVNC + Xfce) en el host del gateway. Solo se envía a ese host.',

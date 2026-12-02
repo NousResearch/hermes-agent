@@ -18,9 +18,9 @@ async def test_explicit_reload_retries_only_the_requesting_profiles_enabled_serv
         _make_event,
         _make_runner_with_cached_agents,
     )
-    from tools import mcp_tool as core
-    from tools import mcp_tool_config as config
-    from tools import mcp_tool_discovery as discovery
+    from tools.mcp import client as core
+    from tools.mcp import config
+    from tools.mcp import discovery
 
     monkeypatch.setattr(core, "_mcp_registry_scope", lambda: "requester")
     monkeypatch.setattr(config, "_load_mcp_config", lambda: {
@@ -71,8 +71,8 @@ async def test_explicit_reload_retries_only_the_requesting_profiles_enabled_serv
             return await asyncio.to_thread(fn)
 
         runner._run_in_executor_with_context = execute
-        monkeypatch.setattr("tools.mcp_tool_lifecycle.shutdown_mcp_servers", lambda **kwargs: None)
-        monkeypatch.setattr("tools.mcp_tool_agent.reprobe_tool_availability", lambda: None)
+        monkeypatch.setattr("tools.mcp.lifecycle.shutdown_mcp_servers", lambda **kwargs: None)
+        monkeypatch.setattr("agent.tool_snapshot.reprobe_tool_availability", lambda: None)
         await runner._execute_mcp_reload(_make_event())
 
     assert attempts == expected

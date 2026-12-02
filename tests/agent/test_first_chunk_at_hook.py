@@ -50,10 +50,10 @@ def agent():
     """Minimal AIAgent with mocked OpenAI client and tool loading."""
     with (
         patch(
-            "model_tools.get_tool_definitions",
+            "tools.schemas.get_tool_definitions",
             return_value=_make_tool_defs("web_search"),
         ),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         a = AIAgent(

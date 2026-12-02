@@ -40,7 +40,7 @@ RUN apt-get -o Acquire::Retries=3 update && \
     rm -rf /var/lib/apt/lists/*
 
 # Display stack: identical package set to the Hermes -desktop image (Dockerfile,
-# HERMES_BOT_DESKTOP=1) so tools/bot_desktop/launcher.sh finds the same binaries.
+# HERMES_BOT_DESKTOP=1) so bots/desktop/launcher.sh finds the same binaries.
 # Components are launched individually by the launcher, never xfce4-session.
 RUN apt-get -o Acquire::Retries=3 update && \
     apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
@@ -51,7 +51,7 @@ RUN apt-get -o Acquire::Retries=3 update && \
 
 # Headed Chromium through Playwright (the same build the Hermes -desktop image
 # uses), so the agent's browser and the dock's Browser icon share one binary and
-# one --user-data-dir: tools/bot_desktop/sandbox_host.py finds it under
+# one --user-data-dir: bots/desktop/sandbox_host.py finds it under
 # /opt/playwright. --with-deps pulls the Chromium runtime libraries.
 RUN for i in 1 2 3; do \
         npx --yes playwright@1 install --with-deps chromium && break || \

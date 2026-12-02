@@ -805,7 +805,7 @@ const ChatViewContent = memo(function ChatViewContent({
 
       {/* Mounted for the primary AND every tile, each scoped to its own session
           so a tiled/background session's blocking prompt surfaces instead of
-          stalling to timeout. */}
+          stalling to timeout. Sessionless prompts render in the window shell. */}
       <PromptOverlays sessionId={activeSessionId} />
 
       <ChatRuntimeBoundary

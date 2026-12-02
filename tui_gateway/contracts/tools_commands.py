@@ -1,7 +1,7 @@
 """Contracts: system / process / slash-command / rollback / cron / browser / config RPCs
 (handlers in ``tui_gateway/methods_tools.py``, browser helpers in ``methods_browser.py``).
 
-Several results here are pass-throughs of dicts another module owns (``tools/process_registry.py``,
+Several results here are pass-throughs of dicts another module owns (``terminal_backends/process_registry.py``,
 ``agent/checkpoints/manager.py``, ``tools/cronjob_tools.py``): those declare every key the producer is
 known to emit plus ``extra="allow"`` so a new upstream key never trips the strict gate.
 """
@@ -92,7 +92,7 @@ class ProcessListParams(Params):
 
 
 class ProcessEntry(_Open):
-    """``tools/process_registry.py::list_sessions`` row plus the gateway's ``output_tail``."""
+    """``terminal_backends/process_registry.py::list_sessions`` row plus the gateway's ``output_tail``."""
 
     session_id: str
     command: str = ""
@@ -137,7 +137,7 @@ class ProcessKillStatus(WireEnum):
 
 
 class ProcessKillResult(_Open):
-    """``tools/process_registry.py::kill_process`` snapshot; ``error`` rides on the failure statuses."""
+    """``terminal_backends/process_registry.py::kill_process`` snapshot; ``error`` rides on the failure statuses."""
 
     status: ProcessKillStatus
     session_id: str | None = None

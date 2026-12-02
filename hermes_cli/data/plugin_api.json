@@ -274,6 +274,13 @@
       ]
     },
     {
+      "source": "plugins/index.md § Call xAI with the credentials Hermes resolves",
+      "entries": [
+        "hermes_cli.auth_xai:resolve_xai_http_credentials",
+        "hermes_cli.auth_xai:has_xai_credentials"
+      ]
+    },
+    {
       "source": "user-guide/features/plugins.md § A plugin with its own chat client",
       "entries": [
         "hermes_cli.chat_launch:hermes_command",
@@ -317,6 +324,13 @@
         "hermes_cli.auth:resolve_nous_access_token",
         "hermes_cli.config_providers:get_custom_provider_tls_settings",
         "tools.schema_sanitizer:normalize_type_array"
+      ]
+    },
+    {
+      "source": "plugins/index.md § Read the root Hermes home's config",
+      "entries": [
+        "hermes_cli.config_effective:load_root_config",
+        "hermes_cli.config_effective:RootConfigUnavailable"
       ]
     }
   ]

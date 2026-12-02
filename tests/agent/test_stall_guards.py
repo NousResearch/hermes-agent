@@ -322,7 +322,7 @@ def test_multimodal_content_never_stubbed_and_breaks_streak():
 def test_extract_persisted_path_round_trip():
     # The stub's spillover reference is parsed from the <persisted-output>
     # block that maybe_persist_tool_result builds — assert the round trip.
-    from tools.tool_result_storage import (
+    from tools.results import (
         _build_persisted_message,
         extract_persisted_path,
     )
@@ -383,30 +383,32 @@ def test_ignores_conversational_future_offers():
 # ── batch-cycle loop breaker (port of can1357/oh-my-pi#10521) ───────────────
 
 
-def test_repeating_two_call_cycle_fires_notice_and_halts_under_hard_stop():
+def test_repeating_two_call_cycle_fires_notice_and_then_steers():
     """An A,B,A,B,... cycle of identical (args, result) pairs defeats the
     consecutive streak (every alternation resets it) but must still be caught:
-    notice at the threshold-th lap, halt at no_progress_block_after laps."""
+    notice at the threshold-th lap, steer (never a halt, #96247) at no_progress_block_after laps."""
     from agent.tool_guardrails import ToolCallGuardrailConfig
 
     c = ToolCallGuardrailController(ToolCallGuardrailConfig(hard_stop_enabled=True))
     pairs = (({"command": "make build"}, "error: X\n"),
              ({"command": "tail -5 build.log"}, "still broken\n"))
     first_notice_call = None
+    steer = None
     calls = 0
     for _ in range(30):
         for args, result in pairs:
             calls += 1
-            notice = c.observe_call("terminal", args, result).notice
-            if notice is not None and first_notice_call is None:
+            observation = c.observe_call("terminal", args, result)
+            if observation.notice is not None and first_notice_call is None:
                 first_notice_call = calls
-                assert "cycle" in notice
-        if c.halt_decision is not None:
+                assert "cycle" in observation.notice
+            steer = steer or observation.steer
+        if steer is not None:
             break
     # Notice on the last call of the threshold-th lap (period 2 × threshold 3).
     assert first_notice_call == 2 * STALL_GUARD_IDENTICAL_CALL_THRESHOLD
-    assert c.halt_decision is not None
-    assert c.halt_decision.code == "identical_cycle_halt"
+    assert steer is not None and steer.code == "identical_cycle_steer" and not steer.should_halt
+    assert c.halt_decision is None
 
 
 def test_cycle_guard_stays_silent_for_progressing_and_poller_cycles():

@@ -136,7 +136,7 @@ class _EmbeddedCuaDaemon:
         return env
 
     def _sanitized_env(self) -> dict[str, str]:
-        from tools.environments.local import _sanitize_subprocess_env
+        from terminal_backends.local import _sanitize_subprocess_env
         return _sanitize_subprocess_env(self.child_env())
 
     def _drain_stderr(self, process: Any) -> None:

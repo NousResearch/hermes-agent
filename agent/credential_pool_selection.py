@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import random
+import threading
 from dataclasses import replace
 from typing import Any, Callable, Iterator, Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from agent.credential_pool import PooledCredential
+
+# The pool's own logger: rotation lines read as one subsystem in the log.
+logger = logging.getLogger("agent.credential_pool")
 
 # Maps a row's stored base URL to the URL a client built from it calls (MiniMax rows store
 # ``/anthropic``; a chat-completions client calls the ``/v1`` sibling).
@@ -52,6 +57,97 @@ class CredentialPoolSelectionMixin:
         with _auth_store_lock():
             self._adopt_store_rows(_entry_ids(read_credential_pool(self.provider)), counters=counters)
             yield
+
+    @contextlib.contextmanager
+    def _refresh_locked(self, timeout_seconds: float) -> Iterator[None]:
+        """Hold the store locks a single-use refresh keeps across sync -> POST -> write-back, and the pool lock.
+
+        One order for the two: the pool lock outer, the store locks inner (``_persist``, ``_store_synced``, the 401
+        path's refresh). A deferred refresh (``select``'s pending entries, a rotation's replacement) comes in without
+        the pool lock and must never block on it while holding the store locks: the holder may be waiting for them,
+        and the two stalled until that waiter's flock timed out. So it waits for the store locks holding nothing (another
+        process's POST never stalls this pool), then only tries the pool lock. On a miss, or when this pool's own
+        traffic keeps the store locks busy, it takes the ordered path, the pool lock and then the store locks, instead
+        of retrying (that starved it); the caller re-reads the row inside, so a peer's rotation in between is adopted.
+        ``_post_outside_pool_lock`` keeps the same rule across the POST.
+        """
+        state = self.__dict__.setdefault("_refresh_tl", threading.local())
+        outer = getattr(state, "stores", None)
+        try:  # a short first wait: back-to-back pool-lock holders out-poll the flock and starved it for as long
+            stores = self._enter_store_locks(1.0)  # as their traffic lasted
+        except TimeoutError:
+            stores = None
+            if self._lock.acquire(blocking=False):  # an idle pool: another process holds the store, so wait for it
+                self._lock.release()                # holding nothing
+                stores = self._enter_store_locks(timeout_seconds)
+        if stores is None or not self._lock.acquire(blocking=False):
+            if stores is not None:
+                stores.close()
+            self._lock.acquire()
+            try:
+                stores = self._enter_store_locks(timeout_seconds)
+            except BaseException:
+                self._lock.release()
+                raise
+        state.stores, state.timeout = stores, timeout_seconds
+        try:
+            yield
+        finally:
+            self._lock.release()
+            state.stores.close()  # the stack ``_regain_pool_lock`` may have replaced
+            state.stores = outer
+
+    def _enter_store_locks(self, timeout_seconds: float) -> contextlib.ExitStack:
+        """The active store's lock, then root's when this profile borrows root's single-use rows."""
+        from agent.credential_pool import _pool_owner_lock
+        from hermes_cli.auth import _auth_store_lock
+        stores = contextlib.ExitStack()
+        try:
+            stores.enter_context(_auth_store_lock(timeout_seconds=timeout_seconds))
+            stores.enter_context(_pool_owner_lock(self.provider, timeout_seconds))
+        except BaseException:
+            stores.close()
+            raise
+        return stores
+
+    def _post_outside_pool_lock(self, entry: PooledCredential, post: Callable[[], PooledCredential]) -> PooledCredential:
+        """Run a refresh POST (``post`` returns the rotated entry) without the pool lock this refresh took.
+
+        Pool consumers keep working during the POST. Afterwards the pool lock is only tried: if a holder is waiting for
+        the store locks, the new pair is saved without the pool lock first (the spent token must never be the one on
+        disk once the store locks drop), then the locks are retaken in order. A failed save is not fatal: the caller
+        keeps the rotated pair in memory and writes it again holding both locks. A caller that already held the pool
+        lock (the 401 path) keeps it throughout.
+        """
+        state = self.__dict__.get("_refresh_tl")
+        if state is None or getattr(state, "stores", None) is None:
+            return post()
+        self._lock.release()
+        try:
+            rotated = post()
+        except BaseException:
+            self._regain_pool_lock(state)
+            raise
+        if not self._lock.acquire(blocking=False):
+            from agent.credential_pool import _MARK_OK, logger, persist_pool_entries
+            saved = replace(rotated, **_MARK_OK)
+            try:
+                persist_pool_entries(self.provider, [saved.to_dict()], status_cleared_ids=[saved.id],
+                                     token_bases={saved.id: (entry.access_token, entry.refresh_token)})
+                self._sync_device_code_entry_to_auth_store(saved, spent=entry.refresh_token)
+            except OSError as exc:  # disk full, a lock timeout: the caller keeps the pair and saves it again
+                logger.warning("%s pool: saving a rotated pair before retaking the pool lock failed: %s",
+                               self.provider, exc)
+            self._regain_pool_lock(state)
+        return rotated
+
+    def _regain_pool_lock(self, state: threading.local) -> None:
+        """Retake the pool lock released for a POST: drop the store locks, wait for it holding nothing, retake them."""
+        if self._lock.acquire(blocking=False):
+            return
+        state.stores.close()
+        self._lock.acquire()
+        state.stores = self._enter_store_locks(state.timeout)
 
     def _adopt_store_rows(self, rows: dict[str, dict[str, Any]], *, counters: bool) -> None:
         seen = self._store_seen
@@ -125,6 +221,73 @@ class CredentialPoolSelectionMixin:
         # logs immediately.
         self._last_no_entries_log_at = None
         return self._record_pick(self._strategy_pick(available), available, count=count), pending_refresh
+
+    def _rotate_to(
+        self, exclude_ids: frozenset = frozenset(), model: Optional[str] = None,
+    ) -> Optional[PooledCredential]:
+        """The entry a rotation hands out, never one in ``exclude_ids`` (the entries it moves away from).
+
+        A Codex/xAI entry whose access token is expiring is refreshed before it is returned (#142473), or the caller
+        retries an expired bearer and gives up; that POST runs outside the pool lock (``_post_outside_pool_lock``),
+        and only the entry finally returned is counted as used. An entry whose refresh fails is skipped. Other
+        providers' refreshes hold the pool lock across their POST, which would stall every session on this pool, so
+        their rows rotate as before and a 401 refreshes them.
+        """
+        from agent.credential_pool import _TOKENS_SINGLETON_PROVIDERS
+        refreshes = self.provider in _TOKENS_SINGLETON_PROVIDERS
+        tried, refreshed_ids = set(exclude_ids), set()
+        while True:
+            # Every pass re-reads the live rows: a row removed or benched during the refresh is never returned.
+            with self._lock:
+                available = [e for e in self._available_entries(clear_expired=True, model=model)[0]
+                             if e.id not in tried]
+                entry = self._strategy_pick(available) if available else None
+                if entry is None:
+                    self._current_id = None
+                    self._log_no_available_entries()
+                    return None
+                if entry.id in refreshed_ids or not (refreshes and self._entry_needs_refresh(entry)):
+                    self._last_no_entries_log_at = None
+                    entry = self._record_pick(entry, available)
+                    break
+            if self._refresh_entry(entry, force=False) is None:
+                tried.add(entry.id)
+            refreshed_ids.add(entry.id)
+        logger.info("credential pool: rotated to %s", entry.label or entry.id[:8])
+        return entry
+
+    def _rotate_unmatched(self) -> Optional[tuple[frozenset, Optional[str]]]:
+        """Plan a rotation that marks nothing when the failed identity matches no entry (None: decline).
+
+        Falling through to current()/_select_unlocked() would bench an innocent healthy key for the full TTL. But
+        this must be BOUNDED (#70401): with OAuth-token auth the 401's key hint never matches any
+        ``runtime_api_key``, so every retry lands here, nothing is marked, and the caller retries the same dead token
+        forever. Cap consecutive no-mark rotations at one lap of the available entries, then surface the error; no
+        cooldown is written.
+        """
+        self._unmatched_rotation_streak += 1
+        available_count = len(self._available_entries()[0])
+        if self._unmatched_rotation_streak > max(available_count, 1):
+            logger.warning(
+                "credential pool: failed credential identity matched no %s entry for %d consecutive rotations "
+                "(pool size %d) — surfacing the error instead of rotating again",
+                self.provider, self._unmatched_rotation_streak, available_count,
+            )
+            self._unmatched_rotation_streak = 0
+            self._current_id = None
+            return None
+        logger.info(
+            "credential pool: failed credential identity matched no %s entry; rotating without marking any "
+            "credential exhausted", self.provider,
+        )
+        self._current_id = None
+        if len(self._entries) == 1:
+            # A single-entry pool cannot rotate: returning its only entry would report a recovery without changing
+            # the credential. Key on pool size, not availability (#127722): with siblings cooling, the one available
+            # entry still differs from the unmatched failed identity, and repeats stay bounded by the cap above.
+            self._unmatched_rotation_streak = 0
+            return None
+        return frozenset(), None
 
     def _strategy_pick(self, available: list[PooledCredential]) -> PooledCredential:
         from agent.credential_pool import STRATEGY_LEAST_USED, STRATEGY_RANDOM

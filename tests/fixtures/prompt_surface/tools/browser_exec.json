@@ -13,7 +13,8 @@
       },
       "timeout_s": {
         "default": 300,
-        "description": "Max seconds to wait for the code to finish (max 1800).",
+        "description": "Max seconds to wait for the code to finish.",
+        "maximum": 1800,
         "type": "integer"
       }
     },

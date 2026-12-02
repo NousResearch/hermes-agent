@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import platform
 import time
 from pathlib import Path
 from typing import Any
@@ -59,6 +60,14 @@ def _project_root() -> Path:
     from hermes_cli.config import get_project_root
 
     return get_project_root()
+
+
+def client_os_name() -> str:
+    """``platform.system()``, except Android: Termux's Python reports ``Linux``, so the fleet could
+    not tell phones from Linux servers. CPython's own Android build reports ``Android`` already."""
+    from hermes_platform.host.runtime import is_termux
+
+    return "Android" if is_termux() else platform.system()
 
 
 def detect_client_install_method() -> str:

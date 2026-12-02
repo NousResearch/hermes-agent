@@ -95,3 +95,30 @@ def test_a_plugin_that_loads_but_imports_its_dependency_lazily_is_named_too(monk
     message = said[0][1]
     assert "lazydeps" in message and "hermes-lazy-missing-package>=1" in message, said
     assert "failed to load" not in message and "`hermes pm repair`" in message, said
+
+
+def test_a_dependency_adopted_after_an_unattended_turn_is_not_reported_missing(monkeypatch, tmp_path):
+    """An unattended turn reads the plugin's dependency as missing; the process then adopts an
+    environment that has it (pm.environments_adopt). The next watched turn must not still ask
+    for a repair and restart."""
+    import importlib
+
+    from hermes_cli.plugins import discover_plugins
+    from hermes_constants import get_hermes_home
+
+    build, said = _setup(monkeypatch)
+    home = get_hermes_home()
+    _install_plugin(home, "lazydeps", needs="hermes-adopted-package>=1", lazy=True)
+    (home / "config.yaml").write_text("plugins:\n  enabled: [lazydeps]\n", encoding="utf-8")
+    discover_plugins(force=True)
+
+    _turn_starts(build(platform="cron"))  # nobody watches: logs only
+    site = tmp_path / "adopted-site"
+    (site / "hermes_adopted_package-1.0.dist-info").mkdir(parents=True)
+    (site / "hermes_adopted_package-1.0.dist-info" / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: hermes-adopted-package\nVersion: 1.0\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(site))
+    importlib.invalidate_caches()
+    _turn_starts(build(platform="cli"))
+
+    assert said == [], said

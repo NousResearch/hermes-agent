@@ -1,45 +1,49 @@
 name: cacheguard
 title: Cacheguard
 repo: https://github.com/AIverflow/hermes-cacheguard
-sha: 4648bc056c28b9453d92089ffd9db09f11dc3392
-version: "0.6.0"
+sha: 2b251216b8aded651135355de9b4074f9323bbaa
+version: "0.8.0"
 description: >-
-  Warns or blocks a large chat message sent after a pause, when the provider's prompt cache may have expired.
-  Afterwards it shows how many tokens were reused or rebilled, and /cacheguard shows how often your cache was lost
-  after pauses of each length. Modes (off, warn, block) are set per surface (terminal, desktop, gateway), and a
-  model can have its own pause, size and mode. In block mode the message is not sent: the reply says so, and you
-  send it with /retry or by sending the same text again. If the plugin fails, the message is sent.
+  After a reply that lost the provider's prompt cache, shows how many tokens were rebilled and why: a pause,
+  changed tools, system prompt, reasoning or messages, Hermes compacted the chat, a model change, or no visible
+  cause. /cacheguard shows the tokens rebilled per cause over 30 days and how often each model lost its cache after
+  pauses of each length. It also stops a message after a model or provider change: the reply says so, and you send
+  it with /retry or by sending the same text again. A pause never blocks. Two settings: mode (log: record only;
+  on: also show the lines and block) and block_model_change. If the plugin fails, the message is sent.
   Disclosure — no network call, no LLM call, no subprocess, no credentials, no telemetry. Middleware llm_request
-  reads every message of the request to hash the start of the chat (sha256, only the hash is kept) and removes
-  cacheguard's own "message not sent" replies from what the model receives. Middleware llm_execution reads the
-  token usage of each response; the provider call is Hermes's own next_call(), never repeated. Hook pre_llm_call
-  returns a block for a large message after a pause. Hook transform_llm_output posts a result line with
-  ctx.post_message and never changes the reply. Reads config.yaml (its own settings through ctx.get_config) and
-  the environment variables HERMES_SINGLE_QUERY_SESSION, HERMES_KANBAN_TASK, HERMES_PLATFORM,
-  HERMES_INTERACTIVE. Writes its settings with ctx.set_config (/cacheguard set and setup) and, under
-  <HERMES_HOME>/cacheguard/, observations.jsonl (token counts, times and model name of calls after a pause; no
-  message text, no session id) and one small json file per chat (times, token counts, hash). /cacheguard reset
-  deletes them. Unattended runs (cron, kanban, subagents, curator, API server, webhooks) pass through untouched;
-  one-shot runs (-Q, -z, --oneshot) are never blocked and show no line (a -Q run may be counted in the stats);
-  with chat -q, block acts as warn. Private Hermes names: tools.approval_context._is_single_query_approval_context
-  (a run with no screen only warns) and agent.usage_pricing.normalize_usage (read the cache token counts). If one
-  is missing, the plugin says so in /cacheguard and degrades: it only warns, or result lines are missing.
+  reads every message of the request to hash the tools, system prompt, reasoning settings and each message
+  (sha256, only hashes and lengths are kept) and removes cacheguard's own BLOCKED replies from what the model
+  receives. Middleware llm_execution reads the token usage of each response; after a provider change it returns a
+  stand-in "not sent" reply instead of calling the provider; otherwise the provider call is Hermes's own
+  next_call(), never repeated. Hook pre_llm_call returns a block after a model change. Hook post_compaction notes
+  that Hermes compacted the chat. Hook transform_llm_output posts a result line with ctx.post_message and never
+  changes the reply. Reads config.yaml: its own settings through ctx.get_config, and the fallback chain, voice
+  model and provider addresses, to tell the user's switch from Hermes' own. Reads the environment variables
+  HERMES_SINGLE_QUERY_SESSION, HERMES_KANBAN_TASK, HERMES_PLATFORM, HERMES_INTERACTIVE. Writes its settings with
+  ctx.set_config (/cacheguard set) and, under <HERMES_HOME>/cacheguard/, observations.jsonl (token counts, times,
+  model and provider names; no message text, no session id), one small json file per chat (hashes and counts),
+  blocked.json (hashes of provider-change BLOCKED replies) and two marker files. /cacheguard reset deletes them.
+  Unattended runs (cron, kanban, subagents, curator, API server, webhooks) pass through untouched; one-shot runs
+  (-Q, -z, --oneshot) and runs with no screen (chat -q) are never blocked. Private Hermes names:
+  agent.usage_pricing.normalize_usage (cache token counts), tools.approval_context._is_single_query_approval_context
+  (no-screen check), the provider and model normalizers and fallback chain reader in hermes_cli, and the /model
+  switch note. If one is missing, the plugin says so in /cacheguard and does less: no result lines, or that change
+  is not blocked.
 maintainer: AIverflow
 tier: community
 category: tools
-requires_hermes: ">=0.22.6"
+requires_hermes: ">=0.23.3"
 docs_url: https://github.com/AIverflow/hermes-cacheguard#readme
-screenshots:
-  - https://raw.githubusercontent.com/AIverflow/hermes-cacheguard/4648bc056c28b9453d92089ffd9db09f11dc3392/docs/images/result-lines.png
-  - https://raw.githubusercontent.com/AIverflow/hermes-cacheguard/4648bc056c28b9453d92089ffd9db09f11dc3392/docs/images/pause-plots.png
 known_issues:
-  - "Uses two private Hermes names (single-query check, token usage); without them it only warns, or result lines are missing."
+  - "Uses private Hermes names (token usage, single-query check, provider and model normalizers); if one is missing it says so in /cacheguard and does less."
   - "In-process plugin mode only: ctx.post_message needs the live gateway adapter."
+  - "Hermes' own keep-alive calls are not seen, so a keep-alive that missed the cache is not counted."
 capabilities:
   provides_tools: []
   provides_hooks:
     - transform_llm_output
     - pre_llm_call
+    - post_compaction
   provides_middleware:
     - llm_request
     - llm_execution

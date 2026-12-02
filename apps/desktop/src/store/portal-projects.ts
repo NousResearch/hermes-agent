@@ -430,6 +430,8 @@ export function mergePortalProjectView(params: {
   archivedIds: ReadonlySet<string>
   isPinned: (id: string, row?: Pick<SessionInfo, 'connection_id' | 'id' | 'profile'>) => boolean
   searching: boolean
+  filtering?: boolean
+  filterSession?: (row: SessionInfo) => boolean
 }): MergedPortalProjectView {
   const {
     agentProjects,
@@ -437,13 +439,14 @@ export function mergePortalProjectView(params: {
     archivedIds,
     backendEntry,
     backendOwnerMap,
+    filtering,
+    filterSession,
     isPinned,
     loadedProjectSessions,
     project,
     removedIds,
     searching
   } = params
-
   if (!project.backend || searching) {
     return {
       count: loadedProjectSessions.length,
@@ -510,6 +513,10 @@ export function mergePortalProjectView(params: {
         continue
       }
 
+      if (filterSession && !filterSession(row)) {
+        continue
+      }
+
       mergedById.set(row.id, row)
       extra.push(row)
     }
@@ -526,6 +533,18 @@ export function mergePortalProjectView(params: {
     }
   }
 
+  if (filtering) {
+    const sessions = loadedProjectSessions.filter(row => mergedById.has(row.id))
+
+    return {
+      count: sessions.length,
+      failed: backendEntry.failed,
+      hydrated: false,
+      loading: backendEntry.loading,
+      sessions
+    }
+  }
+
   const countedIds = new Set<string>(mergedById.keys())
 
   for (const id of backendEntry.sessionIds) {
@@ -535,7 +554,6 @@ export function mergePortalProjectView(params: {
   }
 
   const overflow = Math.max(0, backendEntry.sessionCount - backendEntry.sessionIds.length)
-
   return {
     count: countedIds.size + overflow,
     failed: backendEntry.failed,

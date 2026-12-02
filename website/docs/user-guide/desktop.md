@@ -964,6 +964,11 @@ failed** — provider/model, custom endpoint, streaming connection,
 authentication, billing, gateway, local runtime, or disk — instead of a
 generic error toast. The card offers recovery actions matched to the failure:
 
+- **View plans** — if your signed-in Nous account reaches its free-model limit,
+  this opens **Manage Subscription** in your browser without leaving the chat.
+  After an upgrade, return to the chat and choose **Send previous prompt** to
+  continue. Returning alone never resends it. To wait instead, choose **Send
+  when it resets** if a reset time is shown. You can cancel from the same card.
 - **Retry** — re-runs the failed turn in place (hidden when retrying would
   deterministically reproduce the failure, e.g. a content-policy rejection).
   When a rate-limit or usage-limit response names when the limit lifts

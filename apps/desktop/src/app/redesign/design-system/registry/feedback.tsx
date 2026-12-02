@@ -80,6 +80,7 @@ export const FEEDBACK: readonly GalleryEntry[] = [
   {
     title: 'Alert',
     source: 'components/ui/alert.tsx',
+    covers: ['components/ui/square-alert.tsx'],
     use: 'A notice inside a page about the page itself.',
     group: 'feedback',
     examples: ALERT_VARIANTS.map(variant => ({

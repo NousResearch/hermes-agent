@@ -94,7 +94,7 @@ import {
 import { useComposerScope, useComposerSurfaceId } from './scope'
 import { SendTargetHint } from './send-target-hint'
 import { ComposerStatusStack } from './status-stack'
-import { StatusDrawerContent, StatusDrawerToggle } from './status-stack/drawer'
+import { SessionStatusDrawer, StatusDrawerToggle } from './status-stack/drawer'
 import { extractClipboardImageBlobs, openDirectiveScope } from './text-utils'
 import { composerTextEntryProps, touchTapFocusHandlers } from './touch-text-entry'
 import { ComposerTriggerPopover } from './trigger-popover'
@@ -1282,7 +1282,7 @@ export function ChatBar({
               queue). An in-flow dock child: the dock is bottom-anchored, so it
               grows upward over the thread and the dock's own measurement covers
               it. Collapses to nothing when every status is empty. */}
-          <StatusDrawerContent collapsed={statusDrawerCollapsed} id={statusDrawerId}>
+          <SessionStatusDrawer collapsed={statusDrawerCollapsed} id={statusDrawerId} sessionId={statusSessionId}>
             <ComposerStatusStack
               onSubmit={onSubmit}
               queue={renderComposerQueueSlot({
@@ -1302,7 +1302,7 @@ export function ChatBar({
               })}
               sessionId={statusSessionId}
             />
-          </StatusDrawerContent>
+          </SessionStatusDrawer>
           <ComposerPrimitive.Root
             className={cn(
               'group/composer relative w-full overflow-visible rounded-2xl',

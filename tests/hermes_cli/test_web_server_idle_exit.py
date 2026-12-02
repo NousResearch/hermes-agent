@@ -110,9 +110,9 @@ class _FakeRegistry:
 def _stub_idle_ledgers(monkeypatch):
     """#158160: silence every ledger busy_ledger() consults so only the process registry moves."""
     import tui_gateway.server as gateway
-    import tools.async_delegation as delegation
+    import agent.subagents.background as delegation
     from cron import scheduler
-    from tools import process_registry
+    from terminal_backends import process_registry
     from hermes_cli import backend_retirement
 
     monkeypatch.setattr(gateway, "_sessions", {})
@@ -125,7 +125,7 @@ def _stub_idle_ledgers(monkeypatch):
 def test_busy_ledger_reports_live_background_process(monkeypatch):
     """#158160: a notify_on_complete background process must hold the idle exit, exactly as the
     gateway shutdown drain already treats it (run_shutdown._processes_active)."""
-    from tools import process_registry
+    from terminal_backends import process_registry
     from hermes_cli.web_server_idle_exit import busy_ledger
 
     _stub_idle_ledgers(monkeypatch)
@@ -134,7 +134,7 @@ def test_busy_ledger_reports_live_background_process(monkeypatch):
 
 
 def test_busy_ledger_reports_pending_watcher(monkeypatch):
-    from tools import process_registry
+    from terminal_backends import process_registry
     from hermes_cli.web_server_idle_exit import busy_ledger
 
     _stub_idle_ledgers(monkeypatch)

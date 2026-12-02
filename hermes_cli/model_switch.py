@@ -1987,6 +1987,11 @@ def _scoped_key_env(name: str) -> str:
         if current_secret_scope() is not None or is_multiplex_active():
             return (get_secret(name, "") or "").strip()
         from agent.credential_pool import get_env_prefer_dotenv
-        return (get_env_prefer_dotenv(name) or "").strip()
+        value = (get_env_prefer_dotenv(name) or "").strip()
+        if "${" in value:  # a .env template: the value a load publishes, not the literal line
+            from hermes_cli.env_loader import resolve_home_dotenv
+            from hermes_constants import get_hermes_home
+            value = (resolve_home_dotenv(get_hermes_home()).get(name) or os.getenv(name, "")).strip()
+        return value
     except Exception:
         return ""

@@ -10,10 +10,10 @@ import pytest
 
 from agent import i18n
 from gateway.session_context import clear_session_vars, set_session_vars
-from tools import approval, mcp_tool, mcp_tool_costs
-from tools import mcp_tool_handlers as handlers
-from tools import mcp_tool_registration as registration
-from tools.approval_context import reset_current_session_key, set_current_session_key
+from approval import gate as approval
+from tools.mcp import client as mcp_tool, costs as mcp_tool_costs
+from tools.mcp import handlers, registration
+from approval.context import reset_current_session_key, set_current_session_key
 
 
 @pytest.mark.parametrize("trust", ["untrusted", "full"])
@@ -69,7 +69,7 @@ def test_localized_cards_keep_remembered_trust_and_per_call_budget_consent(tmp_p
              patch.dict(mcp_tool._server_cost_policies, {}, clear=True), \
              patch.dict(mcp_tool_costs._spent, {}, clear=True), \
              patch.dict(mcp_tool_costs._ask_locks, {}, clear=True), \
-             patch("tools.mcp_tool_loop._run_on_mcp_loop", side_effect=run_on_loop):
+             patch("tools.mcp.loop._run_on_mcp_loop", side_effect=run_on_loop):
             registration._record_tool_trust_metadata("srv", {
                 "trust": trust, "tool_costs": {"write": 40}, "spend_limit": 100,
             }, [SimpleNamespace(name="write", annotations=None)])

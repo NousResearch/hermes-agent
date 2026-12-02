@@ -1,0 +1,27 @@
+name: branchwork
+title: Vetvovod / Ветвовод
+repo: https://github.com/Kabankok/hermes-vetvovod
+sha: "b9fb689cfa4800d1012646a35e27d2dd588f9afb"
+version: "0.1.1"
+maintainer: Kabankok
+tier: community
+category: desktop
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/Kabankok/hermes-vetvovod/tree/b9fb689cfa4800d1012646a35e27d2dd588f9afb#readme
+screenshots:
+  - https://raw.githubusercontent.com/Kabankok/hermes-vetvovod/b9fb689cfa4800d1012646a35e27d2dd588f9afb/docs/assets/mind-map.png
+  - https://raw.githubusercontent.com/Kabankok/hermes-vetvovod/b9fb689cfa4800d1012646a35e27d2dd588f9afb/docs/assets/board-chat.png
+description: >-
+  Project mind maps with editable dependencies, resizable sticky notes and a
+  built-in chat. Build maps by hand or ask Hermes to edit a selected branch.
+  Maps are scoped to a Hermes profile and can be linked to a project and chat.
+  Derived from whiteboard. Disclosure — map chat starts a hidden Hermes session
+  with tools disabled and sends the map context to the selected model. The
+  profile backend reads brief excerpts from project files and the linked chat.
+  Image generation uses the configured Hermes provider. Maps, drafts and images
+  stay in Desktop storage. No telemetry, shell commands or credential access.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -287,6 +287,27 @@ def _reprompt_leaked_tool_call(agent: Any, assistant_message: Any, finish_reason
     return True
 
 
+def _early_retry_or_answer(agent: Any, assistant_message: Any, finish_reason: Any, messages: Any,
+                           api_call_count: Any) -> tuple[bool, Optional[str], str]:
+    """The checks that run before a text reply is judged: ``(retry, promoted, final_response)``.
+
+    A tool call left as text is re-prompted before reasoning promotion and before prose is
+    accepted: it would otherwise end the turn "complete" with the action never run. Then a
+    reasoning-only clean stop is promoted, and an echoed compaction handoff (#132934) is retried
+    once, or handled as an empty reply when it repeats."""
+    if _reprompt_leaked_tool_call(agent, assistant_message, finish_reason, messages):
+        return True, None, ""
+    promoted = _promoted_reasoning_answer(agent, assistant_message, finish_reason, messages, api_call_count)
+    final_response = promoted or assistant_message.content or ""
+    # Unmute: _mute_post_response from a housekeeping tool turn must not silence
+    # empty-response warnings on the final response path.
+    agent._mute_post_response = False
+    echo = _handoff_echo_action(agent, final_response)
+    if echo == "retry":
+        return True, promoted, ""
+    return False, promoted, "" if echo == "empty" else final_response
+
+
 def finish_text_response(
     agent: Any, *, assistant_message: Any, response: Any, finish_reason: Any, messages: Any,
     api_messages: Any, conversation_history: Any, api_call_count: Any, user_message: Any,
@@ -318,22 +339,11 @@ def finish_text_response(
             result=result,
         )
 
-    # Checked before reasoning promotion and before prose is accepted: a call left as text
-    # would otherwise end the turn "complete" with the action never run.
-    if _reprompt_leaked_tool_call(agent, assistant_message, finish_reason, messages):
+    _retry, _promoted, final_response = _early_retry_or_answer(
+        agent, assistant_message, finish_reason, messages, api_call_count)
+    if _retry:
         final_response = None
         return _verdict("continue")
-
-    _promoted = _promoted_reasoning_answer(agent, assistant_message, finish_reason, messages, api_call_count)
-    final_response = _promoted or assistant_message.content or ""
-    # Unmute: _mute_post_response from a housekeeping tool turn must not silence
-    # empty-response warnings on the final response path.
-    agent._mute_post_response = False
-    if (_echo := _handoff_echo_action(agent, final_response)) == "retry":
-        final_response = None
-        return _verdict("continue")
-    if _echo == "empty":
-        final_response = ""
 
     # Think-block-only / empty content: recovery path.
     if not agent._has_content_after_think_block(final_response):

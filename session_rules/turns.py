@@ -211,6 +211,14 @@ def drop_stale_api_content(msg: dict[str, Any]) -> None:
 
 
 STEER_DISPLAY_KIND = "steer"
+# Persisted user-row notice kinds that carry distinct visibility/card semantics and must never
+# fold into adjacent user rows during alternation repair (only the per-call API copy joins them).
+NOTICE_DISPLAY_KINDS = frozenset({
+    "hidden",
+    "internal_notification",
+    "process_complete",
+    "async_delegation_complete",
+})
 
 
 PARTIAL_FAILED_TURN_NOTICE = (
@@ -1566,6 +1574,10 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
             # A /steer row that ended the previous run is already persisted; merging the next
             # prompt into it would rewrite it in place and re-break replay parity.
             and prev.get("display_kind") != STEER_DISPLAY_KIND
+            # Notice rows carry distinct UI visibility and must never fold into each other or
+            # typed user turns; drop_thinking_only_and_merge_users joins them on the API copy.
+            and prev.get("display_kind") not in NOTICE_DISPLAY_KINDS
+            and msg.get("display_kind") not in NOTICE_DISPLAY_KINDS
             # Plain-text only, and never a passive (``observed``) row into an addressed turn: the merged
             # row keeps observed=True, so replay would fold the addressed text into the group context.
             and _plain_text(prev.get("content", "")) and _plain_text(msg.get("content", ""))

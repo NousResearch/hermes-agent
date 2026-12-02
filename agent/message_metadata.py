@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from time import time as wall_time
+import copy
 from typing import Any, List, Mapping, MutableMapping, Optional, TypeVar
 
 from agent.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
 from session_rules.turns import (
-    INFLIGHT_TASK_RESTATEMENT, _display_metadata_str, index_tool_call_uids, message_uid_or_none, mint_uid, resolve_tool_call_uid,
-    withheld_prompt_text,
+    INFLIGHT_TASK_RESTATEMENT, NOTICE_DISPLAY_KINDS, _display_metadata_str, index_tool_call_uids,
+    message_uid_or_none, mint_uid, resolve_tool_call_uid, withheld_prompt_text,
 )
 
 
@@ -242,12 +243,21 @@ def typed_ask_fields(msg: Mapping[str, Any]) -> Optional[dict]:
     return None if typed is None else {TYPED_ASK: typed}
 
 
-def replay_metadata_fields(msg: Mapping[str, Any]) -> dict:
+def replay_metadata_fields(msg: Mapping[str, Any], *, include_notice: bool = False) -> dict:
     """``scaffolding_replay_fields`` plus the typed-ask stamp (``previous_message`` must not read a
-    multimodal turn's flattened injected context back)."""
+    multimodal turn's flattened injected context back). With ``include_notice=True``, notice user rows
+    also keep ``display_kind`` and their ``display_metadata`` under the replay stamp."""
     fields = scaffolding_replay_fields(msg)
     if (typed := typed_ask_text(msg)) is not None:
         fields["display_metadata"] = {**fields.get("display_metadata", {}), TYPED_ASK: typed}
+    if include_notice and (display_kind := msg.get("display_kind")) in NOTICE_DISPLAY_KINDS:
+        fields["display_kind"] = display_kind
+        if isinstance(raw_metadata := msg.get("display_metadata"), dict) and raw_metadata:
+            replay_metadata = fields.get("display_metadata")
+            fields["display_metadata"] = {
+                **copy.deepcopy(raw_metadata),
+                **(replay_metadata if isinstance(replay_metadata, dict) else {}),
+            }
     return fields
 
 

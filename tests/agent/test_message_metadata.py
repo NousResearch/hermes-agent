@@ -40,6 +40,20 @@ def test_replay_keeps_a_user_rows_typed_ask_beside_the_scaffolding_flag():
     assert replay_metadata_fields({"role": "assistant", "content": "x"}) == {}
 
 
+def test_replay_metadata_fields_include_notice_preserves_notice_kind_and_metadata():
+    msg = {
+        "role": "user",
+        "content": "cron",
+        "display_kind": "internal_notification",
+        "display_metadata": {"job": "j1", TYPED_ASK: "old"},
+    }
+    assert replay_metadata_fields(msg) == {"display_metadata": {TYPED_ASK: "old"}}
+    with_notice = replay_metadata_fields(msg, include_notice=True)
+    assert with_notice == {"display_kind": "internal_notification", "display_metadata": {"job": "j1", TYPED_ASK: "old"}}
+    assert with_notice["display_metadata"] is not msg["display_metadata"]
+    assert replay_metadata_fields({"role": "user", "content": "x", "display_kind": "model_switch"}, include_notice=True) == {}
+
+
 _NOTES = "PLUGIN NOTE"
 
 

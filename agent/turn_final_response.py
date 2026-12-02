@@ -261,9 +261,8 @@ def _reprompt_leaked_tool_call(agent: Any, assistant_message: Any, finish_reason
     if retries >= _LEAKED_TOOLCALL_MAX_RETRIES:
         logger.warning(
             "Model left a %s as text in the %s again after %d re-prompts — NOT executed; ending "
-            "the turn on the normal path (format=%s complete=%s model=%s provider=%s): %r",
+            "the turn on the normal path (format=%s complete=%s model=%s provider=%s)",
             leak.label, where, retries, leak.fmt, leak.complete, agent.model, agent.provider,
-            leak.snippet,
         )
         if not getattr(agent, "_leaked_toolcall_warned", False):  # once per turn, not per later reply
             agent._leaked_toolcall_warned = True
@@ -274,9 +273,9 @@ def _reprompt_leaked_tool_call(agent: Any, assistant_message: Any, finish_reason
     agent._leaked_toolcall_retries = retries + 1
     logger.warning(
         "Model wrote a %s as text in the %s with no structured tool_calls (format=%s "
-        "complete=%s finish_reason=%s) — re-prompting (%d/%d, model=%s provider=%s): %r",
+        "complete=%s finish_reason=%s) — re-prompting (%d/%d, model=%s provider=%s)",
         leak.label, where, leak.fmt, leak.complete, finish_reason, agent._leaked_toolcall_retries,
-        _LEAKED_TOOLCALL_MAX_RETRIES, agent.model, agent.provider, leak.snippet,
+        _LEAKED_TOOLCALL_MAX_RETRIES, agent.model, agent.provider,
     )
     agent._emit_diagnostic_status(
         f"↻ Model wrote a {leak.label} as text — re-prompting "

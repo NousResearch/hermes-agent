@@ -333,6 +333,23 @@ def test_budget_exhaustion_falls_through_with_a_warning(loop_agent, caplog):
     assert any("not executed" in s for s in statuses)
 
 
+def test_recovery_warnings_never_log_the_model_text(loop_agent, caplog):
+    from tests.agent.test_run_agent import _mock_response
+
+    marker = "zz-model-text-marker"
+    text = ('The tests are probably under /app.\n'
+            '<tool_call>{"name": "search_files", "arguments": {"path": "/' + marker + '"}}</tool_call>')
+    leaked = [_mock_response(content="", finish_reason="stop", reasoning_content=text) for _ in range(3)]
+    with caplog.at_level(logging.WARNING):
+        _run(loop_agent, leaked)
+
+    # Both branches warned (two re-prompts, then the spent budget), with metadata only.
+    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert sum("re-prompting" in w for w in warnings) == 2
+    assert sum("NOT executed" in w for w in warnings) == 1
+    assert not [w for w in warnings if marker in w]
+
+
 def test_stop_gate_follow_up_keeps_the_spent_budget(loop_agent):
     from tests.agent.test_run_agent import _mock_response
 

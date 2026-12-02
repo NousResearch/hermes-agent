@@ -412,7 +412,9 @@ class TestRepoRootSkillLayout:
             resp.status_code = 404
             if url.rstrip("/").endswith(self.REPO):
                 resp.status_code, resp.json = 200, (lambda: {"default_branch": "main"})
-            elif "/git/trees/main" in url:
+            elif "/commits/main" in url:
+                resp.status_code, resp.json = 200, (lambda: {"sha": "b" * 40})
+            elif "/git/trees/" in url:
                 resp.status_code = 200
                 resp.json = lambda: {"sha": "b" * 40, "truncated": False, "tree": tree}
             elif url.endswith("/contents/SKILL.md"):
@@ -694,7 +696,8 @@ class TestCheckForSkillUpdates:
         entries = [{"path": f"demo-skill/{p}", "type": "blob", "sha": f"sha-{p}", "size": 3}
                    for p in ("SKILL.md", "scripts/run.sh", "references/notes.md")]
         api = {"/repos/owner/repo": {"default_branch": "main"},
-               "/repos/owner/repo/git/trees/main": {"sha": tree_sha, "tree": entries}}
+               "/repos/owner/repo/commits/main": {"sha": tree_sha},
+               f"/repos/owner/repo/git/trees/{tree_sha}": {"sha": tree_sha, "tree": entries}}
         src._github_json = lambda url, **kw: api[url.split("api.github.com", 1)[1]]
         def _file(repo, path, **kw):
             calls["files"] = calls.get("files", 0) + 1

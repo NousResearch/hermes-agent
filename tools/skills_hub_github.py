@@ -460,8 +460,8 @@ class GitHubSource(SkillSource):
             return None
         if commit_sha:
             self._tree_revisions[repo] = commit_sha
-        elif isinstance(tree_data.get("sha"), str) and tree_data["sha"]:
-            self._tree_revisions[repo] = tree_data["sha"]
+        else:
+            self._tree_revisions.pop(repo, None)
         self._tree_cache[repo] = tree = (default_branch, tree_data.get("tree", []))
         return tree
 

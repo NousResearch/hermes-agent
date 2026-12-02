@@ -109,6 +109,39 @@ def test_first_desktop_page_and_old_prompt_anchor_span_multiple_resets(timeline_
     assert jump.json()["pagination"]["has_newer"] is True
 
 
+def test_desktop_history_keeps_a_restated_prompt_jumpable_across_reset(timeline_store):
+    from session_rules.turns import INFLIGHT_TASK_RESTATEMENT, _INFLIGHT_TASK_REPLAY_HEADER
+    from tests.persistence_sqlite.authority.test_binding_local import SID, _child_entry, make_binding
+
+    db, client, _ = timeline_store
+    epoch = db.runtime.begin_epoch(instance_id="desktop-history")
+    db.bindings.reserve(epoch=epoch, binding=make_binding(source="local"), owner=None)
+    prompt = "Continue checking the transcript"
+    seed_messages(db, SID, {"role": "user", "content": prompt, "message_uid": "prompt-once"})
+    compressed = SessionId("restated-compression")
+    db.lineage.publish_compression_child(SID, CompressionChild(session_id=compressed, source="local"), [
+        NewMessage.from_live({
+            "role": "user", "content": f"{_INFLIGHT_TASK_REPLAY_HEADER}\n{prompt}",
+            "message_uid": "prompt-once", "display_metadata": {INFLIGHT_TASK_RESTATEMENT: True},
+        }),
+    ], require_compression_lease=False)
+    restated, = transcript_rows(db, compressed)
+    successor = SessionId("after-restatement-reset")
+    db.bindings.reset_target(epoch=epoch, parent_session_id=compressed, entry=_child_entry(successor))
+    next_id, = seed_messages(db, successor, {"role": "user", "content": "After the reset"})
+
+    path = f"/api/sessions/{SID}"
+    timeline = client.get(f"{path}/timeline").json()["entries"]
+    assert [(row["row_id"], row["preview"]) for row in timeline] == [
+        (restated["id"], prompt), (next_id, "After the reset"),
+    ]
+    jump = client.get(f"{path}/messages/around", params={"row_id": restated["id"]})
+    assert jump.status_code == 200
+    assert [row.get("display_content", row["content"]) for row in jump.json()["messages"]] == [
+        prompt, "After the reset",
+    ]
+
+
 @pytest.mark.parametrize("field,drift", [("chat_id", "other-chat"), ("source", "telegram")])
 def test_desktop_history_refuses_a_drifted_child(timeline_store, field, drift):
     from tests.persistence_sqlite.authority.test_binding_local import SID, _child_entry, make_binding

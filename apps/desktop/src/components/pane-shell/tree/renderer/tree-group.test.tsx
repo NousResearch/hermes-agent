@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
+import { $shellChoice } from '@/store/shell-variant'
 import { $tabStripDefault, setTabStripDefault } from '@/store/tabstrip-prefs'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
@@ -59,6 +60,7 @@ afterEach(() => {
   disposePane = null
   globalThis.document.querySelectorAll('[data-titlebar-cluster]').forEach(element => element.remove())
   delete globalThis.document.documentElement.dataset.hermesDesktopHost
+  $shellChoice.set(null)
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -74,6 +76,7 @@ describe('TreeGroup', () => {
     const paneIds = ['terminal', 'terminal-2', 'terminal-3', 'terminal-4', 'terminal-5']
 
     function mountCrowdedStrip(titlebarWidth: number, placement = 'main') {
+      $shellChoice.set(false)
       const disposers = paneIds.map(id =>
         registry.register({
           area: 'panes',
@@ -257,6 +260,29 @@ describe('TreeGroup', () => {
     expect(strip.style).toHaveProperty('WebkitAppRegion', '')
   })
 
+  // A pane's live tab label is a React element (the terminal's
+  // locale-following title), so the zone menu's accessible name must come
+  // from the string form, never the element ("Zone options for [object
+  // Object]").
+  it.each([
+    ['its string label', { tabTitleText: () => 'Terminal' }, 'Terminal'],
+    ['its registered title without one', {}, 'Shell']
+  ])('names the body zone menu from %s when the tab label is an element', (_case, chrome, expected) => {
+    disposePane = registry.register({
+      area: 'panes',
+      data: { placement: 'main', tabTitle: () => <span>Live label</span>, ...chrome },
+      id: 'terminal',
+      title: 'Shell',
+      render: () => <div>Terminal</div>
+    })
+    vi.stubGlobal('CSS', { escape: (value: string) => value })
+    stubResizeObserver()
+    render(<TreeGroup leftEdge node={terminalGroup(false)} rightEdge topEdge />)
+
+    const body = container!.querySelector<HTMLElement>('[data-zone-body="terminal-zone"]')!
+    expect(body.getAttribute('aria-label')).toBe(`Zone options for ${expected}`)
+  })
+
   // The invariant behind the shared eligibility predicate
   // (hostsSessionDropTarget): a session or new-session drag must paint the
   // SAME zones either drag resolver would accept, and stay dark everywhere
@@ -335,6 +361,27 @@ describe('TreeGroup', () => {
   // no Close anywhere on screen. The BODY must serve the same right-click zone
   // menu the strip carries, so Close/Minimize stay reachable from the pane's
   // own content.
+  // The redesigned shell rounds only a panel row's OUTER corners, so a zone
+  // must name exactly the window edges it touches, plus the pane it shows.
+  it('marks only the window edges the zone touches', () => {
+    disposePane = registry.register({
+      area: 'panes',
+      data: { height: '12rem' },
+      id: 'terminal',
+      render: () => <div>Terminal</div>,
+      title: 'Terminal'
+    })
+
+    render(<TreeGroup leftEdge node={terminalGroup(false)} parentAxis="row" topEdge />)
+
+    const zone = globalThis.document.querySelector<HTMLElement>('[data-tree-group="terminal-zone"]')!
+
+    expect(zone.dataset.windowTop).toBe('true')
+    expect(zone.dataset.windowStart).toBe('true')
+    expect(zone.dataset.windowEnd).toBeUndefined()
+    expect(zone.dataset.zonePane).toBe('terminal')
+  })
+
   it('opens the zone menu from ordinary pane body content', () => {
     disposePane = registry.register({
       area: 'panes',

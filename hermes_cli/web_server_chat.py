@@ -221,8 +221,9 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
     user session access token (verified against the dashboard auth session
     providers — the same ``verify_session`` seam the native bearer REST leg
     uses — e.g. a token-mode Remote desktop connection; on the gateway's Webapp
-    only a token that listener gave a native app's sign-in, as for the bearer
-    header, ``webapp_sign_in.token_works_alone``). The legacy in-process
+    only a token that listener gave a native app's sign-in or the deployment
+    session token, as for the bearer header,
+    ``webapp_sign_in.access_token_works_alone``). The legacy in-process
     ``_SESSION_TOKEN`` is rejected in gated mode: a leaked ``_SESSION_TOKEN``
     must not grant access.
 
@@ -231,9 +232,11 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
     A socket that sends that header is judged by it alone: on a core socket
     (``/api/ws``, ``/api/pty``, the audio streams) the grant is refused
     (``native_invalid``) even when a valid ``token`` query credential rides along.
-    That is intended; only the plugin WebSocket gate accepts the grant.
+    That is intended; only the plugin WebSocket gate accepts the grant. The audio
+    streams instead take the ``interactive`` grant of the Desktop's ``/api/ws`` dial,
+    in its gateway subprotocol (``redeem_audio_ws``), stamped on ``_hermes_native_grant``.
     """
-    from hermes_cli.dashboard_auth.native_http import HEADER, authenticate_native_ws
+    from hermes_cli.dashboard_auth.native_http import HEADER, authenticate_native_ws, redeem_audio_ws
     from hermes_cli.web_server import _SESSION_TOKEN, app
     from hermes_cli.browser_credential import generation_of
     from hermes_cli.web_session_sockets import OWN_TICKET_SOCKETS, track
@@ -250,6 +253,12 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
         if grant is None:
             return "native_invalid", "native"
         ws._hermes_auth_identity = {"user_id": grant["subject"], "provider": "local"}
+        return None, "native"
+    grant = redeem_audio_ws(ws)
+    if grant is not None:
+        ws._hermes_auth_identity = {"user_id": grant["subject"], "provider": "local"}
+        ws._hermes_native_grant = grant
+        ws._hermes_ws_subprotocol = _GATEWAY_WS_PROTOCOL
         return None, "native"
     if auth_required:
         # Lazy import — keeps this function importable in test harnesses
@@ -310,7 +319,7 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
                 # On the gateway's Webapp a browser login's tokens work only as its cookies, which
                 # sign-out ends; only a token this listener gave a native app's sign-in works alone.
                 session = (_verify_access_token(view, access_token=token, audit=False)
-                           if webapp_sign_in.token_works_alone(view, token) else None)
+                           if webapp_sign_in.access_token_works_alone(view, token) else None)
             except ProviderError as exc:
                 # All providers unreachable (IDP outage) — reject without
                 # crashing the upgrade; the REST bearer leg answers 503, and
@@ -512,7 +521,7 @@ def _resolve_chat_argv(
     argv, cwd = _make_tui_argv(PROJECT_ROOT / "ui-tui", tui_dev=False)
     # Secrets kept — the spawned agent needs provider creds.  An explicit profile
     # scope overrides HERMES_HOME before config is bridged into the env.
-    from tools.environments.local import build_subprocess_env
+    from terminal_backends.local import build_subprocess_env
     env = build_subprocess_env(scrub_secrets=False, inherit_profile_home=True)
     if profile_dir is not None:
         env["HERMES_HOME"] = str(profile_dir)
@@ -547,12 +556,12 @@ def _resolve_chat_argv(
     env["HERMES_TUI_DASHBOARD"] = "1"
 
     if resume:
-        _resume_db = _open_session_db_for_profile(
-            requested if profile_dir is not None else None, read_only=True)
+        resume_profile = requested if profile_dir is not None else None
+        store = _open_session_db_for_profile(resume_profile, read_only=True)
         try:
-            latest_resume, _latest_path = _session_latest_descendant(resume, _resume_db)
+            latest_resume, _latest_path = _session_latest_descendant(resume, store)
         finally:
-            _resume_db.close()
+            store.close()
         if latest_resume:
             resume = latest_resume
         env["HERMES_TUI_RESUME"] = resume

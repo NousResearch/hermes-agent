@@ -9,19 +9,9 @@ import pytest
 from hermes_cli.nous_account import NousPortalAccountInfo, NousToolAccessInfo
 from hermes_cli.nous_subscription import NousSubscriptionFeatures
 from hermes_cli.tools_config import (
-    _DEFAULT_OFF_TOOLSETS,
-    _RECENTLY_SHIPPED_TOOLSETS,
-    _apply_toolset_change,
-    _checklist_toolset_keys,
-    _get_platform_tools,
-    _run_post_setup,
-    _save_platform_tools,
-    _toolset_has_keys,
-    CONFIGURABLE_TOOLSETS,
-    TOOL_CATEGORIES,
-    _visible_providers,
-    tools_command,
-)
+    _apply_toolset_change, _checklist_toolset_keys, _run_post_setup, _save_platform_tools, _toolset_has_keys,
+    TOOL_CATEGORIES, _visible_providers, tools_command)
+from tools.toolsets import _DEFAULT_OFF_TOOLSETS, _RECENTLY_SHIPPED_TOOLSETS, _get_platform_tools, CONFIGURABLE_TOOLSETS
 
 
 
@@ -32,13 +22,13 @@ def test_all_invalid_platform_toolsets_logs_runtime_warning(caplog):
     time so an already-corrupted config is caught at runtime, not just during
     migration. (The legacy 'hermes' alias resolves via _LEGACY_TOOLSET_ALIASES
     since #41579, so it is no longer an invalid name.)"""
-    import hermes_cli.tools_config as _tc
+    import tools.toolsets as _tc
     # The runtime warning fires once per platform per process; clear the guard
     # so this test is deterministic regardless of prior resolutions.
     _tc._warned_invalid_platform_toolsets.discard("cli")
     config = {"platform_toolsets": {"cli": ["not-a-real-toolset"]}}
 
-    with caplog.at_level(logging.WARNING, logger="hermes_cli.tools_config"):
+    with caplog.at_level(logging.WARNING, logger="tools.toolsets"):
         _get_platform_tools(config, "cli")
 
     warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
@@ -49,8 +39,22 @@ def test_valid_platform_toolsets_no_runtime_warning(caplog):
     """A correctly-configured platform must not emit the #38798 warning."""
     config = {"platform_toolsets": {"cli": ["hermes-cli"]}}
 
-    with caplog.at_level(logging.WARNING, logger="hermes_cli.tools_config"):
+    with caplog.at_level(logging.WARNING, logger="tools.toolsets"):
         _get_platform_tools(config, "cli")
+
+    assert not any("#38798" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("platform", ["teams", "google_chat", "homeassistant"])
+def test_unloaded_plugin_platform_toolset_no_runtime_warning(caplog, platform):
+    """Bundled and catalog plugin-platform entries are valid before plugin loading."""
+    import tools.toolsets as _tc
+
+    _tc._warned_invalid_platform_toolsets.discard(platform)
+    config = {"platform_toolsets": {platform: [f"hermes-{platform}"]}}
+
+    with caplog.at_level(logging.WARNING, logger="tools.toolsets"):
+        _get_platform_tools(config, platform)
 
     assert not any("#38798" in r.getMessage() for r in caplog.records)
 
@@ -61,7 +65,7 @@ def test_partially_valid_platform_toolsets_no_runtime_warning(caplog):
     flags the individual bad name)."""
     config = {"platform_toolsets": {"cli": ["hermes-cli", "bogus"]}}
 
-    with caplog.at_level(logging.WARNING, logger="hermes_cli.tools_config"):
+    with caplog.at_level(logging.WARNING, logger="tools.toolsets"):
         _get_platform_tools(config, "cli")
 
     assert not any("#38798" in r.getMessage() for r in caplog.records)
@@ -77,6 +81,34 @@ def test_null_platform_toolsets_fall_back_to_platform_default():
     )
 
     assert enabled == default_enabled
+
+
+def test_explicit_empty_platform_toolsets_merge_no_mcp_servers():
+    """An explicitly saved empty list means zero toolsets and no MCP merge."""
+    config = {
+        "mcp_servers": {"claudius": {"url": "http://x"}, "evil": {"url": "http://y"}},
+        "platform_toolsets": {"cli": []},
+    }
+
+    assert _get_platform_tools(config, "cli") == set()
+
+    config["platform_toolsets"]["cli"] = ["no_mcp"]
+    assert _get_platform_tools(config, "cli") == set()
+
+
+def test_explicit_empty_gateway_platform_toolsets_keep_mcp_controls():
+    """Only the explicit empty list is zero: an absent key still gets every enabled server, a named
+    server still narrows to itself, and a non-empty list still inherits the enabled servers."""
+    servers = {"alpha": {"url": "http://x"}, "beta": {"url": "http://y"}}
+
+    assert _get_platform_tools({"mcp_servers": servers, "platform_toolsets": {"email": []}}, "email") == set()
+    assert {"alpha", "beta"} <= _get_platform_tools({"mcp_servers": servers}, "email")
+    assert _get_platform_tools(
+        {"mcp_servers": servers, "platform_toolsets": {"email": ["terminal", "alpha"]}}, "email",
+    ) == {"terminal", "alpha"}
+    assert _get_platform_tools(
+        {"mcp_servers": servers, "platform_toolsets": {"email": ["terminal"]}}, "email",
+    ) == {"terminal", "alpha", "beta"}
 
 
 def test_scalar_platform_toolsets_fall_back_to_platform_default():
@@ -108,12 +140,12 @@ def test_enable_on_string_platform_toolsets_keeps_listed_entries():
 def test_malformed_list_string_platform_toolsets_warns_then_falls_back(caplog):
     """A string that does not parse as a list falls back to the platform default
     loudly: one warning naming the expected shape, never a silent substitution (#115866)."""
-    import hermes_cli.tools_config as tc
+    import tools.toolsets as tc
 
     config = {"platform_toolsets": {"cli": '["web", terminal'}}
     tc._warned_invalid_platform_toolsets.discard("cli")
 
-    with caplog.at_level("WARNING", logger="hermes_cli.tools_config"):
+    with caplog.at_level("WARNING", logger="tools.toolsets"):
         enabled = _get_platform_tools(config, "cli", include_default_mcp_servers=False)
     default_enabled = _get_platform_tools({}, "cli", include_default_mcp_servers=False)
 
@@ -316,8 +348,8 @@ class TestPlatformToolsetConsistency:
 
     def test_all_platforms_have_toolset_definitions(self):
         """Each platform's default_toolset must exist in TOOLSETS."""
-        from hermes_cli.tools_config import PLATFORMS
-        from toolsets import TOOLSETS
+        from tools.toolsets import PLATFORMS
+        from tools.toolsets import TOOLSETS
 
         for platform, meta in PLATFORMS.items():
             ts_name = meta["default_toolset"]
@@ -328,8 +360,8 @@ class TestPlatformToolsetConsistency:
 
     def test_gateway_toolset_includes_all_messaging_platforms(self):
         """hermes-gateway includes list should cover all messaging platforms."""
-        from hermes_cli.tools_config import PLATFORMS
-        from toolsets import TOOLSETS
+        from tools.toolsets import PLATFORMS
+        from tools.toolsets import TOOLSETS
 
         gateway_includes = set(TOOLSETS["hermes-gateway"]["includes"])
         # Exclude non-messaging platforms from the check
@@ -345,7 +377,7 @@ class TestPlatformToolsetConsistency:
 
     def test_skills_config_covers_tools_config_platforms(self):
         """skills_config.PLATFORMS should have entries for all gateway platforms."""
-        from hermes_cli.tools_config import PLATFORMS as TOOLS_PLATFORMS
+        from tools.toolsets import PLATFORMS as TOOLS_PLATFORMS
         from hermes_cli.skills_config import PLATFORMS as SKILLS_PLATFORMS
 
         non_messaging = {"api_server"}
@@ -448,7 +480,7 @@ class TestBrowserExecEngineCheckedForEveryBrowserRow:
             "shutil.which", return_value=None
         ), patch("subprocess.run"), patch("pm.ensure"), patch(
             "hermes_cli.browser_runtime.chromium_executable", return_value="/pm/chrome"
-        ), patch("tools.browser_lightpanda.find_lightpanda_binary", return_value=None):
+        ), patch("browser.lightpanda.find_lightpanda_binary", return_value=None):
             _run_post_setup(key)
         ensure.assert_called_once()
 
@@ -875,8 +907,8 @@ def test_disabled_composite_debugging_prunes_constituent_platform_toolsets():
 def test_disabled_composite_display_matches_runtime_tool_selection():
     """Display/runtime parity: a toolset is listed as enabled iff the agent keeps
     at least one of its tools after the runtime's tool-level subtraction."""
-    from model_tools import _select_tool_names
-    from toolsets import resolve_toolset
+    from tools.toolsets import _select_tool_names
+    from tools.toolsets import resolve_toolset
 
     config = {
         "platform_toolsets": {"cli": ["hermes-cli"]},
@@ -893,7 +925,7 @@ def test_disabled_composite_display_matches_runtime_tool_selection():
 def test_platforms_whose_composite_excludes_it_are_left_narrow():
     """Parity is the justification, so don't widen a deliberately small
     composite (hermes-acp, hermes-webhook) that never carried the toolset."""
-    from toolsets import TOOLSETS, resolve_toolset
+    from tools.toolsets import TOOLSETS, resolve_toolset
 
     narrow = [
         platform
@@ -936,7 +968,7 @@ def test_explicit_plugin_toolset_admitted_in_platform_toolsets(monkeypatch):
     # plugin being installed on disk. _get_plugin_toolset_keys() calls
     # discover_plugins(); we patch its source so the test is hermetic.
     import hermes_cli.plugins as _plugins_mod
-    import hermes_cli.tools_config as _tc_mod
+    import tools.toolsets as _tc_mod
 
     class _StubMgr:
         _plugin_tool_names = {"dplat_call"}
@@ -956,7 +988,7 @@ def test_explicit_plugin_toolset_admitted_in_platform_toolsets(monkeypatch):
     # Resolve dplat_call inside the dplat_client toolset — _get_platform_tools
     # ends up calling resolve_toolset() which can fall back to the registry
     # for plugin-provided names. Patch resolve_toolset for "dplat_client".
-    import toolsets as _toolsets_mod
+    import tools.toolsets as _toolsets_mod
 
     original_resolve = _toolsets_mod.resolve_toolset
 
@@ -1017,7 +1049,7 @@ class TestLightpandaPostSetup:
     def test_reports_binary_when_found(self, _stub_browser_use_install):
         from hermes_cli.tools_config import _run_post_setup
 
-        with patch("tools.browser_lightpanda.find_lightpanda_binary", return_value="/opt/lightpanda"), \
+        with patch("browser.lightpanda.find_lightpanda_binary", return_value="/opt/lightpanda"), \
              patch("hermes_cli.tools_config_post_setup._print_success") as ok, \
              patch("hermes_cli.tools_config_post_setup._print_warning") as warn:
             _run_post_setup("lightpanda")
@@ -1027,9 +1059,9 @@ class TestLightpandaPostSetup:
 
     def test_prints_install_hint_when_missing(self):
         from hermes_cli.tools_config import _run_post_setup
-        from tools.browser_lightpanda import LIGHTPANDA_INSTALL_URL
+        from browser.lightpanda import LIGHTPANDA_INSTALL_URL
 
-        with patch("tools.browser_lightpanda.find_lightpanda_binary", return_value=None), \
+        with patch("browser.lightpanda.find_lightpanda_binary", return_value=None), \
              patch("hermes_cli.tools_config_post_setup._print_warning") as warn, \
              patch("hermes_cli.tools_config_post_setup._print_info") as info:
             _run_post_setup("lightpanda")
@@ -1044,9 +1076,9 @@ class TestLightpandaPostSetup:
         )
 
         assert "lightpanda" in valid_post_setup_keys()
-        with patch("tools.browser_lightpanda.find_lightpanda_binary", return_value="/opt/lightpanda"):
+        with patch("browser.lightpanda.find_lightpanda_binary", return_value="/opt/lightpanda"):
             assert _POST_SETUP_READY["lightpanda"]() is True
-        with patch("tools.browser_lightpanda.find_lightpanda_binary", return_value=None):
+        with patch("browser.lightpanda.find_lightpanda_binary", return_value=None):
             assert _POST_SETUP_READY["lightpanda"]() is False
         # Not in the forced-setup gate: a missing binary must not nag every
         # user who toggles the browser toolset.

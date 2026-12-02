@@ -18,8 +18,9 @@ import time
 import uuid
 from contextlib import suppress
 
+from agent.notice_clear import deliver_notice_clear
 from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
-from hermes_cli.gateway_connection import DISCONNECTED, CallStopped, lost_before
+from hermes_cli.gateway_connection import DISCONNECTED, NOT_SENT, CallStopped, lost_before, usage_warm_until
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +91,7 @@ class GatewayAgent:
     platform = "cli"
     _supports_active_turn_redirect = True
 
-    def __init__(self, *, session_db=None, session_id=None, model=None, provider=None, base_url=None,
+    def __init__(self, *, session_db=None, persistence=None, session_id=None, model=None, provider=None, base_url=None,
                  api_mode=None, max_iterations=90, quiet_mode=True, tool_progress_mode="all",
                  reasoning_config=None, service_tier=None, clarify_callback=None, connection_callback=None,
                  connection_update_callback=None,
@@ -105,6 +106,7 @@ class GatewayAgent:
             raise GatewayClientError("Gateway session unavailable; no local fallback")
         self.connection = conn
         self._session_db = session_db
+        self.persistence = persistence
         self.session_id = session_id
         self.model = model or ""
         self.provider = provider or ""
@@ -136,10 +138,13 @@ class GatewayAgent:
         # Closes the CLI's open modal for one server-request method when the gateway withdraws it
         # (``request.cancel``: another viewer answered, the turn ended); called off the agent thread.
         self.modal_withdraw_callback = modal_withdraw_callback
-        self._open_request = None  # (request id, method) of the server request a modal is answering
+        self._open_request = None  # (request id, method, asking thread) of the server request a modal is answering
         # Set by the CLI after construction: a ``session.control.update`` mid-turn (a tool moved the goal
         # or loop) marks its mirrored managers stale; the dock re-reads them off this thread.
         self.control_update_callback = None
+        # Set by the CLI: paints a turn another surface sent into this session (``gateway_tools_notify``)
+        # from frames this agent reads between or ahead of its own turns.
+        self.viewer_turn_callback = None
         self.suppress_status_output = False
         self._print_fn = None
         # Inert private attributes main's CLI writes (CALLMAP §3.2).
@@ -178,6 +183,8 @@ class GatewayAgent:
         self._epoch = None  # the connection epoch this turn was submitted on
         self._interrupt_sent_at = None
         self._rate_limit_state = None
+        # When the gateway agent's prompt cache goes cold (epoch seconds; ``session.usage``), None = unknown.
+        self.prompt_cache_warm_until = None
         self._config_context_length = None
         # Session-scope settings the gateway applies (its turn renders tools in this mode, its agent asks
         # for this effort): written once main's rebuilt agent is ready, then on every change.
@@ -210,6 +217,8 @@ class GatewayAgent:
         self.reasoning_callback = reasoning_callback
         self.service_tier = service_tier
         state = self._state()
+        # Before its first usage frame, the end this viewer already heard (a resume's saved clock).
+        self.prompt_cache_warm_until = state.cache_warm_until
         state.usage_listeners.append(self.apply_session_usage)
         state.request_listeners.append(self._on_request_withdrawn)
         if state.usage:
@@ -222,7 +231,7 @@ class GatewayAgent:
 
     @tool_progress_mode.setter
     def tool_progress_mode(self, mode):
-        """``/verbose`` / ``/focus``: ``config.set verbose`` with the explicit mode (never ``cycle``, which
+        """``/verbose`` / ``/verbose focus``: ``config.set verbose`` with the explicit mode (never ``cycle``, which
         could drift from the CLI's own cycle)."""
         if mode == self._tool_progress_mode or mode not in {"off", "new", "all", "verbose"}:
             self._tool_progress_mode = mode
@@ -406,6 +415,10 @@ class GatewayAgent:
         self._apply_info(state.info)
         if state.usage:
             self.apply_session_usage(state.usage)
+        self._sync_show_reasoning()
+        notice = self._lost_turn_notice()
+        if notice:
+            self._emit_print(notice)
 
     # -- reasoning display -------------------------------------------------------------------
     @property
@@ -418,16 +431,23 @@ class GatewayAgent:
         sink's presence is what makes the agent ask the provider for reasoning. The gateway agent
         gets the same switch: the session's ``show_reasoning`` display flag, sent on each change."""
         self._reasoning_callback = callback
-        wanted = (self.session_id, callback is not None)
-        if wanted == self._show_reasoning_sent:  # per session: a rotated id gets its own flag
+        self._sync_show_reasoning()
+
+    def _sync_show_reasoning(self):
+        """Sent unless this viewer already set the value: a session it attaches (/new, /resume, /branch)
+        may hold another viewer's "1". A "0" outlives a redial (a restarted gateway starts with the
+        flag unset, read as off); a "1" is set again on each gateway life."""
+        show = self._reasoning_callback is not None
+        sent = self._show_reasoning_sent
+        if sent and sent[:2] == (self.session_id, show) and (not show or sent[2] == self.connection.epoch):
             return
         try:
             self.connection.call("config.set", session_id=self.session_id, key="show_reasoning",
-                                 value="1" if wanted[1] else "0", timeout=10)
+                                 value="1" if show else "0", timeout=10)
         except GatewayClientError as exc:
             logger.debug("config.set show_reasoning failed: %s", exc)
             return
-        self._show_reasoning_sent = wanted
+        self._show_reasoning_sent = (self.session_id, show, self.connection.epoch)
 
     @property
     def service_tier(self):
@@ -514,6 +534,9 @@ class GatewayAgent:
             self._api_output_history = [float(tps) * float(latency)]
         if "rate_limit" in usage:
             self._rate_limit_state = _rate_limit_state(usage.get("rate_limit"))
+        speaks, warm_until = usage_warm_until(usage)
+        if speaks:  # a complete dict or the cold frame: an absent end = unknown now
+            self.prompt_cache_warm_until = warm_until
         if usage.get("model"):
             self.model = usage["model"]
         if usage.get("provider"):
@@ -541,6 +564,7 @@ class GatewayAgent:
         self._context_tokens = self._turn_calls_base = 0
         self._turn_base_usage_anchor = self._turn_api_calls = None
         self._api_latency_history, self._api_output_history = [], []
+        self.prompt_cache_warm_until = None
 
     def reset_session_state(self, *a, **k):
         """/new, /resume and /branch, after the ``session_id`` switch: drop the previous session's
@@ -760,12 +784,13 @@ class GatewayAgent:
             try:
                 # Inside the try: staging an image is a gateway call, and its failure is a failed turn.
                 # Building the params consumes a ``/model --once`` pick (``_take_turn_route``).
-                state = self._state()
-                if state.gaps != state.attached_gaps:  # a replay gap between turns retired the subscription
-                    self.connection.reattach(turn.session_id, abandon=self._stop(turn))
+                notice = self._prepare_submit(turn)
+                if notice:
+                    return self._unadmitted(history, user_message, notice)
                 params = self._submit_params(user_message, persist_user_message, turn_author)
                 if self._stop(turn)():
                     raise CallStopped("prompt.submit")
+                self._state().mark_own(params["submission_id"])
                 receipt = self.connection.call("prompt.submit", **{**params, "session_id": turn.session_id})
             except CallStopped:  # main moved on (a later turn, /new, Ctrl-C's bound) before the submit
                 self._give_back_turn_route()  # nothing was sent: the pick is still owed
@@ -780,6 +805,8 @@ class GatewayAgent:
                 return self._failed(history, user_message, str(exc),
                                     failure_reason="session_busy" if busy else None, retryable=busy)
             except GatewayClientError as exc:
+                if str(exc) == NOT_SENT:
+                    return self._unadmitted(history, user_message, str(exc))
                 return self._failed(history, user_message, str(exc), failure_reason="gateway_connection")
             if (receipt or {}).get("voice_stopped") is True:
                 return self._voice_stopped(history)
@@ -821,6 +848,17 @@ class GatewayAgent:
             params = frame.get("params") if isinstance(frame, dict) else None
             if isinstance(params, dict) and params.get("session_id") == self.session_id:
                 missed_start(self._state(), params)
+                self._paint_viewer_turn(params)
+
+    def _paint_viewer_turn(self, params):
+        """Another surface's turn read inside this agent's own turn: after the terminal printed its prompt."""
+        from hermes_cli.gateway_tools_notify import viewer_turn_event
+        event = viewer_turn_event(self._state(), params, behind_own=True)
+        if event is not None and self.viewer_turn_callback is not None and not self.suppress_status_output:
+            try:
+                self.viewer_turn_callback(event)
+            except Exception:  # health: allow BLE001 -- a paint failure must never drop this agent's own turn
+                logger.debug("painting another surface's turn failed", exc_info=True)
 
     def _generation_done(self):
         self._generation = None
@@ -839,6 +877,23 @@ class GatewayAgent:
         """The ``abandon`` of a turn's end-of-turn reads (its receipt, the cumulative stats): only losing the
         terminal stops them. Past Ctrl-C's settle bound they still run, bounded by their own timeouts."""
         return lambda: not self._owns(turn)
+
+    def _prepare_submit(self, turn):
+        """Before a prompt is sent: re-attach after a replay gap, give a redialled (restarted) owner the
+        reasoning flag again, and return the notice of a turn lost in that restart: a prompt queued
+        behind it would wait with no end, so it is refused until ``/discard``."""
+        state = self._state()
+        if state.gaps != state.attached_gaps:  # a replay gap between turns retired the subscription
+            self.connection.reattach(turn.session_id, abandon=self._stop(turn))
+        self.connection.start()
+        self._sync_show_reasoning()
+        notice = self._lost_turn_notice()
+        return f"Your message was not sent.\n{notice}" if notice else ""
+
+    def _lost_turn_notice(self):
+        from hermes_cli.gateway_chat_view import pending_lines
+        pending = self._state().pending
+        return "\n".join(pending_lines(pending)) if any(row["status"] == "unknown" for row in pending) else ""
 
     def _pump(self, stream_callback, starts, turn):
         """Dispatch frames until this admission's ``message.complete``; returns its payload, or the
@@ -870,6 +925,7 @@ class GatewayAgent:
             if self._admission and admission and admission != self._admission:
                 from hermes_cli.gateway_tools_notify import missed_start
                 missed_start(self._state(), params)  # a /queue turn run ahead of this one: painted after it
+                self._paint_viewer_turn(params)  # another surface's turn run ahead of this one: painted now
                 continue
             if params.get("execution_generation") is not None:
                 self._generation = params["execution_generation"]
@@ -1055,7 +1111,7 @@ class GatewayAgent:
 
     def _on_notice_clear(self, payload, stream_callback, starts):
         if self.notice_clear_callback is not None:
-            self.notice_clear_callback(payload.get("key"))
+            deliver_notice_clear(self.notice_clear_callback, payload.get("key"), payload.get("scope"))
 
     def _on_reaction(self, payload, stream_callback, starts):
         if self.reaction_callback is not None:
@@ -1139,12 +1195,20 @@ class GatewayAgent:
         """A gateway server→client request (``sudo``, ``secret``, the ``vault.*`` prompts, ``clarify``): main's own modal
         answers it on this (agent) thread, through the callback HermesCLI registered for the turn; the
         answer travels only in the JSON-RPC response frame."""
+        # health: allow PLC0415 -- the vault store costs ~30 ms of CLI startup; only a server request needs it
+        from agent.vault_backends.unlock import VaultPromptUnavailable
         method = frame["method"]
-        self._open_request = (frame["id"], method)
+        self._open_request = (frame["id"], method, threading.get_ident())
         try:
             answer = _SERVER_REQUESTS[method](self, frame.get("params") or {})
-        except Exception:  # health: allow BLE001 -- a broken modal is a skip, never a hung tool
-            logger.debug("server request %s failed", method, exc_info=True)
+        except Exception as exc:  # health: allow BLE001 -- a broken modal is a skip, never a hung tool
+            if not isinstance(exc, VaultPromptUnavailable):
+                logger.debug("server request %s failed", method, exc_info=True)
+            if method.startswith("vault."):
+                # No vault panel answered (none registered, it timed out, it broke): an error response,
+                # so the gateway reports the prompt unavailable instead of reading the user's decline.
+                self.connection.reply(frame["id"], error={"code": -32000, "message": "prompt not answered"})
+                return
             answer = {"outcome": "cancelled"} if method == "clarify" else ""
         finally:
             self._open_request = None
@@ -1162,7 +1226,7 @@ class GatewayAgent:
         if current is None or payload.get("id") != current[0] or self.modal_withdraw_callback is None:
             return
         try:
-            self.modal_withdraw_callback(current[1])
+            self.modal_withdraw_callback(current[1], owner=current[2])
         except Exception:  # health: allow BLE001 -- a broken teardown must not stop the connection pump
             logger.debug("modal withdraw for %s failed", current[1], exc_info=True)
 
@@ -1199,18 +1263,14 @@ class GatewayAgent:
     def _ask_vault_unlock(self, params):
         """Main's masked password-manager unlock panel, through the callback HermesCLI registered."""
         from agent.vault_backends.unlock import get_unlock_prompt_callback
-        callback = get_unlock_prompt_callback()
-        if callback is None:
-            return ""
+        callback = _vault_panel(get_unlock_prompt_callback())
         return callback(str(params.get("backend") or ""), str(params.get("display_name") or "")) or ""
 
     def _ask_vault_save_login(self, params):
         """Main's two-step "save this login" panel. The gateway stores the login in the vault, so the
         identifier and password go back as one JSON string in the response frame, as the cards send it."""
         from agent.vault_backends.unlock import get_save_login_prompt_callback
-        callback = get_save_login_prompt_callback()
-        if callback is None:
-            return ""
+        callback = _vault_panel(get_save_login_prompt_callback())
         answer = callback(str(params.get("origin") or ""), str(params.get("site") or ""))
         if not isinstance(answer, dict) or not answer.get("password"):
             return ""
@@ -1222,9 +1282,7 @@ class GatewayAgent:
     def _ask_vault_code(self, params):
         """Main's one-time-code panel, through the callback HermesCLI registered."""
         from agent.vault_backends.unlock import get_code_prompt_callback
-        callback = get_code_prompt_callback()
-        if callback is None:
-            return ""
+        callback = _vault_panel(get_code_prompt_callback())
         return callback(str(params.get("site") or ""), str(params.get("hint") or "")) or ""
 
     # -- result --------------------------------------------------------------------------------
@@ -1242,6 +1300,13 @@ class GatewayAgent:
         self._give_back_turn_route()  # nothing was admitted: a ``/model --once`` pick is still owed
         self._emit_print(t("cli.voice.stop_phrase_typed"))
         return {**_RESULT_DEFAULTS, "messages": list(history), "voice_stopped": True, "session_id": self.session_id}
+
+    def _unadmitted(self, history, user_message, error):
+        """A turn the owner never saw (a pre-submit notice, or a submit that was never sent): the CLI
+        keeps its local state (no history row, the ``/model --once`` pick and notes) for the resend."""
+        self._give_back_turn_route()
+        return {**self._failed(history, user_message, error, failure_reason="gateway_connection"),
+                "messages": history, "admitted": False}
 
     def _failed(self, history, user_message, error, *, failure_reason=None, retryable=False):
         """``failure_reason="gateway_connection"``: the CLI shows ``error`` as written instead of
@@ -1450,6 +1515,15 @@ def clarify_reply(callback, params) -> dict:
 
 
 _SECRET_LOCK = threading.Lock()
+def _vault_panel(callback):
+    """The turn's registered vault panel; none registered means nobody can answer, not a decline."""
+    if callback is None:
+        # health: allow PLC0415 -- the vault store costs ~30 ms of CLI startup; only a vault request needs it
+        from agent.vault_backends.unlock import VaultPromptUnavailable
+        raise VaultPromptUnavailable
+    return callback
+
+
 _SERVER_REQUESTS = {
     "sudo": GatewayAgent._ask_sudo,
     "secret": GatewayAgent._ask_secret,

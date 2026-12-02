@@ -1,13 +1,15 @@
-import { cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { FileEntryContextMenu, InlineRenameInput } from '@/app/right-sidebar/file-actions'
 import { registerTerminalContextMenu } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { DirectiveContent } from '@/components/assistant-ui/directive-text'
 import { ContextMenu, ContextMenuTrigger, HERMES_CONTEXT_MENU_TRIGGER_ATTR } from '@/components/ui/context-menu'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { $previewTabs, closeRightRail } from '@/store/preview'
 import { $connection } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { AppContextMenu } from './app-context-menu'
 import {
@@ -49,6 +51,7 @@ function attach(html: string): HTMLElement {
 afterEach(() => {
   $contextMenu.set(null)
   $connection.set(null)
+  $shellChoice.set(null)
   closeRightRail()
   cleanup()
   vi.restoreAllMocks()
@@ -224,6 +227,87 @@ describe('AppContextMenu', () => {
     expect(event.defaultPrevented).toBe(false)
   })
 
+  // The browser bridge has no contextMenuEdit (our Cut/Copy/Paste) and no spellcheck feed:
+  // only the browser's own menu has working edit verbs and spelling suggestions there.
+  it.each([
+    [
+      'a field in a pane body',
+      '<div data-zone-body="t" data-slot="context-menu-trigger"><textarea>teh</textarea></div>',
+      'textarea'
+    ],
+    ['the rich composer', '<div contenteditable="true" data-slot="composer-rich-input"><span>teh</span></div>', 'span'],
+    ['a link inside an editable', '<div contenteditable="true"><a href="https://example.com">link</a></div>', 'a']
+  ])('leaves the native menu on %s in the browser Webapp', (_name, html, selector) => {
+    installBridge()
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    mountMenu()
+    const host = attach(html)
+    // jsdom lacks the browser's isContentEditable.
+    host
+      .querySelectorAll('[contenteditable]')
+      .forEach(node => Object.defineProperty(node, 'isContentEditable', { value: true }))
+    const fallback = vi.fn()
+    host.addEventListener('contextmenu', fallback)
+    const field = host.querySelector(selector)!
+    const event = createEvent.contextMenu(field, { bubbles: true, cancelable: true })
+
+    fireEvent(field, event)
+
+    expect(event.defaultPrevented).toBe(false)
+    expect(fallback).not.toHaveBeenCalled()
+    expect($contextMenu.get()).toBeNull()
+  })
+
+  it('leaves the native menu on an inline file rename in the browser Webapp', () => {
+    installBridge()
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    render(
+      <MemoryRouter>
+        <AppContextMenu />
+        <FileEntryContextMenu isDirectory={false} name="notes.txt" path="/work/notes.txt">
+          <div>
+            <InlineRenameInput name="notes.txt" path="/work/notes.txt" />
+          </div>
+        </FileEntryContextMenu>
+      </MemoryRouter>
+    )
+    const input = screen.getByRole('textbox', { name: 'New name' })
+    const event = createEvent.contextMenu(input, { bubbles: true, cancelable: true })
+
+    fireEvent(input, event)
+
+    expect(event.defaultPrevented).toBe(false)
+    expect(screen.queryByText('Copy path')).toBeNull()
+  })
+
+  // Only a field the user types in keeps the browser's menu; Electron resolves nothing for a row.
+  it.each([
+    ['browser', 'checkbox'],
+    ['electron', 'text']
+  ])('%s: a %s input inside a row still opens the row menu', async (hostKind, type) => {
+    installBridge()
+    window.document.documentElement.dataset.hermesDesktopHost = hostKind
+    render(
+      <MemoryRouter>
+        <AppContextMenu />
+        <FileEntryContextMenu isDirectory={false} name="notes.txt" path="/work/notes.txt">
+          <div>
+            <input aria-label="Pick" type={type} />
+          </div>
+        </FileEntryContextMenu>
+      </MemoryRouter>
+    )
+    const input = screen.getByLabelText('Pick')
+    const selectionText = vi.spyOn(Selection.prototype, 'toString')
+    const event = createEvent.contextMenu(input, { bubbles: true, cancelable: true })
+
+    fireEvent(input, event)
+
+    expect(event.defaultPrevented).toBe(true)
+    expect(await screen.findByText('Copy path')).toBeTruthy()
+    expect(selectionText).not.toHaveBeenCalled()
+  })
+
   it('keeps native media gestures unprevented in Electron', async () => {
     installBridge()
     window.document.documentElement.dataset.hermesDesktopHost = 'electron'
@@ -235,6 +319,25 @@ describe('AppContextMenu', () => {
 
     expect(await screen.findByText('Settings')).toBeTruthy()
     expect(electronEvent.defaultPrevented).toBe(false)
+  })
+
+  // The profile rail is the classic sidebar's: the redesign lists agents in its sidebar and has none to toggle.
+  it('offers the agent rail toggle on bare chrome in classic only', async () => {
+    installBridge()
+    $shellChoice.set(false)
+    mountMenu()
+    const host = attach('<p>plain chrome</p>')
+
+    fireEvent.contextMenu(host.querySelector('p')!)
+    expect(await screen.findByText('Toggle profile rail')).toBeTruthy()
+
+    act(() => {
+      $contextMenu.set(null)
+      $shellChoice.set(true)
+    })
+    fireEvent.contextMenu(host.querySelector('p')!)
+    expect(await screen.findByText('Settings')).toBeTruthy()
+    expect(screen.queryByText(/rail/i)).toBeNull()
   })
 
   it('opens the link menu on a chat link right-click', async () => {
@@ -330,6 +433,29 @@ describe('AppContextMenu', () => {
     expect(screen.getByText('Save image as…')).toBeTruthy()
   })
 
+  it('copies images via native bridge in Electron and via browser clipboard in Webapp', async () => {
+    const contextMenuCopyImage = vi.fn().mockResolvedValue(undefined)
+    installBridge({ contextMenuCopyImage: contextMenuCopyImage as unknown as Window['hermesDesktop']['contextMenuCopyImage'] })
+    mountMenu()
+    const host = attach('<img src="https://example.com/pic.png" alt="pic">')
+
+    fireEvent.contextMenu(host.querySelector('img')!)
+    fireEvent.click(await screen.findByText('Copy image'))
+
+    expect(contextMenuCopyImage).toHaveBeenCalledTimes(1)
+
+    // Webapp: no contextMenuCopyImage on bridge, falls back to copyImageFromUrl.
+    const browserImageCopy = await import('@/lib/browser-image-copy')
+    const copySpy = vi.spyOn(browserImageCopy, 'copyImageFromUrl').mockResolvedValue(true)
+    installBridge({ contextMenuCopyImage: undefined })
+
+    fireEvent.contextMenu(host.querySelector('img')!)
+    fireEvent.click(await screen.findByText('Copy image'))
+
+    await waitFor(() => expect(copySpy).toHaveBeenCalledWith('https://example.com/pic.png'))
+    copySpy.mockRestore()
+  })
+
   it('opens the edit menu in an editable and augments it with spellcheck', async () => {
     installBridge()
     mountMenu()
@@ -348,18 +474,22 @@ describe('AppContextMenu', () => {
     expect(screen.getByText('the')).toBeTruthy()
   })
 
-  it('runs edit verbs after the menu closed, with focus back on the editable', async () => {
+  // A browser host whose bridge can run the edit verbs keeps the app menu too, cancelling its own.
+  it.each(['electron', 'browser'])('%s: edit verbs run after the menu closed, field refocused', async hostKind => {
     const contextMenuEdit = vi.fn().mockResolvedValue(undefined)
 
     installBridge({ contextMenuEdit: contextMenuEdit as unknown as Window['hermesDesktop']['contextMenuEdit'] })
+    window.document.documentElement.dataset.hermesDesktopHost = hostKind
     mountMenu()
     const host = attach('<textarea>some draft text</textarea>')
     const textarea = host.querySelector('textarea')!
 
     // Cut/copy act on the selection, so give the field one.
     textarea.setSelectionRange(0, 4)
-    fireEvent.contextMenu(textarea)
+    const event = createEvent.contextMenu(textarea, { bubbles: true, cancelable: true })
+    fireEvent(textarea, event)
     fireEvent.click(await screen.findByText('Copy'))
+    expect(event.defaultPrevented).toBe(hostKind === 'browser')
 
     // The verb waits a frame so the radix focus trap unmounts first —
     // dispatching while the trap holds focus sent the command to `body`.

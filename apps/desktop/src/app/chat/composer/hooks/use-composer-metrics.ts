@@ -10,7 +10,7 @@ import {
   THREAD_SETTLED_CLEARANCE_VAR
 } from '@/app/chat/surface-vars'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
-import { isBrowserHostedDesktop } from '@/lib/platform'
+import { hostHas } from '@/lib/host-capabilities'
 
 import {
   COMPOSER_COMPACT_PILL_PX,
@@ -70,7 +70,7 @@ const DESKTOP_CONTROL_PX = 24
  *  `--composer-control-size` token and splits into one column below two
  *  targets. Native Desktop keeps the compact stages and the row, as on main. */
 function composerFit(composer: HTMLElement, width: number): ComposerFit {
-  if (!isBrowserHostedDesktop()) {
+  if (!hostHas('touchSizedControls')) {
     return { ...fitForWidth(width, DESKTOP_CONTROL_PX), singleColumn: false }
   }
 
@@ -206,7 +206,11 @@ export function useComposerMetrics({
     // oscillating across the wrap boundary as the input switches widths.
     const editor = editorRef.current
 
-    if (editor && editor.scrollHeight > COMPOSER_SINGLE_LINE_MAX_PX) {
+    // A skin's taller writing area is not wrapped text; otherwise an empty
+    // draft repeatedly expands here and collapses in the emptiness effect.
+    const baseline = editor ? parseFloat(getComputedStyle(editor).minHeight) || 0 : 0
+
+    if (editor && editor.scrollHeight > Math.max(COMPOSER_SINGLE_LINE_MAX_PX, baseline)) {
       setExpanded(true)
     }
 

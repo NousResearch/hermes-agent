@@ -1,6 +1,7 @@
 import type { ConnectionRequestPayload, FreeTierChallengePayload, ToolLabel } from '@hermes/shared'
 
 import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
+import type { ApprovalKindFields } from '@/types/hermes-approval'
 
 export type StoredToolCallLabels = Record<string, ToolLabel[]>
 
@@ -55,8 +56,6 @@ export interface AudioSttLeaseResponse {
   ok: boolean
   lease: string
   active: boolean
-  /** Live lease holders after this call (null when the backend call itself failed). */
-  leases: null | number
   /** Warm-up outcome: `loaded` | `cached` | `noop` | `error`. Release carries no action. */
   action?: string
   /** Whether the configured engine was actually warmed (`noop` for cloud providers carries false). */
@@ -77,9 +76,11 @@ export interface ElevenLabsVoicesResponse {
 }
 
 export interface OAuthProviderStatus {
+  account_email?: null | string
   /** Nous only: the tier name the token resolves to, when the backend knows
    *  one. Null for a free-tier identity and for older backends. */
   account_tier?: null | string
+  email?: null | string
   error?: string
   expires_at?: null | string
   /** Nous only: true when the stored token belongs to a free-tier identity
@@ -94,8 +95,20 @@ export interface OAuthProviderStatus {
   token_preview?: null | string
 }
 
+/** External link a provider plugin declares for its account card. */
+export interface OAuthProviderLink {
+  label: string
+  url: string
+}
+
 export interface OAuthProvider {
   cli_command: string
+  /** "I've signed in": `provider` sets this card's provider; `saved_model` keeps what `cli_command` saved. */
+  completion?: 'provider' | 'saved_model'
+  connections_label?: string
+  connections_url?: string
+  disconnect_confirm?: string
+  disconnect_label?: string
   /** Shell command that clears an external provider's credentials, run in the
    *  embedded terminal. Null when Hermes doesn't know how to remove it. */
   disconnect_command?: null | string
@@ -104,8 +117,16 @@ export interface OAuthProvider {
   docs_url: string
   flow: 'device_code' | 'external' | 'pkce'
   id: string
+  links?: OAuthProviderLink[]
   name: string
+  plan_notice?: string
+  sign_in_label?: string
+  sign_out_confirm?: string
+  sign_out_label?: string
+  /** True when the provider separates a local sign-out from a remote disconnect. */
+  split_sign_out?: boolean
   status: OAuthProviderStatus
+  subtitle?: string
 }
 
 export interface OAuthProvidersResponse {
@@ -117,6 +138,7 @@ export type OAuthStartResponse =
       auth_url: string
       expires_in: number
       flow: 'pkce'
+      poll_interval?: number
       session_id: string
     }
   | {
@@ -129,9 +151,10 @@ export type OAuthStartResponse =
     }
 
 export interface OAuthSubmitResponse {
+  account_email?: null | string
   message?: string
   ok: boolean
-  status: 'approved' | 'error'
+  status: 'approved' | 'cancelled' | 'error'
 }
 
 export interface OAuthPollResponse {
@@ -380,11 +403,72 @@ export interface MessagingPlatformInfo {
    *  the client (or vendor console) must call. Null for standalone and default-profile platforms. */
   ingress_url?: null | string
   name: string
+  /** Team Gateway's shared bot carries this platform: setup links a chat account to it. */
+  relay_fronted?: boolean
+  /** The relay owns this platform outright, so a direct bot is switched off at every start. */
+  relay_exclusive?: boolean
+  /** Team Gateway switches this platform's direct connection off at every gateway start. */
+  disabled_by_relay?: boolean
   state?: null | string
   updated_at?: null | string
 }
 
+export interface RelayLinkedAccount {
+  displayName?: string
+  handle?: string
+  platformUserId: string
+}
+
+export interface RelayLinksResponse {
+  /** "portal" when the Nous Portal access setting governs this agent: links are made there. */
+  managed_by?: 'connector' | 'portal'
+  portal_url?: string
+  platforms: { accounts: RelayLinkedAccount[]; bot_url: null | string; platform: string }[]
+}
+
+export interface RelayLinkCode {
+  bot_url: null | string
+  code: string
+  /** The exact message to send the shared bot. */
+  command: string
+  expires_at: null | string
+  platform: string
+}
+
+export interface RelayLinkCodeState {
+  reason?: null | string
+  /** pending = not redeemed yet; inactive = used or expired; refused = see reason. */
+  state: 'inactive' | 'pending' | 'refused'
+}
+
+/** A catalog messaging platform the profile has not installed (`available` on the platforms list):
+ *  picking it installs and enables the plugin, then its own card takes over. */
+export interface MessagingCatalogPlatform {
+  badge: 'official' | 'verified'
+  /** '' when a pick can install it; else a reason code (`lazy_installs_off`). */
+  blocked: string
+  blocked_reason: string
+  disclosure: string
+  /** The one command that installs it into this profile from a terminal. */
+  install_command: string
+  name: string
+  summary: string
+  title: string
+}
+
+export interface MessagingCatalogInstallResponse {
+  error?: string
+  install_command?: string
+  ok: boolean
+  /** Platform ids the installed plugin registered (its card to open). */
+  platforms?: string[]
+  plugin_name?: string
+  warnings?: string[]
+}
+
 export interface MessagingPlatformsResponse {
+  /** Absent on backends that predate catalog installs from this page. */
+  available?: MessagingCatalogPlatform[]
   platforms: MessagingPlatformInfo[]
 }
 
@@ -438,58 +522,6 @@ export interface TelegramOnboardingApplyResponse {
   needs_restart: boolean
   ok: boolean
   platform: 'telegram'
-  restart_action?: string
-  restart_error?: string
-  restart_pid?: null | number
-  restart_started?: boolean
-}
-
-// -- Webhooks (subscription CRUD) --------------------------------------------
-// Incoming HTTP event routes served by the webhook gateway platform. Backed by
-// the same JSON store the CLI/dashboard use; per-route HMAC secrets are
-// redacted on read and surfaced exactly once on create.
-
-export interface WebhookRoute {
-  created_at: null | string
-  deliver: string
-  deliver_only: boolean
-  description: string
-  enabled: boolean
-  events: string[]
-  name: string
-  prompt: string
-  secret_set: boolean
-  skills: string[]
-  url: string
-}
-
-export interface WebhooksResponse {
-  base_url: string
-  enabled: boolean
-  subscriptions: WebhookRoute[]
-}
-
-export interface WebhookCreatePayload {
-  deliver?: string
-  deliver_chat_id?: string
-  deliver_only?: boolean
-  description?: string
-  events?: string[]
-  name: string
-  prompt?: string
-  skills?: string[]
-}
-
-// Create echoes the route summary plus the one-time secret.
-export interface WebhookCreateResponse extends WebhookRoute {
-  secret: string
-}
-
-export interface WebhookEnableResponse {
-  enabled: true
-  needs_restart: boolean
-  ok: boolean
-  platform: 'webhook'
   restart_action?: string
   restart_error?: string
   restart_pid?: null | number
@@ -618,6 +650,8 @@ export interface SessionInfo {
    *  long tool call and is false for a zombie whose process died (#88443).
    *  Undefined against older backends and for non-cron rows. */
   scheduler_owned?: boolean
+  /** Cron run rows only: the scheduler execution this run session belongs to. */
+  cron_execution_id?: null | string
   last_active: number
   message_count: number
   model: null | string
@@ -650,7 +684,7 @@ export interface SessionInfo {
    *  as visible. */
   hidden?: boolean
   /** Derived read state (backend watermark: `last_read_at` vs `last_active`,
-   *  see `SessionDB.session_unread`). True when the conversation was
+   *  see `session_unread` in persistence/sqlite/conversation/_store/sessions.py). True when the conversation was
    *  explicitly marked unread or a response arrived after it was last read.
    *  Undefined against a backend predating the flag; treat as read. */
   unread?: boolean
@@ -731,6 +765,9 @@ export interface SessionMessage {
   display_kind?:
     | 'async_delegation_complete'
     | 'auto_continue'
+    // A safety-refused turn the backend dropped from the model's context but
+    // retained for display (agent/turn_failure_copy.py CONTENT_REFUSED_DISPLAY_KIND).
+    | 'content_refused'
     | 'failed_turn'
     | 'hidden'
     | 'model_switch'
@@ -823,7 +860,7 @@ export interface SessionResumeResult {
   // The oldest gateway approval still waiting for a response. This is returned
   // on resume so a reconnect can restore a prompt whose original event was
   // emitted while the client transport was detached.
-  pending_approval?: {
+  pending_approval?: ApprovalKindFields & {
     allow_permanent?: boolean
     choices?: string[]
     command?: string
@@ -842,6 +879,10 @@ export interface SessionResumeResult {
   message_count: number
   messages: SessionMessage[]
   messages_omitted?: boolean
+  /** Canonical snapshot only: every admission the owner has not finished (queued, started, or `unknown` after a
+   *  crash). `info.pending_submissions` is derived from it, and a forwarding owner's `session.info` sends a partial
+   *  list under that name. */
+  pending?: unknown
   resumed: string
   running?: boolean
   session_id: string
@@ -876,6 +917,7 @@ export interface SessionRuntimeInfo {
   model?: string
   personality?: string
   provider?: string
+  revision?: number
   reasoning_effort?: string
   /** What the route actually sends for `reasoning_effort` (empty when unset; equal when verbatim). */
   reasoning_effort_wire?: string
@@ -893,6 +935,8 @@ export interface UsageStats {
   avg_tps?: number
   /** Session prompt-cache hit rate, 0–100. Omitted (not 0) when the provider reports no cache reads. */
   cache_hit_pct?: number
+  /** When the prompt cache goes cold, epoch seconds (a past value: cold now); absent while unknown. */
+  cache_warm_until?: number
   calls: number
   /** Successful context compressions in the current live agent runtime. */
   compressions?: number
@@ -1048,94 +1092,6 @@ export interface AnalyticsTotals {
   total_sessions: number
 }
 
-export interface CronJob {
-  deliver?: null | string
-  enabled: boolean
-  id: string
-  last_error?: null | string
-  last_run_at?: null | string
-  model?: null | string
-  name?: null | string
-  next_run_at?: null | string
-  no_agent?: boolean
-  prompt?: null | string
-  provider?: null | string
-  schedule?: CronJobSchedule
-  schedule_display?: null | string
-  script?: null | string
-  state?: null | string
-}
-
-export interface CronJobCreatePayload {
-  deliver?: string
-  model?: string
-  name?: string
-  prompt: string
-  provider?: string
-  repeat?: number
-  schedule: string
-}
-
-export interface CronJobSchedule {
-  display?: string
-  expr?: string
-  kind?: string
-}
-
-export interface CronJobUpdates {
-  deliver?: string
-  enabled?: boolean
-  model?: null | string
-  name?: string
-  prompt?: string
-  provider?: null | string
-  schedule?: string
-}
-
-// A cron delivery target from GET /api/cron/delivery-targets — the single
-// source of truth (cron.scheduler.cron_delivery_targets) for where a cron job
-// can auto-deliver. Only 'local' plus configured gateway platforms appear; a
-// configured platform without a cron home channel comes back with
-// home_target_set=false so the UI can flag it.
-export interface CronDeliveryTarget {
-  home_env_var: null | string
-  home_target_set: boolean
-  id: string
-  name: string
-}
-
-// Automation Blueprints — parameterized cron templates with typed slots. The
-// backend (cron/blueprint_catalog.py) is the single source of truth; the
-// desktop renders each slot as a form field, then instantiates a real cron job
-// via the same create_job path as everything else. Shapes mirror the JSON from
-// GET /api/cron/blueprints (blueprint_catalog_entry).
-export interface AutomationBlueprintField {
-  name: string
-  type: 'enum' | 'text' | 'time' | 'weekdays'
-  label: string
-  default: null | string
-  options: string[]
-  optional: boolean
-  /** When false, options are suggestions — any value is accepted. */
-  strict?: boolean
-  help: string
-}
-
-export interface AutomationBlueprint {
-  key: string
-  title: string
-  description: string
-  category: string
-  tags: string[]
-  fields: AutomationBlueprintField[]
-  command: string
-  appUrl: string
-  /** Where it comes from; absent on backends that predate plugin blueprints. */
-  source?: 'builtin' | 'plugin'
-  /** The registering plugin's name when source is 'plugin' (key is `<plugin>:<key>`). */
-  plugin?: null | string
-}
-
 export interface ProfileCreatePayload {
   soul?: string
   clone_all?: boolean
@@ -1232,6 +1188,8 @@ export interface SkillInfo {
   /** 'agent' = learned/local (editable), 'bundled' = ships with Hermes, 'hub' = installed,
    * 'external' = mounted from skills.external_dirs (externally authored, still editable). */
   provenance?: 'agent' | 'bundled' | 'external' | 'hub'
+  /** User lock: the AGENT may not change this skill (the user still can). Absent on older backends. */
+  locked?: boolean
 }
 
 /** One entry of the built-in optional-skills catalog (optional-skills/ in the
@@ -1406,6 +1364,8 @@ export interface ComputerUseStatus {
 }
 
 export interface SessionSearchResult {
+  /** Whether the matched session is archived. Older gateways may omit it. */
+  archived?: boolean
   /** Recency of the matched conversation, straight from the sessions row —
    *  present on hits backed by a rich row (the search endpoint fills it).
    *  Used to order unloaded hits honestly; falls back to session_started. */
@@ -1871,10 +1831,19 @@ export interface McpCatalogResponse {
   diagnostics: { name: string; kind: string; message: string }[]
 }
 
+export type MemoryProviderStatus = 'missing' | 'needs_config' | 'ready' | 'unavailable'
+
 /** `GET /api/memory` — active provider + built-in memory file sizes. */
 export interface MemoryStatusResponse {
+  /** Configured external provider; `''` = built-in memory only. */
   active: string
-  providers: { name: string; description: string; configured: boolean }[]
+  providers: {
+    name: string
+    description: string
+    available: boolean
+    configured: boolean
+    status: MemoryProviderStatus
+  }[]
   builtin_files: { memory: number; user: number }
 }
 
@@ -1908,8 +1877,6 @@ export interface ModelAssignmentResponse {
   confirm_message?: string
   confirm_required?: boolean
   model?: string
-  /** Window plans, Large model: a warning to show (never a confirm). */
-  notice?: string
   ok: boolean
   provider?: string
   reset?: boolean

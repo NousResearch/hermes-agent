@@ -1,10 +1,21 @@
 import type { TranslationOverrides } from './define-locale'
 import { zhHantPluginPreviewAccess } from './zh-hant_plugin_preview_access'
+import { zhHantPluginUpdateAll } from './zh-hant_plugin_update_all'
 
 export const zhHantCapabilities = {
   skills: {
+    inventoryScopeHint:
+      '安裝項目適用於所選智慧體及機器。各智慧體的工具啟用狀態和覆寫設定在智慧體設定中管理。使用同一 Nous 帳戶的智慧體會共用託管連接器帳戶。',
+    agentScopeHint: '變更僅適用於此智慧體。現有對話會保留目前的工具。',
+    toolSecretsHint:
+      '此智慧體使用的 API 金鑰、端點和供應商。供應商登入憑證可能在智慧體之間共用；使用同一 Nous 帳戶的智慧體會共用託管連接器帳戶。',
+    openAgentSettings: '設定檔設定',
+    openToolLibrary: '瀏覽工具庫',
+    remotePluginHint: '在此設定檔所屬的閘道上開啟它以管理外掛。外掛安裝使用已連線的閘道。',
+    showAllToolsets: (count: number) => `顯示全部 ${count} 項`,
     plugins: {
       ...zhHantPluginPreviewAccess,
+      ...zhHantPluginUpdateAll,
       pageBlurb: '外掛可以擴充本應用程式、代理，或兩者 — 每一部分都有自己的開關。',
       folderAccess: {
         title: '資料夾存取',
@@ -25,10 +36,7 @@ export const zhHantCapabilities = {
       searching: '搜尋中…',
       noResults: '技能中心沒有符合的技能。',
       installed: '已安裝',
-      installStarted: name => `正在安裝「${name}」…`,
-      pickerBrowse: '瀏覽完整技能中心',
-      pickerHide: '隱藏技能中心瀏覽器',
-      pickerHint: '按下任一技能的「+ Add to this Agent」，即可安裝並顯示在上方清單中。'
+      installStarted: name => `正在安裝「${name}」…`
     },
     tabSkills: '技能',
     tabToolsets: '工具集',
@@ -79,6 +87,10 @@ export const zhHantCapabilities = {
     changesApplyNewSessions: '變更將套用至新工作階段。',
     skillUpdated: '技能已更新',
     edit: '編輯',
+    lock: '鎖定',
+    locked: '已鎖定',
+    lockHint: '鎖定期間，代理程式無法變更此技能。你仍可自行編輯。',
+    unlockedHint: '鎖定後，代理程式將無法變更此技能。你仍可自行編輯。',
     archive: '封存',
     skillArchivedTitle: '技能已封存',
     skillArchivedMessage: '可透過 hermes curator restore 還原。',

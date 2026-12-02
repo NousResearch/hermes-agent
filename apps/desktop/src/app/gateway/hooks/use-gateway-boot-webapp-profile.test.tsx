@@ -3,8 +3,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
 import { $desktopBoot } from '@/store/boot'
-import { closeSecondaryGateways, isActivePrimary, requestGatewayForAgent, requestGatewayForProfile } from '@/store/gateway'
-import { $activeGatewayProfile } from '@/store/profile'
+import {
+  closeSecondaryGateways,
+  isActivePrimary,
+  requestGatewayForAgent,
+  requestGatewayForProfile
+} from '@/store/gateway'
+import { $activeGatewayProfile, ensureGatewayProfile } from '@/store/profile'
 import { $connection, $gatewayState } from '@/store/session'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
@@ -54,6 +59,10 @@ function closeSurvivor() {
 
 const originalWebSocket = globalThis.WebSocket
 const mints: URL[] = []
+// What the gateway reports: every installed profile on /api/profiles, the ones it serves on
+// /api/status (null: a backend that does not report the set).
+let installed: string[] = []
+let served: null | string[] = null
 const frames: { method?: string; params?: Record<string, unknown> }[] = []
 
 async function flush() {
@@ -93,6 +102,8 @@ beforeEach(() => {
   $connection.set(null)
   mints.length = 0
   frames.length = 0
+  installed = ['default', 'research']
+  served = null
   vi.useFakeTimers()
   FakeWebSocket.mode = 'open'
   FakeWebSocket.instances = []
@@ -110,7 +121,11 @@ beforeEach(() => {
         return new Response(JSON.stringify({ ticket: `ticket-${mints.length}` }), { status: 200 })
       }
 
-      return new Response(JSON.stringify({ profiles: [{ name: 'default' }, { name: 'research' }] }), { status: 200 })
+      if (url.pathname.endsWith('/api/status')) {
+        return new Response(JSON.stringify({ gateway_running: true, gateway_shared_with: served }), { status: 200 })
+      }
+
+      return new Response(JSON.stringify({ profiles: installed.map(name => ({ name })) }), { status: 200 })
     })
   )
   $gatewayState.set('idle')
@@ -174,7 +189,10 @@ it('a bare tab on a gateway launched as a named profile names default when it as
 })
 
 it('a bare tab opens on the saved default the same way, and records it in its address as a switch does', async () => {
-  window.localStorage.setItem('hermes:webapp:default-profile:/', JSON.stringify({ connectionId: 'local', profile: 'research' }))
+  window.localStorage.setItem(
+    'hermes:webapp:default-profile:/',
+    JSON.stringify({ connectionId: 'local', profile: 'research' })
+  )
   await bootWebappTab('/#/')
 
   expect($activeGatewayProfile.get()).toBe('research')
@@ -192,4 +210,42 @@ it("a tab loaded on a profile the gateway no longer has stays on the gateway's o
   expect(await sentFor('default', 'session.active_list')).toEqual({})
   // A reload lands on the profile the tab is really on, not on the stale link's.
   expect(new URLSearchParams(window.location.search).get('profile')).toBe('default')
+})
+
+it("a tab loaded on a profile its gateway does not serve stays on the gateway's own", async () => {
+  installed = ['default', 'research', 'solo']
+  served = ['default', 'research']
+  await bootWebappTab('/?profile=solo#/')
+
+  expect($activeGatewayProfile.get()).toBe('default')
+  expect(new URLSearchParams(window.location.search).get('profile')).toBe('default')
+  expect(FakeWebSocket.instances).toHaveLength(1)
+})
+
+it('picking a profile the gateway does not serve is refused with the reason and dials nothing', async () => {
+  installed = ['default', 'research', 'solo']
+  served = ['default', 'research']
+  await bootWebappTab('/?profile=research#/')
+  expect($activeGatewayProfile.get()).toBe('research')
+
+  await expect(ensureGatewayProfile('solo')).rejects.toMatchObject({ name: 'UnservedProfileError', profile: 'solo' })
+  expect($activeGatewayProfile.get()).toBe('research')
+  expect(FakeWebSocket.instances).toHaveLength(1)
+  expect(mints.map(url => url.searchParams.get('profile'))).toEqual([null])
+})
+
+it('a refused pick is final: the store does not redial the profile the gateway does not serve', async () => {
+  installed = ['default', 'research', 'solo']
+  served = ['default', 'research']
+  await bootWebappTab('/?profile=research#/')
+  const dials = vi.spyOn(window.hermesDesktop!, 'getGatewayWsUrl')
+
+  await expect(ensureGatewayProfile('solo')).rejects.toMatchObject({ name: 'UnservedProfileError', profile: 'solo' })
+  // Well past the redial ladder's ceiling: every scheduled redial would have run by now.
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(120_000)
+  })
+
+  expect(dials.mock.calls.filter(([profile]) => profile === 'solo')).toHaveLength(1)
+  expect(FakeWebSocket.instances).toHaveLength(1)
 })

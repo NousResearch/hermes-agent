@@ -8,14 +8,13 @@ import { COMPOSER_MINIMAL_PX } from '../composer-utils'
 
 import { useComposerMetrics } from './use-composer-metrics'
 
-let composerText = ''
+const draft = vi.hoisted(() => ({ text: '' }))
 let dockHeight = 320
 let dockWidth = 480
 let surfaceHeight = 72
 
 vi.mock('@assistant-ui/react', () => ({
-  useAuiState: (select: (state: { composer: { text: string } }) => unknown) =>
-    select({ composer: { text: composerText } })
+  useAuiState: (selector: (state: { composer: { text: string } }) => unknown) => selector({ composer: draft })
 }))
 
 // Keep upstream's real shared-observer lifecycle in the StrictMode proof.
@@ -113,12 +112,13 @@ const mockComposerRects = () =>
 
 describe('useComposerMetrics', () => {
   beforeEach(() => {
+    draft.text = ''
     vi.stubGlobal('ResizeObserver', FakeResizeObserver)
   })
 
   afterEach(() => {
     cleanup()
-    composerText = ''
+    draft.text = ''
     dockHeight = 320
     dockWidth = 480
     surfaceHeight = 72
@@ -257,7 +257,7 @@ describe('useComposerMetrics', () => {
     expect(surface.style.getPropertyValue(THREAD_SETTLED_CLEARANCE_VAR)).toBe('320px')
 
     dockHeight = 200
-    composerText = 'first line\nsecond line'
+    draft.text = 'first line\nsecond line'
     view.rerender(<MetricsHarness running={false} />)
 
     expect(surface.style.getPropertyValue(COMPOSER_HEIGHT_VAR)).toBe('200px')
@@ -370,5 +370,32 @@ describe('useComposerMetrics', () => {
     view.rerender(<MetricsHarness running={false} />)
     expect(surface.style.getPropertyValue(COMPOSER_HEIGHT_VAR)).toBe('120px')
     expect(surface.style.getPropertyValue(THREAD_SETTLED_CLEARANCE_VAR)).toBe('0px')
+  })
+
+  it('distinguishes a taller writing area from text wrapping and still collapses an emptied draft', () => {
+    draft.text = 'Hello'
+    dockHeight = 180
+    surfaceHeight = 148
+    mockComposerRects()
+    const { container, rerender } = renderHarness(false)
+    const editor = container.querySelector<HTMLElement>('[data-slot="composer-editor"]')!
+    editor.style.minHeight = '72px'
+    let contentHeight = 72
+    Object.defineProperty(editor, 'scrollHeight', { get: () => contentHeight })
+
+    const stacked = () =>
+      JSON.parse(container.querySelector<HTMLElement>('[data-slot="composer-root"]')!.dataset.fit!).stacked
+
+    act(syncMetrics)
+    expect(stacked()).toBe(false)
+    contentHeight = 96
+    act(syncMetrics)
+    expect(stacked()).toBe(true)
+
+    draft.text = ''
+    contentHeight = 72
+    rerender(<MetricsHarness running={false} />)
+    act(syncMetrics)
+    expect(stacked()).toBe(false)
   })
 })

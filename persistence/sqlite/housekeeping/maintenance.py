@@ -25,7 +25,7 @@ from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE
 from persistence.core.errors import ExportTooLarge
 from persistence.core.identity import SessionId
 from persistence.housekeeping.maintenance import (
-    SESSION_CHANGE_JOURNAL, SESSION_PROJECTION_FIELDS,
+    CRON_SUPPRESSED_END_REASON, SESSION_CHANGE_JOURNAL, SESSION_PROJECTION_FIELDS,
     STALE_OPEN_EMPTY_MIN_AGE, STALE_OPEN_EMPTY_SOURCES,
     PruneCandidate, PruneCriteria, PruneReclaimEstimate, PruneResult, SessionChangeWindow, SessionFingerprint, TreeServeFacts,
     session_fingerprints,
@@ -485,12 +485,14 @@ class SQLiteSessionMaintenance(SessionPortability):
         with _prune_progress(removed_ids), translated():
             holder = self._store.holder()
             stale_predicate = (
-                f"ended_at IS NULL AND {_not_pinned_sql('sessions')} AND title IS NULL "
-                f"AND source IN ({_placeholders(srcs)}) AND started_at < ? "
-                f"AND {_sql_session_last_active('sessions')} < ? "
+                f"{_not_pinned_sql('sessions')} "
+                f"AND ((ended_at IS NULL AND title IS NULL AND source IN ({_placeholders(srcs)})) "
+                "OR (source = 'cron' AND ended_at IS NOT NULL AND end_reason = ? "
+                "AND NOT EXISTS (SELECT 1 FROM sessions child WHERE child.parent_session_id = sessions.id))) "
+                f"AND started_at < ? AND {_sql_session_last_active('sessions')} < ? "
                 "AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)"
             )
-            stale_params = (*srcs, cutoff, cutoff)
+            stale_params = (*srcs, CRON_SUPPRESSED_END_REASON, cutoff, cutoff)
             with holder._read_ctx() as rconn:
                 candidate_ids = [r[0] for r in rconn.execute(
                     f"SELECT id FROM sessions WHERE {stale_predicate}", stale_params

@@ -623,3 +623,50 @@ def test_an_admitted_identity_is_never_gated_again(owner, monkeypatch):
     edited = owner_prepared(owner_run, dict(job, script='gate.py'), None)
     assert edited['monitor_ok'] and edited['prerun_script'] is None
     assert owner_prepared(owner_run, dict(job, monitor_script='other.py'), None)['monitor_ok'] is False
+
+
+def test_stale_suppressed_fires_are_reaped_with_their_receipts(owner, monkeypatch):
+    """A day-old suppressed fire is deleted by the owner's stale open-empty reap, its creation receipt
+    and API binding retired with it, so N suppressed fires leave 0 receipts; a fire that ran stays."""
+    from cron import scheduler_pregate
+    from persistence.sqlite.conversation._store.local import API_BINDING_PREFIX
+    # The admitted-then-suppressed path an owner without the pre-admission gate still takes (#140222).
+    monkeypatch.setattr(scheduler_pregate, 'pregate_and_submit', _ungated_submit)
+    jobs = _jobs(owner.home)
+
+    async def probe():
+        _, authority, db = await _serve(owner.home)
+        try:
+            suppressed = [await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True, fallback=True)
+                          for _ in range(3)]
+            ran = await _fire(owner, authority, db, jobs['real'], agent=True)
+            young = await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True, fallback=True)
+            aged = [row['target_session_id'] for row in (*suppressed, ran)]
+            with raw_holder(db)._read_ctx() as conn:
+                ran_receipt = conn.execute('SELECT value FROM state_meta WHERE key=?',
+                                           (policy_key() + ran['target_session_id'],)).fetchone()[0]
+
+            def age(conn):
+                for sid in aged:
+                    conn.execute('UPDATE sessions SET started_at=started_at-2*86400, '
+                                 'last_activity_at=last_activity_at-2*86400 WHERE id=?', (sid,))
+            raw_holder(db)._execute_write(age)
+            reaped = await asyncio.to_thread(db.maintenance.prune_stale_open_empty_sessions,
+                                             media_root=str(owner.home / 'media'))
+            assert sorted(reaped) == sorted(row['target_session_id'] for row in suppressed)
+            with raw_holder(db)._read_ctx() as conn:
+                for row in suppressed:
+                    sid = row['target_session_id']
+                    assert db.sessions.get(sid) is None
+                    for key in (policy_key() + sid, API_BINDING_PREFIX + sid):
+                        assert conn.execute('SELECT 1 FROM state_meta WHERE key=?', (key,)).fetchone() is None
+                assert conn.execute('SELECT value FROM state_meta WHERE key=?',
+                                    (policy_key() + ran['target_session_id'],)).fetchone()[0] == ran_receipt
+            assert db.sessions.get(ran['target_session_id']).end_reason != 'cron_suppressed'
+            assert db.sessions.get(young['target_session_id']) is not None
+            # Only the kept fires' receipts remain: the run and the day-young suppressed fire.
+            assert _counts(owner.home, db)['receipts'] == 2
+        finally:
+            _stop(authority, db)
+
+    asyncio.run(probe())

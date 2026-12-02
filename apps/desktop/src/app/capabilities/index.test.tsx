@@ -234,6 +234,7 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
         </QueryClientProvider>
       )
     })
+
     if (redesign) {
       await waitFor(() => expect(screen.getByTestId('connectors-tab').getAttribute('data-profile')).toBe('"ops"'))
       expect(getToolsets).not.toHaveBeenCalled()
@@ -267,7 +268,7 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
     expect(screen.queryByRole('button', { name: TRANSLATIONS.en.skills.openAgentSettings })).toBeNull()
   })
 
-  it('hands off to the agent\'s settings from Skills, where its switches are', async () => {
+  it("hands off to the agent's settings from Skills, where its switches are", async () => {
     await act(async () => {
       render(
         <QueryClientProvider client={queryClient}>
@@ -300,7 +301,7 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
       })
     }
 
-    it('the agent\'s settings page lists only what is installed: no library, no way to install', async () => {
+    it("the agent's settings page lists only what is installed: no library, no way to install", async () => {
       await pinned({ fixedMode: 'plugins', installedPluginsOnly: true })
 
       await screen.findByRole('link', { name: 'Browse the plugin catalog' })
@@ -318,7 +319,7 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
     })
   })
 
-  it('holds the Connectors controls until another machine\'s roster says which profile serves the agent', async () => {
+  it("holds the Connectors controls until another machine's roster says which profile serves the agent", async () => {
     ;(window as { hermesDesktop?: unknown }).hermesDesktop = {
       connections: {
         list: vi.fn().mockResolvedValue({

@@ -167,6 +167,7 @@ function valuesIn(rules: CssRule[], selector: string, property: string): string[
 
 it('offers every section from the narrow dropdown bar, not just the rail', async () => {
   const select = vi.fn()
+
   const groups: OverlayNavGroup[] = [
     { active: true, id: 'general', label: 'General', icon: Settings2, onSelect: select },
     {

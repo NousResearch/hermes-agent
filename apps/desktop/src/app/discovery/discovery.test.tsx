@@ -223,7 +223,7 @@ describe('the notifications tray', () => {
     expect(splash()).not.toBeNull()
   })
 
-  it('dismisses a notification from its row: it leaves the tray, while the introduction\'s button stays', () => {
+  it("dismisses a notification from its row: it leaves the tray, while the introduction's button stays", () => {
     renderShell()
     act(() => {
       $guidanceLedger.set({ renameSplash: 'seen' })

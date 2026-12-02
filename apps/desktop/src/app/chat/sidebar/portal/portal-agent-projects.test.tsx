@@ -33,6 +33,7 @@ vi.mock('@/store/gateway', async importOriginal => ({
 }))
 
 const remoteOwner = { connectionId: 'ham', profile: 'default' }
+
 const remoteAgent = {
   connectionId: 'ham',
   gateway: 'ham.sdhost.cc',
@@ -70,6 +71,7 @@ function renderProjectList(opts: {
       removedIds: new Set(),
       searching: false
     })
+
     sessionsByProject.set(project.id, view.sessions)
     projectCounts.set(project.id, view.count)
     projectHydrated.set(project.id, view.hydrated)
@@ -127,6 +129,7 @@ afterEach(() => {
 describe('PortalAgentProjects (HADESK-230)', () => {
   it('shows real backend count before expand, shows loading while fetching, then lists older sessions with owner tags', async () => {
     let resolveSessions!: (value: unknown) => void
+
     const pendingSessions = new Promise(resolve => {
       resolveSessions = resolve
     })
@@ -389,10 +392,9 @@ describe('PortalAgentProjects reordering', () => {
     const rendered = renderProjectList({
       agent: localAgent,
       owner: localOwner,
-      sessionsByProject: new Map([
-        [alphaId, [{ id: 'session-1', title: 'Chat in Alpha' } as unknown as SessionInfo]]
-      ])
+      sessionsByProject: new Map([[alphaId, [{ id: 'session-1', title: 'Chat in Alpha' } as unknown as SessionInfo]]])
     })
+
     const orderKey = agentSidebarKey(localOwner)
     const dataTransfer = transfer()
 

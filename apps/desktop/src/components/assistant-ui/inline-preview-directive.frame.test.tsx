@@ -34,6 +34,7 @@ afterEach(() => {
 
 async function mountFrame(target?: string) {
   const directive = <InlinePreviewDirective attrs={{ file: '/work/card.html' }} streaming={false} />
+
   const { container } = render(
     target ? (
       <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, target }}>{directive}</ComposerScopeProvider>
@@ -57,7 +58,9 @@ async function mountFrame(target?: string) {
 
   const report = (size: { height: number; width?: number }) =>
     act(() => {
-      window.dispatchEvent(new MessageEvent('message', { data: { type: 'hermes-inline-preview-size', token, ...size } }))
+      window.dispatchEvent(
+        new MessageEvent('message', { data: { type: 'hermes-inline-preview-size', token, ...size } })
+      )
     })
 
   return { box: iframe.parentElement, report }

@@ -401,8 +401,11 @@ KANBAN_CREATE_SCHEMA = _schema(
         "assignee": _prop("string", (
                 "Profile name that should execute this task "
                 "(e.g. 'researcher-a', 'reviewer', 'writer'). "
-                "Required — tasks without an assignee are never "
-                "dispatched."
+                "Required for a normal card and optional only when "
+                "'triage' is true — a triage card is handed to a "
+                "specifier, who fleshes it out and assigns it. The "
+                "dispatcher still only spawns tasks that have an "
+                "assignee."
         )),
         "body": _prop("string", (
                 "Opening post: full spec, acceptance criteria, "
@@ -522,7 +525,9 @@ KANBAN_CREATE_SCHEMA = _schema(
                 "to a different one. Requires 'model'."
         )),
     },
-    ["title", "assignee"],
+    # ``assignee`` is deliberately not in ``required``: a triage card is created without
+    # one (the specifier assigns it). The handler enforces the rule the description states.
+    ["title"],
 )
 
 KANBAN_UNBLOCK_SCHEMA = _schema(

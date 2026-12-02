@@ -42,3 +42,22 @@ def test_provider_failure_notice_uses_overlay_of_active_language(home):
     (home / "config.yaml").write_text(yaml.safe_dump({"display": {"language": "de"}}), encoding="utf-8")
     i18n.reset_language_cache()
     assert _notice() == rendered
+
+
+@pytest.mark.parametrize("reason", ["region_blocked", "reasoning_configuration", "guardrail_blocked"])
+def test_new_permanent_failures_render_the_active_action(home, monkeypatch, reason):
+    monkeypatch.setenv("HERMES_LANGUAGE", "ru")
+    notice = provider_failure_notice("Nightly", "abc123", reason, backup_provider_phrase="")
+    assert "abc123" in notice
+    assert "hermes cron edit abc123" in notice
+    assert "gateway.cron.failure." not in notice
+
+
+def test_discontinued_login_still_recommends_switching_provider(home):
+    from agent.turn_failure_copy import QWEN_OAUTH_PROVIDER
+
+    notice = provider_failure_notice(
+        "Nightly", "abc123", "auth", backup_provider_phrase="", provider=QWEN_OAUTH_PROVIDER)
+    assert "sign-in was discontinued" in notice
+    assert "hermes cron edit abc123 --provider" in notice
+    assert "Sign in again with /login" not in notice

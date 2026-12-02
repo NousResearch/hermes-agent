@@ -9,6 +9,9 @@ import pytest
 
 from agent import i18n
 from gateway import delivery_ledger as dl
+from persistence_assembly import profile_scope
+from tests.fixtures.storage_holder import raw_holder
+from tests.gateway.fixtures.storage_handles import storage_handle
 
 _GERMAN = "♻️ Wiederhergestellte Antwort — möglicherweise ein Duplikat:"
 
@@ -19,7 +22,7 @@ def home(tmp_path, monkeypatch):
     (home / "locales").mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.delenv("HERMES_LANGUAGE", raising=False)
-    monkeypatch.setattr(dl, "_db_path", lambda: home / "state.db")
+    monkeypatch.setattr(dl, "_scope", lambda: profile_scope(home=home))
     i18n.reset_language_cache()
     yield home
     i18n.reset_language_cache()
@@ -45,8 +48,9 @@ async def test_recovered_marker_uses_the_language_active_at_send_time(home):
     dl.record_obligation(obligation_id="ob-1", session_key="agent:main:slack:channel:C1", platform="slack",
                          chat_id="C1", thread_id=None, content="the final answer", adapter_profile=None)
     dl.mark_attempting("ob-1")  # crashed mid-send: the redelivery must be marked
-    with dl._connect() as conn:
-        conn.execute("UPDATE delivery_obligations SET owner_pid=999999999, owner_started_at=1")
+    holder = raw_holder(storage_handle(home))
+    holder._execute_write(lambda conn: conn.execute(
+        "UPDATE delivery_obligations SET owner_pid=999999999, owner_started_at=1"))
     adapter = MagicMock()
     adapter.send = AsyncMock(return_value=MagicMock(success=True, error=""))
     runner = _runner(adapter)

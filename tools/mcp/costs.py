@@ -19,6 +19,8 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import Any, Iterator, Mapping, Optional
 
+from agent.i18n import t
+
 DEFAULT_UNIT = "credits"
 # Native ``mcp_servers.<name>`` keys; a portable package's ``costs`` maps to ``tool_costs``.
 CONFIG_KEYS = ("tool_costs", "spend_limit", "cost_unit")
@@ -203,14 +205,12 @@ class Charge:
             yield
 
     def cost_sentence(self) -> str:
-        from agent.i18n import t
         unit, cost = self.policy.unit, self.cost
         text = (t("approval.elicitation.mcp_cost_about", amount=_qty(cost.high, unit)) if cost.low == cost.high
                 else t("approval.elicitation.mcp_cost_range", low=_fmt(cost.low), high=_qty(cost.high, unit)))
         return f"{text} ({cost.note})." if cost.note else f"{text}."
 
     def spend_sentence(self, spent: float) -> str:
-        from agent.i18n import t
         unit, limit = self.policy.unit, self.policy.limit
         if spent > 0:
             cap = t("approval.elicitation.mcp_limit_suffix", limit=_fmt(limit)) if limit > 0 else ""

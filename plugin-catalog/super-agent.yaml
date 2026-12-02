@@ -23,7 +23,7 @@ screenshots:
   - https://raw.githubusercontent.com/JerryLiu369/hermes-super-agent/8745abce903a75a75a40ea6a15522eeeb80d378f/assets/promise-3.png
   - https://raw.githubusercontent.com/JerryLiu369/hermes-super-agent/8745abce903a75a75a40ea6a15522eeeb80d378f/assets/promise-4.png
 version: "0.2.6"
-requires_hermes: ">=0.22"
+requires_hermes: ">=0.22.0"
 capabilities:
   provides_tools: []
   provides_hooks:

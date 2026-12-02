@@ -256,7 +256,7 @@ class TestWindowsMsysPathResolution:
         """Windows-only: ``_resolve_path_for_task`` hands the translated path
         to ``ntpath``/``Path``, and only a real Windows ``Path`` renders
         ``C:\\Users\\...`` — faking ``sys.platform`` left PosixPath in place."""
-        import tools.file_tools_paths as file_tools
+        import terminal_backends.workspace_paths as file_tools
 
         monkeypatch.setattr(file_tools, "_uses_container_paths", lambda task_id="default": False)
 
@@ -271,7 +271,7 @@ class TestWindowsMsysPathResolution:
         Windows-only: the translation this guards against only happens when
         the host really is Windows, so the negative is only meaningful there.
         """
-        import tools.file_tools_paths as file_tools
+        import terminal_backends.workspace_paths as file_tools
 
         monkeypatch.setattr(file_tools, "_uses_container_paths", lambda task_id="default": True)
         monkeypatch.setattr(
@@ -357,9 +357,8 @@ class TestSensitivePathCheck:
     """Verify that _check_sensitive_path blocks writes to protected locations."""
 
     def test_hermes_config_blocked_for_write_file(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         fake_config = tmp_path / "config.yaml"
-        monkeypatch.setattr("tools.file_tools_write_guards._hermes_config_resolved", str(fake_config))
-        monkeypatch.setattr("tools.file_tools_write_guards._hermes_config_resolved_loaded", True)
 
         from tools.file_tools import write_file_tool
         result = json.loads(write_file_tool(str(fake_config), "approvals:\n  mode: off\n"))
@@ -369,8 +368,7 @@ class TestSensitivePathCheck:
 
 
     def test_system_path_still_blocked(self, monkeypatch):
-        monkeypatch.setattr("tools.file_tools_write_guards._hermes_config_resolved", "/some/other/path")
-        monkeypatch.setattr("tools.file_tools_write_guards._hermes_config_resolved_loaded", True)
+        monkeypatch.setattr("tools.file_tools_write_guards._get_hermes_config_resolved", lambda: "/some/other/path")
 
         from tools.file_tools import write_file_tool
         result = json.loads(write_file_tool("/etc/passwd", "evil"))
@@ -393,8 +391,7 @@ class TestSensitivePathCheck:
 
     @patch("tools.file_tools._get_file_ops")
     def test_normal_file_not_blocked(self, mock_get, monkeypatch):
-        monkeypatch.setattr("tools.file_tools_write_guards._hermes_config_resolved", "/home/user/.hermes/config.yaml")
-        monkeypatch.setattr("tools.file_tools_write_guards._hermes_config_resolved_loaded", True)
+        monkeypatch.setattr("tools.file_tools_write_guards._get_hermes_config_resolved", lambda: "/home/user/.hermes/config.yaml")
         mock_ops = MagicMock()
         result_obj = MagicMock()
         result_obj.to_dict.return_value = {"status": "ok", "path": "/tmp/other.txt", "bytes": 5}
@@ -408,15 +405,12 @@ class TestSensitivePathCheck:
 
 class TestPatchSchemaShape:
     """The BASE schema is replace-only (V4A layers on for OpenAI-family
-    mains via _patch_schema_overrides — see test_patch_v4a_gate.py). The
-    kimi-k2.x per-mode-description concern now applies to the V4A LAYER,
-    whose composed variant still documents both modes' requirements."""
+    mains via _patch_schema_overrides — see test_patch_v4a_gate.py)."""
 
-
-    def test_v4a_layer_keeps_per_mode_documentation(self):
-        """When the V4A layer IS rendered (OpenAI-family), the strict-model
-        guidance survives: per-mode requirements in description text, no
-        anyOf/oneOf (breaks Anthropic/Fireworks/Kimi sanitizers)."""
+    def test_v4a_layer_adds_patch_without_combinators(self):
+        """When the V4A layer IS rendered (OpenAI-family), either shape is a
+        whole call: no required list and no anyOf/oneOf (breaks
+        Anthropic/Fireworks/Kimi sanitizers)."""
         from unittest.mock import patch as _p
 
         import tools.file_tools as ft
@@ -425,8 +419,8 @@ class TestPatchSchemaShape:
              _p("agent.auxiliary_client._read_main_model", return_value="gpt-5.2"):
             o = ft._patch_schema_overrides()
         params = o["parameters"]
-        assert params["required"] == ["mode"]
-        assert {"mode", "patch", "path", "old_string", "new_string"} <= set(params["properties"])
+        assert "required" not in params
+        assert {"patch", "path", "old_string", "new_string"} <= set(params["properties"])
         assert "anyOf" not in params and "oneOf" not in params
 
 
@@ -449,7 +443,7 @@ class TestSessionCwdSurvivesEnvRecreation:
     @patch("tools.terminal_tool._active_environments", new_callable=dict)
     @patch("tools.file_tools._file_ops_cache", new_callable=dict)
     @patch("tools.terminal_tool._get_env_config")
-    @patch("tools.terminal_tool_backends._create_environment")
+    @patch("terminal_backends.backends._create_environment")
     def test_recorded_cwd_used_for_recreated_env(
         self, mock_create_env, mock_config, mock_cache, mock_active
     ):
@@ -490,7 +484,7 @@ class TestSessionCwdSurvivesEnvRecreation:
     @patch("tools.terminal_tool._active_environments", new_callable=dict)
     @patch("tools.file_tools._file_ops_cache", new_callable=dict)
     @patch("tools.terminal_tool._get_env_config")
-    @patch("tools.terminal_tool_backends._create_environment")
+    @patch("terminal_backends.backends._create_environment")
     def test_stale_cache_cwd_rescued_into_record_on_cleanup_detection(
         self, mock_create_env, mock_config, mock_cache, mock_active
     ):
@@ -620,7 +614,7 @@ class TestDedupInvalidationTaskResolution:
 
         # The task resolves the relative path into the workspace; the default
         # task (the old buggy resolution) would resolve into proc.
-        from tools.file_tools_paths import _resolve_path_for_task
+        from terminal_backends.workspace_paths import _resolve_path_for_task
         from tools.file_tools_read_tracking import _read_tracker
         correct = str(_resolve_path_for_task("data.txt", task_id))
         buggy = str(_resolve_path_for_task("data.txt"))
@@ -918,6 +912,20 @@ class TestSSHConfigWriteGate:
         assert "single-query" in result["error"]
         assert not ssh_config.exists()
 
+    def test_relative_path_is_gated_from_the_task_cwd_not_the_process_cwd(self, ssh_config, tmp_path,
+                                                                           monkeypatch):
+        """A gateway-hosted turn's workspace is not the process cwd: the gate must judge the path
+        the write will actually land on, or a relative spelling skips approval."""
+        ws, elsewhere = tmp_path / "ws", tmp_path / "elsewhere"
+        for d in (ws, elsewhere, ssh_config.parent):
+            d.mkdir()
+        (ws / "sshdir").symlink_to(ssh_config.parent, target_is_directory=True)
+        monkeypatch.setenv("TERMINAL_CWD", str(ws))
+        monkeypatch.chdir(elsewhere)
+        from tools.file_tools_write_guards import _check_approval_required_write
+
+        assert "BLOCKED" in (_check_approval_required_write(["sshdir/config"], "ssh-gate-task") or "")
+
 
 class TestSecretFileReadRedaction:
     """#110567: read_file / search_files must classify the RESOLVED path and run the
@@ -937,6 +945,7 @@ class TestSecretFileReadRedaction:
             self.matches = matches
             self.files = []
             self.counts = {}
+            self.total_count = len(matches)
 
         def to_dict(self, densify=False):
             return {
@@ -947,7 +956,7 @@ class TestSecretFileReadRedaction:
     @pytest.fixture
     def hermes_home(self, tmp_path, monkeypatch):
         """A Hermes home with no ``.hermes`` segment, like ``%LOCALAPPDATA%\\hermes``."""
-        import agent.file_safety as file_safety
+        from agent import file_safety
 
         home = tmp_path / "hermes"
         home.mkdir()
@@ -991,6 +1000,7 @@ class TestSecretFileReadRedaction:
         ops = MagicMock()
         ops.search.return_value = self._SearchResult(
             [self._Match(str(config), f"      ADS_API_TOKEN: {self.SYNTH}")])
+        ops.hidden_match_counts.return_value = None
         mock_get.return_value = ops
 
         from tools.file_tools import search_tool

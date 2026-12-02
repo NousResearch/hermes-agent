@@ -14,7 +14,7 @@ from hermes_cli.observability import relay_shared_metrics
 from hermes_cli.observability import shared_metrics_contract as contract
 from hermes_cli.observability import shared_metrics_efficiency as eff
 from hermes_cli.observability.shared_metrics_model import record_model_friction
-from tests.hermes_cli.test_relay_shared_metrics_runtime import (  # noqa: F401 - fixture
+from tests.hermes_cli.test_relay_shared_metrics_runtime import (
     _stored_values,
     direct_runtime,
 )
@@ -114,12 +114,12 @@ def test_undo_and_retry_count_the_tokens_of_the_turns_they_discard(direct_runtim
 
 
 def test_tool_output_truncation_is_judged_after_the_turn_budget(direct_runtime, tmp_path):
-    from tools.tool_result_storage import enforce_turn_budget, maybe_persist_tool_result
-    from tools.budget_config import BudgetConfig
+    from tools.results import enforce_turn_budget, maybe_persist_tool_result
+    from tools.results import BudgetConfig
 
     agent = _agent()
     budget = BudgetConfig(default_result_size=5_000, turn_budget=12_000, preview_size=100)
-    from tools.tool_output_truncate import truncate_head_tail
+    from tools.results import truncate_head_tail
 
     cut = json.dumps({"output": truncate_head_tail("e" * 300_000, 3_000), "exit_code": 0})
     results = [("read_file", "a" * 200), ("terminal", "b" * 80_000), ("mcp_acme_query", "c" * 9_000),
@@ -146,7 +146,7 @@ def test_tool_output_truncation_is_judged_after_the_turn_budget(direct_runtime, 
 
 def test_tool_overhead_and_unused_toolsets_report_once_per_conversation(direct_runtime, tmp_path, monkeypatch):
     toolsets = {"read_file": "file", "terminal": "terminal", "acme_private_tool": "acme-private"}
-    monkeypatch.setattr("model_tools.get_toolset_for_tool", toolsets.get)
+    monkeypatch.setattr("tools.schemas.get_toolset_for_tool", toolsets.get)
     agent = _agent()
     _turn("s1", "t1", None, calls=[_usage(100)])
     eff.observe_request_tools(agent, agent.tools)
@@ -188,7 +188,7 @@ def test_cache_breaks_count_known_causes_once_and_unannounced_cold_reads_as_miss
     rt._sessions["s1"].efficiency.cache_ended_ns -= int(eff.CACHE_TTL_S * 1e9) + 1
     _turn("s1", "t6", {"completed": True}, calls=[_usage(9_000, cache_read=0)])
     # The tool array changing mid-conversation.
-    monkeypatch.setattr("model_tools.get_toolset_for_tool", lambda name: None)
+    monkeypatch.setattr("tools.schemas.get_toolset_for_tool", lambda name: None)
     eff.observe_request_tools(agent, agent.tools)
     eff.observe_request_tools(agent, agent.tools[:1])
     # Internal forks and persistence-disabled side agents never count.
@@ -214,7 +214,7 @@ def test_prompt_rebuild_names_a_model_switch_apart_from_other_rebuilds(monkeypat
 
 
 def test_nothing_is_recorded_while_disabled(direct_runtime, tmp_path, monkeypatch):
-    monkeypatch.setattr("hermes_cli.config.read_raw_config_readonly", lambda: {})
+    monkeypatch.setattr("hermes_cli.config.read_raw_config_readonly", dict)
     agent = _agent()
     eff.note_tool_result(agent, "terminal", "c1", "x" * 10, "x" * 10)
     assert not getattr(agent, "_shared_metrics_tool_outputs", None)
@@ -231,13 +231,14 @@ def test_turn_activity_buckets_reach_long_agentic_loops(count, bucket):
 
 
 def test_v3_schema_accepts_exactly_the_contract_values():
-    import hermes_cli.observability as observability
+    from hermes_cli import observability
 
-    schema = json.loads((Path(observability.__file__).parent / "schemas/hermes.shared_metrics.v3.schema.json").read_text())
+    schema = json.loads((Path(observability.__file__).parent / "schemas/hermes.shared_metrics.v4.schema.json").read_text())
     by_name = {d["properties"]["name"]["const"]: d for d in schema["$defs"].values() if "properties" in d}
     refs = {item["$ref"].rsplit("/", 1)[1] for item in schema["properties"]["metrics"]["items"]["oneOf"]}
     for metric in (contract.TASK_COST_METRIC, contract.WASTED_TOKENS_METRIC, contract.TOOL_OUTPUT_TRUNCATION_METRIC,
-                   contract.TOOL_OVERHEAD_METRIC, contract.TOOL_ENABLED_UNUSED_METRIC, contract.CACHE_BREAK_METRIC):
+                   contract.TOOL_OVERHEAD_METRIC, contract.TOOL_ENABLED_UNUSED_METRIC, contract.CACHE_BREAK_METRIC,
+                   contract.TOOL_UNAVAILABLE_METRIC):
         assert any(schema["$defs"][r]["properties"]["name"]["const"] == metric for r in refs if r.endswith("_counter"))
         dims = by_name[metric]["properties"]["dimensions"]["properties"]
         expected = contract._COUNTER_DIMENSION_VALUES[metric]

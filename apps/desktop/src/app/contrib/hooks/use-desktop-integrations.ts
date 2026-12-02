@@ -14,6 +14,14 @@ import { pathFromHermesDeepLink, resolveHermesOpenPath } from '@/lib/hermes-open
 import { storedSessionIdForNotification } from '@/lib/session-ids'
 import { announceNewSessionDraftKey } from '@/store/composer'
 import { recordAction } from '@/store/desktop-metrics'
+import { $fleetRoster } from '@/store/fleet-roster'
+import {
+  clearSecondaryConnectionsHydrating,
+  markSecondaryConnectionsHydrating,
+  onKeptRouteOpened,
+  onSecondaryRouteOpened
+} from '@/store/gateway-kept-routes'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { requestMcpInstallFromDeepLink } from '@/store/mcp-deeplink-install'
 import { startMcpHealthChecker, stopMcpHealthChecker } from '@/store/mcp-health'
 import {
@@ -27,13 +35,16 @@ import { openPluginInstallRequest } from '@/store/plugin-install-request'
 import { openFolderAsProject } from '@/store/projects'
 import {
   $selectedStoredSessionId,
+  forgetSessionOwnerHintsForSession,
   getRememberedRoute,
   getRememberedSessionId,
   resolveComposerSessionKey,
   sessionBelongsToProfile,
   sessionMatchesStoredId,
+  sessionOwnerRouteFromRow,
   setRememberedRoute,
-  setRememberedSessionId
+  setRememberedSessionId,
+  setSessionOwnerHint
 } from '@/store/session'
 import { $botChatScopes, $sessionTiles, storedSessionIdForRuntimeId } from '@/store/session-states'
 import { onSessionsChanged } from '@/store/session-sync'
@@ -46,6 +57,9 @@ import { requestComposerFocus, requestComposerInsert } from '../../chat/composer
 import { appViewForPath, isOverlayView, NEW_CHAT_ROUTE, routeSessionId, sessionRoute } from '../../routes'
 
 import { resolveRememberedSessionId } from './remembered-session'
+
+// Trailing window that folds a burst of kept-route opens into one list refresh.
+const KEPT_ROUTE_REFRESH_COALESCE_MS = 400
 
 type RememberedSession = Pick<SessionInfo, '_lineage_root_id' | 'id' | 'parent_session_id' | 'profile' | 'source'>
 
@@ -72,6 +86,96 @@ interface DesktopIntegrationsParams {
  * cross-window session-list sync. Kept out of the wiring controller so the
  * "talks to the desktop shell" surface reads as one unit.
  */
+/** Coalesce sidebar session refreshes whenever a secondary gateway joins the pool or becomes
+ *  reachable in `$fleetRoster` after initial primary boot (HADESK-234). Tracks seen secondary
+ *  connectionIds so steady-state roster polls never loop, and marks newly joined sources
+ *  hydrating until the post-connect refresh settles. */
+function useSecondaryGatewaySessionRefresh(refreshSessions: () => Promise<unknown> | unknown): void {
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let disposed = false
+    const seenRosterSecondaries = new Set<string>()
+    const seenOpenedSecondaries = new Set<string>()
+    const pendingHydrating = new Set<string>()
+
+    const scheduleRefresh = (connectionId?: string) => {
+      if (connectionId) {
+        pendingHydrating.add(connectionId)
+        markSecondaryConnectionsHydrating([connectionId])
+      }
+
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        timer = undefined
+        const batch = [...pendingHydrating]
+        pendingHydrating.clear()
+
+        void Promise.resolve(refreshSessions()).finally(() => {
+          if (batch.length > 0) {
+            clearSecondaryConnectionsHydrating(batch)
+          }
+        })
+      }, KEPT_ROUTE_REFRESH_COALESCE_MS)
+    }
+
+    const offKept = onKeptRouteOpened(() => scheduleRefresh())
+
+    const offSecondary = onSecondaryRouteOpened(connectionId => {
+      const primaryId = $primaryGatewayRoute.get().connectionId || $fleetRoster.get()?.primaryConnectionId || null
+
+      if (connectionId === primaryId || seenOpenedSecondaries.has(connectionId)) {
+        return
+      }
+
+      seenOpenedSecondaries.add(connectionId)
+      scheduleRefresh(connectionId)
+    })
+
+    const offRoster = $fleetRoster.subscribe(roster => {
+      if (!roster) {
+        return
+      }
+
+      const primaryId = roster.primaryConnectionId || $primaryGatewayRoute.get().connectionId || null
+      const reachableNow = new Set<string>()
+
+      for (const source of roster.sources) {
+        if (source.reachable && source.connectionId && source.connectionId !== primaryId) {
+          reachableNow.add(source.connectionId)
+        }
+      }
+
+      // Drop sources that went offline so a later reconnect refreshes cleanly once.
+      for (const id of [...seenRosterSecondaries]) {
+        if (!reachableNow.has(id)) {
+          seenRosterSecondaries.delete(id)
+          seenOpenedSecondaries.delete(id)
+        }
+      }
+
+      for (const id of reachableNow) {
+        if (!seenRosterSecondaries.has(id)) {
+          seenRosterSecondaries.add(id)
+          scheduleRefresh(id)
+        }
+      }
+    })
+
+    return () => {
+      disposed = true
+      offKept()
+      offSecondary()
+      offRoster()
+      clearTimeout(timer)
+
+      if (disposed && pendingHydrating.size > 0) {
+        clearSecondaryConnectionsHydrating(pendingHydrating)
+        pendingHydrating.clear()
+      }
+    }
+  }, [refreshSessions])
+}
+
 export function useDesktopIntegrations({
   activeProfile,
   locationPathname,
@@ -183,6 +287,29 @@ export function useDesktopIntegrations({
         // synchronous there; an unlisted id resolves by id below.
         const rowFor = (id: string) => sessions.find(session => sessionMatchesStoredId(session, id))
 
+        // The same owner hygiene the click path (openStoredSession) applies to
+        // a list row: an untagged row is owned by the ambient backend, so a
+        // stale explicit hint (older builds persisted `local` for legacy
+        // primary-SSH rows) must not survive into the pathname-driven resume —
+        // it would dial the Mac backend for a remote session and die with
+        // "session not found" (#97809). A connection-tagged row pins its exact
+        // route instead, exactly as a clicked row does.
+        const repairOwnerHintsForRestore = (id: string) => {
+          const row = rowFor(id)
+
+          if (!row) {
+            return
+          }
+
+          const ownerRoute = sessionOwnerRouteFromRow(row)
+
+          if (ownerRoute) {
+            setSessionOwnerHint(id, ownerRoute)
+          } else {
+            forgetSessionOwnerHintsForSession(id)
+          }
+        }
+
         const restorableRouteSession = routeSession && rowFor(routeSession)?.source !== 'subagent' ? routeSession : null
 
         if (
@@ -194,6 +321,10 @@ export function useDesktopIntegrations({
           // The user may have started typing on the fresh chat while the
           // backend was still coming up; the composer moves that draft onto
           // the restored session when its scope swaps (#114122).
+          if (routeSession) {
+            repairOwnerHintsForRestore(routeSession)
+          }
+
           announceNewSessionDraftKey(routeSession && resolveComposerSessionKey(routeSession, sessions))
           navigate(route, { replace: true })
 
@@ -210,6 +341,7 @@ export function useDesktopIntegrations({
           // Fast path: a listed, non-delegate row restores directly, exactly
           // as before — no by-id fetch on the common cold start.
           if (rowFor(last)?.source !== 'subagent' && sessionBelongsToProfile(sessions, last, activeProfile)) {
+            repairOwnerHintsForRestore(last)
             announceNewSessionDraftKey(resolveComposerSessionKey(last, sessions))
             navigate(sessionRoute(last), { replace: true })
 
@@ -229,6 +361,7 @@ export function useDesktopIntegrations({
                 return
               }
 
+              repairOwnerHintsForRestore(remembered)
               announceNewSessionDraftKey(resolveComposerSessionKey(remembered, sessions))
               setRememberedSessionId(remembered, activeProfile)
               navigate(sessionRoute(remembered), { replace: true })
@@ -529,4 +662,6 @@ export function useDesktopIntegrations({
 
     return onSessionsChanged(() => void refreshSessions())
   }, [refreshSessions])
+
+  useSecondaryGatewaySessionRefresh(refreshSessions)
 }

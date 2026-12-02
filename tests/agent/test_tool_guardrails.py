@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from agent.tool_guardrails import (
     ToolCallGuardrailConfig,
     ToolCallGuardrailController,
@@ -86,7 +88,7 @@ def test_non_interactive_hard_stop_can_be_disabled_explicitly():
     assert cfg.non_interactive_hard_stop_enabled is False
 
 
-def test_default_repeated_identical_failed_call_warns_without_blocking():
+def test_default_repeated_identical_failed_call_warns_then_steers_without_halting():
     controller = ToolCallGuardrailController()
     args = {"query": "same"}
 
@@ -100,7 +102,10 @@ def test_default_repeated_identical_failed_call_warns_without_blocking():
     assert decisions[0].action == "allow"
     assert [d.action for d in decisions[1:]] == ["warn", "warn", "warn", "warn"]
     assert {d.code for d in decisions[1:]} == {"repeated_exact_failure_warning"}
-    assert controller.before_call("web_search", args).action == "allow"
+    # #96247: the 6th identical attempt is not run, it is steered; nothing stops the turn.
+    steer = controller.before_call("web_search", args)
+    assert (steer.action, steer.code, steer.count) == ("steer", "repeated_exact_failure_steer", 6)
+    assert not steer.allows_execution and not steer.should_halt
     assert controller.halt_decision is None
 
 
@@ -125,9 +130,9 @@ def test_hard_stop_enabled_blocks_repeated_exact_failure_before_next_execution()
     assert second.code == "repeated_exact_failure_warning"
 
     blocked = controller.before_call("web_search", args)
-    assert blocked.action == "block"
-    assert blocked.code == "repeated_exact_failure_block"
-    assert blocked.count == 2
+    assert blocked.action == "steer"
+    assert blocked.code == "repeated_exact_failure_steer"
+    assert blocked.count == 3
 
 
 
@@ -173,8 +178,8 @@ def test_skill_read_tools_are_idempotent_and_block_repeated_identical_success_ou
         assert warn.code == "idempotent_no_progress_warning"
 
         blocked = controller.before_call(tool_name, args)
-        assert blocked.action == "block"
-        assert blocked.code == "idempotent_no_progress_block"
+        assert blocked.action == "steer"
+        assert blocked.code == "idempotent_no_progress_steer"
 
 
 def test_mutating_or_unknown_tools_are_not_blocked_for_repeated_identical_success_output_by_default():
@@ -189,26 +194,37 @@ def test_mutating_or_unknown_tools_are_not_blocked_for_repeated_identical_succes
         assert controller.after_call("custom_tool", {"x": 1}, "ok", failed=False).action == "allow"
 
 
-def test_identical_call_streak_halts_any_tool_when_hard_stop_enabled():
+def test_identical_call_streak_steers_any_tool_without_halting():
     # #89069 / #100849 bundle: a model replaying the same SUCCESSFUL
     # terminal/skill_view call with a byte-identical result is not covered by
-    # the idempotent_tools no-progress block. The consecutive-identical
-    # streak (observe_call) is tool-agnostic; under hard_stop it must halt.
-    controller = ToolCallGuardrailController(
-        ToolCallGuardrailConfig(hard_stop_enabled=True, no_progress_block_after=5)
-    )
+    # the idempotent_tools no-progress check. The consecutive-identical
+    # streak (observe_call) is tool-agnostic; #96247: it steers, never halts.
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig(no_progress_block_after=5))
     args = {"command": "hermes config get memory.provider"}
     for i in range(1, 5):
         controller.after_call("terminal", args, "local\n", failed=False)
-        controller.observe_call("terminal", args, "local\n", failed=False)
-        assert controller.halt_decision is None, f"halted early at {i}"
+        assert controller.observe_call("terminal", args, "local\n", failed=False).steer is None, f"steered early at {i}"
 
     controller.after_call("terminal", args, "local\n", failed=False)
-    controller.observe_call("terminal", args, "local\n", failed=False)
-    halt = controller.halt_decision
-    assert halt is not None and halt.should_halt
-    assert halt.code == "identical_call_streak_halt"
-    assert halt.tool_name == "terminal" and halt.count == 5
+    observation = controller.observe_call("terminal", args, "local\n", failed=False)
+    steer = observation.steer
+    assert steer is not None and not steer.should_halt and controller.halt_decision is None
+    assert steer.code == "identical_call_streak_steer"
+    assert steer.tool_name == "terminal" and steer.count == 5
+    assert "5 times in a row" in observation.notice
+
+
+def test_a_landed_edit_lets_a_read_refused_as_unchanged_run_again():
+    """A read refused as unchanged must run again once a mutation lands: the edit may change
+    exactly what it reads (search -> patch -> same search)."""
+    controller = ToolCallGuardrailController()
+    args, result = {"pattern": "TODO", "path": "src"}, '{"matches": ["src/a.py:1"]}'
+    for _ in range(5):
+        controller.before_call("search_files", args)
+        controller.after_call("search_files", args, result, failed=False)
+    assert controller.before_call("search_files", args).action == "steer"
+    controller.after_call("patch", {"path": "src/a.py"}, '{"success": true, "diff": "..."}', failed=False)
+    assert controller.before_call("search_files", args).allows_execution
 
 
 def test_identical_call_streak_never_halts_when_hard_stop_disabled_or_for_pollers():
@@ -232,13 +248,75 @@ def test_identical_call_streak_never_halts_when_hard_stop_disabled_or_for_poller
     assert hard.halt_decision is None
 
 
+@pytest.mark.parametrize("tool_name, args", [
+    ("terminal", {"command": "check progress"}),
+    ("browser_exec", {"code": "page.scroll(); print(page.text())"}),
+    ("computer_use", {"action": "scroll", "direction": "down"}),
+    ("job_poll", {"id": "j1"}),
+    ("delegate_task", {"action": "list"}),
+    ("cronjob", {"action": "status", "job_id": "c1"}),
+    ("read_file", {"path": "growing.log"}),
+    ("read_terminal", {}),
+    ("read_window_below", {}),
+    ("kanban_show", {"task_id": "t1"}),
+    ("tool_search", {"query": "status"}),
+])
+def test_successful_replay_streak_spares_observation_and_resets_on_any_break(tool_name, args):
+    """#137170: changing-output observation never counts; for a state-changing call a failure, a
+    different call or a new turn restarts the streak, so only an unbroken replay is blocked."""
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig(hard_stop_enabled=True))
+    for i in range(8):
+        assert controller.before_call(tool_name, args).allows_execution
+        result = json.dumps({"output": f"progress {i}"})
+        controller.after_call(tool_name, args, result, failed=False)
+        assert controller.observe_call(tool_name, args, result).kind != "identical_success_streak"
+    assert controller.halt_decision is None
+
+    comment = {"task_id": "t1", "body": "approved"}
+
+    def replay(n: int) -> None:
+        for i in range(n):
+            assert controller.before_call("kanban_comment", comment).allows_execution
+            controller.after_call("kanban_comment", comment, json.dumps({"ok": True, "comment_id": i}), failed=False)
+
+    for interruption in ("failure", "other_call", "turn"):
+        replay(4)
+        if interruption == "turn":
+            controller.reset_for_turn()
+        else:
+            other = comment if interruption == "failure" else {"task_id": "t1", "body": "different"}
+            controller.before_call("kanban_comment", other)
+            controller.after_call("kanban_comment", other, '{"error": "x"}', failed=interruption == "failure")
+    replay(5)
+    blocked = controller.before_call("kanban_comment", comment)
+    assert (blocked.action, blocked.code, blocked.count) == ("steer", "repeated_successful_call_steer", 6)
+
+
+def test_tool_search_reissued_between_other_searches_is_bounded():
+    """#96247: one bridge query re-issued with an unchanged answer between other searches escapes
+    the consecutive streak and the cycle detector; the no-progress detector warns and then blocks."""
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig(hard_stop_enabled=True))
+    stuck = {"query": "recon outcome variance report"}
+    same_hits = json.dumps({"matches": ["mcp__a__recon_outstanding"], "total_available": 17})
+    decisions = []
+    for i in range(5):
+        assert controller.before_call("tool_search", stuck).allows_execution
+        decisions.append(controller.after_call("tool_search", stuck, same_hits, failed=False))
+        other = {"query": f"recon ledger {i}"}
+        controller.before_call("tool_search", other)
+        controller.after_call("tool_search", other, json.dumps({"matches": [f"m{i}"]}), failed=False)
+    assert decisions[1].code == "idempotent_no_progress_warning"
+    blocked = controller.before_call("tool_search", stuck)
+    assert (blocked.action, blocked.code) == ("steer", "idempotent_no_progress_steer")
+
+
 
 
 
 
 # ── Per-turn runaway-loop caps (Claude Code v2.1.212, Week 29) ──────────────
 
-from agent.tool_guardrails import LoopCapConfig  # noqa: E402
+from agent.tool_guardrails import LoopCapConfig
 
 
 
@@ -286,7 +364,7 @@ def test_web_search_cap_blocks_after_limit_regardless_of_hard_stop():
 # distinct red commands, and browser retry-after-action — while the pure
 # replay (same call, nothing changed between attempts) is still stopped.
 
-_HARD = lambda: ToolCallGuardrailController(  # noqa: E731
+_HARD = lambda: ToolCallGuardrailController(
     ToolCallGuardrailConfig(hard_stop_enabled=True)
 )
 _PYTEST = {"command": "pytest tests/test_x.py -q"}
@@ -315,7 +393,7 @@ def test_pure_replay_with_no_intervening_change_is_still_blocked():
     for _ in range(5):
         _run_red(c)
     d = c.before_call("terminal", _PYTEST)
-    assert d.action == "block" and d.code == "repeated_exact_failure_block"
+    assert d.action == "steer" and d.code == "repeated_exact_failure_steer"
 
 
 def test_intervening_mutation_resets_the_replay_streak_only_once():
@@ -328,7 +406,7 @@ def test_intervening_mutation_resets_the_replay_streak_only_once():
     for _ in range(5):
         assert c.before_call("terminal", _PYTEST).allows_execution
         c.after_call("terminal", _PYTEST, _RED, failed=True)
-    assert c.before_call("terminal", _PYTEST).action == "block"
+    assert c.before_call("terminal", _PYTEST).action == "steer"
 
 
 def test_distinct_failing_terminal_commands_warn_but_never_halt():
@@ -420,12 +498,10 @@ def test_identical_streak_ignores_volatile_execution_metadata():
         })
 
     for i in range(4):
-        controller.observe_call("execute_code", args, result(i), failed=False)
-        assert controller.halt_decision is None, f"halted early at {i}"
-    controller.observe_call("execute_code", args, result(4), failed=False)
-    halt = controller.halt_decision
-    assert halt is not None, "volatile metadata defeated the identical-call streak"
-    assert halt.code == "identical_call_streak_halt"
+        assert controller.observe_call("execute_code", args, result(i), failed=False).steer is None, f"steered early at {i}"
+    steer = controller.observe_call("execute_code", args, result(4), failed=False).steer
+    assert steer is not None, "volatile metadata defeated the identical-call streak"
+    assert steer.code == "identical_call_streak_steer"
 
 
 def test_identical_streak_still_resets_when_real_output_changes():
@@ -478,3 +554,29 @@ def test_execute_code_replay_streak_notice_fires_on_warn_only_desktop_config():
     assert notices[:2] == [None, None]
     assert all(n is not None and "consecutive identical call to execute_code" in n for n in notices[2:]), notices
     assert controller.halt_decision is None, "warn-only surfaces must not halt"
+
+
+@pytest.mark.parametrize("prior_ordinary_failures", [0, 2])
+@pytest.mark.parametrize("result,throttled", [
+    (json.dumps({"error": "Slack API error: ratelimited. Retry after 1 seconds."}), True),
+    (json.dumps({"ok": False, "error": "busy", "retry_after": 30}), True),
+    (json.dumps({"error": "channel_not_found"}), False),  # control: a real replay still warns
+])
+def test_rate_limited_retry_is_not_a_replay_but_stays_bounded(result, throttled, prior_ordinary_failures):
+    """Retrying a throttled read after its cooldown must not draw the "stop retrying unchanged"
+    warning (even after earlier ordinary failures with the same args), yet an endpoint that never
+    recovers still halts unattended runs on the per-tool cap."""
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig.from_mapping({}, platform="webhook"))
+    tool, args = "mcp_slack_history", {"channel": "C123"}
+    for _ in range(prior_ordinary_failures):
+        controller.after_call(tool, args, json.dumps({"error": "upstream timeout"}))
+    controller.after_call(tool, args, result)
+    retry = controller.after_call(tool, args, result)
+    assert (retry.code == "repeated_exact_failure_warning") is not throttled, retry
+    for _ in range(10):
+        if not controller.before_call(tool, args).allows_execution:
+            break
+        if controller.after_call(tool, args, result).action == "halt":
+            break
+    else:
+        raise AssertionError("a permanently failing endpoint must still halt or block")

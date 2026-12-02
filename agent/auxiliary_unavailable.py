@@ -4,7 +4,8 @@
 ladder can still fall back (stored token, fallback_chain). Swallowing it at DEBUG left the goal
 loop reporting ``judge error: RuntimeError`` while the real cause was an ``invalid_grant`` refresh
 (#42177). This module remembers the latest failure so the ladder's raise and the goal judge can
-name it, and warns ONCE per distinct message so operators see it without debug logging.
+name it, and logs each distinct message once per level: DEBUG when Hermes was never logged into
+Nous, WARNING otherwise.
 """
 
 import contextlib
@@ -25,10 +26,21 @@ class AuxiliaryClientUnavailable(RuntimeError):
 
 _lock = threading.Lock()
 _last_nous_detail: Optional[str] = None
-_warned_nous_details: set[str] = set()
+_logged_nous_details: set[tuple[str, int]] = set()
 
 
-def _quarantined_nous_error(exc: BaseException) -> BaseException:
+def _nous_auth_state() -> Optional[dict]:
+    """Persisted Nous auth state (``{}`` when there is none), or None when the store could not be read."""
+    from hermes_cli.auth import get_provider_auth_state
+
+    try:
+        return get_provider_auth_state("nous") or {}
+    except Exception:
+        logger.debug("Could not read the persisted Nous auth state", exc_info=True)
+        return None
+
+
+def _quarantined_nous_error(exc: BaseException, state: Optional[dict]) -> BaseException:
     """Prefer the persisted terminal quarantine marker over *exc*; sentence-terminate either message.
 
     The pool rung swallows the real ``invalid_grant`` and wipes the dead tokens, so by the time the
@@ -36,11 +48,11 @@ def _quarantined_nous_error(exc: BaseException) -> BaseException:
     carries the message and code the user needs (#42177). ``format_auth_error`` appends the
     remediation sentence with a space, so an unterminated message reads "Invalid refresh token Run …".
     """
-    from hermes_cli.auth import AuthError, get_provider_auth_state
+    from hermes_cli.auth import AuthError
     from hermes_cli.auth_nous import _terminal_quarantine_marker
 
     with contextlib.suppress(Exception):
-        marker = _terminal_quarantine_marker(get_provider_auth_state("nous") or {})
+        marker = _terminal_quarantine_marker(state or {})
         if marker and marker.get("message"):
             return AuthError(_sentence(marker["message"]), provider="nous", code=marker.get("code"),
                              relogin_required=True)
@@ -55,7 +67,11 @@ def _sentence(text: object) -> str:
     return str(text).strip().rstrip(".") + "."
 
 
-def pool_cooldown_message(provider_id: str) -> Optional[str]:
+def format_local_reset(epoch: float) -> str:
+    return safe_strftime(datetime.fromtimestamp(epoch).astimezone(), "%Y-%m-%d %H:%M %Z")
+
+
+def pool_cooldown_message(provider_id: str, *, rate_limited_only: bool = False) -> Optional[str]:
     """The "all N credentials … are cooling down" error when the provider's pool is fully benched.
 
     ``resolve_provider_client()`` returns ``None`` both when no credential exists and when every
@@ -63,7 +79,8 @@ def pool_cooldown_message(provider_id: str) -> Optional[str]:
     were found. Run hermes auth add …" — wrong on both counts for a valid OAuth grant that is
     merely rate-limited (#56810). Read the persisted pool state (no seeding, no writes) and name
     the cooldown and its reset time instead; ``None`` when the pool is empty or a credential is
-    usable (the caller keeps the missing-credential diagnostic).
+    usable (the caller keeps the missing-credential diagnostic). *rate_limited_only*: also ``None``
+    unless every live bench is a 429, so an auth or billing bench keeps its own remedy.
     """
     from agent.credential_pool import STATUS_DEAD, PooledCredential, _exhausted_until
     from hermes_cli.auth import read_credential_pool
@@ -73,7 +90,7 @@ def pool_cooldown_message(provider_id: str) -> Optional[str]:
         entries = [PooledCredential.from_dict(provider_id, e)
                    for e in read_credential_pool(provider_id) if isinstance(e, dict)]
     live = [e for e in entries if e.last_status != STATUS_DEAD]
-    if not live:
+    if not live or (rate_limited_only and any(e.last_error_code != 429 for e in live)):
         return None
     now = time.time()
     resets = [until for e in live
@@ -81,7 +98,7 @@ def pool_cooldown_message(provider_id: str) -> Optional[str]:
               if until is not None and until > now]
     if len(resets) != len(live):
         return None
-    when = safe_strftime(datetime.fromtimestamp(min(resets)).astimezone(), "%Y-%m-%d %H:%M %Z")
+    when = format_local_reset(min(resets))
     which = ("its only credential is" if len(live) == 1
              else f"all {len(live)} credentials are")
     return (f"Provider '{provider_id}' is set in config.yaml but {which} cooling down after a "
@@ -206,7 +223,10 @@ def missing_provider_credentials_message(provider_id: str) -> str:
         pconfig = PROVIDER_REGISTRY.get(provider_id)
     env_vars = tuple(getattr(pconfig, "api_key_env_vars", None) or ())
     problem, remedy = "no API key was found", ""
-    if env_vars:
+    from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES
+    if provider_id in LLAMACPP_ALIASES:
+        problem, remedy = "no local llama.cpp server is running", "Start it in Settings → Providers → Local models"
+    elif env_vars:
         remedy = f"Set the {env_vars[0]} environment variable"
     elif pconfig is None:
         remedy = f"Set the {provider_id.upper().replace('-', '_')}_API_KEY environment variable"
@@ -219,43 +239,44 @@ def missing_provider_credentials_message(provider_id: str) -> str:
             + (f"{remedy}, or {switch}" if remedy else switch.capitalize()))
 
 
-def _nous_credential_present(exc: BaseException) -> bool:
-    """True when a Nous credential exists that failed — a coded error (``invalid_grant``, a quarantine
-    marker, ``refresh_failed``) or persisted Nous auth state. The uncoded "not logged into Nous Portal"
-    with no stored state is the normal condition for users who never chose Nous; the auto-route walk
-    hits it on every discovery pass and must not warn (the ladder already logs its own summary).
+def _nous_credential_present(exc: BaseException, state: Optional[dict]) -> bool:
+    """True unless Hermes was simply never logged into Nous: no persisted state and an uncoded or
+    missing-login error (``nous_auth_missing*``, which the resolver raises before any refresh). That
+    is the normal condition for users who never chose Nous, and the auto-route walk hits it on every
+    discovery pass. An unreadable store (*state* None) counts as present, so it still warns.
     """
-    if getattr(exc, "code", None):
-        return True
-    from hermes_cli.auth import get_provider_auth_state
+    from hermes_cli.auth import _NOUS_AUTH_MISSING_CODES
 
-    with contextlib.suppress(Exception):
-        return bool(get_provider_auth_state("nous"))
-    return False
+    code = getattr(exc, "code", None)
+    if code and str(code) not in _NOUS_AUTH_MISSING_CODES:
+        return True
+    return state is None or bool(state)
 
 
 def record_nous_credential_failure(exc: BaseException) -> str:
     """Remember *exc* as the latest Nous credential failure.
 
-    Logged once per distinct message: WARNING when a real credential failed, DEBUG when Hermes was
-    simply never logged into Nous.
+    Logged once per distinct message and level: DEBUG when Hermes was never logged into Nous,
+    WARNING otherwise (including an unreadable auth store). Keying on the level too means an earlier
+    DEBUG for the same text never hides a later WARNING.
     """
     from hermes_cli.auth import format_auth_error
 
-    exc = _quarantined_nous_error(exc)
+    state = _nous_auth_state()
+    exc = _quarantined_nous_error(exc, state)
     message = format_auth_error(exc) if isinstance(exc, Exception) else str(exc)
     message = message.strip() or type(exc).__name__
     code = getattr(exc, "code", None)
     if code and str(code) not in message:
         message = f"{message} (code: {code})"
     detail = f"Nous Portal runtime credentials unavailable: {message}"
+    level = logging.WARNING if _nous_credential_present(exc, state) else logging.DEBUG
     global _last_nous_detail
     with _lock:
         _last_nous_detail = detail
-        first_time = detail not in _warned_nous_details
-        _warned_nous_details.add(detail)
+        first_time = (detail, level) not in _logged_nous_details
+        _logged_nous_details.add((detail, level))
     if first_time:
-        level = logging.WARNING if _nous_credential_present(exc) else logging.DEBUG
         logger.log(level, "Auxiliary Nous client unavailable: %s", detail)
     return detail
 

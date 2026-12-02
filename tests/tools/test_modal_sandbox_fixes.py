@@ -14,7 +14,7 @@ import os
 import sys
 from pathlib import Path
 import pytest
-from tools import approval_context
+from approval import context as approval_context
 
 # Ensure repo root is importable
 _repo_root = Path(__file__).resolve().parent.parent.parent
@@ -22,7 +22,7 @@ if str(_repo_root) not in sys.path:
     sys.path.insert(0, str(_repo_root))
 
 try:
-    import tools.terminal_tool  # noqa: F401
+    import tools.terminal_tool
     _tt_mod = sys.modules["tools.terminal_tool"]
 except ImportError:
     pytest.skip("hermes-agent tools not importable (missing deps)", allow_module_level=True)
@@ -38,7 +38,7 @@ class TestToolResolution:
 
     def test_terminal_tool_present(self):
         """The terminal tool must be present (not silently dropped)."""
-        from model_tools import get_tool_definitions
+        from tools.schemas import get_tool_definitions
         tools = get_tool_definitions(
             enabled_toolsets=["terminal", "file"],
             quiet_mode=True,
@@ -114,7 +114,7 @@ class TestCwdHandling:
         config = _tt_mod._get_env_config()
         assert config["cwd"] == "/vercel/sandbox"
 
-    @pytest.mark.parametrize("backend", ["modal", "docker", "singularity", "daytona"])
+    @pytest.mark.parametrize("backend", ["modal", "docker", "daytona"])
     def test_default_cwd_is_root_for_container_backends(self, backend, monkeypatch):
         """Container backends should default to /root, not ~."""
         monkeypatch.setenv("TERMINAL_ENV", backend)
@@ -152,8 +152,8 @@ class TestCwdHandling:
             captured.update(kwargs)
             return sentinel
 
-        from tools.terminal_tool_backends import _create_environment
-        monkeypatch.setattr("tools.terminal_tool_backends._DockerEnvironment", _fake_docker_environment)
+        from terminal_backends.backends import _create_environment
+        monkeypatch.setattr("terminal_backends.backends._DockerEnvironment", _fake_docker_environment)
 
         env = _create_environment(
             env_type="docker",
@@ -230,7 +230,7 @@ class TestHostPrefixList:
         """The host-shape predicate is platform-independent data: every drive letter, either slash,
         is a host path (#60962). On POSIX ``D:\\proj`` is also non-absolute so the container guard
         already rejected it; on a Windows host it IS absolute and only this predicate catches it."""
-        from tools.terminal_tool_config import _is_host_cwd
+        from terminal_backends.config import _is_host_cwd
         for host_path in ("C:\\Users\\me", "D:\\proj", "e:/work", "Z:\\"):
             assert _is_host_cwd(host_path) is True, host_path
         for not_host in ("/workspace", "/srv/app", "relative/dir", "C", "C:"):
@@ -264,6 +264,10 @@ class TestDockerHostBindApproval:
         assert _tt_mod._docker_has_host_access(
             {"env_type": "docker", "host_cwd": "/home/u/p",
              "docker_mount_cwd_to_workspace": True}) is True
+        # Flag on without a launch-dir host_cwd: a session workspace may still be bound.
+        assert _tt_mod._docker_has_host_access(
+            {"env_type": "docker", "host_cwd": None,
+             "docker_mount_cwd_to_workspace": True}) is True
         # Windows host path -> host access.
         assert _tt_mod._docker_has_host_access(
             {"env_type": "docker", "docker_volumes": ["C:\\Users:/data"]}) is True
@@ -273,11 +277,10 @@ class TestDockerHostBindApproval:
 
     def test_should_skip_container_guards(self):
         """Docker skips only when isolated; other sandboxes always skip."""
-        import tools.approval as A
+        import approval.gate as A
         assert A._should_skip_container_guards("docker", has_host_access=False) is True
         assert A._should_skip_container_guards("docker", has_host_access=True) is False
         assert A._should_skip_container_guards("modal", has_host_access=True) is True
-        assert A._should_skip_container_guards("singularity") is True
         assert A._should_skip_container_guards("daytona") is True
         assert A._should_skip_container_guards("local") is False
 
@@ -285,7 +288,7 @@ class TestDockerHostBindApproval:
         """A registry that raises during the provider lookup must fail soft to guards-on,
         not propagate out of the approval predicate."""
         from agent import terminal_env_registry as R
-        import tools.approval as A
+        import approval.gate as A
 
         def boom(*_a, **_k):
             raise RuntimeError("registry down")
@@ -297,7 +300,7 @@ class TestDockerHostBindApproval:
         """Plugin classification uses its registered provider, not built-in names only."""
         from agent import terminal_env_registry
         from agent.terminal_env_provider import TerminalEnvironmentProvider
-        import tools.approval as A
+        import approval.gate as A
 
         class DisposablePlugin(TerminalEnvironmentProvider):
             name = "approval_disposable_plugin"
@@ -334,12 +337,9 @@ class TestDockerHostBindApproval:
 
     def test_isolated_docker_keeps_fast_path(self, monkeypatch):
         """Isolated Docker still bypasses dangerous-command approval."""
-        import tools.approval as A
+        import approval.gate as A
         self._isolate_approval_state(monkeypatch)
         monkeypatch.setenv("HERMES_EXEC_ASK", "1")
-        monkeypatch.setattr(
-            "tools.tirith_security.check_command_security",
-            lambda _c: {"action": "allow", "findings": [], "summary": ""})
         res = A.check_all_command_guards("rm -rf /workspace", "docker",
                                          has_host_access=False)
         assert res["approved"] is True
@@ -348,7 +348,7 @@ class TestDockerHostBindApproval:
     def _isolate_approval_state(monkeypatch):
         """Clear approval state that leaks in from the real user config.
 
-        ``tools.approval`` loads ``command_allowlist`` into module-level
+        ``approval.gate`` loads ``command_allowlist`` into module-level
         ``_permanent_approved`` at import time. This file imports
         ``tools.terminal_tool`` at module level (collection time — BEFORE the
         hermetic HERMES_HOME fixture runs), so on a dev machine whose real
@@ -363,7 +363,7 @@ class TestDockerHostBindApproval:
         HERMES_YOLO_MODE=1) freezes True and every guard auto-approves.
         Reset it explicitly so the tests exercise the guard, not the bypass.
         """
-        import tools.approval as A
+        import approval.gate as A
         monkeypatch.setattr(A, "_permanent_approved", set())
         monkeypatch.setattr(A, "_session_approved", {})
         monkeypatch.setattr(A, "_YOLO_MODE_FROZEN", False)
@@ -371,12 +371,9 @@ class TestDockerHostBindApproval:
 
     def test_host_bound_docker_requires_approval(self, monkeypatch):
         """Host-bound Docker dangerous command escalates instead of bypassing."""
-        import tools.approval as A
+        import approval.gate as A
         self._isolate_approval_state(monkeypatch)
         monkeypatch.setenv("HERMES_EXEC_ASK", "1")
-        monkeypatch.setattr(
-            "tools.tirith_security.check_command_security",
-            lambda _c: {"action": "allow", "findings": [], "summary": ""})
         res = A.check_all_command_guards("rm -rf /workspace", "docker",
                                          has_host_access=True)
         # Must NOT take the silent container fast-path.
@@ -385,7 +382,7 @@ class TestDockerHostBindApproval:
 
     def test_execute_code_isolated_docker_keeps_fast_path(self, monkeypatch):
         """Isolated Docker execute_code still bypasses the guard."""
-        import tools.approval as A
+        import approval.gate as A
         self._isolate_approval_state(monkeypatch)
         monkeypatch.setenv("HERMES_EXEC_ASK", "1")
         res = A.check_execute_code_guard("import os", "docker",
@@ -394,7 +391,7 @@ class TestDockerHostBindApproval:
 
     def test_execute_code_host_bound_docker_requires_approval(self, monkeypatch):
         """Host-bound Docker execute_code does not get the container fast-path."""
-        import tools.approval as A
+        import approval.gate as A
         self._isolate_approval_state(monkeypatch)
         monkeypatch.setenv("HERMES_EXEC_ASK", "1")
         res = A.check_execute_code_guard(
@@ -405,7 +402,7 @@ class TestDockerHostBindApproval:
 
     def test_execute_code_vercel_sandbox_always_skips(self, monkeypatch):
         """vercel_sandbox has no host-bind concept and stays always-skipped."""
-        import tools.approval as A
+        import approval.gate as A
         monkeypatch.setenv("HERMES_EXEC_ASK", "1")
         res = A.check_execute_code_guard("import os", "vercel_sandbox",
                                          has_host_access=True)

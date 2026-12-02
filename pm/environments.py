@@ -6,9 +6,12 @@ any dependency from that environment has been imported.
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
+import re
+import shlex
 from pathlib import Path
 
 from hermes_constants import get_default_hermes_root, project_venv_dir
@@ -31,8 +34,96 @@ def installs_root() -> Path:
     return dependency_home_root() / "installs"
 
 
+def named_install_state_dir() -> Path | None:
+    """The state folder a launcher named for this process (``HERMES_INSTALL_STATE_DIR``), else ``None``.
+
+    A launcher names one when it starts Hermes on an interpreter it prepared, where the install's own
+    state cannot be used: a sandbox that may read the selected environment and nothing else of
+    ``installs/<key>`` still sees that folder, cannot read or lock it, and would end at start on it.
+    Such a process and its children keep their locks and markers in the named folder. Start-up reads
+    nothing from it: the process is not restarted (``prepare_launch``), repairs nothing
+    (``recover_if_needed``) and selects no recorded environment (``activate_dependencies``), and a
+    command that would build one is refused (``refuse_dependency_change``). A value that is not an
+    absolute path names nothing; no ``.env`` or secret source can set it (``LAUNCH_ONLY_ENV_KEYS``).
+    """
+    # health: allow HX002 -- a launcher's fact about one process tree, read at start before any config loads
+    value = os.environ.get("HERMES_INSTALL_STATE_DIR", "").strip()
+    return Path(value) if value and Path(value).is_absolute() else None
+
+
 def install_state_dir(project_root: Path) -> Path:
-    return installs_root() / install_key(project_root)
+    return named_install_state_dir() or installs_root() / install_key(project_root)
+
+
+def refuse_dependency_change() -> None:
+    """Refuse to build a dependency environment from a process whose launcher named its state folder.
+
+    The environment would be recorded in that folder, where no process ever selects one, and the
+    command would report it installed.
+    """
+    if named_install_state_dir() is None:
+        return
+    from pm.package import InstallError
+
+    raise InstallError(
+        "venv",
+        "this Hermes runs on the Python environment its launcher chose (HERMES_INSTALL_STATE_DIR is set), "
+        "and an environment built from here would never be used",
+        "run the command from Hermes started outside that launcher",
+    )
+
+
+def owning_home_root(project_root: Path) -> Path | None:
+    """The data root that owns this checkout when the active root only borrows it, else ``None``.
+
+    Dependency state is scoped per data root (``<root>/installs/<install_key>``), but a source
+    checkout -- its launchers, product builds and install stamp -- exists once. A launch under
+    another root (a test's temporary ``HERMES_HOME``, a per-task home, a CI service home) borrows
+    it: the root that installed it already holds committed state for it, under the root the
+    checkout sits in (``<root>/hermes-agent``) or else the platform default root. ``None`` when
+    the active root's state is that state (the owner itself, or one of its profiles), and when no
+    such root has state for this checkout -- a fresh install, or a custom root that owns its own
+    tree -- so those keep today's behaviour (#123238).
+
+    A borrowing launch's own sync leaves ``facts.json`` under the borrower too, so state alone
+    cannot name the owner. The checkout's ``hermes`` launcher can: only the owner publishes it,
+    and it execs the owner's store Python. With no live launcher to ask, the root the checkout
+    sits in outranks the platform default.
+    """
+    from hermes_constants import _get_platform_default_hermes_home
+
+    root = Path(project_root).resolve()
+    key = install_key(root)
+    candidates = [candidate for candidate in dict.fromkeys((root.parent, _get_platform_default_hermes_home()))
+                  if (candidate / "installs" / key / "facts.json").is_file()]
+    if not candidates:
+        return None
+    owner = _launcher_bound_root(root, candidates) or candidates[0]
+    try:
+        if (owner / "installs" / key).resolve() == install_state_dir(root).resolve():
+            return None
+    except OSError:
+        pass
+    return owner
+
+
+def _launcher_bound_root(project_root: Path, candidates: list[Path]) -> Path | None:
+    """The candidate whose ``tools/`` holds the live interpreter the checkout's launcher execs."""
+    from hermes_cli._launchers import _launcher_python
+
+    local = project_root / ".hermes" / "bin"
+    for name in (("hermes.exe", "hermes.cmd") if os.name == "nt" else ("hermes",)):
+        python = _launcher_python(local / name)
+        if python is None or not python.is_file():
+            continue
+        for candidate in candidates:
+            try:
+                store = (candidate / "tools").resolve()
+                if any(parent.resolve() == store for parent in python.parents):
+                    return candidate
+            except (OSError, RuntimeError, ValueError):
+                continue
+    return None
 
 
 def install_state_permission_message(project_root: Path, exc: PermissionError) -> str | None:
@@ -50,13 +141,13 @@ def runtime_facts_path(project_root: Path) -> Path:
     return install_state_dir(project_root) / "facts.json"
 
 
-# The files that decide the dependency set. `scripts/_hermes-python` re-activates
+# The files that decide the dependency set. `scripts/run-in-hermes-env` re-syncs
 # when any of them differs in mtime from its stamp under activation_inputs_dir.
-ACTIVATION_INPUTS = ("uv.lock", "pyproject.toml", "pm/lock.json")
+ACTIVATION_INPUTS = ("uv.lock", "pyproject.toml", "setup.py", "pm/lock.json")
 
 
 def activation_inputs_dir(project_root: Path) -> Path:
-    """Beside facts.json, so the prologue finds it from ``$__HERMES_ACTIVATED``."""
+    """Beside facts.json, so the runner finds it from ``$__HERMES_ACTIVATED``."""
     return install_state_dir(project_root) / "inputs"
 
 
@@ -72,7 +163,7 @@ def record_activation_inputs(stamps: Path, mtimes: dict[str, int], project_root:
 
     Recorded on every successful install, including no-op syncs: a checkout that
     rewrites an input without changing it moves the mtime, and only this record
-    brings the stamp back to equal. The prologue compares for equality, not order,
+    brings the stamp back to equal. The runner compares for equality, not order,
     because switching branches can move an input's mtime in either direction.
     """
     import shutil
@@ -91,38 +182,100 @@ def record_activation_inputs(stamps: Path, mtimes: dict[str, int], project_root:
         os.utime(stamp, ns=(mtime, mtime))
 
 
-def payload_venv(project_root: Path) -> Path | None:
-    """The environment a sealed payload ships beside its tree, or ``None``."""
-    root = Path(project_root).resolve()
-    manifest_path = root.parent / "manifest.json"
-    if manifest_path.is_file():
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
-        if (root.parent / manifest.get("repo", "")).resolve() == root:
-            venv = (root.parent / manifest["venv"]).resolve()
-            if not venv.is_relative_to(root.parent):
-                raise RuntimeError("payload environment escapes its root")
-            return venv
+def _payload_manifest(root: Path) -> tuple[dict, Path] | None:
+    """The manifest of the sealed payload whose tree is the resolved *root*, with the
+    payload directory its entries resolve from, or ``None``.
+
+    The manifest sits at the payload root: beside the tree, or on the tree itself when
+    the tree IS the payload root (the Docker image's in-place ``repo: "."`` assembly).
+    Every install asks, so a ``manifest.json`` that some other tool left beside a
+    checkout, or one with a mistyped field, must read as "not a payload", never as an
+    error. Readers then take each field with ``.get`` and treat an absent one as unset.
+    """
+    for path in (root.parent / "manifest.json", root / "manifest.json"):
+        try:
+            manifest = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("repo"), str):
+            continue
+        runtime = manifest.get("runtime", {})
+        commands = runtime.get("commands", {}) if isinstance(runtime, dict) else None
+        well_formed = (isinstance(commands, dict)
+                       and isinstance(commands.get("hermes", ""), str)
+                       and all(isinstance(manifest.get(key, ""), str) for key in ("venv", "store")))
+        if well_formed and (path.parent / manifest["repo"]).resolve() == root:
+            return manifest, path.parent
     return None
+
+
+def _payload_path(payload_root: Path, relative: str, what: str) -> Path:
+    """*relative* resolved from the payload root its manifest was read from; a manifest
+    may not point outside it."""
+    path = (payload_root / relative).resolve()
+    if not path.is_relative_to(payload_root):
+        raise RuntimeError(f"payload {what} escapes its root")
+    return path
+
+
+def payload_root(project_root: Path) -> Path | None:
+    """The sealed payload directory whose manifest owns the resolved *project_root*, or ``None``."""
+    payload = _payload_manifest(Path(project_root).resolve())
+    return payload[1] if payload else None
+
+
+def payload_venv(project_root: Path) -> Path | None:
+    """The environment a sealed payload ships with its tree, or ``None``."""
+    root = Path(project_root).resolve()
+    payload = _payload_manifest(root)
+    venv = payload[0].get("venv") if payload else None
+    return _payload_path(payload[1], venv, "environment") if venv else None
+
+
+def _payload_hermes_command(root: Path) -> Path | None:
+    payload = _payload_manifest(root)
+    command = payload[0].get("runtime", {}).get("commands", {}).get("hermes") if payload else None
+    return _payload_path(payload[1], command, "launcher") if command else None
+
+
+def payload_command_dir(project_root: Path) -> Path | None:
+    """The directory holding a sealed payload's own launchers (``<payload>/bin``), or ``None``."""
+    command = _payload_hermes_command(Path(project_root).resolve())
+    return command.parent if command else None
+
+
+def cli_command_name(project_root: Path) -> str:
+    """The name a person types to run this install's CLI.
+
+    A desktop channel build publishes its launcher under a qualified name
+    (``hermes-canary``) so it never shadows another install's ``hermes``.
+    """
+    command = _payload_hermes_command(Path(project_root).resolve())
+    return command.name.removesuffix(".exe") if command else "hermes"
 
 
 def base_venv(project_root: Path) -> Path:
     return payload_venv(project_root) or project_venv_dir(Path(project_root).resolve()) or Path(project_root).resolve() / "venv"
 
 
-def store_root(project_root: Path) -> Path:
-    """Resolve a payload-relative or stamped store before PM imports."""
-    override = os.environ.get("HERMES_RUNTIME_DIR")
-    if override:
-        return Path(override).resolve()
+def store_root(project_root: Path, *, honor_runtime_override: bool = True) -> Path:
+    """Resolve a payload-relative or stamped store before PM imports.
+
+    ``HERMES_RUNTIME_DIR`` exists so a running process can point PM at a
+    non-default runtime location. Publication paths must pass
+    ``honor_runtime_override=False``: a persisted artifact (an installed
+    launcher) has to bind the store of the tree it serves, never a runtime
+    directory inherited through the environment.
+    """
+    if honor_runtime_override:
+        override = os.environ.get("HERMES_RUNTIME_DIR")
+        if override:
+            return Path(override).resolve()
     root = Path(project_root).resolve()
-    manifest_path = root.parent / "manifest.json"
-    if manifest_path.is_file():
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
-        if (root.parent / manifest.get("repo", "")).resolve() == root:
-            store = (root.parent / manifest["store"]).resolve()
-            if not store.is_relative_to(root.parent):
-                raise RuntimeError("payload store escapes its root")
-            return store
+    payload = _payload_manifest(root)
+    store = payload[0].get("store") if payload else None
+    if store:
+        return _payload_path(payload[1], store, "store")
     from pm.paths import install_stamp_path
 
     for directory in (root, *root.parents):
@@ -131,10 +284,21 @@ def store_root(project_root: Path) -> Path:
             try:
                 data = json.loads(stamp.read_text(encoding="utf-8-sig"))
             except (OSError, ValueError):
-                return get_default_hermes_root() / "tools"
+                return _unstamped_store(root)
             value = data.get("runtimeDir") if isinstance(data, dict) else None
-            return Path(value).resolve() if value else get_default_hermes_root() / "tools"
+            return Path(value).resolve() if value else _unstamped_store(root)
     return get_default_hermes_root() / "tools"
+
+
+def _unstamped_store(project_root: Path) -> Path:
+    """The store of a stamp that names none (source stamps never do): the owning root's.
+
+    The data root's ``tools/`` is the default, but a borrowing root's would be a new store per
+    temporary home -- a full tool download on its first launch, and an interpreter that dies
+    with the home. The checkout's own launchers exec the owner's interpreter, so a borrowing
+    launch resolves the same one (#123238).
+    """
+    return (owning_home_root(project_root) or get_default_hermes_root()) / "tools"
 
 
 def flush_before_selecting() -> None:
@@ -176,13 +340,39 @@ def committed_venv(project_root: Path) -> Path | None:
 
     Unlike ``selected_venv`` this never answers with the in-tree ``venv``/``.venv``: that tree
     predates PM and is built for whichever interpreter created it, so loading it from PM's store
-    Python mixes ABIs (compiled modules vanish) and PM deletes it once a generation is committed.
+    Python mixes ABIs (compiled modules vanish). PM never deletes it: ``legacy_selection`` reads its
+    site-packages again whenever this install has no dependency facts.
     """
     return _recorded_venv(project_root) or payload_venv(project_root)
 
 
 def _recorded_venv(project_root: Path) -> Path | None:
-    path = runtime_facts_path(project_root)
+    if named_install_state_dir() is not None:
+        # A named state folder selects nothing: its process keeps the interpreter its launcher chose,
+        # whatever is written into the folder afterwards.
+        return None
+    return _read_recorded_venv(install_state_dir(project_root))
+
+
+def own_state_committed_venv(project_root: Path) -> Path | None:
+    """``committed_venv`` as a process WITHOUT a named state folder would see it.
+
+    A definition published for a supervisor (a gateway service) never carries the publisher's
+    ``HERMES_INSTALL_STATE_DIR``, so its launcher selects from ``installs/<key>`` whatever folder
+    the publishing process was named. Raises ``RuntimeError`` like ``committed_venv``.
+    """
+    if named_install_state_dir() is None:
+        return committed_venv(project_root)  # the same folder either way
+    return _read_recorded_venv(own_install_state_dir(project_root)) or payload_venv(project_root)
+
+
+def own_install_state_dir(project_root: Path) -> Path:
+    """``installs/<key>``: the state folder a process WITHOUT a named state folder selects from."""
+    return installs_root() / install_key(project_root)
+
+
+def _read_recorded_venv(state: Path) -> Path | None:
+    path = state / "facts.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
@@ -199,7 +389,7 @@ def _recorded_venv(project_root: Path) -> Path | None:
     if not isinstance(value, str):
         raise RuntimeError("invalid dependency environment path")
     environment = Path(value).resolve()
-    generations = install_state_dir(project_root) / "environments"
+    generations = state / "environments"
     if not environment.is_relative_to(generations.resolve()) or not (environment / "pyvenv.cfg").is_file():
         raise RuntimeError(f"dependency environment is missing or outside this install: {environment}")
     return environment
@@ -225,6 +415,37 @@ def project_python(project_root: Path) -> Path:
     return venv_python(selected_venv(project_root))
 
 
+def _payload_store_python(root: Path) -> Path | None:
+    """A sealed payload's own interpreter when a venv must not be entered through its own."""
+    payload = _payload_manifest(root)
+    if payload is None or str(payload[0].get("target", "")).endswith("-bionic"):
+        return None  # Termux payloads launch through their venv interpreter by design.
+    relative = payload[0].get("runtime", {}).get("storePython")
+    if not isinstance(relative, str) or not relative:
+        return None
+    return _payload_path(payload[1], relative, "interpreter")
+
+
+def venv_command(project_root: Path, venv: Path, options: tuple[str, ...] | list[str] = ()) -> list[str]:
+    """The argv prefix that runs Python inside *venv*; append a script, ``-c`` or ``-m``.
+
+    A sealed payload never enters a venv through ``Scripts\\python.exe``. That redirector sits
+    outside the package and starts PM's writable copy of the Python (``pm._uv._toolchain``),
+    and a process on that copy has no package identity, so Windows refuses it the package's
+    git, rg and PM worker (WinError 5). Instead the payload's own interpreter attaches the
+    venv's site-packages (``pm/_venv_entry.py``): the same contract as the payload's
+    launchers and its PM worker. Elsewhere the venv's interpreter runs as is. *options* are
+    interpreter flags (``-I``, ``-u``, ``-X …``).
+    """
+    root = Path(project_root).resolve()
+    store_python = _payload_store_python(root)
+    if store_python is None:
+        return [str(venv_python(venv)), *options]
+    entry = Path(__file__).resolve().with_name("_venv_entry.py")
+    flags = [*options, *([] if "-S" in options else ["-S"])]
+    return [str(store_python), *flags, str(entry), str(site_packages(Path(venv)))]
+
+
 def venv_python_version(venv: Path) -> tuple[int, int] | None:
     """The interpreter version a POSIX venv actually holds, or ``None``.
 
@@ -238,7 +459,7 @@ def venv_python_version(venv: Path) -> tuple[int, int] | None:
     try:
         for line in (venv / "pyvenv.cfg").read_text(encoding="utf-8-sig").splitlines():
             key, _, value = line.partition("=")
-            if key.strip() != "version":
+            if key.strip() not in ("version", "version_info"):  # venv / uv, virtualenv
                 continue
             major, _, rest = value.strip().partition(".")
             minor, _, _ = rest.partition(".")
@@ -276,8 +497,9 @@ def running_from_selected_environment(project_root: Path) -> bool:
     this process keeps running unchanged while every process booted afterwards swaps onto a
     generation that lacks whatever the foreign interpreter carried.
 
-    activate_dependencies puts the selection's site-packages on sys.path without changing
-    sys.prefix, so sys.path is the signal (the same one ensure_import reads after a sync).
+    activate_dependencies puts the selection's site-packages on sys.path (unless it is built for
+    another Python) without changing sys.prefix, so sys.path is the signal (the same one
+    ensure_import reads after a sync).
     """
     import sys
 
@@ -288,8 +510,14 @@ def running_from_selected_environment(project_root: Path) -> bool:
     return any(Path(entry).resolve() == selected for entry in sys.path if entry)
 
 
-def _require_own_dependencies(project_root: Path) -> None:
-    """With nothing committed, an interpreter keeps the packages it booted with.
+class NoCommittedEnvironment(RuntimeError):
+    """PM's store Python found no dependency environment it can load: none is committed, or the
+    selected one is built for another Python."""
+
+
+def _require_own_dependencies(project_root: Path,
+                              reason: str = "no dependency environment is committed for this install") -> None:
+    """With nothing committed it can load, an interpreter keeps the packages it booted with.
 
     PM's store Python boots with none, so for it there is nothing to keep: refuse instead of
     running on whatever PYTHONPATH it inherited (historically the pre-PM in-tree venv).
@@ -299,7 +527,73 @@ def _require_own_dependencies(project_root: Path) -> None:
     if sys.prefix != sys.base_prefix:
         return  # a venv interpreter (developer .venv, test env) carries its own packages
     if Path(sys.base_prefix).resolve().is_relative_to(store_root(project_root).resolve()):
-        raise RuntimeError("no dependency environment is committed for this install")
+        raise NoCommittedEnvironment(reason)
+
+
+def _foreign_python(environment: Path) -> tuple[int, int] | None:
+    """The Python *environment* was built for, when that is not this interpreter's."""
+    import sys
+
+    try:
+        built = venv_python_version(environment)
+    except ValueError:  # a pyvenv.cfg that is not UTF-8: unknown, as before (Windows never read it)
+        return None
+    return None if built in (None, sys.version_info[:2]) else built
+
+
+def _loads_foreign_tree(entry: str, foreign: Path) -> bool:
+    """Does the import-path *entry* load packages built for another Python: *foreign*, or the
+    site-packages of any other venv (an older generation a parent exported) whose pyvenv.cfg names
+    another Python? An entry that cannot be resolved loads nothing."""
+    if not entry:
+        return False
+    try:
+        path = Path(entry).resolve()
+    except (OSError, RuntimeError, ValueError):  # RuntimeError: a symlink loop before Python 3.13
+        return False
+    if path == foreign:
+        return True
+    if path.name != "site-packages":
+        return False
+    # <venv>/lib/pythonX.Y/site-packages on POSIX, <venv>/Lib/site-packages on Windows.
+    venv = path.parent.parent if os.name == "nt" else path.parent.parent.parent
+    return (venv / "pyvenv.cfg").is_file() and _foreign_python(venv) is not None
+
+
+_skipped_environments: set[tuple[Path, tuple[int, int]]] = set()
+
+
+def _skip_foreign_environment(project_root: Path, environment: Path, built: tuple[int, int]) -> None:
+    """Keep this interpreter's own packages instead of *environment*, built for another Python.
+
+    Its compiled modules may not load here (a cp314 ``pydantic_core`` under 3.11). Its
+    site-packages inherited through ``PYTHONPATH`` (a parent on the environment's own
+    Python) is dropped too, as is any other venv's built for another Python (the older
+    generation such a parent exported before PM committed this one), or this process and its
+    children would still import it. PM's store
+    Python owns no packages to keep, so it refuses instead. Repeated activations in one process
+    (a cron worker activates twice) log the warning once per environment and version.
+    """
+    import sys
+
+    running = sys.version_info[:2]
+    foreign = site_packages(environment).resolve()
+    sys.path[:] = [entry for entry in sys.path if not _loads_foreign_tree(entry, foreign)]
+    inherited = os.environ.get("PYTHONPATH", "").split(os.pathsep)
+    kept = [entry for entry in inherited if not _loads_foreign_tree(entry, foreign)]
+    if kept != inherited:
+        os.environ["PYTHONPATH"] = os.pathsep.join(kept)
+    mismatch = (f"the dependency environment is built for Python {built[0]}.{built[1]}, "
+                f"but this process runs Python {running[0]}.{running[1]}")
+    _require_own_dependencies(project_root, mismatch)
+    if (environment, built) in _skipped_environments:
+        return
+    _skipped_environments.add((environment, built))
+    import logging
+
+    logging.getLogger(__name__).warning(
+        "%s; keeping this interpreter's own packages (start Hermes on Python %d.%d to use them)",
+        mismatch, *built)
 
 
 def activate_dependencies(project_root: Path) -> None:
@@ -311,7 +605,8 @@ def activate_dependencies(project_root: Path) -> None:
     import sys
 
     state = install_state_dir(project_root)
-    if state.is_dir():
+    # A folder a launcher named holds no selection of this process: nothing in it is read or replayed.
+    if named_install_state_dir() is None and state.is_dir():
         from hermes_cli.runtime_state import runtime_lock, recover_publication, lease_generation
         # The lock's holder may be another profile's backend running a full dependency rebuild;
         # this process only reads the committed selection, so it proceeds without waiting rather
@@ -328,15 +623,21 @@ def activate_dependencies(project_root: Path) -> None:
             while not held and (current := committed_venv(project_root)) not in (None, environment):
                 release()
                 environment, release = current, lease_generation(current)
+            if (built := _foreign_python(environment)) is not None:
+                release()
+                return _skip_foreign_environment(project_root, environment, built)
             selected = site_packages(environment)
             if not selected.is_dir() and not runtime_facts_path(project_root).is_file():
                 return
     else:
-        # Sealed payloads still select once, before imports.
+        # Sealed payloads still select once, before imports: the environment one ships is part of
+        # its tree, not of install state.
         # Never consult VIRTUAL_ENV: it can describe the invoking shell's Python.
         environment = payload_venv(project_root)
         if environment is None:
             return _require_own_dependencies(project_root)
+        if (built := _foreign_python(environment)) is not None:
+            return _skip_foreign_environment(project_root, environment, built)
         selected = site_packages(environment)
         if not selected.is_dir():
             return  # External/Nix interpreter owns its original sys.path.
@@ -353,14 +654,39 @@ def activate_dependencies(project_root: Path) -> None:
                    *[entry for entry in sys.path if Path(entry).resolve() != selected.resolve()]]
     os.environ["PYTHONPATH"] = os.pathsep.join([str(project_root.resolve()), str(selected)])
     os.environ.pop("VIRTUAL_ENV", None)
-    executable_dir = venv_bin_dir(environment)
     # The venv's own `hermes`/`hermes-acp` console scripts are editable installs bound to
     # the build-time source snapshot, not this checkout (#124627): a child that resolves
     # `hermes` off PATH must hit the checkout's own launcher first, never the venv's copy.
-    prefix = [str(path) for path in (project_root.resolve() / ".hermes" / "bin", executable_dir)
-              if path.is_dir()]
+    # A sealed payload's launchers live in <payload>/bin instead.
+    directories = [payload_command_dir(project_root) or project_root.resolve() / ".hermes" / "bin"]
+    # A sealed payload's Windows venv redirectors never go on PATH: a shipped venv's still
+    # names the build machine, and a generation built since names PM's writable Python copy,
+    # which cannot start the package's executables (see venv_command).
+    if not (os.name == "nt" and _payload_manifest(project_root.resolve()) is not None):
+        directories.append(venv_bin_dir(environment))
+    prefix = [str(path) for path in directories if path.is_dir()]
     if prefix:
+        remember_inherited_path()
         os.environ["PATH"] = os.pathsep.join([*prefix, os.environ.get("PATH", "")])
+
+
+# PATH as this process inherited it, kept before the first startup step that writes PATH: this
+# module's activate_dependencies() (Hermes's own command dirs), pm.install.activate() (tool dirs) or
+# a PATH line in a Hermes .env file (hermes_cli.env_loader).
+_inherited_path: str | None = None
+
+
+def remember_inherited_path() -> None:
+    """Keep PATH as it is now, unless an earlier startup step already kept it."""
+    global _inherited_path
+    if _inherited_path is None:
+        _inherited_path = os.environ.get("PATH", "")
+
+
+def inherited_path() -> str:
+    """PATH as this process inherited it, before startup put Hermes's own directories first: the
+    PATH a new terminal starts from. PATH itself when startup never changed it."""
+    return os.environ.get("PATH", "") if _inherited_path is None else _inherited_path
 
 
 def activation_environment(project_root: Path) -> dict[str, str]:
@@ -380,7 +706,7 @@ def activation_environment(project_root: Path) -> dict[str, str]:
     # environment was composed against, so a consumer learns that it inherited
     # an activated shell and which checkout/profile that shell came from. Its
     # directory also holds activation_inputs_dir, the input-mtime stamps
-    # `scripts/_hermes-python` compares against to decide staleness.
+    # `scripts/_activation.sh` compares against to decide staleness.
     env["__HERMES_ACTIVATED"] = str(runtime_facts_path(project_root))
     # The suite's interpreter (pm.testenv): an isolated side environment, so it
     # never appears on PYTHONPATH/PATH above. scripts/run_tests.sh reads it.
@@ -392,5 +718,46 @@ def activation_environment(project_root: Path) -> dict[str, str]:
     return env
 
 
+def _fish_quote(value: str) -> str:
+    """Inside fish single quotes only backslash and the quote itself are special."""
+    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+# fish refuses to assign these, and each is either inherited unchanged from the
+# invoking shell (PWD, SHLVL, _) or fish's own state, so skipping loses nothing.
+_FISH_READ_ONLY = frozenset({
+    "PWD", "SHLVL", "_", "status", "version", "hostname", "fish_pid", "history",
+    "pipestatus", "status_generation", "umask", "FISH_VERSION",
+})
+
+# dialect -> (export statement, names the shell cannot assign). fish splits
+# values of variables named *PATH on colons when they are set from a single
+# word, so PATH stays a list.
+_SHELL_DIALECTS = {
+    "sh": (lambda name, value: f"export {name}={shlex.quote(value)}", frozenset()),
+    "fish": (lambda name, value: f"set -gx {name} {_fish_quote(value)}", _FISH_READ_ONLY),
+}
+_SHELL_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def shell_exports(env: dict[str, str], dialect: str) -> str:
+    """The composed environment as a script a shell of ``dialect`` can evaluate.
+
+    Windows carries names like ``ProgramFiles(ARM)`` that no shell can assign;
+    they pass through untouched instead of failing the whole script.
+    """
+    statement, read_only = _SHELL_DIALECTS[dialect]
+    return "\n".join(statement(name, str(value)) for name, value in env.items()
+                     if _SHELL_IDENTIFIER.fullmatch(name) and name not in read_only)
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Print the composed activation environment.")
+    parser.add_argument("--format", choices=["json", *_SHELL_DIALECTS], default="json")
+    options = parser.parse_args(argv)
+    env = activation_environment(Path(__file__).resolve().parents[1])
+    print(json.dumps(env) if options.format == "json" else shell_exports(env, options.format))
+
+
 if __name__ == "__main__":
-    print(json.dumps(activation_environment(Path(__file__).resolve().parents[1])))
+    main()

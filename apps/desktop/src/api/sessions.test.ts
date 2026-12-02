@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { SessionInfo } from '@/hermes'
+import { deferred } from '@/test/deferred'
+import { makeSessionInfo } from '@/test/session-info'
+
 import type { SidebarSessionsResponse } from './sessions'
 
 vi.mock('@/lib/gateway-rpc', () => ({ isMissingRestEndpoint: () => false }))
@@ -22,18 +26,74 @@ const {
   getSession,
   getLatestSessionMessages,
   renameSession,
+  searchSessions,
   setSessionArchived,
   setSessionPinnedRemote,
   setSessionUnreadRemote,
-  listSidebarSessions
+  listSidebarSessions,
+  listAllProfileSessions,
+  listSessions
 } = await import('./sessions')
 
 const hermesApi = vi.mocked(client.hermesApi)
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(client.ambientOwnerConnectionId).mockReturnValue('prometheus')
   vi.mocked(client.getApiRequestConnection).mockReturnValue('prometheus')
   vi.mocked(client.getApiRequestProfile).mockReturnValue(null)
+  // Session writes scope through the same helper as reads: a named owner is
+  // its own scope, an unnamed one is the ambient (empty) scope.
+  vi.mocked(client.capabilityScoped).mockImplementation(scope =>
+    typeof scope === 'string' && scope.trim() ? { profile: scope.trim() } : {}
+  )
+})
+
+describe('immutable list source ownership', () => {
+  it.each([listSessions, listAllProfileSessions])('stamps a delayed list with the source it was sent to', async list => {
+    const pending = deferred<{ sessions: SessionInfo[] }>()
+    vi.mocked(client.getApiRequestConnection).mockReturnValue('remote-a')
+    hermesApi.mockReturnValueOnce(pending.promise as never)
+    const request = list()
+    vi.mocked(client.getApiRequestConnection).mockReturnValue('remote-b')
+    pending.resolve({ sessions: [makeSessionInfo({ id: 'same', profile: 'default' })] })
+
+    expect((await request).sessions[0].connection_id).toBe('remote-a')
+  })
+
+  it('stamps every sidebar slice before foreground changes and preserves explicit owners', async () => {
+    const pending = deferred<SidebarSessionsResponse>()
+    vi.mocked(client.getApiRequestConnection).mockReturnValue('remote-a')
+    hermesApi.mockReturnValueOnce(pending.promise as never)
+
+    const request = listSidebarSessions({
+      recentsProfile: 'all',
+      recentsLimit: 50,
+      recentsExclude: [],
+      cronLimit: 50,
+      messagingLimit: 100,
+      messagingExclude: []
+    })
+
+    vi.mocked(client.getApiRequestConnection).mockReturnValue('remote-b')
+    const served = makeSessionInfo({ id: 'same' })
+    const spliced = makeSessionInfo({ id: 'same', connection_id: 'remote-c' })
+    pending.resolve({
+      recents: { sessions: [served, spliced] },
+      cron: { sessions: [{ ...served, source: 'cron' }] },
+      messaging: { sessions: [{ ...served, source: 'telegram' }] }
+    })
+    const result = await request
+    expect(result.recents.sessions.map(row => row.connection_id)).toEqual(['remote-a', 'remote-c'])
+    expect(result.cron.sessions[0].connection_id).toBe('remote-a')
+    expect(result.messaging.sessions[0].connection_id).toBe('remote-a')
+  })
+
+  it('keeps connectionless primary lists on their profile-only route', async () => {
+    vi.mocked(client.getApiRequestConnection).mockReturnValue(null)
+    hermesApi.mockResolvedValueOnce({ sessions: [makeSessionInfo({ id: 'legacy' })] })
+    expect((await listSessions()).sessions[0].connection_id).toBeUndefined()
+  })
 })
 
 describe('deleteSession profile scoping', () => {
@@ -44,56 +104,56 @@ describe('deleteSession profile scoping', () => {
     // opened its own default state.db, missed the row, and returned
     // {ok:true, already_absent:true} — the row vanished optimistically but was
     // never deleted and came back on refresh. The URL must carry ?profile=.
-    hermesApi.mockResolvedValue({ ok: true } as never)
+    hermesApi.mockResolvedValue({ ok: true, exists: true, runtime_revision: 5, runtime_generation: 2 } as never)
     // Mirrors the real capabilityScoped for an object owner (remote-stamped row).
     vi.mocked(client.capabilityScoped).mockReturnValue({ profile: 'tommy', connectionId: 'hermes-pi' })
 
     await deleteSession('sess-1', { connectionId: 'hermes-pi', profile: 'tommy' })
 
-    expect(hermesApi.mock.calls[0][0]).toMatchObject({
+    expect(hermesApi.mock.calls.filter(([request]) => request.method)[0][0]).toMatchObject({
       method: 'DELETE',
-      path: '/api/sessions/sess-1?profile=tommy',
+      path: expect.stringContaining('/api/sessions/sess-1?profile=tommy'),
       connectionId: 'hermes-pi',
       profile: 'tommy'
     })
   })
 
   it('scopes the DELETE to the owning profile in the URL (bare string owner)', async () => {
-    hermesApi.mockResolvedValue({ ok: true } as never)
+    hermesApi.mockResolvedValue({ ok: true, exists: true, runtime_revision: 5, runtime_generation: 2 } as never)
     // Bare-string owner: capabilityScoped resolves it to a profile scope.
     vi.mocked(client.capabilityScoped).mockReturnValue({ profile: 'tommy' })
 
     await deleteSession('sess-2', 'tommy')
 
-    expect(hermesApi.mock.calls[0][0]).toMatchObject({
+    expect(hermesApi.mock.calls.filter(([request]) => request.method)[0][0]).toMatchObject({
       method: 'DELETE',
-      path: '/api/sessions/sess-2?profile=tommy'
+      path: expect.stringContaining('/api/sessions/sess-2?profile=tommy')
     })
   })
 
   it('omits the profile query when no owner is known', async () => {
-    hermesApi.mockResolvedValue({ ok: true } as never)
+    hermesApi.mockResolvedValue({ ok: true, exists: true, runtime_revision: 5, runtime_generation: 2 } as never)
 
     await deleteSession('sess-3')
 
-    expect(hermesApi.mock.calls[0][0]).toMatchObject({
+    expect(hermesApi.mock.calls.filter(([request]) => request.method)[0][0]).toMatchObject({
       method: 'DELETE',
-      path: '/api/sessions/sess-3'
+      path: expect.stringContaining('/api/sessions/sess-3')
     })
-    expect((hermesApi.mock.calls[0][0] as { path: string }).path).not.toContain('profile=')
+    expect((hermesApi.mock.calls.filter(([request]) => request.method)[0][0] as { path: string }).path).not.toContain('profile=')
   })
 
   it('keeps an explicit local pin routed to the local pool', async () => {
-    hermesApi.mockResolvedValue({ ok: true } as never)
+    hermesApi.mockResolvedValue({ ok: true, exists: true, runtime_revision: 5, runtime_generation: 2 } as never)
     // capabilityScoped drops a 'local' connection id by design; sessionScoped
     // must re-add it so the request stays pinned to this device.
     vi.mocked(client.capabilityScoped).mockReturnValue({ profile: 'tommy' })
 
     await deleteSession('sess-4', { connectionId: 'local', profile: 'tommy' })
 
-    expect(hermesApi.mock.calls[0][0]).toMatchObject({
+    expect(hermesApi.mock.calls.filter(([request]) => request.method)[0][0]).toMatchObject({
       method: 'DELETE',
-      path: '/api/sessions/sess-4?profile=tommy',
+      path: expect.stringContaining('/api/sessions/sess-4?profile=tommy'),
       connectionId: 'local',
       profile: 'tommy'
     })
@@ -121,15 +181,15 @@ describe('setSessionArchived profile scoping', () => {
     // from body.profile, so archiving a foreign-profile session must send it in
     // the body, not only as request.profile (Electron routing), or on a remote
     // gateway the archive lands on the wrong state.db and silently no-ops.
-    hermesApi.mockResolvedValue({ ok: true } as never)
+    hermesApi.mockResolvedValue({ ok: true, exists: true, runtime_revision: 5, runtime_generation: 2 } as never)
 
     await setSessionArchived('sess-a', true, 'tommy')
 
-    expect(hermesApi.mock.calls[0][0]).toMatchObject({
+    expect(hermesApi.mock.calls.filter(([request]) => request.method)[0][0]).toMatchObject({
       method: 'PATCH',
       path: '/api/sessions/sess-a',
       profile: 'tommy',
-      body: { archived: true, profile: 'tommy' }
+      body: { archived: true, pinned: false, profile: 'tommy' }
     })
   })
 
@@ -139,12 +199,12 @@ describe('setSessionArchived profile scoping', () => {
     // could stand in. An unnamed owner therefore has to mean "the profile I am
     // looking at" — otherwise the archive lands on the shared backend's own
     // state.db and silently no-ops.
-    hermesApi.mockResolvedValue({ ok: true } as never)
+    hermesApi.mockResolvedValue({ ok: true, exists: true, runtime_revision: 5, runtime_generation: 2 } as never)
     vi.mocked(client.getApiRequestProfile).mockReturnValue('beta')
 
     await setSessionArchived('sess-b', false)
 
-    expect(hermesApi.mock.calls[0][0]).toMatchObject({
+    expect(hermesApi.mock.calls.filter(([request]) => request.method)[0][0]).toMatchObject({
       method: 'PATCH',
       profile: 'beta',
       body: { archived: false, profile: 'beta' }
@@ -152,23 +212,24 @@ describe('setSessionArchived profile scoping', () => {
   })
 
   it('omits the profile from the body only when there is no active profile at all', async () => {
-    hermesApi.mockResolvedValue({ ok: true } as never)
+    hermesApi.mockResolvedValue({ ok: true, exists: true, runtime_revision: 5, runtime_generation: 2 } as never)
 
     await setSessionArchived('sess-b2', false)
 
-    const req = hermesApi.mock.calls[0][0] as { body: Record<string, unknown> }
+    const req = hermesApi.mock.calls.filter(([request]) => request.method)[0][0] as { body: Record<string, unknown> }
     expect(req).toMatchObject({ method: 'PATCH', body: { archived: false } })
     expect(req.body).not.toHaveProperty('profile')
+    expect(req.body).not.toHaveProperty('pinned')
   })
 })
 
 describe('setSessionPinnedRemote / setSessionUnreadRemote profile scoping', () => {
   it('carries the owning profile in the pin PATCH body', async () => {
-    hermesApi.mockResolvedValue({ ok: true } as never)
+    hermesApi.mockResolvedValue({ ok: true, exists: true, runtime_revision: 5, runtime_generation: 2 } as never)
 
     await setSessionPinnedRemote('sess-p', true, 'tommy')
 
-    expect(hermesApi.mock.calls[0][0]).toMatchObject({
+    expect(hermesApi.mock.calls.filter(([request]) => request.method)[0][0]).toMatchObject({
       method: 'PATCH',
       path: '/api/sessions/sess-p',
       profile: 'tommy',
@@ -177,11 +238,11 @@ describe('setSessionPinnedRemote / setSessionUnreadRemote profile scoping', () =
   })
 
   it('carries the owning profile in the unread PATCH body', async () => {
-    hermesApi.mockResolvedValue({ ok: true } as never)
+    hermesApi.mockResolvedValue({ ok: true, exists: true, runtime_revision: 5, runtime_generation: 2 } as never)
 
     await setSessionUnreadRemote('sess-u', true, 'tommy')
 
-    expect(hermesApi.mock.calls[0][0]).toMatchObject({
+    expect(hermesApi.mock.calls.filter(([request]) => request.method)[0][0]).toMatchObject({
       method: 'PATCH',
       path: '/api/sessions/sess-u',
       profile: 'tommy',
@@ -189,13 +250,23 @@ describe('setSessionPinnedRemote / setSessionUnreadRemote profile scoping', () =
     })
   })
 
+  it('omits the profile from the body when none is given', async () => {
+    hermesApi.mockResolvedValue({ ok: true, exists: true, runtime_revision: 5, runtime_generation: 2 } as never)
+
+    await setSessionPinnedRemote('sess-p2', false)
+
+    const req = hermesApi.mock.calls.filter(([request]) => request.method)[0][0] as { body: Record<string, unknown> }
+    expect(req).toMatchObject({ method: 'PATCH', body: { pinned: false } })
+    expect(req.body).not.toHaveProperty('profile')
+  })
+
   it('falls back to the ACTIVE profile in the body when no owner is given', async () => {
-    hermesApi.mockResolvedValue({ ok: true } as never)
+    hermesApi.mockResolvedValue({ ok: true, exists: true, runtime_revision: 5, runtime_generation: 2 } as never)
     vi.mocked(client.getApiRequestProfile).mockReturnValue('beta')
 
     await setSessionPinnedRemote('sess-p2', false)
 
-    expect(hermesApi.mock.calls[0][0]).toMatchObject({
+    expect(hermesApi.mock.calls.filter(([request]) => request.method)[0][0]).toMatchObject({
       method: 'PATCH',
       profile: 'beta',
       body: { pinned: false, profile: 'beta' }
@@ -205,11 +276,11 @@ describe('setSessionPinnedRemote / setSessionUnreadRemote profile scoping', () =
 
 describe('renameSession profile scoping', () => {
   it('carries the owning profile in the PATCH body and request', async () => {
-    hermesApi.mockResolvedValue({ ok: true, title: 'Prep Butler' } as never)
+    hermesApi.mockResolvedValue({ ok: true, title: 'Prep Butler', exists: true, runtime_revision: 5, runtime_generation: 2 } as never)
 
     await renameSession('sess-r', 'Prep Butler', 'personal')
 
-    expect(hermesApi.mock.calls[0][0]).toMatchObject({
+    expect(hermesApi.mock.calls.filter(([request]) => request.method)[0][0]).toMatchObject({
       method: 'PATCH',
       path: '/api/sessions/sess-r',
       profile: 'personal',
@@ -218,12 +289,12 @@ describe('renameSession profile scoping', () => {
   })
 
   it('falls back to the active request profile when the argument is omitted', async () => {
-    hermesApi.mockResolvedValue({ ok: true, title: 'Prep Butler' } as never)
+    hermesApi.mockResolvedValue({ ok: true, title: 'Prep Butler', exists: true, runtime_revision: 5, runtime_generation: 2 } as never)
     vi.mocked(client.getApiRequestProfile).mockReturnValue('personal')
 
     await renameSession('sess-r2', 'Prep Butler')
 
-    expect(hermesApi.mock.calls[0][0]).toMatchObject({
+    expect(hermesApi.mock.calls.filter(([request]) => request.method)[0][0]).toMatchObject({
       method: 'PATCH',
       path: '/api/sessions/sess-r2',
       profile: 'personal',
@@ -318,6 +389,21 @@ describe('session reads pin the owner connection (#125372)', () => {
     expect(hermesApi.mock.calls[0][0]).toMatchObject({
       connectionId: 'other-conn',
       profile: 'tommy'
+    })
+  })
+})
+
+describe('searchSessions profile scope', () => {
+  it('searches the given profile instead of the primary backend', async () => {
+    // Unscoped, the primary searched its launch profile while the sidebar showed another.
+    hermesApi.mockResolvedValue({ results: [] } as never)
+    vi.mocked(client.profileScoped).mockImplementation(profile => (profile ? { priority: 'foreground', profile } : {}))
+
+    await searchSessions('zebra', 'research')
+
+    expect(hermesApi.mock.calls[0][0]).toMatchObject({
+      path: '/api/sessions/search?q=zebra&profile=research',
+      profile: 'research'
     })
   })
 })

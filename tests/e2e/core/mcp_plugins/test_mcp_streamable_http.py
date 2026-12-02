@@ -58,10 +58,6 @@ KNOWN: dict[str, tuple[str, str]] = {
     "test_no_information_free_meta_is_sent_over_http": (
         r"^requests carried an empty/null params\._meta: \[.*'tools/call'",
         "#120923 empty params._meta sent on every request; some hosted MCP servers answer HTTP 400"),
-    "test_401_on_tools_call_is_reported_as_an_auth_failure": (
-        r"^a 401 on tools/call reached the model without any sign it is an auth failure: "
-        r"\{'error': 'MCP call failed: MCPError",
-        "#121285 mcp 2.x folds a tools/call 401 into a generic MCPError; auth recovery never runs"),
 }
 
 
@@ -121,7 +117,7 @@ def test_401_on_tools_call_is_reported_as_an_auth_failure(unauthorized: dict[str
     first = payload(unauthorized["results"][0])
     assert "error" in first, first
     with known_gate(KNOWN, request.node.name, raises=KnownSymptom):
-        symptom(re.search(r"auth|401|sign.?in|credential", json.dumps(first), re.I),
+        symptom(re.search(r"auth|401|sign.?in|credential", json.dumps(first), re.IGNORECASE),
                 f"a 401 on tools/call reached the model without any sign it is an auth failure: {first}")
 
 

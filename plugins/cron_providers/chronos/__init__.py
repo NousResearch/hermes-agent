@@ -20,13 +20,28 @@ from ._nas_client import NasCronClientError
 logger = logging.getLogger("cron.chronos")
 
 
-def _cfg(*keys: str, default: Any = "") -> Any:
-    """Read a cron.chronos.* config value (no network)."""
+_root_refusal_logged = False
+
+
+def _cfg(key: str) -> Any:
+    """Read ``cron.chronos.<key>`` from the ROOT config (no network; see ``settings.py``).
+
+    A refused root read (a managed worker serving a named profile) is a real misconfiguration,
+    not an absent key: it is logged once per process before the caller falls back to the ticker.
+    """
+    global _root_refusal_logged
+    from hermes_cli.config_effective import RootConfigUnavailable
+
+    from .settings import chronos_settings
     try:
-        from hermes_cli.config import cfg_get, load_config
-        return cfg_get(load_config(), *keys, default=default)
+        return chronos_settings().get(key) or ""
+    except RootConfigUnavailable as exc:
+        if not _root_refusal_logged:
+            _root_refusal_logged = True
+            logger.warning("Chronos cannot read the root config (%s); the built-in ticker fires jobs instead", exc)
+        return ""
     except Exception:
-        return default
+        return ""
 
 
 class ChronosCronScheduler(CronScheduler):
@@ -34,7 +49,7 @@ class ChronosCronScheduler(CronScheduler):
 
     def __init__(self) -> None:
         # Best-effort job_id -> fire_at cache; a cold process simply re-arms (idempotent).
-        self._armed: Dict[str, str] = {}
+        self._armed: dict[str, str] = {}
         self._lock = threading.Lock()
         self._client = None  # lazily constructed (no network in is_available)
         # Set when NAS answered 403 invalid_client: the Nous token in auth.json is not this
@@ -42,7 +57,7 @@ class ChronosCronScheduler(CronScheduler):
         # the process. Once set, NAS is left alone and the built-in ticker fires jobs (#97494).
         self._identity_rejected = False
         self._stop_event = None
-        self._ticker_kwargs: Dict[str, Any] = {}
+        self._ticker_kwargs: dict[str, Any] = {}
 
     @property
     def name(self) -> str:
@@ -51,7 +66,7 @@ class ChronosCronScheduler(CronScheduler):
     def is_available(self) -> bool:
         """Config presence only — NO network: portal URL, publicly reachable callback URL and a
         Nous login; otherwise the resolver falls back to the built-in ticker."""
-        if not (_cfg("cron", "chronos", "portal_url") and _cfg("cron", "chronos", "callback_url")):
+        if not (_cfg("portal_url") and _cfg("callback_url")):
             return False
         # Stored-token presence only (no refresh); refresh-aware token resolved at provision time.
         try:
@@ -60,10 +75,16 @@ class ChronosCronScheduler(CronScheduler):
         except Exception:
             return False
 
+    def verify_fire(self, token: str) -> dict[str, Any] | None:
+        """The NAS-minted fire JWT checked against this agent's ``cron.chronos`` settings: the same
+        verifier and inputs the dashboard and api_server fire routes use."""
+        from .verify import fire_verification_settings, get_fire_verifier
+        return get_fire_verifier()(token=token, **fire_verification_settings())
+
     def _get_client(self):
         if self._client is None:
             from ._nas_client import NasCronClient
-            self._client = NasCronClient(_cfg("cron", "chronos", "portal_url"))
+            self._client = NasCronClient(_cfg("portal_url"))
         return self._client
 
     def _reconcile_logged(self, log, what: str) -> None:
@@ -89,7 +110,7 @@ class ChronosCronScheduler(CronScheduler):
         if not self._identity_rejected:
             self._reconcile_logged(logger.debug, "on_jobs_changed")
 
-    def register_job(self, job: Dict[str, Any]) -> None:
+    def register_job(self, job: dict[str, Any]) -> None:
         """Arm the first one-shot for a new job; may raise so creation can report it."""
         try:
             self._arm_one_shot(job)
@@ -98,7 +119,7 @@ class ChronosCronScheduler(CronScheduler):
                 raise
             self._note_identity_rejected()  # the job is stored; the ticker fires it
 
-    def _arm_one_shot(self, job: Dict[str, Any]) -> None:
+    def _arm_one_shot(self, job: dict[str, Any]) -> None:
         """Arm one one-shot at next_run_at (agent computes the time; NAS executes).
         dedup_key=(job_id, fire_at) makes re-arming the same fire a no-op."""
         if self._identity_rejected:
@@ -109,7 +130,7 @@ class ChronosCronScheduler(CronScheduler):
             return
         self._get_client().provision(
             job_id=job_id, fire_at=fire_at, dedup_key=f"{job_id}:{fire_at}",
-            agent_callback_url=str(_cfg("cron", "chronos", "callback_url") or ""))
+            agent_callback_url=str(_cfg("callback_url")))
         with self._lock:
             self._armed[job_id] = fire_at
 
@@ -137,7 +158,7 @@ class ChronosCronScheduler(CronScheduler):
             InProcessCronScheduler().start, name="cron-scheduler-chronos-fallback",
             args=(self._stop_event,), kwargs=self._ticker_kwargs).start()
 
-    def _arm_logged(self, job: Dict[str, Any], what: str) -> None:
+    def _arm_logged(self, job: dict[str, Any], what: str) -> None:
         """Best-effort arm: log a warning instead of raising (reconcile/fire must not die)."""
         try:
             self._arm_one_shot(job)
@@ -154,7 +175,7 @@ class ChronosCronScheduler(CronScheduler):
             with self._lock:
                 self._armed.pop(job_id, None)
 
-    def _list_armed(self) -> Dict[str, str]:
+    def _list_armed(self) -> dict[str, str]:
         """Armed one-shots (job_id -> fire_at): in-memory map when warm, else ask NAS ({} on
         failure — reconcile then re-arms idempotently)."""
         with self._lock:
@@ -173,7 +194,7 @@ class ChronosCronScheduler(CronScheduler):
     def reconcile(self) -> None:
         """Converge NAS one-shots toward jobs.json: arm missing/changed, cancel orphans."""
         from cron.jobs import get_job, load_jobs
-        desired: Dict[str, str] = {
+        desired: dict[str, str] = {
             j["id"]: j["next_run_at"] for j in load_jobs()
             if j.get("enabled") and j.get("next_run_at") and j.get("state") != "paused"}
         observed = self._list_armed()

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 import time
 from dataclasses import asdict, dataclass
 from typing import Any, Optional
@@ -47,11 +48,16 @@ def parse_interval(text: str) -> Optional[int]:
 
     None when not an interval; below ``MIN_INTERVAL_SECONDS`` returns -1 so callers can tell "too small" apart.
     """
-    m = _INTERVAL_RE.match(text) if text else None
-    if not m:
+    seconds = interval_seconds(text)
+    if seconds is None:
         return None
-    seconds = int(float(m.group(1)) * _UNIT_SECONDS[m.group(2).lower()])
     return -1 if seconds < MIN_INTERVAL_SECONDS else seconds
+
+
+def interval_seconds(text: str) -> Optional[int]:
+    """``10m`` / ``1.5h`` / ``every 90 minutes`` → seconds with no floor (``/loop`` takes the same spellings)."""
+    m = _INTERVAL_RE.match(text) if text else None
+    return int(float(m.group(1)) * _UNIT_SECONDS[m.group(2).lower()]) if m else None
 
 
 def format_interval(seconds: int) -> str:
@@ -76,7 +82,7 @@ class HeartbeatState:
         return json.dumps(asdict(self), ensure_ascii=False)
 
     @classmethod
-    def from_json(cls, raw: str) -> "HeartbeatState":
+    def from_json(cls, raw: str) -> HeartbeatState:
         data = json.loads(raw)
         return cls(**{name: coerce(data.get(name) or default) for name, (coerce, default) in _STATE_FIELDS.items()})
 
@@ -90,16 +96,17 @@ class HeartbeatState:
 
 
 def _get_session_db() -> Optional[Any]:
-    """Persistence goes through the goals module's per-HERMES_HOME cached SessionDB (one shared connection)."""
+    """Persistence goes through the goals module's per-HERMES_HOME cached store handle (one shared handle)."""
     try:
         from hermes_cli.goals import _get_session_db as _goals_db
         return _goals_db()
     except Exception as exc:  # pragma: no cover
-        logger.debug("HeartbeatManager: SessionDB bootstrap failed (%s)", exc)
+        logger.debug("HeartbeatManager: store bootstrap failed (%s)", exc)
         return None
 
 
 _META_PREFIX = "heartbeat:"
+_CLAIM_LOCK = threading.Lock()  # every driver of a session's heartbeat runs in its owning gateway process
 
 
 def load_heartbeat(session_id: str) -> Optional[HeartbeatState]:
@@ -107,7 +114,7 @@ def load_heartbeat(session_id: str) -> Optional[HeartbeatState]:
     if db is None:
         return None
     try:
-        raw = db.get_meta(_META_PREFIX + session_id)
+        raw = db.state_meta.get(_META_PREFIX + session_id)
     except Exception as exc:
         logger.debug("HeartbeatManager: get_meta failed: %s", exc)
         return None
@@ -123,9 +130,9 @@ def store_has_active_heartbeat(db: Any) -> bool:
     """True when *db* holds an ACTIVE ``heartbeat:*`` row — or one that cannot be parsed (unknown, so
     the caller keeps its full sweep). ``clear``/``pause`` keep their rows (status ``cleared``/``paused``),
     so key existence alone is not "active". Read errors propagate: "unavailable" is the caller's call."""
-    for _key, raw in db.list_meta_prefix(_META_PREFIX):
+    for entry in db.state_meta.list_prefix(_META_PREFIX):
         try:
-            if HeartbeatState.from_json(raw).status == "active":
+            if HeartbeatState.from_json(entry.value).status == "active":
                 return True
         except Exception:
             return True
@@ -141,7 +148,7 @@ def save_heartbeat(session_id: str, state: HeartbeatState) -> None:
         _warn_dropped_write("HeartbeatManager", "heartbeat", session_id)
         return
     try:
-        db.set_meta(_META_PREFIX + session_id, state.to_json())
+        db.state_meta.set(_META_PREFIX + session_id, state.to_json())
     except Exception as exc:
         logger.debug("HeartbeatManager: set_meta failed: %s", exc)
 
@@ -195,10 +202,11 @@ class HeartbeatManager:
     def _set_status(self, status: str, *, reanchor: bool = False) -> Optional[HeartbeatState]:
         if not self._state:
             return None
-        self._state.status = status
-        if reanchor:
-            self._state.last_fired_at = time.time()
-        save_heartbeat(self.session_id, self._state)
+        with _CLAIM_LOCK:  # a stop landing inside a claim's reread-then-write would be overwritten by it
+            self._state.status = status
+            if reanchor:
+                self._state.last_fired_at = time.time()
+            save_heartbeat(self.session_id, self._state)
         return self._state
 
     def pause(self) -> Optional[HeartbeatState]:
@@ -220,14 +228,22 @@ class HeartbeatManager:
         double-fire the same tick. Missed ticks coalesce: the anchor resets to NOW, not the theoretical
         schedule.
         """
-        s = self._state
-        if s is None or not s.is_due(now):
-            return None
-        self._last_claim = (s.last_fired_at, s.fire_count)
-        s.last_fired_at = now if now is not None else time.time()
-        s.fire_count += 1
-        save_heartbeat(self.session_id, s)
-        return s.render_prompt()
+        with _CLAIM_LOCK:
+            s = self._state
+            if s is None or not s.is_due(now):
+                return None
+            # Compare-and-set on the stored row: the gateway poller and a viewer's due_prompt RPC each hold
+            # their own manager over it, and only one may take the tick. A row cleared or paused since is lost too.
+            stored = load_heartbeat(self.session_id)
+            if stored is None or stored.status != "active" or (
+                    stored.last_fired_at, stored.fire_count) != (s.last_fired_at, s.fire_count):
+                self._state = stored
+                return None
+            self._last_claim = (s.last_fired_at, s.fire_count)
+            s.last_fired_at = now if now is not None else time.time()
+            s.fire_count += 1
+            save_heartbeat(self.session_id, s)
+            return s.render_prompt()
 
     def abandon_fire(self) -> bool:
         """Rewind the fire recorded by the last :meth:`due_prompt` whose turn never started, so the tick stays
@@ -267,6 +283,14 @@ def migrate_heartbeat_to_session(old_session_id: str, new_session_id: str) -> bo
 
 
 __all__ = [
-    "HeartbeatState", "HeartbeatManager", "parse_interval", "format_interval", "load_heartbeat", "save_heartbeat",
-    "migrate_heartbeat_to_session", "HEARTBEAT_PROMPT_TEMPLATE", "MIN_INTERVAL_SECONDS", "POLL_SECONDS",
+    "HEARTBEAT_PROMPT_TEMPLATE",
+    "MIN_INTERVAL_SECONDS",
+    "POLL_SECONDS",
+    "HeartbeatManager",
+    "HeartbeatState",
+    "format_interval",
+    "load_heartbeat",
+    "migrate_heartbeat_to_session",
+    "parse_interval",
+    "save_heartbeat",
 ]

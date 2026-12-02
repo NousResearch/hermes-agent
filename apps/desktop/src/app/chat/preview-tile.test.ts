@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 vi.mock('./right-rail/preview', () => ({
   PreviewTilePane: () => null
@@ -10,6 +10,7 @@ vi.mock('./right-rail/preview-console-store', () => ({
 
 import { registry } from '@/contrib/registry'
 import { $previewTabs, closeRightRail, noteBrowserPage, openPreview } from '@/store/preview'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { browserTabExternalUrl, browserTabLabel, watchPreviewTiles } from './preview-tile'
 
@@ -79,7 +80,9 @@ describe('browserTabExternalUrl', () => {
   })
 })
 
-type DockData = { dock?: { pane?: string; pos?: string }; lifecycleKeepAlive?: boolean } | undefined
+type DockData =
+  | { collapsible?: boolean; dock?: { pane?: string; pos?: string }; lifecycleKeepAlive?: boolean }
+  | undefined
 
 function paneDataOf(paneId: string) {
   return registry.getArea('panes').find(entry => entry.id === paneId)?.data as DockData
@@ -104,6 +107,23 @@ describe('preview tiles keep a live page alive across Hide', () => {
 
     expect(paneDataOf(`preview-tile:${browserId}`)?.lifecycleKeepAlive).toBe(true)
     expect(paneDataOf('preview-tile:file:/tmp/a.ts')?.lifecycleKeepAlive).toBeFalsy()
+  })
+})
+
+describe('preview tiles are narrow sheets in the redesign', () => {
+  // Below wide a docked preview column crushed the chat; the redesign routes
+  // preview panes through NarrowOverlays instead, which needs `collapsible`.
+  it('registers as collapsible in the portal shell and never in classic', () => {
+    onTestFinished(() => $shellChoice.set(null))
+
+    $shellChoice.set(false)
+    openPreview(fileTarget('/tmp/classic.ts'))
+
+    expect(paneDataOf('preview-tile:file:/tmp/classic.ts')?.collapsible).toBeUndefined()
+
+    $shellChoice.set(true)
+
+    expect(paneDataOf('preview-tile:file:/tmp/classic.ts')?.collapsible).toBe(true)
   })
 })
 
@@ -186,14 +206,40 @@ describe('preview tiles mirror the visible session tabs', () => {
     return { model, preview, session, tree }
   }
 
-  const htmlTarget = (path: string) => ({
-    kind: 'file',
-    label: path.split('/').at(-1) ?? path,
-    path,
-    previewKind: 'html',
-    source: path,
-    url: `file://${path}`
-  }) as const
+  it('docks a redesigned browser into the prepared tool panel, including after a session switch', async () => {
+    const { preview, session, tree, model } = await setup()
+    const { registry } = await import('@/contrib/registry')
+    const { $shellChoice } = await import('@/store/shell-variant')
+    const { prepareDeveloperToolPanel } = await import('../redesign/developer-tool-panel')
+    $shellChoice.set(true)
+
+    for (const id of ['files', 'review', 'terminal']) {
+      registry.register({ area: 'panes', id, data: { placement: 'right' }, render: () => null })
+    }
+
+    tree.$layoutTree.set(model.split('row', [model.group(['workspace']), model.group(['files', 'review', 'terminal'])]))
+    prepareDeveloperToolPanel('terminal')
+    session.$selectedStoredSessionId.set('sess-1')
+    preview.openBrowserTab()
+    const browser = tree.treePanesWithPrefix('preview-tile:')[0]
+    expect(browser).toBeTruthy()
+    expect(model.findGroupOfPane(tree.$layoutTree.get()!, browser)?.id)
+      .toBe(model.findGroupOfPane(tree.$layoutTree.get()!, 'files')?.id)
+    session.$selectedStoredSessionId.set('sess-2')
+    session.$selectedStoredSessionId.set('sess-1')
+    expect(model.findGroupOfPane(tree.$layoutTree.get()!, browser)?.id)
+      .toBe(model.findGroupOfPane(tree.$layoutTree.get()!, 'files')?.id)
+  })
+
+  const htmlTarget = (path: string) =>
+    ({
+      kind: 'file',
+      label: path.split('/').at(-1) ?? path,
+      path,
+      previewKind: 'html',
+      source: path,
+      url: `file://${path}`
+    }) as const
 
   it('renders only the focused session previews, pinning spans sessions', async () => {
     const { preview, session, tree } = await setup()
@@ -217,6 +263,49 @@ describe('preview tiles mirror the visible session tabs', () => {
     expect(tree.treePanesWithPrefix('preview-tile:')).toHaveLength(0)
   })
 
+  it('fronts the tab a session last had in front when switching back to it', async () => {
+    const { preview, session } = await setup()
+    const layout = await import('@/store/layout')
+
+    session.$selectedStoredSessionId.set('sess-1')
+    preview.openPreview(htmlTarget('/work/a.html'))
+    preview.openPreview(htmlTarget('/work/b.html'))
+    const bId = layout.$rightRailActiveTabId.get()
+
+    preview.openPreview(htmlTarget('/work/a.html'))
+    layout.selectRightRailTab(bId)
+
+    session.$selectedStoredSessionId.set('sess-2')
+    preview.openPreview(htmlTarget('/work/c.html'))
+
+    session.$selectedStoredSessionId.set('sess-1')
+    expect(layout.$rightRailActiveTabId.get()).toBe(bId)
+  })
+
+  const browserTarget = (url: string) => ({ kind: 'url', label: url, source: url, url }) as const
+
+  it('unmounts only the longest-hidden live page past the cap, and reopens it on return', async () => {
+    const { preview, session, tree } = await setup()
+    const { registry } = await import('@/contrib/registry')
+    const contribution = (id: string) => registry.getArea('panes').find(pane => pane.id === `preview-tile:${id}`)
+    const ids: string[] = []
+
+    for (let index = 0; index < 10; index++) {
+      session.$selectedStoredSessionId.set(`sess-cap-${index}`)
+      preview.openPreview(browserTarget(`https://cap-${index}.example`))
+      ids.push(preview.$previewTabs.get().at(-1)!.id)
+    }
+
+    // Nine hidden, eight kept: the first session's page was let go.
+    expect(contribution(ids[0]!)).toBeUndefined()
+    ids.slice(1).forEach(id => expect(contribution(id)).toBeDefined())
+    expect(preview.$previewTabs.get()).toHaveLength(10)
+
+    session.$selectedStoredSessionId.set('sess-cap-0')
+    expect(contribution(ids[0]!)).toBeDefined()
+    expect(tree.treePanesWithPrefix('preview-tile:')).toEqual([`preview-tile:${ids[0]}`])
+  })
+
   it('does not create panes for another session tabs', async () => {
     const { preview, session, tree } = await setup()
 
@@ -230,5 +319,24 @@ describe('preview tiles mirror the visible session tabs', () => {
 
     session.$selectedStoredSessionId.set('sess-1')
     expect(tree.treePanesWithPrefix('preview-tile:')).toHaveLength(1)
+  })
+
+  it('brings a session back with its previews beside the chat, not stacked over it', async () => {
+    const { model, preview, session, tree } = await setup()
+
+    session.$selectedStoredSessionId.set('sess-1')
+    preview.openPreview(browserTarget('https://a.example'))
+    preview.openPreview(htmlTarget('/work/a.html'))
+
+    session.$selectedStoredSessionId.set('sess-2')
+    session.$selectedStoredSessionId.set('sess-1')
+
+    const layout = tree.$layoutTree.get()!
+    const chat = model.findGroupOfPane(layout, 'workspace')
+    const previews = tree.treePanesWithPrefix('preview-tile:')
+
+    expect(previews).toHaveLength(2)
+    expect(chat?.panes).toEqual(['workspace'])
+    expect(new Set(previews.map(id => model.findGroupOfPane(layout, id)?.id)).size).toBe(1)
   })
 })

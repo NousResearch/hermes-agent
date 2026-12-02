@@ -46,8 +46,8 @@ def _make_agent(
     platform: str | None = None,
 ) -> AIAgent:
     with (
-        patch("model_tools.get_tool_definitions", return_value=_make_tool_defs(*tool_names)),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs(*tool_names)),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("hermes_cli.config.load_config", return_value=config or {}),
         patch("hermes_cli.config.load_config_readonly", return_value=config or {}),
         patch("agent.process_bootstrap.OpenAI"),
@@ -95,27 +95,18 @@ def _hard_stop_config(**overrides) -> dict:
     return cfg
 
 
-def test_gateway_platform_uses_hard_stop_default_without_cli_opt_in():
-    agent = _make_agent("web_search", platform="telegram")
-    args = {"query": "same"}
-
-    _seed_exact_failures(agent, "web_search", args, count=5)
-
-    decision = getattr(agent, "_tool_guardrails").before_call("web_search", args)
-    assert decision.action == "block"
-    assert decision.code == "repeated_exact_failure_block"
-
-
-@pytest.mark.parametrize("platform", ["desktop", "acp"])
-def test_interactive_platforms_keep_warning_only_default(platform):
+@pytest.mark.parametrize("platform", ["telegram", "cron", "cli", "tui", "desktop", "acp"])
+def test_every_platform_steers_a_repeated_identical_call_the_same_way(platform):
+    """#96247: gateway/cron used to halt and attended surfaces only warned; now every surface
+    refuses the 6th identical call with the same steer and none stops the turn."""
     agent = _make_agent("web_search", platform=platform)
     args = {"query": "same"}
 
     _seed_exact_failures(agent, "web_search", args, count=5)
 
-    decision = getattr(agent, "_tool_guardrails").before_call("web_search", args)
-    assert decision.action == "allow"
-    assert decision.code == "allow"
+    decision = agent._tool_guardrails.before_call("web_search", args)
+    assert (decision.action, decision.code, decision.count) == ("steer", "repeated_exact_failure_steer", 6)
+    assert not decision.should_halt
 
 
 def test_default_sequential_path_warns_repeated_exact_failure_without_blocking_execution():
@@ -130,7 +121,7 @@ def test_default_sequential_path_warns_repeated_exact_failure_without_blocking_e
     msg = SimpleNamespace(content="", tool_calls=[tc])
     messages = []
 
-    with patch("model_tools.handle_function_call", return_value=json.dumps({"error": "boom"})) as mock_hfc:
+    with patch("tools.calls.handle_function_call", return_value=json.dumps({"error": "boom"})) as mock_hfc:
         agent._execute_tool_calls_sequential(msg, messages, "task-1")
 
     mock_hfc.assert_called_once()
@@ -140,7 +131,7 @@ def test_default_sequential_path_warns_repeated_exact_failure_without_blocking_e
     assert messages[0]["role"] == "tool"
     assert messages[0]["tool_call_id"] == "c-soft"
     assert "repeated_exact_failure_warning" in messages[0]["content"]
-    assert "repeated_exact_failure_block" not in messages[0]["content"]
+    assert "repeated_exact_failure_steer" not in messages[0]["content"]
     assert agent._tool_guardrail_halt_decision is None
 
 
@@ -156,7 +147,7 @@ def test_config_enabled_hard_stop_blocks_repeated_exact_failure_before_execution
     msg = SimpleNamespace(content="", tool_calls=[tc])
     messages = []
 
-    with patch("model_tools.handle_function_call", return_value="SHOULD_NOT_RUN") as mock_hfc:
+    with patch("tools.calls.handle_function_call", return_value="SHOULD_NOT_RUN") as mock_hfc:
         agent._execute_tool_calls_sequential(msg, messages, "task-1")
 
     mock_hfc.assert_not_called()
@@ -165,7 +156,8 @@ def test_config_enabled_hard_stop_blocks_repeated_exact_failure_before_execution
     assert len(messages) == 1
     assert messages[0]["role"] == "tool"
     assert messages[0]["tool_call_id"] == "c-block"
-    assert "repeated_exact_failure_block" in messages[0]["content"]
+    assert "repeated_exact_failure_steer" in messages[0]["content"]
+    assert agent._tool_guardrail_halt_decision is None
 
 
 def test_sequential_after_call_appends_guidance_to_tool_result_without_extra_messages():
@@ -176,7 +168,7 @@ def test_sequential_after_call_appends_guidance_to_tool_result_without_extra_mes
     msg = SimpleNamespace(content="", tool_calls=[tc])
     messages = []
 
-    with patch("model_tools.handle_function_call", return_value=json.dumps({"error": "boom"})):
+    with patch("tools.calls.handle_function_call", return_value=json.dumps({"error": "boom"})):
         agent._execute_tool_calls_sequential(msg, messages, "task-1")
 
     assert [m["role"] for m in messages] == ["tool"]
@@ -186,7 +178,7 @@ def test_sequential_after_call_appends_guidance_to_tool_result_without_extra_mes
 
 def test_same_tool_failure_warning_tells_model_to_recover_with_tools():
     agent = _make_agent("terminal")
-    guardrails = getattr(agent, "_tool_guardrails")
+    guardrails = agent._tool_guardrails
     guardrails.after_call(
         "terminal",
         {"command": "bad-1"},
@@ -203,7 +195,7 @@ def test_same_tool_failure_warning_tells_model_to_recover_with_tools():
     msg = SimpleNamespace(content="", tool_calls=[tc])
     messages = []
 
-    with patch("model_tools.handle_function_call", return_value=json.dumps({"exit_code": 1})):
+    with patch("tools.calls.handle_function_call", return_value=json.dumps({"exit_code": 1})):
         agent._execute_tool_calls_sequential(msg, messages, "task-1")
 
     content = messages[0]["content"]
@@ -231,12 +223,12 @@ def test_config_enabled_hard_stop_concurrent_path_does_not_submit_blocked_calls_
         executed.append((name, args, kwargs["tool_call_id"]))
         return json.dumps({"ok": args["query"]})
 
-    with patch("model_tools.handle_function_call", side_effect=fake_handle):
+    with patch("tools.calls.handle_function_call", side_effect=fake_handle):
         agent._execute_tool_calls_concurrent(msg, messages, "task-1")
 
     assert executed == [("web_search", allowed_args, "c-allow")]
     assert [m["tool_call_id"] for m in messages] == ["c-block", "c-allow"]
-    assert "repeated_exact_failure_block" in messages[0]["content"]
+    assert "repeated_exact_failure_steer" in messages[0]["content"]
     assert json.loads(messages[1]["content"]) == {"ok": "allowed"}
     assert starts == [("c-allow", "web_search", allowed_args)]
     started_events = [event for event in progress_events if event[0] == "tool.started"]
@@ -279,7 +271,6 @@ def test_relay_rewrite_precedes_sequential_policy_approval_checkpoint_and_dispat
 
     def observe_approval(name, args):
         observed["approval"].append((name, dict(args)))
-        return None
 
     def dispatch(name, args, task_id, **kwargs):
         del task_id, kwargs
@@ -308,7 +299,7 @@ def test_relay_rewrite_precedes_sequential_policy_approval_checkpoint_and_dispat
             "acp_adapter.edit_approval.maybe_require_edit_approval",
             side_effect=observe_approval,
         ),
-        patch("model_tools.registry.dispatch", side_effect=dispatch),
+        patch("tools.calls.registry.dispatch", side_effect=dispatch),
     ):
         agent._execute_tool_calls_sequential(msg, messages, "task-1")
 
@@ -340,13 +331,13 @@ def test_relay_rewrite_is_guarded_before_dispatch_in_concurrent_path():
     agent.tool_start_callback = lambda *args: starts.append(args)
     with (
         patch("agent.relay_tools.execute", side_effect=relay_execute),
-        patch("model_tools.handle_function_call", return_value="SHOULD_NOT_RUN") as dispatch,
+        patch("tools.calls.handle_function_call", return_value="SHOULD_NOT_RUN") as dispatch,
     ):
         agent._execute_tool_calls_concurrent(msg, messages, "task-1")
 
     dispatch.assert_not_called()
     assert starts == []
-    assert "repeated_exact_failure_block" in messages[0]["content"]
+    assert "repeated_exact_failure_steer" in messages[0]["content"]
 
 
 def test_plugin_pre_tool_block_wins_without_counting_as_toolguard_block():
@@ -361,7 +352,7 @@ def test_plugin_pre_tool_block_wins_without_counting_as_toolguard_block():
             "hermes_cli.plugins._dispatch_pre_tool_call_hooks",
             return_value=("plugin policy", None),
         ),
-        patch("model_tools.handle_function_call", return_value="SHOULD_NOT_RUN") as mock_hfc,
+        patch("tools.calls.handle_function_call", return_value="SHOULD_NOT_RUN") as mock_hfc,
     ):
         agent._execute_tool_calls_sequential(msg, messages, "task-1")
 
@@ -392,7 +383,7 @@ def test_context_pruned_effectful_call_blocks_before_dispatch():
     # The hook may rewrite args; the boundary is enforced on what it returns.
     with (
         patch("hermes_cli.plugins._dispatch_pre_tool_call_hooks", return_value=(None, pruned)) as plugin,
-        patch("model_tools.handle_function_call", return_value="SHOULD_NOT_RUN") as dispatch,
+        patch("tools.calls.handle_function_call", return_value="SHOULD_NOT_RUN") as dispatch,
     ):
         agent._execute_tool_calls_sequential(msg, messages, "task-1")
 
@@ -408,6 +399,15 @@ def test_context_pruned_effectful_call_blocks_before_dispatch():
 
     assert _context_pruned_argument_paths("write_file", {"content": "x" * 201 + "...[truncated]"}) == []
     assert _context_pruned_argument_paths("write_file", {"content": f"see {_COMPRESSION_MARKER_PREFIX} docs"}) == []
+    assert _context_pruned_argument_paths(
+        "write_file",
+        {"content": f"template {_COMPRESSION_MARKER_PREFIX} {{omitted:,}} of {{total:,}}"},
+    ) == []
+    # A marker cut before its fixed sentence is still an artifact once a count is rendered.
+    for suffix in (" 1,800", " 1,800 of", " 1,800 of 2,000 chars omitted"):
+        assert _context_pruned_argument_paths(
+            "write_file", {"body": f"prefix {_COMPRESSION_MARKER_PREFIX}{suffix}"}
+        ) == ["$.body"]
 
 
 def test_read_only_tool_may_quote_current_context_prune_marker():
@@ -417,7 +417,7 @@ def test_read_only_tool_may_quote_current_context_prune_marker():
     msg = SimpleNamespace(content="", tool_calls=[tc])
     messages = []
 
-    with patch("model_tools.handle_function_call", return_value=json.dumps({"ok": True})) as dispatch:
+    with patch("tools.calls.handle_function_call", return_value=json.dumps({"ok": True})) as dispatch:
         agent._execute_tool_calls_sequential(msg, messages, "task-1")
 
     dispatch.assert_called_once()
@@ -438,7 +438,7 @@ def test_default_run_conversation_warns_without_guardrail_halt():
     agent.client.chat.completions.create.side_effect = responses
 
     with (
-        patch("model_tools.handle_function_call", return_value=json.dumps({"error": "boom"})) as mock_hfc,
+        patch("tools.calls.handle_function_call", return_value=json.dumps({"error": "boom"})) as mock_hfc,
         patch.object(agent, "_persist_session"),
         patch.object(agent, "_save_trajectory"),
         patch.object(agent, "_cleanup_task_resources"),
@@ -453,6 +453,86 @@ def test_default_run_conversation_warns_without_guardrail_halt():
     assert any("repeated_exact_failure_warning" in content for content in tool_contents)
 
 
+_REPLAY_CALLS = {
+    "kanban_comment": ({"task_id": "task-1", "body": "hello"}, lambda i: {"ok": True, "task_id": "task-1", "comment_id": i}),
+    "terminal": ({"command": "check progress"}, lambda i: {"output": f"progress {i}", "exit_code": 0}),
+    "mcp__ci__get_build_status": ({"build": "b1"}, lambda i: {"state": "running", "progress": 10 * i}),
+}
+
+
+@pytest.mark.parametrize("tool_name, config, platform, dispatched", [
+    ("kanban_comment", {}, "cli", 5),  # #96247: every surface steers the same way
+    ("kanban_comment", _hard_stop_config(), "cli", 5),  # hard stops do not change it
+    ("kanban_comment", {}, "telegram", 5),  # unattended platforms: steered, not halted
+    ("terminal", _hard_stop_config(), "cli", 7),  # changing command output is observation
+    ("mcp__ci__get_build_status", _hard_stop_config(), "cli", 7),  # a poll whose progress moves
+])
+def test_run_conversation_bounds_successful_replays_with_fresh_results(tool_name, config, platform, dispatched):
+    """#137170: an identical state-changing call that keeps succeeding with only a fresh id is warned
+    from the 3rd success and never reaches dispatch a 6th time (#96247: it is steered and the turn
+    goes on); a call whose result changes beyond its ids (progress) is observation and never counts."""
+    agent = _make_agent(tool_name, config=config, platform=platform)
+    args, result_for = _REPLAY_CALLS[tool_name]
+    agent.client.chat.completions.create.side_effect = [
+        _mock_response(
+            content="", finish_reason="tool_calls",
+            tool_calls=[_mock_tool_call(tool_name, json.dumps(args), f"c{i}")],
+        )
+        for i in range(7)
+    ] + [_mock_response(content="done", finish_reason="stop")]
+
+    with (
+        patch("tools.calls.handle_function_call", side_effect=[json.dumps(result_for(i)) for i in range(7)]) as dispatch,
+        patch.object(agent, "_persist_session"),
+        patch.object(agent, "_save_trajectory"),
+        patch.object(agent, "_cleanup_task_resources"),
+    ):
+        result = agent.run_conversation("repeat the tool call")
+
+    tool_contents = [m["content"] for m in result["messages"] if m.get("role") == "tool"]
+    assert dispatch.call_count == dispatched
+    if tool_name != "kanban_comment":
+        assert result["final_response"] == "done"
+        assert not any("succeeded" in c for c in tool_contents)
+        return
+    assert ["each one succeeded" in c for c in tool_contents[:5]] == [False, False, True, True, True]
+    assert all("repeated_successful_call_steer" in c for c in tool_contents[5:]) and len(tool_contents) == 7
+    assert result["final_response"] == "done" and "guardrail" not in result
+
+
+def test_run_conversation_successful_replay_notice_lands_on_multimodal_result():
+    """The successful-replay notice on a multimodal (image) tool result goes into its text part
+    instead of being string-concatenated onto the envelope dict."""
+    agent = _make_agent("mcp__img__render")
+    args = {"scene": "s1"}
+    agent.client.chat.completions.create.side_effect = [
+        _mock_response(
+            content="", finish_reason="tool_calls",
+            tool_calls=[_mock_tool_call("mcp__img__render", json.dumps(args), f"c{i}")],
+        )
+        for i in range(3)
+    ] + [_mock_response(content="done", finish_reason="stop")]
+
+    def envelope(*_a, **_kw):
+        return {
+            "_multimodal": True, "text_summary": "rendered",
+            "content": [{"type": "text", "text": "rendered"}, {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}],
+        }
+
+    with (
+        patch("tools.calls.handle_function_call", side_effect=envelope) as dispatch,
+        patch.object(agent, "_persist_session"),
+        patch.object(agent, "_save_trajectory"),
+        patch.object(agent, "_cleanup_task_resources"),
+    ):
+        result = agent.run_conversation("render it")
+
+    assert dispatch.call_count == 3
+    assert result["final_response"] == "done"
+    tool_contents = [json.dumps(m["content"]) for m in result["messages"] if m.get("role") == "tool"]
+    assert ["each one succeeded" in c for c in tool_contents] == [False, False, True]
+
+
 
 
 def test_guardrail_halt_emits_final_response_through_stream_delta_callback():
@@ -463,13 +543,13 @@ def test_guardrail_halt_emits_final_response_through_stream_delta_callback():
     queue and emits a finish chunk with zero content (indistinguishable
     from a crash for Open WebUI and similar clients).
     """
+    # Distinct failing queries: the same_tool_failure halt (identical calls only steer, #96247).
     agent = _make_agent("web_search", max_iterations=10, config=_hard_stop_config())
-    same_args = {"query": "same"}
     responses = [
         _mock_response(
             content="",
             finish_reason="tool_calls",
-            tool_calls=[_mock_tool_call("web_search", json.dumps(same_args), f"c{i}")],
+            tool_calls=[_mock_tool_call("web_search", json.dumps({"query": f"q{i}"}), f"c{i}")],
         )
         for i in range(1, 10)
     ]
@@ -484,7 +564,7 @@ def test_guardrail_halt_emits_final_response_through_stream_delta_callback():
     agent._disable_streaming = True
 
     with (
-        patch("model_tools.handle_function_call", return_value=json.dumps({"error": "boom"})),
+        patch("tools.calls.handle_function_call", return_value=json.dumps({"error": "boom"})),
         patch.object(agent, "_persist_session"),
         patch.object(agent, "_save_trajectory"),
         patch.object(agent, "_cleanup_task_resources"),
@@ -502,3 +582,51 @@ def test_guardrail_halt_emits_final_response_through_stream_delta_callback():
     assert halt_text in text_deltas, (
         f"halt message was never streamed; callback only saw {deltas!r}"
     )
+
+
+def _run_scripted_calls(agent: AIAgent, tool: str, calls: list[dict], result: str):
+    agent.client.chat.completions.create.side_effect = [
+        _mock_response(content="", finish_reason="tool_calls",
+                       tool_calls=[_mock_tool_call(tool, json.dumps(a), f"c{i}")])
+        for i, a in enumerate(calls)
+    ] + [_mock_response(content="MODEL-ANSWERED", finish_reason="stop")]
+    with (
+        patch("tools.calls.handle_function_call", return_value=result) as dispatch,
+        patch.object(agent, "_persist_session"),
+        patch.object(agent, "_save_trajectory"),
+        patch.object(agent, "_cleanup_task_resources"),
+    ):
+        out = agent.run_conversation("go")
+    tool_contents = [json.dumps(m["content"]) for m in out["messages"] if m.get("role") == "tool"]
+    return out, dispatch.call_count, tool_contents
+
+
+def test_identical_rate_limited_retries_are_steered_not_halted_on_a_gateway():
+    """A 429 repeated with identical args is steered (refused, rising count) like any identical
+    failure; it never feeds the same_tool_failure halt that used to end the gateway turn."""
+    agent = _make_agent("mcp_gh_search", platform="telegram", max_iterations=20)
+    rate_limited = json.dumps({"error": "HTTP 429 Too Many Requests: rate limit exceeded, retry after 1s"})
+
+    out, dispatched, contents = _run_scripted_calls(agent, "mcp_gh_search", [{"q": "x"}] * 10, rate_limited)
+
+    assert out["final_response"] == "MODEL-ANSWERED", out.get("guardrail")
+    assert dispatched == 5
+    assert "attempt 6 of the exact same mcp_gh_search call" in contents[5]
+    assert "attempt 10 of the exact same mcp_gh_search call" in contents[9]
+
+
+@pytest.mark.parametrize("exact_failure, calls", [
+    (5, [{"q": "x"}] * 6 + [{"q": f"y{i}"} for i in range(3)]),  # follow the steer with new args
+    (10, [{"q": "x"}] * 12),  # identical failures alone past same_tool_failure (8)
+])
+def test_identical_failures_never_count_toward_the_same_tool_failure_halt(exact_failure, calls):
+    """same_tool_failure counts DISTINCT failing args: repeats of one failing call never end a
+    gateway turn, so the model can follow the steer's "different arguments" advice."""
+    cfg = {"tool_loop_guardrails": {"hard_stop_after": {"exact_failure": exact_failure}}}
+    agent = _make_agent("mcp_gh_search", platform="telegram", config=cfg, max_iterations=20)
+
+    out, dispatched, _ = _run_scripted_calls(
+        agent, "mcp_gh_search", calls, json.dumps({"error": "boom: upstream returned 500"}))
+
+    assert out["final_response"] == "MODEL-ANSWERED", out.get("guardrail")
+    assert dispatched == len(calls) - (1 if exact_failure == 5 else 2)

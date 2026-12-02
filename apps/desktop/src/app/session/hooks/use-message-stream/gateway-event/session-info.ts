@@ -1,3 +1,5 @@
+import { mergeUsage, usageFromTick } from '@hermes/shared'
+
 import { finalizeInterruptedMessages } from '@/lib/chat-messages'
 import { normalizePersonalityValue } from '@/lib/chat-runtime'
 import { modelOptionsQueryKey } from '@/lib/model-options'
@@ -5,6 +7,7 @@ import { reconcileApprovalModeForProfile } from '@/store/approval-mode'
 import { clearSettledClarifyRequest } from '@/store/clarify'
 import { reconcileSessionCompacting } from '@/store/compaction'
 import { requestDesktopOnboardingForCredentialWarning } from '@/store/onboarding'
+import { pendingSnapshotFence, reconcilePendingSubmissions } from '@/store/pending-submissions'
 import { followActiveSessionCwd } from '@/store/projects'
 import { clearAllPrompts } from '@/store/prompts'
 import {
@@ -31,13 +34,26 @@ import {
 } from '@/store/session'
 import { reportInstallMethodWarning } from '@/store/updates'
 
+import type { ClientSessionState } from '../../../../types'
+import {
+  modelPickKey,
+  noteAuthoritativeModel,
+  noteHeldConfirmedPolicy,
+  shouldHoldBackSessionInfoModel
+} from '../../model-pick-ledger'
 import {
   applySessionInfoStatePatch,
   hasSessionInfoStatePatch,
+  HELD_MODEL_PATCH_KEYS,
+  monotonicRevision,
   PRE_TURN_LIVE_SETTLE_GRACE_MS,
-  sessionInfoStatePatch
+  sessionInfoStatePatch,
+  type SessionRuntimeStatePatch,
+  STALE_REVISION_PATCH_KEYS,
+  stripPatchKeys
 } from '../utils'
 
+import { payTurnEndReport, runningEdge } from './turn-end-report'
 import type { GatewayEventContext } from './types'
 
 /**
@@ -132,6 +148,316 @@ function maybeRebindPaneToRebuiltRuntime(ctx: GatewayEventContext): boolean {
   return true
 }
 
+/** Project the runtime's pending-submission receipts onto the durable
+ *  session's composer queue (keyed by stored id when known). */
+function reconcileSessionInfoPendingSubmissions(ctx: GatewayEventContext): void {
+  const { deps, event, payload, sessionId } = ctx
+
+  if (sessionId) {
+    const storedId =
+      payload?.stored_session_id ?? deps.sessionStateByRuntimeIdRef.current.get(sessionId)?.storedSessionId ?? sessionId
+
+    // A canonical frame's own place in the session's event order fences absence-based retirement.
+    reconcilePendingSubmissions(
+      storedId,
+      (payload as Record<string, unknown>)?.pending_submissions,
+      pendingSnapshotFence(event.replay_epoch, event.seq)
+    )
+  }
+}
+
+interface SessionInfoModelPatchResult {
+  hasStatePatch: boolean
+  holdModel: boolean
+  invalidateModelOptions: boolean
+  staleRevision: boolean
+  statePatch: SessionRuntimeStatePatch
+}
+
+function sessionInfoRouteChanged(
+  incomingModel: string | undefined,
+  incomingProvider: string | undefined,
+  knownState: ClientSessionState | undefined
+): boolean {
+  const currentModel = knownState?.model ?? $currentModel.get()
+  const currentProvider = knownState?.provider ?? $currentProvider.get()
+
+  return (
+    (incomingModel !== undefined && incomingModel !== currentModel) ||
+    (incomingProvider !== undefined && incomingProvider !== currentProvider)
+  )
+}
+
+function recordAuthoritativeSessionInfo(
+  pickKey: string,
+  payload: GatewayEventContext['payload'],
+  knownState: ClientSessionState | undefined,
+  revision: number
+): void {
+  const incomingModel = typeof payload?.model === 'string' ? payload.model : undefined
+  const incomingProvider = typeof payload?.provider === 'string' ? payload.provider : undefined
+
+  if (incomingModel === undefined && incomingProvider === undefined) {
+    return
+  }
+
+  noteAuthoritativeModel(pickKey, {
+    model: incomingModel ?? knownState?.model ?? '',
+    provider: incomingProvider ?? knownState?.provider ?? '',
+    reasoningEffortWire: typeof payload?.reasoning_effort_wire === 'string' ? payload.reasoning_effort_wire : undefined,
+    revision
+  })
+}
+
+function recordHeldSessionInfoPolicy(
+  pickKey: string,
+  payload: GatewayEventContext['payload'],
+  revision: number | undefined
+): void {
+  if (revision === undefined) {
+    return
+  }
+
+  noteHeldConfirmedPolicy(
+    pickKey,
+    revision,
+    {
+      ...(typeof payload?.fast === 'boolean' ? { fast: payload.fast } : {}),
+      ...(typeof payload?.reasoning_effort === 'string' ? { reasoningEffort: payload.reasoning_effort } : {}),
+      ...(typeof payload?.reasoning_effort_wire === 'string'
+        ? { reasoningEffortWire: payload.reasoning_effort_wire }
+        : {}),
+      ...(typeof payload?.service_tier === 'string' ? { serviceTier: payload.service_tier } : {})
+    },
+    {
+      model: typeof payload?.model === 'string' ? payload.model : undefined,
+      provider: typeof payload?.provider === 'string' ? payload.provider : undefined
+    }
+  )
+}
+
+/** Fence model/policy fields on `session.info` against stale revisions and
+ *  in-flight optimistic model picks, and record newer authoritative routes. */
+function resolveSessionInfoModelPatch(
+  ctx: GatewayEventContext,
+  knownState: ClientSessionState | undefined
+): SessionInfoModelPatchResult {
+  const { event, fromActiveSource, payload, sessionId } = ctx
+  const statePatch = sessionInfoStatePatch(payload)
+  const payloadRevision = typeof payload?.revision === 'number' ? payload.revision : undefined
+
+  const staleRevision =
+    payloadRevision !== undefined && knownState?.revision !== undefined && payloadRevision < knownState.revision
+
+  const incomingModel = typeof payload?.model === 'string' ? payload.model : undefined
+  const incomingProvider = typeof payload?.provider === 'string' ? payload.provider : undefined
+  const pickKey = sessionId ? modelPickKey(sessionId, event.connectionId, event.profile, fromActiveSource()) : ''
+
+  const holdModel =
+    Boolean(sessionId) &&
+    (staleRevision ||
+      shouldHoldBackSessionInfoModel(pickKey, {
+        model: incomingModel,
+        provider: incomingProvider,
+        revision: payloadRevision
+      }))
+
+  if (staleRevision) {
+    stripPatchKeys(statePatch, STALE_REVISION_PATCH_KEYS)
+  } else if (holdModel) {
+    recordHeldSessionInfoPolicy(pickKey, payload, payloadRevision)
+    stripPatchKeys(statePatch, HELD_MODEL_PATCH_KEYS)
+  } else if (sessionId && payloadRevision !== undefined) {
+    recordAuthoritativeSessionInfo(pickKey, payload, knownState, payloadRevision)
+  }
+
+  const invalidateModelOptions = !holdModel && sessionInfoRouteChanged(incomingModel, incomingProvider, knownState)
+
+  return {
+    hasStatePatch: hasSessionInfoStatePatch(statePatch),
+    holdModel,
+    invalidateModelOptions,
+    staleRevision,
+    statePatch
+  }
+}
+
+/** Foreground runtime preferences; workspace ownership is reconciled separately. */
+function reconcileSessionInfoPreferences(
+  payload: GatewayEventContext['payload'],
+  fence: { holdModel: boolean; staleRevision: boolean }
+): void {
+  if (typeof payload?.terminal_backend === 'string') {
+    setTerminalBackend(payload.terminal_backend)
+  }
+
+  if (typeof payload?.personality === 'string') {
+    setCurrentPersonality(normalizePersonalityValue(payload.personality))
+  }
+
+  if (typeof payload?.yolo === 'boolean') {
+    setYoloActive(payload.yolo)
+  }
+
+  if (fence.staleRevision || fence.holdModel) {
+    return
+  }
+
+  if (typeof payload?.reasoning_effort === 'string') {
+    setCurrentReasoningEffort(payload.reasoning_effort)
+  }
+
+  if (typeof payload?.reasoning_effort_wire === 'string') {
+    setCurrentReasoningEffortWire(payload.reasoning_effort_wire)
+  }
+
+  if (typeof payload?.service_tier === 'string') {
+    setCurrentServiceTier(payload.service_tier)
+  }
+
+  if (typeof payload?.fast === 'boolean') {
+    setCurrentFastMode(payload.fast)
+  }
+}
+
+function applyCommittedModelUpdate(
+  ctx: GatewayEventContext,
+  sessionId: string,
+  knownState: ClientSessionState | undefined,
+  record: Record<string, unknown>,
+  revision: number
+): void {
+  const { deps, event, fromActiveSource, isActiveEvent } = ctx
+  const nextModel = record.model as string
+  const nextProvider = typeof record.provider === 'string' ? record.provider : undefined
+  const nextEffort = typeof record.effort === 'string' ? record.effort : undefined
+  const pickKey = modelPickKey(sessionId, event.connectionId, event.profile, fromActiveSource())
+
+  if (
+    shouldHoldBackSessionInfoModel(pickKey, {
+      explicitModelMutation: true,
+      model: nextModel,
+      provider: nextProvider,
+      revision
+    })
+  ) {
+    return
+  }
+
+  noteAuthoritativeModel(pickKey, {
+    explicitModelMutation: true,
+    model: nextModel,
+    provider: nextProvider ?? knownState?.provider ?? '',
+    revision
+  })
+
+  const routeChanged = sessionInfoRouteChanged(nextModel, nextProvider, knownState)
+
+  deps.updateSessionState(sessionId, state => {
+    const nextRev = monotonicRevision(state.revision, revision)
+    const nextModelRev = monotonicRevision(state.modelRevision, revision)
+
+    const sliceRouteChanged =
+      state.model !== nextModel || (nextProvider !== undefined && state.provider !== nextProvider)
+
+    return {
+      ...state,
+      model: nextModel,
+      ...(nextProvider !== undefined ? { provider: nextProvider } : {}),
+      ...(nextEffort !== undefined ? { reasoningEffort: nextEffort, reasoningEffortPending: false } : {}),
+      ...(sliceRouteChanged ? { reasoningEffortWire: '' } : {}),
+      ...(nextRev !== undefined ? { revision: nextRev } : {}),
+      ...(nextModelRev !== undefined ? { modelRevision: nextModelRev } : {})
+    }
+  })
+
+  if (isActiveEvent && nextEffort !== undefined) {
+    setCurrentReasoningEffort(nextEffort)
+  }
+
+  if (routeChanged) {
+    void deps.queryClient.invalidateQueries({
+      queryKey: modelOptionsQueryKey(event.profile || deps.activeGatewayProfile, sessionId)
+    })
+  }
+}
+
+function recordRedundantModelCommit(
+  ctx: GatewayEventContext,
+  sessionId: string,
+  knownState: ClientSessionState | undefined,
+  record: Record<string, unknown>,
+  revision: number
+): void {
+  const { event, fromActiveSource } = ctx
+  const pickKey = modelPickKey(sessionId, event.connectionId, event.profile, fromActiveSource())
+
+  noteAuthoritativeModel(pickKey, {
+    explicitModelMutation: true,
+    model: record.model as string,
+    provider: typeof record.provider === 'string' ? record.provider : (knownState?.provider ?? ''),
+    revision
+  })
+}
+
+/** Committed canonical `session.updated` frames (refused/confirm stay in deferred-pick). */
+export function handleSessionUpdatedEvent(ctx: GatewayEventContext): boolean {
+  const { deps, event, payload, sessionId } = ctx
+
+  if ((event.type as string) !== 'session.updated') {
+    return false
+  }
+
+  const record = payload as Record<string, unknown> | undefined
+  const status = record?.status
+
+  if (status === 'refused' || status === 'confirmation_required' || status === 'deferred') {
+    return false
+  }
+
+  const payloadSessionId = typeof record?.session_id === 'string' ? record.session_id : ''
+  const revision = typeof record?.revision === 'number' ? record.revision : undefined
+
+  if (!sessionId || (payloadSessionId && payloadSessionId !== sessionId) || revision === undefined) {
+    return true
+  }
+
+  const knownState = deps.sessionStateByRuntimeIdRef.current.get(sessionId)
+
+  if (record?.operation === 'model' && typeof record.model === 'string') {
+    const knownModelRev = knownState?.modelRevision
+
+    if (knownModelRev !== undefined && revision <= knownModelRev) {
+      if (revision === knownModelRev) {
+        recordRedundantModelCommit(ctx, sessionId, knownState, record, revision)
+      }
+
+      return true
+    }
+
+    applyCommittedModelUpdate(ctx, sessionId, knownState, record, revision)
+
+    return true
+  }
+
+  if (knownState?.revision !== undefined && revision <= knownState.revision) {
+    return true
+  }
+
+  if (record?.operation === 'reasoning' && typeof record.effort === 'string') {
+    const pickKey = modelPickKey(sessionId, event.connectionId, event.profile, ctx.fromActiveSource())
+    noteHeldConfirmedPolicy(pickKey, revision, { reasoningEffort: record.effort, reasoningEffortWire: '' })
+  }
+
+  deps.updateSessionState(sessionId, state => {
+    const nextRev = monotonicRevision(state.revision, revision)
+
+    return nextRev === state.revision ? state : { ...state, revision: nextRev }
+  })
+
+  return true
+}
+
 /** session.info / session.usage / session.title. */
 export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, sessionId, explicitSid, isActiveEvent, occurredAt, fromActiveSource } = ctx
@@ -155,35 +481,16 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
     // subsequent isActiveEvent gate keeps matching (#93942 scenario B).
     const rebound = maybeRebindPaneToRebuiltRuntime(ctx)
 
+    reconcileSessionInfoPendingSubmissions(ctx)
+
     // Apply session-scoped fields when the event targets the active
     // session, OR when it's a global broadcast and we have no session.
     const apply = (explicitSid ? isActiveEvent : !activeSessionIdRef.current) || rebound
-    const statePatch = sessionInfoStatePatch(payload)
-    const hasStatePatch = hasSessionInfoStatePatch(statePatch)
-    const modelChanged = typeof payload?.model === 'string'
-    const providerChanged = typeof payload?.provider === 'string'
     const runningChanged = typeof payload?.running === 'boolean'
-
-    // Reconnect can miss the structured `compacted` edge. A gateway-authored
-    // running=false is a terminal fact; a running heartbeat is intentionally
-    // not used as a timeout-like guess, so genuine compaction stays visible.
-    if (sessionId && payload?.running === false) {
-      reconcileSessionCompacting(sessionId, 'terminal')
-    }
-
-    // The backend stamps model/provider (as strings) on EVERY session.info,
-    // so the presence flags above are true on every heartbeat/turn edge —
-    // fine for the cheap atom writes below (nanostores skips identical
-    // values), but they also drove queryClient.invalidateQueries, refetching
-    // the model-options provider catalog once or twice per turn for a model
-    // that never changed. Only a genuine VALUE change (vs the session's own
-    // cached runtime state, captured before the state patch below applies;
-    // composer atoms as the fallback for an uncached session) invalidates.
     const knownState = sessionId ? sessionStateByRuntimeIdRef.current.get(sessionId) : undefined
-    const modelValueChanged = modelChanged && payload!.model !== (knownState?.model ?? $currentModel.get())
 
-    const providerValueChanged =
-      providerChanged && payload!.provider !== (knownState?.provider ?? $currentProvider.get())
+    const { hasStatePatch, holdModel, invalidateModelOptions, staleRevision, statePatch } =
+      resolveSessionInfoModelPatch(ctx, knownState)
 
     // Config is profile-scoped, but session.info also arrives for background
     // sessions. Only an active-session event from the currently active
@@ -240,33 +547,7 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
         setCurrentBranch(payload.branch)
       }
 
-      if (typeof payload?.terminal_backend === 'string') {
-        setTerminalBackend(payload.terminal_backend)
-      }
-
-      if (typeof payload?.personality === 'string') {
-        setCurrentPersonality(normalizePersonalityValue(payload.personality))
-      }
-
-      if (typeof payload?.reasoning_effort === 'string') {
-        setCurrentReasoningEffort(payload.reasoning_effort)
-      }
-
-      if (typeof payload?.reasoning_effort_wire === 'string') {
-        setCurrentReasoningEffortWire(payload.reasoning_effort_wire)
-      }
-
-      if (typeof payload?.service_tier === 'string') {
-        setCurrentServiceTier(payload.service_tier)
-      }
-
-      if (typeof payload?.fast === 'boolean') {
-        setCurrentFastMode(payload.fast)
-      }
-
-      if (typeof payload?.yolo === 'boolean') {
-        setYoloActive(payload.yolo)
-      }
+      reconcileSessionInfoPreferences(payload, { holdModel, staleRevision })
     }
 
     if (sessionId && (hasStatePatch || payload?.usage)) {
@@ -284,8 +565,7 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
           return {
             ...nextState,
             usage: {
-              ...previousUsage,
-              ...payload.usage,
+              ...mergeUsage({ ...previousUsage }, payload.usage),
               calls: payload.usage.calls ?? previousUsage?.calls ?? 0,
               // session.info is authoritative: omission means unavailable, not
               // "reuse the previous runtime's compression count".
@@ -308,7 +588,28 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
     // its dot without the user opening it. updateSessionState only
     // mutates the per-runtime cache entry, and syncSessionStateToView
     // guards the view publish to the active session, so this is safe.
-    if (runningChanged && sessionId) {
+    // A completed turn's end-of-turn report, delivered after the next turn's
+    // message.start (ClientSessionState.turnEndReportsOwed): it says nothing about
+    // the turn now live, so it neither ends that turn's compaction phase, nor
+    // clears its prompts, nor settles it.
+    if (runningEdge(ctx, knownState, runningChanged) && sessionId) {
+      // Like every other turn-end edge, drain throttled text before settling:
+      // a delta still waiting on the flush floor would otherwise land after
+      // the settle cleared streamId and seed a fresh pending bubble. Only a
+      // live turn owns that text; with no live turn and no open stream the
+      // queued bytes are orphans of a superseded attempt, which the next
+      // turn boundary drops (#119543).
+      if (!payload!.running && (knownState?.turnLive || knownState?.streamId)) {
+        deps.flushQueuedDeltas(sessionId)
+      }
+
+      // Reconnect can miss the structured `compacted` edge. A gateway-authored
+      // running=false is a terminal fact; a running heartbeat is intentionally
+      // not used as a timeout-like guess, so genuine compaction stays visible.
+      if (!payload!.running) {
+        reconcileSessionCompacting(sessionId, 'terminal')
+      }
+
       // The agent loop's finally block emits running=false even when a
       // reconnect gap or provider crash swallowed message.complete — and
       // message.complete is where the turn-end prompt clear lives. An
@@ -318,7 +619,7 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
       // too (#86577). Bystander sessions keep their prompts: the clear is
       // scoped to this sessionId.
       if (!payload!.running && (knownState?.busy || knownState?.awaitingResponse)) {
-        clearAllPrompts(sessionId)
+        clearAllPrompts(sessionId, 'turn-end')
         // Same wipe class as the turn-end clears (#83319): a reconnect can
         // replay a pre-clarify snapshot with running=false while the server
         // bridge is still parked on the open clarify request — keep the card
@@ -337,8 +638,9 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
 
       const nextState = updateSessionState(
         sessionId,
-        state => {
+        prior => {
           const busy = Boolean(payload!.running)
+          const state = payTurnEndReport(prior, busy)
 
           if (state.busy === busy && (busy || !state.awaitingResponse)) {
             return state
@@ -400,7 +702,17 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
           const withinPreStartGrace =
             typeof armedAt === 'number' && Date.now() - armedAt < PRE_TURN_LIVE_SETTLE_GRACE_MS
 
-          if (state.awaitingResponse && !state.sawAssistantPayload && !state.turnLive && withinPreStartGrace) {
+          // The owner stamps its claimed execution on the event params, not the payload.
+          const authoritative =
+            typeof event.authority_epoch === 'number' && typeof event.execution_generation === 'number'
+
+          if (
+            !authoritative &&
+            state.awaitingResponse &&
+            !state.sawAssistantPayload &&
+            !state.turnLive &&
+            withinPreStartGrace
+          ) {
             return state
           }
 
@@ -477,8 +789,7 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
     if (payload?.usage && (!explicitSid || isActiveEvent)) {
       const usage = payload.usage
       setCurrentUsage(current => ({
-        ...current,
-        ...usage,
+        ...mergeUsage(current, usage),
         compressions: usage.compressions
       }))
     }
@@ -494,9 +805,12 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
       ctx.scheduleConfigRefresh()
     }
 
-    if (modelValueChanged || providerValueChanged) {
+    if (invalidateModelOptions) {
       void queryClient.invalidateQueries({
-        queryKey: explicitSid && sessionId ? modelOptionsQueryKey(activeGatewayProfile, sessionId) : ['model-options']
+        queryKey:
+          explicitSid && sessionId
+            ? modelOptionsQueryKey(event.profile || activeGatewayProfile, sessionId)
+            : ['model-options']
       })
     }
 
@@ -507,16 +821,18 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
     // Live usage tick emitted while a turn is mid-flight (see tui_gateway
     // _start_usage_ticker) so the status-bar context window tracks growth
     // during the turn instead of only jumping at message.complete.
-    if (payload?.usage && sessionId) {
+    const usage = usageFromTick(payload)
+
+    if (usage && sessionId) {
       // Per-session twin first: a focused secondary tile reads this cache,
       // while the primary-only global mirrors the active session.
       updateSessionState(sessionId, state => ({
         ...state,
-        usage: { calls: 0, input: 0, output: 0, total: 0, ...state.usage, ...payload.usage }
+        usage: mergeUsage({ calls: 0, input: 0, output: 0, total: 0, ...state.usage }, usage)
       }))
 
       if (isActiveEvent) {
-        setCurrentUsage(current => ({ ...current, ...payload.usage }))
+        setCurrentUsage(current => mergeUsage(current, usage))
       }
     }
 

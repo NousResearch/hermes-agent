@@ -16,13 +16,13 @@ from hermes_cli.toolset_scope import (
     _TOOLSET_PLATFORM_RESTRICTIONS, toolset_allowed_for_platform as _toolset_allowed_for_platform)
 from hermes_cli.toolset_validation import parse_platform_toolsets_value
 # Re-exports: keep ``hermes_cli.tools_config.X`` callers and test patch targets resolving.
-from hermes_cli.tools_config_cua import (  # noqa: F401
+from hermes_cli.tools_config_cua import (
     _post_setup_no_window_flags, _cua_driver_cmd, _cua_version_summary, _resolved_cua_driver_cmd, _cua_driver_env,
     _cua_driver_contract_status, _cua_driver_install_ready)
-from hermes_cli.tools_config_post_setup import (  # noqa: F401
+from hermes_cli.tools_config_post_setup import (
     _ensure_browser_use_cli, _run_post_setup, valid_post_setup_keys, run_post_setup_command, _POST_SETUP_INSTALLED,
     _post_setup_already_installed, _module_installed, _POST_SETUP_READY)
-from hermes_cli.tools_config_providers import (  # noqa: F401
+from hermes_cli.tools_config_providers import (
     _plugin_image_gen_providers, _plugin_video_gen_providers, _plugin_web_search_providers, _plugin_browser_providers,
     _plugin_tts_providers, web_provider_capabilities, _visible_providers, provider_readiness_status,
     _toolset_needs_configuration_prompt, _configure_tool_category, _web_tier_matches, _is_provider_active,
@@ -31,17 +31,23 @@ from hermes_cli.tools_config_providers import (  # noqa: F401
     _select_plugin_image_gen_provider, _select_plugin_video_gen_provider, STT_MODEL_CATALOG, _configure_stt_model,
     _write_provider_config, apply_provider_selection, _configure_provider, _reconfigure_provider,
     _configure_vision_backend, _configure_vision_provider_model, _configure_simple_requirements)
-from hermes_cli.tools_config_mcp import (  # noqa: F401
+from hermes_cli.tools_config_mcp import (
     _configure_mcp_tools_interactive, _apply_toolset_change, _apply_mcp_change, tools_disable_enable_command)
+from tools.toolsets import (
+    CONFIGURABLE_TOOLSETS, PLATFORMS, _DEFAULT_OFF_TOOLSETS, _coerce_platform_toolsets_value, _configurable_keys,
+    _get_platform_tools, _get_plugin_toolset_keys, _platform_default_keys, _projected_plugin_toolsets)
+# A pinned catalog plugin imports the first name from this file; processes that started on a release up to
+# v0.23.5 import the other two inside functions. Remove at v0.27.0.
+from tools.toolsets import _platform_default_toolset, _xai_credentials_present, enabled_mcp_server_names
 
 
 def _pip_install(
-    args: List[str], *, timeout: int = 300, capture_output: bool = True
+    args: list[str], *, timeout: int = 300, capture_output: bool = True
 ) -> NoReturn:
     # Shim to suppress old updater work until relaunch, not install or report success.
-    from hermes_cli._old_updater import stop_for_relaunch
+    from hermes_cli._old_updater import stop_historical_updater
 
-    stop_for_relaunch()
+    stop_historical_updater("hermes_cli.tools_config._pip_install", ImportError)
 
 
 logger = logging.getLogger(__name__)
@@ -50,50 +56,14 @@ logger = logging.getLogger(__name__)
 def install_cua_driver(*args, **kwargs) -> NoReturn:
     # A running pre-PM updater can still import the vendor installer here.
     # Stop it before any old retry or completion branch can run.
-    from hermes_cli._old_updater import stop_for_relaunch
+    from hermes_cli._old_updater import stop_historical_updater
 
-    stop_for_relaunch()
+    stop_historical_updater("hermes_cli.tools_config.install_cua_driver", ImportError)
 
-# Platforms already warned about an all-invalid platform_toolsets list (warn once, not per resolution).
-_warned_invalid_platform_toolsets: Set[str] = set()
 
-PROJECT_ROOT = Path(__file__).parent.parent.resolve()
+from hermes_cli._startup_fast import project_root_str
 
-# Platform display config derived from the canonical registry (dict-of-dicts for ``PLATFORMS[key]["label"]``).
-PLATFORMS = {k: {"label": info.label, "default_toolset": info.default_toolset} for k, info in _PLATFORMS_REGISTRY.items()}
-
-# --- Toolset Registry ---
-# Toolsets shown in the configurator: (toolset key in toolsets.py TOOLSETS, label, description).
-CONFIGURABLE_TOOLSETS = [
-    ("web",             "🔍 Web Search & Scraping",    "web_search, web_extract"),
-    ("browser",         "🌐 Browser Automation",       "navigate, click, type, scroll"),
-    ("terminal",        "💻 Terminal & Processes",      "terminal, process"),
-    ("file",            "📁 File Operations",           "read, write, patch, search"),
-    ("code_execution",  "⚡ Code Execution",            "execute_code"),
-    ("vision",          "👁️  Vision / Image Analysis",  "vision_analyze"),
-    ("video",           "🎬 Video Analysis",            "video_analyze (requires video-capable model)"),
-    ("image_gen",       "🎨 Image Generation",          "image_generate"),
-    ("video_gen",       "🎬 Video Generation",          "video_generate (text/image/reference)"),
-    ("x_search",        "🐦 X (Twitter) Search",        "x_search (requires xAI OAuth or XAI_API_KEY)"),
-    ("tts",             "🔊 Text-to-Speech",            "text_to_speech"),
-    ("stt",             "🎙️ Speech-to-Text",           "voice transcription (gateway voice messages + voice mode)"),
-    ("skills",          "📚 Skills",                    "list, view, manage"),
-    ("todo",            "📋 Task Planning",             "todo_list"),
-    ("kanban",          "📌 Kanban",                    "opt-in task board tools for this platform"),
-    ("memory",          "💾 Memory",                    "persistent memory across sessions"),
-    ("context_engine",  "🧩 Context Engine",            "runtime tools from the active context engine"),
-    ("session_search",  "🔎 Session Search",            "search past conversations"),
-    ("connections",     "🔌 Connections",               "remote connector tools and account authorization"),
-    ("clarify",         "❓ Clarifying Questions",      "clarify"),
-    ("delegation",      "👥 Task Delegation",           "delegate_task"),
-    ("cronjob",         "⏰ Cron Jobs",                 "create/list/update/pause/resume/run, with optional attached skills"),
-    ("homeassistant",    "🏠 Home Assistant",           "smart home device control"),
-    ("spotify",          "🎵 Spotify",                  "playback, search, playlists, library"),
-    ("discord",         "💬 Discord (read/participate)", "fetch messages, search members, create thread"),
-    ("discord_admin",   "🛡️  Discord Server Admin",    "list channels/roles, pin, assign roles"),
-    ("yuanbao",          "🤖 Yuanbao",                  "group info, member queries, DM"),
-    ("computer_use",     "🖱️  Computer Use (macOS/Windows/Linux)", "background desktop control via cua-driver"),
-]
+PROJECT_ROOT = Path(project_root_str())
 
 
 def gui_toolset_label(label: str) -> str:
@@ -106,47 +76,16 @@ def gui_toolset_label(label: str) -> str:
     return text
 
 
-# OFF by default for new installs (still in _HERMES_CORE_TOOLS; the checklist won't pre-select them). x_search
-# auto-enables when xAI creds exist (mirrors HASS_TOKEN → homeassistant); its check_fn still gates the schema.
-_DEFAULT_OFF_TOOLSETS = {"homeassistant", "spotify", "discord", "discord_admin", "video", "video_gen", "x_search", "a2a", "kanban"}
-
 # Config-only capabilities: provider setup in `hermes tools` (TOOL_CATEGORIES) but not model toolsets — zero
 # schemas, own switch (``stt.enabled``), never in ``platform_toolsets`` or the per-platform checklist.
 _CONFIG_ONLY_TOOLSETS = {"stt"}
-
-
-def _xai_credentials_present() -> bool:
-    """Cheap offline check for xAI credentials (auth store + env only); the runtime ``check_fn`` still gates
-    schema registration if creds expire. Also used by ``provider_readiness_status`` for ``xai_grok`` rows."""
-    try:
-        from hermes_cli.auth import _read_xai_oauth_tokens
-        _read_xai_oauth_tokens()
-        return True
-    except Exception:
-        pass
-    if str(get_env_value("XAI_API_KEY") or "").strip():
-        return True
-    try:
-        from agent.secret_scope import get_secret
-    except ImportError:  # pragma: no cover — secret_scope is in-repo
-        get_secret = os.environ.get
-    return bool(str(get_secret("XAI_API_KEY") or "").strip())
-
-
-def _homeassistant_credentials_present() -> bool:
-    """Return whether the active profile has a Home Assistant token."""
-    try:
-        from agent.secret_scope import get_secret
-        return bool((get_secret("HASS_TOKEN", "") or "").strip())
-    except Exception:
-        return False
 
 
 def _toolset_configuration_platform(ts_key: str, default: str = "cli") -> str:
     """Platform a platform-less configuration UI should target: a toolset restricted away from ``default``
     must be configured on a supported platform, else the save helper drops it and the UI reports a no-op."""
     allowed = _TOOLSET_PLATFORM_RESTRICTIONS.get(ts_key)
-    return default if not allowed or default in allowed else sorted(allowed)[0]
+    return default if not allowed or default in allowed else min(allowed)
 
 
 def _get_effective_configurable_toolsets():
@@ -154,9 +93,11 @@ def _get_effective_configurable_toolsets():
     result = list(CONFIGURABLE_TOOLSETS)
     seen = {ts_key for ts_key, _, _ in result}
     try:
-        from hermes_cli.plugins import discover_plugins, get_plugin_toolsets
-        discover_plugins()  # idempotent — ensures plugins are loaded
-        for entry in get_plugin_toolsets():
+        projected = _projected_plugin_toolsets()
+        if projected is None:
+            from hermes_cli.plugins import discover_plugins, get_plugin_toolsets
+            discover_plugins()  # idempotent — ensures plugins are loaded
+        for entry in projected[0] if projected is not None else get_plugin_toolsets():
             if entry[0] not in seen:
                 seen.add(entry[0])
                 result.append(entry)
@@ -165,28 +106,12 @@ def _get_effective_configurable_toolsets():
     return result
 
 
-def _get_plugin_toolset_keys() -> set:
-    """Return the set of toolset keys provided by plugins."""
-    try:
-        # Non-blocking on CLI startup: while background discovery is still importing, serve last
-        # launch's persisted key set instead of joining the discovery thread.
-        from hermes_cli.plugins import get_plugin_toolset_keys_nowait
-        return get_plugin_toolset_keys_nowait()
-    except Exception:
-        return set()
-
-
-def _checklist_toolset_keys(platform: str) -> Set[str]:
+def _checklist_toolset_keys(platform: str) -> set[str]:
     """Toolset keys the ``hermes tools`` checklist offers for ``platform`` (mirrors ``_prompt_toolset_checklist``);
     read-time-resolved toolsets (recovered composites, MCP names) are NOT here."""
     return {
         ts_key for ts_key, _, _ in _get_effective_configurable_toolsets()
         if _toolset_allowed_for_platform(ts_key, platform) and ts_key not in _CONFIG_ONLY_TOOLSETS}
-
-
-def _platform_default_toolset(platform: str) -> str:
-    """Composite toolset a platform falls back to (plugin platforms derive ``hermes-<platform>``)."""
-    return PLATFORMS[platform]["default_toolset"] if platform in PLATFORMS else f"hermes-{platform}"
 
 
 def _cfg_section(config: dict, key: str) -> dict:
@@ -231,8 +156,6 @@ _NOUS = {"requires_nous_auth": True}
 _OPENAI_VOICE_KEY = _key("VOICE_TOOLS_OPENAI_KEY", "OpenAI API key", "https://platform.openai.com/api-keys")
 _ELEVENLABS_KEY = _key("ELEVENLABS_API_KEY", "ElevenLabs API key", "https://elevenlabs.io/app/settings/api-keys")
 _DEEPINFRA_KEY = _key("DEEPINFRA_API_KEY", "DeepInfra API key", "https://deepinfra.com/dash/api_keys")
-_LANGFUSE_PUBLIC = ("HERMES_LANGFUSE_PUBLIC_KEY", "Langfuse public key (pk-lf-...)")
-_LANGFUSE_SECRET = ("HERMES_LANGFUSE_SECRET_KEY", "Langfuse secret key (sk-lf-...)")
 
 TOOL_CATEGORIES = {
     "tts": {
@@ -266,13 +189,13 @@ TOOL_CATEGORIES = {
                  stt_provider="openai", **_NOUS, managed_nous_feature="stt",
                  override_env_vars=["VOICE_TOOLS_OPENAI_KEY", "OPENAI_API_KEY"]),
             _row("OpenAI", "paid", "whisper-1, gpt-4o-transcribe, gpt-transcribe", [_OPENAI_VOICE_KEY], stt_provider="openai"),
-            _row("Groq", "free tier", "Whisper large-v3 family — very fast",
+            _row("Groq", "free tier", "whisper-large-v3-turbo, whisper-large-v3 — very fast",
                  [_key("GROQ_API_KEY", "Groq API key", "https://console.groq.com/keys")], stt_provider="groq"),
-            _row("xAI", tag="grok-stt — uses xAI Grok OAuth or XAI_API_KEY", stt_provider="xai", post_setup="xai_grok"),
+            _row("xAI", tag="Grok Voice Transcribe — uses xAI Grok OAuth or XAI_API_KEY", stt_provider="xai", post_setup="xai_grok"),
             _row("ElevenLabs Scribe", "paid", "scribe_v2 — diarization + audio-event tagging", [_ELEVENLABS_KEY],
                  stt_provider="elevenlabs"),
-            # Mistral Voxtral STT intentionally omitted — mistralai PyPI package quarantined (malicious 2.4.6
-            # release, 2026-05-12). Restore alongside the dashboard stt.provider option.
+            _row("Mistral Voxtral", "paid", "voxtral-mini-latest — multilingual",
+                 [_key("MISTRAL_API_KEY", "Mistral API key", "https://console.mistral.ai/")], stt_provider="mistral"),
             _row("DeepInfra", "paid", "Live STT catalog from api.deepinfra.com", [_DEEPINFRA_KEY], stt_provider="deepinfra"),
         ],
     },
@@ -299,7 +222,7 @@ TOOL_CATEGORIES = {
         # picks the gateway at run time (tools/image_generation_managed.py).
         "providers": [
             _row("Nous Subscription", "subscription",
-                 "Managed image generation (FAL, Krea 2, Nous Portal models) billed to your subscription", **_NOUS,
+                 "Managed image generation (FAL, Krea 3 and Krea 2, Nous Portal models) billed to your subscription", **_NOUS,
                  managed_nous_feature="image_gen", override_env_vars=["FAL_KEY"], imagegen_backend="nous"),
         ],
     },
@@ -334,38 +257,19 @@ TOOL_CATEGORIES = {
         # Cloud provider rows (Browserbase, Browser Use, Firecrawl) come from plugins.browser.<vendor> via
         # _plugin_browser_providers(); only non-provider setup-flow rows live here. "Local Browser" MUST stay
         # first so a fresh install's Enter lands on the free local backend (index 0), never on the paid Nous row.
-        # Lightpanda is local too (cloud_provider: local, browser.engine: lightpanda — Browser Use mode spawns
-        # ``lightpanda serve``, built-in tools use ``agent-browser --engine lightpanda``; no Chromium).
-        # Camofox short-circuits the cloud dispatch via _is_camofox_mode().
+        # Lightpanda is local too (cloud_provider: local, browser.engine: lightpanda — browser_exec spawns
+        # ``lightpanda serve``; no Chromium).
         "providers": [
             _row("Local Browser", "★ recommended · free", "Headless Chromium, no API key needed", browser_provider="local",
-                 browser_engine="auto", post_setup="agent_browser"),
+                 browser_engine="auto", post_setup="chromium"),
             _row("Lightpanda", "free · local · no Chromium", "Zig headless browser spawned by Hermes, text-only (no screenshots)",
                  browser_provider="local", browser_engine="lightpanda", post_setup="lightpanda"),
-            # Cloud hook installs only the agent-browser CLI: Browser Use hosts its own Chromium, so the
-            # local-Chromium install and readiness gate must not apply (with "agent_browser" this row read
-            # "needs setup" forever on machines without a local Chromium build).
+            # Browser Use hosts its own Chromium, so the local-Chromium install and readiness gate must not
+            # apply (with "chromium" this row read "needs setup" forever on machines without a local build).
             _row("Nous Subscription (Browser Use cloud)", "subscription", "Managed Browser Use billed to your subscription",
                  browser_provider="browser-use", **_NOUS, managed_nous_feature="browser",
                  override_env_vars=["BROWSER_USE_API_KEY"], post_setup="browserbase"),
-            _row("Camofox", "free · local", "Anti-detection browser (Firefox/Camoufox)",
-                 [_key("CAMOFOX_URL", "Camofox server URL", "https://github.com/jo-inc/camofox-browser", default="http://localhost:9377")],
-                 browser_provider="camofox", post_setup="camofox"),
-            _row("Browser Use", "free · local · cloud", "New SOTA web harness (CLI 3.0)", browser_backend="browser-use",
-                 post_setup="browser_use_cli"),
         ],
-    },
-    "homeassistant": {
-        "name": "Smart Home", "icon": "🏠",
-        "providers": [
-            _row("Home Assistant", tag="REST API integration",
-                 env_vars=[_key("HASS_TOKEN", "Home Assistant Long-Lived Access Token"),
-                           _key("HASS_URL", "Home Assistant URL", default="http://homeassistant.local:8123")]),
-        ],
-    },
-    "spotify": {
-        "name": "Spotify", "icon": "🎵",
-        "providers": [_row("Spotify Web API", tag="PKCE OAuth — opens the setup wizard", post_setup="spotify")],
     },
     "computer_use": {
         "name": "Computer Use (macOS/Windows/Linux)", "icon": "🖱️",
@@ -379,16 +283,6 @@ TOOL_CATEGORIES = {
                  computer_use_backend="cua", post_setup="cua_driver"),
         ],
     },
-    "langfuse": {
-        "name": "Langfuse Observability", "icon": "📊",
-        "providers": [
-            _row("Langfuse Cloud", tag="Hosted Langfuse (cloud.langfuse.com)", post_setup="langfuse",
-                 env_vars=[_key(*_LANGFUSE_PUBLIC, "https://cloud.langfuse.com"), _key(*_LANGFUSE_SECRET, "https://cloud.langfuse.com")]),
-            _row("Langfuse Self-Hosted", tag="Self-hosted Langfuse instance", post_setup="langfuse",
-                 env_vars=[_key(*_LANGFUSE_PUBLIC), _key(*_LANGFUSE_SECRET),
-                           _key("HERMES_LANGFUSE_BASE_URL", "Langfuse server URL (e.g. http://localhost:3000)", default="http://localhost:3000")]),
-        ],
-    },
 }
 
 # Env-var fallback for toolsets NOT in TOOL_CATEGORIES. `vision` is only a presence marker (reconfigure menu +
@@ -399,15 +293,15 @@ TOOLSET_ENV_REQUIREMENTS = {"vision": [("OPENROUTER_API_KEY", "https://openroute
 # --- Platform / Toolset Helpers ---
 _PLATFORM_ENABLE_ENV_VARS = (
     ("telegram", "TELEGRAM_BOT_TOKEN"), ("discord", "DISCORD_BOT_TOKEN"), ("slack", "SLACK_BOT_TOKEN"),
-    ("whatsapp", "WHATSAPP_ENABLED"), ("qqbot", "QQ_APP_ID"))
+    ("whatsapp", "WHATSAPP_ENABLED"))
 
 
-def _get_enabled_platforms() -> List[str]:
+def _get_enabled_platforms() -> list[str]:
     """Return platform keys that are configured (have tokens or are CLI)."""
     return ["cli"] + [platform for platform, env_var in _PLATFORM_ENABLE_ENV_VARS if get_env_value(env_var)]
 
 
-def _platform_toolset_summary(config: dict, platforms: Optional[List[str]] = None) -> Dict[str, Set[str]]:
+def _platform_toolset_summary(config: dict, platforms: Optional[list[str]] = None) -> dict[str, set[str]]:
     """Enabled toolsets per platform (``platforms`` defaults to ``_get_enabled_platforms()``)."""
     if platforms is None:
         platforms = _get_enabled_platforms()
@@ -425,301 +319,61 @@ def _parse_enabled_flag(value, default: bool = True) -> bool:
     return default
 
 
-def enabled_mcp_server_names(config: dict) -> Set[str]:
-    """MCP servers globally enabled in config.yaml or by a plugin (shared by platform + cron resolvers). Enabled
-    unless ``enabled`` is explicitly falsey; portable-plugin servers (in-memory) count — enabling the plugin is
-    the opt-in."""
-    from tools.mcp_tool_common import mcp_server_enabled
+def _platform_toolsets_explicitly_saved(config: dict, platform: str) -> bool:
+    """True when ``platform_toolsets.<platform>`` holds an explicitly saved LIST (even ``[]``).
 
-    mcp_servers = (config or {}).get("mcp_servers") or {}
-    names = {
-        str(name) for name, server_cfg in mcp_servers.items()
-        if isinstance(server_cfg, dict) and mcp_server_enabled(server_cfg)
-    }
-    try:
-        from hermes_cli.plugins import get_portable_mcp_server_names_nowait
-        portable = get_portable_mcp_server_names_nowait()
-        names |= portable - set(mcp_servers)  # native config wins on a name collision (mirrors _load_mcp_config)
-    except Exception:
-        logger.debug("Failed to include portable MCP servers", exc_info=True)
-    return names
-
-
-#: Toolsets young enough that absence from a saved ``platform_toolsets`` list means "never offered", not
-#: "declined": saving ``hermes tools`` freezes a platform's composite into an explicit list nothing adds to, so
-#: a later toolset stays off forever for picker users while ``[hermes-cli]`` users inherit it.
-#: MUST ship in the same release as the toolset and be emptied in the next: once a released build has put the
-#: toolset on a checklist, an unchecking user's config is byte-identical to one saved before it existed and this
-#: rule would turn the opt-out back on (stuck checkbox). ``check_fn``-gated toolsets cost nothing here; never
-#: probe a remote service from this path — it runs on every CLI start, gateway session and cron tick.
-_RECENTLY_SHIPPED_TOOLSETS: frozenset = frozenset()
-
-
-def _enable_recently_shipped_toolsets(enabled_toolsets: Set[str], config: dict, platform: str) -> None:
-    """Turn on toolsets that shipped after this platform's saved list (mutates ``enabled_toolsets``). Both "no"s
-    outlive this: unchecking records ``known_builtin_toolsets`` (declined), and ``agent.disabled_toolsets`` is
-    subtracted last in :func:`_get_platform_tools`."""
-    from toolsets import resolve_toolset
-
-    offered = (config.get("known_builtin_toolsets") or {}).get(platform)
-    declined = {str(ts) for ts in offered} if isinstance(offered, list) else set()
-    default_ts = _platform_default_toolset(platform)
-    composite_tools = None
-    for ts_key in sorted(_RECENTLY_SHIPPED_TOOLSETS):
-        if ts_key in enabled_toolsets or ts_key in declined or not _toolset_allowed_for_platform(ts_key, platform):
-            continue
-        # Only enable where staying on the composite would have enabled it anyway; deliberately narrow
-        # composites (hermes-acp, hermes-webhook) stay narrow.
-        ts_tools = set(resolve_toolset(ts_key, include_registry=False))
-        if composite_tools is None:
-            composite_tools = set(resolve_toolset(default_ts))
-        if not ts_tools or not ts_tools.issubset(composite_tools):
-            continue
-        enabled_toolsets.add(ts_key)
-
-
-def _configurable_subset_of(tool_names: Set[str], platform: str) -> Set[str]:
-    """Configurable toolsets whose STATIC membership is within ``tool_names`` (``include_registry=False``: a
-    runtime-registered tool the composite never listed must not drop the whole toolset)."""
-    from toolsets import resolve_toolset
-
-    return {
-        ts_key for ts_key, _, _ in CONFIGURABLE_TOOLSETS if _toolset_allowed_for_platform(ts_key, platform)
-        and (ts_tools := set(resolve_toolset(ts_key, include_registry=False))) and ts_tools <= tool_names}
-
-
-def _default_off_toolsets(platform: str, explicitly_configured: bool) -> Set[str]:
-    """Toolsets to strip from an implicit (composite-derived) enable set. A platform named after a default-off
-    toolset (``homeassistant``) keeps it, except platform-restricted ones (``discord`` on discord stays OFF); a
-    configured HASS_TOKEN is an explicit opt-in that must survive platforms resolving without a saved list.
-    Platform-native default-off toolsets (``discord`` on discord) are off for unconfigured platforms as a
-    security opt-in — an explicitly saved list IS that opt-in and lets them through."""
-    default_off = set(_DEFAULT_OFF_TOOLSETS)
-    if platform in default_off and platform not in _TOOLSET_PLATFORM_RESTRICTIONS:
-        default_off.remove(platform)
-    # Home Assistant is already runtime-gated by its check_fn (requires HASS_TOKEN to register any tools).
-    # When a user has configured HASS_TOKEN, they've explicitly opted in — don't also strip it via
-    # _DEFAULT_OFF_TOOLSETS, which would silently drop HA from platforms (e.g. cron) that run through
-    # _get_platform_tools without an explicit saved toolset list. Without this, Norbert's HA cron jobs
-    # regressed after #14798 made cron honor per-platform tool config.
-    if "homeassistant" in default_off and _homeassistant_credentials_present():
-        default_off.remove("homeassistant")
-    if explicitly_configured:
-        default_off -= {ts for ts in default_off if platform in (_TOOLSET_PLATFORM_RESTRICTIONS.get(ts) or ())}
-    return default_off
-
-
-def _configurable_keys() -> Set[str]:
-    return {ts_key for ts_key, _, _ in CONFIGURABLE_TOOLSETS}
-
-
-def _platform_default_keys() -> Set[str]:
-    return {p["default_toolset"] for p in PLATFORMS.values()}
-
-
-def _explicit_toolsets(
-    toolset_names: List[str], explicit_known_keys: Set[str], config: dict, platform: str,
-    explicitly_configured: bool) -> Set[str]:
-    """Enabled set when the saved list names configurable/plugin keys directly (subset inference over
-    ``hermes-cli`` would re-enable disabled toolsets). A mixed list (``[hermes-cli, spotify]``) still expands the
-    composite; _DEFAULT_OFF_TOOLSETS applies to that implicit expansion only."""
-    from toolsets import resolve_toolset, TOOLSETS
-
-    enabled = {ts for ts in toolset_names if ts in explicit_known_keys and _toolset_allowed_for_platform(ts, platform)}
-    composite_tools = {
-        t for ts_name in toolset_names if ts_name not in explicit_known_keys and ts_name in TOOLSETS
-        for t in resolve_toolset(ts_name)}
-    if composite_tools:
-        enabled |= _configurable_subset_of(composite_tools, platform) - _default_off_toolsets(platform, explicitly_configured)
-    _enable_recently_shipped_toolsets(enabled, config, platform)
-    return enabled
-
-
-def _composite_toolsets(toolset_names: List[str], platform: str, explicitly_configured: bool) -> Set[str]:
-    """Enabled set inferred from composite names by reverse-mapping tool names (only while no explicit list is
-    saved). ``x_search`` is not in any composite, so inject it when xAI creds exist and exempt it from default-off."""
-    from toolsets import resolve_toolset
-
-    all_tool_names = {t for ts_name in toolset_names for t in resolve_toolset(ts_name)}
-    enabled = _configurable_subset_of(all_tool_names, platform)
-    default_off = _default_off_toolsets(platform, explicitly_configured)
-    if _toolset_allowed_for_platform("x_search", platform) and _xai_credentials_present():
-        enabled.add("x_search")
-        default_off.discard("x_search")
-    return enabled - default_off
-
-
-def _enabled_plugin_toolsets(config: dict, platform: str, toolset_names: List[str], plugin_ts_keys: Set[str]) -> Set[str]:
-    """Plugin toolsets: on by default unless default-off (bundled spotify) or "known" for this platform
-    (``known_plugin_toolsets``, written on every save) and absent from the saved list."""
-    known_for_platform = set((config.get("known_plugin_toolsets", {}) or {}).get(platform, []) or [])
-    return {
-        pts for pts in plugin_ts_keys
-        if pts in toolset_names or (pts not in _DEFAULT_OFF_TOOLSETS and pts not in known_for_platform)
-    }
-
-
-def _context_engine_active(config: dict) -> bool:
-    context_cfg = config.get("context") or {}
-    name = str(context_cfg.get("engine") or "compressor").strip().lower() if isinstance(context_cfg, dict) else "compressor"
-    return bool(name) and name != "compressor"
-
-
-def _coerce_platform_toolsets_value(value, platform: str):
-    """Read a list-literal string saved for ``platform_toolsets.<platform>`` as the list it encodes.
-
-    The parser is shared with ``hermes doctor`` and ``hermes plugins`` (``toolset_validation``
-    ``parse_platform_toolsets_value``) so every surface agrees on the user's selection (#115866).
-    Any other non-list value is warned about once (naming the expected shape) and left as-is, so
-    the default fallback below is loud rather than silent.
+    ``_get_platform_tools``'s ``explicitly_configured`` flag without re-running the resolver
+    (post-coercion, so a list-literal string counts too): an unset key or a non-list value
+    falls back to the platform default. Callers use this to tell an explicit zero-tool
+    selection (fail closed, #82010) from an absent one ("no restriction").
     """
-    if value is None:
-        return None
-    parsed = parse_platform_toolsets_value(value)
-    if parsed is not None:
-        return parsed
-    if platform not in _warned_invalid_platform_toolsets:
-        _warned_invalid_platform_toolsets.add(platform)
-        logger.warning(
-            "platform_toolsets.%s is %r, expected a YAML list of toolset names "
-            "(e.g. [terminal, file, web]) - falling back to the platform default. "
-            "Run `hermes tools` to reconfigure.", platform, value)
-    return value
-
-
-def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_servers: bool = True) -> Set[str]:
-    """Resolve which individual toolset names are enabled for a platform."""
     platform_toolsets = config.get("platform_toolsets") or {}
-    toolset_names = _coerce_platform_toolsets_value(platform_toolsets.get(platform), platform)
-    # An explicitly saved list (even a composite like ``hermes-discord``) is an opt-in to the platform's
-    # native default-off toolsets — see _default_off_toolsets.
-    # Track whether the user explicitly saved a toolset list for this platform (vs. falling back to the
-    # platform default). See #35527.
-    explicitly_configured = isinstance(toolset_names, list)
-    if not explicitly_configured:
-        toolset_names = [_platform_default_toolset(platform)]
-    # YAML may parse bare numeric names (``12306:``) as int; normalise so sorted() never mixes types.
-    toolset_names = [str(ts) for ts in toolset_names]
-
-    configurable_keys = _configurable_keys()
-    plugin_ts_keys = _get_plugin_toolset_keys()
-    platform_default_keys = _platform_default_keys()
-    # Plugin toolsets are first-class on a saved list: ``[hermes-cli, a2a]`` must survive filtering.
-    # Plugin-provided toolsets are first-class on a platform-toolsets list — explicit config like
-    # ``[hermes-cli, a2a]`` must survive filtering just like a built-in configurable toolset would. See
-    # issue #81163.
-    explicit_known_keys = configurable_keys | plugin_ts_keys
-
-    if any(ts in explicit_known_keys for ts in toolset_names):
-        enabled_toolsets = _explicit_toolsets(toolset_names, explicit_known_keys, config, platform, explicitly_configured)
-    else:
-        enabled_toolsets = _composite_toolsets(toolset_names, platform, explicitly_configured)
-
-    _recover_platform_native_toolsets(enabled_toolsets, platform, skip=configurable_keys | plugin_ts_keys | platform_default_keys)
-    if plugin_ts_keys:
-        enabled_toolsets |= _enabled_plugin_toolsets(config, platform, toolset_names, plugin_ts_keys)
-
-    # Context-engine tools are runtime-provided, not in any static composite: keep them for a non-default
-    # engine even after an explicit save. An explicit EMPTY list means none, unless ``context_engine`` is added by hand.
-    if _context_engine_active(config) and not (explicitly_configured and not toolset_names):
-        enabled_toolsets.add("context_engine")
-
-    # Explicit non-configurable entries (custom toolsets, MCP server names) pass through.
-    explicit_passthrough = {ts for ts in toolset_names if ts not in explicit_known_keys and ts not in platform_default_keys}
-    enabled_toolsets |= _merge_mcp_servers(config, toolset_names, explicit_passthrough, include_default_mcp_servers)
-
-    # Legacy profile opt-in is a fallback only. A saved platform list (even
-    # empty) is authoritative, so a later disable cannot silently re-enable it.
-    if not explicitly_configured and "kanban" in (config.get("toolsets") or []):
-        enabled_toolsets.add("kanban")
-
-    # agent.disabled_toolsets is a global suppression list (#86661) and runs LAST so it overrides everything
-    # above. It may arrive as a JSON-array string ("['memory']") from `hermes config set` or a JSON-mode editor.
-    disabled_toolsets = (config.get("agent") or {}).get("disabled_toolsets")
-    if disabled_toolsets:
-        from agent.skill_utils import parse_config_string_list
-        disabled_names = [name.strip() for name in parse_config_string_list(disabled_toolsets) if name.strip()]
-        enabled_toolsets = _prune_toolsets_stripped_by_disabled(enabled_toolsets, disabled_names)
-
-    if explicitly_configured and toolset_names:
-        _warn_all_invalid_platform_toolsets(platform, toolset_names)
-    return enabled_toolsets
+    raw = platform_toolsets.get(platform)
+    return isinstance(_coerce_platform_toolsets_value(raw, platform), list)
 
 
-def _prune_toolsets_stripped_by_disabled(enabled_toolsets: Set[str], disabled_names: List[str]) -> Set[str]:
-    """Drop disabled names AND every toolset whose tools the runtime would strip anyway.
+def _disabled_entry_tools(name: str) -> set[str]:
+    """Tools one ``agent.disabled_toolsets`` entry removes at runtime: legacy names (``terminal_tools``)
+    and the bundle/posture non-core delta included, which ``resolve_toolset`` alone gets wrong."""
+    from tools.toolsets import _apply_toolset_selection
 
-    The agent subtracts ``agent.disabled_toolsets`` at TOOL granularity (``model_tools._select_tool_names``),
-    so disabling a composite like ``debugging`` removes the terminal/web/file tools even though those names
-    never appear in the list. A name-only subtraction here left inspection surfaces (``hermes tools
-    --summary``, banner, ``/tools``) showing toolsets as enabled that no session could call (#97015).
-    Passthrough entries (MCP server names) and toolsets with no static tools (``context_engine``) are kept.
-    """
-    from model_tools import _apply_toolset_selection
-    from toolsets import resolve_toolset, validate_toolset
-
-    remaining = enabled_toolsets - set(disabled_names)
-    resolved = {name: set(resolve_toolset(name)) if validate_toolset(name) else set() for name in remaining}
-    surviving: Set[str] = set().union(*resolved.values())
-    _apply_toolset_selection(surviving, disabled_names, quiet_mode=True, disable=True)
-    return {name for name, tools in resolved.items() if not tools or tools & surviving}
+    universe: set[str] = set()
+    _apply_toolset_selection(universe, [name], quiet_mode=True, disable=False)
+    kept = set(universe)
+    _apply_toolset_selection(kept, [name], quiet_mode=True, disable=True)
+    return universe - kept
 
 
-def _recover_platform_native_toolsets(enabled_toolsets: Set[str], platform: str, *, skip: Set[str]) -> None:
-    """Add non-configurable platform toolsets (discord, feishu_*) in place: in the default composite but not in
-    CONFIGURABLE_TOOLSETS, so never in a checklist or saved list. Runs for BOTH ``_get_platform_tools`` branches."""
-    from toolsets import resolve_toolset, TOOLSETS
+def toolsets_partially_stripped(config: dict, enabled_toolsets: set[str]) -> dict[str, tuple[list[str], list[str], str]]:
+    """``{toolset: (stripped tools, disabled entries stripping them, repair hint)}`` for enabled toolsets
+    that ``agent.disabled_toolsets`` cuts down without removing (``web`` minus ``web_search`` via ``search``,
+    #134593). ``_prune_toolsets_stripped_by_disabled`` keeps such a toolset "enabled" because some of its
+    tools survive, so inspection surfaces need this to say which ones did not. The hint offers
+    ``hermes tools enable`` only when that save clears every entry (``_save_platform_tools`` coverage)."""
+    from agent.skill_utils import parse_config_string_list
+    from tools.toolsets import _apply_toolset_selection
+    from tools.toolsets import resolve_toolset, validate_toolset
 
-    platform_tool_universe = set(resolve_toolset(_platform_default_toolset(platform)))
-    configurable_tool_universe = {t for ts_key, _, _ in CONFIGURABLE_TOOLSETS for t in resolve_toolset(ts_key)}
-    claimed = {t for ts_key in enabled_toolsets for t in resolve_toolset(ts_key)}
-    skip = skip | {k for k in TOOLSETS if k.startswith("hermes-")} | (set(_DEFAULT_OFF_TOOLSETS) - {platform})
-    for ts_key, ts_def in TOOLSETS.items():
-        # Posture toolsets (``coding``) are session-level selections made by agent/coding_context.py, not
-        # per-platform capabilities to recover.
-        if ts_key in skip or ts_def.get("includes") or ts_def.get("posture"):
-            continue
-        # Static membership: a registry-added tool absent from the platform composite must not block recovery
-        # of a non-configurable toolset whose authored tools the composite lists.
-        ts_tools = set(resolve_toolset(ts_key, include_registry=False))
-        if not ts_tools or not ts_tools <= platform_tool_universe or ts_tools <= configurable_tool_universe:
-            continue
-        if not ts_tools <= claimed:
-            enabled_toolsets.add(ts_key)
-            claimed.update(ts_tools)
-
-
-def _merge_mcp_servers(
-    config: dict, toolset_names: List[str], explicit_passthrough: Set[str], include_default_mcp_servers: bool
-) -> Set[str]:
-    """Explicit passthrough entries plus this platform's MCP servers: listed names form an allowlist, else every
-    globally enabled server (when ``include_default_mcp_servers``); the ``no_mcp`` sentinel disables all."""
-    enabled_mcp_servers = enabled_mcp_server_names(config)
-    result = explicit_passthrough - enabled_mcp_servers
-    if "no_mcp" in toolset_names:
-        return result - {"no_mcp"}
-    explicit_mcp_servers = explicit_passthrough & enabled_mcp_servers
-    if include_default_mcp_servers and not explicit_mcp_servers:
-        return result | enabled_mcp_servers
-    return result | explicit_mcp_servers
+    disabled = [n.strip() for n in parse_config_string_list((config.get("agent") or {}).get("disabled_toolsets")) if n.strip()]
+    report: dict[str, tuple[list[str], list[str]]] = {}
+    for name in sorted(enabled_toolsets):
+        tools = set(resolve_toolset(name)) if validate_toolset(name) else set()
+        by: dict[str, set[str]] = {}
+        for entry in disabled:
+            kept = set(tools)
+            _apply_toolset_selection(kept, [entry], quiet_mode=True, disable=True)
+            if tools - kept:
+                by[entry] = tools - kept
+        if by:
+            entries = sorted(by)
+            clears = all(_disabled_entry_tools(e) <= tools for e in entries)
+            hint = (f"run `hermes tools enable {name}` to restore" if clears
+                    else f"remove {', '.join(entries)} from agent.disabled_toolsets to restore")
+            report[name] = (sorted(set().union(*by.values())), entries, hint)
+    return report
 
 
-def _warn_all_invalid_platform_toolsets(platform: str, explicit: list) -> None:
-    """Warn once when an explicit platform list has only invalid names (``hermes`` for ``hermes-cli`` → no
-    native tools), at session tool resolution rather than only in update/doctor."""
-    from toolsets import validate_toolset
-
-    named = [str(t) for t in explicit if isinstance(t, str) and t]
-    if named and not any(validate_toolset(t) for t in named) and platform not in _warned_invalid_platform_toolsets:
-        _warned_invalid_platform_toolsets.add(platform)
-        logger.warning(
-            "platform '%s' has no valid toolsets configured (unknown "
-            "name(s): %s) - tools will be unavailable. Run `hermes tools` "
-            "to reconfigure. See issue #38798.",
-            platform, ", ".join(named))
-
-
-def _save_platform_tools(config: dict, platform: str, enabled_toolset_keys: Set[str]):
+def _save_platform_tools(config: dict, platform: str, enabled_toolset_keys: set[str]):
     """Save the selected toolset keys for a platform to config."""
     config.setdefault("platform_toolsets", {})
     # Drop platform-scoped toolsets that don't apply here, so the "Configure all platforms" checklist (or a
@@ -754,7 +408,19 @@ def _save_platform_tools(config: dict, platform: str, enabled_toolset_keys: Set[
     if isinstance(agent_cfg, dict) and agent_cfg.get("disabled_toolsets") and newly_enabled:
         from agent.skill_utils import parse_config_string_list
         parsed_disabled = parse_config_string_list(agent_cfg["disabled_toolsets"])
-        remaining = [ts for ts in parsed_disabled if ts not in newly_enabled]
+        # Also clear entries whose tools are entirely covered by a newly enabled toolset: Blank Slate writes
+        # subset toolsets like `search` (only web_search), which have no checklist row, so enabling `web`
+        # left web_search stripped with no supported way to undo it (#134593).
+        from tools.toolsets import resolve_toolset
+        covered: set[str] = set()
+        for ts in newly_enabled:
+            covered.update(resolve_toolset(ts))  # [] for unknown names; never raises
+
+        def _covered(ts: str) -> bool:
+            tools = _disabled_entry_tools(ts)
+            return bool(tools) and tools <= covered
+
+        remaining = [ts for ts in parsed_disabled if ts not in newly_enabled and not _covered(ts)]
         if remaining != parsed_disabled:
             agent_cfg["disabled_toolsets"] = remaining
     save_config(config)
@@ -766,7 +432,7 @@ def _provider_env_ready(provider: dict) -> bool:
 
 
 def _toolset_has_keys(
-    ts_key: str, config: dict = None, *, force_fresh: bool = False, features: Optional[NousSubscriptionFeatures] = None,
+    ts_key: str, config: dict | None = None, *, force_fresh: bool = False, features: Optional[NousSubscriptionFeatures] = None,
 ) -> bool:
     """Check if a toolset's required API keys are configured."""
     if config is None:
@@ -798,10 +464,10 @@ def _prompt_choice(question: str, choices: list, default: int = 0) -> int:
 
 # --- Token Estimation ---
 # Profile-keyed cache so one process can serve distinct plugin tool catalogs.
-_tool_token_cache: Optional[Dict[tuple[str, int], Dict[str, int]]] = None
+_tool_token_cache: Optional[dict[tuple[str, int], dict[str, int]]] = None
 
 
-def _estimate_tool_tokens() -> Dict[str, int]:
+def _estimate_tool_tokens() -> dict[str, int]:
     """tiktoken (cl100k_base) tokens per tool name from the serialised OpenAI schema; cached per process and
     registry generation, {} if tiktoken/registry unavailable."""
     global _tool_token_cache
@@ -810,7 +476,7 @@ def _estimate_tool_tokens() -> Dict[str, int]:
     scope = hermes_home_key()
     _tool_token_cache = _tool_token_cache or {}
     try:
-        import model_tools  # noqa: F401 — triggers full tool discovery
+        import tools.schemas  # loads the tools whose schemas are counted
         from tools.registry import registry
         cache_key = (scope, registry._generation)
     except Exception:
@@ -832,10 +498,10 @@ def _estimate_tool_tokens() -> Dict[str, int]:
     return counts
 
 
-def _prompt_toolset_checklist(platform_label: str, enabled: Set[str], platform: str = "cli", *, force_fresh: bool = True) -> Set[str]:
+def _prompt_toolset_checklist(platform_label: str, enabled: set[str], platform: str = "cli", *, force_fresh: bool = True) -> set[str]:
     """Multi-select checklist of toolsets. Returns set of selected toolset keys."""
     from hermes_cli.curses_ui import curses_checklist
-    from toolsets import resolve_toolset
+    from tools.toolsets import resolve_toolset
 
     tool_tokens = _estimate_tool_tokens()
     # Drop platform-scoped toolsets that don't apply here and config-only capabilities (stt).
@@ -916,9 +582,10 @@ def _shared_metrics_state(config: dict) -> tuple[bool, bool]:
 
 
 def _shared_metrics_menu_label(config: dict) -> str:
-    """Menu row for shared metrics, showing both consent states."""
+    """Menu row for shared metrics. Collect-only is an answer the offer no longer has; a profile
+    that chose it earlier keeps it, and the row names it rather than reading "off" while it collects."""
     enabled, send = _shared_metrics_state(config)
-    state = "off" if not enabled else ("collecting + sending to Nous" if send else "collecting locally")
+    state = "off" if not enabled else ("sending to Nous" if send else "collecting locally")
     return f"Configure shared metrics  ({state})"
 
 
@@ -932,7 +599,7 @@ def _configure_shared_metrics_interactive(config: dict) -> None:
         save_config(config)
 
 
-def _print_toolset_diff(added: Set[str], removed: Set[str], *, indent: str = "  ") -> None:
+def _print_toolset_diff(added: set[str], removed: set[str], *, indent: str = "  ") -> None:
     """Print ``+ label`` / ``- label`` lines for a checklist change."""
     for ts in sorted(added):
         print(color(f"{indent}+ {_toolset_label(ts)}", Colors.GREEN))
@@ -940,7 +607,7 @@ def _print_toolset_diff(added: Set[str], removed: Set[str], *, indent: str = "  
         print(color(f"{indent}- {_toolset_label(ts)}", Colors.RED))
 
 
-def _toolsets_needing_setup(new_enabled: Set[str], config: dict) -> List[str]:
+def _toolsets_needing_setup(new_enabled: set[str], config: dict) -> list[str]:
     """Selected toolsets still missing provider/API-key setup, sorted (opened even when the selection is unchanged)."""
     return [
         ts_key for ts_key in sorted(new_enabled)
@@ -948,7 +615,7 @@ def _toolsets_needing_setup(new_enabled: Set[str], config: dict) -> List[str]:
     ]
 
 
-def _configure_newly_added(added: Set[str], already: Set[str], config: dict) -> None:
+def _configure_newly_added(added: set[str], already: set[str], config: dict) -> None:
     """Configure newly enabled toolsets that need keys, skipping those already handled."""
     for ts_key in _toolsets_needing_setup(added - already, config):
         _configure_toolset(ts_key, config)
@@ -960,7 +627,7 @@ def _platform_menu_label(config: dict, pkey: str) -> str:
     return f"Configure {PLATFORMS[pkey]['label']}  ({count}/{total} enabled)"
 
 
-def _print_tools_summary(config: dict, enabled_platforms: List[str]) -> None:
+def _print_tools_summary(config: dict, enabled_platforms: list[str]) -> None:
     """``hermes tools --summary``: enabled toolsets per platform, non-interactive."""
     total = len(_get_effective_configurable_toolsets())
     print(color("☤ Tool Summary", Colors.CYAN, Colors.BOLD))
@@ -974,7 +641,7 @@ def _print_tools_summary(config: dict, enabled_platforms: List[str]) -> None:
     print()
 
 
-def _configure_list(to_configure: List[str], config: dict, *, selected: bool = True) -> None:
+def _configure_list(to_configure: list[str], config: dict, *, selected: bool = True) -> None:
     """Announce then configure each toolset in ``to_configure``."""
     if not to_configure:
         return
@@ -989,14 +656,14 @@ def _configure_list(to_configure: List[str], config: dict, *, selected: bool = T
         _configure_toolset(ts_key, config)
 
 
-def _checklist_diff(new_enabled: Set[str], prev: Set[str], platform: str) -> tuple[Set[str], Set[str]]:
+def _checklist_diff(new_enabled: set[str], prev: set[str], platform: str) -> tuple[set[str], set[str]]:
     """``(added, removed)`` scoped to the checklist universe, so read-time toolsets (MCP names) the user never
     saw a checkbox for don't print as spurious removals."""
     universe = _checklist_toolset_keys(platform)
     return (new_enabled - prev) & universe, (prev - new_enabled) & universe
 
 
-def _first_install_flow(config: dict, enabled_platforms: List[str]) -> None:
+def _first_install_flow(config: dict, enabled_platforms: list[str]) -> None:
     """Fresh install: one checklist per platform, no menu, keys prompted for every enabled tool."""
     for pkey in enabled_platforms:
         pinfo = PLATFORMS[pkey]
@@ -1018,11 +685,11 @@ def _first_install_flow(config: dict, enabled_platforms: List[str]) -> None:
         print()
 
 
-def _current_platform_tools(config: dict, pkey: str) -> Set[str]:
+def _current_platform_tools(config: dict, pkey: str) -> set[str]:
     return _get_platform_tools(config, pkey, include_default_mcp_servers=False)
 
 
-def _apply_platform_checklist(config: dict, pkey: str, new_enabled: Set[str], prev: Set[str], already: Set[str],
+def _apply_platform_checklist(config: dict, pkey: str, new_enabled: set[str], prev: set[str], already: set[str],
                               *, indent: str = "  ", header: bool = False) -> None:
     """Print the diff, configure newly added toolsets not in ``already``, and write the platform list.
     Keys for newly enabled tools not already handled by the selected-tool pass, so a tool enabled globally
@@ -1035,7 +702,7 @@ def _apply_platform_checklist(config: dict, pkey: str, new_enabled: Set[str], pr
     _save_platform_tools(config, pkey, new_enabled)
 
 
-def _configure_platforms(config: dict, platform_keys: List[str], *, all_platforms: bool = False) -> bool:
+def _configure_platforms(config: dict, platform_keys: list[str], *, all_platforms: bool = False) -> bool:
     """Checklist + key setup + save for one platform, or for every platform at once (the 'Configure all
     platforms (global)' menu entry). Returns True when config was saved."""
     label = "All platforms" if all_platforms else PLATFORMS[platform_keys[0]]["label"]
@@ -1059,7 +726,7 @@ def _configure_platforms(config: dict, platform_keys: List[str], *, all_platform
     return True
 
 
-def tools_command(args=None, first_install: bool = False, config: dict = None):
+def tools_command(args=None, first_install: bool = False, config: dict | None = None):
     """Entry point for `hermes tools` / `hermes setup tools`. ``first_install`` skips the menu (checklist + key
     prompts); a wizard-passed ``config`` receives platform_toolsets so its final save_config() keeps them."""
     if config is None:

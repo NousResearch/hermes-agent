@@ -1,9 +1,9 @@
 """xAI Grok-Imagine video generation backend.
 
-Text-, image- and reference-to-video through the unified video provider; edit/extend are exposed by
-``tools.xai_video_tools`` via ``run_xai_video_edit`` / ``run_xai_video_extend``. Auth: xAI Grok OAuth tokens
+Text-, image- and reference-to-video through the unified video provider; edit/extend are the
+``xai_video_edit`` / ``xai_video_extend`` tools this plugin registers. Auth: xAI Grok OAuth tokens
 (preferred — billed to the user's SuperGrok / X Premium+ subscription) or ``XAI_API_KEY``, both via
-``tools.xai_http.resolve_xai_http_credentials``. With xAI storage enabled the primary ``video`` / ``public_url``
+``hermes_cli.auth_xai.resolve_xai_http_credentials``. With xAI storage enabled the primary ``video`` / ``public_url``
 fields are the stored files-cdn HTTPS link; pass it as ``video_url`` for edit/extend (sent as ``video.url``).
 """
 
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
 import mimetypes
 import uuid
@@ -21,6 +22,8 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 from agent.video_gen_provider import VideoGenProvider, error_response, success_response
+from hermes_cli.config import load_config
+from tools.registry import tool_error
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +44,7 @@ _IMAGE_TO_VIDEO_COMPAT_MODEL_IDS = {"grok-imagine-video-1.5-preview", "grok-imag
 _AUTH_REQUIRED_MSG = ("No xAI credentials found. Sign in via `hermes auth add xai-oauth` "
                       "(SuperGrok / Premium+) or set XAI_API_KEY from https://console.x.ai/.")
 _PUBLIC_URL_HINT = "(e.g. the `image`/`public_url` from a prior Imagine result)"
-_MODELS: Dict[str, Dict[str, Any]] = {
+_MODELS: dict[str, dict[str, Any]] = {
     "grok-imagine-video": {
         "display": "Grok Imagine Video", "speed": "~60-240s", "strengths": "Text-to-video; legacy image-to-video fallback.",
         "price": "see https://docs.x.ai/developers/models/grok-imagine-video", "modalities": ["text", "image"],
@@ -53,33 +56,41 @@ _MODELS: Dict[str, Dict[str, Any]] = {
 }
 
 
-def _xai_http(helper: str, fallback: Any, *args: Any, log: Optional[str] = None) -> Any:
-    """``tools.xai_http.<helper>(*args)``, or ``fallback`` when it is unavailable or raises (never breaks video gen)."""
+_CHAINING_NOTE = ("chaining: for edit/extend pass the public HTTPS MP4 in `video` or `public_url` from the prior Imagine "
+                  "result (files-cdn). For image-to-video / reference-to-video pass public image URLs the same way")
+
+
+def _storage_notice() -> str:
+    """The Imagine storage notice for ``video_gen``, or '' when storage is off or the notice fails (never breaks video gen)."""
     try:
-        import tools.xai_http as xai_http
-        return getattr(xai_http, helper)(*args)
-    except Exception as exc:
-        if log:
-            logger.debug(log, exc)
-        return fallback
+        from plugins.image_gen.xai.storage import xai_storage_notice_text
+        return xai_storage_notice_text("video_gen")
+    except Exception:  # health: allow BLE001 -- a storage-notice failure must not stop video generation
+        return ""
 
 
-def _resolve_xai_credentials() -> Tuple[str, str]:
+def _resolve_xai_credentials() -> tuple[str, str]:
     """``(api_key, base_url)``: runtime xai-oauth pool entry → ``auth.json`` OAuth tokens → ``XAI_API_KEY``
     (empty key = none; callers check). ``resolve_xai_http_credentials`` already applies the profile
     secret scope to both fields, so a miss stays a miss: a raw ``os.getenv`` fallback here would hand a
     multiplexed secondary the default profile's key after the scoped resolver correctly returned none."""
-    creds = _xai_http("resolve_xai_http_credentials", {}, log="xAI credential resolver failed: %s") or {}
+    try:
+        from hermes_cli.auth_xai import resolve_xai_http_credentials
+        creds = resolve_xai_http_credentials() or {}
+    except Exception as exc:  # health: allow BLE001 -- a resolver failure reads as no credentials
+        logger.debug("xAI credential resolver failed: %s", exc)
+        creds = {}
     base_url = str(creds.get("base_url") or DEFAULT_XAI_BASE_URL)
     return str(creds.get("api_key") or "").strip(), base_url.strip().rstrip("/")
 
 
-def _xai_headers(api_key: str) -> Dict[str, str]:
+def _xai_headers(api_key: str) -> dict[str, str]:
+    from hermes_cli.version_info import hermes_user_agent
     return {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
-            "User-Agent": _xai_http("hermes_xai_user_agent", "hermes-agent/video_gen")}
+            "User-Agent": hermes_user_agent("Hermes-Agent")}
 
 
-def _xai_error(error: str, error_type: str, prompt: str, model: str = "", aspect_ratio: str = "") -> Dict[str, Any]:
+def _xai_error(error: str, error_type: str, prompt: str, model: str = "", aspect_ratio: str = "") -> dict[str, Any]:
     return error_response(error=error, error_type=error_type, provider="xai", model=model, prompt=prompt, aspect_ratio=aspect_ratio)
 
 
@@ -93,7 +104,7 @@ def _media_ref_to_xai_url(value: str, *, kind: str, fallback_mime: str) -> str:
         return ref
     try:
         from agent.file_safety import raise_if_read_blocked
-    except Exception as exc:  # noqa: BLE001 - guard must never break loading
+    except Exception as exc:
         logger.debug("xAI media input read guard unavailable: %s", exc)
     else:
         raise_if_read_blocked(ref)
@@ -101,12 +112,12 @@ def _media_ref_to_xai_url(value: str, *, kind: str, fallback_mime: str) -> str:
     return f"data:{mime};base64,{base64.b64encode(path.read_bytes()).decode('ascii')}" if mime.startswith(f"{kind}/") else ref
 
 
-def _image_ref_to_xai_input(value: str) -> Optional[Dict[str, str]]:
+def _image_ref_to_xai_input(value: str) -> Optional[dict[str, str]]:
     ref = _media_ref_to_xai_url(value, kind="image", fallback_mime="application/octet-stream")
     return {"url": ref} if ref and ref.lower().startswith(_REMOTE_PREFIXES + ("data:image/",)) else None
 
 
-async def _video_input_from_public_url(value: str, *, api_key: str, base_url: str) -> Optional[Dict[str, str]]:
+async def _video_input_from_public_url(value: str, *, api_key: str, base_url: str) -> Optional[dict[str, str]]:
     """Build xAI ``video`` input using a public HTTPS URL (``url`` field only)."""
     ref = (value or "").strip()
     if ref and Path(ref).expanduser().is_file():
@@ -141,32 +152,33 @@ class XAIVideoGenProvider(VideoGenProvider):
     def is_available(self) -> bool:
         return has_xai_video_credentials()
 
-    def list_models(self) -> List[Dict[str, Any]]:
+    def list_models(self) -> list[dict[str, Any]]:
         return [{"id": mid, **meta} for mid, meta in _MODELS.items()]
 
     def default_model(self) -> Optional[str]:
         return DEFAULT_MODEL
 
-    def get_setup_schema(self) -> Dict[str, Any]:
+    def get_setup_schema(self) -> dict[str, Any]:
         # Auth resolution lives in the shared ``xai_grok`` post_setup hook (hermes_cli/tools_config.py): no API-key
         # prompt when already signed in via xAI Grok OAuth; OAuth-vs-API-key choice when neither is configured.
-        storage_notice = _xai_http("xai_storage_notice_text", "", "video_gen")
+        storage_notice = _storage_notice()
         tag = ("grok-imagine-video for text/reference; grok-imagine-video-1.5 for image-to-video; edit/extend: pass the stored public "
                "HTTPS MP4 (`video` / `public_url` from a prior Imagine result); uses xAI Grok OAuth or XAI_API_KEY"
                ) + (f". {storage_notice}" if storage_notice else "")
         return {"name": "xAI Grok Imagine", "badge": "paid", "tag": tag, "env_vars": [], "post_setup": "xai_grok"}
 
-    def capabilities(self) -> Dict[str, Any]:
+    def capabilities(self) -> dict[str, Any]:
         return {"modalities": ["text", "image"], "aspect_ratios": sorted(VALID_ASPECT_RATIOS), "resolutions": sorted(VALID_RESOLUTIONS),
                 "max_duration": 15, "min_duration": 1, "supports_audio": False, "supports_negative_prompt": False, "supports_seed": True,
-                "supports_upscale": False, "max_reference_images": MAX_REFERENCE_IMAGES}
+                "supports_upscale": False, "max_reference_images": MAX_REFERENCE_IMAGES,
+                "description_notes": [_CHAINING_NOTE, *([f"storage: {notice}"] if (notice := _storage_notice()) else [])]}
 
     def generate(
         self, prompt: str, *, model: Optional[str] = None, image_url: Optional[str] = None,
-        reference_image_urls: Optional[List[str]] = None, duration: Optional[int] = None, aspect_ratio: str = DEFAULT_ASPECT_RATIO,
+        reference_image_urls: Optional[list[str]] = None, duration: Optional[int] = None, aspect_ratio: str = DEFAULT_ASPECT_RATIO,
         resolution: str = DEFAULT_RESOLUTION, negative_prompt: Optional[str] = None, audio: Optional[bool] = None,
         seed: Optional[int] = None, **kwargs: Any,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         return _run_xai_video(
             # ``model`` is the configured video_gen.model; the agent has no per-request override (#83080).
             "generation", _generate_xai_video_async, prompt=prompt, model=model, explicit_model=False, image_url=image_url,
@@ -178,18 +190,18 @@ def has_xai_video_credentials() -> bool:
     return bool(_resolve_xai_credentials()[0])
 
 
-def run_xai_video_edit(*, prompt: str, video_url: str, model: Optional[str] = None) -> Dict[str, Any]:
+def run_xai_video_edit(*, prompt: str, video_url: str, model: Optional[str] = None) -> dict[str, Any]:
     return _run_xai_video("edit", _mutate_xai_video_async, prompt=prompt, video_url=video_url, model=model,
                           endpoint="edits", operation="edit", duration=DEFAULT_DURATION)
 
 
-def run_xai_video_extend(*, prompt: str, video_url: str, duration: Optional[int] = None, model: Optional[str] = None) -> Dict[str, Any]:
+def run_xai_video_extend(*, prompt: str, video_url: str, duration: Optional[int] = None, model: Optional[str] = None) -> dict[str, Any]:
     return _run_xai_video("extend", _mutate_xai_video_async, prompt=prompt, video_url=video_url, model=model,
                           endpoint="extensions", operation="extend",
                           duration=_clamp_duration(duration, max_seconds=10, default=DEFAULT_EXTEND_DURATION))
 
 
-def _run_xai_video(label: str, flow, /, **kwargs: Any) -> Dict[str, Any]:
+def _run_xai_video(label: str, flow, /, **kwargs: Any) -> dict[str, Any]:
     """Resolve credentials, then drive ``flow(api_key=, base_url=, **kwargs)`` on a fresh event loop; escaped exception → api_error."""
     prompt, model = kwargs["prompt"], kwargs["model"]
     api_key, base_url = _resolve_xai_credentials()
@@ -206,7 +218,7 @@ def _run_xai_video(label: str, flow, /, **kwargs: Any) -> Dict[str, Any]:
 
 async def _generate_xai_video_async(
     *, api_key: str, base_url: str, prompt: str, model: Optional[str], explicit_model: bool, image_url: Optional[str],
-    reference_image_urls: Optional[List[str]], duration: Optional[int], aspect_ratio: str, resolution: str) -> Dict[str, Any]:
+    reference_image_urls: Optional[list[str]], duration: Optional[int], aspect_ratio: str, resolution: str) -> dict[str, Any]:
     prompt, image_url = (prompt or "").strip(), (image_url or "").strip()
     image_input = _image_ref_to_xai_input(image_url) if image_url else None
     refs = [_image_ref_to_xai_input(url.strip()) for url in reference_image_urls or [] if (url or "").strip()]
@@ -240,7 +252,7 @@ async def _generate_xai_video_async(
 
 
 async def _mutate_xai_video_async(*, api_key: str, base_url: str, prompt: str, video_url: str, model: Optional[str], endpoint: str,
-                                  operation: str, duration: int) -> Dict[str, Any]:
+                                  operation: str, duration: int) -> dict[str, Any]:
     """Edit or extend using a public HTTPS ``video_url`` input (``url`` on the wire)."""
     prompt = (prompt or "").strip()
     video_input = await _video_input_from_public_url(video_url or "", api_key=api_key, base_url=base_url)
@@ -248,18 +260,18 @@ async def _mutate_xai_video_async(*, api_key: str, base_url: str, prompt: str, v
         return _xai_error("prompt is required for xAI video edit/extend", "missing_prompt", prompt)
     if not video_input:
         return _xai_error("video_url must be a public HTTPS MP4 URL (the `video`/`public_url` from a prior Imagine result)", "missing_video", prompt)
-    payload: Dict[str, Any] = {"model": _resolve_model_for_modality(model, modality="text", explicit_model=bool(model)), "prompt": prompt,
+    payload: dict[str, Any] = {"model": _resolve_model_for_modality(model, modality="text", explicit_model=bool(model)), "prompt": prompt,
                                "video": video_input, **({"duration": duration} if endpoint == "extensions" else {})}
     return await _submit_xai_video_payload(api_key, base_url, endpoint, payload, modality=operation, operation=operation,
                                            aspect_ratio=DEFAULT_ASPECT_RATIO, duration=duration)
 
 
-async def _submit_xai_video_payload(api_key: str, base_url: str, endpoint: str, payload: Dict[str, Any], *, modality: str, operation: str,
-                                    aspect_ratio: str, duration: int, resolution: Optional[str] = None) -> Dict[str, Any]:
+async def _submit_xai_video_payload(api_key: str, base_url: str, endpoint: str, payload: dict[str, Any], *, modality: str, operation: str,
+                                    aspect_ratio: str, duration: int, resolution: Optional[str] = None) -> dict[str, Any]:
     """POST ``payload`` to ``/videos/{endpoint}``, poll ``/videos/{request_id}`` to a terminal status, shape the response."""
     prompt, resolved_model = payload["prompt"], payload["model"]
     try:
-        from tools.xai_http import build_xai_storage_options, maybe_mark_xai_storage_notice_seen, read_xai_imagine_storage_config
+        from plugins.image_gen.xai.storage import build_xai_storage_options, maybe_mark_xai_storage_notice_seen, read_xai_imagine_storage_config
         storage_options = build_xai_storage_options("video_gen", filename_prefix="hermes-xai-video", extension="mp4")
         storage_notice = maybe_mark_xai_storage_notice_seen("video_gen")
         storage_cfg = read_xai_imagine_storage_config("video_gen")
@@ -306,7 +318,7 @@ async def _submit_xai_video_payload(api_key: str, base_url: str, endpoint: str, 
     public_video_url = stored_public or temporary or ""
     if not public_video_url:
         return _xai_error("xAI video request completed without a video URL", "empty_response", prompt, model=body.get("model") or resolved_model)
-    extra: Dict[str, Any] = {"request_id": request_id, "operation": operation, "storage_enabled": bool(storage_cfg.get("enabled"))}
+    extra: dict[str, Any] = {"request_id": request_id, "operation": operation, "storage_enabled": bool(storage_cfg.get("enabled"))}
     extra.update({k: v for k, v in (("resolution", resolution), ("storage_notice", storage_notice), ("public_url", stored_public),
                                     ("temporary_url", stored_public and temporary != stored_public and temporary)) if v})
     extra.update({k: file_output[k] for k in ("filename", "expires_at", "public_url_expires_at", "public_url_error", "storage_error")
@@ -315,6 +327,118 @@ async def _submit_xai_video_payload(api_key: str, base_url: str, endpoint: str, 
                             aspect_ratio=aspect_ratio, duration=video.get("duration") or duration, provider="xai", extra=extra)
 
 
+def _configured_for_xai_video() -> bool:
+    try:
+        section = load_config().get("video_gen")
+    except Exception:
+        return False
+    return isinstance(section, dict) and section.get("provider") == "xai"
+
+
+def _check_xai_video_requirements() -> bool:
+    return _configured_for_xai_video() and has_xai_video_credentials()
+
+
+def _clean_string(value: Any) -> Optional[str]:
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _coerce_int(value: Any) -> Optional[int]:
+    # bool is rejected (unlike video_generation_tool._coerce_int) so duration=true never becomes 1.
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+_VIDEO_URL_PARAM = {
+    "type": "string",
+    "description": (
+        "Public HTTPS MP4 URL of the source video — the `video` or "
+        "`public_url` from a prior xAI Imagine result."
+    ),
+}
+
+
+def _xai_video_schema(name: str, verb: str, noun: str, prompt_verb: str, extra: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "name": name,
+        "description": (
+            f"{verb} an existing video with xAI Imagine. This is separate from "
+            f"`video_generate` because video {noun} is provider-specific. "
+            "`video_url` must be the public HTTPS MP4 URL from a prior Imagine "
+            "result (`video` or `public_url` on files-cdn)."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "prompt": {
+                    "type": "string",
+                    "description": f"Instruction for how xAI should {prompt_verb} the source video.",
+                },
+                "video_url": _VIDEO_URL_PARAM,
+                **extra,
+            },
+            "required": ["prompt", "video_url"],
+        },
+    }
+
+
+XAI_VIDEO_EDIT_SCHEMA: dict[str, Any] = _xai_video_schema("xai_video_edit", "Edit", "editing", "modify", {})
+
+XAI_VIDEO_EXTEND_SCHEMA: dict[str, Any] = _xai_video_schema(
+    "xai_video_extend", "Extend", "extension", "continue", {
+        "duration": {
+            "type": "integer",
+            "description": (
+                "Desired extension duration in seconds. xAI clamps this "
+                "to its supported range."
+            ),
+        },
+    },
+)
+
+
+def _run_xai_video_tool(args: dict[str, Any], op: str, run, **extra: Any) -> str:
+    prompt, video_url = _clean_string(args.get("prompt")), _clean_string(args.get("video_url"))
+    if not prompt:
+        return tool_error(f"prompt is required for xAI video {op}")
+    if not (video_url and video_url.lower().startswith(("http://", "https://"))):  # public URL only
+        return tool_error(
+            "video_url must be a public HTTPS MP4 URL (the `video`/`public_url` "
+            "from a prior Imagine result)"
+        )
+    if not _configured_for_xai_video():
+        return json.dumps({
+            "success": False,
+            "error": (
+                "xAI video edit/extend tools require `video_gen.provider` to be "
+                "configured as `xai` via `hermes tools` -> Video Generation."
+            ),
+            "error_type": "provider_not_configured",
+            "provider": "xai",
+        })
+    return json.dumps(run(prompt=prompt, video_url=video_url, **extra))
+
+
+def _handle_xai_video_edit(args: dict[str, Any], **_kw: Any) -> str:
+    return _run_xai_video_tool(args, "edit", run_xai_video_edit)
+
+
+def _handle_xai_video_extend(args: dict[str, Any], **_kw: Any) -> str:
+    return _run_xai_video_tool(args, "extend", run_xai_video_extend, duration=_coerce_int(args.get("duration")))
+
+
 def register(ctx) -> None:
-    """Plugin entry point — wire ``XAIVideoGenProvider`` into the registry."""
+    """Plugin entry point — wire ``XAIVideoGenProvider`` and the edit/extend tools into the registry."""
     ctx.register_video_gen_provider(XAIVideoGenProvider())
+    for name, schema, handler in (
+        ("xai_video_edit", XAI_VIDEO_EDIT_SCHEMA, _handle_xai_video_edit),
+        ("xai_video_extend", XAI_VIDEO_EXTEND_SCHEMA, _handle_xai_video_extend),
+    ):
+        ctx.register_tool(
+            name=name, toolset="video_gen", schema=schema, handler=handler,
+            check_fn=_check_xai_video_requirements, requires_env=[], is_async=False, emoji="video",
+        )

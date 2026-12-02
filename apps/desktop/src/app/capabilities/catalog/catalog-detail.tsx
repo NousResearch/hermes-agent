@@ -1,5 +1,6 @@
 import { type ReactNode, useLayoutEffect, useRef } from 'react'
 
+import { CompactMarkdown } from '@/components/chat/compact-markdown'
 import { ZoomableImage } from '@/components/chat/zoomable-image'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -10,6 +11,7 @@ import { RowButton } from '@/components/ui/row-button'
 import { useI18n } from '@/i18n'
 import { ExternalLink } from '@/lib/external-link'
 import { cn } from '@/lib/utils'
+import { usePortalShell } from '@/store/shell-variant'
 
 import { catalogIcon, CatalogImage } from './catalog-card'
 import { type CatalogEntry, type CatalogKind, catalogLabel } from './catalog-data'
@@ -29,6 +31,36 @@ interface CatalogDetailProps {
   dialog: boolean
 }
 
+/** Title, author line and outbound links at the top of the inspector. */
+function CatalogDetailHeader({ entry, action, dialog }: { entry: CatalogEntry; action: ReactNode; dialog?: boolean }) {
+  const { t } = useI18n()
+  const c = t.catalog
+  const Title = dialog ? DialogTitle : 'h3'
+
+  return (
+        <header className="space-y-3">
+          <div className="flex min-w-0 items-start gap-3">
+            <div className="min-w-0 flex-1">
+              <div className={cn('flex min-w-0 items-center gap-2', dialog && !entry.imageUrl && 'pr-7')}>
+                <Title className="min-w-0 flex-1 break-words text-lg font-semibold tracking-tight">{entry.name}</Title>
+                {action && <span className="shrink-0">{action}</span>}
+              </div>
+              <div className="mt-1 flex min-w-0 items-center gap-2 text-xs text-(--ui-text-tertiary)">
+                <span className="min-w-0 truncate">{entry.author || catalogLabel(entry.source)}</span>
+                <CatalogHeaderMeta entry={entry} />
+              </div>
+            </div>
+          </div>
+          {(entry.sourceUrl || entry.docsUrl) && (
+            <div className="flex flex-wrap gap-3 text-xs">
+              {entry.sourceUrl && <ExternalLink href={entry.sourceUrl}>{c.repository}</ExternalLink>}
+              {entry.docsUrl && <ExternalLink href={entry.docsUrl}>{c.documentation}</ExternalLink>}
+            </div>
+          )}
+        </header>
+  )
+}
+
 /** The shared catalog inspector used by both Skills and Plugins. No destructuring
  *  defaults: React Compiler 1.0 bails on this component with them. */
 export function CatalogDetail({
@@ -44,9 +76,9 @@ export function CatalogDetail({
   dialog
 }: CatalogDetailProps) {
   const { t } = useI18n()
+  const redesign = usePortalShell()
   const c = t.catalog
   const root = useRef<HTMLDivElement>(null)
-  const Title = dialog ? DialogTitle : 'h3'
 
   // In the modal the body (this root's parent) is the scroller; a new entry starts at its top.
   useLayoutEffect(() => {
@@ -62,46 +94,32 @@ export function CatalogDetail({
   ] as [string, ReactNode][]
 
   return (
-    <div className="min-w-0 space-y-5" data-catalog-detail={kind} ref={root}>
+    <div className={cn('min-w-0 space-y-5', dialog && 'pb-4 [&>:not(img)]:mx-4 [&>:first-child:not(img)]:mt-4')} data-catalog-detail={kind} ref={root}>
       {entry.imageUrl && (
         <CatalogImage
           className={cn(
             'aspect-[2/1] object-cover',
-            dialog ? '-mx-4 -mt-4 w-[calc(100%+2rem)] max-w-none rounded-t-xl' : 'w-full rounded-md'
+            dialog ? 'w-full rounded-t-xl' : 'w-full rounded-md'
           )}
           key={entry.imageUrl}
           src={entry.imageUrl}
         />
       )}
-      <header className="space-y-3">
-        <div className="flex min-w-0 items-start gap-3">
-          <div className="min-w-0 flex-1">
-            <div className={cn('flex min-w-0 items-center gap-2', dialog && !entry.imageUrl && 'pr-7')}>
-              <Title className="min-w-0 flex-1 break-words text-lg font-semibold tracking-tight">{entry.name}</Title>
-              {action && <span className="shrink-0">{action}</span>}
-            </div>
-            <div className="mt-1 flex min-w-0 items-center gap-2 text-xs text-(--ui-text-tertiary)">
-              <span className="min-w-0 truncate">{entry.author || catalogLabel(entry.source)}</span>
-              <CatalogHeaderMeta entry={entry} />
-            </div>
-          </div>
-        </div>
-        {(entry.sourceUrl || entry.docsUrl) && (
-          <div className="flex flex-wrap gap-3 text-xs">
-            {entry.sourceUrl && <ExternalLink href={entry.sourceUrl}>{c.repository}</ExternalLink>}
-            {entry.docsUrl && <ExternalLink href={entry.docsUrl}>{c.documentation}</ExternalLink>}
-          </div>
-        )}
-      </header>
+      <CatalogDetailHeader action={action} dialog={dialog} entry={entry} />
 
       <p className="whitespace-pre-wrap break-words text-[length:var(--conversation-caption-font-size)] leading-relaxed text-(--ui-text-secondary)">
         {entry.description}
       </p>
-      {entry.overview && entry.overview !== entry.description && (
-        <p className="whitespace-pre-wrap break-words text-[length:var(--conversation-caption-font-size)] leading-relaxed text-(--ui-text-tertiary)">
-          {entry.overview}
-        </p>
-      )}
+      {entry.overview &&
+        entry.overview !== entry.description &&
+        (redesign ? (
+          // Feed overviews are markdown (links, emphasis); the redesign renders them.
+          <CompactMarkdown className="capability-markdown" text={entry.overview} />
+        ) : (
+          <p className="whitespace-pre-wrap break-words text-[length:var(--conversation-caption-font-size)] leading-relaxed text-(--ui-text-tertiary)">
+            {entry.overview}
+          </p>
+        ))}
 
       <div className="space-y-3">
         <CatalogMetadata entry={entry} limit={Infinity} onCategory={onCategory} onSearch={onSearch} onTag={onTag} />

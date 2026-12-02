@@ -8,14 +8,15 @@ export const slashCmdOpsEn = {
       stoppedOther: (count: string) => `stopped ${count} background processes`
     },
     reloadMcp: {
-      confirmRequired: '/reload-mcp requires confirmation',
+      confirmRequired: '/reload mcp requires confirmation',
       reloaded: 'MCP servers reloaded',
-      reloadedAlways: 'MCP servers reloaded · future /reload-mcp will run without confirmation',
+      reloadedAlways: 'MCP servers reloaded · future /reload mcp will run without confirmation',
       complete: 'reload complete'
     },
     reloadEnv: {
       reloadedOne: (count: string) => `reloaded .env (${count} var updated)`,
-      reloadedOther: (count: string) => `reloaded .env (${count} vars updated)`
+      reloadedOther: (count: string) => `reloaded .env (${count} vars updated)`,
+      usage: 'usage: /reload [mcp [now|always]|skills]'
     },
     browser: {
       usage: 'usage: /browser [connect|disconnect|status] [url] · persistent: set browser.cdp_url in config.yaml',
@@ -42,7 +43,13 @@ export const slashCmdOpsEn = {
       workspaceTarget: 'workspace',
       restoredDetail: 'restored',
       // {0}=target (file path or "workspace"), {1}=detail
-      restored: (target: string, detail: string) => `rollback restored ${target}: ${detail}`
+      restored: (target: string, detail: string) => `rollback restored ${target}: ${detail}`,
+      // {0}=summarized paths; main's CLI lines for what a safe whole-tree restore left alone
+      keptUserEdits: (files: string) => `↷ Kept your hand-edits: ${files}\nUse /rollback <N> --all to restore those too.`,
+      keptOversize: (files: string) => `↷ Kept (too large for checkpoints, no stored copy to revert to): ${files}`,
+      failedDeletes: (files: string) => `⚠️ Could not remove (left in place): ${files}`,
+      // {0}=count of paths not listed
+      morePaths: (count: number) => ` (+${count} more)`
     },
     agents: {
       paused: 'delegation · paused',
@@ -68,6 +75,17 @@ export const slashCmdOpsEn = {
     reloadSkills: {
       reloaded: 'skills reloaded',
       pageTitle: 'Reload Skills'
+    },
+    pluginsUpdate: {
+      running: 'checking installed plugins for updates…',
+      title: 'Plugin updates:',
+      updated: '✓ updated',
+      current: '= already current',
+      failed: '✗ failed',
+      needsReview: '! needs review',
+      skipped: (name: string, reason: string) => `skipped ${name}: ${reason}`,
+      none: 'No plugin updates to apply.',
+      review: 'Review those with `hermes plugins update <name>` in a terminal.'
     },
     slashWorker: {
       warning: (warning: string) => `warning: ${warning}`,

@@ -525,7 +525,8 @@ class TestInstall:
         install_entry(_entry("demo"), enable=True)
         install_entry(_entry("demo"), enable=True)
 
-        assert calls == [{"kind": "mcp_server", "source": "catalog", "name": "demo", "outcome": "success"}]
+        assert calls == [{"kind": "mcp_server", "source": "catalog", "name": "demo", "outcome": "success",
+                          "failure_class": None, "error": None}]
 
     def test_install_with_api_key_prompts_and_saves(self, catalog_dir, monkeypatch):
         body = _basic_manifest(
@@ -905,7 +906,7 @@ class TestToolsConfigIncludeMode:
         import hermes_cli.tools_config as tc
         # Mock the probe to return three tools
         monkeypatch.setattr(
-            "tools.mcp_tool_discovery.probe_mcp_server_tools",
+            "tools.mcp.discovery.probe_mcp_server_tools",
             lambda: {"demo": [("a", "desc"), ("b", "desc"), ("c", "desc")]},
         )
         # Mock the checklist to return just the first tool

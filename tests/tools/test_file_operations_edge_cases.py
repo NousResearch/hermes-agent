@@ -118,7 +118,7 @@ def test_local_js_lint_runs_pm_node_never_the_users(tmp_path, monkeypatch):
     """Hermes's own post-write lint uses PM's Node even when the user's node sorts first on
     PATH, and skips (never falls back to the user's) when PM has no Node."""
     import hermes_constants
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends.local import LocalEnvironment
 
     def node_stand_in(directory, label):
         directory.mkdir()
@@ -174,6 +174,30 @@ class TestCheckLintInproc:
         result = ops._check_lint("/tmp/b.toml", content='[section\nk = "v"')
         assert result.success is False
         assert "TOMLDecodeError" in result.output
+
+
+@pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity"])
+def test_json_write_refuses_only_introduced_nonstandard_constants(tmp_path, token):
+    """NaN/Infinity are refused when the write introduces them (strict JSON
+    consumers reject them), but a file already holding one still takes edits."""
+    from terminal_backends.local import LocalEnvironment
+
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    clean = tmp_path / "clean.json"
+    clean.write_text('{"value": 1}\n', encoding="utf-8")
+    result = ops.write_file(str(clean), f'{{"value": {token}}}\n')
+    assert result.error and token in result.error
+    assert clean.read_text(encoding="utf-8") == '{"value": 1}\n'
+
+    quoted = f'{{"value": ["{token}", 1.5, null]}}\n'
+    assert ops.write_file(str(clean), quoted).error is None
+    assert clean.read_text(encoding="utf-8") == quoted
+
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text(f'{{"value": {token}, "n": 1}}\n', encoding="utf-8")
+    edited = f'{{"value": {token}, "n": 2}}\n'
+    assert ops.write_file(str(legacy), edited).error is None
+    assert legacy.read_text(encoding="utf-8") == edited
 
 
 class TestCheckLintDelta:
@@ -256,7 +280,7 @@ class TestNoTrailingNewlineTotalLines:
 
     @pytest.fixture()
     def ops(self):
-        from tools.environments.local import LocalEnvironment
+        from terminal_backends.local import LocalEnvironment
 
         return ShellFileOperations(LocalEnvironment())
 

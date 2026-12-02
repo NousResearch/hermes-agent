@@ -36,7 +36,7 @@ def test_output_path_rejects_bare_dotdot():
 
 def test_output_path_rejects_hermes_oauth_store(tmp_path, monkeypatch):
     """TTS output_path must not bypass the shared protected-file write guard."""
-    import agent.file_safety as file_safety
+    from agent import file_safety
 
     hermes_home = tmp_path / "hermes-home"
     hermes_home.mkdir()
@@ -69,7 +69,7 @@ def test_rejected_control_char_path_yields_no_collectible_media(tmp_path, suffix
     unvalidated directive. The error envelope must contain nothing the gateway auto-append
     collector or the model-echo parser can turn into an attachment."""
     from gateway.platforms.base import BasePlatformAdapter
-    from gateway.run import _collect_auto_append_media_tags
+    from gateway.run_media_append import _collect_auto_append_media_tags
 
     result = text_to_speech_tool(text="hello", output_path=str(tmp_path / "a.mp3") + suffix)
     payload = json.loads(result)
@@ -84,7 +84,7 @@ def test_media_directive_in_path_is_rejected_before_any_echo(tmp_path):
     """A MEDIA:-anchored segment needs no control characters: ``file_path`` and the traversal
     error text both echo the raw path. The directive check fires before those echoes; a bare
     ``media:`` without a path anchor stays a legal filename."""
-    from gateway.run import _collect_auto_append_media_tags
+    from gateway.run_media_append import _collect_auto_append_media_tags
     from tools.tts_tool import _resolve_output_base
 
     for bad in (str(tmp_path / "decoy" / "MEDIA:/tmp/evil.txt"), "../MEDIA:/tmp/evil.txt",
@@ -103,7 +103,7 @@ def test_media_directive_in_path_is_rejected_before_any_echo(tmp_path):
 
 def test_output_path_rejects_mcp_token_directory(tmp_path, monkeypatch):
     """TTS output_path must not write synthesized audio over MCP token files."""
-    import agent.file_safety as file_safety
+    from agent import file_safety
 
     hermes_home = tmp_path / "hermes-home"
     token_dir = hermes_home / "mcp-tokens"

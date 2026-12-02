@@ -1,4 +1,6 @@
-import type { ProjectInfo, SessionLiveInfo, SubagentStatus, ToolLabel } from '@hermes/shared/gateway-events'
+import type { SharedControl } from '@hermes/shared/gateway-canonical'
+import type { ProjectInfo, SubagentStatus, ToolLabel } from '@hermes/shared/gateway-events'
+import type { SessionInfo, SlashCategory } from '@hermes/shared/gateway-types'
 
 export interface ActiveTool {
   context?: string
@@ -96,7 +98,8 @@ export interface DelegationStatus {
 }
 
 export interface ApprovalReq {
-  // false when the backend won't honor a permanent allow (tirith warning) → hide "Always allow".
+  sharedControl?: SharedControl
+  // false when the backend won't honor a permanent allow → hide "Always allow".
   allowPermanent?: boolean
   choices?: string[]
   command: string
@@ -123,6 +126,7 @@ export interface ClarifyQuestion {
 }
 
 export interface ClarifyReq {
+  sharedControl?: SharedControl
   requestId: string
   questions: ClarifyQuestion[]
   /** Answers already locked server-side (qid → answer): seeded from the
@@ -130,11 +134,28 @@ export interface ClarifyReq {
   answers?: Record<string, string>
 }
 
+/** A collapsed paste in a sent user message: the chip shown and the text the model got. */
+export interface PasteSection {
+  label: string
+  text: string
+}
+
 export interface Msg {
   info?: SessionInfo
-  kind?: 'diff' | 'event' | 'intro' | 'panel' | 'slash' | 'trail'
+  kind?: 'diff' | 'event' | 'image' | 'intro' | 'panel' | 'slash' | 'trail'
+  // Local image paths shown inline under the row: a user turn's attachments,
+  // or (kind 'image') the picture a tool call produced or looked at.
+  images?: string[]
+  // Tells two pictures at one image path apart (a re-screenshot, a re-attached
+  // file overwritten in place): the tool call id that produced a kind 'image'
+  // row, or a per-turn id for a user turn's attachments.
+  imageRevision?: string
   panelData?: PanelData
+  /** Payloads behind this user row's paste chips, expandable in the transcript. */
+  pastes?: PasteSection[]
   role: Role
+  /** The durable message row of a resumed user prompt (backtrack browsing finds its prompt by it). */
+  rowId?: number
   text: string
   // Unix seconds the message was authored (persisted transcript timestamp on
   // rehydrate, wall clock at append time for live rows). Rendered as a dim
@@ -180,8 +201,6 @@ export interface McpServerStatus {
   transport: string
 }
 
-/** The gateway's `session.info` / resume `info` block — generated from `tui_gateway/contracts`. */
-export type SessionInfo = SessionLiveInfo
 export type { ProjectInfo }
 
 export interface SudoReq {
@@ -201,6 +220,24 @@ export interface VaultUnlockReq {
   requestId: string
 }
 
+/**
+ * `vault.save_login` server→client request — save a new website login from a
+ * browser sign-in page. Two-step capture (identifier shown, password masked);
+ * the answer goes only to the encrypted vault, never to the model.
+ */
+export interface VaultSaveLoginReq {
+  origin: string
+  requestId: string
+  site: string
+}
+
+/** `vault.code` server→client request — a one-time sign-in code the user reads from their device. */
+export interface VaultCodeReq {
+  hint: string
+  requestId: string
+  site: string
+}
+
 export interface PanelData {
   sections: PanelSection[]
   title: string
@@ -216,12 +253,12 @@ export interface PanelSection {
 export interface SlashCatalog {
   canon: Record<string, string>
   categories: SlashCategory[]
+  /** Registry commands only (`/name` and every alias): `slash_exec` is false when the shared
+   *  gateway's slash.exec refuses the bare command, so only a client-local handler can run it. */
+  commands?: Record<string, { slash_exec?: boolean | null }>
   pairs: [string, string][]
+  /** `/old` (lowercase, hyphen spelling) -> localized notice; see `retiredSlashNotice`. */
+  retired?: Record<string, string>
   skillCount: number
   sub: Record<string, string[]>
-}
-
-export interface SlashCategory {
-  name: string
-  pairs: [string, string][]
 }

@@ -4,9 +4,9 @@ from unittest.mock import patch
 
 from rich.console import Console
 
-import hermes_cli.banner as banner
-import model_tools
-import tools.mcp_tool_discovery
+from hermes_cli import banner
+from tools import schemas as tool_schemas
+import tools.mcp.discovery
 
 def test_banner_snapshot_accepts_bom_without_weakening_freshness(tmp_path, monkeypatch):
     import json
@@ -35,29 +35,20 @@ def test_cprint_falls_back_to_plain_print_when_prompt_toolkit_has_no_console(cap
 
     assert capsys.readouterr().out == "fallback text\n"
 
-def test_empty_model_shows_the_free_tier_route_when_it_carries_inference(tmp_path, monkeypatch):
-    """The banner prints before credentials resolve, so ``model`` is empty on a fresh install. On the
-    free tier the route is known locally (identity on disk + tier on): the banner shows its model.
-    When nothing resolves the red "no model configured" line stays."""
+def test_empty_model_shows_no_model_configured(tmp_path, monkeypatch):
+    """The banner prints before credentials resolve; with no model it says so rather than guessing."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     (tmp_path / ".hermes").mkdir()
-    import hermes_cli.anon_auth as anon_auth
-
-    def render(carries: bool) -> str:
-        with (
-            patch.object(model_tools, "check_tool_availability", return_value=([], [])),
-            patch.object(banner, "get_available_skills", return_value={}),
-            patch.object(banner, "get_update_result", return_value=None),
-            patch.object(tools.mcp_tool_discovery, "get_mcp_status", return_value=[]),
-            patch.object(anon_auth, "free_tier_route", return_value=carries),
-        ):
-            console = Console(record=True, force_terminal=False, color_system=None, width=160)
-            banner.build_welcome_banner(console=console, model="", cwd="/tmp/project", tools=[],
-                                        enabled_toolsets=[], provider="auto")
-        return console.export_text()
-
-    assert "welcome" in render(True) and "no model configured" not in render(True)
-    assert "no model configured" in render(False)
+    with (
+        patch.object(tool_schemas, "check_tool_availability", return_value=([], [])),
+        patch.object(banner, "get_available_skills", return_value={}),
+        patch.object(banner, "get_update_result", return_value=None),
+        patch.object(tools.mcp.discovery, "get_mcp_status", return_value=[]),
+    ):
+        console = Console(record=True, force_terminal=False, color_system=None, width=160)
+        banner.build_welcome_banner(console=console, model="", cwd="/tmp/project", tools=[],
+                                    enabled_toolsets=[], provider="auto")
+    assert "no model configured" in console.export_text()
 
 
 def test_build_welcome_banner_does_not_center_pad_hero_art():
@@ -70,11 +61,11 @@ def test_build_welcome_banner_does_not_center_pad_hero_art():
     skin = SimpleNamespace(banner_hero="[green]\u2800X[/]", banner_logo="")
     buf = io.StringIO()
     with (
-        patch.object(model_tools, "check_tool_availability", return_value=([], [])),
+        patch.object(tool_schemas, "check_tool_availability", return_value=([], [])),
         patch.object(banner, "get_available_skills", return_value={}),
         patch.object(banner, "get_update_result", return_value=None),
         patch.object(banner, "get_latest_release_tag", return_value=None),
-        patch.object(tools.mcp_tool_discovery, "get_mcp_status", return_value=[]),
+        patch.object(tools.mcp.discovery, "get_mcp_status", return_value=[]),
         patch.object(banner, "_active_skin", return_value=skin),
     ):
         console = Console(file=buf, force_terminal=False, color_system=None, width=80)

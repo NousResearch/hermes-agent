@@ -203,9 +203,10 @@ import threading
 from pathlib import Path
 
 
-from gateway.scale_to_zero import (  # noqa: E402 - grouped with their section
+from gateway.scale_to_zero import (
     FLY_APP_NAME_ENV,
     FLY_MACHINE_ID_ENV,
+    REFUSED,
     self_suspend_available,
     suspend_self,
 )
@@ -286,10 +287,10 @@ def test_suspend_self_posts_suspend_for_this_machine(short_sock_dir):
 
 
 @pytest.mark.platforms("linux")
-def test_suspend_self_non_2xx_is_false_not_raise(short_sock_dir):
+def test_suspend_self_refusal_is_refused_not_raise(short_sock_dir):
     captured: list[bytes] = []
     sock_path, t = _fake_flaps(short_sock_dir, "412 Precondition Failed", captured)
-    assert suspend_self(_FLY_ENV, socket_path=sock_path) is False
+    assert suspend_self(_FLY_ENV, socket_path=sock_path) is REFUSED
     t.join(timeout=5)
 
 
@@ -313,7 +314,7 @@ def test_self_suspend_available_needs_identity_and_socket():
 # Brokered suspend: Azure's stop verb needs a credential the sandbox lacks, so
 # NAS stamps a signed sleep URL and stops the machine on our POST.
 
-from gateway.scale_to_zero import (  # noqa: E402 - grouped with their section
+from gateway.scale_to_zero import (
     SLEEP_URL_ENV,
     brokered_sleep_url,
     request_brokered_suspend,
@@ -410,5 +411,6 @@ def test_request_brokered_suspend_fails_awake():
     def unreachable(request, timeout=None):
         raise urllib.error.URLError("connection refused")
 
-    for opener in (http_error, unreachable, lambda *a, **k: _FakeResponse(500)):
-        assert request_brokered_suspend(_SLEEP_URL, opener=opener) is False
+    answers = ((http_error, REFUSED), (unreachable, False), (lambda *a, **k: _FakeResponse(500), False))
+    for opener, answer in answers:
+        assert request_brokered_suspend(_SLEEP_URL, opener=opener) is answer

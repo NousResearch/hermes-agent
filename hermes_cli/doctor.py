@@ -21,7 +21,9 @@ load_hermes_dotenv(hermes_home=_env_path.parent, project_env=PROJECT_ROOT / ".en
 
 from hermes_cli.colors import Colors, color
 from hermes_cli.doctor_report import Finding, _section, check_bool, check_info, doctor_check, warn_on_error
-from hermes_cli.doctor_connectivity import _has_healthy_oauth_fallback_for_apikey_provider, build_probes, run_probes
+from hermes_cli.doctor_connectivity import (
+    _has_healthy_oauth_fallback_for_apikey_provider, bedrock_is_configured_provider, build_probes, run_probes,
+)
 from hermes_cli.doctor_tools import _safe_which
 
 from hermes_cli.doctor_config import (
@@ -31,6 +33,7 @@ from hermes_cli.doctor_config import (
     _check_mcp_security,
     _check_relay_plugins,
     _check_xai_retirement,
+    _check_retired_primary_model,
     _check_retired_session_reset,
 )
 from hermes_cli.doctor_platform import (
@@ -51,21 +54,16 @@ from hermes_cli.doctor_tools import (
 )
 from hermes_cli.doctor_state import (
     _check_checkpoint_store,
+    _check_cron_store,
     _check_directory_structure,
     _check_memory_provider,
+    _check_plugins_disabled_by_update,
+    _check_plugins_in_both_lists,
     _check_profiles,
     _check_skills_hub,
     _check_state_db,
 )
 
-_PROVIDER_ENV_HINTS = (
-    "DEEPINFRA_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN",
-    "OPENAI_BASE_URL", "NOUS_API_KEY", "GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY", "KIMI_API_KEY",
-    "KIMI_CN_API_KEY", "GMI_API_KEY", "FIREWORKS_API_KEY", "ACTUAL_API_KEY", "ACTUAL_BASE_URL", "MINIMAX_API_KEY",
-    "MINIMAX_CN_API_KEY", "KILOCODE_API_KEY", "DEEPSEEK_API_KEY", "DASHSCOPE_API_KEY", "HF_TOKEN",
-    "AI_GATEWAY_API_KEY", "OPENCODE_ZEN_API_KEY", "OPENCODE_GO_API_KEY", "COMMANDCODE_API_KEY", "XIAOMI_API_KEY",
-    "TOKENHUB_API_KEY", "TOKENPLAN_API_KEY",
-)
 
 @doctor_check()
 def _check_auth_providers(should_fix: bool, f: Finding) -> None:
@@ -98,7 +96,9 @@ def _check_api_connectivity(should_fix: bool, f: Finding) -> None:
     probes = build_probes()
     # Single status line so users see something happening; ``\r`` clears it once results land.
     print(f"  {color(f'Running {len(probes)} connectivity checks in parallel…', Colors.DIM)}", end="", flush=True)
-    results = run_probes(probes)
+    # IMDS stays off (a multi-second timeout off EC2) unless Bedrock is the provider or a fallback: an EC2 instance
+    # role is then the credential, and a credential from env or a profile is found before boto3 ever asks IMDS.
+    results = run_probes(probes, aws_imds=bedrock_is_configured_provider())
     print("\r" + " " * 70 + "\r", end="")
     for r in results:
         for glyph, label, detail in r.lines:
@@ -114,15 +114,19 @@ DOCTOR_CHECKS = (
     ('Required Packages', _check_required_packages), (None, _check_web_dashboard_import),
     ('Configuration Files', _check_env_file),
     (None, _check_config_file), (None, _check_config_drift),
+    ('Retired Model', _check_retired_primary_model),
     ('xAI Model Retirement (May 15, 2026)', _check_xai_retirement),
     ('Session Reset (timers removed Sep 7, 2026)', _check_retired_session_reset),
     ('Auth Providers', _check_auth_providers),
-    ('Directory Structure', _check_directory_structure), (None, _check_state_db), (None, _check_checkpoint_store),
+    ('Directory Structure', _check_directory_structure), (None, _check_state_db), (None, _check_cron_store),
+    (None, _check_checkpoint_store),
     (None, _check_gateway_supervision), (None, _check_command_installation),
     ('External Tools', _check_git_and_rg), (None, _check_terminal_backend), (None, _check_node_and_browser),
     (None, _check_npm_audit), ('API Connectivity', _check_api_connectivity),
     ('Tool Availability', _check_tool_availability), ('Skills Hub', _check_skills_hub),
-    ('Memory Provider', _check_memory_provider), ('NeMo Relay Plugins', _check_relay_plugins),
+    ('Memory Provider', _check_memory_provider), (None, _check_plugins_disabled_by_update),
+    (None, _check_plugins_in_both_lists),
+    ('NeMo Relay Plugins', _check_relay_plugins),
     (None, _check_profiles),
 )
 
@@ -159,7 +163,7 @@ def _print_summary(should_fix: bool, total: Finding) -> None:
         print(color(f"  Found {len(remaining)} issue(s) to address:", Colors.YELLOW, Colors.BOLD))
         print()
         print(numbered)
-        if not should_fix:
+        if not should_fix and total.issues:
             print(color("  Tip: run 'hermes doctor --fix' to auto-fix what's possible.", Colors.DIM))
     else:
         print(color("─" * 60, Colors.GREEN))
@@ -180,13 +184,15 @@ def run_doctor(args):
                  "└─────────────────────────────────────────────────────────┘"):
         print(color(line, Colors.CYAN))
     total = Finding()
-    for title, check in DOCTOR_CHECKS:
-        if title:
-            _section(title)
-        total.merge(check(should_fix))
-    # Opt-in live probes run AFTER all static checks (`--live`: real network calls; bounded + read-only).
-    with warn_on_error(""):
-        from hermes_cli.doctor_live import maybe_run_live_checks
-        maybe_run_live_checks(args, total.manual_issues)
+    from hermes_cli.left_core_migration import installs_held
+    with installs_held():  # a diagnostic: provider checks resolve through the runtime, which would install
+        for title, check in DOCTOR_CHECKS:
+            if title:
+                _section(title)
+            total.merge(check(should_fix))
+        # Opt-in live probes run AFTER all static checks (`--live`: real network calls; bounded + read-only).
+        with warn_on_error(""):
+            from hermes_cli.doctor_live import maybe_run_live_checks
+            maybe_run_live_checks(args, total.manual_issues)
     _print_summary(should_fix, total)
     return int(bool(total.issues or total.manual_issues))

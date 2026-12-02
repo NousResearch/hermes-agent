@@ -17,19 +17,18 @@ Stdlib + pytest + unittest.mock only. No live cua-driver, no network.
 from __future__ import annotations
 
 import json
-import os
 from typing import Any, Dict, Optional
 from unittest.mock import patch
 
 import pytest
+from tests.computer_use_fakes import NoopBackend, reset_backend
 
 
 @pytest.fixture(autouse=True)
 def _reset():
-    from tools.computer_use.tool import reset_backend_for_tests
-    reset_backend_for_tests()
+    reset_backend()
     yield
-    reset_backend_for_tests()
+    reset_backend()
 
 
 # ---------------------------------------------------------------------------
@@ -41,17 +40,17 @@ class _FakeSession:
 
     def __init__(
         self,
-        out: Dict[str, Any],
+        out: dict[str, Any],
         capabilities: Optional[set] = None,
-        input_properties: Optional[Dict[str, set]] = None,
+        input_properties: Optional[dict[str, set]] = None,
     ):
         self._out = out
         self._caps = capabilities or set()
         self._input_properties = input_properties or {}
-        self.last_args: Dict[str, Any] = {}
+        self.last_args: dict[str, Any] = {}
         self.calls = []
 
-    def call_tool(self, name: str, args: Dict[str, Any], timeout: float = 30.0):
+    def call_tool(self, name: str, args: dict[str, Any], timeout: float = 30.0):
         self.last_args = args
         self.calls.append((name, dict(args)))
         return self._out
@@ -214,8 +213,8 @@ def test_foreground_refused_on_old_driver():
 def test_dispatcher_threads_delivery_mode_to_backend(grant_computer_use_approvals):
     """End-to-end through the tool dispatcher with the noop backend."""
     from tools.computer_use import tool as cu
-    with patch.dict(os.environ, {"HERMES_COMPUTER_USE_BACKEND": "noop"}, clear=False):
-        cu.reset_backend_for_tests()
+    with patch.object(cu, "_new_backend", lambda mode: NoopBackend()):
+        reset_backend()
         be = cu._get_backend()
         cu.handle_computer_use({"action": "click", "element": 5,
                                 "delivery_mode": "foreground"})
@@ -231,9 +230,9 @@ def test_dispatcher_threads_delivery_mode_to_backend(grant_computer_use_approval
 @pytest.fixture
 def _interactive_session(monkeypatch):
     """Interactive CLI presence for the shared gate plus a fresh approval session key; grants made here are
-    wiped from ``tools.approval``'s store afterwards so nothing leaks between tests."""
-    from tools import approval
-    from tools.approval_context import reset_current_session_key, set_current_session_key
+    wiped from ``approval.gate``'s store afterwards so nothing leaks between tests."""
+    from approval import gate as approval
+    from approval.context import reset_current_session_key, set_current_session_key
 
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
     monkeypatch.setattr(approval, "save_permanent_allowlist", lambda patterns: None)
@@ -298,10 +297,10 @@ def test_approval_state_is_session_scoped(_interactive_session):
 
 
 def test_always_grant_is_per_scope_key_and_visible_to_shared_store(_interactive_session):
-    """One grant store: an "always" answered through computer_use lands in ``tools.approval`` under the same
+    """One grant store: an "always" answered through computer_use lands in ``approval.gate`` under the same
     ``cua:<action>:<mode>`` key, and — unlike the old blanket unlock — covers only that scope, so the visible
     foreground variant still prompts."""
-    from tools import approval
+    from approval import gate as approval
     from tools.computer_use import tool as cu
 
     calls = []

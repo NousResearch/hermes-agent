@@ -2,7 +2,7 @@ import re
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-import hermes_cli.memory_setup as memory_setup
+from hermes_cli import memory_setup
 from hermes_cli.memory_setup import _CANCELLED
 
 
@@ -97,7 +97,7 @@ def test_cmd_status_memory_tool_gate_disabled(capsys, monkeypatch):
     monkeypatch.setattr(
         "hermes_cli.config.load_config_readonly", lambda: _cfg, raising=False
     )
-    monkeypatch.setattr(memory_setup, "_get_available_providers", lambda: [])
+    monkeypatch.setattr(memory_setup, "_get_available_providers", list)
 
     memory_setup.cmd_status(SimpleNamespace())
 
@@ -114,7 +114,7 @@ def test_cmd_status_memory_tool_gate_enabled(capsys, monkeypatch):
     monkeypatch.setattr(
         "hermes_cli.config.load_config_readonly", lambda: _cfg, raising=False
     )
-    monkeypatch.setattr(memory_setup, "_get_available_providers", lambda: [])
+    monkeypatch.setattr(memory_setup, "_get_available_providers", list)
 
     memory_setup.cmd_status(SimpleNamespace())
 
@@ -122,3 +122,41 @@ def test_cmd_status_memory_tool_gate_enabled(capsys, monkeypatch):
     assert re.search(r"Memory tool:\s+enabled", captured)
     assert re.search(r"Memory injection:\s+enabled", captured)
     assert re.search(r"User profile:\s+disabled", captured)
+
+
+def _setup_pressing_enter(tmp_path, monkeypatch, memory_cfg: dict) -> dict:
+    """Run ``hermes memory setup`` against a real config.yaml, accepting the picker's cursor.
+
+    While the picker is open another writer saves an unrelated key; the wizard must not
+    clobber it with the snapshot it read before the picker.
+    """
+    from hermes_cli.config import load_config, save_config
+
+    def pick_while_another_writer_saves(title, items, default=0, **kw):
+        other = load_config()
+        other["display"]["skin"] = "saved-mid-pick"
+        save_config(other)
+        return default
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    cfg = load_config()
+    cfg["memory"] = memory_cfg
+    save_config(cfg)
+    providers = [("first", "local", SimpleNamespace()), ("active", "local", SimpleNamespace())]
+    monkeypatch.setattr(memory_setup, "_get_available_providers", lambda: providers)
+    monkeypatch.setattr(memory_setup, "_install_dependencies", lambda name: None)
+    monkeypatch.setattr(memory_setup, "_curses_select", pick_while_another_writer_saves)
+
+    memory_setup.cmd_setup(SimpleNamespace())
+    after = load_config()
+    assert after["display"]["skin"] == "saved-mid-pick"
+    return after["memory"]
+
+
+def test_cmd_setup_enter_keeps_the_active_provider(tmp_path, monkeypatch):
+    """#57931: the cursor started on "Built-in only", so Enter silently cleared memory.provider."""
+    assert _setup_pressing_enter(tmp_path, monkeypatch, {"provider": "active"})["provider"] == "active"
+
+
+def test_cmd_setup_enter_on_fresh_install_stays_builtin(tmp_path, monkeypatch):
+    assert _setup_pressing_enter(tmp_path, monkeypatch, {})["provider"] == ""

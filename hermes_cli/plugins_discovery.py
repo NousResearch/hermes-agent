@@ -22,19 +22,13 @@ from hermes_cli.plugins_manifest import (
     PluginManifest, _detect_kind_from_source, manifest_key, _resolve_module_source,
     parse_manifest_file, portable_plugin_manifest,
 )
+from hermes_cli.plugin_identity import BUNDLED_OWN_DISCOVERY, is_skipped_plugin_dir, manifest_identity, plugin_listed
 from hermes_cli.relay_plugin_cutover import LEGACY_RELAY_PLUGIN_KEYS, RELAY_PLUGINS_CONFIG_ENV
 
 logger = logging.getLogger("hermes_cli.plugins")
 
 ENTRY_POINTS_GROUP = "hermes_agent.plugins"
 ENTRY_POINT_CAPABILITIES_GROUP = "hermes_agent.plugin_capabilities"
-
-# Per-harness manifest directories plugin repos ship for OTHER agent harnesses (e.g. obra/superpowers keeps one
-# plugin.json per harness). Their plugin.json is not an Agent Plugins v1 manifest and can never validate, so
-# parsing it on every discovery pass only spams warnings (#101962).
-_FOREIGN_HARNESS_MANIFEST_DIRS = frozenset({
-    ".claude-plugin", ".codex-plugin", ".cursor-plugin", ".devin-plugin", ".kimi-plugin",
-})
 
 # Set while a caller reads a profile's config WITHOUT wanting that profile's plugins in this process:
 # the multiplex preflight loads a PARKED profile's gateway config for the duplicate-credential guard,
@@ -69,12 +63,12 @@ def _select_entry_point_group(entry_points: Any, group: str) -> list:
     return [ep for ep in entry_points if ep.group == group]
 
 
-def discover_entrypoint_manifests() -> List["PluginManifest"]:
+def discover_entrypoint_manifests() -> list[PluginManifest]:
     """Return metadata-only manifests for installed entry-point plugins. Kind comes from an import-free source
     scan (memory/model providers route to their own discovery). Capabilities come from the companion
     ``hermes_agent.plugin_capabilities`` group (``<plugin-id>.<capability-id>`` entries pointing at the same
     object), so consent works without importing plugin code. Failures are isolated per entry point."""
-    manifests: List[PluginManifest] = []
+    manifests: list[PluginManifest] = []
     try:
         eps = importlib.metadata.entry_points()
         group_eps = _select_entry_point_group(eps, ENTRY_POINTS_GROUP)
@@ -131,14 +125,24 @@ def _get_enabled_plugins() -> Optional[set]:
         return None
 
 
+def plugin_tree_signature() -> tuple:
+    """What decides which platform plugins the bound home loads: every user platform manifest
+    (added, removed, replaced, edited) and the ``plugins.enabled`` / ``plugins.disabled`` lists.
+    Stat-cheap, so a long-lived process compares it instead of loading its plugins again."""
+    from hermes_cli.config import platform_manifest_stamp
+    enabled = _get_enabled_plugins()
+    return (platform_manifest_stamp(), None if enabled is None else frozenset(enabled),
+            frozenset(_get_disabled_plugins()))
+
+
 def scan_directory(
-    path: Path, source: str, *, skip_names: Optional[Set[str]] = None, prefix: str = "", depth: int = 0
-) -> List[PluginManifest]:
+    path: Path, source: str, *, skip_names: Optional[set[str]] = None, prefix: str = "", depth: int = 0
+) -> list[PluginManifest]:
     """Read manifests under *path*: flat ``<root>/<name>/plugin.yaml`` (key ``name``) or category
     ``<root>/<cat>/<name>/plugin.yaml`` (key ``cat/name``; a manifest-less directory recurses one level, depth
     capped at two). *skip_names* ignores top-level names; portable ``plugin.json`` packages are accepted
     alongside YAML manifests."""
-    manifests: List[PluginManifest] = []
+    manifests: list[PluginManifest] = []
     if not path.is_dir():
         return manifests
     try:
@@ -147,14 +151,8 @@ def scan_directory(
         logger.warning("Skipping unreadable plugin directory %s: %s", path, exc)
         return manifests
     for child in children:
-        # Cache/dunder dirs (__pycache__, __MACOSX__, …) are never
-        # plugins. Walking them can raise PermissionError and take
-        # down every subsequent tool call (#86996).
-        if child.name.startswith("__") and child.name.endswith("__"):
-            logger.debug("Skipping dunder plugin path %s", child)
-            continue
-        if child.name in _FOREIGN_HARNESS_MANIFEST_DIRS:
-            logger.debug("Skipping %s (foreign-harness manifest convention)", child)
+        if is_skipped_plugin_dir(child.name):
+            logger.debug("Skipping %s (dunder or foreign-harness manifest dir)", child)
             continue
         # pathlib.Path.is_dir() swallows OSError, but injected Path-likes
         # and test doubles can still raise. Fail closed per child.
@@ -186,14 +184,14 @@ def scan_directory(
     return manifests
 
 
-def collect_directory_manifests() -> List[PluginManifest]:
+def collect_directory_manifests(user_home: Optional[Path] = None) -> list[PluginManifest]:
     """Read directory manifests in full-discovery order (bundled top-level, bundled/platforms, user, opt-in
     project) without loading or mutating anything, so startup probes share the exact precedence/containment
-    rules of the real discovery sweep."""
+    rules of the real discovery sweep. *user_home* (default: the active home) holds the user plugins."""
     from hermes_cli import plugins as _origin  # patched names resolve through the origin
-    manifests: List[PluginManifest] = []
+    manifests: list[PluginManifest] = []
 
-    def _scan(label: str, directory: Path, source: str, skip_names: Optional[Set[str]] = None) -> None:
+    def _scan(label: str, directory: Path, source: str, skip_names: Optional[set[str]] = None) -> None:
         found = scan_directory(directory, source, skip_names=skip_names)
         logger.debug("  %s: %d manifest(s)", label, len(found))
         manifests.extend(found)
@@ -204,9 +202,8 @@ def collect_directory_manifests() -> List[PluginManifest]:
     # (``photon-platform``) stays an accepted alias through ``gate_manifest``.
     repo_plugins = _origin.get_bundled_plugins_dir()
     logger.debug("Scanning bundled plugins: %s", repo_plugins)
-    _scan("bundled (top-level)", repo_plugins, "bundled",
-          {"memory", "context_engine", "model-providers", "cron_providers"})
-    user_dir = get_hermes_home() / "plugins"
+    _scan("bundled (top-level)", repo_plugins, "bundled", set(BUNDLED_OWN_DISCOVERY))
+    user_dir = (user_home or get_hermes_home()) / "plugins"
     logger.debug("Scanning user plugins: %s", user_dir)
     _scan("user", user_dir, "user")
     if _origin._env_enabled("HERMES_ENABLE_PROJECT_PLUGINS"):
@@ -218,13 +215,13 @@ def collect_directory_manifests() -> List[PluginManifest]:
     return manifests
 
 
-def resolve_manifest_winners(manifests: List[PluginManifest]) -> Dict[str, PluginManifest]:
+def resolve_manifest_winners(manifests: list[PluginManifest]) -> dict[str, PluginManifest]:
     """Later sources win on key collision (project > user > bundled): a same-named copy under
     ``~/.hermes/plugins/<name>`` is the documented way to override a bundled plugin, and is logged. A flat
     user/project manifest that claims a bundled key from a *differently named* directory is an impostor, not
     an override (``impostor_dir/plugin.yaml`` with ``name: kanban``): it is skipped with a warning so
     ``hermes plugins enable kanban`` never activates unrelated code under the bundled name."""
-    winners: Dict[str, PluginManifest] = {}
+    winners: dict[str, PluginManifest] = {}
     for manifest in manifests:
         key = manifest_key(manifest)
         shadowed = winners.get(key)
@@ -254,14 +251,26 @@ class ManifestGate:
     log: Optional[tuple] = None  # (level, message, *args)
 
 
+IN_BOTH_LISTS = "listed in both plugins.enabled and plugins.disabled — disabled wins"
+
+
+def plugins_in_both_lists() -> list[str]:
+    """Keys of the plugins the loader skips because both lists name them, by the loader's own
+    config read and name matching (path key, bare leaf, manifest name)."""
+    winners = resolve_manifest_winners(collect_directory_manifests())
+    disabled, enabled = _get_disabled_plugins(), _get_enabled_plugins()
+    return [key for key, manifest in winners.items() if gate_manifest(manifest, disabled, enabled).error == IN_BOTH_LISTS]
+
+
 def gate_manifest(
-    manifest: PluginManifest, disabled: Set[str], enabled: Optional[Set[str]]
+    manifest: PluginManifest, disabled: set[str], enabled: Optional[set[str]]
 ) -> ManifestGate:
     """Decide how one winning manifest is handled. Gate order matters: legacy relay refusal, explicit disable,
     category-owned kinds (exclusive / model-provider), bundled auto-loads (backend now, platform deferred),
     then ``plugins.enabled`` opt-in (path-derived key or legacy bare name)."""
     lookup_key = manifest_key(manifest)
-    names = {lookup_key, manifest.name}
+    # Key, manifest name and a left-core plugin's bundled keys: the one rule every list reader shares.
+    names = manifest_identity(manifest)
 
     def _placeholder(error: Optional[str], level: int, message: str, *args, enabled: bool = False) -> ManifestGate:
         return ManifestGate("placeholder", enabled=enabled, error=error, log=(level, message, lookup_key, *args))
@@ -273,7 +282,16 @@ def gate_manifest(
             f"plugins.toml, or use {RELAY_PLUGINS_CONFIG_ENV} for an explicit user-file override"
         )
         return _placeholder(error, logging.WARNING, "Refusing to load removed Hermes Relay plugin '%s'; %s", error)
-    if names & disabled:
+    if plugin_listed(names, disabled):
+        if plugin_listed(names, enabled):
+            # Contradictory config (#131980): the disable wins, but a silent DEBUG skip hides the
+            # conflict — the plugin "loads nowhere" while plugins.enabled still lists it. Fail loud.
+            return _placeholder(
+                IN_BOTH_LISTS,
+                logging.WARNING,
+                "Plugin '%s' is listed in both plugins.enabled and plugins.disabled; the disable "
+                "wins and it will not load — remove it from one of the two lists",
+            )
         return _placeholder("disabled via config", logging.DEBUG, "Skipping disabled plugin '%s'")
     # Exclusive plugins (memory providers) have their own activation path; record only.
     if manifest.kind == "exclusive":
@@ -294,7 +312,7 @@ def gate_manifest(
         # invocation. A deferred loader keeps every platform available on first use.
         if manifest.kind == "platform":
             return ManifestGate("defer")
-    if enabled is None or not names & enabled:
+    if not plugin_listed(names, enabled):
         return _placeholder(
             f"not enabled in config (run `hermes plugins enable {lookup_key}` to activate)", logging.DEBUG,
             "Skipping '%s' (not in plugins.enabled)",

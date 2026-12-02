@@ -167,11 +167,6 @@ def _hosted_ocr_config() -> tuple:
     return enabled, api_key, None
 
 
-def hosted_ocr_available() -> bool:
-    """Probe for read_file's schema line; a key failing at conversion time surfaces in NEEDS-OCR."""
-    return _hosted_ocr_config()[0]
-
-
 def _needs_ocr_warning(path: str, pages, hosted_error: str = "") -> str:
     """NeedsOcrError result when hosted OCR is off/failed; hints at CHECKING for an OCR skill
     (never names one) and never advertises the hosted_ocr knob."""
@@ -203,7 +198,7 @@ def _ocr_scanned_pdf(mod: Any, path: str, exc: BaseException) -> str:
         try:
             extra = {k: v for k, v in (("api_key", api_key), ("api_url", api_url)) if v}
             return mod.to_markdown(path, ocr="hosted", **extra).rstrip("\n") + "\n"
-        except Exception as hosted_exc:  # noqa: BLE001
+        except Exception as hosted_exc:
             hosted_error = f"{type(hosted_exc).__name__}: {hosted_exc}"
     return _needs_ocr_warning(path, pages, hosted_error)  # whole doc is scans: the warning IS it
 
@@ -256,7 +251,7 @@ def _pdf_page_texts(path: str) -> Optional[list[str]]:
         return None
     try:
         proc = subprocess.run(
-            ["pdftotext", path, "-"], capture_output=True, timeout=PDF_PAGE_SCAN_TIMEOUT)
+            ["pdftotext", path, "-"], stdin=subprocess.DEVNULL, capture_output=True, timeout=PDF_PAGE_SCAN_TIMEOUT, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     out = proc.stdout.decode("utf-8", errors="replace") if proc.returncode == 0 else ""
@@ -351,7 +346,7 @@ def _base64_bytes(payload: str) -> int:
 
 def _clean_stream_text(text: str) -> str:
     """Strip ANSI escapes; keep only the final ``\\r`` frame of each line (tqdm redraws)."""
-    from tools.ansi_strip import strip_ansi
+    from utils.text import strip_ansi
     return "\n".join(([f for f in line.split("\r") if f] or [""])[-1]
                      for line in strip_ansi(text).replace("\r\n", "\n").split("\n"))
 

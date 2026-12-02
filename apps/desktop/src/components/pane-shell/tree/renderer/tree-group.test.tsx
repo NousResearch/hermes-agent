@@ -171,6 +171,36 @@ describe('TreeGroup', () => {
       expect(container!.querySelector('[data-zone-tabstrip]')).toBeNull()
     })
 
+    // A page header (the Kanban board switcher + pinned board tabs) rides one
+    // PaneTab. A normal tab's 12rem cap would squeeze every control into it and
+    // turn the pinned tabs into a scroller on a wide window — it fills the row.
+    it('lets the page-header tab fill the row while normal tabs stay capped', () => {
+      mountCrowdedStrip(800)
+      const normal = container!.querySelector<HTMLElement>('[data-tree-tab="terminal"]')!
+      expect(normal.className.split(/\s+/)).toContain('max-w-48')
+      act(() => {
+        registry.register({
+          area: 'panes',
+          id: 'terminal',
+          title: 'Kanban',
+          data: {
+            placement: 'main',
+            headerVeto: true,
+            headerContent: () => <button type="button">Board picker</button>
+          },
+          render: () => <div>Board content</div>
+        })
+      })
+      const tab = container!.querySelector<HTMLElement>('[data-panel-page-header] [data-slot="pane-tab"]')!
+      const classes = tab.className.split(/\s+/)
+      expect(classes).not.toContain('max-w-48')
+      expect(classes).toContain('max-w-none')
+      expect(classes).toContain('flex-1')
+      // Still the active tab: same surface and theme-primary underline.
+      expect(tab.getAttribute('data-active')).toBe('true')
+      expect(tab.className).toContain('shadow-[inset_0_-2px_0_var(--pane-tab-active-accent,var(--theme-primary))]')
+    })
+
     it('keeps a fixed drag handle outside the tablist when tabs share the titlebar', () => {
       const { handles } = mountCrowdedStrip(800)
       const fixed = handles.filter(handle => !handle.closest('[role="tablist"]') && handle.style.width !== '')

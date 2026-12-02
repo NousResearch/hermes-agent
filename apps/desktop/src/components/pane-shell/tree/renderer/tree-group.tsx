@@ -740,7 +740,11 @@ export function TreeGroup({
               )}
               data-panel-page-header=""
             >
-              <PaneTab active>{pageHeader()}</PaneTab>
+              {/* One tab carries every page control (board switcher, pinned
+                  board tabs): it fills the row instead of a tab's 12rem cap. */}
+              <PaneTab active className="max-w-none flex-1">
+                {pageHeader()}
+              </PaneTab>
             </div>
           ) : headerVisible && compactTabs ? (
             <CompactZoneTabs

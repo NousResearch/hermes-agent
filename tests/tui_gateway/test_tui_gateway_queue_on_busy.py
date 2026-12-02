@@ -12,7 +12,7 @@ path retained as a compatibility fallback.
 import threading
 import types
 
-import tools.async_delegation as ad
+import agent.subagents.background as ad
 from tui_gateway import server
 
 
@@ -804,4 +804,3 @@ def test_drain_continues_with_later_queued_prompt_after_dispatch_failure(monkeyp
     assert calls == ["broken", "next"]
     assert session["queued_prompt"] is None
     assert session.get("queued_prompts") is None
-

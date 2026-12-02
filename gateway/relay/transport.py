@@ -9,19 +9,28 @@ until >=2 Class-1 platforms validate it. See website/docs/developer-guide/relay-
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Awaitable, Callable, Dict, Optional, Protocol, runtime_checkable
 
 from gateway.platforms.event import MessageEvent
 from gateway.relay.descriptor import CapabilityDescriptor
 
-# Callback the transport invokes for each inbound normalized event.
-InboundHandler = Callable[[MessageEvent], Awaitable[None]]
+# Callback the transport invokes for each inbound normalized event: a task it returns is the
+# event's admission still running off the reader, and the frame is ACKed when that task succeeds.
+InboundHandler = Callable[[MessageEvent], Awaitable[Optional["asyncio.Task[None]"]]]
 
 # Callback for each forwarded passthrough request (§5.1): ``(forward, buffer_id)``.
 # ``forward`` is a ws_transport.PassthroughForward, typed Any here because
 # ws_transport imports FROM this module; ``buffer_id`` (§5.3 buffered flip) is
 # acked by the handler after durable handoff.
 PassthroughHandler = Callable[[Any, Optional[str]], Awaitable[None]]
+
+
+class RelayCredentialsMissing(ConnectionError):
+    """The connector requires per-gateway credentials and this gateway holds none yet.
+
+    Raised by ``connect()``/``handshake()`` instead of dialing again: only provisioning
+    can change the connector's answer, and the gateway re-provisions on its own."""
 
 
 @runtime_checkable
@@ -42,7 +51,7 @@ class RelayTransport(Protocol):
     def set_inbound_handler(self, handler: InboundHandler) -> None:
         ...
 
-    def set_passthrough_handler(self, handler: "PassthroughHandler") -> None:
+    def set_passthrough_handler(self, handler: PassthroughHandler) -> None:
         """Register the callback for each forwarded passthrough request (§5.1).
 
         The connector answers the provider's edge ACK itself, then forwards the real
@@ -52,8 +61,8 @@ class RelayTransport(Protocol):
         ...
 
     async def send_outbound(
-        self, action: Dict[str, Any], *, platform: Optional[str] = None
-    ) -> Dict[str, Any]:
+        self, action: dict[str, Any], *, platform: Optional[str] = None
+    ) -> dict[str, Any]:
         """Carry an outbound action (send/edit/typing) to the connector.
 
         Returns a result dict; for ``op == "send"`` it carries ``success`` and
@@ -63,7 +72,7 @@ class RelayTransport(Protocol):
         """
         ...
 
-    async def get_chat_info(self, chat_id: str) -> Dict[str, Any]:
+    async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         """Proxy a chat-info lookup to the connector."""
         ...
 
@@ -84,8 +93,8 @@ class RelayTransport(Protocol):
         ...
 
     async def send_follow_up(
-        self, action: Dict[str, Any], *, platform: Optional[str] = None
-    ) -> Dict[str, Any]:
+        self, action: dict[str, Any], *, platform: Optional[str] = None
+    ) -> dict[str, Any]:
         """Act on a shared-identity capability bound to a session (A2 outbound).
 
         A credential acting on the SHARED bot identity (e.g. a Discord interaction

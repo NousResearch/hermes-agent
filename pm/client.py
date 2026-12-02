@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
+import contextvars
 import json
 from pathlib import Path
 import subprocess
@@ -17,11 +19,23 @@ from pm.worker_operations import OPERATIONS
 
 
 def _missing_or_refuse(name):
-    from pm.install import _refuse_lazy, is_installed, lazy_installs_allowed
-    from pm.registry import walk
+    from pm.install import _refuse_lazy, current_target, is_installed, lazy_installs_allowed
+    from pm.registry import get_package, walk
 
     missing = [package.name for package in walk([name]) if not is_installed(package.name)]
-    if missing and not lazy_installs_allowed():
+    if not missing:
+        return missing
+    target = current_target()
+    for gap in missing:
+        # A registry gap (git on POSIX: "uses system git by choice") is static: no worker can
+        # install it, so answer with the worker's own refusal here. Asking one anyway cost a PM
+        # worker round trip (about a second) on every ``selected_git_env()``, which each
+        # checkpoint git child calls, so one gateway /rollback or /diff paid it several times.
+        package = get_package(gap)
+        reason = package.missing_reason(target) or package.native_abi_reason(target)
+        if reason is not None:
+            raise InstallError(gap, f"unavailable on {target}: {reason}", "none")
+    if not lazy_installs_allowed():
         raise _refuse_lazy(name, ", ".join(missing))
     return missing
 
@@ -47,11 +61,13 @@ def _refuse_cold_runtime(cold: InstallError, arguments) -> InstallError:
     return exc
 
 
-def _worker_command(spec, arguments, worker: Path, environment: dict) -> list[str]:
-    """How to start the worker; may disable lazy installs in *environment*."""
+def _worker_command(spec, arguments, worker: Path, environment: dict, launch=None) -> list[str]:
+    """How to start the worker; may disable lazy installs in *environment*. *launch* resolves the
+    interpreter command (default :func:`pm.runtime.runtime_command`)."""
     from pm.install import lazy_installs_allowed
     from pm.registry import get_package
 
+    launch = runtime_command if launch is None else launch
     # Bootstrap precedes dispatch and must share the operation's selected cache.
     cache = Path(arguments["cache"]) if arguments.get("cache") is not None else None
     state_sync = spec.bootstrap == "policy" or (
@@ -61,14 +77,14 @@ def _worker_command(spec, arguments, worker: Path, environment: dict) -> list[st
         # A ready PM still decides no-op/refusal under its install lock. A cold
         # PM is itself a missing prerequisite, not permission to bootstrap tools.
         try:
-            command = runtime_command(worker, bootstrap=False, cache=cache)
+            command = launch(worker, bootstrap=False, cache=cache)
         except InstallError as cold:
             raise _refuse_cold_runtime(cold, arguments) from None
         environment["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
         return command
     if spec.bootstrap == "never":
-        return runtime_command(worker, bootstrap=False, cache=cache)
-    return runtime_command(worker, cache=cache)
+        return launch(worker, bootstrap=False, cache=cache)
+    return launch(worker, cache=cache)
 
 
 _WORKER_ERRORS = {"ValueError": ValueError, "TypeError": TypeError, "KeyError": KeyError,
@@ -85,7 +101,138 @@ def _raise_worker_error(error: dict):
     if error["type"] == "DownloadPaused":
         from pm.downloader import DownloadPaused
         raise DownloadPaused(error["message"])
+    if error["type"] == "SelectionChanged":
+        from pm.publication import SelectionChanged
+        raise SelectionChanged(error["message"])
     raise _WORKER_ERRORS.get(error["type"], RuntimeError)(error["message"])
+
+
+class _SharedWorker:
+    """The worker process that serves every request of a :func:`one_worker` block, one at a time."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self._commands: dict[tuple, list[str]] = {}
+        self._process: subprocess.Popen | None = None
+        self._command: list[str] | None = None
+
+    def launch(self, script: Path, *, bootstrap: bool = True, cache: Path | None = None) -> list[str]:
+        """:func:`pm.runtime.runtime_command`, resolved once per block: resolving it validates the PM
+        runtime in a child interpreter, which a pass of many requests otherwise paid per request."""
+        key = (str(script), bootstrap, None if cache is None else str(cache))
+        if key not in self._commands:
+            self._commands[key] = runtime_command(script, bootstrap=bootstrap, cache=cache)
+        return list(self._commands[key])
+
+    def process(self, command: list[str], environment: dict) -> subprocess.Popen:
+        if self._process is not None and (self._command != command or self._process.poll() is not None):
+            self.close()
+        if self._process is None:
+            self._process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                             text=True, encoding="utf-8", env=environment)
+            self._command = command
+        return self._process
+
+    def close(self, *, terminate: bool = False) -> None:
+        process, self._process = self._process, None
+        if process is None:
+            return
+        try:
+            if terminate:
+                process.terminate()
+            else:
+                process.stdin.close()  # end of requests: the worker exits on EOF
+            process.wait(timeout=5)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            process.kill()
+            process.wait()
+        finally:
+            for stream in (process.stdin, process.stdout):
+                if stream is not None and not stream.closed:
+                    stream.close()
+
+
+_worker_session: contextvars.ContextVar[_SharedWorker | None] = contextvars.ContextVar(
+    "pm_worker_session", default=None)
+
+
+@contextmanager
+def one_worker():
+    """Inside this block PM requests share one worker process instead of starting one each.
+
+    A pass that sends many requests (the default-plugins pass sends two per profile home) then pays
+    the interpreter start, the runtime check and the worker's per-process reads (the core lock
+    closure, Hermes's version, unchanged manifests) once instead of once per request. Each request
+    still runs whole and alone, under the worker's install lock, with the environment and context it
+    would have started its own worker with. A request made while another one is in flight (another
+    thread) starts its own worker, as outside the block.
+    """
+    if _worker_session.get() is not None or is_runtime():
+        yield
+        return
+    session = _SharedWorker()
+    token = _worker_session.set(session)
+    try:
+        yield
+    finally:
+        _worker_session.reset(token)
+        with session.lock:
+            session.close()
+
+
+def _exchange(process, message, *, callbacks, pause_event):
+    """Send *message* to *process* and serve its callbacks until its result: ``(response, callback error)``."""
+    request_id = message["id"]
+    assert process.stdin is not None and process.stdout is not None
+    writer = process.stdin
+    callback_error = None
+    stopped = threading.Event()
+    write_lock = threading.Lock()
+    monitor = None
+
+    def send(data):
+        with write_lock:
+            cancelled = pause_event is not None and pause_event.is_set()
+            writer.write(json.dumps({"id": request_id, "cancel": cancelled, **data}) + "\n")
+            writer.flush()
+
+    def watch_pause():
+        assert pause_event is not None
+        while not stopped.wait(0.05):
+            if pause_event.is_set():
+                try:
+                    send({"type": "cancel"})
+                except (OSError, ValueError):
+                    return  # The final response may already be on its way.
+                return
+
+    try:
+        send(message)
+        if pause_event is not None:
+            monitor = threading.Thread(target=watch_pause, daemon=True)
+            monitor.start()
+        while True:
+            line = process.stdout.readline()
+            if not line:
+                raise InstallError("pm", "worker exited without a result", "check the worker diagnostics on stderr")
+            response = json.loads(line)
+            if response["id"] != request_id:
+                raise InstallError("pm", "worker returned a different request id")
+            if response["type"] == "result":
+                return response, callback_error
+            name = response["callback"]
+            try:
+                callbacks[name](*response.get("args", []))
+                send({"type": "callback_result", "call": response["call"], "result": None})
+            except BaseException as exc:  # health: allow BLE001 -- the worker gets the error as its callback result; the caller re-raises it after the result
+                if callback_error is None:
+                    callback_error = exc
+                send({"type": "callback_result", "call": response["call"],
+                      "error": f"{type(exc).__name__}: {exc}"})
+    finally:
+        stopped.set()
+        if monitor is not None:
+            monitor.join()
 
 
 def _request(operation, arguments, *, callbacks=None, pause_event=None, project_root=None):
@@ -108,83 +255,54 @@ def _request(operation, arguments, *, callbacks=None, pause_event=None, project_
     }
     worker = Path(__file__).with_name("worker.py").resolve()
     environment = runtime_environment()
-    command = _worker_command(spec, arguments, worker, environment)
-    callback_error = None
-    stopped = threading.Event()
-    write_lock = threading.Lock()
-    monitor = None
-    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          text=True, encoding="utf-8", env=environment) as process:
-        assert process.stdin is not None and process.stdout is not None
-        writer = process.stdin
-
-        def send(data):
-            with write_lock:
-                cancelled = pause_event is not None and pause_event.is_set()
-                writer.write(json.dumps({"id": request_id, "cancel": cancelled, **data}) + "\n")
-                writer.flush()
-
-        def watch_pause():
-            assert pause_event is not None
-            while not stopped.wait(0.05):
-                if pause_event.is_set():
-                    try:
-                        send({"type": "cancel"})
-                    except (OSError, ValueError):
-                        return  # The final response may already be on its way.
-                    return
-
-        try:
-            send(message)
-            if pause_event is not None:
-                monitor = threading.Thread(target=watch_pause, daemon=True)
-                monitor.start()
-            while True:
-                line = process.stdout.readline()
-                if not line:
-                    raise InstallError("pm", "worker exited without a result", "check the worker diagnostics on stderr")
-                response = json.loads(line)
-                if response["id"] != request_id:
-                    raise InstallError("pm", "worker returned a different request id")
-                if response["type"] == "result":
-                    break
-                name = response["callback"]
+    session = _worker_session.get()
+    if session is not None and not session.lock.acquire(blocking=False):
+        session = None  # another request holds the shared worker: this one gets its own
+    try:
+        command = _worker_command(spec, arguments, worker, environment,
+                                  launch=session.launch if session is not None else None)
+        if session is not None:
+            # The shared worker was started with an earlier request's environment (another profile's
+            # HERMES_HOME): this request's own travels with it and replaces it for the request.
+            message["environment"] = environment
+            process = session.process(command, environment)
+            try:
+                response, callback_error = _exchange(process, message, callbacks=callbacks, pause_event=pause_event)
+            except BaseException:
+                session.close(terminate=True)  # mid-request: its protocol state is unknown
+                raise
+        else:
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  text=True, encoding="utf-8", env=environment) as process:
                 try:
-                    callbacks[name](*response.get("args", []))
-                    send({"type": "callback_result", "call": response["call"], "result": None})
-                except BaseException as exc:
-                    if callback_error is None:
-                        callback_error = exc
-                    send({"type": "callback_result", "call": response["call"],
-                          "error": f"{type(exc).__name__}: {exc}"})
-            stopped.set()
-            if monitor is not None:
-                monitor.join()
-            writer.close()
-            if process.wait(timeout=5):
-                raise InstallError("pm", "worker exited unsuccessfully")
-            receipt.accept_worker_receipt(response.get("receipt"), update_id)
-            if callback_error is not None:
-                raise callback_error
-            if "error" in response:
-                _raise_worker_error(response["error"])
-            return response["result"]
-        finally:
-            stopped.set()
-            if monitor is not None:
-                monitor.join()
-            if process.poll() is None:
-                process.terminate()
-                process.wait(timeout=5)
+                    response, callback_error = _exchange(process, message, callbacks=callbacks,
+                                                         pause_event=pause_event)
+                    process.stdin.close()
+                    if process.wait(timeout=5):
+                        raise InstallError("pm", "worker exited unsuccessfully")
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
+                        process.wait(timeout=5)
+    finally:
+        if session is not None:
+            session.lock.release()
+    receipt.accept_worker_receipt(response.get("receipt"), update_id)
+    if callback_error is not None:
+        raise callback_error
+    if "error" in response:
+        _raise_worker_error(response["error"])
+    return response["result"]
 
 
-def ensure(name, *, base_env=None, explicit=False, progress=None, pause_event=None, download_progress=None) -> Runner:
+def ensure(name, *, base_env=None, explicit=False, verify=True, progress=None, pause_event=None,
+           download_progress=None) -> Runner:
     from pm.install import env_for
     from pm.registry import get_package
 
     if is_runtime():
         from pm.install import ensure as direct
-        return direct(name, base_env=base_env, explicit=explicit, progress=progress,
+        return direct(name, base_env=base_env, explicit=explicit, verify=verify, progress=progress,
                       pause_event=pause_event, download_progress=download_progress)
     if not explicit and not isinstance(get_package(name), StatePackage):
         if not _missing_or_refuse(name):
@@ -198,14 +316,18 @@ def ensure(name, *, base_env=None, explicit=False, progress=None, pause_event=No
     if download_progress is not None:
         callbacks["download_progress"] = lambda done, total, ranges: download_progress(
             done, total, {key: [tuple(row) for row in rows] for key, rows in ranges.items()})
-    _request("ensure", {"name": name, "explicit": explicit}, callbacks=callbacks, pause_event=pause_event)
+    # The worker's default is verify=True: only a lowered check travels in the request.
+    _request("ensure", {"name": name, "explicit": explicit, **({} if verify else {"verify": False})},
+             callbacks=callbacks, pause_event=pause_event)
     return Runner(name, env_for(name, base_env=base_env))
 
 
 def sync_venv(extras=None, *, explicit=False, plugins: PluginInput | None = None, repair=False,
-              project_root: Path | None = None, evict_incompatible_plugins: bool = False) -> None:
-    from pm.environments import running_from_selected_environment
+              project_root: Path | None = None, evict_incompatible_plugins: bool = False,
+              automatic: list[str] | None = None, carried: list[str] | None = None) -> None:
+    from pm.environments import refuse_dependency_change, running_from_selected_environment
 
+    refuse_dependency_change()
     if extras and not explicit and not repair and not running_from_selected_environment(
             paths.repo_root() if project_root is None else Path(project_root)):
         # A lazy extra may only extend the environment this process runs from. From any other
@@ -221,15 +343,17 @@ def sync_venv(extras=None, *, explicit=False, plugins: PluginInput | None = None
     if isinstance(plugins, Selection) and "expected_config" not in plugins.data:
         from pm.filesystem import file_digest
         plugins = Selection({**plugins.data,
-                             "expected_config": file_digest(Path(plugins.data["home"]) / "config.yaml") or "missing"})
+                             "expected_config": file_digest(Path(plugins.data["home"]) / "config.yaml") or "missing"})  # config-reader: ok — pm publication: byte-level compare-and-swap rewrite of the local file
     foreign = project_root is not None and Path(project_root).resolve() != paths.repo_root().resolve()
     if is_runtime() and not foreign:
         from pm.install import sync_venv as direct
         return direct(extras, explicit=explicit, plugins=plugins, repair=repair,
-                      evict_incompatible_plugins=evict_incompatible_plugins)
+                      evict_incompatible_plugins=evict_incompatible_plugins, automatic=automatic, carried=carried)
     _request("sync_venv", {"extras": extras, "explicit": explicit, "repair": repair,
                           "plugins": plugin_inputs.encode(plugins),
-                          "evict_incompatible_plugins": evict_incompatible_plugins}, project_root=project_root)
+                          "evict_incompatible_plugins": evict_incompatible_plugins, "automatic": automatic,
+                          "carried": carried},
+             project_root=project_root)
 
 
 def ensure_tools_for_sync() -> None:
@@ -244,9 +368,11 @@ def ensure_tools_for_sync() -> None:
     gate it; a failed download fails the update.
     """
     from pm.install import activate
+    from pm.libatomic import install_before_lock
     from pm.lock import Lockfile
     from pm.registry import tool_roots
 
+    install_before_lock()
     for name in tool_roots(Lockfile(paths.lockfile_path()).names()):
         ensure(name, explicit=True)
     problems = activate(allow_incomplete=True)
@@ -388,13 +514,13 @@ def build_requirements_environment(requirements: Sequence[str], *, out: Path,
                                    python: Path | None = None, cache: Path | None = None,
                                    env: Mapping[str, str] | None = None, wheelhouse: Path | None = None,
                                    offline: bool = False, sealed: bool = False,
-                                   explicit: bool = False) -> Path:
+                                   explicit: bool = False, lock: Path | None = None) -> Path:
     if isinstance(requirements, str):
         raise TypeError("requirements must be a sequence, not a string")
     return Path(_python_operation("build_requirements_environment", {
         "requirements": list(requirements), "out": Path(out), "python": python, "cache": cache,
         "env": dict(env) if env is not None else None, "wheelhouse": wheelhouse,
-        "offline": offline, "sealed": sealed, "explicit": explicit,
+        "offline": offline, "sealed": sealed, "explicit": explicit, "lock": lock,
     }))
 
 

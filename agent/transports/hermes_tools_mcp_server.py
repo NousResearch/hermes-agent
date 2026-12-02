@@ -12,7 +12,7 @@ from __future__ import annotations
 # bootstrap's scratch/TMPDIR exports must not fire in those library importers.
 if __name__ == "__main__":
     try:
-        import hermes_bootstrap  # noqa: F401
+        import hermes_bootstrap
     except ModuleNotFoundError:
         pass  # a partial ``hermes update`` can leave the bootstrap unregistered
 
@@ -21,7 +21,7 @@ import json
 import logging
 import os
 import sys
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +37,9 @@ _JSON_TO_PY = {"string": str, "integer": int, "number": float, "boolean": bool, 
 
 def _signature_from_schema(schema: dict | None) -> tuple[inspect.Signature, dict[str, type]]:
     """KEYWORD_ONLY signature + annotations from a JSON schema (optional params default to None)."""
+    # Here, not at module top: the CLI imports this module for a constant and must not load pydantic.
+    from pydantic import Field
+
     props = (schema or {}).get("properties") or {}
     required = set((schema or {}).get("required") or [])
     params, annots = [], {}
@@ -45,22 +48,27 @@ def _signature_from_schema(schema: dict | None) -> tuple[inspect.Signature, dict
             continue
         py = _JSON_TO_PY.get((pspec or {}).get("type"), Any)
         ann, default = (py, inspect.Parameter.empty) if pname in required else (Optional[py], None)
+        # The SDK lists only what the annotation carries. Description, default, enum, limits and
+        # item shape ride as schema text, never as a check: the Hermes handler applies its limits.
+        advertised = {key: value for key, value in (pspec or {}).items() if key != "type"}
+        if advertised:
+            ann = Annotated[ann, Field(json_schema_extra=advertised)]
         annots[pname] = ann
         params.append(inspect.Parameter(pname, inspect.Parameter.KEYWORD_ONLY, annotation=ann, default=default))
     return inspect.Signature(params, return_annotation=str), annots
 
 
-# Each name MUST match a registered Hermes tool ``model_tools.handle_function_call()`` can dispatch.
+# Each name MUST match a registered Hermes tool ``tools.calls.handle_function_call()`` can dispatch.
 # NOT exposed: terminal/file/search/process/clarify (codex built-ins + its own approval UI);
-# delegate_task/memory/session_search/todo (need the running AIAgent context).
+# delegate_task/memory/session_search/todo (need the running AIAgent context); browser_exec (runs
+# model-written Python on the Hermes host, outside codex's sandbox and approval UI).
 EXPOSED_TOOLS: tuple[str, ...] = (
     "web_search", "web_extract",
-    "browser_navigate", "browser_click", "browser_type", "browser_press", "browser_snapshot", "browser_scroll",
-    "browser_back", "browser_get_images", "browser_console", "browser_vision",
     "vision_analyze", "image_generate", "skill_view", "skills_list", "text_to_speech",
     # Kanban handoff tools: stateless (read HERMES_KANBAN_TASK, write kanban.db).
     # Without them a codex-runtime worker can't report completion and hangs.
-    "kanban_complete", "kanban_block", "kanban_request_review", "kanban_request_changes", "kanban_comment",
+    "kanban_complete", "kanban_block", "kanban_schedule", "kanban_request_review",
+    "kanban_request_changes", "kanban_comment",
     "kanban_heartbeat", "kanban_show", "kanban_list",
     # Orchestrator-only (the kanban tool gates them on HERMES_KANBAN_TASK unset).
     "kanban_create", "kanban_unblock", "kanban_link",
@@ -75,14 +83,15 @@ def _build_server() -> Any:
     except ImportError as exc:  # pragma: no cover - install hint
         raise ImportError(f"hermes-tools MCP server requires the 'mcp' package: {exc}") from exc
 
-    from model_tools import get_tool_definitions, handle_function_call
+    from tools.schemas import get_tool_definitions
+    from tools.calls import handle_function_call
 
     mcp = MCPServer(
         HERMES_TOOLS_MCP_SERVER_NAME,
         instructions=(
             "Hermes Agent's tool surface, exposed for use inside a Codex "
             "session. Use these for capabilities Codex's built-in toolset "
-            "doesn't cover: web search/extract, browser automation, "
+            "doesn't cover: web search/extract, "
             "subagent delegation, vision, image generation, persistent "
             "memory, skills, and cross-session search."
         ),
@@ -136,11 +145,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     """Entry point for `python -m agent.transports.hermes_tools_mcp_server`."""
     argv = argv or sys.argv[1:]
     verbose = "--verbose" in argv or "-v" in argv
-    logging.basicConfig(
-        level=logging.INFO if verbose else logging.WARNING,
-        stream=sys.stderr,  # MCP uses stdio for protocol — logs MUST go to stderr
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    )
+    from hermes_logging import DisplayNameFormatter
+    stderr_handler = logging.StreamHandler(sys.stderr)  # MCP uses stdio for protocol — logs MUST go to stderr
+    stderr_handler.setFormatter(DisplayNameFormatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+    logging.basicConfig(level=logging.INFO if verbose else logging.WARNING, handlers=[stderr_handler])
     # Keep Hermes' own banners off stdout (the MCP wire).
     os.environ.setdefault("HERMES_QUIET", "1")
     os.environ.setdefault("HERMES_REDACT_SECRETS", "true")

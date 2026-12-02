@@ -192,6 +192,34 @@ class TestFirecrawlClientConfig:
         assert captured["headers"] == {"Content-Type": "application/json"}
         assert "Authorization" not in captured["headers"]
 
+    def test_extract_through_keyless_client_forwards_server_timeout(self, monkeypatch, public_dns):
+        """_scrape_one passes the SDK's ``timeout`` kwarg; the keyless client must accept and forward it."""
+        import asyncio
+
+        from plugins.web.firecrawl import provider as firecrawl_provider
+
+        captured = {}
+
+        class _Response:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {"success": True, "data": {"markdown": "# ok", "metadata": {"sourceURL": "https://example.com"}}}
+
+        def _fake_post(url, *, json, headers, timeout):
+            captured["json"] = json
+            return _Response()
+
+        monkeypatch.setattr(firecrawl_provider.httpx, "post", _fake_post)
+        monkeypatch.setattr(firecrawl_provider, "_get_firecrawl_client", firecrawl_provider._KeylessFirecrawlClient)
+        monkeypatch.setattr(firecrawl_provider, "check_website_access", lambda url: None)
+
+        entry = asyncio.run(firecrawl_provider._scrape_one("https://example.com", ["markdown"], None))
+
+        assert "error" not in entry or not entry["error"], entry
+        assert captured["json"]["timeout"] == 60_000
+
 
 class TestBackendSelection:
     """Test suite for _get_backend() backend selection logic.
@@ -550,7 +578,7 @@ class TestWebSearchSchema:
 
         with patch("tools.web_tools._get_search_backend", return_value="parallel"), \
              patch("agent.web_search_registry.get_provider", return_value=fake_provider), \
-             patch("tools.interrupt.is_interrupted", return_value=False), \
+             patch("tools.context.is_interrupted", return_value=False), \
              patch.object(tools.web_tools._debug, "log_call"), \
              patch.object(tools.web_tools._debug, "save"):
             result = json.loads(tools.web_tools.web_search_tool("docs", limit=500))
@@ -578,7 +606,7 @@ class TestWebSearchErrorHandling:
 
         with patch("tools.web_tools._get_search_backend", return_value="firecrawl"), \
              patch("agent.web_search_registry.get_provider", return_value=fake_provider), \
-             patch("tools.interrupt.is_interrupted", return_value=False), \
+             patch("tools.context.is_interrupted", return_value=False), \
              patch.object(tools.web_tools._debug, "log_call") as mock_log_call, \
              patch.object(tools.web_tools._debug, "save"):
             result = json.loads(tools.web_tools.web_search_tool("test query", limit=3))
@@ -657,7 +685,7 @@ class TestCheckWebApiKey:
         gate: the bundled web-xai plugin's provider can serve it when loaded,
         and a stored selection is returned as-is by _get_backend either way."""
         with patch("tools.web_tools._load_web_config", return_value={"backend": "xai"}), \
-             patch("tools.xai_http.has_xai_credentials", return_value=True):
+             patch("hermes_cli.auth_xai.has_xai_credentials", return_value=True):
             from tools.web_tools import check_web_api_key
             assert check_web_api_key() is True
 
@@ -671,18 +699,18 @@ class TestCheckWebApiKey:
         for k in ("PERPLEXITY_API_KEY", "SEARXNG_URL", "BRAVE_SEARCH_API_KEY"):
             monkeypatch.delenv(k, raising=False)
         from tools.registry import invalidate_check_fn_cache
-        import model_tools
+        from tools import schemas as tool_schemas
 
         with patch("tools.web_tools._load_web_config", return_value={}):
             invalidate_check_fn_cache()
             names = {d["function"]["name"]
-                     for d in model_tools.get_tool_definitions(enabled_toolsets=["web"])}
+                     for d in tool_schemas.get_tool_definitions(enabled_toolsets=["web"])}
             assert names == set()
 
             monkeypatch.setenv("TAVILY_API_KEY", "tavily-test-key")
             invalidate_check_fn_cache()
             names = {d["function"]["name"]
-                     for d in model_tools.get_tool_definitions(enabled_toolsets=["web"])}
+                     for d in tool_schemas.get_tool_definitions(enabled_toolsets=["web"])}
             assert names == {"web_search", "web_extract"}
 
 

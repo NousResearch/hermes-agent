@@ -13,19 +13,17 @@ from types import SimpleNamespace
 
 import pytest
 
-import hermes_cli.doctor as doctor
+from hermes_cli import doctor
 import hermes_constants
 from hermes_cli import config as config_mod
 import hermes_cli.gateway as gateway_cli
 from hermes_cli import doctor as doctor_mod
-from hermes_cli.doctor_config import _has_provider_env_config
 from hermes_cli.doctor_report import Finding
 import shutil
 from hermes_cli import doctor_tools
 from hermes_cli import doctor_state
 from hermes_cli import doctor_platform
 from hermes_cli import doctor_config
-from tools import browser_tool_install as bt_install
 
 
 @pytest.fixture(autouse=True)
@@ -114,17 +112,6 @@ class TestDoctorPlatformHints:
         assert "hermes update" not in hint
 
 
-class TestProviderEnvDetection:
-    def test_detects_openai_api_key(self):
-        content = "OPENAI_BASE_URL=http://localhost:1234/v1\nOPENAI_API_KEY=***"
-        assert _has_provider_env_config(content)
-
-
-    def test_returns_false_when_no_provider_settings(self):
-        content = "TERMINAL_ENV=local\n"
-        assert not _has_provider_env_config(content)
-
-
 class TestDoctorToolAvailabilitySummary:
     def test_missing_api_key_summary_ignores_disabled_toolsets(self, monkeypatch):
         unavailable = [
@@ -145,12 +132,11 @@ class TestDoctorToolAvailabilitySummary:
                        {"name": "homeassistant", "env_vars": [], "tools": []}]
         monkeypatch.setattr(doctor_tools, "_enabled_cli_toolsets_for_doctor", lambda: {"image_gen"})
         monkeypatch.setattr(doctor_tools, "_apply_doctor_tool_availability_overrides", lambda a, u: (a, u))
-        monkeypatch.setattr(doctor_tools, "_doctor_web_capability_rows", lambda: [])
+        monkeypatch.setattr(doctor_tools, "_doctor_web_capability_rows", list)
         fake_model_tools = types.SimpleNamespace(
             check_tool_availability=lambda: ([], unavailable),
-            TOOLSET_REQUIREMENTS={"image_gen": {"name": "image_gen"}, "homeassistant": {"name": "homeassistant"}},
         )
-        monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+        monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -248,9 +234,8 @@ class TestDoctorEnvFileEncoding:
         # need doctor to reach the .env read without crashing.
         fake_model_tools = types.SimpleNamespace(
             check_tool_availability=lambda *a, **kw: (_ for _ in ()).throw(SystemExit(0)),
-            TOOLSET_REQUIREMENTS={},
         )
-        monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+        monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
         # Run doctor. If the .env read still uses locale encoding, this
         # raises UnicodeDecodeError and the test fails.
@@ -273,9 +258,8 @@ class TestDoctorEnvFileEncoding:
 
         fake_model_tools = types.SimpleNamespace(
             check_tool_availability=lambda *a, **kw: (_ for _ in ()).throw(SystemExit(0)),
-            TOOLSET_REQUIREMENTS={},
         )
-        monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+        monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
         with pytest.raises(SystemExit):
             doctor_mod.run_doctor(Namespace(fix=False))
@@ -285,7 +269,6 @@ class TestDoctorToolAvailabilityOverrides:
 
 
     def test_marks_kanban_available_only_when_missing_worker_env_gate(self, monkeypatch):
-        monkeypatch.setattr(doctor_state, "_honcho_is_configured_for_doctor", lambda: False)
         monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
 
         available, unavailable = doctor_tools._apply_doctor_tool_availability_overrides(
@@ -322,9 +305,8 @@ def test_doctor_reports_vercel_backend_diagnostics(monkeypatch, tmp_path):
 
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
-        TOOLSET_REQUIREMENTS={},
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
@@ -377,16 +359,15 @@ class TestDoctorMemoryProviderSection:
         # Stub tool availability (returns empty) so doctor runs past it
         fake_model_tools = types.SimpleNamespace(
             check_tool_availability=lambda *a, **kw: ([], []),
-            TOOLSET_REQUIREMENTS={},
         )
-        monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+        monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
         # Stub auth checks to avoid real API calls
         try:
             from hermes_cli import auth as _auth_mod
-            monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", lambda: {})
-            monkeypatch.setattr(_auth_mod, "get_codex_auth_status", lambda: {})
-            monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", lambda: {})
+            monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
+            monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
+            monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
         except Exception:
             pass
 
@@ -419,12 +400,12 @@ class TestDoctorMemoryProviderSection:
         assert "Mem0" not in out
 
 
-    def test_mem0_provider_not_installed_shows_fail(self, monkeypatch, tmp_path):
-        # Make mem0 import fail
-        monkeypatch.setitem(sys.modules, "plugins.memory.mem0", None)
+    def test_catalog_provider_not_installed_names_install_command(self, monkeypatch, tmp_path):
+        # mem0 left core for the plugin catalog: a home still configured for it gets the exact command.
         out = self._run_doctor_and_capture(monkeypatch, tmp_path, provider="mem0")
-        assert "Memory Provider" in out
+        section = out.split("Memory Provider", 1)[1][:600]
         assert "Built-in memory active" not in out
+        assert "mem0 plugin not found" in section and "plugins install mem0" in section
 
     @pytest.mark.parametrize("memory_enabled", [False, True])
     def test_stale_builtin_files_reported_only_when_store_enabled(
@@ -481,15 +462,14 @@ def test_run_doctor_accepts_named_provider_from_providers_section(monkeypatch, t
 
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
-        TOOLSET_REQUIREMENTS={},
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     try:
         from hermes_cli import auth as _auth_mod
-        monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", lambda: {})
-        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", lambda: {})
-        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", lambda: {})
+        monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
+        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
     except Exception:
         pass
 
@@ -525,15 +505,14 @@ def test_run_doctor_accepts_stable_key_when_provider_name_differs(
 
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
-        TOOLSET_REQUIREMENTS={},
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     try:
         from hermes_cli import auth as _auth_mod
-        monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", lambda: {})
-        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", lambda: {})
-        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", lambda: {})
+        monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
+        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
     except Exception:
         pass
 
@@ -567,15 +546,14 @@ def test_run_doctor_accepts_bare_custom_provider(monkeypatch, tmp_path):
 
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
-        TOOLSET_REQUIREMENTS={},
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     try:
         from hermes_cli import auth as _auth_mod
-        monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", lambda: {})
-        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", lambda: {})
-        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", lambda: {})
+        monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
+        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
     except Exception:
         pass
 
@@ -604,19 +582,18 @@ def test_run_doctor_flags_missing_credentials_for_active_openrouter_provider(mon
 
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
-        TOOLSET_REQUIREMENTS={},
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
     try:
         from hermes_cli import auth as _auth_mod
 
-        monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", lambda: {})
-        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", lambda: {})
-        monkeypatch.setattr(_auth_mod, "get_minimax_oauth_auth_status", lambda: {})
-        monkeypatch.setattr(_auth_mod, "get_gemini_oauth_auth_status", lambda: {})
+        monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
+        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_minimax_oauth_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_gemini_oauth_auth_status", dict)
     except Exception:
         pass
 
@@ -658,15 +635,14 @@ def test_run_doctor_accepts_hermes_provider_ids_that_catalog_aliases(
 
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
-        TOOLSET_REQUIREMENTS={},
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     try:
         from hermes_cli import auth as _auth_mod
-        monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", lambda: {})
-        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", lambda: {})
-        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", lambda: {})
+        monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
+        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
     except Exception:
         pass
 
@@ -705,15 +681,14 @@ def test_run_doctor_accepts_vendor_slugs_for_named_custom_provider(monkeypatch, 
 
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
-        TOOLSET_REQUIREMENTS={},
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     try:
         from hermes_cli import auth as _auth_mod
-        monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", lambda: {})
-        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", lambda: {})
-        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", lambda: {})
+        monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
+        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
     except Exception:
         pass
 
@@ -761,15 +736,14 @@ def test_run_doctor_vendor_slug_policy_for_openai_api_endpoint(
 
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
-        TOOLSET_REQUIREMENTS={},
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     try:
         from hermes_cli import auth as _auth_mod
-        monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", lambda: {})
-        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", lambda: {})
-        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", lambda: {})
+        monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
+        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
     except Exception:
         pass
 
@@ -804,16 +778,15 @@ def test_run_doctor_accepts_kimi_coding_cn_provider(monkeypatch, tmp_path):
 
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
-        TOOLSET_REQUIREMENTS={},
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     try:
         from hermes_cli import auth as _auth_mod
-        monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", lambda: {})
-        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", lambda: {})
+        monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
+        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
         monkeypatch.setattr(_auth_mod, "get_auth_status", lambda provider: {"logged_in": True})
-        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", lambda: {})
+        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
     except Exception:
         pass
 
@@ -825,9 +798,8 @@ def test_run_doctor_accepts_kimi_coding_cn_provider(monkeypatch, tmp_path):
     assert "model.provider 'kimi-coding-cn' is not a recognised provider" not in out
 
 
-def _doctor_env_for_agent_browser(monkeypatch, tmp_path):
-    """Shared fixture setup for the agent-browser npx-resolution
-    branch in run_doctor (hermes_cli/doctor.py ~1557-1605)."""
+def _doctor_env_for_browser(monkeypatch, tmp_path):
+    """Shared fixture setup for the Node + Chromium rows of run_doctor."""
     home = tmp_path / ".hermes"
     home.mkdir(parents=True, exist_ok=True)
     (home / "config.yaml").write_text("memory: {}\n", encoding="utf-8")
@@ -846,74 +818,92 @@ def _doctor_env_for_agent_browser(monkeypatch, tmp_path):
 
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
-        TOOLSET_REQUIREMENTS={},
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     try:
         from hermes_cli import auth as _auth_mod
-        monkeypatch.setattr(_auth_mod, "get_nous_auth_status", lambda: {})
-        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", lambda: {})
-        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", lambda: {})
+        monkeypatch.setattr(_auth_mod, "get_nous_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
     except Exception:
         pass
 
 
-def test_run_doctor_reports_installed_agent_browser(monkeypatch, tmp_path):
-    _doctor_env_for_agent_browser(monkeypatch, tmp_path)
+def test_run_doctor_reports_installed_chromium(monkeypatch, tmp_path):
+    _doctor_env_for_browser(monkeypatch, tmp_path)
 
-    monkeypatch.setattr(bt_install, "_find_agent_browser", lambda **_kw: "/pm/agent-browser")
+    monkeypatch.setattr("hermes_cli.browser_runtime.chromium_executable", lambda **_kw: "/pm/chromium/chrome")
 
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         doctor_mod.run_doctor(Namespace(fix=False))
     out = buf.getvalue()
 
-    assert "agent-browser" in out
-    assert "/pm/agent-browser" in out
-    assert "agent-browser not installed" not in out
+    assert "Chromium" in out
+    assert "/pm/chromium/chrome" in out
+    assert "Chromium not installed" not in out
 
 
 def test_doctor_fix_does_not_claim_success_without_published_binary(monkeypatch, tmp_path):
     from hermes_cli import doctor_tools
-    _doctor_env_for_agent_browser(monkeypatch, tmp_path)
+    _doctor_env_for_browser(monkeypatch, tmp_path)
 
-    def missing(**kwargs):
-        raise FileNotFoundError("no published browser")
-
-    monkeypatch.setattr(bt_install, "_find_agent_browser", missing)
+    monkeypatch.setattr("hermes_cli.browser_runtime.chromium_executable", lambda **_kw: None)
+    monkeypatch.setattr("hermes_cli.doctor_tools._is_termux", lambda: False)
     monkeypatch.setattr("pm.ensure", lambda *a, **kw: None)
 
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        assert doctor_tools._check_agent_browser(True) is False
+        doctor_tools._check_chromium(True)
     out = buf.getvalue()
 
-    assert "agent-browser install failed" in out
-    assert "no published browser" in out
+    assert "Chromium not installed" in out
+    assert "hermes pm install chromium" in out
 
 
 def test_doctor_fix_reports_pm_install_failure(monkeypatch, tmp_path):
     from hermes_cli import doctor_tools
     import pm
-    _doctor_env_for_agent_browser(monkeypatch, tmp_path)
-
-    def missing(**kwargs):
-        raise FileNotFoundError("no published browser")
+    _doctor_env_for_browser(monkeypatch, tmp_path)
 
     def refuse(*args, **kwargs):
-        raise pm.InstallError("agent-browser", "offline")
+        raise pm.InstallError("chromium", "offline")
 
-    monkeypatch.setattr(bt_install, "_find_agent_browser", missing)
+    monkeypatch.setattr("hermes_cli.browser_runtime.chromium_executable", lambda **_kw: None)
+    monkeypatch.setattr("hermes_cli.doctor_tools._is_termux", lambda: False)
     monkeypatch.setattr(pm, "ensure", refuse)
 
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        assert doctor_tools._check_agent_browser(True) is False
+        doctor_tools._check_chromium(True)
     out = buf.getvalue()
 
-    assert "agent-browser install failed" in out
+    assert "Chromium install failed" in out
     assert "offline" in out
+
+
+@pytest.mark.parametrize("browser_yaml,reason", [
+    ("browser:\n  cdp_url: http://127.0.0.1:9222\n", "CDP override"),
+    ("browser:\n  engine: lightpanda\n", "lightpanda"),
+    ("browser:\n  cloud_provider: browserbase\n", "browserbase"),
+])
+def test_missing_chromium_is_info_when_config_needs_none(monkeypatch, tmp_path, browser_yaml, reason):
+    """A CDP override, Lightpanda or a cloud provider runs no local Chromium: no warning row."""
+    from hermes_cli import doctor_tools
+    from hermes_constants import get_hermes_home
+
+    (get_hermes_home() / "config.yaml").write_text(browser_yaml, encoding="utf-8")
+    monkeypatch.delenv("BROWSER_CDP_URL", raising=False)
+    monkeypatch.setattr("hermes_cli.browser_runtime.chromium_executable", lambda **_kw: None)
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        doctor_tools._check_chromium(False)
+    out = buf.getvalue()
+
+    assert "not needed" in out and reason in out
+    assert "hermes pm install chromium" not in out
 
 
 def test_run_doctor_kimi_cn_env_is_detected_and_probe_is_null_safe(monkeypatch, tmp_path):
@@ -931,15 +921,14 @@ def test_run_doctor_kimi_cn_env_is_detected_and_probe_is_null_safe(monkeypatch, 
 
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
-        TOOLSET_REQUIREMENTS={},
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     try:
         from hermes_cli import auth as _auth_mod
-        monkeypatch.setattr(_auth_mod, "get_nous_auth_status", lambda: {})
-        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", lambda: {})
-        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", lambda: {})
+        monkeypatch.setattr(_auth_mod, "get_nous_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
     except Exception:
         pass
 
@@ -980,15 +969,14 @@ def test_run_doctor_dashscope_retries_china_endpoint_after_intl_unauthorized(mon
 
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
-        TOOLSET_REQUIREMENTS={},
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     try:
         from hermes_cli import auth as _auth_mod
-        monkeypatch.setattr(_auth_mod, "get_nous_auth_status", lambda: {})
-        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", lambda: {})
-        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", lambda: {})
+        monkeypatch.setattr(_auth_mod, "get_nous_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
     except ImportError:
         pass
 
@@ -1039,15 +1027,14 @@ def test_run_doctor_opencode_go_skips_invalid_models_probe(monkeypatch, tmp_path
 
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
-        TOOLSET_REQUIREMENTS={},
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     try:
         from hermes_cli import auth as _auth_mod
-        monkeypatch.setattr(_auth_mod, "get_nous_auth_status", lambda: {})
-        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", lambda: {})
-        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", lambda: {})
+        monkeypatch.setattr(_auth_mod, "get_nous_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
     except ImportError:
         pass
 
@@ -1133,14 +1120,13 @@ def _run_doctor_with_healthy_oauth_fallback(
 
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
-        TOOLSET_REQUIREMENTS={},
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     from hermes_cli import auth as _auth_mod
 
     monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", lambda: {"logged_in": True})
-    monkeypatch.setattr(_auth_mod, "get_codex_auth_status", lambda: {})
+    monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
     monkeypatch.setattr(_auth_mod, "get_minimax_oauth_auth_status", lambda: minimax_oauth_status)
     _xai_status = xai_oauth_status if xai_oauth_status is not None else {}
     monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", lambda: _xai_status)
@@ -1235,9 +1221,8 @@ class TestDoctorXaiOAuthStatus:
 
         fake_model_tools = types.SimpleNamespace(
             check_tool_availability=lambda *a, **kw: ([], []),
-            TOOLSET_REQUIREMENTS={},
         )
-        monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+        monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
         from hermes_cli import auth as _auth_mod
         monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", lambda: {"logged_in": False})
@@ -1277,9 +1262,8 @@ class TestDoctorXaiOAuthStatus:
 
         fake_model_tools = types.SimpleNamespace(
             check_tool_availability=lambda *a, **kw: ([], []),
-            TOOLSET_REQUIREMENTS={},
         )
-        monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+        monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
         from hermes_cli import auth as _auth_mod
         monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", lambda: {"logged_in": True})
@@ -1351,9 +1335,8 @@ class TestDoctorStaleMaxIterationsDrift:
         # well before it in the Configuration Files section.
         fake_model_tools = types.SimpleNamespace(
             check_tool_availability=lambda *a, **kw: (_ for _ in ()).throw(SystemExit(0)),
-            TOOLSET_REQUIREMENTS={},
         )
-        monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+        monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf), pytest.raises(SystemExit):
@@ -1486,10 +1469,10 @@ class TestStagedRuntimeVenv:
 def test_run_doctor_reports_shadowed_lightpanda_engine(monkeypatch, tmp_path):
     helper = TestDoctorMemoryProviderSection()
 
-    monkeypatch.setattr("tools.browser_tool_lightpanda_fallback._using_lightpanda_engine", lambda: True)
+    monkeypatch.setattr("browser.lightpanda.using_lightpanda_engine", lambda: True, raising=False)
     monkeypatch.setattr(
-        "tools.browser_tool_lightpanda_fallback.lightpanda_engine_status",
-        lambda: (False, "cloud provider Browserbase is selected"),
+        "browser.lightpanda.lightpanda_engine_status",
+        lambda: (False, "cloud provider Browserbase is selected"), raising=False,
     )
     out = helper._run_doctor_and_capture(monkeypatch, tmp_path)
     assert "browser.engine=lightpanda is shadowed" in out
@@ -1501,9 +1484,10 @@ def test_run_doctor_reports_shadowed_lightpanda_engine(monkeypatch, tmp_path):
 def test_run_doctor_warns_when_lightpanda_binary_missing(monkeypatch, tmp_path):
     helper = TestDoctorMemoryProviderSection()
 
-    monkeypatch.setattr("tools.browser_tool_lightpanda_fallback._using_lightpanda_engine", lambda: True)
-    monkeypatch.setattr("tools.browser_tool_lightpanda_fallback.lightpanda_engine_status", lambda: (True, "Browser Use mode"))
-    monkeypatch.setattr("tools.browser_lightpanda.find_lightpanda_binary", lambda: None)
+    monkeypatch.setattr("browser.lightpanda.using_lightpanda_engine", lambda: True, raising=False)
+    monkeypatch.setattr("browser.lightpanda.lightpanda_engine_status",
+                        lambda: (True, "Hermes spawns `lightpanda serve`"), raising=False)
+    monkeypatch.setattr("browser.lightpanda.find_lightpanda_binary", lambda: None)
     out = helper._run_doctor_and_capture(monkeypatch, tmp_path)
     assert "Lightpanda selected but binary not found" in out
 
@@ -1609,3 +1593,208 @@ class TestMacOSTCCGrants:
         out = capsys.readouterr().out
         assert "could not read code-signing requirement" in out
         assert "stable" not in out
+
+
+@pytest.mark.parametrize("probe_error,free,root,expected,issues", [
+    (None, 50 << 30, False, "store is writable", []),
+    (OSError(28, "No space left on device"), 50 << 30, False, "NOT writable (ENOSPC", ["is not writable"]),
+    (None, 10 << 20, False, "free — cron jobs stop when it fills", ["Free disk space"]),
+    # root may fill the reserved blocks: 0 B for disk_usage, but statvfs f_bfree says 4 GB
+    pytest.param(None, 0, True, "store is writable", [], id="root-reserved-blocks",
+                 marks=pytest.mark.skipif(not hasattr(os, "geteuid"), reason="no os.geteuid")),
+])
+def test_cron_store_check_reports_writability_and_low_space(
+        monkeypatch, tmp_path, capsys, probe_error, free, root, expected, issues):
+    from cron import store_health
+
+    (tmp_path / "cron").mkdir()
+    monkeypatch.setattr(doctor, "HERMES_HOME", tmp_path)
+    monkeypatch.setattr(store_health, "probe_store", lambda _d: probe_error)
+    monkeypatch.setattr(store_health.shutil, "disk_usage", lambda _d: SimpleNamespace(free=free))
+    if hasattr(os, "geteuid"):  # rows run as the user they name, whoever runs the suite
+        monkeypatch.setattr(os, "geteuid", lambda: 0 if root else 1000)
+        monkeypatch.setattr(os, "statvfs", lambda _d: SimpleNamespace(f_bfree=1 << 20, f_frsize=4096))
+    finding = doctor_state._check_cron_store(False)
+    assert expected in capsys.readouterr().out
+    assert len(finding.issues) == len(issues) and all(any(s in i for i in finding.issues) for s in issues)
+
+
+@pytest.mark.platforms("any")  # the wrapper name differs per host (.bat on Windows)
+def test_profile_alias_status_follows_the_wrapper_the_profile_really_has(monkeypatch, tmp_path):
+    """#131753: doctor said "no alias" for every Windows profile (``.bat`` wrapper) and for any
+    profile reachable only through a custom alias name; a bare (pre-``.bat`` on Windows) wrapper counts."""
+    import hermes_cli.gateway_migrate as gm
+    from hermes_cli import profiles
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    monkeypatch.setattr(hermes_constants, "_default_hermes_root_memo", None)
+    monkeypatch.setattr(gm, "duplicate_credential_findings", list)
+    for name in ("dev", "ops", "work", "old"):
+        (tmp_path / ".hermes" / "profiles" / name).mkdir(parents=True)
+        (tmp_path / ".hermes" / "profiles" / name / "config.yaml").write_text("model: m\n", encoding="utf-8")
+    profiles.create_wrapper_script("dev")
+    profiles.create_wrapper_script("w", target="work")
+    (tmp_path / ".local" / "bin" / "old").write_text('#!/bin/sh\nexec hermes -p old "$@"\n', encoding="utf-8")
+    for foreign in ("ops.bat", "old.bat"):  # same-named non-Hermes commands
+        (tmp_path / ".local" / "bin" / foreign).write_text("@echo off\r\nnotepad %*\r\n", encoding="utf-8")
+
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        doctor_state._check_profiles(False)
+    lines = out.getvalue().splitlines()
+    status = {name: next(ln for ln in lines if f" {name}:" in ln) for name in ("dev", "ops", "work", "old")}
+
+    assert not any("no alias" in status[n] for n in ("dev", "work", "old"))
+    assert "no alias" in status["ops"]  # a foreign ops.bat is not ops's alias
+    old = next(p for p in profiles.list_profiles() if p.name == "old")
+    assert old.alias_path == tmp_path / ".local" / "bin" / "old"  # never the foreign old.bat (uninstall unlinks it)
+
+
+# ---------------------------------------------------------------------------
+# Named custom providers: key_env must actually be set
+# ---------------------------------------------------------------------------
+
+def _doctor_output_for_config(monkeypatch, tmp_path, config_text: str) -> str:
+    home = tmp_path / ".hermes"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(config_text, encoding="utf-8")
+    monkeypatch.setattr(doctor_mod, "HERMES_HOME", home)
+    monkeypatch.setattr(doctor_mod, "PROJECT_ROOT", tmp_path / "project")
+    monkeypatch.setattr(doctor_mod, "_DHH", str(home))
+    (tmp_path / "project").mkdir(exist_ok=True)
+    fake_model_tools = types.SimpleNamespace(
+        check_tool_availability=lambda *a, **kw: ([], []),
+        TOOLSET_REQUIREMENTS={},
+    )
+    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    try:
+        from hermes_cli import auth as _auth_mod
+        monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
+        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_minimax_oauth_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_gemini_oauth_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
+    except Exception:
+        pass
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        doctor_mod.run_doctor(Namespace(fix=False))
+    return buf.getvalue()
+
+
+_KEY_ENV_CONFIG = (
+    "model:\n"
+    "  provider: mylocal\n"
+    "  default: gemma-4-e4b-it-mlx\n"
+    "providers:\n"
+    "  mylocal:\n"
+    "    base_url: http://127.0.0.1:1234/v1\n"
+    "    key_env: MYLOCAL_API_KEY\n"
+)
+_KEY_ENV_MESSAGE = "model.provider 'mylocal' reads its API key from MYLOCAL_API_KEY, which is not set"
+
+
+_LEGACY_KEY_ENV_CONFIG = (
+    "model:\n"
+    "  provider: mylocal\n"
+    "  default: gemma-4-e4b-it-mlx\n"
+    "custom_providers:\n"
+    "  - name: mylocal\n"
+    "    base_url: http://127.0.0.1:1234/v1\n"
+    "    key_env: MYLOCAL_API_KEY\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("config_text", "env_value", "flagged"),
+    [
+        (_KEY_ENV_CONFIG, None, True),
+        (_LEGACY_KEY_ENV_CONFIG, None, True),
+        (_KEY_ENV_CONFIG, "lm-secret", False),
+        (_KEY_ENV_CONFIG + "    api_key: inline-secret\n", None, False),
+        (_KEY_ENV_CONFIG + "    key_cmd: print-my-token\n", None, False),
+        (_KEY_ENV_CONFIG.replace("provider: mylocal", "provider: nous"), None, False),
+    ],
+    ids=["unset", "legacy-list", "variable-set", "inline-api-key", "key-cmd", "not-the-active-provider"],
+)
+def test_run_doctor_flags_an_unset_key_env_only_when_nothing_else_supplies_the_key(
+    monkeypatch, tmp_path, config_text, env_value, flagged,
+):
+    """The registry credential check skips named custom providers, and the runtime resolves their
+    key as key_env, then inline api_key, then key_cmd: an unset key_env with neither fallback passed
+    doctor and failed every request with an auth error."""
+    if env_value is None:
+        monkeypatch.delenv("MYLOCAL_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("MYLOCAL_API_KEY", env_value)
+
+    out = _doctor_output_for_config(monkeypatch, tmp_path, config_text)
+
+    assert ("MYLOCAL_API_KEY, which is not set" in out) is flagged
+    if flagged:
+        assert _KEY_ENV_MESSAGE in out and "declares key_env: MYLOCAL_API_KEY" in out
+
+
+_TEMPLATE_ENV = "# OPENROUTER_API_KEY=\nSTT_OPENAI_BASE_URL=https://stt.example/v1\nTERMINAL_TIMEOUT=60\n"
+_INLINE_KEY_CONFIG = (
+    '{"model": {"provider": "custom:mylocal", "default": "m1"},'
+    ' "providers": {"mylocal": {"base_url": "https://my.example/v1", "api_key": "inline-secret"}}}'
+)
+
+
+@pytest.mark.parametrize(
+    ("config_text", "env_text", "nous_logged_in", "configured"),
+    [
+        ('{"model": {"provider": "auto", "base_url": "https://openrouter.ai/api/v1"}}', _TEMPLATE_ENV, False, False),
+        (_INLINE_KEY_CONFIG, "TERMINAL_TIMEOUT=60\n", False, True),
+        ('{"model": {"provider": "nous"}}', "TELEGRAM_BOT_TOKEN=1:a\n", True, True),
+        ('{"model": {"provider": "openrouter"}}', "OPENROUTER_API_KEY=sk-or-x\n", False, True),
+        ('{"model": {"provider": "gemini"}}', "GEMINI_API_KEY=AIza-real\n", False, True),
+        ('{"model": {"provider": "gemini"}}', "OPENROUTER_API_KEY=sk-or-x\n", False, False),
+        ('{"model": {"provider": "openrouter"}}', _TEMPLATE_ENV, False, "pool"),
+        ('{"model": {"provider": "custom", "base_url": "http://localhost:11434/v1"}}', _TEMPLATE_ENV, False, True),
+        ('{"model": {"provider": "ollama", "base_url": "http://localhost:11434/v1"}}', _TEMPLATE_ENV, False, True),
+        ('{"model": {"provider": "lmstudio", "base_url": "http://127.0.0.1:1234/v1"}}', _TEMPLATE_ENV, False, True),
+        ('{"model": {"provider": "openai", "default": "gpt-5"}}', "OPENAI_API_KEY=sk-test-x\n", False, True),
+        ('{"model": {"provider": "openai", "default": "gpt-5"}}', "OPENROUTER_API_KEY=sk-or-x\n", False, False),
+    ],
+    ids=["commented-template-and-base-url-only", "inline-config-key", "oauth-login", "env-key",
+         "registry-key-outside-the-old-name-list", "another-providers-key", "pool-only-key", "keyless-local-endpoint",
+         "keyless-local-server-alias", "keyless-lmstudio", "direct-openai-alias", "direct-openai-alias-other-key"],
+)
+def test_env_check_reports_a_credential_exactly_where_a_turn_finds_one(
+    monkeypatch, tmp_path, config_text, env_text, nous_logged_in, configured,
+):
+    """The credential row substring-scanned the .env text: commented template keys passed it, while
+    a key in config.yaml or an OAuth login was reported missing and sent to 'hermes setup'. The
+    row asks the runtime's resolution, so a key for any registry provider, a `hermes auth add`
+    pool key and a keyless local endpoint all count, and another provider's key does not."""
+    import json
+    from hermes_cli import auth as auth_mod
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text(config_text, encoding="utf-8")
+    (home / ".env").write_text(env_text, encoding="utf-8")
+    if configured == "pool":
+        (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"openrouter": [
+            {"id": "a1", "label": "k", "auth_type": "api_key", "priority": 0, "source": "manual",
+             "access_token": "sk-or-v1-" + "a" * 40}]}}), encoding="utf-8")
+        configured = True
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    for name in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    for line in env_text.splitlines():  # `hermes doctor` loads the .env into the process at import
+        if line and not line.startswith("#"):
+            monkeypatch.setenv(*line.split("=", 1))
+    monkeypatch.setattr(doctor_mod, "HERMES_HOME", home)
+    for getter in ("get_codex_auth_status", "get_minimax_oauth_auth_status", "get_xai_oauth_auth_status"):
+        monkeypatch.setattr(auth_mod, getter, dict)
+    monkeypatch.setattr(auth_mod, "get_nous_auth_status_local", lambda: {"logged_in": nous_logged_in})
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        finding = doctor_config._check_env_file(False)
+
+    assert ("API key or custom endpoint configured" in buf.getvalue()) is configured
+    assert ("Run 'hermes setup' to configure API keys" in finding.issues) is not configured

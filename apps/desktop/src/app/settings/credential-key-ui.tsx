@@ -9,7 +9,7 @@ import { cn } from '@/lib/utils'
 import type { EnvVarInfo } from '@/types/hermes'
 
 import { CONTROL_TEXT } from './constants'
-import { prettyName, withoutKey } from './helpers'
+import { credentialPreview, prettyName, withoutKey } from './helpers'
 import { LIST_ROW_COLUMNS, ListRow } from './primitives'
 import type { EnvRowProps } from './types'
 
@@ -68,7 +68,7 @@ export function KeyField({
   const draft = edits[editKey] ?? ''
   const dirty = draft.trim().length > 0
   const busy = saving === varKey
-  const masked = info.redacted_value ?? '••••••••'
+  const masked = credentialPreview(info.redacted_value) ?? '••••••••'
   const startEdit = () => setEdits(c => ({ ...c, [editKey]: '' }))
   const cancel = () => setEdits(c => withoutKey(c, editKey))
   const update = (e: ChangeEvent<HTMLInputElement>) => setEdits(c => ({ ...c, [editKey]: e.target.value }))
@@ -182,6 +182,7 @@ export function CredentialKeyCard({
         expandable && !expanded && 'row-hover',
         expanded && 'bg-(--ui-bg-quaternary) ring-1 ring-(--ui-stroke-secondary)'
       )}
+      data-setting=""
       onClick={expandable ? onToggle : undefined}
       onKeyDown={
         expandable
@@ -269,6 +270,7 @@ export function ProviderKeyRows({ expanded, group, onExpand, onToggle, rowProps 
         expandable && !expanded && 'row-hover',
         expanded && 'bg-(--ui-bg-quaternary) ring-1 ring-(--ui-stroke-secondary)'
       )}
+      data-setting=""
       onClick={expandable ? onToggle : undefined}
       onKeyDown={
         expandable

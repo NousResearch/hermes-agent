@@ -18,11 +18,11 @@ import run_agent
 
 
 def _patch_bootstrap(monkeypatch):
-    monkeypatch.setattr("model_tools.get_tool_definitions", lambda **kwargs: [{
+    monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda **kwargs: [{
         "type": "function",
         "function": {"name": "t", "description": "t", "parameters": {"type": "object", "properties": {}}},
     }])
-    monkeypatch.setattr("model_tools.check_toolset_requirements", lambda: {})
+    monkeypatch.setattr("tools.schemas.check_toolset_requirements", dict)
 
 
 class _FakeAnthropicClient:

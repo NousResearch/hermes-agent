@@ -30,7 +30,7 @@ PNG_1PX = bytes.fromhex(
 class _TinyImageHandler(http.server.BaseHTTPRequestHandler):
     """Tiny HTTP server that mimics the shapes save_url_image must handle."""
 
-    def do_GET(self):  # noqa: N802
+    def do_GET(self):
         if self.path == "/image.png":
             self.send_response(200)
             self.send_header("Content-Type", "image/png")
@@ -70,7 +70,7 @@ class _TinyImageHandler(http.server.BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
 
-    def log_message(self, *args, **kw):  # noqa: D401
+    def log_message(self, *args, **kw):
         return
 
 
@@ -84,7 +84,7 @@ def http_server(tmp_path, monkeypatch):
     """
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     monkeypatch.setenv("HERMES_ALLOW_PRIVATE_URLS", "1")
-    from tools import url_safety
+    from utils import url_safety
     url_safety._reset_allow_private_cache()
     (tmp_path / ".hermes").mkdir()
 
@@ -113,9 +113,10 @@ class TestSaveUrlImage:
 
         assert path.exists()
         assert path.read_bytes() == PNG_1PX
-        # The cache directory must be under HERMES_HOME — gateway cleanup
-        # relies on this being the canonical location.
-        assert os.path.join("cache", "images") in str(path)
+        # Durable generated-media dir: under HERMES_HOME but OUTSIDE the swept
+        # inbound caches — gateway cleanup must never delete the only copy of a
+        # generated deliverable (#126445).
+        assert os.path.join("cache", "generated", "images") in str(path)
         assert path.suffix == ".png"
 
     def test_404_raises(self, http_server):

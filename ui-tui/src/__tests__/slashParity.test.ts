@@ -14,7 +14,7 @@ interface CommandRegistryLoad {
   names: string[]
 }
 
-const NATIVE_MUTATING_COMMANDS = new Set(['browser', 'busy', 'fast', 'reload-mcp', 'rollback', 'stop'])
+const NATIVE_MUTATING_COMMANDS = new Set(['browser', 'busy', 'fast', 'reload', 'rollback', 'stop'])
 
 const MUTATING_COMMANDS = [
   'bg',
@@ -30,7 +30,7 @@ const MUTATING_COMMANDS = [
   'personality',
   'queue',
   'reasoning',
-  'reload-mcp',
+  'reload',
   'retry',
   'rollback',
   'steer',
@@ -111,6 +111,14 @@ describe('slash parity matrix', () => {
     const cmd = findSlashCommand('q')
     expect(cmd, '/q must resolve to a command').toBeDefined()
     expect(cmd!.name).toBe('queue')
+  })
+
+  it('/s alias resolves to steer, not sessions or a TUI-local command (#119176)', () => {
+    // Same one-letter pattern as /q: the TUI-local registry must not shadow
+    // the backend alias with a prefix command (/sessions) or its own binding.
+    const cmd = findSlashCommand('s')
+    expect(cmd, '/s must resolve to a command').toBeDefined()
+    expect(cmd!.name).toBe('steer')
   })
 })
 

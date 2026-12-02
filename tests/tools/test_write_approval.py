@@ -1,4 +1,4 @@
-"""Tests for the memory/skill write-approval gate (tools/write_approval.py)
+"""Tests for the memory/skill write-approval gate (approval/write_approval.py)
 and the shared slash-command handlers (hermes_cli/write_approval_commands.py).
 
 Covers the boolean write_approval gate (off by default = write freely; on =
@@ -35,7 +35,7 @@ def _set_approval(subsystem, enabled):
 
 def test_list_pending_skips_non_dict_record(hermes_home):
     """A parseable-but-non-object pending file must be skipped, not crash the sort."""
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     wa.stage_write("memory", {"action": "add", "target": "user", "content": "ok"},
                    summary="ok", origin="foreground")
     pending_dir = wa._pending_path("memory", "").parent
@@ -45,7 +45,7 @@ def test_list_pending_skips_non_dict_record(hermes_home):
     assert wa.get_pending("memory", "bad") is None
 
 def test_normalize_enabled_coerces_values():
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     # Real bools pass through.
     assert wa._normalize_enabled(True) is True
     assert wa._normalize_enabled(False) is False
@@ -65,7 +65,7 @@ def test_normalize_enabled_coerces_values():
 def test_memory_gate_off_allows_write(hermes_home):
     # Default (gate off) → write straight through, no staging.
     from tools.memory_tool import memory_tool, MemoryStore
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     store = MemoryStore(); store.load_from_disk()
     r = json.loads(memory_tool("add", "user", "save me", store=store))
     assert r["success"] is True
@@ -79,7 +79,7 @@ def test_cli_memory_approve_without_live_agent_uses_fresh_store(hermes_home, cap
     fall back to a freshly loaded on-disk store, like the gateway path does."""
     import json
     from tools.memory_tool import memory_tool, MemoryStore
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     from hermes_cli.cli_commands_mixin import CLICommandsMixin
 
     _set_approval("memory", True)
@@ -142,7 +142,7 @@ def test_load_on_disk_store_honors_configured_limits_and_permissions(hermes_home
 def test_handle_approve_all(hermes_home):
     from hermes_cli.write_approval_commands import handle_pending_subcommand
     from tools.memory_tool import MemoryStore
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     store = MemoryStore(); store.load_from_disk()
     wa.stage_write("memory", {"action": "add", "target": "user", "content": "a"},
                    summary="a", origin="foreground")
@@ -159,7 +159,7 @@ def test_handle_approve_surfaces_overwritten_entry(hermes_home):
     dropped by _apply_one, so the incident path stayed silent."""
     from hermes_cli.write_approval_commands import handle_pending_subcommand
     from tools.memory_tool import MemoryStore
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     store = MemoryStore(); store.load_from_disk()
     entry = "RULE A: gate merges. RULE B: ci per HEAD. RULE C: never squash."
     store.add("memory", entry)
@@ -170,6 +170,24 @@ def test_handle_approve_surfaces_overwritten_entry(hermes_home):
     out = handle_pending_subcommand(wa.MEMORY, ["approve", "all"], memory_store=store)
     assert "Approved 1" in out and entry in out
     assert store.memory_entries == ["RULE B: CI is per-head."]
+
+
+def test_handle_approve_lists_a_patch_as_the_entry_before_the_edit(hermes_home):
+    """An approved patch keeps the rest of its entry; the approve output called it an
+    overwrite and told the user to re-add text they had deliberately changed."""
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+    from tools.memory_tool import MemoryStore
+    from approval import write_approval as wa
+    store = MemoryStore(); store.load_from_disk()
+    entry = "RULE A: gate merges. RULE B: ci per HEAD. RULE C: never squash."
+    store.add("memory", entry)
+    wa.stage_write("memory", {"action": "batch", "target": "memory", "operations": [
+        {"action": "patch", "old_text": "ci per HEAD", "content": "CI is per-head", "matched_entry": entry}]},
+        summary="batch", origin="background_review")
+    out = handle_pending_subcommand(wa.MEMORY, ["approve", "all"], memory_store=store)
+    assert "Patched entry (as it was before the edit):" in out and entry in out
+    assert "Overwrote" not in out
+    assert store.memory_entries == ["RULE A: gate merges. RULE B: CI is per-head. RULE C: never squash."]
 
 
 _KEPT = "Repo lives in ~/src/app; tests via make test"
@@ -202,10 +220,10 @@ def test_approve_refuses_staged_remove_whose_entry_changed(hermes_home, shape):
     deleted the newer entry the live agent had written in place, which the approver never saw."""
     from hermes_cli.write_approval_commands import handle_pending_subcommand
     from tools.memory_tool import load_on_disk_store, memory_tool
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     store, pid = _review_stages_remove(shape)
     newer = "Staging DB: pg-staging-3 (migrated 2026-09-20, creds in vault 'stg')"
-    assert json.loads(memory_tool(action="replace", old_text="pg-staging-2", content=newer, store=store))["success"]
+    assert json.loads(memory_tool(action="patch", old_text=_REVIEWED, content=newer, store=store))["success"]
 
     out = handle_pending_subcommand(wa.MEMORY, ["approve", pid], memory_store=load_on_disk_store())
 
@@ -221,7 +239,7 @@ def test_approve_names_the_entry_a_remove_deleted(hermes_home, shape):
     """Approve listed what a replace overwrote but was silent about what a remove deleted."""
     from hermes_cli.write_approval_commands import handle_pending_subcommand
     from tools.memory_tool import load_on_disk_store
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     _store, pid = _review_stages_remove(shape)
     out = handle_pending_subcommand(wa.MEMORY, ["approve", pid], memory_store=load_on_disk_store())
     assert _REVIEWED not in load_on_disk_store().memory_entries, out
@@ -233,7 +251,7 @@ def test_approve_refuses_unpinned_legacy_remove(hermes_home):
     so approve refuses it (keeping the record) instead of replaying its old_text search."""
     from hermes_cli.write_approval_commands import handle_pending_subcommand
     from tools.memory_tool import load_on_disk_store
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     _store, pid = _review_stages_remove("single")
     path = wa._pending_path(wa.MEMORY, pid)
     record = json.loads(path.read_text(encoding="utf-8"))
@@ -249,7 +267,7 @@ def test_approve_refuses_unpinned_legacy_remove(hermes_home):
 
 def test_handle_approval_on(hermes_home):
     from hermes_cli.write_approval_commands import handle_pending_subcommand
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     captured = {}
     out = handle_pending_subcommand(
         wa.MEMORY, ["approval", "on"],
@@ -260,7 +278,7 @@ def test_handle_approval_on(hermes_home):
 
 def test_handle_approval_off(hermes_home):
     from hermes_cli.write_approval_commands import handle_pending_subcommand
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     captured = {}
     out = handle_pending_subcommand(
         wa.SKILLS, ["approval", "off"],
@@ -284,7 +302,7 @@ def approval_callback_cleanup():
 def test_memory_inline_approve_writes(hermes_home, approval_callback_cleanup):
     from tools.memory_tool import memory_tool, MemoryStore
     from tools.terminal_tool import set_approval_callback
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     _set_approval("memory", True)
 
     calls = []
@@ -306,7 +324,7 @@ def test_memory_inline_approve_writes(hermes_home, approval_callback_cleanup):
 def test_memory_inline_deny_blocks(hermes_home, approval_callback_cleanup):
     from tools.memory_tool import memory_tool, MemoryStore
     from tools.terminal_tool import set_approval_callback
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     _set_approval("memory", True)
     set_approval_callback(lambda command, description, **kw: "deny")
 
@@ -317,13 +335,98 @@ def test_memory_inline_deny_blocks(hermes_home, approval_callback_cleanup):
     assert store.memory_entries == []
     assert wa.pending_count("memory") == 0  # denied, not staged
 
+
+@pytest.mark.parametrize("context", ["single_query", "cron", "webhook"])
+def test_headless_memory_write_stages_without_inline_prompt(
+    hermes_home, approval_callback_cleanup, monkeypatch, context
+):
+    """`hermes chat -q`, cron and unattended platforms can register the CLI callback but have no human to answer
+    it: the write stages at once instead of waiting the approval timeout."""
+    from tools.memory_tool import memory_tool, MemoryStore
+    from tools.terminal_tool import set_approval_callback
+    from approval import write_approval as wa
+
+    _set_approval("memory", True)
+    monkeypatch.setenv(*{"single_query": ("HERMES_SINGLE_QUERY_SESSION", "1"), "cron": ("HERMES_CRON_SESSION", "1"),
+                         "webhook": ("HERMES_SESSION_PLATFORM", "webhook")}[context])
+
+    calls = []
+
+    def approve_if_prompted(*args, **kwargs):
+        calls.append((args, kwargs))
+        return "once"
+
+    set_approval_callback(approve_if_prompted)
+    store = MemoryStore()
+    store.load_from_disk()
+
+    r = json.loads(memory_tool("add", "memory", "headless fact", store=store))
+
+    assert calls == []
+    assert r["success"] is True
+    assert r["staged"] is True
+    assert store.memory_entries == []
+    assert wa.pending_count("memory") == 1
+
+
 def test_memory_invalid_params_rejected_before_staging(hermes_home):
     # Param validation must run BEFORE the gate so a broken write is rejected
     # immediately instead of staged and failing at approve time.
     from tools.memory_tool import memory_tool, MemoryStore
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     _set_approval("memory", True)
     store = MemoryStore(); store.load_from_disk()
     r = json.loads(memory_tool("add", "memory", None, store=store))
     assert r["success"] is False
     assert wa.pending_count("memory") == 0
+
+
+# ---------------------------------------------------------------------------
+# Staged-write review hint is surface-aware (#98330)
+# ---------------------------------------------------------------------------
+
+def _stage_one_memory_write():
+    from tools.memory_tool import memory_tool, MemoryStore
+    store = MemoryStore(); store.load_from_disk()
+    r = json.loads(memory_tool("add", "memory", "surface hint fact", store=store))
+    assert r.get("staged") is True, r
+    return r
+
+
+def test_staged_hint_names_the_review_command_on_slash_surfaces(hermes_home):
+    from approval import write_approval as wa
+    _set_approval("memory", True)
+    r = _stage_one_memory_write()
+    # No headless markers bound (plain foreground turn) → the slash hint stands.
+    assert "/memory pending" in r["message"], r["message"]
+    assert wa.pending_count("memory") == 1
+
+
+def test_staged_hint_names_the_pending_dir_on_headless_surfaces(hermes_home, monkeypatch):
+    from approval import write_approval as wa
+    _set_approval("memory", True)
+    monkeypatch.setenv("HERMES_CRON_SESSION", "1")
+    r = _stage_one_memory_write()
+    assert "review with /memory pending" not in r["message"], r["message"]
+    assert "pending records live in" in r["message"]
+    assert str(wa._pending_path(wa.MEMORY, "").parent) in r["message"]
+    monkeypatch.delenv("HERMES_CRON_SESSION")
+
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "task-7")
+    r = _stage_one_memory_write()
+    assert "review with /memory pending" not in r["message"], r["message"]
+    monkeypatch.delenv("HERMES_KANBAN_TASK")
+
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", "api_server")
+    r = _stage_one_memory_write()
+    assert "review with /memory pending" not in r["message"], r["message"]
+    assert "pending records live in" in r["message"]
+    monkeypatch.delenv("HERMES_SESSION_PLATFORM")
+    assert wa.pending_count("memory") == 3
+
+
+def test_staged_hint_keeps_command_for_chat_gateway_platform(hermes_home, monkeypatch):
+    _set_approval("memory", True)
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", "telegram")
+    r = _stage_one_memory_write()
+    assert "/memory pending" in r["message"], r["message"]

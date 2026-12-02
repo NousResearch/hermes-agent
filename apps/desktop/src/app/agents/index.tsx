@@ -12,11 +12,12 @@ import { type Translations, useI18n } from '@/i18n'
 import { AlertCircle, CheckCircle2 } from '@/lib/icons'
 import { useEnterAnimation } from '@/lib/use-enter-animation'
 import { cn } from '@/lib/utils'
+import { $activeSessionId } from '@/store/session'
 import {
   $subagentsBySession,
-  allSubagents,
   buildSubagentTree,
   type SubagentNode,
+  subagentsForPanel,
   type SubagentStatus,
   type SubagentStreamEntry
 } from '@/store/subagents'
@@ -83,19 +84,25 @@ interface AgentsViewProps {
 export function AgentsView({ onClose }: AgentsViewProps) {
   const { t } = useI18n()
   const subagentsBySession = useStore($subagentsBySession)
+  const activeSessionId = useStore($activeSessionId)
 
-  // Aggregate every session, matching the status-bar indicator — a subagent
-  // running in a background session must still be visible here, or the two
-  // desync ("Agents N running" vs an empty tree).
-  const tree = useMemo(() => buildSubagentTree(allSubagents(subagentsBySession)), [subagentsBySession])
+  // Aggregate every session for live work, terminal rows only for the
+  // session the user is in — matching the status-bar indicator, so a subagent
+  // running in a background session stays visible (the two can never desync,
+  // "Agents N running" vs an empty tree) while finished history from inactive
+  // sessions no longer accumulates forever (#75505).
+  const tree = useMemo(
+    () => buildSubagentTree(subagentsForPanel(subagentsBySession, activeSessionId)),
+    [subagentsBySession, activeSessionId]
+  )
 
   return (
     <Panel closeLabel={t.agents.close} onClose={onClose}>
+      <PanelHeader hideInClassic={!tree.length} subtitle={t.agents.subtitle} title={t.agents.title} />
       {tree.length === 0 ? (
         <PanelEmpty description={t.agents.emptyDesc} icon="hubot" title={t.agents.emptyTitle} />
       ) : (
         <>
-          <PanelHeader subtitle={t.agents.subtitle} title={t.agents.title} />
           <SubagentTree tree={tree} />
         </>
       )}

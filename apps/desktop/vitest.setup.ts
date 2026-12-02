@@ -1,8 +1,12 @@
-import { configure } from '@testing-library/react'
+import { setTimeout as nodeSetTimeout } from 'node:timers'
 
+import { configure } from '@testing-library/react'
+import { afterAll, afterEach } from 'vitest'
+
+import { clearPlaybackSourceCache } from './src/lib/playback-source-cache'
 import { InertResizeObserver } from './src/test/jsdom'
 
-// Shared tooltips measure their arrow through Radix's useSize hook; Masonry measures lanes.
+// Shared tooltips measure their arrow through Radix's useSize hook.
 // Geometry assertions still belong in a real browser, not this inert observer. Assigned,
 // not `vi.stubGlobal`, so a test's `vi.unstubAllGlobals()` cannot strip it.
 globalThis.ResizeObserver ??= InertResizeObserver as unknown as typeof ResizeObserver
@@ -51,7 +55,7 @@ globalThis.IntersectionObserver = class {
   }
 } as typeof IntersectionObserver
 
-// Idle prefetches and feature queries (Masonry's `CSS.supports`) run on mount.
+// Idle prefetches and feature queries (`CSS.supports`) run on mount.
 // jsdom has neither API; idle work never fires and every feature reads as absent.
 globalThis.requestIdleCallback ??= () => 0
 globalThis.cancelIdleCallback ??= () => undefined
@@ -78,3 +82,20 @@ if ('Element' in globalThis) {
 // as the 15s testTimeout above it while still finishing below it, so a
 // genuinely hung await still surfaces as this assertion, not a test timeout.
 configure({ asyncUtilTimeout: 12_000 })
+
+// Resolved stream URLs outlive a mount on purpose; a test file reusing one path must not
+// inherit the previous case's source.
+afterEach(() => clearPlaybackSourceCache())
+
+// Radix overlays (menus, popovers, dialogs) hand focus back from a
+// `setTimeout(0)` scheduled when their FocusScope unmounts. When a file's last
+// test closes one, that timer can outlive the file and fire after the jsdom
+// environment is torn down: it builds a Node `CustomEvent`, dispatches it on a
+// jsdom node, and the run fails with an unhandled "parameter 1 is not of type
+// 'Event'" even though every test passed. Registered here, this hook runs after
+// the file's own hooks (cleanup included), and a same-delay timer created later
+// fires later, so every unmount timer already queued runs inside the live
+// environment. Node's own timer, not the global: a test that stubs or fakes
+// `setTimeout` and is not restored (a `-t` filter skipping the restore) must not
+// hang this hook; the real timer shares the queue Radix's timer sits in.
+afterAll(() => new Promise<void>(resolve => nodeSetTimeout(resolve, 0)))

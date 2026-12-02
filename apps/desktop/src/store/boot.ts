@@ -1,7 +1,9 @@
-import { atom } from 'nanostores'
+import { atom, computed } from 'nanostores'
 
-import type { DesktopBootProgress } from '@/global'
+import type { DesktopBootProgress, UpdateHoldWire } from '@/global'
 import { translateNow } from '@/i18n'
+import { bootReadyCopy, bootStepCopy } from '@/lib/boot-copy'
+import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 
 export interface DesktopBootState extends DesktopBootProgress {
   visible: boolean
@@ -10,7 +12,7 @@ export interface DesktopBootState extends DesktopBootProgress {
 const INITIAL_BOOT_STATE: DesktopBootState = {
   error: null,
   fakeMode: false,
-  message: translateNow('boot.steps.startingHermesDesktop'),
+  message: bootStepCopy('startingHermesDesktop'),
   phase: 'renderer.init',
   progress: 2,
   running: true,
@@ -19,6 +21,9 @@ const INITIAL_BOOT_STATE: DesktopBootState = {
 }
 
 export const $desktopBoot = atom<DesktopBootState>(INITIAL_BOOT_STATE)
+
+/** A Webapp tab whose sign-in ended: the sign-in view covers it until it signs in again. */
+export const $webappSignedOut = computed($desktopBoot, boot => Boolean(boot.error?.includes(WEBAPP_LAUNCH_REQUIRED)))
 
 function clampProgress(value: number) {
   if (!Number.isFinite(value)) {
@@ -44,6 +49,11 @@ export function applyDesktopBootProgress(progress: DesktopBootProgress) {
     progress: mergedProgress,
     visible: progress.running || mergedProgress < 100 || Boolean(error)
   })
+}
+
+/** The blocked-update screen's hold alone, outside the boot steps (R8 M6). */
+export function applyDesktopUpdateHold(hold: UpdateHoldWire | null) {
+  $desktopBoot.set({ ...$desktopBoot.get(), updateHold: hold })
 }
 
 export function setDesktopBootStep(step: {
@@ -87,7 +97,7 @@ export function resumeDesktopBootForRetry(message: string) {
   })
 }
 
-export function completeDesktopBoot(message = translateNow('boot.ready')) {
+export function completeDesktopBoot(message = bootReadyCopy()) {
   const current = $desktopBoot.get()
   $desktopBoot.set({
     ...current,
@@ -113,4 +123,26 @@ export function failDesktopBoot(message: string) {
     timestamp: Date.now(),
     visible: true
   })
+}
+
+let bootRetryHandler: (() => void) | null = null
+
+export function registerBootRetry(handler: () => void): () => void {
+  bootRetryHandler = handler
+
+  return () => {
+    if (bootRetryHandler === handler) {
+      bootRetryHandler = null
+    }
+  }
+}
+
+export function triggerInPlaceBootRetry(): boolean {
+  if (!bootRetryHandler) {
+    return false
+  }
+
+  bootRetryHandler()
+
+  return true
 }

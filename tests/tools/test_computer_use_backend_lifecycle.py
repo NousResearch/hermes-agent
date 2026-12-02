@@ -11,9 +11,12 @@ from contextlib import contextmanager
 import pytest
 
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-from tools.bot_desktop import browser, lease, runtime as desktop
+from browser import desktop_profile as browser
+from bots.desktop import lease, runtime as desktop
 from tools.computer_use import tool as cu
 from tools.computer_use_tool import registry
+from tests.bot_desktop_lease import reset_lease
+from tests.computer_use_fakes import NoopBackend, reset_backend
 
 
 @contextmanager
@@ -58,7 +61,7 @@ def runtime(tmp_path, monkeypatch):
     monkeypatch.setattr(browser, "executable", lambda: None)
     created = []
 
-    class Backend(cu._NoopBackend):
+    class Backend(NoopBackend):
         def __init__(self, mode):
             super().__init__()
             self.stopped = False
@@ -76,11 +79,11 @@ def runtime(tmp_path, monkeypatch):
             assert not self.stopped, "teardown ran during dispatch"
             return [{"name": str(created.index(self))}]
 
-    cu.reset_backend_for_tests()
+    reset_backend()
     monkeypatch.setattr(cu, "_new_backend", Backend)
     yield homes, created
-    cu.reset_backend_for_tests()
-    lease._reset_for_tests()
+    reset_backend()
+    reset_lease()
 
 
 @pytest.mark.parametrize("pause_at", ["after_lookup", "before_acquire"])
@@ -143,7 +146,7 @@ def test_dispatch_rechecks_admission(runtime, monkeypatch, pause_at, change):
 
 @pytest.mark.parametrize("fail_action", [False, True])
 def test_release_waits_without_blocking_another_profile_or_replaying(runtime, monkeypatch, fail_action):
-    homes, created = runtime
+    homes, _created = runtime
     action_entered, finish_action, stop_attempted = (threading.Event() for _ in range(3))
     threads = []
     with _profile(homes[0]):
@@ -224,3 +227,14 @@ def test_backend_retry_preserves_the_original_human_lease_epoch(runtime, monkeyp
         resume.set()
         worker.join(timeout=10)
         assert not worker.is_alive()
+
+
+def test_wait_reports_the_seconds_it_slept(monkeypatch):
+    from tools.computer_use import backend
+
+    slept = []
+    monkeypatch.setattr(backend.time, "sleep", slept.append)
+    result = backend.ComputerUseBackend.wait(object(), 45.0)
+
+    assert slept == [30.0]
+    assert result.message == "waited 30.00s"

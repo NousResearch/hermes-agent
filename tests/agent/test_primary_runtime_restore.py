@@ -10,6 +10,7 @@ Verifies that:
 """
 
 import time
+from hermes_time import deadline_clock
 from unittest.mock import MagicMock, patch
 
 
@@ -38,8 +39,8 @@ def _make_agent(
 ):
     """Create a minimal AIAgent with optional fallback config."""
     with (
-        patch("model_tools.get_tool_definitions", return_value=_make_tool_defs("web_search")),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs("web_search")),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
         # Unit tests must not probe live endpoints. The compressor resolves
         # context length lazily via a real network call against base_url; for
@@ -89,6 +90,44 @@ class TestRestorePrimaryRuntime:
         agent = _make_agent()
         assert agent._fallback_activated is False
         assert agent._restore_primary_runtime() is False
+
+    def test_reasoning_replay_verdict_does_not_follow_the_session_to_another_route(self):
+        """#61552: a replay kill switch tripped on one route must not disable replay on the next."""
+        agent = _make_agent(fallback_model={"provider": "openrouter", "model": "anthropic/claude-sonnet-4"})
+        tripped = (False, True)
+
+        def verdict():
+            return agent._codex_reasoning_replay_enabled, agent._codex_reasoning_replay_rejected
+
+        agent._codex_reasoning_replay_enabled, agent._codex_reasoning_replay_rejected = tripped
+        with patch("agent.auxiliary_client.resolve_provider_client", return_value=(_mock_resolve(), None)):
+            assert agent._try_activate_fallback() is True
+        assert verdict() == (True, False)
+
+        # The fallback never tripped; restoring the primary brings back the verdict it earned.
+        with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
+            assert agent._restore_primary_runtime() is True
+        assert verdict() == tripped
+
+    def test_rejection_verdicts_stay_with_the_route_that_earned_them(self):
+        """A reasoning or stream_options rejection learned on one route must not shape the fallback
+        route's requests, and the primary gets its own verdicts back (not the fallback's) on restore."""
+        from agent.route_verdicts import ROUTE_REJECTION_FIELDS
+
+        agent = _make_agent(fallback_model={"provider": "openrouter", "model": "anthropic/claude-sonnet-4"})
+        primary = dict(zip(ROUTE_REJECTION_FIELDS, (True, False, True, False)))
+        for name, value in primary.items():
+            setattr(agent, name, value)
+
+        with patch("agent.auxiliary_client.resolve_provider_client", return_value=(_mock_resolve(), None)):
+            assert agent._try_activate_fallback() is True
+        assert {name: getattr(agent, name) for name in ROUTE_REJECTION_FIELDS} == dict.fromkeys(ROUTE_REJECTION_FIELDS, False)
+
+        for name in ROUTE_REJECTION_FIELDS:
+            setattr(agent, name, not primary[name])
+        with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
+            assert agent._restore_primary_runtime() is True
+        assert {name: getattr(agent, name) for name in ROUTE_REJECTION_FIELDS} == primary
 
 
 
@@ -385,13 +424,6 @@ class TestRestorePrimaryRuntime:
 
         fallback_pool = MagicMock()
         fallback_pool.provider = "openrouter"
-        agent = _make_agent(
-            provider="custom:gemini-no-filter",
-            base_url="https://generativelanguage.googleapis.com/v1beta",
-        )
-        agent._fallback_activated = True
-        agent._credential_pool = fallback_pool
-        agent._swap_credential = MagicMock()
         config = {
             "custom_providers": [
                 {
@@ -406,6 +438,15 @@ class TestRestorePrimaryRuntime:
                 }
             },
         }
+        # The session was built on this config: its snapshot records the entry as the owner.
+        with patch("agent.credential_pool._load_config_safe", return_value=config):
+            agent = _make_agent(
+                provider="custom:gemini-no-filter",
+                base_url="https://generativelanguage.googleapis.com/v1beta",
+            )
+        agent._fallback_activated = True
+        agent._credential_pool = fallback_pool
+        agent._swap_credential = MagicMock()
 
         with (
             patch("agent.credential_pool._load_config_safe", return_value=config),
@@ -604,7 +645,7 @@ class TestRateLimitCooldown:
         assert agent._fallback_activated is True
 
         # Manually set cooldown well into the future
-        agent._rate_limited_until = time.monotonic() + 60
+        agent._rate_limited_until = deadline_clock() + 60
 
         result = agent._restore_primary_runtime()
         assert result is False

@@ -24,7 +24,67 @@ export interface AgentNoticePayload {
   ttl_ms?: null | number
   key?: string
   id?: string
+  /** Full text behind a short `text` (the low-disk auto-prune question): the toast's expandable body. */
+  detail?: string
+  /** On `notification.clear`, what ended (`NotificationClearPayload.scope`): `session` = this session no
+   *  longer needs it (it left the Nous route, or a free model suppresses it there); `account` = the account
+   *  recovered. Absent (an older gateway): the notice is withdrawn outright. */
+  scope?: 'account' | 'session' | null
 }
+
+/** Who raised (or withdrew) a notice: `backend` is the (connection, profile) scope key. */
+export interface NoticeOwner {
+  backend: string
+  sessionId: null | string
+}
+
+/** A scoped `notification.clear`: what ended, and whose frame said so. */
+export interface NoticeEnding {
+  owner: NoticeOwner
+  scope: 'account' | 'session'
+}
+
+// One toast per notice key is shown account-wide, so it can stand for many owners at once: per key, per
+// backend, the sessions whose `notification.show` raised it (a show without a session claims as NO_SESSION).
+// The toast is dismissed only when no owner remains. A session clear drops that one session (a session clear
+// naming no session drops nothing); an account clear drops every owner of ITS backend, never another
+// backend's; a replacement show of the same key only adds its owner. Entries live only while the toast does
+// (its onDismiss drops them: a clear, its ttl, the user closing it), so the map stays small.
+const NO_SESSION = '\u0000'
+const noticeOwners = new Map<string, Map<string, Set<string>>>()
+
+function claimNotice(id: string, owner: NoticeOwner | undefined): void {
+  const backends = noticeOwners.get(id) ?? new Map<string, Set<string>>()
+  const backend = owner?.backend ?? ''
+  const sessions = backends.get(backend) ?? new Set<string>()
+
+  sessions.add(owner?.sessionId || NO_SESSION)
+  backends.set(backend, sessions)
+  noticeOwners.set(id, backends)
+}
+
+/** Drop the claims `ending` withdraws; true when the notice still has an owner. */
+function releaseNotice(backends: Map<string, Set<string>>, { owner, scope }: NoticeEnding): boolean {
+  if (scope === 'account') {
+    backends.delete(owner.backend)
+  } else if (owner.sessionId) {
+    const sessions = backends.get(owner.backend)
+
+    sessions?.delete(owner.sessionId)
+
+    if (sessions?.size === 0) {
+      backends.delete(owner.backend)
+    }
+  }
+
+  return backends.size > 0
+}
+
+/** `credits.window_limit` (agent/credits_tracker.py CREDITS_WINDOW_LIMIT_KEY). */
+const WINDOW_LIMIT_KEY = 'credits.window_limit'
+
+/** `credits.window.<gauge id>`: a window plan's 90% heads-up (CREDITS_WINDOW_APPROACH_PREFIX). */
+const WINDOW_APPROACH_PREFIX = 'credits.window.'
 
 const LEVEL_TO_TOAST_KIND: Record<string, NotificationKind> = {
   error: 'error',
@@ -80,6 +140,12 @@ export function noticeAccent(payload: AgentNoticePayload | undefined): string | 
     return 'var(--ui-green)'
   }
 
+  // A window plan's 90% heads-up (`credits.window.<id>`, agent/credits_tracker.py): orange, like the
+  // credits gauge past 75%.
+  if (payload?.key?.startsWith(WINDOW_APPROACH_PREFIX)) {
+    return 'var(--ui-orange)'
+  }
+
   const frac = usageFraction(payload?.text)
 
   if (frac === null) {
@@ -111,7 +177,9 @@ export function noticeAccent(payload: AgentNoticePayload | undefined): string | 
 export function noticeToToast(payload: AgentNoticePayload | undefined): NotificationInput | null {
   const text = payload?.text?.trim()
 
-  if (!text) {
+  // A window plan's limit line is said by the refused turn's error card (same
+  // sentence, with Open billing / Retry at reset); a toast would say it twice.
+  if (!text || payload?.key === WINDOW_LIMIT_KEY) {
     return null
   }
 
@@ -135,7 +203,8 @@ export function noticeToToast(payload: AgentNoticePayload | undefined): Notifica
     id: payload?.key || payload?.id,
     kind: LEVEL_TO_TOAST_KIND[payload?.level ?? 'info'] ?? 'info',
     message: primary,
-    meta
+    meta,
+    ...(payload?.detail?.trim() ? { detail: payload.detail.trim() } : {})
   }
 }
 
@@ -154,30 +223,52 @@ export function splitMeta(text: string): [primary: string, meta: string | undefi
   return [text.slice(0, at), text.slice(at + 3) || undefined]
 }
 
-/** Render a `notification.show` notice as a toast (no-op when it has no text). */
-export function showAgentNotice(payload: AgentNoticePayload | undefined): void {
+/** Render a `notification.show` notice as a toast (no-op when it has no text); `owner` is the raising session. */
+export function showAgentNotice(payload: AgentNoticePayload | undefined, owner?: NoticeOwner): void {
   const toast = noticeToToast(payload)
 
-  if (toast) {
-    notify(toast)
+  if (!toast) {
+    return
   }
+
+  const id = toast.id
+
+  if (!id) {
+    notify(toast)
+
+    return
+  }
+
+  claimNotice(id, owner)
+  notify({ ...toast, onDismiss: () => noticeOwners.delete(id) })
 }
 
 /**
- * Dismiss the toast a `notification.clear` targets. The clear only ever names a
- * `key`, which we used as the toast id, so this is a key-matched dismissal.
+ * Withdraw what a `notification.clear` ended (the notice `key` is the toast
+ * id). `ending` absent (an older gateway's unscoped clear): dismiss outright.
+ * Scoped: drop the claims it names, and dismiss once no owner remains.
  */
-export function clearAgentNotice(key: string | undefined): void {
-  if (key) {
-    dismissNotification(key)
+export function clearAgentNotice(key: string | undefined, ending?: NoticeEnding): void {
+  if (!key || (ending?.scope === 'session' && !ending.owner.sessionId)) {
+    return
   }
+
+  const backends = noticeOwners.get(key)
+
+  if (ending && backends && releaseNotice(backends, ending)) {
+    return
+  }
+
+  noticeOwners.delete(key) // also on the toast's onDismiss; a clear for a toast already gone has no hook to run
+  dismissNotification(key)
 }
 
-// Only these two credit notices are urgent enough to break through as a native
-// OS notification (when Hermes is backgrounded). The escalating usage line
+// Only these credit notices are urgent enough to break through as a native OS
+// notification (when Hermes is backgrounded): access paused, a window plan's
+// limit reached, and access restored. The escalating usage line
 // (`credits.usage`) and the grant-spent notice stay in-app toasts only — they
 // aren't worth interrupting the user's OS for.
-const NATIVE_NOTICE_KEYS = new Set(['credits.depleted', 'credits.restored'])
+const NATIVE_NOTICE_KEYS = new Set(['credits.depleted', WINDOW_LIMIT_KEY, 'credits.restored'])
 
 /**
  * Map a notice to a native OS notification input, or `null` when it isn't one of

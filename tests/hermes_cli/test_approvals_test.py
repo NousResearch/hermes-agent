@@ -1,6 +1,6 @@
 """Tests for ``hermes approvals test`` — dry-run approval verdict CLI.
 
-The tester must compose the REAL runtime evaluators from ``tools.approval``
+The tester must compose the REAL runtime evaluators from ``approval.gate``
 (detect_hardline_command, _match_user_deny_rule, detect_dangerous_command,
 the container-skip gate, and the same ``_command_detection_variants``
 normalization/de-obfuscation path) — never reimplement them. It is strictly
@@ -15,9 +15,9 @@ import json
 
 import pytest
 
-import tools.approval as A
-import tools.approval_prompt as approval_prompt
-from tools import approval_context
+import approval.gate as A
+from approval import prompt as approval_prompt
+from approval import context as approval_context
 from hermes_cli import approvals_test as at
 
 
@@ -44,7 +44,6 @@ def isolated_approvals(monkeypatch):
     monkeypatch.setattr(A, "prompt_dangerous_approval", _boom)
     monkeypatch.setattr(approval_prompt, "prompt_dangerous_approval", _boom)
     monkeypatch.setattr(A, "save_permanent_allowlist", _boom)
-    monkeypatch.setattr(A, "submit_pending", _boom, raising=False)
     yield A
     A._permanent_approved.clear()
     A._permanent_approved.update(saved)

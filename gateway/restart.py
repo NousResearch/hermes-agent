@@ -48,9 +48,10 @@ DEFAULT_GATEWAY_POST_INTERRUPT_GRACE_TIMEOUT = 5.0
 # ``restart_drain_timeout``, the force-interrupt budget once ``stop()`` runs (short under TimeoutStopSec).
 DEFAULT_GATEWAY_RESTART_AFTER_TURN_TIMEOUT = float(DEFAULT_CONFIG["agent"]["restart_after_turn_timeout"])
 
-# Cron-only floor under the ``stop()`` drain. ``restart_drain_timeout`` defaults to 0 because
-# interrupting a *chat* turn is cheap and recoverable (user told, session resume_pending); an
-# interrupted *cron* run is a permanent failure in jobs.json — a 0s drain silently destroys work.
+# Floor under the ``stop()`` drain for cron jobs and api_server (/v1) runs. ``restart_drain_timeout``
+# defaults to 0 because interrupting a *chat* turn is cheap and recoverable (user told, session
+# resume_pending); an interrupted *cron* run is a permanent failure in jobs.json and an interrupted
+# /v1 run fails its waiting caller — a 0s drain silently destroys work.
 DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT = float(DEFAULT_CONFIG["agent"]["cron_drain_timeout"])
 # Watchdog leash held back for post-drain work (interrupt agents, kill subprocesses, mark jobs,
 # disconnect adapters). Waiting for cron past that trades a job killed *and recorded* for one
@@ -73,8 +74,8 @@ SYSTEMD_TIMEOUT_STOP_SEC_FLOOR = 60.0
 LAUNCHD_GUI_EXIT_TIMEOUT_CLAMP_S = 60
 LAUNCHD_STOP_CLEANUP_RESERVE_S = 10.0
 # How far before launchd's SIGKILL the thread watchdog must fire so its
-# faulthandler dump + os._exit actually land (the dump is sub-second; the
-# margin covers a slow disk).
+# stack dump + os._exit actually land. The dump is normally sub-second; the
+# margin covers a slow disk, not a stderr pipe nobody reads (that blocks it).
 LAUNCHD_WATCHDOG_DUMP_MARGIN_S = 2.0
 
 _LAUNCHD_EXIT_TIMEOUT_RE = re.compile(r"^\s*exit timeout\s*=\s*(\d+)\s*$", re.MULTILINE)
@@ -124,7 +125,7 @@ def read_launchd_exit_timeout_s(
     *,
     environ: Mapping[str, str] | None = None,
     uid: int | None = None,
-    run: Callable[..., "subprocess.CompletedProcess[str]"] = subprocess.run,
+    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     platform: str = sys.platform,
 ) -> float | None:
     """Live ``ExitTimeOut`` (seconds) launchd enforces for this gateway's job.
@@ -238,6 +239,21 @@ def is_global_startup_conflict(error_code: str | None) -> bool:
     return bool(code) and (code == "lock_conflict" or code.endswith("_lock"))
 
 
+def is_foreign_startup_conflict(adapter: object) -> bool:
+    """True when an adapter's current fatal is a global startup conflict that is NOT stamped as a
+    lock held on this home: the ownership conflict that exits 78 at startup or parks a secondary
+    (#83183). Unknown provenance (no stamp) counts as foreign.
+
+    A ``{scope}_lock`` held on this process's launch home is excluded (#131875). A supervised
+    restart (launchd ``kickstart -k``, systemd, s6) can start the replacement while the old
+    gateway still drains and holds the platform lock, and exit 78 there means no gateway runs at
+    all. The adapter keeps its retry and the reconnect watcher takes the lock once it is
+    released. ``_acquire_platform_lock`` stamps the exact fatal code it set, so a later,
+    different fatal never inherits an old stamp."""
+    code = getattr(adapter, "fatal_error_code", None)
+    return is_global_startup_conflict(code) and code != getattr(adapter, "_platform_lock_own_home_code", None)
+
+
 def is_gateway_supervisor_process(environ: Mapping[str, str] | None = None) -> bool:
     """Return whether this gateway process is owned by a supervisor that RESTARTS it.
 
@@ -307,9 +323,9 @@ def parse_restart_after_turn_timeout(raw: object) -> float:
 
 
 def parse_cron_drain_timeout(raw: object) -> float:
-    """Parse the cron-only drain floor (``0`` = opt out; cron interrupted on the chat budget).
+    """Parse the cron/api_server drain floor (``0`` = opt out; both interrupted on the chat budget).
 
-    ``0`` is a deliberate opt-out — cron work is then interrupted on the same budget as chat work, the
+    ``0`` is a deliberate opt-out — cron and api_server (/v1) work is then interrupted on the same budget as chat work, the
     pre-#82161 behaviour — and must not fall through to the default, unlike empty/missing input.
     """
     return _parse_timeout_keeping_zero(raw, DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT)
@@ -324,7 +340,7 @@ def resolve_cron_drain_budget(
     drain_timeout: float, cron_drain_timeout: float, *, watchdog_delay: float, elapsed: float = 0.0,
     cleanup_reserve_s: float = CRON_DRAIN_CLEANUP_RESERVE_S,
 ) -> float:
-    """Seconds the stop drain may wait on in-flight cron work.
+    """Seconds the stop drain may wait on in-flight cron and api_server (/v1) work.
 
     Clamped to what this process can honour: the watchdog hard-exits at ``watchdog_delay``,
     so waiting past that leash minus ``cleanup_reserve_s`` swaps a cleanly-interrupted job
@@ -344,7 +360,7 @@ def resolve_systemd_timeout_stop_sec(
     floor_s: float = SYSTEMD_TIMEOUT_STOP_SEC_FLOOR,
 ) -> int:
     """Seconds systemd ``TimeoutStopSec`` must cover: the stop path may first wait
-    ``cron_drain_timeout`` + ``cleanup_reserve_s`` for cron work, so sizing from the chat drain
+    ``cron_drain_timeout`` + ``cleanup_reserve_s`` for cron and api_server work, so sizing from the chat drain
     alone lets systemd SIGKILL an in-budget drain.  A zero cron timeout is an opt-out.
 
     ``restart_drain_timeout`` is only the chat-turn interrupt budget (default 0). See #94759.

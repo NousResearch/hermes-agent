@@ -181,7 +181,7 @@ def _get_max_children_per_session() -> int:
     Independent of max_concurrent_children (per-batch parallel limit) and max_spawn_depth (nesting limit).
     """
     return _knob(
-        "max_children_per_session", None, lambda v: 0 if int(v) == 0 else max(1, int(v)),
+        "max_children_per_session", lambda v: 0 if int(v) == 0 else max(1, int(v)),
         _DEFAULT_MAX_CHILDREN_PER_SESSION,
         f"delegation.max_children_per_session=%r is not a valid integer; using default {_DEFAULT_MAX_CHILDREN_PER_SESSION}",
     )

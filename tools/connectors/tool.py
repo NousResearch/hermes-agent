@@ -88,9 +88,10 @@ MANAGE_CONNECTIONS_SCHEMA = {
                 "type": "string",
                 "enum": list(ALL_ACTIONS),
                 "description": (
-                    "Defaults to status. connect, reconnect and rename take hosted connector slugs only; "
+                    "connect, reconnect and rename take hosted connector slugs only; "
                     "install, enable and authorize take mcp:true targets only."
                 ),
+                "default": "status",
             },
             "connectors": {
                 "type": "array",

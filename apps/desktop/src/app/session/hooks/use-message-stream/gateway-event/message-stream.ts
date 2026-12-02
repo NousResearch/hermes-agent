@@ -22,6 +22,7 @@ import { refreshSupportedSessionControlAfterTurn } from '@/store/session-control
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionStates } from '@/store/session-states'
 import { lightDesktopMessagingCompletion } from '@/store/session-unread'
+import { noteTaskFinished } from '@/store/starter-ideas'
 import { pruneFinishedSessionSubagents } from '@/store/subagents'
 import { clearActiveSessionTodos } from '@/store/todos'
 
@@ -419,8 +420,9 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
     // Turn ended — drop any blocking prompt still open for THIS session
     // (e.g. interrupted, or the approval already resolved). Scoped to the
     // session so a background turn finishing can't wipe the active chat's
-    // prompt, and vice versa.
-    clearAllPrompts(sessionId)
+    // prompt, and vice versa. Folder and site cards stay: the sandbox, not
+    // the turn, waits on them.
+    clearAllPrompts(sessionId, 'turn-end')
     clearSettledClarifyRequest(sessionId)
     // Turn ended without a final `todo` update — drop a still-unfinished
     // list so "Tasks N/M" doesn't stay pinned above the composer with the
@@ -465,6 +467,11 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
 
     if (payload?.status === 'complete') {
       noteFreeTierTurnComplete()
+
+      // A task finished in this chat (an answer, not an error or a stop): the starter ideas count it.
+      if (finalText.trim()) {
+        noteTaskFinished($sessionStates.get()[sessionId]?.storedSessionId ?? sessionId)
+      }
     }
 
     // Structured billing wall forwarded by the gateway (out of credits /

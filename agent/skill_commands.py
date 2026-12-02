@@ -41,11 +41,11 @@ logger = logging.getLogger(__name__)
 # (key, map) pair. Scanning stays outside the lock (#14536, #74574).
 _skill_commands_by_key: dict[tuple, dict[str, dict[str, Any]]] = {}
 # Keep the last map callers could actually see, even when plugin lifecycle
-# invalidation drops the projection cache before /reload-skills can diff it.
+# invalidation drops the projection cache before /reload skills can diff it.
 _last_interactive_skill_commands_by_key: dict[tuple, dict[str, dict[str, Any]]] = {}
 # The on-disk signature each published map was scanned at (same key). The one gateway serves every
 # local session for its whole lifetime, so a skill installed or removed from another terminal must
-# move this signature and rescan on the next lookup instead of waiting for /reload-skills (CFG-8).
+# move this signature and rescan on the next lookup instead of waiting for /reload skills (CFG-8).
 _skill_commands_sig_by_key: dict[tuple, tuple] = {}
 _publish_lock = threading.Lock()
 # ``\w`` keeps Unicode letters (CJK, Cyrillic) so a ``name: 小说拆条`` skill registers ``/小说拆条``
@@ -72,7 +72,7 @@ def _skills_off() -> bool:
     """Skills read this host's profile skill files: off for a safe worker and in a hosted scope
     (where they are not the agent's), so nothing below discovers, reads or renders one."""
     from agent.safe_worker_policy import safe_worker_enabled
-    from tools.hosted_tool_policy import host_feature_enabled
+    from tools.context import host_feature_enabled
     return safe_worker_enabled() or not host_feature_enabled("skills")
 
 
@@ -371,9 +371,10 @@ def skill_command_collision_note(name: str) -> Optional[str]:
     built-in handlers), and the ``/skills`` listing plus the command palette render the note so
     the skipped skill is explained where the user looks, not only in the log.
     """
-    from hermes_cli.commands import resolve_command
+    from hermes_cli.commands import resolve_command, retired_command
     cmd_name = slugify_skill_name(name)
-    if not cmd_name or resolve_command(cmd_name) is None:
+    # A retired name stays reserved: it answers its rename notice on every surface.
+    if not cmd_name or (resolve_command(cmd_name) is None and retired_command(cmd_name) is None):
         return None
     return f"slash command /{cmd_name} unavailable — name taken by built-in; use /skill {name}"
 
@@ -462,12 +463,12 @@ def scan_skill_commands() -> dict[str, dict[str, Any]]:
 _MAX_WATCHED_SCOPES = 32
 # Scopes kept resident (LRU). Each distinct (platform, profile, project) keeps a whole command map; a
 # long-lived gateway visiting many repos would otherwise keep one per repo forever. An evicted scope
-# rescans on its next lookup, exactly as after /reload-skills.
+# rescans on its next lookup, exactly as after /reload skills.
 _MAX_CACHED_SCOPES = 2 * _MAX_WATCHED_SCOPES
 
 
 # One recency order for every per-scope table: separate orders let a scope used recently in one table be
-# the oldest in another, so evicting by either dropped a live scope's /reload-skills baseline.
+# the oldest in another, so evicting by either dropped a live scope's /reload skills baseline.
 _scope_recency: dict[tuple, None] = {}
 
 
@@ -495,19 +496,24 @@ def published_scopes_signature() -> tuple:
     """
     from agent.runtime_cwd import reset_session_cwd, set_session_cwd
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from tools.skills_tool import root_signature_memo
     with _publish_lock:
         keys = list(_skill_commands_by_key)
     scopes = sorted({(home, project) for _platform, home, project in keys if home})[:_MAX_WATCHED_SCOPES]
-    rows = [("", None, _skill_dirs_signature())]
-    for home, project in scopes:
-        home_token = set_hermes_home_override(home)
-        # No project: an empty session cwd would fall back to the process cwd; "/" resolves no repo.
-        cwd_token = set_session_cwd(project or os.path.sep)
-        try:
-            rows.append((home, project, _skill_dirs_signature()))
-        finally:
-            reset_session_cwd(cwd_token)
-            reset_hermes_home_override(home_token)
+
+    # One memo for the whole pass: scopes of the same profile share that profile's skills root, and
+    # re-walking it per scope cost 27x the walk on a gateway serving many profiles (#146538).
+    with root_signature_memo():
+        rows = [("", None, _skill_dirs_signature())]
+        for home, project in scopes:
+            home_token = set_hermes_home_override(home)
+            # No project: an empty session cwd would fall back to the process cwd; "/" resolves no repo.
+            cwd_token = set_session_cwd(project or os.path.sep)
+            try:
+                rows.append((home, project, _skill_dirs_signature()))
+            finally:
+                reset_session_cwd(cwd_token)
+                reset_hermes_home_override(home_token)
     return tuple(rows)
 
 
@@ -544,7 +550,7 @@ def get_skill_commands() -> dict[str, dict[str, Any]]:
             _publish_scope(None, key)
     if cached is not None:
         # A skill installed or removed from another terminal moves the dir signature: rescan, so the
-        # long-lived gateway's palette and dispatch see it without /reload-skills (CFG-8).
+        # long-lived gateway's palette and dispatch see it without /reload skills (CFG-8).
         current = _skill_dirs_signature()
         if current is None or scanned_at is None or current == scanned_at:
             return cached
@@ -684,7 +690,7 @@ def reload_skills() -> dict[str, Any]:
     """Re-scan skill dirs and return a diff of the slash-command map (``added``
     / ``removed`` / ``unchanged`` / ``total`` / ``commands``; descriptions are the
     full frontmatter field). Does NOT invalidate the skills system-prompt cache:
-    skills are called by name, so ``/reload-skills`` costs no cache reset. The
+    skills are called by name, so ``/reload skills`` costs no cache reset. The
     plugin projection is rebuilt too, so a plugin enabled/disabled/installed
     since the last scan shows up without a restart."""
     key = (_resolve_skill_commands_platform(), _resolve_skill_commands_home(), _resolve_skill_commands_project())

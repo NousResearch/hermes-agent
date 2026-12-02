@@ -13,7 +13,7 @@ def _agent(tmp_path, monkeypatch, ratio):
     )
     from run_agent import AIAgent
     from persistence_assembly import open_persistence, profile_scope
-    from model_tools import _clear_tool_defs_cache
+    from tools.schemas import _clear_tool_defs_cache
     from tools.registry import invalidate_check_fn_cache
 
     # Cases model separate worker processes; their availability caches must not

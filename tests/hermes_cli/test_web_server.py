@@ -2811,7 +2811,7 @@ class TestNewEndpoints:
         # No xAI credentials → the Grok OAuth-backed row needs sign-in.
         from hermes_cli import tools_config_post_setup
 
-        monkeypatch.setattr(tools_config, "_xai_credentials_present", lambda: False)
+        monkeypatch.setattr("tools.toolsets._xai_credentials_present", lambda: False)
         # Local TTS engines not installed → their rows need setup.
         monkeypatch.setattr(tools_config_post_setup, "_module_installed", lambda name: False)
         monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)

@@ -396,6 +396,10 @@ def test_auth_lock_stays_beside_the_link_when_the_shared_directory_is_read_only(
     shared_lock.write_text(" ", encoding="utf-8")
     shared_lock.chmod(0o444)
     assert store_lock_path(home / "auth.json") == shared_lock
+    # ...and actually taking it works: opening it for writing would fail with EACCES.
+    with auth._auth_store_lock(timeout_seconds=1.0):
+        auth._save_auth_store(_make_auth_store(providers={"p": {"api_key": "k"}}))
+    assert json.loads(shared.read_text())["providers"]["p"] == {"api_key": "k"}
 
 
 # ---------------------------------------------------------------------------

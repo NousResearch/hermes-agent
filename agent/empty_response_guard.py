@@ -49,6 +49,8 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, List, Optional, Tuple
 
+from agent.error_classifier import FailoverReason
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_EMPTY_RETRY_BUDGET = 3
@@ -239,6 +241,17 @@ def empty_retry_budget(agent: Any, response: Any) -> int:
     if cost is not None and cost >= _cost_threshold_usd(agent):
         return REDUCED_EMPTY_RETRY_BUDGET
     return DEFAULT_EMPTY_RETRY_BUDGET
+
+
+def reset_ladder_for_fallback(agent: Any, reason: Any) -> None:
+    """A fallback model starts its own thinking-only ladder: the spent reminders, their
+    retries and a queued hint belong to the model being left. A content-filter switch is
+    left to its own restart handling."""
+    if reason == FailoverReason.content_policy_blocked or not getattr(agent, "_thinking_prefill_retries", 0):
+        return
+    agent._thinking_prefill_retries = 0
+    agent._empty_content_retries = 0
+    agent._empty_response_retry_hint = None
 
 
 def streak_cost_usd(agent: Any) -> Optional[Decimal]:

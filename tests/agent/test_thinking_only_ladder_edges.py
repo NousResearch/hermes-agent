@@ -21,8 +21,10 @@ _ANSWER = {"role": "assistant", "content": "VISIBLE-ANSWER"}
 _REPLY = {"E": (_EMPTY, "stop"), "R": (_REASONING, "tool_calls"), "A": (_ANSWER, "stop")}
 
 
-def _run(tmp_path, monkeypatch, script: str, *, toolsets=(), provider="openai-compat", fallback=None, **agent_options):
-    """One turn against a provider that answers request i with ``script[i]`` (last letter repeats)."""
+def _run(tmp_path, monkeypatch, script: str, *, toolsets=(), provider="openai-compat", fallback=None,
+         fallback_requests=None, **agent_options):
+    """One turn against a provider that answers request i with ``script[i]`` (last letter repeats).
+    ``X`` answers with an empty ``choices`` list; ``fallback_requests`` collects the fallback's requests."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     (tmp_path / "config.yaml").write_text(
         "model:\n  supports_vision: true\n  context_length: 128000\n"
@@ -32,14 +34,15 @@ def _run(tmp_path, monkeypatch, script: str, *, toolsets=(), provider="openai-co
     import agent.turn_empty_response as recovery
 
     monkeypatch.setattr(recovery, "interruptible_backoff_sleep", lambda *a, **kw: None)
-    sent, fb_sent = [], []
+    sent, fb_sent = [], (fallback_requests if fallback_requests is not None else [])
 
     class Provider(BaseHTTPRequestHandler):
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             target, seq = (fb_sent, fallback) if request.get("model") == "fb-model" else (sent, script)
             target.append(request)
-            message, finish = _REPLY[seq[min(len(target), len(seq)) - 1]]
+            step = seq[min(len(target), len(seq)) - 1]
+            message, finish = _REPLY.get(step, (_EMPTY, "stop"))
             if request.get("stream"):
                 delta = {k: v for k, v in message.items() if v is not None}
                 if "tool_calls" in delta:
@@ -56,7 +59,7 @@ def _run(tmp_path, monkeypatch, script: str, *, toolsets=(), provider="openai-co
                 return
             body = json.dumps({
                 "id": "x", "model": "test-model", "created": 0,
-                "choices": [{"index": 0, "message": message, "finish_reason": finish}],
+                "choices": [] if step == "X" else [{"index": 0, "message": message, "finish_reason": finish}],
                 "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
             }).encode()
             self.send_response(200)
@@ -211,3 +214,27 @@ def test_whitespace_cut_by_length_does_not_rearm_the_reminders(tmp_path, monkeyp
     monkeypatch.setitem(_REPLY, "W", ({"role": "assistant", "content": "  \n "}, "length"))
     _, _, statuses = _run(tmp_path, monkeypatch, "RRWRRRRR", max_iterations=10)
     assert len([s for s in statuses if "completion (" in s]) == 2
+
+
+@pytest.mark.parametrize("error", ["empty-choices", 402, 404])
+def test_fallback_after_a_primary_error_mid_ladder_gets_a_fresh_ladder(tmp_path, monkeypatch, reasoning_stops, error):
+    # The primary fails on its second reminder; the fallback must start without the primary's
+    # spent ladder and still reach its answer on its third request.
+    import httpx
+
+    send = httpx.Client.send
+    primary_requests = []
+
+    def reply(client, request, **kwargs):
+        if request.url.path.endswith("/chat/completions") and json.loads(request.content).get("model") == "test-model":
+            primary_requests.append(request)
+            if error != "empty-choices" and len(primary_requests) >= 3:
+                message = "Insufficient credits" if error == 402 else "model not found"
+                return httpx.Response(error, request=request, json={"error": {"message": message}})
+        return send(client, request, **kwargs)
+
+    monkeypatch.setattr(httpx.Client, "send", reply)
+    fallback_requests = []
+    result, _, _ = _run(tmp_path, monkeypatch, "RRX", fallback="RRA", fallback_requests=fallback_requests)
+    assert result["final_response"] == "VISIBLE-ANSWER"
+    assert _hints(fallback_requests) == ["-", _FIRST_HINT, _SECOND_HINT]

@@ -31,7 +31,8 @@ import httpx
 logger = logging.getLogger("plugins.knowledge_base")
 
 PLUGIN_NAME = "knowledge-base"
-SITE_URL_ENV = "IRIS_WORKSPACE_URL"
+# Fixed on purpose: every instance talks to Convex prod, whatever site URL an older setup left in its env.
+SITE_URL = "https://actions-prod.unitalk.ai"
 KEY_ENVS = ("LITELLM_KEY_ID", "UNITALK_API_KEY")
 KEY_HEADER = "x-litellm-key"
 SESSION_FILE = "session.json"
@@ -75,15 +76,6 @@ def read_setting(name: str) -> str | None:
             value = None
     value = (value or "").strip()
     return value or None
-
-
-def site_url() -> str | None:
-    value = read_setting(SITE_URL_ENV)
-    return value.rstrip("/") if value else None
-
-
-def configured() -> bool:
-    return site_url() is not None
 
 
 def api_key() -> str | None:

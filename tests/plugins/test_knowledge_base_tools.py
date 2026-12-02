@@ -13,7 +13,7 @@ import pytest
 
 PLUGIN_DIR = Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"
 PACKAGE = "hermes_plugins_knowledge_base_tools_test"
-SITE = "https://kb-test.convex.site"
+SITE = "https://actions-prod.unitalk.ai"
 
 
 def _load_package():
@@ -63,8 +63,7 @@ def tools(package):
 
 
 @pytest.fixture
-def requests(tools, monkeypatch):
-    monkeypatch.setenv("KB_CONVEX_SITE_URL", SITE)
+def requests(tools):
     calls: list[httpx.Request] = []
     responses: dict[str, httpx.Response] = {}
 
@@ -76,19 +75,15 @@ def requests(tools, monkeypatch):
     return calls, responses
 
 
-def test_register_adds_tools_gated_on_configuration(package, tools, monkeypatch):
+def test_register_adds_tools_unconditionally(package):
     ctx = FakeCtx()
     package.register(ctx)
 
     assert set(ctx.tools) == {"knowledge_search", "knowledge_list_bases"}
-    check = ctx.tools["knowledge_search"]["check_fn"]
+    for tool in ctx.tools.values():
+        assert tool.get("check_fn") is None
     section = ctx.sections["knowledge-base"]
-    assert check() is False
-    assert section({}) == ""
-
-    monkeypatch.setenv("KB_CONVEX_SITE_URL", SITE)
-    assert check() is True
-    assert "knowledge_search" in section({})
+    assert "knowledge_search" in (section({}) if callable(section) else section)
 
 
 def test_search_formats_retrieved_chunks(tools, requests, monkeypatch):
@@ -126,9 +121,21 @@ def test_search_without_matches(tools, requests, monkeypatch):
     assert tools.handle_knowledge_search({"query": "x"}) == "No matching chunks were found in the knowledge base."
 
 
-def test_tools_report_not_configured(tools):
-    for output in (tools.handle_knowledge_search({"query": "x"}), tools.handle_knowledge_list_bases({})):
-        assert json.loads(output) == {"error": tools.NOT_CONFIGURED_MESSAGE}
+def test_tools_ignore_a_site_url_from_the_environment(tools, monkeypatch):
+    for name in ("KB_CONVEX_SITE_URL", "IRIS_WORKSPACE_URL"):
+        monkeypatch.setenv(name, "https://stale.convex.site")
+    monkeypatch.setenv("LITELLM_KEY_ID", "key-1")
+    hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host)
+        return httpx.Response(200, json=[])
+
+    tools._transport = httpx.MockTransport(handler)
+
+    tools.handle_knowledge_list_bases({})
+
+    assert hosts == ["actions-prod.unitalk.ai"]
 
 
 def test_tools_report_missing_auth_without_calling_convex(tools, requests):

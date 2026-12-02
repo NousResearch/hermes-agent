@@ -438,3 +438,61 @@ it('pre-stages MSIX in the background while Hermes runs so apply skips staging a
     fallbackInstallerFile: 'C:\\temp\\canary.appinstaller'
   })
 })
+
+it('invalidates a pre-staged MSIX and stages the newer release when the feed advances from A to B', async (): Promise<void> => {
+  let feedVersion = '26.1201.2.4413'
+  const stagedVersions: string[] = []
+  let registeredHandoff: unknown
+
+  const { deps } = makeDeps({
+    appVersion: '26.1130.23.2922',
+    run: async () => ({ code: 0, stdout: JSON.stringify({ available: true }) }),
+    installer: {
+      prepare: async () => `C:\\temp\\canary-${feedVersion}.appinstaller`,
+      open: async () => ''
+    },
+    readDescriptorVersion: async () => feedVersion,
+    stagePackage: async () => {
+      stagedVersions.push(feedVersion)
+
+      return {
+        stagedFullName: `NousResearch.HermesBundledCanary_${feedVersion}_x64__e60prshbsznhj`,
+        version: feedVersion
+      }
+    },
+    registerPendingRelaunch: async (_from, handoff) => {
+      registeredHandoff = handoff
+
+      return { automatic: true, cancel: async () => undefined }
+    }
+  })
+
+  const strategy = new AppInstallerStrategy(deps)
+  expect(await strategy.prepare()).toEqual({ version: '26.1201.2.4413' })
+  expect(await strategy.check()).toMatchObject({
+    updateAvailable: true,
+    latestTag: '26.1201.2.4413',
+    preparedVersion: '26.1201.2.4413',
+    prestageStatus: 'ready'
+  })
+
+  // Publisher advances feed to B before the user restarts.
+  feedVersion = '26.1202.9.1000'
+  const afterAdvance = await strategy.check()
+  expect(afterAdvance.latestTag).toBe('26.1202.9.1000')
+  expect(afterAdvance.preparedVersion).toBeUndefined()
+  expect(afterAdvance.prestageStatus).toBeUndefined()
+
+  // Re-stage A and advance directly to B before apply() without an intervening check().
+  feedVersion = '26.1201.2.4413'
+  await strategy.prepare()
+  feedVersion = '26.1202.9.1000'
+
+  const result = await strategy.apply()
+  expect(result.handedOff).toBe(true)
+  expect(stagedVersions).toEqual(['26.1201.2.4413', '26.1201.2.4413', '26.1202.9.1000'])
+  expect(registeredHandoff).toEqual({
+    stagedPackageFullName: 'NousResearch.HermesBundledCanary_26.1202.9.1000_x64__e60prshbsznhj',
+    fallbackInstallerFile: 'C:\\temp\\canary-26.1202.9.1000.appinstaller'
+  })
+})

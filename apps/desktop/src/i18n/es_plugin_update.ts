@@ -4,7 +4,7 @@ import type { PluginUpdateTranslations } from './types_plugin_update'
 export const esPluginUpdate: PluginUpdateTranslations = {
   capabilitiesTitle: 'Capacidades del host',
   capabilitiesHint:
-    'Elige los permisos. Los no seleccionados siguen desactivados. Los plugins ejecutan Python normal, sin aislamiento.',
+    'Las capacidades declaradas y compatibles están activadas por defecto. Desactiva las que no quieras antes de instalar. Los plugins ejecutan Python normal, sin aislamiento.',
   capabilityUnavailable: 'no disponible en este Hermes',
   pinInspectionFailed: (pin, reason) => `No se pudo inspeccionar el commit ${pin}: ${reason}`,
   pinInspectionMismatch: pin => `El commit ${pin} no se ha inspeccionado. Reintenta la revisión antes de instalar.`,

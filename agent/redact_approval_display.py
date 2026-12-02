@@ -5,6 +5,7 @@ Re-exported by ``agent.redact``; moved out of it unchanged.
 
 from __future__ import annotations
 
+import contextvars
 import re
 import unicodedata
 
@@ -57,3 +58,37 @@ def sanitize_command_for_display(text: str | None, *, prose: bool = False) -> st
     out = _APPROVAL_NON_ASCII_RE.sub(lambda m: _escape_approval_run(m.group(), prose), text)
     out = _APPROVAL_BLANK_RE.sub(lambda m: f"\n⟨+{m.group().count(chr(10)) - 1} blank lines⟩\n", out)
     return _APPROVAL_PAD_RE.sub(lambda m: f" ⟨+{len(m.group())} whitespace chars⟩ ", out)
+
+
+# Approval surfaces show a shell command, where an unquoted ``;``/``|``/``&``/``)`` ends the value
+# and starts the next command: masking must keep it, or ``PW=x; rm -rf build`` reads as one
+# command (#162644). Other text keeps whole-token masking, so a ``.env`` value holding a literal
+# ``;`` never shows its tail.
+SHELL_COMMAND_DISPLAY = contextvars.ContextVar("redact_shell_command_display", default=False)
+
+
+def split_shell_value(value: str) -> tuple[str, str]:
+    """``(head, tail)`` of an unquoted value on an approval surface; ``tail`` starts at its first
+    shell separator outside quotes and ``$(…)``/``${…}``. Elsewhere, or for a URL, ``(value, "")``."""
+    if not SHELL_COMMAND_DISPLAY.get() or "://" in value:
+        return value, ""
+    quote, depth, i = "", 0, 0
+    while i < len(value):
+        c = value[i]
+        if c == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"`":
+            quote = c
+        elif c == "$" and value[i + 1:i + 2] in ("(", "{"):
+            depth, i = depth + 1, i + 1
+        elif depth and c in "({":
+            depth += 1
+        elif depth and c in ")}":
+            depth -= 1
+        elif c in ";|&)":
+            return (value[:i], value[i:]) if i else (value, "")
+        i += 1
+    return value, ""

@@ -471,7 +471,11 @@ function ZonePageHeader({ belowControls, render }: { belowControls: boolean; ren
       className={cn('flex min-w-0 flex-1 items-stretch overflow-hidden', belowControls && 'absolute inset-x-0 bottom-0 h-7')}
       data-panel-page-header=""
     >
-      <PaneTab active>{render()}</PaneTab>
+      {/* One tab carries every page control (board switcher, pinned
+          board tabs): it fills the row instead of a tab's 12rem cap. */}
+      <PaneTab active className="max-w-none flex-1">
+        {render()}
+      </PaneTab>
     </div>
   )
 }

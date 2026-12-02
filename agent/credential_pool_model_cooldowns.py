@@ -12,6 +12,7 @@ the credential is benched as a whole (#149112).
 """
 from __future__ import annotations
 
+import re
 import time
 from typing import Any, Dict, Iterable, Optional, TYPE_CHECKING
 
@@ -93,6 +94,31 @@ MODEL_ENTITLEMENT_BENCH_SECONDS = 365 * 24 * 60 * 60
 # A usage-window plan limit: this model is refused until the allowance resets; every other model
 # (a Free one, or any while another allowance has room) stays usable on the same credential.
 FAILURE_REASON_USAGE_WINDOW = "usage_window"
+# A credit cap the user set on ONE model (an OpenAI-compatible provider answers 402
+# ``type: model_credit_limit_reached``, "... Your other models are not affected."): that model is
+# refused until the stated reset while every other model on the same key keeps serving, so the
+# pool benches (credential, model), not the key.
+FAILURE_REASON_MODEL_CREDIT_LIMIT = "model_credit_limit"
+_MODEL_CREDIT_LIMIT_TYPES = frozenset({"model_credit_limit_reached"})
+_MODEL_CREDIT_LIMIT_PHRASES = ("your other models are not affected",)
+_UNTIL_UTC = re.compile(r"\buntil (\d{4}-\d{2}-\d{2})[ t](\d{2}:\d{2}(?::\d{2})?) ?utc\b")
+
+
+def model_credit_limit_context(body: Any, msg: str) -> Optional[dict[str, Any]]:
+    """``{"model_credit_limit": True}`` (plus ``reset_at`` in epoch seconds when the message names a future
+    "until <date> <time> UTC") for a 402 that refuses only the requested model, else ``None``. Matched on the
+    structured ``type`` or the provider's own wording; *msg* is the classifier's lowercased message."""
+    err = body.get("error") if isinstance(body, dict) else None
+    err = err if isinstance(err, dict) else body if isinstance(body, dict) else {}
+    kind = str(err.get("type") or "").strip().lower()
+    if kind not in _MODEL_CREDIT_LIMIT_TYPES and not any(p in (msg or "") for p in _MODEL_CREDIT_LIMIT_PHRASES):
+        return None
+    context: dict[str, Any] = {"model_credit_limit": True}
+    match = _UNTIL_UTC.search(msg or "")
+    reset_at = _parse_absolute_timestamp(f"{match.group(1)}T{match.group(2)}+00:00") if match else None
+    if reset_at is not None and reset_at > time.time():
+        context["reset_at"] = reset_at
+    return context
 
 
 def pool_failure_reason(reason: Any, error_context: Optional[dict[str, Any]], billing_unverified: bool) -> str:
@@ -101,6 +127,8 @@ def pool_failure_reason(reason: Any, error_context: Optional[dict[str, Any]], bi
     from agent.error_classifier import FailoverReason
     if reason == FailoverReason.billing and (error_context or {}).get("usage_window"):
         return FAILURE_REASON_USAGE_WINDOW
+    if reason == FailoverReason.billing and (error_context or {}).get("model_credit_limit"):
+        return FAILURE_REASON_MODEL_CREDIT_LIMIT
     if reason == FailoverReason.billing and billing_unverified:
         from agent.credential_pool import FAILURE_REASON_BILLING_UNVERIFIED
         return FAILURE_REASON_BILLING_UNVERIFIED
@@ -171,14 +199,15 @@ class CredentialPoolModelCooldownMixin:
         self, status_code: Optional[int], model: Optional[str], failure_reason: Optional[str],
         error_context: Optional[dict[str, Any]] = None,
     ) -> bool:
-        """Anthropic per-model 429s, and a Codex ChatGPT-account model entitlement 400: the
-        account cannot use *model*, but the credential stays valid for every other model (#71970).
+        """Anthropic per-model 429s, a Codex ChatGPT-account model entitlement 400, a usage-window 402
+        and a per-model credit cap 402: the account cannot use *model*, but the credential stays valid
+        for every other model (#71970).
         A spent account-wide plan window is not: it refuses every model (#149112)."""
         from agent.credential_pool import FAILURE_REASON_BILLING, FAILURE_REASON_BILLING_UNVERIFIED
 
         if not model or account_window_spent(error_context):
             return False
-        if failure_reason in ("model_entitlement", FAILURE_REASON_USAGE_WINDOW):
+        if failure_reason in ("model_entitlement", FAILURE_REASON_USAGE_WINDOW, FAILURE_REASON_MODEL_CREDIT_LIMIT):
             return True
         return (
             self.provider == "anthropic" and status_code == 429

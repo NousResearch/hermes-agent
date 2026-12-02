@@ -1374,7 +1374,7 @@ export function AppearanceAdvancedSettings() {
         <div id={settingElementId(ids.terminalFont)}>
           <TerminalFontSetting />
         </div>
-        <InterfaceModeSettings />
+        <InterfaceModeSettings includeShellToggle={false} />
         <WindowDeviceRows />
         <BackdropRow />
         <FileBrowserRow />

@@ -1081,3 +1081,91 @@ def test_trim_portable_git_leaves_a_symlinked_trim_root_and_its_target_alone(tmp
     assert native.trim_portable_git(git_dir) == 0
     assert (outside / "vim92" / "defaults.vim").is_file()
     assert (git_dir / "usr/share/vim").is_symlink()
+
+
+def test_pack_uv_cache_archive_aligns_buckets_on_64k_boundaries_for_msix_deltas(tmp_path):
+    """Each archive-v0/<bucket> and the non-archive tail start on a 64 KiB MSIX block boundary
+    with LFH-only padding so changing an early wheel never cascades block-hash changes across
+    unchanged subsequent buckets."""
+    import hashlib
+    import zipfile
+
+    block = 65_536
+
+    def _populate_cache(root: Path, bucket_a_payload: bytes, extra_early_bucket: bool = False) -> None:
+        if extra_early_bucket:
+            b0 = root / "archive-v0" / "0000early"
+            b0.mkdir(parents=True)
+            (b0 / "a.bin").write_bytes(b"E" * 50_000)
+            (b0 / "b.txt").write_text("early\n", encoding="utf-8")
+        ba = root / "archive-v0" / "bucket-a"
+        ba.mkdir(parents=True)
+        (ba / "mod.bin").write_bytes(bucket_a_payload)
+        (ba / "meta.txt").write_text("a\n", encoding="utf-8")
+        for idx in range(1, 6):
+            bk = root / "archive-v0" / f"bucket-{idx}"
+            bk.mkdir(parents=True)
+            # Distinct deterministic bytes spanning >1 MSIX 64 KiB block per bucket.
+            payload = bytes(((idx * 31 + i) & 0xFF) for i in range(90_000))
+            (bk / "wheel.bin").write_bytes(payload)
+            (bk / "RECORD").write_text(f"bucket-{idx}\n", encoding="utf-8")
+        tail = root / "wheels-v6" / "pypi" / "pkg"
+        tail.mkdir(parents=True)
+        (tail / "index.msgpack").write_bytes(b"T" * 1024)
+
+    def _block_hashes(archive: Path) -> set[str]:
+        raw = archive.read_bytes()
+        return {hashlib.sha256(raw[i:i + block]).hexdigest() for i in range(0, len(raw), block)}
+
+    src1 = tmp_path / "cache1"
+    src2 = tmp_path / "cache2"
+    _populate_cache(src1, b"A" * 70_000, extra_early_bucket=False)
+    _populate_cache(src2, b"A" * 70_017, extra_early_bucket=True)  # size shift + inserted early bucket
+
+    hpkg1 = tmp_path / "v1.hpkg"
+    hpkg2 = tmp_path / "v2.hpkg"
+    native.pack_uv_cache_archive(src1, hpkg1)
+    native.pack_uv_cache_archive(src2, hpkg2)
+
+    for hpkg in (hpkg1, hpkg2):
+        with zipfile.ZipFile(hpkg) as zf:
+            assert zf.testzip() is None
+            seen_sections: set[tuple[int, str]] = set()
+            for info in zf.infolist():
+                # Central Directory stays free of LFH-only alignment padding.
+                assert info.extra == b""
+                sec = (0, info.filename.split("/", 2)[1]) if info.filename.startswith("archive-v0/") else (1, "")
+                if sec not in seen_sections:
+                    seen_sections.add(sec)
+                    assert info.header_offset % block == 0, f"{info.filename} started at unaligned {info.header_offset}"
+
+    # Every unchanged bucket-1..5 must keep 100% of its 64 KiB block hashes across the update.
+    raw1, raw2 = hpkg1.read_bytes(), hpkg2.read_bytes()
+    h1 = _block_hashes(hpkg1)
+    with zipfile.ZipFile(hpkg2) as zf:
+        infos = zf.infolist()
+        for idx in range(1, 6):
+            prefix = f"archive-v0/bucket-{idx}/"
+            sec_infos = [i for i in infos if i.filename.startswith(prefix)]
+            start = sec_infos[0].header_offset
+            next_idx = infos.index(sec_infos[-1]) + 1
+            end = infos[next_idx].header_offset
+            assert start % block == 0 and end % block == 0
+            for off in range(start, end, block):
+                assert hashlib.sha256(raw2[off:off + block]).hexdigest() in h1
+    assert raw1 != raw2
+
+
+def test_stage_uv_cache_skips_sdists_editable_directory(tmp_path):
+    """Staging a uv cache omits builder-local sdists-v*/editable trees while keeping built wheels."""
+    src = tmp_path / "src-cache"
+    (src / "sdists-v10" / "editable" / "41249dcef36e59ed").mkdir(parents=True)
+    (src / "sdists-v10" / "editable" / "41249dcef36e59ed" / "revision.rev").write_bytes(b"e")
+    (src / "sdists-v10" / "pypi" / "pkg" / "1.0" / "abc").mkdir(parents=True)
+    (src / "sdists-v10" / "pypi" / "pkg" / "1.0" / "abc" / "pkg-1.0.whl").write_bytes(b"w")
+
+    dst = tmp_path / "dst-cache"
+    native.stage_uv_cache(src, dst)
+
+    assert not (dst / "sdists-v10" / "editable").exists()
+    assert (dst / "sdists-v10" / "pypi" / "pkg" / "1.0" / "abc" / "pkg-1.0.whl").is_file()

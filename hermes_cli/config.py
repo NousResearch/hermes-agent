@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Dict, Any, Literal, Optional, List, Tuple, Set
 
 import hermes_yaml as yaml
+from agent import secret_scope as _ss
 
 from hermes_cli.cli_output import line_input
 from hermes_cli.colors import Colors, color
@@ -1374,14 +1375,12 @@ def _env_ref_lookup(name: str) -> Optional[str]:
     ``os.environ`` value (#84079). Unscoped under multiplexing, a served profile's ref (home override naming
     another home: cron recovery, log routing, sqlite settings) takes that profile's own value, and a name it
     does not hold stays unexpanded like ``get_secret`` fails closed, never the launch value (#133044, #141266).
-    Globals still read ``os.environ``.
-    """
-    from agent import secret_scope as ss
-    if ss.current_secret_scope() is None:
-        if ss.is_multiplex_active() and not ss._is_global_env(name) and ss.override_names_routed_home():
-            return ss.override_home_secret(name)
+    Globals still read ``os.environ``."""
+    if _ss.current_secret_scope() is None:
+        if _ss.is_multiplex_active() and not _ss._is_global_env(name) and _ss.override_names_routed_home():
+            return _ss.override_home_secret(name)
         return os.environ.get(name)
-    return ss.get_secret(name)
+    return _ss.get_secret(name)
 
 
 def _env_expand_match(m: re.Match) -> str:
@@ -2098,6 +2097,7 @@ def _load_config_cache_hit(path_key: str, cache_sig: Any) -> Optional[dict[str, 
     return None
 
 
+@_ss.override_scope_read()  # one served-profile secret scope per read, not per ${VAR}
 def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
     snapshot = _worker_config_snapshot()
     if snapshot is not None:

@@ -69,3 +69,26 @@ def test_launch_profile_and_scoped_reads_still_resolve(monkeypatch, tmp_path):
         assert cfg._expand_env_vars("${SLACK_MCP_CLIENT_SECRET}") == "launch-value"
     finally:
         reset_hermes_home_override(token)
+
+
+def test_served_profile_config_read_builds_its_secret_scope_once(monkeypatch, tmp_path):
+    """Ten distinct refs in one served-profile config read build that profile's secret scope once,
+    on a cold load and on a cache hit alike, not once per reference."""
+    served = _served_home(monkeypatch, tmp_path)
+    names = [f"SERVED_REF_{i}" for i in range(10)]
+    doc = {"mcp_servers": {n.lower(): {"auth": {"client_secret": f"${{{n}}}"}} for n in names}}
+    (served / "config.yaml").write_text(json.dumps(doc), encoding="utf-8")
+    (served / ".env").write_text("".join(f"{n}=v{i}\n" for i, n in enumerate(names)), encoding="utf-8")
+    builds = []
+    real_build = ss.build_profile_secret_scope
+    monkeypatch.setattr(ss, "build_profile_secret_scope", lambda home, **kw: builds.append(home) or real_build(home, **kw))
+    token = set_hermes_home_override(str(served))
+    try:
+        cold = cfg.load_config()
+        cold_builds = len(builds)
+        cfg.load_config()
+        hit_builds = len(builds) - cold_builds
+    finally:
+        reset_hermes_home_override(token)
+    assert [cold["mcp_servers"][n.lower()]["auth"]["client_secret"] for n in names] == [f"v{i}" for i in range(10)]
+    assert (cold_builds, hit_builds) == (1, 1)

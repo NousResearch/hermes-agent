@@ -375,7 +375,7 @@ def _suppressed(session_id: str, started_at: float, *, end_reason: str = "cron_s
                     end_reason=end_reason, title=f"gate {session_id}", **kw)
 
 
-def test_stale_open_empty_prune_reaps_old_suppressed_cron_fires(backend, scope_a):
+def test_suppressed_cron_prune_reaps_old_suppressed_cron_fires(backend, scope_a):
     store_a = backend.open(scope_a)
     now = time.time()
     old = now - 8 * _DAY  # past the 7-day retry horizon, measured from ended_at
@@ -399,7 +399,9 @@ def test_stale_open_empty_prune_reaps_old_suppressed_cron_fires(backend, scope_a
     # CONTRACT: an ended, empty, childless cron row the gate suppressed is deleted once it ENDED more
     # than RETRY_HORIZON_S ago, despite its title; a row that ended inside the retry horizon (even one
     # started long ago), and a ran, other-reason, busy, parent or pinned row is kept.
-    assert set(store_a.maintenance.prune_stale_open_empty_sessions(media_root=MEDIA_ROOT)) == {
+    # CONTRACT: the open-empty prune never touches an ended row.
+    assert store_a.maintenance.prune_stale_open_empty_sessions(media_root=MEDIA_ROOT) == ()
+    assert set(store_a.maintenance.prune_suppressed_cron_sessions(media_root=MEDIA_ROOT)) == {
         SessionId("sup-old"), SessionId("sup-child")}
     for sid in ("sup-old", "sup-child"):
         assert store_a.sessions.get(SessionId(sid)) is None, sid

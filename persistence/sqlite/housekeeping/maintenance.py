@@ -296,25 +296,35 @@ class SQLiteSessionMaintenance(SessionPortability):
         return tuple(SessionId(sid) for sid in removed_ids)
 
     def prune_stale_open_empty_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
-        now = time.time()
-        cutoff = now - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
-        # A suppressed fire's row and receipt serve exact cron retry/recover until the retry horizon.
-        retry_cutoff = now - RETRY_HORIZON_S
+        cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
         srcs = STALE_OPEN_EMPTY_SOURCES
+        return self._reap_empty(f"""
+                ended_at IS NULL
+                  AND {_not_pinned_sql('sessions')}
+                  AND title IS NULL
+                  AND source IN ({_placeholders(srcs)})
+                  AND started_at < ?
+                  AND {_sql_session_last_active('sessions')} < ?""", (*srcs, cutoff, cutoff), media_root)
+
+    def prune_suppressed_cron_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
+        # A suppressed fire's row and receipt serve exact cron retry/recover until the retry horizon.
+        retry_cutoff = time.time() - RETRY_HORIZON_S
+        return self._reap_empty(f"""
+                source = 'cron' AND end_reason = ? AND ended_at IS NOT NULL AND ended_at < ?
+                  AND {_not_pinned_sql('sessions')}
+                  AND NOT EXISTS (SELECT 1 FROM sessions child WHERE child.parent_session_id = sessions.id)""",
+            (CRON_SUPPRESSED_END_REASON, retry_cutoff), media_root)
+
+    def _reap_empty(self, where: str, params: tuple, media_root: str) -> tuple[SessionId, ...]:
+        """Delete the message-less rows *where* selects, in one write, under the write guards and ``retire_prunable``."""
         def _do(conn):
             ids = [r[0] for r in conn.execute(f"""
                 SELECT id FROM sessions
-                WHERE {_not_pinned_sql('sessions')}
-                  AND ((ended_at IS NULL AND title IS NULL AND source IN ({_placeholders(srcs)}))
-                       OR (source = 'cron' AND ended_at IS NOT NULL AND end_reason = ? AND ended_at < ?
-                           AND NOT EXISTS (SELECT 1 FROM sessions child
-                                           WHERE child.parent_session_id = sessions.id)))
-                  AND started_at < ?
-                  AND {_sql_session_last_active('sessions')} < ?
+                WHERE {where}
                   AND NOT EXISTS (
                       SELECT 1 FROM messages WHERE messages.session_id = sessions.id
                   )
-            """, (*srcs, CRON_SUPPRESSED_END_REASON, retry_cutoff, cutoff, cutoff)).fetchall()]
+            """, params).fetchall()]
             if not ids:
                 return []
             # A live turn lease or compression lock means a process is acting in the row right

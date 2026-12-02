@@ -7,6 +7,7 @@ restart must not repeat gates, inference or the firing scheduler's bookkeeping t
 import asyncio
 from datetime import timedelta
 import json
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -322,7 +323,7 @@ def test_settled_suppressed_fire_can_be_pruned_with_exact_retry_tombstone(owner)
 
 
 def test_stale_suppressed_fires_are_reaped_with_their_receipts(owner):
-    """A suppressed fire that ended past the retry horizon is deleted by the owner's stale open-empty
+    """A suppressed fire that ended past the retry horizon is deleted by the owner's suppressed cron
     reap, its creation receipt and API binding retired with it, so N such fires leave 0 receipts; a
     fire that ran, and a suppressed fire that ended inside the horizon, stay."""
     from persistence.sqlite.conversation._store.local import API_BINDING_PREFIX
@@ -347,7 +348,7 @@ def test_stale_suppressed_fires_are_reaped_with_their_receipts(owner):
                     conn.execute('UPDATE sessions SET started_at=started_at-?, last_activity_at=last_activity_at-?, '
                                  'ended_at=ended_at-? WHERE id=?', (days * 86400,) * 3 + (sid,))
             raw_holder(db)._execute_write(age)
-            reaped = await asyncio.to_thread(db.maintenance.prune_stale_open_empty_sessions,
+            reaped = await asyncio.to_thread(db.maintenance.prune_suppressed_cron_sessions,
                                              media_root=str(owner.home / 'media'))
             assert sorted(reaped) == sorted(row['target_session_id'] for row in suppressed)
             with raw_holder(db)._read_ctx() as conn:
@@ -370,7 +371,7 @@ def test_stale_suppressed_fires_are_reaped_with_their_receipts(owner):
 
 
 def test_suppressed_fire_swept_past_the_age_floor_still_retries_and_recovers(owner):
-    """A sweep 25 h after a suppressed fire (past the 24 h floor, inside RETRY_HORIZON_S) keeps its row
+    """A sweep 25 h after a suppressed fire (inside RETRY_HORIZON_S) keeps its row
     and receipt, so exact submit retry, recover and reconcile_pending still resolve it (#155300)."""
     jobs = _jobs(owner.home)
 
@@ -382,13 +383,70 @@ def test_suppressed_fire_swept_past_the_age_floor_still_retries_and_recovers(own
             raw_holder(db)._execute_write(lambda conn: conn.execute(
                 'UPDATE sessions SET started_at=started_at-25*3600, last_activity_at=last_activity_at-25*3600, '
                 'ended_at=ended_at-25*3600 WHERE id=?', (sid,)))
-            reaped = await asyncio.to_thread(db.maintenance.prune_stale_open_empty_sessions,
+            reaped = await asyncio.to_thread(db.maintenance.prune_suppressed_cron_sessions,
                                              media_root=str(owner.home / 'media'))
             assert sid not in reaped
             assert db.sessions.get(sid) is not None
             with raw_holder(db)._read_ctx() as conn:
                 assert conn.execute('SELECT 1 FROM state_meta WHERE key=?', (policy_key() + sid,)).fetchone()
             await _retry(owner, authority, db, jobs['gate'], row)
+        finally:
+            _stop(authority, db)
+
+    asyncio.run(probe())
+
+
+def test_gateway_housekeeping_reaps_suppressed_fires_with_auto_prune_off(owner):
+    """The gateway's state.db housekeeping reaps a suppressed fire past the retry horizon on a default
+    config (``sessions.auto_prune`` off) and leaves every real conversation alone; the reap runs at
+    most once per 24 h per store."""
+    from gateway.run import _housekeeping_state_db_maintenance
+    from hermes_cli.config import load_config
+    jobs = _jobs(owner.home)
+    assert not (load_config().get('sessions') or {}).get('auto_prune')
+    day = 86400
+
+    def age(conn, sid, days):
+        conn.execute('UPDATE sessions SET started_at=started_at-?, last_activity_at=last_activity_at-?, '
+                     'ended_at=ended_at-? WHERE id=?', (days * day,) * 3 + (sid,))
+
+    async def probe():
+        _, authority, db = await _serve(owner.home)
+
+        def rewind():  # move the throttle stamp 25 h back
+            db.state_meta.set('last_suppressed_cron_reap', str(time.time() - 25 * 3600))
+
+        try:
+            old, later = [(await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True))['target_session_id']
+                          for _ in range(2)]
+            ran = (await _fire(owner, authority, db, jobs['real'], agent=True))['target_session_id']
+            recent = (await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True))['target_session_id']
+            stamp = time.time() - 200 * day  # past auto_prune's 90-day retention, were it on
+            db.maintenance.import_sessions([{
+                'id': 'old-chat', 'source': 'telegram', 'started_at': stamp, 'ended_at': stamp + 60,
+                'end_reason': 'user_exit', 'model': 'm', 'title': 'old chat',
+                'messages': [{'role': 'user', 'content': 'hi', 'timestamp': stamp},
+                             {'role': 'assistant', 'content': 'hello', 'timestamp': stamp + 1}]}])
+            raw_holder(db)._execute_write(lambda conn: [age(conn, sid, days) for sid, days in
+                                                        ((old, 8), (ran, 8), (recent, 2))])
+            # The runner's startup maintenance already ran the reap (nothing old then) and stamped it.
+            assert db.state_meta.get('last_suppressed_cron_reap')
+            rewind()
+            await asyncio.to_thread(_housekeeping_state_db_maintenance)
+            assert db.sessions.get(old) is None
+            with raw_holder(db)._read_ctx() as conn:
+                assert conn.execute('SELECT 1 FROM state_meta WHERE key=?', (policy_key() + old,)).fetchone() is None
+            for sid in (later, ran, recent, 'old-chat'):
+                assert db.sessions.get(sid) is not None, sid
+            # Throttled: inside 24 h a second pass does no work even once another fire qualifies.
+            raw_holder(db)._execute_write(lambda conn: age(conn, later, 8))
+            await asyncio.to_thread(_housekeeping_state_db_maintenance)
+            assert db.sessions.get(later) is not None
+            rewind()
+            await asyncio.to_thread(_housekeeping_state_db_maintenance)
+            assert db.sessions.get(later) is None
+            for sid in (ran, recent, 'old-chat'):
+                assert db.sessions.get(sid) is not None, sid
         finally:
             _stop(authority, db)
 

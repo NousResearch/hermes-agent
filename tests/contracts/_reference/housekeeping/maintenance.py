@@ -400,9 +400,20 @@ class InMemoryMaintenance:
         return tuple(SessionId(sid) for sid in ghosts)
 
     def prune_stale_open_empty_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
-        now = time.time()
-        cutoff = now - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
-        retry_cutoff = now - RETRY_HORIZON_S
+        cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
+        return self._reap_empty(lambda sid, row, parents: (
+            row["ended_at"] is None and row["source"] in STALE_OPEN_EMPTY_SOURCES and row["title"] is None
+            and row["started_at"].timestamp() < cutoff and self._recency(row) < cutoff), media_root)
+
+    def prune_suppressed_cron_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
+        retry_cutoff = time.time() - RETRY_HORIZON_S
+        return self._reap_empty(lambda sid, row, parents: (
+            row["source"] == "cron" and row.get("end_reason") == CRON_SUPPRESSED_END_REASON
+            and row["ended_at"] is not None and row["ended_at"].timestamp() < retry_cutoff
+            and sid not in parents), media_root)
+
+    def _reap_empty(self, selects: Callable[[str, dict, set], bool], media_root: str) -> tuple[SessionId, ...]:
+        """Delete the message-less, unpinned, unguarded rows *selects* (id, row, parent ids) picks, as SQLite's ``_reap_empty``."""
         sessions = self._backend.sessions
         transcripts = _messages_namespace(self._backend, self._scope)["transcripts"]
         tail = self._pinned_tail()
@@ -411,12 +422,7 @@ class InMemoryMaintenance:
             parents = {row["parent_session_id"] for row in rows.values()}
             candidates = [
                 sid for sid, row in rows.items()
-                if ((row["ended_at"] is None and row["source"] in STALE_OPEN_EMPTY_SOURCES and row["title"] is None)
-                    or (row["source"] == "cron" and row["ended_at"] is not None
-                        and row.get("end_reason") == CRON_SUPPRESSED_END_REASON
-                        and row["ended_at"].timestamp() < retry_cutoff and sid not in parents))
-                and not (row.get("pinned") or sid in tail)
-                and row["started_at"].timestamp() < cutoff and self._recency(row) < cutoff
+                if selects(sid, row, parents) and not (row.get("pinned") or sid in tail)
                 and not (sid in transcripts and transcripts[sid].rows)
                 and not self._guarded(sid)
             ]

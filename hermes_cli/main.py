@@ -1492,7 +1492,7 @@ def cmd_chat(args):
     # The TUI owns its first-run state: it renders "Setup Required" with in-place /setup.
     # The classic prompt only fronts the classic CLI.
     provider_configured = _has_any_provider_configured()
-    if not use_tui and not provider_configured:
+    if not use_tui and not provider_configured and not user_config_ignored():  # nothing to set up while it is ignored
         _first_run_setup_guard(args)
         return
 

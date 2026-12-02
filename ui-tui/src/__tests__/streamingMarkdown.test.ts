@@ -227,18 +227,18 @@ describe('advanceScan (incremental scanner)', () => {
     advanceScan('para\n\n``', state)
 
     expect(state.blocks).toEqual(['para\n\n'])
-    expect(state.codeOpen).toBe(false)
+    expect(state.fence).toBeNull()
 
     advanceScan('para\n\n```ts\ncode\n\nstill code', state)
 
     // The blank line inside the now-open fence must not commit a block.
     expect(state.blocks).toEqual(['para\n\n'])
-    expect(state.codeOpen).toBe(true)
+    expect(state.fence).not.toBeNull()
 
     advanceScan('para\n\n```ts\ncode\n\nstill code\n```\n\nafter\n\n', state)
 
     expect(state.blocks).toEqual(['para\n\n', '```ts\ncode\n\nstill code\n```\n\n', 'after\n\n'])
-    expect(state.codeOpen).toBe(false)
+    expect(state.fence).toBeNull()
   })
 
   it('does not commit whitespace-only blocks on 3+ newline runs', () => {
@@ -349,7 +349,7 @@ describe('StreamingMd rendering equivalence', () => {
       )
 
       expect(split).toEqual(renderPlain(React.createElement(Md, { t, text })))
-      expect(state.codeOpen).toBe(false)
+      expect(state.fence).toBeNull()
     }
   })
 })

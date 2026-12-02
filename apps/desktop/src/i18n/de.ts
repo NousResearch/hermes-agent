@@ -1533,7 +1533,12 @@ export const deOverrides = {
       screenRecording: 'Bildschirmaufnahme',
       driverHealth: 'Treiberstatus'
     },
-    about: { updates: 'Updates', channel: deUpdateChannel },
+    about: {
+      updates: 'Updates',
+      channel: deUpdateChannel,
+      prestageTitle: 'Updates im Hintergrund vorbereiten',
+      prestageDesc: 'App-Updates herunterladen und vorbereiten, während Hermes läuft, damit der Neustart nur Sekunden dauert.'
+    },
     config: {
       minimizeToTrayTitle: 'In den Infobereich minimieren',
       minimizeToTrayDesc:
@@ -4314,6 +4319,9 @@ export const deOverrides = {
     availableBodyNoChangelog:
       'Eine neuere Version ist bereit. Release-Notizen sind für diesen Installationstyp nicht verfügbar.',
     updateNow: 'Jetzt aktualisieren',
+    restartToUpdate: 'Zum Aktualisieren neu starten',
+    updateStagedReady: 'Update bereit — zum Anwenden neu starten',
+    updatePreparingBackground: 'Update wird im Hintergrund vorbereitet…',
     maybeLater: 'Später',
     moreChanges: count => `+ ${count} weitere Änderung${count === 1 ? '' : 'en'} enthalten.`,
     copyFullLog: 'Vollständiges Änderungsprotokoll kopieren',

@@ -1,0 +1,220 @@
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
+
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import {
+  PrestageController,
+  type PrestageIpcHost,
+  type PrestageStatusPatch,
+  registerPrestageIpc
+} from './prestage-controller'
+
+import type { UpdaterStatusWire, UpdaterStrategy } from './index'
+
+const tempDirs: string[] = []
+
+function makeConfigPath(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-prestage-'))
+  tempDirs.push(dir)
+
+  return path.join(dir, 'updates.json')
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true })
+  }
+})
+
+function makeStrategy(overrides: Partial<UpdaterStrategy> = {}): UpdaterStrategy {
+  let prepared: string | undefined
+
+  return {
+    mechanism: 'electron-updater',
+    canPrestage: true,
+    check: vi.fn(async () => ({ supported: true, mechanism: 'electron-updater' as const, updateAvailable: true })),
+    apply: vi.fn(async () => ({ ok: true, mechanism: 'electron-updater' as const, handedOff: true })),
+    prepare: vi.fn(async () => {
+      prepared = '0.24.0'
+
+      return { version: '0.24.0' }
+    }),
+    preparedVersion: () => prepared,
+    ...overrides
+  }
+}
+
+describe('PrestageController', () => {
+  it('defaults to enabled, pre-stages an available update silently, and emits staging -> ready patches', async () => {
+    const patches: PrestageStatusPatch[] = []
+
+    const controller = new PrestageController({
+      configPath: makeConfigPath(),
+      emitStatusPatch: patch => patches.push(patch),
+      log: () => undefined
+    })
+
+    const strategy = makeStrategy()
+
+    const status: UpdaterStatusWire = {
+      supported: true,
+      mechanism: 'electron-updater',
+      channel: 'canary',
+      latestTag: 'v0.24.0',
+      updateAvailable: true
+    }
+
+    const returned = controller.observeCheck(status, strategy)
+    expect(returned.prestageSupported).toBe(true)
+    expect(returned.prestageStatus).toBe('staging')
+
+    await controller.waitForIdle()
+
+    expect(strategy.prepare).toHaveBeenCalledTimes(1)
+    expect(patches).toEqual([
+      { prestageStatus: 'staging', prestageSupported: true },
+      { preparedVersion: '0.24.0', prestageStatus: 'ready', prestageSupported: true }
+    ])
+
+    // Subsequent check reports ready immediately without calling prepare() again.
+    const next = controller.observeCheck(status, strategy)
+    expect(next.preparedVersion).toBe('0.24.0')
+    expect(next.prestageStatus).toBe('ready')
+    expect(strategy.prepare).toHaveBeenCalledTimes(1)
+  })
+
+  it('persists opt-out in updates.json while preserving existing keys, and skips pre-staging when disabled', async () => {
+    const configPath = makeConfigPath()
+    fs.writeFileSync(configPath, JSON.stringify({ branch: 'main' }), 'utf8')
+
+    const controller = new PrestageController({
+      configPath,
+      emitStatusPatch: () => undefined,
+      log: () => undefined
+    })
+
+    const strategy = makeStrategy()
+
+    expect(controller.getPreference(strategy)).toEqual({ enabled: true, supported: true })
+    expect(controller.setPreference(false, strategy)).toEqual({ enabled: false, supported: true })
+
+    expect(JSON.parse(fs.readFileSync(configPath, 'utf8'))).toEqual({
+      branch: 'main',
+      backgroundPrestage: false
+    })
+
+    const observed = controller.observeCheck(
+      { supported: true, mechanism: 'electron-updater', updateAvailable: true },
+      strategy
+    )
+
+    await controller.waitForIdle()
+
+    expect(observed.prestageSupported).toBe(true)
+    expect(observed.prestageStatus).toBeUndefined()
+    expect(strategy.prepare).not.toHaveBeenCalled()
+
+    // Turning pre-staging back on kicks off preparation for the already-checked update.
+    controller.setPreference(true, strategy)
+    await controller.waitForIdle()
+    expect(strategy.prepare).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not retry a failed version on passive checks, but retries on explicit force check', async () => {
+    const patches: PrestageStatusPatch[] = []
+
+    const controller = new PrestageController({
+      configPath: makeConfigPath(),
+      emitStatusPatch: patch => patches.push(patch),
+      log: () => undefined
+    })
+
+    const prepare = vi
+      .fn<() => Promise<{ version: string } | null>>()
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValueOnce({ version: '0.24.0' })
+
+    const strategy = makeStrategy({ prepare, preparedVersion: () => undefined })
+
+    const status: UpdaterStatusWire = {
+      supported: true,
+      mechanism: 'electron-updater',
+      channel: 'stable',
+      latestTag: 'v0.24.0',
+      updateAvailable: true
+    }
+
+    controller.observeCheck(status, strategy)
+    await controller.waitForIdle()
+    expect(patches.at(-1)).toEqual({ prestageStatus: 'failed', prestageSupported: true })
+
+    // Passive re-check does not spin in a retry loop.
+    controller.observeCheck(status, strategy)
+    await controller.waitForIdle()
+    expect(prepare).toHaveBeenCalledTimes(1)
+
+    // Explicit force check clears the failure latch and succeeds.
+    controller.observeCheck(status, strategy, { force: true })
+    await controller.waitForIdle()
+    expect(prepare).toHaveBeenCalledTimes(2)
+    expect(patches.at(-1)).toEqual({
+      preparedVersion: '0.24.0',
+      prestageStatus: 'ready',
+      prestageSupported: true
+    })
+  })
+
+  it('skips pre-staging for retired builds, errored checks, active applies, or unsupported strategies', async () => {
+    const controller = new PrestageController({
+      configPath: makeConfigPath(),
+      emitStatusPatch: () => undefined,
+      log: () => undefined
+    })
+
+    const strategy = makeStrategy()
+
+    controller.observeCheck(
+      {
+        supported: true,
+        updateAvailable: true,
+        retirement: { state: 'discontinued', destination: 'stable', version: '0.24.0' }
+      },
+      strategy
+    )
+    controller.observeCheck({ supported: true, updateAvailable: true, error: 'check-failed' }, strategy)
+    controller.markApplying(true)
+    controller.observeCheck({ supported: true, updateAvailable: true }, strategy)
+    controller.markApplying(false)
+
+    const unsupported = controller.observeCheck({ supported: true, updateAvailable: true }, null)
+    expect(unsupported.prestageSupported).toBe(false)
+    expect(strategy.prepare).not.toHaveBeenCalled()
+  })
+
+  it('exposes get/set preference via registerPrestageIpc', async () => {
+    const handlers = new Map<string, (_event: unknown, ...args: unknown[]) => unknown>()
+
+    const ipc: PrestageIpcHost = {
+      handle: (channel, listener) => {
+        handlers.set(channel, listener)
+      }
+    }
+
+    const controller = new PrestageController({
+      configPath: makeConfigPath(),
+      emitStatusPatch: () => undefined,
+      log: () => undefined
+    })
+
+    const strategy = makeStrategy()
+    registerPrestageIpc(ipc, controller, async () => strategy)
+
+    expect(await handlers.get('hermes:updates:prestage:get')!(null)).toEqual({ enabled: true, supported: true })
+    expect(await handlers.get('hermes:updates:prestage:set')!(null, false)).toEqual({
+      enabled: false,
+      supported: true
+    })
+  })
+})

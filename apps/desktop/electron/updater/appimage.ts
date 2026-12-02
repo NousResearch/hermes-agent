@@ -48,16 +48,68 @@ export function appImageDownloadUrl(info: UpdateInfo, feedUrl: string | null): s
 
 export class AppImageStrategy implements UpdaterStrategy {
   readonly mechanism = 'electron-updater' as const
+  readonly canPrestage = true
   private applying = false
+  private prepared: { version: string } | null = null
+  private preparing: Promise<{ version: string } | null> | null = null
 
   constructor(private readonly deps: AppImageStrategyDeps) {}
+
+  preparedVersion(): string | undefined {
+    return this.prepared?.version
+  }
 
   async check(): Promise<UpdaterStatusWire> {
     if (this.applying) {
       throw new Error('An update is already in progress.')
     }
 
-    return (await this.checkRelease()).status
+    const { status } = await this.checkRelease()
+
+    return status
+  }
+
+  async prepare(): Promise<{ version: string } | null> {
+    if (this.applying) {
+      return null
+    }
+
+    if (this.preparing) {
+      return this.preparing
+    }
+
+    const run = (async (): Promise<{ version: string } | null> => {
+      const { info, status } = await this.checkRelease()
+
+      if (!status.updateAvailable) {
+        this.prepared = null
+
+        return null
+      }
+
+      if (this.prepared?.version === info.version) {
+        return this.prepared
+      }
+
+      if (!(this.deps.canReplace ?? appImageReplaceable)(this.deps.appImage)) {
+        return null
+      }
+
+      await this.deps.updater.downloadUpdate()
+      this.prepared = { version: info.version }
+
+      return this.prepared
+    })()
+
+    this.preparing = run
+
+    try {
+      return await run
+    } finally {
+      if (this.preparing === run) {
+        this.preparing = null
+      }
+    }
   }
 
   private async checkRelease(): Promise<{ status: UpdaterStatusWire; info: UpdateInfo }> {
@@ -67,11 +119,21 @@ export class AppImageStrategy implements UpdaterStrategy {
       throw new Error('The AppImage updater is not active for this app.')
     }
 
+    if (!result.isUpdateAvailable) {
+      this.prepared = null
+    }
+
+    const preparedVersion =
+      result.isUpdateAvailable && this.prepared?.version === result.updateInfo.version ? this.prepared.version : undefined
+
     return {
       info: result.updateInfo,
       status: {
         supported: true,
         mechanism: this.mechanism,
+        prestageSupported: true,
+        preparedVersion,
+        prestageStatus: preparedVersion ? 'ready' : undefined,
         currentVersion: this.deps.appVersion,
         channel: this.deps.channel,
         latestTag: `v${result.updateInfo.version}`,
@@ -95,6 +157,10 @@ export class AppImageStrategy implements UpdaterStrategy {
     this.deps.updater.on('download-progress', progress)
 
     try {
+      if (this.preparing) {
+        await this.preparing.catch(() => null)
+      }
+
       return await applyPackagedHandoff(
         {
           teardown: this.deps.beforeInstall,
@@ -105,6 +171,8 @@ export class AppImageStrategy implements UpdaterStrategy {
           const { status, info } = await this.checkRelease()
 
           if (!status.updateAvailable) {
+            this.prepared = null
+
             // Without updateAvailable: false the app announces a new version on restart.
             return { ok: true, updateAvailable: false, mechanism: this.mechanism }
           }
@@ -113,7 +181,12 @@ export class AppImageStrategy implements UpdaterStrategy {
             return this.notReplaceable(info)
           }
 
-          await this.deps.updater.downloadUpdate()
+          if (this.prepared?.version !== info.version) {
+            this.prepared = null
+            await this.deps.updater.downloadUpdate()
+            this.prepared = { version: info.version }
+          }
+
           await stop()
           this.deps.emitProgress({
             stage: 'restart',

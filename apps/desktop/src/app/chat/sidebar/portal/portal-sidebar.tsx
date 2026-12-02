@@ -66,7 +66,7 @@ import {
 } from './portal-group-chats'
 import { PortalPinnedEmpty } from './portal-pinned-empty'
 import { PortalSectionHeader } from './portal-section-header'
-import { sortPortalSessions } from './portal-session-filter'
+import { filterPortalSessions, sortPortalSessions } from './portal-session-filter'
 import { PortalSidebarHead, PortalSidebarSearchField, usePortalSidebarSearch } from './portal-sidebar-head'
 import { UsageStatsCard } from './usage-stats-card'
 
@@ -101,6 +101,7 @@ function moveRowFocus(event: KeyboardEvent<HTMLElement>) {
 interface PortalSidebarListStatesProps {
   empty: boolean
   error: boolean
+  filtering?: boolean
   hasMore: boolean
   loadMore: () => void
   loading: boolean
@@ -122,7 +123,9 @@ function PortalSidebarListStates(props: PortalSidebarListStatesProps) {
           {t.common.loading}
         </p>
       )}
-      {props.empty && <p className="portal-sidebar-empty">{t.sidebar.noSessions}</p>}
+      {props.empty && (
+        <p className="portal-sidebar-empty">{props.filtering ? t.sidebar.noFilterMatches : t.sidebar.noSessions}</p>
+      )}
       {props.hasMore && (
         <SidebarLoadMoreRow labelled loading={props.loading || props.loadingMore} onClick={props.loadMore} step={0} />
       )}
@@ -400,11 +403,14 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     loadMore,
     resumePinned,
     ordering,
+    statusFilter,
+    showArchived,
     dotStates,
     filtering,
     pinned,
     hasMore
   } = useAgentSidebar(props)
+
   const searchBox = usePortalSidebarSearch(setQuery)
   const [sectionsEl, setSectionsEl] = useState<HTMLDivElement | null>(null)
   const [layoutMetrics, setLayoutMetrics] = useState({ agentsViewportHeight: 0, screenChromePx: 0, sectionsHeight: 0 })
@@ -593,6 +599,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
             agents={agents}
             allSessions={all}
             expanded={expanded}
+            filtering={filtering}
             headerAction={noGroupChats ? <PortalNewGroupChatAction /> : undefined}
             onResumeSession={shared.onResumeSession}
             onToggle={(id, open) => setExpanded(current => ({ ...current, [id]: !open }))}
@@ -616,17 +623,21 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               const loadedByProject = new Map<string, typeof ordered>()
               const looseSessions: typeof ordered = []
 
-              for (const row of ordered) {
-                const projectId = resolvedMap?.has(row.id)
-                  ? (resolvedMap.get(row.id) ?? null)
-                  : resolvePortalProjectForSession(agentProjects, row, backendOwnerMap)
+              if (showArchived) {
+                looseSessions.push(...ordered)
+              } else {
+                for (const row of ordered) {
+                  const projectId = resolvedMap?.has(row.id)
+                    ? (resolvedMap.get(row.id) ?? null)
+                    : resolvePortalProjectForSession(agentProjects, row, backendOwnerMap)
 
-                if (projectId) {
-                  const list = loadedByProject.get(projectId) ?? []
-                  list.push(row)
-                  loadedByProject.set(projectId, list)
-                } else {
-                  looseSessions.push(row)
+                  if (projectId) {
+                    const list = loadedByProject.get(projectId) ?? []
+                    list.push(row)
+                    loadedByProject.set(projectId, list)
+                  } else {
+                    looseSessions.push(row)
+                  }
                 }
               }
 
@@ -635,25 +646,34 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               const projectHydrated = new Map<string, boolean>()
               const projectLoading = new Map<string, boolean>()
               const projectFailed = new Map<string, boolean>()
+              const filterProjectRow =
+                statusFilter.length > 0
+                  ? (row: (typeof ordered)[number]) => filterPortalSessions([row], statusFilter, dotStates).length > 0
+                  : undefined
 
-              for (const project of agentProjects.projects) {
-                const view = mergePortalProjectView({
-                  agentProjects,
-                  allAgentSessionsById,
-                  archivedIds: archivedSessionIds,
-                  backendEntry: projectSessionsCache[portalProjectCacheKey(owner, project.id)],
-                  backendOwnerMap,
-                  isPinned: (id, row) => isOwnerSessionPinned(shared.pinnedIds, owner, id, row),
-                  loadedProjectSessions: loadedByProject.get(project.id) ?? [],
-                  project,
-                  removedIds: removedSessionIds,
-                  searching
-                })
-                sessionsByProject.set(project.id, view.sessions)
-                projectCounts.set(project.id, view.count)
-                projectHydrated.set(project.id, view.hydrated)
-                projectLoading.set(project.id, view.loading)
-                projectFailed.set(project.id, view.failed)
+              if (!showArchived) {
+                for (const project of agentProjects.projects) {
+                  const view = mergePortalProjectView({
+                    agentProjects,
+                    allAgentSessionsById,
+                    archivedIds: archivedSessionIds,
+                    backendEntry: projectSessionsCache[portalProjectCacheKey(owner, project.id)],
+                    backendOwnerMap,
+                    filtering,
+                    filterSession: filterProjectRow,
+                    isPinned: (id, row) => isOwnerSessionPinned(shared.pinnedIds, owner, id, row),
+                    loadedProjectSessions: loadedByProject.get(project.id) ?? [],
+                    project,
+                    removedIds: removedSessionIds,
+                    searching
+                  })
+                  const sortedProjectSessions = sortPortalSessions(view.sessions, ordering, dotStates, chatOrder[key])
+                  sessionsByProject.set(project.id, sortedProjectSessions)
+                  projectCounts.set(project.id, view.count)
+                  projectHydrated.set(project.id, view.hydrated)
+                  projectLoading.set(project.id, view.loading)
+                  projectFailed.set(project.id, view.failed)
+                }
               }
 
               const allAgentSessionIds = all
@@ -666,22 +686,24 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
               return (
                 <div className="portal-agent-sessions">
-                  <PortalAgentProjects
-                    agent={agent}
-                    allAgentSessionIds={allAgentSessionIds}
-                    gatewayOpen={gatewayState === 'open'}
-                    owner={owner}
-                    projectCounts={projectCounts}
-                    projectFailed={projectFailed}
-                    projectHydrated={projectHydrated}
-                    projectLoading={projectLoading}
-                    projects={agentProjects.projects}
-                    renderChats={projectChats => (
-                      <SimplifiedSessionList {...shared} searching={searching} sessions={projectChats} />
-                    )}
-                    searching={searching}
-                    sessionsByProject={sessionsByProject}
-                  />
+                  {!showArchived && (
+                    <PortalAgentProjects
+                      agent={agent}
+                      allAgentSessionIds={allAgentSessionIds}
+                      gatewayOpen={gatewayState === 'open'}
+                      owner={owner}
+                      projectCounts={projectCounts}
+                      projectFailed={projectFailed}
+                      projectHydrated={projectHydrated}
+                      projectLoading={projectLoading}
+                      projects={agentProjects.projects}
+                      renderChats={projectChats => (
+                        <SimplifiedSessionList {...shared} searching={searching} sessions={projectChats} />
+                      )}
+                      searching={searching || filtering}
+                      sessionsByProject={sessionsByProject}
+                    />
+                  )}
                   <SimplifiedSessionList
                     {...shared}
                     cap={{
@@ -766,6 +788,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
         <PortalSidebarListStates
           empty={!searching && settled}
           error={Boolean(error)}
+          filtering={filtering}
           hasMore={hasMore}
           loading={loading}
           loadingMore={loadingMore}

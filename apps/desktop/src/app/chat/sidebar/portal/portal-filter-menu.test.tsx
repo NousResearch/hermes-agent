@@ -149,4 +149,20 @@ describe('PortalFilterMenu & PortalActiveFilterBar (HADESK-247)', () => {
     expect($sidebarOrdering.get()).toBe('updated')
     expect($sidebarShowArchived.get()).toBe(false)
   })
+
+  it('treats Classic manual ordering as default updated in Redesign without showing a phantom bar or wiping it on reset', () => {
+    setSidebarOrdering('manual')
+
+    render(
+      <RootTooltipProvider>
+        <PortalFilterMenu />
+        <PortalActiveFilterBar />
+      </RootTooltipProvider>
+    )
+
+    expect(screen.getByRole('button', { name: en.sidebar.filter.filters }).getAttribute('data-active')).toBeNull()
+    expect(screen.queryByRole('status')).toBeNull()
+    resetPortalSidebarFilters()
+    expect($sidebarOrdering.get()).toBe('manual')
+  })
 })

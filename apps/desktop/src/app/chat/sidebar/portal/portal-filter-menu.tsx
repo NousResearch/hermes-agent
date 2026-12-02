@@ -30,7 +30,7 @@ import {
 import type { SessionStatusBucket } from '@/store/session-dot-state'
 import { $sessionsHaveCost } from '@/store/sidebar-archive'
 
-import { isPortalFilterViewCustomized } from './portal-session-filter'
+import { effectivePortalOrdering, isPortalFilterViewCustomized } from './portal-session-filter'
 
 interface FilterOption<T extends string = string> {
   dot?: string
@@ -49,11 +49,14 @@ function OptionGlyph({ option }: { option: FilterOption }) {
   return option.icon ? <Codicon aria-hidden className="text-muted-foreground" name={option.icon} size="0.8125rem" /> : null
 }
 
-/** Reset only the filter & sort options surfaced in the redesigned sidebar. */
+/** Reset only the filter & sort options surfaced in the redesigned sidebar (preserving Classic manual drag order). */
 export function resetPortalSidebarFilters(): void {
   $sidebarStatusFilter.set([])
   setSidebarShowArchived(false)
-  setSidebarOrdering('updated')
+
+  if (effectivePortalOrdering($sidebarOrdering.get()) !== 'updated') {
+    setSidebarOrdering('updated')
+  }
 }
 
 /** Redesign sidebar filter & sort menu (HADESK-247): reuses the shared sidebar sort/status/archived
@@ -61,7 +64,7 @@ export function resetPortalSidebarFilters(): void {
 export function PortalFilterMenu() {
   const { t } = useI18n()
   const f = t.sidebar.filter
-  const ordering = useStore($sidebarOrdering)
+  const ordering = effectivePortalOrdering(useStore($sidebarOrdering))
   const statusFilter = useStore($sidebarStatusFilter)
   const showArchived = useStore($sidebarShowArchived)
   const hasCost = useStore($sessionsHaveCost)
@@ -72,10 +75,8 @@ export function PortalFilterMenu() {
     { icon: 'add', id: 'created', label: f.created },
     { icon: 'pulse', id: 'status', label: f.status },
     { icon: 'symbol-numeric', id: 'tokens', label: f.tokens },
-    ...(hasCost || ordering === 'cost' ? [{ icon: 'credit-card', id: 'cost' as const, label: f.cost }] : []),
-    ...(ordering === 'manual' ? [{ icon: 'list-ordered', id: 'manual' as const, label: f.manual }] : [])
+    ...(hasCost || ordering === 'cost' ? [{ icon: 'credit-card', id: 'cost' as const, label: f.cost }] : [])
   ]
-
   const statuses: FilterOption<SessionStatusBucket>[] = [
     { dot: sessionDotClassName('needs-input'), id: 'needs-input', label: f.needsInput },
     { dot: sessionDotClassName('working'), id: 'working', label: f.working },
@@ -163,11 +164,10 @@ export function PortalFilterMenu() {
   )
 }
 
-/** Compact indicator strip rendered inside the sidebar whenever filters or a non-default sort are active. */
 export function PortalActiveFilterBar() {
   const { t } = useI18n()
   const f = t.sidebar.filter
-  const ordering = useStore($sidebarOrdering)
+  const ordering = effectivePortalOrdering(useStore($sidebarOrdering))
   const statusFilter = useStore($sidebarStatusFilter)
   const showArchived = useStore($sidebarShowArchived)
 

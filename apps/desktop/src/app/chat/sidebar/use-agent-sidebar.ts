@@ -137,13 +137,19 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
   const search = useSimplifiedSessionSearch(trimmedQuery)
   const restingPool = showArchived ? archivedCandidates : all
-
   const searchRows = useMemo(
     () =>
       isSearching
-        ? [...new Map([...search.rows, ...allCandidates.filter(matches)].map(row => [sessionRowKey(row), row])).values()]
+        ? [
+            ...new Map(
+              [...search.rows, ...(showArchived ? archivedCandidates : allCandidates).filter(matches)].map(row => [
+                sessionRowKey(row),
+                row
+              ])
+            ).values()
+          ]
         : restingPool,
-    [allCandidates, isSearching, matches, restingPool, search.rows]
+    [allCandidates, archivedCandidates, isSearching, matches, restingPool, search.rows, showArchived]
   )
 
   // Archived chats stay out of the resting list unless Archived filter or search is active (Classic parity).
@@ -151,7 +157,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     const visible = searchRows.filter(
       row =>
         !row.hidden &&
-        (isSearching || showArchived || !row.archived) &&
+        (showArchived ? Boolean(row.archived) : isSearching || !row.archived) &&
         !removed.has(row.id) &&
         !removed.has(sessionRowKey(row))
     )
@@ -243,6 +249,8 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     loadMore,
     resumePinned,
     ordering,
+    statusFilter,
+    showArchived,
     dotStates,
     filtering,
     pinned: pinnedBase.filter(row => matches(row) && (query.trim() || !hiddenAgents.includes(sessionAgentKey(row, owner)))),

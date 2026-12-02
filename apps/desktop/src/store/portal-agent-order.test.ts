@@ -83,3 +83,60 @@ it('keys the untagged local pool as the local machine', async () => {
   expect(order.machineOrderKey('')).toBe('local')
   expect(order.machineOrderKey('remote-1')).toBe('remote-1')
 })
+
+it('persists each agent’s project order across reloads and follows a rekey or drop', async () => {
+  let order = await import('./portal-agent-order')
+
+  order.persistProjectOrder('agent-a', ['p1', 'p2'], ['p2', 'p1'])
+
+  vi.resetModules()
+  order = await import('./portal-agent-order')
+
+  expect(order.$portalProjectOrderByAgent.get()).toEqual({ 'agent-a': ['p2', 'p1'] })
+
+  order.rekeyPortalProjectOrder('agent-a', 'agent-b')
+  expect(order.$portalProjectOrderByAgent.get()).toEqual({ 'agent-b': ['p2', 'p1'] })
+
+  order.dropPortalProjectOrder('agent-b')
+  expect(order.$portalProjectOrderByAgent.get()).toEqual({})
+})
+
+it('moves and reorders projects with the same splice rules as agents', async () => {
+  const order = await import('./portal-agent-order')
+  const projects = ['p1', 'p2', 'p3']
+
+  expect(order.moveProjectOrder('local', projects, 'p2', -1)).toEqual(['p2', 'p1', 'p3'])
+  expect(order.moveProjectOrder('local', projects, 'p2', 1)).toEqual(['p1', 'p3', 'p2'])
+  expect(order.moveProjectOrder('local', projects, 'p1', -1)).toBe(projects)
+  expect(order.moveProjectOrder('local', projects, 'p3', 1)).toBe(projects)
+
+  expect(order.reorderProjectList('local', projects, 'p1', 'p3')).toEqual(['p2', 'p3', 'p1'])
+  expect(order.reorderProjectList('local', projects, 'p3', 'p1')).toEqual(['p3', 'p1', 'p2'])
+  expect(order.reorderProjectList('local', projects, 'p2', 'p2')).toBe(projects)
+})
+
+it('keeps backend order until projects are custom-ordered, then ignores stale ids', async () => {
+  const order = await import('./portal-agent-order')
+  const projects = [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }]
+
+  // No stored order: the backend's input order is untouched.
+  expect(order.sortPortalProjects(projects, undefined).map(project => project.id)).toEqual(['p1', 'p2', 'p3'])
+  expect(order.sortPortalProjects(projects, []).map(project => project.id)).toEqual(['p1', 'p2', 'p3'])
+
+  // A stored order leads; projects without a slot keep their input order after it,
+  // and ids for deleted projects are simply ignored.
+  expect(order.sortPortalProjects(projects, ['deleted', 'p3']).map(project => project.id)).toEqual([
+    'p3',
+    'p1',
+    'p2'
+  ])
+  expect(order.sortPortalProjects(projects, ['p3', 'p1', 'p2']).map(project => project.id)).toEqual(['p3', 'p1', 'p2'])
+})
+
+it('keeps filtered-out projects in their stored slots while a visible subset moves', async () => {
+  const order = await import('./portal-agent-order')
+
+  order.$portalProjectOrderByAgent.set({ local: ['p1', 'hidden', 'p2'] })
+  order.persistProjectOrder('local', ['p1', 'p2'], ['p2', 'p1'])
+  expect(order.$portalProjectOrderByAgent.get()).toEqual({ local: ['p2', 'hidden', 'p1'] })
+})

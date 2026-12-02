@@ -129,7 +129,7 @@ _CLI_DEFAULTS: tuple[tuple[tuple[str, str], Any], ...] = (
     (("terminal", "lifetime_seconds"), 300),
 )
 
-#: terminal.* keys exported to TERMINAL_* even when no config layer sets them.
+#: terminal.* keys exported to TERMINAL_* even when no config layer sets them (cwd keeps its own rules).
 _TERMINAL_DEFAULTS_BRIDGED = (
     "cwd", "home_mode", "lifetime_seconds", "docker_image", "docker_forward_env", "modal_image",
     "daytona_image", "docker_volumes", "docker_mount_cwd_to_workspace", "docker_shared_container_key",
@@ -141,15 +141,16 @@ _UNSET = object()
 def _mirror_config_to_env(config, user, file_has_terminal_config):
     """Project config values into the env vars the tool modules read (terminal/browser/auxiliary/
     security/sessions). *user* is the user + managed layer: a key no layer sets is exported only
-    when it is one the CLI always exported. Env wins when already set, unless the file has a
-    terminal section."""
+    when it is one the CLI always exported. A TERMINAL_* value already in the env wins unless the
+    file has a terminal section; TERMINAL_CWD (outside a gateway) and the other bridged values
+    are always written."""
     from cli import _AUXILIARY_TASK_ENV, _CWD_PLACEHOLDERS, _TERMINAL_ENV_MAPPINGS
     terminal = config["terminal"]
     user_terminal = user.get("terminal") if isinstance(user.get("terminal"), dict) else {}
     terminal_config = {k: terminal[k] for k in (*_TERMINAL_DEFAULTS_BRIDGED, *user_terminal) if k in terminal}
 
     # "backend" (documented) and legacy "env_type" are both accepted; "backend" wins.
-    terminal["env_type"] = terminal_config["env_type"] = user_terminal.get(
+    terminal["env_type"] = terminal["backend"] = terminal_config["env_type"] = user_terminal.get(
         "backend", user_terminal.get("env_type", "local"))
 
     # Local backend: cwd is always os.getcwd(). Non-local: a placeholder is popped so
@@ -222,8 +223,7 @@ def load_cli_config() -> dict[str, Any]:
     config = load_config()
     user = load_user_config_effective()
     _apply_cli_defaults(config, user)
-    # Only a file's terminal section may overwrite terminal env vars already set by .env, and not
-    # a file this run ignores.
+    # Only a terminal section in a file this run reads may overwrite TERMINAL_* values already set.
     _mirror_config_to_env(config, user, not user_config_ignored() and "terminal" in read_raw_config_readonly())
     return config
 

@@ -223,6 +223,14 @@ class TestSharedDefaults:
         self._home(tmp_path, monkeypatch, f"{section}:\n  {key}: {user_value}\n")
         assert cli.load_cli_config()[section][key] == user_value
 
+    def test_a_legacy_env_type_is_the_backend_the_cli_reports(self, tmp_path, monkeypatch):
+        """``terminal.env_type`` with no ``backend`` gives one answer in the CLI config and the env."""
+        monkeypatch.delenv("TERMINAL_ENV", raising=False)
+        self._home(tmp_path, monkeypatch, "terminal:\n  env_type: docker\n")
+        import cli
+        terminal = cli.load_cli_config()["terminal"]
+        assert terminal["backend"] == terminal["env_type"] == os.environ["TERMINAL_ENV"] == "docker"
+
     def test_an_ignored_terminal_section_leaves_the_launch_terminal_env_alone(self, tmp_path, monkeypatch):
         """Under ``--ignore-user-config`` the file's terminal section does not let the defaults
         overwrite a TERMINAL_* value the launch already set."""

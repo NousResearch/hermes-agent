@@ -7,11 +7,13 @@ Stable Release run to finish before GitHub lets anyone rerun it.
 A pass is the driver command run once per ``--phase`` (``{phase}`` in the command is
 replaced), or once when no phase is given. The phases share state through the workroot
 (install, then update), so a failed pass is never resumed: before the second pass every
-process the first pass's phases started is stopped, the first pass's evidence is moved
-aside (``--archive SRC=DST`` moves SRC's entries into DST, ``--keep`` names the entries,
-like the running screen recording, that stay put), files the first pass created at an
-``--absent`` path are deleted, and each ``--user-env`` variable gets back its value from
-before the first pass. Then every phase runs again from the first one.
+process the first pass's phases started is stopped, so is the gateway each ``--gateway-home``
+records (see below), the first pass's evidence and workroot are moved aside (``--archive
+SRC=DST`` moves SRC's entries into DST; ``--keep NAME`` leaves NAME and its ``NAME.*``
+sidecars in place, as the running screen recording's ``.state`` and ``.ctl`` must stay where
+record-stop finds them), files the first pass created at an ``--absent`` path are deleted,
+and each ``--user-env`` variable gets back its value from before the first pass. Then every
+phase runs again from the first one.
 
 Only a nonzero exit retries. A driver that classifies an exact historical failure
 (tests/install/KNOWN_FAILURES.md) exits 0 and writes ``known_failure=<id>`` to its step
@@ -30,10 +32,18 @@ POSIX daemon that calls setsid() or a macOS app opened through LaunchServices (`
 and a Windows process started by a service or the shell on the phase's behalf (Task
 Scheduler, COM, ShellExecute through explorer). A Windows phase starts suspended and only
 resumes once it is in its job, so not even its first child can be born outside it.
+
+The fixture's gateway is one such escapee: the desktop detaches it, and it keeps the first
+pass's mock-provider URL. ``--gateway-home HOME`` names a HERMES_HOME the leg's gateway runs
+from; before the retry, the gateway its ``gateway.pid`` records is stopped, but only once the
+live process's start-time fingerprint agrees with the recorded one (gateway.status's PID-reuse
+guard: /proc on Linux, psutil elsewhere). A live gateway whose identity cannot be proven is
+never killed, and the leg is then not retried: a retry that could reuse it proves nothing.
 """
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import signal
@@ -42,6 +52,10 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+# The repo's stdlib-only process helpers; the leg runs from a checkout, under the driver tools' Python.
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from hermes_cli._subprocess_compat import pid_exists_stdlib, process_start_time_stdlib
 
 _POWERSHELL = ["powershell", "-NoProfile", "-NonInteractive", "-Command"]
 
@@ -56,6 +70,8 @@ def _parse(argv: list[str]) -> argparse.Namespace:
                         help="delete before the retry when it did not exist before the first pass")
     parser.add_argument("--user-env", action="append", default=[],
                         help="Windows user-scope variable restored before the retry")
+    parser.add_argument("--gateway-home", action="append", default=[], type=Path,
+                        help="HERMES_HOME whose recorded gateway is stopped before the retry")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     if args.command[:1] == ["--"]:
@@ -119,21 +135,27 @@ class _WindowsJobs:
 
     def start(self, argv: list[str], env: dict[str, str]) -> tuple[subprocess.Popen, int]:
         job = self._check(self._kernel32.CreateJobObjectW(None, None))
-        # Suspended until it is in the job: a phase that spawns at once cannot outrun the assignment.
-        process = subprocess.Popen(argv, env=env, creationflags=self._CREATE_SUSPENDED)
-        access = self._PROCESS_SET_QUOTA | self._PROCESS_TERMINATE | self._PROCESS_SUSPEND_RESUME
-        handle = self._check(self._kernel32.OpenProcess(access, False, process.pid))
+        process = handle = None
         try:
+            # Suspended until it is in the job: a phase that spawns at once cannot outrun the assignment.
+            process = subprocess.Popen(argv, env=env, creationflags=self._CREATE_SUSPENDED)
+            access = self._PROCESS_SET_QUOTA | self._PROCESS_TERMINATE | self._PROCESS_SUSPEND_RESUME
+            handle = self._check(self._kernel32.OpenProcess(access, False, process.pid))
             self._check(self._kernel32.AssignProcessToJobObject(job, handle))
             status = self._ntdll.NtResumeProcess(handle)
             if status != 0:
                 raise OSError(f"NtResumeProcess failed: NTSTATUS {status:#x}")
         except BaseException:
+            # A child that never made it into the job is outside what TerminateJobObject reaches.
+            if process is not None:
+                process.kill()
+                process.wait()
             self._kernel32.TerminateJobObject(job, 1)
             self._kernel32.CloseHandle(job)
             raise
         finally:
-            self._kernel32.CloseHandle(handle)
+            if handle:
+                self._kernel32.CloseHandle(handle)
         return process, job
 
     def _active(self, job: int) -> int:
@@ -197,15 +219,87 @@ def run_pass(command: list[str], phases: list[str], scratch: Path, owners) -> tu
     return 0, "", merged, started
 
 
+def _kept(name: str, keep: set[str]) -> bool:
+    """``--keep NAME`` holds NAME and its ``NAME.*`` sidecars (a live recorder's state and FIFO)."""
+    return any(name == kept or name.startswith(f"{kept}.") for kept in keep)
+
+
 def archive(pairs: list[tuple[Path, Path]], keep: set[str]) -> None:
     for source, destination in pairs:
         if not source.is_dir():
             continue
         destination.mkdir(parents=True, exist_ok=True)
         for entry in list(source.iterdir()):
-            if entry.name in keep or entry.resolve() == destination.resolve():
+            if _kept(entry.name, keep) or entry.resolve() == destination.resolve():
                 continue
             shutil.move(str(entry), str(destination / entry.name))
+
+
+class UnprovenGateway(Exception):
+    """A first-pass gateway is alive and its recorded identity cannot be confirmed."""
+
+
+# gateway.status.START_TIME_DRIFT_TOLERANCE: both fingerprint scales are x100, so 2 s.
+_START_TIME_TOLERANCE = 200
+_GATEWAY_STOP_DEADLINE_S = 30.0
+
+
+def _start_time(pid: int) -> int | None:
+    """gateway.status._get_process_start_time without the repo's dependencies: /proc ticks on
+    Linux, else psutil's birth in centiseconds (on macOS the kernel start, as process_birth)."""
+    ticks = process_start_time_stdlib(pid)
+    if ticks is not None:
+        return ticks
+    try:
+        import psutil
+    except ImportError:
+        return None
+    try:
+        proc = psutil.Process(pid)
+        if psutil.MACOS:
+            try:
+                return round(proc._proc.create_time(monotonic=True) * 100)
+            except TypeError:  # a psutil without the monotonic read, as process_birth falls back
+                pass
+        return round(proc.create_time() * 100)
+    except psutil.Error:
+        return None
+
+
+def _kill_tree(pid: int) -> None:
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
+    else:
+        # A detached gateway leads its own session: its group holds what it started.
+        try:
+            if os.getpgid(pid) == pid:
+                os.killpg(pid, signal.SIGKILL)  # windows-footgun: ok — POSIX branch, Windows used taskkill
+            else:
+                os.kill(pid, signal.SIGKILL)  # windows-footgun: ok — POSIX branch, Windows used taskkill
+        except ProcessLookupError:
+            return  # it exited on its own since the identity check
+    deadline = time.monotonic() + _GATEWAY_STOP_DEADLINE_S
+    while pid_exists_stdlib(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+
+def stop_gateways(homes: list[Path]) -> None:
+    """Stop the gateway each home's ``gateway.pid`` records, once its identity is proven."""
+    for home in homes:
+        try:
+            raw = (home / "gateway.pid").read_text(encoding="utf-8-sig").strip()
+        except FileNotFoundError:
+            continue
+        record = json.loads(raw) if raw.startswith("{") else {"pid": raw}
+        pid = int(record["pid"])
+        if not pid_exists_stdlib(pid):
+            continue
+        recorded, current = record.get("start_time"), _start_time(pid)
+        if recorded is None or current is None or abs(int(current) - int(recorded)) > _START_TIME_TOLERANCE:
+            raise UnprovenGateway(f"the gateway {home} records (pid {pid}) is alive, and its start time "
+                                  f"{current} does not prove it is the recorded one ({recorded})")
+        _kill_tree(pid)
+        print(f"retry cleanup: stopped the gateway of {home} (pid {pid})", flush=True)
 
 
 def _user_env(name: str) -> str | None:
@@ -250,6 +344,7 @@ def _clean(args: argparse.Namespace, fresh: list[Path], user_env: dict[str, str 
     for owner in started:
         owners.stop(owner)
     print(f"retry cleanup: stopped the processes of {len(started)} phase(s) of attempt 1", flush=True)
+    stop_gateways(args.gateway_home)
     archive(args.archive, set(args.keep))
     for path in fresh:
         _remove(path)
@@ -272,7 +367,12 @@ def main(argv: list[str] | None = None) -> int:
         failure = f"Attempt 1 failed in phase '{phase or 'all'}' (exit {code})"
         print(f"::warning title=install/update leg retry::{failure}; rerunning every phase from a clean "
               "workroot", flush=True)
-        _clean(args, fresh, user_env, owners, started)
+        try:
+            _clean(args, fresh, user_env, owners, started)
+        except UnprovenGateway as error:
+            print(f"::error title=install/update leg::{failure}; not retried: {error}", flush=True)
+            _append("GITHUB_STEP_SUMMARY", f"\nInstall/update leg {failure}; not retried: {error}.\n")
+            return code
         retry, retry_phase, outputs, _started = run_pass(args.command, args.phase, second, owners)
         if retry == 0:
             return _passed(outputs, failure)

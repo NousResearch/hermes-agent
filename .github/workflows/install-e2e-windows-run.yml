@@ -230,12 +230,14 @@ jobs:
       # is not on PATH for workflow steps; the import check proves it landed.
       # py-spy lands beside it: the driver's hang watchdog dumps the stack of
       # every Python process of a stuck install or update before stopping it.
+      # psutil too: leg_retry.py stops a first-pass gateway only once its start time
+      # (psutil's, as gateway.status records it) proves it is the one gateway.pid names.
       - name: Install the pseudoconsole runner's dependency
         shell: pwsh
         run: |
           $uvDir = Get-ChildItem $env:HERMES_RUNTIME_DIR -Filter 'uv-*' -Directory | Select-Object -First 1
           if (-not $uvDir) { throw "uv not found under $env:HERMES_RUNTIME_DIR" }
-          & (Join-Path $uvDir.FullName 'uv.exe') pip install --system --python $env:HERMES_PYTHON --quiet "pywinpty==3.1.2" "py-spy==0.4.2"
+          & (Join-Path $uvDir.FullName 'uv.exe') pip install --system --python $env:HERMES_PYTHON --quiet "pywinpty==3.1.2" "py-spy==0.4.2" "psutil==7.2.2"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -c "import winpty; print('pty-run dependency ready')"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -260,8 +262,10 @@ jobs:
       # installers' uv/ripgrep).
       # The whole leg is ONE step: stage -> install -> update -> verify-stamp share the workroot,
       # so e2e-assets/leg_retry.py reruns all four from a clean workroot when any fails, and the
-      # leg passes only when a whole pass does (a pass on the retry is flagged FLAKY). The first
-      # pass's workroot moves to <workroot>-attempt-1 and is collected below as attempt-1/. A
+      # leg passes only when a whole pass does (a pass on the retry is flagged FLAKY). The
+      # gateway the first pass's desktop detached outside the job is stopped by the identity its
+      # hermes-home records (it keeps the first pass's mock URL), then the first pass's workroot
+      # moves to <workroot>-attempt-1 and is collected below as attempt-1/. A
       # known failure exits 0, so it is never retried and verify-stamp does not run after it
       # (known-failure legs legitimately never reach the new HEAD). verify-stamp runs last on
       # purpose: the bootstrap marker can complete on a later run than the install, so stamp
@@ -278,7 +282,7 @@ jobs:
         run: |
           $work = [System.IO.Path]::GetFullPath($env:HERMES_E2E_WORKROOT)
           $shortcuts = @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop')) | ForEach-Object { Join-Path $_ 'Hermes.lnk' }
-          python tests\install\e2e-assets\leg_retry.py --archive "$work=$work-attempt-1" `
+          python tests\install\e2e-assets\leg_retry.py --archive "$work=$work-attempt-1" --gateway-home (Join-Path $work 'hermes-home') `
             --absent $shortcuts[0] --absent $shortcuts[1] --user-env Path `
             --phase stage --phase install --phase update --phase verify-stamp -- `
             powershell -NoProfile -ExecutionPolicy Bypass -File tests\install\windows-e2e.ps1 -Phase '{phase}' -InstallMethod $env:INSTALL_METHOD -Route $env:UPDATE_METHOD -InstallRef $env:INSTALL_REF -UpdateRef $env:UPDATE_REF -SetupExeUrl $env:SETUP_EXE_URL

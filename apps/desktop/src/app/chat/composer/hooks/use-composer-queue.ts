@@ -96,6 +96,8 @@ interface UseComposerQueueArgs {
   onSubmit: ChatBarProps['onSubmit']
   queueEditRef: RefObject<QueueEditState | null>
   queueSessionKey: ChatBarProps['queueSessionKey']
+  /** Read the current editor text when settling an async send; null while composing. */
+  readLiveDraft?: () => string | null
   /** Ask the owner to replace a server-queued admission with edited text (default: through the
    *  active gateway, routed to the session's owner). */
   replaceServerQueued?: (admissionId: string, text: string, submissionId: string) => Promise<unknown>
@@ -132,6 +134,7 @@ export function useComposerQueue({
   onSubmit,
   queueEditRef,
   queueSessionKey,
+  readLiveDraft,
   sessionId,
   replaceServerQueued = (admissionId, text, submissionId) => {
     const gateway = activeGateway()
@@ -468,7 +471,13 @@ export function useComposerQueue({
             return false
           }
 
-          if (currentQueueKeyRef.current === activeQueueSessionKey && draftRef.current === text) {
+          // Input is mirrored on the next frame. An ACK can arrive between the
+          // edit and that flush, so only clear the draft that is still in the editor.
+          if (
+            currentQueueKeyRef.current === activeQueueSessionKey &&
+            draftRef.current === text &&
+            (!readLiveDraft || readLiveDraft() === text)
+          ) {
             clearDraft()
             scope.attachments.removeOccurrences(attachments)
           }
@@ -497,7 +506,7 @@ export function useComposerQueue({
     triggerHaptic('selection')
 
     return true
-  }, [activeQueueSessionKey, attachments, clearDraft, draftRef, scope.attachments, onSubmit, replyPaused, sessionId, t.composer])
+  }, [activeQueueSessionKey, attachments, clearDraft, draftRef, scope.attachments, onSubmit, readLiveDraft, replyPaused, sessionId, t])
 
   // All queue drain paths share one lock + send-then-remove sequence.
   // `pickEntry` lets each caller choose head, by-id, or skip-edited, from the

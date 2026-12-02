@@ -317,6 +317,11 @@ export function ChatBar({
     takeDraftRetry
   } = useComposerDraft({ activeQueueSessionKey, focusKey, inputDisabled, queueEditRef, sessionId })
 
+  const readLiveDraft = useCallback(
+    () => (composingRef.current ? null : sanitizeComposerInput(liveComposerDraft(editorRef.current, draftRef.current))),
+    [draftRef, editorRef]
+  )
+
   useComposerScreenshot({ sessionKey: activeQueueSessionKey, focusKey, onAttachImageBlob })
 
   // Undo/redo. The rich editor bypasses Chromium's editing pipeline for speed,
@@ -371,6 +376,7 @@ export function ChatBar({
     onSubmit,
     queueEditRef,
     queueSessionKey,
+    readLiveDraft,
     sessionId
   })
 

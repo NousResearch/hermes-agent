@@ -2,14 +2,24 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
+import type { HermesConnection } from '@/global'
+import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
-import { OverlayView } from './overlay-view'
+import { OverlayView, RouteTileContext } from './overlay-view'
 
 afterEach(() => {
   cleanup()
+  $connection.set(null)
   $shellChoice.set(null)
 })
+
+const withNativeControls = (nativeOverlayWidth: number) =>
+  $connection.set({
+    isFullscreen: false,
+    nativeOverlayWidth,
+    windowButtonPosition: null
+  } as HermesConnection)
 
 it('keeps full-page destinations open on background clicks and closes explicitly', () => {
   $shellChoice.set(true)
@@ -101,4 +111,56 @@ it('never moves focus in the classic card', () => {
 
   expect(document.activeElement).toBe(background)
   expect(surface.getAttribute('tabindex')).toBeNull()
+})
+
+// The regression: on Windows/Linux the native min/max/close overlay holds the window's top-right
+// corner. The redesign page runs flush to that corner, so its floating close landed on the native X
+// because the shell publishes --titlebar-tools-right only to its own subtree, and the overlay (a
+// sibling of that subtree) read 0. The overlay root re-pins the real footprint instead.
+it('clears the native caption buttons in the redesign page (Windows/Linux)', () => {
+  $shellChoice.set(true)
+  withNativeControls(144)
+  const { container } = render(<OverlayView onClose={() => undefined}>Settings</OverlayView>)
+  const surface = container.querySelector<HTMLElement>('[data-overlay-surface]')!
+
+  expect(surface.style.getPropertyValue('--window-controls-right')).toBe('144px')
+  // …and the close row is the thing that clears it.
+  expect(container.querySelector('[data-slot="overlay-chrome-end"]')?.className).toContain(
+    'var(--window-controls-right,0px)'
+  )
+})
+
+it('reserves nothing where the platform paints no native caption buttons (macOS lights sit at the start, web has no titlebar)', () => {
+  $shellChoice.set(true)
+  withNativeControls(0)
+  const { container } = render(<OverlayView onClose={() => undefined}>Settings</OverlayView>)
+  const surface = container.querySelector<HTMLElement>('[data-overlay-surface]')!
+
+  // max(--portal-space-tight, 0px) leaves the close exactly where it is today.
+  expect(surface.style.getPropertyValue('--window-controls-right')).toBe('0px')
+})
+
+it('leaves the classic card on its own corner, which already sits below the native band', () => {
+  $shellChoice.set(false)
+  withNativeControls(144)
+  const { container } = render(<OverlayView onClose={() => undefined}>Settings</OverlayView>)
+  const surface = container.querySelector<HTMLElement>('[data-overlay-surface]')!
+
+  expect(surface.style.getPropertyValue('--window-controls-right')).toBe('')
+  expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy()
+})
+
+it('does not re-pin window chrome inside a split route tile', () => {
+  $shellChoice.set(true)
+  withNativeControls(144)
+
+  const { container } = render(
+    <RouteTileContext value>
+      <OverlayView onClose={() => undefined}>Settings</OverlayView>
+    </RouteTileContext>
+  )
+
+  const surface = container.querySelector<HTMLElement>('[data-overlay-surface]')!
+
+  expect(surface.getAttribute('style')).toBeNull()
 })

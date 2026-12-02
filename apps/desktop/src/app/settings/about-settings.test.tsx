@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DesktopUpdatePrestagePreference, DesktopUpdateStatus, DesktopVersionInfo, HermesConnection } from '@/global'
 import { en } from '@/i18n/en'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
+import { notifyError } from '@/store/notifications'
 import type * as SessionStore from '@/store/session'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
@@ -26,6 +27,10 @@ import {
 
 import { AboutSettings } from './about-settings'
 import { settingsPagesCopy } from './settings-pages-copy'
+
+vi.mock('@/store/notifications', () => ({
+  notifyError: vi.fn()
+}))
 
 vi.mock('@/store/session', async (importOriginal): Promise<Record<string, unknown>> => {
   const actual = await importOriginal<typeof SessionStore>()
@@ -278,6 +283,21 @@ describe('AboutSettings', (): void => {
       const toggle = screen.getByRole('switch', { name: en.settings.about.prestageTitle })
       fireEvent.click(toggle)
       expect(setPrestagePreference).toHaveBeenCalledWith(false)
+    })
+
+    it('surfaces an error notification and re-reads preference when saving the pre-stage toggle fails', async (): Promise<void> => {
+      $prestageUpdates.set({ enabled: true, supported: true })
+      const diskError = new Error('EACCES: read-only updates.json')
+      vi.mocked(setPrestagePreference).mockRejectedValueOnce(diskError)
+      render(<AboutSettings />)
+      vi.mocked(refreshPrestagePreference).mockClear()
+
+      fireEvent.click(screen.getByRole('switch', { name: en.settings.about.prestageTitle }))
+
+      await waitFor((): void => {
+        expect(notifyError).toHaveBeenCalledWith(diskError, en.settings.about.prestageFailed)
+        expect(refreshPrestagePreference).toHaveBeenCalledTimes(1)
+      })
     })
   })
 })

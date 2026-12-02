@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ReactElement, useEffect } from 'react'
+import { type ReactElement, useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -15,6 +15,7 @@ import { useI18n } from '@/i18n'
 import { Loader2, RefreshCw } from '@/lib/icons'
 import { shortVersion } from '@/lib/version-label'
 import { $cloudOwnsUpdates } from '@/store/cloud-updates'
+import { notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 import {
@@ -244,17 +245,32 @@ function GatewayVersionRow(): ReactElement {
 function PrestageUpdatesRow(): ReactElement | null {
   const { t } = useI18n()
   const pref = useStore($prestageUpdates)
+  const [pending, setPending] = useState(false)
 
   if (!pref?.supported) {
     return null
+  }
+
+  const change = async (enabled: boolean): Promise<void> => {
+    setPending(true)
+
+    try {
+      await setPrestagePreference(enabled)
+    } catch (error) {
+      notifyError(error, t.settings.about.prestageFailed)
+      void refreshPrestagePreference()
+    } finally {
+      setPending(false)
+    }
   }
 
   return (
     <ToggleRow
       checked={pref.enabled}
       description={t.settings.about.prestageDesc}
+      disabled={pending}
       label={t.settings.about.prestageTitle}
-      onChange={on => void setPrestagePreference(on)}
+      onChange={on => void change(on)}
     />
   )
 }

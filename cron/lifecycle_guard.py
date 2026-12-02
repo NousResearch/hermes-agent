@@ -272,6 +272,17 @@ _LAUNCHCTL_LIFECYCLE_VERBS_RE = re.compile(
     r"(?i)\blaunchctl\s+(?:kickstart|unload|load|stop|restart|bootout|kill|disable|remove)\b"
 )
 _HERMES_GATEWAY_LABEL_RE = re.compile(r"(?i)\bhermes[.\-]?gateway\b")
+# Order-independent systemctl pass: a script often assigns the unit once
+# (`UNIT=hermes-gateway-7944f2ae.service`, or quoted) and then names only the variable at the verb
+# (`systemctl stop "$UNIT"`), so no same-span or same-segment regex ever sees verb and label
+# together. Mirrors the launchctl split-label pass (#77083) for the systemctl spelling.
+_UNIT_ASSIGNMENT_RE = re.compile(
+    r"(?im)^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*"
+    r"(?:\"([^\"\n]*)\"|'([^'\n]*)'|([^\s;&|#]+))"
+)
+_SYSTEMCTL_LIFECYCLE_VERB_RE = re.compile(
+    r"(?i)\bsystemctl\b[^\n;|&]*?\b(?:restart|stop|disable|mask|kill)\b[^\n;|&]*"
+)
 
 _SHELL_EXECUTABLES = frozenset({"sh", "bash", "dash", "ksh", "zsh"})
 _SHELL_OPTIONS_WITH_VALUES = frozenset({"-O", "+O", "-o", "+o"})
@@ -395,6 +406,39 @@ def _contains_launchctl_gateway_lifecycle(normalized_text: str) -> bool:
     )
 
 
+def _contains_variable_indirected_systemctl(normalized_text: str) -> bool:
+    """Order-independent companion to Branch C for a unit name held in a shell variable.
+
+    A maintenance script typically resolves the unit once and names only the variable at the verb::
+
+        UNIT=hermes-gateway-7944f2ae.service
+        systemctl stop "$UNIT"
+        ...
+        systemctl start "$UNIT"
+
+    Branch C needs ``systemctl … verb … hermes-gateway`` in one span, so that shape reaches the
+    lifecycle verb unscanned — and when the script is launched as a Hermes background job, the
+    gateway's own shutdown kills the job right after the ``stop``, so the ``start`` never runs and
+    the host stays down. Resolve assignments whose value carries the gateway label, then look for a
+    destructive ``systemctl`` span that names one of those variables. Restricting the match to
+    variables actually assigned the gateway unit keeps unrelated ``systemctl restart nginx``
+    scripts untouched.
+    """
+    unit_vars = set()
+    for assignment in _UNIT_ASSIGNMENT_RE.finditer(normalized_text):
+        value = next((group for group in assignment.groups()[1:] if group is not None), "")
+        if _HERMES_GATEWAY_LABEL_RE.search(value):
+            unit_vars.add(assignment.group(1))
+    if not unit_vars:
+        return False
+    for span in _SYSTEMCTL_LIFECYCLE_VERB_RE.finditer(normalized_text):
+        text = span.group(0)
+        for name in unit_vars:
+            if re.search(r"\$\{" + re.escape(name) + r"\}|\$" + re.escape(name) + r"\b", text):
+                return True
+    return False
+
+
 def contains_gateway_lifecycle_command(text: str) -> bool:
     """Return True if *text* contains a gateway lifecycle command pattern.
 
@@ -461,7 +505,11 @@ def contains_gateway_lifecycle_command(text: str) -> bool:
     # "gui/$uid/$label"`), so neither the same-span regex nor same-segment tokenization sees verb and label
     # together. Check "verb anywhere AND label anywhere" instead.
     # Branch E (#113667): killers aimed at the interpreter image itself carry no hermes/gateway token.
-    return _contains_launchctl_gateway_lifecycle(normalized) or contains_host_interpreter_kill(normalized)
+    return (
+        _contains_launchctl_gateway_lifecycle(normalized)
+        or _contains_variable_indirected_systemctl(normalized)
+        or contains_host_interpreter_kill(normalized)
+    )
 
 
 def first_gateway_lifecycle_match(text: str) -> Optional[str]:

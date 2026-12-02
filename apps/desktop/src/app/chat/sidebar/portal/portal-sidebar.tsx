@@ -52,11 +52,12 @@ import { useAgentSidebar } from '../use-agent-sidebar'
 import { agentKey, agentOwner } from '../use-simplified-agents'
 
 import { AGENT_CHAT_CAP, computeAgentChatLimits, computeShowMoreStep } from './agent-chat-cap'
-import { arrangeAgentChats, orderAgentChats } from './agent-chat-order'
+import { arrangeAgentChats } from './agent-chat-order'
 import { CreateAccountCard } from './create-account-card'
 import { PortalAgentProjects } from './portal-agent-projects'
 import { PortalBotAgentDialogs } from './portal-bot-agent-items'
 import { PortalCreateProjectDialog } from './portal-create-project-dialog'
+import { PortalActiveFilterBar } from './portal-filter-menu'
 import {
   type GroupChatMatches,
   PortalGroupChats,
@@ -65,6 +66,7 @@ import {
 } from './portal-group-chats'
 import { PortalPinnedEmpty } from './portal-pinned-empty'
 import { PortalSectionHeader } from './portal-section-header'
+import { sortPortalSessions } from './portal-session-filter'
 import { PortalSidebarHead, PortalSidebarSearchField, usePortalSidebarSearch } from './portal-sidebar-head'
 import { UsageStatsCard } from './usage-stats-card'
 
@@ -397,10 +399,12 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     loadingMore,
     loadMore,
     resumePinned,
+    ordering,
+    dotStates,
+    filtering,
     pinned,
     hasMore
   } = useAgentSidebar(props)
-
   const searchBox = usePortalSidebarSearch(setQuery)
   const [sectionsEl, setSectionsEl] = useState<HTMLDivElement | null>(null)
   const [layoutMetrics, setLayoutMetrics] = useState({ agentsViewportHeight: 0, screenChromePx: 0, sectionsHeight: 0 })
@@ -569,12 +573,20 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
           {pinned.length > 0 ? (
             <SimplifiedPinnedSessions
               {...shared}
-              onReorder={rows => setPinnedSessionOrder(rows.map(row => sessionPinId(row)))}
+              onReorder={
+                ordering === 'updated' || ordering === 'manual'
+                  ? rows => setPinnedSessionOrder(rows.map(row => sessionPinId(row)))
+                  : undefined
+              }
               onResumeSession={resumePinned}
-              sessions={pinned}
+              sessions={
+                ordering === 'updated' || ordering === 'manual'
+                  ? pinned
+                  : sortPortalSessions(pinned, ordering, dotStates)
+              }
             />
           ) : (
-            !searching && <PortalPinnedShelf />
+            !searching && !filtering && <PortalPinnedShelf />
           )}
           {groups && <PortalGroupChats matches={groups} />}
           <SimplifiedAgentList
@@ -597,7 +609,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               const listedSessions = searching
                 ? sessions
                 : sessions.filter(row => !shared.pinnedIds.has(sessionRowKey(row)))
-              const ordered = orderAgentChats(listedSessions, chatOrder[key])
+              const ordered = sortPortalSessions(listedSessions, ordering, dotStates, chatOrder[key])
               const resolvedMap = resolvedProjectsByAgent.get(agentKey(agent))
               const backendOwnerMap = backendOwnersByAgent.get(agentKey(agent))
               const allAgentSessionsById = new Map(sessions.map(row => [row.id, row]))
@@ -701,7 +713,11 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                               }
                         )
                     }}
-                    onReorder={rows => setAgentChatOrder(owner, arrangeAgentChats(rows))}
+                    onReorder={
+                      ordering === 'updated' || ordering === 'manual'
+                        ? rows => setAgentChatOrder(owner, arrangeAgentChats(rows))
+                        : undefined
+                    }
                     sessions={looseSessions}
                   />
                 </div>
@@ -740,12 +756,12 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
           sessions={all}
         />
         <SidebarStorageCorruptNotice />
+        <PortalActiveFilterBar />
         {search.failed && (
           <p className="text-[length:var(--portal-type-meta-size)] text-destructive" role="alert">
             {t.errors.genericFailure}
           </p>
         )}
-        {/* A search with no hits answers right under the field; the empty sections stand down. */}
         {botModeLoaded ? <BotModeGroupChats query={query}>{sections}</BotModeGroupChats> : sections()}
         <PortalSidebarListStates
           empty={!searching && settled}

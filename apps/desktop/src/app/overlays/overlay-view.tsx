@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { createContext, type CSSProperties, type ReactNode, useContext, useEffect, useLayoutEffect, useRef } from 'react'
 
-import { useWindowControlsOverlayWidth } from '@/app/shell/hooks/use-window-controls-overlay-width'
+import { useNativeWindowControlsWidth } from '@/app/shell/hooks/use-window-controls-overlay-width'
 import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
 import { ShellSheetScrim } from '@/app/shell/shell-sheet-view'
 import { TITLEBAR_HEIGHT } from '@/app/shell/titlebar'
@@ -12,7 +12,6 @@ import { translateNow, useI18n } from '@/i18n'
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
 import { triggerHaptic } from '@/lib/haptics'
 import { cn } from '@/lib/utils'
-import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { $pageHasSidebar } from './page-sidebar'
@@ -212,9 +211,7 @@ export function OverlayView({
   // overlay renders beside that subtree, not inside it — so a page that runs flush to the window's
   // end (below) would read 0 and put its close button on top of the native X on Windows/Linux.
   // Re-pin the real footprint here, exactly as --titlebar-height is re-pinned.
-  const measuredControlsWidth = useWindowControlsOverlayWidth()
-  const reservedControlsWidth = useStore($connection)?.nativeOverlayWidth
-  const nativeControlsWidth = measuredControlsWidth ?? reservedControlsWidth ?? 0
+  const nativeControlsWidth = useNativeWindowControlsWidth()
 
   const closeOverlay = () => {
     triggerHaptic('close')

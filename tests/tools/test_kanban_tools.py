@@ -794,6 +794,20 @@ def test_create_triage_card_with_assignee_keeps_it(worker_env):
         conn.close()
 
 
+def test_create_schema_does_not_demand_assignee_globally():
+    """The handler accepting an unassigned triage card is only reachable if the
+    schema agrees: while ``assignee`` sat in ``required``, a strict-schema provider
+    rejected the call before it ever reached ``_handle_create``, so the relaxed rule
+    has to be asserted on the advertised schema and not just the handler."""
+    from tools import kanban_tools_schemas as kts
+
+    params = kts.KANBAN_CREATE_SCHEMA["parameters"]
+    assert params["required"] == ["title"], params["required"]
+    desc = params["properties"]["assignee"]["description"]
+    assert "triage" in desc, desc
+    assert "optional" in desc.lower(), desc
+
+
 @pytest.mark.parametrize("explicit", [{"workspace_kind": "scratch"}, {"project": ""}])
 @pytest.mark.parametrize("target_scoped", [False, True])
 def test_create_explicit_scratch_ignores_ambient_board_project(

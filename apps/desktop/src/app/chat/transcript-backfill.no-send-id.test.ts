@@ -1,0 +1,337 @@
+import { describe, expect, it } from 'vitest'
+
+import { graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
+import { keepLiveTurnsCutByTheBoundary } from '@/app/chat/transcript-receipt-turns'
+import {
+  preserveLocalPendingTurnMessages,
+  reconcileDurableHistory
+} from '@/app/session/hooks/use-session-actions/utils'
+import { type ChatMessage, chatMessageText, toChatMessages } from '@/lib/chat-messages'
+import type { SessionMessage } from '@/types/hermes'
+
+/**
+ * #162028: while a turn runs, a refresh whose newest page does not anchor at the
+ * front of the window goes through the stored-id merge. Rows the window drew
+ * live with no stored id were re-appended after the fresh tail even when the
+ * page held them, so an earlier answer and the running prompt drew again at the
+ * bottom of the transcript. Two ways the window holds such rows: the backend
+ * stores the prompt without a send id, and a finished turn's receipt names no
+ * final row (its reply bubble keeps no stored id) while the page starts inside
+ * that turn.
+ */
+
+const at = (id: number) => 1_000 + id
+
+const user = (id: number, text: string): SessionMessage =>
+  ({ id, role: 'user', content: text, timestamp: at(id) }) as SessionMessage
+
+const narration = (id: number, call: string): SessionMessage =>
+  ({
+    id,
+    role: 'assistant',
+    content: '',
+    timestamp: at(id),
+    tool_calls: [{ id: call, type: 'function', function: { name: 'terminal', arguments: '{"command":"echo"}' } }]
+  }) as SessionMessage
+
+const tool = (id: number, call: string): SessionMessage =>
+  ({ id, role: 'tool', content: 'ok', tool_call_id: call, tool_name: 'terminal', timestamp: at(id) }) as SessionMessage
+
+const answer = (id: number, text: string): SessionMessage =>
+  ({ id, role: 'assistant', content: text, timestamp: at(id) }) as SessionMessage
+
+/** A tool-heavy turn: the prompt, `rounds` tool rounds, then the answer. */
+const turn = (first: number, tag: string, rounds: number): SessionMessage[] => [
+  user(first, `${tag} prompt`),
+  ...Array.from({ length: rounds }, (_, round) => [
+    narration(first + 1 + round * 2, `${tag}-${round}`),
+    tool(first + 2 + round * 2, `${tag}-${round}`)
+  ]).flat(),
+  answer(first + 1 + rounds * 2, `${tag} answer`)
+]
+
+const count = (messages: ChatMessage[], needle: string) =>
+  messages.filter(message => chatMessageText(message).includes(needle)).length
+
+/** Every tool card on screen, by call id. */
+const toolCards = (messages: ChatMessage[]) =>
+  messages.flatMap(message => message.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : [])))
+
+/** Each of the turn's tool cards is drawn exactly once. */
+const expectEachCardOnce = (merged: ChatMessage[], rows: SessionMessage[]) => {
+  const cards = toolCards(merged)
+
+  for (const call of rows.flatMap(row => ((row.tool_calls ?? []) as { id: string }[]).map(c => c.id))) {
+    expect(cards.filter(id => id === call), call).toHaveLength(1)
+  }
+}
+
+const liveCall = (toolCallId: string) => ({
+  type: 'tool-call' as const,
+  toolCallId,
+  toolName: 'terminal',
+  args: { command: 'echo' } as never,
+  argsText: '{"command":"echo"}',
+  result: 'ok',
+  completedAt: 2_000
+})
+
+/** The send and the streaming reply of the running turn, as the live stream drew them. */
+const runningTurn = (text: string): ChatMessage[] => [
+  { id: 'user-sub-live', role: 'user', parts: [{ type: 'text', text }], timestamp: at(100), attachmentRefs: [] },
+  { id: 'assistant-stream-1', role: 'assistant', pending: true, parts: [{ type: 'text', text: 'working on it' }] }
+]
+
+/**
+ * A finished turn the window watched live, settled by its completion receipt. Without
+ * `final_assistant_row_id` the reply bubble keeps no stored id; the prompt is bound.
+ */
+const watchedTurn = (rows: SessionMessage[], tag: string, finalRow: boolean): ChatMessage[] => {
+  const ids = rows.map(row => row.id as number)
+  const last = ids[ids.length - 1]
+
+  const calls = rows
+    .flatMap(row => (row.role === 'assistant' ? ((row.tool_calls ?? []) as { id: string }[]) : []))
+    .map(call => call.id)
+
+  return [
+    {
+      id: `user-${tag}`,
+      role: 'user',
+      parts: [{ type: 'text', text: String(rows[0].content) }],
+      timestamp: at(ids[0]),
+      attachmentRefs: [],
+      rowId: ids[0]
+    },
+    {
+      id: `assistant-${tag}`,
+      role: 'assistant',
+      pending: false,
+      completedAt: at(last),
+      durableComplete: finalRow,
+      persistedTurn: {
+        row_ids: ids,
+        complete: finalRow,
+        user_row_id: ids[0],
+        user_row_ids: [ids[0]],
+        ...(finalRow ? { final_assistant_row_id: last } : {})
+      } as never,
+      ...(finalRow ? { rowId: last } : {}),
+      parts: [
+        ...calls.map(liveCall),
+        { type: 'text', text: `${tag} answer`, ...(finalRow ? { sourceRowId: last } : {}) }
+      ]
+    }
+  ]
+}
+
+const compositions = {
+  // use-background-sync's sessions.changed / post-turn reads.
+  'a background refresh': (page: ChatMessage[], window: ChatMessage[]) =>
+    preserveLocalPendingTurnMessages(graftRefreshedTailOntoBackfill(page, window), window),
+  // The warm reopen of the chat (use-session-actions' session.activate branch).
+  'a warm reopen': (page: ChatMessage[], window: ChatMessage[]) =>
+    reconcileDurableHistory(graftRefreshedTailOntoBackfill(page, window), window)
+}
+
+const older = turn(1, 'old-a', 2) // rows 1..6
+const watched = turn(7, 'old-b', 6) // rows 7..20: longer than the page reaches back
+const next = turn(21, 'old-c', 1) // rows 21..24
+const PROMPT = 'old-d prompt'
+const stored = user(25, PROMPT)
+// The newest page starts inside old-b and shares old-c's prompt with the window.
+const page = (rows: SessionMessage[] = watched) => toChatMessages([...rows.slice(5), ...next, stored])
+
+describe('a mid-turn refresh against rows the window drew live (#162028)', () => {
+  describe.each(Object.entries(compositions))('through %s', (_label, refresh) => {
+    it('draws the running prompt once when its stored row carries no send id', () => {
+      // The earlier turns were watched live and settled by complete receipts.
+      const window = [
+        ...toChatMessages(older),
+        ...watchedTurn(watched, 'old-b', true),
+        ...watchedTurn(next, 'old-c', true),
+        ...runningTurn(PROMPT)
+      ]
+
+      const merged = refresh(page(), window)
+
+      expect(count(merged, PROMPT)).toBe(1)
+      expect(count(merged, 'old-b answer')).toBe(1)
+      expect(count(merged, 'working on it')).toBe(1)
+      expect(merged.findIndex(m => chatMessageText(m).includes(PROMPT))).toBeLessThan(
+        merged.findIndex(m => chatMessageText(m).includes('working on it'))
+      )
+    })
+
+    it('keeps a live send whose words match a prompt the window already holds', () => {
+      // The same words were sent before (old-c); this send has no row on the page yet.
+      const repeat = turn(21, PROMPT.replace('prompt', '').trim(), 1)
+      const window = [...toChatMessages([...older, ...watched, ...repeat]), ...runningTurn(PROMPT)]
+      const merged = refresh(toChatMessages([...watched.slice(5), ...repeat]), window)
+
+      expect(count(merged, PROMPT)).toBe(2)
+      expect(merged.at(-2)?.id).toBe('user-sub-live')
+    })
+
+    it('draws an earlier answer once when its receipt names no final row and the page starts inside its turn', () => {
+      const window = [
+        ...toChatMessages(older),
+        ...watchedTurn(watched, 'old-b', false),
+        ...watchedTurn(next, 'old-c', true),
+        ...runningTurn(PROMPT)
+      ]
+
+      const merged = refresh(page(), window)
+
+      expect(count(merged, 'old-b answer')).toBe(1)
+      expect(count(merged, 'old-b prompt')).toBe(1)
+      expect(count(merged, 'old-c answer')).toBe(1)
+      expect(count(merged, PROMPT)).toBe(1)
+      // In order: old-b, old-c, then the running prompt and its stream.
+      const at = (text: string) => merged.findIndex(m => chatMessageText(m).includes(text))
+
+      expect(at('old-b prompt')).toBeLessThan(at('old-b answer'))
+      expect(at('old-b answer')).toBeLessThan(at('old-c prompt'))
+      expect(at('old-c answer')).toBeLessThan(at(PROMPT))
+      expect(merged.at(-1)?.id).toBe('assistant-stream-1')
+      // The tool cards of old-b's rows before the page boundary stay on screen.
+      expectEachCardOnce(merged, [...watched, ...next])
+    })
+
+    it('keeps the live answer when its reply never stored', () => {
+      // The final answer failed to store: the receipt and the page end on old-b's last tool row.
+      const unstored = watched.slice(0, -1)
+
+      const window = [
+        ...toChatMessages(older),
+        ...watchedTurn(unstored, 'old-b', false),
+        ...watchedTurn(next, 'old-c', true),
+        ...runningTurn(PROMPT)
+      ]
+
+      const merged = refresh(page(unstored), window)
+      const at = (text: string) => merged.findIndex(m => chatMessageText(m).includes(text))
+
+      expect(count(merged, 'old-b answer')).toBe(1)
+      expect(at('old-b answer')).toBeLessThan(at('old-c prompt'))
+      expectEachCardOnce(merged, [...unstored, ...next])
+    })
+
+    // Shared window for the same-words cases: old-b cut by the boundary, old-c stored.
+    const settled = () => [...toChatMessages(older), ...watchedTurn(watched, 'old-b', false), ...watchedTurn(next, 'old-c', true)]
+
+    it('keeps the running prompt when an earlier unbound send of the same words is the one the page stores', () => {
+      // An earlier "continue" stopped before any receipt bound it; the running "continue"
+      // has no row yet. The page stores only the earlier one.
+      const window: ChatMessage[] = [
+        ...settled(),
+        { id: 'user-sub-old', role: 'user', parts: [{ type: 'text', text: 'continue' }], timestamp: at(25), attachmentRefs: [] },
+        { id: 'assistant-stopped', role: 'assistant', interrupted: true, parts: [{ type: 'text', text: 'partial' }] },
+        { id: 'user-sub-live', role: 'user', parts: [{ type: 'text', text: 'continue' }], timestamp: at(100), attachmentRefs: [] },
+        { id: 'assistant-stream-1', role: 'assistant', pending: true, parts: [{ type: 'text', text: 'working on it' }] },
+        { id: 'user-sub-next', role: 'user', parts: [{ type: 'text', text: 'queued follow-up' }], timestamp: at(101), attachmentRefs: [] }
+      ]
+
+      const merged = refresh(toChatMessages([...watched.slice(5), ...next, user(25, 'continue'), answer(26, 'partial')]), window)
+
+      expect(merged.some(m => m.id === 'user-sub-live')).toBe(true)
+      // The earlier send's reply: the page draws its stored copy (row 26), the live one goes.
+      expect(count(merged, 'partial')).toBe(1)
+      expect(count(merged, 'continue')).toBe(2)
+      expect(count(merged, 'working on it')).toBe(1)
+      expect(count(merged, 'queued follow-up')).toBe(1)
+      expect(merged.findIndex(m => m.id === 'user-sub-live')).toBeLessThan(
+        merged.findIndex(m => chatMessageText(m).includes('working on it'))
+      )
+    })
+
+    it('keeps a just-sent prompt with no reply drawn yet after an earlier paired send', () => {
+      const window: ChatMessage[] = [
+        ...settled(),
+        { id: 'user-sub-old', role: 'user', parts: [{ type: 'text', text: 'continue' }], timestamp: at(25), attachmentRefs: [] },
+        { id: 'assistant-stopped', role: 'assistant', interrupted: true, parts: [{ type: 'text', text: 'partial' }] },
+        { id: 'user-sub-live', role: 'user', parts: [{ type: 'text', text: 'continue' }], timestamp: at(100), attachmentRefs: [] }
+      ]
+
+      const merged = refresh(toChatMessages([...watched.slice(5), ...next, user(25, 'continue'), answer(26, 'partial')]), window)
+
+      expect(merged.some(m => m.id === 'user-sub-live')).toBe(true)
+      expect(count(merged, 'continue')).toBe(2)
+      expect(count(merged, 'partial')).toBe(1)
+    })
+
+    it('keeps the running prompt when the page reaches back to an older send of the same words', () => {
+      // The window was opened at old-c; the page reaches further back and holds an old
+      // "continue" (rows 15..16) the window never drew. The running "continue" has no row yet.
+      const window = [...toChatMessages(next), ...runningTurn('continue')]
+      const merged = refresh(toChatMessages([user(15, 'continue'), answer(16, 'old reply'), ...next]), window)
+
+      expect(merged.some(m => m.id === 'user-sub-live')).toBe(true)
+      expect(count(merged, 'continue')).toBe(2)
+      expect(count(merged, 'working on it')).toBe(1)
+    })
+
+    it('keeps a queued follow-up with the same words as the running prompt', () => {
+      const window: ChatMessage[] = [
+        ...settled(),
+        ...runningTurn('continue'),
+        { id: 'user-sub-next', role: 'user', parts: [{ type: 'text', text: 'continue' }], timestamp: at(101), attachmentRefs: [] }
+      ]
+
+      const merged = refresh(toChatMessages([...watched.slice(5), ...next, user(25, 'continue')]), window)
+
+      // The stored running prompt and the queued one: twice, in order, stream between.
+      expect(count(merged, 'continue')).toBe(2)
+      expect(count(merged, 'working on it')).toBe(1)
+      expect(merged.findIndex(m => chatMessageText(m).includes('working on it'))).toBeLessThan(
+        merged.findLastIndex(m => chatMessageText(m).includes('continue'))
+      )
+      expect(merged.at(-1)?.id).toBe('user-sub-next')
+    })
+  })
+})
+
+describe('a turn the page cut at its boundary keeps the window bubble (#162028)', () => {
+  // old-b's reply never stored: the page's copy of the turn is a tool-only fold with no stored id.
+  const unstored = watched.slice(0, -1)
+
+  it('drops a tool-only page fold whose cards the bubble all holds, and slots the bubble at its last row', () => {
+    const window = watchedTurn(unstored, 'old-b', false)
+    const page = toChatMessages([...unstored.slice(5), ...next])
+    const fold = page[0]
+
+    expect(fold.rowId).toBeUndefined()
+    expect(chatMessageText(fold)).toBe('')
+
+    const cut = keepLiveTurnsCutByTheBoundary(window, page)
+
+    expect(cut.page).toEqual(page.slice(1))
+    expect(cut.window[1].rowId).toBe(19)
+    expect(toolCards([cut.window[1]])).toHaveLength(6)
+  })
+
+  it('keeps a tool-only page fold carrying a card the bubble does not hold', () => {
+    const window = watchedTurn(unstored, 'old-b', false)
+    const page = toChatMessages([...unstored.slice(5), narration(19, 'other-call'), tool(19, 'other-call'), ...next])
+    const cut = keepLiveTurnsCutByTheBoundary(window, page)
+
+    expect(toolCards(page)).toContain('other-call')
+    expect(cut.page).toBe(page)
+    expect(cut.window).toBe(window)
+  })
+
+  it('keeps the bubble when the page anchors on a row the window holds after an earlier prefix', () => {
+    // graft's prefix branch: the page's first stored row (old-c's prompt, 21) is one the window
+    // holds after an earlier prefix (old-a, then old-b's live bubble).
+    const window = [...toChatMessages(older), ...watchedTurn(unstored, 'old-b', false), ...toChatMessages(next)]
+    const merged = graftRefreshedTailOntoBackfill(toChatMessages([...unstored.slice(5), ...next]), window)
+    const at = (text: string) => merged.findIndex(m => chatMessageText(m).includes(text))
+
+    expectEachCardOnce(merged, [...unstored, ...next])
+    expect(count(merged, 'old-b answer')).toBe(1)
+    expect(count(merged, 'old-c prompt')).toBe(1)
+    expect(at('old-b prompt')).toBeLessThan(at('old-b answer'))
+    expect(at('old-b answer')).toBeLessThan(at('old-c prompt'))
+    expect(at('old-c prompt')).toBeLessThan(at('old-c answer'))
+  })
+})

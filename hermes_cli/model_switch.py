@@ -22,8 +22,7 @@ from agent.models_dev import (
 from utils import base_url_host_matches, base_url_hostname, base_url_origin
 # Re-exported: callers/tests patch hermes_cli.model_switch.<name>.
 from hermes_cli.model_switch_providers import (
-    _extra_headers_from_config, _saved_entry_on_other_origin, alias_credential_on_disk,
-    detected_provider_lacks_credentials, list_authenticated_providers)
+    _extra_headers_from_config, _saved_entry_on_other_origin, alias_credential_on_disk, list_authenticated_providers)
 
 
 logger = logging.getLogger(__name__)
@@ -1448,7 +1447,7 @@ def _route_from_model_input(st: _Switch) -> Optional[ModelSwitchResult]:
         or base_url_hostname(st.current_base_url or "") in ("localhost", "127.0.0.1"))
     if not config_routed and not is_custom:  # e
         detected = detect_provider_for_model(st.new_model, current_provider)
-        if detected and not detected_provider_lacks_credentials(current_provider, *detected):
+        if detected:
             st.target_provider, st.new_model = detected
     return None
 
@@ -1857,13 +1856,13 @@ def model_selection_config_updates(result: ModelSwitchResult, current_model_cfg:
             updates["context_length"] = None
     target = str(result.target_provider or "").strip().lower()
     route_changed = selection_route_changed(model_cfg, result)
-    stale = list(ENDPOINT_CREDENTIAL_KEYS) if (not target.startswith("custom") or route_changed) else []
-    if route_changed:
-        stale += ENDPOINT_KEY_POINTER_KEYS
+    alias_credential = (alias_credential or {}) if target.startswith("custom") else {}  # replaces every competing key
+    stale = list(ENDPOINT_CREDENTIAL_KEYS) if (not target.startswith("custom") or route_changed or alias_credential) else []
+    stale += list(ENDPOINT_KEY_POINTER_KEYS) if (route_changed or alias_credential) else []
     for key in stale:
         if key in model_cfg:
             updates[key] = None
-    updates.update((alias_credential or {}) if target.startswith("custom") else {})
+    updates.update(alias_credential)
     return updates
 
 

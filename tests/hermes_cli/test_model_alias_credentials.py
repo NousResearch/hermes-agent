@@ -725,7 +725,8 @@ class TestPersistedAliasPickKeepsItsCredential:
     ALIAS_SECRET = "sk-theta-FROM-ENV"
     OTHER_HOST = "https://other.example.test/v1"
 
-    def _persist_alias_pick(self, monkeypatch, credential: str, surface: str = "cli", alias_url: str = ALIAS_HOST):
+    def _persist_alias_pick(self, monkeypatch, credential: str, surface: str = "cli", alias_url: str = ALIAS_HOST,
+                            current_url: str = OTHER_HOST):
         from hermes_cli.config import get_config_path, load_config, save_config
         import hermes_cli.model_switch as ms
 
@@ -733,17 +734,18 @@ class TestPersistedAliasPickKeepsItsCredential:
         path.parent.mkdir(parents=True, exist_ok=True)
         url_line = f"    base_url: {alias_url}\n" if alias_url else ""
         path.write_text(
-            f"model:\n  default: other-1\n  provider: custom\n  base_url: {self.OTHER_HOST}\n"
+            f"model:\n  default: other-1\n  provider: custom\n  base_url: {current_url}\n"
             "  api_key: sk-other-ENDPOINT\n"
             f"model_aliases:\n  theta:\n    model: theta-1\n{url_line}    {credential}\n",
             encoding="utf-8")
         monkeypatch.setenv("THETA_API_KEY", self.ALIAS_SECRET)
+        monkeypatch.setenv("THETA_BASE_URL", ALIAS_HOST)
         monkeypatch.setattr(
             "hermes_cli.models_validate.validate_requested_model",
             lambda *a, **k: {"accepted": True, "persist": True, "recognized": True, "message": ""})
         result = ms.switch_model(
             raw_input="theta", current_provider="custom", current_model="other-1",
-            current_base_url=self.OTHER_HOST, current_api_key="sk-other-ENDPOINT", is_global=True)
+            current_base_url=current_url, current_api_key="sk-other-ENDPOINT", is_global=True)
         assert result.success, result.error_message
         assert result.api_key == (self.ALIAS_SECRET if alias_url else "sk-other-ENDPOINT")
         if surface == "cli":
@@ -779,3 +781,23 @@ class TestPersistedAliasPickKeepsItsCredential:
         assert self.ALIAS_SECRET not in path.read_text(encoding="utf-8")
         model = read_user_config_raw(path)["model"]
         assert {k: model[k] for k in ("api_key", "key_env") if k in model} == persisted
+
+    @pytest.mark.parametrize("surface", ["cli", "dashboard"])
+    def test_env_referenced_alias_endpoint_keeps_its_credential(self, monkeypatch, surface):
+        """``base_url: ${VAR}`` is matched by its expanded value, as the switch itself resolved it."""
+        self._persist_alias_pick(monkeypatch, "key_env: THETA_API_KEY", surface, "${THETA_BASE_URL}")
+        from hermes_cli.runtime_provider import resolve_runtime_provider
+
+        runtime = resolve_runtime_provider()
+        assert (runtime["base_url"], runtime["api_key"]) == (ALIAS_HOST, self.ALIAS_SECRET)
+
+    @pytest.mark.parametrize("surface", ["cli", "dashboard"])
+    def test_alias_credential_replaces_an_old_key_on_the_same_endpoint(self, monkeypatch, surface):
+        """A same-route re-pick via a key_env alias must not leave the old inline key shadowing it."""
+        path = self._persist_alias_pick(monkeypatch, "key_env: THETA_API_KEY", surface, current_url=ALIAS_HOST)
+        from hermes_cli.config import read_user_config_raw
+        from hermes_cli.runtime_provider import resolve_runtime_provider
+
+        assert resolve_runtime_provider()["api_key"] == self.ALIAS_SECRET
+        model = read_user_config_raw(path)["model"]
+        assert {k: model[k] for k in ("api_key", "api", "key_env") if k in model} == {"key_env": "THETA_API_KEY"}

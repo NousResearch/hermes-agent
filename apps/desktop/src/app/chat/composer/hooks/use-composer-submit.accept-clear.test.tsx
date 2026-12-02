@@ -138,6 +138,43 @@ it('a send accepted after the next message was typed and saved keeps that messag
   expect(composerPlainText(editor).trim()).toBe('next message')
 })
 
+it('keeps an independently retyped copy when the original send is accepted after navigation', async () => {
+  const { getByTestId, rerender } = render(<Harness scope={SCOPE} />)
+  const editor = getByTestId('editor')
+  typeAndSave(editor, 'same words')
+  act(() => submitDraft())
+  typeAndSave(editor, 'same words')
+  rerender(<Harness scope={OTHER} />)
+  await act(async () => accept(true))
+  rerender(<Harness scope={SCOPE} />)
+  expect(composerPlainText(editor).trim()).toBe('same words')
+  expect(takeSessionDraft(SCOPE).text.trim()).toBe('same words')
+})
+
+it('keeps the newer retry when two identical sends settle in reverse order', async () => {
+  const { getByTestId, rerender } = render(<Harness scope={SCOPE} />)
+  const editor = getByTestId('editor')
+
+  typeAndSave(editor, 'same words')
+  act(() => submitDraft())
+  const finishFirst = accept
+  const firstId = lastSubmissionId
+  typeAndSave(editor, 'same words')
+  act(() => submitDraft())
+  const secondId = lastSubmissionId
+  expect(secondId).toEqual(expect.any(String))
+  expect(secondId).not.toBe(firstId)
+
+  await act(async () => accept(false))
+  rerender(<Harness scope={OTHER} />)
+  await act(async () => finishFirst(true))
+  rerender(<Harness scope={SCOPE} />)
+  expect(composerPlainText(editor).trim()).toBe('same words')
+  act(() => submitDraft())
+  expect(lastSubmissionId).toBe(secondId)
+  await act(async () => accept(true))
+})
+
 it.each([false, true])(
   'keeps the newer draft and recovers the rejected send (navigate away: %s)',
   async navigateAway => {

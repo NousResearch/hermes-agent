@@ -50,9 +50,7 @@ const sameOccurrence = (a: ComposerAttachment, b: ComposerAttachment) =>
 const refusesExternalSubmit = (inputDisabled: boolean, backendTransition: BackendTransitionKind | null) =>
   inputDisabled || changesBackend(backendTransition)
 
-// Whether `scope`'s stashed draft is still the message just sent. By the time
-// the send is accepted the user may have typed the next one and the debounce
-// saved it there; that draft is not the sent one and stays.
+// Saved text may still contain rich references that were expanded for transport.
 function stashStillHoldsSent(stashed: SessionDraft, text: string, attachments: ComposerAttachment[]): boolean {
   return (
     (stashed.text === text || pathifyRefs(stashed.text) === text) &&
@@ -190,6 +188,17 @@ export function useComposerSubmit({
       ? undefined
       : journalOutgoingSend(submittedDraftKey, draftRetry(submissionId, text, submittedAttachments))
 
+    // The journal now owns this send. Clear its saved draft while we still know
+    // which edit it was: by the time it is accepted, the same words may be a new draft.
+    if (
+      !onRejected &&
+      !displayKind &&
+      !target?.fromQueue &&
+      stashStillHoldsSent(takeSessionDraft(submittedDraftKey), text, submittedAttachments)
+    ) {
+      stashAt(submittedDraftKey, '', [])
+    }
+
     const restore = () => {
       const loaded = draftKey(draftScopeRef.current) === restoreScope
 
@@ -248,10 +257,6 @@ export function useComposerSubmit({
       .then(accepted => {
         if (accepted === false) {
           rejected()
-        } else if (stashStillHoldsSent(takeSessionDraft(submittedDraftKey), text, submittedAttachments)) {
-          // Through the composer's own save, so a next message the user types
-          // into this emptied draft counts as unsaved and is saved again.
-          stashAt(submittedDraftKey, '', [])
         }
       })
       .catch(rejected)

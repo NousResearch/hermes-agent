@@ -63,11 +63,15 @@ def _intent_to_add_paths(porcelain_z: str) -> tuple[str, ...]:
 
 
 def _git_paths_z(git_cmd: list[str], args: list[str], cwd: Path):
-    """NUL-separated path listing as a set, or None when git failed (surrogateescape keeps odd filenames)."""
-    result = _git_quiet(git_cmd, args, cwd, text=True, encoding="utf-8", errors="surrogateescape")
+    """NUL-separated path listing as a set, or None when git failed.
+
+    Read as bytes: text mode turns a carriage return inside a filename into a newline, and the
+    pathspec built from that name then matches nothing. surrogateescape keeps odd bytes.
+    """
+    result = _git_quiet(git_cmd, args, cwd)
     if result is None or result.returncode != 0:
         return None
-    return {path for path in result.stdout.split("\0") if path}
+    return {path for path in result.stdout.decode("utf-8", "surrogateescape").split("\0") if path}
 
 
 def _reset_hard(git_cmd: list[str], cwd: Path) -> None:

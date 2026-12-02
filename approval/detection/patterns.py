@@ -1202,7 +1202,7 @@ def _bash_exec_payload(args: list[str]) -> tuple[bool, str | None]:
         if not set(chars) <= _BASH_SHORT_OPTION_LETTERS:
             index += 1
             continue
-        found_c = found_c or (token.startswith("-") and "c" in chars)
+        found_c = found_c or "c" in chars  # `+c` is the command-string flag too
         consumed_option_arg = "O" in chars or "o" in chars
         index += 1 + int(consumed_option_arg)
     payload = args[index] if found_c and index < len(args) else None

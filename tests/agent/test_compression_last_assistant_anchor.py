@@ -266,3 +266,42 @@ class TestEngineDropsReplyEndToEnd:
         # precedes the last "ok" that followed it).
         assert _count_reply(live) == 0
         assert live_contents.index("noted") < len(live_contents) - 1 == live_contents.index("ok")
+
+
+PLUGIN_RESET = "[plugin] Context reset #1. Your earlier context was cleared on purpose."
+
+
+def test_reinserted_reply_is_dropped_when_the_original_continued(tmp_path, caplog):
+    """#162510: a mid-turn engine fold kept only its own reset row, and the reinserted
+    previous-turn reply became the transcript's tail — a provider without assistant prefill
+    answers HTTP 400. The reply must be dropped again, leaving a non-assistant tail."""
+    db, session_id, messages, agent = _seed(tmp_path, [], [{"role": "user", "content": PLUGIN_RESET}], "unused")
+    # Mid-turn shape: the trailing user row is a runtime notice, then the current tool chain —
+    # the original did NOT end on the reply.
+    messages[-1] = {"role": "user",
+                    "content": "[IMPORTANT: Background process proc_1 completed normally (exit code 0).]"}
+    messages += _tool_chain("call_1", "call_2")
+
+    with caplog.at_level("WARNING", logger="agent.conversation_compression"):
+        out_messages = _compress(agent, messages)
+
+    live = conversation(db, session_id)
+    for view in (out_messages, live):
+        assert view[-1].get("role") != "assistant", f"transcript ends on an assistant row: {view}"
+    assert _count_reply(live) == 0, "the old reply must stay in the summary, not the tail"
+    assert any("not reinserting it so the request ends" in r.getMessage() for r in caplog.records)
+
+
+def test_reinserted_reply_stays_when_the_original_ended_on_it():
+    """Idle compaction right after the reply (the original ends on it): a genuine tail, kept."""
+    from agent.conversation_compression import _drop_reinserted_reply_left_as_tail
+
+    original = [
+        {"role": "user", "content": "Go deeper, full report."},
+        {"role": "assistant", "content": REPLY, "finish_reason": "stop"},
+    ]
+    anchor = {"role": "assistant", "content": REPLY}
+    compressed = [{"role": "user", "content": PLUGIN_RESET}, anchor]
+
+    assert _drop_reinserted_reply_left_as_tail(original, compressed, anchor) is False
+    assert compressed[-1] is anchor

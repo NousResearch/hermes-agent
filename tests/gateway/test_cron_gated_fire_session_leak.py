@@ -451,3 +451,14 @@ def test_gateway_housekeeping_reaps_suppressed_fires_with_auto_prune_off(owner):
             _stop(authority, db)
 
     asyncio.run(probe())
+
+
+def test_gateway_housekeeping_never_creates_an_unused_profiles_store(tmp_path, monkeypatch):
+    """Housekeeping on a profile that has no state.db yet (an unused multiplexed secondary) must not create one."""
+    from gateway.run import _housekeeping_state_db_maintenance
+    home = tmp_path / 'unused'
+    home.mkdir()
+    (home / 'config.yaml').write_text('model:\n  provider: custom\n', encoding='utf-8')
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    _housekeeping_state_db_maintenance()
+    assert not (home / 'state.db').exists()

@@ -19,11 +19,11 @@ import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
 import { coarseElapsed } from '@/lib/time'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
-import { $activeGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
 import { $activeSessionId, knownSessionOwner, ownerLookupSessionRows, sessionPinId } from '@/store/session'
 import { $sessionColorById, $sessionColorOverrides, sessionColorFor } from '@/store/session-color'
-import { $sessionDotStateById } from '@/store/session-dot-state'
+import { $sessionDotStateById, hasLiveTurn } from '@/store/session-dot-state'
 import { $focusedSessionIsTile } from '@/store/session-focus'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
@@ -60,13 +60,14 @@ function resolveSessionFold(
   ordered: SessionInfo[],
   cap: SessionListCap | undefined,
   searching: boolean,
-  keep: (row: SessionInfo) => boolean
+  keep: (row: SessionInfo) => boolean,
+  isUnread: (row: SessionInfo) => boolean
 ): SessionFoldState {
   if (!cap || searching) {
     return { foldable: false, hiddenCount: 0, isExpanded: false, shown: ordered }
   }
 
-  const softKeep = (row: SessionInfo) => row.unread === true
+  const softKeep = (row: SessionInfo) => row.unread === true || isUnread(row)
   const extra = cap.extra ?? 0
   const folded = capAgentChats(ordered, cap.limit + extra, keep, {
     maxSoftKeep: MAX_FOLDED_UNREAD_KEEP,
@@ -476,7 +477,7 @@ export function SimplifiedSessionList({
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }))
   const isSelected = useFocusedOwner(activeSessionId)
   const dots = useStore($sessionDotStateById)
-  const now = useMinuteClock(!props.showAgent)
+  const now = useMinuteClock(true)
   const surface: ListSurface = props.searching ? 'search' : props.showAgent ? 'pinned' : 'agent'
   const isPinned = (row: SessionInfo) => props.pinnedIds.has(sessionRowKey(row))
 
@@ -491,11 +492,20 @@ export function SimplifiedSessionList({
 
   const metaFor = (row: SessionInfo) => {
     if (props.showAgent) {
-      const profile = row.profile || 'default'
+      const profile = defaultAgentDisplayName(row.profile || 'default')
 
-      return <span aria-label={`${t.simplifiedAgents.agents}: ${profile}`}>{profile}</span>
+      return (
+        <>
+          <span aria-label={`${t.simplifiedAgents.agents}: ${profile}`} className="portal-session-meta-agent">
+            {profile}
+          </span>
+          <span aria-hidden className="portal-session-meta-sep">
+            ·
+          </span>
+          <SessionAge now={now} row={row} />
+        </>
+      )
     }
-
     // Figma 147:7470 draws no pin glyph in an agent's list; the pinned-first order is still named
     // for assistive tech.
     return (
@@ -508,10 +518,17 @@ export function SimplifiedSessionList({
     )
   }
 
-  // A search lists every match; otherwise the cap keeps the selected + working chats unconditionally
-  // and bounds extra unread rows so unread bursts never swallow sibling agents.
-  const keep = (row: SessionInfo) => isSelected(row) || (dots[row.id] ?? 'idle') !== 'idle'
-  const fold = resolveSessionFold(ordered, cap, Boolean(props.searching), keep)
+  // A search lists every match; otherwise the cap keeps the selected chats and chats with a live
+  // turn unconditionally, and bounds extra unread rows (backend or client dot) so unread bursts
+  // never swallow sibling agents.
+  const keep = (row: SessionInfo) => isSelected(row) || hasLiveTurn(dots[row.id] ?? 'idle')
+  const fold = resolveSessionFold(
+    ordered,
+    cap,
+    Boolean(props.searching),
+    keep,
+    row => (dots[row.id] ?? 'idle') === 'unread'
+  )
   const { shown } = fold
   const reorder = props.searching ? undefined : onReorder
 

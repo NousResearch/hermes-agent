@@ -40,9 +40,9 @@ import {
  */
 import { useEffect, useRef, useState } from 'react'
 
-import { avatarColor, blobatarSvg, botAppearance, BotBadge, BotFace } from './avatar'
+import { avatarColor, blobatarSvg, botAppearance, BotBadge } from './avatar'
 import { isBackfilledFacePng } from './avatar-image'
-import { AvatarPicker } from './avatar-picker'
+import { AvatarEditorPreview, AvatarPicker } from './avatar-picker'
 import { $selectedBot } from './bot-state'
 import { $botsPaneHosted } from './bots-pane-host'
 import { createCanonicalChat } from './canonical-chat'
@@ -62,7 +62,16 @@ import { refreshGatewayGroupRooms, registerCanonicalGroup } from './canonical-gr
 import type { CanonicalGroupOrigin } from './canonical-group-registry'
 import { canonicalGroupCreateError, canonicalGroupCreateNotice, createCanonicalGroup } from './canonical-groups'
 import type { GroupCreationIntent } from './canonical-groups'
-import { $botMeta, $lastRoster, botHandle, botRosterKey, filterBots, ROSTER_KEY, saveBotMeta } from './data'
+import {
+  $botMeta,
+  $lastRoster,
+  botHandle,
+  botRosterKey,
+  filterBots,
+  mirrorOrbAppearanceToPortal,
+  ROSTER_KEY,
+  saveBotMeta
+} from './data'
 import { labeled, ResizableFrame } from './dialog-parts'
 import { GROUP_CHAT_MAX_MEMBERS, uniqueGroupChatName } from './group-chat'
 import { memberMachineOffline, setGroupMembership } from './group-chat-view-members'
@@ -87,6 +96,7 @@ import { deleteBot } from './profile-ops'
 import { botRosterMeta } from './routing'
 import { composeSoul } from './soul'
 import type { BotMeta, ConnectionRow, RosterRow } from './types'
+
 
 /** Share one in-flight async operation across concurrent callers. Failures
  * clear the slot so a later attempt can retry. */
@@ -633,6 +643,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
           title: botTitle,
           created: Date.now()
         }
+        mirrorOrbAppearanceToPortal(slug, { color: color ?? undefined, image, shape })
 
         try {
           void requestForTarget('profiles.configure', {
@@ -817,13 +828,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
         </DialogHeader>
         <div className="grid gap-3.5">
           <div className="flex justify-center py-1">
-            <BotFace
-              color={avatarColor(color, slug || 'agent')}
-              image={image}
-              name={slug || 'agent'}
-              shape={shape}
-              size={56}
-            />
+            <AvatarEditorPreview color={color} image={image} name={slug || 'agent'} shape={shape} size={56} />
           </div>
           <AvatarPicker
             color={color}
@@ -843,7 +848,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
             <Input autoFocus onChange={event => setName(event.target.value)} placeholder="inbox-triage" value={name} />
           )}
           {taken ? (
-            <div className="text-xs text-(--ui-accent)">
+            <div className="text-sm text-(--ui-accent)">
               {remoteTarget ? b.editor.nameTakenOn(slug, targetLabel) : b.editor.nameTaken(slug)}
             </div>
           ) : null}
@@ -885,7 +890,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
               )
             : null}
           {remoteTarget ? (
-            <div className="text-[0.7rem] leading-5 text-(--ui-text-tertiary)">{b.editor.remoteHint(targetLabel)}</div>
+            <div className="text-sm leading-5 text-(--ui-text-tertiary)">{b.editor.remoteHint(targetLabel)}</div>
           ) : null}
           {labeled(
             b.editor.title,
@@ -901,7 +906,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
             />
           )}
           <Button
-            className="flex items-center gap-1 text-xs font-medium text-(--ui-text-tertiary) hover:text-(--ui-text-secondary)"
+            className="flex items-center gap-1.5 text-sm font-medium text-(--ui-text-secondary) hover:text-foreground"
             onClick={() => {
               setAdvanced(v => {
                 if (!v) {
@@ -1149,30 +1154,22 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
                       })}
                     </div>
                   </div>
-                  <div className="text-[0.65rem] leading-4 text-(--ui-text-quaternary)">{b.editor.mcpHint}</div>
+                  <div className="text-sm leading-5 text-(--ui-text-tertiary)">{b.editor.mcpHint}</div>
                 </div>
               )}
             </div>
           ) : null}
           {error ? (
-            <div className="rounded-md border border-(--ui-stroke-secondary) px-3 py-2 text-xs text-(--ui-accent)">
+            <div className="rounded-md border border-(--ui-stroke-secondary) px-3 py-2 text-sm text-(--ui-accent)">
               {error}
             </div>
           ) : null}
         </div>
-        <DialogFooter>
-          <Button
-            disabled={busy}
-            onClick={() => {
-              discardDraft()
-              reset()
-              onClose()
-            }}
-            variant="ghost"
-          >
+        <DialogFooter className="pt-2">
+          <Button className="text-sm" disabled={busy} onClick={() => { discardDraft(); reset(); onClose() }} variant="ghost">
             {t.common.cancel}
           </Button>
-          <Button disabled={busy || !valid || taken} onClick={submit}>
+          <Button className="text-sm" disabled={busy || !valid || taken} onClick={submit}>
             {busy ? b.editor.creating : b.editor.createBot}
           </Button>
         </DialogFooter>

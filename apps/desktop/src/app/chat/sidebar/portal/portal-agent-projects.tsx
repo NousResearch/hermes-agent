@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 
 import { requestComposerFocus } from '@/app/chat/composer/focus'
 import { Button } from '@/components/ui/button'
@@ -34,6 +34,7 @@ import {
 import {
   addPortalProjectFolderSynced,
   deletePortalProjectSynced,
+  fetchPortalProjectSessions,
   renamePortalProjectSynced,
   setPortalProjectAppearanceSynced
 } from '@/store/portal-projects-sync'
@@ -55,8 +56,14 @@ import { usePortalProjectsCopy } from './portal-projects-copy'
 interface ProjectRowProps {
   agent: SimplifiedAgent
   allAgentSessionIds: readonly string[]
+  count: number
+  failed: boolean
+  gatewayOpen: boolean
+  hydrated: boolean
+  loading: boolean
   owner: AgentSidebarOwner
   project: PortalProject
+  searching: boolean
   sessions: SessionInfo[]
   open: boolean
   renderChats: (sessions: SessionInfo[]) => ReactNode
@@ -65,10 +72,16 @@ interface ProjectRowProps {
 function PortalProjectRow({
   agent,
   allAgentSessionIds,
+  count,
+  failed,
+  gatewayOpen,
+  hydrated,
+  loading,
   open,
   owner,
   project,
   renderChats,
+  searching,
   sessions
 }: ProjectRowProps) {
   const { t } = useI18n()
@@ -88,6 +101,14 @@ function PortalProjectRow({
       setTruncated(node.scrollWidth > node.clientWidth + 1)
     }
   }
+
+  useEffect(() => {
+    if (!open || !project.backend || searching || !gatewayOpen || hydrated || loading || failed) {
+      return
+    }
+
+    void fetchPortalProjectSessions(owner, project.id)
+  }, [failed, gatewayOpen, hydrated, loading, open, owner, project.backend, project.id, searching])
 
   const startChatInProject = () => {
     armPortalProjectNewChat(owner, project.id, allAgentSessionIds, $selectedStoredSessionId.get())
@@ -189,13 +210,13 @@ function PortalProjectRow({
           >
             <Codicon aria-hidden className="portal-project-icon" name={iconName} size="0.875rem" style={iconStyle} />
             {truncated || project.path ? (
-              <Tip label={rowTooltip} side="right">
+              <Tip label={rowTooltip} placement="row">
                 {labelSpan}
               </Tip>
             ) : (
               labelSpan
             )}
-            <span className="portal-project-count">{sessions.length}</span>
+            <span className="portal-project-count">{count}</span>
             <ChevronRight aria-hidden className="portal-project-chevron" />
           </button>
         )}
@@ -330,6 +351,10 @@ function PortalProjectRow({
           )}
           {sessions.length > 0 ? (
             renderChats(sessions)
+          ) : loading && !hasDraftHere ? (
+            <div className="portal-project-loading" data-slot="portal-project-loading">
+              {t.common.loading}
+            </div>
           ) : !hasDraftHere ? (
             <button className="portal-project-empty-new" onClick={startChatInProject} type="button">
               <Plus aria-hidden className="size-3.5" />
@@ -345,8 +370,13 @@ function PortalProjectRow({
 export interface PortalAgentProjectsProps {
   agent: SimplifiedAgent
   allAgentSessionIds: readonly string[]
+  gatewayOpen: boolean
   owner: AgentSidebarOwner
   projects: readonly PortalProject[]
+  projectCounts?: ReadonlyMap<string, number>
+  projectFailed?: ReadonlyMap<string, boolean>
+  projectHydrated?: ReadonlyMap<string, boolean>
+  projectLoading?: ReadonlyMap<string, boolean>
   sessionsByProject: ReadonlyMap<string, SessionInfo[]>
   searching: boolean
   renderChats: (sessions: SessionInfo[]) => ReactNode
@@ -356,7 +386,12 @@ export interface PortalAgentProjectsProps {
 export function PortalAgentProjects({
   agent,
   allAgentSessionIds,
+  gatewayOpen,
   owner,
+  projectCounts,
+  projectFailed,
+  projectHydrated,
+  projectLoading,
   projects,
   renderChats,
   searching,
@@ -372,6 +407,7 @@ export function PortalAgentProjects({
     <div className="portal-agent-projects" data-slot="portal-agent-projects">
       {projects.map(project => {
         const chats = sessionsByProject.get(project.id) ?? []
+        const count = projectCounts?.get(project.id) ?? chats.length
 
         if (searching && chats.length === 0) {
           return null
@@ -383,11 +419,17 @@ export function PortalAgentProjects({
           <PortalProjectRow
             agent={agent}
             allAgentSessionIds={allAgentSessionIds}
+            count={count}
+            failed={projectFailed?.get(project.id) ?? false}
+            gatewayOpen={gatewayOpen}
+            hydrated={projectHydrated?.get(project.id) ?? !project.backend}
             key={project.id}
+            loading={projectLoading?.get(project.id) ?? false}
             open={open}
             owner={owner}
             project={project}
             renderChats={renderChats}
+            searching={searching}
             sessions={chats}
           />
         )

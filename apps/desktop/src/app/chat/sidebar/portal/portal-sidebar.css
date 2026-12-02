@@ -704,10 +704,20 @@ button.portal-section-title:hover {
   text-transform: uppercase;
 }
 
-/* A row's meta is one line of text (an age, an agent name) that ellipsizes as a whole. */
+/* A row's meta shows an age, or on Pinned rows an agent name + age where the agent name ellipsizes first. */
 .portal-session-meta {
-  display: block;
   letter-spacing: var(--portal-tracking-ui);
+}
+
+.portal-session-meta-agent {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.portal-session-meta-sep,
+.portal-session-meta time {
+  flex-shrink: 0;
 }
 
 .portal-group-icon {
@@ -1036,7 +1046,7 @@ button.portal-section-title:hover {
 }
 
 .portal-sidebar
-  [data-slot='agent-group']:has(> .portal-agent-sessions [data-session-key])
+  [data-slot='agent-group']:has(> .portal-agent-sessions :is([data-session-key], [data-slot='portal-project-group']))
   + [data-slot='agent-group'] {
   margin-top: 0;
 }
@@ -1056,27 +1066,17 @@ button.portal-section-title:hover {
 }
 
 .portal-agent-avatar {
-  display: grid;
   width: 1.25rem;
   height: 1.25rem;
   flex-shrink: 0;
-  place-items: center;
-  border-radius: var(--portal-radius-card);
+  border-radius: var(--portal-radius-round);
 }
 
-/* On a card the tile fills Figma's 32px avatar slot. */
+/* On a card the circular artwork orb fills Figma's 32px avatar slot (2326:21212). */
 [data-slot='agent-heading'] .portal-agent-avatar {
   width: var(--portal-sidebar-agent-avatar);
   height: var(--portal-sidebar-agent-avatar);
   border-radius: var(--portal-sidebar-agent-avatar-radius);
-}
-
-.portal-agent-avatar img {
-  padding: 0.0625rem;
-}
-
-[data-slot='agent-heading'] .portal-agent-avatar img {
-  padding: 0.25rem;
 }
 
 .portal-agent-text {
@@ -1200,7 +1200,7 @@ button.portal-section-title:hover {
   padding-block: var(--portal-sidebar-chats-pad);
 }
 
-.portal-agent-sessions:not(:has([data-session-key])) {
+.portal-agent-sessions:not(:has([data-session-key], [data-slot='portal-project-group'])) {
   display: none;
 }
 
@@ -1218,7 +1218,7 @@ button.portal-section-title:hover {
   padding: 0;
 }
 
-.portal-agent-screen:has(+ .portal-agent-sessions [data-session-key]) {
+.portal-agent-screen:has(+ .portal-agent-sessions :is([data-session-key], [data-slot='portal-project-group'])) {
   padding-block-end: 0;
 }
 
@@ -1793,6 +1793,16 @@ button.portal-section-title:hover {
 .portal-project-empty-new:focus-visible {
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
   outline-offset: var(--portal-focus-ring-inset);
+}
+
+.portal-project-loading {
+  display: flex;
+  min-height: var(--portal-sidebar-chat-row);
+  align-items: center;
+  padding-inline: var(--portal-sidebar-chat-start) var(--portal-sidebar-chat-end);
+  color: var(--portal-sidebar-meta);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
 }
 
 .portal-project-rename-input {

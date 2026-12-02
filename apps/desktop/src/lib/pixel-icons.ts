@@ -306,8 +306,10 @@ export const CODICON_PIXEL: Readonly<Record<string, PixelMapping>> = {
   'layout-sidebar-left': 'arrow-bar-left',
   // Show a folded sidebar: the collapse glyph's mirror (906 collapsed band).
   'layout-sidebar-left-off': 'arrow-bar-right',
-  'layout-sidebar-right': 'album', // right-panel toggle (906 right rail, shell.md §9)
+  'layout-sidebar-right': 'sidebar-right', // right-panel toggle (Figma 2326:21212)
+  'layout-sidebar-right-off': 'sidebar-right',
   'layout-statusbar': 'dock',
+  library: 'library',
   lightbulb: 'lightbulb',
   link: 'link',
   'link-external': 'external-link',
@@ -435,6 +437,7 @@ export const RTL_MIRRORED: ReadonlySet<PixelIconName> = new Set<PixelIconName>([
   'corner-up-left',
   'forward',
   'redo',
+  'sidebar-right',
   'undo'
 ])
 

@@ -1,7 +1,6 @@
 // One import per Pixelarticons glyph the redesign uses (MIT, (c) Gerrit Halfmann — see the
 // `pixelarticons` package licence). Per-icon modules keep the renderer from bundling the set.
 import { AArrowUp as PxAArrowUp } from 'pixelarticons/react/AArrowUp.js'
-import { Album as PxAlbum } from 'pixelarticons/react/Album.js'
 import { Algorithm as PxAlgorithm } from 'pixelarticons/react/Algorithm.js'
 import { AppWindows as PxAppWindows } from 'pixelarticons/react/AppWindows.js'
 import { Archive as PxArchive } from 'pixelarticons/react/Archive.js'
@@ -189,10 +188,27 @@ import { WindowFrame as PxWindowFrame } from 'pixelarticons/react/WindowFrame.js
 import { Zap as PxZap } from 'pixelarticons/react/Zap.js'
 import { ZoomIn as PxZoomIn } from 'pixelarticons/react/ZoomIn.js'
 import { ZoomOut as PxZoomOut } from 'pixelarticons/react/ZoomOut.js'
+import { type ComponentType, createElement, type SVGProps } from 'react'
+
+/** Crisp right-sidebar panel frame matching Figma 2326:21212 on the 24×24 2px Pixelarticons grid. */
+const PxSidebarRight: ComponentType<SVGProps<SVGSVGElement>> = props =>
+  createElement(
+    'svg',
+    {
+      fill: 'currentColor',
+      height: 24,
+      viewBox: '0 0 24 24',
+      width: 24,
+      xmlns: 'http://www.w3.org/2000/svg',
+      ...props
+    },
+    createElement('path', {
+      d: 'M2 3h20v2H2zm0 16h20v2H2zM2 5h2v14H2zm18 0h2v14h-2zm-6 0h2v14h-2z'
+    })
+  )
 
 export const PIXEL_ICONS = {
   'a-arrow-up': PxAArrowUp,
-  album: PxAlbum,
   algorithm: PxAlgorithm,
   'app-windows': PxAppWindows,
   archive: PxArchive,
@@ -348,6 +364,7 @@ export const PIXEL_ICONS = {
   'settings-cog': PxSettingsCog,
   share: PxShare,
   shield: PxShield,
+  'sidebar-right': PxSidebarRight,
   'sliders-horizontal': PxSlidersHorizontal,
   smartphone: PxSmartphone,
   smile: PxSmile,

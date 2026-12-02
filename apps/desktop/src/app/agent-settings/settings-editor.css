@@ -316,12 +316,19 @@
   box-shadow: inset 0 0 0 1.5px var(--ui-text-primary);
 }
 
-/* The default agent always wears the brand colour: the other primaries still show at full
-   strength (they say what an agent can be), they just don't take a click. */
 :root[data-shell='portal'] .agent-color-swatches[data-variant='portal'] > button:disabled {
   cursor: not-allowed;
 }
 
+.agent-avatar-setting-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.agent-avatar-picker-panel {
+  padding: 0 0 0.75rem;
+}
 /* Profile folder (895:9683): the home-relative path, one line, beside Copy path. */
 .agent-settings-path {
   display: flex;

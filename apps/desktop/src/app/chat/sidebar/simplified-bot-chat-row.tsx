@@ -1,13 +1,11 @@
 import { useStore } from '@nanostores/react'
 import { type ReactNode, useId } from 'react'
 
+import { AgentOrb } from '@/components/ui/agent-orb'
 import { Codicon } from '@/components/ui/codicon'
-import { FigmaAgentIcon } from '@/components/ui/figma-agent-icon'
 import { RowButton } from '@/components/ui/row-button'
 import { OverflowTip, Tip } from '@/components/ui/tooltip'
 import { $pluginRecords } from '@/contrib/plugins-store'
-import { portalAgentSwatch } from '@/lib/portal-profile-color'
-import { resolveProfileColor } from '@/lib/profile-color'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $openBotChat, $pendingBotOpen } from '@/plugins/hermes-bots/bot-state'
 import { CANONICAL_CHAT_TITLE } from '@/plugins/hermes-bots/canonical-chat'
@@ -17,7 +15,6 @@ import { botWorkspaceOwnerKey } from '@/plugins/hermes-bots/routing'
 import { ID as BOT_MODE_ID } from '@/plugins/hermes-bots/shared'
 import type { RosterRow } from '@/plugins/hermes-bots/types'
 import { recordIaAction } from '@/store/ia-metrics'
-import { $profileColors } from '@/store/profile'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
 
@@ -50,7 +47,6 @@ export function SimplifiedBotChatRow({
   const pending = useStore($pendingBotOpen)
   const focused = useStore($focusedStoredSessionId)
   const tiles = useStore($sessionTiles)
-  const colors = useStore($profileColors)
   const roster = useStore($lastRoster)
   // An agent's own ongoing chat is Bot Mode's. With the plugin off the agent is still a profile:
   // its name starts a new chat with it, as New chat does.
@@ -111,10 +107,7 @@ export function SimplifiedBotChatRow({
               <Codicon className="animate-spin" name="loading" />
             </span>
           ) : (
-            <FigmaAgentIcon
-              className="portal-agent-avatar"
-              color={portalAgentSwatch(resolveProfileColor(agent.profile, colors)).solid}
-            />
+            <AgentOrb className="portal-agent-avatar" profile={agent.profile} />
           ))}
         <span className="portal-agent-text">
           <OverflowTip label={appearance === 'hidden' ? undefined : agent.label}>

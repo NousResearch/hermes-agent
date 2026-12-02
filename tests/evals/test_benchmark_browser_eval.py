@@ -65,9 +65,9 @@ def test_main_surfaces_setup_import_error_without_masking(monkeypatch):
     monkeypatch.setattr(bench, "_start_chrome", fake_start)
 
     # A stand-in module that lacks SUPERVISOR_REGISTRY makes
-    # `from tools.browser_supervisor import SUPERVISOR_REGISTRY` raise ImportError.
-    broken = types.ModuleType("tools.browser_supervisor")
-    monkeypatch.setitem(sys.modules, "tools.browser_supervisor", broken)
+    # `from browser.supervisor import SUPERVISOR_REGISTRY` raise ImportError.
+    broken = types.ModuleType("browser.supervisor")
+    monkeypatch.setitem(sys.modules, "browser.supervisor", broken)
     monkeypatch.setattr(sys, "argv", ["benchmark_browser_eval"])
 
     with pytest.raises(ImportError):
@@ -92,9 +92,9 @@ def test_teardown_survives_supervisor_stop_failure(monkeypatch):
     registry = MagicMock()
     registry.get_or_start.side_effect = RuntimeError("setup boom")
     registry.stop_all.side_effect = RuntimeError("stop boom")
-    fake_mod = types.ModuleType("tools.browser_supervisor")
+    fake_mod = types.ModuleType("browser.supervisor")
     fake_mod.SUPERVISOR_REGISTRY = registry
-    monkeypatch.setitem(sys.modules, "tools.browser_supervisor", fake_mod)
+    monkeypatch.setitem(sys.modules, "browser.supervisor", fake_mod)
 
     rmtree_calls: list[str] = []
     monkeypatch.setattr(bench.shutil, "rmtree", lambda p, **kw: rmtree_calls.append(p))

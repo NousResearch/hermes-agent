@@ -22,7 +22,7 @@
  *  5. Open session A → dot clears.
  *  6. Restart once more → the cleared state must persist too (no zombie dot).
  *
- * Prerequisite: `npm run build` must have been run so dist/ exists.
+ * Prerequisite: `pnpm run build` must have been run so dist/ exists.
  */
 
 import { expect, type Page, test } from '@playwright/test'
@@ -105,7 +105,7 @@ test.describe('unread dot survives app restart', () => {
     await fixture.mock.waitForHeldStream()
 
     // ── 2. Session B: complete a turn while SELECTED (stays read) ──────
-    await page.locator('button:has-text("New session")').first().click()
+    await page.locator('button:has-text("New chat")').first().click()
     await sendMessage(page, SECOND_PROMPT)
 
     // B's reply lands in the open transcript — this session is "read".

@@ -258,7 +258,13 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
         # path must not be stricter than the native one (#122711).
         raw_calls = parse_repaired_json(raw_calls)
         if raw_calls is None:
-            return [], f"tool_call 'calls' is not valid JSON (unrepairable): {_payload_snippet(raw_calls_raw)}"
+            # Restate the native shape, not just the fault: this text returns to the model as
+            # the tool result, and a model that stringified the envelope re-sends the same
+            # bytes when told only that they were invalid.
+            return [], (
+                f"tool_call 'calls' is not valid JSON (unrepairable): {_payload_snippet(raw_calls_raw)}. "
+                "Re-send 'calls' as a native JSON array of {name, arguments} objects, not a string."
+            )
     if isinstance(raw_calls, dict):
         raw_calls = [raw_calls]
     if not isinstance(raw_calls, list) or not raw_calls:
@@ -284,7 +290,10 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
             raw_args_text = raw_args
             raw_args = parse_repaired_json(raw_args)
             if raw_args is None:
-                return [], f"tool_call calls[{position}].arguments is not valid JSON (unrepairable): {_payload_snippet(raw_args_text)}"
+                return [], (
+                    f"tool_call calls[{position}].arguments is not valid JSON (unrepairable): "
+                    f"{_payload_snippet(raw_args_text)}. Re-send 'arguments' as a JSON object."
+                )
         if not isinstance(raw_args, dict):
             return [], f"tool_call calls[{position}].arguments must be an object"
         entries.append({"name": name, "arguments": raw_args})

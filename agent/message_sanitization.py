@@ -229,11 +229,28 @@ def _rebalance_json_closers(raw: str) -> str | None:
     return "".join(out) + "".join(_JSON_CLOSERS[ch] for ch in reversed(stack))
 
 
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """``object_pairs_hook`` for *repaired* JSON: a repeated key is the signature of two
+    members or entries merged by mistake, and plain ``json.loads`` would keep only the
+    last one. Used as a guard — it raises, and the caller treats the text as not repaired."""
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate key {key!r} in repaired JSON")
+        out[key] = value
+    return out
+
+
 def _insert_missing_commas(raw: str, *, _max_inserts: int | None = None) -> str:
     """Insert commas exactly where ``json.loads`` reports one missing ("Expecting ',' delimiter"):
     a dropped separator between object members or array elements — seen from models/gateways
     around values containing ``:`` or non-ASCII text (#122711). Parser-guided and bounded;
-    the caller accepts the result only if it parses.
+    the caller accepts the result only if it parses — and only if no key repeats. When the
+    model dropped ``},{`` between two ``calls`` entries, the two entry bodies read as ONE
+    object with a missing separator; the inserted comma makes it parse, and the result
+    carries ``name``/``arguments`` twice — ``json.loads`` would keep the last and the first
+    call would silently vanish. That is a misrepair, not a repair, so it is refused exactly
+    like a parse failure and the caller's fail-closed path takes over.
 
     The loop is bounded by INSERTIONS, not iterations: after each insertion the parser
     re-reports a later offset, so a fixed iteration count silently rejected payloads with
@@ -248,12 +265,15 @@ def _insert_missing_commas(raw: str, *, _max_inserts: int | None = None) -> str:
     while budget > 0:
         budget -= 1
         try:
-            json.loads(text, strict=False)
+            json.loads(text, strict=False, object_pairs_hook=_reject_duplicate_keys)
             return text
         except json.JSONDecodeError as e:
             if e.msg != "Expecting ',' delimiter" or e.pos is None or e.pos > len(text):
                 return raw
             text = text[:e.pos] + "," + text[e.pos:]
+        except ValueError:
+            # Parses, but a key repeats (the hook above): the insertion merged two members.
+            return raw
     return raw
 
 
@@ -346,7 +366,10 @@ def parse_repaired_json(raw: str) -> Any | None:
     arguments were cut off mid-stream would run it with half the intended payload,
     so — matching the native path's refusal of truncated args — ``None`` is returned
     and the caller rejects with the original payload echoed instead of an opaque
-    offset (#122711).
+    offset (#122711). A repair that parses but leaves a repeated key (two entries merged
+    by the inserted separator) is refused the same way: executing it would run only the
+    last of the merged calls. Strictly-valid input never reaches a repair, so its handling
+    is unchanged.
     """
     if not isinstance(raw, str):
         return None
@@ -361,7 +384,7 @@ def parse_repaired_json(raw: str) -> Any | None:
         if candidate == stripped:
             continue
         try:
-            return json.loads(candidate, strict=False)
+            return json.loads(candidate, strict=False, object_pairs_hook=_reject_duplicate_keys)
         except (json.JSONDecodeError, ValueError):
             continue
     return None

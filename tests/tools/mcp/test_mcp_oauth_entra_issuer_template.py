@@ -28,7 +28,8 @@ TEMPLATE_ISSUER = (
     f"{ENTRA}/{{tenantid}}/v2.0"  # raw braces, as Entra serves the document
 )
 TENANT_GUID = "9188f0b0-1e3a-4d8b-a2b0-3f2f55f2f6da"
-ASM_PATH = "/.well-known/oauth-authorization-server/organizations/v2.0"
+# Where Entra actually serves it: OIDC discovery appended to the authority (the RFC 8414 insertion forms 404).
+ASM_PATH = "/organizations/v2.0/.well-known/openid-configuration"
 
 
 def _asm_doc(issuer, **extra):

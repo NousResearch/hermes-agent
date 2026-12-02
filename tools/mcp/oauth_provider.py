@@ -291,8 +291,11 @@ class HermesProviderMixin:
         # the OAuth state semaphore.
         req = getattr(response, "request", None)
         request_path = urlsplit(str(req.url)).path if req is not None else ""
-        if not any(request_path == base or request_path.startswith(f"{base}/")
-                   for base in _ASM_DISCOVERY_PATHS):
+        # The SDK's last discovery URL appends OIDC's suffix to a path issuer; Entra serves only that form.
+        advertised_server = getattr(getattr(self, "context", None), "auth_server_url", None)  # tests build via __new__
+        oidc_appended = f"{str(advertised_server or '').rstrip('/')}/.well-known/openid-configuration"
+        if not (any(request_path == base or request_path.startswith(f"{base}/") for base in _ASM_DISCOVERY_PATHS)
+                or (req is not None and str(req.url) == oidc_appended)):
             return response
 
         from mcp.shared.auth import OAuthMetadata

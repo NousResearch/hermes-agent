@@ -339,6 +339,21 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         from gateway.run import _profile_runtime_scope
         return _profile_runtime_scope(self._resolve_profile_home_for_source(source), {})
 
+    def _prefetched_delivery_scopes(self, source: SessionSource):
+        """Async context in which the scopes an adapter's message task binds on the event loop are
+        already prepared off it: the transport profile (activity authorization, ``sender_may_see_activity``),
+        the routed one (``_media_delivery_scope_for_source``) and the launch profile's own scope the
+        activity probe binds (``_standalone_launch_scope``), each only where that bind happens."""
+        from gateway.run import _prefetched_profile_scopes
+        if not getattr(getattr(self, "config", None), "multiplex_profiles", False) or source is None:
+            return _prefetched_profile_scopes([], launch=True)
+        try:
+            homes = [self._authorization_home_for_source(source), self._resolve_profile_home_for_source(source)]
+        except Exception:  # health: allow BLE001 -- the task's own binds meet the error where it is handled
+            logger.debug("Delivery scope homes unresolvable for %s; binding inline", source, exc_info=True)
+            homes = []
+        return _prefetched_profile_scopes(homes, launch=True)
+
     def _reset_notice_session_info(self, source: SessionSource) -> str:
         """Session-info block for the auto-reset notice, resolved inside the profile serving ``source``.
 

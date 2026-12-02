@@ -1,0 +1,68 @@
+"""A profile scope the gateway loop re-enters inside a body that prepared it reads no profile file.
+
+One inbound message or turn enters the same profile's scope many times from synchronous helpers on
+the event loop (authorization, media delivery, the agent-run wrapper). Each entry used to re-read the
+profile's ``.env`` and ``config.yaml`` there; on an antivirus-scanned Windows disk those reads held
+the loop until the liveness watchdog exited the gateway with 75 (#153063).
+"""
+import asyncio
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+from agent.secret_scope import get_secret, invalidate_env_file_cache
+from gateway.run import _async_profile_runtime_scope, _profile_runtime_scope
+
+_WATCH: dict = {"thread": None, "files": (), "opens": []}
+
+
+def _audit(event, args):
+    if event != "open" or threading.get_ident() != _WATCH["thread"] or not args or isinstance(args[0], int):
+        return
+    if str(args[0]) in _WATCH["files"]:
+        _WATCH["opens"].append(str(args[0]))
+
+
+sys.addaudithook(_audit)
+
+
+@pytest.fixture
+def profile_home(tmp_path):
+    home = tmp_path / "profiles" / "coder"
+    home.mkdir(parents=True)
+    (home / ".env").write_text("PROBE_TOKEN=coder-secret\n", encoding="utf-8")
+    (home / "config.yaml").write_text("terminal:\n  backend: local\n", encoding="utf-8")
+    _WATCH["files"] = (str(home / ".env"), str(home / "config.yaml"))
+    yield home
+    _WATCH.update(thread=None, files=(), opens=[])
+
+
+def _reenter(home: Path) -> str | None:
+    """A synchronous helper's bind of *home* (``_under_authorization_profile``, ``_run_agent``)."""
+    with _profile_runtime_scope(home):
+        return get_secret("PROBE_TOKEN")
+
+
+@pytest.mark.asyncio
+async def test_loop_reentry_of_a_prepared_scope_reads_no_profile_file(profile_home):
+    async with _async_profile_runtime_scope(profile_home):
+        _WATCH.update(thread=threading.get_ident(), opens=[])
+        value = _reenter(profile_home)
+        opens, _WATCH["thread"] = list(_WATCH["opens"]), None
+
+    assert value == "coder-secret"
+    assert opens == [], f"the event loop re-read the profile's files: {opens}"
+
+
+@pytest.mark.asyncio
+async def test_reentry_after_a_hermes_env_write_reads_the_new_value(profile_home):
+    """A record prepared before a Hermes ``.env`` write is never served after it, and a worker
+    thread inside the body always reads the files (the loop is the only place the record applies)."""
+    async with _async_profile_runtime_scope(profile_home):
+        (profile_home / ".env").write_text("PROBE_TOKEN=rotated\n", encoding="utf-8")
+        invalidate_env_file_cache(profile_home / ".env")
+        assert _reenter(profile_home) == "rotated"
+        (profile_home / ".env").write_text("PROBE_TOKEN=rotated-again\n", encoding="utf-8")
+        assert await asyncio.to_thread(_reenter, profile_home) == "rotated-again"

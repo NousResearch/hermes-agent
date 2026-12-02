@@ -1780,6 +1780,16 @@ def _lazy_attr(obj: Any, name: str, factory: Callable[[], Any]) -> Any:
 _strip_media_directives = _strip_media_tag_directives
 
 
+
+def prefetched_delivery_scopes(adapter: Any, event: Any):
+    """Async context in which the profile scopes *adapter* binds on the event loop while it handles
+    and answers *event* (activity authorization, media delivery) are already prepared off the loop:
+    the runner's ``_prefetched_delivery_scopes``, or a no-op without a runner (#153063)."""
+    prefetch = getattr(getattr(adapter, "gateway_runner", None), "_prefetched_delivery_scopes", None)
+    source = getattr(event, "source", None)
+    return prefetch(source) if callable(prefetch) and source is not None else contextlib.nullcontext()
+
+
 class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     """Base class for platform adapters: connect/auth, receive, send, handle media."""
 
@@ -4325,7 +4335,13 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             self._cleanup_finished_session_task(session_key, interrupt_event)
 
     async def _process_message_background(self, event: MessageEvent, session_key: str) -> None:
-        """Background task that actually processes the message."""
+        """Background task that actually processes the message. The profile scopes it binds on the
+        event loop (authorization, media delivery) are prepared off the loop first (#153063)."""
+        async with prefetched_delivery_scopes(self, event):
+            await self._process_message_in_task(event, session_key)
+
+    async def _process_message_in_task(self, event: MessageEvent, session_key: str) -> None:
+        """Body of ``_process_message_background``."""
         delivery_attempted = delivery_succeeded = False  # feeds the processing-complete hook
 
         def _record_delivery(result):

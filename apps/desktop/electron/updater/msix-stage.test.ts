@@ -230,6 +230,62 @@ describe.skipIf(!powershell)('stageMsixPackage with the real descriptor reader',
   )
 })
 
+describe.skipIf(!powershell)('stage-msix-update.ps1 before it stages anything', () => {
+  // Faked Appx cmdlets: these paths end before the script loads WinRT.
+  function runStager(publisher: string, targetVersion: string): { status: number | null; lines: unknown[] } {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'msix-stager-'))
+    tempDirs.push(root)
+    const quote = (value: string): string => `'${value.replaceAll("'", "''")}'`
+    const wrapper = path.join(root, 'run.ps1')
+    fs.writeFileSync(
+      wrapper,
+      `\uFEFF
+function Get-AppxPackage {
+  param($Name)
+  return [pscustomobject]@{ Version = '26.1130.23.2922'; Publisher = 'CN=Nous Research, O=Nous Research'; PackageFamilyName = 'NousResearch.HermesBundledCanary_e60prshbsznhj'; Architecture = 'X64' }
+}
+function Add-Type { throw 'the stager reached WinRT' }
+& ${quote(realScriptPath)} -PackageUri '${CANARY_ENTRY.uri}' -IdentityName 'NousResearch.HermesBundledCanary' -Publisher ${quote(publisher)} -TargetVersion ${quote(targetVersion)}
+exit $LASTEXITCODE
+`,
+      'utf8'
+    )
+
+    const result = spawnSync(powershell!, ['-NoProfile', '-NonInteractive', '-File', wrapper], {
+      encoding: 'utf8',
+      timeout: 30_000
+    })
+
+    return {
+      status: result.status,
+      lines: result.stdout
+        .split(/\r?\n/)
+        .filter(line => line.trim().startsWith('{'))
+        .map(line => JSON.parse(line))
+    }
+  }
+
+  it('refuses a descriptor whose publisher is not the installed one, which would deploy another family', () => {
+    const { status, lines } = runStager('CN=Someone Else', '26.1201.2.4413')
+
+    expect(status).toBe(2)
+    expect(lines).toEqual([
+      {
+        event: 'error',
+        ok: false,
+        error: 'Descriptor publisher CN=Someone Else does not match the installed CN=Nous Research, O=Nous Research'
+      }
+    ])
+  }, 30_000)
+
+  it('reports an already-current package without staging when the publisher matches', () => {
+    const { status, lines } = runStager('CN=Nous Research, O=Nous Research', '26.1130.23.2922')
+
+    expect(status).toBe(0)
+    expect(lines).toEqual([{ event: 'done', ok: true, alreadyCurrent: true, version: '26.1130.23.2922' }])
+  }, 30_000)
+})
+
 describe('stageMsixPackage', () => {
   it('returns null without spawning when the staging script is absent', async () => {
     let spawned = false
@@ -298,6 +354,10 @@ describe('stageMsixPackage', () => {
     )
 
     expect(capturedCommand).toBe(POWERSHELL_PATH)
+    expect(capturedArgs.slice(capturedArgs.indexOf('-Publisher'), capturedArgs.indexOf('-Publisher') + 2)).toEqual([
+      '-Publisher',
+      'CN=Nous Research, O=Nous Research'
+    ])
     expect(capturedArgs).toEqual(
       buildStageMsixArgs(path.join(capturedStageDir, STAGE_MSIX_SCRIPT), {
         kind: 'MainBundle',
@@ -352,7 +412,7 @@ describe('stageMsixPackage', () => {
     expect(fs.existsSync(capturedStageDir)).toBe(false)
   })
 
-  it('returns null so callers fall back to App Installer when deferred staging is unsupported', async () => {
+  it('returns null so callers fall back to App Installer when staging is unsupported', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'msix-stage-unsup-'))
     tempDirs.push(dir)
     const descriptorFile = path.join(dir, 'update.appinstaller')
@@ -372,7 +432,7 @@ describe('stageMsixPackage', () => {
             process.execPath,
             [
               '-e',
-              `console.log(JSON.stringify({ event: 'unsupported', ok: false, error: 'DeferRegistrationWhenPackagesAreInUse unavailable' })); process.exit(3);`
+              `console.log(JSON.stringify({ event: 'unsupported', ok: false, error: 'StagePackageOptions unavailable' })); process.exit(3);`
             ],
             opts
           )

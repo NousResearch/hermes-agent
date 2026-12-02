@@ -1,9 +1,12 @@
 # Stage a Windows MSIX/MSIXBundle update while Hermes stays running.
 # Emits line-delimited JSON status records to stdout so the caller can drive
 # progress UI without stopping the bundled backend until the swap is ready.
+# It only stages: the relaunch waiter later registers the installed family at the descriptor's
+# version by full name, so a package of any other identity at the URI is never registered.
 param(
   [Parameter(Mandatory = $true)][string]$PackageUri,
   [Parameter(Mandatory = $true)][string]$IdentityName,
+  [Parameter(Mandatory = $true)][string]$Publisher,
   [Parameter(Mandatory = $true)][string]$TargetVersion
 )
 
@@ -18,6 +21,11 @@ try {
   $current = Get-AppxPackage -Name $IdentityName | Select-Object -First 1
   if (-not $current) {
     Write-JsonLine @{ event = 'error'; ok = $false; error = "No installed package named $IdentityName" }
+    exit 2
+  }
+
+  if ([string]$current.Publisher -cne $Publisher) {
+    Write-JsonLine @{ event = 'error'; ok = $false; error = "Descriptor publisher $Publisher does not match the installed $($current.Publisher)" }
     exit 2
   }
 
@@ -45,10 +53,9 @@ try {
   }
 
   $null = [Windows.Management.Deployment.PackageManager, Windows.Management.Deployment, ContentType = WindowsRuntime]
-  $null = [Windows.Management.Deployment.AddPackageOptions, Windows.Management.Deployment, ContentType = WindowsRuntime]
+  $null = [Windows.Management.Deployment.StagePackageOptions, Windows.Management.Deployment, ContentType = WindowsRuntime]
   $null = [Windows.Management.Deployment.DeploymentResult, Windows.Management.Deployment, ContentType = WindowsRuntime]
   $null = [Windows.Management.Deployment.DeploymentProgress, Windows.Management.Deployment, ContentType = WindowsRuntime]
-  $null = [Windows.Management.Deployment.PackageTypes, Windows.Management.Deployment, ContentType = WindowsRuntime]
 
   Write-JsonLine @{
     event = 'progress'
@@ -59,15 +66,17 @@ try {
 
   $pm = New-Object Windows.Management.Deployment.PackageManager
   try {
-    $options = New-Object Windows.Management.Deployment.AddPackageOptions
-    $options.DeferRegistrationWhenPackagesAreInUse = $true
+    $options = New-Object Windows.Management.Deployment.StagePackageOptions
   } catch {
-    Write-JsonLine @{ event = 'unsupported'; ok = $false; error = 'DeferRegistrationWhenPackagesAreInUse is unavailable on this Windows build' }
+    Write-JsonLine @{ event = 'unsupported'; ok = $false; error = 'StagePackageOptions is unavailable on this Windows build' }
     exit 3
   }
 
+  # Stage only: nothing in the package at this URI is registered here. Registering it (Add with
+  # DeferRegistrationWhenPackagesAreInUse) would register a package of another family at once,
+  # because nothing has it in use. The waiter registers only the full name built below.
   $uri = New-Object System.Uri($PackageUri)
-  $op = $pm.AddPackageByUriAsync($uri, $options)
+  $op = $pm.StagePackageByUriAsync($uri, $options)
   $task = $asTaskProg.MakeGenericMethod(
     [Windows.Management.Deployment.DeploymentResult],
     [Windows.Management.Deployment.DeploymentProgress]
@@ -83,22 +92,11 @@ try {
     exit 1
   }
 
-  $stagedFullName = ''
-  try {
-    $candidates = $pm.FindPackagesForUserWithPackageTypes('', $familyName, [Windows.Management.Deployment.PackageTypes]::Main)
-    foreach ($candidate in $candidates) {
-      $v = $candidate.Id.Version
-      $verStr = '{0}.{1}.{2}.{3}' -f $v.Major, $v.Minor, $v.Build, $v.Revision
-      if ($verStr -eq $TargetVersion) {
-        $stagedFullName = [string]$candidate.Id.FullName
-        break
-      }
-    }
-  } catch {}
-
-  if (-not $stagedFullName) {
-    $stagedFullName = "${IdentityName}_${TargetVersion}_${arch}__${publisherId}"
-  }
+  # The installed family and the descriptor's version, never what the URI served: a staged
+  # package with any other identity is left unregistered, and the waiter's registration of this
+  # name fails into its App Installer fallback. A staged, unregistered package is not listed for
+  # the user, so the name is built rather than looked up.
+  $stagedFullName = "${IdentityName}_${TargetVersion}_${arch}__${publisherId}"
 
   Write-JsonLine @{
     event = 'done'

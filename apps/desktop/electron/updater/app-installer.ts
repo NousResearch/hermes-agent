@@ -46,7 +46,7 @@ export interface AppInstallerStrategyDeps {
   feedBaseUrl: string
   installer: { prepare: (url: string) => Promise<string>; open: (file: string) => Promise<string> }
   /**
-   * Optional pre-stop MSIX stager (`AddPackageByUriAsync` with `DeferRegistrationWhenPackagesAreInUse`).
+   * Optional pre-stop MSIX stager (`StagePackageByUriAsync`; the relaunch waiter registers the expected full name).
    * Runs while Hermes and its bundled backend stay live; returning `null` falls back to App Installer UI.
    */
   stagePackage?: (

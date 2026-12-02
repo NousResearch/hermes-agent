@@ -809,13 +809,15 @@ class GatewayAgentCacheMixin:
             discord_ids = (
                 _s(src.guild_id), _s(src.parent_chat_id), _s(src.thread_id), _s(src.chat_id),
             )
-        # Slack's capability-aware platform note is gated on _slack_tools_loaded() — the gate state must
-        # be in the key (same parity contract as the Discord gate above) so a config / MCP-registration
-        # flip re-renders once instead of serving a stale pinned note for the rest of the session.
-        slack_tools = ""
+        # Slack's platform note is chosen by _slack_prompt_variant() ('tools' / 'token' / 'none') —
+        # the variant, not just the tools boolean, must be in the key: a token appearing (or
+        # expiring) switches between the token-bearing note and the plain disclaimer, and the pinned
+        # prompt would otherwise keep serving the old one for the rest of the session. Same parity
+        # contract as the Discord gate above.
+        slack_note = ""
         if src.platform == Platform.SLACK:
-            from gateway.session import _slack_tools_loaded
-            slack_tools = "1" if _slack_tools_loaded() else "0"
+            from gateway.session import _slack_prompt_variant
+            slack_note = _slack_prompt_variant()
         try:
             from hermes_constants import display_hermes_home
             home_display = str(display_hermes_home())
@@ -825,7 +827,7 @@ class GatewayAgentCacheMixin:
             src.platform.value if src.platform else "",
             _s(src.chat_id), _s(src.thread_id), _s(src.chat_type), _s(src.chat_name), _s(src.chat_topic),
             _s(src.user_name), _s(src.user_id), _s(getattr(src, "profile", None)),
-            bool(context.shared_multi_user_session), discord_ids, discord_tools, slack_tools,
+            bool(context.shared_multi_user_session), discord_ids, discord_tools, slack_note,
             tuple(p.value for p in context.connected_platforms),
             tuple(
                 (p.value, _s(getattr(hc, "name", "")), _s(getattr(hc, "chat_id", "")))

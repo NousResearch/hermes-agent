@@ -160,6 +160,70 @@ class TestBuildSessionContextPrompt:
             finally:
                 _mcp_registration._forget_mcp_tool_server("mcp-company-slack_post_message")
 
+    def test_slack_prompt_notes_token_when_no_toolset(self, monkeypatch):
+        """No Slack toolset + a readable bot token must not deny API access.
+
+        Regression: this state rendered the "you still cannot call Slack APIs yourself"
+        disclaimer, and a live session then answered a permalink with "I can't open the
+        Slack permalink you linked (no Slack API access from here)" while its own adapter
+        was holding a working SLACK_BOT_TOKEN. The note describes loaded tools, not reach.
+        """
+        from gateway.session import _slack_prompt_variant
+
+        monkeypatch.setattr("gateway.session._slack_tools_loaded", lambda: False)
+        monkeypatch.setattr("gateway.session._slack_bot_token", lambda: "xoxb-test")
+        assert _slack_prompt_variant() == "token"
+
+        ctx = build_session_context(
+            SessionSource(platform=Platform.SLACK, chat_id="C0TEST", chat_type="group"),
+            GatewayConfig(),
+        )
+        prompt = build_session_context_prompt(ctx)
+
+        assert "conversations.replies" in prompt
+        assert "xoxb-test" not in prompt, "the note names the credential, never prints it"
+        assert "cannot call Slack APIs yourself" not in prompt
+
+    def test_slack_prompt_keeps_disclaimer_without_token_or_tools(self, monkeypatch):
+        from gateway.session import _slack_prompt_variant
+
+        monkeypatch.setattr("gateway.session._slack_tools_loaded", lambda: False)
+        monkeypatch.setattr("gateway.session._slack_bot_token", lambda: "")
+        assert _slack_prompt_variant() == "none"
+
+        ctx = build_session_context(
+            SessionSource(platform=Platform.SLACK, chat_id="C0TEST", chat_type="group"),
+            GatewayConfig(),
+        )
+        prompt = build_session_context_prompt(ctx)
+
+        assert "cannot call Slack APIs yourself" in prompt
+
+    def test_slack_prompt_prefers_tools_note(self, monkeypatch):
+        from gateway.session import _slack_prompt_variant
+
+        monkeypatch.setattr("gateway.session._slack_tools_loaded", lambda: True)
+        assert _slack_prompt_variant() == "tools"
+
+    def test_slack_bot_token_fails_closed_under_unscoped_multiplex(self, monkeypatch):
+        """The extracted token probe keeps the fail-closed scope rule the gate had:
+        a bound scope whose read blows up yields "", never the ambient env token."""
+        from agent import secret_scope as ss
+        from gateway.session import _slack_bot_token
+
+        class _ExplodingScope(dict):
+            def get(self, name, default=None):
+                raise RuntimeError("resolver boom")
+
+        monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-foreign")
+        ss.set_multiplex_active(True)
+        token = ss.set_secret_scope(_ExplodingScope())
+        try:
+            assert _slack_bot_token() == ""
+        finally:
+            ss.reset_secret_scope(token)
+            ss.set_multiplex_active(False)
+
 
 
 

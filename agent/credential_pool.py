@@ -1473,10 +1473,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # on the rules below; an unchanged one lets a late 401 take the bearer a sibling already rotated in memory.
         with self._refresh_locked(self._single_use_refresh_lock_timeout()):
             if self.provider == "openai-codex":
-                synced = self._sync_entry_from_pool_store(self._sync_entry_from_auth_store(entry))
-                if synced is not entry and not force and not self._entry_needs_refresh(synced):
-                    return synced
-                return self._refresh_entry_impl(synced, force=force) if allow_post else None
+                return self._refresh_codex_entry(entry, force=force, allow_post=allow_post)
             synced = self._sync_entry_from_pool_store(entry)
             # claude_code grants live in one ~/.claude/.credentials.json (or Keychain) every profile reads: take its
             # lock (inner, per ``_auth_store_lock``'s order) and re-read it; a POST a CLI rotation fails is retried once.

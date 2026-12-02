@@ -61,6 +61,18 @@ class CredentialPoolSelectionMixin:
             self._adopt_store_rows(_entry_ids(read_credential_pool(self.provider)), counters=counters)
             yield
 
+    def _refresh_codex_entry(self, entry, *, force: bool, allow_post: bool):
+        """Re-sync under the store lock without treating a peer's cooldown as a successful login."""
+        from agent.credential_pool import STATUS_EXHAUSTED
+
+        synced = self._sync_entry_from_pool_store(self._sync_entry_from_auth_store(entry))
+        # Only the cooling refresh path or a real success can lift the peer's 429.
+        if not force and synced.last_status == STATUS_EXHAUSTED != entry.last_status:
+            return synced
+        if synced is not entry and not force and not self._entry_needs_refresh(synced):
+            return synced
+        return self._refresh_entry_impl(synced, force=force) if allow_post else None
+
     @contextlib.contextmanager
     def _refresh_locked(self, timeout_seconds: float) -> Iterator[None]:
         """Hold the store locks a single-use refresh keeps across sync -> POST -> write-back, and the pool lock.

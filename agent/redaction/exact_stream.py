@@ -17,25 +17,44 @@ import bisect
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from agent.redact_secret_sources import REDACTED_SECRET_SOURCE_VALUE, secret_source_values
-from agent.redact_vault_values import REDACTED_VAULT_VALUE, vault_scope, vault_values
+from agent import redact_secret_sources as _sources
+from agent import redact_vault_values as _vault
 
 
 # Candidate ends of a stream checked by ``str.find`` on a value's first chars before a full compare.
 _PREFIX_PROBE_CHARS = 16
 # Failed full compares on one value before the scan switches to a single KMP pass.
 _MAX_PROBE_MISSES = 32
+# A process that booted before ``hermes update`` (a kanban worker mid-turn) keeps the registry
+# modules it loaded then, and first reads this file from the pulled tree on its next tool call, via
+# the lazily imported tool executor. Registries that predate the value readers yield no values here:
+# that process cuts output unscrubbed, as its own release did, instead of failing the import.
+_READERS = hasattr(_vault, "vault_values") and hasattr(_sources, "secret_source_values")
+
+
+def _scope() -> tuple[str, str]:
+    """The current profile's (vault scope, home key)."""
+    from hermes_constants import hermes_home_key
+
+    return (_vault.vault_scope() if _READERS else ""), hermes_home_key()
+
+
+def _values(vault_home: str, home: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The (vault, secret-source) values registered for the profile, each longest first."""
+    if not _READERS:
+        return (), ()
+    return tuple(_vault.vault_values(vault_home)), tuple(_sources.secret_source_values(home))
 
 
 def _registered(vault_home: str, home: str) -> list[tuple[str, str]]:
     """Every value registered for the profile with its placeholder, longest first across both
     registries, so a value never shadows a longer one it is a prefix or substring of."""
-    return _pairs(vault_values(vault_home), secret_source_values(home))
+    return _pairs(*_values(vault_home, home))
 
 
 def _pairs(vault: Sequence[str], sources: Sequence[str]) -> list[tuple[str, str]]:
-    pairs = [(value, REDACTED_VAULT_VALUE) for value in vault]
-    pairs += [(value, REDACTED_SECRET_SOURCE_VALUE) for value in sources]
+    pairs = [(value, _vault.REDACTED_VAULT_VALUE) for value in vault]
+    pairs += [(value, _sources.REDACTED_SECRET_SOURCE_VALUE) for value in sources]
     if not (vault and sources):  # each registry is already longest first
         return pairs
     return sorted(pairs, key=lambda pair: len(pair[0]), reverse=True)
@@ -143,9 +162,7 @@ def redact_exact_values(text: str) -> str:
     """Exact-substring scrub of every vault and secret-source value of the current profile."""
     if not isinstance(text, str) or not text:
         return text
-    from hermes_constants import hermes_home_key
-
-    return _scrub(text, vault_scope(), hermes_home_key())
+    return _scrub(text, *_scope())
 
 
 def _signature(value: str) -> tuple[str, str]:
@@ -181,10 +198,7 @@ class ExactValueStreamScrubber:
     from a drain thread, where the ambient home is the launch profile's."""
 
     def __init__(self) -> None:
-        from hermes_constants import hermes_home_key
-
-        self._vault_home = vault_scope()
-        self._home = hermes_home_key()
+        self._vault_home, self._home = _scope()
         self._carry = ""
         self._cached: _Plan | None = None
 
@@ -205,7 +219,7 @@ class ExactValueStreamScrubber:
 
     def _plan(self) -> _Plan:
         """The gates for the values registered now, rebuilt only when they change."""
-        registered = (tuple(vault_values(self._vault_home)), tuple(secret_source_values(self._home)))
+        registered = _values(self._vault_home, self._home)
         if self._cached is None or self._cached.registered != registered:
             self._cached = _Plan.build(registered)
         return self._cached

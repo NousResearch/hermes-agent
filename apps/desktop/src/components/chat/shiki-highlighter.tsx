@@ -6,14 +6,12 @@ import { type FC, lazy, Suspense, useMemo } from 'react'
 import { hasHttpUrlHost } from '@/app/chat/composer/url-refs'
 import { referenceRe, unquoteReferenceValue } from '@/components/assistant-ui/reference-kinds'
 import { CodeCard, CodeCardBody } from '@/components/chat/code-card'
-import { ExpandableBlock } from '@/components/chat/expandable-block'
 // Theme constants live in shiki-config (dependency-free) so the lazy shiki
 // chunk can import them without pulling this module into the shiki bundle.
 import { SHIKI_COLOR_REPLACEMENTS } from '@/components/chat/shiki-config'
 import { CopyButton } from '@/components/ui/copy-button'
 import { useI18n } from '@/i18n'
-import { hostHas } from '@/lib/host-capabilities'
-import { isLikelyProseCodeBlock } from '@/lib/markdown-code'
+import { isLikelyProseCodeBlock, shouldWrapCodeBlock } from '@/lib/markdown-code'
 
 import type { CachedShikiBlockProps } from './shiki-block'
 import { isChunkLoadError, ShikiChunkBoundary } from './shiki-chunk-boundary'
@@ -26,14 +24,6 @@ export { SHIKI_COLOR_REPLACEMENTS, SHIKI_THEME } from '@/components/chat/shiki-c
  * `data-streamdown="code-block"` chrome from styles.css. The card is
  * background-only — no header row, no language label — so a fence reads as a
  * tinted slab of the reply; copy is a hover-reveal control in the corner.
- *
- * That control is inset 16px rather than hugging the corner: the card's
- * scroller (`ExpandableBlock` / `CodeCardBody`) spans its full width and
- * carries `.scrollbar-overlay`, which hands the card's right edge back to the
- * platform's scrollbar lane (~15px macOS classic with a mouse attached, ~17px
- * Windows) rather than the app's themed 4px gutter. A 6px inset sat on the
- * bar it floats over. 16px clears macOS's lane with the control's outer box
- * and puts the 12px icon (same size as the log-tail copy control) 20px out.
  *
  * The heavy lifting lives in the lazy `shiki-block` chunk (full bundle so all
  * `bundledLanguages` work; theme switches follow the document `color-scheme`
@@ -138,14 +128,14 @@ const PlainCode: FC<{ code: string }> = ({ code }) => {
   const chunks = useMemo(() => chunkByLines(code, CHUNK_LINES), [code])
 
   if (chunks.length === 1) {
-    return <code className="block whitespace-pre">{code}</code>
+    return <code className="block">{code}</code>
   }
 
   return (
     <>
       {chunks.map((chunk, index) => (
         <code
-          className="block whitespace-pre [content-visibility:auto]"
+          className="block [content-visibility:auto]"
           key={index}
           style={{ containIntrinsicSize: `auto ${chunk.lines * EST_LINE_PX}px` }}
         >
@@ -185,7 +175,8 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
     return <div className="aui-prose-fence whitespace-pre-wrap wrap-anywhere text-foreground">{content}</div>
   }
 
-  const plain = defer || exceedsHighlightBudget(content)
+  const wrap = shouldWrapCodeBlock(language, content)
+  const plain = wrap || defer || exceedsHighlightBudget(content)
 
   return (
     <CodeCard data-streaming={defer ? 'true' : undefined}>
@@ -197,25 +188,25 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
         showLabel={false}
         text={() => copyableCodeText(content)}
       />
-      <CodeCardBody className="[&_pre]:px-3 [&_pre]:py-2.5">
-        <ExpandableBlock>
-          {/* In the browser host the fence is sized to its longest line, so
-              ExpandableBlock scrolls it sideways in place and draws its fade.
-              Native Desktop keeps main's fence, whose <pre> scrolls itself. */}
-          <Pre
-            className={
-              hostHas('sidewaysCodeFences')
-                ? 'aui-shiki m-0 min-w-max bg-transparent p-0'
-                : 'aui-shiki m-0 overflow-hidden bg-transparent p-0'
-            }
-          >
-            {plain ? (
-              <PlainCode code={content} />
-            ) : (
-              <LazyShiki code={content} colorReplacements={SHIKI_COLOR_REPLACEMENTS} language={language || 'text'} />
-            )}
+      {/* A single width-constrained scroller survives the swap to Shiki. Its
+          height follows the code so vertical wheel input reaches the chat. */}
+      <CodeCardBody
+        className={
+          `not-prose select-text px-3 py-2.5 [&_pre]:overflow-visible [&_pre]:p-0 [&_pre]:[white-space:inherit] ${
+            wrap
+              ? 'whitespace-pre-wrap wrap-anywhere'
+              : 'scrollbar-overlay overflow-x-auto whitespace-pre focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring'
+          }`
+        }
+        tabIndex={wrap ? undefined : 0}
+      >
+        {plain ? (
+          <Pre>
+            <PlainCode code={content} />
           </Pre>
-        </ExpandableBlock>
+        ) : (
+          <LazyShiki code={content} colorReplacements={SHIKI_COLOR_REPLACEMENTS} language={language || 'text'} />
+        )}
       </CodeCardBody>
     </CodeCard>
   )

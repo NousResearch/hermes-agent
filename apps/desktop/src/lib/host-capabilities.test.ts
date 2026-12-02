@@ -66,7 +66,6 @@ const CALL_SITES: [site: string, old: (browser: boolean) => boolean, now: () => 
   ['app/shell/titlebar-controls.tsx:163', b => b, () => hostHas('narrowOverlayChrome')],
   ['app/shell/use-touch-titlebar.ts:10', b => b, () => hostHas('touchSizedControls')],
   ['components/chat/expandable-block.tsx:33', b => b, () => hostHas('sidewaysCodeFences')],
-  ['components/chat/shiki-highlighter.tsx:207', b => b, () => hostHas('sidewaysCodeFences')],
   ['components/pane-shell/tree/renderer/narrow-overlays.tsx:144', b => b, () => hostHas('narrowOverlayChrome')],
   ['components/pane-shell/tree/renderer/narrow-overlays.tsx:212', b => b, () => hostHas('tapOutsideDismiss')],
   ['components/pane-shell/tree/renderer/narrow-overlays.tsx:284', b => b, () => hostHas('narrowOverlayChrome')],

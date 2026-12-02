@@ -405,3 +405,13 @@ export function isLikelyProseCodeBlock(language: string | undefined, code: strin
 
   return !COMMON_CODE_LANGUAGES.has(cleanLanguage) && signals.proseLines >= 2 && signals.codeSignals <= 1
 }
+
+/** Plain fences stay copyable when they wrap. Keep source and aligned listings preformatted. */
+export function shouldWrapCodeBlock(language: string | undefined, code: string): boolean {
+  const tag = sanitizeLanguageTag(language || '')
+  if (tag && tag !== 'text' && tag !== 'plain' && tag !== 'plaintext' && tag !== 'txt') {
+    return false
+  }
+
+  return !isLikelyStructuredText(code) && (tag !== '' || codeSignalCount(code) === 0)
+}

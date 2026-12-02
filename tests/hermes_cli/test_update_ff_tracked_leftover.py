@@ -17,6 +17,7 @@ from hermes_cli import update_cmd, update_cmd_git
 
 _TRACKED = "plugin-catalog/board-insights.yaml"
 _QUOTED = "plugin-catalog/böard insights.yaml"  # git quotes it in plain --name-only output
+_CR = "plugin-catalog/board\rinsights.yaml"  # text-mode reads turn the CR into a newline
 
 
 def _git(cwd, *args):
@@ -64,10 +65,10 @@ def test_a_file_git_cannot_make_clean_no_longer_stops_the_fast_forward(tmp_path,
     assert _git(repo, "stash", "list") == ""
 
 
-@pytest.mark.parametrize("name", [_TRACKED, _QUOTED])
+@pytest.mark.parametrize("name", [_TRACKED, _QUOTED, _CR])
 def test_a_write_after_the_park_stash_is_never_reset(tmp_path, monkeypatch, name):
     """A stash holding the same filename must not license resetting bytes written after it, also
-    for a name git quotes in its plain output."""
+    for a name git quotes in its plain output or one holding a carriage return."""
     repo, old, new = _checkout(tmp_path, b"upstream-old\n", b"upstream-new\n", name)
     (repo / name).write_bytes(b"before-stash\n")
     monkeypatch.setattr(cli_main, "PROJECT_ROOT", repo)
@@ -89,3 +90,4 @@ def test_a_write_after_the_park_stash_is_never_reset(tmp_path, monkeypatch, name
     stash_patch = _git(repo, "stash", "show", "-p")
     assert "before-stash" in stash_patch
     assert "after-stash" not in stash_patch
+

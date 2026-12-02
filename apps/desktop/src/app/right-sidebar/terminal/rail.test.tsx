@@ -1,5 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('./reveal-focus', () => ({ focusActiveTerminal: vi.fn() }))
 
 import type { DesktopConnectionsRegistry } from '@/global'
 import { $connectionsRegistry } from '@/store/connections'
@@ -8,10 +10,12 @@ import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
 
 import { TerminalRail } from './rail'
+import { focusActiveTerminal } from './reveal-focus'
 import { $activeTerminalId, $terminals } from './terminals'
 
 describe('TerminalRail', () => {
   beforeEach(() => {
+    vi.clearAllMocks()
     $terminals.set([{ auto: true, cwd: 'C:\\repo', id: 'term-1', kind: 'user', title: 'PowerShell' }])
     $activeTerminalId.set('term-1')
     $bindings.set({ ...$bindings.get(), 'view.showTerminal': ['ctrl+`'] })
@@ -34,6 +38,19 @@ describe('TerminalRail', () => {
     fireEvent.click(screen.getByRole('tab', { name: '1. PowerShell' }))
     expect($activeTerminalId.get()).toBe('term-1')
     expect($terminals.get()).toHaveLength(1)
+  })
+
+  it('a plain click claims the keyboard for the selected shell; ⌘-click does not', () => {
+    $terminals.set([...$terminals.get(), { auto: true, cwd: 'C:\\repo', id: 'term-2', kind: 'user', title: 'zsh' }])
+
+    render(<TerminalRail />)
+
+    fireEvent.click(screen.getByRole('tab', { name: '2. zsh' }))
+    expect($activeTerminalId.get()).toBe('term-2')
+    expect(focusActiveTerminal).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('tab', { name: '2. zsh' }), { metaKey: true })
+    expect(focusActiveTerminal).toHaveBeenCalledTimes(1)
   })
 
   it('right-click on + opens the gateway menu and opens a tab on the picked gateway', async () => {

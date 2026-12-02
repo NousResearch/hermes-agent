@@ -10,7 +10,7 @@ vi.mock('@/themes/context', () => ({
 import { PALETTE_AREA, type PaletteContribution } from '@/app/command-palette/contrib'
 import { useKeybinds } from '@/app/hooks/use-keybinds'
 import { $terminalTakeover, setTerminalTakeover } from '@/app/right-sidebar/store'
-import { terminalPaletteToggle } from '@/app/right-sidebar/terminal/reveal-focus'
+import { installTerminalStripFocus, terminalPaletteToggle } from '@/app/right-sidebar/terminal/reveal-focus'
 import { useStatusbarItems } from '@/app/shell/hooks/use-statusbar-items'
 import { group, split } from '@/components/pane-shell/tree/model'
 import {
@@ -68,6 +68,7 @@ beforeAll(() => {
     () => setTerminalTakeover(true),
     $showsAdvancedChrome
   )
+  installTerminalStripFocus()
 })
 
 beforeEach(() => {
@@ -329,5 +330,76 @@ describe('terminal reveal keyboard focus', () => {
     composer.focus()
     frame()
     expect(document.activeElement).toBe(visible)
+  })
+
+  // The pane-shell tab strip activates panes directly, never through
+  // toggleTerminalPane: a tap on the Terminal tab while the pane is already
+  // visible is a reveal the toggle paths never hear about, and the composer
+  // keeps the keyboard unless the strip path claims it back.
+  it('takes focus when the pane-strip Terminal tab is tapped with the pane visible', () => {
+    const frame = installRaf()
+    const visible = mountTerminal(true)
+    const composer = mountComposer()
+
+    showTerminalPane()
+    expect(isPaneVisible('terminal')).toBe(true)
+    composer.focus()
+
+    const tab = document.createElement('button')
+
+    tab.dataset.treeTab = 'terminal'
+    document.body.append(tab)
+    tab.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }))
+    frame()
+
+    expect(document.activeElement).toBe(visible)
+
+    // The composer steals the next frame; the re-assert takes it back.
+    composer.focus()
+    frame()
+    expect(document.activeElement).toBe(visible)
+  })
+
+  it('does not move focus when another pane\u2019s strip tab is tapped', () => {
+    const frame = installRaf()
+    const visible = mountTerminal(true)
+    const composer = mountComposer()
+
+    showTerminalPane()
+    composer.focus()
+
+    const tab = document.createElement('button')
+
+    tab.dataset.treeTab = 'workspace'
+    document.body.append(tab)
+    tab.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }))
+    frame()
+    frame()
+    frame()
+
+    expect(document.activeElement).toBe(composer)
+    expect(document.activeElement).not.toBe(visible)
+  })
+
+  it('does not pull focus onto a pane the strip tap left hidden', () => {
+    const frame = installRaf()
+    const visible = mountTerminal(true)
+    const composer = mountComposer()
+
+    hideTerminal()
+    expect(isPaneVisible('terminal')).toBe(false)
+    composer.focus()
+
+    const tab = document.createElement('button')
+
+    tab.dataset.treeTab = 'terminal'
+    document.body.append(tab)
+    tab.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }))
+    frame()
+    frame()
+    frame()
+
+    expect(document.activeElement).toBe(composer)
+    expect(document.activeElement).not.toBe(visible)
   })
 })

@@ -6,6 +6,7 @@ import { $backgroundStatusBySession } from '@/store/composer-status'
 import { seedAgentTerminalCommand, syncAgentTerminalSnapshot } from './agent-terminal-stream'
 import { setActiveTerminalId } from './buffer'
 import { AgentTerminalInstance, TerminalInstance } from './instance'
+import { installTerminalStripFocus } from './reveal-focus'
 import { $activeTerminalId, $terminals, ensureAgentTerminal } from './terminals'
 
 interface TerminalWorkspaceProps {
@@ -29,6 +30,12 @@ export function TerminalWorkspace({ onAddSelectionToChat }: TerminalWorkspacePro
       unsubscribe()
       setActiveTerminalId(null)
     }
+  }, [])
+
+  // The pane-strip Terminal tab activates the pane without routing through
+  // toggleTerminalPane, so its reveal claims the keyboard itself.
+  useEffect(() => {
+    installTerminalStripFocus()
   }, [])
 
   // Surface the agent's background processes as read-only tabs (once each).

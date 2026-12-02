@@ -18,6 +18,11 @@ on:
       - 'scripts/ci/check_codeql_canaries.py'
       - 'scripts/ci/codeql_alert_drift.py'
   workflow_dispatch:
+    inputs:
+      notify:
+        description: Report a failure of this run in the maintenance issue, as a scheduled run does. For testing the notification.
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -36,3 +41,4 @@ jobs:
     uses: ./.github/workflows/codeql.yml
     with:
       canaries: true
+      notify: ${{ inputs.notify || false }}

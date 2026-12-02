@@ -24,6 +24,9 @@ A scheduled run that fails opens an issue titled "Scheduled CodeQL scan needs at
 comments on it if it is already open. Set the repository variable `CODEQL_NOTIFY_TEAM` to
 `org/team-slug` to have the issue mention that team.
 
+To test the notification, dispatch either workflow with `notify` on a branch where it will fail
+(`gh workflow run codeql-canaries.yml --ref <branch> -f notify=true`).
+
 ## Changing the setup
 
 - A change to a query, model, suite or to `paths-ignore` should come with a canary that fails

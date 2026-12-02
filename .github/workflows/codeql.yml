@@ -16,10 +16,19 @@ on:
     # Mondays, 07:45 UTC.
     - cron: '45 7 * * 1'
   workflow_dispatch:
+    inputs:
+      notify:
+        description: Report a failure of this run in the maintenance issue, as a scheduled run does. For testing the notification.
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       canaries:
         description: Scan and check the detection canaries, and upload nothing.
+        type: boolean
+        default: false
+      notify:
+        description: Report a failure in the maintenance issue even when the run is not scheduled.
         type: boolean
         default: false
 
@@ -182,10 +191,11 @@ jobs:
         run: python3 scripts/ci/codeql_alert_drift.py --ref "$GITHUB_REF" --fail-on-drift
 
   # A scheduled run has no pull request to turn red, so a failure opens (or adds to) one issue.
+  # A manual run does the same when dispatched with `notify`, which is how to test this job.
   notify:
-    name: Report a failed scheduled run
+    name: Report a failed run
     needs: [analyze, drift]
-    if: ${{ failure() && github.event_name == 'schedule' }}
+    if: ${{ failure() && (github.event_name == 'schedule' || inputs.notify) }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
     permissions:
@@ -203,8 +213,8 @@ jobs:
           # org/team-slug to mention, set as a repository variable. Empty: no mention.
           CODEQL_NOTIFY_TEAM: ${{ vars.CODEQL_NOTIFY_TEAM }}
           REASON: >-
-            ${{ inputs.canaries && 'The weekly CodeQL canary run failed' ||
-            (needs.analyze.result == 'failure' && 'The weekly CodeQL scan failed' ||
-            'The weekly CodeQL scan reported alert-count drift') }}
+            ${{ inputs.canaries && 'The CodeQL canary run failed' ||
+            (needs.analyze.result == 'failure' && 'The CodeQL scan failed' ||
+            'The CodeQL scan reported alert-count drift') }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: python3 scripts/ci/codeql_maintenance_issue.py --reason "$REASON" --run-url "$RUN_URL"

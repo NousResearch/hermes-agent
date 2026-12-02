@@ -53,7 +53,7 @@ class TestMcpUrlWithToken:
         assert server._ready.is_set()
 
 
-def test_profile_query_tokens_stay_isolated_and_rotation_rebinds(tmp_path, monkeypatch):
+def test_profile_query_tokens_stay_isolated_and_rotation_rebinds(tmp_path, monkeypatch, caplog):
     from urllib.parse import parse_qsl, urlsplit
     from agent.secret_scope import (
         build_profile_secret_scope, is_multiplex_active, reset_secret_scope,
@@ -76,7 +76,7 @@ def test_profile_query_tokens_stay_isolated_and_rotation_rebinds(tmp_path, monke
         try:
             _save_bearer_auth_token("windmill-test", value)
             assert _save_mcp_server("windmill-test", {
-                "url": "https://example.test/mcp?x=1", "auth": "query",
+                "url": "https://example.test/mcp?token=old-embedded-secret&x=1", "auth": "query",
                 "token": _bearer_auth_token_ref("windmill-test"),
             })
             assert value not in (home / "config.yaml").read_text(encoding="utf-8")
@@ -104,9 +104,12 @@ def test_profile_query_tokens_stay_isolated_and_rotation_rebinds(tmp_path, monke
                     _save_bearer_auth_token(server.name, "rotated-a")
                     rotated_scope = set_secret_scope(build_profile_secret_scope(home), profile_home=str(home))
                     try:
-                        refreshed = server._refresh_remote_config(config)
+                        with caplog.at_level("INFO", logger="tools.mcp.client"):
+                            refreshed = server._refresh_remote_config(config)
                         assert refreshed["token"] == "rotated-a"
                         assert not _same_server_route(server, config)
+                        assert "definition changed in config.yaml" in caplog.text
+                        assert "old-embedded-secret" not in caplog.text
                     finally:
                         reset_secret_scope(rotated_scope)
             finally:

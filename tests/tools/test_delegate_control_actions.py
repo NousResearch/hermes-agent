@@ -766,3 +766,104 @@ def test_control_action_not_blocked_at_spawn_cap():
     )
     # And spawns remain blocked afterwards — the control call didn't reset it
     assert ctl2.before_call("delegate_task", {"goal": "c"}).action == "block"
+
+
+# ---------------------------------------------------------------------------
+# Deterministic target resolution: an omitted subagent_id must not strand a
+# live child (regression for the live steer failure, Dec 2026: the caller
+# dropped subagent_id on retry, the control plane only errored, and the
+# identical-failure guardrail halted the session while the child kept running).
+# ---------------------------------------------------------------------------
+
+
+def test_steer_without_id_resolves_the_only_live_child():
+    parent = _StubParent()
+    child = _StubChild(parent)
+    _register("sid-resolve-steer-1", child)
+    try:
+        out = json.loads(_handle_control_action("steer", None, "course correction", parent))
+        assert out["status"] == "queued"
+        assert out["subagent_id"] == "sid-resolve-steer-1"
+        assert out["resolved_from"].startswith("resolved from the conversation's only live child")
+        receipt = out["steer_receipt"]
+        assert receipt["chars"] == len("course correction")
+        assert len(receipt["sha256_12"]) == 12
+        assert child.steered == ["course correction"]
+    finally:
+        _unregister_subagent("sid-resolve-steer-1")
+
+
+def test_steer_without_id_skips_children_not_accepting_steer():
+    parent = _StubParent()
+    finishing = _StubChild(parent, accept_steer=False)
+    live = _StubChild(parent)
+    _register("sid-resolve-steer-2a", finishing, accepting_steer=False)
+    _register("sid-resolve-steer-2b", live)
+    try:
+        out = json.loads(_handle_control_action("steer", "", "go on", parent))
+        assert out["subagent_id"] == "sid-resolve-steer-2b"
+        assert live.steered == ["go on"]
+        assert finishing.steered == []
+    finally:
+        _unregister_subagent("sid-resolve-steer-2a")
+        _unregister_subagent("sid-resolve-steer-2b")
+
+
+def test_steer_without_id_is_ambiguous_with_two_live_children():
+    parent = _StubParent()
+    a = _StubChild(parent)
+    b = _StubChild(parent)
+    _register("sid-resolve-steer-3a", a)
+    _register("sid-resolve-steer-3b", b)
+    try:
+        out = _handle_control_action("steer", None, "pick one", parent)
+        assert "requires subagent_id" in out
+        # The error must carry the received arguments and the live candidates.
+        assert "sid-resolve-steer-3a" in out and "sid-resolve-steer-3b" in out
+        assert "subagent_id=None" in out
+        assert a.steered == [] and b.steered == []
+    finally:
+        _unregister_subagent("sid-resolve-steer-3a")
+        _unregister_subagent("sid-resolve-steer-3b")
+
+
+def test_steer_without_id_and_no_children_errors_cleanly():
+    out = _handle_control_action("steer", None, "anyone?", _StubParent())
+    assert "requires subagent_id" in out
+    assert "No live subagents" in out
+
+
+def test_resolution_only_sees_owned_children():
+    parent = _StubParent()
+    mine = _StubChild(parent)
+    foreign = _StubChild(_StubParent())
+    _register("sid-resolve-own-1", mine)
+    _register("sid-resolve-own-2", foreign)
+    try:
+        out = json.loads(_handle_control_action("steer", None, "only mine", parent))
+        assert out["subagent_id"] == "sid-resolve-own-1"
+        assert mine.steered == ["only mine"]
+        assert foreign.steered == []
+    finally:
+        _unregister_subagent("sid-resolve-own-1")
+        _unregister_subagent("sid-resolve-own-2")
+
+
+def test_stop_without_id_resolves_the_only_live_child(monkeypatch):
+    import tools.delegate_tool_registry as dt
+
+    parent = _StubParent()
+    child = _StubChild(parent)
+    _register("sid-resolve-stop-1", child)
+    interrupted = []
+    monkeypatch.setattr(
+        dt, "request_hard_interrupt", lambda agent, reason: interrupted.append(agent) or True
+    )
+    try:
+        out = json.loads(_handle_control_action("stop", None, None, parent))
+        assert out["status"] == "interrupt_requested"
+        assert out["subagent_id"] == "sid-resolve-stop-1"
+        assert "resolved_from" in out
+        assert interrupted == [child]
+    finally:
+        _unregister_subagent("sid-resolve-stop-1")

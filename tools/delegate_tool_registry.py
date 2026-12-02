@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import json
 import threading
@@ -261,6 +262,38 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
         )
     return payload
 
+def _live_candidates_hint(parent_agent: Any) -> str:
+    """Human-readable live-children help for control-plane errors (deterministic, from the registry)."""
+    entries = _list_payload(parent_agent).get("subagents", [])
+    if not entries:
+        return " No live subagents in this conversation's spawn tree right now."
+    lines = [" Live children you can target:"]
+    for e in entries:
+        goal = str(e.get("goal") or "").strip().replace("\n", " ")
+        lines.append(f"  - {e.get('subagent_id')}: {goal[:80]}")
+    return "\n" + "\n".join(lines)
+
+
+def _resolve_control_target(action: str, parent_agent: Any) -> tuple[str, Optional[str]]:
+    """Deterministic target resolution when the caller omits ``subagent_id``.
+
+    Exactly one live, owned child that can still accept the action resolves to it; the note records that
+    the id was inferred so the caller (and its logs) can see the inference. Zero or ambiguous resolves to
+    nothing and the caller's error lists the live candidates. The registry, not the model, holds this
+    state: an omitted parameter is a serialization slip, never a reason to strand a running child.
+    """
+    entries = _list_payload(parent_agent).get("subagents", [])
+    if action == "steer":
+        candidates = [e for e in entries if e.get("accepting_steer")]
+    else:
+        candidates = list(entries)
+    if len(candidates) == 1:
+        sid = str(candidates[0].get("subagent_id") or "")
+        if sid:
+            return sid, "resolved from the conversation's only live child (subagent_id was omitted)"
+    return "", None
+
+
 def _handle_control_action(action: str, subagent_id: Optional[str], message: Optional[str], parent_agent: Any) -> str:
     """Synchronous control plane for delegate_task: list/steer/stop. Runs in-turn (never backgrounded) over the same
     registry the TUI overlay drives, scoped so a conversation can only control its own spawn tree."""
@@ -269,8 +302,16 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
 
     # steer / stop need a resolvable, owned target.
     sid = (subagent_id or "").strip()
+    resolved_note: Optional[str] = None
     if not sid:
-        return tool_error(f"action='{action}' requires subagent_id (from the spawn dispatch response or action='list').")
+        sid, resolved_note = _resolve_control_target(action, parent_agent)
+        if not sid:
+            return tool_error(
+                f"action='{action}' requires subagent_id (from the spawn dispatch response or action='list'). "
+                f"Received: action={action!r}, subagent_id={subagent_id!r}, "
+                f"message={'set' if (message or '').strip() else 'empty'}."
+                + _live_candidates_hint(parent_agent)
+            )
     with _active_subagents_lock:
         record = _active_subagents.get(sid)
     if record is None or not _owns_subagent_record(record, parent_agent):
@@ -287,7 +328,14 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
     status, note, failure = outcome
     ok = interrupt_subagent(sid) if action == "stop" else steer_subagent(sid, message.strip())
     if ok:
-        return json.dumps({"action": action, "subagent_id": sid, "status": status, "note": note}, ensure_ascii=False)
+        payload: dict[str, Any] = {"action": action, "subagent_id": sid, "status": status, "note": note}
+        if resolved_note:
+            payload["resolved_from"] = resolved_note
+        if action == "steer":
+            # Deterministic receipt: the caller can verify later what text was queued without the raw body.
+            text = (message or "").strip()
+            payload["steer_receipt"] = {"chars": len(text), "sha256_12": hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]}
+        return json.dumps(payload, ensure_ascii=False)
     return tool_error(failure.format(sid=sid))
 
 # action -> (success status, success note, failure error template)

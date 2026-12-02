@@ -185,17 +185,48 @@ def test_dead_owner_effect_is_parked_without_retaining_the_claim(board, path, ad
     assert any(e["kind"] == "blocked" and "reconcile" in e["payload"] for e in board.events("t_uncertain"))
 
 
+@pytest.mark.parametrize("path", ["crash", "runtime"])
+def test_parked_review_preserves_phase_at_failure_threshold(board, path):
+    run = board.dead_attempt("t_review", worker_bound=path == "crash")
+    board.event("t_review", run, "claimed", {"source_status": "review"}, NOW)
+    board.conn.execute(
+        "UPDATE tasks SET consecutive_failures = ?, max_runtime_seconds = 1 WHERE id = 't_review'",
+        (kbd.DEFAULT_FAILURE_LIMIT - 1,))
+    board.conn.commit()
+    recover = kbd.detect_crashed_workers if path == "crash" else kbd.enforce_max_runtime
+    assert recover(board.conn) == ["t_review"]
+    row = board.state("t_review")
+    assert (row["status"], row["block_kind"], row["consecutive_failures"]) == (
+        "blocked", "needs_input", kbd.DEFAULT_FAILURE_LIMIT)
+    assert (row["claim_lock"], row["worker_pid"], row["current_run_id"]) == (None, None, None)
+    trip = [json.loads(e["payload"]) for e in board.events("t_review") if e["kind"] == "gave_up"]
+    assert trip[-1]["retry_status"] == "review"
+    # Operator reconciliation is external; unblock must preserve the recorded review lane.
+    kb.unblock_task(board.conn, "t_review")
+    assert board.state("t_review")["status"] == "review"
+    assert kb.claim_task(board.conn, "t_review") is None
+    assert kb.claim_review_task(board.conn, "t_review") is not None
+
+
+@pytest.mark.parametrize("source_status", ["ready", "review"])
+@pytest.mark.parametrize("path", ["crash", "runtime"])
 @pytest.mark.parametrize("admission", [("terminal", "cancelled"), ("terminal", "rejected")])
-def test_definitely_unexecuted_owner_admission_can_retry(board, admission):
+def test_definitely_unexecuted_owner_admission_can_retry(board, admission, path, source_status):
     cancelled = admission == ("terminal", "cancelled")
-    board.dead_attempt("t_unexecuted", admission=("queued", None) if cancelled else admission, worker_bound=True)
+    run = board.dead_attempt(
+        "t_unexecuted", admission=("queued", None) if cancelled else admission, worker_bound=path == "crash")
+    board.event("t_unexecuted", run, "claimed", {"source_status": source_status}, NOW)
+    board.conn.execute("UPDATE tasks SET max_runtime_seconds = 1 WHERE id = 't_unexecuted'")
+    board.conn.commit()
     if cancelled:
         record = board.store.admissions.match(session_id="sess-1")[0]
         board.store.admissions.cancel(
             epoch=board.store.runtime.begin_epoch(instance_id="cancel"), admission_id=record.admission_id)
-    assert kbd.detect_crashed_workers(board.conn) == ["t_unexecuted"]
-    assert board.state("t_unexecuted")["status"] == "ready"
-    assert kb.claim_task(board.conn, "t_unexecuted") is not None
+    recover = kbd.detect_crashed_workers if path == "crash" else kbd.enforce_max_runtime
+    assert recover(board.conn) == ["t_unexecuted"]
+    assert board.state("t_unexecuted")["status"] == source_status
+    claim = kb.claim_review_task if source_status == "review" else kb.claim_task
+    assert claim(board.conn, "t_unexecuted") is not None
 
 
 # --- the incident shape is named by diagnostics and reclaimed by the platform's own paths --

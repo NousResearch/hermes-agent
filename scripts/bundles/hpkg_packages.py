@@ -24,10 +24,25 @@ from pathlib import Path
 from pm.filesystem import is_junction, long_root
 from scripts.bundles.bytecode import verify_hpkg_archive_bytecode
 
-HPKG_PILOT_PACKAGES: tuple[str, ...] = ("lark_oapi",)
+HPKG_PILOT_PACKAGES: tuple[str, ...] = (
+    "lark_oapi",
+    "openai",
+    "anthropic",
+    "mistralai",
+    "elevenlabs",
+    "cdp_use",
+)
 HPKG_PTH_NAME = "_hermes_hpkg.pth"
 _DETERMINISTIC_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 _PEP552_UNCHECKED_HASH_FLAGS = 1
+# Non-executable typing/doc placeholders that pure-Python SDKs ship alongside .py sources
+# without reading from the OS filesystem at runtime. Any binary or data extension still fails closed.
+_PASSIVE_PACKAGE_FILENAMES = frozenset({"py.typed", ".keep"})
+_PASSIVE_PACKAGE_SUFFIXES = frozenset({".md"})
+
+
+def _is_passive_package_file(candidate: Path) -> bool:
+    return candidate.name in _PASSIVE_PACKAGE_FILENAMES or candidate.suffix.lower() in _PASSIVE_PACKAGE_SUFFIXES
 
 
 def _normalize_dist_name(name: str) -> str:
@@ -95,6 +110,9 @@ def _collect_package_members(
             if candidate.is_symlink() or is_junction(candidate):
                 raise ValueError(f"ineligible symlink/junction inside {pkg_dir.name}: {candidate}")
             if candidate.suffix != ".py":
+                if _is_passive_package_file(candidate):
+                    members.append((candidate.relative_to(site_packages).as_posix(), candidate))
+                    continue
                 raise ValueError(f"ineligible non-Python file inside {pkg_dir.name}: {candidate.relative_to(site_packages)}")
             rel_py = candidate.relative_to(site_packages).as_posix()
             pyc_src = _cached_pyc_for_source(candidate)

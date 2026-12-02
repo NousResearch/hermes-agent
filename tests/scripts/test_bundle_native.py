@@ -1016,6 +1016,7 @@ def test_trim_portable_git_removes_allowlisted_docs_and_vim_while_preserving_run
         f"{mingw}/share/doc/xz/COPYING",
         f"{mingw}/share/doc/xz/COPYING.GPLv2",
         "usr/share/vim/vim92/LICENSE",
+        f"{mingw}/lib/tcl8.6/license.terms",
         f"{mingw}/share/zoneinfo/UTC",
         # Non-license siblings of the trimmed trees bound the allowlist.
         "usr/share/perl5/core_perl/strict.pm",
@@ -1026,6 +1027,10 @@ def test_trim_portable_git_removes_allowlisted_docs_and_vim_while_preserving_run
         "usr/share/vim/vim92/syntax/python.vim",
         f"{mingw}/share/doc/git-doc/git-commit.adoc",
         f"{mingw}/share/doc/git-doc/RelNotes/2.56.0.adoc",
+        f"{mingw}/lib/tcl8.6/init.tcl",
+        f"{mingw}/lib/tk8.6/tk.tcl",
+        f"{mingw}/share/git-gui/lib/about.tcl",
+        f"{mingw}/share/gitk/lib/msgs/de.msg",
     ]
     for rel in keep_files + drop_files:
         p = git_dir / rel

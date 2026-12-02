@@ -244,15 +244,18 @@ const WAITING_FOR_CHECK = {
 /**
  * A fake Get-WinEvent over the AppXDeploymentServer validation events: (record id, event id, minutes after
  * 17:00, package). Windows returns the newest first and can log several events in one millisecond.
+ * An 'unreadable' read throws.
  */
-function fakeValidationLog(batches: Array<Array<[number, number, number, string]>>): string {
-  const toPs = (batch: Array<[number, number, number, string]>): string =>
-    `@(${batch
-      .map(
-        ([recordId, id, minute, fullName]) =>
-          `[pscustomobject]@{ RecordId = ${recordId}; Id = ${id}; TimeCreated = ([datetime]'2026-12-02T17:00:00Z').AddMinutes(${minute}); Message = 'Validation event ${id} on package ${fullName} with flags 0x102.' }`
-      )
-      .join(', ')})`
+function fakeValidationLog(batches: Array<Array<[number, number, number, string]> | 'unreadable'>): string {
+  const toPs = (batch: Array<[number, number, number, string]> | 'unreadable'): string =>
+    batch === 'unreadable'
+      ? `'unreadable'`
+      : `@(${batch
+          .map(
+            ([recordId, id, minute, fullName]) =>
+              `[pscustomobject]@{ RecordId = ${recordId}; Id = ${id}; TimeCreated = ([datetime]'2026-12-02T17:00:00Z').AddMinutes(${minute}); Message = 'Validation event ${id} on package ${fullName} with flags 0x102.' }`
+          )
+          .join(', ')})`
 
   return `
 $global:reads = 0
@@ -262,6 +265,7 @@ function Get-WinEvent {
 ${batches.map(batch => `  $batches.Add(${toPs(batch)})`).join('\n')}
   $batch = $batches[[Math]::Min($global:reads, $batches.Count - 1)]
   $global:reads++
+  if ($batch -is [string]) { throw 'The event log is busy.' }
   return $batch | Where-Object { $FilterHashtable.Id -contains $_.Id }
 }
 function Start-Sleep { param($Seconds) $global:slept++ }
@@ -336,6 +340,25 @@ exit $code
           [4, 8101, 6, INSTALLED_FULL_NAME],
           [3, 8100, 6, INSTALLED_FULL_NAME],
           [2, 8101, 6, INSTALLED_FULL_NAME],
+          [1, 8100, 0, INSTALLED_FULL_NAME]
+        ]
+      ])
+    )
+
+    expect(lines).toEqual([WAITING_FOR_CHECK, REACHED_WINRT])
+    expect(status).toBe(1)
+    expect(stderr).toMatch(/^slept=1$/m)
+  }, 30_000)
+
+  it('keeps waiting through a failed read once a check is under way', () => {
+    const { status, lines, stderr } = runStager(
+      'CN=Nous Research, O=Nous Research',
+      '26.1201.2.4413',
+      fakeValidationLog([
+        [[1, 8100, 0, INSTALLED_FULL_NAME]],
+        'unreadable',
+        [
+          [2, 8101, 4, INSTALLED_FULL_NAME],
           [1, 8100, 0, INSTALLED_FULL_NAME]
         ]
       ])

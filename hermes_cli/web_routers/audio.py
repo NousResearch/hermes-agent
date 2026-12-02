@@ -432,6 +432,8 @@ def _sync_sentence_to_pcm(text: str) -> tuple:
         if not isinstance(payload, dict) or not payload.get("success"):
             detail = str(payload.get("error") or "") if isinstance(payload, dict) else ""
             raise RuntimeError(detail or "Speech synthesis failed")
+        if payload.get("silent"):
+            return b"", 0
         written = payload.get("file_path") or tmp_path
         if not isinstance(written, str) or not os.path.isfile(written) or os.path.getsize(written) <= 0:
             raise RuntimeError("Audio file missing")

@@ -93,6 +93,56 @@ def test_streams_pcm_frames_then_end(stream_client, monkeypatch):
     assert streamer.requests == ["Hello there."]
 
 
+def test_elevenlabs_skips_marker_only_sentence_and_keeps_mixed_text(stream_client, monkeypatch):
+    from hermes_cli.web_routers import audio as audio_router
+    from speech.synthesis import streaming as tts_streaming
+
+    requests = []
+
+    class Client:
+        def __init__(self):
+            self.text_to_speech = self
+
+        def convert(self, **kwargs):
+            requests.append(kwargs["text"])
+            return [b"\x00\x00"]
+
+    monkeypatch.setattr("tools.tts_tool._import_elevenlabs", lambda: lambda **_kwargs: Client())
+    monkeypatch.setattr(tts_streaming, "_resolve_key", lambda *_args: "key")
+    streamer = tts_streaming.ElevenLabsStreamer({}, {})
+    _patch_provider(monkeypatch, streamer)
+    monkeypatch.setattr("tools.tts_tool._load_tts_config", lambda: {"streaming": {"min_len": 1}})
+
+    with stream_client.websocket_connect(_url()) as conn:
+        conn.send_text(json.dumps({"text": "[laughs]\n\nHello there.", "done": True}))
+        assert conn.receive_json()["type"] == "start"
+        assert conn.receive_bytes() == b"\x00\x00"
+        assert conn.receive_json() == {"type": "end"}
+
+    assert requests == ["Hello there."]
+
+    with stream_client.websocket_connect(_url()) as conn:
+        conn.send_text(json.dumps({"text": "[SILENT]", "done": True}))
+        assert conn.receive_json()["type"] == "start"
+        assert conn.receive_json() == {"type": "end"}
+
+    assert requests == ["Hello there."]
+
+    with stream_client.websocket_connect(_url()) as conn:
+        conn.send_text(json.dumps({"text": "[laughs] Hello there.", "done": True}))
+        assert conn.receive_json()["type"] == "start"
+        assert conn.receive_bytes() == b"\x00\x00"
+        assert conn.receive_json() == {"type": "end"}
+
+    assert requests[-1] == "[laughs] Hello there."
+
+    monkeypatch.setattr(
+        "tools.tts_tool.text_to_speech_tool",
+        lambda **_kwargs: json.dumps({"success": True, "silent": True}),
+    )
+    assert audio_router._sync_sentence_to_pcm("[laughs]") == (b"", 0)
+
+
 def test_short_cjk_opener_is_synthesized_alone_with_configured_min_len(stream_client, monkeypatch):
     """speak_stream_ws cuts with the requesting profile's tts.streaming.min_len (#96927): a 7-char
     CJK opener gets its own provider request instead of riding behind the second sentence."""

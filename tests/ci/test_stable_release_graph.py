@@ -757,3 +757,12 @@ def test_only_test_jobs_that_nothing_but_the_gates_consumes_are_waivable():
         assert lane_set.JOB_LANES[job_id] & lane_set._TEST_LANES, job_id
         dependents = {name for name in jobs if job_id in direct_needs(jobs, name)}
         assert dependents <= gates | {"track-canary-red"}, (job_id, dependents - gates)
+
+
+def test_every_waivable_ci_and_nix_suite_is_a_job_of_its_workflow():
+    """Waivable CI legs are an allowlist of suite names: each must name a job that exists."""
+    from scripts.releases import waiver
+
+    for file, suites in (("ci.yaml", waiver.CI_SUITES), ("nix.yml", waiver.NIX_SUITES)):
+        shown = {job.get("name", job_id) for job_id, job in workflow(file)["jobs"].items()}
+        assert set(suites) <= shown, (file, set(suites) - shown)

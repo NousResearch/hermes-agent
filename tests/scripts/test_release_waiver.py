@@ -105,6 +105,10 @@ def test_waive_refuses_a_build_job_and_a_green_or_absent_job():
         waiver.plan(jobs, [CI_JOB])
     with pytest.raises(ValueError, match="no job named"):
         waiver.plan(jobs, ["Install and update E2E / windows: nothing"])
+    # CI legs are an allowlist: a planner or lint under the same caller is never a leg.
+    for unlisted in ("Full CI pipeline / Classify changes", "Full CI pipeline / Python lints"):
+        with pytest.raises(ValueError, match="cannot be waived"):
+            waiver.plan([*jobs, {"name": unlisted, "conclusion": "failure"}], [unlisted])
     # Every red leg of a waived caller must be named, so its rerun cannot hide a red nobody read.
     with pytest.raises(ValueError, match="other failed legs"):
         waiver.plan(jobs, [LEG])

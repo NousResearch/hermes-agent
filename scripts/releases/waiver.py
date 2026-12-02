@@ -72,13 +72,22 @@ class Caller:
         return self.local(job) in self.gates
 
 
-# Anything under a caller that is neither a leg nor a gate (planners, setup, reporting) is
-# never waivable and a red one blocks. tests/ci pins the names to the workflow.
-_NOT_PLANNER = r"(?!Detect affected areas$)(?!All required checks pass)(?!(?i:.*\bplan\b))"
+# Anything under a caller that is neither a leg nor a gate (planners, setup, lints, reporting)
+# is never waivable and a red one blocks. Legs are an allowlist, so a job added later is
+# blocking until it is named here. tests/ci pins the names to the workflows.
+CI_SUITES = ("Python tests", "OS-specific tests", "Desktop core E2E", "Desktop E2E",
+             "Desktop update E2E", "Catalog tests", "Rust tests", "Remote terminal backends",
+             "Bootstrap installer")
+NIX_SUITES = ("nix flake check",)
+
+
+def _suites(names: tuple[str, ...]) -> re.Pattern:
+    return re.compile(r"(?:" + "|".join(map(re.escape, names)) + r")(?: / .+)?")
+
+
 WAIVABLE = {
-    "ci": Caller("Full CI pipeline", re.compile(_NOT_PLANNER + r".+"),
-                 gates=frozenset({"All required checks pass (v2)"})),
-    "nix": Caller("nix", re.compile(_NOT_PLANNER + r".+")),
+    "ci": Caller("Full CI pipeline", _suites(CI_SUITES), gates=frozenset({"All required checks pass (v2)"})),
+    "nix": Caller("nix", _suites(NIX_SUITES)),
     "pm-bundle": Caller("pm-bundle", re.compile(r"bundle .+")),
     "termux-checks": Caller("termux-checks"),
     "windows-live": Caller("windows-live", re.compile(r".+ live E2E .+")),

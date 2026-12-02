@@ -60,6 +60,21 @@ class TestA2AToolsGate(unittest.TestCase):
         for name, fn in seen.items():
             self.assertIs(fn, a2at._a2a_tools_available, name)
 
+    def test_import_does_not_load_gateway_platforms(self):
+        """Importing plugins.platforms.a2a.tools during plugin CLI discovery must stay light and not
+        pull in gateway.platforms (which imports gateway.session and agent.*)."""
+        import subprocess
+        from pathlib import Path
+
+        repo = Path(__file__).resolve().parents[2]
+        probe = (
+            f"import sys; sys.path.insert(0, {str(repo)!r}); "
+            "import plugins.platforms.a2a.tools; "
+            "assert 'gateway.platforms' not in sys.modules, 'gateway.platforms imported eagerly'"
+        )
+        done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

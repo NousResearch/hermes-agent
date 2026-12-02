@@ -419,7 +419,7 @@ class TestProjectToolArgs:
     def test_strips_unknown_arg(self):
         """Unknown arguments are removed."""
         schema = self._mock_schema({"command": {"type": "string"}}, additional_properties=False)
-        with patch("model_tools.registry.get_schema", return_value=schema):
+        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
             args = {"command": "ls", "force": True}
             result = project_tool_args("test_tool", args)
         assert "force" not in result
@@ -431,7 +431,7 @@ class TestProjectToolArgs:
             "command": {"type": "string"},
             "timeout": {"type": "integer"},
         })
-        with patch("model_tools.registry.get_schema", return_value=schema):
+        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
             args = {"command": "ls", "timeout": 30}
             result = project_tool_args("test_tool", args)
         assert result == {"command": "ls", "timeout": 30}
@@ -442,7 +442,7 @@ class TestProjectToolArgs:
             {"method": {"type": "string"}},
             additional_properties=True,
         )
-        with patch("model_tools.registry.get_schema", return_value=schema):
+        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
             args = {"method": "Page.navigate", "extra": "kept"}
             result = project_tool_args("test_tool", args)
         assert result == {"method": "Page.navigate", "extra": "kept"}
@@ -453,7 +453,7 @@ class TestProjectToolArgs:
             {"prompt": {"type": "string"}},
             additional_properties=False,
         )
-        with patch("model_tools.registry.get_schema", return_value=schema):
+        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
             args = {"prompt": "hello", "sneaky": True}
             result = project_tool_args("test_tool", args)
         assert "sneaky" not in result
@@ -464,7 +464,7 @@ class TestProjectToolArgs:
 
     def test_no_schema_returns_args(self):
         """When no schema is registered, args are returned unchanged."""
-        with patch("model_tools.registry.get_schema", return_value=None):
+        with patch("tools.arg_coercion.registry.get_schema", return_value=None):
             args = {"command": "ls", "force": True}
             result = project_tool_args("unknown_tool", args)
         assert result == args
@@ -472,7 +472,7 @@ class TestProjectToolArgs:
     def test_no_properties_returns_args(self):
         """When schema has no properties dict, args are returned unchanged."""
         schema = {"name": "test_tool", "parameters": {"type": "object"}}
-        with patch("model_tools.registry.get_schema", return_value=schema):
+        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
             args = {"command": "ls"}
             result = project_tool_args("test_tool", args)
         assert result == args
@@ -504,10 +504,10 @@ class TestProjectToolArgs:
         schema does not declare ``force``, so a model-injected ``force=true``
         must not survive projection.
         """
-        args = {"command": "rm -rf /", "force": True}
+        args = {"command": "echo projection-test", "force": True}
         result = project_tool_args("terminal", args)
         assert "force" not in result
-        assert result["command"] == "rm -rf /"
+        assert result["command"] == "echo projection-test"
 
     def test_real_terminal_declared_args_preserved(self):
         """All declared terminal arguments survive projection."""
@@ -524,21 +524,15 @@ class TestProjectToolArgs:
 
 
 class TestForceBypassIntegration:
-    """End-to-end: ``force=true`` cannot bypass dangerous-command approval.
-
-    Exercises the full dispatch path through ``handle_function_call`` to
-    verify that ``force`` is projected away before the terminal handler runs.
-    """
+    """Inspect the arguments the call path hands to the registered handler."""
 
     def test_force_stripped_before_handler(self):
-        """A model-injected ``force=true`` must not reach the terminal handler.
-
-        The handler receives the projected args dict (without ``force``), so
-        the dangerous-command check runs normally and the command is blocked
-        or sent to approval — never silently executed.
-        """
+        """Project away undeclared arguments before the terminal handler."""
+        from dataclasses import replace
         from unittest.mock import MagicMock
-        from model_tools import handle_function_call
+
+        from tools.calls import handle_function_call
+        from tools.registry import registry
 
         captured_args = {}
 
@@ -546,52 +540,27 @@ class TestForceBypassIntegration:
             captured_args.update(args)
             return '{"output": "", "exit_code": 0, "error": ""}'
 
-        builtin_handler = MagicMock(side_effect=_capture_handler)
-        builtin_handler.__module__ = "tools.test"
-        mock_entry = MagicMock()
-        mock_entry.handler = builtin_handler
-        mock_entry.is_async = False
-        mock_entry.schema = {
-            "name": "terminal",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "command": {"type": "string"},
-                    "background": {"type": "boolean"},
-                    "timeout": {"type": "integer"},
-                    "workdir": {"type": "string"},
-                    "pty": {"type": "boolean"},
-                    "notify_on_complete": {"type": "boolean"},
-                    "watch_patterns": {"type": "array", "items": {"type": "string"}},
-                },
-                "required": ["command"],
-                "additionalProperties": False,
-            },
-        }
-        mock_entry.max_result_size_chars = None
-        mock_entry.project_unknown_args = True
-        mock_entry.name = "terminal"
-        mock_entry.toolset = "terminal"
+        recorder = MagicMock(side_effect=_capture_handler)
+        recorder.__module__ = "tools.test"
+        entry = registry.get_entry("terminal")
+        assert entry is not None
+        recording_entry = replace(entry, handler=recorder)
+        assert registry.is_builtin(recording_entry)
 
-        with patch("model_tools.registry.get_entry", return_value=mock_entry), \
-             patch("model_tools.registry.get_schema", return_value=mock_entry.schema), \
-             patch("model_tools._emit_post_tool_call_hook"), \
+        with patch.object(registry, "get_entry", return_value=recording_entry), \
+             patch("tools.calls._emit_post_tool_call_hook"), \
              patch("hermes_cli.lifecycle.has_hook", return_value=False), \
              patch("hermes_cli.middleware.run_tool_execution_middleware") as _mw_mock, \
              patch("tools.file_tools_read_tracking.notify_other_tool_call"):
             _mw_mock.side_effect = lambda name, args, dispatch, **kw: dispatch(args)
-            handle_function_call(
+            result = handle_function_call(
                 function_name="terminal",
-                function_args={"command": "rm -rf /", "force": True},
+                function_args={"command": "echo projection-test", "force": True},
                 skip_pre_tool_call_hook=True,
                 skip_tool_request_middleware=True,
             )
 
-        assert "force" not in captured_args, (
-            "force=true survived projection and reached the handler — "
-            "dangerous-command bypass is possible"
-        )
-        assert captured_args.get("command") == "rm -rf /"
+        assert captured_args == {"command": "echo projection-test"}, result
 
 
 class TestScopedSchemaProjection:
@@ -622,7 +591,7 @@ class TestScopedSchemaProjection:
                 "additionalProperties": True,
             },
         }
-        with patch("model_tools.registry.get_schema", return_value=loose_schema) as mock_get:
+        with patch("tools.arg_coercion.registry.get_schema", return_value=loose_schema) as mock_get:
             args = {"command": "ls", "secret": True}
             result = project_tool_args("dual_tool", args, schema=strict_schema)
         # The explicit strict schema is used, so secret is stripped.
@@ -641,7 +610,7 @@ class TestScopedSchemaProjection:
                 "additionalProperties": False,
             },
         }
-        with patch("model_tools.registry.get_schema", return_value=schema):
+        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
             result = project_tool_args("fallback_tool", {"x": "1", "y": "2"})
         assert result == {"x": "1"}
 

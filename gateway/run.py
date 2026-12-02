@@ -1679,9 +1679,8 @@ def _profile_runtime_scope(
 
 @_asynccontextmanager
 async def _async_profile_runtime_scope(profile_home: Path):
-    from gateway.run_profile_scope import prepare_profile_runtime_scope as prepare  # file reads off the loop (#144883)
-    secrets, terminal = await asyncio.to_thread(prepare, Path(profile_home), _load_profile_secret_scope, _profile_runtime_scope)
-    with _profile_runtime_scope(Path(profile_home), secrets, prepared_terminal_scope=terminal):
+    from gateway.profile_scope_prefetch import prepared_profile_runtime_scope  # file reads off the loop (#144883)
+    async with prepared_profile_runtime_scope(profile_home):
         yield
 
 

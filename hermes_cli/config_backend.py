@@ -495,10 +495,30 @@ def config_exists(config_path: PathLike) -> bool:
     return backend.exists(home)
 
 
+# Bumped by every write through this module: state prepared from a config before a write is stale
+# after it (``agent.prepared_scopes``). Bumped even when the write raises: it may have half-landed.
+_WRITE_GENERATION = 0
+_WRITE_GENERATION_LOCK = threading.Lock()
+
+
+def config_write_generation() -> int:
+    """How many config writes this process has made through this module."""
+    return _WRITE_GENERATION
+
+
+def _write(config_path: PathLike, changes: Changes) -> None:
+    global _WRITE_GENERATION
+    backend, home = _route(config_path)
+    try:
+        backend.write_changes(home, changes)
+    finally:
+        with _WRITE_GENERATION_LOCK:
+            _WRITE_GENERATION += 1
+
+
 def write_config_document(config_path: PathLike, document: dict, *, extra_content_on_create: Optional[str] = None) -> None:
     """Replace a config file's document (comment-preserving merge for the file backend)."""
-    backend, home = _route(config_path)
-    backend.write_changes(home, Changes(document=document, extra_content_on_create=extra_content_on_create))
+    _write(config_path, Changes(document=document, extra_content_on_create=extra_content_on_create))
 
 
 def config_destination(config_path: PathLike) -> str:
@@ -520,9 +540,8 @@ def write_config_keys(config_path: PathLike, updates: Mapping[str, Any]) -> None
     check) changes none of them: a grouped edit such as a model switch (default + provider + ...)
     never lands half-applied. The file backend applies them key by key, as before."""
     _refuse_redacted_sets(config_path, {k: v for k, v in updates.items() if v is not None})
-    backend, home = _route(config_path)
-    backend.write_changes(home, Changes(set={k: v for k, v in updates.items() if v is not None},
-                                        unset=tuple(k for k, v in updates.items() if v is None)))
+    _write(config_path, Changes(set={k: v for k, v in updates.items() if v is not None},
+                                unset=tuple(k for k, v in updates.items() if v is None)))
 
 
 def _refuse_redacted_sets(config_path: PathLike, sets: Mapping[str, Any]) -> None:
@@ -597,8 +616,7 @@ def write_changes(config_path: PathLike, changes: Changes) -> None:
     an explicit null (Remote Config: "no value", masking an inherited scalar); the file backend
     writes it as YAML null."""
     _refuse_redacted_sets(config_path, changes.set)
-    backend, home = _route(config_path)
-    backend.write_changes(home, changes)
+    _write(config_path, changes)
 
 
 def deployment_env_names() -> frozenset:

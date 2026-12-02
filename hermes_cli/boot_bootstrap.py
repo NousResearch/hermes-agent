@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -262,8 +263,11 @@ def run_boot_bootstrap(project_root: Path) -> dict:
     plugin runs elsewhere, or whose config.yaml this run ignores, gets none and no record: it stays owed."""
     from hermes_cli import post_update
     from hermes_cli.config_backend import user_config_ignored
+    from hermes_cli.program_resume import _BYPASS_FLAGS
 
-    if user_config_ignored():  # its config writes are refused: a migration here would be recorded as spent
+    # Its config writes are refused, so a migration here would be recorded as spent. The CLI flags
+    # are applied after this runs, so they are read from argv.
+    if user_config_ignored() or set(_BYPASS_FLAGS) & set(sys.argv[1:]):
         return {"home": "config-ignored"}
     identity = current_install_identity(project_root)
     if not identity:

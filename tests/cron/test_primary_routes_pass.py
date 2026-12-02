@@ -102,6 +102,47 @@ def test_symlinked_profile_matches_as_profile_matches_home_does(root):
         assert _routes_for(root / "profiles" / "sat-c") == ["sat-c-route"]
 
 
+@pytest.mark.platforms("posix")  # directory symlinks
+def test_root_behind_a_symlink_matches_inside_a_pass(root, tmp_path, monkeypatch):
+    """A root reached through a symlink (``~/.hermes`` on another disk): the served home and the
+    route's profile dir are both spelled through the link, so both sides must be resolved."""
+    link = tmp_path / "link"
+    os.symlink(root, link)
+    monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: link)
+    with preflight.primary_routes_pass():
+        assert _routes_for(link / "profiles" / "sat-a") == ["sat-a-0", "sat-a-1"]
+
+
+def test_racing_first_reads_keep_the_first_published_table(root, monkeypatch):
+    import contextvars
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    started, release = Event(), Event()
+    fixture_rows = preflight._primary_routes(root)
+    early, late = list(fixture_rows), list(fixture_rows)
+
+    def read(_home):
+        if not started.is_set():
+            started.set()
+            assert release.wait(10)
+            return late
+        return early
+
+    monkeypatch.setattr(preflight, "_primary_routes", read)
+    with preflight.primary_routes_pass(), ThreadPoolExecutor(max_workers=1) as pool:
+        shared = preflight._ROUTE_PASS.get()
+        worker = pool.submit(contextvars.copy_context().run, _routes_for, root / "profiles" / "sat-a")
+        try:
+            assert started.wait(10)
+            _routes_for(root / "profiles" / "sat-b")
+            assert shared.routes is early
+        finally:
+            release.set()
+        worker.result(timeout=10)
+        assert shared.routes is early
+
+
 def test_primary_home_inside_a_pass_consults_nothing(root, monkeypatch):
     reads, _ = _counting(monkeypatch)
     with preflight.primary_routes_pass():

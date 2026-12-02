@@ -54,6 +54,23 @@ def test_wrong_mode_dir_still_runs_full_policy(tmp_path, monkeypatch):
 
 
 @pytest.mark.platforms("posix")  # POSIX file modes
+@pytest.mark.parametrize(("start_mode", "env", "expected"), [
+    (0o1700, {}, 0o700),  # owner bits match but a special bit is set: the chmod still clears it
+    (0o700, {"HERMES_HOME_MODE": "0750"}, 0o750),  # an explicit mode wins over an owner-only dir
+], ids=["special-bit", "explicit-mode"])
+def test_special_bits_or_explicit_mode_still_run_full_policy(tmp_path, monkeypatch, start_mode, env, expected):
+    _isolate_policy_env(monkeypatch)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr("hermes_constants._container_or_chmod_skipped", lambda: False)
+    d = tmp_path / "cron"
+    d.mkdir()
+    os.chmod(d, start_mode)
+    apply_secure_dir_policy(d)
+    assert stat.S_IMODE(os.stat(d).st_mode) == expected
+
+
+@pytest.mark.platforms("posix")  # POSIX file modes
 def test_hermes_uid_set_bypasses_fast_path(tmp_path, monkeypatch):
     """HERMES_UID deployments still need the chown on every call, so the fast path must not
     fire even when the mode already matches."""

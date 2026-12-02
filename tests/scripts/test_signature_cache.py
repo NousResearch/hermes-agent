@@ -53,14 +53,8 @@ def test_windows_save_delta_and_restore_roundtrip(r2_server, tmp_path):
     s1 = signature_cache.save_cache("win32-x64", src, creds=creds, base=base, bucket=bucket)
     assert s1.transferred == 1
     assert s1.skipped == 0
-    prefix = f"ci-cache/signatures/v1/win32-x64/{policy}/{k1}/"
-    assert f"{prefix}signed.exe" in r2_server.store
-    assert f"{prefix}receipt.json" in r2_server.store
-    assert len(r2_server.store) == 2
-
-    # Upload order puts signed.exe before receipt.json so readers never see a half-written pair.
-    put_paths = [urlsplit(url).path for method, url, _ in r2_server.requests if method == "PUT"]
-    assert put_paths.index(f"/{bucket}/{prefix}signed.exe") < put_paths.index(f"/{bucket}/{prefix}receipt.json")
+    # One object per entry: a put lands whole, so no reader sees half an entry.
+    assert list(r2_server.store) == [f"ci-cache/signatures/v1/win32-x64/{policy}/{k1}/signed.exe"]
 
     # Second save with one added entry uploads ONLY the new entry (delta).
     _seed_win_entry(src, policy, k2, b"MZ-signed-binary-2")
@@ -69,8 +63,7 @@ def test_windows_save_delta_and_restore_roundtrip(r2_server, tmp_path):
     assert s2.transferred == 1
     assert s2.skipped == 1
     put_paths_2 = [urlsplit(url).path for method, url, _ in r2_server.requests if method == "PUT"]
-    assert len(put_paths_2) == 2
-    assert all(k2 in path for path in put_paths_2)
+    assert put_paths_2 == [f"/{bucket}/ci-cache/signatures/v1/win32-x64/{policy}/{k2}/signed.exe"]
 
     # Restore into an empty dir recovers both entries; restoring again downloads nothing.
     dst = tmp_path / "dst"
@@ -78,8 +71,11 @@ def test_windows_save_delta_and_restore_roundtrip(r2_server, tmp_path):
     assert r1.remote_entries == 2
     assert r1.transferred == 2
     assert r1.skipped == 0
-    assert (dst / policy / k1 / "signed.exe").read_bytes() == b"MZ-signed-binary-1"
-    assert (dst / policy / k2 / "signed.exe").read_bytes() == b"MZ-signed-binary-2"
+    # Restore rebuilds each receipt payload-sign-cache.mjs reads beside the binary.
+    for key, body in ((k1, b"MZ-signed-binary-1"), (k2, b"MZ-signed-binary-2")):
+        assert (dst / policy / key / "signed.exe").read_bytes() == body
+        receipt = json.loads((dst / policy / key / "receipt.json").read_text(encoding="utf-8"))
+        assert receipt == {"signedHash": hashlib.sha256(body).hexdigest()}
 
     # L1-already-populated restore skips every entry already on disk (0 object GETs).
     r2_server.requests.clear()
@@ -93,7 +89,24 @@ def test_windows_save_delta_and_restore_roundtrip(r2_server, tmp_path):
     assert object_gets == []
 
 
-def test_macos_save_restore_and_ignores_incomplete_windows_entries(r2_server, tmp_path):
+def test_interrupted_windows_save_never_pairs_a_receipt_with_other_bytes(r2_server, tmp_path):
+    creds, base, bucket = r2.credentials()
+    policy, key = _sha("win-policy-1"), _sha("exe-1")
+    # A save stopped after the binary; the next build signed the same input again,
+    # and the new timestamp made new bytes.
+    r2_server.store[f"ci-cache/signatures/v1/win32-x64/{policy}/{key}/signed.exe"] = (b"MZ-signed-run-1", '"run-1"')
+    src = tmp_path / "src"
+    _seed_win_entry(src, policy, key, b"MZ-signed-run-2")
+    signature_cache.save_cache("win32-x64", src, creds=creds, base=base, bucket=bucket)
+
+    dst = tmp_path / "dst"
+    signature_cache.restore_cache("win32-x64", dst, creds=creds, base=base, bucket=bucket)
+    entry = dst / policy / key
+    receipt = json.loads((entry / "receipt.json").read_text(encoding="utf-8"))
+    assert receipt["signedHash"] == hashlib.sha256((entry / "signed.exe").read_bytes()).hexdigest()
+
+
+def test_macos_save_restore_and_ignores_objects_that_are_not_entry_binaries(r2_server, tmp_path):
     creds, base, bucket = r2.credentials()
     src = tmp_path / "mac-src"
     policy = _sha("mac-policy-1")
@@ -104,9 +117,10 @@ def test_macos_save_restore_and_ignores_incomplete_windows_entries(r2_server, tm
     assert saved.transferred == 1
     assert f"ci-cache/signatures/v1/darwin-arm64/{policy}/{k1}/signed" in r2_server.store
 
-    # Seed an incomplete Windows entry (missing receipt.json): restore must skip it.
+    # A receipt with no binary, or a binary under a non-hex key, is not an entry.
     bad_key = _sha("win-incomplete")
-    r2_server.store[f"ci-cache/signatures/v1/win32-x64/{policy}/{bad_key}/signed.exe"] = (b"MZ", '"etag"')
+    r2_server.store[f"ci-cache/signatures/v1/win32-x64/{policy}/{bad_key}/receipt.json"] = (b"{}", '"etag"')
+    r2_server.store[f"ci-cache/signatures/v1/win32-x64/{policy}/not-hex/signed.exe"] = (b"MZ", '"etag"')
     win_dst = tmp_path / "win-dst"
     win_res = signature_cache.restore_cache("win32-x64", win_dst, creds=creds, base=base, bucket=bucket)
     assert win_res.remote_entries == 0

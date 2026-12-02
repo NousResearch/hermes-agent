@@ -124,10 +124,18 @@ def _zip_pad_extra(length: int) -> bytes:
     return struct.pack("<HH", _ZIP_PAD_TAG, length - 4) + (b"\x00" * (length - 4))
 
 
+def _uses_zip64(file_size: int) -> bool:
+    """zipfile's own rule (``_open_to_write``): a member within 5% of ZIP64_LIMIT gets a ZIP64 record too."""
+    return file_size * 1.05 > zipfile.ZIP64_LIMIT
+
+
+def _zip64_extra_len(file_size: int) -> int:
+    return 20 if _uses_zip64(file_size) else 0
+
+
 def _zip_entry_span(rel: str, file_size: int) -> int:
     """Exact Local File Header + stored payload byte span (excluding user extra) written by zipfile."""
-    zip64_extra = 20 if file_size > zipfile.ZIP64_LIMIT else 0
-    return 30 + len(rel.encode("utf-8")) + zip64_extra + file_size
+    return 30 + len(rel.encode("utf-8")) + _zip64_extra_len(file_size) + file_size
 
 
 def _group_uv_cache_sections(entries: list[tuple[str, Path]]) -> list[list[tuple[str, Path]]]:
@@ -160,7 +168,7 @@ def _section_tail_pad(
     if index == last_index:
         projected = zf.fp.tell() + _zip_entry_span(rel, file_size)
         rem = (_MSIX_BLOCK_BYTES - (projected % _MSIX_BLOCK_BYTES)) % _MSIX_BLOCK_BYTES
-        max_pad = 65_535 - (20 if file_size > zipfile.ZIP64_LIMIT else 0)
+        max_pad = 65_535 - _zip64_extra_len(file_size)
         if 4 <= rem <= max_pad:
             return _zip_pad_extra(rem)
     return b""
@@ -217,7 +225,7 @@ def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
                         info.file_size = os.fstat(src.fileno()).st_size
                         if align_after:
                             info.extra = _section_tail_pad(zf, section, entry_idx, rel, info.file_size)
-                        with zf.open(info, "w") as dst:
+                        with zf.open(info, "w", force_zip64=_uses_zip64(info.file_size)) as dst:
                             shutil.copyfileobj(src, dst, length=1024 * 1024)
                     # Clear LFH-only alignment padding before Central Directory emission.
                     info.extra = b""

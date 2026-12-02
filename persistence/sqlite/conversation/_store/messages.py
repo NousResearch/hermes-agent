@@ -1081,6 +1081,8 @@ def _display_identity(key: tuple[Any, ...]) -> bytes:
     return hashlib.sha256(repr(key).encode("utf-8", "surrogatepass")).digest()
 
 
+# The frame's ASCII lead: a JSON-encoded parts list stores the frame's em dash as ``\u2014``.
+_REPLAY_FRAME_GATE = _INFLIGHT_TASK_REPLAY_HEADER.split(" \u2014", 1)[0]
 _REPLAY_FRAME_SCAN = len(_INFLIGHT_TASK_REPLAY_HEADER) + 200  # leading whitespace / a JSON list's first part
 
 
@@ -1096,7 +1098,7 @@ def _restated_uids(row) -> tuple[str, ...]:
     # Cheap gate first (every row passes here): a user row whose stored text (or a JSON list's first part)
     # opens with the frame, or that carries the flag.
     if row["role"] != "user" or not (
-            (isinstance(raw, str) and _INFLIGHT_TASK_REPLAY_HEADER in raw[:_REPLAY_FRAME_SCAN])
+            (isinstance(raw, str) and _REPLAY_FRAME_GATE in raw[:_REPLAY_FRAME_SCAN])
             or (metadata and INFLIGHT_TASK_RESTATEMENT in metadata)):
         return ()
     restated = restates_inflight_request(

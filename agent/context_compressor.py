@@ -1298,6 +1298,16 @@ def _restated_request_text(content: Any) -> str:
     return text
 
 
+def _request_text_as_typed(content: Any) -> str:
+    """The request a user turn carries, byte for byte: what follows the last in-flight replay frame and the
+    newline that ends it. A re-statement repeats it verbatim, so the one transcript row showing it (#131104)
+    keeps the user's indentation and trailing text."""
+    text = _content_text_for_contains(content)
+    if _INFLIGHT_TASK_REPLAY_HEADER in text:
+        text = text.rsplit(_INFLIGHT_TASK_REPLAY_HEADER, 1)[1].removeprefix("\n")
+    return text
+
+
 def _authored_request_text(content: Any) -> str:
     """Text the user wrote in a turn, without the gateway's reply-to pointer.
 
@@ -4349,9 +4359,9 @@ Write only the summary body. Do not include any preamble or prefix."""
             return compressed
 
         # Keep any reply pointer: the restated task still needs its disambiguation.
-        task_text = _restated_request_text(inflight.get("content"))
-        if not task_text:
+        if not _restated_request_text(inflight.get("content")):
             return compressed
+        task_text = _request_text_as_typed(inflight.get("content"))
 
         if not self.quiet_mode:
             logger.info(

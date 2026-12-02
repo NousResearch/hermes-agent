@@ -772,6 +772,10 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
             projected["display_kind"] = "hidden"
             projected_messages.append(projected)
             continue
+        # A compaction re-statement shows the request as typed, never its model-only frame; the steer and
+        # withheld-prompt overrides below still win.
+        if not is_compaction_summary_message(message) and restates_inflight_request(message):
+            message = {**message, "display_content": project_compaction_message_for_display(message)["content"]}
         # Mid-turn steer: the user's own words, not the model-facing marker (same as session.resume).
         if message.get("role") == "user" and message.get("display_kind") == STEER_DISPLAY_KIND and (
                 steer_text := _extract_steer_text_from_message(message)):
@@ -780,8 +784,6 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
         if message.get("role") == "user" and (typed := withheld_prompt_text(message)) is not None:
             message = {**message, "display_content": typed}
         if not is_compaction_summary_message(message):
-            if restates_inflight_request(message):  # the request as typed, never the compaction frame
-                message = {**message, "display_content": project_compaction_message_for_display(message)["content"]}
             projected_messages.append(message)
             continue
         display_view = project_compaction_message_for_display(message)

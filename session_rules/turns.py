@@ -901,15 +901,13 @@ def _opens_with_replay_frame(content: Any) -> bool:
 def restates_inflight_request(message: Any) -> bool:
     """Whether a transcript shows *message* as the compressor's re-statement of an unfinished request.
 
-    Display-side only: a user row that is the re-statement, or a carrier whose shown part (its live tail;
-    a merged-into-tail carrier shows its prior reply instead) is. Rows written before the
+    Display-side only: a user row that is the re-statement, or a carrier whose shown part is (its live tail,
+    or the prior content of a carrier merged into an earlier re-statement row). Rows written before the
     INFLIGHT_TASK_RESTATEMENT flag existed carry just the frame, so a user row opening with it counts too:
     hiding a pasted frame from a transcript costs nothing."""
     if not isinstance(message, dict):
         return False
     if _is_context_summary_message(message):
-        if not carrier_restates_inflight_request(message):
-            return False
         shown = _strip_context_summary_handoff_message(message)
         return shown is not None and _opens_with_replay_frame(shown.get("content"))
     metadata = message.get("display_metadata")
@@ -922,7 +920,9 @@ def _without_replay_frame(content: Any) -> Any:
     """*content* with a leading in-flight replay frame removed (first non-blank text part for a list)."""
     if isinstance(content, str):
         text = content.lstrip()
-        return text.removeprefix(_INFLIGHT_TASK_REPLAY_HEADER).lstrip() if text.startswith(_INFLIGHT_TASK_REPLAY_HEADER) else content
+        # The frame and the one newline ending it: the request after it is verbatim, indentation included.
+        return text.removeprefix(_INFLIGHT_TASK_REPLAY_HEADER).removeprefix("\n") if text.startswith(
+            _INFLIGHT_TASK_REPLAY_HEADER) else content
     if not isinstance(content, list):
         return content
     for index, part in enumerate(content):
@@ -931,8 +931,8 @@ def _without_replay_frame(content: Any) -> Any:
             continue
         if not text.lstrip().startswith(_INFLIGHT_TASK_REPLAY_HEADER):
             return content
-        rest = text.lstrip().removeprefix(_INFLIGHT_TASK_REPLAY_HEADER).lstrip()
-        return [*content[:index], *([_with_part_text(part, rest)] if rest else []), *content[index + 1:]]
+        rest = text.lstrip().removeprefix(_INFLIGHT_TASK_REPLAY_HEADER).removeprefix("\n")
+        return [*content[:index], *([_with_part_text(part, rest)] if rest.strip() else []), *content[index + 1:]]
     return content
 
 

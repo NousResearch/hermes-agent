@@ -1,6 +1,6 @@
 name: recallic
 repo: https://github.com/Recallic/Recallic
-sha: ed860d4bb450062ec639fe176275e5ab5f11c692
+sha: 3759f0d4cf70321a6d5028ae18d2cfb0bf8c47e6
 subdir: integrations/hermes
 version: "0.1.0"
 description: Recallic memory provider — self-hosted long-term memory that stores and recalls with local models

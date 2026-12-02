@@ -196,11 +196,11 @@ def snapshot_native(runner, event):
 def _prefetched_authorization_scopes(runner, source, provenance):
     """Prepare, off the loop, the homes native validation authorizes under (the transport profile's
     allowlist and the connector's ``transport_home``); the checks themselves bind them on the loop."""
-    from gateway.run import _prefetched_profile_scopes
+    from gateway.profile_scope_prefetch import prefetched_profile_scopes
     homes = [runner._authorization_home_for_source(source)]
     if isinstance(provenance, dict):
         homes.append(provenance.get('transport_home'))
-    return _prefetched_profile_scopes(homes)
+    return prefetched_profile_scopes(homes)
 
 
 async def prepare_native(runner, event):

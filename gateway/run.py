@@ -1663,17 +1663,8 @@ def _profile_runtime_scope(
     """Scope config/skills/memory AND credentials to a profile for one turn (multiplexed path only).
     ``set_hermes_home_override`` is a contextvar (reaches the agent worker via ``copy_context()``);
     ``set_secret_scope`` makes the profile ``.env`` the credential source without mutating
-    ``os.environ``, so subprocesses never inherit cross-profile secrets. On the event loop, a piece
-    the caller did not prepare comes from what the enclosing async body prepared off the loop for
-    this home (``agent.prepared_scopes``), so the loop reads neither file (#153063)."""
+    ``os.environ``, so subprocesses never inherit cross-profile secrets."""
     from agent.runtime_scope import bind_state, scope_for_profile
-    from agent.prepared_scopes import prepared_for
-
-    if prepared_secret_scope is None or prepared_terminal_scope is None:
-        prepared = prepared_for(profile_home)
-        if prepared is not None:
-            prepared_secret_scope = prepared[0] if prepared_secret_scope is None else prepared_secret_scope
-            prepared_terminal_scope = prepared[1] if prepared_terminal_scope is None else prepared_terminal_scope
 
     # One bind: the runtime scope first, then home override, secrets (hydrated under that home
     # unless the caller prepared them off-loop) and the profile's COMPLETE terminal policy, never
@@ -1686,56 +1677,10 @@ def _profile_runtime_scope(
         tokens.reset()
 
 
-async def _prepare_profile_scope(profile_home: Path) -> tuple:
-    """``(secrets, terminal policy, .env generation)`` for *profile_home*, read in a worker thread
-    (#144883) unless the enclosing body already prepared it."""
-    from agent.prepared_scopes import prepared_for
-    from agent.secret_scope import env_file_generation
-    from gateway.run_profile_scope import prepare_profile_runtime_scope
-    generation = env_file_generation()
-    prepared = prepared_for(profile_home)
-    if prepared is None:
-        prepared = await asyncio.to_thread(
-            prepare_profile_runtime_scope, Path(profile_home), _load_profile_secret_scope, _profile_runtime_scope)
-    return (*prepared, generation)
-
-
 @_asynccontextmanager
 async def _async_profile_runtime_scope(profile_home: Path):
-    from agent.prepared_scopes import remember_prepared
-    secrets, terminal, generation = await _prepare_profile_scope(profile_home)
-    with _profile_runtime_scope(Path(profile_home), secrets, prepared_terminal_scope=terminal), \
-            remember_prepared(profile_home, (secrets, terminal), generation):
-        yield
-
-
-@_asynccontextmanager
-async def _prefetched_profile_scopes(profile_homes, *, launch: bool = False):
-    """Bind nothing, but prepare each home in *profile_homes* (``None`` entries skipped), and with
-    *launch* the launch profile's own scope once multiplexing, off the loop, so a synchronous
-    ``_profile_runtime_scope`` / launch-scope bind entered on the loop inside the body reads no file.
-    A scope whose preparation raises is left unprepared: the body's own bind then reads it and
-    raises at the site that handles that error today."""
-    from contextlib import ExitStack
-    from agent.prepared_scopes import remember_prepared
-    from tui_gateway.launch_profile_policy import prepare_launch_profile_scope
-    with ExitStack() as stack:
-        for home in dict.fromkeys(h for h in profile_homes if h is not None):
-            try:
-                secrets, terminal, generation = await _prepare_profile_scope(Path(home))
-            except Exception:  # health: allow BLE001 -- the body's own bind meets the error where it is handled
-                logger.debug("Off-loop scope preparation for %s failed; the body binds it inline", home, exc_info=True)
-                continue
-            stack.enter_context(remember_prepared(home, (secrets, terminal), generation))
-        if launch:
-            try:
-                prepared_launch = await prepare_launch_profile_scope()
-            except Exception:  # health: allow BLE001 -- as above, for the launch scope
-                logger.debug("Off-loop launch scope preparation failed; the body binds it inline", exc_info=True)
-                prepared_launch = None
-            if prepared_launch is not None:
-                home, prepared, generation = prepared_launch
-                stack.enter_context(remember_prepared(home, prepared, generation, "launch"))
+    from gateway.profile_scope_prefetch import prepared_profile_runtime_scope  # file reads off the loop (#144883)
+    async with prepared_profile_runtime_scope(profile_home):
         yield
 
 

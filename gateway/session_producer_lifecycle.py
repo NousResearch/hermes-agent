@@ -82,7 +82,8 @@ async def _open(authority, row, event):
     turns = _turns(authority)
     if row['admission_id'] not in turns:
         return None
-    from gateway.platforms.base import BasePlatformAdapter, prefetched_delivery_scopes
+    from gateway.platforms.base import BasePlatformAdapter
+    from gateway.profile_scope_prefetch import prefetched_delivery_scopes
     from gateway.run_turn_followup_ack import _followup_processing_hooks_apply
     adapter = authority.runner._adapter_for_source(event.source)
     typing = adapter is not None and type(adapter).send_typing is not BasePlatformAdapter.send_typing

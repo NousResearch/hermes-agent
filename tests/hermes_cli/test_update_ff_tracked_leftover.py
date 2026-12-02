@@ -30,7 +30,7 @@ def _checkout(tmp_path, old_bytes: bytes, new_bytes: bytes):
     repo = tmp_path / "repo"
     (repo / "plugin-catalog").mkdir(parents=True)
     _git(tmp_path, "init", "-q", "-b", "main", str(repo))
-    (repo / ".gitattributes").write_text("* text=auto\n*.yaml text eol=lf\n")
+    (repo / ".gitattributes").write_text("* text=auto\n*.yaml text eol=lf\n", encoding="utf-8")
     tracked = repo / _TRACKED
     shas = []
     for content in (old_bytes, new_bytes):
@@ -63,14 +63,14 @@ def test_a_file_git_cannot_make_clean_no_longer_stops_the_fast_forward(tmp_path,
 def test_a_write_after_the_park_stash_is_never_reset(tmp_path, monkeypatch):
     """A stash holding the same filename must not license resetting bytes written after it."""
     repo, old, new = _checkout(tmp_path, b"upstream-old\n", b"upstream-new\n")
-    (repo / _TRACKED).write_text("before-stash\n")
+    (repo / _TRACKED).write_bytes(b"before-stash\n")
     monkeypatch.setattr(cli_main, "PROJECT_ROOT", repo)
     real = update_cmd_git._git_run
 
     def redirty_after_push(git_cmd, args, cwd=None, **kwargs):
         result = real(git_cmd, args, cwd=cwd, **kwargs)
         if list(args)[:2] == ["stash", "push"] and result.returncode == 0 and cwd is not None:
-            (Path(cwd) / _TRACKED).write_text("after-stash\n")
+            (Path(cwd) / _TRACKED).write_bytes(b"after-stash\n")
         return result
 
     monkeypatch.setattr(update_cmd_git, "_git_run", redirty_after_push)
@@ -79,7 +79,7 @@ def test_a_write_after_the_park_stash_is_never_reset(tmp_path, monkeypatch):
         update_cmd._move_checkout_to(["git"], "main", "origin/main", new, old)
 
     assert _git(repo, "rev-parse", "HEAD").strip() == old
-    assert (repo / _TRACKED).read_text() == "after-stash\n"
+    assert (repo / _TRACKED).read_bytes() == b"after-stash\n"
     stash_patch = _git(repo, "stash", "show", "-p")
     assert "before-stash" in stash_patch
     assert "after-stash" not in stash_patch

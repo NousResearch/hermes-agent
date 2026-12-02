@@ -204,6 +204,22 @@ def test_unadmitted_input_a_live_api_worker_or_a_lifted_pin_keeps_the_gateway():
     assert dge.restart_blocker(runner(workers=1)) == "agent work in flight"
     assert dge.restart_blocker(runner(batches={"chat": batch})) == "message waiting for a turn"
 
+    # An adapter's own buffer (a Telegram album waiting for its delayed flush) holds it too.
+    from plugins.platforms.telegram.telegram_held_inbound import TelegramHeldInboundMixin
+
+    class AlbumAdapter(TelegramHeldInboundMixin):
+        _media_group_tasks = _pending_photo_batches = _pending_photo_batch_tasks = {}
+        _held_inbound_events: list = []
+
+        def __init__(self):
+            self._media_group_events = {"album-1": batch}
+
+    album = runner()
+    album.adapters["telegram"] = AlbumAdapter()
+    assert dge.restart_blocker(album) == "message waiting for a turn"
+    album.adapters["telegram"]._media_group_events.clear()
+    assert dge.any_buffered_input(album) is False
+
     stops = []
 
     class Runner:

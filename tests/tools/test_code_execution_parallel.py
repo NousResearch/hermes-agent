@@ -29,7 +29,7 @@ def test_parallel_batch_runs_reads_concurrently_and_keeps_barriers_ordered():
         return json.dumps({"tool": name, "tag": args.get("tag") or args.get("command")})
 
     counter, log, stop = [0], [], threading.Event()
-    server_conn, client = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    server_conn, client = socket.socketpair()
     server_sock = MagicMock(spec=socket.socket)
     server_sock.accept.return_value = (server_conn, ("peer", 0))
 
@@ -90,3 +90,25 @@ def test_cell_authority_serves_concurrent_dispatches():
             t.join(timeout=15)
 
     assert errors == [] and len(results) == 2
+
+
+def test_parallel_batch_starts_nothing_after_the_cell_ends():
+    """A write queued behind a slow read must not start once the cell timed out."""
+    from tools.code_execution_rpc import _handle_rpc_batch
+
+    stop, dispatched = threading.Event(), []
+
+    def dispatch(name, args):
+        dispatched.append(name)
+        stop.set()  # the cell's timeout fires while this read is still running
+        return json.dumps({"ok": name})
+
+    out = json.loads(_handle_rpc_batch(
+        [{"tool": "web_search", "args": {"query": "slow"}},
+         {"tool": "write_file", "args": {"path": "x.txt", "content": "late"}}],
+        allowed_tools=frozenset({"web_search", "write_file"}), tool_call_counter=[0],
+        max_tool_calls=10, dispatch=dispatch, tool_call_log=[], call_start=0.0,
+        where="sandbox", stop_event=stop))
+
+    assert dispatched == ["web_search"]
+    assert "cell ended" in json.loads(out[1])["error"]

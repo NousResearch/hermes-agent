@@ -15,11 +15,10 @@ import shlex
 import socket
 import threading
 import time
-from types import SimpleNamespace
 
 from agent.daemon_pool import DaemonThreadPoolExecutor
 from agent.thread_scoped_output import thread_scoped_silence
-from agent.tool_dispatch_helpers import _batch_admission
+from agent.tool_dispatch_helpers import _admission_for
 from agent.tool_executor import _MAX_TOOL_WORKERS
 from tools.context import propagate_context_to_thread
 from tools.registry import tool_error
@@ -121,7 +120,7 @@ def _rpc_token_ok(request: dict, rpc_token: str) -> bool:
 
 def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_counter: list,
                         max_tool_calls: int, dispatch, tool_call_log: list, call_start: float,
-                        where: str) -> str:
+                        where: str, stop_event: threading.Event | None = None) -> str:
     """Enforce allow-list + budget, then dispatch one authenticated request. Only a dispatched
     call consumes budget and is logged; refusals are free."""
     tool_name = request.get("tool", "")
@@ -130,7 +129,7 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
         return _handle_rpc_batch(tool_args.get("calls"), allowed_tools=allowed_tools,
                                  tool_call_counter=tool_call_counter, max_tool_calls=max_tool_calls,
                                  dispatch=dispatch, tool_call_log=tool_call_log,
-                                 call_start=call_start, where=where)
+                                 call_start=call_start, where=where, stop_event=stop_event)
     if tool_name not in allowed_tools:
         return tool_error(f"Tool '{tool_name}' is not available in execute_code. "
                           f"Available: {', '.join(sorted(allowed_tools))}")
@@ -163,14 +162,16 @@ PARALLEL_RPC = "_parallel"
 
 def _handle_rpc_batch(calls, *, allowed_tools: frozenset, tool_call_counter: list,
                       max_tool_calls: int, dispatch, tool_call_log: list, call_start: float,
-                      where: str) -> str:
+                      where: str, stop_event: threading.Event | None = None) -> str:
     """Run a ``parallel()`` batch; returns a JSON list of per-call results in call order.
 
     Consecutive read-only calls (the agent loop's own parallel-safe readers, admitted by
     ``_batch_admission``) run concurrently; every other call is a barrier that runs alone,
     in order, so writes and terminal commands keep sequential semantics. Each call goes
     through ``_handle_rpc_request`` (allow-list, budget, silence, log), and a concurrent run
-    dispatches only as many calls as the budget has room for. Inspired by Perplexity Agent
+    dispatches only as many calls as the budget has room for. Once the cell has ended
+    (``stop_event`` set: timeout, interrupt), queued calls are refused instead of started, so
+    a write behind a slow read never lands after the caller reported the cell over. Inspired by Perplexity Agent
     API Code Mode, where one program fans tool calls out with ``Promise.all``."""
     if not isinstance(calls, list) or not calls:
         return tool_error("parallel() takes a non-empty list of (tool_name, args) pairs.")
@@ -180,6 +181,10 @@ def _handle_rpc_batch(calls, *, allowed_tools: frozenset, tool_call_counter: lis
     run: list = []
 
     def one(i: int, counter: list) -> str:
+        if calls[i]["tool"] == PARALLEL_RPC:
+            return tool_error("parallel() calls cannot be nested.")
+        if stop_event is not None and stop_event.is_set():
+            return tool_error("execute_code cell ended before this parallel() call started.")
         return _handle_rpc_request(calls[i], allowed_tools=allowed_tools, tool_call_counter=counter,
                                    max_tool_calls=max_tool_calls, dispatch=dispatch,
                                    tool_call_log=tool_call_log, call_start=call_start, where=where)
@@ -200,10 +205,7 @@ def _handle_rpc_batch(calls, *, allowed_tools: frozenset, tool_call_counter: lis
         run.clear()
 
     for i, call in enumerate(calls):
-        admission = None
-        if call["tool"] in allowed_tools:
-            admission = _batch_admission(SimpleNamespace(function=SimpleNamespace(
-                name=call["tool"], arguments=json.dumps(call["args"], default=str))), None)
+        admission = _admission_for(call["tool"], call["args"], None) if call["tool"] in allowed_tools else None
         if admission is not None and not admission[2]:
             run.append(i)
             continue
@@ -277,7 +279,7 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
                     resp = _handle_rpc_request(
                         request, allowed_tools=allowed_tools, tool_call_counter=tool_call_counter,
                         max_tool_calls=max_tool_calls, dispatch=dispatch, tool_call_log=tool_call_log,
-                        call_start=call_start, where="sandbox",
+                        call_start=call_start, where="sandbox", stop_event=stop_event,
                     ) if _rpc_token_ok(request, rpc_token) else tool_error("Unauthorized RPC request")
                 conn.sendall((resp + "\n").encode())
     except TimeoutError:
@@ -341,7 +343,7 @@ def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_ca
                 tool_result = _handle_rpc_request(
                     request, allowed_tools=allowed_tools, tool_call_counter=tool_call_counter,
                     max_tool_calls=max_tool_calls, dispatch=dispatch, tool_call_log=tool_call_log,
-                    call_start=call_start, where="remote sandbox",
+                    call_start=call_start, where="remote sandbox", stop_event=stop_event,
                 )
                 # Atomic (tmp + rename) and owner-only; results carry tool output
                 # on a shared-host backend.

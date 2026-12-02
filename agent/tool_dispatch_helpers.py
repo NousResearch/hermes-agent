@@ -200,7 +200,11 @@ def _batch_admission(tool_call, execution_cwd: Optional[Path]) -> tuple[str, lis
     if not isinstance(function_args, dict):
         logging.debug("Non-dict args for %s (%s) — treating as sequential barrier", tool_name, type(function_args).__name__)
         return None
+    return _admission_for(tool_name, function_args, execution_cwd)
 
+
+def _admission_for(tool_name: str, function_args: dict, execution_cwd: Optional[Path]) -> tuple[str, list[Path], bool] | None:
+    """``_batch_admission`` on already-decoded arguments (also execute_code's ``parallel()``)."""
     name, args = _peel_bridge_call(tool_name, function_args)
     if name in _NEVER_PARALLEL_TOOLS or _requires_extended_tool_deadline(name):
         return None

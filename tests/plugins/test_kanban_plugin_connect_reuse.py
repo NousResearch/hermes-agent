@@ -9,7 +9,10 @@ about 1.75 s per request, paid by every board load and status-bar poll.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import os
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -56,6 +59,28 @@ def test_reads_do_not_rerun_the_integrity_probe(client, monkeypatch):
     for path in ("/board", "/board", "/stats", "/stats"):
         assert client.get(f"/api/plugins/kanban{path}").status_code == 200
     assert probes == []
+
+
+def test_restoring_an_older_db_at_the_same_path_is_migrated(client, tmp_path):
+    # A backup restore swaps in a populated board from before task_runs existed. The
+    # warmed path cache must not vouch for the new file: it gets the migration pass.
+    assert client.post("/api/plugins/kanban/tasks", json={"title": "kept"}).status_code == 200
+    assert client.get("/api/plugins/kanban/board").status_code == 200
+    db = Path(kb.kanban_db_path())
+    snapshot = tmp_path / "older.db"
+    with contextlib.closing(sqlite3.connect(db)) as live:
+        live.execute(f"VACUUM INTO '{snapshot}'")
+    with contextlib.closing(sqlite3.connect(snapshot)) as old:
+        old.execute("DROP TABLE task_runs")
+        old.commit()
+    for suffix in ("-wal", "-shm"):
+        Path(str(db) + suffix).unlink(missing_ok=True)
+    os.replace(snapshot, db)
+
+    r = client.get("/api/plugins/kanban/board")
+    assert r.status_code == 200, r.text
+    titles = [t["title"] for c in r.json()["columns"] for t in c["tasks"]]
+    assert titles == ["kept"]
 
 
 def test_fresh_board_still_self_heals_on_first_request(client, tmp_path):

@@ -417,6 +417,18 @@ _SUMMARY_END_MARKER = "--- END OF CONTEXT SUMMARY — respond to the message bel
 _MERGED_PRIOR_CONTEXT_HEADER = "[PRIOR CONTEXT — for reference only; not a new message]"
 _MERGED_SUMMARY_DELIMITER = "[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]"
 
+# Prefixes the copy of a still-running request that compaction re-states after the handoff boundary
+# (#100818): SUMMARY_PREFIX tells the model to do nothing when no user message follows the summary.
+# The copy is its own user row (flagged INFLIGHT_TASK_RESTATEMENT in display_metadata, so a human
+# pasting the text is never mistaken for it) or sits right after a carrier's LAST end marker, where
+# only the compressor writes. The frame is for the model: transcripts show the request once, as typed.
+_INFLIGHT_TASK_REPLAY_HEADER = (
+    "[STILL IN PROGRESS — this is the active request, restated after the "
+    "compaction boundary because it was not finished yet. Continue it; do not "
+    "start over.]"
+)
+INFLIGHT_TASK_RESTATEMENT = "compaction_inflight_task_restatement"
+
 # Bracketed head every shipped handoff prefix opens with. When the model re-emits the
 # handoff as an assistant reply it keeps this marker but paraphrases the boilerplate
 # after it (#132934), defeating the byte-exact match; the classifier falls back to a
@@ -869,6 +881,71 @@ _COMPACTION_INTERNAL_FIELDS = (
 )
 
 
+def carrier_restates_inflight_request(message: Any) -> bool:
+    """A compaction carrier whose text after its LAST end marker is a framed in-flight request.
+
+    The last marker is the real handoff boundary: a merged-into-tail carrier can embed an older carrier
+    (marker + replay) in its prior context; a request quoted inside the summary does not count."""
+    if not _is_context_summary_message(message):
+        return False
+    _, boundary, remainder = _content_text_for_contains(message.get("content")).rpartition(_SUMMARY_END_MARKER)
+    rest = remainder.lstrip()
+    return bool(boundary and rest.startswith(_INFLIGHT_TASK_REPLAY_HEADER)
+                and rest.removeprefix(_INFLIGHT_TASK_REPLAY_HEADER).strip())
+
+
+def _opens_with_replay_frame(content: Any) -> bool:
+    return _content_text_for_contains(content).lstrip().startswith(_INFLIGHT_TASK_REPLAY_HEADER)
+
+
+def restates_inflight_request(message: Any) -> bool:
+    """Whether a transcript shows *message* as the compressor's re-statement of an unfinished request.
+
+    Display-side only: a user row that is the re-statement, or a carrier whose shown part is (its live tail,
+    or the prior content of a carrier merged into an earlier re-statement row). Rows written before the
+    INFLIGHT_TASK_RESTATEMENT flag existed carry just the frame, so a user row opening with it counts too:
+    hiding a pasted frame from a transcript costs nothing."""
+    if not isinstance(message, dict):
+        return False
+    if _is_context_summary_message(message):
+        shown = _strip_context_summary_handoff_message(message)
+        return shown is not None and _opens_with_replay_frame(shown.get("content"))
+    metadata = message.get("display_metadata")
+    return message.get("role") == "user" and (
+        (isinstance(metadata, Mapping) and metadata.get(INFLIGHT_TASK_RESTATEMENT) is True)
+        or _opens_with_replay_frame(message.get("content")))
+
+
+def _without_replay_frame(content: Any) -> Any:
+    """*content* with a leading in-flight replay frame removed (first non-blank text part for a list)."""
+    if isinstance(content, str):
+        text = content.lstrip()
+        # The frame and the one newline ending it: the request after it is verbatim, indentation included.
+        return text.removeprefix(_INFLIGHT_TASK_REPLAY_HEADER).removeprefix("\n") if text.startswith(
+            _INFLIGHT_TASK_REPLAY_HEADER) else content
+    if not isinstance(content, list):
+        return content
+    for index, part in enumerate(content):
+        text = _part_text(part)
+        if not isinstance(text, str) or not text.strip():
+            continue
+        if not text.lstrip().startswith(_INFLIGHT_TASK_REPLAY_HEADER):
+            return content
+        rest = text.lstrip().removeprefix(_INFLIGHT_TASK_REPLAY_HEADER).removeprefix("\n")
+        return [*content[:index], *([_with_part_text(part, rest)] if rest.strip() else []), *content[index + 1:]]
+    return content
+
+
+def shown_without_replay_frame(message: Any, shown: dict[str, Any]) -> dict[str, Any]:
+    """*shown* (a display projection of *message*) without the replay frame when *message* is a re-statement.
+
+    The re-statement is the same message as the request it repeats (its uid, or a carrier's absorbed uid),
+    so the display reads fold the two into one row; this is what that row shows."""
+    if restates_inflight_request(message):
+        shown["content"] = _without_replay_frame(shown.get("content"))
+    return shown
+
+
 def project_compaction_message_for_display(message: dict[str, Any]) -> Optional[dict[str, Any]]:
     """Return authentic transcript content, or ``None`` for a pure handoff.
 
@@ -880,13 +957,13 @@ def project_compaction_message_for_display(message: dict[str, Any]) -> Optional[
     if not isinstance(message, dict):
         return None
     if not is_compaction_summary_message(message):
-        return message.copy()
+        return shown_without_replay_frame(message, message.copy())
 
     projected = _strip_context_summary_handoff_message(message)
     if projected is None:
         return None
 
-    projected = projected.copy()
+    projected = shown_without_replay_frame(message, projected.copy())
     for key in _COMPACTION_INTERNAL_FIELDS:
         projected.pop(key, None)
     # A safety-refused ask embedded in a composite carrier keeps its ``content_refused`` tag through

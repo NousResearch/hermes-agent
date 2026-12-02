@@ -31,7 +31,7 @@ from typing import Any, Iterable, Optional
 
 from hermes_cli.kanban_workflow import DEFAULT_STATUSES as VALID_STATUSES
 from hermes_cli.kanban_db_project_link import project_from_source_task
-from toolsets import get_toolset_names
+from tools.toolsets import get_toolset_names
 from utils import unlink_files_older_than
 
 _log = logging.getLogger(__name__)

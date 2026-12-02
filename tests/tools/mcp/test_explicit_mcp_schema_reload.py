@@ -9,7 +9,7 @@ import pytest
 
 @pytest.mark.parametrize("surface", ["gateway", "tui", "cli"])
 def test_explicit_reload_updates_same_name_schema_and_retains_history(surface, monkeypatch):
-    import model_tools
+    from tools import schemas as tool_schemas
     from tools.mcp import client as mcp_tool
     from tools.mcp import discovery as mcp_tool_discovery, lifecycle as mcp_tool_lifecycle
 
@@ -28,7 +28,7 @@ def test_explicit_reload_updates_same_name_schema_and_retains_history(surface, m
     agent = SimpleNamespace(tools=[old], valid_tool_names={name}, enabled_toolsets=None,
         disabled_toolsets=None, quiet_mode=True, session_id="retained-session", _session_db=db,
         persistence=persistence)
-    monkeypatch.setattr(model_tools, "get_tool_definitions", lambda **kw: [deepcopy(new)])
+    monkeypatch.setattr(tool_schemas, "get_tool_definitions", lambda **kw: [deepcopy(new)])
     monkeypatch.setattr(mcp_tool_lifecycle, "shutdown_mcp_servers", lambda **kw: None)
     monkeypatch.setattr(mcp_tool_discovery, "discover_mcp_tools", lambda: [name])
     monkeypatch.setattr(mcp_tool, "_servers", {})

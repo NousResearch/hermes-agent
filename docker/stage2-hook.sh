@@ -651,8 +651,12 @@ fi
 # instead of a rebuilt copy on the volume. On failure (e.g. offline) or when the
 # volume has no room for the rebuild, PM falls back to the image's own
 # environment and keeps the extras recorded for the next boot or install. Then collect the
-# generations nothing selects any more: no service holds a lease yet, and
-# collect_generations keeps anything younger than a day.
+# generations nothing selects any more. Without the usual one-day grace (min_age_seconds=0): that
+# grace covers processes a running install may have started from an old generation without a
+# lease (an agent's background `python` resolved off a generation's bin/ on PATH), and a fresh
+# container has none; every service starts after this, and a lease still held (a `docker exec`
+# racing boot) keeps its generation as always. A volume that a day of rebuilds filled is reclaimed
+# by the next restart instead of a day later.
 s6-setuidgid hermes "$INSTALL_DIR/.venv/bin/python" -c '
 from pathlib import Path
 from hermes_cli.runtime_state import collect_generations
@@ -661,7 +665,7 @@ from pm.recovery import refresh_dependencies
 from pm.runtime import collect_runtime_generations
 root = Path("'"$INSTALL_DIR"'")
 print("[stage2] dependency environment:", refresh_dependencies(root))
-removed = collect_generations(root) + collect_runtime_generations(install_state_dir(root) / "pm-runtime")
+removed = collect_generations(root, min_age_seconds=0) + collect_runtime_generations(install_state_dir(root) / "pm-runtime")
 print("[stage2] collected", len(removed), "unused dependency generations")
 ' || echo "[stage2] Warning: dependency refresh failed; continuing"
 

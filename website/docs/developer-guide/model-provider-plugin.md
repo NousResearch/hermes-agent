@@ -208,6 +208,18 @@ class AcmeProfile(ProviderProfile):
         """
         return None
 
+    def runtime_base_url(self, *, api_key, default, env_url):
+        """Return a credential-derived endpoint, or None to defer to the bundled
+        profile, then to env/default routing if the bundled profile also defers.
+
+        default is the registry endpoint; env_url is the base-URL override, or
+        an empty string. Credential-pool env
+        seeding and turn-boundary refresh use this hook for selected bundled
+        providers, not for every profile. Re-registering a bundled provider
+        without overriding the hook retains its bundled routing.
+        """
+        return None
+
     def create_client(self, **client_kwargs):
         """Supply your own client object instead of the shared openai.OpenAI.
         Default returns None (= use the standard client). Override when the
@@ -303,7 +315,7 @@ meaning says otherwise.
 | `normalize_model_id()` | Provider-native id for a model (aliases, catalog repair) | `None` (generic normalization) |
 | `ambient_credentials` | Credentials are ambient: never auto-detected; aux fallback skips unless configured | `False` |
 | `resolve_api_key_secret()` | Provider-owned `(runtime_api_key, source)` | `None` (env/pool ladder) |
-| `runtime_base_url()` | Base URL derived from the credential | `None` (env or default) |
+| `runtime_base_url()` | Base URL derived from the credential | `None` (bundled profile, then env or default) |
 | `prepare_pool_entry()` | Turns the selected pool row's secret into the runtime key | the secret as-is |
 | `seed_pool_credentials(suppressed_sources, explicitly_configured)` | Pool rows `{source, access_token, base_url, label}` the provider seeds itself, skipping sources in `suppressed_sources` (plain values, so it works under `plugins.isolation: host`); overriding it replaces generic env seeding (return `[]` for none) | not overridden = generic env seeding |
 | `remove_credential_source()` | `hermes auth remove`: `(sources_to_suppress, hints)` | `None` (generic removal) |
@@ -490,7 +502,8 @@ Look at these bundled plugins for idioms:
 |---|---|
 | `plugins/model-providers/openrouter/` | Aggregator with provider preferences, public model catalog |
 | `plugins/model-providers/google/` | `thinking_config` translation (native + OpenAI-compat nested forms) |
-| `plugins/model-providers/kimi-coding/` | `OMIT_TEMPERATURE`, `extra_body.thinking`, top-level `reasoning_effort` |
+| `plugins/model-providers/kimi-coding/` | `OMIT_TEMPERATURE`, `extra_body.thinking`, top-level `reasoning_effort`, key-prefix `runtime_base_url` |
+| `plugins/model-providers/zai/` | `runtime_base_url` can probe for a regional endpoint and cache successful results |
 | `plugins/model-providers/qwen-oauth/` | Message normalization, `cache_control` injection, VL high-res |
 | `plugins/model-providers/nous/` | Attribution tags, "omit reasoning when disabled" |
 | `plugins/model-providers/custom/` | Ollama `num_ctx` + `think: false` quirks |

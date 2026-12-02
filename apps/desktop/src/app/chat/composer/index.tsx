@@ -9,6 +9,7 @@ import { composerFloatingStrip, composerInputBacking, composerSurfaceRing } from
 import { useSetupChatView } from '@/components/onboarding/first-run/assembly'
 import { OnboardingSkip } from '@/components/onboarding/skip-setup'
 import { Slot as ContribSlot } from '@/contrib/react/slot'
+import { useReadAloudEnabled } from '@/hooks/use-read-aloud-enabled'
 import { useI18n } from '@/i18n'
 import { chatMessageText } from '@/lib/chat-messages'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
@@ -30,7 +31,6 @@ import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
 import { useForcedTextDirection } from '@/store/text-direction'
 import { $threadScrolledUpBySession } from '@/store/thread-scroll'
-import { $autoSpeakReplies } from '@/store/voice-prefs'
 import { useTheme } from '@/themes'
 
 import { AttachmentList } from './attachments'
@@ -206,7 +206,7 @@ export function ChatBar({
     Boolean(scrollSessionId && map[scrollSessionId])
   )
 
-  const autoSpeak = useStore($autoSpeakReplies)
+  const autoSpeak = useReadAloudEnabled(scope)
   const textDirection = useForcedTextDirection()
   // The turn is parked on the user (clarify / approval / sudo / secret). Esc must
   // not interrupt it — there's nothing actively running to stop, and stopping

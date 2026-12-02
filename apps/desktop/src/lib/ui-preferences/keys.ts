@@ -83,6 +83,8 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   'hermes.desktop.tours.v1',
   // Sound and media.
   'hermes.desktop.autoSpeakReplies',
+  // Per-agent read-aloud switches ({ owner: 'true' | 'false' }); the key above is their default.
+  'hermes.desktop.autoSpeakReplies.owners.v1',
   'hermes.desktop.completionSoundVariantId',
   'hermes.desktop.hapticsMuted',
   'hermes.desktop.videoPlaybackSpeed',

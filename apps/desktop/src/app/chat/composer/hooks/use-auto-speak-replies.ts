@@ -1,12 +1,11 @@
-import { useStore } from '@nanostores/react'
 import { useEffect, useRef } from 'react'
 
+import { useReadAloudEnabled } from '@/hooks/use-read-aloud-enabled'
 import { releaseUnplayedSpokenReply, spokenReplyOf, spokenSegmentKey } from '@/lib/spoken-reply'
 import { playSpeechText, stopVoicePlayback } from '@/lib/voice-playback'
 import { ownsAmbientCue } from '@/store/ambient'
 import { notifyError } from '@/store/notifications'
 import { $voicePlayback } from '@/store/voice-playback'
-import { $autoSpeakReplies } from '@/store/voice-prefs'
 
 import { useComposerScope } from '../scope'
 
@@ -103,10 +102,11 @@ export function useAutoSpeakReplies({
   pendingReply,
   sessionId
 }: UseAutoSpeakReplies) {
-  const enabled = useStore($autoSpeakReplies)
   // Wake on THIS composer's transcript: a tile subscribed to the primary's
   // would never fire on its own replies (and would fire on someone else's).
   const { $messages, connectionId, profile } = useComposerScope()
+  // And on THIS agent's switch: another agent beside it may be silent (or speaking).
+  const enabled = useReadAloudEnabled({ connectionId, profile })
   const latest = useRef({ connectionId, conversationActive, failureLabel, markSpoken, pendingReply, profile })
   latest.current = { connectionId, conversationActive, failureLabel, markSpoken, pendingReply, profile }
   useEffect(() => {

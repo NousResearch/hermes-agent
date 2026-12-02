@@ -10,6 +10,7 @@ import type * as Notifications from '@/store/notifications'
 import { notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { scanAndRecordRepos } from '@/store/projects'
+import { $readAloudOwners, READ_ALOUD_OWNERS_KEY, readAloudEnabledFor } from '@/store/read-aloud'
 import { $settingsRequestProfile } from '@/store/settings-scope'
 import { $shellChoice } from '@/store/shell-variant'
 import { $autoSpeakReplies, setAutoSpeakReplies } from '@/store/voice-prefs'
@@ -252,7 +253,10 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
     }
   })
 
-  it("Settings → Voice shows and drives Desktop read-aloud, apart from the profile's voice.auto_tts", async () => {
+  it("Settings → Voice drives the edited agent's Desktop read-aloud, apart from other agents and voice.auto_tts", async () => {
+    localStorage.removeItem(READ_ALOUD_OWNERS_KEY)
+    $readAloudOwners.set({})
+    // Machine default on: every agent without its own switch reads aloud.
     await setAutoSpeakReplies(true)
     getHermesConfigRecord.mockResolvedValue({ voice: { auto_tts: false } })
     getHermesConfigSchema.mockResolvedValue({ fields: { 'voice.auto_tts': { type: 'boolean' } } })
@@ -260,16 +264,19 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
     renderConfigSettings('voice')
 
     const desktop = await screen.findByRole('switch', { name: 'Read replies aloud in this app' })
-    // Desktop is reading aloud even though this profile's messaging setting is off: show that.
+    // This agent inherits the default even though its messaging setting is off: show that.
     expect(desktop.getAttribute('aria-checked')).toBe('true')
 
     desktop.click()
-    await vi.waitFor(() => expect($autoSpeakReplies.get()).toBe(false))
+    await vi.waitFor(() => expect(readAloudEnabledFor({ profile: 'default' })).toBe(false))
+    // Only the agent being edited goes quiet: the default other agents inherit is untouched.
+    expect($autoSpeakReplies.get()).toBe(true)
+    expect(readAloudEnabledFor({ profile: 'research' })).toBe(true)
 
     // The profile setting (possibly another profile's) never moves the Desktop switch.
     ;(await screen.findByRole('switch', { name: 'Read Responses Aloud' })).click()
     await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalled())
-    expect($autoSpeakReplies.get()).toBe(false)
+    expect(readAloudEnabledFor({ profile: 'default' })).toBe(false)
   })
 })
 

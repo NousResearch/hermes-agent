@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from utils import atomic_write_text
-from tools.threat_patterns import first_threat_message as _first_threat_message
+from approval.threat_patterns import first_threat_message as _first_threat_message
 
 logger = logging.getLogger("tools.memory_tool")
 
@@ -225,7 +225,10 @@ class MemoryStore:
         Threat hits are replaced by a ``[BLOCKED: …]`` placeholder in the SNAPSHOT only;
         live lists keep the raw text so the user can see and remove poisoned entries
         (dropping them silently would hide the attack)."""
-        from tools.threat_patterns import scan_for_threats
+        from approval.threat_patterns import scan_for_threats
+        from tools.context import host_feature_enabled
+        if not host_feature_enabled("builtin_memory"):
+            return  # hosted: this profile's MEMORY.md/USER.md are never the agent's
 
         def _sanitize(entry, filename):
             # Strict scope, same as writes; empty / already-blocked entries pass through.
@@ -358,6 +361,9 @@ class MemoryStore:
         convention) — e.g. the full text a replace overwrote (#117952). ANY dict the closure
         returns is passed through verbatim and nothing is persisted: error dicts, or the
         success payload of a read-only closure (``resolve_entry``, ``resolve_batch_entries``)."""
+        from tools.context import host_feature_enabled
+        if not host_feature_enabled("builtin_memory"):
+            return {"success": False, "error": "Memory is not available to a hosted agent."}
         path = self._path_for(target)
         with self._file_lock(path):
             raw, read_ok = self._read_raw_checked(path)

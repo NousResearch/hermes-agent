@@ -27,18 +27,23 @@ def test_harness_runs_on_an_interpreter_without_its_own_site_packages(monkeypatc
 
 @pytest.mark.platforms("posix", "windows")
 def test_browser_exec_child_environment(tmp_path, monkeypatch):
-    from tools import browser_session, browser_supervisor
+    from browser import session as browser_session, supervisor as browser_supervisor
 
     probe = tmp_path / "probe.py"
+    # The child's view goes to a file: browser_exec output is redacted, so an env dump on stdout
+    # would show its API keys as *** rather than what the child actually received.
+    child_view = tmp_path / "child.json"
     probe.write_text("import json, os, sys\n"
-                     "print(json.dumps({'argv': sys.argv, 'stdin': sys.stdin.read(), 'env': dict(os.environ)}))\n",
+                     f"open({str(child_view)!r}, 'w', encoding='utf-8').write(json.dumps("
+                     "{'argv': sys.argv, 'stdin': sys.stdin.read(), 'env': dict(os.environ)}))\n"
+                     "print('ok')\n",
                      encoding="utf-8")
     monkeypatch.setattr(bu, "_find_cli", lambda: [sys.executable, str(probe)])
     monkeypatch.setattr("hermes_cli.config_effective.load_user_config_effective", lambda: {"browser": {}})
-    monkeypatch.setattr("tools.browser_session_cdp.get_cdp_override", lambda: "")
-    monkeypatch.setattr("tools.browser_session_cdp.resolve_cdp_override", lambda url: url)
-    monkeypatch.setattr("tools.browser_session_cloud.get_cloud_provider", lambda: None)
-    monkeypatch.setattr("tools.browser_lightpanda.using_lightpanda_engine", lambda: False)
+    monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
+    monkeypatch.setattr("browser.session_cdp.resolve_cdp_override", lambda url: url)
+    monkeypatch.setattr("browser.session_cloud.get_cloud_provider", lambda: None)
+    monkeypatch.setattr("browser.lightpanda.using_lightpanda_engine", lambda: False)
     def local_browser(cache_key):
         assert cache_key == "bu-named-research"
         return {"cdp_url": "ws://127.0.0.1:47000/private", "features": {"local": True}}
@@ -55,7 +60,7 @@ def test_browser_exec_child_environment(tmp_path, monkeypatch):
     monkeypatch.delenv("ANONYMIZED_TELEMETRY", raising=False)
     result = json.loads(bu.browser_exec("print('payload')", session="research", task_id="owner"))
     assert result["success"], result
-    child = json.loads(result["output"])
+    child = json.loads(child_view.read_text(encoding="utf-8"))
     assert child["stdin"] == "print('payload')"
     for key in ("PYTHONHOME", "OPENAI_API_KEY", "BROWSERBASE_API_KEY", "_HERMES_BU_PRIVATE_BROWSER"):
         assert key not in child["env"]

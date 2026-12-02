@@ -17,13 +17,15 @@ delegation dispatcher already read (``HERMES_SINGLE_QUERY_SESSION``), so interac
 Nobody answers or steers a one-shot either, so it also drops what only an interactive user can use:
 ``clarify`` (its toolset is disabled for the session), the mid-turn steering briefing in the system prompt,
 and ``delegate_task``'s live-control surface (children are joined inside the call, so ``action``
-list/steer/stop never has a running child to reach).
+list/steer/stop never has a running child to reach). It also skips the session auto-title call: one-shot
+sessions are hidden from every picker, so the title is never shown, and the call is a second paid request
+(a second CLI spawn on a process provider).
 """
 from __future__ import annotations
 
 from typing import Any
 
-# Toolsets a one-shot session never gets (``toolsets.session_disabled_toolsets(oneshot=True)``): the toolset is
+# Toolsets a one-shot session never gets (``tools.toolsets.session_disabled_toolsets(oneshot=True)``): the toolset is
 # the surface gate, so the tool list, the tool_search bridge and delegate children all lose them together.
 ONESHOT_DISABLED_TOOLSETS = ("clarify",)
 
@@ -70,7 +72,7 @@ def agent_is_oneshot(agent: Any) -> bool:
 
 def oneshot_tool_schemas(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """*tools* with ``delegate_task`` swapped for its one-shot variant (no live-control parameters)."""
-    from tools.delegate_tool import oneshot_delegate_function
+    from tools.delegate_task_tool import oneshot_delegate_function
     return [
         {**tool, "function": oneshot_delegate_function(tool["function"])}
         if (tool.get("function") or {}).get("name") == "delegate_task" else tool

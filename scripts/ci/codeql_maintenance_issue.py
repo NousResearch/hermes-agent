@@ -81,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
 
     details = ""
     if args.details and args.details.is_file():
-        details = args.details.read_text(encoding="utf-8")
+        details = args.details.read_text(encoding="utf-8-sig")
     try:
         number = find_open_issue(args.repo)
         body = build_body(args.reason, args.run_url, details, args.team, first=number is None)

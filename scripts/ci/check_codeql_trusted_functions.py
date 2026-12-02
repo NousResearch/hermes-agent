@@ -84,7 +84,7 @@ def check(root: Path, entries: list[dict]) -> list[str]:
         if not path.is_file():
             problems.append(f"{label}: file not found")
             continue
-        actual = code_hash(path.read_text(encoding="utf-8"), entry["name"])
+        actual = code_hash(path.read_text(encoding="utf-8-sig"), entry["name"])
         if actual is None:
             problems.append(f"{label}: not found (renamed or removed?)")
         elif actual != entry.get("sha256"):
@@ -101,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
 
     pin_path = args.root / PIN_FILE
     try:
-        pins = json.loads(pin_path.read_text(encoding="utf-8"))
+        pins = json.loads(pin_path.read_text(encoding="utf-8-sig"))
         entries = pins["trusted"]
         for entry in entries:
             if not all(isinstance(entry.get(key), str) for key in ("file", "name", "trusted_for")):

@@ -56,7 +56,7 @@ class Case:
 
 def parse_cases(path: Path, shown_as: str) -> list[Case]:
     cases: list[Case] = []
-    lines = path.read_text(encoding="utf-8").splitlines()
+    lines = path.read_text(encoding="utf-8-sig").splitlines()
     for number, text in enumerate(lines, start=1):
         match = _MARKER.search(text)
         if not match:
@@ -99,7 +99,7 @@ def load_results(sarif: Path) -> list[dict]:
     files = sorted(sarif.rglob("*.sarif")) if sarif.is_dir() else [sarif]
     results: list[dict] = []
     for file in files:
-        for run in json.loads(file.read_text(encoding="utf-8")).get("runs", []):
+        for run in json.loads(file.read_text(encoding="utf-8-sig")).get("runs", []):
             results.extend(run.get("results", []))
     if not files:
         raise FileNotFoundError(f"no .sarif file under {sarif}")

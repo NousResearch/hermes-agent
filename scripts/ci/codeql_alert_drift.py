@@ -205,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise DriftError(f"no .sarif file under {args.sarif}")
             after = Scan("this run", Counter(), set())
             for file in files:
-                part = scan_from_sarif(json.loads(file.read_text(encoding="utf-8")), "", drop_canaries=True)
+                part = scan_from_sarif(json.loads(file.read_text(encoding="utf-8-sig")), "", drop_canaries=True)
                 after.counts.update(part.counts)
                 after.queries.update(part.queries)
             history = uploaded_analyses(args.repo, args.baseline_ref).get(args.category, [])

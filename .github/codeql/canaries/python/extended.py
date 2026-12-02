@@ -32,7 +32,7 @@ def tarslip(archive: str):
 
 
 def world_writable(path: str):
-    """EXPECT ALERT (py/overly-permissive-file)."""
+    """EXPECT ALERT (hermes/py/overly-permissive-file)."""
     os.chmod(path, 0o777)
 
 

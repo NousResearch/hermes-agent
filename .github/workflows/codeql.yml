@@ -81,6 +81,13 @@ jobs:
           rustup target add "$RUST_TARGET"
           echo "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET=$RUST_TARGET" >> "$GITHUB_ENV"
 
+      # On a pull request the action reports many queries only on changed lines
+      # (diff-informed analysis). The canaries are rarely among them, so a canary run
+      # needs the whole tree analysed.
+      - name: Analyse the whole tree, not only the pull request's changes
+        if: inputs.canaries
+        run: echo "CODEQL_ACTION_DIFF_INFORMED_QUERIES=false" >> "$GITHUB_ENV"
+
       # The Actions canary is a workflow, and CodeQL reads workflows only from .github/workflows.
       - name: Put the Actions canary where CodeQL reads workflows
         if: inputs.canaries && matrix.language == 'actions'

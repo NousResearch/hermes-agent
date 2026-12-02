@@ -288,3 +288,17 @@ def test_openrouter_pricing_fetch_is_visible_to_each_profiles_cache_only_picker_
         assert mp.get_pricing_for_provider("openrouter", cached_only=True)["or/m"]["prompt"] == price["B"]
     with _Scoped(a):
         assert mp.get_pricing_for_provider("openrouter", cached_only=True)["or/m"]["prompt"] == price["A"]
+
+
+def test_single_profile_catalog_reads_expand_dotenv_templates(homes, monkeypatch):
+    """Unscoped (single-profile) reads return the value a load publishes for a ``${VAR}`` line,
+    not the literal template, and a bound scope reads the same value (review on #162199)."""
+    from hermes_cli.models_local import _get_ollama_base_url
+
+    a, _b = homes
+    (a / ".env").write_text("OLLAMA_BIND=http://127.0.0.1:11435\nOLLAMA_HOST=${OLLAMA_BIND}\n", encoding="utf-8")
+    monkeypatch.setenv("OLLAMA_HOST", "http://127.0.0.1:11435")  # what startup's dotenv load published
+    monkeypatch.delenv("OLLAMA_BIND", raising=False)
+    assert _get_ollama_base_url() == "http://127.0.0.1:11435"
+    with _Scoped(a):
+        assert _get_ollama_base_url() == "http://127.0.0.1:11435"

@@ -16,6 +16,7 @@ import { MakeItYours } from '../discovery/make-it-yours'
 import { $artworkChoice, NO_ARTWORK, setArtworkShown } from '../redesign/artwork'
 
 import { appearanceOverviewCopy } from './appearance-overview-copy'
+import { RedesignedInterfaceToggle } from './interface-mode-settings'
 import { ListRow, RowFootnoteAction, SettingsContent, ToggleRow } from './primitives'
 import { SettingsCard, SettingsDisclosure } from './settings-card'
 import { SETTING_IDS, settingElementId } from './settings-manifest'
@@ -45,6 +46,7 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
     if (
       pendingSetting &&
       pendingSetting !== ids.theme &&
+      pendingSetting !== ids.simplifiedAgents &&
       pendingSetting !== ids.language &&
       pendingSetting !== ids.tips &&
       pendingSetting !== ids.tours &&
@@ -55,6 +57,7 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
       advancedRef.current.open = true
     }
   }, [pendingSetting])
+
   return (
     <SettingsContent>
       <p className="appearance-overview-intro" data-slot="page-description">
@@ -75,6 +78,7 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
             <span>{forHost(pages.savedHere)}</span>
           </div>
           <SettingsCard>
+            <RedesignedInterfaceToggle />
             <ListRow
               action={
                 <SegmentedControl

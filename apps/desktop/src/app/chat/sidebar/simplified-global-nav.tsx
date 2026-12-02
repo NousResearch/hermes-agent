@@ -333,6 +333,58 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
     )
   ]
 
+  let pluginSplit = items.length
+
+  while (pluginSplit > 0 && items[pluginSplit - 1].area === 'plugin') {
+    pluginSplit -= 1
+  }
+
+  const primaryItems = items.slice(0, pluginSplit)
+  const pluginItems = items.slice(pluginSplit)
+
+  const renderRailItem = (item: (typeof items)[number]) => {
+    const button = (
+      <RailButton
+        active={item.active}
+        alert={item.area === 'cron' ? routinesAlert : undefined}
+        area={item.area}
+        key={item.id}
+        label={item.label}
+        metric={item.metric}
+        onNavigate={() => onNavigate(item)}
+        panel={panelFor(item.area, item.active)}
+        spot={item.spot}
+      >
+        <item.icon />
+      </RailButton>
+    )
+
+    if (item.area === 'chat') {
+      return button
+    }
+
+    const settingsRoute = 'settingsRoute' in item ? item.settingsRoute : undefined
+
+    return (
+      <RailSplitMenu
+        key={item.id}
+        label={item.label}
+        openInSplitLabel={t.sidebar.row.openInSplit}
+        settingsAction={
+          settingsRoute
+            ? {
+                label: t.skills.plugins.settingsToggle(item.label),
+                onSelect: () => onNavigate({ ...item, route: settingsRoute })
+              }
+            : undefined
+        }
+        splitRoute={item.route}
+      >
+        {button}
+      </RailSplitMenu>
+    )
+  }
+
   const settingsItem: SidebarNavItem = {
     id: SETTINGS_ROUTE,
     label: t.commandCenter.settings,
@@ -342,50 +394,23 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
 
   return (
     <nav aria-label={t.updates.appName} className="portal-rail w-(--global-nav-width) shrink-0" data-slot="global-nav">
-      <div className="portal-rail-group min-h-0 flex-1 overflow-y-auto">
-        {items.map(item => {
-          const button = (
-            <RailButton
-              active={item.active}
-              alert={item.area === 'cron' ? routinesAlert : undefined}
-              area={item.area}
-              key={item.id}
-              label={item.label}
-              metric={item.metric}
-              onNavigate={() => onNavigate(item)}
-              panel={panelFor(item.area, item.active)}
-              spot={item.spot}
-            >
-              <item.icon />
-            </RailButton>
-          )
-
-          if (item.area === 'chat') {
-            return button
-          }
-
-          const settingsRoute = 'settingsRoute' in item ? item.settingsRoute : undefined
-
-          return (
-            <RailSplitMenu
-              key={item.id}
-              label={item.label}
-              openInSplitLabel={t.sidebar.row.openInSplit}
-              settingsAction={
-                settingsRoute
-                  ? {
-                      label: t.skills.plugins.settingsToggle(item.label),
-                      onSelect: () => onNavigate({ ...item, route: settingsRoute })
-                    }
-                  : undefined
-              }
-              splitRoute={item.route}
-            >
-              {button}
-            </RailSplitMenu>
-          )
-        })}
+      <div
+        className={cn(
+          'portal-rail-group',
+          pluginItems.length > 0 ? 'shrink-0' : 'min-h-0 flex-1 overflow-y-auto'
+        )}
+        data-slot="rail-core"
+      >
+        {primaryItems.map(renderRailItem)}
       </div>
+      {pluginItems.length > 0 && (
+        <>
+          <div className="portal-rail-divider" data-slot="rail-divider" role="separator" />
+          <div className="portal-rail-group portal-rail-plugins scroll-fade-y" data-slot="rail-plugins">
+            {pluginItems.map(renderRailItem)}
+          </div>
+        </>
+      )}
       <div className="portal-rail-group portal-rail-foot">
         {footer}
         {/* Settings opens its page directly: the page's own column is the menu. */}

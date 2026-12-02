@@ -101,11 +101,39 @@
   color: var(--ui-text-primary);
 }
 
-.portal-sidebar .portal-sidebar-search-toggle[aria-expanded='true'] {
+.portal-sidebar .portal-sidebar-search-toggle:is([aria-expanded='true'], [data-active='true']) {
   background: var(--portal-sidebar-press);
   color: var(--ui-text-primary);
 }
 
+.portal-sidebar-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--portal-space-compact);
+  padding-inline: var(--portal-sidebar-action-pad);
+  padding-block: var(--portal-sidebar-chats-pad);
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-sidebar-action);
+  color: var(--ui-text-secondary);
+  font-size: var(--portal-type-meta-size);
+  line-height: var(--portal-sidebar-label-line);
+}
+
+.portal-sidebar-filter-summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.portal-sidebar-filter-reset {
+  flex-shrink: 0;
+  height: auto;
+  padding-inline: var(--portal-space-compact);
+  padding-block: 0;
+  color: var(--ui-text-primary);
+}
 .portal-sidebar-sections {
   display: flex;
   flex: 1;
@@ -834,7 +862,7 @@ button.portal-section-title:hover {
     [data-state='open'],
     :has(.portal-row-action[data-state='open'])
   )
-  .portal-session-meta {
+  :is(.portal-session-meta, [data-slot='canonical-group-meta']) {
   opacity: 0;
 }
 
@@ -843,13 +871,13 @@ button.portal-section-title:hover {
     opacity: 1;
   }
 
-  .portal-session-item[data-actions] .portal-session-row {
+  .portal-session-item[data-actions] :is(.portal-session-row, [data-slot='canonical-group-row']) {
     /* 2.5rem clears the always-shown 1.75rem `.portal-row-action` plus its 0.375rem end inset
-       (2.125rem) so it never overlaps `.portal-session-meta`. */
+       (2.125rem) so it never overlaps `.portal-session-meta` or canonical group timestamps. */
     padding-inline-end: 2.5rem;
   }
 
-  .portal-session-item[data-actions] .portal-session-meta {
+  .portal-session-item[data-actions] :is(.portal-session-meta, [data-slot='canonical-group-meta']) {
     opacity: 1;
   }
 }

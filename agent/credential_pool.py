@@ -2103,8 +2103,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         if self._is_model_scoped_failure(status_code, model, failure_reason, error_context):
             # A generic Anthropic 429 (per-model rate limit) or a Codex account model
             # entitlement rejection: bench this model only, the credential stays
-            # available for its siblings.
-            self._cool_down_model(entry, model, error_context, failure_reason=failure_reason)
+            # available for its siblings. The store first: a reset run elsewhere must
+            # not come back with this pool's older cooldowns.
+            with self._store_synced():
+                self._cool_down_model(entry, model, error_context, failure_reason=failure_reason)
             logger.info("credential pool: %s unavailable for model %s; other models stay available", _label, model)
             self._current_id = None
             return frozenset(), model

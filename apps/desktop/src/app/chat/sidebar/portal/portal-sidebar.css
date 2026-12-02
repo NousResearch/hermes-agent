@@ -1200,7 +1200,10 @@ button.portal-section-title:hover {
   padding-block: var(--portal-sidebar-chats-pad);
 }
 
-.portal-agent-sessions:not(:has([data-session-key])) {
+/* Hide the list only when it holds neither a chat nor a project row. Chats folded into a
+   collapsed project folder leave no [data-session-key] in the DOM, so guarding on chat rows
+   alone hid the project rows too (the agent card showed "N chats" with nothing under it). */
+.portal-agent-sessions:not(:has([data-session-key], [data-slot='portal-project-row'])) {
   display: none;
 }
 

@@ -4,12 +4,12 @@ import pytest
 
 
 @pytest.mark.parametrize("provider", ["minimax", "minimax-cn", "minimax-oauth"])
-def test_catalog_default_is_only_m31_flash(provider):
+def test_catalog_keeps_m3_default_and_lists_flash(provider):
     from hermes_cli.models import get_default_model_for_provider
     from hermes_cli.models_catalog_static import _PROVIDER_MODELS
 
-    assert _PROVIDER_MODELS[provider] == ["MiniMax-M3.1-Flash"]
-    assert get_default_model_for_provider(provider) == "MiniMax-M3.1-Flash"
+    assert _PROVIDER_MODELS[provider] == ["MiniMax-M3", "MiniMax-M3.1-Flash"]
+    assert get_default_model_for_provider(provider) == "MiniMax-M3"
 
 
 def test_context_length_is_1m():

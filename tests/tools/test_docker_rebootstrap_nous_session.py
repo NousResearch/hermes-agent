@@ -130,11 +130,7 @@ def test_stale_temp_from_a_killed_prior_run_does_not_block_reseed(tmp_path):
     assert mod.reseed_if_terminal(auth, _FRESH_SEED) == "reseeded"
     store = json.loads(Path(auth).read_text())
     assert store["providers"]["nous"]["refresh_token"] == "FRESH-rt"
-    # auth.lock is the canonical auth-store lock (hermes_cli/auth.py::_auth_store_lock); the
-    # re-seed now runs as one locked transaction, so it is expected beside auth.json. Still an
-    # exact directory listing, so any OTHER stray file fails this as before.
-    assert sorted(p.name for p in home.iterdir()) == sorted(
-        ["auth.json", "auth.lock", stale.name]), "no new temp survives"
+    assert sorted(p.name for p in home.iterdir()) == sorted(["auth.json", stale.name]), "no new temp survives"
 
 
 # ---------------------------------------------------------------------------
@@ -167,13 +163,13 @@ def test_declines_while_another_process_holds_the_auth_store_lock(tmp_path, monk
     assert Path(auth).read_text() == before
 
 
-def test_locks_the_same_file_hermes_cli_auth_uses(tmp_path):
-    """Interop contract: hermes_cli/auth.py::_auth_store_lock locks
-    ``auth_path.with_suffix('.lock')``. Lock a different path and the two writers stop
-    excluding each other silently, which is the whole bug."""
+def test_existing_lock_uncontended_still_reseeds(tmp_path):
+    """A store some Hermes process already locked keeps its auth.lock; with nobody holding it the
+    re-seed takes it and proceeds."""
     auth = _write_auth(tmp_path, {"nous": _terminal_nous_state()})
+    Path(auth).with_suffix(".lock").write_text("")
     assert mod.reseed_if_terminal(auth, _FRESH_SEED) == "reseeded"
-    assert Path(auth).with_suffix(".lock").exists()
+    assert json.loads(Path(auth).read_text())["providers"]["nous"]["refresh_token"] == "FRESH-rt"
 
 
 def test_declines_against_the_real_hermes_cli_auth_lock(tmp_path, monkeypatch):
@@ -208,3 +204,67 @@ def test_uncontended_reseed_is_unchanged(tmp_path):
     assert mod.reseed_if_terminal(auth, _FRESH_SEED) == "reseeded"
     store = json.loads(Path(auth).read_text())
     assert store["providers"]["nous"]["refresh_token"] == "FRESH-rt"
+
+
+def test_lock_created_mid_transaction_is_honoured(tmp_path, monkeypatch):
+    """No lock file yet (nothing has locked this store), so the re-seed runs unlocked; a Hermes writer
+    that creates and takes the lock before our replace must still win: the replace is skipped and the
+    transaction redone under the lock (here: declined, since the writer keeps holding it)."""
+    fcntl = pytest.importorskip("fcntl")
+    monkeypatch.setattr(mod, "LOCK_TIMEOUT_SECONDS", 0.2)
+    home = tmp_path / "home"
+    home.mkdir()
+    auth = _write_auth(home, {"nous": _terminal_nous_state()})
+    before = Path(auth).read_text()
+    held = []
+    real_fsync = os.fsync
+
+    def writer_arrives(fd):
+        real_fsync(fd)
+        if not held:
+            held.append(os.open(str(Path(auth).with_suffix(".lock")), os.O_CREAT | os.O_RDWR, 0o600))
+            fcntl.flock(held[0], fcntl.LOCK_EX)
+
+    monkeypatch.setattr(mod.os, "fsync", writer_arrives)
+    try:
+        result = mod.reseed_if_terminal(auth, _FRESH_SEED)
+    finally:
+        for fd in held:
+            os.close(fd)
+    assert result == "lock_unavailable"
+    assert Path(auth).read_text() == before
+    assert sorted(p.name for p in home.iterdir()) == ["auth.json", "auth.lock"], "no temp survives"
+
+
+def _symlinked_homes(tmp_path):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    store = Path(_write_auth(shared, {"nous": _terminal_nous_state()}))
+    homes = []
+    for name in ("home-a", "home-b"):
+        home = tmp_path / name
+        home.mkdir()
+        (home / "auth.json").symlink_to(store)
+        homes.append(home / "auth.json")
+    return store, homes
+
+
+def test_symlinked_home_reseed_writes_the_shared_store_and_keeps_the_link(tmp_path):
+    store, (_, link) = _symlinked_homes(tmp_path)
+    assert mod.reseed_if_terminal(str(link), _FRESH_SEED) == "reseeded"
+    assert link.is_symlink(), "replacing the link would detach this home from the shared store"
+    assert json.loads(store.read_text())["providers"]["nous"]["refresh_token"] == "FRESH-rt"
+
+
+def test_symlinked_home_takes_the_lock_another_home_holds(tmp_path, monkeypatch):
+    """hermes_cli locks beside the symlink target (auth_store_paths.store_lock_path), so a re-seed
+    in one home must wait on a transaction another home sharing the store is running."""
+    auth_mod = pytest.importorskip("hermes_cli.auth")
+    pytest.importorskip("fcntl")
+    monkeypatch.setattr(mod, "LOCK_TIMEOUT_SECONDS", 0.2)
+    store, (home_a, home_b) = _symlinked_homes(tmp_path)
+    before = store.read_text()
+    with auth_mod._auth_store_lock(target_path=home_a):
+        result = mod.reseed_if_terminal(str(home_b), _FRESH_SEED)
+    assert result == "lock_unavailable"
+    assert store.read_text() == before

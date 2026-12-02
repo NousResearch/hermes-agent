@@ -75,12 +75,12 @@ export function OverlayView({
     <div
       className={cn(
         'fixed inset-0 z-50 bg-black/22 backdrop-blur-[0.125rem]',
-        // Equidistant inset on every side. The top value is driven by the
-        // titlebar height so the card clears the OS traffic-lights vertically;
-        // since the card top already sits below them, the left needs no extra
-        // inset — keeping all sides equal so the card is ~full-width at any size.
-        'p-[calc(var(--titlebar-height)+0.625rem)]',
-        'sm:p-[calc(var(--titlebar-height)+0.875rem)]'
+        // Narrow screens drop the horizontal inset (the same 47.5rem breakpoint
+        // the overlay rail/bar swaps at), so Settings/Cron/Command Center span
+        // the full width on a phone. The vertical inset stays, driven by the
+        // titlebar height so the card clears the traffic-lights top and bottom.
+        'px-0 py-[calc(var(--titlebar-height)+0.625rem)]',
+        'min-[47.5rem]:p-[calc(var(--titlebar-height)+0.875rem)]'
       )}
       // Every OverlayView-based overlay (settings, command-center, agents, cron,
       // profiles, star map, …) covers the chat while the composer stays mounted
@@ -105,7 +105,8 @@ export function OverlayView({
       <div className="relative h-full min-h-0">
         <div
           className={cn(
-            'relative flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-(--ui-stroke-secondary) bg-(--ui-chat-surface-background) shadow-md',
+            'relative flex h-full min-h-0 flex-col overflow-hidden rounded-none border border-(--ui-stroke-secondary) bg-(--ui-chat-surface-background) shadow-md',
+            'min-[47.5rem]:rounded-xl',
             rootClassName
           )}
           // Marks the card as a RAISED surface for window glass: while the field

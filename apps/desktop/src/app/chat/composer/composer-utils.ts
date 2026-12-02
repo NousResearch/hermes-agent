@@ -41,7 +41,7 @@ export const COMPOSER_FOLD_VOICE_PX = 260
 // full picker, dictation from any wider pane — and Send fits with room to
 // spare for compact desktop targets (~74 all-in). useComposerMetrics budgets
 // larger touch tokens separately and puts menu/Send on separate rows below
-// the two-target floor, retaining their 44px hit areas.
+// the two-target floor, retaining their finger-sized hit areas.
 export const COMPOSER_MINIMAL_PX = 180
 
 // A single editor line is ~28px (--composer-input-min-height 1.625rem + 0.5rem

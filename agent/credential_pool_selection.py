@@ -208,19 +208,26 @@ class CredentialPoolSelectionMixin:
         from agent.credential_pool import STATUS_EXHAUSTED
         from hermes_cli import auth as auth_mod
         from hermes_cli.auth_codex import _codex_probe_refresh_due
-        with self._refresh_locked(self._single_use_refresh_lock_timeout()):
-            synced = self._sync_entry_from_pool_store(self._sync_entry_from_auth_store(entry))
-            if synced.last_status != STATUS_EXHAUSTED or not _codex_probe_refresh_due(
-                    synced.access_token, synced.refresh_token):
-                return  # a peer rotated (or lifted) it, or the throttle holds
+        try:
+            with self._refresh_locked(self._single_use_refresh_lock_timeout()):
+                synced = self._sync_entry_from_pool_store(self._sync_entry_from_auth_store(entry))
+                if synced.last_status != STATUS_EXHAUSTED or not _codex_probe_refresh_due(
+                        synced.access_token, synced.refresh_token):
+                    return  # a peer rotated (or lifted) it, or the throttle holds
 
-            def post() -> Optional[PooledCredential]:
-                fresh = auth_mod._refresh_expired_codex_probe_token(synced.access_token, synced.refresh_token)
-                return replace(synced, access_token=fresh["access_token"], refresh_token=fresh["refresh_token"],
-                               last_refresh=fresh.get("last_refresh") or synced.last_refresh) if fresh else None
-            rotated = self._post_outside_pool_lock(synced, post, clear_status=False)
-            if rotated is not None:
-                self._commit_rotation(synced, rotated, clear_status=False)
+                def post() -> Optional[PooledCredential]:
+                    fresh = auth_mod._refresh_expired_codex_probe_token(synced.access_token, synced.refresh_token)
+                    return replace(synced, access_token=fresh["access_token"], refresh_token=fresh["refresh_token"],
+                                   last_refresh=fresh.get("last_refresh") or synced.last_refresh) if fresh else None
+                rotated = self._post_outside_pool_lock(synced, post, clear_status=False)
+                if rotated is not None:
+                    # Onto the live row: a failure recorded on it during the POST outranks this pre-POST copy.
+                    live = self._find(lambda e: e.id == synced.id) or synced
+                    self._commit_rotation(synced, replace(
+                        live, access_token=rotated.access_token, refresh_token=rotated.refresh_token,
+                        last_refresh=rotated.last_refresh), clear_status=False)
+        except (TimeoutError, OSError):  # a busy store or a failed save: the probe is optional, the request is not
+            logger.debug("%s pool: renewing a cooling row for the quota probe failed", self.provider, exc_info=True)
 
     def _adopt_store_rows(self, rows: dict[str, dict[str, Any]], *, counters: bool) -> None:
         seen = self._store_seen
@@ -312,17 +319,25 @@ class CredentialPoolSelectionMixin:
         while True:
             # Every pass re-reads the live rows: a row removed or benched during the refresh is never returned.
             with self._lock:
-                available = [e for e in self._available_entries(clear_expired=True, model=model)[0]
-                             if e.id not in tried]
+                listed, pending = self._available_entries(clear_expired=True, model=model)
+                available = [e for e in listed if e.id not in tried]
                 entry = self._strategy_pick(available) if available else None
-                if entry is None:
+                # Nothing usable: a cooling Codex row whose expired token the quota probe needs renewed may have
+                # reopened, so renew it (outside the lock) and look again.
+                renew = [] if entry else [e for e in pending if e.id not in tried and e.id not in refreshed_ids]
+                if entry is None and not renew:
                     self._current_id = None
                     self._log_no_available_entries()
                     return None
-                if entry.id in refreshed_ids or not (refreshes and self._entry_needs_refresh(entry)):
+                if entry is not None and (
+                        entry.id in refreshed_ids or not (refreshes and self._entry_needs_refresh(entry))):
                     self._last_no_entries_log_at = None
                     entry = self._record_pick(entry, available)
                     break
+            if entry is None:
+                self._refresh_pending_entries(renew)
+                refreshed_ids.update(e.id for e in renew)
+                continue
             if self._refresh_entry(entry, force=False) is None:
                 tried.add(entry.id)
             refreshed_ids.add(entry.id)

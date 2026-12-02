@@ -1,5 +1,5 @@
 import { act, cleanup, render } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesConfigRecord } from '@/hermes'
 import type { I18nConfigClient} from '@/i18n';
@@ -8,6 +8,7 @@ import { TRANSLATIONS } from '@/i18n/catalog'
 import { registerAppLocale, resetAppLocaleRegistry } from '@/i18n/registry'
 import { setRuntimeI18nLocale } from '@/i18n/runtime'
 import type { Locale } from '@/i18n/types'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { useComposerPlaceholder } from './use-composer-placeholder'
 
@@ -24,7 +25,7 @@ const api: {
 
 function Probe({ disabled = false, reconnecting = false, sessionId = null }: ProbeProps) {
   api.setLocale = useI18n().setLocale
-  api.placeholder = useComposerPlaceholder({ disabled, reconnecting, sessionId })
+  api.placeholder = useComposerPlaceholder({ disabled, reconnecting, scope: sessionId, sessionId }).placeholder
 
   return null
 }
@@ -37,7 +38,12 @@ function renderProbe(props: ProbeProps = {}) {
   )
 }
 
+beforeEach(() => {
+  $shellChoice.set(false)
+})
+
 afterEach(() => {
+  $shellChoice.set(null)
   cleanup()
   api.placeholder = undefined
   api.setLocale = undefined

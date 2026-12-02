@@ -15,7 +15,7 @@ import type {
   StatusResponse
 } from '@/types/hermes'
 
-import { capabilityScoped, hermesApi, type ProfileScope, profileScoped, STARTUP_REQUEST_TIMEOUT_MS } from './client'
+import { capabilityScoped, hermesApi, type ProfileScope, STARTUP_REQUEST_TIMEOUT_MS } from './client'
 
 type ConfigReadOrigin = { connectionId?: string; priority?: 'foreground'; profile?: string }
 
@@ -85,20 +85,23 @@ export function resolveConfigWriteScope(
   return capabilityScoped(requestScope)
 }
 
-export function getStatus(): Promise<StatusResponse> {
+export function getStatus(profile?: ProfileScope): Promise<StatusResponse> {
   return hermesApi<StatusResponse>({
-    ...profileScoped(),
+    ...capabilityScoped(profile),
     path: '/api/status'
   })
 }
 
-export function getLogs(params: {
-  component?: string
-  file?: string
-  level?: string
-  lines?: number
-  search?: string
-}): Promise<LogsResponse> {
+export function getLogs(
+  params: {
+    component?: string
+    file?: string
+    level?: string
+    lines?: number
+    search?: string
+  },
+  profile?: ProfileScope
+): Promise<LogsResponse> {
   const query = new URLSearchParams()
 
   if (params.file) {
@@ -124,14 +127,14 @@ export function getLogs(params: {
   const suffix = query.toString()
 
   return hermesApi<LogsResponse>({
-    ...profileScoped(),
+    ...capabilityScoped(profile),
     path: suffix ? `/api/logs?${suffix}` : '/api/logs'
   })
 }
 
-export function getHermesConfig(profile?: string): Promise<HermesConfig> {
+export function getHermesConfig(profile?: ProfileScope): Promise<HermesConfig> {
   return hermesApi<HermesConfig>({
-    ...profileScoped(profile),
+    ...capabilityScoped(profile),
     path: '/api/config',
     timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
   })
@@ -170,9 +173,9 @@ export function getHermesConfigDefaults(): Promise<HermesConfigRecord> {
   })
 }
 
-export function getHermesConfigSchema(profile?: null | string): Promise<ConfigSchemaResponse> {
+export function getHermesConfigSchema(profile?: ProfileScope): Promise<ConfigSchemaResponse> {
   return hermesApi<ConfigSchemaResponse>({
-    ...profileScoped(profile),
+    ...capabilityScoped(profile),
     path: '/api/config/schema'
   })
 }
@@ -202,9 +205,9 @@ export function saveHermesConfigRecord(config: HermesConfigRecord, profile?: Pro
   })
 }
 
-export function getEnvVars(profile?: null | string): Promise<Record<string, EnvVarInfo>> {
+export function getEnvVars(profile?: ProfileScope): Promise<Record<string, EnvVarInfo>> {
   return hermesApi<Record<string, EnvVarInfo>>({
-    ...profileScoped(profile),
+    ...capabilityScoped(profile),
     path: '/api/env'
   })
 }
@@ -263,19 +266,19 @@ export function validateProviderCredential(
   })
 }
 
-export function getCustomEndpoints(profile?: null | string): Promise<CustomEndpointsResponse> {
+export function getCustomEndpoints(profile?: ProfileScope): Promise<CustomEndpointsResponse> {
   return hermesApi<CustomEndpointsResponse>({
-    ...profileScoped(profile),
+    ...capabilityScoped(profile),
     path: '/api/providers/custom-endpoints'
   })
 }
 
 export function saveCustomEndpoint(
   endpoint: CustomEndpointUpdate,
-  profile?: null | string
+  profile?: ProfileScope
 ): Promise<CustomEndpointsResponse> {
   return hermesApi<CustomEndpointsResponse>({
-    ...profileScoped(profile),
+    ...capabilityScoped(profile),
     path: '/api/providers/custom-endpoints',
     method: 'POST',
     body: endpoint
@@ -284,10 +287,10 @@ export function saveCustomEndpoint(
 
 export function validateCustomEndpoint(
   endpoint: CustomEndpointUpdate,
-  profile?: null | string
+  profile?: ProfileScope
 ): Promise<CustomEndpointValidationResponse> {
   return hermesApi<CustomEndpointValidationResponse>({
-    ...profileScoped(profile),
+    ...capabilityScoped(profile),
     path: '/api/providers/custom-endpoints/validate',
     method: 'POST',
     body: endpoint
@@ -296,18 +299,18 @@ export function validateCustomEndpoint(
 
 export function activateCustomEndpoint(
   id: string,
-  profile?: null | string
+  profile?: ProfileScope
 ): Promise<{ ok: boolean; provider: string; model: string }> {
   return hermesApi<{ ok: boolean; provider: string; model: string }>({
-    ...profileScoped(profile),
+    ...capabilityScoped(profile),
     path: `/api/providers/custom-endpoints/${encodeURIComponent(id)}/activate`,
     method: 'POST'
   })
 }
 
-export function deleteCustomEndpoint(id: string, profile?: null | string): Promise<CustomEndpointsResponse> {
+export function deleteCustomEndpoint(id: string, profile?: ProfileScope): Promise<CustomEndpointsResponse> {
   return hermesApi<CustomEndpointsResponse>({
-    ...profileScoped(profile),
+    ...capabilityScoped(profile),
     path: `/api/providers/custom-endpoints/${encodeURIComponent(id)}`,
     method: 'DELETE'
   })
@@ -331,7 +334,7 @@ export interface DisconnectOAuthResult {
 
 export function disconnectOAuthProvider(
   providerId: string,
-  profile?: null | string,
+  profile?: ProfileScope,
   options?: { mode?: 'disconnect' | 'sign_out'; sub?: string }
 ): Promise<DisconnectOAuthResult> {
   const params = new URLSearchParams()
@@ -347,7 +350,7 @@ export function disconnectOAuthProvider(
   const query = params.toString()
 
   return hermesApi<DisconnectOAuthResult>({
-    ...profileScoped(profile),
+    ...capabilityScoped(profile),
     path: `/api/providers/oauth/${encodeURIComponent(providerId)}${query ? `?${query}` : ''}`,
     method: 'DELETE'
   })

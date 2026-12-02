@@ -910,22 +910,30 @@ def _refresh_expired_codex_probe_token(
     until the interval has elapsed.
     """
     from hermes_cli.auth import _codex_quota_probe_cache
-    token, refresh = _stripped(access_token), _stripped(refresh_token)
-    if not token or not refresh or not _codex_access_token_is_expiring(token, 0):
+    if not _codex_probe_refresh_due(access_token, refresh_token, min_interval_seconds=min_interval_seconds):
         return None
-    cache_key = _codex_quota_probe_cache_key(token)
+    token, refresh = _stripped(access_token), _stripped(refresh_token)
     now = time.monotonic()
-    with _codex_quota_probe_lock:
-        cached = _codex_quota_probe_cache.get(cache_key)
-        if cached is not None and (now - cached[0]) < min_interval_seconds:
-            return None
     try:
         return refresh_codex_oauth_pure(token, refresh)
     except Exception:
         logger.debug("Codex pre-probe token refresh failed", exc_info=True)
         with _codex_quota_probe_lock:
-            _codex_quota_probe_cache[cache_key] = (now, None)
+            _codex_quota_probe_cache[_codex_quota_probe_cache_key(token)] = (now, None)
         return None
+
+
+def _codex_probe_refresh_due(
+    access_token: Any, refresh_token: Any, *,
+    min_interval_seconds: float = CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS) -> bool:
+    """Whether ``_refresh_expired_codex_probe_token`` would POST: an expired token with a grant, not throttled."""
+    from hermes_cli.auth import _codex_quota_probe_cache
+    token = _stripped(access_token)
+    if not token or not _stripped(refresh_token) or not _codex_access_token_is_expiring(token, 0):
+        return False
+    with _codex_quota_probe_lock:
+        cached = _codex_quota_probe_cache.get(_codex_quota_probe_cache_key(token))
+    return cached is None or (time.monotonic() - cached[0]) >= min_interval_seconds
 
 
 def _codex_pool_owner_store() -> Optional[Path]:

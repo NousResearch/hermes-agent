@@ -5,7 +5,7 @@ from __future__ import annotations
 from agent.credential_pool_admin import CredentialPoolAdminMixin
 from agent.credential_pool_model_cooldowns import CredentialPoolModelCooldownMixin, model_cooldown_until
 from agent.credential_pool_errors import _normalize_error_context, redact_error_text
-from agent.credential_pool_selection import CredentialPoolSelectionMixin, seen_in_store
+from agent.credential_pool_selection import CredentialPoolSelectionMixin, persisted_row, seen_in_store
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
 
 import contextlib
@@ -43,8 +43,7 @@ from hermes_cli.auth import (
     _load_auth_store,
     _load_provider_state,
     _load_provider_state_with_source,
-    _resolve_kimi_base_url,
-    _resolve_zai_base_url,
+    resolve_provider_base_url,
     _same_path,
     _save_auth_store,
     _save_provider_state,
@@ -998,8 +997,12 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         ``next_available_at`` never run the early-reopen probe.
         """
         with self._lock:
-            available, _pending = self._available_entries(clear_expired=True, model=model)
-            return bool(available)
+            available, pending = self._available_entries(clear_expired=True, model=model)
+        if pending and not available:  # a cooling row whose expired token the probe needs rotated first
+            self._refresh_pending_entries(pending)
+            with self._lock:
+                available, _pending = self._available_entries(clear_expired=True, model=model)
+        return bool(available)
 
     def next_available_at(self, *, model: Optional[str] = None) -> Optional[float]:
         """Earliest epoch time (seconds) any entry re-enters rotation.
@@ -1235,11 +1238,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         if is_anthropic and is_borrowed_credential_source(entry.source, self.provider):
             return entry
         try:
-            persisted = next(
-                (p for p in read_credential_pool(self.provider) if isinstance(p, dict) and p.get("id") == entry.id),
-                None,
-            )
-            if not isinstance(persisted, dict):
+            persisted = persisted_row(read_credential_pool(self.provider), entry.id)
+            if not persisted:
                 return entry
             disk_pair = auth_mod._credential_token_pair(persisted)
             live = self._find(lambda e: e.id == entry.id) or entry  # ``entry`` may predate a sibling thread's save
@@ -1291,6 +1291,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         try:
             with _auth_store_lock():
                 state = _load_provider_state(_load_auth_store(), self.provider)
+                persisted = persisted_row(read_credential_pool(self.provider), entry.id)
             tokens = state.get("tokens") if isinstance(state, dict) else None
             if not isinstance(tokens, dict):
                 return entry
@@ -1334,10 +1335,13 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                     "Pool entry %s: syncing %s tokens from auth.json (refreshed by another process)",
                     entry.id, display,
                 )
+                # A peer's renewal commits the same pair to this row and the singleton under its own verdict (a quota
+                # probe keeps the 429 cooldown), so adopt that verdict; a pair the row never held is a re-login.
+                peer_rotation = auth_mod._credential_token_pair(persisted) == (store_access, store_refresh)
                 field_updates: dict[str, Any] = {
                     "access_token": store_access or entry.access_token,
                     "refresh_token": store_refresh or entry.refresh_token,
-                    **_CLEAR_STATUS,
+                    **({key: persisted.get(key) for key in _CLEAR_STATUS} if peer_rotation else _CLEAR_STATUS),
                 }
                 if state.get("last_refresh"):
                     field_updates["last_refresh"] = state["last_refresh"]
@@ -1668,11 +1672,17 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             logger.debug("Credential refresh failed for %s/%s: %s", self.provider, entry.id, exc)
             return self._recover_failed_refresh(entry, exc)
 
-        updated = replace(updated, **_MARK_OK)
+        return self._commit_rotation(entry, updated)
+
+    def _commit_rotation(self, entry: PooledCredential, updated: PooledCredential, *,
+                         clear_status: bool = True) -> PooledCredential:
+        """Save the pair ``updated`` rotated from ``entry`` and return the live row; ``clear_status`` lifts its status."""
+        if clear_status:
+            updated = replace(updated, **_MARK_OK)
         self._replace_entry(entry, updated)
         # Declare the cleared id: a borrowed row carries no access_token on disk, so the merge's token-change bypass
         # cannot apply and a plain persist would copy the still-binding cooldown back over this success.
-        self._persist(status_cleared_ids=[updated.id])
+        self._persist(status_cleared_ids=[updated.id] if clear_status else None)
         # The live row: the persist keeps a peer's newer pair. Sync it back (compare-and-swap) so the next load_pool()
         # re-seeds fresh state, not consumed tokens; when a peer already rotated the singleton past ours, adopt it.
         live = self._find(lambda e: e.id == updated.id) or updated
@@ -1858,47 +1868,6 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         except Exception as clear_exc:
             logger.debug("Failed to clear terminal Nous OAuth state: %s", clear_exc)
 
-    def _codex_quota_restored_upstream(self, entry: PooledCredential) -> bool:
-        """Live-check whether an exhausted Codex entry's quota reset early.
-
-        A Codex 429 persists a ``last_error_reset_at`` that can be days out
-        (weekly windows), but the window can reopen before then (redeemed
-        reset, plan upgrade, OpenAI reset) — issue #43747. Only fires for
-        429/quota-shaped errors; the probe is throttled per token (5 min) so
-        it is safe on the hot selection path.
-        """
-        if self.provider != "openai-codex" or entry.last_status != STATUS_EXHAUSTED:
-            return False
-        if not auth_mod._is_codex_rate_limit_shaped(
-            entry.last_error_code, entry.last_error_reason, entry.last_error_message, entry.failure_reason,
-        ):
-            return False
-        token = entry.access_token or ""
-        if not token:
-            return False
-        try:
-            # An exhausted entry is skipped by the refresh chain, so its stored token is usually
-            # expired by probe time (401 -> None -> cooldown kept, #89415): refresh it first.
-            fresh = auth_mod._refresh_expired_codex_probe_token(token, entry.refresh_token)
-            if fresh:
-                # Persist the rotated pair on both sides the way ``_refresh_entry`` does:
-                # ``last_refresh`` plus the singleton write-back, or the next selection's
-                # auth-store sync re-adopts the consumed pair from ``providers.openai-codex``
-                # and clears the cooldown with it.
-                entry = self._adopt(
-                    entry, access_token=fresh["access_token"], refresh_token=fresh["refresh_token"],
-                    last_refresh=fresh.get("last_refresh") or entry.last_refresh,
-                )
-                self._sync_device_code_entry_to_auth_store(entry)
-                token = entry.access_token or token
-            # The row keeps the canonical URL; a gateway key belongs to its route host (#121486).
-            from hermes_cli.auth_codex import _codex_pool_route_base_url
-            return bool(auth_mod._probe_codex_quota_restored(
-                token, base_url=_codex_pool_route_base_url(entry.base_url)))
-        except Exception:
-            logger.debug("Codex quota-restored probe failed", exc_info=True)
-            return False
-
     def _entry_needs_refresh(self, entry: PooledCredential) -> bool:
         if entry.auth_type != AUTH_TYPE_OAUTH:
             return False
@@ -1936,14 +1905,16 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         for index, entry in enumerate(pending):
             if index:
                 time.sleep(_REFRESH_SWEEP_SPACING_SECONDS)
-            self._refresh_entry(entry, force=False)
+            if entry.last_status == STATUS_EXHAUSTED:  # only the quota probe defers a cooling row
+                self._refresh_cooling_codex_grant(entry)
+            else:
+                self._refresh_entry(entry, force=False)
 
     def _reset_cleared_after(self, entry: PooledCredential) -> Optional[float]:
         """Epoch of a ``hermes auth reset`` persisted by another process AFTER *entry*'s status, else None."""
         try:
-            row = next((p for p in read_credential_pool(self.provider)
-                        if isinstance(p, dict) and p.get("id") == entry.id), None)
-            cleared = _parse_absolute_timestamp((row or {}).get("status_cleared_at"))
+            row = persisted_row(read_credential_pool(self.provider), entry.id)
+            cleared = _parse_absolute_timestamp(row.get("status_cleared_at"))
         except Exception as exc:
             logger.debug("Pool entry %s: could not read reset marker: %s", entry.id, exc)
             return None
@@ -2023,14 +1994,14 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 continue
             if entry.last_status == STATUS_EXHAUSTED:
                 exhausted_until = _exhausted_until(entry, sole_credential=sole_credential)
-                # Codex quota windows can reopen EARLY; a throttled live probe
-                # lifts a stale cooldown (issue #43747).
-                if (
-                    exhausted_until is not None
-                    and now < exhausted_until
-                    and not (clear_expired and self._codex_quota_restored_upstream(entry))
-                ):
-                    continue
+                if exhausted_until is not None and now < exhausted_until:
+                    # Codex quota windows can reopen EARLY; a throttled live probe lifts a stale cooldown (#43747).
+                    # An expired token is rotated outside the lock first, and the caller's re-select probes with it.
+                    if clear_expired and self._codex_probe_needs_grant(entry):
+                        pending_refresh.append(entry)
+                        continue
+                    if not (clear_expired and self._codex_quota_restored_upstream(entry)):
+                        continue
                 if clear_expired:
                     # The probe may have rotated this row's single-use token pair: clear the
                     # cooldown on the live row, not on this pre-probe copy.
@@ -2677,11 +2648,7 @@ def _env_payload(*, env_var: str, token: str, base_url: str) -> dict[str, Any]:
     return payload
 
 
-# Region-specific endpoints inferred from the key itself.
-_ENV_BASE_URL_RESOLVERS = {
-    "kimi-coding": _resolve_kimi_base_url,
-    "zai": _resolve_zai_base_url,
-}
+_ENV_SEED_PROFILE_BASE_URL = frozenset({"kimi-coding", "zai"})
 
 
 def _env_key_var_candidates(env_vars: list[str], entries: list[PooledCredential]) -> list[str]:
@@ -2741,14 +2708,13 @@ def _seed_from_env(provider: str, entries: list[PooledCredential]) -> tuple[bool
         env_vars = ["ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]
     env_vars = _env_key_var_candidates(env_vars, entries)
 
-    resolve_base_url = _ENV_BASE_URL_RESOLVERS.get(provider)
     for env_var in env_vars:
         token = get_env_prefer_dotenv(env_var)
         if not token:
             continue
         base_url = env_url or pconfig.inference_base_url
-        if resolve_base_url is not None:
-            base_url = resolve_base_url(token, pconfig.inference_base_url, env_url)
+        if provider in _ENV_SEED_PROFILE_BASE_URL:
+            base_url = resolve_provider_base_url(provider, token, pconfig.inference_base_url, env_url, bundled_only=True)
         seed.upsert(f"env:{env_var}", _env_payload(env_var=env_var, token=token, base_url=base_url))
     return seed.result
 

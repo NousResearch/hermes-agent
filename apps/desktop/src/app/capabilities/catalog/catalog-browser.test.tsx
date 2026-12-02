@@ -1,6 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
@@ -22,7 +23,7 @@ afterEach(() => {
   $catalogCardView.set(true)
 })
 
-function setup(kind: CatalogKind, locale: 'en' | 'ru' = 'en') {
+function setup(kind: CatalogKind, agentLayout = false, locale: 'en' | 'ru' = 'en') {
   const entries = parseCatalog(
     kind,
     ['alpha', 'beta'].map(name => ({
@@ -33,6 +34,7 @@ function setup(kind: CatalogKind, locale: 'en' | 'ru' = 'en') {
       tier: 'official',
       category: name === 'alpha' ? 'memory' : 'voice',
       description: `${name} workflow`,
+      tags: [`${name}-tag`],
       repo: `https://github.com/example/${name}`,
       sourceUrl: `https://github.com/example/${name}`,
       docsUrl: `https://example.com/${name}`
@@ -49,6 +51,7 @@ function setup(kind: CatalogKind, locale: 'en' | 'ru' = 'en') {
       <QueryClientProvider client={queryClient}>
         <PageSearchShell onSearchChange={setQuery} searchPlaceholder="Search catalog" searchValue={query}>
           <CatalogBrowser
+            agentLayout={agentLayout}
             isInstalled={entry => entry.name === 'beta'}
             kind={kind}
             onInstall={onInstall}
@@ -60,7 +63,15 @@ function setup(kind: CatalogKind, locale: 'en' | 'ru' = 'en') {
     )
   }
 
-  return { entries, onInstall, ...render(<I18nProvider configClient={null} initialLocale={locale}><Harness /></I18nProvider>) }
+  return {
+    entries,
+    onInstall,
+    ...render(
+      <MemoryRouter>
+        <I18nProvider configClient={null} initialLocale={locale}><Harness /></I18nProvider>
+      </MemoryRouter>
+    )
+  }
 }
 
 const card = (name: string) =>
@@ -141,9 +152,26 @@ it('shares the saved layout choice when moving between Skills and Plugins', () =
 })
 
 it('searches localized plugin categories and installs the original catalog entry', async () => {
-  const { entries, onInstall } = setup('plugins', 'ru')
+  const { entries, onInstall } = setup('plugins', false, 'ru')
   fireEvent.change(screen.getByRole('textbox', { name: 'Search catalog' }), { target: { value: 'память' } })
   await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(1))
   fireEvent.click(within(card('alpha')).getByRole('button', { name: 'Добавить alpha' }))
   expect(onInstall).toHaveBeenCalledExactlyOnceWith(entries[0])
+})
+
+it.each(['skills', 'plugins'] as const)('supports compact agent facet filtering and clearing for %s', async kind => {
+  setup(kind, true)
+
+  for (const facet of ['Memory', 'alpha-tag']) {
+    expect(screen.getByRole('button', { name: 'beta' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'alpha' }))
+    const dialog = screen.getByRole('dialog', { name: 'alpha' })
+    fireEvent.click(within(dialog).getByRole('button', { name: facet }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    expect(screen.getByRole('button', { name: 'alpha' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'beta' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    expect(screen.getByRole('button', { name: 'beta' })).toBeTruthy()
+  }
 })

@@ -44,6 +44,38 @@ it('shows a rejected loader’s cause and reloads only when the user clicks Relo
   expect(reload).toHaveBeenCalledTimes(1)
 })
 
+it('starts in classic through the shared store, the local cache and a forced reload query', () => {
+  const write = vi.fn(async () => ({ exists: true, revision: 1, values: {} }))
+  vi.stubGlobal('hermesDesktop', { uiPreferences: { write } })
+  const reload = vi.fn()
+
+  showBootFailure(new Error('Chunk failed'), reload)
+  within(root).getByRole('button', { name: 'Start in classic' }).click()
+
+  expect(reload).toHaveBeenCalledTimes(1)
+  expect(localStorage.getItem('hermes.desktop.agentShell.v1')).toBe('false')
+  expect(write).toHaveBeenCalledWith({ values: { 'hermes.desktop.agentShell.v1': 'false' } })
+  expect(new URL(String(reload.mock.calls[0][0])).searchParams.get('shell')).toBe('classic')
+})
+
+it('still reloads into forced classic when the shared store cannot be written', () => {
+  vi.stubGlobal('hermesDesktop', {
+    uiPreferences: {
+      write: async () => {
+        throw new Error('IPC unavailable')
+      }
+    }
+  })
+  const reload = vi.fn()
+
+  showBootFailure(new Error('Chunk failed'), reload)
+  within(root).getByRole('button', { name: 'Start in classic' }).click()
+
+  expect(reload).toHaveBeenCalledTimes(1)
+  expect(localStorage.getItem('hermes.desktop.agentShell.v1')).toBe('false')
+  expect(new URL(String(reload.mock.calls[0][0])).searchParams.get('shell')).toBe('classic')
+})
+
 it.each(['element', 'text'])('leaves mounted %s content untouched and still logs the cause', async kind => {
   const content = kind === 'element' ? document.createElement('section') : document.createTextNode('')
   content.textContent = 'Already mounted'

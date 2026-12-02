@@ -149,3 +149,89 @@ def test_named_install_state_keeps_the_launchers_prepared_python(tmp_path, monke
             child.kill()
             child.wait(timeout=5)
     assert witness.read_text(encoding="utf-8").strip() == str(prepared)
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.spawns_gateway_lookalike  # stub interpreters record their path then exit; reaped below
+def test_unreadable_record_keeps_the_store_python(tmp_path, monkeypatch):
+    """A corrupt dependency record still starts on the store's Python so the daemon's own boot
+    reports the damage with its repair remedy."""
+    from pathlib import Path
+
+    from hermes_cli import gateway_runtime_start as start
+    from hermes_cli._startup_fast import project_root_str
+    from pm.environments import install_key
+
+    store = tmp_path / "store"
+    store.mkdir()
+    (store / "facts.json").write_text(json.dumps({"packages": {"python": {"entry": "py"}}}), encoding="utf-8")
+    witness = tmp_path / "ran.txt"
+    _recording_interpreter(store / "py" / "bin" / "python3", witness)
+    client = tmp_path / "checkout-venv" / "bin" / "python"
+    _recording_interpreter(client, witness)
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(store))
+    monkeypatch.setattr(sys, "executable", str(client))
+    home = tmp_path / "home"
+    state = home / "installs" / install_key(Path(project_root_str()))
+    state.mkdir(parents=True)
+    (state / "facts.json").write_text("{not json", encoding="utf-8")
+
+    child = start.spawn_unmanaged_gateway(home, deadline=time.monotonic() + 5)
+    try:
+        assert child.wait(timeout=10) == 0
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=5)
+    assert witness.read_text(encoding="utf-8").strip() == str(store / "py" / "bin" / "python3")
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.spawns_gateway_lookalike  # stub interpreters record their path then exit; reaped below
+def test_profile_home_uses_its_root_committed_environment(tmp_path, monkeypatch):
+    """A named profile home (<root>/profiles/<name>) selects the environment committed under its
+    owning root, so its daemon runs on the store's Python."""
+    from hermes_cli import gateway_runtime_start as start
+
+    store = tmp_path / "store"
+    store.mkdir()
+    (store / "facts.json").write_text(json.dumps({"packages": {"python": {"entry": "py"}}}), encoding="utf-8")
+    witness = tmp_path / "ran.txt"
+    _recording_interpreter(store / "py" / "bin" / "python3", witness)
+    client = tmp_path / "checkout-venv" / "bin" / "python"
+    _recording_interpreter(client, witness)
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(store))
+    monkeypatch.setattr(sys, "executable", str(client))
+    root_home = tmp_path / "root"
+    _commit_an_environment(root_home)
+    profile_home = root_home / "profiles" / "work"
+    profile_home.mkdir(parents=True, mode=0o700)
+
+    child = start.spawn_unmanaged_gateway(profile_home, deadline=time.monotonic() + 5)
+    try:
+        assert child.wait(timeout=10) == 0
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=5)
+    assert witness.read_text(encoding="utf-8").strip() == str(store / "py" / "bin" / "python3")
+
+
+def test_committed_venv_under_falls_back_to_payload_venv(tmp_path):
+    """A sealed payload with no recorded facts under the daemon's home still reports its bundled
+    environment."""
+    from pm.environments import committed_venv_under
+
+    payload = tmp_path / "payload"
+    repo = payload / "repo"
+    venv = payload / "venv"
+    repo.mkdir(parents=True)
+    venv.mkdir(parents=True)
+    (payload / "manifest.json").write_text(
+        json.dumps({"repo": "repo", "venv": "venv", "store": "store", "runtime": {"commands": {"hermes": "bin/hermes"}}}),
+        encoding="utf-8",
+    )
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+
+    assert committed_venv_under(repo, home) == venv.resolve()

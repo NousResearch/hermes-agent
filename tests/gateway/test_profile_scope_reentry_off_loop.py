@@ -89,6 +89,21 @@ async def _async_reenter(home: Path) -> str | None:
 
 
 @pytest.mark.asyncio
+async def test_reentry_after_a_hermes_config_write_reads_the_new_terminal_policy(profile_home):
+    """A record prepared before a Hermes config write is never served after it: media delivery
+    inside the same body must see the backend the turn just switched to."""
+    from hermes_cli.config import atomic_config_write
+    from terminal_backends.terminal_scope import terminal_env
+
+    async with _async_profile_runtime_scope(profile_home):
+        await asyncio.to_thread(atomic_config_write, profile_home / "config.yaml", {"terminal": {"backend": "docker"}})
+        with _profile_runtime_scope(profile_home):
+            backend = terminal_env("TERMINAL_ENV")
+
+    assert backend == "docker"
+
+
+@pytest.mark.asyncio
 async def test_a_chain_of_drained_follow_ups_keeps_no_finished_turn_alive(profile_home):
     """The adapter drain starts each follow-up from inside its predecessor, copying its context.
     Thirty chained turns must not keep the thirty finished tasks (and their prepared secrets)."""

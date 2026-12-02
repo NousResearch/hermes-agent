@@ -16,19 +16,18 @@ import logging
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-from agent.prepared_scopes import prepared_for, remember_prepared
-from agent.secret_scope import env_file_generation
+from agent.prepared_scopes import prepared_for, remember_prepared, scope_generation
 from hermes_cli.config_backend import ConfigBackendUnavailable
 
 logger = logging.getLogger("gateway.run")
 
 
 async def prepare_profile_scope(profile_home: Path) -> tuple:
-    """``(secrets, terminal policy, .env generation)`` for *profile_home*, read in a worker thread
+    """``(secrets, terminal policy, scope generation)`` for *profile_home*, read in a worker thread
     (#144883) unless the enclosing body already prepared it."""
     from gateway.run import _load_profile_secret_scope, _profile_runtime_scope
     from gateway.run_profile_scope import prepare_profile_runtime_scope
-    generation = env_file_generation()
+    generation = scope_generation()
     prepared = prepared_for(profile_home)
     if prepared is None:
         prepared = await asyncio.to_thread(

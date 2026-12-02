@@ -214,7 +214,7 @@ def test_served_profile_structured_api_server_completion_ready_and_defers_while_
     settled = []
     monkeypatch.setattr(runner, "_settle_durable_claim",
                         lambda op, did, cid: settled.append((op, did)))
-    import tools.async_delegation as ad_mod
+    import agent.subagents.background as ad_mod
     monkeypatch.setattr(ad_mod, "claim_completion_delivery", lambda did, cid: True)
 
     async def _run():

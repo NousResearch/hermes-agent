@@ -480,43 +480,54 @@ class SQLiteSessionMaintenance(SessionPortability):
         return tuple(SessionId(sid) for sid in removed_ids)
 
     def prune_stale_open_empty_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
-        now = time.time()
-        cutoff = now - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
-        # A suppressed fire's row and receipt serve exact cron retry/recover until the retry horizon.
-        retry_cutoff = now - RETRY_HORIZON_S
+        cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
         srcs = STALE_OPEN_EMPTY_SOURCES
+        return self._reap_empty(
+            f"ended_at IS NULL AND {_not_pinned_sql('sessions')} AND title IS NULL "
+            f"AND source IN ({_placeholders(srcs)}) AND started_at < ? "
+            f"AND {_sql_session_last_active('sessions')} < ?",
+            (*srcs, cutoff, cutoff), media_root, label="prune_stale_open_empty_sessions",
+        )
+
+    def prune_suppressed_cron_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
+        # A suppressed fire's row and receipt serve exact cron retry/recover until the retry horizon.
+        retry_cutoff = time.time() - RETRY_HORIZON_S
+        return self._reap_empty(
+            f"source = 'cron' AND end_reason = ? AND ended_at IS NOT NULL AND ended_at < ? "
+            f"AND {_not_pinned_sql('sessions')} "
+            "AND NOT EXISTS (SELECT 1 FROM sessions child WHERE child.parent_session_id = sessions.id)",
+            (CRON_SUPPRESSED_END_REASON, retry_cutoff), media_root, label="prune_suppressed_cron_sessions",
+        )
+
+    def _reap_empty(self, where: str, params: tuple, media_root: str, *, label: str) -> tuple[SessionId, ...]:
+        """Delete the message-less rows *where* selects, in bounded write batches, under the write guards and ``retire_prunable``."""
         removed_ids: list[str] = []
         with _prune_progress(removed_ids), translated():
             holder = self._store.holder()
-            stale_predicate = (
-                f"{_not_pinned_sql('sessions')} "
-                f"AND ((ended_at IS NULL AND title IS NULL AND source IN ({_placeholders(srcs)})) "
-                "OR (source = 'cron' AND ended_at IS NOT NULL AND end_reason = ? AND ended_at < ? "
-                "AND NOT EXISTS (SELECT 1 FROM sessions child WHERE child.parent_session_id = sessions.id))) "
-                f"AND started_at < ? AND {_sql_session_last_active('sessions')} < ? "
+            predicate = (
+                f"({where}) "
                 "AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)"
             )
-            stale_params = (*srcs, CRON_SUPPRESSED_END_REASON, retry_cutoff, cutoff, cutoff)
             with holder._read_ctx() as rconn:
                 candidate_ids = [r[0] for r in rconn.execute(
-                    f"SELECT id FROM sessions WHERE {stale_predicate}", stale_params
+                    f"SELECT id FROM sessions WHERE {predicate}", params
                 ).fetchall()]
                 parents = _continuation_parents(rconn, candidate_ids)
                 conversations = _local_conversations(rconn)[0] if candidate_ids else {}
             try:
                 for batch in _group_lineage_batches(candidate_ids, conversations, parents=parents):
                     def _do_batch(conn, _batch=batch):
-                        still_stale = _select_matching_ids(
+                        still_matching = _select_matching_ids(
                             conn, _batch,
-                            f"SELECT id FROM sessions WHERE id IN ({{ph}}) AND {stale_predicate}",
-                            stale_params,
+                            f"SELECT id FROM sessions WHERE id IN ({{ph}}) AND {predicate}",
+                            params,
                         )
-                        if not still_stale:
+                        if not still_matching:
                             return []
                         # A live turn lease or compression lock means a process is acting in the row right
                         # now; retire_prunable then skips any row whose ledger holds work (one busy row
                         # cannot abort the sweep) and fences reset/compression conversations whole.
-                        ids = [sid for sid in still_stale if not _write_guards_reject(holder, conn, sid)]
+                        ids = [sid for sid in still_matching if not _write_guards_reject(holder, conn, sid)]
                         retired = retire_prunable(conn, ids, media_root=media_root)
                         if not retired:
                             return []
@@ -529,14 +540,14 @@ class SQLiteSessionMaintenance(SessionPortability):
             except sqlite3.OperationalError as exc:
                 if not removed_ids or not is_sqlite_lock_error(exc):
                     raise
-                logger.warning("prune_stale_open_empty_sessions stopped early after %d committed deletes", len(removed_ids))
+                logger.warning("%s stopped early after %d committed deletes", label, len(removed_ids))
             if removed_ids:
                 try:
                     holder._execute_write(_delete_unreferenced_system_prompts)
                 except sqlite3.OperationalError as exc:
                     if not is_sqlite_lock_error(exc):
                         raise
-                    logger.warning("prune_stale_open_empty_sessions deferred prompt cleanup after %d deletes", len(removed_ids))
+                    logger.warning("%s deferred prompt cleanup after %d deletes", label, len(removed_ids))
         return tuple(SessionId(sid) for sid in removed_ids)
 
     def sweep_orphaned_sessions(

@@ -753,7 +753,7 @@ def test_only_test_jobs_that_nothing_but_the_gates_consumes_are_waivable():
     assert len(gates) == len(waiver.GATES)
     for job_id, shown in waiver.WAIVABLE.items():
         # GitHub prefixes a caller's jobs with its name, or its id when it has none.
-        assert jobs[job_id].get("name", job_id) == shown, job_id
+        assert jobs[job_id].get("name", job_id) == shown.name, job_id
         assert lane_set.JOB_LANES[job_id] & lane_set._TEST_LANES, job_id
         dependents = {name for name in jobs if job_id in direct_needs(jobs, name)}
         assert dependents <= gates | {"track-canary-red"}, (job_id, dependents - gates)

@@ -514,7 +514,7 @@ def waive(version: str, jobs: list[str], reason: str, *, repo: Path, remote: str
     """Record a waiver for failed test jobs of the outstanding attempt, then rerun its failed jobs.
 
     Refused unless the attempt's run has finished red, and unless every named job failed in its
-    latest attempt and belongs to a test lane (scripts/releases/waiver.py). The record is an
+    latest attempt and is an executed test leg (scripts/releases/waiver.py). The record is an
     annotated tag on the attempt's commit, pushed before the rerun starts, so the gates of the
     rerun read it.
     """

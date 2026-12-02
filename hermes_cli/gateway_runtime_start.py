@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 
 from hermes_cli._subprocess_compat import windows_detach_popen_kwargs, _WINDOWS_GATEWAY_BREAKAWAY_ENV
 from hermes_cli.gateway_launchd_runtime import GatewayJob, start_gateway_job
@@ -136,10 +137,12 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
     with output:
         remaining(deadline)  # a spent deadline is the caller's "deadline", not a refusal
         try:
-            return subprocess.Popen(command, cwd=root, env=env, close_fds=True,
-                                    stdin=subprocess.DEVNULL, stdout=output, stderr=output,
-                                    # detached-spawn: ok — a gateway daemon launch must outlive its launcher
-                                    **windows_detach_popen_kwargs())
+            child = subprocess.Popen(command, cwd=root, env=env, close_fds=True,
+                                     stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+                                     # detached-spawn: ok — a gateway daemon launch must outlive its launcher
+                                     **windows_detach_popen_kwargs())
+            _reap_when_exited(child)
+            return child
         except OSError as exc:
             # Only CreateProcess's own refusal is the job's verdict.
             reason = "windows_breakaway_unavailable" if sys.platform == "win32" else "spawn_failed"
@@ -153,6 +156,17 @@ def os_refusal(exc: OSError) -> str | None:
     code = f"WinError {winerror}" if winerror is not None else (
         f"errno {exc.errno}" if exc.errno is not None else None)
     return ": ".join(part for part in (code, exc.strerror) if part) or None
+
+
+def _reap_when_exited(child: subprocess.Popen) -> None:
+    """Collect the daemon's exit status whenever it comes.
+
+    ``ensure`` polls the child only while it waits for readiness. A daemon that exits later (an
+    ``--idle-exit`` gateway, or one that finds the owner already running) is then nobody's to wait
+    for, and stays a zombie for as long as its launcher lives: a worker client has no other
+    ``Popen`` whose creation would clean it up. A daemon thread blocked in ``wait()`` does not delay
+    the caller or the launcher's exit, and ``poll()`` on the same object still reports the status."""
+    threading.Thread(target=child.wait, name=f"reap-gateway-{child.pid}", daemon=True).start()
 
 
 def start_detached_replacement(profile_home: Path, *, force: bool = False) -> int:

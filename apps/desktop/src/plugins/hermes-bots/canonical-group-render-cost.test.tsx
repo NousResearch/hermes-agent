@@ -155,6 +155,20 @@ it('does not re-render unchanged message bodies when the room appends an event',
   expect(messageTextRenders.count).toBe(3)
 })
 
+it('keeps a long room journal virtualized', () => {
+  const events = Array.from({ length: 500 }, (_, index) => ({
+    seq: index + 1,
+    event_id: `m${index + 1}`,
+    kind: 'message.member',
+    actor: { kind: 'member', id: 'ops' },
+    payload: { text: `message ${index + 1}`, thread_id: 't' }
+  } satisfies CanonicalGroupEvent))
+
+  const view = render(<CanonicalGroupHistory binding={binding} events={events} members={members} />)
+
+  expect(view.container.querySelectorAll('[data-index]').length).toBeLessThan(40)
+})
+
 
 it('moves the round strip when only groups.state changes (the log stays the same)', async () => {
   let round = 0

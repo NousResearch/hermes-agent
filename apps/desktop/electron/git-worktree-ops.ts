@@ -8,8 +8,8 @@ import path from 'node:path'
 import { resolveRequestedPathForIpc } from './hardening'
 import { execGit } from './no-console-git'
 
-function runGit(gitBin, args, cwd, timeoutMs = 30_000): Promise<string> {
-  return execGit(gitBin, args, { cwd, timeoutMs }).then(result => {
+function runGit(gitBin, args, cwd, options: { timeoutMs?: number; env?: NodeJS.ProcessEnv } = {}): Promise<string> {
+  return execGit(gitBin, args, { cwd, timeoutMs: 30_000, ...options }).then(result => {
     if (result.code !== 0) {
       const error = new Error(result.stderr || `git exited ${result.code}`) as Error & {
         stderr?: string
@@ -300,7 +300,8 @@ async function checkoutWorktree(gitBin, root, baseDir, branch, flags: string[], 
   ]
 
   try {
-    await runGit(gitBin, args, root, 120_000)
+    // Git translates the initialization lock reason when it writes it. Recovery reads that stored value.
+    await runGit(gitBin, args, root, { timeoutMs: 120_000, env: { ...process.env, LC_ALL: 'C' } })
 
     return dir
   } catch (err) {

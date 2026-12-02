@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 
 import {
   addWorktree,
@@ -687,6 +687,30 @@ test.skipIf(process.platform === 'win32')(
     }
   }
 )
+
+test('a checkout started under a German locale records the initialization lock used by recovery', async () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-checkout-locale-'))
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' })
+
+  try {
+    await ensureGitRepo('git', repo)
+    fs.writeFileSync(path.join(repo, '.gitattributes'), 'probe.txt filter=probe eol=lf\n')
+    fs.writeFileSync(path.join(repo, 'probe.txt'), 'tracked\n')
+    git('add', '.gitattributes', 'probe.txt')
+    git(...IDENT, 'commit', '-qm', 'checkout locale fixture')
+    // Capture the lock while Git is writing files. Most CI images do not ship German translations.
+    git('config', 'filter.probe.smudge', 'echo "locale=$LC_ALL"; git worktree list --porcelain; cat')
+    vi.stubEnv('LC_ALL', 'de_DE.UTF-8')
+    vi.stubEnv('LANGUAGE', 'de')
+    const checkout = await addWorktree(repo, { name: 'localized' }, 'git')
+    const probe = fs.readFileSync(path.join(checkout.path, 'probe.txt'), 'utf8')
+    assert.match(probe, /^locale=C\r?$/m)
+    assert.match(probe, /^locked initializing\r?$/m)
+  } finally {
+    vi.unstubAllEnvs()
+    fs.rmSync(repo, { recursive: true, force: true })
+  }
+})
 
 test('concurrent adds with the same name each keep their own checkout', async () => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-concurrent-checkout-'))

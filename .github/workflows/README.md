@@ -69,7 +69,7 @@ Stable Release completed (failed) → stable-release-publication.yml (rerun fail
 
 A reusable workflow does not show up as its own run in the Actions tab. Its
 jobs appear inside the caller's run, under the caller's job name (for example
-`Python tests / Run tests (1/2)`).
+`Python tests / Run tests (1/6)`).
 
 ### The `commit` input
 
@@ -224,7 +224,7 @@ of every suite that reads it.
 |---|---|---|---|
 | Detect affected areas | inline | always | never |
 | Python tests | `tests.yml` | `python` or `e2e` or `e2e_upgrade` | none of those lanes |
-| ↳ `Run tests (1/2, 2/2)` | | always inside `tests.yml` | |
+| ↳ `Run tests (1/6 … 6/6)` | | always inside `tests.yml` | |
 | ↳ `e2e` | | `e2e` lane (release or dispatch) | every PR and every push to `main` |
 | ↳ `e2e-upgrade-plan`, `e2e-upgrade (shard)` | | `e2e_upgrade` lane (release or dispatch) | every PR and every push |
 | OS-specific tests | `tests-os.yml` | `python` or `desktop_updater` or `e2e` or `e2e_upgrade` | none of those |

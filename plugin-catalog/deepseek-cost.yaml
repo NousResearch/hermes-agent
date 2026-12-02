@@ -1,7 +1,7 @@
 name: deepseek-cost
 title: DeepSeek Cost
 repo: https://github.com/dmrn210/hermes-deepseek-cost
-sha: ea7413077d0b398a92828a0dabfd991ca6a7ee97
+sha: a4ea142a594c6e3592a721b91f13893cf34d4ca5
 version: "1.2.0"
 description: |
   A one-number status-bar chip for the running session's DeepSeek spend, plus the tariff window and the account balance in its tooltip.

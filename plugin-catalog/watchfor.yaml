@@ -3,26 +3,7 @@ title: WatchFor
 repo: https://github.com/watchfor-io/agent-toolkit
 sha: 10406d58740095b28174109f0cd1a709160144cd
 subdir: plugins/watchfor
-description: >-
-  Uptime and infrastructure monitoring: create and tune monitors for websites, APIs, SSL
-  certificates, DNS, cron jobs, MCP servers, game servers and Playwright journeys (35 monitor
-  types), triage incidents with evidence from several locations, run live diagnostics from 20
-  locations, and manage maintenance windows, status pages, alert routing and reliability reports
-  on watchfor.io. Portable Agent Plugins v1 package (plugin.json, Streamable HTTP mcp.json, eleven
-  skills), submitted by WatchFor, which runs the service. Disclosure: no local executable code;
-  every tool call goes to WatchFor's hosted MCP server at https://watchfor.io/api/mcp and needs a
-  WatchFor account (the Free plan works, no credit card). Sign-in is Hermes native MCP OAuth 2.1
-  (Client ID Metadata Document or dynamic client registration, PKCE) through a
-  `mcp_servers.watchfor` entry with `auth: oauth` (Agent Plugins v1 has no auth field), or a
-  WatchFor API key sent as a Bearer header; Hermes stores and refreshes the tokens. 38 of the 77
-  tools are annotated readOnlyHint; the others create, change or delete monitors, alert rules,
-  contacts, maintenance windows, status pages and announcements, acknowledge or resolve incidents,
-  and start live diagnostics, checks and Playwright test runs. The package marks the server
-  `trust: untrusted`, so Hermes asks before every call that is not annotated readOnlyHint. Live
-  diagnostics make WatchFor's probe fleet send real network traffic (DNS, TLS, HTTP, ping,
-  traceroute, port checks) to the target the user names. Monitoring data returned by the tools
-  reaches the user's model provider. The remote tool list can change without a new pin of this
-  package. No telemetry, no background process, no self-update.
+description: "Uptime and infrastructure monitoring: create and tune monitors for websites, APIs, SSL certificates, DNS, cron jobs, MCP servers, game servers and Playwright journeys (35 monitor types), triage incidents with evidence from several locations, run live diagnostics from 20 locations, and manage maintenance windows, status pages, alert routing and reliability reports on watchfor.io. Portable Agent Plugins v1 package (plugin.json, Streamable HTTP mcp.json, eleven skills), submitted by WatchFor, which runs the service. Disclosure — no local executable code; every tool call goes to WatchFor's hosted MCP server at https://watchfor.io/api/mcp, run by the submitter, and needs a WatchFor account; sign-in is Hermes native MCP OAuth through an `mcp_servers.watchfor` entry with `auth: oauth`, or a WatchFor API key sent as a Bearer header; most tools create, change or delete monitors, alert rules, contacts, maintenance windows, status pages and announcements, acknowledge or resolve incidents, and start live diagnostics and Playwright runs; the package marks the server `trust: untrusted` so Hermes asks before every call not annotated readOnlyHint, and a user-written `mcp_servers.watchfor` entry must keep `trust: untrusted` to keep that prompt; live diagnostics make WatchFor's probe fleet send real network traffic to the target the user names; monitoring data returned by the tools reaches the user's model provider; the remote tool list can change without a new pin; no telemetry, no background process, no self-update."
 maintainer: WatchFor
 tier: community
 category: tools

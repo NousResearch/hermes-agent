@@ -69,9 +69,7 @@ function useAgentRoster() {
   const fallbackMachine = registry?.primary ?? owner
 
   const fallbackProfile =
-    agentMachine(fallbackMachine) === agentMachine(owner)
-      ? profiles.find(item => item.is_default)?.name
-      : 'default'
+    agentMachine(fallbackMachine) === agentMachine(owner) ? profiles.find(item => item.is_default)?.name : 'default'
 
   const load = useEmptyRosterLoad(agents.length === 0)
 
@@ -197,7 +195,10 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
         <PanelHeader
           actions={
             <div className="flex items-center gap-2">
-              <Button onClick={() => void import('@/store/profile-share').then(mod => mod.runImportProfileFlow())} variant="outline">
+              <Button
+                onClick={() => void import('@/store/profile-share').then(mod => mod.runImportProfileFlow())}
+                variant="outline"
+              >
                 <Codicon name="cloud-download" />
                 {t.profiles.importProfile}
               </Button>
@@ -224,7 +225,10 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
       <PanelHeader
         actions={
           <div className="flex items-center gap-2">
-            <Button onClick={() => void import('@/store/profile-share').then(mod => mod.runImportProfileFlow())} variant="outline">
+            <Button
+              onClick={() => void import('@/store/profile-share').then(mod => mod.runImportProfileFlow())}
+              variant="outline"
+            >
               <Codicon name="cloud-download" />
               {t.profiles.importProfile}
             </Button>

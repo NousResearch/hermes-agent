@@ -16,11 +16,7 @@ import { getProfileSoul, updateProfileSoul } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { PORTAL_AGENT_MASKS, portalAgentSwatch } from '@/lib/portal-profile-color'
 import { PROFILE_SWATCHES, resolveProfileColor } from '@/lib/profile-color'
-import {
-  $portalAgentAvatars,
-  resolvePortalAgentAvatar,
-  setPortalAgentAvatar
-} from '@/store/portal-agent-avatar'
+import { $portalAgentAvatars, resolvePortalAgentAvatar, setPortalAgentAvatar } from '@/store/portal-agent-avatar'
 import { $profileColors, normalizeProfileKey, setProfileColor } from '@/store/profile'
 import { usePortalShell } from '@/store/shell-variant'
 

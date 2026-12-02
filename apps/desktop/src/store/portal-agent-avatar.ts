@@ -87,7 +87,12 @@ function sanitizeAvatarConfig(value: unknown): PortalAgentAvatarConfig | null {
   const raw = value as Record<string, unknown>
   const out: PortalAgentAvatarConfig = {}
 
-  if (typeof raw.index === 'number' && Number.isInteger(raw.index) && raw.index >= 0 && raw.index < PORTAL_AVATAR_COUNT) {
+  if (
+    typeof raw.index === 'number' &&
+    Number.isInteger(raw.index) &&
+    raw.index >= 0 &&
+    raw.index < PORTAL_AVATAR_COUNT
+  ) {
     out.index = raw.index
   }
 
@@ -221,15 +226,17 @@ export function resolvePortalAgentAvatar(
   const key = normalizeProfileKey(profile)
   const stored = storedAvatars[key]
   const parsedShape = parseOrbShape(overrides?.shape)
-  const index = clampAvatarIndex(
-    overrides?.index ?? parsedShape?.index ?? stored?.index ?? defaultAvatarIndexFor(key)
-  )
+
+  const index = clampAvatarIndex(overrides?.index ?? parsedShape?.index ?? stored?.index ?? defaultAvatarIndexFor(key))
+
   const inverted = overrides?.inverted ?? parsedShape?.inverted ?? stored?.inverted ?? false
   const image = overrides && 'image' in overrides ? (overrides.image ?? null) : (stored?.image ?? null)
+
   const resolvedColor =
     overrides?.color !== undefined && overrides.color !== null
       ? overrides.color
       : (profileColors[key] ?? resolveProfileColor(key, profileColors))
+
   const mask = portalAgentSwatch(resolvedColor)
 
   return { image, index, inverted, mask }

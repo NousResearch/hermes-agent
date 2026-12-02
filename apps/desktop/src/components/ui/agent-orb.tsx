@@ -5,11 +5,7 @@ import type { CSSProperties } from 'react'
 
 import avatarSheet from '@/assets/agent-avatars-sheet.avif'
 import { cn } from '@/lib/utils'
-import {
-  $portalAgentAvatars,
-  PORTAL_AVATAR_GRID,
-  resolvePortalAgentAvatar
-} from '@/store/portal-agent-avatar'
+import { $portalAgentAvatars, PORTAL_AVATAR_GRID, resolvePortalAgentAvatar } from '@/store/portal-agent-avatar'
 import { $profileColors } from '@/store/profile'
 
 export interface AgentOrbProps {
@@ -31,16 +27,7 @@ export interface AgentOrbProps {
 }
 
 /** Circular cyanotype artwork orb with Figma's 8 duotone theme color masks (HADESK-232/233). */
-export function AgentOrb({
-  className,
-  color,
-  image,
-  index,
-  inverted,
-  profile,
-  shape,
-  size
-}: AgentOrbProps) {
+export function AgentOrb({ className, color, image, index, inverted, profile, shape, size }: AgentOrbProps) {
   const storedAvatars = useStore($portalAgentAvatars)
   const profileColors = useStore($profileColors)
 
@@ -56,6 +43,7 @@ export function AgentOrb({
   const col = resolved.index % PORTAL_AVATAR_GRID
   const posX = `${(col / (PORTAL_AVATAR_GRID - 1)) * 100}%`
   const posY = `${(row / (PORTAL_AVATAR_GRID - 1)) * 100}%`
+
   const style: CSSProperties = {
     ...(size ? { height: size, width: size } : {}),
     ['--agent-orb-mask' as string]: resolved.mask.token

@@ -60,7 +60,12 @@ interface NeedsItem {
 }
 
 /** The review card that belongs to the active chat, when the chat has one. */
-const approvalLabel = (request: { command?: string; description?: string; risk?: string; target?: unknown }): string => {
+const approvalLabel = (request: {
+  command?: string
+  description?: string
+  risk?: string
+  target?: unknown
+}): string => {
   const target = request.target
 
   if (target && typeof target === 'object') {
@@ -224,10 +229,10 @@ function focusReviewTarget() {
   }
 
   target.scrollIntoView?.({ block: 'nearest' })
-  const focusable =
-    target.matches('a, button, input, select, textarea, [tabindex]')
-      ? target
-      : target.querySelector<HTMLElement>('a, button, input, select, textarea, [tabindex]:not([tabindex="-1"])')
+
+  const focusable = target.matches('a, button, input, select, textarea, [tabindex]')
+    ? target
+    : target.querySelector<HTMLElement>('a, button, input, select, textarea, [tabindex]:not([tabindex="-1"])')
 
   focusable?.focus()
 }

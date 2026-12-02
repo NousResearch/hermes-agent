@@ -23,6 +23,7 @@ import {
   DROPDOWN_AGENT_MENU_KIT,
   PortalBotAgentItems
 } from './portal-bot-agent-items'
+
 function HiddenAgentExplanation() {
   const c = useHiddenAgentCopy()
 

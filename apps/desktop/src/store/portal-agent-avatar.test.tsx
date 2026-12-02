@@ -7,6 +7,7 @@ import { AgentOrbPicker } from '@/components/ui/agent-orb-picker'
 import { mirrorOrbAppearanceToPortal } from '@/plugins/hermes-bots/data'
 import {
   $portalAgentAvatars,
+  $portalAgentPhotos,
   DEFAULT_AGENT_AVATAR_INDEX,
   defaultAvatarIndexFor,
   dropPortalAgentAvatar,
@@ -22,6 +23,7 @@ import { $profileColors, setProfileColor } from '@/store/profile'
 beforeEach(() => {
   window.localStorage.clear()
   $portalAgentAvatars.set({})
+  $portalAgentPhotos.set({})
   $profileColors.set({})
 })
 

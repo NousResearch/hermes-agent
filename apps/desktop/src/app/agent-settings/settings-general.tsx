@@ -23,16 +23,16 @@ import { PathText } from '@/components/ui/path-text'
 import { Switch } from '@/components/ui/switch'
 import { getProfileSoul, updateProfileSoul } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { PORTAL_AGENT_MASKS, portalAgentSwatch } from '@/lib/portal-profile-color'
+import { PORTAL_AGENT_MASKS } from '@/lib/portal-profile-color'
 import { PROFILE_SWATCHES, resolveProfileColor } from '@/lib/profile-color'
 import { notifyError } from '@/store/notifications'
-import { $portalAgentAvatars, resolvePortalAgentAvatar } from '@/store/portal-agent-avatar'
+import { $portalAgentAvatars, $portalAgentPhotos, resolvePortalAgentAvatar } from '@/store/portal-agent-avatar'
 import {
   persistPortalAgentAppearance,
   type PortalAgentAppearancePatch,
   syncProfileAvatarFromGateway
 } from '@/store/portal-agent-avatar-sync'
-import { $profileColors, normalizeProfileKey, setProfileColor } from '@/store/profile'
+import { $profileColors, setProfileColor } from '@/store/profile'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { ListRow, ToggleRow } from '../settings/primitives'
@@ -336,8 +336,19 @@ interface PortalAppearanceProps {
   label: string
 }
 
-/** Downscale a picked photo to a 256×256 centre crop PNG for profiles.set_asset. */
+const MAX_AVATAR_BYTES = 15_000_000
+const ALLOWED_AVATAR_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+
+/** Downscale a picked photo to a 256×256 centre crop for profiles.set_asset. */
 function normalizeAvatarPhoto(file: File, edge = 256): Promise<string> {
+  if (file.size > MAX_AVATAR_BYTES) {
+    return Promise.reject(new Error('Image too large (max 15 MB).'))
+  }
+
+  if (file.type && !ALLOWED_AVATAR_MIME.has(file.type.toLowerCase())) {
+    return Promise.reject(new Error('Unsupported image type. Use PNG, JPEG, WebP, or GIF.'))
+  }
+
   const { promise, reject, resolve } = Promise.withResolvers<string>()
   const reader = new FileReader()
 
@@ -348,13 +359,22 @@ function normalizeAvatarPhoto(file: File, edge = 256): Promise<string> {
     image.onerror = () => reject(new Error('Could not read the photo.'))
     image.onload = () => {
       try {
+        const width = image.naturalWidth || image.width
+        const height = image.naturalHeight || image.height
+
+        if (width <= 0 || height <= 0) {
+          reject(new Error('Could not read the photo dimensions.'))
+
+          return
+        }
+
         const canvas = document.createElement('canvas')
         canvas.width = edge
         canvas.height = edge
-        const side = Math.min(image.width, image.height)
+        const side = Math.min(width, height)
         canvas
           .getContext('2d')!
-          .drawImage(image, (image.width - side) / 2, (image.height - side) / 2, side, side, 0, 0, edge, edge)
+          .drawImage(image, (width - side) / 2, (height - side) / 2, side, side, 0, 0, edge, edge)
         resolve(canvas.toDataURL('image/png'))
       } catch (error) {
         reject(error)
@@ -370,10 +390,9 @@ function normalizeAvatarPhoto(file: File, edge = 256): Promise<string> {
 /** Figma's eight cyanotype theme color masks (17032:1351) with HADESK-233 light-mode contrast. */
 function PortalColorSwatches({ owner, label }: PortalAppearanceProps) {
   const { connectionId, profile } = owner
+  const storedAvatars = useStore($portalAgentAvatars)
   const colors = useStore($profileColors)
-  const key = normalizeProfileKey(profile)
-  const current = portalAgentSwatch(colors[key] ?? resolveProfileColor(profile, colors)).id
-
+  const current = resolvePortalAgentAvatar(profile, storedAvatars, colors, undefined, connectionId).mask.id
   return (
     <div aria-label={label} className="agent-color-swatches" data-variant="portal" role="group">
       {PORTAL_AGENT_MASKS.map(mask => (
@@ -394,12 +413,12 @@ function PortalColorSwatches({ owner, label }: PortalAppearanceProps) {
 function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
   const { connectionId, profile } = owner
   const storedAvatars = useStore($portalAgentAvatars)
+  useStore($portalAgentPhotos)
   const colors = useStore($profileColors)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [uploading, setUploading] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
   const resolved = resolvePortalAgentAvatar(profile, storedAvatars, colors, undefined, connectionId)
-
   useEffect(() => {
     void syncProfileAvatarFromGateway({ connectionId, profile })
   }, [connectionId, profile])
@@ -453,7 +472,13 @@ function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
               {uploading ? 'Uploading…' : 'Upload photo'}
             </Button>
             {resolved.image ? (
-              <Button onClick={() => void applyAppearance({ image: null })} size="sm" type="button" variant="ghost">
+              <Button
+                disabled={uploading}
+                onClick={() => void applyAppearance({ image: null })}
+                size="sm"
+                type="button"
+                variant="ghost"
+              >
                 Remove photo
               </Button>
             ) : null}
@@ -478,13 +503,8 @@ function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
             index={resolved.index}
             inverted={resolved.inverted}
             onColor={hue => void applyAppearance({ color: hue })}
-            onIndex={index =>
-              void applyAppearance({ index, inverted: resolved.inverted, ...(resolved.image ? { image: null } : {}) })
-            }
-            onInverted={inverted =>
-              void applyAppearance({ index: resolved.index, inverted, ...(resolved.image ? { image: null } : {}) })
-            }
-            profile={profile}
+            onIndex={index => void applyAppearance({ image: null, index, inverted: resolved.inverted })}
+            onInverted={inverted => void applyAppearance({ image: null, index: resolved.index, inverted })}
           />
         </div>
       ) : null}

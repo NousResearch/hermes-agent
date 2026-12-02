@@ -261,6 +261,19 @@ interface ReconciledServerRow {
 
 /** Fold one roster row's server metadata over its local record; null when the
  *  row cannot correct anything (retained/fenced/absent). */
+function reconcileRowImage(
+  merged: BotMeta & { chat?: unknown; pet?: unknown },
+  mine: Partial<BotMeta>,
+  server: BotMeta | null,
+  hasAvatar: boolean
+): void {
+  if (server?.imageKind === 'shape' && !hasAvatar) {
+    delete merged.image
+  } else if (mine.image) {
+    merged.image = mine.image
+  }
+}
+
 function reconcileServerRow(
   bot: RosterRow,
   next: BotMetaSnapshot,
@@ -305,11 +318,7 @@ function reconcileServerRow(
     delete merged.title
   }
 
-  // Local-only fields survive the server overlay.
-  if (mine.image) {
-    merged.image = mine.image
-  }
-
+  reconcileRowImage(merged, mine, server, Boolean(bot.has_avatar))
   // Legacy canonical-chat pointers (meta.chat) are dead: identity is the
   // profile's "Bot Chat" registry row, resolved by name. Drop the key on sight
   // so old ui_meta can never look meaningful again.
@@ -346,15 +355,19 @@ function mirrorServerRowAppearance(bot: RosterRow, server: BotMeta, mine: Partia
     appearance.shape = server.shape
   }
 
-  const preservedImage =
-    mine.image && !isBackfilledFacePng(mine.image)
-      ? mine.image
-      : typeof server.image === 'string' && !isBackfilledFacePng(server.image)
-        ? server.image
-        : undefined
+  if (server.imageKind === 'shape' && !bot.has_avatar) {
+    appearance.image = null
+  } else {
+    const preservedImage =
+      mine.image && !isBackfilledFacePng(mine.image)
+        ? mine.image
+        : typeof server.image === 'string' && !isBackfilledFacePng(server.image)
+          ? server.image
+          : undefined
 
-  if (preservedImage) {
-    appearance.image = preservedImage
+    if (preservedImage) {
+      appearance.image = preservedImage
+    }
   }
 
   if (Object.keys(appearance).length > 0) {

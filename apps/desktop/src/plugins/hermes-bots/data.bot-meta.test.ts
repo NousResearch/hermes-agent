@@ -318,7 +318,7 @@ describe('server metadata reconciliation', () => {
 
     expect(setPortalAgentAvatarMock).toHaveBeenCalledWith(
       'writer',
-      { image: photo, index: 158, inverted: true },
+      { color: '#6d28d9', image: photo, index: 158, inverted: true },
       'local'
     )
     expect(setProfileColorMock).toHaveBeenCalledWith('writer', '#6d28d9')

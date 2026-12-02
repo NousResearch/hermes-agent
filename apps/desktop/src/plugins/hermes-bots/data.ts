@@ -520,7 +520,9 @@ export function mirrorOrbAppearanceToPortal(
     return
   }
 
-  if (patch.color !== undefined && setProfileColor) {
+  const isLocalScope = !connectionId || connectionId === 'local'
+
+  if (patch.color !== undefined && isLocalScope && setProfileColor) {
     setProfileColor(name, patch.color || null)
   }
 
@@ -535,12 +537,14 @@ export function mirrorOrbAppearanceToPortal(
   const removeImage = hasImageUpdate && !patch.image
   const cleanImage = patch.image && !isBackfilledFacePng(patch.image) ? patch.image : null
   const imagePatch = removeImage ? { image: null } : cleanImage ? { image: cleanImage } : {}
+  const colorPatch = patch.color !== undefined ? { color: patch.color || null } : {}
 
-  if (orb || 'image' in imagePatch) {
+  if (orb || 'image' in imagePatch || 'color' in colorPatch) {
     setPortalAgentAvatar(
       name,
       {
         ...(orb ? { index: orb.index, inverted: orb.inverted } : {}),
+        ...colorPatch,
         ...imagePatch
       },
       connectionId
@@ -671,10 +675,9 @@ function hydrateBotMeta(snapshot: BotMetaSnapshot, remap: Map<string, string> | 
     const connectionId = separator > 0 ? key.slice(0, separator) : undefined
     const name = separator > 0 ? key.slice(separator + 2) : key
 
-    if (!name) {
+    if (!name || connectionId === 'legacy') {
       continue
     }
-
     const patch: Pick<BotMeta, 'color' | 'image' | 'shape'> = {}
 
     if (meta.color) {

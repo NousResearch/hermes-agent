@@ -133,8 +133,9 @@ export function setSidebarAgentHidden(owner: AgentSidebarOwner, hidden: boolean)
 export function dropAgentSidebarPreferences(owner: AgentSidebarOwner): void {
   setSidebarAgentHidden(owner, false)
   rekeyAgentEntries(agentSidebarKey(owner))
-  dropPortalAgentAvatar(owner.profile)
+  dropPortalAgentAvatar(owner.profile, owner.connectionId)
 }
+
 export function migrateAgentSidebarPreferences(owner: AgentSidebarOwner, profile: string): void {
   const from = agentSidebarKey(owner)
   const to = agentSidebarKey({ ...owner, profile })
@@ -150,5 +151,5 @@ export function migrateAgentSidebarPreferences(owner: AgentSidebarOwner, profile
   }
 
   rekeyAgentEntries(from, to)
-  rekeyPortalAgentAvatar(owner.profile, profile)
+  rekeyPortalAgentAvatar(owner.profile, profile, owner.connectionId)
 }

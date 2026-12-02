@@ -14,7 +14,9 @@ import { requestGatewayForAgent, requestGatewayForProfile } from '@/store/gatewa
 import {
   $portalAgentAvatars,
   formatOrbShape,
+  isSafeAvatarDataUrl,
   parseOrbShape,
+  portalAgentAvatarKey,
   type ResolvedPortalAgentAvatar,
   resolvePortalAgentAvatar,
   setPortalAgentAvatar
@@ -59,7 +61,8 @@ interface ProfilesConfigureResult {
 
 /** How many times a configure re-reads the server after losing a CAS race. */
 const CAS_ATTEMPTS = 3
-
+/** Monotonic write fence per agent key so an older in-flight read never clobbers a newer local edit. */
+const appearanceWriteEpoch = new Map<string, number>()
 /** The roster backfill draws the classic SVG face at 160x160; uploads are 256. */
 function isBackfilledAvatarPng(dataUrl: null | string | undefined): boolean {
   if (!dataUrl || !dataUrl.startsWith('data:image/png;base64,')) {
@@ -98,14 +101,16 @@ function ownerConnection(owner: PortalAgentOwner): null | string {
 function requestOnOwner<T>(
   owner: PortalAgentOwner,
   method: string,
-  params: Record<string, unknown>
+  params: Record<string, unknown>,
+  foreground = false
 ): Promise<T> {
   const profile = ownerProfile(owner)
   const connectionId = ownerConnection(owner)
+  const options = foreground ? { spawnPriority: 'foreground' as const } : undefined
 
   return connectionId
-    ? requestGatewayForAgent<T>(connectionId, profile, method, params)
-    : requestGatewayForProfile<T>(profile, method, params)
+    ? requestGatewayForAgent<T>(connectionId, profile, method, params, undefined, undefined, options)
+    : requestGatewayForProfile<T>(profile, method, params, undefined, undefined, options)
 }
 
 function serverBotMeta(row: ProfilesListRow | null | undefined): Record<string, unknown> {
@@ -137,9 +142,52 @@ function withoutDataUrlFields(meta: Record<string, unknown>): Record<string, unk
  * mirror: this never writes to the gateway. Existing custom photos always win
  * over a default orb, and a photo already cached locally is never replaced.
  */
+async function fetchServerAvatarPhoto(
+  owner: PortalAgentOwner,
+  profile: string,
+  row: ProfilesListRow,
+  meta: Record<string, unknown>,
+  localImage: null | string
+): Promise<null | string | undefined> {
+  if (!row.has_avatar && meta.imageKind === 'shape') {
+    return null
+  }
+
+  if (localImage) {
+    return undefined
+  }
+
+  const metaImage = typeof meta.image === 'string' ? meta.image : null
+
+  if (isSafeAvatarDataUrl(metaImage) && !isBackfilledAvatarPng(metaImage)) {
+    return metaImage
+  }
+
+  if (!row.has_avatar) {
+    return undefined
+  }
+
+  try {
+    const asset = await requestOnOwner<ProfilesGetAssetResult>(owner, 'profiles.get_asset', {
+      asset: 'avatar',
+      name: profile
+    })
+
+    if (asset?.found && isSafeAvatarDataUrl(asset.data) && !isBackfilledAvatarPng(asset.data)) {
+      return asset.data
+    }
+  } catch {
+    /* older gateway: the orb is still a correct fallback */
+  }
+
+  return undefined
+}
+
 export async function syncProfileAvatarFromGateway(owner: PortalAgentOwner): Promise<void> {
   const profile = ownerProfile(owner)
   const connectionId = ownerConnection(owner)
+  const key = portalAgentAvatarKey(profile, connectionId)
+  const startEpoch = appearanceWriteEpoch.get(key) ?? 0
   let row: null | ProfilesListRow
 
   try {
@@ -148,12 +196,11 @@ export async function syncProfileAvatarFromGateway(owner: PortalAgentOwner): Pro
     return
   }
 
-  if (!row) {
+  if (!row || (appearanceWriteEpoch.get(key) ?? 0) !== startEpoch) {
     return
   }
 
   const meta = serverBotMeta(row)
-
   const local = resolvePortalAgentAvatar(
     profile,
     $portalAgentAvatars.get(),
@@ -162,11 +209,17 @@ export async function syncProfileAvatarFromGateway(owner: PortalAgentOwner): Pro
     connectionId
   )
 
+  const patch: { color?: null | string; image?: null | string; index?: number; inverted?: boolean } = {}
+
   if ('color' in meta) {
-    setProfileColor(profile, typeof meta.color === 'string' && meta.color.trim() ? meta.color : null)
+    const nextColor = typeof meta.color === 'string' && meta.color.trim() ? meta.color.trim() : null
+    patch.color = nextColor
+
+    if (!connectionId || connectionId === 'local') {
+      setProfileColor(profile, nextColor)
+    }
   }
 
-  const patch: { image?: null | string; index?: number; inverted?: boolean } = {}
   const orb = parseOrbShape(typeof meta.shape === 'string' ? meta.shape : null)
 
   if (orb) {
@@ -174,26 +227,17 @@ export async function syncProfileAvatarFromGateway(owner: PortalAgentOwner): Pro
     patch.inverted = orb.inverted
   }
 
-  if (!local.image) {
-    if (typeof meta.image === 'string' && meta.image && !isBackfilledAvatarPng(meta.image)) {
-      patch.image = meta.image
-    } else if (row.has_avatar) {
-      try {
-        const asset = await requestOnOwner<ProfilesGetAssetResult>(owner, 'profiles.get_asset', {
-          asset: 'avatar',
-          name: profile
-        })
+  const nextPhoto = await fetchServerAvatarPhoto(owner, profile, row, meta, local.image)
 
-        if (asset?.found && asset.data && !isBackfilledAvatarPng(asset.data)) {
-          patch.image = asset.data
-        }
-      } catch {
-        /* older gateway: the orb is still a correct fallback */
-      }
-    }
+  if (nextPhoto !== undefined) {
+    patch.image = nextPhoto
   }
 
-  if (patch.index !== undefined || patch.inverted !== undefined || patch.image !== undefined) {
+  if ((appearanceWriteEpoch.get(key) ?? 0) !== startEpoch) {
+    return
+  }
+
+  if (patch.index !== undefined || patch.inverted !== undefined || patch.image !== undefined || 'color' in patch) {
     setPortalAgentAvatar(profile, patch, connectionId)
   }
 }
@@ -208,18 +252,24 @@ function applyLocalAppearance(
   connectionId: null | string,
   patch: PortalAgentAppearancePatch
 ): LocalAppearanceFlags {
-  if ('color' in patch) {
+  const colorChanged = 'color' in patch
+
+  if (colorChanged && (!connectionId || connectionId === 'local')) {
     setProfileColor(profile, patch.color ?? null)
   }
 
   const appearanceChanged = 'index' in patch || 'inverted' in patch
   const imageChanged = 'image' in patch
 
-  if (!appearanceChanged && !imageChanged) {
+  if (!appearanceChanged && !imageChanged && !colorChanged) {
     return { appearanceChanged, imageChanged }
   }
 
-  const localPatch: { image?: null | string; index?: number; inverted?: boolean } = {}
+  const localPatch: { color?: null | string; image?: null | string; index?: number; inverted?: boolean } = {}
+
+  if (colorChanged) {
+    localPatch.color = patch.color ?? null
+  }
 
   if (patch.index !== undefined) {
     localPatch.index = patch.index
@@ -311,9 +361,9 @@ async function configureServerUiMeta(
     let result: ProfilesConfigureResult
 
     try {
-      result = await requestOnOwner<ProfilesConfigureResult>(owner, 'profiles.configure', params)
+      result = await requestOnOwner<ProfilesConfigureResult>(owner, 'profiles.configure', params, true)
     } catch {
-      break
+      return null
     }
 
     if (!result?.applied?.ui_meta_conflicts) {
@@ -332,18 +382,28 @@ async function syncServerAvatarAsset(
   hadServerAvatar: boolean
 ): Promise<void> {
   try {
-    if (typeof image === 'string' && image.trim() && image !== beforeImage) {
-      await requestOnOwner(owner, 'profiles.set_asset', {
-        asset: 'avatar',
-        data: image,
-        name: profile
-      })
+    if (isSafeAvatarDataUrl(image) && image !== beforeImage) {
+      await requestOnOwner(
+        owner,
+        'profiles.set_asset',
+        {
+          asset: 'avatar',
+          data: image,
+          name: profile
+        },
+        true
+      )
     } else if (image === null && hadServerAvatar) {
-      await requestOnOwner(owner, 'profiles.set_asset', {
-        asset: 'avatar',
-        clear: true,
-        name: profile
-      })
+      await requestOnOwner(
+        owner,
+        'profiles.set_asset',
+        {
+          asset: 'avatar',
+          clear: true,
+          name: profile
+        },
+        true
+      )
     }
   } catch {
     /* older gateway: the local mirror still carries the change */
@@ -361,6 +421,8 @@ export async function persistPortalAgentAppearance(
 ): Promise<void> {
   const profile = ownerProfile(owner)
   const connectionId = ownerConnection(owner)
+  const key = portalAgentAvatarKey(profile, connectionId)
+  appearanceWriteEpoch.set(key, (appearanceWriteEpoch.get(key) ?? 0) + 1)
 
   const before = resolvePortalAgentAvatar(
     profile,
@@ -387,14 +449,20 @@ export async function persistPortalAgentAppearance(
   const fields = buildServerAppearanceFields(patch, before, flags)
   const reconciledRow = await configureServerUiMeta(owner, profile, fields, row)
 
-  if (!flags.imageChanged || !reconciledRow) {
+  if (!reconciledRow) {
+    return
+  }
+
+  const shouldClearStaleAvatar = !flags.imageChanged && fields.imageKind === 'shape' && Boolean(reconciledRow.has_avatar)
+
+  if (!flags.imageChanged && !shouldClearStaleAvatar) {
     return
   }
 
   await syncServerAvatarAsset(
     owner,
     profile,
-    patch.image,
+    shouldClearStaleAvatar ? null : patch.image,
     before.image,
     Boolean(reconciledRow.has_avatar) || Boolean(before.image)
   )

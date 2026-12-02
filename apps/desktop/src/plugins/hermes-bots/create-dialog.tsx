@@ -1,11 +1,11 @@
 import type { ProfilesCreateResult } from '@hermes/plugin-sdk'
+import * as sdk from '@hermes/plugin-sdk'
 import {
   Badge,
   Button,
   Checkbox,
   cn,
   Codicon,
-  defaultAvatarIndexFor,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -13,7 +13,6 @@ import {
   DialogHeader,
   DialogTitle,
   DisclosureCaret,
-  formatOrbShape,
   GlyphSpinner,
   host,
   Input,
@@ -30,7 +29,6 @@ import {
   Textarea,
   Tip,
   useI18n,
-  usePortalShell,
   useValue
 } from '@hermes/plugin-sdk'
 /**
@@ -341,6 +339,17 @@ interface CreatedAgentAppearance {
 
 /** Persist a newly created bot's look: the remote profile's ui_meta + asset,
  *  or the local Bot Mode record (which mirrors to Redesign itself). */
+function resolveCreatedShape(portal: boolean, image: null | string, shape: string, slug: string): string {
+  if (!portal || image || (shape !== 'blobatar' && shape !== 'circle')) {
+    return shape
+  }
+
+  const defaultIndex = typeof sdk !== 'undefined' && 'defaultAvatarIndexFor' in sdk ? sdk.defaultAvatarIndexFor : undefined
+  const formatOrb = typeof sdk !== 'undefined' && 'formatOrbShape' in sdk ? sdk.formatOrbShape : undefined
+
+  return formatOrb && defaultIndex ? formatOrb(defaultIndex(slug), false) : shape
+}
+
 function saveCreatedAgentAppearance({
   activeConnectionId,
   color,
@@ -353,23 +362,21 @@ function saveCreatedAgentAppearance({
   slug,
   title
 }: CreatedAgentAppearance): void {
-  // Redesign's artwork sheet: the unpicked default is still the classic
-  // blob/circle token, so materialize the deterministic Figma orb here.
-  // Classic keeps the existing vocabulary untouched.
-  const savedShape =
-    portal && !image && (shape === 'blobatar' || shape === 'circle')
-      ? formatOrbShape(defaultAvatarIndexFor(slug), false)
-      : shape
+  // Redesign's artwork sheet: materialize the deterministic Figma orb when unpicked.
+  const savedShape = resolveCreatedShape(portal, image, shape, slug)
 
   if (!remoteTarget) {
-    saveBotMeta(slug, {
-      shape: savedShape,
-      color: color ?? undefined,
-      image,
-      imageKind: image ? 'photo' : 'shape',
-      title,
-      created: Date.now()
-    })
+    saveBotMeta(
+      activeConnectionId ? { connectionId: activeConnectionId, name: slug } : slug,
+      {
+        shape: savedShape,
+        color: color ?? undefined,
+        image,
+        imageKind: image ? 'photo' : 'shape',
+        title,
+        created: Date.now()
+      }
+    )
 
     return
   }
@@ -458,7 +465,7 @@ function useCreateDialogTarget(open: boolean) {
 export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: CreateAgentDialogProps) {
   const { t } = useI18n()
   const b = useBots()
-  const portal = usePortalShell()
+  const portal = (typeof sdk !== 'undefined' && 'usePortalShell' in sdk ? sdk.usePortalShell : undefined)?.() ?? false
   const [name, setName] = useState('')
   // Create mode: the profile is created LAZILY. Capability toggles are staged in
   // component state; the profile is materialized either on Create (submit) or on

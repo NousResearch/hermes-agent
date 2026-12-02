@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $portalAgentAvatars, resolvePortalAgentAvatar, setPortalAgentAvatar } from './portal-agent-avatar'
+import {
+  $portalAgentAvatars,
+  $portalAgentPhotos,
+  resolvePortalAgentAvatar,
+  setPortalAgentAvatar
+} from './portal-agent-avatar'
 import { persistPortalAgentAppearance, syncProfileAvatarFromGateway } from './portal-agent-avatar-sync'
 import { $profileColors } from './profile'
 
@@ -38,6 +43,7 @@ function configureMeta(): Record<string, unknown> {
 beforeEach(() => {
   calls = []
   $portalAgentAvatars.set({})
+  $portalAgentPhotos.set({})
   $profileColors.set({})
   asset = { data: PHOTO, found: true }
   configureReply = { applied: { ui_meta: true } }
@@ -72,11 +78,15 @@ describe('portal agent appearance sync', () => {
     await syncProfileAvatarFromGateway(OWNER)
 
     expect($portalAgentAvatars.get()['conn-a:writer']).toMatchObject({
-      image: PHOTO,
+      color: '#6d28d9',
       index: 158,
       inverted: true
     })
-    expect($profileColors.get().writer).toBe('#6d28d9')
+    expect($portalAgentPhotos.get()['conn-a:writer']).toBe(PHOTO)
+    expect(
+      resolvePortalAgentAvatar('writer', $portalAgentAvatars.get(), $profileColors.get(), undefined, 'conn-a').image
+    ).toBe(PHOTO)
+    expect($profileColors.get().writer).toBeUndefined()
     expect(calls.map(call => call.method)).toEqual(['profiles.list', 'profiles.get_asset'])
     expect(calls[0]).toMatchObject({ connectionId: 'conn-a', profile: 'writer' })
   })
@@ -117,7 +127,12 @@ describe('portal agent appearance sync', () => {
     const configure = calls.find(call => call.method === 'profiles.configure')
 
     expect(configure?.params.ui_meta_expected_revisions).toEqual({ 'hermes-bots': 2 })
-    expect(calls.some(call => call.method === 'profiles.set_asset')).toBe(false)
+    // Picking an orb while the server still holds has_avatar clears the stale asset so it cannot override the orb.
+    expect(calls.find(call => call.method === 'profiles.set_asset')?.params).toMatchObject({
+      asset: 'avatar',
+      clear: true,
+      name: 'writer'
+    })
   })
 
   it('persists a color change without clearing a custom photo or its asset', async () => {
@@ -133,7 +148,8 @@ describe('portal agent appearance sync', () => {
 
     await persistPortalAgentAppearance(OWNER, { color: '#00f279' })
 
-    expect($profileColors.get().writer).toBe('#00f279')
+    expect($portalAgentAvatars.get()['conn-a:writer']?.color).toBe('#00f279')
+    expect($profileColors.get().writer).toBeUndefined()
     expect(
       resolvePortalAgentAvatar('writer', $portalAgentAvatars.get(), $profileColors.get(), undefined, 'conn-a').image
     ).toBe(PHOTO)

@@ -7,6 +7,7 @@ import avatarSheet from '@/assets/agent-avatars-sheet.avif'
 import { cn } from '@/lib/utils'
 import {
   $portalAgentAvatars,
+  $portalAgentPhotos,
   PORTAL_AVATAR_GRID,
   resolvePortalAgentAvatar
 } from '@/store/portal-agent-avatar'
@@ -45,8 +46,8 @@ export function AgentOrb({
   size
 }: AgentOrbProps) {
   const storedAvatars = useStore($portalAgentAvatars)
+  useStore($portalAgentPhotos)
   const profileColors = useStore($profileColors)
-
   const resolved = resolvePortalAgentAvatar(
     profile,
     storedAvatars,

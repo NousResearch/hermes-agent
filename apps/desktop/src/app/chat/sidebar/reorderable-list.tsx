@@ -164,6 +164,7 @@ export function ReorderableList({
         endPinDrag(pinDrag)
         releaseDragEscape()
       }}
+      onDragEnd={handleDragEnd}
       onDragMove={outside && handleDragMove}
       onDragStart={handleDragStart}
       sensors={sensors}

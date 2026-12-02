@@ -331,6 +331,7 @@ class ProactivePruneMixin:
         _DB_PERSISTED_MARKER = _cc()._DB_PERSISTED_MARKER
         ignored = {_DB_PERSISTED_MARKER, "_row_id"}
         changes: list[tuple] = []
+        persisted_seen = False
         unwritten_seen = False
         for original, replacement in zip(messages, pruned_msgs):
             if not isinstance(original, dict) or not isinstance(replacement, dict):
@@ -340,9 +341,12 @@ class ProactivePruneMixin:
                 continue
             if unwritten_seen:
                 return None
+            persisted_seen = True
             if ({k: v for k, v in original.items() if k not in ignored}
                     != {k: v for k, v in replacement.items() if k not in ignored}):
                 changes.append((original, replacement))
+        if not persisted_seen:
+            return None
         try:
             if persistence is None:
                 return rewrite(session_id, changes, model_config_patch=model_config_patch)

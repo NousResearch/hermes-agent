@@ -499,6 +499,22 @@ def site_packages(venv: Path) -> Path:
     return venv / f"lib/python{version[0]}.{version[1]}/site-packages"
 
 
+def site_import_paths(site_dir: Path) -> list[str]:
+    """*site_dir* plus the paths its ``.pth`` files add, read as ``site.addsitedir`` reads them.
+
+    A Windows payload packs pure-Python SDKs into ``<pkg>.hpkg`` archives that ``_hermes_hpkg.pth``
+    puts on ``sys.path``, so their metadata is found only there. ``import`` lines never run here.
+    """
+    paths = [str(site_dir)]
+    for pth in sorted(site_dir.glob("*.pth")):
+        if pth.name.startswith("."):  # site skips dot-named .pth files
+            continue
+        for line in pth.read_text(encoding="utf-8-sig").splitlines():
+            if line.strip() and not line.startswith(("#", "import ", "import\t")):
+                paths.append(str(site_dir / line.rstrip()))
+    return paths
+
+
 def running_from_selected_environment(project_root: Path) -> bool:
     """Does this process run on the environment PM selected for the install (base venv or committed
     generation)?

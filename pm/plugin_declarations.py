@@ -459,22 +459,6 @@ def _parse_core_base_closure(
     )
 
 
-def _site_import_paths(site_dir: Path) -> list[str]:
-    """*site_dir* plus the paths its ``.pth`` files add, read as ``site.addsitedir`` reads them.
-
-    A Windows payload packs pure-Python SDKs into ``<pkg>.hpkg`` archives that ``_hermes_hpkg.pth``
-    puts on ``sys.path``, so their metadata is found only there. ``import`` lines never run here.
-    """
-    paths = [str(site_dir)]
-    for pth in sorted(site_dir.glob("*.pth")):
-        if pth.name.startswith("."):  # site skips dot-named .pth files
-            continue
-        for line in pth.read_text(encoding="utf-8-sig").splitlines():
-            if line.strip() and not line.startswith(("#", "import ", "import\t")):
-                paths.append(str(site_dir / line.rstrip()))
-    return paths
-
-
 def _read_site_packages_distributions(site_dir: Path) -> dict[str, frozenset[str]] | None:
     """Read installed distribution versions from a ``site-packages`` directory and the paths its
     ``.pth`` files add (what the environment's interpreter imports from).
@@ -485,11 +469,13 @@ def _read_site_packages_distributions(site_dir: Path) -> dict[str, frozenset[str
     from packaging.utils import canonicalize_name
     from packaging.version import InvalidVersion, Version
 
+    from pm.environments import site_import_paths
+
     try:
         if not site_dir.is_dir():
             return None
         found: dict[str, set[str]] = {}
-        for dist in importlib.metadata.distributions(path=_site_import_paths(site_dir)):
+        for dist in importlib.metadata.distributions(path=site_import_paths(site_dir)):
             raw_name = dist.metadata.get("Name") if dist.metadata is not None else None
             raw_version = dist.version
             if not raw_name or not raw_version:

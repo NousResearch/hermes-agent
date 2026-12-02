@@ -759,10 +759,44 @@ button.portal-section-title:hover {
   background: var(--portal-sidebar-green);
 }
 
+.portal-row-mark[data-state='stalled'] > span > span {
+  border: 1.5px solid var(--portal-text-brand);
+  background: transparent;
+}
+
+/* Sessions waiting on background subagents (HADESK-249): distinct pulsing violet mark. */
+@keyframes portal-delegating-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--portal-sidebar-violet) 55%, transparent);
+    opacity: 1;
+  }
+
+  50% {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--portal-sidebar-violet) 0%, transparent);
+    opacity: 0.65;
+  }
+}
+
+.portal-row-mark[data-state='delegating'] > span > span {
+  background: var(--portal-sidebar-violet);
+  animation: portal-delegating-pulse var(--portal-motion-pulse) ease-in-out infinite;
+}
+
+.portal-row-mark[data-state='background'] > span > span {
+  border: 1.5px solid var(--ui-text-secondary);
+  background: transparent;
+}
+
 .portal-row-mark[data-state='needs-input'] > span > span {
   background: var(--portal-sidebar-orange);
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .portal-row-mark[data-state='delegating'] > span > span {
+    animation: none;
+  }
+}
 /* Trailing actions take the meta label's place on hover, keyboard focus or an open menu. The box is a
    pointer's 28px square on the row's end inset; the row keeps its height (30px at the tightest, the
    compact density), and the touch target below still replaces it wholesale. */
@@ -1240,7 +1274,11 @@ button.portal-section-title:hover {
 .portal-agent-sessions
   .portal-session-item:is(:hover, :has(:focus-visible), [data-state='open'], :has(.portal-row-action[data-state='open']))
   > .portal-session-row,
-.portal-agent-sessions .portal-session-row:is([aria-current='page'], :has(> .portal-row-mark[data-state='unread'])) {
+.portal-agent-sessions
+  .portal-session-row:is(
+    [aria-current='page'],
+    :has(> .portal-row-mark:is([data-state='unread'], [data-state='working'], [data-state='stalled'], [data-state='delegating'], [data-state='background'], [data-state='needs-input']))
+  ) {
   color: var(--portal-sidebar-row-selected-ink);
 }
 

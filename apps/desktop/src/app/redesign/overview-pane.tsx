@@ -159,7 +159,7 @@ function resolveSessionState(
 }
 
 function hasBackgroundWork(dot: string | undefined, delegating: readonly string[], ids: Array<null | string>) {
-  return dot === 'background' || ids.some(id => id !== null && delegating.includes(id))
+  return dot === 'background' || dot === 'delegating' || ids.some(id => id !== null && delegating.includes(id))
 }
 
 function buildOverviewStatusInputs(params: {

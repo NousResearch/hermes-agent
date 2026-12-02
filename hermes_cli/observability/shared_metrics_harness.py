@@ -323,7 +323,8 @@ _GUARD_DETECTORS = {
     "circling_reasoning_cut": "circling_reasoning",
     **dict.fromkeys(("repetition_recovery", "repetition_recovery_exhausted"), "repetition_recovery"),
 }
-_GUARD_SIGNALS = {"warn": "repeated_tool_call", "block": "loop_detected", "halt": "loop_detected",
+_GUARD_SIGNALS = {"warn": "repeated_tool_call", "steer": "loop_detected", "block": "loop_detected",
+                  "halt": "loop_detected",
                   "retry": "recovery_retry"}
 
 
@@ -337,9 +338,9 @@ def _record_guard(agent: Any, signal: str, detector: str) -> None:
 
 def record_guardrail_decision(agent: Any, action: Any, code: Any) -> None:
     """A loop guard verdict: ``warn`` (the call ran, the model was told it is repeating) is
-    ``repeated_tool_call``; ``block``/``halt`` (the harness stopped it) is ``loop_detected``;
-    ``retry`` (a cut reply re-issued with feedback) is ``recovery_retry``. Once per turn per
-    detector and signal."""
+    ``repeated_tool_call``; ``steer``/``block``/``halt`` (the harness refused or stopped it) is
+    ``loop_detected``; ``retry`` (a cut reply re-issued with feedback) is ``recovery_retry``.
+    Once per turn per detector and signal."""
     try:
         detector = _GUARD_DETECTORS.get(str(code or ""))
         signal = _GUARD_SIGNALS.get(str(action or ""))

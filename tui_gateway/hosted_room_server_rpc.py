@@ -147,6 +147,11 @@ class HostedRoomServerRPC:
             task = record.get("_hosted_room_task")
             result = {"active": bool(record.get("running")),
                       "task_id": task.get("task_id") if isinstance(task, dict) else None}
+            progress_at = record.get("progress_at")
+            if progress_at is None:
+                progress_at = record.get("last_activity_at")
+            if isinstance(progress_at, (int, float)) and not isinstance(progress_at, bool):
+                result["progress_at"] = float(progress_at)
             pending_reader = getattr(self.server, "_pending_approval_request_payload", None)
             if callable(pending_reader) and (pending := pending_reader(str(record.get("session_key") or ""))):
                 result["status"] = "waiting_for_approval"

@@ -1,4 +1,4 @@
-import { enableCatalogDesktopPlugin, enablePackageDesktopHalf } from '@/contrib/plugins-store'
+import { $pluginRecords, enableCatalogDesktopPlugin, enablePackageDesktopHalf } from '@/contrib/plugins-store'
 import { discoverRuntimePlugins } from '@/contrib/runtime-loader'
 import type { useI18n } from '@/i18n'
 import { isBrowserHostedDesktop } from '@/lib/platform'
@@ -13,6 +13,7 @@ import {
 } from '@/store/agent-plugins'
 import { notify } from '@/store/notifications'
 import type { PluginInstallRequest } from '@/store/plugin-install-request'
+import { desktopBackendKey } from '@/store/plugin-update-desktop'
 
 export type ProbeResult = Awaited<ReturnType<NonNullable<NonNullable<Window['hermesDesktop']>['probePluginRepo']>>>
 
@@ -183,12 +184,21 @@ async function cloneDesktopHalf(
   // clones the desktop half here: the host copies it out of that one checkout (`desktopHalfFromPackage`).
   const installFn = window.hermesDesktop?.installDesktopPlugin
 
+  const backend = plan.remote && !isBrowserHostedDesktop() ? desktopBackendKey() : undefined
+
+  if (plan.remote && plan.probe.agent && installFn && !backend) {
+    report.errors.push(copy.desktopFailed)
+
+    return
+  }
+
   const result: DesktopHalfInstallResult = installFn
     ? await installFn({
         identifier: plan.request.repo,
         force: plan.force,
         sha: plan.ref ?? reviewedCommit(plan),
-        catalogName: plan.request.catalogName
+        catalogName: plan.request.catalogName,
+        ...(backend ? { backend } : {})
       })
     : await installDesktopPluginHalf(deps.requestGateway, {
         identifier: plan.request.repo,
@@ -211,8 +221,20 @@ async function cloneDesktopHalf(
     return
   }
 
-  report.successes.push(copy.desktopSuccess(result.pluginName ?? plan.request.repo))
   await discoverRuntimePlugins()
+  const expectedSha = plan.ref ?? reviewedCommit(plan)
+
+  if (backend && plan.probe.agent && (!expectedSha || !result.pluginName || !Object.values($pluginRecords.get()).some(record =>
+    record.packageName === result.pluginName && (record.status === 'loaded' || record.status === 'disabled') &&
+    !record.error && record.packageOwner?.kind === 'remote' && record.packageOwner.backend === backend &&
+    record.packageOrigin?.sha?.toLowerCase() === expectedSha.toLowerCase()
+  ))) {
+    report.errors.push(copy.desktopFailed)
+
+    return
+  }
+
+  report.successes.push(copy.desktopSuccess(result.pluginName ?? plan.request.repo))
 
   // A standalone plugin that ships off by default would otherwise sit off behind a dialog that said it turns on.
   if (plan.enable && plan.request.catalogName) {
@@ -244,8 +266,14 @@ async function desktopHalfLanded(name: string, touched: readonly string[]): Prom
 
 /** Refresh unified packages' desktop halves. `refusal` is why the half of package `name` was not published
  *  (a symlink in its tree, too big, unreadable). */
-async function reconcilePackageHalf(name: string): Promise<{ refusal?: string; touched: string[] }> {
+async function reconcilePackageHalf(name: string, claim: boolean): Promise<{ refusal?: string; touched: string[] }> {
   const desktop = window.hermesDesktop
+
+  if (claim && desktop?.claimDesktopHalf) {
+    const { published, refused, conflicts } = await desktop.claimDesktopHalf({ name, owner: 'local' })
+
+    return { refusal: refused.find(entry => entry.name === name)?.reason ?? (conflicts.some(entry => entry.name === name) ? 'Desktop half ownership conflict' : undefined), touched: published }
+  }
 
   if (desktop?.reconcileDesktopPluginsReport) {
     const { published, refused } = await desktop.reconcileDesktopPluginsReport()
@@ -269,7 +297,7 @@ async function installDesktopHalf(
     // answers "already exists" without Force, and cloning would land desktop-plugins/<git-name>/ beside
     // the package copy (#100412).
     const name = agentResult?.pluginName ?? plan.probe.agentName ?? plan.request.repo
-    const { refusal, touched } = await reconcilePackageHalf(name)
+    const { refusal, touched } = await reconcilePackageHalf(name, Boolean(agentResult?.ok) && !plan.remote && !isBrowserHostedDesktop())
 
     if (refusal) {
       // The pass refused this package's tree (a symlink in it, too big): its reason is the dialog's failure.

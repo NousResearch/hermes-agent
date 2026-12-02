@@ -294,7 +294,7 @@ describe('A raw git URL', () => {
   it.each(['local', 'remote'] as const)(
     'opens repository entry, then the same dialog marked Unverified with its details open (%s)',
     async mode => {
-      $connection.set({ mode } as NonNullable<ReturnType<typeof $connection.get>>)
+      $connection.set({ mode, connectionId: 'test-backend' } as NonNullable<ReturnType<typeof $connection.get>>)
       probePluginRepo.mockResolvedValue({ ok: true, agent: true, agentName: 'plugin', desktop: false, warnings: [] })
       renderFlow()
       fireEvent.click(screen.getByRole('button', { name: 'Install from Git' }))
@@ -386,7 +386,7 @@ describe('Unified package desktop half on a local backend', () => {
   const reconcileDesktopPlugins = vi.fn(async (): Promise<string[]> => [])
 
   const installHybrid = async (mode: 'local' | 'remote') => {
-    $connection.set({ mode } as NonNullable<ReturnType<typeof $connection.get>>)
+    $connection.set({ mode, connectionId: 'test-backend' } as NonNullable<ReturnType<typeof $connection.get>>)
     probePluginRepo.mockResolvedValue({ ok: true, agent: true, agentName: 'pkg', desktop: true, warnings: [] })
     requestGateway.mockImplementation(async (method, params) =>
       method === 'plugins.manage' && params?.action === 'install'
@@ -401,7 +401,7 @@ describe('Unified package desktop half on a local backend', () => {
     await waitFor(() => expect(installButton().disabled).toBe(false))
     fireEvent.click(installButton())
     await waitFor(() => expect(installCalls()).toHaveLength(1))
-    expect(await screen.findByText(alreadyExists)).toBeTruthy()
+    expect(await screen.findByText(text => text.includes(alreadyExists))).toBeTruthy()
   }
 
   it('never clones the desktop half standalone when the agent install is refused', async () => {
@@ -417,7 +417,7 @@ describe('Unified package desktop half on a local backend', () => {
 
   it('holds both halves to the commit Electron inspected', async () => {
     const reviewed = '0123456789abcdef0123456789abcdef01234567'
-    $connection.set({ mode: 'remote' } as NonNullable<ReturnType<typeof $connection.get>>)
+    $connection.set({ mode: 'remote', connectionId: 'test-backend' } as NonNullable<ReturnType<typeof $connection.get>>)
     probePluginRepo.mockResolvedValue({ ok: true, agent: true, agentName: 'pkg', desktop: true, sha: reviewed, warnings: [] })
     requestGateway.mockImplementation(async (method, params) =>
       method === 'plugins.manage' && params?.action === 'install' ? { ok: true, plugin_name: 'pkg' } : { plugins: [] }
@@ -432,7 +432,7 @@ describe('Unified package desktop half on a local backend', () => {
 
     await waitFor(() => expect(installDesktopPlugin).toHaveBeenCalled())
     expect(installCalls()[0]?.[1]).toMatchObject({ action: 'install', inspected_sha: reviewed })
-    expect(installDesktopPlugin).toHaveBeenCalledWith({ identifier: 'https://github.com/example/pkg', force: false, sha: reviewed })
+    expect(installDesktopPlugin).toHaveBeenCalledWith({ identifier: 'https://github.com/example/pkg', force: false, sha: reviewed, backend: 'test-backend' })
   })
 
   it('still clones the desktop half for a remote backend', async () => {
@@ -440,13 +440,13 @@ describe('Unified package desktop half on a local backend', () => {
     // the separate clone remains the only door for its desktop half.
     await installHybrid('remote')
 
-    expect(installDesktopPlugin).toHaveBeenCalledWith({ identifier: 'https://github.com/example/pkg', force: false })
+    expect(installDesktopPlugin).toHaveBeenCalledWith({ identifier: 'https://github.com/example/pkg', force: false, backend: 'test-backend' })
     expect(reconcileDesktopPlugins).not.toHaveBeenCalled()
   })
 
   it('offers no Force for a desktop half refused as installed once the agent half went in', async () => {
     // Force reinstalls both halves: offered here, it would replace the agent plugin just installed.
-    $connection.set({ mode: 'remote' } as NonNullable<ReturnType<typeof $connection.get>>)
+    $connection.set({ mode: 'remote', connectionId: 'test-backend' } as NonNullable<ReturnType<typeof $connection.get>>)
     probePluginRepo.mockResolvedValue({ ok: true, agent: true, agentName: 'pkg', desktop: true, warnings: [] })
     requestGateway.mockImplementation(async (method, params) =>
       method === 'plugins.manage' && params?.action === 'install' ? { ok: true, plugin_name: 'pkg' } : { plugins: [] }
@@ -526,7 +526,7 @@ describe('Unified package desktop half on a local backend', () => {
   })
 
   it('does not start the desktop half or offer a retry when the agent install outcome is unknown', async () => {
-    $connection.set({ mode: 'remote' } as NonNullable<ReturnType<typeof $connection.get>>)
+    $connection.set({ mode: 'remote', connectionId: 'test-backend' } as NonNullable<ReturnType<typeof $connection.get>>)
     probePluginRepo.mockResolvedValue({ ok: true, agent: true, agentName: 'pkg', desktop: true, warnings: [] })
     requestGateway.mockImplementation(async (method, params) => {
       if (method === 'plugins.manage' && params?.action === 'install') {

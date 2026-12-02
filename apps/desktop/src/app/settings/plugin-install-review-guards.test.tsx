@@ -28,6 +28,7 @@ vi.mock('@/hermes', async importOriginal => ({
   getProfiles: async () => ({ profiles: [] })
 }))
 
+import { $pluginRecords } from '@/contrib/plugins-store'
 import { queryClient } from '@/lib/query-client'
 import { $notifications } from '@/store/notifications'
 import {
@@ -68,7 +69,7 @@ beforeEach(() => {
   closePluginInstallRequest()
   $notifications.set([])
   $gatewayState.set('idle')
-  $connection.set({ mode: 'remote' } as NonNullable<ReturnType<typeof $connection.get>>)
+  $connection.set({ mode: 'remote', connectionId: 'test-backend' } as NonNullable<ReturnType<typeof $connection.get>>)
   $activeGatewayProfile.set('default')
 })
 afterEach(() => {
@@ -171,7 +172,11 @@ describe('native Desktop on a remote backend: the desktop half cannot follow the
         sourceMoved: true,
         error: 'The commit you reviewed could not be checked out.'
       })
-      .mockResolvedValue({ ok: true, pluginName: 'pkg' })
+      .mockImplementation(async () => {
+        $pluginRecords.set({ pkg: { id: 'pkg', name: 'pkg', kind: 'disk', status: 'disabled', packageName: 'pkg', packageOrigin: { sha: tip }, packageOwner: { kind: 'remote', backend: 'test-backend', sha: tip } } })
+
+        return { ok: true, pluginName: 'pkg' }
+      })
 
     vi.stubGlobal('hermesDesktop', { installDesktopPlugin, probePluginRepo })
 

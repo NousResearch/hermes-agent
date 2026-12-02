@@ -854,6 +854,126 @@ describe('PluginsTab catalog UX', () => {
     )
   })
 
+  it('shows byte conflicts without SHAs and offers the local claim', async () => {
+    $connection.set({ ...connectionFixture, mode: 'local' })
+    const owner = { kind: 'remote', backend: 'homelab' }
+    $agentPlugins.set([{ description: '', key: 'demo-weather', name: 'demo-weather', source: 'user', status: 'enabled', version: '1' }])
+    $pluginRecords.set({ weather: { id: 'weather', name: 'Weather', kind: 'disk', status: 'disabled', packageName: 'demo-weather', packageOwner: owner, packageConflict: { name: 'demo-weather', owner, localSource: '/local/desktop', linked: false } } } as never)
+    vi.stubGlobal('hermesDesktop', { claimDesktopHalf: vi.fn() })
+    renderPlugins({ profile: null })
+    expect((await screen.findByRole('alert')).textContent).toMatch(/differs/i)
+    expect(screen.getByRole('button', { name: "Use this computer's copy" })).toBeTruthy()
+  })
+
+  it('reports a local claim that leaves remote ownership unchanged', async () => {
+    $notifications.set([])
+    $connection.set({ ...connectionFixture, mode: 'local' })
+    const owner = { kind: 'remote', backend: 'homelab' }
+    $agentPlugins.set([{ description: '', key: 'demo-weather', name: 'demo-weather', source: 'user', status: 'enabled', version: '1' }])
+    $pluginRecords.set({ weather: { id: 'weather', name: 'Weather', kind: 'disk', status: 'disabled', packageName: 'demo-weather', packageOwner: owner, packageConflict: { name: 'demo-weather', owner, localSource: '/local/desktop', linked: false } } } as never)
+    vi.stubGlobal('hermesDesktop', { claimDesktopHalf: vi.fn().mockResolvedValue({ published: [], refused: [], conflicts: [], unknownOwners: [] }) })
+    renderPlugins({ profile: null })
+    fireEvent.click(await screen.findByRole('button', { name: "Use this computer's copy" }))
+    await waitFor(() => expect($notifications.get().some(n => n.kind === 'error')).toBe(true))
+  })
+
+  it('offers explicit linked replacement without a local SHA', async () => {
+    $connection.set({ ...connectionFixture, mode: 'remote', connectionId: 'homelab' })
+    $agentPlugins.set([{ description: '', key: 'demo-weather', name: 'demo-weather', source: 'git', status: 'enabled', has_desktop_half: true, installed_repo: 'https://example.test/repo', installed_sha: 'b'.repeat(40), version: '1' }])
+    $pluginRecords.set({ weather: { id: 'weather', name: 'Weather', kind: 'disk', status: 'disabled', packageName: 'demo-weather', packageOwner: { kind: 'local', home: '/home/test' }, packageLinked: true } } as never)
+    const install = vi.fn().mockResolvedValue({ ok: false, ownerConflict: true })
+    vi.stubGlobal('hermesDesktop', { installDesktopPlugin: install })
+    renderPlugins({ profile: null })
+    fireEvent.click(await screen.findByRole('button', { name: /Replace my linked copy/ }))
+    await waitFor(() => expect(install).toHaveBeenCalledWith(expect.objectContaining({ overrideLinked: true })))
+  })
+
+  it.each([false, true])('keeps enabled=%s through both ownership actions', async enabled => {
+    $pluginDecisions.set({ weather: enabled })
+    $connection.set({ ...connectionFixture, mode: 'remote', connectionId: 'homelab' })
+    const sha = 'b'.repeat(40)
+    $agentPlugins.set([{ description: '', key: 'demo-weather', name: 'demo-weather', source: 'git', status: 'enabled', has_desktop_half: true, installed_repo: 'https://example.test/repo', installed_sha: sha, version: '1' }])
+    $pluginRecords.set({ weather: { id: 'weather', name: 'Weather', kind: 'disk', status: enabled ? 'loaded' : 'disabled', packageName: 'demo-weather', packageOwner: { kind: 'local', home: '/home/test' }, packageLinked: true } } as never)
+
+    const install = vi.fn(async () => {
+      patchPlugin('weather', { packageOwner: { kind: 'remote', backend: 'homelab', sha }, packageOrigin: { sha }, packageLinked: false, packageConflict: { name: 'demo-weather', owner: { kind: 'remote', backend: 'homelab', sha }, localSource: '/local/desktop', linked: true } })
+
+      return { ok: true, pluginName: 'demo-weather' }
+    })
+
+    const claim = vi.fn(async () => {
+      patchPlugin('weather', { packageOwner: { kind: 'local', home: '/home/test' }, packageConflict: undefined })
+
+      return { published: [], refused: [], conflicts: [], unknownOwners: [] }
+    })
+
+    vi.stubGlobal('hermesDesktop', { installDesktopPlugin: install, claimDesktopHalf: claim })
+    renderPlugins({ profile: null })
+    fireEvent.click(await screen.findByRole('button', { name: /Replace my linked copy/ }))
+    await waitFor(() => expect($pluginRecords.get().weather.packageOwner?.kind).toBe('remote'))
+    await waitFor(() => expect(screen.getByRole('button', { name: "Use this computer's copy" }).hasAttribute('disabled')).toBe(false))
+    expect($pluginDecisions.get().weather).toBe(enabled)
+    fireEvent.click(screen.getByRole('button', { name: "Use this computer's copy" }))
+    await waitFor(() => expect($pluginRecords.get().weather.packageOwner?.kind).toBe('local'))
+    expect($pluginDecisions.get().weather).toBe(enabled)
+    $pluginDecisions.set({})
+  })
+
+  it('offers remote reinstall at the installed SHA for a mismatch', async () => {
+    $connection.set({ ...connectionFixture, mode: 'remote', connectionId: 'homelab' })
+    const sha = 'b'.repeat(40)
+    $agentPlugins.set([{ description: '', key: 'demo-weather', name: 'demo-weather', source: 'git', status: 'enabled', has_desktop_half: true, installed_repo: 'https://example.test/repo', installed_sha: sha, version: '1' }])
+    $pluginRecords.set({ weather: { id: 'weather', name: 'Weather', kind: 'disk', status: 'disabled', packageName: 'demo-weather', packageOrigin: { sha: 'a'.repeat(40) }, packageOwner: { kind: 'local', home: '/home/test' } } } as never)
+    const install = vi.fn().mockResolvedValue({ ok: false, ownerConflict: true })
+    vi.stubGlobal('hermesDesktop', { installDesktopPlugin: install })
+    renderPlugins({ profile: null })
+    fireEvent.click(await screen.findByRole('button', { name: /Reinstall from homelab/ }))
+    await waitFor(() => expect(install).toHaveBeenCalledWith(expect.objectContaining({ force: true, sha, backend: 'homelab' })))
+  })
+
+  it('offers orphan removal only on its owning remote backend', async () => {
+    $connection.set({ ...connectionFixture, mode: 'remote', connectionId: 'homelab' })
+    $agentPlugins.set([])
+    $pluginRecords.set({ weather: { id: 'weather', name: 'Weather', kind: 'disk', status: 'disabled', packageName: 'demo-weather', packageOwner: { kind: 'remote', backend: 'homelab' } } } as never)
+    const release = vi.fn().mockResolvedValue({ published: [], refused: [], conflicts: [] })
+    vi.stubGlobal('hermesDesktop', { releaseDesktopHalf: release })
+    renderPlugins({ profile: null })
+    fireEvent.click(await screen.findByRole('button', { name: /Remove orphaned desktop half/ }))
+    await waitFor(() => expect(release).toHaveBeenCalledWith({ name: 'demo-weather', owner: { kind: 'remote', backend: 'homelab' } }))
+  })
+
+  it('lets the user claim the local copy from a mismatch', async () => {
+    $connection.set({ ...connectionFixture, mode: 'remote', connectionId: 'homelab' })
+    $agentPlugins.set([{ description: '', key: 'demo-weather', name: 'demo-weather', source: 'git', status: 'enabled', has_desktop_half: true, installed_sha: 'b'.repeat(40), version: '1' }])
+    $pluginRecords.set({ weather: { id: 'weather', name: 'Weather', kind: 'disk', status: 'disabled', packageName: 'demo-weather', packageOrigin: { sha: 'a'.repeat(40) }, packageOwner: { kind: 'remote', backend: 'other', sha: 'a'.repeat(40) } } } as never)
+    const claim = vi.fn().mockResolvedValue({ published: [], refused: [], conflicts: [], unknownOwners: [] })
+    vi.stubGlobal('hermesDesktop', { claimDesktopHalf: claim })
+    renderPlugins({ profile: null })
+    fireEvent.click(await screen.findByRole('button', { name: "Use this computer's copy" }))
+    await waitFor(() => expect(claim).toHaveBeenCalledWith({ name: 'demo-weather', owner: 'local' }))
+  })
+
+  it('shows a persistent warning when the owning desktop SHA differs from the current backend', async () => {
+    $connection.set({ ...connectionFixture, mode: 'remote', connectionId: 'homelab' })
+    $agentPlugins.set([{ description: '', key: 'demo-weather', name: 'demo-weather', source: 'git', status: 'enabled', has_desktop_half: true, installed_sha: 'b'.repeat(40), version: '1' }])
+    $pluginRecords.set({ weather: { id: 'weather', name: 'Weather', kind: 'disk', status: 'loaded', packageName: 'demo-weather', packageOrigin: { sha: 'a'.repeat(40) }, packageOwner: { kind: 'remote', backend: 'other', sha: 'a'.repeat(40) } } } as never)
+    renderPlugins({ profile: null })
+    expect(await screen.findByText(/Desktop half.*other.*aaaaaaaa.*bbbbbbbb/i)).toBeTruthy()
+  })
+
+  it('releases the active remote backend after successful agent removal', async () => {
+    $connection.set({ ...connectionFixture, mode: 'remote', connectionId: 'homelab' })
+    $agentPlugins.set([{ description: '', key: 'demo-weather', name: 'demo-weather', source: 'git', status: 'enabled', version: '1' }])
+    const release = vi.fn().mockResolvedValue({ published: [], refused: [], conflicts: [], unknownOwners: [] })
+    vi.stubGlobal('hermesDesktop', { releaseDesktopHalf: release })
+    requestGateway.mockImplementation(async (_method, params) => params?.action === 'remove' ? { ok: true } : { plugins: $agentPlugins.get() })
+    renderPlugins({ profile: null })
+    screen.getByRole('button', { name: 'Uninstall: demo-weather' }).click()
+    await waitFor(() => expect($confirmRequest.get()).not.toBeNull())
+    settleConfirm(true)
+    await waitFor(() => expect(release).toHaveBeenCalledWith({ name: 'demo-weather', owner: { kind: 'remote', backend: 'homelab' } }))
+  })
+
   it('uninstalls through plugins.manage remove only after the confirm dialog is accepted', async () => {
     $agentPlugins.set([
       {

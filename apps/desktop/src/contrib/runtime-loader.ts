@@ -49,6 +49,8 @@ import {
   $pluginRecords,
   dropPlugin,
   type PackageOrigin,
+  type PackageOwner,
+  patchPlugin,
   pluginActive,
   type PluginKind,
   publishPlugin
@@ -67,6 +69,7 @@ interface LoadOptions {
   /** Agent package whose desktop half this is (unified packages). */
   packageName?: string
   packageOrigin?: PackageOrigin
+  packageOwner?: PackageOwner
 }
 
 /** Live runtime plugins: id -> disposers (unload/reload support). */
@@ -478,6 +481,7 @@ export async function loadRuntimePlugin(
       kind: options.kind ?? 'disk',
       file: options.file,
       packageName: options.packageName,
+      packageOwner: options.packageOwner,
       packageOrigin: options.packageOrigin
     }
 
@@ -549,6 +553,7 @@ export async function loadRuntimePlugin(
       kind: options.kind ?? 'disk',
       file: options.file,
       packageName: options.packageName,
+      packageOwner: options.packageOwner,
       packageOrigin: options.packageOrigin,
       status: 'error',
       error: error instanceof Error ? error.message : String(error)
@@ -603,6 +608,7 @@ interface PackageMarker {
   /** The package is a symlinked dev checkout; `source` is its `desktop/` dir. */
   linkedSource?: string
   origin?: PackageOrigin
+  owner?: PackageOwner
   package: string
 }
 
@@ -653,11 +659,25 @@ function packageOrigin(parsed: Record<string, unknown>): PackageOrigin | undefin
     : undefined
 }
 
-function packageMarker(parsed: null | Record<string, unknown>): null | PackageMarker {
+function packageMarker(parsed: null | Record<string, unknown>, folder: string): null | PackageMarker {
   const pkg = nonEmpty(parsed?.package)
+  const value = parsed?.owner
+  let owner: PackageOwner | undefined
+
+  if (value && typeof value === 'object') {
+    const data = value as Record<string, unknown>
+
+    if (data.kind === 'local' && typeof data.home === 'string') {owner = { kind: 'local', home: data.home }}
+
+    if (data.kind === 'remote' && nonEmpty(data.backend)) {owner = { kind: 'remote', backend: data.backend as string, ...(nonEmpty(data.sha) ? { sha: data.sha as string } : {}) }}
+  } else if (parsed && nonEmpty(parsed.source)) {
+    owner = parsed.source === folder
+      ? { kind: 'remote', backend: 'legacy', ...(nonEmpty(parsed.sha) ? { sha: parsed.sha as string } : {}) }
+      : { kind: 'local', home: '' }
+  }
 
   return parsed && pkg
-    ? { linkedSource: parsed.linked ? nonEmpty(parsed.source) : undefined, origin: packageOrigin(parsed), package: pkg }
+    ? { linkedSource: parsed.linked ? nonEmpty(parsed.source) : undefined, origin: packageOrigin(parsed), owner, package: pkg }
     : null
 }
 
@@ -667,9 +687,9 @@ function packageMarker(parsed: null | Record<string, unknown>): null | PackageMa
 async function readFolderIdentity(
   desktop: Window['hermesDesktop'],
   folder: string
-): Promise<Pick<DiskPlugin, 'defaultEnabled' | 'packageName' | 'packageOrigin' | 'sourceFile'>> {
+): Promise<Pick<DiskPlugin, 'defaultEnabled' | 'packageName' | 'packageOrigin' | 'packageOwner' | 'sourceFile'>> {
   const [markerJson, originJson] = await readFolderJson(desktop, folder, [PACKAGE_MARKER, INSTALL_ORIGIN])
-  const marker = packageMarker(markerJson)
+  const marker = packageMarker(markerJson, folder)
   const standalone = !marker && originJson ? packageOrigin(originJson) : undefined
 
   return {
@@ -677,6 +697,7 @@ async function readFolderIdentity(
     defaultEnabled: marker ? false : undefined,
     packageName: marker?.package,
     packageOrigin: marker ? marker.origin : standalone?.catalogName ? standalone : undefined,
+    packageOwner: marker?.owner,
     sourceFile: marker?.linkedSource ? `${marker.linkedSource}/plugin.js` : undefined
   }
 }
@@ -688,6 +709,7 @@ interface DiskPlugin {
   /** Agent package this folder is the desktop half of (unified packages). */
   packageName?: string
   packageOrigin?: PackageOrigin
+  packageOwner?: PackageOwner
   /** Loaded plugin id (null while broken — kept so a fixing save reloads). */
   id: null | string
   /** Origin label (folder name) — the toast/inventory name for load errors. */
@@ -762,6 +784,7 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
       defaultEnabled: entry.defaultEnabled,
       file: entry.file,
       packageName: entry.packageName,
+      packageOwner: entry.packageOwner,
       packageOrigin: entry.packageOrigin
     })
 
@@ -937,6 +960,8 @@ async function scanDiskPlugins(reloadKnown = false): Promise<void> {
 
 async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKnown: boolean): Promise<void> {
   try {
+    // A report is independent of SHA metadata and is refreshed even on background scans.
+    const report = await desktop.reconcileDesktopPluginsReport?.().catch(() => undefined)
     const roots = await diskRoots()
 
     if (roots.length === 0) {
@@ -1010,6 +1035,15 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
 
         await watchDiskPluginFile(desktop, record)
         await watchDiskPluginSource(desktop, record)
+      }
+    }
+
+    for (const entry of disk.values()) {
+      if (entry.id && entry.packageName) {
+        patchPlugin(entry.id, {
+          ...(report?.conflicts ? { packageConflict: report.conflicts.find(conflict => conflict.name === entry.packageName) } : {}),
+          packageLinked: Boolean(entry.sourceFile)
+        })
       }
     }
 

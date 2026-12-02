@@ -12,6 +12,8 @@ import { atom } from 'nanostores'
 
 export type PluginKind = 'bundled' | 'disk' | 'runtime'
 export type PluginStatus = 'disabled' | 'error' | 'loaded'
+export type PackageOwner = { kind: 'local'; home: string } | { kind: 'remote'; backend: string; sha?: string }
+export type PackageConflict = { name: string; owner: PackageOwner; localSource: string; linked: boolean }
 
 export interface PluginRecord {
   id: string
@@ -30,6 +32,9 @@ export interface PluginRecord {
   packageName?: string
   /** Where that package came from (catalog sidecar or git remote), when known. */
   packageOrigin?: PackageOrigin
+  packageOwner?: PackageOwner
+  packageConflict?: PackageConflict
+  packageLinked?: boolean
 }
 
 /** Where a disk plugin came from: a package half's marker origin, or the catalog entry a standalone plugin's

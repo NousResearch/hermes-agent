@@ -9,19 +9,20 @@ import { $goalsBySession, type GoalStatus } from './goals'
 import { $liveWorkRoster, noteEventFed, rosterLiveIds, rosterSaysIdle } from './live-work-roster'
 import { dispatchNativeNotification } from './native-notifications'
 import { notifyError } from './notifications'
-import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone, noteRuntimeAlive } from './runtime-gone'
+import {
+  isSessionGone,
+  isSessionGoneForBackgroundPolling,
+  markSessionGone,
+  noteRuntimeAlive,
+  resetBackgroundPollingGuard as resetRuntimeGoneGuard
+} from './runtime-gone'
 import { $sessions, lineageAliases } from './session'
 import { ambientRequestFor } from './session-gone-latch'
 import { $sessionStates, requestForOwnedSession } from './session-states'
 import { $subagentsBySession, type SubagentProgress } from './subagents'
 import { $todosBySession } from './todos'
 
-export {
-  isSessionGone,
-  isSessionGoneForBackgroundPolling,
-  markSessionGone,
-  resetBackgroundPollingGuard
-} from './runtime-gone'
+export { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } from './runtime-gone'
 
 /** Composer status stack feed — merged todos, subagents, background per session. */
 export type StatusItemState = 'done' | 'failed' | 'running'
@@ -428,6 +429,62 @@ export function reconcileBackgroundProcesses(sid: string, procs: GatewayProcessE
   writeBackground(sid, next, Date.now())
 }
 
+// Monotonic per-session refresh counter: an earlier in-flight `process.list`
+// that resolves slowly (e.g. from mount before a background spawn) must never
+// overwrite a newer snapshot that already saw the running process.
+const refreshSeqBySession = new Map<string, number>()
+
+// Coalesce `agent.terminal.output` discovery probes per (session, process) so a
+// burst of output chunks from a newly spawned process triggers at most one
+// `process.list` per cooldown window while still surfacing unlisted rows fast.
+const OUTPUT_PROBE_COOLDOWN_MS = 5_000
+const outputProbeAtByKey = new Map<string, number>()
+
+export function resetBackgroundPollingGuard(sid?: string): void {
+  resetRuntimeGoneGuard(sid)
+
+  if (sid) {
+    const prefix = `${sid}\0`
+
+    for (const key of outputProbeAtByKey.keys()) {
+      if (key.startsWith(prefix)) {
+        outputProbeAtByKey.delete(key)
+      }
+    }
+
+    return
+  }
+
+  outputProbeAtByKey.clear()
+}
+
+/** Trigger a coalesced `process.list` when live `agent.terminal.output` arrives
+ *  for a background process not yet listed in `$backgroundStatusBySession`. */
+export function ensureBackgroundProcessListed(sid: string, processId: string): void {
+  if (!sid || !processId || isSessionGone(sid)) {
+    return
+  }
+
+  if (($backgroundStatusBySession.get()[sid] ?? []).some(item => item.id === processId)) {
+    return
+  }
+
+  if (dismissedBySession.get(sid)?.has(processId)) {
+    return
+  }
+
+  const key = `${sid}\0${processId}`
+  const now = Date.now()
+  const last = outputProbeAtByKey.get(key)
+
+  if (last !== undefined && now - last < OUTPUT_PROBE_COOLDOWN_MS) {
+    return
+  }
+
+  outputProbeAtByKey.set(key, now)
+  void refreshBackgroundProcesses(sid)
+}
+
 /** Pull the session's live process snapshot from the gateway. */
 export async function refreshBackgroundProcesses(sid: string): Promise<void> {
   const gateway = $gateway.get()
@@ -436,6 +493,9 @@ export async function refreshBackgroundProcesses(sid: string): Promise<void> {
     return
   }
 
+  const seq = (refreshSeqBySession.get(sid) ?? 0) + 1
+  refreshSeqBySession.set(sid, seq)
+
   try {
     const result = await requestForOwnedSession<{ processes?: GatewayProcessEntry[] }>(
       sid,
@@ -443,6 +503,10 @@ export async function refreshBackgroundProcesses(sid: string): Promise<void> {
       'process.list',
       { session_id: sid }
     )
+
+    if (refreshSeqBySession.get(sid) !== seq) {
+      return
+    }
 
     reconcileBackgroundProcesses(sid, result?.processes ?? [])
     // The binding answered, so it is healthy: refund the stored session's
@@ -525,6 +589,15 @@ export async function stopBackgroundProcess(sid: string, id: string): Promise<vo
 export function resetSessionBackground(sid: string) {
   if (!sid) {
     return
+  }
+
+  refreshSeqBySession.set(sid, (refreshSeqBySession.get(sid) ?? 0) + 1)
+  const prefix = `${sid}\0`
+
+  for (const key of outputProbeAtByKey.keys()) {
+    if (key.startsWith(prefix)) {
+      outputProbeAtByKey.delete(key)
+    }
   }
 
   cancelAllAutoDismiss(sid)

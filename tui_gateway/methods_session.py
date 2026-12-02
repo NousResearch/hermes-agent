@@ -415,7 +415,7 @@ def _session_list_by_title(rid, persistence, title_lookup: str) -> dict:
     lineages resolve to the live tip (``resolved_id``)."""
     row = _row_of(persistence.sessions.get_by_title(title_lookup))
     if row and row.get("archived"):
-        from tools.bot_mode_probe import BOT_CHAT_TITLE
+        from bots.roster_probe import BOT_CHAT_TITLE
         # A Bot Chat archived by the ws-orphan reaper / agent_close is an accident (the desktop would mint
         # replacements forever): resurrect recoverable reasons only. Re-fetch by ID — title is not UNIQUE.
         if title_lookup == BOT_CHAT_TITLE and _unarchive_recoverable(persistence, row["id"]):
@@ -727,7 +727,7 @@ def _resume_follow_tip(ctx: _Resume) -> None:
         return
     tip = ctx.target
     with contextlib.suppress(Exception):
-        from tools.bot_mode_probe import BOT_CHAT_TITLE
+        from bots.roster_probe import BOT_CHAT_TITLE
         if (ctx.found.get("title") or "").strip() == BOT_CHAT_TITLE:
             tip = ctx.persistence.lineage.tip(ctx.target) or ctx.target
         else:
@@ -965,7 +965,7 @@ def _(rid, params: dict) -> dict:
         if live is not None:
             return _resume_reuse_live(ctx, *live)
         from persistence.conversation.sessions import session_yolo_enabled
-        from tools.approval_yolo import restore_session_yolo  # a fresh backend starts with an empty set
+        from approval.yolo import restore_session_yolo  # a fresh backend starts with an empty set
         restore_session_yolo(ctx.target, session_yolo_enabled((ctx.found or {}).get("model_config")))
         if ctx.lazy:
             return _resume_lazy(ctx)

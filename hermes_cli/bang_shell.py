@@ -93,7 +93,7 @@ def _bang_env() -> dict:
     script, so reuse the sanitizer ``quick_commands`` and the local terminal backend use. If that
     boundary is unavailable, let the launch fail rather than passing the CLI's full environment.
     """
-    from tools.environments.local import build_subprocess_env
+    from terminal_backends.local import build_subprocess_env
     return build_subprocess_env()
 
 

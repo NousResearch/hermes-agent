@@ -494,7 +494,7 @@ FOOTGUNS: list[Footgun] = [
     Footgun(
         name="module-level import of a POSIX-only stdlib module",
         # Only unindented imports: a top-level `import fcntl` fails at import time on Windows and takes
-        # every importer down with it (tools.bot_desktop.lease took computer_use down on native
+        # every importer down with it (bots.desktop.lease took computer_use down on native
         # Windows). Indented imports inside a function or a try/except ImportError are the fix shape.
         pattern=re.compile(
             r"^(?:import\s+(?:fcntl|pwd|grp|termios|resource|pty|tty)\b"
@@ -910,7 +910,7 @@ def main(argv: list[str]) -> int:
         # Scan main Python packages + scripts
         roots = [
             REPO_ROOT / current_path(top)
-            for top in ("hermes_cli", "gateway", "tools", "browser", "speech", "cron", "agent", "plugins", "scripts", "acp_adapter")
+            for top in ("hermes_cli", "gateway", "tools", "browser", "speech", "approval", "bots", "terminal_backends", "cron", "agent", "plugins", "scripts", "acp_adapter")
         ]
         roots = [r for r in roots if r.exists()]
     elif args.diff:

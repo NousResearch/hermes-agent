@@ -303,7 +303,7 @@ export function AvatarStack({ avatars, max = 4 }: { avatars: { key: string; node
   const shown = avatars.slice(0, max)
 
   return <span className="inline-flex shrink-0 items-center -space-x-1.5" data-avatar-stack="">
-    {shown.map(({ key, node }) => <span className="rounded-full ring-2 ring-(--ui-bg-primary,var(--dt-background))" key={key}>{node}</span>)}
+    {shown.map(({ key, node }) => <span className="inline-flex shrink-0 overflow-hidden rounded-[4px] ring-2 ring-(--ui-bg-primary,var(--dt-background))" key={key}>{node}</span>)}
     {avatars.length > max && <span className="pl-2.5 text-[0.625rem] text-(--ui-text-tertiary)">+{avatars.length - max}</span>}
   </span>
 }

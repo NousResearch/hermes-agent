@@ -582,7 +582,7 @@ def _migrate_to_41(results: dict[str, Any], quiet: bool) -> None:
     if not _local_files_allowed():
         return  # SOUL.md files only, across the whole roster
     from hermes_constants import get_hermes_home
-    from tools.bot_mode_probe import _PROTOCOL_HEADING, _hermes_root, _roster, strip_legacy_protocol
+    from bots.roster_probe import _PROTOCOL_HEADING, _hermes_root, _roster, strip_legacy_protocol
 
     cleaned: list[str] = []
     for name, profile_dir in _roster(_hermes_root(get_hermes_home())):
@@ -607,7 +607,7 @@ def _migrate_to_45(results: dict[str, Any], quiet: bool) -> None:
     # already records `connections` (a decline) or `agent.disabled_toolsets` names it (the
     # resolver subtracts that list last, so the append would have no effect).
     from agent.skill_utils import parse_config_string_list
-    from hermes_cli.tools_config import _configurable_keys, _get_plugin_toolset_keys
+    from tools.toolsets import _configurable_keys, _get_plugin_toolset_keys
     from hermes_cli.toolset_scope import toolset_allowed_for_platform
 
     config = read_raw_config()

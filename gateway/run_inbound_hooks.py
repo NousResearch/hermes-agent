@@ -50,7 +50,7 @@ def _spawn_exec_shell(exec_cmd: str, cwd: Optional[str]) -> subprocess.Popen:
     """The command's shell, forked before this returns: sanitized env (the gateway process has every
     API key in os.environ), in its own process group so cleanup reaches what the shell starts
     (POSIX; Windows ignores it and _stop_exec_tree walks the tree with taskkill /T)."""
-    from tools.environments.local import build_subprocess_env
+    from terminal_backends.local import build_subprocess_env
     return subprocess.Popen(
         exec_cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=build_subprocess_env(), cwd=cwd,
         start_new_session=True,  # detached-spawn: ok — awaited; the timeout/cancel path kills its group

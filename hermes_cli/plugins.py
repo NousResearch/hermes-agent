@@ -150,7 +150,7 @@ VALID_HOOKS: set[str] = {
     "agent_loop_stopped",
     # Approval observers (returns ignored; veto via pre_tool_call). Kwargs: command, description, pattern_key,
     # pattern_keys, session_key, surface ("cli"|"gateway"|"smart"|"mcp-elicitation/<server>"|"mcp-trust/<server>"|
-    # "vault-payment"); post_approval_response adds choice/decided_by. on_human_input_*: tools/human_input_hooks.py.
+    # "vault-payment"); post_approval_response adds choice/decided_by. on_human_input_*: approval/human_input_hooks.py.
     "pre_approval_request", "post_approval_response", "on_human_input_request", "on_human_input_resolved",
     # on_session_prompt*: a gateway session owner opened / closed a prompt a person answers for its viewers
     # (approval, clarify, sudo, secret, vault.*), with the prompt_id that answers it; observer, off-thread,
@@ -1364,8 +1364,8 @@ def _resolve_block_from_details(
     if details.action != "approve":
         return None
     try:
-        from tools.approval import request_tool_approval
-        from tools.approval_context import reset_current_observability_context, set_current_observability_context
+        from approval.gate import request_tool_approval
+        from approval.context import reset_current_observability_context, set_current_observability_context
         approval_tokens = None
         with suppress(Exception):
             approval_tokens = set_current_observability_context(
@@ -1545,14 +1545,14 @@ def get_plugin_toolsets() -> list[tuple]:
         from tools.registry import registry
     except Exception:
         return []
-    from toolsets import TOOLSETS
+    from tools.toolsets import TOOLSETS
     # Group plugin tool names by their toolset, then map each toolset back to the plugin that
     # registered it (first owner wins) for the description.
     toolset_tools: dict[str, list[str]] = {}
     for tool_name in manager._plugin_tool_names:
         entry = registry.get_entry(tool_name)
-        # A toolset that toolsets.py declares stays a core toolset when a plugin adds a tool to it,
-        # the rule toolsets._get_plugin_toolset_names applies. Counted as a plugin toolset it would
+        # A toolset that tools/toolsets.py declares stays a core toolset when a plugin adds a tool to it,
+        # the rule tools.toolsets._get_plugin_toolset_names applies. Counted as a plugin toolset it would
         # be turned on for every platform (tools_config._enabled_plugin_toolsets).
         if entry and entry.toolset not in TOOLSETS:
             toolset_tools.setdefault(entry.toolset, []).append(entry.name)

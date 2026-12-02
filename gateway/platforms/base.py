@@ -902,7 +902,7 @@ def _tenv(name: str, default: str = "") -> str:
     os.getenv reads whatever a prior turn pinned into the process env. Only ImportError falls
     back — a refusal scope must raise rather than rebuild another profile's policy from the env."""
     try:
-        from tools.terminal_scope import terminal_env
+        from terminal_backends.terminal_scope import terminal_env
     except ImportError:
         return os.getenv(name, default)
     return terminal_env(name, default)
@@ -952,7 +952,7 @@ def _cache_dir_container_mounts() -> list[tuple[Path, Path]]:
     if not _docker_env_active():
         return []
     try:
-        from tools.credential_files import get_cache_directory_mounts
+        from terminal_backends.credential_files import get_cache_directory_mounts
         return [(Path(m["host_path"]), Path(m["container_path"])) for m in get_cache_directory_mounts()]
     except Exception:
         return []
@@ -1426,7 +1426,7 @@ class CachedMedia:
         """One-line transcript annotation pointing the agent at the file (sandbox-translated at
         render time, never baked into ``path``: ``event.media_urls`` must hold one coordinate
         system so the routed turn can re-home and translate every entry alike, #101134)."""
-        from tools.credential_files import to_agent_visible_cache_path
+        from terminal_backends.credential_files import to_agent_visible_cache_path
         return f"[{self.kind} '{self.display_name}' saved at: {to_agent_visible_cache_path(self.path)}]"
 
 
@@ -1551,7 +1551,7 @@ class ExecApprovalPrompt:
     """One exec-approval prompt, ready for a platform to render natively (see
     ``BasePlatformAdapter.send_exec_approval``). ``actions`` rows are ``(label, choice, style)``
     with ``choice`` in ``once`` / ``session`` / ``always`` / ``deny`` — the vocabulary
-    ``tools.approval.resolve_gateway_approval`` accepts — and ``style`` in ``primary`` /
+    ``approval.gate.resolve_gateway_approval`` accepts — and ``style`` in ``primary`` /
     ``danger`` / ``""``."""
     chat_id: str
     session_key: str
@@ -1561,7 +1561,7 @@ class ExecApprovalPrompt:
     description: str
     smart_denied: bool
     metadata: Optional[dict[str, Any]] = None
-    request_id: Optional[str] = None  # the ``tools.approval`` request this card answers (and only that one)
+    request_id: Optional[str] = None  # the ``approval.gate`` request this card answers (and only that one)
 
     @property
     def choices(self) -> list[str]:
@@ -2744,7 +2744,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         metadata: Optional[dict[str, Any]] = None, allow_permanent: bool = True, allow_session: bool = True,
         smart_denied: bool = False, request_id: Optional[str] = None,
     ) -> SendResult:
-        """Interactive exec-approval prompt; a press resolves via ``tools.approval.resolve_gateway_approval``.
+        """Interactive exec-approval prompt; a press resolves via ``approval.gate.resolve_gateway_approval``.
         Text and choice set are shared; adapters render them natively in ``_send_exec_approval_prompt``.
         A preview that cannot hold the whole command is preceded by the full command; when that cannot
         be sent, the card offers Deny only — nobody approves a command they could not read."""
@@ -2794,7 +2794,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         session_key: str, metadata: Optional[dict[str, Any]] = None) -> SendResult:
         """Clarify prompt; button-capable adapters SHOULD override. Multiple choice (``choices``):
         one button per choice plus "Other"; callbacks MUST resolve via
-        ``tools.clarify_gateway.resolve_gateway_clarify(clarify_id, response)``, "Other" calls
+        ``approval.clarify_gateway.resolve_gateway_clarify(clarify_id, response)``, "Other" calls
         ``mark_awaiting_text(clarify_id)``. Open-ended: send the question as text (the gateway
         text-intercept resolves the next message). Default: numbered list +
         ``mark_awaiting_text``. Adapters whose prompt is a persistent card MAY define
@@ -2803,7 +2803,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         if choices:
             # Multi-select flag lives on the pending entry (signature stays adapter-compatible).
             try:
-                from tools.clarify_gateway import get_pending
+                from approval.clarify_gateway import get_pending
                 _is_multi = bool(getattr(get_pending(clarify_id), "multi_select", False))
             except Exception:
                 _is_multi = False
@@ -2812,7 +2812,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                         for i, choice in enumerate(choices, start=1)]
             text = "\n".join([t("gateway.clarify.question", question=question), "", *numbered, "", hint])
             # Text fallback: let the gateway intercept capture the typed reply.
-            from tools.clarify_gateway import mark_awaiting_text
+            from approval.clarify_gateway import mark_awaiting_text
             mark_awaiting_text(clarify_id)
         else:
             text = t("gateway.clarify.question", question=question)
@@ -3958,7 +3958,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         # See #4926.
         if not cmd and event.allow_gateway_control:
             try:
-                from tools import clarify_gateway as _clarify_mod
+                from approval import clarify_gateway as _clarify_mod
                 _has_text_clarify = _clarify_mod.get_pending_for_session(
                     session_key, include_choice_prompts=True) is not None
             except Exception:

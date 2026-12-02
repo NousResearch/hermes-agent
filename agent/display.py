@@ -681,7 +681,7 @@ def _resolve_local_edit_paths(tool_name: str, function_args: dict | None, task_i
         return _resolve_skill_manage_paths(function_args)
     path = function_args.get("path") if tool_name in {"write_file", "patch"} else None
     if path and task_id is not None:
-        from tools.file_tools_paths import _resolve_path_for_task, _terminal_env_type_for_task
+        from terminal_backends.workspace_paths import _resolve_path_for_task, _terminal_env_type_for_task
 
         # A remote target may happen to exist on this host too. Never persist a
         # preview of that unrelated file; patch can still supply its own diff.
@@ -1037,7 +1037,7 @@ def _detect_tool_failure(tool_name: str, result: Any) -> tuple[bool, str]:
     data = result if isinstance(result, dict) else safe_json_loads(result)
     # A harness REFUSAL of a redundant call (repeated identical read/search) is not a
     # failed call. This is the ``failed`` the executor hands the loop guardrail, so
-    # counting it would escalate refusals into ``repeated_exact_failure_block``.
+    # counting it would escalate refusals into ``repeated_exact_failure_steer``.
     if is_guardrail_refusal(data):
         return False, ""
 

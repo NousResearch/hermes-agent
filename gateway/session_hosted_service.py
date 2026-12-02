@@ -148,6 +148,8 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
 
     def bindings(self):
         owned = authority_persistence(self.authority).hosted_rooms.owned_rooms()
+        if not owned:
+            return ()  # no owned room: skip the shared room-store read on this idle tick
         return tuple(b for b in super().bindings() if b.room_id in owned)
 
     def _turn_lock(self, profile):

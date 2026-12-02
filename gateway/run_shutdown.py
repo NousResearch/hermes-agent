@@ -351,7 +351,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             return active_count() > 0
 
         def _processes_active() -> bool:
-            from tools.process_registry import process_registry
+            from terminal_backends.process_registry import process_registry
             return bool(process_registry.has_any_active() or process_registry.pending_watchers)
 
         for label, probe in (("async-delegation", _delegations_active), ("bg-work", _processes_active)):
@@ -510,6 +510,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         if getattr(self, "_scale_to_zero_cooldown_until", 0.0) > 0:
             self._scale_to_zero_status(self._serving_state(), "scale-to-zero: status restore failed")
             self._scale_to_zero_cooldown_until = 0.0
+            self._scale_to_zero_refusals = 0
 
     def _scale_to_zero_status(self, state: str, fail_msg: str) -> None:
         """Best-effort runtime status write; failures are debug-logged with ``fail_msg``."""
@@ -626,7 +627,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         Called ONLY after a clean, acked go_dormant(), with the re-dial already held.
         """
         from gateway.scale_to_zero import (
-            brokered_sleep_url, request_brokered_suspend, self_suspend_available, suspend_self
+            brokered_sleep_url, next_suspend_wait, request_brokered_suspend, self_suspend_available, suspend_self
         )
         try:
             if self_suspend_available():
@@ -637,8 +638,6 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                     # that gap.
                     await self._scale_to_zero_await_freeze_gap()
                     self._scale_to_zero_hold_redial(False)
-                else:
-                    self._scale_to_zero_abandon_suspend()
             else:
                 # No in-guest API (Azure ACA): NAS holds the credential for the stop verb and
                 # brokers it for us.
@@ -654,9 +653,9 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                 # The watcher already holds the supervisor across this call.
                 accepted = await self._suspend_after_status_goodbye(request_brokered_suspend, url)
                 lever = "brokered suspend"
-                if not accepted:
-                    self._scale_to_zero_abandon_suspend()
+            self._scale_to_zero_refusals, wait = next_suspend_wait(getattr(self, "_scale_to_zero_refusals", 0), accepted)
             if not accepted:
+                self._scale_to_zero_abandon_suspend(wait)
                 logger.warning(
                     "scale-to-zero: %s not accepted — machine stays awake (fail-awake); will "
                     "retry on the next idle window", lever,
@@ -684,7 +683,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         while time.time() < deadline:
             await asyncio.sleep(FLY_FREEZE_GRACE_TICK_S)
 
-    def _scale_to_zero_abandon_suspend(self) -> None:
+    def _scale_to_zero_abandon_suspend(self, wait: float = 60.0) -> None:
         """Undo a quiesce we are not going to follow with a suspend.
 
         All three together: a released supervisor still advertising `draining` reads as
@@ -698,7 +697,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             self._scale_to_zero_status(self._serving_state(), "scale-to-zero: status restore failed")
         # An abort before the cooldown is set would otherwise retry every tick.
         self._scale_to_zero_cooldown_until = max(
-            self._scale_to_zero_cooldown_until, time.time() + 60.0
+            self._scale_to_zero_cooldown_until, time.time() + wait
         )
 
     def _scale_to_zero_hold_redial(self, held: bool) -> bool:
@@ -1361,7 +1360,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         """
         from gateway.config_loader import drop_bridged_env
         from hermes_constants import get_default_hermes_root, get_hermes_home
-        from tools.environments.local import gateway_child_env, host_gateway_child_env
+        from terminal_backends.local import gateway_child_env, host_gateway_child_env
 
         home = get_hermes_home()
         try:
@@ -1658,7 +1657,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                 logger.info(fmt, phase, n)
 
         def _kill_processes() -> None:
-            from tools.process_registry import process_registry
+            from terminal_backends.process_registry import process_registry
             # Host shutdown: kill even persist_on_release jobs or they become
             # PPID=1 orphans (#41225/#46778); an explicit source reaches them.
             _count_step(
@@ -1693,7 +1692,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         _marked_cron_jobs = _step("mark_running_jobs_interrupted", _mark_cron_interrupted) or []
         _step("async interrupt_all", _interrupt_delegations)
         def _cleanup_environments() -> None:
-            from tools.terminal_tool_lifecycle import cleanup_all_environments
+            from terminal_backends.lifecycle import cleanup_all_environments
             cleanup_all_environments()
 
         def _cleanup_browsers() -> None:

@@ -366,7 +366,7 @@ def test_launch_external_worker_uses_restart_safe_scope_and_acknowledges(
     tmp_path, monkeypatch
 ):
     from cron import scheduler
-    from tools.env_passthrough import clear_env_passthrough, register_env_passthrough
+    from terminal_backends.env_passthrough import clear_env_passthrough, register_env_passthrough
 
     job = {"id": "job-1", "execution_id": "exec-1", "prompt": "work"}
     monkeypatch.setattr(scheduler, "_get_hermes_home", lambda: tmp_path)
@@ -672,7 +672,7 @@ def test_launch_external_worker_pin_extends_the_sanitized_env_not_os_environ(
     )
     monkeypatch.setenv("PYTHONPATH", str(tmp_path / "raw-environ-only"))
     monkeypatch.setattr(
-        "tools.environments.local.build_subprocess_env",
+        "terminal_backends.local.build_subprocess_env",
         lambda **_: {"PATH": os.environ.get("PATH", ""),
                      "PYTHONPATH": str(tmp_path / "kept-by-sanitizer")},
     )

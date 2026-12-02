@@ -168,7 +168,12 @@ def _modal_row(config, feats):
 
 
 def _skills_hub_row(config, feats):
-    ok = bool(_setup.get_env_value("GITHUB_TOKEN"))
+    # Late import: hermes_cli.setup is imported by many commands and this pulls in httpx + the
+    # skills guard. The .env read keeps a token saved earlier in this wizard run counted; the
+    # runtime chain adds GH_TOKEN, `gh auth login` and GitHub App credentials (#121131).
+    from tools.skills_hub_github import GitHubAuth
+
+    ok = bool(_setup.get_env_value("GITHUB_TOKEN")) or GitHubAuth().is_authenticated()
     return ("Skills Hub (GitHub)", ok, None if ok else "GITHUB_TOKEN")
 
 

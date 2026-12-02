@@ -655,7 +655,7 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
     # unattended platforms can have one registered with nobody to answer it, so they get none and fail closed at once.
     approval_callback = None
     with suppress(Exception):
-        from tools.approval_context import _no_user_can_answer
+        from approval.context import _no_user_can_answer
         from tools.terminal_tool import _get_approval_callback
         if not _no_user_can_answer():
             approval_callback = _get_approval_callback()
@@ -663,7 +663,7 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
     # explicit approval bypass (approvals.mode: off, /yolo, --yolo, HERMES_YOLO_MODE) hands policy to codex's sandbox.
     auto_approve_requests = False
     try:
-        from tools.approval import is_approval_bypass_active
+        from approval.gate import is_approval_bypass_active
         auto_approve_requests = is_approval_bypass_active()
     except Exception:
         logger.debug("codex app-server: approval-bypass lookup failed; keeping fail-closed default", exc_info=True)

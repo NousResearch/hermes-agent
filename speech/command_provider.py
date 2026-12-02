@@ -155,8 +155,8 @@ def command_env_passthrough(config: dict[str, Any]) -> list:
     """``env_passthrough`` allowlist: parent env vars copied back into the secret-scrubbed child env.
 
     Hermes-managed provider credentials are refused: operator provider config must not smuggle
-    hosted credentials into command children (#138361, same policy as ``tools.env_passthrough``)."""
-    from tools.env_passthrough import _accepted
+    hosted credentials into command children (#138361, same policy as ``terminal_backends.env_passthrough``)."""
+    from terminal_backends.env_passthrough import _accepted
     raw = config.get("env_passthrough")
     names = [str(x).strip() for x in raw if str(x).strip()] if isinstance(raw, (list, tuple)) else []
     return list(_accepted(names, (
@@ -202,8 +202,8 @@ def run_command_provider(
     Never for a profile a plugin runs elsewhere: that backend writes the config.yaml naming *command*."""
     from agent.delegation_context import delegated_child_subprocess_env
     from hermes_cli.profiles_run_elsewhere import run_elsewhere_refusal
-    from tools.env_passthrough import resolve_passthrough_value
-    from tools.environments.local import hermes_subprocess_env
+    from terminal_backends.env_passthrough import resolve_passthrough_value
+    from terminal_backends.local import hermes_subprocess_env
     if (refused := run_elsewhere_refusal()) is not None:
         raise RuntimeError(refused)
     scrubbed = hermes_subprocess_env(inherit_credentials=False)

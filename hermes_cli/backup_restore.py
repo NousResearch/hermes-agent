@@ -16,6 +16,8 @@ import stat
 import sys
 import tempfile
 import zipfile
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 
@@ -175,17 +177,32 @@ def _restore_auth_json(src: Path, dst: Path) -> bool:
         return False
 
 
+_before_store_publish: ContextVar[Optional[Callable[[], None]]] = ContextVar("before_store_publish", default=None)
+
+
+@contextmanager
+def before_store_publish(fn: Callable[[], None]):
+    """Run *fn* inside every store-file restore in this block, right before the file first
+    changes and while no other connection can commit to it (``BackupAdmin.restore_from``)."""
+    token = _before_store_publish.set(fn)
+    try:
+        yield
+    finally:
+        _before_store_publish.reset(token)
+
+
 def _safe_restore_db(src: Path, dst: Path) -> bool:
     """Restore only while holding the destination authority's maintenance reservation.
 
     Returns ``False``, without touching *dst*, when *src* fails the SQLite
     integrity check, when the runtime owns the profile, or when a canonical
     ``state.db`` epoch floor cannot be proven. A store file is restored by its
-    store admin, which carries the runtime-epoch floor.
+    store admin, which carries the runtime-epoch floor and the ``before_store_publish`` hook.
     """
     if _is_store_file(dst):
         admin = open_store_admin(dst, read_only=False)
-        return not isinstance(admin, AdminUnsupported) and admin.restore_from(src)
+        return not isinstance(admin, AdminUnsupported) and admin.restore_from(
+            src, before_publish=_before_store_publish.get())
     from gateway.runtime_ownership import OwnershipConflict, exclusive_maintenance
     from hermes_cli.backup import verify_sqlite_integrity
 
@@ -287,7 +304,15 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
         )
 
         try:
-            holders = _foreign_db_holder_pids(dst)
+            # The store admin's scan covers Linux, macOS and Windows and reports
+            # a scan it could not finish as a (-1, reason) holder. A backend
+            # with no admin cannot scan at all, which is unknown, not clear.
+            admin = open_store_admin(dst)
+            holders = (
+                [(-1, f"{admin.capability} is unsupported by the {admin.backend_kind} storage backend")]
+                if isinstance(admin, AdminUnsupported)
+                else admin.foreign_holders()
+            )
             if holders:
                 # Replacing the inode under a live holder is the #90950
                 # corruption class: the holder keeps writing through a
@@ -296,8 +321,9 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
                 # backup-API path above is the live-safe route; if it failed,
                 # fail closed rather than corrupt.
                 logger.error(
-                    "Refusing unlink+move restore of %s: process(es) %s still "
-                    "hold the database or its WAL open. Stop them and retry.",
+                    "Refusing unlink+move restore of %s: other processes hold "
+                    "the database or its WAL open, or the holder scan could not "
+                    "rule them out (%s). Stop them and retry.",
                     dst, holders,
                 )
                 return False
@@ -314,8 +340,18 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
             # lock across the whole swap so no new connection can appear
             # mid-replace.
             with offline_file_access(dst, what="unlink+move restore of"):
+                from hermes_cli.backup import verify_sqlite_integrity
+                from hermes_cli.backup_sqlite import _safe_copy_db
+
                 tmp = dst.parent / f".{dst.name}.snap_restore"
-                shutil.copy2(src, tmp)
+                tmp.unlink(missing_ok=True)
+                # Copied through SQLite, never byte for byte: a snapshot whose pages sit in its
+                # -wal has a main file that alone opens as an empty or unreadable database.
+                if not _safe_copy_db(src, tmp) or verify_sqlite_integrity(tmp)["valid"] is not True:
+                    tmp.unlink(missing_ok=True)
+                    logger.error("Refusing unlink+move restore of %s: no verified copy of %s", dst, src)
+                    return False
+                tmp.chmod(src.stat().st_mode)
                 dst.unlink(missing_ok=True)
                 # Drop the destination's sidecars before installing the
                 # snapshot. The snapshot is a checkpointed ``sqlite3.backup()``

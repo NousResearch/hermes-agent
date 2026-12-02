@@ -61,11 +61,16 @@ _WRAPPER_NUM_OPERAND = {
 # Lookup / query modes name a program without running it (`command -v reboot`, `ionice -p 1`).
 _WRAPPER_QUERY_OPTIONS = {
     "command": {"-v", "-V"}, "ionice": {"-p", "--pid", "--pgid", "--uid"},
-    # `screen -r name` / `-x name` reattach to a session called name; they start no program.
+    # `screen -r name` / `-x name` reattach to a session called name; they start no program (list modes:
+    # _SCREEN_LIST_RE).
     "screen": {"-r", "-x"},
     # `sudo -k cmd` / `--reset-timestamp cmd` still run cmd; only these modes take no command.
     "sudo": {"-l", "--list", "-v", "--validate", "-K", "--remove-timestamp"},
 }
+
+# screen's list modes, `-ls` / `-list` / `-wipe` (also after no-value flags, `-dls`): screen walks the word
+# itself, not getopt, and reads the next word as a session-name filter (`screen -list reboot`), never a program.
+_SCREEN_LIST_RE = re.compile(r"-(?:(?![ScehpstT])[A-Za-z])*?l[si][A-Za-z]*|-wipe")
 
 # sudo's no-operand long options. getopt_long takes any unambiguous prefix of the full set (`--us` is --user).
 _SUDO_LONG_FLAGS = frozenset({
@@ -137,6 +142,8 @@ def _option_kind(base: str, word: str) -> str | None:
 
 
 def _is_query_option(base: str, word: str) -> bool:
+    if base == "screen" and _SCREEN_LIST_RE.fullmatch(word):
+        return True
     queries = _WRAPPER_QUERY_OPTIONS.get(base, set())
     if word.startswith("--"):
         return word.split("=", 1)[0] in queries
@@ -154,12 +161,16 @@ def _is_env_split_option(base: str, word: str) -> bool:
     return _short_bundle(base, word)[1] == "-S"
 
 
-def _timeout_duration_end(command: str, pos: int) -> int:
-    """`timeout -- 5 cmd`: `--` ends the options, but the duration positional still precedes the program."""
-    from approval.detection.patterns import _read_shell_word
-
-    _, end, word = _read_shell_word(command, pos)
-    return end if _WRAPPER_DURATION_RE.fullmatch(word) else pos
+def _program_after_double_dash(command: str, base: str, pos: int, positionals: int, read_word) -> int:
+    """Where the program starts after a wrapper's `--` (*read_word* is the detector's shell-word reader): it
+    ends the options, not the positionals still unread (`timeout -- 5 cmd`'s duration, `flock -- lockfile
+    cmd`'s lock file)."""
+    if base == "timeout":
+        _, end, word = read_word(command, pos)
+        return end if _WRAPPER_DURATION_RE.fullmatch(word) else pos
+    for _ in range(positionals):
+        pos = read_word(command, _skip_redirects(command, pos))[1]
+    return pos
 
 
 def _is_leading_positional(base: str, word: str, remaining: int) -> bool:
@@ -208,7 +219,7 @@ def _wrapper_prefix_end(command: str, start: int, wrappers: list[int] | None = N
             ows, owe, oword = _read_shell_word(command, pos)
             oword = _long_option(base, oword)
             if ows == owe or oword == "--":
-                pos = _timeout_duration_end(command, owe) if base == "timeout" else owe
+                pos = _program_after_double_dash(command, base, owe, positionals, _read_shell_word) if ows != owe else owe
                 break
             if oword.startswith("-") and oword != "-":
                 if _is_query_option(base, oword):

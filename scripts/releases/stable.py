@@ -1274,6 +1274,14 @@ def complete(env: dict) -> None:
     require_targets_match_claim(candidate, claim["lanes"])
 
 
+def _failed_jobs(repository: str, run_id: str, run) -> frozenset[str]:
+    """The run's failed job names in its latest attempt."""
+    rows = run(["gh", "api", "--paginate", f"repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page=100",
+                "--jq", ".jobs[] | [.name, .conclusion] | @json"])
+    return frozenset(name for name, result in map(json.loads, (rows or "").splitlines())
+                     if result in waiver.FAILED)
+
+
 def gate(required: list[str], env: dict, run=output) -> None:
     """The gate job: every required job's result as the claim's lanes expect.
 
@@ -1289,7 +1297,9 @@ def gate(required: list[str], env: dict, run=output) -> None:
                        for name in required)
     if policy == "stable" and env.get("RELEASE_CLAIM_TAG") and waivable_red:
         recorded = waiver.read(env["GITHUB_REPOSITORY"], env["RELEASE_CLAIM_TAG"], env["RELEASE_COMMIT"], run)
-        needs, notes = waiver.apply(observed, recorded, int(env["GITHUB_RUN_ID"]))
+        if recorded:
+            needs, notes = waiver.apply(observed, recorded, int(env["GITHUB_RUN_ID"]),
+                                        _failed_jobs(env["GITHUB_REPOSITORY"], env["GITHUB_RUN_ID"], run))
     summary("\n".join([*(f"- {name}: {observed.get(name, {}).get('result', 'missing')}" for name in required),
                        *(f"- WAIVED {note}" for note in notes)]), env)
     for note in notes:

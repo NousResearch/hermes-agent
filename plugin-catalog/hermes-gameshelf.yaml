@@ -13,7 +13,7 @@ screenshots:
   - https://raw.githubusercontent.com/KeyArgo/hermes-game-center/bd84046a5491e375d1bb744071d46dc621e9fdb9/screenshots/game-center-home.png
   - https://raw.githubusercontent.com/KeyArgo/hermes-game-center/bd84046a5491e375d1bb744071d46dc621e9fdb9/screenshots/chess-in-play.png
   - https://raw.githubusercontent.com/KeyArgo/hermes-game-center/bd84046a5491e375d1bb744071d46dc621e9fdb9/screenshots/referee-refusal.png
-platforms: []
+platforms: [linux, macos, windows]
 capabilities:
   provides_tools:
     - games_play

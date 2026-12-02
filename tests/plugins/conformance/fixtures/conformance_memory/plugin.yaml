@@ -1,6 +1,8 @@
 name: conformance_memory
 version: "1.0.0"
 description: Frozen memory provider exercising the documented MemoryProvider contract
+provides_tools:
+  - conformance_memory_probe
 # A field no Hermes release defines: native manifests ignore unknown fields.
 conformance_future_field:
   additive: true

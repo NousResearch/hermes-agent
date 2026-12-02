@@ -14,6 +14,7 @@ import signal
 import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -30,6 +31,7 @@ from hermes_cli.gateway_connections_ssh_remote import (
     lockfile_path,
     parse_lockfile,
     remote_install_root,
+    scrape_ready_port,
     spawn_log_path,
     spawn_token_path,
 )
@@ -373,6 +375,29 @@ def test_a_quote_in_the_hermes_path_still_proves_ownership_of_our_serve(tmp_path
         assert pid_is_our_serve(_LocalShell(home), {**lock, "spawnNonce": "0011223344556677"}, OID) is False
     finally:
         _kill(pid)
+
+
+@pytest.mark.platforms("posix")
+def test_a_missing_remote_profile_ends_the_ready_wait_with_its_error(tmp_path):
+    home = tmp_path / "rhome"
+    (home / ".hermes").mkdir(parents=True)
+    hermes = tmp_path / "bin" / "hermes"
+    hermes.parent.mkdir()
+    hermes.write_text("#!/bin/sh\necho \"Error: Profile 'work' does not exist. "
+                      "Create it with: hermes profile create work\" >&2\nexit 1\n")
+    hermes.chmod(0o755)
+    result = _run_remote("sh", build_spawn_command(_plan(home, hermes)), home)
+    assert result.returncode == 0, result.stderr
+
+    with pytest.raises(SshReachError, match="profile 'work' does not exist") as caught:
+        scrape_ready_port(_LocalShell(home), spawn_log_path(OID, NONCE), timeout_s=5)
+    assert caught.value.kind == "spawn-failed"
+
+
+def test_a_serve_that_announced_its_port_wins_over_a_later_profile_error_line():
+    log = "HERMES_DASHBOARD_READY port=43123\nFileNotFoundError: Profile 'ghost' does not exist.\n"
+    shell = SimpleNamespace(exec=lambda *_a, **_k: log)
+    assert scrape_ready_port(shell, spawn_log_path(OID, NONCE), timeout_s=1) == 43123
 
 
 @pytest.mark.platforms("posix")

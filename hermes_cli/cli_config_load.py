@@ -142,8 +142,8 @@ def _mirror_config_to_env(config, user, file_has_terminal_config):
     """Project config values into the env vars the tool modules read (terminal/browser/auxiliary/
     security/sessions). *user* is the user + managed layer: a key no layer sets is exported only
     when it is one the CLI always exported. A TERMINAL_* value already in the env wins unless the
-    file has a terminal section; TERMINAL_CWD (outside a gateway) and the other bridged values
-    are always written."""
+    file has a terminal section, except TERMINAL_CWD, which is written outside a gateway. The
+    browser, auxiliary, redaction and session-search values are written whenever configured."""
     from cli import _AUXILIARY_TASK_ENV, _CWD_PLACEHOLDERS, _TERMINAL_ENV_MAPPINGS
     terminal = config["terminal"]
     user_terminal = user.get("terminal") if isinstance(user.get("terminal"), dict) else {}
@@ -223,7 +223,8 @@ def load_cli_config() -> dict[str, Any]:
     config = load_config()
     user = load_user_config_effective()
     _apply_cli_defaults(config, user)
-    # Only a terminal section in a file this run reads may overwrite TERMINAL_* values already set.
+    # Only a terminal section in a file this run reads may overwrite TERMINAL_* values already set
+    # (TERMINAL_CWD follows its own rule in _mirror_config_to_env).
     _mirror_config_to_env(config, user, not user_config_ignored() and "terminal" in read_raw_config_readonly())
     return config
 

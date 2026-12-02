@@ -2045,12 +2045,9 @@ def _merge_managed_overlay(expanded: dict[str, Any]) -> tuple[dict[str, Any], An
     managed_config = managed_scope.load_managed_config()
     if not managed_config:
         return expanded, managed_config
-    # Same canonicalization as the user config BEFORE merging (parity with managed_scope.apply_managed_overlay).
-    managed_normalized = _normalize_root_model_keys(managed_config)
-    if isinstance(managed_normalized.get("model"), str):
-        managed_normalized = {**managed_normalized, "model": {"default": managed_normalized["model"]}}
-    if isinstance(expanded.get("model"), str) and isinstance(managed_normalized.get("model"), dict):
-        expanded = {**expanded, "model": {"default": expanded["model"]}}  # the user's bare model survives
+    # The same bare-model rule as managed_scope.apply_managed_overlay.
+    expanded, managed_normalized = managed_scope.promote_bare_models(
+        expanded, _normalize_root_model_keys(managed_config))
     return _deep_merge(expanded, _expand_env_vars(managed_normalized)), managed_config
 
 

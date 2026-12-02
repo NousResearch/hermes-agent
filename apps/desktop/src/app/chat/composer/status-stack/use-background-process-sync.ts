@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
@@ -26,12 +26,18 @@ export function useBackgroundProcessSync(
   const paneVisible = usePaneVisible()
 
   // Seed on mount / session change (without resetting the dead-runtime latch,
-  // #98434) and re-sync when a keep-alive tile reveals. One effect handles both
-  // so initial visible mount issues a single `process.list` (#73287).
+  // #98434) and re-sync when a keep-alive tile reveals, never when it hides.
+  // One effect handles both so initial visible mount issues a single
+  // `process.list` (#73287).
+  const seededSessionRef = useRef<null | string>(null)
+  // eslint-disable-next-line no-restricted-syntax -- previous-value tracker for the session seed and the hidden → visible edge; lagging a render IS the contract
   useEffect(() => {
-    if (sessionId) {
-      void refreshBackgroundProcesses(sessionId)
+    if (!sessionId || (seededSessionRef.current === sessionId && !paneVisible)) {
+      return
     }
+
+    seededSessionRef.current = sessionId
+    void refreshBackgroundProcesses(sessionId)
   }, [paneVisible, sessionId])
 
   // Socket open / reconnect, canonical same-id rebinds, and tab/window return:

@@ -174,6 +174,41 @@ describe('ComposerStatusStack background process bar sync', () => {
     })
   })
 
+  it('re-reads process.list when a keep-alive tab is revealed, not when it is hidden', async () => {
+    const request = vi.fn(async (method: string) => {
+      if (method === 'process.list') {
+        return { processes: [] }
+      }
+
+      return method === 'session.control.read' ? { control: null } : {}
+    })
+
+    const reads = () => request.mock.calls.filter(([method]) => method === 'process.list').length
+
+    const tree = (visible: boolean) => (
+      <MemoryRouter>
+        <I18nProvider configClient={null} initialLocale="en">
+          <PaneVisibleContext.Provider value={visible}>
+            <ComposerStatusStack queue={null} sessionId={SID} />
+          </PaneVisibleContext.Provider>
+        </I18nProvider>
+      </MemoryRouter>
+    )
+
+    $gateway.set({ request } as never)
+    const view = render(tree(true))
+    await waitFor(() => expect(reads()).toBe(1))
+
+    view.rerender(tree(false))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(reads()).toBe(1)
+
+    view.rerender(tree(true))
+    await waitFor(() => expect(reads()).toBe(2))
+  })
+
   it('re-syncs on window focus and visibilitychange even when no background row is shown yet', async () => {
     let running = false
 

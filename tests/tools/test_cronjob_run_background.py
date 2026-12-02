@@ -400,7 +400,7 @@ class TestNoAgentSyncFallback:
         job.pop("prompt", None)
         with _bound_session_key():
             with patch("tools.cronjob_tools.claim_job_for_fire") as m_claim, \
-                 patch("tools.async_delegation.dispatch_async_delegation") as m_disp:
+                 patch("agent.subagents.background.dispatch_async_delegation") as m_disp:
                 res = _try_dispatch_background_run(job, session_id="cli-durable-session")
         assert res is None            # caller falls back to _execute_job_now
         m_claim.assert_not_called()   # no claim consumed on the dispatch path
@@ -417,7 +417,7 @@ class TestNoAgentSyncFallback:
             with patch("tools.cronjob_tools.resolve_job_ref", return_value=job), \
                  patch("tools.cronjob_tools._hand_off_primary_routed_run", return_value=None), \
                  patch("tools.cronjob_tools._forward_relay_fronted_run", return_value=None), \
-                 patch("tools.async_delegation.dispatch_async_delegation") as m_disp, \
+                 patch("agent.subagents.background.dispatch_async_delegation") as m_disp, \
                  patch("tools.cronjob_tools._execute_job_now",
                        return_value={"claimed": True, "success": True, "error": None}) as m_sync, \
                  patch("tools.cronjob_tools._refreshed_job_view",

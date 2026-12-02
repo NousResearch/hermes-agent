@@ -48,7 +48,8 @@ def _counting(monkeypatch):
 
     reads, resolves = [], []
     real_routes, real_get_dir = preflight._primary_routes, profiles.get_profile_dir
-    monkeypatch.setattr(preflight, "_primary_routes", lambda home: reads.append(home) or real_routes(home))
+    monkeypatch.setattr(preflight, "_primary_routes",
+                        lambda home, **kw: reads.append(home) or real_routes(home, **kw))
     # Imported at call time by the lookup, so the module attribute is the seam.
     monkeypatch.setattr(profiles, "get_profile_dir", lambda name: resolves.append(name) or real_get_dir(name))
     return reads, resolves
@@ -122,7 +123,7 @@ def test_racing_first_reads_keep_the_first_published_table(root, monkeypatch):
     fixture_rows = preflight._primary_routes(root)
     early, late = list(fixture_rows), list(fixture_rows)
 
-    def read(_home):
+    def read(_home, **_kw):
         if not started.is_set():
             started.set()
             assert release.wait(10)
@@ -203,6 +204,42 @@ def test_unreadable_managed_layer_is_not_shared_across_the_pass(root, tmp_path, 
             {"name": "managed-a", "platform": "telegram", "chat_id": "-1007", "profile": "sat-a"}]}}),
             encoding="utf-8")
         assert _routes_for(sat) == ["managed-a"]
+
+
+def test_managed_failure_during_the_read_is_not_shared(root, tmp_path, monkeypatch):
+    # The managed file is healthy before and after, but the read that applies the overlay fails.
+    from gateway import config_loader
+
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "config.yaml").write_text(yaml.safe_dump({"gateway": {"profile_routes": [
+        {"name": "managed-a", "platform": "telegram", "chat_id": "-1007", "profile": "sat-a"}]}}),
+        encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    managed_scope.invalidate_managed_cache()
+    real_layers, real_load = config_loader.read_yaml_layers, managed_scope.load_managed_config
+    state = {"inside": False, "failures": 1}
+
+    def layers(home, **kw):
+        state["inside"] = True
+        try:
+            return real_layers(home, **kw)
+        finally:
+            state["inside"] = False
+
+    def load(*, strict=False):
+        if state["inside"] and state["failures"]:
+            state["failures"] -= 1
+            if strict:
+                raise OSError("managed config.yaml briefly unreadable")
+            return {}
+        return real_load(strict=strict)
+
+    monkeypatch.setattr(config_loader, "read_yaml_layers", layers)
+    monkeypatch.setattr(managed_scope, "load_managed_config", load)
+    with preflight.primary_routes_pass():
+        _routes_for(root / "profiles" / "sat-a")
+        assert _routes_for(root / "profiles" / "sat-a") == ["managed-a"]
 
 
 def test_readable_managed_layer_is_read_once_per_pass(root, tmp_path, monkeypatch):

@@ -46,7 +46,9 @@ def denied_store_entry(exc: BaseException, root: Path) -> Optional[Path]:
 def denied_entry_remedy(entry: Path) -> str:
     """The one step that gives this user back an entry they are locked out of."""
     if os.name == "nt":
-        return (f'open PowerShell with "Run as administrator" and run: icacls "{native(entry)}" /reset /t /c /q '
+        # Single quotes: a PowerShell literal, so a `$` or backtick in the path reaches icacls as is.
+        quoted = "'" + native(entry).replace("'", "''") + "'"
+        return (f'open PowerShell with "Run as administrator" and run: icacls {quoted} /reset /t /c /q '
                 "(it gives the entry the tools folder's permissions back), then run the command again")
     return f"give this user read access to {native(entry)} again (chown/chmod), then run the command again"
 

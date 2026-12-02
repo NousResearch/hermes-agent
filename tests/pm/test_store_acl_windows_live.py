@@ -192,10 +192,14 @@ def _as_this_user_without_elevation():
 
 
 @pytest.mark.platforms("windows")
-def test_an_entry_an_elevated_install_left_admin_only_names_the_command_that_gives_it_back(pm_env):
+@pytest.mark.parametrize("left_behind", [False, True], ids=["entry", "interrupted-install"])
+def test_an_entry_an_elevated_install_left_admin_only_names_the_command_that_gives_it_back(
+        pm_env, monkeypatch, left_behind):
     """#126860: an older elevated install left a tools entry owned by Administrators with no entry
-    for the user. The same user's next non-elevated install must stop on a message that names the
-    one command restoring it, and running that command (elevated) must unblock the install."""
+    for the user (alone, or beside the ``.previous-*`` an interrupted install left). The same user's
+    next non-elevated install must stop on a message that names the one command restoring it, and
+    running that command in PowerShell (elevated) must unblock the install."""
+    import shutil
     import subprocess
 
     import win32security
@@ -206,10 +210,14 @@ def test_an_entry_an_elevated_install_left_admin_only_names_the_command_that_giv
     if not process_is_elevated():
         pytest.skip("leaving an entry Administrators-only needs an elevated session")
     _, runtime, *_ = pm_env
+    runtime = runtime.parent / "tools $x `y"  # PowerShell would expand both inside double quotes
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(runtime))
     runtime.mkdir(parents=True)
     assert grant_user_access(runtime, elevated=True)
     ensure("faketool", base_env={})
     entry = runtime / Facts(runtime / "facts.json").get("faketool")["entry"]
+    if left_behind:
+        shutil.copytree(entry, runtime / f".previous-{entry.name}")
     inherit = win32security.OBJECT_INHERIT_ACE | win32security.CONTAINER_INHERIT_ACE
     admin_only = win32security.ACL()
     for sid in ("S-1-5-18", "S-1-5-32-544", "S-1-3-4"):  # SYSTEM, Administrators, OWNER RIGHTS
@@ -225,9 +233,10 @@ def test_an_entry_an_elevated_install_left_admin_only_names_the_command_that_giv
             ensure("faketool", base_env={}, explicit=True)
         assert isinstance(refused.value, InstallError), repr(refused.value)
         remedy = refused.value.remedy
-        assert f'icacls "{entry}" /reset /t /c /q' in remedy, str(refused.value)
+        assert f"icacls '{entry}' /reset /t /c /q" in remedy, str(refused.value)
         fix = remedy.split("run: ", 1)[1].split(" (", 1)[0]
-        subprocess.run(fix, shell=True, check=True, capture_output=True)  # windows-footgun: ok — the printed remedy, verbatim
+        subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", fix],
+                       check=True, capture_output=True, stdin=subprocess.DEVNULL)
         with _as_this_user_without_elevation():
             ensure("faketool", base_env={}, explicit=True)
     finally:

@@ -61,7 +61,7 @@ def _loop_audit_hook(event: str, args: tuple) -> None:
     _loop_audit["opens"].append({"path": os.fsdecode(path), "stack": stack})
     slow_ms = float(os.environ.get(LOOP_AUDIT_SLOW_ENV) or 0)
     if slow_ms:
-        time.sleep(slow_ms / 1000.0)
+        time.sleep(slow_ms / 1000.0)  # health: allow HX013 -- the stall IS the fixture: a per-open AV scan
 
 
 def _install_loop_audit() -> None:

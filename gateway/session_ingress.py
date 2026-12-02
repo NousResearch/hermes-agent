@@ -528,7 +528,8 @@ async def deliver_settled(authority, admission_id):
 async def deliver_response(adapter, event, session_key, response):
     """Send a turn's reply; whether it was delivered (``_process_message_background``'s verdict:
     nothing to send, or at least one send that succeeded)."""
-    from gateway.platforms.base import _thread_metadata_for_event, _mark_notify_metadata, prefetched_delivery_scopes
+    from gateway.platforms.base import _thread_metadata_for_event, _mark_notify_metadata
+    from gateway.profile_scope_prefetch import prefetched_delivery_scopes
     text, ttl = adapter._unwrap_ephemeral(response)
     if not text:
         return True

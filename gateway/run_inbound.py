@@ -226,8 +226,8 @@ class GatewayInboundMixin(
         source = event.source
 
         # Authorization reads the transport profile's .env/config: prepare it off the loop (#153063).
-        from gateway.run import _prefetched_profile_scopes
-        async with _prefetched_profile_scopes([self._authorization_home_for_source(source)]):
+        from gateway.profile_scope_prefetch import prefetched_profile_scopes
+        async with prefetched_profile_scopes([self._authorization_home_for_source(source)]):
             if not self._is_user_authorized_for_source(source):
                 if source.user_id is None:
                     # No user identity (Telegram service messages, channel forwards, anonymous admin

@@ -1,6 +1,6 @@
 name: stav
 repo: https://github.com/stavhq/hermes-provider-stav
-sha: "e56770ea775da9692313932cb1b05bf87bf3cc6d"
+sha: "7053cecf057a0d14c9dd0a729887873be194798a"
 subdir: stav
 title: Stav
 description: >-
@@ -19,7 +19,7 @@ tier: community
 category: models
 requires_hermes: ">=0.21.6"
 docs_url: https://github.com/stavhq/hermes-provider-stav#readme
-version: "0.1.0"
+version: "0.1.1"
 capabilities:
   provides_tools: []
   provides_hooks: []

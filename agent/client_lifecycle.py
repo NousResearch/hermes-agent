@@ -91,6 +91,18 @@ def _follow_swap_in_aux_runtime(old_key: Any, new_key: Any, route_changed: bool)
         rotate_runtime_main_api_key(old_key, new_key)
 
 
+def _prepared_pool_key(provider: Any, entry: Any, api_key: str) -> str:
+    """The key a rotation installs, prepared as a first pick prepares it (``runtime_provider.choose_pool_key``).
+
+    A provider profile may exchange the row's secret and move ``entry.base_url`` to the account's own
+    endpoint (an Enterprise Copilot seat); skipping it pairs the token with the row's stale public URL (#61746)."""
+    if not api_key or not provider or provider == "nous":  # Nous rows are refreshed by the pool itself
+        return api_key
+    from providers import get_provider_profile
+    profile = get_provider_profile(str(provider))
+    return profile.prepare_pool_entry(entry, api_key) if profile is not None else api_key
+
+
 def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb_base_url: str, fb_api_mode: str) -> None:
     """Install the fallback client(s) in place, honoring request_timeout_seconds (None = SDK default)."""
     timeout = get_provider_request_timeout(fb_provider, fb_model)
@@ -1085,6 +1097,7 @@ class ClientLifecycleMixin:
         route cannot serve this conversation's model (a conversation's model is never rewritten by a
         rotation; the caller treats a refused swap as "no entry")."""
         runtime_key = getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")
+        runtime_key = _prepared_pool_key(getattr(self, "provider", None), entry, runtime_key)
         runtime_base = getattr(entry, "runtime_base_url", None) or getattr(entry, "base_url", None) or self.base_url
         from hermes_cli.providers import is_actual_route
         actual_route = is_actual_route(getattr(self, "provider", ""), runtime_base)

@@ -110,10 +110,11 @@ def _typed_provider(provider: str, *, listed: bool = False) -> str:
     custom = _resolve_custom_provider_input(normalized) if builtin else None
     if not custom or target in (custom, ""):
         return target
-    # A `providers:` key that is itself a built-in name or alias (`or`) has no spelling that reaches it.
-    reach = (f"use {custom} for" if _normalize_provider(custom) == custom
-             else f"rename the `providers.{custom}` key in config.yaml to add credentials for")
-    print(f'note: "{provider.strip()}" is the built-in {target} provider; {reach} the custom provider '
+    # A `providers:` key that is itself a built-in alias (`or`) can't be typed, but the runtime also reads
+    # that entry's legacy `custom:<name>` pool, which `auth add custom:<name>` writes.
+    if (keyed := _configured_provider_entry(custom)) and _normalize_provider(custom) != custom:
+        custom = keyed["pool_key"]
+    print(f'note: "{provider.strip()}" is the built-in {target} provider; use {custom} for the custom provider '
           f'of the same name.', file=sys.stderr)
     return target
 

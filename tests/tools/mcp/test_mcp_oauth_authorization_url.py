@@ -118,3 +118,17 @@ async def test_authorization_url_without_existing_query_is_unchanged(tmp_path):
     params = parse_qs(parsed.query)
     assert params["response_type"] == ["code"]
     assert params["resource"] == ["https://mcp.railway.com"]
+
+
+@pytest.mark.asyncio
+async def test_generated_single_value_fields_replace_endpoint_duplicates(tmp_path):
+    url = await _capture_authorization_url(
+        tmp_path,
+        "https://backboard.railway.com/oauth/auth?client_id=other&tenant=a%2Bb&state=stale",
+    )
+
+    params = parse_qs(urlsplit(url).query)
+    assert params["client_id"] != ["other"] and len(params["client_id"]) == 1
+    assert len(params["state"]) == 1 and params["state"] != ["stale"]
+    assert params["tenant"] == ["a+b"]
+    assert params["response_type"] == ["code"]

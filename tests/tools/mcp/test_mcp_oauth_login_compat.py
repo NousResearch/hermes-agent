@@ -110,3 +110,19 @@ async def test_any_other_iss_mismatch_is_still_rejected(tmp_path, monkeypatch, i
     from mcp.client.auth.exceptions import OAuthFlowError
     with pytest.raises(OAuthFlowError, match="iss"):
         await _get(tmp_path, monkeypatch, issuer=issuer, redirect_iss=redirect_iss)
+
+
+def test_redirect_iss_wrapper_is_installed_once_per_provider():
+    from types import SimpleNamespace
+
+    from tools.mcp.oauth_provider import HermesProviderMixin
+
+    async def callback():  # pragma: no cover - never awaited here
+        return None
+
+    provider = HermesProviderMixin.__new__(HermesProviderMixin)
+    provider.context = SimpleNamespace(callback_handler=callback)
+    provider._normalize_redirect_iss()
+    first = provider.context.callback_handler
+    provider._normalize_redirect_iss()
+    assert provider.context.callback_handler is first is not callback

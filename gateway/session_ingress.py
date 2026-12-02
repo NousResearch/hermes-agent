@@ -457,15 +457,15 @@ async def _execution_scope(authority, home):
 
     def load():
         from pathlib import Path
-        from agent.secret_scope import env_file_generation
+        from agent.prepared_scopes import scope_generation
         from gateway.run_profile_scope import prepare_profile_runtime_scope
         scope_home = home
         if scope_home is None:  # owner_scope's home; symbolic test ids keep the ambient scope
             owner = Path(str(authority.profile_id))
             scope_home = owner if owner.is_absolute() and owner.is_dir() else None
         if scope_home is None:
-            return None, None, 0
-        generation = env_file_generation()
+            return None, None, (0, 0)
+        generation = scope_generation()
         return scope_home, prepare_profile_runtime_scope(scope_home, _load_profile_secret_scope,
                                                          _profile_runtime_scope), generation
 

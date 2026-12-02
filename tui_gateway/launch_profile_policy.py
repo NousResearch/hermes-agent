@@ -403,15 +403,15 @@ def _prepare_launch_profile_runtime_scope(launch_home: Path) -> tuple:
 
 
 async def prepare_launch_profile_scope() -> Optional[tuple]:
-    """``(launch home, (secrets, terminal policy), .env generation)`` once this process multiplexes,
+    """``(launch home, (secrets, terminal policy), scope generation)`` once this process multiplexes,
     built in a worker thread unless the enclosing body already prepared it; ``None`` before."""
-    from agent.prepared_scopes import prepared_for
-    from agent.secret_scope import env_file_generation, is_multiplex_active
+    from agent.prepared_scopes import prepared_for, scope_generation
+    from agent.secret_scope import is_multiplex_active
     if not is_multiplex_active():
         return None
     from hermes_constants import get_process_hermes_home
     home = Path(get_process_hermes_home())
-    generation = env_file_generation()
+    generation = scope_generation()
     prepared = prepared_for(home, "launch")
     if prepared is None:
         prepared = await asyncio.to_thread(_prepare_launch_profile_runtime_scope, home)

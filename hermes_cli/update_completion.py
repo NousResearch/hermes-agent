@@ -101,8 +101,8 @@ def run_completion(request: dict) -> dict:
         # (test_interactive_configuration_keeps_terminal_input).
         proc = subprocess.Popen(
             command, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            # detached-spawn: ok — awaited; holds the checkout lock fd so an update finishes atomically even if this parent dies
             stdin=subprocess.PIPE if os.name == "nt" else None,
+            # detached-spawn: ok — awaited; holds the checkout lock fd so an update finishes atomically even if this parent dies
             **({"start_new_session": True, "pass_fds": checkout_lock_fds(root)} if os.name == "posix" else
                {"creationflags": subprocess.CREATE_NO_WINDOW | CREATE_SUSPENDED}))
         if os.name == "nt":

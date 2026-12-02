@@ -17,6 +17,7 @@ from typing import Any, Optional
 from agent.i18n import t
 from gateway.platforms.event import MessageEvent
 from hermes_cli.config import atomic_config_write
+from hermes_cli.runtime_provider_custom import main_endpoint_key_for
 from utils import base_url_host_matches
 
 logger = logging.getLogger("gateway.run")  # log-record parity with gateway/run.py
@@ -86,6 +87,7 @@ class _ModelSwitchContext:
     route_provider: Optional[str] = None
     current_base_url: str = ""
     current_api_key: str = ""
+    config_model: Any = None  # the config's ``model`` block, for ``route_api_key``
     user_provs: Any = None
     custom_provs: Any = None
     excluded_provs: list = dataclasses.field(default_factory=list)
@@ -103,6 +105,7 @@ class _ModelSwitchContext:
                 self.current_provider = model_cfg.get("provider", self.current_provider)
                 self.route_provider = model_cfg.get("provider")
                 self.current_base_url = model_cfg.get("base_url", "")
+                self.config_model = model_cfg
             self.user_provs = cfg.get("providers")
             try:
                 from hermes_cli.config import get_compatible_custom_providers
@@ -123,6 +126,18 @@ class _ModelSwitchContext:
             self.route_provider = override.get("provider", self.route_provider)
             self.current_base_url = override.get("base_url", self.current_base_url)
             self.current_api_key = override.get("api_key", self.current_api_key)
+
+    def route_api_key(self) -> Any:
+        """The key the current route authenticates with: an override's own, else the one the runtime
+        sends to the configured endpoint. That one answers only while the route is still
+        ``model.base_url``, so it never follows an override to another host."""
+        if self.current_api_key:
+            return self.current_api_key
+        try:
+            return main_endpoint_key_for(self.config_model, self.current_base_url)
+        except Exception:  # fail-open like read_config: the pool and secret reads can fail
+            logger.debug("Configured endpoint key lookup failed; switching without one", exc_info=True)
+            return ""
 
 
 
@@ -162,14 +177,19 @@ class GatewayModelCommandsMixin:
         skew_error = _model_switch_skew_guard()
         if skew_error:
             return None, skew_error
-        # Off-loop: switch_model() can hit a synchronous models.dev fetch (15s) on a cold cache.
-        result = await asyncio.to_thread(
-            switch_model, raw_input=raw_input, current_provider=ctx.current_provider,
-            current_model=ctx.current_model, current_base_url=ctx.current_base_url,
-            current_api_key=ctx.current_api_key, is_global=ctx.persist_global,
-            explicit_provider=explicit_provider, user_providers=ctx.user_provs,
-            custom_providers=ctx.custom_provs,
-        )
+
+        def _switch():
+            return switch_model(
+                raw_input=raw_input, current_provider=ctx.current_provider,
+                current_model=ctx.current_model, current_base_url=ctx.current_base_url,
+                current_api_key=ctx.route_api_key(), is_global=ctx.persist_global,
+                explicit_provider=explicit_provider, user_providers=ctx.user_provs,
+                custom_providers=ctx.custom_provs,
+            )
+
+        # Off-loop: switch_model() can hit a synchronous models.dev fetch (15s) on a cold cache, and
+        # the key lookup can wait on the auth.json lock while it loads a credential pool.
+        result = await asyncio.to_thread(_switch)
         if not result.success:
             return None, t("gateway.model.error_prefix", error=result.error_message)
         try:

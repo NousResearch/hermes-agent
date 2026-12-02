@@ -2212,7 +2212,29 @@ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
     # Shared constant so compaction recognizers can identify this runtime nudge by its stable
     # content after SessionDB projection strips metadata flags.
     from agent.context_compressor import MAX_ITERATIONS_SUMMARY_REQUEST
-    nudge = append_message(messages, {"role": "user", "content": MAX_ITERATIONS_SUMMARY_REQUEST})
+
+    nudge_content = MAX_ITERATIONS_SUMMARY_REQUEST
+
+    todo_store = getattr(agent, "_todo_store", None)
+    format_todos = getattr(todo_store, "format_for_injection", None)
+
+    if callable(format_todos):
+        try:
+            todo_snapshot = format_todos()
+            if todo_snapshot:
+                nudge_content += (
+                    "\n\nCurrent native todo snapshot:\n"
+                    + todo_snapshot
+                )
+        except Exception as e:
+            logger.warning(
+                "Failed to include todo snapshot in iteration summary: %s", e
+            )
+
+    nudge = append_message(
+        messages,
+        {"role": "user", "content": nudge_content},
+    )
 
     try:
         api_messages = _iteration_summary_api_messages(agent, messages)

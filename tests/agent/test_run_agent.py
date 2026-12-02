@@ -2526,7 +2526,37 @@ class TestHandleMaxIterations:
         agent._cached_system_prompt = "You are helpful."
 
         assert agent._handle_max_iterations([{"role": "user", "content": "do stuff"}], 60) == "Summary"
+    def test_iteration_summary_includes_unfinished_todos(self, agent):
+        agent._todo_store.write([
+            {"id": "1", "content": "Write documentation", "status": "pending"},
+            {"id": "2", "content": "Implement feature", "status": "in_progress"},
+            {"id": "3", "content": "Setup project", "status": "completed"},
+            {"id": "4", "content": "Remove old module", "status": "cancelled"},
+        ])
 
+        agent.client.chat.completions.create.return_value = (
+            _mock_response(content="Summary")
+        )
+        agent._cached_system_prompt = "You are helpful."
+
+        result = agent._handle_max_iterations(
+            [{"role": "user", "content": "do stuff"}],
+            60,
+        )
+
+        assert result == "Summary"
+
+        api_messages = (
+            agent.client.chat.completions.create.call_args.kwargs["messages"]
+        )
+        summary_request = api_messages[-1]["content"]
+
+        assert "Current native todo snapshot:" in summary_request
+        assert "Write documentation" in summary_request
+        assert "Implement feature" in summary_request
+        assert "Setup project" not in summary_request
+        assert "Remove old module" not in summary_request
+        assert "Do not treat iteration exhaustion as task completion" in summary_request
 
     def test_summary_retries_share_relay_identity(self, agent):
         agent.client.chat.completions.create.side_effect = [

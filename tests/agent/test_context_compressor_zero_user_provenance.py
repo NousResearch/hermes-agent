@@ -219,6 +219,34 @@ def test_max_iterations_nudge_is_synthetic_not_actionable():
     assert ContextCompressor._transcript_has_real_user_turn([human, nudge]) is True
 
 
+def test_max_iterations_nudge_with_todos_is_synthetic():
+    nudge = {
+        "role": "user",
+        "content": (
+            MAX_ITERATIONS_SUMMARY_REQUEST
+            + "\n\nCurrent native todo snapshot:\n"
+            + "- [ ] 1. Add regression tests (pending)"
+        ),
+    }
+
+    assert ContextCompressor._is_synthetic_compression_user_turn(nudge) is True
+    assert ContextCompressor._transcript_has_real_user_turn([nudge]) is False
+
+
+def test_legacy_max_iterations_nudge_is_synthetic():
+    nudge = {
+        "role": "user",
+        "content": (
+            "You've reached the maximum number of tool-calling iterations allowed. "
+            "Please provide a final response summarizing what you've found and "
+            "accomplished so far, without calling any more tools."
+        ),
+    }
+
+    assert ContextCompressor._is_synthetic_compression_user_turn(nudge) is True
+    assert ContextCompressor._transcript_has_real_user_turn([nudge]) is False
+
+
 def test_real_task_wins_over_trailing_max_iterations_nudge(compressor):
     """The tail anchor must resolve to the human task, not the nudge that the
     runtime appended after it when iterations were exhausted."""

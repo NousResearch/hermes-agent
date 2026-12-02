@@ -5,6 +5,7 @@ import argparse
 import filecmp
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -103,6 +104,68 @@ def _raise_walk_error(error: OSError) -> None:
     raise error
 
 
+_MSIX_BLOCK_BYTES = 65_536
+_ZIP_PAD_TAG = 0x4D58  # Private extra-field tag for LFH-only 64 KiB section alignment.
+
+
+def _uv_cache_section_key(rel: str) -> tuple[int, str]:
+    """Group ``archive-v0/<bucket>/...`` per bucket and keep non-archive metadata in one tail."""
+    if rel.startswith("archive-v0/"):
+        parts = rel.split("/", 2)
+        if len(parts) >= 3:
+            return (0, parts[1])
+    return (1, "")
+
+
+def _zip_pad_extra(length: int) -> bytes:
+    """Return one valid ZIP extra-field TLV record of exact *length* bytes (0, or 4..65535)."""
+    if length == 0:
+        return b""
+    return struct.pack("<HH", _ZIP_PAD_TAG, length - 4) + (b"\x00" * (length - 4))
+
+
+def _zip_entry_span(rel: str, file_size: int) -> int:
+    """Exact Local File Header + stored payload byte span (excluding user extra) written by zipfile."""
+    zip64_extra = 20 if file_size > zipfile.ZIP64_LIMIT else 0
+    return 30 + len(rel.encode("utf-8")) + zip64_extra + file_size
+
+
+def _group_uv_cache_sections(entries: list[tuple[str, Path]]) -> list[list[tuple[str, Path]]]:
+    sections: list[list[tuple[str, Path]]] = []
+    current_key: tuple[int, str] | None = None
+    for rel, candidate in entries:
+        key = _uv_cache_section_key(rel)
+        if key != current_key:
+            sections.append([])
+            current_key = key
+        sections[-1].append((rel, candidate))
+    return sections
+
+
+def _section_tail_pad(
+    zf: zipfile.ZipFile,
+    section: list[tuple[str, Path]],
+    index: int,
+    rel: str,
+    file_size: int,
+) -> bytes:
+    """Compute LFH-only zero padding so the next section starts on a 64 KiB MSIX block boundary."""
+    last_index = len(section) - 1
+    if index == last_index - 1:
+        last_rel, last_candidate = section[last_index]
+        last_size = last_candidate.stat().st_size
+        projected = zf.fp.tell() + _zip_entry_span(rel, file_size) + _zip_entry_span(last_rel, last_size)
+        rem = (_MSIX_BLOCK_BYTES - (projected % _MSIX_BLOCK_BYTES)) % _MSIX_BLOCK_BYTES
+        return _zip_pad_extra(4) if rem in (1, 2, 3) else b""
+    if index == last_index:
+        projected = zf.fp.tell() + _zip_entry_span(rel, file_size)
+        rem = (_MSIX_BLOCK_BYTES - (projected % _MSIX_BLOCK_BYTES)) % _MSIX_BLOCK_BYTES
+        max_pad = 65_535 - (20 if file_size > zipfile.ZIP64_LIMIT else 0)
+        if 4 <= rem <= max_pad:
+            return _zip_pad_extra(rem)
+    return b""
+
+
 def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
     """Pack a staged Windows uv-cache tree into a deterministic ZIP_STORED ``.hpkg``.
 
@@ -110,7 +173,10 @@ def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
     DEFLATE-compresses each 64 KiB block natively (preserving MSIX size and
     block-level delta updates) while collapsing tens of thousands of cache files
     into one MSIX entry. Members are sorted with ``archive-v0/`` first so
-    streaming extraction publishes archive buckets before wheel pointers.
+    streaming extraction publishes archive buckets before wheel pointers. Each
+    ``archive-v0/<bucket>`` section (and the non-archive tail) starts on a 64 KiB
+    MSIX block boundary via LFH-only zero padding so updating one dependency wheel
+    never cascades block-hash changes across subsequent unchanged buckets.
     """
     root = long_root(source)
     entries: list[tuple[str, Path]] = []
@@ -130,6 +196,7 @@ def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
                 continue
             entries.append((rel, candidate))
     entries.sort(key=lambda item: (not item[0].startswith("archive-v0/"), item[0]))
+    sections = _group_uv_cache_sections(entries)
 
     archive_path.parent.mkdir(parents=True, exist_ok=True)
     # A fixed name, so the next pack replaces what a killed one left: desktop packaging ships
@@ -139,15 +206,21 @@ def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
     staging_path.unlink(missing_ok=True)
     try:
         with zipfile.ZipFile(staging_path, "x", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
-            for rel, candidate in entries:
-                info = zipfile.ZipInfo(filename=rel, date_time=_DETERMINISTIC_ZIP_TIME)
-                info.compress_type = zipfile.ZIP_STORED
-                info.external_attr = 0o644 << 16
-                with candidate.open("rb") as src:
-                    # zipfile chooses the member's ZIP64 header from this size before writing.
-                    info.file_size = os.fstat(src.fileno()).st_size
-                    with zf.open(info, "w") as dst:
-                        shutil.copyfileobj(src, dst, length=1024 * 1024)
+            for section_idx, section in enumerate(sections):
+                align_after = section_idx < len(sections) - 1
+                for entry_idx, (rel, candidate) in enumerate(section):
+                    info = zipfile.ZipInfo(filename=rel, date_time=_DETERMINISTIC_ZIP_TIME)
+                    info.compress_type = zipfile.ZIP_STORED
+                    info.external_attr = 0o644 << 16
+                    with candidate.open("rb") as src:
+                        # zipfile chooses the member's ZIP64 header from this size before writing.
+                        info.file_size = os.fstat(src.fileno()).st_size
+                        if align_after:
+                            info.extra = _section_tail_pad(zf, section, entry_idx, rel, info.file_size)
+                        with zf.open(info, "w") as dst:
+                            shutil.copyfileobj(src, dst, length=1024 * 1024)
+                    # Clear LFH-only alignment padding before Central Directory emission.
+                    info.extra = b""
         os.replace(staging_path, archive_path)
     finally:
         staging_path.unlink(missing_ok=True)
@@ -209,6 +282,8 @@ def stage_uv_cache(source: Path, destination: Path) -> None:
         parts = path.relative_to(source).parts
         if not parts or not parts[0].startswith("sdists-v"):
             return set()
+        if len(parts) == 1 and "editable" in names:
+            return {"editable"}
         # Source trees live under a revision selected by a sibling pointer.
         if "src" in names and (path / "src").is_dir() and any(
             (path.parent / pointer).is_file() for pointer in ("revision.http", "revision.rev")

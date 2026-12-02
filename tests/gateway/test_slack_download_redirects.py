@@ -19,8 +19,8 @@ if "slack_bolt" not in sys.modules:
 if "aiohttp" not in sys.modules:
     sys.modules.setdefault("aiohttp", MagicMock())
 
-from gateway.config import PlatformConfig  # noqa: E402
-from plugins.platforms.slack.adapter import SlackAdapter  # noqa: E402
+from gateway.config import PlatformConfig
+from plugins.platforms.slack.adapter import SlackAdapter
 
 
 START = "https://files.slack.com/files-pri/TSECOND-F123/image.png"
@@ -49,7 +49,7 @@ def install_transport(monkeypatch):
             return httpx.AsyncClient(**kwargs, transport=httpx.MockTransport(handler), trust_env=False)
         # MockTransport has no TCP backend to DNS-pin. Replace only the factory;
         # httpx redirect/header handling and the production response hook stay real.
-        monkeypatch.setattr("tools.url_safety.create_ssrf_safe_async_client", client)
+        monkeypatch.setattr("utils.url_safety.create_ssrf_safe_async_client", client)
     return install
 
 

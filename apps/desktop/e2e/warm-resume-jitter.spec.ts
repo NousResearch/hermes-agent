@@ -27,7 +27,7 @@
  * must not rebuild the kept-alive transcript: zero additive bursts and zero
  * reconciles.
  *
- * Prerequisite: `npm run build` must have been run so dist/ exists.
+ * Prerequisite: `pnpm run build` must have been run so dist/ exists.
  */
 
 import { writeEnvFile, writeMockProviderConfig } from '../../../tests-js/scripts/mock-provider-config'
@@ -120,7 +120,7 @@ async function setupSeededMockBackend(): Promise<MockBackendFixture> {
   writeEnvFile(sandbox.hermesHome)
 
   // 3. Produce all 16 user/assistant pairs through the real TUI gateway,
-  // AIAgent, mock provider, and SessionDB persistence path before desktop starts.
+  // AIAgent, mock provider, and session-store persistence path before desktop starts.
   const builder = await RealSessionBuilder.start(sandbox.hermesHome)
   try {
     await builder.createSession({ title: SESSION_TITLE, turns: generateSessionTurns() })
@@ -300,7 +300,7 @@ async function waitForActiveTranscriptWithoutText(
 
 /** Stack an empty tab while leaving the current transcript mounted and warm. */
 async function openNewSessionTab(page: import('@playwright/test').Page, priorText: string): Promise<void> {
-  await page.locator('[data-slot="sidebar"] button[aria-label="New session"]').first().click()
+  await page.locator('[data-slot="sidebar"] button[aria-label="New chat"]').first().click()
   await waitForActiveTranscriptWithoutText(page, priorText)
 }
 

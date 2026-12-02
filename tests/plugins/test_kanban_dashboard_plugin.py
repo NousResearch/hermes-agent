@@ -7,6 +7,7 @@ REST surface without spinning up the whole dashboard.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -73,7 +74,10 @@ def test_board_empty(client):
         assert expected in names, f"missing column {expected}: {names}"
     assert all(len(c["tasks"]) == 0 for c in data["columns"])
     assert data["tenants"] == []
-    assert data["assignees"] == []
+    # Assignee lanes union task-holders with profiles on disk, so the
+    # implicit `default` profile that the fixture's HERMES_HOME creates is
+    # present even on an empty board (no task-holders yet).
+    assert data["assignees"] == ["default"]
     assert data["latest_event_id"] == 0
 
 # ---------------------------------------------------------------------------
@@ -518,6 +522,7 @@ def test_ws_events_rejects_when_token_required(tmp_path, monkeypatch):
     stub = types.SimpleNamespace(
         _SESSION_TOKEN="secret-xyz",
         _ws_auth_ok=_fake_ws_auth_ok,
+        _ws_request_is_allowed=lambda ws: True,
     )
     monkeypatch.setitem(sys.modules, "hermes_cli.web_server_chat", stub)
     monkeypatch.setattr(hermes_cli, "web_server_chat", stub, raising=False)
@@ -548,6 +553,36 @@ def test_ws_events_rejects_when_token_required(tmp_path, monkeypatch):
     # The bug symptom was a traceback; we don't assert on stderr because
     # capturing asyncio's internal "exception was never retrieved" logging
     # is flaky. The assertion that matters is: no CancelledError escaped.
+
+def test_ws_events_applies_the_dashboard_host_origin_guard(kanban_home, monkeypatch):
+    """The route runs ``_ws_request_is_allowed`` itself after the credential check. In the
+    dashboard ``PluginApiWebSocketGate`` already refuses a foreign Origin before routing; this
+    bare app has no middleware, so it pins the route's own check (defence in depth)."""
+    from starlette.websockets import WebSocketDisconnect
+
+    from hermes_cli import web_server, web_server_chat
+
+    monkeypatch.setattr(web_server_chat, "_ws_auth_ok", lambda ws: True)
+    monkeypatch.setattr(web_server.app.state, "bound_host", "127.0.0.1", raising=False)
+    monkeypatch.setattr(web_server.app.state, "auth_required", False, raising=False)
+    app = FastAPI()
+    app.include_router(_load_plugin_router(), prefix="/api/plugins/kanban")
+    c = TestClient(app)
+
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with c.websocket_connect(
+            "/api/plugins/kanban/events",
+            headers={"host": "127.0.0.1:9119", "origin": "http://evil.example"},
+        ):
+            pass
+    assert exc.value.code == 1008
+
+    with c.websocket_connect(
+        "/api/plugins/kanban/events",
+        headers={"host": "127.0.0.1:9119", "origin": "http://127.0.0.1:9119"},
+    ) as ws:
+        assert ws is not None
+
 
 # ---------------------------------------------------------------------------
 # Bulk actions
@@ -963,6 +998,80 @@ def test_reassign_endpoint_switches_profile(client):
 # Diagnostics endpoint (/api/plugins/kanban/diagnostics)
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("analyze", [False, True])
+def test_board_read_cost_does_not_grow_with_heartbeat_history(client, monkeypatch, analyze):
+    api = sys.modules["hermes_dashboard_plugin_kanban_test"]
+    with contextlib.closing(kbc.connect()) as conn:
+        task = kb.create_task(conn, title="Completed card")
+        kb.complete_task(conn, task, summary="Finished follow-up t_ffff00001234")
+
+    instructions = 0
+    open_board = api._board_conn
+
+    def count_steps():
+        nonlocal instructions
+        instructions += 100
+        return 0
+
+    @contextlib.contextmanager
+    def measured_board(board):
+        with open_board(board) as (slug, conn):
+            conn.set_progress_handler(count_steps, 100)
+            try:
+                yield slug, conn
+            finally:
+                conn.set_progress_handler(None, 0)
+
+    monkeypatch.setattr(api, "_board_conn", measured_board)
+
+    def read_card():
+        nonlocal instructions
+        instructions = 0
+        data = client.get("/api/plugins/kanban/board").json()
+        done = next(col for col in data["columns"] if col["name"] == "done")
+        assert done["tasks"][0]["diagnostics"][0]["data"]["phantom_refs"] == ["t_ffff00001234"]
+        return data["latest_event_id"], instructions
+
+    tail_before, steps_before = read_card()
+    with contextlib.closing(kbc.connect()) as conn:
+        with kb.write_txn(conn):
+            conn.executemany(
+                "INSERT INTO task_events(task_id, kind, created_at) VALUES (?, 'heartbeat', 1)",
+                [(task,)] * 5000,
+            )
+        if analyze:
+            conn.execute("ANALYZE")
+
+    tail_after, steps_after = read_card()
+    assert tail_after == tail_before + 5000
+    # Count SQLite VM work, independent of the machine's speed. Even one
+    # instruction per historical heartbeat would exceed this margin.
+    assert steps_after <= steps_before + 1000, (steps_before, steps_after)
+
+
+def test_board_clears_only_warnings_that_arrived_before_an_edit(client):
+    old_phantom = "t_aaaa00000001"
+    new_phantom = "t_bbbb00000002"
+    with contextlib.closing(kbc.connect()) as conn:
+        task_id = kb.create_task(conn, title="Check completion references")
+        # IDs follow insertion order even when the clock moves backwards.
+        with kb.write_txn(conn):
+            conn.executemany(
+                "INSERT INTO task_events(task_id, kind, payload, created_at) VALUES (?, ?, ?, ?)",
+                [
+                    (task_id, "completion_blocked_hallucination", json.dumps({"phantom_cards": [old_phantom]}), 300),
+                    (task_id, "edited", None, 200),
+                    (task_id, "completion_blocked_hallucination", json.dumps({"phantom_cards": [new_phantom]}), 100),
+                ],
+            )
+
+    response = client.get("/api/plugins/kanban/board")
+    assert response.status_code == 200
+    card = next(card for col in response.json()["columns"] for card in col["tasks"] if card["id"] == task_id)
+    warnings = [d["data"]["phantom_ids"] for d in card["diagnostics"] if d["kind"] == "hallucinated_cards"]
+    assert warnings == [[new_phantom]]
+
+
 def test_diagnostics_endpoint_surfaces_blocked_hallucination(client):
     conn = kbc.connect()
     try:
@@ -1038,6 +1147,64 @@ def test_specify_happy_path(client, monkeypatch):
     assert "**Goal**" in (detail["body"] or "")
 
 # ---------------------------------------------------------------------------
+# Aux-LLM endpoints under multiplexed hosting — profile secret scope (#123372)
+# ---------------------------------------------------------------------------
+
+def test_specify_resolves_each_profiles_key_under_multiplex(kanban_home, tmp_path, monkeypatch):
+    """Specify / Decompose / Estimate reach the aux client with no agent turn, so under
+    multi-profile hosting an unscoped provider-key read fails closed (``LLM error:
+    UnscopedSecretError``). The plugin router is mounted the way ``_mount_plugin_api_routes``
+    mounts every plugin router — behind ``_plugin_route_secret_scope`` — so the launch profile
+    (A) and a ``?profile=`` request (B) each resolve their OWN key, and B never leaks into A."""
+    import agent.secret_scope as ss
+    from fastapi import Depends
+    from hermes_cli import profiles
+    from hermes_cli.web_server_dashboard import _plugin_route_secret_scope
+    from tui_gateway import launch_profile_policy
+    from unittest.mock import MagicMock
+
+    (kanban_home / ".env").write_text("KANBAN_AUX_SCOPE_TEST_KEY=key-of-launch-a\n")
+    profiles_root = tmp_path / "profiles"
+    (profiles_root / "workerb").mkdir(parents=True)
+    (profiles_root / "workerb" / ".env").write_text("KANBAN_AUX_SCOPE_TEST_KEY=key-of-worker-b\n")
+    monkeypatch.setattr(profiles, "_get_default_hermes_home", lambda: kanban_home)
+    monkeypatch.setattr(profiles, "_get_profiles_root", lambda: profiles_root)
+
+    seen: list = []
+
+    def fake_call_llm(**kwargs):
+        seen.append(ss.get_secret("KANBAN_AUX_SCOPE_TEST_KEY"))
+        resp = MagicMock()
+        resp.choices = [MagicMock()]
+        resp.choices[0].message.content = json.dumps({"title": "Polished", "body": "**Goal**\nDo it."})
+        return resp
+
+    monkeypatch.setattr("agent.auxiliary_client.call_llm", fake_call_llm)
+    app = FastAPI()
+    app.include_router(_load_plugin_router(), prefix="/api/plugins/kanban",
+                       dependencies=[Depends(_plugin_route_secret_scope)])
+    client = TestClient(app)
+
+    def _specify(profile=None):
+        params = {"profile": profile} if profile else None
+        task = client.post("/api/plugins/kanban/tasks", params=params,
+                           json={"title": "one-liner", "triage": True}).json()["task"]
+        return client.post(f"/api/plugins/kanban/tasks/{task['id']}/specify", params=params,
+                           json={"author": "ui-tester"}).json()
+
+    was_active, snapshot = ss.is_multiplex_active(), launch_profile_policy._snapshot
+    ss.set_multiplex_active(True)
+    try:
+        for profile in (None, "workerb", None):
+            body = _specify(profile)
+            assert body["ok"] is True, body
+    finally:
+        ss.set_multiplex_active(was_active)
+        launch_profile_policy._snapshot = snapshot
+    assert seen == ["key-of-launch-a", "key-of-worker-b", "key-of-launch-a"]
+
+
+# ---------------------------------------------------------------------------
 # Final result visibility for Done cards
 # ---------------------------------------------------------------------------
 
@@ -1061,10 +1228,140 @@ def test_touch_card_tap_opens_instead_of_dragging():
     result = subprocess.run(
         [node, str(probe), str(bundle)],
         capture_output=True, text=True, timeout=30,
+        check=False,
     )
     assert result.returncode == 0, f"stdout={result.stdout!r} stderr={result.stderr!r}"
     assert "PASS" in result.stdout
 
+
+# Run clock: current run start, not first-ever start
 # ---------------------------------------------------------------------------
-# Diagnostic severity colours follow the dashboard theme
-# ---------------------------------------------------------------------------
+
+
+def test_board_card_exposes_current_run_start(client):
+    """#99819: after a review timeout + retry, the card must expose the fresh
+    run's start (not the task's first-ever start) so the run clock ticks from
+    the current attempt."""
+    now = int(time.time())
+    first_start = now - 7200  # task first started 2h ago
+    retry_start = now - 90  # retry run started 90s ago
+    conn = kbc.connect()
+    try:
+        t = kb.create_task(conn, title="retried", assignee="x")
+        lock = "lock-runclock"
+        future = now + 3600
+        conn.execute(
+            "UPDATE tasks SET status='running', started_at=?, claim_lock=?, "
+            "claim_expires=?, worker_pid=? WHERE id=?",
+            (first_start, lock, future, 99999, t),
+        )
+        conn.execute(
+            "INSERT INTO task_runs (task_id, status, claim_lock, claim_expires, "
+            "worker_pid, started_at) VALUES (?, 'running', ?, ?, ?, ?)",
+            (t, lock, future, 99999, retry_start),
+        )
+        run_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        conn.execute("UPDATE tasks SET current_run_id=? WHERE id=?", (run_id, t))
+        # A sibling task with no run at all: key present, null.
+        u = kb.create_task(conn, title="unclaimed", assignee="x")
+        conn.commit()
+    finally:
+        conn.close()
+
+    r = client.get("/api/plugins/kanban/board")
+    assert r.status_code == 200, r.text
+    columns = {c["name"]: c for c in r.json()["columns"]}
+    card = next(c for c in columns["running"]["tasks"] if c["id"] == t)
+    assert card["started_at"] == first_start
+    # Red on base: this key did not exist at all.
+    assert card["current_run_started_at"] == retry_start
+    todo = next(c for c in columns["ready"]["tasks"] if c["id"] == u)
+    assert todo["current_run_started_at"] is None
+
+    # The detail endpoint carries the same contract.
+    detail = client.get(f"/api/plugins/kanban/tasks/{t}").json()["task"]
+    assert detail["current_run_started_at"] == retry_start
+
+
+def test_ws_events_for_archived_board_does_not_recreate_it(tmp_path, monkeypatch):
+    """A stale dashboard tab reopens /events?board=<slug> after the operator
+    archived or deleted that board. The stream must close instead of handing
+    the slug to connect(), which used to resurrect an empty DB-only board
+    (#43243)."""
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    kb.init_db()
+
+    import hermes_cli
+    import types
+
+    def _fake_ws_auth_ok(ws):
+        return ws.query_params.get("token", "") == "secret-xyz"
+
+    stub = types.SimpleNamespace(
+        _SESSION_TOKEN="secret-xyz", _ws_auth_ok=_fake_ws_auth_ok, _ws_request_is_allowed=lambda ws: True)
+    monkeypatch.setitem(sys.modules, "hermes_cli.web_server_chat", stub)
+    monkeypatch.setattr(hermes_cli, "web_server_chat", stub, raising=False)
+
+    app = FastAPI()
+    app.include_router(_load_plugin_router(), prefix="/api/plugins/kanban")
+    c = TestClient(app)
+
+    from starlette.websockets import WebSocketDisconnect
+
+    for action, board in (("archive", "gone"), ("delete", "nuked")):
+        kb.create_board(board)
+        kb.remove_board(board, archive=(action == "archive"))
+
+        # Stale tab: open the event stream for the dead board. Bounded
+        # receive: with the fix the handshake rejects the slug and closes
+        # immediately; on an unfixed build nothing is ever sent, so the
+        # receive runs on a daemon thread and must not block the suite.
+        import threading
+
+        recv: dict = {}
+        ws_cm = c.websocket_connect(
+            f"/api/plugins/kanban/events?token=secret-xyz&board={board}&since=0"
+        )
+        ws = ws_cm.__enter__()
+
+        def _recv() -> None:
+            try:
+                ws.receive_json()
+            except WebSocketDisconnect:
+                recv["closed"] = True
+            except Exception as exc:
+                recv["error"] = exc
+
+        thread = threading.Thread(target=_recv, daemon=True)
+        thread.start()
+        thread.join(timeout=2.0)  # unfixed build: stream stays open, times out
+        received_close = bool(recv.get("closed"))
+        try:
+            ws.close()
+        except Exception:
+            pass
+        try:
+            ws_cm.__exit__(None, None, None)
+        except Exception:
+            pass
+
+        # With the fix the stream rejects the dead slug at the handshake.
+        assert received_close, (
+            f"event stream stayed open for the {action}d board {board!r}"
+        )
+        # No DB-only stub may reappear at the original slug.
+        assert not (kb.board_dir(board) / "kanban.db").exists()
+        if action == "archive":
+            assert kb.read_board_metadata(board)["archived"] is True
+        else:
+            assert board not in [b["slug"] for b in kb.list_boards(include_archived=True)]
+
+    # A live board still streams.
+    kb.create_board("alive")
+    with c.websocket_connect(
+        "/api/plugins/kanban/events?token=secret-xyz&board=alive"
+    ) as ws:
+        assert ws is not None

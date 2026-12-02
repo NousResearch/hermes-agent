@@ -6,6 +6,12 @@ from typing import Any, Optional
 from urllib.parse import urlsplit, urlunsplit
 
 
+# ``model.*`` keys bound to one endpoint: an inline credential and a credential pointer. A route
+# change clears them, and profile inheritance never copies them to another profile.
+ENDPOINT_CREDENTIAL_KEYS = ("api_key", "api")
+ENDPOINT_KEY_POINTER_KEYS = ("key_env", "api_key_env")
+
+
 def normalize_route_base_url(base_url: Any) -> str:
     """Canonicalize only proven-equivalent endpoint URL components."""
     raw = str(base_url or "")
@@ -52,10 +58,16 @@ def provider_owns_route(provider: Any, base_url: Any, config: Any = None) -> Opt
     ``custom``/``local`` (the URL *is* the route). ``False``: the host is another known provider's
     stock endpoint, or *provider* names a user entry with a different endpoint. ``None``: unknown
     host (a proxy, a LAN server) — nothing here can say whose it is. Offline: the registry lookup
-    never fetches the models.dev catalog.
+    never fetches the models.dev catalog. *config* is the one whose entries define ownership;
+    ``None`` reads the active profile's, else a user entry's name would own every host.
     """
-    from hermes_cli.providers import get_provider, normalize_provider, resolve_custom_provider, resolve_user_provider
+    from hermes_cli.providers import (
+        get_provider, normalize_host_provider, normalize_provider, resolve_custom_provider, resolve_user_provider)
     from utils import base_url_hostname
+
+    if config is None:
+        from hermes_cli.config import load_config_readonly
+        config = load_config_readonly()
 
     host = base_url_hostname(str(base_url or ""))
     if not host:
@@ -80,10 +92,30 @@ def provider_owns_route(provider: Any, base_url: Any, config: Any = None) -> Opt
     inferred = _infer_provider_from_url(str(base_url))
     if inferred is None:
         return None
-    return normalize_provider(inferred) == canonical
+    # The typed name counts too: a legacy typed ``openai`` normalizes to OpenRouter yet runs as
+    # direct OpenAI (expand_direct_api_alias), so api.openai.com stays its own endpoint.
+    return normalize_host_provider(inferred) in (canonical, raw)
 
 
-def drop_stale_model_route(model_cfg: Any, provider: Any, config: Any = None) -> "tuple[dict[str, Any], bool]":
+def provider_bound_base_url(provider: Any, base_url: Any) -> Optional[str]:
+    """*base_url* when a credential the router picks for *provider* may be sent there, else None.
+
+    The provider's own (or regional) host, a bare ``custom``/``local`` route, or Actual's loopback
+    local server (keyless by design). An unknown or foreign host gets None, so the router keeps its
+    pool row's endpoint instead of pairing that row's key with an unrelated destination.
+    """
+    url = str(base_url or "").strip()
+    if not url:
+        return None
+    from hermes_cli.auth import is_actual_local_base_url
+    from hermes_cli.providers import is_actual_route
+
+    if is_actual_route(str(provider or "")) and is_actual_local_base_url(url):
+        return url
+    return url if provider_owns_route(provider, url) else None
+
+
+def drop_stale_model_route(model_cfg: Any, provider: Any, config: Any = None) -> tuple[dict[str, Any], bool]:
     """Pop the route keys (``base_url``, ``api_mode``) a previous provider left in ``model:``
     when the block is re-pointed at *provider* without a fresh route (``hermes config set
     model.provider``). Mirrors what a persisted ``/model`` switch writes: the route is synced to
@@ -124,3 +156,19 @@ async def should_clear_context_pin_async(*args: Any) -> bool:
     cold-start disk I/O."""
     import asyncio
     return await asyncio.to_thread(should_clear_context_pin, *args)
+
+
+def drop_credentials_of_other_route(model_cfg: dict[str, Any], prior_model_cfg: Any) -> dict[str, Any]:
+    """Drop a stored key unless *model_cfg* still names the route it was entered for.
+
+    A custom endpoint's ``model.api_key`` / ``key_env`` belongs to that ONE endpoint: when the user
+    switches to another endpoint without typing a key, keeping it sends endpoint A's secret to B.
+    Same rule as ``model_switch.model_selection_config_updates`` (same provider and base_url)."""
+    from hermes_cli.config import clear_model_endpoint_credentials
+    prior = prior_model_cfg if isinstance(prior_model_cfg, dict) else {}
+    same_route = (
+        str(prior.get("provider") or "").strip().lower() == str(model_cfg.get("provider") or "").strip().lower()
+        and normalize_route_base_url(prior.get("base_url")) == normalize_route_base_url(model_cfg.get("base_url")))
+    if not same_route:
+        clear_model_endpoint_credentials(model_cfg, clear_api_mode=False)
+    return model_cfg

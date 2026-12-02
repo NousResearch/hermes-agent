@@ -1,34 +1,38 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
+import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ConfirmHost } from '@/components/confirm-host'
 import { $confirmRequest } from '@/store/confirm'
-import type { EnvVarInfo, OAuthProvider } from '@/types/hermes'
+import { $shellChoice } from '@/store/shell-variant'
+import type { EnvVarInfo, OAuthProvider, ProfileInfo } from '@/types/hermes'
 
 const listOAuthProviders = vi.fn()
 const disconnectOAuthProvider = vi.fn()
 const getEnvVars = vi.fn()
+const revealEnvVar = vi.fn()
 const setEnvVar = vi.fn()
 const startManualProviderOAuth = vi.fn()
 const startManualLocalEndpoint = vi.fn()
 const onboarding = atom({ manual: false })
 
-vi.mock('@/store/profile', () => ({
+vi.mock(import('@/store/profile'), async importOriginal => ({
+  ...(await importOriginal()),
   $activeGatewayProfile: atom('alpha'),
-  $profiles: atom([]),
-  refreshProfiles: async () => {},
-  normalizeProfileKey: (p: string | null) => p || 'default',
-  profileLabel: (p: { display_name?: string; name: string }) => p.display_name || p.name
+  $profiles: atom<ProfileInfo[]>([]),
+  refreshProfiles: async () => []
 }))
 
-vi.mock('@/hermes', () => ({
+vi.mock(import('@/hermes'), async importOriginal => ({
+  ...(await importOriginal()),
   setApiRequestProfile: vi.fn(),
   getProfiles: async () => ({ profiles: (await import('@/store/profile')).$profiles.get() }),
-  setEnvVar: (key: string, value: string, profile?: string) => setEnvVar(key, value, profile),
   disconnectOAuthProvider: (...args: unknown[]) => disconnectOAuthProvider(...args),
   getEnvVars: (...args: unknown[]) => getEnvVars(...args),
-  listOAuthProviders: (...args: unknown[]) => listOAuthProviders(...args)
+  listOAuthProviders: (...args: unknown[]) => listOAuthProviders(...args),
+  revealEnvVar: (...args: unknown[]) => revealEnvVar(...args),
+  setEnvVar: (...args: unknown[]) => setEnvVar(...args)
 }))
 
 vi.mock('@/store/onboarding', () => ({
@@ -78,9 +82,13 @@ function keyVar(patch: Partial<EnvVarInfo> = {}): EnvVarInfo {
 }
 
 beforeEach(() => {
+  // The classic page; the redesign's key list is covered in its own test.
+  $shellChoice.set(false)
   onboarding.set({ manual: false })
   getEnvVars.mockResolvedValue({})
   disconnectOAuthProvider.mockResolvedValue({ ok: true, provider: 'nous' })
+  revealEnvVar.mockResolvedValue({ value: 'old-secret' })
+  setEnvVar.mockResolvedValue({ ok: true })
   listOAuthProviders.mockResolvedValue({
     providers: [provider('nous', true), provider('minimax-oauth', false)]
   })
@@ -88,6 +96,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
   $confirmRequest.set(null)
   vi.restoreAllMocks()
   vi.clearAllMocks()
@@ -125,6 +134,7 @@ describe('ProvidersSettings', () => {
       }))
     )
     getEnvVars.mockResolvedValue({ WIDGET_API_KEY: keyVar({ provider: 'widget', provider_label: 'Widget' }) })
+
     try {
       const { container } = render(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />)
       await screen.findByText('Widget')
@@ -202,8 +212,8 @@ describe('ProvidersSettings', () => {
     listOAuthProviders.mockResolvedValue({
       providers: [
         provider('qwen-oauth', true, {
-          cli_command: 'hermes auth add qwen-oauth',
-          disconnect_hint: "Use `hermes auth add qwen-oauth` or that provider's CLI to remove it.",
+          cli_command: 'hermes model',
+          disconnect_hint: "Managed by that provider's CLI; remove it there.",
           disconnectable: false,
           flow: 'external',
           name: 'Qwen (via Qwen CLI)'
@@ -236,6 +246,155 @@ describe('ProvidersSettings', () => {
     })
 
     expect(await screen.findByText('WidgetAI')).toBeTruthy()
+  })
+
+  it('renders separate provider cards that share one credential env var', async () => {
+    getEnvVars.mockResolvedValue({
+      DASHSCOPE_API_KEY: keyVar({
+        provider: 'alibaba',
+        provider_label: 'Qwen Cloud',
+        provider_profiles: [
+          {
+            description: 'International DashScope route',
+            primary: true,
+            provider: 'alibaba',
+            provider_label: 'Qwen Cloud',
+            url: 'https://modelstudio.console.alibabacloud.com/'
+          },
+          {
+            description: 'Mainland-China DashScope route',
+            primary: true,
+            provider: 'alibaba-cn',
+            provider_label: 'Alibaba Cloud DashScope (China)',
+            url: 'https://bailian.console.aliyun.com/'
+          }
+        ]
+      })
+    })
+    listOAuthProviders.mockResolvedValue({ providers: [] })
+
+    const { ProvidersSettings } = await import('./providers-settings')
+    render(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />)
+
+    expect(await screen.findByText('Qwen Cloud')).toBeTruthy()
+    expect(screen.getByText('Alibaba Cloud DashScope (China)')).toBeTruthy()
+    const inputs = screen.getAllByPlaceholderText(/Paste .* key/)
+    expect(inputs).toHaveLength(2)
+
+    fireEvent.focus(inputs[0])
+    fireEvent.change(inputs[0], { target: { value: 'shared-secret' } })
+
+    expect(screen.getAllByDisplayValue('shared-secret')).toHaveLength(1)
+    expect((inputs[1] as HTMLInputElement).value).toBe('')
+  })
+
+  it('keeps a card on its own key when a shared credential arrives with primary: false', async () => {
+    // The CN Coding Plan card's own credential (its index-0 var) plus the
+    // shared DASHSCOPE_API_KEY, which the catalog contributes as a FALLBACK
+    // alias (primary: false) because it is index >= 1 for that provider. The
+    // card's "Paste key" must edit the provider's own key, not the shared one.
+    getEnvVars.mockResolvedValue({
+      ALIBABA_CODING_PLAN_CN_API_KEY: keyVar({
+        provider: 'alibaba-coding-plan-cn',
+        provider_label: 'Alibaba Cloud (Coding Plan, China)',
+        provider_primary: true
+      }),
+      ALIBABA_CODING_PLAN_API_KEY: keyVar({
+        provider: 'alibaba-coding-plan-cn',
+        provider_label: 'Alibaba Cloud (Coding Plan, China)',
+        provider_primary: false
+      }),
+      DASHSCOPE_API_KEY: keyVar({
+        provider: 'alibaba',
+        provider_label: 'Qwen Cloud',
+        provider_profiles: [
+          {
+            description: 'International DashScope route',
+            primary: true,
+            provider: 'alibaba',
+            provider_label: 'Qwen Cloud',
+            url: 'https://modelstudio.console.alibabacloud.com/'
+          },
+          {
+            description: 'Coding Plan fallback alias',
+            primary: false,
+            provider: 'alibaba-coding-plan-cn',
+            provider_label: 'Alibaba Cloud (Coding Plan, China)',
+            url: 'https://help.aliyun.com/zh/model-studio/'
+          }
+        ]
+      })
+    })
+    listOAuthProviders.mockResolvedValue({ providers: [] })
+
+    const { ProvidersSettings } = await import('./providers-settings')
+    const { container } = render(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />)
+
+    expect(await screen.findByText('Alibaba Cloud (Coding Plan, China)')).toBeTruthy()
+
+    // Exactly one primary "Paste … key" input per card; the CN card's must edit
+    // ALIBABA_CODING_PLAN_CN_API_KEY, never the shared DASHSCOPE_API_KEY.
+    const inputs = container.querySelectorAll('input[type="password"]')
+    const pasteInputs = await screen.findAllByPlaceholderText(/Paste .* key/)
+    expect(pasteInputs).toHaveLength(2) // Qwen Cloud card + the CN Coding Plan card
+
+    const cnCard = screen
+      .getAllByText('Alibaba Cloud (Coding Plan, China)')
+      .map(el => el.closest('[role="button"]') ?? el.closest('div[class*="group/card"]'))
+      .find(Boolean)!
+
+    const cnInput = cnCard.querySelector('input[type="password"]')!
+    expect(inputs.length).toBeGreaterThanOrEqual(1)
+
+    fireEvent.focus(cnInput)
+    fireEvent.change(cnInput, { target: { value: 'cn-tier-secret' } })
+    fireEvent.click(within(cnCard as HTMLElement).getByRole('button', { name: 'Save' }))
+
+    // The write names the CN-specific var — never the shared DASHSCOPE_API_KEY.
+    await waitFor(() => {
+      const [key, value] = setEnvVar.mock.calls.at(-1) ?? []
+      expect(key).toBe('ALIBABA_CODING_PLAN_CN_API_KEY')
+      expect(value).toBe('cn-tier-secret')
+      expect(setEnvVar).not.toHaveBeenCalledWith('DASHSCOPE_API_KEY', expect.anything(), expect.anything())
+    })
+  })
+
+  it('clears the shared reveal when a namespaced provider-card draft is saved', async () => {
+    const varKey = 'DASHSCOPE_API_KEY'
+    const editKey = `Qwen Cloud:${varKey}`
+    getEnvVars.mockResolvedValue({
+      [varKey]: keyVar({ is_set: true, redacted_value: '••••••••' })
+    })
+
+    const { useEnvCredentials } = await import('./env-credentials')
+    const state = { current: null as null | ReturnType<typeof useEnvCredentials> }
+
+    function Harness() {
+      state.current = useEnvCredentials()
+
+      return null
+    }
+
+    render(<Harness />)
+    await waitFor(() => expect(state.current?.vars).not.toBeNull())
+
+    await act(async () => {
+      await Promise.resolve(state.current!.rowProps.onReveal(varKey))
+    })
+    expect(state.current!.rowProps.revealed[varKey]).toBe('old-secret')
+
+    act(() => {
+      state.current!.rowProps.setEdits(current => ({ ...current, [editKey]: 'new-secret' }))
+    })
+    await waitFor(() => expect(state.current!.rowProps.edits[editKey]).toBe('new-secret'))
+
+    await act(async () => {
+      await Promise.resolve(state.current!.rowProps.onSave(varKey, editKey))
+    })
+
+    expect(setEnvVar).toHaveBeenCalledWith(varKey, 'new-secret', undefined)
+    expect(state.current!.rowProps.edits[editKey]).toBeUndefined()
+    expect(state.current!.rowProps.revealed[varKey]).toBeUndefined()
   })
 
   it('orders API-key providers by priority then name, and filters them via search', async () => {
@@ -273,6 +432,46 @@ describe('ProvidersSettings', () => {
     expect(await screen.findByText('No providers match your search.')).toBeTruthy()
   })
 
+  it('lists only providers with a key in the redesign; Add key opens the searchable rest', async () => {
+    $shellChoice.set(true)
+    getEnvVars.mockResolvedValue({
+      ACME_API_KEY: keyVar({ is_set: true, provider: 'acme', provider_label: 'Acme', redacted_value: '...1234' }),
+      ZEBRA_API_KEY: keyVar({ provider: 'zebra', provider_label: 'Zebra' })
+    })
+    listOAuthProviders.mockResolvedValue({ providers: [] })
+
+    render(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />)
+
+    await screen.findByText('Acme')
+    expect(screen.queryByText('Zebra')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add key' }))
+    expect(await screen.findByText('Zebra')).toBeTruthy()
+    await act(async () => {
+      fireEvent.change(screen.getByPlaceholderText('Search providers…'), { target: { value: 'nonesuch-xyz' } })
+    })
+    expect(await screen.findByText('No providers match your search.')).toBeTruthy()
+  })
+
+  it('expands and scrolls to the provider named by a ?key= deep link', async () => {
+    Element.prototype.scrollIntoView = vi.fn()
+    getEnvVars.mockResolvedValue({
+      ACME_API_KEY: keyVar({ description: 'Acme blurb', provider: 'acme', provider_label: 'Acme' }),
+      ZEBRA_API_KEY: keyVar({ description: 'Zebra blurb', provider: 'zebra', provider_label: 'Zebra' })
+    })
+    listOAuthProviders.mockResolvedValue({ providers: [] })
+
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=providers&pview=keys&key=ZEBRA_API_KEY']}>
+        <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />
+      </MemoryRouter>
+    )
+
+    expect(await screen.findByText('Zebra blurb')).toBeTruthy()
+    expect(screen.queryByText('Acme blurb')).toBeNull()
+    await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled())
+  })
+
   it('offers a Local / custom endpoint entry in the API-keys tab that opens the custom-endpoint flow', async () => {
     // Regression: the composer pill and the providers "have an API key"
     // affordance both dead-end on the env-var-driven key catalog, which never
@@ -288,5 +487,179 @@ describe('ProvidersSettings', () => {
     fireEvent.click(row)
 
     await waitFor(() => expect(startManualLocalEndpoint).toHaveBeenCalledWith(null))
+  })
+
+  function splitAccount(patch: Partial<OAuthProvider> = {}): OAuthProvider {
+    return provider('example-account', true, {
+      connections_label: 'Example connected apps',
+      connections_url: 'https://accounts.example/connections',
+      disconnect_label: 'Disconnect Example account',
+      flow: 'pkce',
+      links: [
+        { label: 'Example plans', url: 'https://accounts.example/plans' },
+        { label: 'Learn more', url: 'https://docs.example/guide' }
+      ],
+      name: 'Example Account',
+      sign_out_label: 'Sign out here',
+      split_sign_out: true,
+      status: { email: 'user@example.com', has_refresh_token: true, logged_in: true },
+      subtitle: 'Using your Example plan',
+      ...patch
+    })
+  }
+
+  it('drives split sign-out vs disconnect controls and footer links from provider metadata', async () => {
+    getEnvVars.mockResolvedValue({})
+    listOAuthProviders.mockResolvedValue({ providers: [splitAccount()] })
+
+    await renderProvidersSettings()
+
+    expect(await screen.findByText('user@example.com')).toBeTruthy()
+    expect(screen.getByText('Using your Example plan')).toBeTruthy()
+    expect((screen.getByRole('link', { name: 'Example plans' }) as HTMLAnchorElement).href).toBe(
+      'https://accounts.example/plans'
+    )
+    expect((screen.getByRole('link', { name: 'Learn more' }) as HTMLAnchorElement).href).toBe(
+      'https://docs.example/guide'
+    )
+    // Split providers replace the single trash button with the two labelled actions.
+    expect(screen.queryByRole('button', { name: 'Remove Example Account' })).toBeNull()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Sign out here' }))
+    })
+    await act(async () => {
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Sign out here' }))
+    })
+    await waitFor(() =>
+      expect(disconnectOAuthProvider).toHaveBeenCalledWith('example-account', 'default', { mode: 'sign_out' })
+    )
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Disconnect Example account' }))
+    })
+    await act(async () => {
+      fireEvent.click(
+        within(await screen.findByRole('dialog')).getByRole('button', { name: 'Disconnect Example account' })
+      )
+    })
+    await waitFor(() =>
+      expect(disconnectOAuthProvider).toHaveBeenCalledWith('example-account', 'default', { mode: 'disconnect' })
+    )
+  })
+
+  it('falls back to generic localized split labels when the provider declares none', async () => {
+    getEnvVars.mockResolvedValue({})
+    listOAuthProviders.mockResolvedValue({
+      providers: [splitAccount({ disconnect_label: undefined, links: undefined, sign_out_label: undefined })]
+    })
+
+    await renderProvidersSettings()
+
+    expect(await screen.findByRole('button', { name: 'Sign out on this device' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Disconnect account' })).toBeTruthy()
+    expect(screen.queryAllByRole('link')).toHaveLength(0)
+  })
+
+  it('uses the provider connections URL and label when remote revocation fails', async () => {
+    const { $notifications } = await import('@/store/notifications')
+    $notifications.set([])
+    $activeGatewayProfile.set('default')
+    $settingsScopeOverride.set(null)
+    disconnectOAuthProvider.mockResolvedValue({
+      mode: 'disconnect',
+      ok: true,
+      provider: 'example-account',
+      revoke_error: 'temporarily unavailable',
+      revoked: false
+    })
+    listOAuthProviders.mockResolvedValue({ providers: [splitAccount()] })
+
+    await renderProvidersSettings()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Disconnect Example account' }))
+    fireEvent.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Disconnect Example account' })
+    )
+
+    await waitFor(() => expect($notifications.get().length).toBeGreaterThan(0))
+    const note = $notifications.get()[0]
+    expect(note.kind).toBe('warning')
+    expect(note.detail).toBe('temporarily unavailable')
+    expect(note.message).toContain('https://accounts.example/connections')
+    expect(note.action?.label).toBe('Example connected apps')
+    expect(note.title).toBe('Local credentials removed — remote revocation failed')
+  })
+
+  async function disconnectMiniMax(result: Record<string, unknown>) {
+    const { $notifications } = await import('@/store/notifications')
+    $notifications.set([])
+    $activeGatewayProfile.set('default')
+    $settingsScopeOverride.set(null)
+    disconnectOAuthProvider.mockResolvedValue({ ok: true, provider: 'minimax-oauth', ...result })
+    listOAuthProviders.mockResolvedValue({ providers: [provider('minimax-oauth', true, { flow: 'pkce' })] })
+
+    await renderProvidersSettings()
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Remove MiniMax' }))
+    })
+    await act(async () => {
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Disconnect' }))
+    })
+
+    await waitFor(() => expect($notifications.get().length).toBeGreaterThan(0))
+
+    return $notifications.get()[0]
+  }
+
+  it('surfaces the revocation-failure warning with a recovery link for a single-button PKCE provider', async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+
+    const note = await disconnectMiniMax({
+      connections_url: 'https://example.com/connected-apps',
+      mode: 'disconnect',
+      revoke_error: 'revocation endpoint unavailable',
+      revoked: false
+    })
+
+    expect(disconnectOAuthProvider).toHaveBeenCalledWith('minimax-oauth', 'default')
+    expect(note.kind).toBe('warning')
+    expect(note.title).toBe('Local credentials removed — remote revocation failed')
+    expect(note.detail).toBe('revocation endpoint unavailable')
+    expect(note.message).toContain('MiniMax')
+    expect(note.message).toContain('https://example.com/connected-apps')
+    expect(note.action?.label).toBe('Manage connected apps')
+    note.action?.onClick()
+    expect(open).toHaveBeenCalledWith('https://example.com/connected-apps', '_blank', 'noopener,noreferrer')
+  })
+
+  it('omits the recovery action for a provider that returns no connections URL', async () => {
+    const note = await disconnectMiniMax({ mode: 'disconnect', revoked: false })
+
+    expect(note.kind).toBe('warning')
+    expect(note.message).toBe('Local sign-in for MiniMax was removed, but remote revocation failed.')
+    expect(note.action).toBeUndefined()
+  })
+
+  it('keeps the normal success notice when a sign-out result reports revoked: false', async () => {
+    const note = await disconnectMiniMax({ mode: 'sign_out', revoked: false })
+
+    expect(note.kind).toBe('success')
+    expect(note.title).toBe('Account removed')
+  })
+
+  it('lets the shared inline button size own the split account footer button layout', async () => {
+    listOAuthProviders.mockResolvedValue({ providers: [splitAccount()] })
+
+    await renderProvidersSettings()
+
+    for (const name of ['Sign out here', 'Disconnect Example account']) {
+      const button = await screen.findByRole('button', { name })
+      const classes = button.className.split(/\s+/)
+      // size="inline" already contributes h-auto/p-0; no local copies on top.
+      expect(classes.filter(c => c === 'h-auto')).toHaveLength(1)
+      expect(classes).not.toContain('px-0')
+      expect(classes).not.toContain('py-0')
+    }
   })
 })

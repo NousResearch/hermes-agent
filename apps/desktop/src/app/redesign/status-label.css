@@ -1,0 +1,39 @@
+/* The redesign's one status label (status-label.tsx). Every value reads a token; the fills and inks
+   are color.css's --portal-badge-* pairs, which status-label.test.tsx proves at ≥ 4.5:1 in dark and
+   light. Only the redesign renders this class, so no root gate. */
+
+.status-label {
+  display: inline-flex;
+  height: 1.25rem;
+  flex-shrink: 0;
+  align-items: center;
+  padding-inline: 0.375rem;
+  border-radius: var(--portal-radius-chip);
+  font-family: var(--portal-font-mono);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-semibold);
+  letter-spacing: var(--portal-tracking-chip);
+  line-height: 1;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.status-label[data-tone='ok'] {
+  background: var(--portal-badge-ok-fill);
+  color: var(--portal-badge-ok-ink);
+}
+
+.status-label[data-tone='error'] {
+  background: var(--portal-badge-error-fill);
+  color: var(--portal-badge-error-ink);
+}
+
+.status-label[data-tone='warn'] {
+  background: var(--portal-badge-warn-fill);
+  color: var(--portal-badge-warn-ink);
+}
+
+.status-label[data-tone='neutral'] {
+  background: var(--portal-badge-neutral-fill);
+  color: var(--portal-badge-neutral-ink);
+}

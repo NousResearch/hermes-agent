@@ -1,6 +1,6 @@
 """Anthropic Messages API transport: conversion via agent/anthropic_adapter.py, normalization here."""
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Collection, Dict, List, Optional
 
 from agent.transports.base import ProviderTransport
 from agent.transports.types import NormalizedResponse, ToolCall
@@ -9,15 +9,21 @@ _MCP_PREFIX = "mcp__"
 _THINKING_TYPES = ("thinking", "redacted_thinking")
 
 
-def _unprefix_oauth_tool_name(name: str) -> str:
+def _unprefix_oauth_tool_name(name: str, offered: Collection[str] = ()) -> str:
     """Reverse the OAuth-wire ``mcp__`` prefix back to the registered tool name.
     Two originals map onto one wire name (``read_file`` / ``mcp_linear_get_issue``), so
-    resolve by registry lookup, never rewriting a name that already resolves natively.
-    OAuth wire aliases are checked LAST so a real tool under the wire name still wins."""
+    resolve against the names actually offered before consulting the registry. A registered
+    name can be withheld by check_fn while remaining discoverable through get_entry; it must
+    not shadow a different offered tool that shares the wire name. Registry fallback keeps
+    native precedence when no offered candidate matches. OAuth wire aliases are checked LAST."""
     from agent.anthropic_adapter import _OAUTH_TOOL_NAME_REVERSE_ALIASES
     from tools.registry import registry as _tool_registry
     bare = name[len(_MCP_PREFIX):]
-    for candidate in (name, "mcp_" + bare, bare):
+    candidates = (name, "mcp_" + bare, bare)
+    for candidate in candidates:
+        if candidate in offered:
+            return candidate
+    for candidate in candidates:
         if _tool_registry.get_entry(candidate):
             return candidate
     return _OAUTH_TOOL_NAME_REVERSE_ALIASES.get(bare, name)
@@ -42,19 +48,19 @@ class AnthropicTransport(ProviderTransport):
     def api_mode(self) -> str:
         return "anthropic_messages"
 
-    def convert_messages(self, messages: List[Dict[str, Any]], **kwargs) -> Any:
-        """Convert OpenAI messages to an Anthropic (system, messages) tuple; ``base_url`` affects thinking-signature handling."""
+    def convert_messages(self, messages: list[dict[str, Any]], **kwargs) -> Any:
+        """Convert OpenAI messages to an Anthropic (system, messages) tuple; ``base_url`` and ``model`` pick the thinking-replay policy."""
         from agent.anthropic_message_convert import convert_messages_to_anthropic
-        return convert_messages_to_anthropic(messages, base_url=kwargs.get("base_url"))
+        return convert_messages_to_anthropic(messages, base_url=kwargs.get("base_url"), model=kwargs.get("model"))
 
-    def convert_tools(self, tools: List[Dict[str, Any]]) -> Any:
+    def convert_tools(self, tools: list[dict[str, Any]]) -> Any:
         """Convert OpenAI tool schemas to Anthropic input_schema format."""
         from agent.anthropic_message_convert import convert_tools_to_anthropic
         return convert_tools_to_anthropic(tools)
 
     def build_kwargs(
-        self, model: str, messages: List[Dict[str, Any]], tools: Optional[List[Dict[str, Any]]] = None, **params,
-    ) -> Dict[str, Any]:
+        self, model: str, messages: list[dict[str, Any]], tools: Optional[list[dict[str, Any]]] = None, **params,
+    ) -> dict[str, Any]:
         """Build Anthropic messages.create() kwargs (converts messages and tools internally)."""
         from agent.anthropic_adapter import build_anthropic_kwargs
         return build_anthropic_kwargs(
@@ -67,6 +73,7 @@ class AnthropicTransport(ProviderTransport):
         import json
         from agent.anthropic_message_convert import _sanitize_replay_block, _to_plain_data
         strip_tool_prefix = kwargs.get("strip_tool_prefix", False)
+        offered_tool_names = kwargs.get("tool_names") or ()
         text_parts, reasoning_parts, reasoning_details, tool_calls = [], [], [], []
         # Anthropic signs each thinking block against the blocks PRECEDING it; when thinking
         # interleaves with tool_use the parallel lists lose that order and replay -> HTTP 400.
@@ -88,7 +95,7 @@ class AnthropicTransport(ProviderTransport):
             elif block.type == "tool_use":
                 name = block.name
                 if strip_tool_prefix and name.startswith(_MCP_PREFIX):
-                    name = _unprefix_oauth_tool_name(name)
+                    name = _unprefix_oauth_tool_name(name, offered_tool_names)
                 tool_calls.append(ToolCall(id=block.id, name=name, arguments=json.dumps(block.input)))
         provider_data = {"reasoning_details": reasoning_details} if reasoning_details else {}
         stop_details = _to_plain_data(getattr(response, "stop_details", None))
@@ -122,7 +129,7 @@ class AnthropicTransport(ProviderTransport):
             bool(content_blocks) or getattr(response, "stop_reason", None) in {"end_turn", "refusal"}
         )
 
-    def extract_cache_stats(self, response: Any) -> Optional[Dict[str, int]]:
+    def extract_cache_stats(self, response: Any) -> Optional[dict[str, int]]:
         """Anthropic cache_read / cache_creation token counts."""
         usage = getattr(response, "usage", None)
         if usage is None:
@@ -132,6 +139,6 @@ class AnthropicTransport(ProviderTransport):
         return {"cached_tokens": cached, "creation_tokens": written} if cached or written else None
 
 
-from agent.transports import register_transport  # noqa: E402
+from agent.transports import register_transport
 
 register_transport("anthropic_messages", AnthropicTransport)

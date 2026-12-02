@@ -172,7 +172,7 @@ class TestSlackApprovalAction:
         mock_client = adapter._team_clients["T1"]
         mock_client.chat_update = AsyncMock()
 
-        with patch("tools.approval.resolve_gateway_approval", return_value=1):
+        with patch("approval.gate.resolve_gateway_approval", return_value=1):
             await adapter._handle_approval_action(ack, body, action)
 
         update_kwargs = mock_client.chat_update.call_args[1]
@@ -199,7 +199,7 @@ class TestSlackApprovalAction:
             "value": "agent:main:slack:group:C1:1111",
         }
 
-        with patch("tools.approval.resolve_gateway_approval") as mock_resolve:
+        with patch("approval.gate.resolve_gateway_approval") as mock_resolve:
             await adapter._handle_approval_action(ack, body, action)
 
         ack.assert_called_once()
@@ -258,7 +258,7 @@ class TestSlackSlashConfirmAction:
         mock_client.chat_update = AsyncMock()
         mock_client.chat_postMessage = AsyncMock()
 
-        with patch("tools.slash_confirm.resolve", new=AsyncMock(return_value="ok")):
+        with patch("approval.slash_confirm.resolve", new=AsyncMock(return_value="ok")):
             await adapter._handle_slash_confirm_action(ack, body, action)
 
         update_kwargs = mock_client.chat_update.call_args[1]
@@ -496,7 +496,7 @@ def test_thread_suspension_requires_a_fresh_context(tmp_path):
         store.suspend_session(entry.session_key)
         assert not adapter._has_active_session_for_thread("C1", "1000.0", "U123")
     finally:
-        store._db.close()
+        store.close_all_db_handles()
 
 
 class TestSessionKeyChatType:
@@ -816,7 +816,6 @@ class TestSlackReactionAuthorizationGate:
 
             async def handle(self, event):
                 self.handled.append(event)
-                return None
 
             def _is_user_authorized(self, source):
                 self.auth_checked.append(source.user_id)

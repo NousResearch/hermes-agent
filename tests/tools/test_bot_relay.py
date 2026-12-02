@@ -1,4 +1,4 @@
-"""Tests: cross-connection bot relay (tools/bot_relay.py + message_agent route).
+"""Tests: cross-connection bot relay (bots/relay.py + message_agent route).
 
 Connections ARE the peer set: every Desktop-connected gateway must be
 message_agent-reachable. These tests pin the gateway-side plumbing —
@@ -15,11 +15,12 @@ relay adds to message_agent:
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from tools import bot_relay
-from tools.bot_mode_dm import (
+from bots import relay as bot_relay
+from tools.message_agent_tool import (
     MESSAGE_AGENT_TOOL_NAME,
     ensure_message_agent_tool,
     message_agent_tool,
@@ -108,7 +109,7 @@ def test_resolve_ambiguous_handle_across_connections(root):
 # ── outbox / replies ─────────────────────────────────────────────────────────
 
 
-def test_enqueue_claim_is_atomic_and_single_shot(root):
+def test_enqueue_claim_replays_exact_identity_until_reply(root):
     bot_relay.write_remote_roster(root, _rows())
     roster = bot_relay.read_remote_roster(root)
     target = bot_relay.resolve_remote_target("researcher", roster)
@@ -120,7 +121,9 @@ def test_enqueue_claim_is_atomic_and_single_shot(root):
     assert [e["id"] for e in claimed] == [env["id"]]
     assert claimed[0]["target_connection"] == "ssh-vps"
     assert claimed[0]["message"] == "hi"
-    # second drain: nothing (no double delivery)
+    # Reconnect replays the same admission identity, never a fresh turn.
+    assert bot_relay.claim_pending_envelopes(root) == claimed
+    bot_relay.write_reply(root, env['id'], reply='done')
     assert bot_relay.claim_pending_envelopes(root) == []
 
 
@@ -182,14 +185,15 @@ def test_waiter_is_a_runner_entrypoint_the_approval_gate_lets_through(root):
     refused exactly when bots talked to each other, and the reply never woke the sender."""
     import shlex
 
-    from tools.approval import detect_dangerous_command
+    from approval.gate import detect_dangerous_command
+    from bots.dm_delivery import runner_script
 
     env = {"id": "b" * 32, "target_handle": "researcher", "target_connection": "ssh-vps"}
     cmd = bot_relay.waiter_command(root, env)
     parts = shlex.split(cmd)
 
     assert detect_dangerous_command(cmd)[0] is False, cmd
-    assert parts[1].endswith("bot_mode_dm.py") and parts[2] == "--wait-reply"
+    assert parts[1].endswith(Path(runner_script()).name) and parts[2] == "--wait-reply"
     assert parts[3] == str(bot_relay.relay_root(root) / bot_relay.REPLIES_DIR / f"{'b' * 32}.json")
     assert parts[4:] == ["@researcher on ssh-vps", str(bot_relay.REPLY_WAIT_SECONDS)]
 
@@ -225,7 +229,7 @@ def test_waiter_outlives_the_desktop_deliver_deadline():
 def test_waiter_prints_the_completion_notification_the_sender_wakes_on(root, capsys, reply_file, expected_code, expected_tokens):
     """The waiter's stdout IS the sender's completion notification: the reply, a typed failure the
     sender can branch on without parsing prose (#93091), or an honest give-up that names the budget."""
-    from tools import bot_mode_dm
+    from bots import dm_delivery as bot_mode_dm
 
     env = {"id": "d" * 32, "target_handle": "researcher", "target_connection": "ssh-vps"}
     reply_path = bot_relay.relay_root(root) / bot_relay.REPLIES_DIR / f"{env['id']}.json"
@@ -275,7 +279,7 @@ def test_hostile_roster_fields_ride_as_argv_data(root):
     reply_path = bot_relay.relay_root(root) / bot_relay.REPLIES_DIR / f"{env['id']}.json"
     reply_path.parent.mkdir(parents=True, exist_ok=True)
     reply_path.write_text(json.dumps({"reply": "pong"}), encoding="utf-8")
-    proc = subprocess.run(parts, capture_output=True, text=True, timeout=30)
+    proc = subprocess.run(parts, capture_output=True, text=True, timeout=30, check=False)
 
     assert proc.returncode == 0 and proc.stdout.splitlines() == [f"Reply from @researcher on {inj}:", "pong"]
 
@@ -309,18 +313,25 @@ def _managed_home(tmp_path, *, legacy_soul=False):
     return home
 
 
-class _FakeDB:
-    def __init__(self, home, title):
-        self.db_path = str(home / "state.db")
+class _FakeSessions:
+    def __init__(self, title):
         self._title = title
 
-    def get_session_title(self, _sid):
+    def get_title(self, _sid):
         return self._title
+
+
+class _FakePersistence:
+    """The agent's storage interface handle: its profile scope and the session title verb."""
+
+    def __init__(self, home, title):
+        self.scope = SimpleNamespace(profile_dir=home)
+        self.sessions = _FakeSessions(title)
 
 
 class _FakeAgent:
     def __init__(self, home, title="Bot Chat"):
-        self._session_db = _FakeDB(home, title)
+        self.persistence = _FakePersistence(home, title)
         self.session_id = "sess-1"
         self._session_title_hint = None
         self._bot_mode_protocol = True
@@ -330,7 +341,7 @@ class _FakeAgent:
 
 @pytest.fixture(autouse=True)
 def _fresh_probe_cache():
-    from tools import bot_mode_probe
+    from bots import roster_probe as bot_mode_probe
 
     bot_mode_probe._reset_cache_for_tests()
     yield
@@ -340,7 +351,7 @@ def _fresh_probe_cache():
 def test_tool_injects_despite_legacy_soul_protocol(tmp_path):
     """A SOUL.md still carrying the plugin-appended protocol must not cost the TOOL (nor,
     since load-time stripping, the live section)."""
-    from tools import bot_mode_probe
+    from bots import roster_probe as bot_mode_probe
 
     home = _managed_home(tmp_path, legacy_soul=True)
     assert bot_mode_probe.get_bot_mode_protocol_section(home) != ""
@@ -363,7 +374,7 @@ def test_relay_route_queues_envelope_and_spawns_waiter(tmp_path, monkeypatch):
         spawned["label"] = label
         return json.dumps({"status": "queued", "to": label})
 
-    monkeypatch.setattr("tools.bot_mode_dm._spawn_delivery", _fake_spawn)
+    monkeypatch.setattr("bots.dm_delivery._spawn_delivery", _fake_spawn)
     agent = _FakeAgent(home)
     out = json.loads(message_agent_tool(target="hermes", message="ping", agent=agent))
     assert out.get("status") == "queued"
@@ -385,7 +396,7 @@ def test_relay_route_ambiguous_target_errors_with_forms(tmp_path, monkeypatch):
         {"profile": "scout", "handle": "scout", "connection_id": "ssh-vps"},
     ])
     monkeypatch.setattr(
-        "tools.bot_mode_dm._spawn_delivery",
+        "bots.dm_delivery._spawn_delivery",
         lambda *a, **k: json.dumps({"status": "queued"}),
     )
     agent = _FakeAgent(home)
@@ -400,7 +411,7 @@ def test_remote_default_is_addressable_by_its_title_slug(tmp_path, monkeypatch):
     """A remote ``default`` is ``@hermes`` like every gateway's own, so its Bot Mode title is the only
     bare form that singles it out: ``message_agent`` accepts the slug, the prompt roster offers it
     (never bare ``@hermes``, which is the LOCAL default), and the form does not depend on roster order."""
-    from tools import bot_mode_probe
+    from bots import roster_probe as bot_mode_probe
 
     home = _managed_home(tmp_path)
     rows = [
@@ -408,7 +419,7 @@ def test_remote_default_is_addressable_by_its_title_slug(tmp_path, monkeypatch):
         {"profile": "default", "handle": "hermes", "connection_id": "cloud-1", "title": "Ops Bot"},
         {"profile": "cos-bot", "handle": "cos-bot", "connection_id": "cloud-1", "title": "Other"},
     ]
-    monkeypatch.setattr("tools.bot_mode_dm._spawn_delivery", lambda *a, **k: json.dumps({"status": "queued"}))
+    monkeypatch.setattr("bots.dm_delivery._spawn_delivery", lambda *a, **k: json.dumps({"status": "queued"}))
     agent = _FakeAgent(home)
     for order in (rows, rows[::-1]):
         bot_relay.write_remote_roster(home, order)
@@ -432,7 +443,7 @@ def test_remote_default_is_addressable_by_its_title_slug(tmp_path, monkeypatch):
 
 
 def test_protocol_section_lists_remote_teammates(tmp_path):
-    from tools import bot_mode_probe
+    from bots import roster_probe as bot_mode_probe
 
     home = _managed_home(tmp_path)
     bot_relay.write_remote_roster(home, [
@@ -445,7 +456,7 @@ def test_protocol_section_lists_remote_teammates(tmp_path):
 
 
 def test_capability_fingerprint_changes_with_relay_roster(tmp_path):
-    from tools import bot_mode_probe
+    from bots import roster_probe as bot_mode_probe
 
     home = _managed_home(tmp_path)
     before = bot_mode_probe.capability_fingerprint(home)
@@ -610,6 +621,56 @@ def test_the_outbox_is_claimed_oldest_first(root):
     assert [e["message"] for e in claimed] == ["do this first", "then this"]
 
 
+def test_replayed_unanswered_dm_precedes_mail_queued_after_it(root):
+    """A Desktop that reconnects before the first DM's reply drains it again as a replay, beside a
+    second DM queued since. Both reach the target's delivery lane in this list's order, so the
+    claimed-but-unanswered one (sent first) must come first — not after the fresh outbox row."""
+    first = bot_relay.enqueue_envelope(
+        root, target=_target(), message="do this first",
+        sender_profile="default", sender_handle="hermes",
+    )
+    base = bot_relay.relay_root(root)
+    now = _time2.time()
+    _os2.utime(base / bot_relay.OUTBOX_DIR / f"{first['id']}.json", (now - 2, now - 2))
+    assert [e["id"] for e in bot_relay.claim_pending_envelopes(root)] == [first["id"]]
+    second = bot_relay.enqueue_envelope(
+        root, target=_target(), message="then this",
+        sender_profile="default", sender_handle="hermes",
+    )
+    _os2.utime(base / bot_relay.OUTBOX_DIR / f"{second['id']}.json", (now - 1, now - 1))
+
+    drained = bot_relay.claim_pending_envelopes(root)
+
+    assert [e["message"] for e in drained] == ["do this first", "then this"]
+    assert [e["id"] for e in drained] == [first["id"], second["id"]]  # stable ids, no re-mint
+
+
+def test_pre_upgrade_claim_settles_unknown_instead_of_stranding_its_waiter(root):
+    """A claimed envelope from the old lane (no ``canonical_delivery_v1``) is never replayed into the
+    authority, but its waiter must still resolve: once the old drain's re-offer point passes it gets
+    a terminal ``unknown`` reply (not auto-retryable) and is never handed out again."""
+    from bots.failure_reasons import UNKNOWN
+
+    base = bot_relay._ensure_dirs(root)
+    legacy = {"id": "a" * 32, "created_at": int(_time2.time()) - 60, "from_profile": "default",
+              "from_handle": "hermes", "target_connection": "cloud-1", "target_profile": "default",
+              "target_handle": "hermes", "message": "legacy"}
+    path = base / bot_relay.CLAIMED_DIR / f"{legacy['id']}.json"
+    path.write_text(json.dumps(legacy), encoding="utf-8")
+    reply_path = base / bot_relay.REPLIES_DIR / f"{legacy['id']}.json"
+    claimed_at = _time2.time() - 60
+    _os2.utime(path, (claimed_at, claimed_at))
+    assert bot_relay.claim_pending_envelopes(root) == []
+    assert not reply_path.exists()  # inside the old lane's in-flight window: no verdict yet
+
+    claimed_at = _time2.time() - bot_relay.REOFFER_AFTER_SECONDS - 10
+    _os2.utime(path, (claimed_at, claimed_at))
+    assert bot_relay.claim_pending_envelopes(root) == []
+    reply = json.loads(reply_path.read_text(encoding="utf-8"))
+    assert reply["reason"] == UNKNOWN
+    assert reply["error"] and not reply["reply"]
+
+
 def test_drain_delivers_fresh_envelope_under_ttl(root):
     env = bot_relay.enqueue_envelope(
         root, target=_target(), message="on time",
@@ -651,7 +712,7 @@ def test_message_agent_surfaces_runtime_offline_refusal(tmp_path, monkeypatch):
          "connection_label": "Hermes Cloud", "online": False},
     ])
     monkeypatch.setattr(
-        "tools.bot_mode_dm._spawn_delivery",
+        "bots.dm_delivery._spawn_delivery",
         lambda *a, **k: json.dumps({"status": "queued"}),
     )
     agent = _FakeAgent(home)
@@ -706,3 +767,46 @@ def test_delivery_env_carries_only_the_given_author(monkeypatch):
     assert "HERMES_SESSION_ID" not in env
     assert "HERMES_SESSION_PROFILE" not in env
     assert env["HERMES_SESSION_STALL_TIMEOUT"] == "97"
+
+
+def test_delivery_env_under_multiplex_names_the_pinned_launch_home(tmp_path, monkeypatch):
+    """A relayed DM into the launch profile spawns with the launch home and its secrets, even after a
+    host mirrors another home into HERMES_HOME; a bound scope or home override still wins."""
+    from agent.secret_scope import reset_secret_scope, set_multiplex_active, set_secret_scope
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    launch, mirrored = tmp_path / "launch", tmp_path / "mirrored"
+    launch.mkdir()
+    mirrored.mkdir()
+    (launch / ".env").write_text("OPENROUTER_API_KEY=sk-launch\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(launch))
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    set_multiplex_active(True)  # pins the launch home
+    monkeypatch.setenv("HERMES_HOME", str(mirrored))
+
+    env = bot_relay.delivery_env(None, None)
+    assert env["HERMES_HOME"] == str(launch)
+    assert env["OPENROUTER_API_KEY"] == "sk-launch"
+
+    token = set_secret_scope({"OPENROUTER_API_KEY": "sk-bound"})
+    try:
+        assert bot_relay.delivery_env(None, None)["OPENROUTER_API_KEY"] == "sk-bound"
+    finally:
+        reset_secret_scope(token)
+
+    (mirrored / ".env").write_text("OPENROUTER_API_KEY=sk-override\n", encoding="utf-8")
+    home_token = set_hermes_home_override(str(mirrored))
+    try:
+        env = bot_relay.delivery_env(None, None)
+        assert (env["HERMES_HOME"], env["OPENROUTER_API_KEY"]) == (str(mirrored), "sk-override")
+    finally:
+        reset_hermes_home_override(home_token)
+
+
+def test_delivery_env_single_profile_host_passes_the_process_env_through(tmp_path, monkeypatch):
+    """Without multiplex nothing is pinned or overlaid: the child sees the process env as before."""
+    (tmp_path / ".env").write_text("OPENROUTER_API_KEY=from-dotenv\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("OPENROUTER_API_KEY", "from-shell")
+
+    assert bot_relay.delivery_env(None, None)["OPENROUTER_API_KEY"] == "from-shell"

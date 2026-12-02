@@ -2,28 +2,61 @@
 from __future__ import annotations
 
 import argparse
+import filecmp
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import zipfile
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
+from pm.filesystem import is_junction, long_root
 from pm.install import _lockfile
 from pm.lock import Facts
 from pm.registry import get_package, walk
 from pm.store import current_target
+from pm.testenv import DEVELOPER_TOOLS
 
-def _bundle_package_names() -> list[str]:
+# The browser tool installs it on first use; Squirrel.Mac before Electron 44.7 can't download a 1 GiB update ZIP.
+_FIRST_USE_ON_MACOS = frozenset({"chromium"})
+# Non-excluded extension (MakeAppx skips DEFLATE on .zip/.tar/.gz/.cab): storing
+# members uncompressed inside .hpkg lets MakeAppx compress 64 KiB blocks natively
+# while collapsing ~33k loose Windows uv-cache entries into one MSIX entry.
+UV_CACHE_ARCHIVE_NAME = "uv-cache.hpkg"
+_DETERMINISTIC_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
+
+
+def _bundle_package_names(target: str | None = None) -> list[str]:
+    target = current_target() if target is None else target
+    left_out = _FIRST_USE_ON_MACOS if target.startswith("darwin-") else frozenset()
     names = [
         n
         for n in _lockfile().names()
-        if not get_package(n).internal or n == "uv"
+        # Developer tools (just) are never part of a user install.
+        if (not get_package(n).internal or n == "uv") and n not in DEVELOPER_TOOLS and n not in left_out
     ]
     if "python" not in names:
         names.append("python")
     return names
+
+
+def _tools_for_builder(names: list[str], store: Path, target: str) -> list[str]:
+    """Admit entries whose glibc floor exceeds this builder after proving they came from the compatible userland."""
+    from pm.build_operations import verified_tools
+
+    staged = [name for name in names
+              if get_package(name).minimum_glibc.get(target) is not None
+              and get_package(name).native_abi_reason(target)]
+    if staged:
+        # The compatible PM installed and probed these exact entries in this job's
+        # payload store. Recheck lock, target, tree digests and links without executing
+        # them on the old libc. Never substitute a missing entry or mint its facts.
+        verified_tools(staged, source_store=store, target=target)
+    return [name for name in names if name not in staged]
 
 
 def _arch_guard(store_dir: Path) -> list[str]:
@@ -54,7 +87,106 @@ def _arch_guard(store_dir: Path) -> list[str]:
 
 from pm.uv_cache_prune import lock_package_names, prune_uv_cache_to_lock
 
-__all__ = ["prune_uv_cache_to_lock", "lock_package_names", "stage_uv_cache"]
+__all__ = [
+    "PORTABLE_GIT_TRIM_SUBDIRS",
+    "UV_CACHE_ARCHIVE_NAME",
+    "lock_package_names",
+    "pack_uv_cache_archive",
+    "prune_uv_cache_to_lock",
+    "stage_uv_cache",
+    "trim_portable_git",
+]
+
+
+def _raise_walk_error(error: OSError) -> None:
+    """``os.walk`` skips a directory it cannot list; an archive missing that subtree must not ship."""
+    raise error
+
+
+def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
+    """Pack a staged Windows uv-cache tree into a deterministic ZIP_STORED ``.hpkg``.
+
+    Uses ``ZIP_STORED`` under the non-excluded ``.hpkg`` extension so MakeAppx
+    DEFLATE-compresses each 64 KiB block natively (preserving MSIX size and
+    block-level delta updates) while collapsing tens of thousands of cache files
+    into one MSIX entry. Members are sorted with ``archive-v0/`` first so
+    streaming extraction publishes archive buckets before wheel pointers.
+    """
+    root = long_root(source)
+    entries: list[tuple[str, Path]] = []
+    for directory, dirs, files in os.walk(root, onerror=_raise_walk_error):
+        dir_path = Path(directory)
+        dirs.sort()
+        for name in dirs:
+            candidate = dir_path / name
+            if candidate.is_symlink() or is_junction(candidate):
+                raise ValueError(f"uv-cache archive cannot contain symlink or junction: {candidate}")
+        for name in sorted(files):
+            candidate = dir_path / name
+            if candidate.is_symlink() or is_junction(candidate):
+                raise ValueError(f"uv-cache archive cannot contain symlink or junction: {candidate}")
+            rel = candidate.relative_to(root).as_posix()
+            if rel == ".seeded":
+                continue
+            entries.append((rel, candidate))
+    entries.sort(key=lambda item: (not item[0].startswith("archive-v0/"), item[0]))
+
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    # A fixed name, so the next pack replaces what a killed one left: desktop packaging ships
+    # the payload directory whole. The caller's preparation lock keeps two packs apart. The
+    # leftover is unlinked, never opened, so a link left there can't be written through.
+    staging_path = archive_path.with_name(f".{archive_path.name}.tmp")
+    staging_path.unlink(missing_ok=True)
+    try:
+        with zipfile.ZipFile(staging_path, "x", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
+            for rel, candidate in entries:
+                info = zipfile.ZipInfo(filename=rel, date_time=_DETERMINISTIC_ZIP_TIME)
+                info.compress_type = zipfile.ZIP_STORED
+                info.external_attr = 0o644 << 16
+                with candidate.open("rb") as src:
+                    # zipfile chooses the member's ZIP64 header from this size before writing.
+                    info.file_size = os.fstat(src.fileno()).st_size
+                    with zf.open(info, "w") as dst:
+                        shutil.copyfileobj(src, dst, length=1024 * 1024)
+        os.replace(staging_path, archive_path)
+    finally:
+        staging_path.unlink(missing_ok=True)
+    return len(entries)
+
+
+# Audited non-runtime PortableGit trees to trim on Windows payloads:
+#   - usr/share/vim (2,362 Vim runtime/syntax/doc files)
+#   - <mingw>/share/doc/git-doc (1,162 Git .adoc/.html manpages & RelNotes),
+#     where <mingw> is ucrt64 in the x64 build and clangarm64 in the arm64 one
+# Never touches bash.exe, git.exe, sh.exe, ssh.exe, coreutils, zoneinfo, or
+# license files (<mingw>/share/doc/xz/COPYING*, usr/share/licenses/**).
+PORTABLE_GIT_TRIM_SUBDIRS = ("usr/share/vim", "ucrt64/share/doc/git-doc", "clangarm64/share/doc/git-doc")
+_LICENSE_NAME_TOKENS = ("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT")
+
+
+def trim_portable_git(git_dir: Path) -> int:
+    """Remove audited non-license Vim runtime and git-doc files from a staged PortableGit tree."""
+    from pm.filesystem import long_root
+
+    root = long_root(git_dir)
+    if not root.is_dir():
+        return 0
+    removed = 0
+    for rel_dir in PORTABLE_GIT_TRIM_SUBDIRS:
+        target = root / rel_dir
+        if not target.is_dir() or target.is_symlink():
+            continue
+        for dirpath, dirnames, filenames in os.walk(target, topdown=False):
+            current = Path(dirpath)
+            for name in filenames:
+                upper = name.upper()
+                if any(token in upper for token in _LICENSE_NAME_TOKENS):
+                    continue
+                (current / name).unlink()
+                removed += 1
+            if not any(current.iterdir()):
+                current.rmdir()
+    return removed
 
 
 def stage_uv_cache(source: Path, destination: Path) -> None:
@@ -65,6 +197,12 @@ def stage_uv_cache(source: Path, destination: Path) -> None:
     source — so they stay out. Built wheel ZIPs (including the copies uv keeps
     beside sdist metadata.msgpack shards) ship: without them an offline
     rebuild falls back to wanting the sdist download and fails closed.
+
+    On macOS and Linux, uv's wheel entries (``wheels-v*/pypi/<name>/<version>``,
+    a hash directory deeper for URL, git and named-index sources) are relative
+    symlinks into ``archive-v0/``, and they ship as links. Following them
+    stored every unpacked wheel a second time and gave the seeded machine
+    cache directories where uv renames its own links (#141891).
     """
     def ignore(directory: str, names: list[str]) -> set[str]:
         path = Path(directory)
@@ -78,7 +216,34 @@ def stage_uv_cache(source: Path, destination: Path) -> None:
             return {"src"}
         return set()
 
-    shutil.copytree(source, destination, ignore=ignore)
+    shutil.copytree(source, destination, ignore=ignore, symlinks=True)
+
+
+def link_cache_to_venv(cache: Path, site_packages: Path) -> int:
+    """Replace each unpacked-wheel file the venv holds byte for byte with a relative link to it.
+
+    The payload venv was installed from these same archives, so most of the cache is a second
+    copy. Squirrel.Mac before Electron 44.7 holds the whole update ZIP in one buffer and crashes
+    past 1 GiB, so the macOS ZIP ships each file once. The uv seed copies the bytes back out.
+    """
+    archives = cache / "archive-v0"
+    linked = 0
+    for bucket in sorted(archives.iterdir()) if archives.is_dir() else ():
+        if bucket.is_symlink() or not bucket.is_dir():
+            continue
+        for directory, _dirs, names in os.walk(bucket):
+            for name in names:
+                path = Path(directory) / name
+                installed = site_packages / path.relative_to(bucket)
+                if (path.is_symlink() or installed.is_symlink() or not installed.is_file()
+                        or not filecmp.cmp(path, installed, shallow=False)):
+                    continue
+                staging = path.with_name(f".{name}.link")
+                os.symlink(os.path.relpath(installed, path.parent), staging)
+                os.replace(staging, path)
+                linked += 1
+    filecmp.clear_cache()
+    return linked
 
 
 def stage_pm_runtime(root: Path, python: Path, repo: Path, *, offline: bool = False,
@@ -126,13 +291,24 @@ def stage_native(args) -> int:
                    "--ref", args.ref or "HEAD", "--source", str(root)]
         for name, product in getattr(args, "frontends", {}).items():
             command += [f"--{name}", str(product)]
-        return subprocess.run(command, cwd=root, env=env).returncode
+        return subprocess.run(command, cwd=root, env=env, check=False).returncode
+
+
+@contextmanager
+def _phase(label: str):
+    """Name each staging phase and its duration: several run minutes without output."""
+    print(f"  {label}…", flush=True)
+    started = time.monotonic()
+    yield
+    print(f"  ✓ {label} ({time.monotonic() - started:.1f}s)", flush=True)
 
 
 def prune_staged_store(store_dir: Path, names: list[str]) -> None:
     """Prune this build's store, never the ambient user's tool store."""
     facts = Facts(store_dir / "facts.json", strict=True)
     facts.retain({package.name for package in walk(names)})
+    # No other checkout shares a build's store: only the selected pins are live here.
+    facts.drop_dead_pins(lambda name, row: row["entry"] == facts.get(name)["entry"])
     keep = facts.entries_in_use()
     for entry in store_dir.iterdir():
         if entry.is_dir() and not entry.name.startswith(".") and entry.name not in keep:
@@ -156,7 +332,7 @@ def prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
         prepared_path(out).unlink(missing_ok=True)
         (out / "manifest.json").unlink(missing_ok=True)
         return _prepare_native(out=out, ref=ref, source=Path(source).resolve(),
-                               cache=Path(cache).resolve(), tools=tools, env=env)
+                               cache=Path(cache).absolute(), tools=tools, env=env)
 
 
 def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
@@ -168,11 +344,11 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
     store_dir.mkdir(parents=True, exist_ok=True)
     repo_dir = out / "hermes-agent"
     from scripts.bundles.payload import INERT_SNAPSHOT_DIRS, snapshot
-    print(f"staging repo snapshot ({ref})…", flush=True)
     revision = subprocess.check_output(
         ["git", "rev-parse", "--verify", f"{ref}^{{commit}}"], cwd=source,
         text=True, encoding="utf-8").strip()
-    snapshot(source, revision, repo_dir, exclude=INERT_SNAPSHOT_DIRS)
+    with _phase(f"staging repo snapshot ({ref})"):
+        snapshot(source, revision, repo_dir, exclude=INERT_SNAPSHOT_DIRS)
     # PM's provider code reads its adjacent lock. Never combine that tool graph
     # with a revision selecting different pins.
     if (repo_dir / "pm/lock.json").read_bytes() != paths.lockfile_path().read_bytes():
@@ -185,10 +361,13 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
     ]
     from pm import prepare_tools, stage_tools
 
-    prepare_tools(names, out=Path(tools) if tools is not None else store_dir,
-                  target=current_target(), cache=cache)
+    local = _tools_for_builder(names, store_dir, current_target())
+    with _phase(f"preparing {len(local)} pinned tools"):
+        prepare_tools(local, out=Path(tools) if tools is not None else store_dir,
+                      target=current_target(), cache=cache)
     if tools is not None:
-        stage_tools(names, source_store=Path(tools), out=store_dir, target=current_target())
+        with _phase("copying verified tools into the payload store"):
+            stage_tools(local, source_store=Path(tools), out=store_dir, target=current_target())
 
     # Prune the staged store BEFORE the venv sync and packaging: drop the
     # fetch-<sha> download-cache archives (needed only at install time — dead
@@ -199,7 +378,8 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
     # Only this build's store is ours to prune; machine-wide partials are not.
     # Cached facts may still name packages removed from the current selection.
     # Retain the dependency closure before using facts as the deletion roots.
-    prune_staged_store(store_dir, names)
+    with _phase("pruning the staged tool store"):
+        prune_staged_store(store_dir, names)
 
 
     facts = Facts(store_dir / "facts.json")
@@ -212,8 +392,8 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
 
     if python_bin is None:
         raise FileNotFoundError("staged Python executable is missing")
-    stage_pm_runtime(out, python_bin, repo_dir, cache=cache)
-    print("✓ pm-runtime (independent locked dependencies)", flush=True)
+    with _phase("pm-runtime (independent locked dependencies)"):
+        stage_pm_runtime(out, python_bin, repo_dir, cache=cache)
 
     # Build + sync INSIDE the staged repo: the editable project install
     # must point at the payload's own tree, not this checkout.
@@ -234,10 +414,17 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
 
     features = installed_extras(repo_dir, venv_dir, python_exe=python_bin)
     write_features(features, out)
+
+    # The payload venv was built from this exact lock and feature set. Publish
+    # that state so the first runtime sync can reuse the shipped environment
+    # instead of rebuilding it before any plugin dependencies are requested.
+    from pm.packages import Venv
+
+    facts.record_state("venv", Venv(repo_dir).expected_stamp(features, plugin_dirs=[]), features)
     print(f"✓ enabled-features.json ({len(features)} extras recorded)")
 
-    # Ship the full uv cache (build-only sdist sources and wheel ZIPs are
-    # already excluded by stage_uv_cache). Any per-install venv rebuild —
+    # Ship the full uv cache (build-only sdist sources are already excluded by
+    # stage_uv_cache). Any per-install venv rebuild —
     # plugin extras, feature changes — resolves entirely from the shipped
     # wheels with zero network access, on every profile of this install.
     payload_cache = out / "uv-cache"
@@ -251,6 +438,20 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
         print(f"✓ uv-cache (lock-scoped: pruned {pruned} stale entries; offline rebuilds resolve from shipped wheels)", flush=True)
     else:
         raise InstallError("uv-cache", "runtime dependency cache is missing")
+    if current_target().startswith("win32-"):
+        from scripts.bundles.msix_names import drop_msix_reserved_names
+        for tree in drop_msix_reserved_names(out):
+            print(f"✓ msix: dropped {tree.as_posix()} (holds a package-reserved name, never read at runtime)")
+        archive_path = out / UV_CACHE_ARCHIVE_NAME
+        packed = pack_uv_cache_archive(payload_cache, archive_path)
+        shutil.rmtree(long_root(payload_cache))
+        print(f"✓ uv-cache: packed {packed} entries into {UV_CACHE_ARCHIVE_NAME} (ZIP_STORED)", flush=True)
+        git_fact = facts.get("git")
+        if git_fact and git_fact.get("entry"):
+            # record_tools() below hashes the trimmed tree into facts.json.
+            trimmed = trim_portable_git(store_dir / git_fact["entry"])
+            if trimmed:
+                print(f"✓ git: trimmed {trimmed} unused Vim/git-doc files from staged PortableGit")
 
     bad = _arch_guard(store_dir)
     for line in bad:
@@ -266,11 +467,22 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
     site = dependency_site(venv_dir, python_fact["version"], current_target())
     (site / "hermes-agent.pth").write_text(
         Path(os.path.relpath(repo_dir, site)).as_posix() + "\n", encoding="utf-8")
+    # An MSIX holds no links, and uv's Windows cache uses pointer files instead.
+    if not current_target().startswith("win32-"):
+        linked = link_cache_to_venv(payload_cache, site)
+        print(f"✓ uv-cache: {linked} files the venv holds byte for byte ship once, as links into it")
     from scripts.bundles.payload import relativize_links
     relativize_links(out)
     from scripts.bundles.bytecode import bake_bytecode
     baked = bake_bytecode(out, python_bin)
-    print(f"✓ baked bytecode ({baked['modules']} modules, unchecked-hash, read-only caches)")
+    print(f"✓ baked bytecode ({baked['modules']} modules, unchecked-hash, owner-writable caches)")
+    if current_target().startswith("win32-"):
+        from scripts.bundles.hpkg_packages import pack_pilot_site_packages
+        for info in pack_pilot_site_packages(site, python_bin):
+            print(
+                f"✓ hpkg: packed {info['package']} into {info['archive']} "
+                f"({info['members']} members, {info['pyc_checked']} unchecked-hash pycs verified)"
+            )
     inputs = AgentInputs(
         project=repo_dir / "pyproject.toml", code=repo_dir, repo="hermes-agent",
         placement="contained", target=current_target(), python=python_bin,
@@ -297,6 +509,7 @@ def finish_native(prepared: Path, frontends: dict[str, Path]) -> int:
         inputs = load_prepared(prepared)
         values = asdict(inputs)
         values["frontends"] = {name: Path(path).absolute() for name, path in frontends.items()}
+        print("assembling verified payload", flush=True)
         assemble(AgentInputs.from_dict(values), out)
     print(f"✓ manifest ({out / 'manifest.json'})")
     return 0
@@ -329,8 +542,9 @@ def main() -> int:
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--tui", type=Path)
     parser.add_argument("--web", type=Path)
+    parser.add_argument("--webapp", type=Path)
     args = parser.parse_args()
-    args.frontends = {name: path for name in ("tui", "web") if (path := getattr(args, name)) is not None}
+    args.frontends = {name: path for name in ("tui", "web", "webapp") if (path := getattr(args, name)) is not None}
     return _stage_native(args)
 
 

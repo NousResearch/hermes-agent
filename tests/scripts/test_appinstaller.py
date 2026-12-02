@@ -7,14 +7,14 @@ from pathlib import Path
 import pytest
 
 from scripts.bundles import release_artifacts as artifacts
-from tests.scripts.test_release_r2 import r2_server  # noqa: F401
+from tests.scripts.test_release_r2 import r2_server as r2_server  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
 
 
 @pytest.mark.parametrize('variant', ['bundled', 'light'])
 def test_canary_publication_verifies_native_identity_and_uploads_bundle_before_pointer(tmp_path, r2_server, variant):
     import zipfile
 
-    tag, version = 'v1.2.4+canary.20260902T000000Z', '1.2.4.1440'
+    tag, version = 'canary.20260902T000000Z-v1.2.4', '1.2.4.1440'
     identity, publisher = f'Fixture.{variant}.Canary', 'CN=Fixture & Team'
     bundle = tmp_path / 'app.msixbundle'
     manifest = ET.Element('Bundle')
@@ -55,3 +55,24 @@ def test_canary_publication_verifies_native_identity_and_uploads_bundle_before_p
     assert not any(method == 'PUT' and path.endswith('canary.appinstaller')
                    for method, path, _ in r2_server.requests)
     assert r2_server.store[pointer] == previous
+
+
+def test_embedded_descriptor_is_the_canary_feed_publication_writes(tmp_path, r2_server):
+    """A sideload canary MSIX embeds (uap13:AutoUpdate) the descriptor its canary publication writes."""
+    import zipfile
+
+    tag, version = 'canary.20260902T000000Z-v1.2.4', '1.2.4.1440'
+    identity, publisher = 'Fixture.Bundled.Canary', 'CN=Fixture & Team'
+    bundle = tmp_path / 'Fixture-1.2.4.1440-win.msixbundle'
+    manifest = ET.Element('Bundle')
+    ET.SubElement(manifest, 'Identity', {'Name': identity, 'Publisher': publisher, 'Version': version})
+    with zipfile.ZipFile(bundle, 'w') as archive:
+        archive.writestr('AppxMetadata/AppxBundleManifest.xml', ET.tostring(manifest))
+    base = 'https://releases.example'
+    artifacts.main(['publish-appinstaller', '--root', str(tmp_path / 'publish'), '--tag', tag, '--variant', 'bundled',
+                    '--bundle', str(bundle), '--identity', identity, '--publisher', publisher, '--version', version,
+                    '--public-base', base])
+    embedded = tmp_path / 'Update.appinstaller'
+    artifacts.write_embedded_appinstaller(embedded, tag=tag, archive=tag, bundle=bundle.name, identity=identity,
+                                          publisher=publisher, version=version, public_base=base)
+    assert embedded.read_bytes() == r2_server.store['releases/win32/canary/canary.appinstaller'][0]

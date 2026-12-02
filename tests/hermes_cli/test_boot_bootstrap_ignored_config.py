@@ -8,12 +8,19 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from hermes_cli import boot_bootstrap, post_update
 from hermes_cli.config import DEFAULT_CONFIG
 from hermes_cli.config_version_stamp import read_config_version_stamp
 
 
-def test_a_start_that_ignores_the_config_leaves_its_migration_to_the_next_start(tmp_path, monkeypatch):
+@pytest.mark.parametrize("ignore", [
+    lambda mp: mp.setenv("HERMES_IGNORE_USER_CONFIG", "1"),
+    lambda mp: mp.setattr("sys.argv", ["hermes", "--ignore-user-config", "status"]),
+    lambda mp: mp.setattr("sys.argv", ["hermes", "--safe-mode", "status"]),
+], ids=["env", "flag", "safe-mode"])
+def test_a_start_that_ignores_the_config_leaves_its_migration_to_the_next_start(tmp_path, monkeypatch, ignore):
     home = tmp_path / ".hermes"
     home.mkdir()
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -26,11 +33,12 @@ def test_a_start_that_ignores_the_config_leaves_its_migration_to_the_next_start(
         json.dumps({"commit": "aaaa1111", "payload": "full", "updateMechanism": "electron-updater"}), encoding="utf-8")
     monkeypatch.setattr(post_update, "BOOT_HOME_STEPS", (("migrate_config", post_update.step_migrate_config),))
 
-    monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
-    boot_bootstrap.run_boot_bootstrap(install)
+    with monkeypatch.context() as ignoring:
+        ignore(ignoring)
+        boot_bootstrap.run_boot_bootstrap(install)
     assert (home / "config.yaml").read_text(encoding="utf-8") == outdated
 
-    monkeypatch.delenv("HERMES_IGNORE_USER_CONFIG")
+    monkeypatch.setattr("sys.argv", ["hermes", "status"])
     boot_bootstrap.run_boot_bootstrap(install)
     stamp, latest = read_config_version_stamp()
     assert stamp == latest

@@ -236,9 +236,13 @@ def _primary_route_tables_for_current_home():
         else:
             routes = shared.routes
         if routes is None:
-            complete = _managed_layer_readable()
-            routes = _primary_routes(primary_home)
-            if complete and _managed_layer_readable():
+            try:
+                routes = _primary_routes(primary_home, strict_managed=True)
+            except Exception:  # health: allow BLE001 -- retried fail-open below, as outside a pass
+                # A table read without the managed layer serves this lookup only, so later
+                # profiles re-read instead of inheriting it after the managed file recovers.
+                routes = _primary_routes(primary_home)
+            else:
                 with shared.lock:
                     if shared.routes is None:
                         shared.routes = routes
@@ -250,19 +254,7 @@ def _primary_route_tables_for_current_home():
         return [], None
 
 
-def _managed_layer_readable() -> bool:
-    """False while a managed config.yaml exists but cannot be read or parsed. ``read_yaml_layers``
-    then answers with the user layer alone; that answer serves the current lookup, as before passes
-    existed, but a pass must not hand it to later profiles after the managed file recovers."""
-    from hermes_cli import managed_scope
-    try:
-        managed_scope.load_managed_config(strict=True)
-    except Exception:  # health: allow BLE001 -- any strict-read failure means the overlay was skipped
-        return False
-    return True
-
-
-def _primary_routes(primary_home) -> list:
+def _primary_routes(primary_home, *, strict_managed: bool = False) -> list:
     """Every ``profile_routes`` entry of the primary home, most-specific-first (dispatch order)."""
     # Same layers the primary gateway's own loader reads: routes pinned in the managed scope
     # (/etc/hermes/config.yaml) never reached the raw user-file read (#121212), so preflight
@@ -279,7 +271,7 @@ def _primary_routes(primary_home) -> list:
     from agent.secret_scope import _is_process_home
     with bind_state(scope_for_profile(primary_home), hydrate_secrets=False, terminal=False,
                     stamp_home=not _is_process_home(primary_home)):
-        layered = read_yaml_layers(primary_home.expanduser())
+        layered = read_yaml_layers(primary_home.expanduser(), strict_managed=strict_managed)
     routes_raw = layered.get("profile_routes")
     if routes_raw is None and isinstance(layered.get("gateway"), dict):
         routes_raw = layered["gateway"].get("profile_routes")

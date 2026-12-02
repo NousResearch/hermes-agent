@@ -34,6 +34,7 @@ class TestHonchoClientConfigDefaults:
         assert config.enabled is False
         assert config.save_messages is True
         assert config.session_strategy == "per-directory"
+        assert config.gateway_session_scope == "chat"
         assert config.recall_mode == "hybrid"
         assert config.session_peer_prefix is False
         assert config.sessions == {}
@@ -91,6 +92,14 @@ class TestFromEnv:
 
 
 class TestFromGlobalConfig:
+    def test_gateway_session_scope_is_configurable(self, tmp_path):
+        config_path = tmp_path / "honcho.json"
+        config_path.write_text(json.dumps({"gatewaySessionScope": "conversation"}))
+
+        config = HonchoClientConfig.from_global_config(config_path=config_path)
+
+        assert config.gateway_session_scope == "conversation"
+
     def test_missing_config_falls_back_to_env(self, tmp_path):
         with patch.dict(os.environ, {}, clear=True):
             config = HonchoClientConfig.from_global_config(
@@ -592,6 +601,23 @@ class TestResolveSessionNameGatewayKey:
         assert result == "agent-main-telegram-dm-8439114563"
         assert ":" not in result
 
+    def test_conversation_scope_qualifies_gateway_key(self):
+        """An opt-in gateway conversation segment isolates explicit /new boundaries."""
+        config = HonchoClientConfig(gateway_session_scope="conversation")
+        result = config.resolve_session_name(
+            gateway_session_key="agent:main:telegram:dm:8439114563",
+            gateway_conversation_segment="telegram-g1",
+        )
+        assert result == "agent-main-telegram-dm-8439114563-telegram-g1"
+
+    def test_conversation_scope_falls_back_to_chat_key_without_segment(self):
+        """A missing durable segment must preserve the stable legacy gateway identity."""
+        config = HonchoClientConfig(gateway_session_scope="conversation")
+        result = config.resolve_session_name(
+            gateway_session_key="agent:main:telegram:dm:8439114563",
+        )
+        assert result == "agent-main-telegram-dm-8439114563"
+
 
 class TestResolveSessionNameLengthLimit:
     """Regression tests for Honcho's 100-char session ID limit (issue #13868).
@@ -632,6 +658,20 @@ class TestResolveSessionNameLengthLimit:
         config = HonchoClientConfig()
         result_a = config.resolve_session_name(gateway_session_key=key_a)
         result_b = config.resolve_session_name(gateway_session_key=key_b)
+        assert result_a != result_b
+        assert len(result_a) == self.HONCHO_MAX
+        assert len(result_b) == self.HONCHO_MAX
+
+    def test_long_conversation_qualified_gateway_keys_do_not_collide(self):
+        key = "agent:main:telegram:group:" + ("a" * 200)
+        config = HonchoClientConfig(gateway_session_scope="conversation")
+        result_a = config.resolve_session_name(
+            gateway_session_key=key, gateway_conversation_segment="telegram-g1"
+        )
+        result_b = config.resolve_session_name(
+            gateway_session_key=key, gateway_conversation_segment="telegram-g2"
+        )
+        assert result_a is not None and result_b is not None
         assert result_a != result_b
         assert len(result_a) == self.HONCHO_MAX
         assert len(result_b) == self.HONCHO_MAX

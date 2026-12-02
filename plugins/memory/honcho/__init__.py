@@ -242,6 +242,7 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         return cfg.resolve_session_name(
             session_title=kwargs.get("session_title"), session_id=session_id,
             gateway_session_key=kwargs.get("gateway_session_key"),
+            gateway_conversation_segment=kwargs.get("gateway_conversation_segment"),
         ) or session_id or "hermes-default"
 
     def _can_start_init(self) -> bool:

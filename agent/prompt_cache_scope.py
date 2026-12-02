@@ -83,6 +83,38 @@ def _conversation_generation(session_key: str, source: str, session_db: Any) -> 
     return "" if generation is None else str(int(generation))
 
 
+def gateway_conversation_segment(agent: Any) -> Optional[str]:
+    """Stable, readable gateway segment for integrations that honor ``/new``.
+
+    A gateway route names a chat, not one user-visible conversation: explicit reset
+    boundaries advance its durable generation while compression keeps it unchanged.
+    ``None`` preserves an integration's legacy per-chat identity when the durable
+    state cannot be read, rather than guessing from a mutable physical session id.
+    """
+    key = str(getattr(agent, "_gateway_session_key", "") or "").strip()
+    if not key or getattr(agent, "_persist_disabled", False):
+        return None
+    sid = str(getattr(agent, "session_id", None) or "")
+    db = getattr(agent, "_session_db", None)
+    if not sid or db is None:
+        return None
+    try:
+        identity = getattr(db, "declared_scope_identity", None)
+        if callable(identity):
+            is_fork, row_source = identity(sid)  # type: ignore[misc]
+        else:
+            is_fork = db.is_explicit_fork_child(sid)
+            row_source = None
+        if is_fork:
+            return None
+        source = _agent_source(agent, sid, db, row_source)
+        generation = _conversation_generation(key, source, db) or "0"
+    except Exception:
+        logger.debug("gateway conversation segment resolution failed", exc_info=True)
+        return None
+    return f"{source}-g{generation}"
+
+
 def declared_conversation_scope(agent: Any) -> Optional[str]:
     """Host-declared logical conversation scope (``gwk_<sha256[:24]>``), or None.
 

@@ -118,6 +118,7 @@ _OBSERVATION_MODES = (
     {"unified", "directional"},
     "directional",
 )
+_GATEWAY_SESSION_SCOPES = ({}, {"chat", "conversation"}, "chat")
 _VALID_REASONING_LEVELS = ("minimal", "low", "medium", "high", "max")
 
 # Granular observation booleans derived from the legacy string mode; explicit
@@ -320,6 +321,8 @@ def _behavior_fields(look: _HostLookup, explicitly_configured: bool) -> dict[str
         "observation_mode": observation_mode,
         **_resolve_observation(observation_mode, look.pick("observation")),
         "session_strategy": look.pick("sessionStrategy", "per-directory"),
+        "gateway_session_scope": _normalize_choice(
+            look.pick("gatewaySessionScope") or "chat", _GATEWAY_SESSION_SCOPES),
         "session_peer_prefix": look.pick_set("sessionPeerPrefix", False),
     }
 
@@ -382,6 +385,9 @@ class HonchoClientConfig:
     ai_observe_others: bool = True
     # Session resolution
     session_strategy: str = "per-directory"
+    # Gateways default to one Honcho session per chat. ``conversation`` uses
+    # Hermes' durable reset generation, so `/new` rotates while compression does not.
+    gateway_session_scope: str = "chat"
     session_peer_prefix: bool = False
     sessions: dict[str, str] = field(default_factory=dict)
     raw: dict[str, Any] = field(default_factory=dict)
@@ -473,6 +479,7 @@ class HonchoClientConfig:
     def resolve_session_name(
         self, cwd: str | None = None, session_title: str | None = None,
         session_id: str | None = None, gateway_session_key: str | None = None,
+        gateway_conversation_segment: str | None = None,
     ) -> str | None:
         """Resolve the Honcho session name. Order: gateway session key (per-chat isolation no
         cwd/strategy gives) -> per-session strategy's session_id (authoritative, so a generated
@@ -485,6 +492,9 @@ class HonchoClientConfig:
 
         cwd = cwd or os.getcwd()
         if gateway_session_key and _slug(gateway_session_key):
+            if self.gateway_session_scope == "conversation" and _slug(gateway_conversation_segment or ""):
+                original = f"{gateway_session_key}-{gateway_conversation_segment}"
+                return self._enforce_session_id_limit(_slug(original), original)
             return self._enforce_session_id_limit(_slug(gateway_session_key), gateway_session_key)
         if self.session_strategy == "per-session" and session_id:
             return self._with_peer_prefix(session_id)

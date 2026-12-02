@@ -252,6 +252,7 @@ Pick **[e]** at the prompt to set the three keys directly instead of going throu
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `sessionStrategy` | string | `"per-directory"` | `"per-directory"`, `"per-session"`, `"per-repo"` (git root), `"global"` |
+| `gatewaySessionScope` | string | `"chat"` | Gateway-only: `"chat"` keeps one Honcho session per chat; `"conversation"` starts a fresh session after `/new` or `/reset`, while keeping compression continuations together. |
 | `sessionPeerPrefix` | bool | `false` | Prepend peer name to session keys |
 | `sessions` | object | `{}` | Manual directory-to-session-name mappings |
 
@@ -269,7 +270,7 @@ The Honcho session name determines which conversation bucket memory lands in. Re
 | 6 | `per-directory` strategy | Current directory basename (`src`) |
 | 7 | `global` strategy | Workspace name (`hermes`) |
 
-Gateway platforms always resolve via priority 3 (per-chat isolation) regardless of `sessionStrategy`. The strategy setting only affects CLI sessions.
+Gateway platforms always resolve via priority 3 regardless of `sessionStrategy`. By default the gateway key is stable per chat; opt into `gatewaySessionScope: "conversation"` to add Hermes' durable reset generation, so `/new` and `/reset` create a new Honcho session without splitting compression continuations. The strategy setting only affects CLI sessions.
 
 If `sessionPeerPrefix` is `true`, the peer name is prepended: `alice-hermes-agent`.
 

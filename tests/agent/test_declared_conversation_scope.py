@@ -31,6 +31,7 @@ from agent.portal_tags import (
 from agent.prompt_cache_scope import (
     declared_conversation_scope,
     declared_conversation_scope_safe,
+    gateway_conversation_segment,
     resolve_prompt_cache_scope,
 )
 from agent.transports.codex import _cache_scope_from_session_id, _content_cache_key
@@ -477,6 +478,41 @@ class TestConversationGenerationRotates:
         assert scope_before.startswith("gwk_")
         assert resolve_prompt_cache_scope(after).startswith("gwk_")
         assert resolve_prompt_cache_scope(after) != scope_before
+
+    def test_gateway_conversation_segment_rotates_on_new_but_not_compression(self, db):
+        """Honcho can use the same durable boundary without following compression children."""
+        before = self._keyed(db, "sess-A")
+        assert gateway_conversation_segment(before) == "telegram-g0"
+
+        # Compression is a physical-session rotation, not a user-visible new conversation.
+        db.end_session("sess-A", "context_compression")
+        compressed = self._keyed(db, "sess-B")
+        assert gateway_conversation_segment(compressed) == "telegram-g0"
+
+        db.end_session("sess-B", "session_reset")
+        after = self._keyed(db, "sess-C")
+        assert gateway_conversation_segment(after) == "telegram-g1"
+
+    def test_memory_provider_receives_gateway_conversation_segment(self, db):
+        """The provider init contract carries the reset-stable segment to integrations."""
+        from agent.agent_init import _memory_provider_init_kwargs
+
+        agent = self._keyed(db, "sess-A")
+        agent.platform = "telegram"
+        agent.session_cwd = None
+        for name in ("user_id", "user_id_alt", "user_name", "chat_id", "chat_name", "chat_type", "thread_id"):
+            setattr(agent, f"_{name}", None)
+
+        assert _memory_provider_init_kwargs(agent, "telegram")["gateway_conversation_segment"] == "telegram-g0"
+
+        db.end_session("sess-A", "session_reset")
+        next_agent = self._keyed(db, "sess-B")
+        next_agent.platform = "telegram"
+        next_agent.session_cwd = None
+        for name in ("user_id", "user_id_alt", "user_name", "chat_id", "chat_name", "chat_type", "thread_id"):
+            setattr(next_agent, f"_{name}", None)
+
+        assert _memory_provider_init_kwargs(next_agent, "telegram")["gateway_conversation_segment"] == "telegram-g1"
 
     @pytest.mark.parametrize(
         "reason",

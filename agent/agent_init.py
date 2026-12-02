@@ -1223,6 +1223,14 @@ def _memory_provider_init_kwargs(agent, platform) -> Dict[str, Any]:
         _val = getattr(agent, f"_{_ident}")
         if _val:
             kwargs[_ident] = _val
+    # Optional integrations can use the same durable boundary as prompt-cache affinity:
+    # `/new` advances it while compression leaves it stable. Resolution deliberately falls
+    # back to the integration's legacy per-chat key when the session DB is unavailable.
+    if kwargs.get("gateway_session_key"):
+        with suppress(Exception):
+            from agent.prompt_cache_scope import gateway_conversation_segment
+            if _segment := gateway_conversation_segment(agent):
+                kwargs["gateway_conversation_segment"] = _segment
     # Profile identity for per-profile provider scoping
     with suppress(Exception):
         from hermes_cli.profiles import get_active_profile_name

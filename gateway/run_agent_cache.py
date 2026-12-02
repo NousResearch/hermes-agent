@@ -49,10 +49,11 @@ class GatewayAgentCacheMixin:
             from plugins.memory.honcho.client import HonchoClientConfig, resolve_config_path
             path = resolve_config_path()
             try:
-                mtime_ns = path.stat().st_mtime_ns
+                stat = path.stat()
+                mtime_ns, size = stat.st_mtime_ns, stat.st_size
             except OSError:
-                mtime_ns = None
-            memo_key = (str(path), mtime_ns)
+                mtime_ns, size = None, None
+            memo_key = (str(path), mtime_ns, size)
             cached = cls._HONCHO_CACHE_BUSTING_MEMO.get(memo_key)
             if cached is not None:
                 return dict(cached)
@@ -64,6 +65,7 @@ class GatewayAgentCacheMixin:
                 "honcho.pin_peer_name": bool(hcfg.pin_peer_name),
                 "honcho.runtime_peer_prefix": hcfg.runtime_peer_prefix or "",
                 "honcho.user_peer_aliases": sorted(aliases.items()) if isinstance(aliases, dict) else [],
+                "honcho.gateway_session_scope": hcfg.gateway_session_scope,
             }
             cls._HONCHO_CACHE_BUSTING_MEMO = {memo_key: values}
             return dict(values)

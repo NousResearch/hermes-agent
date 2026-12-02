@@ -529,6 +529,22 @@ class TestPinTransition:
 
         assert sig_pinned["honcho.pin_peer_name"] != sig_unpinned["honcho.pin_peer_name"]
 
+    def test_cache_busting_signature_reflects_gateway_session_scope(self, tmp_path, monkeypatch):
+        """A scope flip must rebuild the gateway agent and its frozen Honcho session key."""
+        from gateway.run import GatewayRunner
+
+        cfg_path = tmp_path / "honcho.json"
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+        cfg_path.write_text(json.dumps({"apiKey": "k", "gatewaySessionScope": "chat"}))
+        chat = GatewayRunner._extract_cache_busting_config({"memory": {"provider": "honcho"}})
+
+        cfg_path.write_text(json.dumps({"apiKey": "k", "gatewaySessionScope": "conversation"}))
+        conversation = GatewayRunner._extract_cache_busting_config({"memory": {"provider": "honcho"}})
+
+        assert chat["honcho.gateway_session_scope"] == "chat"
+        assert conversation["honcho.gateway_session_scope"] == "conversation"
+
 
 class TestProfilePeerUniqueness:
     """Each Hermes profile can pin to its own unique peerName.

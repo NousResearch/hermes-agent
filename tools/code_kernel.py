@@ -282,6 +282,8 @@ class CellAuthority:
         self.owner_tool_call_id = tool_call_id or ""
         self._child_seq = 0
         self.ctx = contextvars.copy_context()
+        self._ctx_busy = threading.Lock()  # a Context can be entered by one thread at a time
+        self._ctx_busy_seq = threading.Lock()
         self.active = True
         # ((getter, setter), captured value) per thread-local prompt callback (approval, sudo, vault unlock…)
         self._callbacks: list = []
@@ -300,7 +302,14 @@ class CellAuthority:
         if not self.active:
             return tool_error("No active execute_code cell: the cell this kernel call "
                               "belonged to has settled, so its tool authority is retired.")
-        return self.ctx.run(self._invoke, tool_name, tool_args, self._mint_child_id())
+        child_id = self._mint_child_id()
+        if not self._ctx_busy.acquire(blocking=False):
+            # A concurrent parallel() call: run in a snapshot of the cell's context.
+            return self.ctx.copy().run(self._invoke, tool_name, tool_args, child_id)
+        try:
+            return self.ctx.run(self._invoke, tool_name, tool_args, child_id)
+        finally:
+            self._ctx_busy.release()
 
     def _mint_child_id(self) -> str | None:
         """``<owner>#<n>`` for the n-th dispatched call of this cell; ``None`` without an owner.
@@ -310,8 +319,9 @@ class CellAuthority:
         """
         if not self.owner_tool_call_id:
             return None
-        self._child_seq += 1
-        return f"{self.owner_tool_call_id}#{self._child_seq}"
+        with self._ctx_busy_seq:  # parallel() workers mint concurrently
+            self._child_seq += 1
+            return f"{self.owner_tool_call_id}#{self._child_seq}"
 
     def _invoke(self, tool_name: str, tool_args: dict, tool_call_id: str | None = None) -> str:
         from tools.calls import handle_function_call, suppress_post_tool_call_hook

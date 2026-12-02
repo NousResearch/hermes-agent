@@ -150,7 +150,7 @@ _TOOL_STUBS = {
 
 def _missing_hermes_tools_import_hint(m, enabled_tools) -> str:
     missing = m.group(1)
-    if missing in {"json_parse", "shell_quote", "retry"}:
+    if missing in {"json_parse", "shell_quote", "retry", "parallel"}:
         return (f"Import helpers with `from hermes_tools import {missing}`. "
                 "If that import failed, the generated module may be stale or another "
                 "hermes_tools may be first on sys.path. Check hermes_tools.__file__ "
@@ -167,7 +167,7 @@ def _missing_hermes_tools_import_hint(m, enabled_tools) -> str:
 # imports, treating tool results as strings, importing third-party packages absent from the sandbox.
 _FAILURE_HINT_RULES = (
     (r"cannot import name '(\w+)' from 'hermes_tools'", _missing_hermes_tools_import_hint),
-    (r"NameError: name '(json_parse|shell_quote|retry)' is not defined",
+    (r"NameError: name '(json_parse|shell_quote|retry|parallel)' is not defined",
      lambda m, _: f"Import {m.group(1)} before calling it: "
                   f"from hermes_tools import {m.group(1)}"),
     (r"ModuleNotFoundError: No module named '([\w.]+)'",
@@ -247,6 +247,25 @@ def retry(fn, max_attempts=3, delay=2):
             if attempt < max_attempts - 1:
                 time.sleep(delay * (2 ** attempt))
     raise last_err
+
+
+def parallel(calls):
+    """Run [(tool_name, args_dict), ...] in ONE round trip; returns results in call order.
+    Consecutive reads (web_search, web_extract, read_file, search_files) run concurrently;
+    writes and terminal() run alone, in order:
+        pages = parallel([("web_extract", {"urls": [u]}) for u in urls])
+    """
+    batch = [{"tool": c[0], "args": c[1] if len(c) > 1 else {}} for c in calls]
+    out = _call("_parallel", {"calls": batch})
+    if not isinstance(out, list):
+        return out
+    decoded = []
+    for item in out:
+        try:
+            decoded.append(json.loads(item) if isinstance(item, str) else item)
+        except (json.JSONDecodeError, TypeError):
+            decoded.append(item)
+    return decoded
 
 '''
 
@@ -909,10 +928,9 @@ def build_execute_code_schema(enabled_sandbox_tools: set | None = None,
         "Limits: 5-minute timeout, max 50 tool calls per call. Stdout over "
         "50KB shows head/tail inline; the FULL text is auto-saved to a file whose path rides in the result.\n\n"
         f"{cwd_note}\n\n"
-        "Helpers require imports: `from hermes_tools import json_parse, shell_quote, retry`. "
-        "json_parse(text) — tolerant "
-        "json.loads for terminal() output; shell_quote(s) — shlex.quote for "
-        "dynamic shell args; retry(fn, max_attempts=3, delay=2) — exponential backoff."
+        "Helpers (import from hermes_tools): json_parse(text) — tolerant json.loads; "
+        "shell_quote(s) — shlex.quote; retry(fn, max_attempts=3, delay=2) — backoff; "
+        "parallel([(tool, args), ...]) — one batch, reads run concurrently, results in order."
     )
     return {
         "name": "execute_code",

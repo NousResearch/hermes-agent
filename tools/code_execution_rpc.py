@@ -42,13 +42,11 @@ def _default_dispatch(task_id, session_id=None, turn_id=None, conversation_id=No
     from tools.calls import handle_function_call, suppress_post_tool_call_hook
     from tools.file_tools_read_tracking import programmatic_file_read
 
-    seq = [0]
+    import itertools
+    seq = itertools.count(1)  # next() is atomic: parallel() workers mint ids concurrently
 
     def dispatch(tool_name, tool_args):
-        tool_call_id = None
-        if owner_tool_call_id:
-            seq[0] += 1
-            tool_call_id = f"{owner_tool_call_id}#{seq[0]}"
+        tool_call_id = f"{owner_tool_call_id}#{next(seq)}" if owner_tool_call_id else None
         # An unowned call keeps today's call shape, so a narrow stand-in for handle_function_call
         # (tests, older wrappers) is not broken by a keyword it never declared.
         with programmatic_file_read(), suppress_post_tool_call_hook(False):
@@ -123,6 +121,11 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
     call consumes budget and is logged; refusals are free."""
     tool_name = request.get("tool", "")
     tool_args = request.get("args", {})
+    if tool_name == PARALLEL_RPC and isinstance(tool_args, dict):
+        return _handle_rpc_batch(tool_args.get("calls"), allowed_tools=allowed_tools,
+                                 tool_call_counter=tool_call_counter, max_tool_calls=max_tool_calls,
+                                 dispatch=dispatch, tool_call_log=tool_call_log,
+                                 call_start=call_start, where=where)
     if tool_name not in allowed_tools:
         return tool_error(f"Tool '{tool_name}' is not available in execute_code. "
                           f"Available: {', '.join(sorted(allowed_tools))}")
@@ -147,6 +150,68 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
         entry["error"] = error
     tool_call_log.append(entry)
     return result
+
+
+# Sentinel tool name for hermes_tools.parallel(): one request carrying a list of calls.
+PARALLEL_RPC = "_parallel"
+
+
+def _handle_rpc_batch(calls, *, allowed_tools: frozenset, tool_call_counter: list,
+                      max_tool_calls: int, dispatch, tool_call_log: list, call_start: float,
+                      where: str) -> str:
+    """Run a ``parallel()`` batch; returns a JSON list of per-call results in call order.
+
+    Consecutive read-only calls (the agent loop's own parallel-safe readers, admitted by
+    ``_batch_admission``) run concurrently; every other call is a barrier that runs alone,
+    in order, so writes and terminal commands keep sequential semantics. Each call goes
+    through ``_handle_rpc_request`` (allow-list, budget, silence, log), and a concurrent run
+    dispatches only as many calls as the budget has room for. Inspired by Perplexity Agent
+    API Code Mode, where one program fans tool calls out with ``Promise.all``."""
+    from types import SimpleNamespace
+    from agent.daemon_pool import DaemonThreadPoolExecutor
+    from agent.tool_dispatch_helpers import _batch_admission
+    from agent.tool_executor import _MAX_TOOL_WORKERS
+    from tools.context import propagate_context_to_thread
+
+    if not isinstance(calls, list) or not calls:
+        return tool_error("parallel() takes a non-empty list of (tool_name, args) pairs.")
+    calls = [{"tool": c.get("tool", ""), "args": c.get("args") if isinstance(c.get("args"), dict) else {}}
+             if isinstance(c, dict) else {"tool": "", "args": {}} for c in calls]
+    results: list = [None] * len(calls)
+    run: list = []
+
+    def one(i: int, counter: list) -> str:
+        return _handle_rpc_request(calls[i], allowed_tools=allowed_tools, tool_call_counter=counter,
+                                   max_tool_calls=max_tool_calls, dispatch=dispatch,
+                                   tool_call_log=tool_call_log, call_start=call_start, where=where)
+
+    def flush() -> None:
+        if len(run) == 1:
+            results[run[0]] = one(run[0], tool_call_counter)
+        elif run:
+            start = tool_call_counter[0]
+            room = max(0, max_tool_calls - start)
+            # Per-call counters: the first `room` calls may dispatch, the rest refuse on budget.
+            counters = {i: [start if k < room else max_tool_calls] for k, i in enumerate(run)}
+            with DaemonThreadPoolExecutor(max_workers=min(len(run), _MAX_TOOL_WORKERS)) as pool:
+                futures = {i: pool.submit(propagate_context_to_thread(one), i, counters[i]) for i in run}
+                for i, future in futures.items():
+                    results[i] = future.result()
+            tool_call_counter[0] += sum(counters[i][0] - start for i in run[:room])
+        run.clear()
+
+    for i, call in enumerate(calls):
+        admission = None
+        if call["tool"] in allowed_tools:
+            admission = _batch_admission(SimpleNamespace(function=SimpleNamespace(
+                name=call["tool"], arguments=json.dumps(call["args"], default=str))), None)
+        if admission is not None and not admission[2]:
+            run.append(i)
+            continue
+        flush()
+        results[i] = one(i, tool_call_counter)
+    flush()
+    return json.dumps(results)
 
 
 def _result_error(result) -> str:

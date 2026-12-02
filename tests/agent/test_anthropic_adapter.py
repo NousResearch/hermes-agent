@@ -498,7 +498,7 @@ class TestWriteClaudeCodeCredentials:
             "subscriptionType": "pro", "rateLimitTier": "default_claude_ai",
             "accountUuid": "acct", "organizationUuid": "org", "subscriptionTypeSource": "profile",
         }}))
-        _write_claude_code_credentials("new-tok", "new-ref", 99999)
+        _write_claude_code_credentials("new-tok", "new-ref", 99999, spent_refresh_token="old-ref")
         oauth = json.loads(cred_file.read_text())["claudeAiOauth"]
         assert oauth == {
             "accessToken": "new-tok", "refreshToken": "new-ref", "expiresAt": 99999,
@@ -515,7 +515,7 @@ class TestWriteClaudeCodeCredentials:
             "accessToken": "old", "refreshToken": "old", "expiresAt": 1,
             "scopes": ["user:profile"], "subscriptionType": "max",
         }}))
-        _write_claude_code_credentials("tok", "ref", 5, scopes=["user:inference"])
+        _write_claude_code_credentials("tok", "ref", 5, scopes=["user:inference"], spent_refresh_token="old")
         oauth = json.loads(cred_file.read_text())["claudeAiOauth"]
         assert oauth["scopes"] == ["user:inference"]
         assert oauth["subscriptionType"] == "max"

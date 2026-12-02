@@ -10,6 +10,7 @@ from unittest.mock import patch, MagicMock
 import pytest
 
 from agent.anthropic_credentials import (
+    CredentialPersistError,
     _read_claude_code_credentials_from_keychain,
     read_claude_code_credentials,
     _refresh_oauth_token,
@@ -430,6 +431,20 @@ class TestFindClaudeCodeKeychainItem:
 
         assert _find_claude_code_keychain_item() == (expected_account, payload)
 
+    @pytest.mark.platforms("macos")
+    @pytest.mark.parametrize("returncode, stderr", [(51, ""), (36, ""), (0, "password: \"not json\"\n")])
+    def test_an_item_that_cannot_be_read_is_not_reported_as_absent(self, monkeypatch, returncode, stderr):
+        """Only errSecItemNotFound (exit 44) means "no item"; a locked or denied item, or a payload that does
+        not parse, must not let a refresh proceed as though Claude Code kept no Keychain login."""
+        from agent.anthropic_credentials import KeychainUnreadableError
+        fake = MagicMock(returncode=returncode, stdout='    "acct"<blob>="bob"\n', stderr=stderr)
+        monkeypatch.setattr(subprocess, "run", lambda argv, **k: fake)
+        with pytest.raises(KeychainUnreadableError):
+            _find_claude_code_keychain_item()
+
+        fake.returncode, fake.stdout, fake.stderr = 44, "", "The specified item could not be found in the keychain.\n"
+        assert _find_claude_code_keychain_item() is None
+
 
 class TestMirrorClaudeCodeCredentialsToKeychain:
     """The #98334 write mirror shells out to ``security``; ``subprocess.run`` is mocked so no
@@ -465,13 +480,11 @@ class TestMirrorClaudeCodeCredentialsToKeychain:
             "accessToken": "A1", "refreshToken": "R1", "expiresAt": 1}
 
     @pytest.mark.platforms("macos")
-    def test_no_write_when_the_command_line_exceeds_the_security_i_line_limit(
-        self, monkeypatch, caplog
-    ):
-        """``security -i`` reads stdin in lines of at most 4095 chars: a longer line runs its first
-        4095 chars as the command (a truncated ``-X`` value) and the tail as a bogus second one,
+    def test_no_write_when_the_command_line_exceeds_the_security_i_line_limit(self, monkeypatch):
+        """``security -i`` reads stdin in lines of at most 4095 bytes: a longer line runs its first
+        4095 bytes as the command (a truncated ``-X`` value) and the tail as a bogus second one,
         so ``add-generic-password -U`` clobbers the item with a truncated payload. An oversized
-        line must not be handed to the tool at all, and the skip must be visible above DEBUG."""
+        line is never handed to the tool, and the rotation it could not take is a failed commit."""
         item = ("bob", {"claudeAiOauth": {"accessToken": "A0", "refreshToken": "R0"},
                         "mcpOAuth": {f"srv-{i}": {"t": "x" * 40} for i in range(60)}})
         monkeypatch.setattr(
@@ -480,13 +493,10 @@ class TestMirrorClaudeCodeCredentialsToKeychain:
         run = MagicMock(return_value=MagicMock(returncode=0))
         monkeypatch.setattr(subprocess, "run", run)
 
-        with caplog.at_level("WARNING", logger="agent.anthropic_credentials"):
+        with pytest.raises(CredentialPersistError, match="security -i command line is .* 4095-byte"):
             _mirror_claude_code_credentials_to_keychain("A1", "R1", 1, spent_refresh_token="R0")
 
         run.assert_not_called()
-        assert any(
-            "security -i" in r.message and "4095" in r.message for r in caplog.records
-        )
 
     @pytest.mark.platforms("macos")
     def test_a_fitting_payload_still_writes_unchanged(self, monkeypatch):

@@ -26,12 +26,37 @@ _PLUGIN_API = Path(__file__).resolve().parent / "data" / "plugin_api.json"
 
 
 @lru_cache(maxsize=1)
+def _plugin_api_groups() -> tuple:
+    return tuple(json.loads(_PLUGIN_API.read_text(encoding="utf-8-sig"))["groups"])
+
+
+@lru_cache(maxsize=1)
 def _public_api() -> frozenset:
-    """The published plugin API (``hermes_cli/data/plugin_api.json``): ``module`` entries allow the
-    module (underscore names excepted), ``module:Name`` entries allow one name. The docs page
-    ``developer-guide/plugins/public-api.md`` is generated from the same file."""
-    data = json.loads(_PLUGIN_API.read_text(encoding="utf-8-sig"))
-    return frozenset(entry for group in data["groups"] for entry in group["entries"])
+    """The published plugin API (``hermes_cli/data/plugin_api.json``), stable and deprecated entries alike:
+    ``module`` entries allow the module (underscore names excepted), ``module:Name`` entries allow one name.
+    The docs page ``developer-guide/plugins/public-api.md`` is generated from the same file."""
+    return frozenset(entry for group in _plugin_api_groups() for entry in group["entries"])
+
+
+@dataclass(frozen=True)
+class Deprecation:
+    """A deprecated plugin API entry: importable until ``removal``, the earliest release that may drop it."""
+
+    removal: str
+    replacement: str
+
+
+def deprecations(groups=None) -> dict[str, Deprecation]:
+    """``{entry: Deprecation}`` for every entry of a ``"stability": "deprecated"`` group (default this
+    checkout's ``plugin_api.json``); an entry's own ``replacements`` text wins over the group's ``replacement``."""
+    groups = _plugin_api_groups() if groups is None else groups
+    return {entry: Deprecation(group["removal"], group.get("replacements", {}).get(entry, group.get("replacement", "")))
+            for group in groups if group.get("stability") == "deprecated" for entry in group["entries"]}
+
+
+@lru_cache(maxsize=1)
+def _deprecated_api() -> dict:
+    return deprecations()
 
 
 _SHOWN = 10
@@ -102,15 +127,35 @@ def _is_hermes_import(module: str, name: str, core: frozenset, local: set[str]) 
     return module.split(".")[0] in core and module not in local and not own
 
 
-def is_public_import(module: str, name: str, public_api: frozenset | None = None) -> bool:
-    """True when ``from module import name`` (``import module`` for ``name`` "") is on the published plugin API
-    (``public_api`` entries, default this checkout's ``plugin_api.json``)."""
+def _allowing_entries(module: str, name: str, public_api: frozenset) -> set[str]:
+    """The ``public_api`` entries that allow ``from module import name`` (``import module`` for ``name`` "")."""
     target = f"{module}.{name}" if name else module
     # A name is public under its old or its current spelling: a MOVES key may fold a module into a published one.
+    found = {original_module(target), current_module(target)} & public_api  # ``from gateway.platforms import base``
+    for mod in {original_module(module), current_module(module)}:
+        found |= {f"{mod}:{name}"} & public_api
+        if mod in public_api and not name.startswith("_"):
+            found.add(mod)
+    return found
+
+
+def is_public_import(module: str, name: str, public_api: frozenset | None = None) -> bool:
+    """True when ``from module import name`` (``import module`` for ``name`` "") is on the published plugin API
+    (``public_api`` entries, default this checkout's ``plugin_api.json``), stable or deprecated."""
+    return bool(_allowing_entries(module, name, _public_api() if public_api is None else public_api))
+
+
+def deprecated_import(module: str, name: str, public_api: frozenset | None = None,
+                      deprecated: dict | None = None) -> tuple[str, Deprecation] | None:
+    """``(entry, Deprecation)`` when only deprecated entries allow the import, else None (stable, or not on
+    the API at all). A ``module:Name`` entry is named before its module's entry."""
     public_api = _public_api() if public_api is None else public_api
-    return bool({original_module(target), current_module(target)} & public_api) or any(
-        f"{mod}:{name}" in public_api or (mod in public_api and not name.startswith("_"))  # ``from gateway.platforms import base``
-        for mod in {original_module(module), current_module(module)})
+    deprecated = _deprecated_api() if deprecated is None else deprecated
+    found = _allowing_entries(module, name, public_api)
+    if not found or not found <= deprecated.keys():
+        return None
+    entry = min(found, key=lambda e: (":" not in e, e))
+    return entry, deprecated[entry]
 
 
 def _private_target(module: str, name: str, core: frozenset, local: set[str]) -> str:
@@ -251,6 +296,28 @@ def private_import_findings(plugin_dir: Path) -> list[str]:
     first = [site for site in sorted(found) if site[3] not in seen and not seen.add(site[3])]
     rest = sorted(found.difference(first))
     return [f"{rel}:{line} {target}" for rel, line, target, _module in first + rest]
+
+
+def deprecated_import_findings(plugin_dir: Path) -> list[str]:
+    """``["<rel>:<line> <module>[.<name>] (removal <release>; use <replacement>)", ...]`` in file/line order
+    for every import that only a deprecated plugin API entry allows. Still importable; it turns private at
+    the removal release, so a plugin should move to the replacement before then."""
+    files = _parsed_files(Path(plugin_dir))
+    local = _local_modules(rel for rel, _tree in files)
+    core = _hermes_packages()
+    found: set[tuple[str, int, str]] = set()
+    for rel, tree in files:
+        skipped = _type_checking_nodes(tree)
+        for node in ast.walk(tree):
+            if id(node) in skipped:
+                continue
+            for module, name in _imported(node):
+                hit = _is_hermes_import(module, name, core, local) and deprecated_import(module, name)
+                if hit:
+                    use = f"; use {hit[1].replacement}" if hit[1].replacement else ""
+                    target = f"{module}.{name}" if name else module
+                    found.add((rel.as_posix(), getattr(node, "lineno", 0), f"{target} (removal {hit[1].removal}{use})"))
+    return [f"{rel}:{line} {what}" for rel, line, what in sorted(found)]
 
 
 # The core objects a plugin holds a live handle to — ``SessionDB`` (``ctx`` session APIs, the
@@ -394,9 +461,16 @@ def _warn_sites(report, label: str, hits: list[str]) -> None:
 
 
 def check_private_imports(report, plugin_dir: Path) -> None:
-    """Warn (never fail) when the plugin imports private Hermes core modules or calls private
-    methods on the core objects it is handed."""
+    """Warn (never fail) when the plugin imports private Hermes core modules, imports deprecated plugin API
+    entries, or calls private methods on the core objects it is handed."""
     if hits := private_import_findings(plugin_dir):
         _warn_sites(report, "private core imports", hits)
+    if hits := deprecated_import_findings(plugin_dir):
+        more = f"; and {len(hits) - _SHOWN} more" if len(hits) > _SHOWN else ""
+        report.warn(
+            "deprecated plugin API imports (importable until the removal release, then private): "
+            + "; ".join(hits[:_SHOWN]) + more
+            + ". Move to the replacement before then; developer-guide/plugins/public-api lists the stable names."
+        )
     if hits := private_attribute_findings(plugin_dir):
         _warn_sites(report, "private core attribute access", hits)

@@ -37,9 +37,25 @@ the plugin's own modules, and imports under `if TYPE_CHECKING:` are never flagge
 A module row allows the module and every name in it that does not start with an underscore. A row
 with a name allows that one name only.
 
-| Module | Name | Listed from |
-|---|---|---|
+A **stable** row stays importable under the [deprecation policy](./index.md#deprecation-policy). A
+**deprecated** row is still importable, and `hermes plugins validate` warns on it, apart from its
+private-import warning, naming the replacement and the earliest release that may remove it: at least two
+minor releases after the first release that lists it deprecated. After that release the import is private.
+When a stable row allows an import, the import is stable even if a deprecated whole-module row covers it
+too: `from hermes_cli.config import load_config` is stable, `from hermes_cli.config import DEFAULT_SOUL_MD`
+is deprecated, and an unlisted name such as `from gateway.run import GatewayRunner` is private.
+
+| Module | Name | Stability | Listed from |
+|---|---|---|---|
 """
+
+
+def _stability(group: dict, entry: str) -> str:
+    if group.get("stability", "stable") == "stable":
+        return "stable"
+    replacement = group.get("replacements", {}).get(entry, group.get("replacement", ""))
+    use = f"; use {replacement}" if replacement else ""
+    return f"deprecated; removal {group['removal']}{use}".replace("|", "\\|")
 
 
 def render() -> str:
@@ -48,7 +64,8 @@ def render() -> str:
     for group in data["groups"]:
         for entry in group["entries"]:
             module, _, name = entry.partition(":")
-            rows.append(f"| `{module}` | {f'`{name}`' if name else 'whole module'} | {group['source']} |")
+            rows.append(f"| `{module}` | {f'`{name}`' if name else 'whole module'} | {_stability(group, entry)} "
+                        f"| {group['source']} |")
     return HEADER + "\n".join(rows) + "\n"
 
 

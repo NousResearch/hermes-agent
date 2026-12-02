@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import type * as PluginSdk from '@hermes/plugin-sdk'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -7,6 +8,7 @@ import { newAgentTarget } from '@/app/agent-settings/new-agent-button'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { en } from '@/i18n/en'
+import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $profiles } from '@/store/profile'
 import { $connection, $gatewayState } from '@/store/session'
@@ -17,13 +19,23 @@ import { agentKey, type SimplifiedAgent } from '../use-simplified-agents'
 
 import { useNewAgentOffers } from './new-agent-offers'
 import { PortalAgentGroups } from './portal-agent-groups'
+import type * as AgentScreen from './portal-agent-screen'
 
 // Bot Mode loaded; its Screen row stands in as a marker, so mounting it (which reads a status) shows.
 vi.mock('../simplified-bot-chat-row', async original => ({
   ...(await original<typeof BotChatRow>()),
   useBotModeLoaded: () => true
 }))
-vi.mock('./portal-agent-screen', () => ({
+vi.mock('@/plugins/hermes-bots/i18n', async original =>
+  (await import('@/test/bots-screen-mocks')).botsI18nMock(original)
+)
+vi.mock('@hermes/plugin-sdk', async importOriginal => {
+  const sdk = await importOriginal<typeof PluginSdk>()
+
+  return { ...sdk, host: { ...sdk.host, requestProfile: async () => ({ profiles: [] }) } }
+})
+vi.mock('./portal-agent-screen', async importOriginal => ({
+  ...(await importOriginal<typeof AgentScreen>()),
   AgentScreenRow: ({ agent }: { agent: SimplifiedAgent }) => <i data-agent={agent.profile} data-testid="screen-row" />
 }))
 
@@ -84,6 +96,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $botMeta.set({})
+  $lastRoster.set([])
   $fleetRoster.set(null)
   $profiles.set([])
   $connection.set(null)
@@ -183,4 +197,41 @@ it('HADESK-234: shows Loading… instead of No chats yet while a secondary gatew
   } finally {
     clearSecondaryConnectionsHydrating()
   }
+})
+
+it.each(['ops', 'nightly'])('pins and unpins the %s roster row in its own machine group', async name => {
+  $lastRoster.set([
+    { connectionId: 'studio', name, sourceScoped: true, targetProfile: 'ops' },
+    { connectionId: 'lab', name: 'ops', sourceScoped: true }
+  ])
+  mount([
+    agent('studio', 'default', 'Studio'),
+    agent('studio', 'ops', 'Studio'),
+    agent('lab', 'default', 'Lab box'),
+    agent('lab', 'ops', 'Lab box')
+  ])
+
+  const order = () => screen.getAllByRole('group', { name: / · / }).map(row => row.getAttribute('aria-label'))
+
+  const heading = (machine: string) =>
+    within(screen.getByRole('group', { name: `ops · ${machine}` }))
+      .getByRole('button', { name: /actions:/i })
+      .closest('[data-slot="agent-heading"]')!
+
+  const initial = ['default · Studio', 'ops · Studio', 'default · Lab box', 'ops · Lab box']
+
+  expect(order()).toEqual(initial)
+
+  fireEvent.contextMenu(heading('Studio'))
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Pin to top' }))
+
+  await waitFor(() => expect($botMeta.get()[`studio::${name}`]?.pinned).toBe(true))
+
+  expect(order()).toEqual(['ops · Studio', 'default · Studio', 'default · Lab box', 'ops · Lab box'])
+
+  fireEvent.contextMenu(heading('Studio'))
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Unpin' }))
+
+  await waitFor(() => expect($botMeta.get()[`studio::${name}`]?.pinned).toBe(false))
+  expect(order()).toEqual(initial)
 })

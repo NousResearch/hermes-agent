@@ -30,6 +30,15 @@ with a name allows that one name only.
 | `agent.delegation_provider` | whole module | developer-guide / plugins docs |
 | `hermes_cli.auth_model_picker` | `prompt_model_selection` | developer-guide / plugins docs |
 | `hermes_cli.auth` | `resolve_external_process_provider_credentials` | developer-guide / plugins docs |
+| `hermes_cli.browser_connect` | `UNSUPPORTED_CHANNEL` | developer-guide / plugins docs |
+| `hermes_cli.browser_connect` | `browser_family_keys` | developer-guide / plugins docs |
+| `hermes_cli.browser_connect` | `chromium_executable` | developer-guide / plugins docs |
+| `hermes_cli.browser_connect` | `detect_default_chromium` | developer-guide / plugins docs |
+| `hermes_cli.browser_connect` | `discover_local_cdp_url` | developer-guide / plugins docs |
+| `hermes_cli.browser_connect` | `is_browser_debug_ready` | developer-guide / plugins docs |
+| `hermes_cli.browser_connect` | `local_port_in_use` | developer-guide / plugins docs |
+| `hermes_cli.browser_connect` | `processes_holding_profile` | developer-guide / plugins docs |
+| `hermes_cli.browser_connect` | `real_profile_data_dir` | developer-guide / plugins docs |
 | `hermes_cli.model_setup` | whole module | developer-guide / plugins docs |
 | `agent.image_gen_provider` | whole module | developer-guide / plugins docs |
 | `agent.memory_manager` | whole module | developer-guide / plugins docs |

@@ -314,3 +314,22 @@ def test_a_published_module_moved_under_hermes_agent_is_public_in_every_spelling
     )})
 
     assert _private_warnings(validate_plugin_dir(plugin)) == []
+
+
+def test_browser_connect_public_helpers_are_not_flagged(tmp_path):
+    """plugin request #162657: the browser-launch helpers are public API."""
+    plugin = _plugin(tmp_path / "browserplugin", {
+        "__init__.py": (
+            "def register(ctx):\n"
+            "    from hermes_cli.browser_connect import (\n"
+            "        UNSUPPORTED_CHANNEL, browser_family_keys, chromium_executable,\n"
+            "        detect_default_chromium, discover_local_cdp_url, is_browser_debug_ready,\n"
+            "        local_port_in_use, processes_holding_profile, real_profile_data_dir)\n"
+            "    return browser_family_keys() + (UNSUPPORTED_CHANNEL,)\n"
+        ),
+    })
+
+    report = validate_plugin_dir(plugin)
+
+    assert report.ok, report.failures
+    assert not _private_warnings(report)

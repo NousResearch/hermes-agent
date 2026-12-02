@@ -974,6 +974,30 @@ def test_auth_remove_builtin_pool_beside_same_named_custom_provider(tmp_path, mo
     assert "use custom:fireworks for the custom provider" in output.err
 
 
+@pytest.mark.parametrize(("custom_config", "reach"), [
+    ("custom_providers:\n  - name: OpenRouter\n    base_url: http://127.0.0.1:9/v1\n", "use custom:openrouter for"),
+    # A `providers:` key that is itself a built-in alias has no spelling that reaches it: never recommend it.
+    ("providers:\n  or:\n    name: OpenRouter\n    base_url: http://127.0.0.1:9/v1\n", "rename the `providers.or` key")])
+def test_auth_add_builtin_name_shared_with_a_custom_provider_names_the_custom_spelling(
+        tmp_path, monkeypatch, capsys, custom_config, reach):
+    """`auth add OpenRouter` keeps the built-in, but says how to reach the same-named custom provider,
+    so a proxy key isn't silently sent to openrouter.ai."""
+    hermes_home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    _write_auth_store(tmp_path, {"version": 1, "providers": {}})
+    (hermes_home / "config.yaml").write_text(custom_config)
+
+    from hermes_cli.main import main
+
+    monkeypatch.setattr(sys, "argv", ["hermes", "auth", "add", "OpenRouter", "--api-key", "sk-proxy", "--label", "p"])
+    main()
+
+    pools = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))["credential_pool"]
+    assert [row["label"] for row in pools["openrouter"]] == ["p"]
+    assert f'"OpenRouter" is the built-in openrouter provider; {reach}' in capsys.readouterr().err
+
+
 def test_interactive_remove_prefers_exact_stored_alias_pool(tmp_path, monkeypatch):
     hermes_home = tmp_path / "hermes"
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))

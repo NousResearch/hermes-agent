@@ -28,6 +28,9 @@ import atexit
 from dataclasses import dataclass
 from typing import Optional, Dict, Any, List
 
+from hermes_cli.config import cfg_get
+from hermes_cli.config_effective import load_user_config_effective
+
 logger = logging.getLogger(__name__)
 
 
@@ -888,9 +891,6 @@ def _resolve_config_cwd(env_type: str, mount_docker_cwd: bool) -> tuple:
 
 def _ssh_sync_files_enabled() -> bool:
     """``terminal.ssh_sync_files`` from config.yaml (default true; config-only, no env var)."""
-    from hermes_cli.config import cfg_get
-    from hermes_cli.config_effective import load_user_config_effective
-
     try:
         value = cfg_get(load_user_config_effective(), "terminal", "ssh_sync_files", default=True)
     except Exception:

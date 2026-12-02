@@ -437,6 +437,18 @@ function contentRefusedMeta(
   return message.contentRefused ? { contentRefused: message.contentRefused } : {}
 }
 
+// The async-result fields (delegate completion card) ride metadata.custom on the
+// system row, set only when present; extracted to keep toRuntimeMessage in budget.
+function asyncResultMeta(
+  message: ChatMessage
+): Partial<Pick<ChatMessage, 'asyncDelegationId' | 'asyncResult' | 'asyncResultKind'>> {
+  return {
+    ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
+    ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
+    ...(message.asyncDelegationId ? { asyncDelegationId: message.asyncDelegationId } : {})
+  }
+}
+
 // The thread's stopped mark (AssistantMessage's StoppedNotice). A reply the next
 // turn went on with keeps `interrupted` but is not drawn as stopped.
 const stoppedMark = (message: ChatMessage) => (message.interrupted && !message.continued ? { interrupted: true } : {})
@@ -481,8 +493,7 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
       metadata: {
         custom: {
           ...timelineMeta,
-          ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
-          ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
+          ...asyncResultMeta(message),
           ...pluginCardMeta(message),
           ...contentRefusedMeta(message)
         }

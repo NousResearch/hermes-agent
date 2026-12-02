@@ -50,7 +50,7 @@ function renderZone(node = group(['workspace'], { id: 'main' })) {
 
 const header = (container: HTMLElement) => container.querySelector<HTMLElement>('[data-panel-header]')
 
-it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, "+" button, and no band pill', () => {
+it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, no "+" button, and top-right controls', () => {
   const dispose = panes()
   $shellChoice.set(true)
   setInterfaceMode('advanced')
@@ -62,14 +62,13 @@ it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, "
     // The lone chat tab now lives in the bar (the band pill is gone).
     expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
     expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
-    // Engineer mode keeps "+" beside the tabs to open another tab in the strip.
-    expect(screen.getByRole('button', { name: /New (session )?tab/ })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /New (session )?tab/ })).toBeNull()
   } finally {
     dispose()
   }
 })
 
-it('Simple mode: keeps the 48px chat bar with tabs, "+" button, and top-right controls', () => {
+it('Simple mode: hides the 48px chat bar and keeps only the floating right-sidebar toggle', () => {
   const dispose = panes()
   $shellChoice.set(true)
   setInterfaceMode('simple')
@@ -77,13 +76,10 @@ it('Simple mode: keeps the 48px chat bar with tabs, "+" button, and top-right co
   try {
     const { container } = renderZone()
 
-    expect(header(container)?.style.height).toBe(`${PORTAL_CHAT_BAR_HEIGHT}px`)
-    expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
-    expect(screen.getByRole('button', { name: /New (session )?tab/ })).toBeTruthy()
-    expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
-    expect(screen.getByRole('button', { name: 'Agent settings' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'View' })).toBeTruthy()
-    expect(container.querySelector('[data-slot="portal-side-panel-toggle"]')).toBeNull()
+    expect(header(container)).toBeNull()
+    expect(screen.queryByRole('tab', { name: /My chat/ })).toBeNull()
+    expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).toBeNull()
+    expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
   } finally {
     dispose()
   }
@@ -112,8 +108,8 @@ it('switches between Simple and Engineer bar controls without remounting the zon
   try {
     renderZone()
     act(() => setInterfaceMode('simple'))
-    expect(document.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
-    expect(document.querySelector('[data-slot="portal-side-panel-toggle"]')).toBeNull()
+    expect(document.querySelector('[data-slot="portal-chat-bar-tools"]')).toBeNull()
+    expect(document.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
     act(() => setInterfaceMode('advanced'))
     expect(document.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
     expect(document.querySelector('[data-slot="portal-side-panel-toggle"]')).not.toBeNull()

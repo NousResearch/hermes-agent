@@ -67,7 +67,7 @@ export const ICONS: readonly GalleryEntry[] = [
     source: 'components/ui/agent-mark.tsx',
     use: "An agent's circular cyanotype artwork orb tinted with one of Figma's 8 theme color masks (normal or inverted).",
     group: 'icons',
-    covers: ['components/ui/agent-orb.tsx', 'components/ui/figma-agent-icon.tsx'],
+    covers: ['components/ui/agent-orb.tsx', 'components/ui/agent-orb-picker.tsx', 'components/ui/figma-agent-icon.tsx'],
     examples: [
       { label: 'default (blue)', render: () => <AgentMark fallback={null} profile="default" size={32} /> },
       ...PORTAL_AGENT_MASKS.map((mask, idx) => ({

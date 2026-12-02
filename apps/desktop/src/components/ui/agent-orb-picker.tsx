@@ -82,7 +82,6 @@ export function AgentOrbPicker({
               key={mask.id}
               onClick={() => onColor(mask.hue)}
               style={{ ['--agent-swatch-color' as string]: mask.token }}
-              title={mask.label}
               type="button"
             />
           ))}
@@ -104,7 +103,6 @@ export function AgentOrbPicker({
             className="text-sm"
             onClick={pickRandom}
             size="sm"
-            title="Random artwork"
             type="button"
             variant="secondary"
           >

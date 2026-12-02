@@ -28,6 +28,7 @@ import {
   FILE_BROWSER_PANE_ID,
   setSidebarOpen
 } from '@/store/layout'
+import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { REVIEW_PANE_ID } from '@/store/review'
 import { $shellChoice, usePortalShell } from '@/store/shell-variant'
 import { setTitlebarAppActionsSide } from '@/store/titlebar-app-actions'
@@ -636,11 +637,11 @@ describe('the redesign’s right sidebar button', () => {
     $shellChoice.set(true)
     $narrowViewport.set(false)
     $collapsedTreeSides.set(new Set())
-    $hiddenTreePanes.set(new Set(['files', 'review', 'chat-items']))
+    $hiddenTreePanes.set(new Set([OVERVIEW_PANE_ID, 'files', 'review', 'chat-items']))
     $layoutTree.set(
       split('row', [
         group(['workspace'], { id: 'main' }),
-        group(['files', 'review', 'terminal'], { active: 'terminal', id: 'tools' }),
+        group([OVERVIEW_PANE_ID, 'files', 'review', 'terminal'], { active: 'terminal', id: 'tools' }),
         group(['chat-items'], { id: 'items' })
       ])
     )
@@ -691,11 +692,11 @@ describe('the redesign’s right sidebar button', () => {
     expect(screen.getByRole('button', { name: 'Show right sidebar' })).toBeTruthy()
   })
 
-  it('brings the panel back after hiding it beside a plugin pane stacked into it', () => {
+  it('brings the panel back onto Overview after hiding it beside a plugin pane stacked into it', () => {
     $layoutTree.set(
       split('row', [
         group(['workspace'], { id: 'main' }),
-        group(['files', 'review', 'terminal', 'plugin:notes'], { active: 'terminal', id: 'tools' })
+        group([OVERVIEW_PANE_ID, 'files', 'review', 'terminal', 'plugin:notes'], { active: 'terminal', id: 'tools' })
       ])
     )
     renderControls('/')
@@ -703,15 +704,15 @@ describe('the redesign’s right sidebar button', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Hide right sidebar' }))
     fireEvent.click(screen.getByRole('button', { name: 'Show right sidebar' }))
 
-    expect(isPaneVisible('files')).toBe(true)
+    expect(isPaneVisible(OVERVIEW_PANE_ID)).toBe(true)
   })
 
-  it('shows Files in the panel when nothing is open', () => {
-    $hiddenTreePanes.set(new Set(['files', 'review', 'terminal', 'chat-items']))
+  it('shows Overview in the panel when nothing is open', () => {
+    $hiddenTreePanes.set(new Set(['files', 'review', 'terminal', 'chat-items', OVERVIEW_PANE_ID]))
     renderControls('/')
 
     fireEvent.click(screen.getByRole('button', { name: 'Show right sidebar' }))
 
-    expect(['files', 'review', 'terminal', 'chat-items'].filter(isPaneVisible)).toEqual(['files'])
+    expect(isPaneVisible(OVERVIEW_PANE_ID)).toBe(true)
   })
 })

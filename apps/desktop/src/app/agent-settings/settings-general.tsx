@@ -335,7 +335,6 @@ function PortalColorSwatches({ profile, label }: AgentColorSwatchesProps) {
           key={mask.id}
           onClick={() => setProfileColor(profile, mask.hue)}
           style={{ color: mask.token }}
-          title={mask.label}
           type="button"
         />
       ))}

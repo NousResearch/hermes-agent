@@ -309,6 +309,7 @@ export const CODICON_PIXEL: Readonly<Record<string, PixelMapping>> = {
   'layout-sidebar-right': 'sidebar-right', // right-panel toggle (Figma 2326:21212)
   'layout-sidebar-right-off': 'sidebar-right',
   'layout-statusbar': 'dock',
+  library: 'library',
   lightbulb: 'lightbulb',
   link: 'link',
   'link-external': 'external-link',

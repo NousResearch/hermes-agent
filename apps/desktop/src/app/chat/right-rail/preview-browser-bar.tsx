@@ -265,6 +265,7 @@ export function PreviewBrowserBar({
           consoleOpen={consoleOpen}
           copy={copy}
           devToolsOpen={devToolsOpen}
+          nativeControls={nativeControls}
           onOpenExternal={onOpenExternal}
           onPopIn={onPopIn}
           onPopOut={onPopOut}
@@ -346,6 +347,7 @@ function PortalBrowserTrailingControls({
   consoleOpen,
   copy,
   devToolsOpen,
+  nativeControls,
   onOpenExternal,
   onPopIn,
   onPopOut,
@@ -359,6 +361,7 @@ function PortalBrowserTrailingControls({
   | 'annotateMode'
   | 'consoleOpen'
   | 'devToolsOpen'
+  | 'nativeControls'
   | 'onOpenExternal'
   | 'onPopIn'
   | 'onPopOut'
@@ -370,8 +373,8 @@ function PortalBrowserTrailingControls({
 > & { copy: ReturnType<typeof useI18n>['t']['preview']['web'] }) {
   return (
     <>
-      {tabId ? <PreviewVaultButton tabId={tabId} url={url} /> : null}
-      {onToggleAnnotate ? (
+      {nativeControls && tabId ? <PreviewVaultButton tabId={tabId} url={url} /> : null}
+      {nativeControls && onToggleAnnotate ? (
         <PortalBarGlyph
           active={annotateMode}
           icon={<Codicon name="comment" size="0.8125rem" />}

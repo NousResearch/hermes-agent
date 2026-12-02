@@ -293,6 +293,13 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   // focused terminal (`terminalFocusPolicy`); the composer keeps them.
   { id: 'view.nextTerminal', category: 'view', defaults: ['ctrl+shift+down'], terminalFocusPolicy: 'claim' },
   { id: 'view.prevTerminal', category: 'view', defaults: ['ctrl+shift+up'], terminalFocusPolicy: 'claim' },
+  // Keyboard twins of dragging the terminal's top edge, one 60px step per
+  // press (height first, like VS Code's panel; see split-resize.ts).
+  // Unbound: VS Code's Ctrl+Shift+Up/Down resize chord is the tab walk above
+  // here. They claim from a focused terminal so an arrow binding works while
+  // typing in it.
+  { id: 'view.growTerminal', category: 'view', defaults: [], terminalFocusPolicy: 'claim' },
+  { id: 'view.shrinkTerminal', category: 'view', defaults: [], terminalFocusPolicy: 'claim' },
   hostAction('view.closeTerminal', 'view', ['ctrl+shift+w'], { other: 'alt+shift+w' }),
   // ⌘\ — the backslash reads like a mirror line flipping the layout.
   { id: 'view.flipPanes', category: 'view', defaults: ['mod+\\'] },

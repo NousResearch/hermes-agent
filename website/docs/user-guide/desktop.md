@@ -405,6 +405,7 @@ On macOS, the Dock icon hides only when no ordinary Hermes window remains visibl
 A real terminal lives in the right sidebar, next to the file browser:
 
 - **Ctrl+`** shows the terminal (opening one if none exist); **Ctrl+Shift+`** spawns an additional one. Multiple terminals stack in a tab rail — **Ctrl+Shift+↓/↑** walk between them, **Ctrl+Shift+W** closes the active one.
+- **Resize from the keyboard** — **Grow terminal** and **Shrink terminal** change the terminal panel's height 60px per press, like dragging its top edge (its width instead when the terminal is a whole side column). Shrinking past its header folds it to its rail; growing unfolds it. They ship unbound: assign keys in **Settings → Keyboard Shortcuts**. For VS Code's **Ctrl+Shift+↑/↓**, unbind **Next/Previous terminal** and give those chords to Grow/Shrink.
 - **Shells persist while hidden.** Closing or hiding the panel doesn't kill your shell — every open terminal stays mounted with its scrollback and running processes intact until you explicitly close it.
 - **Add to chat** — select terminal output and send it into the composer as context for your next message.
 

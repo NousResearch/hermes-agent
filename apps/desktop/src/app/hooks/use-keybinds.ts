@@ -9,6 +9,7 @@ import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { closeActiveTerminal, createTerminal, cycleTerminal } from '@/app/right-sidebar/terminal/terminals'
 import { appViewForPath, isOverlayView } from '@/app/routes'
 import { goBack, historyForward } from '@/app/shell/history-position'
+import { PANE_RESIZE_STEP_PX, resizeTreePane } from '@/components/pane-shell/tree/renderer/split-resize'
 import {
   activateTreeTabSlot,
   cycleTreeTabInFocusedZone,
@@ -397,6 +398,9 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // sibling tab or a minimized zone).
     'view.nextTerminal': () => isPaneVisible('terminal') && cycleTerminal(1),
     'view.prevTerminal': () => isPaneVisible('terminal') && cycleTerminal(-1),
+    // Same seam as dragging the terminal's sash; no-op while it's off screen.
+    'view.growTerminal': () => resizeTreePane('terminal', PANE_RESIZE_STEP_PX),
+    'view.shrinkTerminal': () => resizeTreePane('terminal', -PANE_RESIZE_STEP_PX),
     'view.closeTerminal': () => isPaneVisible('terminal') && closeActiveTerminal(),
     'view.flipPanes': togglePanesFlipped,
     // ⌘W: close the focused tab (terminal / preview target / zone tree tab).

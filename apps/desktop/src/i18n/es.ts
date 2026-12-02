@@ -639,6 +639,8 @@ export const esOverrides = {
       'view.newTerminal': 'Nuevo terminal',
       'view.nextTerminal': 'Siguiente terminal',
       'view.prevTerminal': 'Terminal anterior',
+      'view.growTerminal': 'Agrandar terminal',
+      'view.shrinkTerminal': 'Reducir terminal',
       'view.closeTerminal': 'Cerrar terminal',
       'view.selectionToComposer': 'Enviar la selección al compositor',
       'view.terminalCopy': 'Copiar selección de terminal',

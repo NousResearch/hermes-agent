@@ -294,6 +294,8 @@ export const ruOverrides = {
       'view.newTerminal': 'Новый терминал',
       'view.nextTerminal': 'Следующий терминал',
       'view.prevTerminal': 'Предыдущий терминал',
+      'view.growTerminal': 'Увеличить терминал',
+      'view.shrinkTerminal': 'Уменьшить терминал',
       'view.closeTerminal': 'Закрыть терминал',
       'view.selectionToComposer': 'Отправить выделенное из терминала в композер',
       'view.terminalCopy': 'Копировать выделенное из терминала',

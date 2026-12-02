@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 import time
 from types import SimpleNamespace
 
@@ -23,7 +24,10 @@ def make_install(tmp_path, monkeypatch):
     for name in ("old", "new", "unused"):
         env = state / "environments" / name / "venv"
         env.mkdir(parents=True)
-        (env / "pyvenv.cfg").write_text("version = 3.14", encoding="utf-8")
+        (env / "pyvenv.cfg").write_text(
+            f"version = {sys.version_info.major}.{sys.version_info.minor}",
+            encoding="utf-8",
+        )
         site_packages(env).mkdir(parents=True)
         marker = env.parent / ".lease-managed"
         marker.touch()

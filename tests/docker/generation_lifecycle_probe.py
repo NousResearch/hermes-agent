@@ -104,7 +104,10 @@ def controller():
     for name in ("old", "new"):
         env = install_state_dir(REPO) / "environments" / name / "venv"
         env.mkdir(parents=True)
-        (env / "pyvenv.cfg").write_text("version = 3.13", encoding="utf-8")
+        (env / "pyvenv.cfg").write_text(
+            f"version = {sys.version_info.major}.{sys.version_info.minor}",
+            encoding="utf-8",
+        )
         packages = site_packages(env)
         packages.mkdir(parents=True)
         (packages / "proof_dependency.py").write_text(

@@ -2453,8 +2453,7 @@ def cmd_dashboard(args):
         from hermes_cli.observability.shared_metrics_process import begin_process
         begin_process("serve")
 
-    # The in-browser Chat tab (embedded TUI over PTY/WebSocket) is always
-    # available — desktop and dashboard both rely on `/api/ws` + `/api/pty`.
+    # Both desktop and dashboard rely on `/api/ws` + `/api/pty` for the embedded Chat tab.
     _start_dashboard_server(
         start_server,
         host=args.host,

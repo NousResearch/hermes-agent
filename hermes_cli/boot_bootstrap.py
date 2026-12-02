@@ -115,6 +115,16 @@ def current_install_identity(project_root: Path) -> str | None:
 # the per-install state folder: installs/<SHA16>/ under the DEFAULT home
 # ---------------------------------------------------------------------------
 
+def _argv_ignores_config(argv: list[str]) -> bool:
+    """Whether *argv* carries ``--ignore-user-config`` or ``--safe-mode``: boot maintenance runs before
+    the parser applies them. Abbreviations count (argparse takes a unique prefix); words after ``--``
+    do not. A false match only defers maintenance to the next start."""
+    from hermes_cli.program_resume import _BYPASS_FLAGS
+
+    words = argv[:argv.index("--")] if "--" in argv else argv
+    return any(len(word) > 2 and flag.startswith(word) for word in words for flag in _BYPASS_FLAGS)
+
+
 def record_path(project_root: Path) -> Path:
     """Each profile completes its own home maintenance for this installation."""
     from hermes_cli.profiles import get_active_profile_name
@@ -263,11 +273,9 @@ def run_boot_bootstrap(project_root: Path) -> dict:
     plugin runs elsewhere, or whose config.yaml this run ignores, gets none and no record: it stays owed."""
     from hermes_cli import post_update
     from hermes_cli.config_backend import user_config_ignored
-    from hermes_cli.program_resume import _BYPASS_FLAGS
 
-    # Its config writes are refused, so a migration here would be recorded as spent. The CLI flags
-    # are applied after this runs, so they are read from argv.
-    if user_config_ignored() or set(_BYPASS_FLAGS) & set(sys.argv[1:]):
+    # Its config writes are refused, so a migration here would be recorded as spent.
+    if user_config_ignored() or _argv_ignores_config(sys.argv[1:]):
         return {"home": "config-ignored"}
     identity = current_install_identity(project_root)
     if not identity:

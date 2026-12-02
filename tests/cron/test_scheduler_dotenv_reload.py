@@ -1,13 +1,12 @@
 """Cron dotenv reload must expose newly available tools (#82912)."""
 
-import asyncio
 import contextlib
-import json
 import os
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-import model_tools
+from tests.cron.test_scheduler import _run_owned_job
+from tests.gateway.fixtures.storage_handles import close_storage_handles
+from tools import schemas as tool_schemas
 
 
 _RUNTIME = {
@@ -18,79 +17,40 @@ _RUNTIME = {
 }
 
 
-def _run_owned_job(job, tmp_path, db=None):
-    """Run the production owner bridge, preserving each test's agent/DB probes."""
-    from gateway.session_contract import SessionRef
-    from gateway.session_cron import current_execution, execute
-    from hermes_state_registry import acquire, release
-
-    ref = SessionRef("test-profile", "canonical-cron-session")
-    admission_id = "cron-owner-admission"
-    request_id = "cron-owner-request"
-    owns_db = db is None
-    if owns_db:
-        db = acquire(tmp_path / "state.db")
-        db.create_session(ref.session_id, source="cron")
-    else:
-        db.db_path = str(tmp_path / "state.db")
-    authority = SimpleNamespace(
-        db=db,
-        sessions={ref.session_id: SimpleNamespace(source=SimpleNamespace(user_id="cron-owner"))},
-        pending_results={},
-    )
-    row = {
-        "admission_id": admission_id, "request_id": request_id,
-        "principal_id": "cron-owner", "payload": {"text": ""},
-    }
-    policy = SimpleNamespace(request_json=json.dumps({
-        "cron_job": job, "extra_prompt": None, "request_id": request_id,
-    }))
-
-    async def run():
-        previous = current_execution()
-        try:
-            await execute(authority, ref, row, policy)
-        except RuntimeError as exc:
-            saved = authority.pending_results.get(admission_id)
-            if saved is None:
-                raise
-            assert str(exc) == saved["result"]["cron_result"][3]
-        assert current_execution() is previous
-        assert authority._cron_cancellations == {}
-        return tuple(authority.pending_results[admission_id]["result"]["cron_result"])
-
-    try:
-        return asyncio.run(run())
-    finally:
-        if owns_db:
-            release(db)
-
-
 def test_tool_definitions_cache_is_cleared_after_dotenv_reload(tmp_path, monkeypatch):
-    """A cron dotenv reload must expose newly available tools (#82912).
+    """A routed cron run refreshes its toolset and leaves a sibling's verdict in place."""
+    from agent.secret_scope import get_secret, reset_multiplex_context, set_multiplex_context
+    from gateway.run import _profile_runtime_scope
+    from tools import web_tools
+    from tools.registry import get_cached_check_fn_result, invalidate_check_fn_cache
 
-    Seed the real quiet-mode cache before ``TAVILY_API_KEY`` exists, then
-    run a cron job whose real tool-definition lookup happens after the
-    reload. This verifies the user-visible agent toolset rather than only
-    inspecting the private cache dictionary.
-    """
-    (tmp_path / "config.yaml").write_text(
-        "model:\n  default: gpt-4o-mini-cron-test\n"
-        "web:\n  backend: tavily\n"
-    )
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    cron_home = tmp_path / "profiles" / "cron"
+    sibling = tmp_path / "profiles" / "sibling"
+    for home in (cron_home, sibling):
+        home.mkdir(parents=True)
+        (home / "config.yaml").write_text(
+            "model:\n  default: gpt-4o-mini-cron-test\nweb:\n  backend: tavily\n",
+            encoding="utf-8",
+        )
+    sibling_env = sibling / ".env"
+    sibling_env.write_text("TAVILY_API_KEY=sibling-test-key\n", encoding="utf-8")
+    web_names = {"web_search", "web_extract"}
+    file_names = {"patch", "read_file", "search_files", "write_file"}
 
-    from tools import web_tools
-    from tools.registry import invalidate_check_fn_cache
+    def available_tools():
+        return {tool["function"]["name"] for tool in tool_schemas.get_tool_definitions(
+            enabled_toolsets=["web", "file"], quiet_mode=True,
+        )}
 
     # Keep the test independent of packages or credentials installed on
     # the developer machine. Tavily remains the only availability signal.
     def tavily_only_backend_available(backend):
-        return backend == "tavily" and bool(os.environ.get("TAVILY_API_KEY"))
+        return backend == "tavily" and bool(get_secret("TAVILY_API_KEY"))
 
     invalidate_check_fn_cache()
-    model_tools._clear_tool_defs_cache()
+    tool_schemas._clear_tool_defs_cache()
     with contextlib.ExitStack() as cleanup, patch.object(
         web_tools,
         "_is_backend_available",
@@ -103,21 +63,24 @@ def test_tool_definitions_cache_is_cleared_after_dotenv_reload(tmp_path, monkeyp
         return_value=None,
     ):
         cleanup.callback(invalidate_check_fn_cache)
-        cleanup.callback(model_tools._clear_tool_defs_cache)
-        stale_tools = model_tools.get_tool_definitions(
-            enabled_toolsets=["web", "file"], quiet_mode=True
-        )
-        stale_names = {tool["function"]["name"] for tool in stale_tools}
-        assert not {"web_search", "web_extract"} & stale_names
-        file_names = {"patch", "read_file", "search_files", "write_file"}
-        assert file_names <= stale_names
-        (tmp_path / ".env").write_text("TAVILY_API_KEY=cron-test-key\n")
+        cleanup.callback(tool_schemas._clear_tool_defs_cache)
+        cleanup.callback(close_storage_handles)
+        cleanup.callback(reset_multiplex_context, set_multiplex_context(True))
+        with _profile_runtime_scope(cron_home):
+            stale_names = available_tools()
+            assert not web_names & stale_names
+            assert file_names <= stale_names
+        with _profile_runtime_scope(sibling):
+            assert web_names | file_names <= available_tools()
+            assert get_cached_check_fn_result(web_tools.check_web_api_key) is True
+        (cron_home / ".env").write_text("TAVILY_API_KEY=cron-test-key\n", encoding="utf-8")
+        sibling_env.write_text("# no Tavily key\n", encoding="utf-8")
 
         created_agents = []
 
         def build_agent(**kwargs):
             agent = MagicMock()
-            agent.tools = model_tools.get_tool_definitions(
+            agent.tools = tool_schemas.get_tool_definitions(
                 enabled_toolsets=kwargs["enabled_toolsets"],
                 disabled_toolsets=kwargs["disabled_toolsets"],
                 quiet_mode=kwargs["quiet_mode"],
@@ -132,20 +95,22 @@ def test_tool_definitions_cache_is_cleared_after_dotenv_reload(tmp_path, monkeyp
             "prompt": "hi",
             "enabled_toolsets": ["web", "file"],
         }
-        fake_db = MagicMock()
+        with (
+            patch("cron.scheduler._resolve_delivery_target", return_value=None),
+            patch("hermes_cli.runtime_provider.resolve_runtime_provider", return_value=_RUNTIME),
+            patch("run_agent.AIAgent", side_effect=build_agent) as mock_agent_cls,
+        ):
+            success, _, _, error = _run_owned_job(job, cron_home)
 
-        with patch("cron.scheduler._hermes_home", tmp_path), \
-             patch("cron.scheduler._resolve_delivery_target", return_value=None), \
-             patch("hermes_cli.env_loader.reset_secret_source_cache"), \
-             patch("hermes_state_registry.acquire", return_value=fake_db), \
-             patch("hermes_cli.runtime_provider.resolve_runtime_provider",
-                   return_value=_RUNTIME), \
-             patch("run_agent.AIAgent", side_effect=build_agent) as mock_agent_cls:
-            success, _, _, error = _run_owned_job(job, tmp_path, fake_db)
+        assert "TAVILY_API_KEY" not in os.environ
+        with _profile_runtime_scope(sibling):
+            assert get_secret("TAVILY_API_KEY") is None
+            assert get_cached_check_fn_result(web_tools.check_web_api_key) is True
+            assert web_names | file_names <= available_tools()
 
     assert success is True
     assert error is None
     mock_agent_cls.assert_called_once()
     assert len(created_agents) == 1
     tool_names = {tool["function"]["name"] for tool in created_agents[0].tools}
-    assert {"web_search", "web_extract"} | file_names <= tool_names
+    assert web_names | file_names <= tool_names

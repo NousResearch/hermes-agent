@@ -1,6 +1,6 @@
 import * as sdk from '@hermes/plugin-sdk'
 import { Codicon, Tip } from '@hermes/plugin-sdk'
-import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { type CanonicalGroupAttachment, CanonicalGroupAttachments, fetchCanonicalGroupAttachment } from './canonical-group-attachments'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
@@ -174,7 +174,7 @@ function ImagePreview({ binding, eventId, attachment, disabled }: {
 
 export function CanonicalGroupHistory({ avatarFor, binding, events, members = [], disabled = false, downloads = true, onReply, pause }: CanonicalGroupHistoryProps) {
   const labels = useCanonicalGroupLabels()
-  const roster = new Map(members.map(member => [member.member_id, member]))
+  const roster = useMemo(() => new Map(members.map(member => [member.member_id, member])), [members])
   const maxContinues = pause?.maxContinues
   const pauses = useMemo(() => typeof maxContinues === 'number' ? pausedDiscussions(events, maxContinues) : undefined, [events, maxContinues])
 
@@ -191,11 +191,13 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
     return byEvent
   }, [events, members])
 
-  const nameOf = (id: string) => { const member = roster.get(id);
+  const nameOf = useCallback((id: string) => {
+    const member = roster.get(id)
 
- return member?.display_name || member?.handle || id }
+    return member?.display_name || member?.handle || id
+  }, [roster])
 
-  const notices = new Map([
+  const notices = useMemo(() => new Map([
     ['turn.failed', labels.turnFailed],
     ['turn.cancelled', labels.turnCancelled],
     ['turn.deferred', labels.turnDeferred],
@@ -203,6 +205,14 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
     ['room.stop_requested', labels.roomStopped],
     ['room.disbanded', labels.roomDisbanded],
     ['authority.lost', labels.authorityLost]
+  ]), [
+    labels.authorityLost,
+    labels.memberUnavailable,
+    labels.roomDisbanded,
+    labels.roomStopped,
+    labels.turnCancelled,
+    labels.turnDeferred,
+    labels.turnFailed
   ])
 
   return <>{events.map(event => <Fragment key={event.seq}>
@@ -224,7 +234,7 @@ interface HistoryRowProps extends Pick<CanonicalGroupHistoryProps, 'avatarFor' |
   roster: Map<string, CanonicalRoomMember>
 }
 
-function HistoryRow({ avatarFor, binding, disabled, event, notices, onReply, roster }: HistoryRowProps) {
+const HistoryRow = memo(function HistoryRow({ avatarFor, binding, disabled, event, notices, onReply, roster }: HistoryRowProps) {
   const labels = useCanonicalGroupLabels()
   const notice = event.kind === 'room.activity' && event.payload.status === 'bounded' ? labels.workLimitReached : notices.get(event.kind)
   const isMessage = MESSAGE_KINDS.has(event.kind)
@@ -242,7 +252,7 @@ function HistoryRow({ avatarFor, binding, disabled, event, notices, onReply, ros
   }
 
   return <MessageRow author={author} avatarFor={avatarFor} binding={binding} disabled={disabled} event={event} member={member} memberId={memberId} onReply={onReply} />
-}
+})
 
 const MESSAGE_KINDS = new Set(['message', 'message.user', 'message.member'])
 

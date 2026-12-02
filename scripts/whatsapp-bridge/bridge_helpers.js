@@ -1181,6 +1181,82 @@ export function createVersionResolver(fetchVersionFn, {
 }
 
 /**
+ * Local patch (NOT upstream): 8-digit pairing-code support.
+ *
+ * The bridge only ever paired by QR, which needs a second screen when the
+ * owner pairs from the same phone. Baileys can request an 8-digit pairing
+ * code instead (`sock.requestPairingCode(phone)`); the owner types it under
+ * WhatsApp -> Linked devices -> "Link with phone number".
+ *
+ * The requester stops for good once a code is obtained: every request mints
+ * a NEW code and voids the previous one, and repeated pairing attempts are
+ * what WhatsApp rate limits (405). Failed attempts may retry on a later QR
+ * event, capped at maxAttempts per process. It never fires for an
+ * already-paired session (creds.me present), when disabled, or without a
+ * plausible phone number. exhausted() means "will never produce a code" so
+ * the caller can fall back to printing the QR.
+ */
+export function formatPairingCode(code) {
+  const clean = String(code ?? '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  if (clean.length !== 8) return null;
+  return `${clean.slice(0, 4)}-${clean.slice(4)}`;
+}
+
+export function createPairingCodeRequester({
+  enabled = false,
+  phone = '',
+  requestCode,
+  maxAttempts = 3,
+  onCode = () => {},
+  onError = () => {},
+} = {}) {
+  const digits = String(phone || '').replace(/[^0-9]/g, '');
+  const impossible = digits.length < 9 || digits.length > 15 || typeof requestCode !== 'function';
+  let attempts = 0;
+  let obtained = null;
+  let inFlight = null;
+
+  async function attempt() {
+    attempts += 1;
+    try {
+      const raw = await requestCode(digits);
+      const formatted = formatPairingCode(raw);
+      if (!formatted) throw new Error('pairing code response had an unexpected shape');
+      obtained = formatted;
+      try { onCode(formatted); } catch {}
+      return formatted;
+    } catch (err) {
+      try { onError(err, attempts); } catch {}
+      return null;
+    }
+  }
+
+  return {
+    async maybeRequest(credsMe) {
+      if (obtained) return obtained;
+      if (inFlight) return inFlight;
+      if (!enabled || credsMe) return null;
+      if (impossible || attempts >= maxAttempts) return null;
+      inFlight = attempt();
+      try {
+        return await inFlight;
+      } finally {
+        inFlight = null;
+      }
+    },
+    code() {
+      return obtained;
+    },
+    attempts() {
+      return attempts;
+    },
+    exhausted() {
+      return !obtained && (impossible || attempts >= maxAttempts);
+    },
+  };
+}
+
+/**
  * Check if a message is an explicit direct bot command.
  * Requires prefix (!, ., /) OR explicit mention @jarvis.
  * Prevents casual group chatter from accidentally triggering commands.

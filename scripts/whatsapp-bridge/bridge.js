@@ -77,6 +77,7 @@ import {
   createReconnectScheduler,
   createVersionResolver,
   createBackoffPolicy,
+  createPairingCodeRequester,
   parseHistoryFetchAnchor,
   selectHistoryAnchor,
   decideProcessGuardAction,
@@ -325,6 +326,9 @@ const PAIR_ONLY = args.includes('--pair-only');
 // Exit status the gateway adapter reads as a non-retryable "pair with a passkey first" (PASSKEY_REQUIRED_EXIT in adapter.py).
 const PASSKEY_REQUIRED_EXIT = 78;
 const PAIR_JSON = args.includes('--pair-json');
+// Local patch (NOT upstream): 8-digit pairing code (WHATSAPP_PAIRING_CODE=1).
+// Only fires for an unpaired session; see createPairingCodeRequester.
+const PAIRING_CODE_ENABLED = /^(1|true|yes|on)$/i.test(String(process.env.WHATSAPP_PAIRING_CODE || ''));
 const PASSKEY_BROWSER = getArg('passkey-browser', '');
 let passkeySigner;
 try {
@@ -1791,6 +1795,22 @@ const scheduleReconnect = createReconnectScheduler(() => startSocket());
 // (2026-12-01 outage: fixed 3s retry produced ~5,915 attempts in ~12h).
 const backoff405 = createBackoffPolicy();
 const getWAVersion = createVersionResolver(fetchLatestBaileysVersion);
+// Local patch (NOT upstream): one live 8-digit pairing code per process,
+// minted on the first QR event of an unpaired session. requestCode reads
+// the module-level sock so reconnects reuse the same attempt budget.
+const pairingCodeRequester = createPairingCodeRequester({
+  enabled: PAIRING_CODE_ENABLED,
+  phone: OWNER_PHONE,
+  requestCode: (phone) => sock.requestPairingCode(phone),
+  onCode: (code) => {
+    emitPairEvent({ event: 'pairing_code', code });
+    console.log(`\n🔢 WhatsApp pairing code: ${code}\nEnter it in WhatsApp -> Linked devices -> Link with phone number. The code expires within minutes; restart the bridge for a fresh one.\n`);
+  },
+  onError: (err, attempt) => {
+    console.warn(`⚠️  Pairing code request failed (attempt ${attempt}): ${err?.message || err}`);
+  },
+});
+let pairingCodeAnnounced = false;
 
 async function confirmPasskeyCode(code, signal) {
   const terminal = createInterface({ input: process.stdin, output: process.stdout });
@@ -1902,9 +1922,16 @@ async function startSocket() {
     const { connection, lastDisconnect, qr } = update;
 
     if (qr) {
+      if (PAIRING_CODE_ENABLED) {
+        if (!pairingCodeAnnounced && !pairingCodeRequester.code()) {
+          pairingCodeAnnounced = true;
+          console.log('\n🔢 Requesting an 8-digit pairing code from WhatsApp...\n');
+        }
+        pairingCodeRequester.maybeRequest(state.creds.me).catch(() => {});
+      }
       if (PAIR_JSON) {
         emitPairEvent({ event: 'qr', qr });
-      } else {
+      } else if (!PAIRING_CODE_ENABLED || pairingCodeRequester.exhausted()) {
         console.log('\n📱 Scan this QR code with WhatsApp on your phone:\n');
         qrcode.generate(qr, { small: true });
         console.log('\nWaiting for scan...\n');

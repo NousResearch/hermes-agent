@@ -616,8 +616,7 @@ class InProcessCronScheduler(CronScheduler):
                 profile_adapters=profile_adapters, profile_bot_platforms=profile_bot_platforms)
 
         def tick_profiles(cycle_homes, profile_errors) -> BaseException | None:
-            """One tick per served profile, all sharing one read of the primary's routes (#138105).
-            Records each failing profile in *profile_errors*; returns the cycle's worst failure."""
+            """Tick served profiles against the same primary route snapshot (#138105)."""
             cycle_exc: BaseException | None = None
             with primary_routes_pass():
                 for _pname, home in cycle_homes:

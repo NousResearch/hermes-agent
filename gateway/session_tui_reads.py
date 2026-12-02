@@ -197,13 +197,36 @@ def _stored_breakdown(row, conversation, usage, *, tip, store) -> dict:
     # No prompt until an agent first built one: nothing to measure yet, the contract's pre-build shape.
     if prompt := (row.system_prompt if row is not None else None):
         breakdown = stored_context_breakdown(prompt, pinned_tool_defs(row.tool_pin), conversation)
-    return {**breakdown, 'context_max': int(usage.get('context_max') or 0),
-            'context_percent': int(usage.get('context_percent') or 0), 'context_used': int(usage.get('context_used') or 0),
-            'context_estimated': bool(usage.get('context_estimated', False)),
-            'context_source': str(usage.get('context_source') or 'provider_usage'), 'model': str(usage.get('model') or ''),
+    gauge = {'context_max': int(usage.get('context_max') or 0), 'context_percent': int(usage.get('context_percent') or 0),
+             'context_used': int(usage.get('context_used') or 0),
+             'context_estimated': bool(usage.get('context_estimated', False)),
+             'context_source': str(usage.get('context_source') or 'provider_usage')}
+    # Stored usage keeps cumulative counters, never the window, so an idle session's meter had no capacity
+    # to draw against and fell back to a bare token total until a turn rebuilt the agent. The window is the
+    # one the session's model resolves to; occupancy is this estimate until the next reply measures it.
+    if not gauge['context_max'] and breakdown['estimated_total'] and (window := _stored_window(row)):
+        used = min(breakdown['estimated_total'], window)
+        gauge = {'context_max': window, 'context_percent': max(0, min(100, round(used / window * 100))),
+                 'context_used': used, 'context_estimated': True, 'context_source': 'local_estimate'}
+    return {**breakdown, **gauge, 'model': str(usage.get('model') or ''),
             'prompt_cache': stored_cache_window(row.prompt_cache_clock if row is not None else None, session_id=tip,
                                                 generation=current_generation(store.usage, tip),
                                                 saved_route=_saved_route(row))}
+
+
+def _stored_window(row) -> int:
+    """The context window *row*'s model resolves to, as messaging ``/context`` resolves it for a session no
+    agent holds (``_resolve_gateway_model_context``): a saved endpoint (a session ``/model`` switch) is
+    looked up there. 0 for a row with no model, or when resolution fails (the meter stays a token total)."""
+    provider, base_url, model = _saved_route(row)
+    if not model:
+        return 0
+    from gateway.run import _resolve_gateway_model_context
+    route = {'provider': provider, 'base_url': base_url} if base_url else None
+    try:
+        return max(0, int(_resolve_gateway_model_context(model, route).context_length or 0))
+    except Exception:  # health: allow BLE001 -- a metadata lookup failure leaves the read's token total
+        return 0
 
 
 def _saved_route(row) -> tuple:

@@ -248,7 +248,7 @@ def _generate_pyproject(plugin_dirs: list[Path] | Mapping[Path, Path], root: Pat
                for entry in declaring.values())
         else {}
     )
-    candidates = _fold_identical_copies(candidates)
+    candidates = _fold_identical_copies(candidates, extras, target)
     # A set: homes sharing one metadata-only plugin share its member.
     members = {_workspace_member(entry, root, identity=identity, extras=extras, target=target)
                .relative_to(root).as_posix() for identity, entry in candidates.items()}
@@ -775,11 +775,14 @@ def _external_path_sources(document: dict, plugin_dir: Path, identity: Path):
 _INSTALL_LOCAL = (".hermes-", ".pytest_cache", ".mypy_cache", ".ruff_cache")
 
 
-def _buildable_fingerprint(identity: Path, entry: Path) -> tuple[str, str] | None:
+def _buildable_fingerprint(identity: Path, entry: Path, extras: Iterable[str],
+                           target: Mapping[str, str] | None) -> tuple[str, str] | None:
     """``(declared name, digest of the build inputs)`` for a member that keeps its declared name.
 
     None for every other member: metadata-only and virtual members carry a unique
-    ``hermes-plugin-<key>`` name and cannot collide.
+    ``hermes-plugin-<key>`` name and cannot collide. External path sources are read after the
+    generation's projection (``_project_member_metadata``): a dev group's sibling checkout resolves
+    under each home but is pruned before the build, so it must not tell two copies apart.
     """
     import tomllib
 
@@ -804,12 +807,14 @@ def _buildable_fingerprint(identity: Path, entry: Path) -> tuple[str, str] | Non
                 continue
             h.update(path.relative_to(walk_root).as_posix().encode() + b"\0")
             h.update((os.readlink(path).encode() if path.is_symlink() else path.read_bytes()) + b"\0")
+    _project_member_metadata(document, declaration, None, extras, target)
     for _spec, path in _external_path_sources(document, entry, identity):
         h.update(path.encode() + b"\0")
     return canonicalize_name(str(document.get("project", {}).get("name", ""))), h.hexdigest()
 
 
-def _fold_identical_copies(candidates: Mapping[Path, Path]) -> dict[Path, Path]:
+def _fold_identical_copies(candidates: Mapping[Path, Path], extras: Iterable[str],
+                           target: Mapping[str, str] | None) -> dict[Path, Path]:
     """One member for a buildable plugin that several homes hold identical copies of.
 
     A buildable member keeps its declared ``[project].name`` (uv checks it against the metadata
@@ -823,7 +828,7 @@ def _fold_identical_copies(candidates: Mapping[Path, Path]) -> dict[Path, Path]:
     kept: dict[Path, Path] = {}
     seen: set[tuple[str, str]] = set()
     for identity, entry in candidates.items():
-        fingerprint = _buildable_fingerprint(identity, entry)
+        fingerprint = _buildable_fingerprint(identity, entry, extras, target)
         if fingerprint in seen:
             continue
         if fingerprint is not None:

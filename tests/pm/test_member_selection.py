@@ -195,7 +195,10 @@ def test_identical_buildable_copies_in_two_homes_join_the_workspace_once(tmp_pat
         plugin.mkdir(parents=True)
         (plugin / "pyproject.toml").write_text(
             '[project]\nname = "hermes-custodian-plugin"\nversion = "0.1.0"\ndependencies = ["httpx"]\n'
-            '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n', encoding="utf-8")
+            '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n'
+            # A dev-only sibling checkout: resolved per home, but the generation never installs it.
+            '[dependency-groups]\ndev = ["devlib"]\n'
+            '[tool.uv.sources]\ndevlib = { path = "../devlib", group = "dev" }\n', encoding="utf-8")
         (plugin / "__init__.py").write_text("VALUE = 1\n", encoding="utf-8")
         (plugin / ".hermes-catalog.json").write_text(f'{{"installed_at": "{installed_at}"}}', encoding="utf-8")
         return plugin

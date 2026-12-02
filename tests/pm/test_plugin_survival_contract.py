@@ -587,6 +587,7 @@ def test_identical_buildable_clone_in_two_homes_builds_and_stays_enabled_in_both
     assert venv_is_current(project_root=core) is True
 
 
+@pytest.mark.skipif(not _uv_available(), reason="uv not on PATH")
 def test_update_sync_survives_unreadable_secondary_profile(admission_env):
     """A secondary profile's broken config.yaml cannot fail an update: its plugins sit out
     (reported), the rest build, and the next boot sees a current venv."""

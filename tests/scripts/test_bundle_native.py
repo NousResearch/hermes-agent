@@ -1156,6 +1156,46 @@ def test_pack_uv_cache_archive_aligns_buckets_on_64k_boundaries_for_msix_deltas(
     assert raw1 != raw2
 
 
+def _next_bucket_offset_after_a_zip64_member(tmp_path: Path, monkeypatch, *, band: str, end_mod: int) -> int:
+    """Pack bucket a (1.bin of 10 bytes, then 2.bin) and bucket b; return b's first header offset.
+
+    2.bin is sized so bucket a ends *end_mod* bytes past a 64 KiB block before padding. ZIP64_LIMIT
+    shrinks to 200,000 bytes the way CPython's own ZIP64 tests shrink it: a ``past_limit`` 2.bin is
+    over it, a ``near_limit`` one is within the 5% below it, where zipfile writes a ZIP64 record too.
+    """
+    import zipfile
+
+    limit = 200_000
+    monkeypatch.setattr(zipfile, "ZIP64_LIMIT", limit)
+    floor = {"past_limit": limit + 1, "near_limit": int(limit / 1.05) + 1}[band]
+    # Unpadded, bucket a is two 30-byte headers, two 18-byte names, 1.bin, one 20-byte ZIP64 record and 2.bin.
+    fixed = 2 * 30 + 2 * len("archive-v0/a/1.bin") + 10 + 20
+    size = floor + (end_mod - fixed - floor) % 65_536
+    assert size * 1.05 > limit and (band == "past_limit" or size <= limit)
+
+    cache = tmp_path / "cache"
+    (cache / "archive-v0" / "a").mkdir(parents=True)
+    (cache / "archive-v0" / "a" / "1.bin").write_bytes(b"x" * 10)
+    (cache / "archive-v0" / "a" / "2.bin").write_bytes(b"y" * size)
+    (cache / "archive-v0" / "b").mkdir()
+    (cache / "archive-v0" / "b" / "1.bin").write_bytes(b"z" * 10)
+    hpkg = tmp_path / "uv-cache.hpkg"
+    native.pack_uv_cache_archive(cache, hpkg)
+    with zipfile.ZipFile(hpkg) as zf:
+        assert zf.testzip() is None
+        assert zf.read("archive-v0/a/2.bin") == b"y" * size
+        return zf.getinfo("archive-v0/b/1.bin").header_offset
+
+
+@pytest.mark.parametrize("end_mod", [1_000, 25], ids=["record-uncounted", "pad-and-record-overflow-the-extra-field"])
+def test_pack_uv_cache_archive_counts_the_zip64_record_zipfile_adds_below_the_limit(tmp_path, monkeypatch, end_mod):
+    """Sized without that record, the padding left the next bucket 20 bytes off its block, or with
+    the record overflowed the header's 65,535-byte extra field and the pack failed."""
+    offset = _next_bucket_offset_after_a_zip64_member(tmp_path, monkeypatch, band="near_limit", end_mod=end_mod)
+
+    assert offset % 65_536 == 0
+
+
 def test_stage_uv_cache_skips_sdists_editable_directory(tmp_path):
     """Staging a uv cache omits builder-local sdists-v*/editable trees while keeping built wheels."""
     src = tmp_path / "src-cache"

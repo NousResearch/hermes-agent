@@ -12,7 +12,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from agent.subagents import background as ad
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 
 @pytest.fixture(autouse=True)
 def _clean_state():

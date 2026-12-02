@@ -895,6 +895,8 @@ gateway:
     db_fts_corrupt: "⚠️ Il database delle sessioni ha segnalato un errore di corruzione limitato all'indice di ricerca (FTS5); le tabelle dei messaggi non sono danneggiate. I messaggi potrebbero non essere salvati finché non viene riparato: esegui `hermes {profile_arg}doctor --fix`, poi riavvia il gateway. Non eseguire strumenti di ripristino né ripristinare un backup a meno che `hermes {profile_arg}doctor` non confermi il danno."
     db_then_restart: "{action} Poi `hermes {profile_arg}gateway restart`."
     db_unavailable: "⚠️ Database delle sessioni non disponibile — i messaggi potrebbero non essere salvati e /resume sarà vuoto. Causa: {cause}. {action}"
+  nous_grant:
+    expiring: "⚠️ L'accesso a Nous Portal di questo gateway scade il {when} (tra circa {days} giorno/i). Dopo, i modelli Nous e gli strumenti di Tool Gateway smetteranno di funzionare qui. Per rinnovarlo, inviami /login in un messaggio diretto oppure esegui `hermes auth add nous --type oauth` sull'host."
   cron_store:
     unwritable: "⚠️ L'archivio cron {store} non è scrivibile ({error}) dal {since}. I job pianificati vengono saltati finché non accetta di nuovo scritture. Soluzione: {fix}."
     recovered: "✅ L'archivio cron {store} è di nuovo scrivibile; {skipped} esecuzione/i saltata/e, ogni job viene recuperato una volta."
@@ -2365,7 +2367,7 @@ cli:
   secret:
     bell_sudo: "password sudo"
     sudo_timeout: "⏱ Timeout — si continua senza sudo"
-    sudo_received: "✓ Password ricevuta (in cache per la sessione)"
+    sudo_received: "✓ Password ricevuta (tenuta in memoria, passata a sudo per questa sessione, non al modello; l'output del comando va comunque al modello)"
     sudo_skipped: "⏭ Saltato"
     bell_unlock: "sblocca {name}"
     stays_locked: "⏭ {name} resta bloccato"
@@ -2448,6 +2450,9 @@ cli:
     invalid_count: "(._.) Numero {value} non valido — usa /undo o /undo N."
     removes_last_exchange: "Questa operazione rimuove dalla cronologia l'ultimo scambio utente/assistente."
     removes_last_turns: "Questa operazione rimuove dalla cronologia gli ultimi {count} turni dell'utente."
+  viewer_turn:
+    continued_on: "── continuato su {surface} ──"
+    continued_elsewhere: "── continuato altrove ──"
   resume:
     tool_calls_one: "[{count} chiamata a strumento: {names}]"
     tool_calls_other: "[{count} chiamate a strumenti: {names}]"
@@ -3937,10 +3942,10 @@ tips:
     p10: "Imposta un promemoria o pianifica un'attività ricorrente"
     p11: "Digita / per sfogliare i comandi, o Ctrl+P per la palette comandi"
 
-# Window plans (Nous subscription with included usage): picker words, limit lines, Large-model notice.
+# Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
 plan_usage:
   level_free: "Gratis"
-  level_top_tier: "Grande"
+  basis_line: "1× = prezzo di {model}"
   resets_in: "si azzera tra {duration}"
   resets_soon: "si azzera a breve"
   limit_reached: "Limite {name} raggiunto · {resets}"
@@ -3952,11 +3957,6 @@ plan_usage:
   then_credits_large: "i modelli grandi ora usano i tuoi crediti (a consumo)"
   then_wait: "solo modelli gratuiti fino ad allora"
   then_wait_large: "modelli grandi in pausa fino ad allora"
-  large_notice: "Modello grande: usa più utilizzo del tuo piano per messaggio."
-  large_notice_credits: "Modello grande: usa più crediti per messaggio (a consumo)."
-  large_notice_limit: "Modello grande: hai raggiunto il limite {name} ({resets})."
-  large_notice_limit_stops: "Modello grande: hai raggiunto il limite {name} ({resets}), quindi non funzionerà fino ad allora."
-  large_notice_percent: "Modello grande: usa più utilizzo del tuo piano per messaggio. Limite mensile dei modelli grandi: {percent} usato."
 shared:
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:

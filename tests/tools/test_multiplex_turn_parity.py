@@ -51,7 +51,7 @@ def test_routed_local_profile_cwd_matches_standalone_gateway(tmp_path, two_homes
     import; the routed profile's terminal scope must yield the same cwd, not the multiplexer's
     process cwd — otherwise the system prompt, context files and the terminal all start in
     wherever ``hermes gateway`` happened to be launched from."""
-    from tools.terminal_scope import build_profile_terminal_scope, install_and_reset_profile_terminal_scope
+    from terminal_backends.terminal_scope import build_profile_terminal_scope, install_and_reset_profile_terminal_scope
     from agent.runtime_cwd import resolve_agent_cwd
 
     a, _ = two_homes
@@ -65,7 +65,7 @@ def test_routed_local_profile_cwd_matches_standalone_gateway(tmp_path, two_homes
 def test_launch_artifact_context_cwd_follows_routed_profile(two_homes, tmp_path):
     """Ignoring a Desktop launch cwd must still resolve terminal.cwd from the profile whose turn is active."""
     from agent.runtime_cwd import resolve_context_cwd, reset_session_cwd, set_session_cwd
-    from tools.terminal_scope import install_and_reset_profile_terminal_scope
+    from terminal_backends.terminal_scope import install_and_reset_profile_terminal_scope
 
     a, b = two_homes
     workspaces = {"a": tmp_path / "workspace-a", "b": tmp_path / "workspace-b"}
@@ -88,7 +88,8 @@ def test_terminal_backend_consumers_read_the_routed_scope(two_homes):
     """Every ``TERMINAL_ENV`` reader that shapes a turn (image-source locality, credential-file path
     translation, image-gen cache base, skill readiness) resolves the ROUTED profile's backend."""
     from gateway.run import _profile_runtime_scope
-    from tools import credential_files, image_generation_tool, image_source
+    from tools import image_generation_tool, image_source
+    from terminal_backends import credential_files
 
     a, b = two_homes
 
@@ -113,7 +114,7 @@ def test_terminal_backend_consumers_read_the_routed_scope(two_homes):
 def test_permanent_allowlist_is_per_profile(two_homes):
     """Profile A's ``command_allowlist`` must not pre-approve commands for routed profile B, and
     B's own 'always' approvals must not be folded into A's set."""
-    from tools import approval
+    from approval import gate as approval
 
     a, b = two_homes
     approval.load_permanent_allowlist()  # launch-profile startup load (A)

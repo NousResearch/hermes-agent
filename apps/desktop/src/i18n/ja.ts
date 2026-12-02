@@ -1,4 +1,4 @@
-// health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, Large/Free tags, the limit card), one key per string
+// health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, multiplier/Free chips, the limit card), one key per string
 import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import { defineLocale, type TranslationOverrides } from './define-locale'
@@ -585,7 +585,7 @@ export const jaOverrides = {
         'チャットのメッセージと入力欄の文字方向を設定します。「自動」は各段落の最初の文字で判断します。混在したテキストの並びがおかしいときは方向を選んでください。コードは常に左から右に表示されます。',
       textDirection: { auto: '自動', rtl: '右から左', ltr: '左から右' },
       introSplashTitle: 'イントロ表示',
-      introSplashDesc: '空のチャットに表示されるワードマークとプロンプト。',
+      introSplashDesc: '空のチャットに表示されるロゴとプロンプト。',
       modelPricingTitle: 'モデル料金',
       modelPricingDesc: 'モデル選択で、100万トークンあたりの入力・出力・キャッシュ読み取り料金を表示します。',
       reactionsTitle: 'メッセージリアクション',
@@ -1198,6 +1198,14 @@ export const jaOverrides = {
       removeKeyManaged: provider => `${provider} は API キーで設定されています。API Keys から削除してください。`,
       removedTitle: 'アカウントを削除しました',
       removedMessage: provider => `${provider} を削除しました。`,
+      revokeFailedTitle: 'ローカルの認証情報を削除しました — リモートでの取り消しに失敗しました',
+      revokeFailedMessage: provider => `${provider} のローカルのサインインを削除しましたが、リモートでの取り消しに失敗しました。`,
+      revokeFailedMessageWithUrl: (provider, url) => `${provider} のローカルのサインインを削除しましたが、リモートでの取り消しに失敗しました。${url} でアクセスを取り消してください。`,
+      manageConnections: '連携アプリを管理',
+      signOutLocal: 'このデバイスでサインアウト',
+      disconnectAccount: 'アカウントの連携を解除',
+      signOutConfirm: 'このアカウントでサインインしている他のデバイスは接続されたままです。',
+      disconnectConfirm: 'プロバイダーでの Hermes のアクセスを取り消し、このデバイスの認証情報を削除します。',
       failedRemove: provider => `${provider} を削除できませんでした`,
       noProviderKeys: '利用可能なプロバイダー API キーがありません。',
       searchKeys: 'プロバイダーを検索…',
@@ -2949,10 +2957,13 @@ export const jaOverrides = {
     limitThenWaitLarge: 'それまで大型モデルは一時停止',
     percentUsed: percent => `${percent} 使用済み`,
     resetsIn: duration => `${duration}後にリセット`,
-    usageLevels: { free: '無料', top_tier: '大' },
+    usageFree: '無料',
+    usageBasis: model => `1× = ${model} の料金`,
+    usageMultiplierTip: (multiplier, model) =>
+      `1 リクエストあたり ${model} の約 ${multiplier}× のプラン使用量を消費します。`,
+    usageLessTip: model => `1 リクエストあたりのプラン使用量は ${model} より少なくなります。`,
     sectionRecommended: 'おすすめ',
-    sectionOther: 'その他のモデル',
-    largeFootnote: '大型モデルは大型モデルの月間上限も消費します。'
+    sectionOther: 'その他のモデル'
   },
 
   modelVisibility: {
@@ -3633,10 +3644,11 @@ export const jaOverrides = {
   prompts: {
     gatewayDisconnected: 'Hermes ゲートウェイが接続されていません',
     sudoSendFailed: 'sudo パスワードを送信できませんでした',
+    sudoRequestClosed: 'コマンドはパスワードの待機を終了しました。もう一度実行してください。',
     secretSendFailed: 'シークレットを送信できませんでした',
     sudoTitle: '管理者パスワード',
     sudoDesc:
-      'sudo パスワードを入力する前にコマンドを確認してください。パスワードは実行するエージェントに送信され、このセッション中キャッシュされます。',
+      'sudo パスワードを入力する前にコマンドを確認してください。Hermes はパスワードをメモリ上に保持し、モデルではなく sudo に渡します。このコマンドと、このセッション内で以降に実行される sudo コマンドに使われます。コマンドの出力は通常どおりモデルに送られます。',
     sudoCommandUnavailable:
       'エージェントからコマンドが提供されていません。会話で確認できない場合はキャンセルしてください。',
     sudoInstallDesc:

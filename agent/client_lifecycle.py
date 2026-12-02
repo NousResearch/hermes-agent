@@ -10,6 +10,7 @@ from contextlib import suppress
 from typing import Any, Optional
 
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static, lazy_attr as _lazy_attr
+from hermes_cli.auth_constants import _decode_jwt_claims
 from hermes_cli.timeouts import get_provider_request_timeout
 from utils import base_url_host_matches, env_float
 
@@ -68,6 +69,18 @@ def _valid_credential_pair(api_key: Any, base_url: Any) -> bool:
     return bool(isinstance(api_key, str) and api_key.strip() and isinstance(base_url, str) and base_url.strip())
 
 
+def _same_jwt_subject(token_a: str, token_b: str) -> bool:
+    """True when both JWTs carry the same non-empty ``sub`` (same issuing account); unparseable → False."""
+    sub_a, sub_b = _decode_jwt_claims(token_a).get("sub"), _decode_jwt_claims(token_b).get("sub")
+    return bool(sub_a) and sub_a == sub_b
+
+
+def _jwt_expired(token: str) -> bool:
+    """True when a JWT's ``exp`` is in the past; a token without a readable ``exp`` is not provably dead."""
+    exp = _decode_jwt_claims(token).get("exp")
+    return isinstance(exp, (int, float)) and exp <= time.time()
+
+
 def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb_base_url: str, fb_api_mode: str) -> None:
     """Install the fallback client(s) in place, honoring request_timeout_seconds (None = SDK default)."""
     timeout = get_provider_request_timeout(fb_provider, fb_model)
@@ -87,7 +100,7 @@ def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb
                                        if is_anthropic else None) or ""
         agent.api_key = agent._anthropic_api_key = effective_key
         agent._anthropic_base_url = fb_base_url
-        agent._anthropic_client = build_anthropic_client(effective_key, fb_base_url, timeout=timeout)
+        agent._anthropic_client = build_anthropic_client(effective_key, fb_base_url, timeout=timeout, provider=fb_provider)
         agent._is_anthropic_oauth = anthropic_route_is_oauth(fb_base_url, effective_key, provider=fb_provider)
         agent.client, agent._client_kwargs = None, {}
         return
@@ -111,7 +124,7 @@ class ClientLifecycleMixin:
         from run_agent import _quietly, cleanup_browser, cleanup_vm
 
         def kill_processes() -> None:
-            from tools.process_registry import process_registry
+            from terminal_backends.process_registry import process_registry
             # A session can run several task IDs; delegated IDs also differ from session_id.
             # Never match the environment key (e.g. "default"), shared by parent and siblings.
             owners = getattr(self, "_process_owner_task_ids", ())
@@ -494,19 +507,21 @@ class ClientLifecycleMixin:
         self._abort_request_slot_client(_OPENAI_SLOT, client, reason=reason)
 
     def _request_anthropic_client_key(self) -> tuple:
-        """Cache key over everything forcing a fresh client: credential, base URL/region, timeout, 1M-beta flag."""
+        """Cache key over everything forcing a fresh client: credential, base URL/region, timeout, 1M-beta flag, provider."""
         if getattr(self, "provider", None) == "bedrock":
             return ("bedrock", getattr(self, "_bedrock_region", "us-east-1") or "us-east-1",
                     get_provider_request_timeout(self.provider, self.model))
         return (
             "direct", self._anthropic_api_key, getattr(self, "_anthropic_base_url", None),
             get_provider_request_timeout(self.provider, self.model), bool(getattr(self, "_oauth_1m_beta_disabled", False)),
+            getattr(self, "provider", None),
         )
 
     def _build_direct_anthropic_client(self, token: str, base_url: Any) -> Any:
         """Native Anthropic client for ``token``/``base_url`` with the provider/model request timeout."""
         from agent.anthropic_adapter import build_anthropic_client
-        return build_anthropic_client(token, base_url, timeout=get_provider_request_timeout(self.provider, self.model))
+        return build_anthropic_client(token, base_url, timeout=get_provider_request_timeout(self.provider, self.model),
+                                      provider=self.provider)
 
     def _anthropic_oauth_flag(self, token: str) -> bool:
         """OAuth flag only on native Anthropic routes; third-party Anthropic-protocol endpoints must not trip OAuth paths."""
@@ -517,7 +532,7 @@ class ClientLifecycleMixin:
         from agent.anthropic_adapter import build_anthropic_bedrock_client, build_anthropic_client
         if key[0] == "bedrock":
             return build_anthropic_bedrock_client(key[1], timeout=key[2])
-        return build_anthropic_client(key[1], key[2], timeout=key[3], drop_context_1m_beta=key[4])
+        return build_anthropic_client(key[1], key[2], timeout=key[3], drop_context_1m_beta=key[4], provider=key[5])
 
     def _create_request_anthropic_client(self, *, reason: str) -> Any:
         """Build (or reuse) a request-local Anthropic client for one in-flight call.
@@ -599,11 +614,21 @@ class ClientLifecycleMixin:
         singleton_key = str(singleton_now.get("api_key") or "").strip()
         old_key = str(self.api_key or "").strip()
         if singleton_key and old_key and singleton_key != old_key:
-            logger.debug(
-                "%s singleton tokens differ from the active api_key; skipping singleton force-refresh to avoid "
-                "silent account swap. Reactive credential rotation should go through the pool.", self.provider,
-            )
-            return False
+            if self.provider == "xai-oauth" and _same_jwt_subject(singleton_key, old_key):
+                # Same account, newer token: a sibling process rotated the shared grant while this
+                # cached agent kept the old bearer. Adopting it is rotation catch-up, not a swap.
+                # An already-expired singleton falls through to the forced refresh below.
+                if not _jwt_expired(singleton_key):
+                    return self._adopt_openai_credentials(
+                        singleton_key, str(singleton_now.get("base_url") or self.base_url or ""),
+                        reason="xai-oauth_same_account_adoption",
+                    )
+            else:
+                logger.debug(
+                    "%s singleton tokens differ from the active api_key; skipping singleton force-refresh to avoid "
+                    "silent account swap. Reactive credential rotation should go through the pool.", self.provider,
+                )
+                return False
         try:
             creds = resolve(force_refresh=force)
         except Exception as exc:
@@ -846,21 +871,6 @@ class ClientLifecycleMixin:
         self._apply_client_headers_for_base_url(str(self.base_url or ""))
         return self._replace_primary_openai_client(reason=f"{profile.name}_credential_{reason}")
 
-    def _token_is_another_pool_seat(self, token: str) -> bool:
-        """``resolve_anthropic_token`` answers with the pool's FIRST available seat, not the one this
-        agent leases: once a rotated-away seat's 401 bench runs out, adopting it would swap the live key
-        for the revoked one and undo the rotation (#138469). Read the store the resolver just read."""
-        leased = getattr(self, "_credential_pool_entry_id", None)
-        if getattr(self, "_credential_pool", None) is None or not leased:
-            return False
-        try:
-            from agent.credential_pool import load_pool
-            seats = load_pool("anthropic").entries()
-        except Exception:
-            logger.debug("Anthropic pool read for credential refresh failed", exc_info=True)
-            return False
-        return any(seat.id != leased and seat.runtime_api_key == token for seat in seats)
-
     def _try_refresh_anthropic_client_credentials(self) -> bool:
         # Only native Anthropic rotates OAuth tokens; other anthropic_messages providers (MiniMax, Alibaba, ...)
         # and Azure use static keys — a refresh would pick up the ~/.claude OAuth token and break auth.
@@ -870,6 +880,14 @@ class ClientLifecycleMixin:
             or self.provider != "anthropic" or base_url_host_matches(anthropic_base_url, "azure.com")
         ):
             return False
+        # A key the route was bound with explicitly (fallback entry api_key/key_env) is the operator's choice:
+        # re-resolving globally would swap in the ~/.claude OAuth token and silently undo the fallback, so it
+        # follows only its own source. An explicit OAuth token is still the rotating kind, so it keeps refreshing
+        # below. This applies only while that explicit key is the one in use, so any restore path that moves off
+        # it re-enables refresh.
+        explicit_key = getattr(self, "_explicit_route_api_key", None)
+        if explicit_key and explicit_key == self._anthropic_api_key and not self._anthropic_oauth_flag(explicit_key):
+            return self._refresh_explicit_route_key(explicit_key)
         # Off the official hosts (a /anthropic proxy the resolver accepts, or a URL-bearing alias,
         # #28660) rotate only a credential the endpoint already holds: swapping a custom key for
         # ANTHROPIC_API_KEY / the OAuth token would leak it (#17829). Hostname match, not substring,
@@ -879,14 +897,33 @@ class ClientLifecycleMixin:
         current_key = str(self._anthropic_api_key or "")
         if not official_host and not (current_key.startswith("sk-ant-") or getattr(self, "_is_anthropic_oauth", False)):
             return False
+        # A pool-bound agent renews only its own row: the global resolver below walks env vars,
+        # Claude Code credentials and the pool's first row, so it would send another account's token
+        # while errors were still attributed to the bound row.
+        pool = getattr(self, "_credential_pool", None)
+        if pool is not None and getattr(pool, "provider", None) == "anthropic":
+            return self._refresh_bound_anthropic_pool_entry(pool)
         try:
             from agent.anthropic_credentials import resolve_anthropic_token
             new_token = resolve_anthropic_token(model=self.model)
         except Exception as exc:
             logger.debug("Anthropic credential refresh failed: %s", exc)
             return False
-        new_token = new_token.strip() if isinstance(new_token, str) else ""
-        if not new_token or new_token == self._anthropic_api_key or self._token_is_another_pool_seat(new_token):
+        return self._adopt_anthropic_token(new_token.strip() if isinstance(new_token, str) else "")
+
+    def _refresh_explicit_route_key(self, explicit_key: str) -> bool:
+        """Re-read an explicit fallback key from its own source: a rotated ``key_env`` value goes out on the
+        next request, while an inline ``api_key`` (or an unset variable) keeps the key in hand."""
+        from hermes_cli.fallback_config import resolve_entry_api_key
+        new_token = resolve_entry_api_key(getattr(self, "_explicit_route_entry", None)) or ""
+        if not new_token or new_token == explicit_key or not self._adopt_anthropic_token(new_token):
+            return False
+        self._explicit_route_api_key = new_token
+        return True
+
+    def _adopt_anthropic_token(self, new_token: str) -> bool:
+        """Rebuild the Anthropic client on ``new_token`` and move every holder of the old one."""
+        if not new_token or new_token == self._anthropic_api_key:
             return False
         with suppress(Exception):
             self._anthropic_client.close()
@@ -894,14 +931,21 @@ class ClientLifecycleMixin:
             base_url = getattr(self, "_anthropic_base_url", None)
             self._anthropic_client = self._build_direct_anthropic_client(new_token, base_url)
         except Exception as exc:
-            logger.warning("Failed to rebuild Anthropic client after credential refresh: %s", exc)
+            logger.warning("Failed to rebuild Anthropic client after credential refresh: %s", exc, exc_info=True)
             return False
         old_token = self._anthropic_api_key
         self._anthropic_api_key, self._is_anthropic_oauth = new_token, self._anthropic_oauth_flag(new_token)
-        # Claude Code revokes the old token on refresh: every holder of it (agent.api_key, the compressor's
-        # main_runtime, the fallback-restore snapshot) must move too, or compression 401s for the session's life.
         if self.api_key == old_token:
             self.api_key = new_token
+        self._move_anthropic_token_holders(old_token, new_token)
+        return True
+
+    def _move_anthropic_token_holders(self, old_token: str, new_token: str) -> None:
+        # A refresh revokes the old token: every holder of it (the compressor's main_runtime, the
+        # fallback-restore snapshot, the turn's aux runtime) must move too, or compression 401s for
+        # the session's life.
+        if not old_token or old_token == new_token:
+            return
         cc = getattr(self, "context_compressor", None)
         if cc is not None and getattr(cc, "api_key", None) == old_token:
             cc.api_key = new_token
@@ -915,6 +959,40 @@ class ClientLifecycleMixin:
         # same-turn `auto` aux calls (approvals, goal judge, plugin llm) would still send the revoked token.
         from agent.auxiliary_key_rotation import rotate_runtime_main_api_key
         rotate_runtime_main_api_key(old_token, new_token)
+
+    def _refresh_bound_anthropic_pool_entry(self, pool) -> bool:
+        """Credential refresh (pre-request and the one-shot 401 retry) for a pool-bound agent: renew
+        only the bound row, never another account.
+
+        The binding is the key the agent sends (``api_key``), else ``_credential_pool_entry_id`` (a
+        sibling or the Claude Code CLI rotated the row's token). A benched, DEAD or vanished row
+        leaves the agent on its key; reactive recovery owns those. ``_swap_credential`` moves the wire
+        key, ``api_key`` and the entry id together so a later 429/401 is attributed to the credential
+        that actually sent the request.
+        """
+        from agent.credential_pool_bound_refresh import refresh_bound_entry
+        try:
+            key_hint = getattr(self, "api_key", None) or None
+            credential_id = (pool.entry_id_for_api_key(key_hint) if key_hint else None) or getattr(
+                self, "_credential_pool_entry_id", None)
+            entry = refresh_bound_entry(pool, credential_id) if credential_id else None
+        except Exception as exc:  # health: allow BLE001 -- a broken pool must not fail the request; logged with traceback
+            log = logger.debug if getattr(self, "_anthropic_pool_refresh_warned", False) else logger.warning
+            self._anthropic_pool_refresh_warned = True
+            log("Anthropic pool credential refresh failed (%s); keeping the current key. "
+                "Check the anthropic rows with `hermes auth list anthropic`.", exc, exc_info=True)
+            return False
+        if entry is None or not getattr(entry, "runtime_api_key", None):
+            return False
+        runtime_key = entry.runtime_api_key
+        if (runtime_key == self._anthropic_api_key and runtime_key == key_hint
+                and entry.id == getattr(self, "_credential_pool_entry_id", None)):
+            return False
+        old_token = str(self._anthropic_api_key or "")
+        # A refused swap (route cannot serve the model) leaves the agent untouched: "no refresh".
+        if not self._swap_credential(entry):
+            return False
+        self._move_anthropic_token_holders(old_token, runtime_key)
         return True
 
     # ------------------------------------------------------------------ route-derived client config

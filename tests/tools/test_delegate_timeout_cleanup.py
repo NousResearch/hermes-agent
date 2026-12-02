@@ -70,7 +70,7 @@ def test_timeout_does_not_close_child_while_worker_is_unwinding(monkeypatch):
     monkeypatch.setattr("agent.subagents.child_run._get_child_timeout", lambda: 0.5)
     monkeypatch.setattr("agent.subagents.child_run._get_worktree_isolation", lambda: False)
 
-    from tools.daemon_pool import DaemonThreadPoolExecutor
+    from agent.daemon_pool import DaemonThreadPoolExecutor
 
     submit = DaemonThreadPoolExecutor.submit
 

@@ -69,6 +69,13 @@ class PendingAdmission(AdmissionReceipt):
     # A queued admission in transfer to the running turn (``prompt.steer_queued``): it reads ``started``
     # but goes back to its queue place if its text never reached that turn.
     steering: bool = False
+    # Who sent it, so a viewer that did not can show where a turn came from: the label the submitting
+    # connection announced (``client.capabilities``; attribution only, it grants nothing), and whether
+    # the gateway admitted it for an automation (a background-process result, a plugin or bot wake).
+    client: dict | None = None
+    automation: bool = False
+    # ``hidden`` for model-facing text no client may show as a user bubble (``session_display``).
+    display_kind: str | None = None
 
 
 @dataclass(frozen=True)

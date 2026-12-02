@@ -290,6 +290,23 @@ def _refund_completion_attempt(root: Path, previous: tuple[bytes, int, int] | No
         pass  # bookkeeping never blocks a launch; the charge stands
 
 
+def record_failed_sync(project_root: Path) -> None:
+    """A dependency sync of the tree's current inputs failed: count it against those inputs."""
+    root = Path(project_root)
+    _record_completion_attempt(root, failed=True, inputs=_sync_inputs_digest(root))
+
+
+def dependency_sync_failed(project_root: Path) -> bool:
+    """A sync of the tree's current dependency inputs is on record as failed (the attempts record
+    carries their digest until a completion clears or a tail charge replaces it)."""
+    root = Path(project_root)
+    try:
+        attempts, inputs = _read_completion_attempts(_completion_attempts_path(root))
+    except (OSError, ValueError):
+        return False
+    return attempts > 0 and inputs == _sync_inputs_digest(root)
+
+
 def completion_retry_state(project_root: Path, *, now=None) -> tuple[bool, int, int]:
     """``(may_retry_now, attempts, backoff_seconds)`` for the owed tail.
 
@@ -543,6 +560,10 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
             if not lock.acquired and read_live_update(install_root=root) is not None:
                 if current:
                     return None
+                if dependency_sync_failed(root):
+                    # A sync of these inputs is on record as failed: a gateway the update resumes
+                    # now would repeat it before serving, inside the resume's readiness window (#145470).
+                    raise RuntimeError("a dependency sync for these inputs already failed")
                 # A process the update spawns before its dependencies are current (a restarted
                 # gateway) would boot on a tree built for another interpreter. Sync — never the
                 # tail, which is the updater's — then relaunch below into a current install.
@@ -638,7 +659,7 @@ def _finish_source_update(root: Path, *, current: bool, pending: Path) -> None:
             # it, every Desktop relaunch bypasses the retry backoff and starts
             # the same expensive repair again.
             if not completed:
-                _record_completion_attempt(root, failed=True, inputs=_sync_inputs_digest(root))
+                record_failed_sync(root)
             raise
         if completed:
             clear_completion(root)

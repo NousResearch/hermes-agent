@@ -441,6 +441,11 @@ class MCPServerTask(MCPServerRunMixin, MCPServerTransportMixin, MCPServerHealthM
         self._last_park_line: Optional[str] = None  # last park WARNING text; identical re-parks log at DEBUG
         # (token storage, credential stamp) while parked on an OAuth failure; see _arm_auth_park.
         self._auth_park: Optional[tuple] = None
+        # Digest of the connection inputs (URL, headers, auth mode, client certificate) a header-authenticated
+        # HTTP server got 401/403 with; while set,
+        # unattended park wakes are skipped as long as the inputs on disk are unchanged (see _arm_header_auth_park).
+        self._header_auth_park: Optional[str] = None
+        self._sends_header_credentials = False  # whether the current HTTP attempt carries configured headers
         # Digest of the resolved inputs the transport last connected with; a cross-profile adopter
         # must resolve the same digest in its own scope. None until the transport publishes it.
         self._resolved_identity: Optional[str] = None
@@ -515,6 +520,9 @@ _server_scope_keys: dict[Any, Optional[str]] = {}
 # Registry scopes that have adopted a live server connection. The owning scope above remains
 # authoritative for connection teardown; this set preserves visibility for shared connections.
 _server_tool_scopes: dict[Any, set] = {}
+# key -> {adopter scope: the owner's resolved identity digest that scope was admitted under}.
+# A foreign scope dispatches only while the connection still carries that identity (#133722).
+_server_adopted_identities: dict[Any, dict] = {}
 _server_connecting: set = set()
 _server_connect_errors: dict[Any, str] = {}
 # adopter scope -> server names whose shared connection an owner's scoped shutdown tore down;

@@ -16,7 +16,7 @@ from agent.turn_context import _bind_interrupt_scope
 from agent.subagents import background as async_delegation
 from agent.subagents.batch import _Batch, _dispatch_background
 from tools.context import is_interrupted, set_interrupt
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 
 
 class _Parent(InterruptControlMixin):

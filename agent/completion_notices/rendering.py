@@ -66,7 +66,7 @@ def should_surface_notification(evt: dict, *, surface_child: bool | None = None)
     if not is_child_process_notification(evt):
         return True
     if surface_child is None:
-        from tools.process_registry import ProcessRegistry
+        from terminal_backends.process_registry import ProcessRegistry
         surface_child = ProcessRegistry._surface_child_process_notifications()
     return surface_child
 

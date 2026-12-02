@@ -262,7 +262,7 @@ def test_a_clone_failing_before_custody_never_deletes_the_source_entry(home, key
     item = _add(VaultStore())
     moved = tmp_path / "moved-vault"
 
-    def fail_mid_copy(profile_dir):
+    def fail_mid_copy(profile_dir, **_kwargs):
         (source / "vault").rename(moved)
         raise RuntimeError("dummy failure while the copy still names the source's entry")
 

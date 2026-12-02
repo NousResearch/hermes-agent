@@ -129,12 +129,14 @@ class HostedRoomRuntime:
         active_poll_interval_seconds: float = 0.25, turn_timeout_seconds: float = 1830.0,
         indeterminate_defer_seconds: float = 60.0, max_concurrent_rooms: int = 4,
         unavailable_retry_min_seconds: float = 1.0, unavailable_retry_max_seconds: float = 30.0,
+        idle_poll_backoff_max_seconds: float = 60.0,
         process_generation: str | None = None) -> None:
         positive = dict(
             lease_ttl_seconds=lease_ttl_seconds, poll_interval_seconds=poll_interval_seconds,
             active_poll_interval_seconds=active_poll_interval_seconds,
             turn_timeout_seconds=turn_timeout_seconds,
-            indeterminate_defer_seconds=indeterminate_defer_seconds)
+            indeterminate_defer_seconds=indeterminate_defer_seconds,
+            idle_poll_backoff_max_seconds=idle_poll_backoff_max_seconds)
         for name, value in positive.items():
             if value <= 0:
                 raise ValueError(f"{name} must be positive")
@@ -143,6 +145,8 @@ class HostedRoomRuntime:
             raise ValueError("max_concurrent_rooms must be a positive integer")
         if not 0 < unavailable_retry_min_seconds <= unavailable_retry_max_seconds:
             raise ValueError("unavailable retry bounds are invalid")
+        if idle_poll_backoff_max_seconds < poll_interval_seconds:
+            raise ValueError("idle_poll_backoff_max_seconds must be at least poll_interval_seconds")
         if rpc is None and transport_resolver is None:
             raise ValueError("rpc or transport_resolver is required")
         self.store, self.placement = store, placement
@@ -151,7 +155,9 @@ class HostedRoomRuntime:
         self.pending_action, self.task_progress, self.clock = pending_action, task_progress, clock
         self.retire_task_progress = retire_task_progress
         self.remote_member, self.confirm_deferred_stop = remote_member, confirm_deferred_stop
-        self.maintain = maintain  # once per worker cycle, outside any room (owed grant revokes)
+        # Once per worker cycle, outside any room (owed grant revokes); truthy = it still owes work, so
+        # an empty pass keeps the base interval instead of backing off.
+        self.maintain = maintain
         for name, value in positive.items():
             setattr(self, name, float(value))
         self.max_concurrent_rooms = max_concurrent_rooms
@@ -173,6 +179,7 @@ class HostedRoomRuntime:
         self._blocked_rooms: set[str] = set()
         self._status_lock, self._current_tasks = threading.Lock(), {}
         self._room_schedule_cursor, self._cycles = 0, 0
+        self._idle_tick = False
 
     # ------------------------------------------------------------------ lifecycle
     def start(self) -> None:
@@ -623,21 +630,33 @@ class HostedRoomRuntime:
     # ------------------------------------------------------------------ scheduling
     def _worker_loop(self) -> None:
         try:
+            delay = self.poll_interval_seconds
             while not self._stop.is_set():
                 # Clear before work so a write racing the cycle forces a follow-up pass.
                 self._wake.clear()
+                self._idle_tick = False
                 try:
                     self._run_cycle()
                 except Exception as exc:  # keep independent rooms serviceable
                     self._record_error(f"worker cycle failed: {exc}")
                 if self.maintain is not None:
                     try:
-                        self.maintain()
+                        if self.maintain():  # work still owed on the base cadence: not an idle pass
+                            self._idle_tick = False
                     except Exception as exc:  # health: allow BLE001 -- recorded; the next cycle retries
                         self._record_error(f"worker maintenance failed: {exc}")
                 with self._status_lock:
                     self._cycles += 1
-                self._wake.wait(self.poll_interval_seconds)
+                # An empty pass owned no room, and rooms only appear through this service's
+                # own writes (which wakeup()) or an out-of-process write it must eventually
+                # notice: back the recheck off toward the idle ceiling instead of re-reading
+                # the store every poll on profiles that host nothing (#143256).
+                # A pass that found rooms (or failed) waits the base interval, whatever the idle
+                # streak before it reached; a wakeup ends the streak.
+                delay = delay if self._idle_tick else self.poll_interval_seconds
+                woke = self._wake.wait(delay)
+                delay = (min(delay * 2.0, self.idle_poll_backoff_max_seconds) if self._idle_tick and not woke
+                         else self.poll_interval_seconds)
         finally:
             while True:
                 with self._status_lock:
@@ -666,6 +685,7 @@ class HostedRoomRuntime:
             return
         bindings = tuple(self._rooms_provider())
         if not bindings:
+            self._idle_tick = True
             return
         start = self._room_schedule_cursor % len(bindings)
         self._room_schedule_cursor = (start + 1) % len(bindings)

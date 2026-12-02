@@ -6,7 +6,7 @@ Covers the canonical fix for issues #4146, #27303, #30882, #33057:
      turn's ContextVars AND thread-local approval/sudo callbacks into worker
      threads, and clears the callbacks on teardown.
   2. Local and remote file-RPC carry the cell's authority in real processes.
-  3. tools.approval.check_execute_code_guard — the entry-point guard decision
+  3. approval.gate.check_execute_code_guard — the entry-point guard decision
      matrix (isolated backends, yolo/off, cron-deny, headless-local,
      gateway approve/deny/timeout/missing-notify, smart mode).
   4. tools.code_execution_env._scrub_child_env — broad HERMES_ prefix dropped,
@@ -22,10 +22,10 @@ import threading
 
 import pytest
 
-from tools import approval as A
-from tools import approval_detection
-from tools import approval_context
-from tools import approval_smart
+from approval import gate as A
+from approval.detection import patterns as approval_detection
+from approval import context as approval_context
+from approval import smart as approval_smart
 from tools.context import propagate_context_to_thread
 from gateway.session_context import clear_session_vars, reset_session_vars, set_session_vars
 from tests.tools._child_env_fixtures import child_env
@@ -91,7 +91,7 @@ def test_helper_clears_callbacks_on_teardown():
 @pytest.mark.parametrize("transport", ["local", "remote-file"])
 def test_rpc_carries_authority_to_real_dispatch(child_env, monkeypatch, transport):
     import time
-    import model_tools
+    from tools import calls as call_path
     from tests.tools._child_env_fixtures import RunToCompletionEnv, run_code
     from tools import terminal_tool
     from tools.code_execution_tool import _run_remote_per_call
@@ -100,13 +100,13 @@ def test_rpc_carries_authority_to_real_dispatch(child_env, monkeypatch, transpor
 
     marker = contextvars.ContextVar("rpc-authority", default="missing")
     seen = []
-    original = model_tools.handle_function_call
+    original = call_path.handle_function_call
 
     def dispatch(name, args, *pos, **kwargs):
         seen.append((marker.get(), terminal_tool._get_approval_callback()))
         return original(name, args, *pos, **kwargs)
 
-    monkeypatch.setattr(model_tools, "handle_function_call", dispatch)
+    monkeypatch.setattr(call_path, "handle_function_call", dispatch)
     code = f"from hermes_tools import read_file\nimport json\nprint(json.dumps(read_file({str(witness)!r})))"
     try:
         for turn in ("first", "second"):

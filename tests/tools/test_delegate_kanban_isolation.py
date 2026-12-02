@@ -76,7 +76,7 @@ def test_delegated_child_context_suppresses_env_gated_kanban_tools(monkeypatch, 
 
     import tools.kanban_tools
     from agent.delegation_context import delegated_child_context
-    from model_tools import _clear_tool_defs_cache, get_tool_definitions
+    from tools.schemas import _clear_tool_defs_cache, get_tool_definitions
     from tools.registry import invalidate_check_fn_cache
 
     invalidate_check_fn_cache()
@@ -232,7 +232,7 @@ def test_delegate_child_kanban_cli_cannot_delete_parent_board(
     assert kb.board_exists("victim")
 
     from agent.delegation_context import delegated_child_context
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends.local import LocalEnvironment
 
     code = (
         "from hermes_cli import kanban; "

@@ -4,7 +4,7 @@ import type { PluginUpdateTranslations } from './types_plugin_update'
 export const enPluginUpdate: PluginUpdateTranslations = {
   capabilitiesTitle: 'Host capabilities',
   capabilitiesHint:
-    'Choose the powers to allow. Unchecked powers stay off. Plugins run as regular Python, not in a sandbox.',
+    'Declared, supported capabilities are on by default. Turn off any you do not want before Install. Plugins run as regular Python, not in a sandbox.',
   capabilityUnavailable: 'not available on this Hermes',
   pinInspectionFailed: (pin, reason) => `Could not inspect commit ${pin}: ${reason}`,
   pinInspectionMismatch: pin => `Commit ${pin} has not been inspected. Retry the review before installing.`,

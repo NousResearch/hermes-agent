@@ -31,7 +31,7 @@ import {
 import { $activeGatewayProfile, $profiles, $profileScope, normalizeProfileKey, profileLabel } from '@/store/profile'
 import { $connection } from '@/store/session'
 
-import { PluginInstallCapabilities } from './plugin-install-capabilities'
+import { approvedPluginCapabilities, PluginInstallCapabilities } from './plugin-install-capabilities'
 import { PluginInstallDetails } from './plugin-install-details'
 import {
   capabilityPinMismatch,
@@ -537,7 +537,10 @@ function InstallView(props: InstallViewProps) {
   const verified = Boolean(request.catalogName)
   const enable = request.enable ?? true
 
-  const [approved, setApproved] = useState<string[]>([])
+  const [capabilityChoice, setCapabilityChoice] = useState<null | { probe: null | ProbeResult; approved: string[] }>(
+    null
+  )
+
   const [reviewOwner] = useState(() => ({ connection, activeProfile }))
   useEffect(() => {
     if (connection !== reviewOwner.connection || activeProfile !== reviewOwner.activeProfile) {
@@ -551,8 +554,15 @@ function InstallView(props: InstallViewProps) {
 
   // Without Electron's inspection (the browser-hosted app) the backend clones and reads the repository.
   const { probe, start, cancel, settled } = usePluginProbe(m.probeUnavailable, (repo, ref) =>
-    inspectAgentPlugin(requestGateway, { identifier: repo, catalogName: request.catalogName, profile: targetProfile, ref })
+    inspectAgentPlugin(requestGateway, {
+      identifier: repo,
+      catalogName: request.catalogName,
+      profile: targetProfile,
+      ref
+    })
   )
+
+  const approved = approvedPluginCapabilities(probe, capabilityChoice)
 
   const [advancedOpen, setAdvancedOpen] = useState(!verified)
   const [force, setForce] = useState(request.force ?? false)
@@ -573,8 +583,6 @@ function InstallView(props: InstallViewProps) {
   const probeRef = request.catalogName ? request.sha : pin || undefined
 
   const startProbe = useCallback(() => {
-    setApproved([])
-
     if (!pinInvalid) {
       start(request.repo, probeRef)
     }
@@ -583,7 +591,6 @@ function InstallView(props: InstallViewProps) {
   const { repin, rereview, reviewAgain } = useReviewAgain(request, startProbe)
 
   useEffect(() => {
-    setApproved([])
     startProbe()
 
     return cancel
@@ -595,9 +602,7 @@ function InstallView(props: InstallViewProps) {
   const pinFailure = pinInspectionFailure(probe, pin, probeFailure(probe, m.probeUnavailable), t.skills.plugins)
 
   // Hidden while a retry runs, so the loader is the only thing on screen.
-  const failure = installing
-    ? null
-    : (installError ?? pinFailure ?? (nothing ? m.nothingToInstall : null))
+  const failure = installing ? null : (installError ?? pinFailure ?? (nothing ? m.nothingToInstall : null))
 
   // Retrying reruns an install or a read that failed; it cannot add a capability this environment lacks.
   const retryable = Boolean(installError) || !(probe?.unavailable || nothing)
@@ -735,7 +740,7 @@ function InstallView(props: InstallViewProps) {
             approved={approved}
             busy={installing}
             disclosure={probe?.capabilities}
-            onChange={setApproved}
+            onChange={approved => setCapabilityChoice({ probe, approved })}
           />
 
           <Disclosure label={m.advanced} onToggle={() => setAdvancedOpen(open => !open)} open={advancedOpen}>

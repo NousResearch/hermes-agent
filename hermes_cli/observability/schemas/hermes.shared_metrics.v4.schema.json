@@ -79,6 +79,7 @@
         "os_family": {
           "type": "string",
           "enum": [
+            "android",
             "linux",
             "macos",
             "unknown",
@@ -3076,6 +3077,7 @@
                 "none",
                 "trimmed_boundary",
                 "unicode_normalized",
+                "whitespace_collapsed",
                 "whitespace_normalized"
               ]
             },

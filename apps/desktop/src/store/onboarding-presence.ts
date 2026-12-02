@@ -22,6 +22,10 @@ export function markOnboardingDecided(): void {
   $onboardingDecided.set(true)
 }
 
+export function resetOnboardingDecided(): void {
+  $onboardingDecided.set(false)
+}
+
 export function setOnboardingSurfaceActive(surface: OnboardingSurface, active: boolean): void {
   const current = $onboardingSurfaces.get()
 

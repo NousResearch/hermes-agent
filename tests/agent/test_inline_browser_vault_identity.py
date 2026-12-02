@@ -7,7 +7,7 @@ from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
 
 def test_override_handler_sees_session_and_approval_identity(monkeypatch):
     import tools.browser_vault_tool  # registers browser_vault
-    from tools import approval_context
+    from approval import context as approval_context
     from tools.registry import registry
 
     seen = {}

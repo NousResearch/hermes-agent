@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Ty
 from agent.message_sanitization import coerce_tool_name, deterministic_call_id
 from agent.prompt_builder import DEFAULT_AGENT_IDENTITY
 from hermes_cli.route_identity import normalize_route_base_url
+from session_rules.turns import _SUMMARY_END_MARKER, is_compaction_summary_message
 
 logger = logging.getLogger(__name__)
 
@@ -566,6 +567,14 @@ def _replay_message_items(
     trimmed by the transport (``codex_reasoning_trimmed``) — and the message goes out as content/status/phase
     only. Reasoning-free turns keep their id.
     """
+    # A compaction merge carries its summary into the items; items without it were persisted before
+    # merges did (stale), so serialize the rewritten content instead.
+    if msg.get("codex_message_items") and is_compaction_summary_message(msg) and not any(
+        _SUMMARY_END_MARKER in _str_or_empty(part.get("text"))
+        for item in _as_list(msg["codex_message_items"]) if isinstance(item, dict)
+        for part in _as_list(item.get("content")) if isinstance(part, dict)
+    ):
+        return []
     replayed: list[_ReplayItem] = []
     linked_to_reasoning = bool(msg.get("codex_reasoning_trimmed")) or any(
         isinstance(ri, dict) and ri.get("encrypted_content") for ri in _as_list(msg.get("codex_reasoning_items"))

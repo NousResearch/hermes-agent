@@ -297,7 +297,7 @@ export function formatHistory(rows: SessionMessage[]): string {
 export function desktopReadCommandHandlers<C extends { arg: string }>(env: DesktopReadCommandEnv<C>) {
   const { requestGateway, updateSessionState } = env
 
-  return {
+  const handlers = {
     rollback: async (ctx: C) => {
       const out = await env.withSlashOutput(ctx)
 
@@ -512,6 +512,26 @@ export function desktopReadCommandHandlers<C extends { arg: string }>(env: Deskt
       } catch (err) {
         out.render(errorText(err))
       }
+    }
+  }
+
+  return {
+    ...handlers,
+    // `/backup export|import` are the desktop's native profile-archive flows (file dialogs on this
+    // machine), the only forms the registry offers here (`desktop_subcommands`). The rest of the
+    // family (`snapshot …`) is CLI-only and slash.exec refuses it, so bare `/backup` and anything
+    // else answer with the forms that do run here.
+    backup: async (ctx: C) => {
+      const [sub = '', ...rest] = ctx.arg.trim().split(/\s+/)
+      const local = sub.toLowerCase()
+
+      if (local === 'export' || local === 'import') {
+        return handlers[local]({ ...ctx, arg: rest.join(' ') })
+      }
+
+      const out = await env.withSlashOutput(ctx)
+
+      return out?.render(copy().backupUsage)
     }
   }
 }

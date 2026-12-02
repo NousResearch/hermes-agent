@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from typing import List, Optional
 
-from tools import write_approval as wa
+from approval import write_approval as wa
 
 
 def _fmt_state(subsystem: str) -> str:

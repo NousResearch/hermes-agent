@@ -21,8 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from hermes_cli.active_sessions import _FileLock
-from tools.environments.docker_ownership import strip_sandbox_privileges
-from tools.environments.remote_common import run_capture
+from terminal_backends.docker_ownership import strip_sandbox_privileges
+from terminal_backends.remote_common import run_capture
 
 logger = logging.getLogger(__name__)
 OWNER_LABEL = "hermes-reuse-owners"

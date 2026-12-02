@@ -38,8 +38,8 @@ describe('showsRunningArc', () => {
 
   it('keeps the arc while subagents or background processes outlive the turn', () => {
     expect(showsRunningArc('background')).toBe(true)
+    expect(showsRunningArc('delegating')).toBe(true)
   })
-
   it('leaves a session that is not running unmarked', () => {
     expect(showsRunningArc('idle')).toBe(false)
     expect(showsRunningArc('unread')).toBe(false)
@@ -52,7 +52,7 @@ describe('hasLiveTurn', () => {
   })
 
   it('covers everything the arc covers', () => {
-    for (const state of ['background', 'idle', 'needs-input', 'stalled', 'unread', 'working'] as const) {
+    for (const state of ['background', 'delegating', 'idle', 'needs-input', 'stalled', 'unread', 'working'] as const) {
       expect(hasLiveTurn(state) || !showsRunningArc(state)).toBe(true)
     }
   })
@@ -83,11 +83,20 @@ describe('$delegatingSessionIds', () => {
     $sessions.set([])
   })
 
-  it('claims the stored id while a subagent is running after the parent turn ended', () => {
+  it('claims the stored id as distinct delegating state while a subagent is running after the parent turn ended (HADESK-249)', () => {
     publishSessionState('runtime-1', { ...createClientSessionState('stored-1'), busy: false })
     $subagentsBySession.set({ 'runtime-1': [subagent('running')] })
 
     expect($delegatingSessionIds.get()).toContain('stored-1')
+    expect($sessionDotStateById.get()['stored-1']).toBe('delegating')
+    expect(hasLiveTurn('delegating')).toBe(true)
+  })
+
+  it('yields delegating to working when the parent turn resumes', () => {
+    publishSessionState('runtime-1', { ...createClientSessionState('stored-1'), busy: true })
+    $subagentsBySession.set({ 'runtime-1': [subagent('running')] })
+
+    expect($sessionDotStateById.get()['stored-1']).toBe('working')
   })
 
   it('drops the session once every subagent reaches a terminal status', () => {
@@ -96,8 +105,8 @@ describe('$delegatingSessionIds', () => {
     $subagentsBySession.set({ 'runtime-1': [subagent('completed')] })
 
     expect($delegatingSessionIds.get()).not.toContain('stored-1')
+    expect($sessionDotStateById.get()['stored-1']).not.toBe('delegating')
   })
-
   it('falls back to the runtime id for a not-yet-persisted conversation', () => {
     $subagentsBySession.set({ 'runtime-fresh': [subagent('queued')] })
 
@@ -253,5 +262,13 @@ describe('dominantLiveDotState', () => {
     expect(dominantLiveDotState(sessions, { a: 'background', b: 'stalled', c: 'idle' })).toBe('stalled')
     expect(dominantLiveDotState(sessions, { a: 'stalled', b: 'working', c: 'background' })).toBe('working')
     expect(dominantLiveDotState(sessions, { a: 'working', b: 'needs-input', c: 'stalled' })).toBe('needs-input')
+  })
+
+  it('surfaces subagent work above a background process and below a live turn (HADESK-249)', () => {
+    const sessions = [{ id: 'a' }, { id: 'b' }, { id: 'c' }]
+
+    expect(dominantLiveDotState(sessions, { a: 'idle', b: 'delegating', c: 'unread' })).toBe('delegating')
+    expect(dominantLiveDotState(sessions, { a: 'background', b: 'delegating', c: 'idle' })).toBe('delegating')
+    expect(dominantLiveDotState(sessions, { a: 'delegating', b: 'stalled', c: 'idle' })).toBe('stalled')
   })
 })

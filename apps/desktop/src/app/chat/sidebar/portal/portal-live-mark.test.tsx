@@ -242,7 +242,7 @@ describe('a folded header and the chat rows inside it', () => {
       }
     ],
     [
-      'background',
+      'delegating',
       () => {
         publishSessionState('rt-parity-chat', { ...createClientSessionState('parity-chat'), busy: false })
         $subagentsBySession.set({

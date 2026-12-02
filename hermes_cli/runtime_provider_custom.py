@@ -111,6 +111,8 @@ def main_endpoint_probe_selection(model_cfg: Any, base_url: str) -> Optional[str
     """
     if not isinstance(model_cfg, dict) or not _is_model_base_url(model_cfg, base_url):
         return None
+    if _clean(model_cfg.get("provider")).lower() == "azure-foundry" and _clean(model_cfg.get("auth_mode")).lower() == "entra_id":
+        return ""
     from hermes_cli.config_backend import ConfigBackendUnavailable
     try:
         return _main_endpoint_probe_key(_rp(), model_cfg, base_url)

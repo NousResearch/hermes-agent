@@ -424,7 +424,11 @@ class SkillResolver:
         return list(set(tags))
 
     def _resolve_all(
-        self, task: Task, project_context: Optional[dict[str, Any]] = None
+        self,
+        task: Task,
+        project_context: Optional[dict[str, Any]] = None,
+        *,
+        include_sub_minimum: bool = False,
     ) -> list[SkillMatch]:
         """Every candidate match for *task*, ranked and capped — NO trust filter.
 
@@ -432,6 +436,14 @@ class SkillResolver:
         ``can_execute_with_available_skills``) must see UNKNOWN/UNTRUSTED
         matches: filtering them out first made both queries structurally
         always-green (a missing required skill was invisible to them).
+
+        ``include_sub_minimum`` drops the relevance FLOOR for those queries.
+        The floor is a ranking concern, not a trust one, but it was silently
+        acting as a second trust filter: an UNTRUSTED skill's trust boost is
+        -0.5, so its relevance is negative and the floor dropped it — making
+        ``can_execute_with_available_skills`` answer (True, []) for a task that
+        REQUIRES a distrusted skill. The most dangerous class was the one the
+        gate could not see.
         """
         # Start with explicitly required skills
         required_skills = set(task.required_skills)
@@ -464,12 +476,16 @@ class SkillResolver:
         # Limit
         unique_matches = unique_matches[: self.config.max_skills_per_task]
 
-        # Filter by minimum relevance
-        unique_matches = [
-            m
-            for m in unique_matches
-            if m.relevance_score >= self.config.min_relevance_score
-        ]
+        # Filter by minimum relevance — a RANKING concern only. The capability
+        # queries opt out: the floor was silently acting as a second trust
+        # filter (see the docstring), dropping the UNTRUSTED skills the gate
+        # exists to catch.
+        if not include_sub_minimum:
+            unique_matches = [
+                m
+                for m in unique_matches
+                if m.relevance_score >= self.config.min_relevance_score
+            ]
 
         return unique_matches
 
@@ -702,8 +718,10 @@ class SkillResolver:
 
         Runs on the UNFILTERED candidate set: the trusted-only ``resolve_skills``
         output hides UNKNOWN matches, so this used to return [] for every task.
+        ``include_sub_minimum`` also opts out of the relevance floor, which was
+        dropping the untrusted entries this query must report.
         """
-        matches = self._resolve_all(task, project_context)
+        matches = self._resolve_all(task, project_context, include_sub_minimum=True)
         return [
             m.skill_name
             for m in matches
@@ -717,8 +735,11 @@ class SkillResolver:
 
         Same unfiltered basis: a required-but-missing skill must BLOCK, not be
         filtered into invisibility (the gate always answered (True, []) before).
+        The relevance floor is opted out of as well — it dropped UNTRUSTED
+        skills (whose trust boost is negative), so the gate answered (True, [])
+        for a task that REQUIRES a distrusted skill.
         """
-        matches = self._resolve_all(task, project_context)
+        matches = self._resolve_all(task, project_context, include_sub_minimum=True)
         missing = [
             m.skill_name
             for m in matches

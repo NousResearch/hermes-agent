@@ -251,7 +251,7 @@ class GatewayTurnPrepareMixin:
             override_runtime = _session_override_snapshot(override)
             if override_runtime.get("api_key") and not managed_oauth:
                 if override_runtime.get("credential_pool") is None:
-                    override_runtime["credential_pool"] = _credential_pool_for_provider(override.get("provider"))
+                    override_runtime["credential_pool"] = _credential_pool_for_provider(override.get("provider"), override_model)
                 logger.debug(
                     "Session model override (fast): session=%s config_model=%s -> override_model=%s provider=%s",
                     skey or "", model, override_model, override_runtime.get("provider"),
@@ -277,7 +277,7 @@ class GatewayTurnPrepareMixin:
                     logger.warning("Session /model override %s: auth store did not resolve (%s); keeping the "
                                    "session's last-known credential", override["provider"], exc)
                     if override_runtime.get("credential_pool") is None:
-                        override_runtime["credential_pool"] = _credential_pool_for_provider(override.get("provider"))
+                        override_runtime["credential_pool"] = _credential_pool_for_provider(override.get("provider"), override_model)
                     return _recover_or_remember_model(self, skey, override_model), override_runtime
                 # Layering the override on the default runtime sent its model to the default provider's
                 # endpoint (openai-codex on the Nous URL). Run this turn on the whole default route and say

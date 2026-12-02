@@ -614,7 +614,9 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
         ])
 
         const message = action.kind === 'discard' ? reasons.get(error?.data?.reason)
-          : action.kind === 'retry' && error?.data?.reason === 'session_busy' ? labels.retryBusy : undefined
+          : action.kind === 'retry' && error?.data?.reason === 'session_busy' ? labels.retryBusy
+            : action.kind === 'retry' && error?.data?.reason === 'unknown_execution'
+              ? `${labels.discardUnknown}: ${labels.discardWarning}` : undefined
 
         const member = memberById.get(action.member_id)
 

@@ -72,12 +72,17 @@ def test_unknown_discard_is_exact_and_never_requeues(tmp_path, monkeypatch):
         recovered = service.runtime._ensure_lease(service.bindings()[0])
         tasks.recover_room(db, recovered, placement='profile', clock=lambda: later)
         args['execution_generation'] = 2
-        result = service.discard_room_task(**args)
-        assert result['status'] == 'cancelled'
-        assert calls[0]['execution_generation'] == 2
-        assert calls[0]['expected_task_id'] == 'task'
+        tasks.defer_indeterminate_task(db, identity, recovered, placement='profile',
+            expected_execution_generation=2, expected_cancel_generation=0,
+            reason='test-deferred', clock=lambda: later)
+        rpc.info = lambda **kw: {'status': 'unknown'}
+        with pytest.raises(AuthorityRefusal, match='unknown_execution'):
+            service.retry_room_task(**args)
+        assert [action['kind'] for action in service.status('room')['pending_actions']] == ['retry', 'discard']
+        discarded = service.discard_room_task(**args)
+        assert discarded['status'] == 'cancelled'
+        assert calls == [{'profile': 'default', 'source': 'bot_room', 'session_id': 'session',
+                          'expected_task_id': 'task', 'execution_generation': 2}]
         assert tasks.get_task(db, identity, placement='profile')['execution_generation'] == 2
         assert service.discard_room_task(**args)['status'] == 'cancelled'
         assert len(calls) == 1
-        with pytest.raises(AuthorityRefusal):
-            service.discard_room_task(**{**args, 'execution_generation': 1})

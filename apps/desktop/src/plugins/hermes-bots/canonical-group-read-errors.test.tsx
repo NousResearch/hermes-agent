@@ -75,3 +75,24 @@ it('says a Retry was refused because the bot may still be working, not its reaso
   await screen.findByText(CANONICAL_GROUP_LOCALES.en.retryBusy.replace('{name}', 'Ada'))
   expect(document.body.textContent).not.toContain('session_busy')
 })
+
+it('explains an unknown Retry as an explicit Discard decision, not a reason code', async () => {
+  locale.value = 'en'
+  const room = { room_id: 'recoverable', name: 'Recoverable', members: [{ member_id: 'a', profile: 'a', handle: 'a', display_name: 'Ada' }] }
+  const action = { kind: 'retry', task_id: 't', member_id: 'a', execution_generation: 1 }
+
+  answerGroupRequests(request, { local: method => {
+    if (method === 'groups.retry') {
+      throw Object.assign(new Error('unknown_execution'), { code: 4001, data: { reason: 'unknown_execution' } })
+    }
+
+    return ({ 'groups.capabilities': CANONICAL_GROUP_CAPABILITIES, 'groups.log': { events: [], has_more: false },
+      'groups.state': { room, driver_status: { running: true, working: false, pending_actions: [action] } } } as Record<string, unknown>)[method]
+  } })
+  render(<CanonicalGroupWorkspace binding={{ connectionId: 'local', profile: 'default', roomId: room.room_id }} />)
+  const retry = await screen.findByRole('button', { name: 'Retry' })
+  await act(async () => { fireEvent.click(retry) })
+  await screen.findByText(new RegExp(CANONICAL_GROUP_LOCALES.en.discardUnknown))
+  expect(document.body.textContent).toContain(CANONICAL_GROUP_LOCALES.en.discardWarning)
+  expect(document.body.textContent).not.toContain('unknown_execution')
+})

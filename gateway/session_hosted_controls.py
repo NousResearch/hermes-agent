@@ -38,7 +38,7 @@ class HostedControls:
         return self._discard_peer(binding, task, cancel_id)
 
     def _discard_local(self, binding, task, cancel_id):
-        if task['status'] != 'indeterminate':
+        if task['status'] not in {'indeterminate', 'deferred'}:
             raise AuthorityRefusal('stale_generation')
         rpc = self._resolve_member_transport(binding, task)
         # Canonical receipt commits first. If the driver write fails, exact
@@ -47,6 +47,11 @@ class HostedControls:
                                 session_id=rpc.ref.session_id, expected_task_id=task['identity'].task_id,
                                 execution_generation=task['execution_generation'])
         lease = self.runtime._ensure_lease(binding)
+        if task['status'] == 'deferred':
+            # A deferred row cannot settle directly. Reopen it only after the
+            # canonical, exact discard has accepted this same unknown admission;
+            # this does not submit or requeue the original prompt.
+            task = self.runtime._fenced(tasks.reopen_deferred_task, binding, task, lease)
         # Resolving the lost attempt may commit its retained answer: settle and publish that.
         receipt = discarded_receipt(discarded or {}, task)
         if receipt is not None:
@@ -173,6 +178,6 @@ class HostedControls:
             if task['status'] == 'indeterminate' and peer:
                 continue
             actions.append(attempt_action('discard' if task['status'] == 'indeterminate' else 'retry', task))
-            if peer:
+            if peer or task['status'] == 'deferred':
                 actions.append(attempt_action('discard', task))
         return actions

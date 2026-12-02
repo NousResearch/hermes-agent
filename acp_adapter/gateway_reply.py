@@ -10,6 +10,21 @@ import acp
 logger = logging.getLogger(__name__)
 
 
+def _reply_after_reasoning_block(text: str) -> str | None:
+    """The reply part of a settled text that keeps the gateway's reasoning block, or None.
+
+    ``_hmwa_prepend_reasoning`` puts the block first. The default code style closes with a
+    fence line; the quote styles prefix every line, so their block has no raw blank line.
+    """
+    if text.startswith("💭 **"):
+        fence_end = text.find("```\n\n")
+        return text[fence_end + len("```\n\n"):] if fence_end != -1 else None
+    if text.startswith(("> 💭 **", "-# 💭 ")):
+        boundary = text.find("\n\n")
+        return text[boundary + 2:] if boundary != -1 else None
+    return None
+
+
 def _text(payload):
     """Reply text of a message frame; ``text`` may be present and null (a suppressed delivery)."""
     text = payload.get("text")
@@ -102,7 +117,9 @@ class GatewayReplyMixin:
         from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
 
         text = _text(payload)
-        streamed = self._streamed.pop(aid, "")
+        # The owner adds one paragraph break to the first delta after a tool round, and the
+        # settled final is stripped: normalize the streamed prefix the same way before aligning.
+        streamed = self._streamed.pop(aid, "").lstrip()
         shown = self._segments.pop(aid, [])
         cut = self._cut.pop(aid, None)
         # Local interrupt status is metadata; ACP carries it in stop_reason.
@@ -116,14 +133,33 @@ class GatewayReplyMixin:
             # The owner names the final as a reply already painted (never inferred from text); after a
             # replay gap or from a receipt, only when this editor showed all of it.
             return ""
+        # The completion carries the turn's reasoning only when the gateway projected the block;
+        # a reply that merely starts with a similar header is not one.
+        has_block = isinstance(payload.get("reasoning"), str) and bool(payload["reasoning"].strip())
+        body = _reply_after_reasoning_block(text) if has_block else None
         if cut is not None:  # a replay gap stopped its live text: the rest once, or marked in full
             from hermes_cli.gateway_replay_gap import owed_reply
             # An interim after the gap closed the cut segment and may already have shown the whole reply.
-            return "" if not cut and text.strip() in segments else owed_reply(cut, text)
+            if not cut:
+                reply = body if body is not None else text
+                return "" if reply.strip() in segments else text
+            shown_body = _reply_after_reasoning_block(cut)
+            shown_text = shown_body if shown_body is not None else cut
+            reply = body if body is not None else text
+            return "" if shown_text.removeprefix("\n\n").startswith(reply) else owed_reply(shown_text, reply)
         if text.startswith(streamed):
             remainder = text[len(streamed):]
+            reply = body if body is not None else text
             # An unstreamed final the owner already published as an interim segment.
-            return "" if not streamed and text.strip() in {s.strip() for s in shown} else remainder
+            return "" if not streamed and reply.strip() in segments else remainder
+        if body is not None and streamed:
+            # The editor launch keeps the gateway's display-only reasoning block in its reply
+            # text. Compare the reply itself: a streamed prefix leaves its tail, and a stream
+            # that ran past the final (a stripped sentinel) leaves nothing new.
+            if body.startswith(streamed):
+                return body[len(streamed):]
+            if streamed.startswith(body):
+                return ""
         if text.strip() == streamed.strip():
             return ""
         return "\n\n" + text

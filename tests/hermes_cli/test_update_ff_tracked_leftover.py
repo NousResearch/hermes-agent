@@ -28,11 +28,14 @@ def _git(cwd, *args):
 
 
 def _checkout(tmp_path, old_bytes: bytes, new_bytes: bytes, tracked_name: str = _TRACKED):
-    """A checkout at ``old`` whose ``origin/main`` is ``new``; *_bytes* are the stored blobs."""
+    """A checkout at ``old`` whose ``origin/main`` is ``new``; *_bytes* are the stored blobs.
+    ``unchanged.txt`` is tracked with the same content in both commits."""
     repo = tmp_path / "repo"
     (repo / "plugin-catalog").mkdir(parents=True)
     _git(tmp_path, "init", "-q", "-b", "main", str(repo))
     (repo / ".gitattributes").write_text("* text=auto\n*.yaml text eol=lf\n", encoding="utf-8")
+    (repo / "unchanged.txt").write_bytes(b"same\n")
+    _git(repo, "add", "unchanged.txt")
     tracked = repo / tracked_name
     shas = []
     for content in (old_bytes, new_bytes):
@@ -107,6 +110,24 @@ def test_the_park_stash_is_kept_while_it_holds_unique_staged_content(tmp_path, m
     stashes = _git(repo, "stash", "list", "--format=%H").split()
     assert len(stashes) == 1
     assert _git(repo, "show", f"{stashes[0]}^2:notes.yaml") == "staged-only\n"
+
+
+def test_a_staged_edit_whose_worktree_copy_matches_head_keeps_the_park_stash(tmp_path, monkeypatch):
+    """``stash show`` lists only worktree changes; a staged-only edit on a second file must still
+    count before the stash is dropped."""
+    repo, old, new = _checkout(tmp_path, b"upstream-old\n", b"upstream-new\n", "notes.yaml")
+    (repo / "notes.yaml").write_bytes(b"upstream-new\n")
+    (repo / "unchanged.txt").write_bytes(b"staged-only\n")
+    _git(repo, "add", "unchanged.txt")
+    (repo / "unchanged.txt").write_bytes(b"same\n")
+    monkeypatch.setattr(cli_main, "PROJECT_ROOT", repo)
+
+    update_cmd._move_checkout_to(["git"], "main", "origin/main", new, old)
+
+    assert _git(repo, "rev-parse", "HEAD").strip() == new
+    stashes = _git(repo, "stash", "list", "--format=%H").split()
+    assert len(stashes) == 1
+    assert _git(repo, "show", f"{stashes[0]}^2:unchanged.txt") == "staged-only\n"
 
 
 def test_an_editor_save_after_the_reset_is_never_overwritten_by_the_target(tmp_path, monkeypatch):

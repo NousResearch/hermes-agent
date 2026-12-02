@@ -273,8 +273,12 @@ def _tracked_names(git_cmd, cwd: Path) -> Optional[set[str]]:
 
 
 def _stash_tracked_names(git_cmd, cwd: Path, ref: str) -> Optional[set[str]]:
-    """Tracked paths stored in stash commit *ref*, or None when git cannot say."""
-    return _git_paths_z(git_cmd, ["stash", "show", "--name-only", "-z", ref], cwd)
+    """Tracked paths stash commit *ref* changed in its worktree OR its index snapshot, or None
+    when git cannot say. ``stash show`` lists only the worktree side, which misses a staged edit
+    whose worktree copy matches HEAD."""
+    worktree = _git_paths_z(git_cmd, ["diff", "--name-only", "-z", f"{ref}^1", ref], cwd)
+    index = _git_paths_z(git_cmd, ["diff", "--name-only", "-z", f"{ref}^1", f"{ref}^2"], cwd)
+    return None if worktree is None or index is None else worktree | index
 
 
 def _pathspec(paths) -> list[str]:

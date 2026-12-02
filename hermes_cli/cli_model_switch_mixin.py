@@ -352,6 +352,10 @@ def _commit_model_switch(
     typed path additionally records the one-turn restore snapshot. ``reasoning_effort`` (from
     ``--reasoning`` or the picker's effort step) is applied after the swap."""
     from cli import HermesCLI, _cprint
+    from hermes_cli.config_backend import ConfigIgnoredError, user_config_ignored
+    if persist_global and user_config_ignored():  # the switch holds for this session only
+        _cprint(f"    {ConfigIgnoredError()}")
+        persist_global = False
     old_model, old_provider = cli.model, getattr(cli, "provider", None)
     # A second ``--once`` before the turn restores to the route before the first one.
     snapshot = (getattr(cli, "_pending_one_turn_model_restore", None)

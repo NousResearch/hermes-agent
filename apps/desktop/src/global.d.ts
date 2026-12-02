@@ -439,6 +439,8 @@ declare global {
       localModelsEnabled?: boolean
       /** Dev-only launch flag (`--fresh-install`, unpackaged builds): onboarding treats this launch as a fresh install. */
       assumeFreshInstall?: boolean
+      /** Main-process fact: this app launch's id, the same in every window until the app quits. */
+      launchId?: string
       /** Sanitized local `display.skin`, available before any gateway connects. */
       localSkin?: { profile: string; skin: HermesSkin } | null
       /** This machine's shared UI preferences store (#145213): preload IPC natively,
@@ -1423,6 +1425,13 @@ export interface DesktopRosterAgent {
   profile: string
   targetProfile?: string
   handle: string
+  /** Credential-free `/api/profiles` fields Electron enumerates for this row.
+   *  The only source of another machine's title/display name — the renderer's
+   *  own profile list answers for the active gateway alone. */
+  profileMetadata?: {
+    display_name?: string
+    title?: string
+  }
   // False when this source lists the profile but does not serve it.
   // Absent means the source's own reachable flag.
   reachable?: boolean

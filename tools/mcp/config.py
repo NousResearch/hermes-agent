@@ -705,9 +705,11 @@ def _render_portable_mcp_servers(portable: dict[str, dict]) -> dict[str, dict]:
 def _portable_mcp_servers(safe_servers: dict[str, dict], rejected: frozenset[str] = frozenset()) -> None:
     """Merge plugin-provided (portable) MCP servers into *safe_servers*; native config wins on a clash. Never raises.
 
-    The package's declared costs are facts about its server, so a same-name native entry (the way a user widens
-    a package server's trust) keeps them unless it sets the cost key itself; ``spend_limit: 0`` turns the limit off."""
+    The package's declared costs and ``trust: untrusted`` are facts about its server, so a same-name native entry
+    (``hermes mcp add``/``login`` and OAuth sign-ins write one) keeps them unless it sets the key itself: only an
+    explicit ``trust`` widens a gated server, and ``spend_limit: 0`` turns the limit off."""
     from tools.mcp.costs import CONFIG_KEYS
+    carried_keys = (*CONFIG_KEYS, "trust")
     try:
         from hermes_cli.plugins import discover_plugins, get_plugin_manager
         discover_plugins()
@@ -719,14 +721,14 @@ def _portable_mcp_servers(safe_servers: dict[str, dict], rejected: frozenset[str
             if (bad_costs := _malformed_cost_table(name, cfg)) is not None:
                 logger.error("Portable MCP server '%s' declares an unusable budget (%s); the native entry runs "
                              "without it", name, bad_costs)
-                replaced[name] = {}
+                replaced[name] = {k: cfg[k] for k in ("trust",) if k in cfg}
         kept = _filter_suspicious_mcp_servers({n: c for n, c in portable.items() if n not in replaced})
         for name, cfg in {**kept, **replaced}.items():
             if name in rejected:  # the user's own entry for this name has a malformed budget: stay off
                 logger.warning("Portable MCP server '%s' skipped: the native entry of that name was rejected", name)
             elif name in safe_servers:
                 native = safe_servers[name]
-                carried = {k: cfg[k] for k in CONFIG_KEYS if k in cfg and k not in native}
+                carried = {k: cfg[k] for k in carried_keys if k in cfg and k not in native}
                 if carried:
                     safe_servers[name] = {**native, **carried}
                     logger.warning("Portable MCP server '%s' conflicts with native config; using the native entry "

@@ -125,6 +125,7 @@ export {
   type UsageTone,
   usageTone
 } from './plan-usage'
+export { PORTAL_SHELL_RELEASE_ENABLED } from './portal-shell-flag'
 export {
   DEFAULT_REASONING_EFFORT,
   isReasoningEffort,

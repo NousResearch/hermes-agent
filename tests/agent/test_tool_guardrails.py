@@ -68,7 +68,7 @@ def test_config_parses_nested_warn_and_hard_stop_thresholds():
 def test_gateway_platform_defaults_to_hard_stop_without_changing_interactive_defaults():
     interactive_configs = [
         ToolCallGuardrailConfig.from_mapping({}, platform=platform)
-        for platform in ("cli", "tui", "desktop", "acp")
+        for platform in ("cli", "tui", "desktop", "hermes-panel", "acp")
     ]
     telegram_cfg = ToolCallGuardrailConfig.from_mapping({}, platform="telegram")
     cron_cfg = ToolCallGuardrailConfig.from_mapping({}, platform="cron")

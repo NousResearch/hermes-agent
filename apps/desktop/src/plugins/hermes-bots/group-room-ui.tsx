@@ -177,6 +177,10 @@ export function MemberStatusChip({ avatar, badge, labels, name, phase, status: g
 /** Avatar column width shared by message, typing and notice rows, so every body starts on one edge. */
 export const ROOM_AVATAR_SIZE = 28
 const AVATAR_COLUMN = 'w-7 shrink-0'
+const ROOM_DAY_MS = 86_400_000
+
+const fmtRoomDayTime = new Intl.DateTimeFormat(undefined, { day: 'numeric', hour: 'numeric', minute: '2-digit', month: 'short' })
+const fmtRoomFullDateTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short' })
 
 /** One transcript row matching regular chat: the human user's bubble sits right-aligned
  *  (identical to regular chat's `.composer-human-message` with no left avatar gutter), while
@@ -186,21 +190,49 @@ export function RoomMessage({ actions, author, avatar, badge, children, handle, 
   actions?: ReactNode; author?: ReactNode; avatar?: ReactNode; badge?: ReactNode; children: ReactNode; handle?: string; isUser?: boolean; timestampMs?: number
 }) {
   const { locale } = useI18n()
-  const timeNode = typeof timestampMs === 'number' && Number.isFinite(timestampMs)
-    ? <time className="shrink-0 text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)" dateTime={new Date(timestampMs).toISOString()}>{relativeTime(timestampMs, undefined, locale)}</time>
-    : null
+  const hasTimestamp = typeof timestampMs === 'number' && Number.isFinite(timestampMs)
+  const relative = hasTimestamp ? relativeTime(timestampMs, undefined, locale) : undefined
+  const isoTimestamp = hasTimestamp ? new Date(timestampMs).toISOString() : undefined
+  const dayTimeLabel = hasTimestamp ? fmtRoomDayTime.format(new Date(timestampMs)) : undefined
+  const fullDateTimeLabel = hasTimestamp ? fmtRoomFullDateTime.format(new Date(timestampMs)) : undefined
+
+  const tipLabel = hasTimestamp && fullDateTimeLabel
+    ? (Math.abs(Date.now() - timestampMs) < ROOM_DAY_MS && relative ? `${relative} · ${fullDateTimeLabel}` : fullDateTimeLabel)
+    : undefined
+
+  const footer = (hasTimestamp || actions) ? (
+    <div
+      className={cn(
+        'pointer-events-none flex flex-row items-center justify-end gap-1.5 pt-1 opacity-0 transition-opacity group-hover/room-message:pointer-events-auto group-hover/room-message:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100',
+        isUser && 'max-w-[min(100%,max(23.75rem,60%))]'
+      )}
+      data-slot="room-msg-actions"
+    >
+      {hasTimestamp && isoTimestamp && dayTimeLabel && (
+        <Tip label={tipLabel} side="top">
+          <time
+            className="pointer-events-auto cursor-default select-none whitespace-nowrap text-[0.6875rem] leading-5 tabular-nums text-(--ui-text-tertiary)"
+            dateTime={isoTimestamp}
+          >
+            {dayTimeLabel}
+          </time>
+        </Tip>
+      )}
+      {actions && <div className="flex shrink-0 items-center gap-0.5">{actions}</div>}
+    </div>
+  ) : null
 
   if (isUser) {
     return <div className="group/room-message flex flex-col items-end py-2.5" data-room-message="user">
       <div className="mb-1 flex max-w-[min(100%,max(23.75rem,60%))] items-center justify-end gap-1.5">
-        {actions && <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/room-message:opacity-100 focus-within:opacity-100">{actions}</div>}
         {author && <span className="truncate text-xs font-medium text-(--ui-text-tertiary)">{author}</span>}
         {badge}
-        {timeNode}
+        {relative && <span className="shrink-0 text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)">{relative}</span>}
       </div>
       <div className={cn(ROOM_TEXT_SCALE, 'composer-human-message wrap-anywhere w-fit max-w-[min(100%,max(23.75rem,60%))] min-w-0 rounded-xl border border-(--ui-stroke-tertiary) bg-(--dt-user-bubble) px-3 py-2 text-left text-pretty text-[length:var(--conversation-text-font-size)] leading-(--dt-line-height) text-foreground [&_pre]:whitespace-pre-wrap')} data-selectable-text="true" dir="auto">
         {children}
       </div>
+      {footer}
     </div>
   }
 
@@ -213,12 +245,12 @@ export function RoomMessage({ actions, author, avatar, badge, children, handle, 
         {author && <span className="truncate text-[0.8125rem] font-semibold text-foreground">{author}</span>}
         {showHandle && <span className="shrink-0 text-xs text-(--ui-text-tertiary)">@{handle}</span>}
         {badge}
-        {timeNode}
-        {actions && <div className="ml-auto flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/room-message:opacity-100 focus-within:opacity-100">{actions}</div>}
+        {relative && <span className="shrink-0 text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)">{relative}</span>}
       </div>
       <div className={cn(ROOM_TEXT_SCALE, 'wrap-anywhere mt-1 min-w-0 text-pretty text-[length:var(--conversation-text-font-size)] leading-(--dt-line-height) text-foreground [&_pre]:whitespace-pre-wrap')} data-selectable-text="true" dir="auto">
         {children}
       </div>
+      {footer}
     </div>
   </div>
 }

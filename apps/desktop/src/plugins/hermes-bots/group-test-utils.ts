@@ -520,6 +520,7 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
     LruCache,
     randomUuid,
     CapabilitiesView: undefined,
+    CopyButton: undefined,
     MessageTextContent: undefined,
     Streamdown: undefined,
     queryClient: { invalidateQueries: () => undefined },

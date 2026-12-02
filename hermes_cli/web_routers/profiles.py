@@ -1015,9 +1015,10 @@ async def describe_profile_auto_endpoint(name: str, body: ProfileDescribeAuto):
         # client. Under multiplexing an unscoped secret read is fail-closed, so
         # without a bound scope the generation always dies as
         # "LLM error: UnscopedSecretError" regardless of configuration.
-        # _config_profile_scope rather than _profile_scope: this call can sit on
-        # the network for 60 s and must not hold the config mutation lock.
-        with _config_profile_scope(name):
+        # named=True: a profile named "current" is that profile here, not the
+        # dashboard's own. Not _profile_scope: this call can sit on the network
+        # for 60 s and must not hold the config mutation lock.
+        with _config_profile_scope(name, named=True):
             return profile_describer.describe_profile(name, overwrite=bool(body.overwrite))
 
     with _profile_errors("POST /api/profiles/%s/describe-auto failed", name,

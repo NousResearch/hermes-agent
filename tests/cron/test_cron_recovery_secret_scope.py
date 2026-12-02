@@ -9,6 +9,8 @@ scope installed, raised ``UnscopedSecretError``, and the admission was deferred 
 from contextlib import asynccontextmanager
 import json
 
+import pytest
+
 from agent import secret_scope
 from cron import executions, jobs, scheduler_authority
 from hermes_cli import gateway_client
@@ -92,3 +94,41 @@ def test_recovery_restores_the_outer_scope_it_ran_inside(tmp_path, monkeypatch):
     finally:
         secret_scope.reset_secret_scope(scope_token)
         secret_scope.reset_multiplex_context(token)
+
+
+@pytest.mark.parametrize('secondary_env, expected', [
+    ('SLACK_HOME_CHANNEL=D0SECONDARY\n', 'D0SECONDARY'),
+    ('', ''),  # a key only the launch profile has is not borrowed
+])
+def test_recovery_reads_the_owning_profiles_home_channel(tmp_path, monkeypatch, secondary_env, expected):
+    """The multiplex ticker recovers a SECONDARY profile's receipt: the home lookup must read that
+    profile's ``.env``, never the launch profile's value for the same key."""
+    from cron import scheduler_delivery
+    from cron.scheduler_provider import _profile_cron_scope
+
+    launch, secondary = tmp_path / 'launch', tmp_path / 'launch' / 'profiles' / 'b'
+    secondary.mkdir(parents=True)
+    (launch / '.env').write_text('SLACK_HOME_CHANNEL=D0LAUNCH\n', encoding='utf-8')
+    (secondary / '.env').write_text(secondary_env, encoding='utf-8')
+    monkeypatch.setenv('HERMES_HOME', str(launch))
+    monkeypatch.setenv('SLACK_HOME_CHANNEL', 'D0LAUNCH')
+    seen = []
+    real_lookup = scheduler_delivery._home_env_lookup
+
+    def observed(env_var, suffix='', *, strip=False):
+        value = real_lookup(env_var, suffix, strip=strip)
+        if env_var + suffix == 'SLACK_HOME_CHANNEL':
+            seen.append(value)
+        return value
+
+    monkeypatch.setattr(scheduler_delivery, '_home_env_lookup', observed)
+    token = secret_scope.set_multiplex_context(True)
+    try:
+        with _profile_cron_scope(secondary):
+            monkeypatch.setattr('cron.delivery_queue.DELIVERY_DB', tmp_path / 'deliveries.db')
+            _job, _execution, journal = pending_origin_receipt(tmp_path, monkeypatch)
+            scheduler_authority.reconcile_pending()
+            assert not journal.exists()
+    finally:
+        secret_scope.reset_multiplex_context(token)
+    assert seen and set(seen) == {expected}, seen

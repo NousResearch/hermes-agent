@@ -122,3 +122,23 @@ def test_describe_auto_for_an_unknown_profile_is_still_a_404(client):
         secret_scope.set_multiplex_active(False)
 
     assert resp.status_code == 404, resp.text
+
+
+def test_a_profile_named_current_uses_its_own_key(client, homes, aux):
+    """``current`` is a legal profile name; on this path route it is that profile, never the alias
+    for the dashboard's own profile (whose key would be charged instead)."""
+    from hermes_cli import profiles as profiles_mod
+
+    current = profiles_mod.get_profile_dir("current")
+    current.mkdir(parents=True, exist_ok=True)
+    (current / "config.yaml").write_text("{}\n", encoding="utf-8")
+    (current / ".env").write_text(f"{KEY_ENV}=current-profile-key\n", encoding="utf-8")
+    secret_scope.set_multiplex_active(True)
+    try:
+        resp = client.post("/api/profiles/current/describe-auto", json={"overwrite": True})
+    finally:
+        secret_scope.set_multiplex_active(False)
+
+    assert resp.json()["ok"] is True, resp.text
+    assert aux["scope_home"] == str(current)
+    assert aux["api_key"] == "current-profile-key"

@@ -17,7 +17,7 @@ import {
   resetBackgroundPollingGuard as resetRuntimeGoneGuard
 } from './runtime-gone'
 import { $sessions, lineageAliases } from './session'
-import { ambientRequestFor } from './session-gone-latch'
+import { ambientRequestFor, sessionRebindCount } from './session-gone-latch'
 import { $sessionStates, requestForOwnedSession } from './session-states'
 import { $subagentsBySession, type SubagentProgress } from './subagents'
 import { $todosBySession } from './todos'
@@ -499,6 +499,7 @@ export async function refreshBackgroundProcesses(sid: string): Promise<void> {
 
   const seq = (refreshIssuedBySession.get(sid) ?? 0) + 1
   refreshIssuedBySession.set(sid, seq)
+  const rebinds = sessionRebindCount(sid)
 
   try {
     const result = await requestForOwnedSession<{ processes?: GatewayProcessEntry[] }>(
@@ -520,8 +521,12 @@ export async function refreshBackgroundProcesses(sid: string): Promise<void> {
   } catch (error) {
     // A gone session never comes back under this runtime id: stop polling it,
     // or the 5s timer hammers the gateway with 4001s for the window's lifetime.
+    // Unless the verdict is stale: a newer read already landed (or a rewind
+    // raised the floor), or the session rebound since this read went out.
     if (isSessionGoneForBackgroundPolling(error)) {
-      markSessionGone(sid)
+      if (seq > (refreshAppliedBySession.get(sid) ?? 0) && sessionRebindCount(sid) === rebinds) {
+        markSessionGone(sid)
+      }
 
       return
     }

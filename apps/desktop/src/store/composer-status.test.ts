@@ -13,6 +13,7 @@ import {
 } from './composer-status'
 import { $gateway } from './gateway'
 import { markSessionGone } from './runtime-gone'
+import { resetBackgroundPollingGuardAfterRebind } from './session-gone-latch'
 
 vi.mock('./notifications', () => ({ notifyError: vi.fn() }))
 import { notifyError } from './notifications'
@@ -523,5 +524,56 @@ describe('refreshBackgroundProcesses dead-session guard hardenings', () => {
     resolveRead({ processes: [running('bg-abandoned')] })
     await read
     expect(items()).toEqual([])
+  })
+
+  it('ignores a session-not-found answer to a read issued before a same-id rebind', async () => {
+    let rejectStale!: (error: Error) => void
+    let call = 0
+
+    const request = vi.fn(() => {
+      call += 1
+
+      return call === 1
+        ? new Promise((_resolve, reject) => {
+            rejectStale = reject
+          })
+        : Promise.resolve({ processes: [] })
+    })
+
+    $gateway.set({ request } as never)
+
+    const stale = refreshBackgroundProcesses(SID)
+    resetBackgroundPollingGuardAfterRebind('session.resume', { session_id: SID }, { session_id: SID })
+    rejectStale(new Error('session not found'))
+    await stale
+
+    // The rebound session is alive: the next poll still goes to the wire.
+    await refreshBackgroundProcesses(SID)
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
+  it('ignores a session-not-found answer to a read that a newer successful read overtook', async () => {
+    let rejectOlder!: (error: Error) => void
+    let call = 0
+
+    const request = vi.fn(() => {
+      call += 1
+
+      return call === 1
+        ? new Promise((_resolve, reject) => {
+            rejectOlder = reject
+          })
+        : Promise.resolve({ processes: [running('bg-3')] })
+    })
+
+    $gateway.set({ request } as never)
+
+    const older = refreshBackgroundProcesses(SID)
+    await refreshBackgroundProcesses(SID)
+    rejectOlder(new Error('session not found'))
+    await older
+
+    await refreshBackgroundProcesses(SID)
+    expect(request).toHaveBeenCalledTimes(3)
   })
 })

@@ -24,6 +24,14 @@ export const healsByStoredId = new Map<string, number>()
 
 const rebindListeners = new Set<(ids: readonly string[]) => void>()
 
+/** Successful rebinds per session id. A poll issued before the latest one was
+ *  answered for the binding it replaced, so its "gone" verdict is stale. */
+const rebindsBySession = new Map<string, number>()
+
+export function sessionRebindCount(sid: string): number {
+  return rebindsBySession.get(sid) ?? 0
+}
+
 /** Subscribe to successful `session.resume` / `session.activate` rebinds.
  *  Canonical gateways keep the same session id across reconnects and resumes,
  *  so hooks keyed only on `sessionId` never re-run unless notified here. */
@@ -144,6 +152,7 @@ export function resetBackgroundPollingGuardAfterRebind(
   for (const id of ids) {
     goneSessions.delete(id)
     healsByStoredId.delete(id)
+    rebindsBySession.set(id, sessionRebindCount(id) + 1)
   }
 
   for (const listener of rebindListeners) {

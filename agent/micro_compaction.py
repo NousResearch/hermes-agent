@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 
 from agent.compaction_events import publish_micro
 from agent.context_compressor_telemetry import _safe_int
+from agent.conversation_compression_scaffolding import is_user_role_scaffolding
 from session_rules.turns import _content_text_for_contains, record_absorbed_message
 from agent.message_metadata import typed_ask_text
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_tokens_rough
@@ -186,8 +187,9 @@ class MicroCompactionMixin:
         skill body are not the user's words, so they never fill the sample (``_typed_user_text``)."""
         cc = _cc()
         for message in reversed(messages):
+            # The same test the summary input uses: a verification nudge or task snapshot is not the user.
             if not (isinstance(message, dict) and message.get("role") == "user"
-                    and not self._is_synthetic_compression_user_turn(message)):
+                    and not self._is_synthetic_compression_user_turn(message) and not is_user_role_scaffolding(message)):
                 continue
             typed = typed_ask_text(message) or cc._typed_user_text(_content_text_for_contains(message.get("content")))
             if typed.strip():

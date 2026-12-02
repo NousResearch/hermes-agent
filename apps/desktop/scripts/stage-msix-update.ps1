@@ -21,8 +21,8 @@ function Write-JsonLine([hashtable]$Payload) {
 # event 8100, closed by 8101, or by 8104 when it fails). Staging the next version of the family during
 # that check makes it fail, and App Integrity then terminates the running app, this stager included
 # (seen on Win11 22631). The check took 2 to 6 minutes on a test VM, so wait for it rather than guess a
-# delay. An unreadable or empty log reads as no check in progress.
-function Test-ValidationPending([string]$FullName) {
+# delay. Returns 'pending', 'clear', or 'unknown' when the log can't be read.
+function Get-ValidationState([string]$FullName) {
   try {
     $events = @(Get-WinEvent -ErrorAction Stop -FilterHashtable @{
         LogName = 'Microsoft-Windows-AppXDeploymentServer/Operational'
@@ -30,11 +30,14 @@ function Test-ValidationPending([string]$FullName) {
         StartTime = (Get-Date).AddDays(-1)
       } | Where-Object { [string]$_.Message -like "*$FullName*" })
   } catch {
-    return $false
+    return 'unknown'
   }
   # Record ids order a log's events; several can share a timestamp.
   $latest = $events | Sort-Object RecordId | Select-Object -Last 1
-  return [bool]($latest -and $latest.Id -eq 8100)
+  if ($latest -and $latest.Id -eq 8100) {
+    return 'pending'
+  }
+  return 'clear'
 }
 
 try {
@@ -54,11 +57,13 @@ try {
     exit 0
   }
 
+  # An unreadable log means no check is known to run, as before this wait existed. Once a check has
+  # been seen, only its end clears it: a failed read mid-check is not the check finishing.
   $installedFullName = [string]$current.PackageFullName
-  if (Test-ValidationPending $installedFullName) {
+  if ((Get-ValidationState $installedFullName) -eq 'pending') {
     Write-JsonLine @{ event = 'progress'; stage = 'fetch'; percent = $null; message = 'Waiting for Windows to finish checking this version of Hermes.' }
     $deadline = (Get-Date).AddMinutes(10)
-    while (Test-ValidationPending $installedFullName) {
+    while ((Get-ValidationState $installedFullName) -ne 'clear') {
       if ((Get-Date) -gt $deadline) {
         Write-JsonLine @{ event = 'error'; ok = $false; error = 'Windows is still checking this version of Hermes. Try the update again in a few minutes.' }
         exit 1

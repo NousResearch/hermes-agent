@@ -214,3 +214,11 @@ class TestCommandInterception:
                      "    return {'decision': 'handled', 'message': event_type + ' ' + context['args']}\n")
 
         assert await self._dispatch("/model gpt-5") == ((True, "command:model gpt-5", None), "/model gpt-5")
+
+    @pytest.mark.asyncio
+    async def test_firing_a_wildcard_event_name_does_not_invoke_wildcard_handlers_twice(self, bus):
+        seen = []
+        _seed(bus, [("command:*", lambda e, _c: seen.append(e) or "once")])
+
+        assert await gh.fire("command:*", {}) == ["once"]
+        assert seen == ["command:*"]

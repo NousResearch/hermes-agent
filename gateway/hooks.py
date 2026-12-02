@@ -132,15 +132,13 @@ def _active_manager() -> Any:
 def _registry_for(manager: Any) -> HookRegistry:
     """The manager's registry, loaded on first use inside the active profile's scope (so handler
     imports see its HERMES_HOME) and wired onto its bus."""
-    registry = _by_manager.get(manager)
-    if registry is None:
-        with _lock:
-            registry = _by_manager.get(manager)
-            if registry is None:
-                registry = HookRegistry()
-                registry.discover_and_load()
-                _by_manager[manager] = registry
-    registry.wire(manager)
+    with _lock:
+        registry = _by_manager.get(manager)
+        if registry is None:
+            registry = HookRegistry()
+            registry.discover_and_load()
+            _by_manager[manager] = registry
+        registry.wire(manager)
     return registry
 
 
@@ -151,7 +149,8 @@ async def fire(event_type: str, context: Optional[dict[str, Any]] = None) -> lis
     logged by the bus, never raised."""
     if context is None:
         context = {}
-    names = [event_type] + ([f"{event_type.split(':')[0]}:*"] if ":" in event_type else [])
+    wildcard = f"{event_type.split(':')[0]}:*" if ":" in event_type else None
+    names = [event_type] + ([wildcard] if wildcard and wildcard != event_type else [])
     results: list[Any] = []
     try:
         manager = _active_manager()

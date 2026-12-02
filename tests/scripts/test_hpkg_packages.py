@@ -219,3 +219,57 @@ def test_archive_audit_reports_the_staged_interpreters_verdict(tmp_path: Path):
     staged.write_text("#!/bin/sh\necho '[0, [\"demo/__init__.py\"], 0]'\n", encoding="utf-8")
     staged.chmod(0o755)
     assert bytecode.verify_hpkg_archive_bytecode(archive, staged) == (0, ["demo/__init__.py"], 0)
+
+
+def test_pack_pilot_site_packages_packs_passive_marker_sdks_and_rejects_data_files(tmp_path: Path):
+    """Audited pure-Python SDKs with passive py.typed/.keep/.md files pack cleanly into
+    deterministic .hpkg archives while native binaries and runtime data files still fail closed."""
+    from scripts.bundles import bytecode, hpkg_packages
+
+    site = tmp_path / "site-packages"
+    for pkg_name, version, passive in (
+        ("openai", "2.54.0", ("py.typed", "lib/.keep", "resources/api.md")),
+        ("anthropic", "0.125.0", ("py.typed", "lib/foundry.md")),
+        ("cdp_use", "1.4.5", ("py.typed",)),
+    ):
+        pkg = site / pkg_name
+        pkg.mkdir(parents=True)
+        (pkg / "__init__.py").write_text(
+            f'"""Synthetic {pkg_name}."""\nNAME = "{pkg_name}"\n', encoding="utf-8"
+        )
+        for rel in passive:
+            target = pkg / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("marker\n", encoding="utf-8")
+        dist = site / f"{pkg_name}-{version}.dist-info"
+        dist.mkdir()
+        (dist / "METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: {pkg_name.replace('_', '-')}\nVersion: {version}\n",
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [sys.executable, "-I", "-m", "compileall", "-q", "-f",
+             "--invalidation-mode", "unchecked-hash", str(pkg)],
+            check=True,
+        )
+
+    packed = hpkg_packages.pack_pilot_site_packages(site, Path(sys.executable))
+    assert [entry["package"] for entry in packed] == ["openai", "anthropic", "cdp_use"]
+    assert (site / hpkg_packages.HPKG_PTH_NAME).read_text(encoding="utf-8") == (
+        "anthropic.hpkg\ncdp_use.hpkg\nopenai.hpkg\n"
+    )
+    with zipfile.ZipFile(site / "openai.hpkg") as zf:
+        names = set(zf.namelist())
+        assert {"openai/__init__.py", "openai/__init__.pyc", "openai/py.typed",
+                "openai/lib/.keep", "openai/resources/api.md"} <= names
+
+    missing, unparseable = bytecode._uncovered(site, Path(sys.executable))
+    assert missing == [] and unparseable == 0
+
+    # Non-passive files (.pyd, .json, .pem) still fail closed and leave the loose package intact.
+    bad_site = _make_baked_lark_site(tmp_path / "with-pyd")
+    (bad_site / "lark_oapi" / "native.pyd").write_bytes(b"MZ")
+    with pytest.raises(ValueError, match="ineligible non-Python"):
+        hpkg_packages.pack_site_package_hpkg(bad_site, "lark_oapi", Path(sys.executable))
+    assert (bad_site / "lark_oapi" / "__init__.py").is_file()
+    assert not (bad_site / "lark_oapi.hpkg").exists()

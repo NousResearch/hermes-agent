@@ -314,3 +314,34 @@ def test_buildable_copies_fold_exactly_when_their_real_builds_match(tmp_path, di
     same_build = wheel(trees[0]) == wheel(trees[1])
     assert same_build is (diverge is _diverge_install_record)
     assert (len(members) == 1) is same_build, members
+
+
+def test_folding_never_loads_a_plugin_file_into_memory(tmp_path):
+    """A plugin can ship assets larger than the memory a sync has (model weights). The fold reads
+    only plugins whose declared name another home repeats, and streams their files: hashing a
+    96 MiB asset whole raised MemoryError under a 160 MiB address-space cap, even for a plugin
+    no other home held."""
+    import tracemalloc
+
+    from pm.workspace import _fold_identical_copies
+
+    def plugin(home: str, name: str) -> Path:
+        tree = tmp_path / home / "plugins" / name
+        tree.mkdir(parents=True)
+        (tree / "pyproject.toml").write_text(
+            f'[project]\nname = "{name}"\nversion = "1"\n'
+            '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n', encoding="utf-8")
+        with open(tree / "weights.bin", "wb") as asset:
+            asset.truncate(64 * 1024 * 1024)
+        return tree
+
+    solo, twin_a, twin_b = plugin("a", "solo"), plugin("a", "twin"), plugin("b", "twin")
+    for trees, expected in (([solo], 1), ([twin_a, twin_b], 1)):
+        tracemalloc.start()
+        try:
+            kept = _fold_identical_copies({tree: tree for tree in trees}, (), None)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert len(kept) == expected
+        assert peak < 8 * 1024 * 1024, (trees, peak)

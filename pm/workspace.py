@@ -778,33 +778,32 @@ def _external_path_sources(document: dict, plugin_dir: Path, identity: Path):
 _INSTALL_RECORDS = frozenset({".hermes-catalog.json"})
 
 
-def _tree_entry(path: Path, relative: str) -> bytes:
-    """One entry of a member tree as its build sees it: kind, permission bits, link target or bytes.
+def _hash_tree_entry(h, path: Path, relative: str) -> None:
+    """Feed one entry of a member tree as its build sees it: kind, permission bits, link target or bytes.
 
     A symlink and a file whose text is that link's target build different files, and so does a
-    file whose executable bit differs (wheels record the mode).
+    file whose executable bit differs (wheels record the mode). File data is streamed: a plugin
+    can carry model weights or other assets far larger than the memory a sync has.
     """
     info = path.lstat()
     if stat.S_ISLNK(info.st_mode):
-        return b"l\0" + relative.encode() + b"\0" + os.readlink(path).encode() + b"\0"
-    if stat.S_ISDIR(info.st_mode):
-        return b"d\0" + relative.encode() + b"\0"
-    head = f"f{stat.S_IMODE(info.st_mode):o} {info.st_size}\0{relative}\0".encode()
-    return head + path.read_bytes()
+        h.update(b"l\0" + relative.encode() + b"\0" + os.readlink(path).encode() + b"\0")
+    elif stat.S_ISDIR(info.st_mode):
+        h.update(b"d\0" + relative.encode() + b"\0")
+    elif stat.S_ISREG(info.st_mode):
+        h.update(f"f{stat.S_IMODE(info.st_mode):o}\0{relative}\0".encode())
+        with open(path, "rb") as data:
+            h.update(hashlib.file_digest(data, "sha256").digest())
+    else:
+        h.update(f"o{info.st_mode:o}\0{relative}\0".encode())
 
 
-def _buildable_fingerprint(identity: Path, entry: Path, extras: Iterable[str],
-                           target: Mapping[str, str] | None) -> tuple[str, str] | None:
-    """``(declared name, digest of the build inputs)`` for a member that keeps its declared name.
+def _buildable_document(entry: Path):
+    """``(declaration, pyproject document)`` for a member that keeps its declared name, else None.
 
-    None for every other member: metadata-only and virtual members carry a unique
-    ``hermes-plugin-<key>`` name and cannot collide. External path sources are read after the
-    generation's projection (``_project_member_metadata``): a dev group's sibling checkout resolves
-    under each home but is pruned before the build, so it must not tell two copies apart.
+    Metadata-only and virtual members carry a unique ``hermes-plugin-<key>`` name and cannot collide.
     """
     import tomllib
-
-    from packaging.utils import canonicalize_name
 
     declaration = read_python_declaration(entry)
     if declaration.pyproject is None or _shared_member_inputs(declaration) is not None:
@@ -812,6 +811,17 @@ def _buildable_fingerprint(identity: Path, entry: Path, extras: Iterable[str],
     document = tomllib.loads(declaration.pyproject.read_text(encoding="utf-8-sig"))
     if "build-system" not in document and document.get("tool", {}).get("uv", {}).get("package") is not True:
         return None
+    return declaration, document
+
+
+def _build_inputs_digest(identity: Path, entry: Path, declaration, document: dict, extras: Iterable[str],
+                         target: Mapping[str, str] | None) -> str:
+    """Digest of what a buildable member's build reads: its copied tree and its external path sources.
+
+    External path sources are read after the generation's projection (``_project_member_metadata``):
+    a dev group's sibling checkout resolves under each home but is pruned before the build, so it
+    must not tell two copies apart.
+    """
     h = hashlib.sha256()
     walk_root = long_root(entry)
     for directory, dirs, files in os.walk(walk_root):
@@ -821,11 +831,11 @@ def _buildable_fingerprint(identity: Path, entry: Path, extras: Iterable[str],
         dirs[:] = sorted(set(dirs) - skipped)
         for name in sorted(set(dirs + files) - skipped):
             path = Path(directory) / name
-            h.update(_tree_entry(path, path.relative_to(walk_root).as_posix()))
+            _hash_tree_entry(h, path, path.relative_to(walk_root).as_posix())
     _project_member_metadata(document, declaration, None, extras, target)
     for _spec, path in _external_path_sources(document, entry, identity):
         h.update(path.encode() + b"\0")
-    return canonicalize_name(str(document.get("project", {}).get("name", ""))), h.hexdigest()
+    return h.hexdigest()
 
 
 def _fold_identical_copies(candidates: Mapping[Path, Path], extras: Iterable[str],
@@ -838,15 +848,26 @@ def _fold_identical_copies(candidates: Mapping[Path, Path], extras: Iterable[str
     "Two workspace members are both named" and no home's plugin dependencies could be prepared.
     Copies with the same build inputs build the same package, so the first in selection order
     stands for all of them; each home still loads the plugin from its own tree. Copies that
-    differ stay separate members.
+    differ stay separate members. Only names declared more than once are compared, so a plugin
+    no other home holds is never read here.
     """
+    from collections import Counter
+
+    from packaging.utils import canonicalize_name
+
+    buildable = {identity: found for identity, entry in candidates.items()
+                 if (found := _buildable_document(entry)) is not None}
+    names = {identity: canonicalize_name(str(document.get("project", {}).get("name", "")))
+             for identity, (_declaration, document) in buildable.items()}
+    repeated = {name for name, count in Counter(names.values()).items() if count > 1}
     kept: dict[Path, Path] = {}
     seen: set[tuple[str, str]] = set()
     for identity, entry in candidates.items():
-        fingerprint = _buildable_fingerprint(identity, entry, extras, target)
-        if fingerprint in seen:
-            continue
-        if fingerprint is not None:
+        if names.get(identity) in repeated:
+            fingerprint = (names[identity], _build_inputs_digest(identity, entry, *buildable[identity],
+                                                                 extras, target))
+            if fingerprint in seen:
+                continue
             seen.add(fingerprint)
         kept[identity] = entry
     return kept

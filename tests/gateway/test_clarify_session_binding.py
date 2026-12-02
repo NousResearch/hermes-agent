@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from tools import clarify_gateway as cm
+from approval import clarify_gateway as cm
 
 
 async def _telegram_reply(clarify_id, session_key):

@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 from tests.cron.test_scheduler import _run_owned_job
 from tests.fixtures.storage_seed import seed_messages
-from tests.gateway.fixtures.storage_handles import close_storage_handles as close_storage_handles
+from tests.gateway.fixtures.storage_handles import close_storage_handles
 from tools import schemas as tool_schemas
 
 

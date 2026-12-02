@@ -258,3 +258,33 @@ def test_active_skin_is_per_profile_and_leaves_launch_slot_alone(homes):
         skin_engine._active_skin = None
         skin_engine._active_skin_name = "default"
         getattr(skin_engine, "_active_skin_by_home", {}).clear()
+
+
+def test_openrouter_pricing_fetch_is_visible_to_each_profiles_cache_only_picker_read(homes, monkeypatch):
+    """A pricing fetch made with a profile's own OpenRouter key must answer that profile's
+    next cache-only picker read, and never another profile's (review on #162199)."""
+    from hermes_cli import models_pricing as mp
+
+    a, b = homes
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    (a / ".env").write_text("OPENROUTER_API_KEY=key-A\n", encoding="utf-8")
+    (b / ".env").write_text("OPENROUTER_API_KEY=key-B\n", encoding="utf-8")
+    for attr in ("_pricing_cache", "_pricing_provider_cache_keys", "_pricing_cache_retry_after"):
+        monkeypatch.setattr(mp, attr, {})
+    monkeypatch.setattr(mp, "_seed_reasoning_caps", lambda *a, **k: None)
+
+    def get_json(url, headers, timeout, opener=None):
+        who = headers.get("Authorization", "").rsplit("-", 1)[-1] or "anon"
+        return {"data": [{"id": "or/m", "pricing": {"prompt": f"0.00{ord(who[0])}", "completion": "0"}}]}
+
+    monkeypatch.setattr(mp, "_get_json", get_json)
+    price = {"A": f"0.00{ord('A')}", "B": f"0.00{ord('B')}"}
+    with _Scoped(a):
+        assert mp.get_pricing_for_provider("openrouter")["or/m"]["prompt"] == price["A"]
+        assert mp.get_pricing_for_provider("openrouter", cached_only=True)["or/m"]["prompt"] == price["A"]
+    with _Scoped(b):
+        assert mp.get_pricing_for_provider("openrouter", cached_only=True) == {}  # A's catalog is not B's
+        assert mp.get_pricing_for_provider("openrouter")["or/m"]["prompt"] == price["B"]
+        assert mp.get_pricing_for_provider("openrouter", cached_only=True)["or/m"]["prompt"] == price["B"]
+    with _Scoped(a):
+        assert mp.get_pricing_for_provider("openrouter", cached_only=True)["or/m"]["prompt"] == price["A"]

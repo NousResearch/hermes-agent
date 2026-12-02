@@ -139,6 +139,7 @@ def test_named_install_state_keeps_the_launchers_prepared_python(tmp_path, monke
     monkeypatch.setattr(sys, "executable", str(prepared))
     home = tmp_path / "home"
     home.mkdir(mode=0o700)
+    _commit_an_environment(home)  # the named state alone must keep the prepared interpreter
 
     child = start.spawn_unmanaged_gateway(home, deadline=time.monotonic() + 5)
     try:

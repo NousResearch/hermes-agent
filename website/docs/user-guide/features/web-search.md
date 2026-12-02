@@ -335,6 +335,20 @@ Get access at [parallel.ai](https://parallel.ai).
 
 ---
 
+### Keenable
+
+Independent web index built for AI agents: ranked search results with snippets, and any page as clean markdown for `web_extract`. Works **keyless**: Keenable is one of the free-tier ring vendors, so it serves requests with no setup. To use only Keenable, pick **Keenable → Free (keyless)** in `hermes tools` (or set `web.backend: keenable`). Set an API key when you want higher limits.
+
+```bash
+# optional — skip this for keyless access
+# ~/.hermes/.env
+KEENABLE_API_KEY=keen_your-key-here
+```
+
+Get a key at [app.keenable.ai](https://app.keenable.ai/console/api-keys). See the [Keenable docs](https://docs.keenable.ai) for limits and the API.
+
+---
+
 ### xAI (Grok) {#xai-grok}
 
 Routes `web_search` through Grok's server-side [web_search tool](https://docs.x.ai/developers/tools/web-search) on the Responses API. Grok runs the actual searching and returns the top results as structured JSON.
@@ -440,6 +454,7 @@ If no shared backend has **ever** been selected (no `web.backend` written by you
 | `PERPLEXITY_API_KEY` | perplexity |
 | `EXA_API_KEY` | exa |
 | `PARALLEL_API_KEY` | parallel |
+| `KEENABLE_API_KEY` | keenable |
 | `FIRECRAWL_API_KEY` or `FIRECRAWL_API_URL` | firecrawl |
 | Nous Tool Gateway ready (Portal subscription) | managed web search via the Tool Gateway |
 | `SEARXNG_URL` | searxng |

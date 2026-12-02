@@ -47,6 +47,28 @@ def test_clone_all_skips_unreadable_host_managed_root_dirs(profile_env):
     assert (profile_dir / "skills" / "demo" / "portal-recovery" / "notes.md").read_text(encoding="utf-8-sig") == "user content"
 
 
+@pytest.mark.platforms("windows")
+def test_clone_all_leaves_excluded_root_junctions_behind(profile_env):
+    """An excluded root entry that is an NTFS junction (pnpm's node_modules/, a linked
+    portal-recovery/) stays out of the clone like a plain dir; a skill junction is still kept."""
+    import _winapi
+    default_home = profile_env / ".hermes"
+    (default_home / "config.yaml").write_text("model: test", encoding="utf-8")
+    external = profile_env / "external"
+    for name in ("node_modules", "portal-recovery", "skill-foo"):
+        (external / name).mkdir(parents=True)
+    (default_home / "skills").mkdir()
+    for link, target in (("node_modules", "node_modules"), ("portal-recovery", "portal-recovery"),
+                         ("skills/foo", "skill-foo")):
+        _winapi.CreateJunction(str(external / target), str(default_home / link))
+
+    clone = create_profile("coder", clone_all=True, no_alias=True)
+
+    assert not os.path.lexists(clone / "node_modules")
+    assert not os.path.lexists(clone / "portal-recovery")
+    assert (clone / "skills" / "foo").resolve() == (external / "skill-foo").resolve()
+
+
 def test_clone_all_from_a_named_profile_keeps_its_portal_recovery_dir(profile_env):
     """Only the Hermes root's portal-recovery/ is the host's; in a named profile it is user data."""
     (profile_env / ".hermes" / "config.yaml").write_text("model: test", encoding="utf-8")

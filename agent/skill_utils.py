@@ -893,13 +893,32 @@ def is_skill_description_truncated_for_prompt(frontmatter: dict[str, Any], limit
     return len(_normalize_skill_description(frontmatter)) > max_len
 
 
+def _dir_identity(path: str) -> Optional[tuple[int, int]]:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino) if st.st_ino else None
+
+
 def iter_skill_index_files(skills_dir: Path, filename: str):
     """Walk skills_dir yielding sorted paths matching *filename*; prunes
-    EXCLUDED_SKILL_DIRS and support dirs of skill roots."""
+    EXCLUDED_SKILL_DIRS, support dirs of skill roots and symlinks back to an ancestor directory."""
     matches: list[str] = []
+    ancestry: dict[str, tuple[Optional[tuple[int, int]], ...]] = {}
     for root, dirs, files in os.walk(str(skills_dir), followlinks=True):
+        chain = ancestry.pop(root, None) or (_dir_identity(root),)
         has_skill_md = "SKILL.md" in files
-        dirs[:] = [d for d in dirs if d not in EXCLUDED_SKILL_DIRS and not (has_skill_md and d in SKILL_SUPPORT_DIRS)]
+        kept = []
+        for d in dirs:
+            if d in EXCLUDED_SKILL_DIRS or (has_skill_md and d in SKILL_SUPPORT_DIRS):
+                continue
+            path = os.path.join(root, d)
+            identity = _dir_identity(path)
+            if identity is None or identity not in chain:
+                ancestry[path] = chain + (identity,)
+                kept.append(d)
+        dirs[:] = kept
         if filename in files:
             matches.append(os.path.join(root, filename))
     yield from map(Path, sorted(matches))

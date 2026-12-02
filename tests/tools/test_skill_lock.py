@@ -3,7 +3,9 @@
 skill_manage's side lives in test_skill_manager_tool.py::TestLockedGuard.
 """
 
+import contextlib
 import json
+import signal
 
 import pytest
 
@@ -183,3 +185,90 @@ def test_a_damaged_lock_record_stays_protected_with_no_skills_on_disk(tmp_path, 
     for command in (f"echo '{{}}' > {record}", f"find {home}/skills -name .usage.json -exec rm {{}} +"):
         assert "cannot be read" in (command_refusal(command, str(home)) or ""), command
     assert command_refusal(f"cat {record}", str(home)) is None
+
+
+def test_a_locked_skill_behind_a_symlinked_skill_dir_refuses_writes_to_its_real_path(locked_home, tmp_path):
+    """A skill linked into a skills dir loads (the loader follows links), so the write guards must
+    refuse its real path, not just the link."""
+    from tools.file_tools import patch_tool, write_file_tool
+    from tools.skill_lock import command_refusal
+    from tools import skill_usage
+
+    real = tmp_path / "elsewhere" / "linked-skill"
+    real.mkdir(parents=True)
+    (real / "SKILL.md").write_text("---\nname: linked-skill\ndescription: x\n---\nbody\n")
+    (locked_home / "skills" / "linked-skill").symlink_to(real)
+    assert skill_usage.set_locked("linked-skill", True)
+
+    refused = [json.loads(write_file_tool(str(real / "SKILL.md"), "replaced\n")),
+               json.loads(patch_tool(path=str(real / "SKILL.md"), old_string="body", new_string="changed"))]
+    for res in refused:
+        assert "locked by the user" in res.get("error", ""), res
+    assert "locked by the user" in (command_refusal(f"echo x > {real}/SKILL.md", str(locked_home)) or "")
+    assert (real / "SKILL.md").read_text().endswith("body\n")
+
+
+@contextlib.contextmanager
+def _within(seconds):
+    def expired(signum, frame):
+        raise AssertionError(f"still running after {seconds}s")
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+needs_alarm = pytest.mark.skipif(not hasattr(signal, "SIGALRM"), reason="needs SIGALRM")
+
+
+@needs_alarm
+def test_a_symlink_loop_in_a_skills_dir_does_not_hang_the_guards(locked_home):
+    """Two links back to their own parent make the followed tree exponentially large unless the
+    walk drops a directory that is already one of its ancestors."""
+    from tools.skill_lock import command_refusal, path_refusal
+
+    loops = locked_home / "skills" / "loops"
+    loops.mkdir()
+    for name in ("a", "b"):
+        (loops / name).symlink_to(loops, target_is_directory=True)
+    locked_md = locked_home / "skills/ops/locked-skill/SKILL.md"
+
+    with _within(10):
+        assert "locked by the user" in (path_refusal([str(locked_md)]) or "")
+        assert path_refusal([str(locked_home / "notes.txt")]) is None
+        assert "locked by the user" in (command_refusal(f"echo x > {locked_md}", str(locked_home)) or "")
+
+
+@pytest.mark.parametrize("group", ["aa-linked", "zz-linked"])
+def test_a_locked_name_protects_every_directory_that_carries_it(locked_home, tmp_path, group):
+    """Locks are keyed by directory name, so a second real directory with that name, reached through
+    a link that sorts before or after the first, is locked too."""
+    from tools.skill_lock import path_refusal
+
+    other = tmp_path / "elsewhere" / "locked-skill"
+    other.mkdir(parents=True)
+    (other / "SKILL.md").write_text("---\nname: locked-skill\ndescription: y\n---\nother\n")
+    (locked_home / "skills" / group).mkdir()
+    (locked_home / "skills" / group / "locked-skill").symlink_to(other, target_is_directory=True)
+
+    for md in (locked_home / "skills/ops/locked-skill/SKILL.md", other / "SKILL.md"):
+        assert "locked by the user" in (path_refusal([str(md)]) or ""), md
+
+
+def test_a_damaged_record_judges_every_directory_of_a_shared_name_as_locked(locked_home, tmp_path):
+    from tools.skill_lock import command_refusal, path_refusal
+
+    other = tmp_path / "elsewhere" / "locked-skill"
+    other.mkdir(parents=True)
+    (other / "SKILL.md").write_text("---\nname: locked-skill\ndescription: y\n---\nother\n")
+    (locked_home / "skills" / "aa-linked").mkdir()
+    (locked_home / "skills" / "aa-linked" / "locked-skill").symlink_to(other, target_is_directory=True)
+    (locked_home / "skills" / ".usage.json").write_text('{"locked-skill": {"locked": true}', encoding="utf-8")
+
+    for md in (locked_home / "skills/ops/locked-skill/SKILL.md", other / "SKILL.md"):
+        assert "cannot be read" in (path_refusal([str(md)]) or ""), md
+        assert "cannot be read" in (command_refusal(f"echo x > {md}", str(locked_home)) or ""), md

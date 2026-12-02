@@ -1,6 +1,6 @@
 import * as sdk from '@hermes/plugin-sdk'
 import { atom, Button, host, LruCache, randomUuid, useValue } from '@hermes/plugin-sdk'
-import { type ClipboardEvent, type DragEvent, useCallback, useEffect, useRef, useState } from 'react'
+import { type ClipboardEvent, type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { type CanonicalDriverStatus, CanonicalGroupCycle, CanonicalGroupNotices, CanonicalGroupTyping, canonicalMemberName, useCanonicalRoomLive, useSameValue } from './canonical-group-activity'
 import { CanonicalGroupAttachments, type CanonicalGroupUploader } from './canonical-group-attachments'
@@ -692,7 +692,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   // Stop has its own busy state: it stays available while a Send is in flight, and covers it. A
   // Send not yet sent is held back; one on the wire may post after this fence, so once it settles
   // (unless it provably posted nothing) a fresh cancel_id fences again behind it.
-  const stop = async () => {
+  const stop = useCallback(async () => {
     if (stopPending.current) {return}
     stopPending.current = true
     const covered = sending.current
@@ -723,10 +723,18 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
       if (alive.current) {setStopping(false)}
     }
-  }
+  }, [binding, labels.pendingActionUnconfirmed, refreshAfterChange, state?.driver_status?.working])
 
-  const continueDiscussion = (discussionEventId: string) =>
-    mutate(() => canonicalGroupRequest(binding, 'groups.continue', { room_id: binding.roomId, discussion_event_id: discussionEventId }))
+  const continueDiscussion = useCallback((discussionEventId: string) =>
+    mutate(() => canonicalGroupRequest(binding, 'groups.continue', { room_id: binding.roomId, discussion_event_id: discussionEventId })), [binding])
+  const stopForHistory = useRef(stop)
+  const continueForHistory = useRef(continueDiscussion)
+
+  stopForHistory.current = stop
+  continueForHistory.current = continueDiscussion
+
+  const stopHistory = useCallback(() => { void stopForHistory.current() }, [])
+  const continueHistory = useCallback((discussionEventId: string) => { void continueForHistory.current(discussionEventId) }, [])
 
   const act = (action: CanonicalPendingAction, choice?: 'once' | 'deny') =>
     mutate(() => {
@@ -830,6 +838,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     needsYou: !!driver?.pending_actions?.length,
     onStop: () => void stop()
   })
+  const pause = useMemo(() => ({ busy, maxContinues: driver?.max_continues, onContinue: continueDiscussion, onStop: stop, stopping }), [busy, continueDiscussion, driver?.max_continues, stop, stopping])
 
   const { memberEditor, openMembers } = useCanonicalGroupMemberEditor({
     binding, methods, onSaved: refreshAfterChange, room: state?.room,
@@ -868,7 +877,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
         {/* Anchored to the composer like a chat thread: a short room sits at the bottom, not the top. */}
         <div className="mx-auto flex min-h-full w-full max-w-[var(--portal-conversation-column,48rem)] flex-col justify-end gap-1.5 py-5" data-room-transcript-column="">
           <CanonicalGroupHistory avatarFor={avatarFor} binding={binding} disabled={!visible} downloads={offersGroupMethod(methods, 'groups.attachment.download')} events={events} members={members} onReply={replyTo}
-            pause={{ busy, maxContinues: driver?.max_continues, onContinue: continueDiscussion, onStop: stop, stopping }} />
+            pause={pause} />
           <CanonicalGroupTyping connectionId={binding.connectionId} labels={labels} members={members} statuses={statuses} />
           {(driver?.pending_actions || []).map(action => {
             const member = memberById.get(action.member_id)

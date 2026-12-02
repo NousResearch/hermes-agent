@@ -662,22 +662,7 @@ def _trailing_env_in_args(cmd_args: list[str]) -> bool:
     return i == len(cmd_args) or cmd_args[i].split("=", 1)[0] in _MCP_ADD_FLAGS
 
 
-def cmd_mcp_add(args):
-    """Add a new MCP server with discovery-first tool selection."""
-    # A profile a plugin runs elsewhere: refused before a token is asked for and saved, and before the probe,
-    # whose refusal would read below as a failed connection that offers to save the entry anyway.
-    from hermes_cli.profiles_run_elsewhere import exit_if_profile_runs_elsewhere
-    exit_if_profile_runs_elsewhere("mcp add")
-    name = args.name
-    url = getattr(args, "url", None)
-    # --command uses dest="mcp_command" (see hermes_cli/main.py for why the dest is renamed).
-    command = getattr(args, "mcp_command", None)
-    cmd_args = getattr(args, "args", None) or []
-    if cmd_args and cmd_args[0] == "--":
-        cmd_args = cmd_args[1:]
-    auth_type = getattr(args, "auth", None)
-    raw_connect_timeout = getattr(args, "connect_timeout", None)
-
+def _warn_if_env_swallowed_by_args(cmd_args: list[str]) -> None:
     # Footgun guard: `--env` typed after `--args` is eaten by REMAINDER and
     # never reaches the env: block (issue #68944).  `--args` is documented as
     # "must be the last option", so surface it instead of misfiling it
@@ -700,6 +685,25 @@ def cmd_mcp_add(args):
             "to set the server's environment, put --env before --args: "
             "hermes mcp add NAME --command CMD --env KEY=VALUE --args ..."
         )
+
+
+def cmd_mcp_add(args):
+    """Add a new MCP server with discovery-first tool selection."""
+    # A profile a plugin runs elsewhere: refused before a token is asked for and saved, and before the probe,
+    # whose refusal would read below as a failed connection that offers to save the entry anyway.
+    from hermes_cli.profiles_run_elsewhere import exit_if_profile_runs_elsewhere
+    exit_if_profile_runs_elsewhere("mcp add")
+    name = args.name
+    url = getattr(args, "url", None)
+    # --command uses dest="mcp_command" (see hermes_cli/main.py for why the dest is renamed).
+    command = getattr(args, "mcp_command", None)
+    cmd_args = getattr(args, "args", None) or []
+    if cmd_args and cmd_args[0] == "--":
+        cmd_args = cmd_args[1:]
+    auth_type = getattr(args, "auth", None)
+    raw_connect_timeout = getattr(args, "connect_timeout", None)
+
+    _warn_if_env_swallowed_by_args(cmd_args)
 
     server_config: dict[str, Any] = {}
     try:

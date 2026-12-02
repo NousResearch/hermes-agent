@@ -25,14 +25,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # custom-queries is substituted into the config below at column 0, so it must be a
+          # whole top-level key.
           - language: actions
-            custom-queries: ''
-          - language: javascript-typescript
-            custom-queries: ''
-          - language: python
-            # Substituted into the config below at column 0, so it must be a whole top-level key.
             custom-queries: |-
               queries:
+                - uses: ./.github/codeql/suites/actions-extra.qls
+          - language: javascript-typescript
+            custom-queries: |-
+              queries:
+                - uses: ./.github/codeql/suites/javascript-extra.qls
+          - language: python
+            custom-queries: |-
+              queries:
+                - uses: ./.github/codeql/suites/python-extra.qls
                 - uses: ./.github/codeql/queries/hermes-python
 
     steps:
@@ -51,18 +57,26 @@ jobs:
             paths-ignore:
               - 'tests/**'
               - 'tests-js/**'
+              # Tests that sit next to the code they test.
+              - '**/*.test.ts'
+              - '**/*.test.tsx'
+              - '**/*.test.mjs'
+              - '**/*.spec.ts'
+              - '**/__tests__/**'
+              # Developer evaluation harnesses; not part of the shipped package.
+              - 'evals/**'
+              # Committed build output; the source is scanned instead.
+              - 'plugins/*/dashboard/dist/**'
             ${{ matrix.custom-queries }}
             query-filters:
-              - exclude:
-                  problem.severity:
-                    - warning
-                    - recommendation
               - exclude:
                   id:
                     # Replaced by hermes/py/credential-in-output in the local query pack.
                     - py/clear-text-logging-sensitive-data
                     # Replaced by hermes/py/path-injection in the local query pack.
                     - py/path-injection
+                    # Replaced by hermes/py/weak-sensitive-data-hashing in the local query pack.
+                    - py/weak-sensitive-data-hashing
 
       - name: CodeQL Analysis
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5

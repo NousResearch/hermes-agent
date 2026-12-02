@@ -937,7 +937,11 @@ def _make_run_env(env: dict) -> dict:
     except Exception:
         published = {}
     if published:
-        run_env.update(published)
+        # Desktop XDG paths belong to the GUI session. Applying them here would
+        # redirect terminal commands away from their saved settings and sign-ins.
+        for key in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"):
+            if key in published:
+                run_env[key] = published[key]
         run_env.pop("WAYLAND_DISPLAY", None)  # X11 desktop; a leaked Wayland socket flips GTK/Chromium backends
     return run_env
 

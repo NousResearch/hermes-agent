@@ -412,4 +412,39 @@ describe('refreshBackgroundProcesses dead-session guard hardenings', () => {
 
     expect(request).toHaveBeenCalledTimes(4)
   })
+
+  it('ignores a slower earlier process.list response that resolves after a newer snapshot', async () => {
+    type ProcessListResponse = { processes: ReturnType<typeof running>[] }
+    let resolveFirst!: (value: ProcessListResponse) => void
+    let resolveSecond!: (value: ProcessListResponse) => void
+    let call = 0
+
+    const request = vi.fn(() => {
+      call += 1
+
+      if (call === 1) {
+        return new Promise<ProcessListResponse>(resolve => {
+          resolveFirst = resolve
+        })
+      }
+
+      return new Promise<ProcessListResponse>(resolve => {
+        resolveSecond = resolve
+      })
+    })
+
+    $gateway.set({ request } as never)
+
+    const older = refreshBackgroundProcesses(SID)
+    const newer = refreshBackgroundProcesses(SID)
+
+    resolveSecond({ processes: [running('bg-1', 'pnpm dev')] })
+    await newer
+    expect(items()).toEqual([expect.objectContaining({ id: 'bg-1', state: 'running' })])
+
+    // The earlier in-flight call finishes last with [] — it must not clobber bg-1.
+    resolveFirst({ processes: [] })
+    await older
+    expect(items()).toEqual([expect.objectContaining({ id: 'bg-1', state: 'running' })])
+  })
 })

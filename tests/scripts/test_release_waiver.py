@@ -5,10 +5,11 @@ the rerun read it and treat only the named red test jobs as passed. Builds, sign
 staging, Docker and publication jobs, and jobs that are green or absent, are refused.
 """
 import json
+import re
 
 import pytest
 
-from scripts.releases import lanes as lane_set, stable, waiver
+from scripts.releases import lanes as lane_set, stable, waiver, workflow_jobs
 from scripts.releases.versioning import tag_record
 from tests.scripts.test_release_entrypoint import _claim, git, source as source  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
 
@@ -105,10 +106,6 @@ def test_waive_refuses_a_build_job_and_a_green_or_absent_job():
         waiver.plan(jobs, [CI_JOB])
     with pytest.raises(ValueError, match="no job named"):
         waiver.plan(jobs, ["Install and update E2E / windows: nothing"])
-    # CI legs are an allowlist: a planner or lint under the same caller is never a leg.
-    for unlisted in ("Full CI pipeline / Classify changes", "Full CI pipeline / Python lints"):
-        with pytest.raises(ValueError, match="cannot be waived"):
-            waiver.plan([*jobs, {"name": unlisted, "conclusion": "failure"}], [unlisted])
     # Every red leg of a waived caller must be named, so its rerun cannot hide a red nobody read.
     with pytest.raises(ValueError, match="other failed legs"):
         waiver.plan(jobs, [LEG])
@@ -259,3 +256,77 @@ def test_a_waived_red_caller_needs_a_listed_red_it_names(tmp_path):
     # Publication asks the same: a red run whose listing shows no red is not green.
     assert not waiver.waived_green({"Stable release is green": "success"}, [_waiver()], RUN_ID)
     assert not waiver.waived_green({}, [_waiver()], RUN_ID)
+
+
+def _ran(caller: str) -> tuple[dict[str, tuple[str, dict, dict]], int]:
+    """A run of ``caller`` in which every job ran: ``{name: (workflow, job, its jobs)}``.
+
+    Each expression is filled with its job's id, as distinct matrix legs get distinct names;
+    a call that ran is listed only as its jobs. Also counts the jobs another job waits on.
+    """
+    rows, needed = {}, 0
+
+    def visit(workflow: str, job_id: str, jobs: dict, prefix: str) -> None:
+        nonlocal needed
+        job = jobs[job_id]
+        name = str(job.get("name", job_id))
+        shown = re.sub(r"\$\{\{.*?\}\}", f"{job_id}-value", name)
+        if (job.get("strategy") or {}).get("matrix") and shown == name:
+            shown += f" ({job_id}-value)"
+        uses = str(job.get("uses", ""))
+        if not uses.startswith("./.github/workflows/"):
+            rows[prefix + shown] = (workflow, job, jobs)
+            needed += any(job_id in workflow_jobs.needs(other) and not workflow_jobs.aggregator(other)
+                          for other in jobs.values())
+            return
+        called = uses.removeprefix("./.github/workflows/")
+        children = workflow_jobs.jobs_of(called)
+        for child in children:
+            visit(called, child, children, f"{prefix}{shown} / ")
+
+    visit("stable-release.yml", caller, workflow_jobs.jobs_of("stable-release.yml"), "")
+    return rows, needed
+
+
+def test_a_job_is_a_waivable_leg_exactly_when_nothing_but_an_aggregator_waits_on_it():
+    """Over every job each test caller runs: a leg is a real job no non-aggregator needs."""
+    planners = 0
+    for caller in waiver.WAIVABLE:
+        rows, needed = _ran(caller)
+        planners += needed
+        listing = frozenset(rows)
+        for name, (workflow, job, jobs) in rows.items():
+            job_id = next(key for key, value in jobs.items() if value is job)
+            always = workflow_jobs.aggregator(job)
+            waited_on = workflow != "stable-release.yml" and any(
+                job_id in workflow_jobs.needs(other) and not workflow_jobs.aggregator(other) for other in jobs.values())
+            assert waiver.leg_of(name, listing) == (None if always or waited_on else caller), name
+            assert waiver.caller_of(name) == caller, name
+            kind = workflow_jobs.kind(caller, name, listing)
+            assert (kind is workflow_jobs.Kind.AGGREGATOR) == always, (name, kind)
+    # The corpus holds planners, so the property is not true only because nothing is waited on.
+    assert planners >= 3
+
+
+def test_planners_are_refused_and_reusable_workflow_legs_are_waivable():
+    """The review cases: a planner under a suite, and test callers that call workflows."""
+    plan_job = "Full CI pipeline / Python tests / e2e-upgrade-plan"
+    with pytest.raises(ValueError, match="cannot be waived"):
+        waiver.plan([{"name": plan_job, "conclusion": "failure"},
+                     {"name": "Full CI pipeline / Python tests / e2e-upgrade (core)", "conclusion": "skipped"}],
+                    [plan_job])
+    termux = {f"termux-checks / {job}": "success" for job in (
+        "Termux packaging contracts on Linux", "Prebuilt TUI checks", "Detect R2 credentials",
+        "Verify bionic runtime tools")}
+    contracts = "termux-checks / Termux packaging contracts on Linux"
+    listing = [{"name": name, "conclusion": result} for name, result in {**termux, contracts: "failure"}.items()]
+    assert waiver.plan(listing, [contracts]) == {"termux-checks": [contracts]}
+    detect = "termux-checks / Detect R2 credentials"
+    with pytest.raises(ValueError, match="cannot be waived"):
+        waiver.plan([{"name": name, "conclusion": result} for name, result in {**termux, detect: "failure"}.items()],
+                    [detect])
+    # A matrix caller: GitHub appends the matrix values, cut short past about a hundred characters.
+    signed = "Windows signed-package acceptance (x64, https://hermes-assets.nousresearch.com/releases/tag/rc.2-..."
+    bundle = f"{signed} / packaged bundle (open-app-update)"
+    assert waiver.plan([{"name": bundle, "conclusion": "failure"}, {"name": f"{signed} / e2e", "conclusion": "skipped"}],
+                       [bundle]) == {"windows-packaged": [bundle]}

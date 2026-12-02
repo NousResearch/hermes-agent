@@ -18,16 +18,18 @@ commit, and its message is one JSON record::
 Only executed test LEGS of the test callers in WAIVABLE can be waived. Builds, signing,
 candidate staging, Docker build/tests/push and publication are not: their outputs are what
 ships, and the Docker tests and the desktop smokes run inside build callers whose success the
-staging and publish jobs require directly. Inside a test caller, its planners (tag pickers,
-matrix expansion, area detection) and reporting jobs are never waivable either, and a red one
-keeps the caller blocking: a skipped or never-expanded matrix tested nothing. A caller's
-aggregate gate (``Source matrix gate``, ``All required checks pass``) is never named; its red
-is excused only while every other red under the caller is a waived leg, at least one waived
-leg is red, and each coverage group the caller declares (install-e2e: each OS's source legs)
-still has a leg that passed. A waiver names every failed leg of each caller it covers, so the
-rerun of failed jobs cannot bring a red into that caller that nobody read. Excusing a red
-caller needs positive evidence: a red caller with no failed job listed under it, or a job
-with a conclusion this module does not know, is never excused.
+staging and publish jobs require directly. Under a test caller, a leg is a job nothing else
+waits on (scripts/releases/workflow_jobs.py reads that from the checkout's workflow graph): a
+job another job needs, such as a planner, a matrix expander or a tag picker, is never
+waivable, and a red one keeps the caller blocking, since a skipped or never-expanded matrix
+tested nothing. An aggregator (a job that runs ``if: always()``, such as ``Source matrix
+gate`` or ``All required checks pass``) is never named; its red is excused only while every
+other red under the caller is a waived leg, at least one waived leg is red, and each coverage
+group the caller declares (install-e2e: each OS's source legs) still has a leg that passed. A
+waiver names every failed leg of each caller it covers, so the rerun of failed jobs cannot
+bring a red into that caller that nobody read. Excusing a red caller needs positive evidence:
+a red caller with no failed job listed under it, a job the workflow graph does not place, or
+a job with a conclusion this module does not know, is never excused.
 """
 from __future__ import annotations
 
@@ -35,65 +37,36 @@ import json
 import re
 from dataclasses import dataclass
 
+from scripts.releases import workflow_jobs
 from scripts.releases.versioning import parse_attempt_ref, tag_record
 
 
 @dataclass(frozen=True)
 class Caller:
-    """A waivable gate job (a stable-release.yml reusable-workflow caller) and its jobs' shapes.
+    """A waivable gate job (a stable-release.yml job id in WAIVABLE) and its coverage.
 
-    ``name`` is the prefix GitHub gives its jobs (the caller's ``name:``, or its id). ``legs``
-    fullmatches the part after ``"<name> / "`` of an executed test leg; ``None`` means the
-    caller is one job, named ``name``, that is itself the test. ``gates`` are its aggregate
-    gates (that same part). ``coverage`` fullmatches a source leg with a ``group`` that must
-    keep one passed leg, for each of ``groups``, whenever a gate's red is excused.
+    ``name`` is the prefix GitHub gives its jobs (the caller's ``name:``, or its id).
+    ``coverage`` fullmatches the part after ``"<name> / "`` of a source leg with a ``group``
+    that must keep one passed leg, for each of ``groups``, whenever an aggregator's red is
+    excused. Which jobs are legs and aggregators comes from the workflow graph.
     """
 
     name: str
-    legs: re.Pattern | None = None
-    gates: frozenset[str] = frozenset()
     coverage: re.Pattern | None = None
     groups: frozenset[str] = frozenset()
 
-    def local(self, job: str) -> str | None:
-        """``job`` without this caller's prefix, ``""`` for the caller's only job, else None."""
-        if job == self.name:
-            return ""
-        prefix = f"{self.name} / "
-        return job[len(prefix):] if job.startswith(prefix) else None
-
-    def is_leg(self, job: str) -> bool:
-        local = self.local(job)
-        if local is None:
-            return False
-        return local == "" if self.legs is None else bool(local and self.legs.fullmatch(local))
-
-    def is_gate(self, job: str) -> bool:
-        return self.local(job) in self.gates
-
-
-# Anything under a caller that is neither a leg nor a gate (planners, setup, lints, reporting)
-# is never waivable and a red one blocks. Legs are an allowlist, so a job added later is
-# blocking until it is named here. tests/ci pins the names to the workflows.
-CI_SUITES = ("Python tests", "OS-specific tests", "Desktop core E2E", "Desktop E2E",
-             "Desktop update E2E", "Catalog tests", "Rust tests", "Remote terminal backends",
-             "Bootstrap installer")
-NIX_SUITES = ("nix flake check",)
-
-
-def _suites(names: tuple[str, ...]) -> re.Pattern:
-    return re.compile(r"(?:" + "|".join(map(re.escape, names)) + r")(?: / .+)?")
+    def local(self, job: str) -> str:
+        return job.removeprefix(f"{self.name} / ")
 
 
 WAIVABLE = {
-    "ci": Caller("Full CI pipeline", _suites(CI_SUITES), gates=frozenset({"All required checks pass (v2)"})),
-    "nix": Caller("nix", _suites(NIX_SUITES)),
-    "pm-bundle": Caller("pm-bundle", re.compile(r"bundle .+")),
+    "ci": Caller("Full CI pipeline"),
+    "nix": Caller("nix"),
+    "pm-bundle": Caller("pm-bundle"),
     "termux-checks": Caller("termux-checks"),
-    "windows-live": Caller("windows-live", re.compile(r".+ live E2E .+")),
+    "windows-live": Caller("windows-live"),
     "install-e2e": Caller(
-        "Install and update E2E", re.compile(r"(?:linux|macos|windows): .+ / .+"),
-        gates=frozenset({"Source matrix gate"}),
+        "Install and update E2E",
         # The source gate requires executed coverage on every OS (install-e2e.yml source-gate).
         coverage=re.compile(r"(?P<group>linux|macos|windows): .+ / (?:install & update|e2e|Hermes-Setup\.dmg)"),
         groups=frozenset({"linux", "macos", "windows"})),
@@ -127,13 +100,18 @@ def parse_waiver_ref(ref: str) -> tuple[str, int] | None:
 
 def caller_of(job: str) -> str | None:
     """The waivable gate job that owns the run job named ``job``, or None."""
-    return next((caller for caller, shape in WAIVABLE.items() if shape.local(job) is not None), None)
+    return next((caller for caller in WAIVABLE if workflow_jobs.owns(caller, job)), None)
 
 
-def leg_of(job: str) -> str | None:
-    """The waivable gate job whose executed test leg ``job`` is, or None (not waivable)."""
+def _kind(job: str, listing: frozenset[str]) -> workflow_jobs.Kind | None:
     caller = caller_of(job)
-    return caller if caller is not None and WAIVABLE[caller].is_leg(job) else None
+    return None if caller is None else workflow_jobs.kind(caller, job, listing)
+
+
+def leg_of(job: str, listing: frozenset[str]) -> str | None:
+    """The waivable gate job whose executed test leg ``job`` is in the run listing ``listing``,
+    or None (not waivable)."""
+    return caller_of(job) if _kind(job, listing) is workflow_jobs.Kind.LEG else None
 
 
 def excuse(caller: str, jobs: dict[str, str | None], waived: set[str]) -> str | None:
@@ -141,24 +119,26 @@ def excuse(caller: str, jobs: dict[str, str | None], waived: set[str]) -> str | 
 
     ``jobs`` is the run's latest attempt, ``{name: conclusion}``. The red is excused only on
     positive evidence: a failed job is listed under the caller, every one is a waived leg or
-    the caller's gate, a waived leg is among them, every job under it has a known conclusion,
-    and when a gate is red, each coverage group still has a leg that passed.
+    an aggregator, a waived leg is among them, every job under it has a known conclusion, and
+    when an aggregator is red, each coverage group still has a leg that passed.
     """
-    shape = WAIVABLE[caller]
-    mine = {name: result for name, result in jobs.items() if shape.local(name) is not None}
+    shape, listing = WAIVABLE[caller], frozenset(jobs)
+    mine = {name: result for name, result in jobs.items() if workflow_jobs.owns(caller, name)}
     unknown = sorted(name for name, result in mine.items() if result not in FAILED | _PASSED)
     if unknown:
         return f"jobs with no known conclusion: {'; '.join(unknown)}"
     failed = {name for name, result in mine.items() if result in FAILED}
     if not failed:
         return "no failed job is listed under it, so nothing shows what its red is"
-    unread = sorted(name for name in failed
-                    if not ((shape.is_leg(name) and name in waived) or shape.is_gate(name)))
+    kinds = {name: _kind(name, listing) for name in failed}
+    gates = {name for name, kind in kinds.items() if kind is workflow_jobs.Kind.AGGREGATOR}
+    unread = sorted(name for name, kind in kinds.items()
+                    if not ((kind is workflow_jobs.Kind.LEG and name in waived) or name in gates))
     if unread:
         return f"a red no waiver names: {'; '.join(unread)}"
     if not failed & waived:
-        return f"only its gate is red ({'; '.join(sorted(failed))}); no waived leg explains it"
-    if shape.coverage is not None and any(shape.is_gate(name) for name in failed):
+        return f"only its aggregator is red ({'; '.join(sorted(failed))}); no waived leg explains it"
+    if shape.coverage is not None and gates:
         passed = {match.group("group") for name, result in mine.items()
                   if result == "success" and (match := shape.coverage.fullmatch(shape.local(name)))}
         lost = sorted(shape.groups - passed)
@@ -172,24 +152,25 @@ def plan(jobs: list[dict], names: list[str]) -> dict[str, list[str]]:
     if not names:
         raise ValueError("name at least one failed test leg to waive (--job)")
     conclusion = {str(job["name"]): job.get("conclusion") for job in jobs}
+    listing = frozenset(conclusion)
     covered: dict[str, list[str]] = {}
     for name in dict.fromkeys(names):
         if name not in conclusion:
             raise ValueError(f"no job named {name!r} in the run's latest attempt; give the exact job name")
         if conclusion[name] not in FAILED:
             raise ValueError(f"{name!r} is {conclusion[name] or 'not finished'}; only a failed job can be waived")
-        caller = leg_of(name)
+        caller = leg_of(name, listing)
         if caller is None:
             raise ValueError(
                 f"{name!r} is not a test leg and cannot be waived. Only executed test legs of the test "
-                f"lanes ({', '.join(sorted(shape.name for shape in WAIVABLE.values()))}) can be; their "
-                "planners and aggregate gates, builds, signing, staging, Docker and publication never "
-                "can (a lane's aggregate gate is excused with its legs). Fix it and rerun, or abandon "
-                "the attempt.")
+                f"lanes ({', '.join(sorted(shape.name for shape in WAIVABLE.values()))}) can be: jobs "
+                "nothing else waits on. Planners and other jobs a test needs, aggregators, builds, "
+                "signing, staging, Docker and publication never can (an aggregator is excused with "
+                "its legs). Fix it and rerun, or abandon the attempt.")
         covered.setdefault(caller, []).append(name)
     for caller, waived in covered.items():
         unnamed = sorted(name for name, result in conclusion.items()
-                         if result in FAILED and leg_of(name) == caller and name not in waived)
+                         if result in FAILED and leg_of(name, listing) == caller and name not in waived)
         if unnamed:
             raise ValueError(f"{WAIVABLE[caller].name} has other failed legs; waive them too or fix them: "
                              + "; ".join(unnamed))
@@ -206,10 +187,17 @@ def record(*, version: str, attempt: int, attempt_ref: str, run_id: int, run_att
                      "reason": reason, "waivedBy": waived_by}, attempt_ref=attempt_ref)
 
 
+def _could_be_leg(caller: str, name: object) -> bool:
+    """A record is read without its run's listing, so a name only has to be able to be a leg;
+    the gates decide against the listing (``excuse``)."""
+    return (isinstance(name, str) and caller_of(name) == caller
+            and any(job.kind is workflow_jobs.Kind.LEG for job in workflow_jobs.readings(caller, name)))
+
+
 def _valid_jobs(jobs: object) -> bool:
     return (isinstance(jobs, dict) and bool(jobs)
             and all(caller in WAIVABLE and isinstance(names, list) and names
-                    and all(isinstance(name, str) and leg_of(name) == caller for name in names)
+                    and all(_could_be_leg(caller, name) for name in names)
                     for caller, names in jobs.items()))
 
 

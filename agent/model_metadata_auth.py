@@ -40,18 +40,9 @@ _MAX_ENDPOINTS = 64
 _resolved: dict[tuple[str, str], tuple[float, Any, str, dict[str, str]]] = {}
 
 
-def _entra_main_endpoint(model_cfg: dict[str, Any], base_url: str) -> bool:
-    """Azure Foundry under ``model.auth_mode: entra_id`` authenticates ``model.base_url`` with a minted
-    Entra token, so a leftover ``model.api_key`` is not what the runtime sends there."""
-    return (_is_model_base_url(model_cfg, base_url)
-            and [str(model_cfg.get(k) or "").strip().lower() for k in ("provider", "auth_mode")] == ["azure-foundry", "entra_id"])
-
-
 def _configured_key(model_cfg: dict[str, Any], base_url: str) -> str:
-    if _entra_main_endpoint(model_cfg, base_url):
-        return ""
     own = main_endpoint_probe_selection(model_cfg, base_url)
-    if own is not None:  # "" = the runtime sends no saved key here (keyless row, key_cmd source)
+    if own is not None:  # "" = the runtime sends no saved key here (keyless row, key_cmd or Entra ID source)
         return own
     rp = _rp()
     entry = _owning_entry(rp, base_url)

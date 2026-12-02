@@ -112,11 +112,18 @@ def test_no_saved_key_goes_beside_a_live_credential_source(gated_server):
 
 def test_entra_id_main_endpoint_probe_sends_no_leftover_key(gated_server):
     """Azure Foundry under ``auth_mode: entra_id`` authenticates with a minted token, so a cold probe
-    (no live runtime) never sends a leftover ``model.api_key``."""
-    (configured, _other), seen = gated_server
-    save_config({"model": {"provider": "azure-foundry", "base_url": configured, "api_key": KEY,
-                           "auth_mode": "entra_id", "default": "probe-model"}})
+    (no live runtime) never sends a leftover ``model.api_key`` — including via ``main_endpoint_key_for``
+    and ``main_endpoint_pricing_key``."""
+    from agent.aux_accounting import main_endpoint_pricing_key
+    from hermes_cli.runtime_provider_custom import main_endpoint_key_for
 
+    (configured, _other), seen = gated_server
+    model_cfg = {"provider": "azure-foundry", "base_url": configured, "api_key": KEY,
+                 "auth_mode": "entra_id", "default": "probe-model"}
+    save_config({"model": model_cfg})
+
+    assert main_endpoint_key_for(model_cfg, configured) == ""
+    assert main_endpoint_pricing_key(configured) is None
     assert get_model_context_length("probe-model", base_url=configured, api_key="", provider="azure-foundry") != 123456
     probes = [auth for port, path, auth, _gw in seen if port == _port(configured) and path == "/v1/models"]
     assert probes and set(probes) == {""}

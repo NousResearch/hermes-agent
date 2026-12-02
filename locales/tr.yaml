@@ -3747,7 +3747,7 @@ display:
     usage_info: "• ${cap} limitinizin ${used} kadarını kullandınız"
     usage_warn: "⚠ ${cap} limitinizin ${used} kadarını kullandınız"
     grant_spent: "• Hibe harcandı · ${topup} yükleme bakiyesi kaldı"
-    depleted: "✕ Kredi erişimi duraklatıldı · bakiye yüklemek için /topup çalıştırın"
+    depleted: "✕ Kredi erişimi duraklatıldı · bakiye yüklemek için /billing topup çalıştırın"
     restored: "✓ Kredi erişimi yeniden açıldı"
   wait:
     local_loading: "⏳ {model} belleğe yükleniyor — %{percent} (yanıtlar model yüklenince başlar)"

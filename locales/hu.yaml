@@ -3764,7 +3764,7 @@ display:
     usage_info: "• ${cap} keretedből ${used} elhasználva"
     usage_warn: "⚠ ${cap} keretedből ${used} elhasználva"
     grant_spent: "• A támogatás elfogyott · ${topup} feltöltés maradt"
-    depleted: "✕ Kredithozzáférés szüneteltetve · feltöltéshez futtasd a /topup parancsot"
+    depleted: "✕ Kredithozzáférés szüneteltetve · feltöltéshez futtasd a /billing topup parancsot"
     restored: "✓ Kredithozzáférés helyreállítva"
   wait:
     local_loading: "⏳ {model} betöltése a memóriába — {percent}% (a válaszok a modell betöltése után indulnak)"

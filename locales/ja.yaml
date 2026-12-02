@@ -3747,7 +3747,7 @@ display:
     usage_info: "• 上限 ${cap} のうち ${used} を使用しました"
     usage_warn: "⚠ 上限 ${cap} のうち ${used} を使用しました"
     grant_spent: "• 付与分を使い切りました · チャージ残高 ${topup}"
-    depleted: "✕ クレジットの利用が一時停止中です · /topup でチャージしてください"
+    depleted: "✕ クレジットの利用が一時停止中です · /billing topup でチャージしてください"
     restored: "✓ クレジットの利用が再開されました"
   wait:
     local_loading: "⏳ {model} をメモリーに読み込み中 — {percent}% (モデルの読み込みが完了すると応答が始まります)"

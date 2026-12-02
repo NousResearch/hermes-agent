@@ -3747,7 +3747,7 @@ display:
     usage_info: "• 한도 ${cap} 중 ${used}을(를) 사용했어요"
     usage_warn: "⚠ 한도 ${cap} 중 ${used}을(를) 사용했어요"
     grant_spent: "• 지급 크레딧 소진 · 충전 잔액 ${topup}"
-    depleted: "✕ 크레딧 사용 일시 중지 · /topup으로 충전하세요"
+    depleted: "✕ 크레딧 사용 일시 중지 · /billing topup으로 충전하세요"
     restored: "✓ 크레딧 사용이 복구됐어요"
   wait:
     local_loading: "⏳ {model}을(를) 메모리에 불러오는 중 — {percent}%(모델을 다 불러오면 응답이 시작돼요)"

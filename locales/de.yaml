@@ -3747,7 +3747,7 @@ display:
     usage_info: "• Sie haben ${used} Ihres Limits von ${cap} verbraucht"
     usage_warn: "⚠ Sie haben ${used} Ihres Limits von ${cap} verbraucht"
     grant_spent: "• Freiguthaben verbraucht · ${topup} Aufladeguthaben übrig"
-    depleted: "✕ Guthabenzugang pausiert · mit /topup aufladen"
+    depleted: "✕ Guthabenzugang pausiert · mit /billing topup aufladen"
     restored: "✓ Guthabenzugang wiederhergestellt"
   wait:
     local_loading: "⏳ lade {model} in den Speicher — {percent}% (Antworten beginnen, sobald das Modell geladen ist)"

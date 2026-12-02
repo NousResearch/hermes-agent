@@ -3747,7 +3747,7 @@ display:
     usage_info: "• D'úsáid tú ${used} de d'uasteorainn ${cap}"
     usage_warn: "⚠ D'úsáid tú ${used} de d'uasteorainn ${cap}"
     grant_spent: "• Deontas caite · ${topup} de bhreisiú fágtha"
-    depleted: "✕ Rochtain ar chreidmheas curtha ar sos · rith /topup chun breis a chur leis"
+    depleted: "✕ Rochtain ar chreidmheas curtha ar sos · rith /billing topup chun breis a chur leis"
     restored: "✓ Rochtain ar chreidmheas aischurtha"
   wait:
     local_loading: "⏳ ag lódáil {model} isteach sa chuimhne — {percent}% (tosóidh freagraí nuair a bheidh an tsamhail lódáilte)"

@@ -3743,6 +3743,12 @@ display:
     thinking_timeout_guidance: "{label} was thinking for so long that the connection timed out before it wrote anything (common for reasoning models behind cloud gateways such as NVIDIA NIM, OpenAI, Anthropic, DeepSeek). Easiest fixes: `/reasoning low`, or switch to a faster model with /model. Advanced: set `providers.{provider}.models.{model}.stale_timeout_seconds: 900` in `{home}/config.yaml` to allow a longer wait."
   status:
     turn:
+      nonretryable_fallback_guardrail_blocked: "⚠️ The provider's prompt-injection guardrail rejected this request — trying fallback..."
+      nonretryable_failed_guardrail_blocked: "❌ The provider's prompt-injection guardrail rejected this request: {summary}"
+      nonretryable_fallback_region_blocked: "⚠️ The provider does not serve requests from your region — trying fallback..."
+      nonretryable_failed_region_blocked: "❌ The provider does not serve requests from your region: {summary}"
+      nonretryable_fallback_reasoning_configuration: "⚠️ Reasoning configuration rejected; configure an available reasoning effort — trying fallback..."
+      nonretryable_failed_reasoning_configuration: "❌ Reasoning configuration rejected; configure an available reasoning effort: {summary}"
       nonretryable_fallback: "⚠️ Non-retryable error (HTTP {status_code}) — trying fallback..."
       nonretryable_fallback_content_policy_blocked: "⚠️ The provider's safety filter refused this request — trying fallback..."
       nonretryable_fallback_upstream_blocked: "⚠️ A firewall/CDN in front of the provider blocked this request — trying fallback..."
@@ -3851,7 +3857,7 @@ display:
     usage_info: "• You've used ${used} of your ${cap} cap"
     usage_warn: "⚠ You've used ${used} of your ${cap} cap"
     grant_spent: "• Grant spent · ${topup} top-up left"
-    depleted: "✕ Credit access paused · run /topup to top up"
+    depleted: "✕ Credit access paused · run /billing topup to top up"
     restored: "✓ Credit access restored"
   wait:
     local_loading: "⏳ loading {model} into memory — {percent}% (responses start once the model is loaded)"
@@ -3915,6 +3921,7 @@ explainer:
     and_more: "  • … and {count} more"
     the_model: "The model"
   failure:
+    auth_discontinued: "{label} rejected your saved sign-in, so the model can't be reached. {remedy}"
     context_overflow: "This conversation has grown too long for {model} to read, and Hermes couldn't shrink it enough automatically. Start a new session with /new (your history is kept), or try /compress once more. Switching to a model with a bigger context window also works."
     truncated: "The model's reply was cut off before it finished (it hit its output length limit), so Hermes didn't run the incomplete action. Nothing was changed. Send `continue`, ask for the work in smaller steps, or raise max_tokens for this model."
     invalid_response: "{label} sent back an empty or broken reply {attempts} times — it is probably overloaded or rate-limiting you. Wait a minute and send /retry, or switch models with /model.\n\nDetails: {detail}"
@@ -3941,6 +3948,9 @@ explainer:
     exhausted: "{lead} — {situation} To avoid this in future, add a backup provider with `hermes fallback add`.\n\nProvider said: {summary}"
     stream_lifetime_exhausted: "The response was still streaming when agent.stream_max_lifetime ({cap}s) cut it, on all {attempts} attempts. Raise agent.stream_max_lifetime, or set it to 0 to turn the cap off, if this model legitimately streams this long."
     nonretryable:
+      guardrail_blocked: "{label}'s prompt-injection guardrail rejected this request before it reached any model, so the key is fine — a scanner judged the request payload (tool output is scanned too, not just what you type), and retrying won't help. On OpenRouter: Workspaces → Guardrails → set Prompt injection detection to Redact or Flag, or allowlist the phrase under Settings → Privacy; the matched pattern names are in the error details."
+      region_blocked: "{label} doesn't serve requests from the region this one came from, so '{model}' can't be reached from here; your key is fine. Switch to a provider that serves your region with /model (or route through one that does)."
+      reasoning_configuration: "{label} rejected the configured reasoning level for {model}. Choose an available reasoning effort in the session/model settings or the relevant auxiliary task's reasoning_effort setting."
       model_not_found: "Model '{model}' isn't available on {label}. Pick a different model with /model (or `hermes model` in a terminal).{prefix_hint}"
       format_error: "{label} rejected this request as malformed, so the model didn't answer. Start a clean session with /new or switch models with /model; if it keeps happening, run `hermes doctor`."
       role_alternation: "{label} requires user and assistant turns to strictly alternate and rejected this conversation's shape. Start a clean session with /new or switch models with /model."
@@ -3973,6 +3983,9 @@ explainer:
       refusal_trying_fallback: "⚠️ Model declined to respond (safety refusal) — trying fallback..."
       refusal: "⚠️ The model declined to respond to this request (safety refusal)."
   cause:
+    guardrail_blocked: "the AI model service's prompt-injection guardrail rejected the request"
+    reasoning_configuration: "the AI model service does not allow the configured reasoning level for this model"
+    region_blocked: "the AI model service does not serve requests from this region"
     timeout: "the AI model service did not respond in time"
     rate_limit: "the AI model service was rate-limited (too many requests)"
     overloaded: "the AI model service is overloaded right now"

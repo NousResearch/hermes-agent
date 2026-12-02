@@ -3747,7 +3747,7 @@ display:
     usage_info: "• Jy het ${used} van jou ${cap}-limiet gebruik"
     usage_warn: "⚠ Jy het ${used} van jou ${cap}-limiet gebruik"
     grant_spent: "• Toekenning bestee · ${topup} aanvulling oor"
-    depleted: "✕ Krediettoegang gepouseer · voer /topup uit om aan te vul"
+    depleted: "✕ Krediettoegang gepouseer · voer /billing topup uit om aan te vul"
     restored: "✓ Krediettoegang herstel"
   wait:
     local_loading: "⏳ laai {model} in geheue — {percent}% (antwoorde begin sodra die model gelaai is)"

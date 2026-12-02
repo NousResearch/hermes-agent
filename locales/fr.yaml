@@ -4052,7 +4052,7 @@ display:
     usage_info: "• Vous avez utilisé ${used} de votre plafond de ${cap}"
     usage_warn: "⚠ Vous avez utilisé ${used} de votre plafond de ${cap}"
     grant_spent: "• Crédit offert épuisé · ${topup} de recharge restant"
-    depleted: "✕ Accès aux crédits suspendu · lancez /topup pour recharger"
+    depleted: "✕ Accès aux crédits suspendu · lancez /billing topup pour recharger"
     restored: "✓ Accès aux crédits rétabli"
   wait:
     local_loading: "⏳ chargement de {model} en mémoire — {percent}% (les réponses commenceront une fois le modèle chargé)"

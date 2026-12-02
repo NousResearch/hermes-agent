@@ -3747,7 +3747,7 @@ display:
     usage_info: "• Você usou ${used} do seu teto de ${cap}"
     usage_warn: "⚠ Você usou ${used} do seu teto de ${cap}"
     grant_spent: "• Crédito concedido esgotado · restam ${topup} de recarga"
-    depleted: "✕ Acesso aos créditos pausado · execute /topup para recarregar"
+    depleted: "✕ Acesso aos créditos pausado · execute /billing topup para recarregar"
     restored: "✓ Acesso aos créditos restabelecido"
   wait:
     local_loading: "⏳ carregando {model} na memória — {percent}% (as respostas começam quando o modelo estiver carregado)"

@@ -3747,7 +3747,7 @@ display:
     usage_info: "• 你已使用 ${used}，上限为 ${cap}"
     usage_warn: "⚠ 你已使用 ${used}，上限为 ${cap}"
     grant_spent: "• 赠送额度已用完 · 剩余充值额度 ${topup}"
-    depleted: "✕ 额度访问已暂停 · 运行 /topup 充值"
+    depleted: "✕ 额度访问已暂停 · 运行 /billing topup 充值"
     restored: "✓ 额度访问已恢复"
   wait:
     local_loading: "⏳ 正在将 {model} 加载到内存——{percent}%（模型加载完成后开始回复）"

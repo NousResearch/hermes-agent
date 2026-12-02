@@ -12,6 +12,11 @@
   inset: 0;
   display: flex;
   container: discovery-splash / inline-size;
+  /* The stage-wide artwork row bleeds past the column by --discovery-bleed and, when a classic
+     scrollbar eats into .discovery-splash's client box, a few px past the scroller too. Clip that at
+     the stage: a theme switch changing the row (Light offers two artworks, Dark ten) must never hand
+     an ancestor a horizontal scroll range for a focus or scroll offset to move. */
+  overflow: clip;
   /* Paint the fixed window artwork on the non-scrolling wrapper so .discovery-splash can composite-scroll. */
   background: var(--artwork-stage-noise), linear-gradient(var(--portal-surface-stage-veil)), var(--artwork-paint);
   background-color: var(--portal-surface-canvas);
@@ -34,6 +39,11 @@
   flex: 1;
   min-width: 0;
   min-height: 0;
+  /* Vertical scrolling only. `overflow-y: auto` used to compute `overflow-x: auto` too, so the stage-
+     wide artwork row (three options in Light, eleven in Dark) could leave a horizontal scroll offset
+     here — and the column, centred by auto margins, would ride it off-centre and off the right edge
+     when the mode changed. Clipping the inline axis keeps every horizontal pixel fixed. */
+  overflow-x: clip;
   overflow-y: auto;
   color: var(--portal-text-primary);
 }
@@ -44,9 +54,17 @@
   display: flex;
   flex-direction: column;
   gap: 1.5rem;
-  /* How far the stage reaches past the column on each side: the artwork row runs into it. */
-  --discovery-bleed: calc((100cqi - min(var(--portal-column-landing), 100cqi)) / 2);
+  /* How far the stage reaches past the column on each side: the artwork row runs into it. The
+     stage here is the SPLASH's client box — the layer less the 0.5rem vertical scrollbar this
+     scroller always draws — so the row's negative margins end exactly at the scrollport instead of
+     leaving the splash a horizontal scroll range when the mode swaps Light's two artworks for
+     Dark's ten. */
+  --discovery-stage: calc(100cqi - var(--portal-scrollbar-size));
+  --discovery-bleed: calc((var(--discovery-stage) - min(var(--portal-column-landing), var(--discovery-stage))) / 2);
   inline-size: min(var(--portal-column-landing), 100%);
+  /* The artwork row is the one child whose content width changes with the mode; it must not be able
+     to raise the column's automatic minimum size above its 640 width. */
+  min-inline-size: 0;
   margin-inline: auto;
   /* token-exempt: Figma's 85px from the stage's top */
   padding-block: 5.3125rem 2.5rem;

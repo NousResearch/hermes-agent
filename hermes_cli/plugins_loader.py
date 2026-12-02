@@ -208,15 +208,14 @@ def _dist_name(req: str) -> str:
     return re.split(r"[<>=!~\[;\s]", req, maxsplit=1)[0].strip()
 
 
-def _dist_installed(req: str, path: Optional[list[str]] = None) -> Optional[bool]:
+def _dist_installed(req: str, path: Optional[list[str]] = None,
+                    walked: Optional[set[tuple[str, str]]] = None) -> Optional[bool]:
     """Best-effort probe: a distribution the requirement accepts is installed (on ``path`` when given,
     else this process's ``sys.path``); ``None`` when unprobeable. The version counts: a running
     process holding ``x 1.2`` cannot serve a plugin that now requires ``x>=1.3``. So do its extras:
-    ``httpcore[http2]`` with ``h2`` absent fails the plugin's imports just the same."""
-    return _requirement_installed(req, path, set())
-
-
-def _requirement_installed(req: str, path: Optional[list[str]], walked: set[tuple[str, str]]) -> Optional[bool]:
+    ``httpcore[http2]`` with ``h2`` absent fails the plugin's imports just the same. ``walked`` is
+    the (distribution, extra) pairs already followed in this check."""
+    walked = set() if walked is None else walked
     dist = _dist_name(req)
     if not dist:
         return None
@@ -242,7 +241,7 @@ def _requirement_installed(req: str, path: Optional[list[str]], walked: set[tupl
         if edge in walked:
             continue
         walked.add(edge)
-        if any(_requirement_installed(dep, path, walked) is False for dep in _extra_requirements(found, extra)):
+        if any(_dist_installed(dep, path, walked) is False for dep in _extra_requirements(found, extra)):
             return False
     return True
 

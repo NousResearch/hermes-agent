@@ -327,11 +327,20 @@ def _parse_env_value(raw_value: str) -> str:
 _ENV_FILE_CACHE: OrderedDict[str, tuple[bytes, dict[str, str]]] = OrderedDict()
 _ENV_FILE_CACHE_LOCK = threading.Lock()
 _ENV_FILE_CACHE_MAX = 64  # one entry per profile home in practice
+# Bumped by every invalidation: a scope prepared before a Hermes ``.env`` write is stale after it.
+_ENV_FILE_GENERATION = 0
+
+
+def env_file_generation() -> int:
+    """How many times a ``.env`` writer invalidated the memo (``invalidate_env_file_cache``)."""
+    return _ENV_FILE_GENERATION
 
 
 def invalidate_env_file_cache(env_path: Optional[Path] = None) -> None:
     """Drop one path from the ``load_env_file()`` memo, or all of them."""
+    global _ENV_FILE_GENERATION
     with _ENV_FILE_CACHE_LOCK:
+        _ENV_FILE_GENERATION += 1
         if env_path is None:
             _ENV_FILE_CACHE.clear()
         else:
@@ -383,8 +392,10 @@ def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> dict[
         with open(env_path, "rb") as handle:
             raw = handle.read()
     except OSError:
-        # Gone or unreadable: drop any entry so a stale map cannot outlive the file.
-        invalidate_env_file_cache(env_path)
+        # Gone or unreadable: drop any entry so a stale map cannot outlive the file. A read is no
+        # write, so the invalidation generation stays (a home without .env would bump it per read).
+        with _ENV_FILE_CACHE_LOCK:
+            _ENV_FILE_CACHE.pop(key, None)
         return {}
 
     with _ENV_FILE_CACHE_LOCK:

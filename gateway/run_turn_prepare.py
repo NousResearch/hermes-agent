@@ -39,6 +39,9 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 logger = logging.getLogger("gateway.run")
 # ``_resolve_turn_agent_config``'s default tier: the runner's per-turn ``_service_tier``.
 _TIER_FROM_RUNNER = object()
+# Serializes a first contact's read-check-latch of the one-time profile-build offer (taken in the
+# worker thread). One process-wide lock: first contacts are rare and the latch is per install.
+_FIRST_CONTACT_CLAIM = threading.Lock()
 
 
 def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notice=True) -> tuple[str, dict]:
@@ -690,10 +693,18 @@ class GatewayTurnPrepareMixin:
             # Same branch logic as the TUI (profile-build offer once when "ask", else plain intro);
             # first_contact_turn_note already falls back to the plain intro on error.
             from agent.onboarding import first_contact_turn_note
-            note = first_contact_turn_note(
-                _load_gateway_config(), _gateway_config_home() / "config.yaml",
-                session_history_empty=True, install_has_prior_sessions=False,
-            )
+
+            def first_contact_note():
+                # Load, check and latch as one claim: two first contacts racing in workers would
+                # otherwise both read "not offered" and both get the one-time offer.
+                with _FIRST_CONTACT_CLAIM:
+                    return first_contact_turn_note(
+                        _load_gateway_config(), _gateway_config_home() / "config.yaml",
+                        session_history_empty=True, install_has_prior_sessions=False,
+                    )
+            # Loads config.yaml and may latch the offer into it: disk work, so off the loop (#153063);
+            # the claim lock is taken in the worker, so a waiting first contact never holds the loop.
+            note = await asyncio.to_thread(first_contact_note)
             if note:
                 turn_sidecar_notes.append(note)
 
@@ -725,11 +736,11 @@ class GatewayTurnPrepareMixin:
             if not home_env and self.config.get_home_channel(source.platform):
                 home_env = "set"
         # Secondary-profile platforms may only exist under that profile's config — re-read in scope.
-        if not home_env:
+        prof = (getattr(source, "profile", None) or "").strip()
+        if not home_env and prof and prof != "default":
             with suppress(Exception):
                 from gateway.config import load_gateway_config as _lgc
-                prof = (getattr(source, "profile", None) or "").strip()
-                if prof and prof != "default" and _lgc().get_home_channel(source.platform):
+                if (await asyncio.to_thread(_lgc)).get_home_channel(source.platform):  # a full load: off the loop
                     home_env = "set"
         if not home_env:
             # Slack routes every command through the parent `/hermes`; bare `/sethome` would fail.

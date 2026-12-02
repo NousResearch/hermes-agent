@@ -126,7 +126,20 @@ _FTS_OLD_INDEXED_CONTENT_SQL = _fts_indexed_content_sql("old")
 _FTS_TRIGGERS = ("messages_fts_insert", "messages_fts_delete", "messages_fts_update",
                  "messages_fts_trigram_insert", "messages_fts_trigram_delete", "messages_fts_trigram_update")
 
-SCHEMA_SQL = """
+POLICY_PREFIX = 'gateway.local_policy.v1:'
+LOCAL_LINEAGE_LEN_EXPR = (
+    f"(CASE WHEN key GLOB '{POLICY_PREFIX}*' AND json_valid(value) "
+    "THEN json_array_length(value, '$.lineage') END)"
+)
+LOCAL_POLICY_GLOB_LITERAL = f"'{POLICY_PREFIX}*'"
+
+
+def local_policy_target_expr(value_col: str = 'value') -> str:
+    """Routed target of a local-policy receipt; idx_state_meta_local_policy_target is built from it."""
+    return f"(CASE WHEN json_valid({value_col}) THEN json_extract({value_col}, '$.entry.session_id') END)"
+
+
+SCHEMA_SQL = f"""
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER NOT NULL
 );
@@ -293,7 +306,7 @@ CREATE INDEX IF NOT EXISTS session_admissions_pending
 -- index, so it beats the UNIQUE autoindex's bare principal_id prefix even without ANALYZE stats.
 -- The WHERE is built from CRON_PRINCIPAL_ID, the literal the run queries inline, so they cannot drift.
 CREATE INDEX IF NOT EXISTS idx_session_admissions_cron_request
-    ON session_admissions(principal_id, request_id, target_session_id) WHERE principal_id = '""" + CRON_PRINCIPAL_ID + """';
+    ON session_admissions(principal_id, request_id, target_session_id) WHERE principal_id = '{CRON_PRINCIPAL_ID}';
 CREATE TABLE IF NOT EXISTS worker_executions (
     execution_id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE RESTRICT,
@@ -455,6 +468,20 @@ CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id, id);
 CREATE INDEX IF NOT EXISTS idx_messages_assistant_calls_by_session
     ON messages(session_id)
     WHERE role = 'assistant' AND tool_calls IS NOT NULL;
+-- Local-lineage lookup (persistence.sqlite.conversation._store.local.local_lineage_index)
+-- runs on every session-list / count read, including cold StoreHolder opens (/api/status,
+-- dashboard self-test) and post-write cache misses. Without this index it reads and
+-- JSON-parses every gateway.local_policy.v1:* row (each carries a full config snapshot,
+-- tens of KB) to find the handful with a lineage; on a large store that is tens to hundreds
+-- of MB per call.
+CREATE INDEX IF NOT EXISTS idx_state_meta_local_lineage ON state_meta({LOCAL_LINEAGE_LEN_EXPR});
+-- Local-policy target lookups (live_listing_facts, session_current_segments,
+-- retire_local_receipts, and the boot scan local_receipt_ids). Each gateway.local_policy.v1:* receipt embeds a
+-- tens-of-KB config/skills snapshot; this partial index carries the key and the routed target,
+-- so those lookups never read the receipt blob or JSON-parse it.
+CREATE INDEX IF NOT EXISTS idx_state_meta_local_policy_target
+    ON state_meta(key, {local_policy_target_expr()})
+    WHERE key GLOB {LOCAL_POLICY_GLOB_LITERAL};
 CREATE INDEX IF NOT EXISTS idx_compression_locks_expires ON compression_locks(expires_at);
 CREATE INDEX IF NOT EXISTS idx_session_turn_leases_expires ON session_turn_leases(expires_at);
 CREATE INDEX IF NOT EXISTS idx_session_model_usage_session ON session_model_usage(session_id);

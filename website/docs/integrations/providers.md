@@ -1467,6 +1467,35 @@ The same key is honored on per-named-provider models (`providers.<name>.models.<
 
 A `model_overrides` entry that only corrects metadata (for example `context_window`) for a model the catalog does not know leaves vision and reasoning capability and the output-token limit **unknown** — `vision_analyze`, `video_analyze` and the reasoning-effort picker stay available. Only an explicit `supports_vision: false` / `supports_reasoning: false` in the override marks the model as text-only or non-reasoning.
 
+**Chat request compatibility overrides.** Set these fields for an exact provider/model under
+`model_overrides` when an endpoint needs a different Chat Completions request shape:
+
+```yaml
+model_overrides:
+  custom:
+    my-model:
+      max_tokens_param: max_tokens
+      system_role: system
+      prompt_cache_key: false
+      stream_usage: false
+      unsupported_params: [temperature, stream_options]
+```
+
+`max_tokens_param` is `max_tokens` or `max_completion_tokens`; absent it, the normal route hook chooses the name.
+`system_role` is `system` or `developer`; `prompt_cache_key` and `stream_usage` are booleans.
+`unsupported_params` removes named optional top-level request keys after merging; nested fields are not
+removed, and required `model` and `messages` cannot be removed. Filtering applies to the chat builder's output;
+request and execution middleware run afterward and can reintroduce keys. `stream_options` is also checked at
+stream open. A learned stream rejection overrides
+`stream_usage: true`. User declarations take precedence over profile declarations for the model;
+provider aliases and case-insensitive model matching are supported. Invalid values are ignored with a
+debug log. Profile `model_capabilities` uses an exact model key; user `model_overrides` uses provider
+aliases and a case-insensitive model fallback. The builder record controls max-token name, role, cache key
+and unsupported parameters; stream policy is resolved separately at stream open. No bundled profile
+currently declares these fields. A matching user entry that already contains `max_tokens_param`,
+`system_role`, `prompt_cache_key`, `stream_usage` or `unsupported_params` now takes effect, even if the
+key was previously ignored; without a matching declaration of those keys, requests remain unchanged.
+
 **Inheriting a catalogued vendor's metadata (`catalog_provider`).** When a named custom provider (a gateway, proxy or reseller) serves models that Hermes already knows under a built-in provider, point the entry at that vendor and its models inherit the catalogued context window, output limit, vision and reasoning flags — no `model_overrides` needed:
 
 ```yaml

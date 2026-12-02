@@ -50,8 +50,8 @@ from hermes_cli.config_credential_values import (
     _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials)
 from hermes_cli.config_backend import (
     ConfigWriteError, config_cache_version, config_destination, config_exists, config_version,
-    get_config_backend, probe_config_readable, read_config_doc, supports_file_tooling,
-    write_config_document)
+    get_config_backend, probe_config_readable, read_config_doc, refuse_ignored_write,
+    supports_file_tooling, user_config_ignored, write_config_document)
 from hermes_cli.config_read_errors import (
     _CONFIG_PARSE_FAILURES, _FIX_PERMS, _FIX_YAML, FailedConfigRead, _backups_dir_display,
     _refuse_failed_read, _refuse_overwrite, _warn_config_parse_failure, _yaml_error_details,
@@ -435,7 +435,7 @@ def require_parseable_user_config(*, ignore_user_config: bool = False) -> None:
     the file; a one-shot run has no such chance, and defaults there could silently pick a hosted
     provider and spend against ``.env`` credentials. Missing/empty files stay valid first-run
     states; ``--ignore-user-config`` / HERMES_IGNORE_USER_CONFIG=1 remain authoritative."""
-    if ignore_user_config or os.environ.get("HERMES_IGNORE_USER_CONFIG") == "1":
+    if ignore_user_config or user_config_ignored():
         return
 
     config_path = get_config_path()
@@ -1170,6 +1170,9 @@ def _ask_yes_no(prompt: str) -> bool:
 def migrate_config(interactive: bool = True, quiet: bool = False) -> dict[str, Any]:
     """Migrate config to latest version, prompting for new required fields."""
     results = {"env_added": [], "config_added": [], "warnings": []}
+    if user_config_ignored():
+        results["warnings"].append("config.yaml is ignored (--ignore-user-config): not migrated")
+        return results
 
     stamp_missing_config()  # a missing config.yaml reads as current below: stamp its legacy browser settings
     # Validate before any side effect: sanitize_env_file() rewrites .env, never for refused (malformed) YAML.
@@ -1326,20 +1329,6 @@ def _offer_skill_config_vars(missing_skill_config: list[dict[str, Any]], results
                 f"Skipped {var['key']} — skill '{var.get('skill', '?')}' may ask for it later")
         print()
     _persist_migration(config)
-
-
-def _merge_partial_save(raw: dict, override: dict) -> dict:
-    """Merge *override* over *raw* for partial ``save_config`` writes.
-    Omitted top-level sections are preserved; shared dict sections deep-merge so one nested key
-    can change without dropping siblings on disk. Key REMOVALS are not supported here —
-    migrations go through ``_persist_migration`` with a full ``read_raw_config()`` dict."""
-    result = copy.deepcopy(override)
-    for key, value in raw.items():
-        if key not in result:
-            result[key] = copy.deepcopy(value)
-        elif isinstance(result.get(key), dict) and isinstance(value, dict):
-            result[key] = _deep_merge(value, result[key])
-    return result
 
 
 def _deep_merge(base: dict, override: dict) -> dict:
@@ -1751,6 +1740,13 @@ def read_raw_config_readonly() -> dict[str, Any]:
     return _read_raw_config_impl(want_deepcopy=False)
 
 
+def require_writable_config(config_path: Path) -> dict[str, Any]:
+    """:func:`require_readable_config_before_write` for a caller about to touch other files first:
+    it also refuses when ``--ignore-user-config`` will refuse the config write."""
+    refuse_ignored_write()
+    return require_readable_config_before_write(config_path)
+
+
 def require_readable_config_before_write(config_path: Optional[Path] = None) -> dict[str, Any]:
     """Refuse to replace an existing config.yaml that cannot be read or parsed; return the mapping.
     Guards two collapse-to-empty failure modes that would let a read-then-write caller silently
@@ -1955,7 +1951,7 @@ def apply_terminal_config_to_env(
     matching env values; merged defaults only backfill missing env vars."""
     target = os.environ if env is None else env
 
-    raw_terminal_cfg = read_raw_config().get("terminal")
+    raw_terminal_cfg = None if user_config_ignored() else read_raw_config().get("terminal")
     file_has_terminal_config = isinstance(raw_terminal_cfg, dict)
     raw_terminal_cfg = raw_terminal_cfg if file_has_terminal_config else {}
     should_override = file_has_terminal_config if override is None else override
@@ -1996,12 +1992,13 @@ def apply_terminal_config_to_env(
     return target
 
 
-def _load_config_cache_sig(config_path: Path) -> tuple[Optional[tuple[Any, ...]], Optional[tuple[Any, ...]]]:
+def _load_config_cache_sig(config_path: Path, *, ignore_user: bool = False) -> tuple[Optional[tuple[Any, ...]], Optional[tuple[Any, ...]]]:
     """Return ``(user_sig, cache_sig)`` for ``_LOAD_CONFIG_CACHE`` (racy-clean guarded, see ``config_cache_version``).
     The managed config file's signature is folded in (zeros = none) so editing it invalidates
-    the merged result. ``cache_sig`` is None only when neither file exists (nothing to cache on)."""
+    the merged result. ``cache_sig`` is None only when neither file exists (nothing to cache on),
+    except for *ignore_user* (the ``--ignore-user-config`` defaults view), signed by the managed file alone."""
     try:
-        user_sig: Optional[tuple[Any, ...]] = config_cache_version(config_path)
+        user_sig: Optional[tuple[Any, ...]] = None if ignore_user else config_cache_version(config_path)
     except FileNotFoundError:
         user_sig = None
     managed_dir = managed_scope.get_managed_dir()
@@ -2009,6 +2006,8 @@ def _load_config_cache_sig(config_path: Path) -> tuple[Optional[tuple[Any, ...]]
         managed_sig = file_cache_version(managed_dir / "config.yaml") if managed_dir else (0, 0, 0, 0, "")  # config-reader: ok — managed overlay
     except OSError:
         managed_sig = (0, 0, 0, 0, "")
+    if ignore_user:
+        return None, (0, 0, 0, 0, "", *managed_sig)
     if user_sig is None and managed_sig == (0, 0, 0, 0, ""):
         return None, None
     return user_sig, (*(user_sig or (0, 0, 0, 0, "")), *managed_sig)
@@ -2104,6 +2103,7 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
     snapshot = _worker_config_snapshot()
     if snapshot is not None:
         return _deep_merge(copy.deepcopy(DEFAULT_CONFIG), snapshot)
+    ignored = user_config_ignored()
 
     # Lock-free fast path for cache hits — same publication contract as `_read_raw_config_impl`
     # above (whole-tuple replace, `_CONFIG_LOCK` only serializes rebuilds and writers). A hit costs
@@ -2111,9 +2111,9 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
     # gateway that stalls every inbound message's hook path. A lost race falls through to the lock.
     try:
         config_path = get_config_path()
-        path_key = str(config_path)
+        path_key = f"{config_path}\0ignored" if ignored else str(config_path)
         if path_key in _LOAD_CONFIG_CACHE:
-            _, fast_sig = _load_config_cache_sig(config_path)
+            _, fast_sig = _load_config_cache_sig(config_path, ignore_user=ignored)
             hit = _load_config_cache_hit(path_key, fast_sig)
             if hit is not None:
                 return copy.deepcopy(hit) if want_deepcopy else hit
@@ -2125,9 +2125,9 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
     with _CONFIG_LOCK:
         ensure_hermes_home()
         config_path = get_config_path()
-        path_key = str(config_path)
+        path_key = f"{config_path}\0ignored" if ignored else str(config_path)
 
-        user_sig, cache_sig = _load_config_cache_sig(config_path)
+        user_sig, cache_sig = _load_config_cache_sig(config_path, ignore_user=ignored)
 
         hit = _load_config_cache_hit(path_key, cache_sig)
         if hit is not None:

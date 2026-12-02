@@ -815,6 +815,21 @@ def _codex_usage_probe_url(base_url: Optional[str]) -> str:
     return prefix + "/usage"
 
 
+def _record_codex_quota_exhausted(entry: Any) -> None:
+    """Pin a pool entry's cached probe verdict to "not restored" after a live quota 429 (#134327).
+
+    The 429 is first-hand and newer than any cached probe: a "restored" verdict cached minutes before the
+    account hit its cap (or a probe still in flight) would otherwise lift the fresh bench on the next selection.
+    """
+    from hermes_cli.auth import _codex_quota_probe_cache
+    token = _stripped(getattr(entry, "access_token", None))
+    if token and _is_codex_rate_limit_shaped(
+            getattr(entry, "last_error_code", None), getattr(entry, "last_error_reason", None),
+            getattr(entry, "last_error_message", None)):
+        with _codex_quota_probe_lock:
+            _codex_quota_probe_cache[_codex_quota_probe_cache_key(token)] = (time.monotonic(), False)
+
+
 def _probe_codex_quota_restored(
     access_token: Any, *, base_url: Optional[str] = None,
     min_interval_seconds: float = CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS) -> Optional[bool]:
@@ -836,7 +851,8 @@ def _probe_codex_quota_restored(
         if cached is not None and (now - cached[0]) < min_interval_seconds:
             return cached[1]
         # Reserve the slot immediately so concurrent selectors don't stampede the endpoint.
-        _codex_quota_probe_cache[cache_key] = (now, None)
+        reservation = (now, None)
+        _codex_quota_probe_cache[cache_key] = reservation
     result: Optional[bool] = None
     try:
         # Account/residency headers from the JWT (required for some account shapes).
@@ -868,6 +884,9 @@ def _probe_codex_quota_restored(
         logger.debug("Codex quota probe failed", exc_info=True)
         result = None
     with _codex_quota_probe_lock:
+        current = _codex_quota_probe_cache.get(cache_key)
+        if current is not reservation:  # a live 429 replaced the slot while this probe was in flight
+            return current[1] if current is not None else None
         _codex_quota_probe_cache[cache_key] = (now, result)
     return result
 
@@ -891,22 +910,30 @@ def _refresh_expired_codex_probe_token(
     until the interval has elapsed.
     """
     from hermes_cli.auth import _codex_quota_probe_cache
-    token, refresh = _stripped(access_token), _stripped(refresh_token)
-    if not token or not refresh or not _codex_access_token_is_expiring(token, 0):
+    if not _codex_probe_refresh_due(access_token, refresh_token, min_interval_seconds=min_interval_seconds):
         return None
-    cache_key = _codex_quota_probe_cache_key(token)
+    token, refresh = _stripped(access_token), _stripped(refresh_token)
     now = time.monotonic()
-    with _codex_quota_probe_lock:
-        cached = _codex_quota_probe_cache.get(cache_key)
-        if cached is not None and (now - cached[0]) < min_interval_seconds:
-            return None
     try:
         return refresh_codex_oauth_pure(token, refresh)
     except Exception:
         logger.debug("Codex pre-probe token refresh failed", exc_info=True)
         with _codex_quota_probe_lock:
-            _codex_quota_probe_cache[cache_key] = (now, None)
+            _codex_quota_probe_cache[_codex_quota_probe_cache_key(token)] = (now, None)
         return None
+
+
+def _codex_probe_refresh_due(
+    access_token: Any, refresh_token: Any, *,
+    min_interval_seconds: float = CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS) -> bool:
+    """Whether ``_refresh_expired_codex_probe_token`` would POST: an expired token with a grant, not throttled."""
+    from hermes_cli.auth import _codex_quota_probe_cache
+    token = _stripped(access_token)
+    if not token or not _stripped(refresh_token) or not _codex_access_token_is_expiring(token, 0):
+        return False
+    with _codex_quota_probe_lock:
+        cached = _codex_quota_probe_cache.get(_codex_quota_probe_cache_key(token))
+    return cached is None or (time.monotonic() - cached[0]) >= min_interval_seconds
 
 
 def _codex_pool_owner_store() -> Optional[Path]:

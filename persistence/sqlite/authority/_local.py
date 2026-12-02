@@ -15,6 +15,7 @@ from persistence.authority.bindings import SessionBinding
 from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES
 from persistence.core.errors import AuthorityRefusal
 from persistence.core.identity import SessionId
+from persistence.sqlite._schema_ddl import LOCAL_POLICY_GLOB_LITERAL, local_policy_target_expr
 from session_rules.legacy_local import not_client_labels
 from session_rules.local_create import same_create_retry
 
@@ -194,10 +195,11 @@ def handoff_head(holder, session_id):
 # The receipts boot restores: an open row (or one compressed away, for its catch-up), unsettled input
 # or a stored close. An ended session keeps its receipt and stays resumable; ``authorize`` restores it
 # on first touch, so the live registry no longer grows with every session ever opened (#143547 LC-36).
+# The key GLOB and the join expression match idx_state_meta_local_policy_target, so the scan reads each
+# receipt's target from the index rather than parsing its blob.
 _BOOT_RECEIPTS_SQL = (
-    "SELECT m.key FROM state_meta m LEFT JOIN sessions s "
-    "ON s.id = CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.entry.session_id') END "
-    "WHERE m.key LIKE ? AND (s.ended_at IS NULL OR s.end_reason = 'compression' "
+    f"SELECT m.key FROM state_meta m LEFT JOIN sessions s ON s.id = {local_policy_target_expr('m.value')} "
+    f"WHERE m.key GLOB {LOCAL_POLICY_GLOB_LITERAL} AND (s.ended_at IS NULL OR s.end_reason = 'compression' "
     "OR EXISTS (SELECT 1 FROM session_admissions a WHERE a.target_session_id = substr(m.key, ?) "
     "AND a.status IN ('queued','started','unknown')) "
     "OR EXISTS (SELECT 1 FROM state_meta c WHERE c.key = ? || substr(m.key, ?)))")
@@ -210,7 +212,7 @@ def local_receipt_ids(holder):
     start = len(POLICY_PREFIX) + 1
     with holder._read_ctx() as conn:
         return [row[0][len(POLICY_PREFIX):] for row in conn.execute(
-            _BOOT_RECEIPTS_SQL, (POLICY_PREFIX + '%', start, CLOSE_PREFIX, start))]
+            _BOOT_RECEIPTS_SQL, (start, CLOSE_PREFIX, start))]
 
 
 def end_idle_local_session(holder, *, epoch, session_id, target_id, reason):

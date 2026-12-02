@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import sys
 import time
 from unittest.mock import patch
 
@@ -856,6 +857,177 @@ def test_auth_remove_digit_target_is_an_index_not_a_label(tmp_path, monkeypatch)
     assert "cred-2" not in {e["id"] for e in entries}
 
 
+def test_auth_remove_prefers_exact_stored_alias_pool(tmp_path, monkeypatch):
+    """An alias-named pool listed by ``auth list`` remains addressable, and removing its stale
+    ``env:`` row leaves the variable the canonical pool still signs in with."""
+    hermes_home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.delenv("BAR_API_KEY", raising=False)
+    _write_auth_store(
+        tmp_path,
+        {
+            "version": 1,
+            "providers": {},
+            "credential_pool": {
+                "bar": [{"id": "bar-key", "label": "canonical", "auth_type": "api_key",
+                         "priority": 0, "source": "manual", "access_token": "bar-secret"}],
+                "foo": [{"id": "foo-key", "label": "alias", "auth_type": "api_key",
+                         "priority": 0, "source": "env:BAR_API_KEY"}],
+            },
+        },
+    )
+    (hermes_home / ".env").write_text("BAR_API_KEY=bar-env-secret\n", encoding="utf-8")
+    monkeypatch.setattr("hermes_cli.auth._plugin_aliases", lambda: {"foo": "bar"})
+
+    from hermes_cli.auth_commands import auth_remove_command
+
+    auth_remove_command(type("Args", (), {"provider": "foo", "target": "1"})())
+
+    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))
+    assert payload["credential_pool"]["foo"] == []
+    assert payload["credential_pool"]["bar"][0]["id"] == "bar-key"
+    assert "BAR_API_KEY=bar-env-secret" in (hermes_home / ".env").read_text(encoding="utf-8-sig")
+    assert "env:BAR_API_KEY" in payload["suppressed_sources"]["foo"]  # the alias reload stays empty
+    assert "bar" not in payload["suppressed_sources"]
+
+
+def test_auth_list_alias_filter_shows_the_pool_remove_edits(tmp_path, monkeypatch, capsys):
+    """`auth list <alias>` numbers the same rows `auth refresh`/`auth remove <alias> N` act on."""
+    hermes_home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    _write_auth_store(
+        tmp_path,
+        {
+            "version": 1,
+            "providers": {},
+            "credential_pool": {
+                "bar": [{"id": "bar-key", "label": "canonical-demo", "auth_type": "api_key",
+                         "priority": 0, "source": "manual", "access_token": "bar-secret"}],
+                "foo": [{"id": "foo-key", "label": "alias-demo", "auth_type": "api_key",
+                         "priority": 0, "source": "manual", "access_token": "foo-secret"}],
+            },
+        },
+    )
+    monkeypatch.setattr("hermes_cli.auth._plugin_aliases", lambda: {"foo": "bar"})
+
+    from hermes_cli.auth_commands import auth_list_command, auth_refresh_command, auth_remove_command
+
+    auth_list_command(type("Args", (), {"provider": "foo"})())
+    listed_first = next(line for line in capsys.readouterr().out.splitlines() if "#1" in line)
+    with pytest.raises(SystemExit) as refused:  # an api_key row is not refreshable; the error names it
+        auth_refresh_command(type("Args", (), {"provider": "foo", "target": "1"})())
+    assert f"({listed_first.split()[1]})" in str(refused.value)
+    auth_remove_command(type("Args", (), {"provider": "foo", "target": "1"})())
+
+    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))
+    remaining = {row["label"] for rows in payload["credential_pool"].values() for row in rows}
+    assert listed_first.split()[1] not in remaining
+
+
+def test_auth_refresh_alias_oauth_pool_names_the_provider_that_renews_it(tmp_path, monkeypatch):
+    """An alias-keyed OAuth pool's row is refused with the canonical provider to sign in with, never
+    "not a refreshable OAuth credential" (and never a refresh dispatched on the alias id)."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    row = lambda rid: {"id": rid, "label": rid, "auth_type": "oauth", "priority": 0, "source": "manual:device_code",
+                       "access_token": "at-" + rid, "refresh_token": "rt-" + rid}
+    _write_auth_store(tmp_path, {"version": 1, "providers": {},
+                                 "credential_pool": {"openai-codex": [row("c1")], "codex": [row("a1")]}})
+    from agent.credential_pool import CredentialPool
+    from hermes_cli.auth_commands import auth_refresh_command
+
+    monkeypatch.setattr(CredentialPool, "try_refresh_matching",
+                        lambda *a, **k: pytest.fail("refresh must not run on an alias pool"))
+    with pytest.raises(SystemExit) as refused:
+        auth_refresh_command(type("Args", (), {"provider": "codex", "target": "1"})())
+    message = str(refused.value)
+    assert "(a1)" in message and "hermes auth add openai-codex --type oauth" in message
+    assert "not a refreshable" not in message
+
+
+def test_auth_remove_builtin_pool_beside_same_named_custom_provider(tmp_path, monkeypatch, capsys):
+    """`auth remove fireworks 1` with a custom provider named "Fireworks" is a canonical removal: the
+    built-in row and its .env key go, the explicit `custom:fireworks` pool stays."""
+    hermes_home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.delenv("FIREWORKS_API_KEY", raising=False)
+    _write_auth_store(tmp_path, {"version": 1, "providers": {}, "credential_pool": {
+        "fireworks": [{"id": "fw1", "label": "fw-env", "auth_type": "api_key", "priority": 0,
+                       "source": "env:FIREWORKS_API_KEY", "access_token": "fw-env-secret"}],
+        "custom:fireworks": [{"id": "c1", "label": "proxy-key", "auth_type": "api_key", "priority": 0,
+                              "source": "manual", "access_token": "proxy-secret"}]}})
+    (hermes_home / ".env").write_text("FIREWORKS_API_KEY=fw-env-secret\n", encoding="utf-8")
+    (hermes_home / "config.yaml").write_text(
+        "custom_providers:\n  - name: Fireworks\n    base_url: http://127.0.0.1:9/v1\n")
+
+    from hermes_cli.main import main
+
+    monkeypatch.setattr(sys, "argv", ["hermes", "auth", "remove", "fireworks", "1"])
+    main()
+
+    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))
+    assert not payload["credential_pool"].get("fireworks")
+    assert payload["credential_pool"]["custom:fireworks"][0]["id"] == "c1"
+    assert "FIREWORKS_API_KEY" not in (hermes_home / ".env").read_text(encoding="utf-8-sig")
+    output = capsys.readouterr()
+    assert "still reads it" not in output.out
+    # The built-in wins silently otherwise: a proxy key typed as `Fireworks` would go to fireworks.ai.
+    assert "use custom:fireworks for the custom provider" in output.err
+
+
+@pytest.mark.parametrize(("custom_config", "reach"), [
+    ("custom_providers:\n  - name: OpenRouter\n    base_url: http://127.0.0.1:9/v1\n", "use custom:openrouter for"),
+    # A `providers:` key that is itself a built-in alias can't be typed; its legacy `custom:<name>` pool
+    # is what the runtime still reads, so that is the spelling to recommend (never "rename").
+    ("providers:\n  or:\n    name: OpenRouter\n    base_url: http://127.0.0.1:9/v1\n", "use custom:openrouter for")])
+def test_auth_add_builtin_name_shared_with_a_custom_provider_names_the_custom_spelling(
+        tmp_path, monkeypatch, capsys, custom_config, reach):
+    """`auth add OpenRouter` keeps the built-in, but says how to reach the same-named custom provider,
+    so a proxy key isn't silently sent to openrouter.ai."""
+    hermes_home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    _write_auth_store(tmp_path, {"version": 1, "providers": {}})
+    (hermes_home / "config.yaml").write_text(custom_config)
+
+    from hermes_cli.main import main
+
+    monkeypatch.setattr(sys, "argv", ["hermes", "auth", "add", "OpenRouter", "--api-key", "sk-proxy", "--label", "p"])
+    main()
+
+    pools = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))["credential_pool"]
+    assert [row["label"] for row in pools["openrouter"]] == ["p"]
+    assert f'"OpenRouter" is the built-in openrouter provider; {reach}' in capsys.readouterr().err
+
+
+def test_interactive_remove_prefers_exact_stored_alias_pool(tmp_path, monkeypatch):
+    hermes_home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    _write_auth_store(
+        tmp_path,
+        {
+            "version": 1,
+            "providers": {},
+            "credential_pool": {
+                "bar": [{"id": "bar-key", "label": "canonical", "auth_type": "api_key",
+                         "priority": 0, "source": "manual", "access_token": "bar-secret"}],
+                "foo": [{"id": "foo-key", "label": "alias", "auth_type": "api_key",
+                         "priority": 0, "source": "manual", "access_token": "foo-secret"}],
+            },
+        },
+    )
+    monkeypatch.setattr("hermes_cli.auth._plugin_aliases", lambda: {"foo": "bar"})
+    answers = iter(("Foo", "1"))  # the pool `auth list` shows, matched regardless of case
+    monkeypatch.setattr("hermes_cli.auth_commands._ask", lambda *args: next(answers))
+
+    from hermes_cli.auth_commands import _interactive_remove
+
+    _interactive_remove()
+
+    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))
+    assert payload["credential_pool"]["foo"] == []
+    assert payload["credential_pool"]["bar"][0]["id"] == "bar-key"
+
+
 def test_auth_remove_codex_migrates_legacy_dict_suppression(tmp_path, monkeypatch):
     """Removing a Codex credential must tolerate legacy dict suppression data."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
@@ -957,6 +1129,34 @@ def test_logout_resets_codex_config_when_auth_state_already_cleared(tmp_path, mo
     config_text = (hermes_home / "config.yaml").read_text()
     assert "provider: auto" in config_text
     assert "base_url: https://openrouter.ai/api/v1" in config_text
+
+
+@pytest.mark.parametrize(("typed", "provider", "custom_name"), [
+    ("OpenAI-Codex", "openai-codex", None), ("grok-oauth", "xai-oauth", None),
+    # A custom provider named like a built-in must not retarget the logout onto `custom:<name>`.
+    ("anthropic", "anthropic", "Anthropic"), ("openai-codex", "openai-codex", "OpenAI Codex")])
+def test_auth_logout_clears_the_provider_auth_add_accepts_under_that_name(
+        tmp_path, monkeypatch, capsys, typed, provider, custom_name):
+    """`hermes auth logout` takes the same spellings as `auth add`/`status` and clears the login it names."""
+    hermes_home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    _write_auth_store(tmp_path, {
+        "version": 1, "active_provider": provider,
+        "providers": {provider: {"tokens": {"access_token": "a", "refresh_token": "r"}}}})
+    custom = (f"custom_providers:\n  - name: {custom_name}\n    base_url: http://127.0.0.1:9/v1\n"
+              if custom_name else "")
+    (hermes_home / "config.yaml").write_text(f"{custom}model:\n  provider: {provider}\n")
+
+    from hermes_cli.auth import _load_auth_store
+    from hermes_cli.main import main
+
+    monkeypatch.setattr(sys, "argv", ["hermes", "auth", "logout", typed])
+    main()
+
+    store = _load_auth_store()
+    assert provider not in store.get("providers", {})
+    assert store.get("active_provider") is None
+    assert ("for the custom provider of the same name" in capsys.readouterr().err) == bool(custom_name)
 
 
 def test_unsuppress_credential_source_clears_marker(tmp_path, monkeypatch):

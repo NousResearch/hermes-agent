@@ -745,15 +745,15 @@ class ClientLifecycleMixin:
             env_url = get_env_prefer_dotenv(url_var).strip().rstrip("/") if url_var else ""
             default_base = (pconfig.inference_base_url or "").strip().rstrip("/")
             base_url = env_url or default_base
-            if self.provider == "actual":
-                from hermes_cli.auth import normalize_actual_base_url
-                from hermes_cli.runtime_provider import _config_base_url_for_provider, _get_model_config
-                configured_base = _config_base_url_for_provider(_get_model_config(), "actual")
-                base_url = normalize_actual_base_url(configured_base or base_url)
-            elif self.provider in ("kimi-coding", "zai"):
-                from hermes_cli import auth as _auth
-                resolver = _auth._resolve_kimi_base_url if self.provider == "kimi-coding" else _auth._resolve_zai_base_url
-                base_url = resolver(api_key, pconfig.inference_base_url, env_url).rstrip("/")
+            if self.provider in {"actual", "kimi-coding", "zai"}:
+                from hermes_cli.auth import resolve_provider_base_url
+
+                if self.provider == "actual":
+                    from hermes_cli.runtime_provider import _config_base_url_for_provider, _get_model_config
+                    env_url = _config_base_url_for_provider(_get_model_config(), "actual") or env_url
+                base_url = resolve_provider_base_url(
+                    self.provider, api_key, pconfig.inference_base_url, env_url, bundled_only=True,
+                ).rstrip("/")
         elif self.provider == "custom":
             # Named custom provider: identity in config, credential in key_env; no key_env → nothing to watch.
             try:

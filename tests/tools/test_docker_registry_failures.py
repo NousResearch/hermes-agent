@@ -12,7 +12,7 @@ import pytest
 from tests.terminal_backends.test_docker_environment import _make_dummy_env
 from tests.tools.test_docker_environment_reuse_candidates import _stateful_docker
 from terminal_backends import docker as docker_env
-from tools.environments.base import EnvironmentConnectionError
+from terminal_backends.environment import EnvironmentConnectionError
 
 
 @pytest.fixture(autouse=True)

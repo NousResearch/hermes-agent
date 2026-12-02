@@ -20,8 +20,8 @@ honest. The workflow is `.github/workflows/codeql.yml`.
 | Alert-count drift (`drift` job in `codeql.yml`) | After each weekly scan | A query stopped running, or a count moved by 5 alerts and 25% (10 and 15% for a category total) | Find the cause. A large refactor or a deliberate setup change is fine; an exclusion or extractor problem is not |
 | Count comparison (step in the canary run) | With the canaries | Never: advisory | Read the table in the run summary before approving a change to the setup |
 
-A scheduled run that fails opens an issue titled "Scheduled CodeQL scan needs attention", or
-comments on it if it is already open. Set the repository variable `CODEQL_NOTIFY_TEAM` to
+A scheduled run that fails opens a new issue titled "CodeQL scan needs attention (date)". A
+second failure within a day of an issue that is still open is added to it as a comment. Set the repository variable `CODEQL_NOTIFY_TEAM` to
 `org/team-slug` to have the issue mention that team.
 
 To test the notification, dispatch either workflow with `notify` on a branch where it will fail

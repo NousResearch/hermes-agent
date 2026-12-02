@@ -231,8 +231,31 @@ def test_drift_leaves_canary_results_out_of_a_local_scan() -> None:
 
 
 def test_issue_body_mentions_the_team_only_when_opening() -> None:
-    first = issue.build_body("Scan failed", "https://example.test/run/1", "", "org/sec", first=True)
+    first = issue.build_body("Scan failed", "https://example.test/run/1", "", "org/sec", first=True, earlier=[4, 2])
     later = issue.build_body("Scan failed", "https://example.test/run/2", "", "org/sec", first=False)
-    assert "cc @org/sec" in first and "Close this issue" in first
+    assert "cc @org/sec" in first and "Close this issue" in first and "still open: #4, #2" in first
     assert "@org/sec" not in later and "run/2" in later
     assert "@" not in issue.build_body("Scan failed", "https://example.test/run/1", "", "", first=True)
+
+
+def _report(number: int, created_at: str, title: str = issue.TITLE + " (2026-12-07)", **extra) -> dict:
+    return {"number": number, "title": title, "created_at": created_at, **extra}
+
+
+NOW = issue.dt.datetime(2026, 12, 14, 9, 50, tzinfo=issue.dt.UTC)
+
+
+def test_a_failure_with_no_open_report_opens_a_new_issue() -> None:
+    assert issue.choose_target([], NOW, 24) == (None, [])
+    unrelated = [_report(3, "2026-12-14T08:00:00Z", title="Something else"),
+                 _report(5, "2026-12-14T08:00:00Z", pull_request={})]
+    assert issue.choose_target(unrelated, NOW, 24) == (None, [])
+
+
+def test_a_second_failure_the_same_day_comments_on_that_days_issue() -> None:
+    assert issue.choose_target([_report(9, "2026-12-14T07:50:00Z")], NOW, 24) == (9, [])
+
+
+def test_a_failure_a_week_later_opens_a_new_issue_and_links_the_open_one() -> None:
+    stale = [_report(9, "2026-12-07T07:50:00Z"), _report(6, "2026-11-30T07:50:00Z")]
+    assert issue.choose_target(stale, NOW, 24) == (None, [9, 6])

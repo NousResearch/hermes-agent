@@ -190,7 +190,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/codeql_alert_drift.py --ref "$GITHUB_REF" --fail-on-drift
 
-  # A scheduled run has no pull request to turn red, so a failure opens (or adds to) one issue.
+  # A scheduled run has no pull request to turn red, so a failure opens an issue (or adds to
+  # one opened in the last day).
   # A manual run does the same when dispatched with `notify`, which is how to test this job.
   notify:
     name: Report a failed run
@@ -207,7 +208,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Open or update the maintenance issue
+      - name: Open the maintenance issue, or add to today's
         env:
           GH_TOKEN: ${{ github.token }}
           # org/team-slug to mention, set as a repository variable. Empty: no mention.

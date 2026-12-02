@@ -1,9 +1,10 @@
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { type NativeCommandResult, runChannelCommand } from './channel-native'
 import {
@@ -241,6 +242,14 @@ const WAITING_FOR_CHECK = {
   message: 'Waiting for Windows to finish checking this version of Hermes.'
 }
 
+const STAGING = {
+  event: 'progress',
+  stage: 'fetch',
+  phase: 'staging',
+  percent: null,
+  message: 'Downloading and staging the Hermes update.'
+}
+
 /**
  * A fake Get-WinEvent over the AppXDeploymentServer validation events: (record id, event id, minutes after
  * 17:00, package). Windows returns the newest first and can log several events in one millisecond.
@@ -345,7 +354,7 @@ exit $code
       ])
     )
 
-    expect(lines).toEqual([WAITING_FOR_CHECK, REACHED_WINRT])
+    expect(lines).toEqual([WAITING_FOR_CHECK, STAGING, REACHED_WINRT])
     expect(status).toBe(1)
     expect(stderr).toMatch(/^slept=1$/m)
   }, 30_000)
@@ -364,7 +373,7 @@ exit $code
       ])
     )
 
-    expect(lines).toEqual([WAITING_FOR_CHECK, REACHED_WINRT])
+    expect(lines).toEqual([WAITING_FOR_CHECK, STAGING, REACHED_WINRT])
     expect(status).toBe(1)
     expect(stderr).toMatch(/^slept=1$/m)
   }, 30_000)
@@ -408,7 +417,7 @@ function Start-Sleep { param($Seconds) $global:slept++; $global:now = $global:no
       ])
     )
 
-    expect(lines).toEqual([REACHED_WINRT])
+    expect(lines).toEqual([STAGING, REACHED_WINRT])
     expect(status).toBe(1)
     expect(stderr).toMatch(/^slept=0$/m)
   }, 30_000)
@@ -423,7 +432,7 @@ function Start-Sleep { param($Seconds) $global:slept++ }
 `
     )
 
-    expect(lines).toEqual([REACHED_WINRT])
+    expect(lines).toEqual([STAGING, REACHED_WINRT])
     expect(status).toBe(1)
     expect(stderr).toMatch(/^slept=0$/m)
   }, 30_000)
@@ -524,6 +533,112 @@ describe('stageMsixPackage', () => {
       alreadyCurrent: false
     })
     expect(fs.existsSync(capturedStageDir)).toBe(false)
+  })
+
+  describe('timeout', () => {
+    afterEach((): void => {
+      vi.useRealTimers()
+    })
+
+    const STAGED_FULL_NAME = 'NousResearch.HermesBundledCanary_26.1201.2.4413_x64__e60prshbsznhj'
+
+    /** Starts stageMsixPackage against a stager child the test writes lines to, on a fake clock. */
+    async function startStager(timeoutMs: number): Promise<{
+      line: (payload: object) => void
+      exit: (code: number) => void
+      killed: () => boolean
+      outcome: Promise<{ value?: unknown; error?: string }>
+    }> {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'msix-stage-timeout-'))
+      tempDirs.push(dir)
+      const descriptorFile = path.join(dir, 'update.appinstaller')
+      fs.writeFileSync(descriptorFile, CANARY_BUNDLE_XML, 'utf8')
+
+      const stdout = new EventEmitter()
+      let killed = false
+
+      const child = Object.assign(new EventEmitter(), {
+        stdout,
+        stderr: new EventEmitter(),
+        kill: (): boolean => {
+          killed = true
+
+          return true
+        }
+      }) as unknown as ChildProcess
+
+      let spawned: () => void = () => {}
+      const started = new Promise<void>(resolve => (spawned = resolve))
+
+      const outcome = stageMsixPackage(
+        {
+          descriptorFile,
+          descriptorUrl: FEED_URL,
+          identityName: CANARY_ENTRY.name,
+          scriptPath: realScriptPath,
+          timeoutMs
+        },
+        {
+          command: canaryReader,
+          spawn: (): ChildProcess => {
+            spawned()
+
+            return child
+          }
+        }
+      ).then(
+        value => ({ value }),
+        (error: Error) => ({ error: error.message })
+      )
+
+      await started
+
+      return {
+        line: payload => stdout.emit('data', `${JSON.stringify(payload)}\n`),
+        exit: code => child.emit('close', code, null),
+        killed: () => killed,
+        outcome
+      }
+    }
+
+    it('gives the download its whole budget after the wait for Windows', async () => {
+      const stager = await startStager(1000)
+
+      stager.line(WAITING_FOR_CHECK)
+      vi.advanceTimersByTime(900)
+      stager.line(STAGING)
+      vi.advanceTimersByTime(900)
+      stager.line({ event: 'done', ok: true, stagedFullName: STAGED_FULL_NAME, version: '26.1201.2.4413' })
+      stager.exit(0)
+
+      expect(await stager.outcome).toEqual({
+        value: { stagedFullName: STAGED_FULL_NAME, version: '26.1201.2.4413', alreadyCurrent: false }
+      })
+      expect(stager.killed()).toBe(false)
+    })
+
+    it('still stops a download that runs past the budget', async () => {
+      const stager = await startStager(1000)
+
+      stager.line(STAGING)
+      vi.advanceTimersByTime(1000)
+
+      expect(await stager.outcome).toEqual({ error: 'MSIX update staging timed out after 1s' })
+      expect(stager.killed()).toBe(true)
+    })
+
+    it('counts the wait against the budget until staging starts', async () => {
+      const stager = await startStager(1000)
+
+      stager.line(WAITING_FOR_CHECK)
+      vi.advanceTimersByTime(600)
+      stager.line(WAITING_FOR_CHECK)
+      vi.advanceTimersByTime(400)
+
+      expect(await stager.outcome).toEqual({ error: 'MSIX update staging timed out after 1s' })
+      expect(stager.killed()).toBe(true)
+    })
   })
 
   it('surfaces WinRT staging errors with HRESULT and cleans up temp staging dir', async () => {

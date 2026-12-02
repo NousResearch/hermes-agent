@@ -81,6 +81,15 @@ try {
   $publisherId = $familyName.Substring($underscoreIdx + 1)
   $arch = ([string]$current.Architecture).ToLowerInvariant()
 
+  # phase 'staging' starts the caller's staging timeout afresh, so the wait above doesn't eat into it.
+  Write-JsonLine @{
+    event = 'progress'
+    stage = 'fetch'
+    phase = 'staging'
+    percent = $null
+    message = 'Downloading and staging the Hermes update.'
+  }
+
   Add-Type -AssemblyName System.Runtime.WindowsRuntime
   $asTaskProg = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
     $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperationWithProgress`2'
@@ -94,13 +103,6 @@ try {
   $null = [Windows.Management.Deployment.StagePackageOptions, Windows.Management.Deployment, ContentType = WindowsRuntime]
   $null = [Windows.Management.Deployment.DeploymentResult, Windows.Management.Deployment, ContentType = WindowsRuntime]
   $null = [Windows.Management.Deployment.DeploymentProgress, Windows.Management.Deployment, ContentType = WindowsRuntime]
-
-  Write-JsonLine @{
-    event = 'progress'
-    stage = 'fetch'
-    percent = $null
-    message = 'Downloading and staging the Hermes update.'
-  }
 
   $pm = New-Object Windows.Management.Deployment.PackageManager
   try {

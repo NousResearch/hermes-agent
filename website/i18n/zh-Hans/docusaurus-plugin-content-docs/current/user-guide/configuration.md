@@ -1229,7 +1229,7 @@ display:
   tool_progress: all      # off | new | all | verbose
   tool_progress_command: false  # 在消息 gateway 中启用 /verbose 斜杠命令
   platforms: {}           # 每平台显示覆盖（见下文）
-  interim_assistant_messages: true  # Gateway：将自然的轮次中 assistant 更新作为单独消息发送
+  interim_assistant_messages: true  # 在消息网关聊天、TUI、桌面端和 API 运行中显示助手的阶段性更新
   skin: default           # 内置或自定义 CLI 皮肤（参阅 user-guide/features/skins）
   personality: "kawaii"  # 旧版外观字段，仍在某些摘要中显示
   compact: false          # 紧凑输出模式（减少空白）
@@ -1323,7 +1323,7 @@ display:
 
 没有覆盖的平台回退到全局 `tool_progress` 值。有效平台键：`telegram`、`discord`、`slack`、`signal`、`whatsapp`、`matrix`、`mattermost`、`email`、`sms`、`dingtalk`、`feishu`、`wecom`、`weixin`、`bluebubbles`、`qqbot`，以及任意插件平台的名称（例如 Home Assistant 插件的 `homeassistant`）。旧版 `display.tool_progress_overrides` 键仍可加载以向后兼容，但已弃用，并在首次加载时迁移到 `display.platforms`。
 
-`interim_assistant_messages` 仅限 gateway。启用后，Hermes 将已完成的轮次中 assistant 更新作为单独的聊天消息发送。这与 `tool_progress` 无关，不需要 gateway 流式传输。
+`interim_assistant_messages`（默认 `true`）控制是否在消息网关聊天、TUI、桌面端和 API 服务端运行中显示助手在单轮内发出的阶段性更新。此设置不会在经典 CLI 中开启实时阶段性消息。在消息网关聊天中，这些更新会作为单独的聊天消息发送。这与 `tool_progress` 无关，不需要网关流式传输。
 
 ## 隐私
 

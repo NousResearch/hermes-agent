@@ -135,7 +135,7 @@ function AgentRows({ agents, isDefault, selected }: AgentRowsProps) {
           key={agent.id}
           onClick={() => navigate(agentTabHref(agent, search))}
         >
-          <AgentOrb profile={agent.profile} size={24} />
+          <AgentOrb connectionId={agent.connectionId} profile={agent.profile} size={24} />
           <span className="min-w-0 flex-1 truncate">{agent.label}</span>
           {isDefault(agent) && <span className="agent-management-default">{t.profiles.defaultBadge}</span>}
         </PageSidebarRow>

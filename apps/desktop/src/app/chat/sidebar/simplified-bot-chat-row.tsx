@@ -107,7 +107,7 @@ export function SimplifiedBotChatRow({
               <Codicon className="animate-spin" name="loading" />
             </span>
           ) : (
-            <AgentOrb className="portal-agent-avatar" profile={agent.profile} />
+            <AgentOrb className="portal-agent-avatar" connectionId={agent.connectionId} profile={agent.profile} />
           ))}
         <span className="portal-agent-text">
           <OverflowTip label={appearance === 'hidden' ? undefined : agent.label}>

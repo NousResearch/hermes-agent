@@ -35,7 +35,7 @@ export const deOverrides = {
   simplifiedAgents: simplifiedAgentsCopy['de'],
   gatewayGroupOpen: {
     opening: 'Gruppenchat wird geöffnet…',
-    lookupFailed: "Diese Gruppe konnte auf dem Gateway nicht gefunden werden. Versuche es erneut.",
+    lookupFailed: 'Diese Gruppe konnte auf dem Gateway nicht gefunden werden. Versuche es erneut.',
     missing: 'Dieser Gruppenchat existiert nicht mehr.'
   },
   sharedMetrics: deSharedMetrics,
@@ -2277,13 +2277,16 @@ export const deOverrides = {
       removedTitle: 'Konto entfernt',
       removedMessage: provider => `${provider} wurde entfernt.`,
       revokeFailedTitle: 'Lokale Anmeldedaten entfernt – Widerruf auf dem Server fehlgeschlagen',
-      revokeFailedMessage: provider => `Die lokale Anmeldung für ${provider} wurde entfernt, aber der Widerruf auf dem Server ist fehlgeschlagen.`,
-      revokeFailedMessageWithUrl: (provider, url) => `Die lokale Anmeldung für ${provider} wurde entfernt, aber der Widerruf auf dem Server ist fehlgeschlagen. Entziehe den Zugriff unter ${url}.`,
+      revokeFailedMessage: provider =>
+        `Die lokale Anmeldung für ${provider} wurde entfernt, aber der Widerruf auf dem Server ist fehlgeschlagen.`,
+      revokeFailedMessageWithUrl: (provider, url) =>
+        `Die lokale Anmeldung für ${provider} wurde entfernt, aber der Widerruf auf dem Server ist fehlgeschlagen. Entziehe den Zugriff unter ${url}.`,
       manageConnections: 'Verbundene Apps verwalten',
       signOutLocal: 'Auf diesem Gerät abmelden',
       disconnectAccount: 'Konto trennen',
       signOutConfirm: 'Andere mit diesem Konto angemeldete Geräte bleiben verbunden.',
-      disconnectConfirm: 'Dadurch wird der Zugriff von Hermes beim Anbieter widerrufen und die Anmeldedaten auf diesem Gerät werden entfernt.',
+      disconnectConfirm:
+        'Dadurch wird der Zugriff von Hermes beim Anbieter widerrufen und die Anmeldedaten auf diesem Gerät werden entfernt.',
       failedRemove: provider => `${provider} konnte nicht entfernt werden`,
       noProviderKeys: 'Keine Provider-API-Keys verfügbar.',
       searchKeys: 'Provider suchen…',
@@ -2529,7 +2532,8 @@ export const deOverrides = {
     tabPlugins: 'Plugins',
     plugins: {
       agentTitle: 'Agent-Plugins',
-      agentBlurb: 'Erweitert den Agenten für das gewählte Profil — Tools, Hooks, Anbieter. Wirkt nach einem Gateway-Neustart.',
+      agentBlurb:
+        'Erweitert den Agenten für das gewählte Profil — Tools, Hooks, Anbieter. Wirkt nach einem Gateway-Neustart.',
       pageBlurb: 'Ein Plugin kann diese App, den Agent oder beides erweitern – jede Hälfte hat einen eigenen Schalter.',
       halfDesktop: 'Desktop',
       halfDesktopHint: 'diese App, gleich für jedes Profil',
@@ -2958,15 +2962,17 @@ export const deOverrides = {
       sectionTitle: 'Zum Installieren verfügbar',
       badges: { official: 'Offiziell', verified: 'Geprüft' },
       notInstalled: 'Nicht installiert',
-      intro: (name: string) => `${name} ist ein Plugin aus dem Hermes-Katalog. Die Installation aktiviert es, danach kannst du hier die Zugangsdaten eingeben.`,
+      intro: (name: string) =>
+        `${name} ist ein Plugin aus dem Hermes-Katalog. Die Installation aktiviert es, danach kannst du hier die Zugangsdaten eingeben.`,
       disclosure: 'Offenlegung:',
       install: 'Installieren',
       installing: 'Wird installiert…',
       installed: (name: string) => `${name} installiert`,
       installedDetail: 'Gib die Zugangsdaten ein, um es zu verbinden.',
       installFailed: (name: string) => `${name} konnte nicht installiert werden`,
-      lazyOff: 'Automatische Plugin-Installationen sind aus (security.allow_lazy_installs), daher installiert Hermes es nicht von hier.',
-      runCommand: 'Im Terminal installieren:',
+      lazyOff:
+        'Automatische Plugin-Installationen sind aus (security.allow_lazy_installs), daher installiert Hermes es nicht von hier.',
+      runCommand: 'Im Terminal installieren:'
     },
     search: 'Messaging durchsuchen...',
     statusFilter: {
@@ -3080,7 +3086,8 @@ export const deOverrides = {
         `${platform} hat die Verknüpfung abgelehnt. Hol dir einen neuen Code und versuch es erneut.`,
       qrAlt: (platform: string) => `QR-Code für den gemeinsamen ${platform}-Bot`,
       managed: 'Von Team Gateway verwaltet',
-      managedNote: (platform: string) => `Team Gateway übernimmt auf dieser Instanz das Messaging, daher schaltet das Gateway die direkte ${platform}-Verbindung bei jedem Start ab. Um sie parallel zum Relay zu betreiben, setze GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true in der Umgebung des Gateways (eine direkte Verbindung verhindert das Herunterskalieren auf null und kann Nachrichten doppelt zustellen).`,
+      managedNote: (platform: string) =>
+        `Team Gateway übernimmt auf dieser Instanz das Messaging, daher schaltet das Gateway die direkte ${platform}-Verbindung bei jedem Start ab. Um sie parallel zum Relay zu betreiben, setze GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true in der Umgebung des Gateways (eine direkte Verbindung verhindert das Herunterskalieren auf null und kann Nachrichten doppelt zustellen).`,
       managedIntro: 'Die Konten dieses Agenten werden im Nous Portal verknüpft.',
       openPortal: 'Konten im Nous Portal verknüpfen',
       noNewAccount: (platform: string) =>
@@ -3293,7 +3300,8 @@ export const deOverrides = {
     fieldDeliver: 'Zustellen an',
     fieldDeliverOnly: 'Nur die Payload zustellen',
     fieldSignature: 'Signatur',
-    fieldSignatureHint: 'Das einzige Signaturschema, das diese Route akzeptiert. GitHub-, GitLab- und Linear-Zustellungen brauchen ihre eigene Festlegung.',
+    fieldSignatureHint:
+      'Das einzige Signaturschema, das diese Route akzeptiert. GitHub-, GitLab- und Linear-Zustellungen brauchen ihre eigene Festlegung.',
     signatureOptions: {
       generic: 'Generisch (mit Zeitstempel)',
       github: 'GitHub',
@@ -3545,7 +3553,8 @@ export const deOverrides = {
     topOfHour: 'Zu jeder vollen Stunde',
     everyHourAt: minute => `Jede Stunde um :${minute}`,
     newCron: 'Neuer Cron',
-    emptyDescNew: 'Planen Sie einen Prompt, der nach einem Cron-Ausdruck ausgeführt wird. Hermes führt ihn aus und liefert die Ergebnisse an das von Ihnen gewählte Ziel.',
+    emptyDescNew:
+      'Planen Sie einen Prompt, der nach einem Cron-Ausdruck ausgeführt wird. Hermes führt ihn aus und liefert die Ergebnisse an das von Ihnen gewählte Ziel.',
     emptyDescSearch: 'Versuchen Sie eine breitere Suchanfrage.',
     emptyTitleNew: 'Noch keine geplanten Jobs',
     emptyTitleSearch: 'Keine Treffer',
@@ -3834,7 +3843,8 @@ export const deOverrides = {
   composer: {
     message: 'Nachricht',
     switchingProfile: profile => `Wechsel zu ${profile}…`,
-    switchingProfileSlow: 'Verbindung wird noch hergestellt. Nachrichten, die du jetzt sendest, warten und gehen an diesen Agenten.',
+    switchingProfileSlow:
+      'Verbindung wird noch hergestellt. Nachrichten, die du jetzt sendest, warten und gehen an diesen Agenten.',
     switchProfileFailed: profile => `Wechsel zu ${profile} fehlgeschlagen`,
     willSendTo: profile => `Wird an ${profile} gesendet`,
     placeholderStarting: 'Hermes wird gestartet…',
@@ -3967,7 +3977,8 @@ export const deOverrides = {
       '/usage': 'Token-Nutzung und Ratenlimits anzeigen; `reset` löst ein angespartes Codex-Limit-Reset ein',
       '/platform': 'Eine fehlerhafte Gateway-Plattform pausieren, fortsetzen oder auflisten',
       '/version': 'Hermes-Agent-Version anzeigen',
-      '/debug': 'Debug-Bericht (Versionen, Konfigurationsschlüssel, Fehlerzähler; kein Logtext): zeigt zuerst den Datenschutzhinweis; /debug upload teilt Links',
+      '/debug':
+        'Debug-Bericht (Versionen, Konfigurationsschlüssel, Fehlerzähler; kein Logtext): zeigt zuerst den Datenschutzhinweis; /debug upload teilt Links',
       '/model': 'Modell für diese Session wechseln'
     },
     hotkeyDescs: {
@@ -4410,8 +4421,7 @@ export const deOverrides = {
     remoteSetupDesc:
       'Geben Sie die URL Ihres Gateways ein. Hermes Desktop erkennt, ob ein Token oder eine Browser-Anmeldung nötig ist.',
     remoteUrlTitle: 'Gateway-URL',
-    remoteUrlDesc:
-      'Verwenden Sie die Basis-URL des Hermes Gateways, bei Remote-Gateways einschließlich https://.',
+    remoteUrlDesc: 'Verwenden Sie die Basis-URL des Hermes Gateways, bei Remote-Gateways einschließlich https://.',
     remoteUrlPlaceholder: 'https://gateway.example.com/hermes',
     probing: 'Gateway-Authentifizierung wird erkannt...',
     probeError: 'Dieses Hermes Gateway konnte nicht erreicht werden.',
@@ -4646,7 +4656,8 @@ export const deOverrides = {
     },
     approvalMode: {
       perProfile: 'Pro Profil',
-      perProfileDescription: 'Genehmigungsmodi werden pro Profil festgelegt. Öffne einen Bot oder ein Profil, um den Modus zu ändern.',
+      perProfileDescription:
+        'Genehmigungsmodi werden pro Profil festgelegt. Öffne einen Bot oder ein Profil, um den Modus zu ändern.',
       title: 'Genehmigungsmodus',
       ariaLabel: mode => `Genehmigungsmodus: ${mode}`,
       manual: 'Manuell',
@@ -4681,7 +4692,8 @@ export const deOverrides = {
       promptCacheCold: 'Cache kalt',
       promptCacheLiveTitle: until =>
         `Der Prompt-Cache ist bis ${until} aktiv — deine nächste Nachricht nutzt ihn, kostet weniger und startet schneller`,
-      promptCacheColdTitle: 'Der Prompt-Cache ist kalt — deine nächste Nachricht verarbeitet den ganzen Prompt zum vollen Preis neu',
+      promptCacheColdTitle:
+        'Der Prompt-Cache ist kalt — deine nächste Nachricht verarbeitet den ganzen Prompt zum vollen Preis neu',
       togglePromptCache: 'Prompt-Cache',
       hideTerminal: 'Terminal ausblenden',
       gateway: 'Gateway',

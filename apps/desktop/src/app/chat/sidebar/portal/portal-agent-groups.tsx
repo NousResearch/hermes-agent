@@ -68,6 +68,7 @@ interface AgentCardProps extends Pick<PortalAgentGroupsProps, 'onToggle' | 'onOp
   listed: boolean
   children: ReactNode
 }
+
 /** An agent block inside its machine (1250:37611): colour tile, name over a second line, then the
  *  menu and a new chat (hover/focus affordances) and the disclosure, with its chats underneath. */
 function AgentCard({
@@ -93,10 +94,9 @@ function AgentCard({
     : chats.value
       ? t.simplifiedAgents.chatCount(chats.value)
       : t.simplifiedAgents.noChats
+
   const summary =
-    projectCount > 0
-      ? `${projectCount === 1 ? '1 project' : `${projectCount} projects`} · ${chatSummary}`
-      : chatSummary
+    projectCount > 0 ? `${projectCount === 1 ? '1 project' : `${projectCount} projects`} · ${chatSummary}` : chatSummary
 
   const headerItems = useContributions(SIDEBAR_PROFILE_GROUP_HEADER_AREA)
   // The disclosure is offered only when folding would hide something: chats or plugin chrome.
@@ -109,44 +109,49 @@ function AgentCard({
       data-slot="agent-group"
       role="group"
     >
-      <PortalAgentContextMenu agent={agent} hidden={hidden} onOpen={() => onOpenAgent(agent)} pending={pending !== null}>
+      <PortalAgentContextMenu
+        agent={agent}
+        hidden={hidden}
+        onOpen={() => onOpenAgent(agent)}
+        pending={pending !== null}
+      >
         <div data-active-agent={selected ? '' : undefined} data-slot="agent-heading">
           <SimplifiedBotChatRow agent={agent} fallbackSummary={summary} />
           <PortalAgentMenu agent={agent} hidden={hidden} onOpen={() => onOpenAgent(agent)} pending={pending !== null} />
           <Tip label={c.newChat}>
-          <Button
-            aria-label={`${c.newChat}: ${agent.label}`}
-            className="portal-agent-new"
-            onClick={() => {
-              clearPendingPortalProjectNewChat()
-              recordAction('session.new', 'click')
-              recordIaAction('ia.new_session.agent_row')
-              startSimplifiedAgentSession(agent)
-            }}
-            size="icon-xs"
-            variant="ghost"
-          >
-            <Plus aria-hidden />
-          </Button>
-        </Tip>
-        {foldable && (
-          <Tip label={toggleLabel}>
             <Button
-              aria-expanded={open}
-              aria-label={toggleLabel}
-              className="portal-agent-collapse"
-              disabled={forcedOpen}
+              aria-label={`${c.newChat}: ${agent.label}`}
+              className="portal-agent-new"
               onClick={() => {
-                recordIaAction(open ? 'ia.section.agent_collapsed' : 'ia.section.agent_expanded')
-                onToggle(agentKey(agent), open)
+                clearPendingPortalProjectNewChat()
+                recordAction('session.new', 'click')
+                recordIaAction('ia.new_session.agent_row')
+                startSimplifiedAgentSession(agent)
               }}
               size="icon-xs"
               variant="ghost"
             >
-              <ChevronDown aria-hidden />
+              <Plus aria-hidden />
             </Button>
           </Tip>
-        )}
+          {foldable && (
+            <Tip label={toggleLabel}>
+              <Button
+                aria-expanded={open}
+                aria-label={toggleLabel}
+                className="portal-agent-collapse"
+                disabled={forcedOpen}
+                onClick={() => {
+                  recordIaAction(open ? 'ia.section.agent_collapsed' : 'ia.section.agent_expanded')
+                  onToggle(agentKey(agent), open)
+                }}
+                size="icon-xs"
+                variant="ghost"
+              >
+                <ChevronDown aria-hidden />
+              </Button>
+            </Tip>
+          )}
         </div>
       </PortalAgentContextMenu>
       {open && (
@@ -163,7 +168,8 @@ function AgentCard({
 
 /** Whether a search keeps an agent listed: by its name, or by a chat of its that matched. */
 export const agentMatches = (list: PortalAgentGroupsProps['agents'], agent: SimplifiedAgent, query: string) =>
-  (list.sessionsByAgent.get(agentKey(agent))?.length ?? 0) > 0 || agent.label.toLowerCase().includes(query.trim().toLowerCase())
+  (list.sessionsByAgent.get(agentKey(agent))?.length ?? 0) > 0 ||
+  agent.label.toLowerCase().includes(query.trim().toLowerCase())
 
 export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   const botMode = useBotModeLoaded()
@@ -208,6 +214,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   const isHidden = (agent: SimplifiedAgent) => hidden.has(agentKey(agent))
 
   const hiddenAgents = agents.filter(isHidden)
+
   const isPinnedAgent = (agent: SimplifiedAgent) => {
     if (!botMode) {
       return false
@@ -236,6 +243,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
       group.sort((a, b) => Number(isPinnedAgent(b)) - Number(isPinnedAgent(a)))
     }
   }
+
   return (
     <>
       <FadeScroll className="portal-section-scroll" maxHeight="none" ref={props.scrollRef}>
@@ -269,8 +277,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                         (query
                           ? chatsOf(agent)
                           : chatsOf(agent).filter(row => !props.pinnedKeys?.has(sessionRowKey(row)))
-                        ).length > 0 ||
-                        agentPortalProjectsFor(allProjects, agentOwner(agent)).projects.length > 0
+                        ).length > 0 || agentPortalProjectsFor(allProjects, agentOwner(agent)).projects.length > 0
                       }
                       onOpenAgent={props.onOpenAgent}
                       onToggle={props.onToggle}

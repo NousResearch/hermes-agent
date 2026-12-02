@@ -9,7 +9,14 @@ import { useI18n } from '@/i18n'
 
 import { PageSidebarCaption, PageSidebarList, PageSidebarPanel, PageSidebarRow } from '../overlays/page-sidebar'
 
-import { filterRoutines, groupRoutines, ROUTINE_GROUPS, routineStatus, routineTitle, STATUS_TONE } from './routine-model'
+import {
+  filterRoutines,
+  groupRoutines,
+  ROUTINE_GROUPS,
+  routineStatus,
+  routineTitle,
+  STATUS_TONE
+} from './routine-model'
 import { AgentTag, useAgentLabel } from './routine-parts'
 import type { RoutineSource } from './routine-source'
 import { useRoutinesCopy } from './routines-copy'

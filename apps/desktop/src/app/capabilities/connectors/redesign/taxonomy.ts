@@ -133,11 +133,11 @@ interface CategorySpec {
   subgroups: readonly SubgroupSpec[]
 }
 
-const app = (
-  name: string,
-  slug: string,
-  extra: { aliases?: readonly string[]; noSignIn?: boolean } = {}
-): AppSpec => ({ name, slug, ...extra })
+const app = (name: string, slug: string, extra: { aliases?: readonly string[]; noSignIn?: boolean } = {}): AppSpec => ({
+  name,
+  slug,
+  ...extra
+})
 
 const CATEGORY_SPECS: readonly CategorySpec[] = [
   {
@@ -192,11 +192,7 @@ const CATEGORY_SPECS: readonly CategorySpec[] = [
     subgroups: [
       {
         id: 'design-whiteboards',
-        apps: [
-          app('Canva', 'canva', { aliases: ['canva_mcp'] }),
-          app('Figma', 'figma'),
-          app('Miro', 'miro')
-        ]
+        apps: [app('Canva', 'canva', { aliases: ['canva_mcp'] }), app('Figma', 'figma'), app('Miro', 'miro')]
       },
       {
         id: 'ai-media-presentations',
@@ -272,11 +268,7 @@ const CATEGORY_SPECS: readonly CategorySpec[] = [
       },
       {
         id: 'customer-support',
-        apps: [
-          app('Intercom', 'intercom', { aliases: ['intercom_mcp'] }),
-          app('Pylon', 'pylon'),
-          app('Plain', 'plain')
-        ]
+        apps: [app('Intercom', 'intercom', { aliases: ['intercom_mcp'] }), app('Pylon', 'pylon'), app('Plain', 'plain')]
       },
       {
         id: 'hiring-people',
@@ -433,9 +425,7 @@ export const CONNECTION_TAXONOMY_APPS: readonly ConnectionTaxonomyApp[] = CONNEC
 )
 
 const SUBGROUP_ORDER = new Map<ConnectionCategoryId, readonly ConnectionSubgroupId[]>(
-  CONNECTION_TAXONOMY.map(
-    category => [category.id, category.subgroups.map(subgroup => subgroup.id)] as const
-  )
+  CONNECTION_TAXONOMY.map(category => [category.id, category.subgroups.map(subgroup => subgroup.id)] as const)
 )
 
 /** Figma `1591:17731`: the subgroup display order on a category's See-All page. */
@@ -560,5 +550,3 @@ export function suggestedCardsForMode(
 export function cardIdentity(card: ConnectorCardModel): string {
   return `${card.residency}:${normalized(card.slug) || normalized(card.name)}`
 }
-
-

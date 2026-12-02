@@ -23,6 +23,7 @@ import {
   DROPDOWN_AGENT_MENU_KIT,
   PortalBotAgentItems
 } from './portal-bot-agent-items'
+
 function HiddenAgentExplanation() {
   const c = useHiddenAgentCopy()
 
@@ -52,13 +53,7 @@ interface PortalAgentMenuProps {
   onOpen: () => void
 }
 
-function PortalAgentMenuItems({
-  agent,
-  hidden,
-  kit,
-  onOpen,
-  pending
-}: PortalAgentMenuProps & { kit: AgentMenuKit }) {
+function PortalAgentMenuItems({ agent, hidden, kit, onOpen, pending }: PortalAgentMenuProps & { kit: AgentMenuKit }) {
   const { t } = useI18n()
   const c = useHiddenAgentCopy()
   const owner = agentOwner(agent)

@@ -124,7 +124,15 @@ interface RailButtonProps {
 function RailButton({ active, alert, area, children, label, metric, onNavigate, panel, spot }: RailButtonProps) {
   return (
     <Tip
-      label={panel ? <TipKeybindLabel actionId="view.toggleSidebar" text={panel.label} /> : alert ? `${label} · ${alert}` : label}
+      label={
+        panel ? (
+          <TipKeybindLabel actionId="view.toggleSidebar" text={panel.label} />
+        ) : alert ? (
+          `${label} · ${alert}`
+        ) : (
+          label
+        )
+      }
       placement="left-rail"
     >
       <Button
@@ -137,6 +145,7 @@ function RailButton({ active, alert, area, children, label, metric, onNavigate, 
         data-nav-spot={spot === null ? undefined : (spot ?? area)}
         onClick={() => {
           recordIaAction(metric)
+
           if (panel) {
             panel.toggle()
 

@@ -197,7 +197,10 @@ it('lights the Items tile for its sheet on narrow windows, and its click asks fo
     registry.register({ area: 'panes', id: CHAT_ITEMS_PANE_ID, data: { placement: 'right' }, render: () => null })
   )
   $layoutTree.set(
-    split('row', [group(['workspace'], { id: 'main' }), group(['files', CHAT_ITEMS_PANE_ID], { active: CHAT_ITEMS_PANE_ID, id: 'tools' })])
+    split('row', [
+      group(['workspace'], { id: 'main' }),
+      group(['files', CHAT_ITEMS_PANE_ID], { active: CHAT_ITEMS_PANE_ID, id: 'tools' })
+    ])
   )
   const reveals: unknown[] = []
   const onReveal = (event: Event) => reveals.push((event as CustomEvent).detail)

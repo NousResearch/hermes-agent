@@ -79,7 +79,11 @@ it('connectors settle as failed when either read fails, not as an endless skelet
   expect(result.current.failed).toBe(true)
   expect(result.current.value).toBeUndefined()
 
-  connectors.current = { data: { available: true, connectors: [{ connected: true }, { connected: false }] }, isError: false, refetch: vi.fn() }
+  connectors.current = {
+    data: { available: true, connectors: [{ connected: true }, { connected: false }] },
+    isError: false,
+    refetch: vi.fn()
+  }
   rerender()
   expect(result.current).toMatchObject({ failed: false, value: 1 })
 })

@@ -27,6 +27,7 @@ import { toggleTerminalPane } from '../right-sidebar/terminal/reveal-focus'
 import { appViewForPath } from '../routes'
 import { PORTAL_CHAT_BAR_HEIGHT } from '../shell/titlebar'
 import { useTitlebarHeight } from '../shell/use-touch-titlebar'
+
 /** Only presentation lives here; the existing pane owners handle reveal and focus. */
 export function DeveloperRail() {
   const redesigned = usePortalShell()

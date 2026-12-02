@@ -1176,7 +1176,5 @@ export function BotBadge(props: BotFaceProps) {
 
   // The tile carries the bot's marker as the faces do, so a row is still found by its bot. Only the
   // tile gets it: the face already has its own, and a second one in classic matched every row twice.
-  return (
-    <AgentMark fallback={face} profile={name} size={props.size ?? 36} tileAttributes={{ 'data-bot-face': name }} />
-  )
+  return <AgentMark fallback={face} profile={name} size={props.size ?? 36} tileAttributes={{ 'data-bot-face': name }} />
 }

@@ -240,6 +240,33 @@ def test_normalize_rejects_malformed_batches(bad, expected_fragment):
     assert expected_fragment in (err or "")
 
 
+def test_normalize_refuses_string_envelope_whose_repair_would_merge_entries():
+    """Dropped `},{` between two entries of a stringified `calls`: the separator repair
+    makes the text parse with `name`/`arguments` twice, and executing it would run only
+    the LAST call — the earlier one silently never runs. Refused like any unrepairable
+    envelope; plain json.loads on upstream rejects the same input."""
+    merged = ('[{"name": "read_file", "arguments": {"path": "a"} '
+              '"name": "read_file", "arguments": {"path": "b"}}]')
+    entries, err = normalize_tool_call_entries({"calls": merged})
+    assert entries == []
+    assert err is not None and "not valid JSON (unrepairable)" in err
+    assert '"path": "a"' in err and '"path": "b"' in err  # both calls visible for the re-send
+    # Per-entry arguments string: one key given twice is equally ambiguous.
+    entries, err = normalize_tool_call_entries(
+        {"calls": [{"name": "t", "arguments": '{"a": 1 "a": 2}'}]})
+    assert entries == []
+    assert err is not None and "calls[0].arguments is not valid JSON" in err
+
+
+def test_unrepairable_json_rejection_restates_the_native_shape():
+    """The rejection returns to the model as the tool result; a model that stringified the
+    envelope re-sends the same bytes when told only that they were invalid."""
+    _, err = normalize_tool_call_entries({"calls": "nope"})
+    assert err is not None and "Re-send 'calls' as a native JSON array" in err
+    _, err = normalize_tool_call_entries({"calls": [{"name": "x", "arguments": "not json {"}]})
+    assert err is not None and "Re-send 'arguments' as a JSON object" in err
+
+
 # ---------------------------------------------------------------------------
 # dispatch_tool_search: remote merge
 # ---------------------------------------------------------------------------

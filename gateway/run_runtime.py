@@ -15,6 +15,7 @@ import asyncio
 from contextlib import suppress
 import logging
 from pathlib import Path
+import sys
 import threading
 import uuid
 
@@ -336,25 +337,18 @@ def stop_authority_turns(authority, *, in_process=False, reason=None):
     ``reason`` (a gateway restart/shutdown) is recorded on each worker it signals, so the turn settles
     with that cause; a worker already stopped (the user's Stop came first) keeps none. A worker
     still being spawned gets the same Stop and cause through latches (``_stop_spawning_managed``)."""
-    from persistence.core.errors import AuthorityRefusal
     signalled = 0
     workers = getattr(authority, '_managed_workers', {})
     for worker in list(workers.values()):
-        if worker.closed.is_set() or (getattr(worker, 'stop', None) is not None and worker.stop.is_set()):
-            continue
-        worker.stop_cause = reason
-        try:
-            worker.control({'type': 'stop'})
-        except AuthorityRefusal as exc:
-            # A full control queue: control() latched worker.stop first, and the owner's read
-            # loop escalates on that latch alone (terminate after STOP_ACK_SECONDS).
-            logger.debug('managed Stop not queued (%s); the latch escalates it', exc.reason)
-        signalled += 1
+        signalled += _stop_managed_worker(worker, reason)
     signalled += _stop_spawning_managed(authority, workers, reason)
     if not in_process:
         return signalled
-    from agent.interrupt_compat import request_hard_interrupt
     from gateway.run import _AGENT_PENDING_SENTINEL
+    from gateway.session_runtime_workers import interrupt_for_stop
+    # Not imported here: a stop must load no module boot did not (STOP_PATH_MODULES), and a
+    # ManagedWorker is only ever constructed after this module was imported.
+    managed = sys.modules.get('gateway.session_managed_worker')
     running = getattr(authority.runner, '_running_agents', {})
     for sid, live in list(authority.sessions.items()):
         generation = live.event_stream.execution.get('execution_generation')
@@ -365,10 +359,30 @@ def stop_authority_turns(authority, *, in_process=False, reason=None):
             agent = running.get(live.route)
         if agent is None or agent is _AGENT_PENDING_SENTINEL:
             authority.pending_stops[sid] = generation
+        elif managed is not None and isinstance(agent, managed.ManagedWorker):
+            # Still adopted after execute_managed dropped it from _managed_workers (settlement pending).
+            _stop_managed_worker(agent, reason)
         else:
-            request_hard_interrupt(agent, 'Profile stopping', tool_reason='gateway shutdown')
+            interrupt_for_stop(authority, agent, 'Profile stopping', tool_reason='gateway shutdown')
         signalled += 1
     return signalled
+
+
+def _stop_managed_worker(worker, reason):
+    """One shutdown Stop for a managed worker; a closed or already-stopped one is skipped (the stop
+    join re-polls). Returns 0 or 1."""
+    from persistence.core.errors import AuthorityRefusal
+    if worker.closed.is_set() or (getattr(worker, 'stop', None) is not None and worker.stop.is_set()):
+        return 0
+    worker.stop_cause = reason
+    try:
+        worker.control({'type': 'stop'})
+    except AuthorityRefusal as exc:
+        # A full queue: control() latched worker.stop first (a registered worker's read loop
+        # escalates on it; an adopted one's turn already ended). Or control() refused because the
+        # worker is closed (lost): no Stop latches.
+        logger.debug('managed Stop not queued (%s)', exc.reason)
+    return 1
 
 
 def _stop_spawning_managed(authority, workers, reason):
@@ -572,7 +586,7 @@ async def recover_bot_mailbox(authority):
     client keeps working instead of the whole gateway refusing to start. Any other failure still
     aborts startup."""
     from gateway.session_bot import recover_bot_deliveries
-    from tools.bot_live_delivery import MailboxUnusable
+    from bots.live_delivery import MailboxUnusable
     try:
         await recover_bot_deliveries(authority)
     except MailboxUnusable as exc:
@@ -581,71 +595,6 @@ async def recover_bot_mailbox(authority):
         store = authority_persistence(authority)
         logger.warning('Bot Chat recovery skipped for %s: %s',
                        store_location(store.scope) if store is not None else authority.profile_id, exc)
-
-
-async def start_gateway_runtime_api(runner):
-    from gateway import run_api
-    from gateway.webapp_listener import (
-        STARTING, BrowserCredentialError, bind_origin, browser_session_token, dial_origin, listener_plan,
-        register_control_verbs,
-    )
-    from hermes_constants import get_hermes_home
-    home = get_hermes_home()
-    # The bootstrap registered these before its control socket answered; a runner started without it
-    # (an embedded gateway) gets them here, before the listener's slow start.
-    register_control_verbs(runner, home)
-    host, port, webapp, unusable = listener_plan(home)
-    # A webapp: block that asks for the Webapp but cannot be used is reported with its reason.
-    runner.webapp_status = ({"state": "unavailable", "url": None, "reason": unusable} if unusable
-                            else {"state": "off", "url": None, "reason": None} if webapp is None
-                            else dict(STARTING))
-    try:
-        # Without the Webapp the listener is main's: the same call, a private ephemeral port.
-        runner.session_api = await (run_api.start_gateway_api(runner, host=host, port=port, webapp=webapp)
-                                    if webapp is not None else run_api.start_gateway_api(runner))
-    except (Exception, SystemExit) as exc:
-        if webapp is None:
-            raise
-        # The Webapp's listener could not start (port taken, address unavailable, its browser credential
-        # not storable in the home, or the dashboard's auth gate exiting on a wildcard bind with no
-        # sign-in provider): native clients still need this gateway, so it keeps main's private
-        # listener and reports why the Webapp is not served.
-        if isinstance(exc, SystemExit):
-            reason = str(exc.code).strip()  # the gate's own message names the fix
-        elif isinstance(exc, BrowserCredentialError):
-            reason = str(exc)  # names the file and why it cannot be stored
-        elif isinstance(exc, OSError) and exc.filename:  # the browser credential's file, not the port
-            reason = f"could not use {exc.filename} ({exc.strerror or exc})"
-        else:
-            import errno
-            from gateway.webapp_listener import loopback_companion
-            cause = (exc.strerror or exc) if isinstance(exc, OSError) else exc
-            # Only the specific address itself; a loopback socket that cannot bind (``::1`` with IPv6
-            # loopback off) keeps the OS's words.
-            if (loopback_companion(host) and isinstance(exc, OSError) and exc.errno == errno.EADDRNOTAVAIL
-                    and not isinstance(exc, run_api.ListenerAddressError)):
-                cause = "the address is not assigned to any network interface on this machine"
-            # A specific address's loopback socket names its own address (run_api.ListenerAddressError).
-            address = getattr(exc, "address", None) or f"{host}:{port}"
-            reason = f"could not listen on {address} ({cause})"
-        logger.error("Webapp unavailable: %s", reason)
-        runner.webapp_status = {"state": "unavailable", "url": None, "reason": reason}
-        # Open tabs keep sending their credential to whatever answers on the Webapp's port, and that
-        # is not this gateway now. Replace it, so one captured there never opens this gateway; the
-        # tabs sign in again once the Webapp is back.
-        try:
-            browser_session_token(home, rotate=True)
-        except OSError as write_error:
-            logger.warning("Could not replace the Webapp's browser credential: %s", write_error)
-        runner.session_api = await run_api.start_gateway_api(runner)
-    else:
-        if webapp is not None:
-            runner.webapp_status = {"state": "serving", "url": dial_origin(host, port), "reason": None}
-            if own := bind_origin(host, port):  # a specific address: the one a browser opens
-                runner.webapp_status["address"] = own
-    runner.session_runtime_descriptor['api_origin'] = runner.session_api.api_origin
-    for authority in _authorities(runner):
-        await _recover_profile_bot_mailbox(runner, authority)
 
 
 async def _recover_profile_bot_mailbox(runner, authority):

@@ -739,7 +739,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     Desktop collapses other display-only rows; typed notices stay for the timeline.
     """
     from agent.compaction_display import project_compaction_message_for_display
-    from session_rules.turns import is_compaction_summary_message, withheld_prompt_text
+    from session_rules.turns import is_compaction_summary_message, restates_inflight_request, withheld_prompt_text
     from agent.conversation_compression import _extract_steer_text_from_message
     from agent.history_commentary import project_history_commentary
     from agent.prompt_builder import STEER_DISPLAY_KIND
@@ -772,6 +772,10 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
             projected["display_kind"] = "hidden"
             projected_messages.append(projected)
             continue
+        # A compaction re-statement shows the request as typed, never its model-only frame; the steer and
+        # withheld-prompt overrides below still win.
+        if not is_compaction_summary_message(message) and restates_inflight_request(message):
+            message = {**message, "display_content": project_compaction_message_for_display(message)["content"]}
         # Mid-turn steer: the user's own words, not the model-facing marker (same as session.resume).
         if message.get("role") == "user" and message.get("display_kind") == STEER_DISPLAY_KIND and (
                 steer_text := _extract_steer_text_from_message(message)):
@@ -940,8 +944,7 @@ async def delete_session_endpoint(session_id: str, request: Request, profile: Op
     # (secret-bearing ``session_<id>.json`` snapshots, ``request_dump_<id>_*.json``) as the CLI
     # delete path does (#60207). Idempotent, so an exact retry of the receipt repeats it safely.
     sessions_dir = _session_files_dir(profile)
-    for sid in result.get('deleted_ids') or ():
-        await asyncio.to_thread(remove_session_files, sessions_dir, str(sid))
+    await asyncio.to_thread(remove_session_files, sessions_dir, [str(sid) for sid in result.get('deleted_ids') or ()])
     return result
 
 

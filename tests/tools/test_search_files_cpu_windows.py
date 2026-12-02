@@ -6,14 +6,14 @@ import types
 
 import pytest
 
-from tools.environments.local import LocalEnvironment
+from terminal_backends.local import LocalEnvironment
 from tools.file_operations import SearchResult, ShellFileOperations
 from tools.file_operations_search import (
     _ACTIVE_FILENAME_SEARCH_ROOTS,
     _FILENAME_SEARCH_ADMISSION,
     _normalized_filename_search_root,
 )
-from tools.interrupt import set_interrupt
+from tools.context import set_interrupt
 
 
 class RemoteEnvironment:
@@ -203,7 +203,7 @@ def test_interrupt_published_after_final_sample_prevents_filename_dispatch(monke
 
     operations = _operations(RemoteEnvironment(), scan)
     original_is_interrupted = __import__(
-        "tools.interrupt", fromlist=["is_interrupted"]
+        "tools.context", fromlist=["is_interrupted"]
     ).is_interrupted
 
     def pause_after_clear_sample():

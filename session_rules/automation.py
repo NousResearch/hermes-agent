@@ -95,7 +95,7 @@ class GoalState:
     # Tracked separately from parse failures: a broken API key returns 401 every call and must
     # auto-pause instead of burning the budget on an unreachable judge.
     consecutive_transport_failures: int = 0   # judge API/transport errors in a row
-    # User-added criteria (/subgoal). Both the judge and continuation prompts include them.
+    # User-added criteria (/goal add). Both the judge and continuation prompts include them.
     subgoals: list[str] = field(default_factory=list)
     # Wait barrier (judge ``wait`` verdict or ``/goal wait``): parks the loop instead of re-poking the
     # agent into busy-work. pid → until exit; session → until that process_registry session's OWN
@@ -200,6 +200,12 @@ class LoopState:
     # Gateway routing (platform / chat_id / chat_type / thread_id) captured at creation so the
     # idle watcher can inject ticks into the right chat. Empty for CLI/TUI (own schedulers).
     route: dict[str, str] = field(default_factory=dict)
+    # The tick claim token, written with ``awaiting_response`` in one store write; the gateway admits the tick
+    # as the turn ``["loop-tick", route, <token>]``. Only that turn completes the tick, and only while the row
+    # still holds this claim; a stop or replace drops it, which also drops the tick's unstarted turn.
+    queued_turn: str = ""
+    # Set in the /heartbeat form (``--later --forever``): ticks deliver as quietly as heartbeats did.
+    quiet: bool = False
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)

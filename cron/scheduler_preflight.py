@@ -14,7 +14,9 @@ import logging
 import os
 from typing import Optional
 
+from cron import inbox as _inbox
 from cron.env_settings import cron_env_setting
+from cron.job_args import cron_send_base_url
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("cron.scheduler")
@@ -108,7 +110,7 @@ def _preflight_check_provider_key(job: dict, cfg: dict) -> Optional[str]:
         from hermes_cli.runtime_provider import resolve_runtime_provider
         kwargs = {"requested": requested, "target_model": model}
         if job.get("base_url"):
-            kwargs["explicit_base_url"] = job.get("base_url")
+            kwargs["explicit_base_url"] = cron_send_base_url(job.get("provider"), job["base_url"])
         resolve_runtime_provider(**kwargs)
     except AuthError as exc:
         if is_rate_limited_auth_error(exc):
@@ -250,11 +252,14 @@ class SharedRouteAdapters:
         return bool(self._primary) and bool(self._routes)
 
     def get(self, platform, target=None, default=None):
-        if not target or self._dispatch_routes is None:
-            return default
         adapter = self._primary.get(platform)
-        if adapter is None:
-            return default
+        return adapter if adapter is not None and self.serves(platform, target) else default
+
+    def serves(self, platform, target) -> bool:
+        """True when an exact route maps *target* to this profile and dispatch would pick it too;
+        the adapter-free half of ``get``, so preflight asks the same question delivery does."""
+        if not target or self._dispatch_routes is None:
+            return False
         platform_key = str(getattr(platform, "value", platform)).lower()
         chat_id = str(target.get("chat_id") or "") or None
         thread_id = target.get("thread_id")
@@ -286,8 +291,8 @@ class SharedRouteAdapters:
             if not route.matches(str(route.platform), **matched):
                 continue
             if self._dispatch_winner(route, matched, platform_key).profile == route.profile:
-                return adapter
-        return default
+                return True
+        return False
 
     def _dispatch_winner(self, route, matched, platform_key):
         """The route dispatch would pick for the target ``route`` matched: a chat-only route matches
@@ -319,30 +324,64 @@ def has_credential_platform(adapters, owned=None) -> bool:
         getattr(platform, "value", platform) != "local" for platform in adapters or ())
 
 
+def shared_route_serves(target: dict) -> bool:
+    """The primary's bot serves *target* for the profile being served: an exact primary route maps it here
+    (``SharedRouteAdapters.serves``) and the profile has no bot of its own, so cron rides the primary's
+    adapters (``has_credential_platform`` on the configured platforms, as the ticker reads the live ones)."""
+    routes, dispatch_routes = _primary_route_tables_for_current_home()
+    if not SharedRouteAdapters({}, routes, dispatch_routes=dispatch_routes).serves(target["platform"], target):
+        return False
+    try:
+        from gateway.config import load_gateway_config
+        connected = load_gateway_config().get_connected_platforms()
+    except Exception:
+        logger.debug("shared-route check: gateway config unavailable", exc_info=True)
+        return True  # the route decides, as when nothing reads this profile's bots
+    return not has_credential_platform(connected)
+
+
 def _preflight_check_delivery(job: dict) -> Optional[str]:
-    """Check delivery targets resolve to configured platforms. ``local``/``origin``/``all`` are
-    never checked (no gateway-config load). Unknown platform always blocks; known platform blocks
+    """Check delivery targets resolve to configured platforms. Every destination (``origin`` and
+    ``all`` expanded) first goes through delivery's own ``resolve_cron_destination``, so a platform
+    that left core is blocked with the install exactly when delivery would name it, and passed when
+    a primary route serves the parsed chat. ``origin``/``all`` get no other check (no gateway-config
+    load). Unknown platform always blocks; known platform blocks
     only if the gateway config loads AND reports it unconnected; config load failures fail OPEN.
-    ``failure_deliver`` gets the same rules — a typo'd failure platform would otherwise only
-    surface when a failure occurs (NS-788)."""
+    ``failure_deliver`` gets the same platform rules — a typo'd failure platform would otherwise only
+    surface when a failure occurs (NS-788) — but a failure-only destination the resolver cannot reach
+    (its ``origin`` or a moved platform without the plugin) never blocks the run: the failure delivery
+    attempt reports it."""
     deliver_value = _delivery._normalize_deliver_value(job.get("deliver", "local"))
     failure_deliver_value = _delivery._normalize_deliver_value(
         _delivery._delivery_lane_value(job, for_failure=True))
-    lane_values = [deliver_value]
+    lane_values = [(deliver_value, False)]
     if failure_deliver_value != deliver_value:
-        lane_values.append(failure_deliver_value)
+        lane_values.append((failure_deliver_value, True))
     platform_parts: list[str] = []
-    for lane_value in lane_values:
+    for lane_value, failure_only in lane_values:
         for part in lane_value.split(","):
             part = part.strip()
-            if not part or part.lower() in {"local", "origin", "all"}:
+            if not part or part.lower() == "local":
                 continue
             # bot-chat targets deliver via a local subprocess; failures land in last_delivery_error.
             if _delivery.parse_bot_chat_deliver_token(part) is not None:
                 continue
             if _delivery.parse_room_deliver_token(part) is not None:
                 continue  # Group Chat posts write the room store directly; no adapter needed.
-            platform_parts.append(part.split(":", 1)[0].strip())
+            if _inbox.is_inbox_token(part):
+                continue  # Filing marks the run's own session row; no adapter needed.
+            for token in _delivery._expand_routing_tokens(part):
+                # A dry run of delivery: the same resolver names the install exactly when delivery would.
+                target, error = _delivery.resolve_cron_destination(job, token, from_broadcast=part.lower() in _delivery._ROUTING_TOKENS)
+                if error and failure_only:
+                    # Needed only if the run fails: the failed delivery attempt reports it, the run goes ahead.
+                    logger.info("preflight: failure destination '%s' unresolved: %s", token, error)
+                    continue
+                if error:
+                    return f"delivery target '{token}': {error}"
+                if token == part and part.lower() not in {"origin", "all"} and not (
+                        target and _unloaded.moved_platform_hint(target["platform"])):
+                    platform_parts.append(part.split(":", 1)[0].strip())
     if not platform_parts:
         return None
 
@@ -433,9 +472,9 @@ def _empty_requested_mcp_toolsets(job: dict, cfg: dict) -> Optional[str]:
     requested = [str(name) for name in (job.get("enabled_toolsets") or [])]
     if not requested:
         return None
-    from hermes_cli.tools_config import enabled_mcp_server_names
-    from toolsets import resolve_toolset
-    from tools.mcp_tool_discovery import mcp_server_reconnecting
+    from tools.toolsets import enabled_mcp_server_names
+    from tools.toolsets import resolve_toolset
+    from tools.mcp.discovery import mcp_server_reconnecting
     missing = [name for name in requested
                if name in enabled_mcp_server_names(cfg) and not resolve_toolset(name)]
     # A server that worked in this process and is parked/self-probing after a network blip
@@ -472,6 +511,29 @@ def _empty_requested_mcp_toolsets(job: dict, cfg: dict) -> Optional[str]:
         "the job's toolsets.")
 
 
+def prepare_no_agent_delivery(job: dict, job_id: str) -> None:
+    """Get a no_agent job's delivery ready before its script runs.
+
+    Loads the profile ``.env`` so auto-delivery can resolve ``*_HOME_CHANNEL`` (the agent path's
+    per-run dotenv reload never runs for no_agent jobs; existing values win), then dry-runs the
+    destination resolver the way agent preflight does. That dry run discovers plugins and loads the
+    target-resolution code now, on the tree this process booted on: left for after the script, a
+    run spanning an in-place ``hermes update`` imported it from the new tree and the finished run
+    was recorded as ``delivery_failed`` with an ImportError. Its verdict is ignored: no_agent jobs
+    are not gated by preflight.
+    """
+    try:
+        from hermes_cli.env_loader import load_hermes_dotenv
+
+        load_hermes_dotenv(hermes_home=_sched._get_hermes_home())
+    except Exception:
+        logger.debug("Job '%s': no_agent .env reload failed", job_id, exc_info=True)
+    try:
+        _preflight_check_delivery(job)
+    except Exception:
+        logger.debug("Job '%s': no_agent delivery dry run failed", job_id, exc_info=True)
+
+
 def _preflight_job_config(job: dict, cfg: dict) -> Optional[str]:
     """Pre-dispatch validation: return a reason (missing key, unconfigured delivery, unready skill)
     so the caller refuses BEFORE building agent machinery or burning an LLM call. Every check fails
@@ -498,3 +560,4 @@ def _preflight_job_config(job: dict, cfg: dict) -> Optional[str]:
 # populated before ``scheduler`` re-exports from it.
 from cron import scheduler as _sched
 from cron import scheduler_delivery as _delivery
+from cron import scheduler_delivery_unloaded as _unloaded

@@ -15,7 +15,7 @@ _QUESTION_KEYS = ("qid", "question", "choices", "multi_select")
 
 def ask_clarify_batch(turn, questions) -> dict:
     from gateway.session_server_requests import ask_viewer_result
-    from tools.clarify_gateway import get_clarify_timeout
+    from approval.clarify_gateway import get_clarify_timeout
     from gateway.session_cli_turn import cli_turn
     authority, session_id, generation = turn._approval_owner
     selected = cli_turn(getattr(turn._ctx, 'inbound_message_id', None)).get('clarify_projection') == 'canonical_batch_v1'

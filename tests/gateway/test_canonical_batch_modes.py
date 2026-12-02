@@ -14,7 +14,7 @@ from tests.gateway.fixtures.canonical_batch_owner import Peer, QUESTIONS, make_o
 @pytest.mark.asyncio
 @pytest.mark.parametrize('ending', ['cancel', 'deadline', 'interrupt', 'legacy_error', 'legacy_last_lock', 'canonical_last_lock'])
 async def test_selected_batch_native_outcomes_and_legacy_settlers(tmp_path, monkeypatch, ending):
-    from tools import clarify_gateway
+    from approval import clarify_gateway
     monkeypatch.setattr(clarify_gateway, 'get_clarify_timeout', lambda: .5 if ending == 'deadline' else 5)
     seen = []
     agent = SimpleNamespace(_interrupt_requested=False)

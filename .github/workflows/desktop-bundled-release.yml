@@ -597,6 +597,11 @@ jobs:
           CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
           CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
         run: |
+          # A release can build a commit cut before this helper existed.
+          if [ ! -f scripts/releases/signature_cache.py ]; then
+            echo "::notice::the admitted commit predates the R2 signature cache; skipping"
+            exit 0
+          fi
           python -m scripts.releases.signature_cache restore \
             --target "${{ matrix.target.label }}" \
             --dir "$GITHUB_WORKSPACE/.cache/electron-builder-payload-signatures" \
@@ -706,6 +711,11 @@ jobs:
           CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
           CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
         run: |
+          # A release can build a commit cut before this helper existed.
+          if [ ! -f scripts/releases/signature_cache.py ]; then
+            echo "::notice::the admitted commit predates the R2 signature cache; skipping"
+            exit 0
+          fi
           python -m scripts.releases.signature_cache save \
             --target "${{ matrix.target.label }}" \
             --dir "$GITHUB_WORKSPACE/.cache/electron-builder-payload-signatures" \
@@ -1261,6 +1271,11 @@ jobs:
           CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
           CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
         run: |
+          # A release can build a commit cut before this helper existed.
+          if [ ! -f scripts/releases/signature_cache.py ]; then
+            echo "::notice::the admitted commit predates the R2 signature cache; skipping"
+            exit 0
+          fi
           python -m scripts.releases.signature_cache restore \
             --target "${{ matrix.target.label }}" \
             --dir "$GITHUB_WORKSPACE/.cache/mac-payload-signatures" \
@@ -1338,6 +1353,11 @@ jobs:
           CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
           CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
         run: |
+          # A release can build a commit cut before this helper existed.
+          if [ ! -f scripts/releases/signature_cache.py ]; then
+            echo "::notice::the admitted commit predates the R2 signature cache; skipping"
+            exit 0
+          fi
           python -m scripts.releases.signature_cache save \
             --target "${{ matrix.target.label }}" \
             --dir "$GITHUB_WORKSPACE/.cache/mac-payload-signatures" \

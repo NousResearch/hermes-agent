@@ -111,6 +111,16 @@ _BROWSERS = (
 _BROWSER_BY_KEY = {b.key: b for b in _BROWSERS}
 
 
+def browser_family_keys() -> tuple[str, ...]:
+    """Canonical keys of the supported Chromium-family browsers, launch-candidate order.
+
+    Public for plugins (plugin_api.json; plugin request #162657): a browser-profile
+    plugin validates its configured ``browser`` value and lists the known families
+    without reaching the private ``_BROWSER_BY_KEY`` table.
+    """
+    return tuple(b.key for b in _BROWSERS)
+
+
 # --- Default-Chromium resolution (``browser.use_real_profile``) ------------------------
 # Only Chromium-family browsers are supported; a non-Chromium default (Firefox, Safari)
 # resolves to None and the caller fails closed. Each platform table is a STABLE map plus a
@@ -577,10 +587,15 @@ def _real_profile_autoclose() -> bool:
     return bool(_browser_setting("real_profile_autoclose") or False)
 
 
-def _processes_holding_profile(src: str):
+def processes_holding_profile(src: str):
     """Yield psutil.Process instances holding ``src`` open: Chromium-family binaries whose
     cmdline references THIS user-data-dir — never an unrelated same-PID process. An unreadable
-    cmdline is skipped."""
+    cmdline is skipped.
+
+    Public for plugins (plugin_api.json; plugin request #162657): a browser-profile plugin
+    detects a single-instance-lock holder before launching. Yields psutil Process objects;
+    callers must tolerate process races between yield and use.
+    """
     try:
         import psutil
     except ImportError:  # hard dep; defensive
@@ -612,7 +627,7 @@ def close_browser_holding_profile(src: str, timeout: float = 15.0) -> tuple[bool
         import psutil
     except ImportError:
         return False, "psutil unavailable — cannot close the browser automatically."
-    procs = list(_processes_holding_profile(src))
+    procs = list(processes_holding_profile(src))
     if not procs:
         # Already closed, or the holder is a different user / unreadable — caller re-probes.
         return False, "no matching browser process found holding the profile."

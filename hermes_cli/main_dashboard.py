@@ -44,14 +44,45 @@ def _find_stale_dashboard_pids(*, exclude_pids: set[int] | None = None,
     return _pids_owned_by_hermes_home(pids, scope_home) if scope_home else pids
 
 
+def _wrapped_hermes_subcommand(command: str) -> str | None:
+    """Subcommand of a Hermes backend hidden inside a wrapper command string.
+
+    A launchd plist may run the backend through ``/usr/bin/osascript -e`` (JXA
+    ``$.system("exec …/hermes dashboard …")``) or ``/bin/sh -c '…hermes …'``. The
+    token matcher sees only the wrapper's argv (one big ``-e``/``-c`` string),
+    so the embedded ``hermes dashboard|serve`` never surfaces as an entry token.
+    This is wrapper-gated (head executable must be a known wrapper), never a bare
+    substring, so ``vim notes about hermes serve`` still parses as None (#121156).
+    """
+    head = (command.strip().split(None, 1)[0] if command.strip() else "")
+    if os.path.basename(head.strip("\"'")).lower() not in _WRAPPER_RUNTIME_HEADS:
+        return None
+    match = re.search(
+        r"""(?:^|[\s\"'])(?:\S*/)?hermes(?:\.exe)?\s+(dashboard|serve)\b""",
+        command, re.IGNORECASE)
+    return match.group(1).lower() if match else None
+
+
+_WRAPPER_RUNTIME_HEADS = frozenset({
+    "osascript",
+    "sh", "bash", "dash", "zsh", "ksh", "csh", "tcsh", "fish",
+    "env", "nohup", "sudo",
+})
+
+
 def _parse_dashboard_runtime(command: str) -> tuple[str, str, int] | None:
     """Best-effort parse of a dashboard/server cmdline into mode, host, and port.
 
     The mode is the canonical holder subcommand, never an argv substring: this gates the launchd
-    backend inventory (a kill + kickstart path) and ``--status`` (#121156).
+    backend inventory (a kill + kickstart path) and ``--status`` (#121156). Wrapper-carried
+    backends (launchd ``osascript -e`` JXA, ``sh -c``) fall back to the wrapper-gated
+    embedded-command match — the plist's true single-``-e`` argv never exposes a bare
+    ``hermes`` token, while the same command flattened through ``ps`` does.
     """
     from hermes_cli.update_cmd_windows import _hermes_holder_subcommand
     mode = _hermes_holder_subcommand(command)
+    if mode not in ("dashboard", "serve"):
+        mode = _wrapped_hermes_subcommand(command)
     if mode not in ("dashboard", "serve"):
         return None
 
@@ -357,11 +388,29 @@ def _launchd_job_owning_backend(
     def _norm(argv: list[str]) -> list[str]:
         return [a for a in argv if a != "--no-open"]
 
+    def _wrapper_runtime(argv: list[str]) -> tuple[str, str, int] | None:
+        # Wrapper-carried backends (osascript -e JXA, sh -c): the ps-text argv never
+        # equals the plist's single-script argv, so match on parsed runtime identity.
+        # Gated on wrappers: plain `hermes dashboard` argv keeps the exact-match rule
+        # above (profile flags are invisible to the runtime parse and must not claim).
+        head = os.path.basename((argv[0] if argv else "").strip("\"'")).lower()
+        if head not in _WRAPPER_RUNTIME_HEADS:
+            return None
+        try:
+            return _parse_dashboard_runtime(shlex.join(argv))
+        except (ValueError, AttributeError):
+            return None
+
     for domain, label, argv, live_pid in jobs:
         if live_pid is not None and (live_pid == pid or live_pid in ancestors):
             return (domain, label, live_pid)
         if cmdline is not None and _norm(list(cmdline)) == _norm(argv):
             return (domain, label, live_pid)
+        if cmdline is not None:
+            want = _wrapper_runtime(argv)
+            got = _wrapper_runtime(cmdline)
+            if want is not None and got == want:
+                return (domain, label, live_pid)
     return None
 
 
@@ -381,10 +430,21 @@ def _restart_launchd_job(domain: str, label: str, old_pid: int | None, *, timeou
 
 
 def _dashboard_cmdline_for_pid(pid: int) -> list[str] | None:
-    """Exact argv of a running process: ``/proc/<pid>/cmdline`` (Linux), ``ps -o command=`` + shlex
-    (macOS), None on Windows (no graceful taskkill window; Desktop manages its backend)."""
+    """Exact argv of a running process: psutil true argv, else ``/proc/<pid>/cmdline``
+    (Linux), else ``ps -o command=`` + shlex (macOS), None on Windows (no graceful
+    taskkill window; Desktop manages its backend).
+
+    The ``ps`` text fallback mangles quoting (an ``osascript -e`` JXA script is one
+    argv element but many ``ps`` words), so replaying its split output dies with
+    ``Can't find variable: stdlib``. Prefer the real argv whenever psutil is present.
+    """
     if sys.platform == "win32":
         return None
+    with contextlib.suppress(Exception):
+        import psutil
+        argv = psutil.Process(pid).cmdline()
+        if argv:
+            return list(argv)
     try:
         cmdline_path = f"/proc/{pid}/cmdline"
         if os.path.exists(cmdline_path):

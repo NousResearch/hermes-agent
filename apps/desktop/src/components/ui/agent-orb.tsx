@@ -25,6 +25,8 @@ export interface AgentOrbProps {
   shape?: null | string
   /** Optional custom uploaded/generated image URL; when set, renders circular photo. */
   image?: null | string
+  /** Optional owning connection: its appearance record wins over the bare (legacy) one. */
+  connectionId?: null | string
   /** Edge in px; omit to let CSS class dimensions drive the circle size. */
   size?: number
   className?: string
@@ -34,6 +36,7 @@ export interface AgentOrbProps {
 export function AgentOrb({
   className,
   color,
+  connectionId,
   image,
   index,
   inverted,
@@ -44,13 +47,19 @@ export function AgentOrb({
   const storedAvatars = useStore($portalAgentAvatars)
   const profileColors = useStore($profileColors)
 
-  const resolved = resolvePortalAgentAvatar(profile, storedAvatars, profileColors, {
-    ...(color !== undefined ? { color } : {}),
-    ...(image !== undefined ? { image } : {}),
-    ...(index !== undefined ? { index } : {}),
-    ...(inverted !== undefined ? { inverted } : {}),
-    ...(shape !== undefined ? { shape } : {})
-  })
+  const resolved = resolvePortalAgentAvatar(
+    profile,
+    storedAvatars,
+    profileColors,
+    {
+      ...(color !== undefined ? { color } : {}),
+      ...(image !== undefined ? { image } : {}),
+      ...(index !== undefined ? { index } : {}),
+      ...(inverted !== undefined ? { inverted } : {}),
+      ...(shape !== undefined ? { shape } : {})
+    },
+    connectionId
+  )
 
   const row = Math.floor(resolved.index / PORTAL_AVATAR_GRID)
   const col = resolved.index % PORTAL_AVATAR_GRID

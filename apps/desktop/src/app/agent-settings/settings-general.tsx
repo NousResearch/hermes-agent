@@ -1,6 +1,15 @@
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
-import { createContext, type Dispatch, type ReactNode, type SetStateAction, useContext, useState } from 'react'
+import {
+  createContext,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+  useContext,
+  useEffect,
+  useRef,
+  useState
+} from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { CodeEditor } from '@/components/chat/code-editor'
@@ -16,11 +25,13 @@ import { getProfileSoul, updateProfileSoul } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { PORTAL_AGENT_MASKS, portalAgentSwatch } from '@/lib/portal-profile-color'
 import { PROFILE_SWATCHES, resolveProfileColor } from '@/lib/profile-color'
+import { notifyError } from '@/store/notifications'
+import { $portalAgentAvatars, resolvePortalAgentAvatar } from '@/store/portal-agent-avatar'
 import {
-  $portalAgentAvatars,
-  resolvePortalAgentAvatar,
-  setPortalAgentAvatar
-} from '@/store/portal-agent-avatar'
+  persistPortalAgentAppearance,
+  type PortalAgentAppearancePatch,
+  syncProfileAvatarFromGateway
+} from '@/store/portal-agent-avatar-sync'
 import { $profileColors, normalizeProfileKey, setProfileColor } from '@/store/profile'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -124,7 +135,7 @@ export function AgentGeneralSettings({
         <ListRow
           action={
             redesign ? (
-              <PortalColorSwatches label={g.colorSwatch} profile={owner.profile} />
+              <PortalColorSwatches label={g.colorSwatch} owner={owner} />
             ) : (
               <AgentColorSwatches label={g.colorSwatch} profile={owner.profile} />
             )
@@ -132,7 +143,7 @@ export function AgentGeneralSettings({
           description={g.colorDescription}
           title={g.color}
         />
-        {redesign ? <PortalAvatarRow label={g.colorSwatch} profile={owner.profile} /> : null}
+        {redesign ? <PortalAvatarRow label={g.colorSwatch} owner={owner} /> : null}
       </AgentSettingsGroup>
       {profile.path && (
         <AgentSettingsGroup title={g.profile}>
@@ -320,8 +331,45 @@ interface AgentColorSwatchesProps {
   label: string
 }
 
+interface PortalAppearanceProps {
+  owner: AgentRouteOwner
+  label: string
+}
+
+/** Downscale a picked photo to a 256×256 centre crop PNG for profiles.set_asset. */
+function normalizeAvatarPhoto(file: File, edge = 256): Promise<string> {
+  const { promise, reject, resolve } = Promise.withResolvers<string>()
+  const reader = new FileReader()
+
+  reader.onerror = () => reject(reader.error ?? new Error('Could not read the photo.'))
+  reader.onload = () => {
+    const image = new Image()
+
+    image.onerror = () => reject(new Error('Could not read the photo.'))
+    image.onload = () => {
+      try {
+        const canvas = document.createElement('canvas')
+        canvas.width = edge
+        canvas.height = edge
+        const side = Math.min(image.width, image.height)
+        canvas
+          .getContext('2d')!
+          .drawImage(image, (image.width - side) / 2, (image.height - side) / 2, side, side, 0, 0, edge, edge)
+        resolve(canvas.toDataURL('image/png'))
+      } catch (error) {
+        reject(error)
+      }
+    }
+    image.src = typeof reader.result === 'string' ? reader.result : ''
+  }
+  reader.readAsDataURL(file)
+
+  return promise
+}
+
 /** Figma's eight cyanotype theme color masks (17032:1351) with HADESK-233 light-mode contrast. */
-function PortalColorSwatches({ profile, label }: AgentColorSwatchesProps) {
+function PortalColorSwatches({ owner, label }: PortalAppearanceProps) {
+  const { connectionId, profile } = owner
   const colors = useStore($profileColors)
   const key = normalizeProfileKey(profile)
   const current = portalAgentSwatch(colors[key] ?? resolveProfileColor(profile, colors)).id
@@ -333,7 +381,7 @@ function PortalColorSwatches({ profile, label }: AgentColorSwatchesProps) {
           aria-label={`${label}: ${mask.label}`}
           aria-pressed={mask.id === current}
           key={mask.id}
-          onClick={() => setProfileColor(profile, mask.hue)}
+          onClick={() => void persistPortalAgentAppearance({ connectionId, profile }, { color: mask.hue })}
           style={{ color: mask.token }}
           type="button"
         />
@@ -343,18 +391,49 @@ function PortalColorSwatches({ profile, label }: AgentColorSwatchesProps) {
 }
 
 /** Redesign artwork orb selector inside Agent Settings → General → Identity (HADESK-232). */
-function PortalAvatarRow({ profile, label }: AgentColorSwatchesProps) {
+function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
+  const { connectionId, profile } = owner
   const storedAvatars = useStore($portalAgentAvatars)
   const colors = useStore($profileColors)
   const [pickerOpen, setPickerOpen] = useState(false)
-  const resolved = resolvePortalAgentAvatar(profile, storedAvatars, colors)
+  const [uploading, setUploading] = useState(false)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const resolved = resolvePortalAgentAvatar(profile, storedAvatars, colors, undefined, connectionId)
+
+  useEffect(() => {
+    void syncProfileAvatarFromGateway({ connectionId, profile })
+  }, [connectionId, profile])
+
+  const applyAppearance = (patch: PortalAgentAppearancePatch) =>
+    persistPortalAgentAppearance({ connectionId, profile }, patch)
+
+  const uploadPhoto = async (file: File | undefined) => {
+    if (!file || uploading) {
+      return
+    }
+
+    setUploading(true)
+
+    try {
+      const image = await normalizeAvatarPhoto(file)
+      await applyAppearance({ image })
+    } catch (error) {
+      notifyError(error, 'Could not save that photo.')
+    } finally {
+      setUploading(false)
+
+      if (fileRef.current) {
+        fileRef.current.value = ''
+      }
+    }
+  }
 
   return (
     <div className="agent-avatar-setting">
       <ListRow
         action={
           <div className="agent-avatar-setting-actions">
-            <AgentOrb profile={profile} size={36} />
+            <AgentOrb connectionId={connectionId} profile={profile} size={36} />
             <Button
               aria-expanded={pickerOpen}
               onClick={() => setPickerOpen(open => !open)}
@@ -364,6 +443,28 @@ function PortalAvatarRow({ profile, label }: AgentColorSwatchesProps) {
             >
               {pickerOpen ? 'Done' : 'Choose artwork'}
             </Button>
+            <Button
+              disabled={uploading}
+              onClick={() => fileRef.current?.click()}
+              size="sm"
+              type="button"
+              variant="secondary"
+            >
+              {uploading ? 'Uploading…' : 'Upload photo'}
+            </Button>
+            {resolved.image ? (
+              <Button onClick={() => void applyAppearance({ image: null })} size="sm" type="button" variant="ghost">
+                Remove photo
+              </Button>
+            ) : null}
+            <input
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              className="hidden"
+              onChange={event => void uploadPhoto(event.target.files?.[0])}
+              ref={fileRef}
+              tabIndex={-1}
+              type="file"
+            />
           </div>
         }
         description="Pick one of 256 cyanotype artworks and mask mode for this agent."
@@ -376,9 +477,13 @@ function PortalAvatarRow({ profile, label }: AgentColorSwatchesProps) {
             colorLabel={label}
             index={resolved.index}
             inverted={resolved.inverted}
-            onColor={hue => setProfileColor(profile, hue)}
-            onIndex={index => setPortalAgentAvatar(profile, { image: null, index })}
-            onInverted={inverted => setPortalAgentAvatar(profile, { image: null, inverted })}
+            onColor={hue => void applyAppearance({ color: hue })}
+            onIndex={index =>
+              void applyAppearance({ index, inverted: resolved.inverted, ...(resolved.image ? { image: null } : {}) })
+            }
+            onInverted={inverted =>
+              void applyAppearance({ index: resolved.index, inverted, ...(resolved.image ? { image: null } : {}) })
+            }
             profile={profile}
           />
         </div>

@@ -127,8 +127,20 @@ export const $portalAgentAvatars = persistentAtom<Record<string, PortalAgentAvat
   })
 )
 
-export function setPortalAgentAvatar(profile: string, patch: PortalAgentAvatarConfig | null): void {
+/** Storage key for one agent's appearance: connection-scoped when known, bare otherwise. */
+export function portalAgentAvatarKey(profile: string, connectionId?: null | string): string {
   const key = normalizeProfileKey(profile)
+  const scope = typeof connectionId === 'string' ? connectionId.trim() : ''
+
+  return scope ? `${scope}:${key}` : key
+}
+
+export function setPortalAgentAvatar(
+  profile: string,
+  patch: PortalAgentAvatarConfig | null,
+  connectionId?: null | string
+): void {
+  const key = portalAgentAvatarKey(profile, connectionId)
   const current = $portalAgentAvatars.get()
 
   if (patch === null) {
@@ -154,11 +166,9 @@ export function setPortalAgentAvatar(profile: string, patch: PortalAgentAvatarCo
   }
 
   if ('image' in patch) {
-    if (patch.image) {
-      merged.image = patch.image
-    } else {
-      delete merged.image
-    }
+    // Keep an explicit null: it shadows a legacy bare-record photo during
+    // connection-scoped lookup, so choosing an orb really removes the photo.
+    merged.image = patch.image || null
   }
 
   const sanitized = sanitizeAvatarConfig(merged)
@@ -175,8 +185,12 @@ export function setPortalAgentAvatar(profile: string, patch: PortalAgentAvatarCo
   $portalAgentAvatars.set({ ...current, [key]: sanitized })
 }
 
-export function rekeyPortalAgentAvatar(fromProfile: string, toProfile?: string): void {
-  const fromKey = normalizeProfileKey(fromProfile)
+export function rekeyPortalAgentAvatar(
+  fromProfile: string,
+  toProfile?: string,
+  connectionId?: null | string
+): void {
+  const fromKey = portalAgentAvatarKey(fromProfile, connectionId)
   const current = $portalAgentAvatars.get()
 
   if (!Object.hasOwn(current, fromKey)) {
@@ -191,11 +205,11 @@ export function rekeyPortalAgentAvatar(fromProfile: string, toProfile?: string):
     return
   }
 
-  $portalAgentAvatars.set({ ...rest, [normalizeProfileKey(toProfile)]: entry })
+  $portalAgentAvatars.set({ ...rest, [portalAgentAvatarKey(toProfile, connectionId)]: entry })
 }
 
-export function dropPortalAgentAvatar(profile: string): void {
-  rekeyPortalAgentAvatar(profile)
+export function dropPortalAgentAvatar(profile: string, connectionId?: null | string): void {
+  rekeyPortalAgentAvatar(profile, undefined, connectionId)
 }
 
 export interface ResolvedPortalAgentAvatar {
@@ -203,6 +217,30 @@ export interface ResolvedPortalAgentAvatar {
   inverted: boolean
   image: null | string
   mask: PortalAgentSwatch
+}
+
+/** Resolve one agent's stored appearance: its connection-scoped record, with the bare
+ *  (pre-scoping) record filling every key it does not carry. */
+function storedAvatarFor(
+  storedAvatars: Readonly<Record<string, PortalAgentAvatarConfig>>,
+  profile: null | string | undefined,
+  connectionId?: null | string
+): PortalAgentAvatarConfig | undefined {
+  const key = normalizeProfileKey(profile)
+  const scopedKey = portalAgentAvatarKey(key, connectionId)
+  const bare = storedAvatars[key]
+
+  if (scopedKey === key) {
+    return bare
+  }
+
+  const scoped = storedAvatars[scopedKey]
+
+  if (!scoped) {
+    return bare
+  }
+
+  return bare ? { ...bare, ...scoped } : scoped
 }
 
 /** Resolve the exact orb artwork, invert mode, mask swatch, and custom photo for an agent. */
@@ -216,10 +254,11 @@ export function resolvePortalAgentAvatar(
     index?: number
     inverted?: boolean
     shape?: null | string
-  }
+  },
+  connectionId?: null | string
 ): ResolvedPortalAgentAvatar {
   const key = normalizeProfileKey(profile)
-  const stored = storedAvatars[key]
+  const stored = storedAvatarFor(storedAvatars, key, connectionId)
   const parsedShape = parseOrbShape(overrides?.shape)
   const index = clampAvatarIndex(
     overrides?.index ?? parsedShape?.index ?? stored?.index ?? defaultAvatarIndexFor(key)

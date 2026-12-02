@@ -339,7 +339,12 @@ export function OverviewPane() {
       <div className="portal-overview-inner">
         <header className="portal-overview-agent" data-section="agent">
           <span className="portal-overview-orb">
-            <AgentOrb className="portal-overview-orb-tile" profile={profile} size={72} />
+            <AgentOrb
+              className="portal-overview-orb-tile"
+              connectionId={owner.connectionId}
+              profile={profile}
+              size={72}
+            />
           </span>
           <h2 className="portal-overview-name">{name}</h2>
           <p aria-live="polite" className="portal-overview-status">

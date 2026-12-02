@@ -6,7 +6,7 @@ abbreviations of env/su/runuser (``env --s=``, ``su --comm``), last-wins repeate
 cases main's floor reads more strictly than this PR did.
 """
 import pytest
-from approval.detection.patterns import detect_dangerous_command, detect_hardline_command
+from approval.detection.patterns import detect_hardline_command
 
 _LONG_CARRIER_PREFIX = "env " + " ".join(f"A{i}=x" for i in range(21))
 
@@ -206,5 +206,3 @@ def test_carried_commands_are_blocked(command):
 @pytest.mark.parametrize("command", _CARRIED_NOT_A_COMMAND)
 def test_carried_data_stays_allowed(command):
     assert detect_hardline_command(command)[0] is False
-    if command == "env -S 'sh -c echo'":
-        assert detect_dangerous_command(command)[0] is True

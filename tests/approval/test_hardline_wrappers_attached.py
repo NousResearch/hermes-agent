@@ -53,6 +53,9 @@ def test_wrapper_prefixes_reach_the_hardline_floor(cmd):
         "stdbuf -oL grep -r pattern logs/",
         "flock /tmp/hermes.lock python backup.py",
         "grep timeout /var/log/syslog",
+        # Reattaching to a session named like a command starts no program.
+        "screen -r reboot",
+        "screen -x reboot",
         'echo "bash -c\'shutdown now\'" is just data',
     ],
 )

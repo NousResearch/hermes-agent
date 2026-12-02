@@ -211,6 +211,13 @@ _SNAPSHOTS: tuple[tuple[str, Optional[str], str, dict], ...] = (
     ("anthropic", _ANTHROPIC_URL, "anthropic-pricing-2026-11", {
         ("claude-fable-5-2", "claude-mythos-5-2"): _FABLE_5_2,
     }),
+    # https://platform.claude.com/docs/en/about-claude/pricing#model-pricing
+    # Read 2026-12-02; USD per million tokens, model-specific cache-read discounts.
+    ("anthropic", _ANTHROPIC_URL + "#model-pricing", "anthropic-pricing-2026-12-02", {
+        "claude-sonnet-5-5": ("2.00", "10.00", "0.10", "2.50"),
+        "claude-fable-5-1": ("10.00", "50.00", "0.25", "12.50"),
+        "claude-fable-5": ("10.00", "50.00", "1.00", "12.50"),
+    }),
     ("openai", "https://openai.com/api/pricing/", "openai-pricing-2026-03-16", {
         "gpt-4o": ("2.50", "10.00", "1.25"), "gpt-4o-mini": ("0.15", "0.60", "0.075"),
         "gpt-4.1": ("2.00", "8.00", "0.50"), "gpt-4.1-mini": ("0.40", "1.60", "0.10"),
@@ -291,6 +298,17 @@ for _provider, _url, _version, _rows in _SNAPSHOTS:
         for _model in ((_models,) if isinstance(_models, str) else _models):
             _OFFICIAL_DOCS_PRICING[(_provider, _model)] = _entry
 del _SNAPSHOTS, _provider, _url, _version, _rows, _models, _rates, _entry, _model
+
+# https://platform.claude.com/docs/en/about-claude/pricing#long-context-pricing
+# Read 2026-12-02. Whole prompt = ordinary input + cache reads + cache writes;
+# 100,000 itself is the lower tier. These are first-party rates, not aggregator prices.
+_OFFICIAL_DOCS_PRICING[("anthropic", "claude-haiku-5-5")] = _snap(
+    "0.10", "0.50", "0.01", "0.125",
+    url=_ANTHROPIC_URL + "#long-context-pricing", version="anthropic-pricing-2026-12-02",
+    tier_threshold_tokens=100_000,
+    input_cost_per_million_above=Decimal("0.50"), output_cost_per_million_above=Decimal("2.50"),
+    cache_read_cost_per_million_above=Decimal("0.05"), cache_write_cost_per_million_above=Decimal("0.625"),
+)
 
 # GPT-6 Astra uses whole-request pricing above the 272K prompt tier.  Keep this
 # account-gated model out of generic static catalogs, but retain published billing
@@ -566,26 +584,52 @@ def _anthropic_fast_mode_entry(model: str) -> Optional[PricingEntry]:
         _normalize_anthropic_model_name(name))
 
 
-def _openrouter_pricing_entry(route: BillingRoute) -> Optional[PricingEntry]:
+def _openrouter_pricing_entry(route: BillingRoute, prompt_tokens: int = 0) -> Optional[PricingEntry]:
     return _pricing_entry_from_metadata(
         fetch_model_metadata(), route.model,
         source_url="https://openrouter.ai/docs/api/api-reference/models/get-models",
-        pricing_version="openrouter-models-api",
+        pricing_version="openrouter-models-api", prompt_tokens=prompt_tokens,
     )
 
 
+def _catalog_prompt_pricing(pricing: dict[str, Any], prompt_tokens: int) -> Optional[dict[str, Any]]:
+    """Apply published whole-prompt overrides, strictly above each boundary.
+
+    https://openrouter.ai/docs/client-sdks/python/components/pricingoverride
+    The Portal publishes the same shape at https://inference-api.nousresearch.com/v1/models.
+    Time-conditioned rates need the request instant, which this lookup does not carry;
+    refuse them rather than silently estimating at an unconditional price.
+    """
+    selected = dict(pricing)
+    overrides = pricing.get("overrides") or []
+    for row in overrides:
+        if not isinstance(row, dict) or any(k in row for k in ("utc_start", "utc_end", "utc_days")):
+            return None
+        raw_threshold = row.get("min_prompt_tokens")
+        threshold = _to_decimal(raw_threshold)
+        if raw_threshold is not None and (threshold is None or not threshold.is_finite() or threshold < 0):
+            return None
+        if threshold is None or prompt_tokens > threshold:
+            selected.update(row)  # later applicable entries win per price key, in catalog order
+    return selected
+
+
 def _pricing_entry_from_metadata(
-    metadata: dict[str, dict[str, Any]], model_id: str, *, source_url: str, pricing_version: str
+    metadata: dict[str, dict[str, Any]], model_id: str, *, source_url: str, pricing_version: str,
+    prompt_tokens: int = 0,
 ) -> Optional[PricingEntry]:
     if model_id not in metadata:
         return None
-    pricing = metadata[model_id].get("pricing") or {}
+    pricing = _catalog_prompt_pricing(metadata[model_id].get("pricing") or {}, prompt_tokens)
+    if pricing is None:
+        return None
     rejected: set[str] = set()
 
     def rate(key: str, *aliases: str) -> Optional[Decimal]:
         raw = pricing.get(key)
-        for alias in aliases:  # alias chain is truthiness-based (``a or b or c``)
-            raw = raw or pricing.get(alias)
+        for alias in aliases:
+            if raw is None:  # numeric zero is a published price, not an absent field
+                raw = pricing.get(alias)
         value = _to_decimal(raw)
         # A negative rate is a "pricing varies" sentinel (OpenRouter publishes "-1" for
         # openrouter/auto), not a price: priced through, it books huge negative session costs.
@@ -644,25 +688,30 @@ def _models_dev_pricing_entry(route: BillingRoute) -> Optional[PricingEntry]:
 
 def get_pricing_entry(
     model_name: str, provider: Optional[str] = None, base_url: Optional[str] = None,
-    api_key: Optional[str] = None,
+    api_key: Optional[str] = None, *, prompt_tokens: int = 0,
 ) -> Optional[PricingEntry]:
     route = resolve_billing_route(model_name, provider=provider, base_url=base_url)
     if route.billing_mode == "subscription_included":
         return _INCLUDED_ENTRY
     if route.provider == "openrouter":
-        return _openrouter_pricing_entry(route)
+        return _openrouter_pricing_entry(route, prompt_tokens)
 
     bundled_entry = _lookup_official_docs_pricing(route)
     if bundled_entry:
         return bundled_entry
     if route.base_url:
+        metadata = fetch_endpoint_model_metadata(route.base_url, api_key=api_key or "")
         entry = _pricing_entry_from_metadata(
-            fetch_endpoint_model_metadata(route.base_url, api_key=api_key or ""), route.model,
+            metadata, route.model,
             source_url=f"{route.base_url.rstrip('/')}/models",
-            pricing_version="openai-compatible-models-api",
+            pricing_version="openai-compatible-models-api", prompt_tokens=prompt_tokens,
         )
         if entry:
             return entry
+        # A published nonempty pricing row the endpoint refused (unsupported conditions or
+        # invalid rates) is unknown, not an absent price: never borrow another catalog's rate.
+        if ((metadata or {}).get(route.model) or {}).get("pricing"):
+            return None
     return _models_dev_pricing_entry(route)
 
 
@@ -699,12 +748,18 @@ _CACHE_WRITE_TIER_PATHS = (
     ("1h", ("cache_creation", "ephemeral_1h_input_tokens")),
     ("30m", ("input_tokens_details", "cache_write_tokens_details", "ttl_30m_tokens")),
     ("12h", ("input_tokens_details", "cache_write_tokens_details", "ttl_12h_tokens")),
+    ("30m", ("prompt_tokens_details", "cache_write_tokens_details", "ttl_30m_tokens")),
+    ("12h", ("prompt_tokens_details", "cache_write_tokens_details", "ttl_12h_tokens")),
 )
 
 
 def cache_write_tiers(response_usage: Any) -> tuple[tuple[str, int], ...]:
     """Non-zero ``(tier, tokens)`` pairs the response proved for its cache writes."""
-    return tuple((tier, n) for tier, path in _CACHE_WRITE_TIER_PATHS if (n := _usage_field(response_usage, *path)))
+    tiers: dict[str, int] = {}
+    for tier, path in _CACHE_WRITE_TIER_PATHS:
+        if tier not in tiers and (n := _usage_field(response_usage, *path)):
+            tiers[tier] = n
+    return tuple(tiers.items())
 
 
 def normalize_usage(
@@ -766,32 +821,42 @@ def normalize_usage(
     )
 
 
-# Anthropic bills a 1-hour cache write at 2x base input; the table's cache_write rate is the 5-minute
-# tier (1.25x). Pricing every write at the 5m rate under-reports a 1h session's spend by ~37%. A live
-# catalog prices the 1h tier itself: its ``input_cache_write_1h`` (Claude on Nous Portal / OpenRouter:
-# 2x) or, absent one, its single write rate (Qwen on Nous bills a 1h write at 1.25x).
-_ONE_HOUR_WRITE_MULTIPLIER = Decimal(2)
+# Total write rates (not additive fees), only for the first-party snapshots:
+# https://platform.claude.com/docs/en/about-claude/pricing#prompt-caching
+# https://developers.openai.com/api/docs/guides/prompt-caching#cache-lifetime-gpt-5-6-and-later
+# An aggregator's model name never grants it the author's billing rules.
+_LONG_WRITE_MULTIPLIERS = {("anthropic", "1h"): Decimal(2), ("bedrock", "1h"): Decimal(2),
+                           ("openai", "12h"): Decimal("2.5")}
 _WRITE_NOTE = ("cache-write pricing unavailable for route",)
 
 
-def _cache_write_buckets(usage: CanonicalUsage, entry: PricingEntry) -> tuple[tuple[Any, ...], ...]:
-    """``(tokens, rate, rate_above, note)`` rows for the cache writes: the 1h-tier tokens the usage
-    names at 2x input, the rest at the table's (5-minute) write rate."""
-    one_hour = min(dict(usage.cache_write_by_ttl).get("1h", 0), usage.cache_write_tokens)
-    if one_hour and entry.source == "provider_models_api":
-        rate = entry.cache_write_1h_cost_per_million or entry.cache_write_cost_per_million
-        return ((usage.cache_write_tokens - one_hour, entry.cache_write_cost_per_million, None, _WRITE_NOTE),
-                (one_hour, rate, None, _WRITE_NOTE))
-    if not one_hour or entry.input_cost_per_million is None:
-        return ((usage.cache_write_tokens, entry.cache_write_cost_per_million,
-                 entry.cache_write_cost_per_million_above, _WRITE_NOTE),)
-    above = entry.input_cost_per_million_above
-    return (
-        (usage.cache_write_tokens - one_hour, entry.cache_write_cost_per_million,
-         entry.cache_write_cost_per_million_above, _WRITE_NOTE),
-        (one_hour, entry.input_cost_per_million * _ONE_HOUR_WRITE_MULTIPLIER,
-         above * _ONE_HOUR_WRITE_MULTIPLIER if above is not None else None, _WRITE_NOTE),
-    )
+def _cache_write_buckets(usage: CanonicalUsage, entry: PricingEntry, *, provider: str = "") -> tuple[tuple[Any, ...], ...]:
+    """Price reported long-lived writes separately; unspecified tokens keep the base write rate.
+
+    A catalog's missing long-tier price is unknown, not its short-tier price. Zero stays zero.
+    The reported split is bounded by total writes so inconsistent detail cannot double-bill.
+    """
+    remaining = usage.cache_write_tokens
+    buckets: list[tuple[Any, ...]] = []
+    for ttl, tokens in usage.cache_write_by_ttl:
+        if ttl in {"5m", "30m"}:
+            continue
+        count = min(max(0, tokens), remaining)
+        remaining -= count
+        rate, above = None, None
+        if entry.source == "provider_models_api" and ttl == "1h":
+            rate = entry.cache_write_1h_cost_per_million
+        elif (entry.source == "official_docs_snapshot"
+              and (provider != "openai" or entry.cache_write_cost_per_million is not None)
+              and (multiplier := _LONG_WRITE_MULTIPLIERS.get((provider, ttl)))):
+            # Only the GPT-5.6+ snapshots declare a short-write price. Older
+            # OpenAI rows must not acquire an undocumented extended-write rate.
+            inp, inp_above = entry.input_cost_per_million, entry.input_cost_per_million_above
+            rate = None if inp is None else inp * multiplier
+            above = None if inp_above is None else inp_above * multiplier
+        buckets.append((count, rate, above, _WRITE_NOTE))
+    return (*buckets, (remaining, entry.cache_write_cost_per_million,
+                       entry.cache_write_cost_per_million_above, _WRITE_NOTE))
 
 
 def _unknown_cost(source: CostSource, *notes: str) -> CostResult:
@@ -814,7 +879,8 @@ def estimate_usage_cost(
             pricing_version="included-route", notes=(_INCLUDED_NOTE,),
         )
 
-    entry = get_pricing_entry(model_name, provider=provider, base_url=base_url, api_key=api_key)
+    entry = get_pricing_entry(model_name, provider=provider, base_url=base_url, api_key=api_key,
+                              prompt_tokens=usage.prompt_tokens)
     if route.provider == "anthropic" and _served_fast(usage):
         entry = _anthropic_fast_mode_entry(route.model)
         if not entry:
@@ -840,7 +906,7 @@ def estimate_usage_cost(
         (usage.output_tokens, entry.output_cost_per_million, entry.output_cost_per_million_above, ()),
         (usage.cache_read_tokens, entry.cache_read_cost_per_million, entry.cache_read_cost_per_million_above,
          ("cache-read pricing unavailable for route",)),
-        *_cache_write_buckets(usage, entry),
+        *_cache_write_buckets(usage, entry, provider=route.provider),
     ):
         if above and rate_above is not None:
             rate = rate_above

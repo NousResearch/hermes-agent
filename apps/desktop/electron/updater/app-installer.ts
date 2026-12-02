@@ -15,7 +15,6 @@ import {
   type AppInstallerCheck,
   parseCheckOutput,
   type PayloadPythonRunner,
-  triggerAppInstallerUpdate,
   win32AppInstallerFeedPath
 } from '../app-updater'
 
@@ -216,44 +215,25 @@ export class AppInstallerStrategy {
           }
         }
 
-        if (stagedHandoff) {
-          this.deps.emitUpdateProgress({
-            stage: 'restart',
-            message: 'Restarting Hermes to finish installing the update.',
-            percent: 100
-          })
-          await stop()
-
-          if (!automaticRelaunch) {
-            // Waiter could not start; hand the already-staged update to App Installer UI.
-            const error = await this.deps.installer.open(file)
-
-            if (error) {
-              throw new Error(`App Installer could not open: ${error}`)
-            }
-          }
-
-          this.deps.quit()
-
-          return { ok: true, manual: false, bundled: true, handedOff: true, mechanism: this.mechanism }
-        }
-
         this.deps.emitUpdateProgress({
           stage: 'restart',
-          message: 'Applying the Hermes update — the window will close and the App Installer will finish.',
+          message: stagedHandoff
+            ? 'Restarting Hermes to finish installing the update.'
+            : 'Applying the Hermes update — the window will close and the App Installer will finish.',
           percent: 100
         })
-        await triggerAppInstallerUpdate(
-          feedBaseUrl,
-          this.deps.channel,
-          this.deps.light,
-          {
-            prepare: async (): Promise<string> => file,
-            open: this.deps.installer.open
-          },
-          stop,
-          sourceUri
-        )
+        await stop()
+
+        // The relaunch waiter registers a staged package. Otherwise App Installer opens the local
+        // descriptor (the ms-appinstaller protocol is disabled by default).
+        if (!stagedHandoff || !automaticRelaunch) {
+          const error = await this.deps.installer.open(file)
+
+          if (error) {
+            throw new Error(`App Installer could not open: ${error}`)
+          }
+        }
+
         this.deps.quit()
 
         return { ok: true, manual: false, bundled: true, handedOff: true, mechanism: this.mechanism }

@@ -61,6 +61,206 @@ const TERMINAL: DesktopTerminalPalette = {
   brightWhite: '#e6e6e6'
 }
 
+/** The theme's renderer-only CSS, delivered as its customCSS (the Portal skin's
+ *  own pattern: themes/context injects and clears one <style> per theme, so no
+ *  stylesheet file ships and the desktop token guard keeps zero findings).
+ *  Scoped to the exact-palette marker (data-hermes-palette) — every other
+ *  theme and the classic shell read nothing here. */
+export const ONE_DARK_CSS = /* css */ `/* One Dark Pro renderer-only surfaces. */
+
+/* The redesign's surface roles paint portal-brand navy (black/blue veils over
+   the canvas) whatever the skin, and bridge.css re-points the shared --ui-*
+   surface names at them under data-shell='portal'. Under One Dark Pro they
+   must read the Atom UI palette instead. Values are the One Dark Pro UI
+   reference: rails, sidebar, panels and overlays #21252b; the content stage
+   and page bodies #282c34; hover #2c313a; pressed #3e4452. Layout, geometry
+   and every other skin stay untouched — the marker is set and cleared by
+   themes/context's exact-palette machinery (data-hermes-palette). */
+:root[data-shell='portal'][data-hermes-palette='one-dark'] {
+  --portal-skin-window: #21252b;
+  --portal-surface-canvas: #21252b;
+  --portal-sidebar-background: #21252b;
+  --portal-page-sidebar-background: #21252b;
+  --portal-sidebar-panel-background: #21252b;
+  --portal-surface-stage-veil: #282c34;
+  --portal-surface-stage-veil-conversation: #282c34;
+  --portal-surface-stage: #282c34;
+  --portal-page-background: #282c34;
+  --portal-surface-elevated: #21252b;
+  --portal-surface-card: #21252b;
+  --portal-settings-card: #21252b;
+  --portal-welcome-card: #21252b;
+  --portal-surface-collection: #21252b;
+  --portal-composer-fill: #1d1f23;
+  --portal-surface-chrome: #21252b;
+  --portal-surface-chrome-hover: #2c313a;
+  --portal-surface-chrome-pressed: #3e4452;
+  /* The artwork states re-point the canvas after the token rules (their
+     selectors outrank this block), so the grounds themselves carry One Dark's
+     window: portal-artwork.css computes them as navy (white/black/blue mixes,
+     ~#0d0d1b) whatever the skin. */
+  --portal-artwork-ground-vanilla: #21252b;
+  --portal-artwork-ground-wing: #21252b;
+  --portal-artwork-ground-photo: #21252b;
+  --portal-artwork-ground-karborn: #21252b;
+  --portal-artwork-ground-light: #21252b;
+}
+
+/* The composer's spectrum edge is the portal brand's rainbow (accent → red
+   #aa1515 → yellow #ddd61c). One Dark Pro's focus signal is a single accent
+   line — the same live salmon tab underline the theme previews. The focus
+   opacity states stay upstream's. */
+:root[data-shell='portal'][data-hermes-palette='one-dark'] .portal-composer-edge {
+  background: var(--pane-tab-active-accent);
+}
+
+/* The classic row band (--ui-row-active-background = the slate #2c313a) reads
+   blue against the warm One Dark surfaces, so the selected conversation card
+   destoys. Under the portal shell the redesign's own selected-row language is
+   the neutral ink ladder (--portal-surface-selected, raw.css ink-10; hover one
+   rung below), so the interaction fills follow it. Re-pointed at body level:
+   themes/context writes these tokens inline on :root, which no root rule can
+   outrank (the same seam bridge.css uses for --ui-success). Scoped to the
+   one-dark marker — every other theme keeps its own bands. */
+:root[data-shell='portal'][data-hermes-palette='one-dark'] body {
+  --ui-row-hover-background: var(--portal-raw-ink-4);
+  --ui-row-active-background: var(--portal-surface-selected);
+  --ui-row-open-background: color-mix(in srgb, var(--portal-surface-selected) 28%, transparent);
+  --ui-control-hover-background: var(--portal-raw-ink-8);
+  --ui-control-active-background: var(--portal-raw-ink-10);
+}
+
+/* The sidebar/content seam must read as one continuous thread next to the
+   zone rails' --ui-stroke-* lines, so the base translucency is replaced by
+   the Atom border color. html:root outranks the :root.dark redefinition
+   later in styles.css without relying on import order. */
+html:root[data-hermes-palette='one-dark'] {
+  --sidebar-edge-border: #181a1f;
+}
+
+/* Explicit theme colors, not a global change to the glass/input defaults.
+   The marker is runtime provenance, not a user theme's name or slug prefix. */
+:root[data-hermes-palette='one-dark']
+  :is(
+    .desktop-input-chrome,
+    [data-slot='search-field'],
+    [data-slot='command-input-wrapper'],
+    [data-slot='composer-surface'],
+    .ui-prompt-input__container
+  ) {
+  background: #1d1f23;
+}
+
+/* Empty searches normally fade their entire wrapper, including the fill. */
+:root[data-hermes-palette='one-dark'] [data-slot='search-field'] {
+  opacity: 1;
+}
+
+:root[data-hermes-palette='one-dark']
+  :is(
+    [data-slot='popover-content'],
+    [data-slot='dropdown-menu-content'],
+    [data-slot='dropdown-menu-sub-content'],
+    [data-slot='context-menu-content'],
+    [data-slot='context-menu-sub-content'],
+    [data-slot='select-content']
+  ) {
+  background: #21252b;
+}
+
+/* The composer defines this locally for scroll/hover states. A root-only
+   override would lose there and leave its backing/docked surfaces translucent. */
+:root[data-hermes-palette='one-dark'],
+:root[data-hermes-palette='one-dark'] [data-slot='composer-root'],
+:root[data-hermes-palette='one-dark'] [data-slot='composer-root'][data-thread-scrolled-up],
+:root[data-hermes-palette='one-dark']
+  [data-slot='composer-dock']:is(:hover, :focus-within)
+  [data-slot='composer-root'][data-thread-scrolled-up] {
+  --composer-fill: #1d1f23;
+}
+
+:root[data-hermes-palette='one-dark'] .desktop-input-chrome:not([aria-invalid='true']) {
+  border-color: #181a1f;
+}
+
+:root[data-hermes-palette='one-dark'] .desktop-input-chrome[aria-invalid='true'] {
+  border-color: #e06c75;
+}
+
+/* Input's own selection utilities otherwise beat the document selection. */
+:root[data-hermes-palette='one-dark'] ::selection {
+  background: rgba(97, 175, 239, 0.4);
+  color: #e6e6e6;
+}
+
+/* Code-block copy control: icon reads as normal text, hover hands the
+   highlight to the Atom blue, and the button stays a quiet surface. */
+:root[data-hermes-palette='one-dark'] [data-slot='code-card'] > button {
+  color: #abb2bf;
+  background: transparent;
+}
+
+:root[data-hermes-palette='one-dark'] [data-slot='code-card'] > button:hover,
+:root[data-hermes-palette='one-dark'] [data-slot='code-card'] > button:focus-visible {
+  color: #e06c75;
+  background: #3e4451;
+}
+
+/* One Dark Pro formatted answer typography: red headings, orange strong,
+   blue links, neutral #abb2bf list markers, purple checkboxes. */
+:root[data-hermes-palette='one-dark'] .prose {
+  --tw-prose-bullets: #abb2bf;
+  --tw-prose-counters: #abb2bf;
+}
+:root[data-hermes-palette='one-dark'] .aui-md.prose :is(h1,h2,h3,h4,h5,h6) {
+  color: #e06c75;
+}
+:root[data-hermes-palette='one-dark'] .aui-md.prose :is(strong,b) {
+  color: #d19a66;
+}
+:root[data-hermes-palette='one-dark'] .aui-md.prose a {
+  color: #61afef;
+}
+:root[data-hermes-palette='one-dark'] .aui-md.prose :is(ul,ol) > li::marker {
+  color: #abb2bf;
+}
+:root[data-hermes-palette='one-dark'] .aui-md.prose input[type='checkbox'] {
+  accent-color: #c678dd;
+}
+
+/* Titlebar toggles (sidebar show/hide among them) read too faint over the
+   One Dark chrome: the ghost tool button inherits muted-foreground
+   (#7f848e, ~3.1:1 on #282c34 at the class's 85% alpha). Lift the token
+   inside the tool clusters to the One Dark UI gray (#9da5b4, ~4.5:1
+   blended) — colors only; the hover step-up to --color-foreground and
+   every geometry/hit area stay upstream. */
+:root[data-hermes-palette='one-dark'] [data-titlebar-cluster] {
+  --dt-muted-foreground: #9da5b4;
+}
+
+/* HyperX Sun on the live "Thinking" label: white → yellow → red, one letter
+   per loop. The component sets --d/--delay per letter; this theme only owns
+   the wave itself. */
+@keyframes od-sun {
+  0%,100% { color:#e63b2e; text-shadow:0 0 2px #e63b2e66 }
+  30%     { color:#ff8c1a; text-shadow:0 0 4px #ff8c1a88 }
+  55%     { color:#ffd23f; text-shadow:0 0 6px #ffd23faa }
+  75%     { color:#fff7e0; text-shadow:0 0 8px #fff7e0cc }
+}
+
+:root[data-hermes-palette='one-dark'] .od-sun > span {
+  animation: od-sun var(--d) ease-in-out var(--delay) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-hermes-palette='one-dark'] .od-sun > span {
+    animation: none;
+    color: #ffd23f;
+    text-shadow: none;
+  }
+}
+`
+
 /** Used only for a backend skin, never for an arbitrary installed theme. */
 export function oneDarkTheme(theme: DesktopTheme): DesktopTheme {
   const colors = { ...COLORS }
@@ -77,7 +277,10 @@ export function oneDarkTheme(theme: DesktopTheme): DesktopTheme {
     darkTerminal: terminal,
     previewSyntax: ['#61afef', '#98c379', '#5c6370'],
     previewSidebar: '#21252b',
-    previewAccentUnderline: '#e06c75'
+    previewAccentUnderline: '#e06c75',
+    // The theme carries its surfaces; a skin's own CSS (a user skin file, or a
+    // saved install's) stays theirs and wins the field.
+    customCSS: theme.customCSS?.trim() || ONE_DARK_CSS
   } as OneDarkTheme
 }
 

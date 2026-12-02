@@ -1,5 +1,8 @@
 import { useStore } from '@nanostores/react'
 
+import { cn } from '@/lib/utils'
+import { usePortalShell } from '@/store/shell-variant'
+
 import { TerminalSlot } from './persistent'
 import { TerminalRail } from './rail'
 import { $terminals } from './terminals'
@@ -12,13 +15,15 @@ import { $terminals } from './terminals'
  *  its close affordance; closing the last one hides the pane (reopen re-creates). */
 export function TerminalPaneChrome() {
   const terminals = useStore($terminals)
+  const redesigned = usePortalShell()
 
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-1 items-stretch">
+    <div className={cn('flex min-h-0 min-w-0 flex-1', redesigned ? 'flex-col' : 'h-full items-stretch')}>
+      {redesigned && terminals.length > 0 && <TerminalRail />}
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <TerminalSlot />
       </div>
-      {terminals.length > 0 && <TerminalRail />}
+      {!redesigned && terminals.length > 0 && <TerminalRail />}
     </div>
   )
 }

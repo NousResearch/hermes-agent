@@ -6,13 +6,13 @@ import { SearchField } from '@/components/ui/search-field'
 import { Select, SelectTrigger } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 
-import stylesheet from './one-dark.css?raw'
+import { ONE_DARK_CSS } from './one-dark'
 
 let style: HTMLStyleElement
 
 beforeEach(() => {
   style = document.createElement('style')
-  style.textContent = stylesheet
+  style.textContent = ONE_DARK_CSS
   document.head.appendChild(style)
   document.documentElement.dataset.hermesPalette = 'one-dark'
 })

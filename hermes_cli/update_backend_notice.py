@@ -27,8 +27,8 @@ _SCAN_TIMEOUT_SECONDS = 5.0
 
 def _serves_this_home(item, home: Path, host) -> bool:
     if not item.running and item.unit and item.scope and item.supervisor in ("systemd", "nix-systemd"):
-        # A system unit must also name this home in its own `Environment=`: the planner does not read an
-        # `env HERMES_HOME=...` launcher in ExecStart, and naming another home's backend is worse than missing one.
+        # A system unit must also name this home in its own `Environment=`: naming another home's backend is
+        # worse than missing one (the planner refuses an `env` launcher that may set the home).
         if item.scope != "user" and not item.this_home:
             return False
         from hermes_cli.gateway_migrate_backends_plan import _for_this_home
@@ -93,7 +93,9 @@ def old_backend_notice(home: Path | None = None) -> str | None:
     what = "; ".join(_describe(item) for item in found)
     noun = "an old Hermes backend" if len(found) == 1 else f"{len(found)} old Hermes backends"
     return (f"Found {noun} for this profile: {what}. Phones and browsers connected to it use a second copy "
-            "of Hermes that runs its own chats, apart from the gateway. To see what moving it to the gateway "
+            "of Hermes that runs its own chats, apart from the gateway. Moving it to the gateway makes its "
+            "address serve the Webapp (the browser version of Hermes Desktop); the Web Dashboard's pages are "
+            "not served at that address. The dry run lists what changes. To see what moving it to the gateway "
             f"would do (this changes nothing): {plan_command(home)}")
 
 

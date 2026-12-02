@@ -66,9 +66,14 @@ SHA = "a" * 40
      "attested_binaries entry '../../etc/passwd' is not a plain relative path"),
     ({"repo": "https://x/y", "sha": SHA, "attested_binaries": ["/bin/sh"]},
      "attested_binaries entry '/bin/sh' is not a plain relative path"),
+    ({"repo": "https://x/y", "sha": SHA, "requires_hermes": ">=0.22.5,<0.23.6"}, ""),
+    ({"repo": "https://x/y", "sha": SHA, "requires_hermes": ">=0.1\n::error::x"},
+     "requires_hermes must be comparator clauses"),
+    ({"repo": "https://x/y", "sha": SHA, "requires_hermes": 0.23}, "requires_hermes must be a string"),
     (["not", "a", "mapping"], "entry yaml must be a mapping"),
     (None, "entry yaml is empty or unparseable"),
 ])
 def test_entry_fields_are_refused_before_use(entry, bad):
     verdict = fields.source_fields(entry)["BAD"]
     assert verdict.startswith(bad) if bad else verdict == ""
+

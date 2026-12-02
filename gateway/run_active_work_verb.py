@@ -2,7 +2,7 @@
 
 ``gateway_state.json`` names each unit only while draining and its ``active_agents`` total leaves out
 async delegations, so a CLI asking "may I stop this gateway?" could not see a background subagent
-that ``stop()`` interrupts (``tools.async_delegation.interrupt_all``). The verb answers from the
+that ``stop()`` interrupts (``agent.subagents.background.interrupt_all``). The verb answers from the
 running process instead: the same units the drain report publishes, every live delegation included.
 """
 

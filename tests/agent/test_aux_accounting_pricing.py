@@ -240,3 +240,15 @@ def test_aux_pricing_reuses_no_token_the_sdk_minted_into_api_key(monkeypatch):
     client._refresh_api_key()  # what the SDK does before every request
     assert client.api_key == "minted-token-4444"
     assert _priced_keys(monkeypatch, aux_accounting.ServingCredential.of(client), str(client.base_url)) == [None]
+
+
+def test_the_published_pricing_key_is_the_main_endpoints_own_and_only_for_its_url(monkeypatch):
+    """Plugins price a main-endpoint call with ``main_endpoint_pricing_key``: the saved key for the
+    configured ``model.base_url``, and nothing for any other host."""
+    from hermes_cli.config import save_config
+
+    monkeypatch.setenv("LAB_LLAMA_KEY", "saved-key-1111")
+    save_config({"model": {"default": "m", "provider": "custom", "base_url": "http://127.0.0.1:47970/v1",
+                           "key_env": "LAB_LLAMA_KEY"}})
+    assert aux_accounting.main_endpoint_pricing_key("http://127.0.0.1:47970/v1") == "saved-key-1111"
+    assert aux_accounting.main_endpoint_pricing_key("http://127.0.0.2:8080/v1") is None

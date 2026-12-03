@@ -1,6 +1,6 @@
 import { computed } from 'nanostores'
 
-import { $liveWorkRoster, type LiveWorkRoster, noteEventFed, rosterSaysIdle } from './live-work-roster'
+import { $liveWorkRoster, noteEventFed, rosterLiveEntries, rosterSaysIdle } from './live-work-roster'
 import { $sessions, lineageAliases } from './session'
 import { $sessionStates } from './session-states'
 import { $subagentsBySession, activeSubagentCount, type SubagentProgress } from './subagents'
@@ -62,29 +62,6 @@ function claimAliases(
   }
 }
 
-function mergeRosterSummaries(
-  target: Record<string, SessionSubagentSummary>,
-  roster: LiveWorkRoster,
-  eventFedAt: ReadonlyMap<string, number>,
-  sessions: Parameters<typeof lineageAliases>[1]
-) {
-  for (const { at, sessions: bucket } of Object.values(roster)) {
-    for (const [storedId, counts] of Object.entries(bucket)) {
-      if (counts.subagents <= 0) {
-        continue
-      }
-
-      const aliases = lineageAliases(storedId, sessions)
-
-      if (aliases.some(alias => (eventFedAt.get(alias) ?? -Infinity) >= at)) {
-        continue
-      }
-
-      claimAliases(target, aliases, { activeCount: counts.subagents, tasks: [] })
-    }
-  }
-}
-
 function stabilizeSummaries(
   prevMap: Readonly<Record<string, SessionSubagentSummary>>,
   nextMap: Record<string, SessionSubagentSummary>
@@ -130,7 +107,10 @@ export const $sessionSubagentSummaryById = computed(
       }
     }
 
-    mergeRosterSummaries(next, roster, eventFedAt, sessions)
+    // Rows no current event feed speaks for (off screen, every row after a reload) count what the roster read.
+    for (const { aliases, count } of rosterLiveEntries(roster, 'subagents', eventFedAt, sessions)) {
+      claimAliases(next, aliases, { activeCount: count, tasks: [] })
+    }
 
     return (cachedSummaries = stabilizeSummaries(cachedSummaries, next))
   }

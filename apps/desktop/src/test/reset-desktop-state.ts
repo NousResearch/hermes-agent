@@ -116,6 +116,8 @@ interface SavedDescriptor {
 }
 
 interface WorkerBaselineState {
+  activeIntervals: Set<number>
+  activeTimeouts: Set<number>
   captured: boolean
   documentDescriptors: Map<string, SavedDescriptor>
   elementProtoDescriptors: Map<string, SavedDescriptor>
@@ -123,6 +125,8 @@ interface WorkerBaselineState {
   headChildCount: number
   htmlElementProtoDescriptors: Map<string, SavedDescriptor>
   listenerTrackingInstalled: boolean
+  nativeClearInterval: ((id?: number) => void) | null
+  nativeClearTimeout: ((id?: number) => void) | null
   navigatorDescriptors: Map<string, SavedDescriptor>
   trackedListeners: TrackedListener[]
   windowDescriptors: Map<string, SavedDescriptor>
@@ -135,6 +139,8 @@ function getWorkerBaseline(): WorkerBaselineState {
 
   if (!state) {
     state = {
+      activeIntervals: new Set(),
+      activeTimeouts: new Set(),
       captured: false,
       documentDescriptors: new Map(),
       elementProtoDescriptors: new Map(),
@@ -142,6 +148,8 @@ function getWorkerBaseline(): WorkerBaselineState {
       headChildCount: 0,
       htmlElementProtoDescriptors: new Map(),
       listenerTrackingInstalled: false,
+      nativeClearInterval: null,
+      nativeClearTimeout: null,
       navigatorDescriptors: new Map(),
       trackedListeners: [],
       windowDescriptors: new Map(),
@@ -214,6 +222,78 @@ function removeTrackedFileListeners(state: WorkerBaselineState): void {
       // Target may already be detached if a test replaced a document node.
     }
   }
+}
+
+function installTimerTracking(state: WorkerBaselineState, win: Window & typeof globalThis): void {
+  const nativeSetTimeout = win.setTimeout.bind(win)
+  const nativeClearTimeout = win.clearTimeout.bind(win)
+  const nativeSetInterval = win.setInterval.bind(win)
+  const nativeClearInterval = win.clearInterval.bind(win)
+
+  state.nativeClearTimeout = nativeClearTimeout
+  state.nativeClearInterval = nativeClearInterval
+
+  const trackedSetTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+    const wrapped =
+      typeof handler === 'function'
+        ? (...cbArgs: unknown[]) => {
+            state.activeTimeouts.delete(id)
+
+            return (handler as (...a: unknown[]) => unknown)(...cbArgs)
+          }
+        : handler
+
+    const id = nativeSetTimeout(wrapped, timeout, ...args)
+    state.activeTimeouts.add(id)
+
+    return id
+  }) as typeof window.setTimeout
+
+  const trackedClearTimeout = ((id?: number) => {
+    if (id !== undefined) {
+      state.activeTimeouts.delete(id)
+    }
+
+    return nativeClearTimeout(id)
+  }) as typeof window.clearTimeout
+
+  const trackedSetInterval = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+    const id = nativeSetInterval(handler, timeout, ...args)
+    state.activeIntervals.add(id)
+
+    return id
+  }) as typeof window.setInterval
+
+  const trackedClearInterval = ((id?: number) => {
+    if (id !== undefined) {
+      state.activeIntervals.delete(id)
+    }
+
+    return nativeClearInterval(id)
+  }) as typeof window.clearInterval
+
+  win.setTimeout = trackedSetTimeout
+  win.clearTimeout = trackedClearTimeout
+  win.setInterval = trackedSetInterval
+  win.clearInterval = trackedClearInterval
+}
+
+function clearTrackedTimers(state: WorkerBaselineState): void {
+  if (state.nativeClearTimeout) {
+    for (const id of state.activeTimeouts) {
+      state.nativeClearTimeout(id)
+    }
+  }
+
+  state.activeTimeouts.clear()
+
+  if (state.nativeClearInterval) {
+    for (const id of state.activeIntervals) {
+      state.nativeClearInterval(id)
+    }
+  }
+
+  state.activeIntervals.clear()
 }
 
 function captureDescriptors(target: object, keys: readonly string[]): Map<string, SavedDescriptor> {
@@ -309,6 +389,7 @@ export function captureBaselineDomState(): void {
     window.close = () => undefined
     window.requestAnimationFrame = safeRequestAnimationFrame
     window.cancelAnimationFrame = safeCancelAnimationFrame
+    installTimerTracking(baseline, window)
 
     baseline.listenerTrackingInstalled = true
   }
@@ -441,6 +522,9 @@ export function resetDesktopFileState(): void {
     vi.useRealTimers()
   }
 
+  // Cancel any timers/intervals leaked by the finished file (e.g. refreshProfiles retries)
+  // before the next file mounts its own API bridge; rAF runs on nodeSetTimeout and is unaffected.
+  clearTrackedTimers(baseline)
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()

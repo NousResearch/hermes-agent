@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { STATUSBAR_WAITING, type StatusbarItem } from '@/app/shell/statusbar-controls'
+import { setInterfaceMode } from '@/store/interface-mode'
 import { setPortalStatusBarOpen } from '@/store/portal-status-bar'
 import { $shellChoice } from '@/store/shell-variant'
 import { $statusbarHiddenIds } from '@/store/statusbar-prefs'
@@ -94,6 +95,7 @@ describe('a readout the classic bar hid', () => {
 describe('a viewport the responsive CSS hides the bar on', () => {
   beforeEach(() => {
     $shellChoice.set(true)
+    setInterfaceMode('advanced')
     setPortalStatusBarOpen(true)
     $statusbarHiddenIds.set([])
   })
@@ -101,6 +103,7 @@ describe('a viewport the responsive CSS hides the bar on', () => {
   afterEach(() => {
     cleanup()
     vi.unstubAllGlobals()
+    setInterfaceMode('simple')
     setPortalStatusBarOpen(true)
     $shellChoice.set(null)
   })
@@ -147,6 +150,7 @@ describe('right-clicking the redesign’s status bar', () => {
 
   beforeEach(() => {
     $shellChoice.set(true)
+    setInterfaceMode('advanced')
     setPortalStatusBarOpen(true)
     $statusbarHiddenIds.set([])
   })
@@ -154,6 +158,7 @@ describe('right-clicking the redesign’s status bar', () => {
   afterEach(() => {
     cleanup()
     $statusbarHiddenIds.set([])
+    setInterfaceMode('simple')
     setPortalStatusBarOpen(true)
     $shellChoice.set(null)
   })
@@ -226,5 +231,44 @@ describe('right-clicking the redesign’s status bar', () => {
     const locked = screen.getByRole('menuitemcheckbox', { name: 'Update pill' })
     expect(locked.getAttribute('data-disabled')).not.toBeNull()
     expect(locked.getAttribute('aria-checked')).toBe('true')
+  })
+})
+
+describe('Simple mode hides the redesign status bar', () => {
+  beforeEach(() => {
+    $shellChoice.set(true)
+    setInterfaceMode('simple')
+    setPortalStatusBarOpen(true)
+  })
+
+  afterEach(() => {
+    cleanup()
+    setPortalStatusBarOpen(true)
+    $shellChoice.set(null)
+  })
+
+  it('renders neither the bar nor its toggle icon and clears the frame attribute in Simple mode', () => {
+    render(
+      <MemoryRouter>
+        <PortalStatusBar>
+          <PortalStatusBarItems contributed={new Set()} items={[item('workspace-cwd', { toggleLabel: 'Workspace' })]} />
+        </PortalStatusBar>
+      </MemoryRouter>
+    )
+
+    expect(document.querySelector('[data-slot="portal-status-bar"]')).toBeNull()
+    expect(document.querySelector('[data-slot="portal-status-bar-toggle"]')).toBeNull()
+    expect(document.documentElement.hasAttribute('data-portal-status-bar')).toBe(false)
+  })
+
+  it('surfaces bar readouts inside PortalSystemStatus while Simple mode hides the bar', () => {
+    render(
+      <MemoryRouter>
+        <PortalSystemStatus contributed={PLUGINS} items={BAR} />
+      </MemoryRouter>
+    )
+
+    expect(screen.getByText('workspace-cwd')).toBeTruthy()
+    expect(screen.getByText('some-plugin:item')).toBeTruthy()
   })
 })

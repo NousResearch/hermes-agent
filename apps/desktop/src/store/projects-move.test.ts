@@ -7,6 +7,9 @@ import type * as GatewayStore from '@/store/gateway'
 const gwRequest = vi.fn()
 const setSessionProjectMembershipRemote = vi.fn()
 let activeConnection: null | string = 'local'
+let onEnsureOpen: (() => void) | undefined
+// One gateway object for the window, created before the hoisted mocks run.
+const gateway = vi.hoisted(() => ({ request: (...args: unknown[]): unknown => gwRequest(...args) }))
 
 vi.mock('@/api/sessions', async importOriginal => ({
   ...(await importOriginal<typeof SessionsApi>()),
@@ -14,9 +17,13 @@ vi.mock('@/api/sessions', async importOriginal => ({
 }))
 vi.mock('@/store/gateway', async importOriginal => ({
   ...(await importOriginal<typeof GatewayStore>()),
-  activeGateway: () => ({ request: (...args: unknown[]) => gwRequest(...args) }),
+  activeGateway: () => gateway,
   activeGatewayConnectionId: () => activeConnection,
-  ensureActiveGatewayOpen: async () => ({ request: (...args: unknown[]) => gwRequest(...args) })
+  ensureActiveGatewayOpen: async () => {
+    onEnsureOpen?.()
+
+    return gateway
+  }
 }))
 
 import { $portalProjectBackendSupport, recordPortalBackendProjectSupport } from '@/store/portal-projects'
@@ -28,6 +35,7 @@ const owner = { connectionId: 'local', profile: 'default' }
 
 beforeEach(() => {
   activeConnection = 'local'
+  onEnsureOpen = undefined
   $portalProjectBackendSupport.set({})
   $activeGatewayProfile.set('default')
   $projects.set([])
@@ -142,4 +150,25 @@ it('keeps the membership write and cache patch on the machine that ran the move 
     { connectionId: 'local', profile: 'default' }
   )
   expect($sessions.get()[0]).toMatchObject({ cwd: '/elsewhere', project_id: null })
+})
+
+it.each([
+  [
+    'machine',
+    () => {
+      activeConnection = 'remote-b'
+    }
+  ],
+  ['profile', () => $activeGatewayProfile.set('research')]
+])('runs no part of a Classic move when the %s switches while its gateway opens', async (_what, switchOwner) => {
+  recordPortalBackendProjectSupport(owner, true)
+  $projectTree.set([{ id: 'p_app', isAuto: false, label: 'App', path: '/work/app', repos: [], sessionCount: 0 }])
+  $sessions.set([{ cwd: '/work/old', id: 's-1', profile: 'default', project_id: null, started_at: 1 } as never])
+  gwRequest.mockResolvedValue({ branch: 'main', cwd: '/work/app', git_repo_root: '/work/app' })
+  onEnsureOpen = switchOwner
+
+  await expect(moveSessionToProject('s-1', 'p_app')).rejects.toThrow()
+
+  expect(gwRequest).not.toHaveBeenCalledWith('session.workspace.move', expect.anything())
+  expect(setSessionProjectMembershipRemote).not.toHaveBeenCalled()
 })

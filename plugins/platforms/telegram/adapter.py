@@ -201,6 +201,7 @@ from plugins.platforms.telegram.telegram_media_fetch import (
 from plugins.platforms.telegram.telegram_ids import normalize_telegram_chat_id, parse_send_target, parse_telegram_message_id
 from plugins.platforms.telegram.telegram_resolved_prompt import edit_keeping_prompt
 from plugins.platforms.telegram.telegram_clarify_binding import ClarifyPrompt, tap_matches_prompt
+from plugins.platforms.telegram.dm_topic_callbacks import DmPromptIndex
 from plugins.platforms.telegram.telegram_clarify_multi import handle_multi_token, multi_prompt_extras, resolve_clarify_choice
 from plugins.platforms.telegram.telegram_topic_transfer import TopicTransferFn, apply_root_dm_topic_transfer
 from gateway.approval_actor import picker_refusal, update_prompt_refusal
@@ -602,6 +603,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self._slash_confirm_state: dict[str, str] = {}  # confirm_id → session_key
         self._clarify_state: dict[str, ClarifyPrompt] = {}  # clarify_id → prompt bound to its sent message
         self._clarify_multi: dict[str, set[int]] = {}  # clarify_id → checked indices (multi-select only)
+        self._dm_prompt_index = DmPromptIndex()  # restores the card of a message-less DM-Topic tap
         # "important" (default): only final responses, approvals and slash confirmations notify;
         # "all": every message notifies (display.platforms.telegram.notifications).
         self._notifications_mode: str = "important"
@@ -3766,79 +3768,6 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             chat_id, thread_id, metadata, reply_to_message_id=reply_to_id, reply_to_mode=reply_to_mode))
         return await self._send_message_with_thread_fallback(**kwargs)
 
-    def _remember_dm_prompt_buttons(self, chat_id: Any, keyboard: Any, msg: Any) -> None:
-        """Index private-DM inline buttons by ``(chat_id, callback_data)`` so DM Topic callbacks missing
-        ``query.message`` can hydrate their original message metadata and edit via ``self._bot``."""
-        try:
-            if int(str(chat_id).strip()) <= 0:
-                return
-        except (TypeError, ValueError):
-            return
-        rows = getattr(keyboard, "inline_keyboard", None)
-        if not rows or msg is None:
-            return
-        cache = getattr(self, "_dm_prompt_messages", None)
-        if cache is None:
-            cache = self._dm_prompt_messages = {}
-        key_chat = str(chat_id).strip()
-        for row in rows:
-            for btn in row:
-                cb_data = getattr(btn, "callback_data", None)
-                if cb_data:
-                    key = (key_chat, str(cb_data))
-                    cache.pop(key, None)
-                    cache[key] = msg
-                    while len(cache) > 256:
-                        cache.pop(next(iter(cache)))
-
-    def _hydrate_dm_callback_query(self, query: Any) -> Any:
-        """When Telegram DM Topics omits ``callback_query.message``, wrap *query* with the cached DM prompt
-        message for ``(from_user.id, query.data)`` so all callback handlers work uniformly."""
-        if getattr(query, "message", None) is not None or getattr(query, "inline_message_id", None) is not None:
-            return query
-        cache = getattr(self, "_dm_prompt_messages", None)
-        if not cache:
-            return query
-        caller_id = str(getattr(getattr(query, "from_user", None), "id", "") or "").strip()
-        data = getattr(query, "data", None) or ""
-        cached_msg = cache.get((caller_id, data)) if caller_id and data else None
-        if cached_msg is None:
-            return query
-        adapter = self
-
-        class _HydratedCallbackQuery:
-            def __init__(self, inner, msg, dm_chat_id: str):
-                self._inner = inner
-                self.message = msg
-                self._dm_chat_id = dm_chat_id
-
-            def __getattr__(self, name: str):
-                return getattr(self._inner, name)
-
-            async def edit_message_text(self, *args, **kwargs):
-                if adapter._bot is None:
-                    return await self._inner.edit_message_text(*args, **kwargs)
-                cid = getattr(self.message, "chat_id", None) or int(self._dm_chat_id)
-                mid = getattr(self.message, "message_id", None)
-                edited = await adapter._bot.edit_message_text(chat_id=int(cid), message_id=int(mid), *args, **kwargs)
-                if getattr(edited, "message_id", None) is not None:
-                    self.message = edited
-                if kwargs.get("reply_markup") is not None:
-                    adapter._remember_dm_prompt_buttons(self._dm_chat_id, kwargs["reply_markup"], self.message)
-                return edited
-
-            async def edit_message_reply_markup(self, *args, **kwargs):
-                if adapter._bot is None:
-                    return await self._inner.edit_message_reply_markup(*args, **kwargs)
-                cid = getattr(self.message, "chat_id", None) or int(self._dm_chat_id)
-                mid = getattr(self.message, "message_id", None)
-                edited = await adapter._bot.edit_message_reply_markup(chat_id=int(cid), message_id=int(mid), *args, **kwargs)
-                if kwargs.get("reply_markup") is not None:
-                    adapter._remember_dm_prompt_buttons(self._dm_chat_id, kwargs["reply_markup"], self.message)
-                return edited
-
-        return _HydratedCallbackQuery(query, cached_msg, caller_id)
-
     async def _send_prompt(self, what: str, chat_id: str, metadata: Optional[dict[str, Any]], build, *,
                            parse_mode: Any = None, thread_id: Any = None, reply_to_mode: Any = None) -> SendResult:
         """Shared control-prompt shell: not-connected guard, ``build()`` → ``(text, keyboard, on_sent)`` (or a
@@ -3853,7 +3782,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             msg = await self._send_control_message(
                 chat_id, text, parse_mode=parse_mode if parse_mode is not None else ParseMode.MARKDOWN_V2,
                 reply_markup=keyboard, thread_id=thread_id, metadata=metadata, reply_to_mode=reply_to_mode)
-            self._remember_dm_prompt_buttons(chat_id, keyboard, msg)
+            self._dm_prompt_index.remember(chat_id, keyboard, msg)
             if on_sent is not None:
                 on_sent(msg)
             return SendResult(success=True, message_id=str(msg.message_id))
@@ -3970,8 +3899,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                     rows = [[InlineKeyboardButton(str(idx + 1), callback_data=f"cl:{clarify_id}:{idx}")] for idx in range(len(choices))]
                     rows.append([InlineKeyboardButton(t("platform.telegram.prompt.other"), callback_data=f"cl:{clarify_id}:other")])
                     keyboard = InlineKeyboardMarkup(rows)
-            return text, keyboard, lambda msg: self._clarify_state.__setitem__(
-                clarify_id, ClarifyPrompt.from_sent(session_key, msg, prompt_text=question))
+            return text, keyboard, lambda msg: self._clarify_state.__setitem__(clarify_id, ClarifyPrompt.from_sent(session_key, msg))
         return await self._send_prompt(
             "send_clarify", chat_id, metadata, build, parse_mode=ParseMode.HTML, thread_id=self._metadata_thread_id(metadata))
 
@@ -4029,28 +3957,13 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             "send_choice_picker", chat_id, metadata, build, thread_id=metadata.get("thread_id") if metadata else None,
             reply_to_mode=self._reply_to_mode)
 
-    async def _edit_picker_message(
-        self, query, *, text: str, parse_mode, reply_markup, chat_id: Optional[str] = None, msg_id: Optional[int] = None
-    ) -> None:
-        """Edit the picker card via ``query`` or ``self._bot`` when DM Topics omit ``callback_query.message``."""
-        if getattr(query, "message", None) is not None or getattr(query, "inline_message_id", None) is not None:
-            await query.edit_message_text(text=text, parse_mode=parse_mode, reply_markup=reply_markup)
-        elif self._bot is not None and chat_id and msg_id is not None:
-            await self._bot.edit_message_text(
-                chat_id=int(chat_id), message_id=int(msg_id), text=text, parse_mode=parse_mode, reply_markup=reply_markup)
-
-    async def _edit_result_text(
-        self, query, result_text: str, *, chat_id: Optional[str] = None, msg_id: Optional[int] = None
-    ) -> None:
+    async def _edit_result_text(self, query, result_text: str) -> None:
         """Replace a picker message with ``result_text`` (MarkdownV2, then plain, then give up), keyboard removed."""
         try:
-            await self._edit_picker_message(
-                query, text=self.format_message(result_text), parse_mode=ParseMode.MARKDOWN_V2,
-                reply_markup=None, chat_id=chat_id, msg_id=msg_id)
+            await query.edit_message_text(text=self.format_message(result_text), parse_mode=ParseMode.MARKDOWN_V2, reply_markup=None)
         except Exception:
             with contextlib.suppress(Exception):
-                await self._edit_picker_message(
-                    query, text=result_text, parse_mode=None, reply_markup=None, chat_id=chat_id, msg_id=msg_id)
+                await query.edit_message_text(text=result_text, parse_mode=None, reply_markup=None)
 
     async def _handle_choice_picker_callback(self, query, data: str, chat_id: str) -> None:
         """Handle choice picker button taps (cp:<index>)."""
@@ -4072,7 +3985,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         except Exception as exc:
             logger.error("Choice picker selection failed: %s", exc)
             result_text = t("platform.telegram.picker.apply_error", error=str(exc))
-        await self._edit_result_text(query, result_text, chat_id=chat_id, msg_id=state.get("msg_id"))
+        await self._edit_result_text(query, result_text)
         await answer_callback(query)
         self._choice_picker_state.pop(chat_id, None)
 
@@ -4144,21 +4057,16 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         buttons = [InlineKeyboardButton(labels[page_meta["start"] + i], callback_data=f"mm:{page_meta['start'] + i}") for i in range(len(page_models))]
         return self._paged_keyboard(buttons, page_meta, "mg", self._picker_back_cancel_row(), columns=1)
 
-    async def _picker_edit(
-        self, query, text_md: str, keyboard, *, toast: Optional[str] = None,
-        chat_id: Optional[str] = None, msg_id: Optional[int] = None
-    ) -> None:
+    async def _picker_edit(self, query, text_md: str, keyboard, *, toast: Optional[str] = None) -> None:
         """Ack first, then re-render in place (MarkdownV2): a refused edit must not leave the tap spinning."""
         from telegram.error import TelegramError
         await answer_callback(query, toast)
         try:
-            await self._edit_picker_message(
-                query, text=self.format_message(text_md), parse_mode=ParseMode.MARKDOWN_V2,
-                reply_markup=keyboard, chat_id=chat_id, msg_id=msg_id)
+            await query.edit_message_text(text=self.format_message(text_md), parse_mode=ParseMode.MARKDOWN_V2, reply_markup=keyboard)
         except TelegramError as exc:
             logger.warning("[%s] model picker re-render failed: %s", self.name, _redact_telegram_error_text(exc))
 
-    async def _picker_show_models(self, query, state: dict, page: int, *, chat_id: Optional[str] = None) -> None:
+    async def _picker_show_models(self, query, state: dict, page: int) -> None:
         """Render the model page for the provider currently selected in ``state``."""
         models = state.get("model_list", [])
         state["model_page"] = page
@@ -4176,7 +4084,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             f"⚙ *{t('platform.telegram.picker.title')}*\n\n"
             f"{t('platform.telegram.picker.provider_label', provider=f'*{pname}*')}{page_info}{plan_line}\n"
             f"{t('platform.telegram.picker.select_model')}{extra}",
-            keyboard, chat_id=chat_id, msg_id=state.get("msg_id"))
+            keyboard)
 
     @staticmethod
     def _provider_list_text(current_model: str, provider_label: str, page_info: str) -> str:
@@ -4185,18 +4093,14 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 f"{t('platform.telegram.picker.provider_label', provider=provider_label)}\n\n"
                 f"{t('platform.telegram.picker.select_provider')}{page_info}")
 
-    async def _picker_show_providers(
-        self, query, state: dict, page: int, get_label, *, chat_id: Optional[str] = None
-    ) -> None:
+    async def _picker_show_providers(self, query, state: dict, page: int, get_label) -> None:
         """Render the (folded, paginated) provider list."""
         keyboard, provider_page_info = self._build_provider_keyboard(state["providers"], page)
         try:
             provider_label = get_label(state["current_provider"])
         except Exception:
             provider_label = state["current_provider"]
-        await self._picker_edit(
-            query, self._provider_list_text(state["current_model"], provider_label, provider_page_info),
-            keyboard, chat_id=chat_id, msg_id=state.get("msg_id"))
+        await self._picker_edit(query, self._provider_list_text(state["current_model"], provider_label, provider_page_info), keyboard)
 
     async def _picker_selection(self, query, state: dict, raw_idx: str) -> Optional[tuple]:
         """Resolve ``mm:``/``mc:`` index → ``(idx, model_id, provider_slug, callback)``; answers + None on error."""
@@ -4218,14 +4122,13 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     async def _picker_switch(self, query, chat_id: str, model_id: str, provider_slug: str, callback) -> None:
         """Perform the model switch, render the result, and drop the picker state."""
         switch_failed = False
-        msg_id = (self._model_picker_state.get(chat_id) or {}).get("msg_id")
         try:
             result_text = await callback(chat_id, model_id, provider_slug)
         except Exception as exc:
             logger.error("Model picker switch failed: %s", exc)
             result_text = t("platform.telegram.picker.switch_error", error=str(exc))
             switch_failed = True
-        await self._edit_result_text(query, result_text, chat_id=chat_id, msg_id=msg_id)
+        await self._edit_result_text(query, result_text)
         await answer_callback(query, _toast("platform.telegram.picker.switch_failed" if switch_failed else "platform.telegram.picker.switched"))
         self._model_picker_state.pop(chat_id, None)
 
@@ -4253,16 +4156,16 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             state["selected_provider"] = provider_slug
             state["selected_provider_name"] = provider.get("name", provider_slug)
             state["model_list"] = provider.get("models", [])
-            await self._picker_show_models(query, state, 0, chat_id=chat_id)
+            await self._picker_show_models(query, state, 0)
         elif data.startswith("mg:"):  # model page navigation
             page = await self._parse_page(query, data[3:])
             if page is not None:
-                await self._picker_show_models(query, state, page, chat_id=chat_id)
+                await self._picker_show_models(query, state, page)
         elif data.startswith("mpv:"):  # provider page navigation
             page = await self._parse_page(query, data[4:])
             if page is not None:
                 state["provider_page"] = page
-                await self._picker_show_providers(query, state, page, get_label, chat_id=chat_id)
+                await self._picker_show_providers(query, state, page, get_label)
         elif data.startswith("mc:"):  # expensive model confirmed: perform the switch
             sel = await self._picker_selection(query, state, data[3:])
             if sel is not None:
@@ -4283,8 +4186,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 keyboard = InlineKeyboardMarkup([
                     [InlineKeyboardButton(t("platform.telegram.picker.switch_anyway"), callback_data=f"mc:{idx}")], self._picker_back_cancel_row()])
                 await self._picker_edit(query, f"⚠ *{warning.title}*\n\n{warning.message}", keyboard,
-                                        toast=_toast("platform.telegram.picker.confirm_selection"),
-                                        chat_id=chat_id, msg_id=state.get("msg_id"))
+                                        toast=_toast("platform.telegram.picker.confirm_selection"))
                 return
             await self._picker_switch(query, chat_id, model_id, provider_slug, callback)
         elif data.startswith("mpg:"):  # provider group selected: show member providers
@@ -4306,14 +4208,13 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 f"⚙ *{t('platform.telegram.picker.title')}*\n\n"
                 f"{t('platform.telegram.picker.provider_family', family=f'*{_label or group_id}*')}\n\n"
                 f"{t('platform.telegram.picker.select_provider')}",
-                InlineKeyboardMarkup(rows), chat_id=chat_id, msg_id=state.get("msg_id"))
+                InlineKeyboardMarkup(rows))
         elif data == "mb":  # back to provider list (folds groups)
-            await self._picker_show_providers(query, state, int(state.get("provider_page", 0) or 0), get_label, chat_id=chat_id)
+            await self._picker_show_providers(query, state, int(state.get("provider_page", 0) or 0), get_label)
         elif data == "mx":
-            msg_id = state.get("msg_id")
             self._model_picker_state.pop(chat_id, None)
             await answer_callback(query)
-            await self._edit_result_text(query, t("platform.telegram.picker.cancelled"), chat_id=chat_id, msg_id=msg_id)
+            await self._edit_result_text(query, t("platform.telegram.picker.cancelled"))
         else:
             await answer_callback(query)  # e.g. page-counter button "mx:noop"
 
@@ -4407,7 +4308,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if not query:
             return
         self._accept_update()
-        query = self._hydrate_dm_callback_query(query)
+        if query.message is None:  # DM Topics can omit the tapped card (#162919)
+            query = self._dm_prompt_index.restore(query, self._bot)
         data = query.data or ""
         cb = self._callback_ctx(query)
         # Model picker / generic choice picker (/reasoning, /fast) need a chat id.
@@ -4415,15 +4317,12 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             (("mp:", "mpg:", "mpv:", "mm:", "mc:", "mb", "mx", "mg:"), self._handle_model_picker_callback, "_model_picker_state"),
             (("cp:",), self._handle_choice_picker_callback, "_choice_picker_state")):
             if data.startswith(prefixes):
-                state_map = getattr(self, states)
-                chat_id = str(query.message.chat_id) if query.message else None
-                if chat_id is None:
-                    # Telegram DM Topics can omit callback_query.message; bind only to a pending DM picker for this caller.
-                    caller_id = str(getattr(query.from_user, "id", "") or "").strip()
-                    if caller_id and caller_id in state_map:
-                        chat_id = caller_id
-                state = state_map.get(chat_id) or {}  # one gate for every picker: admitted, then its opener or an admin
-                if chat_id and await self._callback_authorized(query, cb, _unauthorized()):
+                if query.message is None:  # no card to bind to: answer, or the tap spins forever (#163068)
+                    await answer_callback(query, _toast("platform.telegram.picker.expired_rerun"))
+                    return
+                chat_id = str(query.message.chat_id)
+                state = getattr(self, states).get(chat_id) or {}  # one gate for every picker: admitted, then its opener or an admin
+                if await self._callback_authorized(query, cb, _unauthorized()):
                     # Old cards keep their callback_data after a restart; bind taps to the sent message.
                     tapped = getattr(query.message, "message_id", None)
                     if state and None not in (state.get("msg_id"), tapped) and str(state["msg_id"]) != str(tapped):
@@ -4433,15 +4332,18 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                             state.get("on_model_selected") or state.get("on_choice_selected"), query.from_user.id,
                             extra=self.config.extra)):
                         await handler(query, data, chat_id)
-                elif chat_id is None and await self._callback_authorized(query, cb, _unauthorized()):
-                    await answer_or_note(self, query, _toast("platform.telegram.picker.expired_rerun"))
                 return
-        for prefix, handler in (
-            ("gt:", self._handle_gmail_triage_callback), ("ea:", self._handle_exec_approval_callback),
-            ("sc:", self._handle_slash_confirm_callback), ("cl:", self._handle_clarify_callback),
-            ("update_prompt:", self._handle_update_prompt_callback)):
+        # Prompt cards are bound to the chat that got them; a tap with no card (one this process did not
+        # send to the tapper's own DM) fails closed. gt: cards come from a script and need none.
+        for prefix, handler, needs_card in (
+            ("gt:", self._handle_gmail_triage_callback, False), ("ea:", self._handle_exec_approval_callback, True),
+            ("sc:", self._handle_slash_confirm_callback, True), ("cl:", self._handle_clarify_callback, True),
+            ("update_prompt:", self._handle_update_prompt_callback, True)):
             if data.startswith(prefix):
-                await handler(query, data, cb)
+                if needs_card and query.message is None:
+                    await answer_callback(query, _toast("platform.telegram.slash_confirm.already_resolved"))
+                else:
+                    await handler(query, data, cb)
                 return
         logger.debug("[%s] unhandled callback query (data=%r)", self.name, data[:64])
         await answer_callback(query)  # no handler owns it (stale build, data-less game tap): ack anyway or it spins (#78788)
@@ -4583,21 +4485,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 await self._notify_clarify_expired(query, user_display)
                 return
             await answer_callback(query, _toast("platform.telegram.prompt.type_answer"))
-            if getattr(query, "message", None) is not None:
-                await self._edit_html_quiet(
-                    query,
-                    f"❓ {getattr(query.message, 'text', None) or ''}\n\n"
-                    f"<i>{_html.escape(t('platform.telegram.prompt.awaiting_typed', user=user_display))}</i>")
-            elif self._bot is not None and prompt.chat_id and prompt.message_id:
-                with contextlib.suppress(Exception):
-                    if getattr(prompt, "prompt_text", None):
-                        await self._bot.edit_message_text(
-                            chat_id=int(prompt.chat_id), message_id=int(prompt.message_id),
-                            text=f"❓ {_html.escape(prompt.prompt_text)}\n\n<i>{_html.escape(t('platform.telegram.prompt.awaiting_typed', user=user_display))}</i>",
-                            parse_mode=ParseMode.HTML, reply_markup=None)
-                    else:
-                        await self._bot.edit_message_reply_markup(
-                            chat_id=int(prompt.chat_id), message_id=int(prompt.message_id), reply_markup=None)
+            await self._edit_html_quiet(
+                query,
+                f"❓ {query.message.text or ''}\n\n"
+                f"<i>{_html.escape(t('platform.telegram.prompt.awaiting_typed', user=user_display))}</i>")
             return
         # Numeric choice → resolve immediately with the chosen text
         try:

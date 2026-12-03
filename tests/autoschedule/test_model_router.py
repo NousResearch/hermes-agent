@@ -197,12 +197,15 @@ def test_the_cost_estimate_uses_the_duration():
     router = _router([_model()])
 
     # float-exact: 6.0 * 0.001 + 1.5 * 0.002 = 0.009000000000000001
-    assert abs(
-        router.estimate_cost(
-            ModelCandidate(model=_model(), score=1.0, reasons=[]), _task()
+    assert (
+        abs(
+            router.estimate_cost(
+                ModelCandidate(model=_model(), score=1.0, reasons=[]), _task()
+            )
+            - 0.009
         )
-        - 0.009
-    ) < 1e-9
+        < 1e-9
+    )
 
 
 # --- the tier ladder ------------------------------------------------------------------------

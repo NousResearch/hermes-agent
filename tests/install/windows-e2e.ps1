@@ -506,10 +506,13 @@ function Get-OwedUpdateBuild([datetime]$SinceUtc) {
 }
 
 # Print why an update's desktop build is owed: the receipt's follow-up and the end of the
-# handoff log, where the build's own error is (in-app updates stream it nowhere else).
+# handoff log, where the build's own error is (in-app updates stream it nowhere else). Only
+# when one is owed: the log also keeps faults of attempts that then succeeded, and those must
+# not make an unrelated failure look like a network fault worth a rerun.
 function Show-OwedUpdateBuild([datetime]$SinceUtc) {
     $owed = Get-OwedUpdateBuild $SinceUtc
-    if ($owed) { Write-Host "  update receipt: the desktop build is owed -- $owed" }
+    if (-not $owed) { return }
+    Write-Host "  update receipt: the desktop build is owed -- $owed"
     $handoffLog = Join-Path $HermesHome 'logs\desktop-update-handoff.log'
     if (Test-Path -LiteralPath $handoffLog) {
         Write-Host "::group::desktop-update-handoff.log (last 150 lines)"

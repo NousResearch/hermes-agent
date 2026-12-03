@@ -382,7 +382,7 @@ function OverviewPaneContent() {
               </span>
             </button>
           </h3>
-          <div className={routines.length === 0 ? 'portal-overview-rows' : 'portal-overview-card'}>
+          <div className="portal-overview-card">
             {routines.length === 0 ? (
               <p className="portal-overview-empty">No routines yet</p>
             ) : (
@@ -430,7 +430,7 @@ function OverviewPaneContent() {
               <span className="portal-overview-section-title">{copy.pane}</span>
             )}
           </h3>
-          <div className={itemRows.length === 0 ? 'portal-overview-rows' : 'portal-overview-card'}>
+          <div className="portal-overview-card">
             {itemRows.length === 0 ? (
               <p className="portal-overview-empty">Files from this chat show up here</p>
             ) : (

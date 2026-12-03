@@ -28,7 +28,15 @@ function matchesPath(pattern: RegExp | string | undefined, requestPath: string):
     return requestPath === pattern || requestPath.split('?')[0] === pattern
   }
 
-  return pattern.test(requestPath)
+  const lastIndex = pattern.lastIndex
+
+  try {
+    pattern.lastIndex = 0
+
+    return pattern.test(requestPath)
+  } finally {
+    pattern.lastIndex = lastIndex
+  }
 }
 
 /**

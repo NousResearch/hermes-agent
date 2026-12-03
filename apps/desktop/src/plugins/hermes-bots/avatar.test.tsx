@@ -16,24 +16,34 @@
  */
 
 import { render } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { blobatarSvgMock } = vi.hoisted(() => ({ blobatarSvgMock: vi.fn() }))
+const { blobatarSvgMock, createSdkMock } = vi.hoisted(() => {
+  const blobatarSvgMock = vi.fn()
 
-vi.mock('@hermes/plugin-sdk', async () => {
-  const { atom } = await import('nanostores')
+  const createSdkMock = async (exposeBlobatar: boolean) => {
+    const { atom } = await import('nanostores')
 
-  return {
-    atom,
-    blobatarSvg: (seed: string, opts: unknown) => blobatarSvgMock(seed, opts) as string,
-    createBudgetedLoop: undefined,
-    host: { state: { connectionId: { get: () => 'local' } } },
-    profileColor: (name: string) => (name === 'inbox-triage' ? '#38bdf8' : '#8b5cf6'),
-    PROFILE_SWATCHES: ['#38bdf8', '#8b5cf6'],
-    queryClient: undefined,
-    useQuery: vi.fn(),
-    useValue: vi.fn()
+    return {
+      atom,
+      blobatarSvg: exposeBlobatar ? (seed: string, opts: unknown) => blobatarSvgMock(seed, opts) as string : undefined,
+      createBudgetedLoop: undefined,
+      host: { state: { connectionId: { get: () => 'local' } } },
+      profileColor: (name: string) => (name === 'inbox-triage' ? '#38bdf8' : '#8b5cf6'),
+      PROFILE_SWATCHES: ['#38bdf8', '#8b5cf6'],
+      queryClient: undefined,
+      useQuery: vi.fn(),
+      useValue: vi.fn()
+    }
   }
+
+  return { blobatarSvgMock, createSdkMock }
+})
+
+vi.mock('@hermes/plugin-sdk', () => createSdkMock(true))
+
+afterAll(() => {
+  vi.doUnmock('@hermes/plugin-sdk')
 })
 
 vi.mock('./shared', () => ({ getPluginCtx: () => null, ID: 'hermes-bots' }))
@@ -163,26 +173,10 @@ describe('rendering a blob face', () => {
   })
 })
 
-// Last: re-mocking the SDK re-links the whole avatar graph, so anything after
-// this would be running against the swapped module.
 describe('an SDK that predates blobatarSvg', () => {
   it('renders the legacy deterministic shape instead of nothing', async () => {
     vi.resetModules()
-    vi.doMock('@hermes/plugin-sdk', async () => {
-      const { atom } = await import('nanostores')
-
-      return {
-        atom,
-        blobatarSvg: undefined,
-        createBudgetedLoop: undefined,
-        host: { state: { connectionId: { get: () => 'local' } } },
-        profileColor: () => '#8b5cf6',
-        PROFILE_SWATCHES: [],
-        queryClient: undefined,
-        useQuery: vi.fn(),
-        useValue: vi.fn()
-      }
-    })
+    vi.doMock('@hermes/plugin-sdk', () => createSdkMock(false))
 
     try {
       const { BotFace, defaultShapeFor } = await import('./avatar')
@@ -190,7 +184,7 @@ describe('an SDK that predates blobatarSvg', () => {
 
       expect(container.querySelector('svg[data-hb-math]')?.getAttribute('data-hb-shape')).toBe(defaultShapeFor('agent'))
     } finally {
-      vi.doUnmock('@hermes/plugin-sdk')
+      vi.doMock('@hermes/plugin-sdk', () => createSdkMock(true))
       vi.resetModules()
     }
   })

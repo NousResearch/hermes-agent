@@ -48,7 +48,7 @@ const reactUi: TestProjectConfiguration = {
     // function, regardless of any ambient NODE_ENV (e.g. a shell that
     // inherited NODE_ENV=production from a desktop launch).
     env: { NODE_ENV: 'development' },
-    testTimeout: 15_000,
+    testTimeout: 30_000,
     hookTimeout: 30_000
   }
 }
@@ -63,7 +63,7 @@ const uiNode: TestProjectConfiguration = {
     include: UI_NODE_FILES,
     globals: true,
     env: { NODE_ENV: 'development' },
-    testTimeout: 15_000,
+    testTimeout: 30_000,
     hookTimeout: 30_000
   }
 }

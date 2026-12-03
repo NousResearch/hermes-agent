@@ -49,6 +49,13 @@ def test_prepare_spoken_text_polish_edge_cases():
     assert "2026/06/02" in prepare_spoken_text("due 2026/06/02 ok")
 
 
+def test_prepare_spoken_text_keeps_dotted_thousands_amount_whole():
+    # Peso-style thousands separators: the whole amount is spoken, not cut at the second dot.
+    assert "226.006.472 dollars" in prepare_spoken_text("Vencido $226.006.472, el 93,9% de la cartera")
+    # A sentence-final period after a plain amount is not swallowed into it.
+    assert prepare_spoken_text("It costs $5. Next") == "It costs 5 dollars. Next"
+
+
 def test_prepare_spoken_text_strips_media_file_links():
     # "Open inference-server-shopping-list.xlsx" style tokens must never reach
     # the voice: hyphenated slugs + odd extensions make TTS loop ("eeeeee").

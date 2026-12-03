@@ -9,6 +9,7 @@ import time as _time
 from pathlib import Path
 from typing import NoReturn
 from hermes_cli import _early_recovery as _early_recovery_mod
+from hermes_cli._startup_fast import project_root_str
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("hermes_cli.main")
@@ -53,7 +54,7 @@ def _pytest_owns_live_checkout(root: Path) -> bool:
     """True under pytest when ``root`` is this checkout: unsandboxed update/recovery tests must
     neither litter the live repo root with breadcrumbs (false-arming the developer's next launch)
     nor run a real reinstall against the executing venv (cf. ``managed_scope._under_pytest``)."""
-    return "PYTEST_CURRENT_TEST" in os.environ and root == Path(__file__).resolve().parent.parent
+    return "PYTEST_CURRENT_TEST" in os.environ and root == Path(project_root_str())
 
 
 def _clear_marker_file(path: Path, *, label: str) -> None:
@@ -82,8 +83,8 @@ _UPDATE_REEXEC_ENV = "HERMES_UPDATE_REEXEC"
 
 def _reexec_dependency_sync_off_windows_shim() -> NoReturn:
     """Stop a mixed old-code/new-files updater at the retired sync boundary."""
-    from hermes_cli._old_updater import stop_for_relaunch
-    stop_for_relaunch()
+    from hermes_cli._old_updater import stop_historical_updater
+    stop_historical_updater("hermes_cli.main_install_repair._reexec_dependency_sync_off_windows_shim")
 
 
 def _is_windows() -> bool:
@@ -253,16 +254,26 @@ def _configured_features_missing_deps() -> list[tuple[str, str, str]]:
 
     PM preserves recorded extras atomically, but configuration can reference an
     unselected SDK. Never call this in the updater's stale import graph (#10651).
-    Rows are ``(label, hint, candidate extra)``: a platform's SDK is the extra named after it.
+    Rows are ``(label, hint, candidate extra)``: a platform's SDK is the extra named after it, or
+    one row per unavailable extra its ``extra_names_fn`` names for the platform's loaded config
+    (Matrix adds ``matrix-e2ee`` when that config, the one its adapter connects with, turns E2EE on).
     """
     missing: list[tuple[str, str, str]] = []
     try:
         from gateway.config import load_gateway_config
         from gateway.platform_registry import platform_registry
+        from pm.extras import available, install_hint
 
-        for platform in load_gateway_config().get_connected_platforms():
+        config = load_gateway_config()
+        for platform in config.get_connected_platforms():
             entry = platform_registry.get(platform.value)
-            if entry is not None and not entry.check_fn():
+            if entry is None:
+                continue
+            if entry.extra_names_fn is not None:
+                # Each row names the extra it is for: [matrix-e2ee] missing is not fixed by [matrix].
+                missing.extend((entry.label, install_hint(name), name)
+                               for name in entry.extra_names_fn(config.platforms[platform]) if not available(name))
+            elif not entry.check_fn():
                 missing.append((entry.label, entry.install_hint or "Run `hermes setup` to install support.",
                                 entry.name))
     except Exception as exc:
@@ -285,25 +296,29 @@ def _install_configured_features_missing_deps(project_root: Path) -> None:
     selected would come up without its adapter after the gateway restart.
     """
     import pm
-    from pm.extras import extra_supported
+    from pm.extras import declined_extras, extra_supported
     from pm.features import declared_extras
 
     missing = _configured_features_missing_deps()
     if not missing:
         return
-    declared = set(declared_extras(project_root))
+    # `hermes pm install --without NAME` outranks a platform still left in config.
+    declared = set(declared_extras(project_root)) - declined_extras(project_root)
     extras = sorted({extra for *_, name in missing
                      if (extra := name.replace("_", "-")) in declared and extra_supported(extra)})
     if extras:
         try:
-            pm.sync_venv(extras, explicit=True, project_root=project_root, evict_incompatible_plugins=True)
+            # Config asked for these, not the user: a `--without` landing before the PM lock still wins.
+            pm.sync_venv(extras, explicit=True, project_root=project_root, evict_incompatible_plugins=True,
+                         automatic=extras)
         except Exception as exc:
             print(f"  ⚠ Could not install {', '.join(extras)} for configured features: {exc}")
         else:
-            missing = [row for row in missing if row[2].replace("_", "-") not in extras]
+            installed = set(extras) - declined_extras(project_root)
+            missing = [row for row in missing if row[2].replace("_", "-") not in installed]
     if missing:
         print("  ⚠ Configured features whose dependencies are still missing — the gateway will fail to load them on restart:")
-        for feature, hint, _extra in missing:
+        for feature, hint in dict.fromkeys((feature, hint) for feature, hint, _extra in missing):
             print(f"    - {feature}: {hint}")
 
 

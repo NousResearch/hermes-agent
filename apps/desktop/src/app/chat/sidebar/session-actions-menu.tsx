@@ -318,7 +318,7 @@ function PortalMoveToProjectItems({
     connectionId: ownerRoute?.connectionId ?? null,
     profile: ownerRoute?.targetProfile || ownerRoute?.profile || profile || 'default'
   }
-  const session = portalSessionRowFor(liveRows, hydratedRows, owner, sessionId)
+  const session = portalSessionRowFor(liveRows, hydratedRows, owner, sessionId, { unrouted: !ownerRoute })
   const agentLabel = owner.profile
   const entry = agentPortalProjectsFor(allProjects, owner)
   const backendSupportsProjectId = ownerSupportsProjectMembership(owner, session ? [session] : undefined, backendSupport)

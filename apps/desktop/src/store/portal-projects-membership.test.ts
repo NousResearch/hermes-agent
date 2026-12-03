@@ -386,10 +386,11 @@ describe('the stored row a session menu acts on', () => {
   })
 
   // The chat header and tab menus pass no owner route, so their owner names no connection.
-  it('falls back to the loaded row when no row matches the owner', () => {
+  it('falls back to any loaded row only for a menu without an owner route', () => {
     const remote = { ...row('default', 'p_remote'), connection_id: 'remote-b' } as SessionInfo
 
-    expect(portalSessionRowFor([remote], {}, owner, 's-1')?.project_id).toBe('p_remote')
+    expect(portalSessionRowFor([remote], {}, owner, 's-1', { unrouted: true })?.project_id).toBe('p_remote')
+    expect(portalSessionRowFor([remote], {}, owner, 's-1')).toBeUndefined()
   })
 
   it("prefers this owner's loaded row over its hydrated copy", () => {

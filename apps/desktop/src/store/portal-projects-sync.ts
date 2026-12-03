@@ -175,13 +175,15 @@ function ownerLoadedSessions(owner: AgentSidebarOwner): SessionInfo[] {
 }
 
 /** The stored row a session menu acts on: this owner's `$sessions` row, then its hydrated project
- *  lists, which reach chats older than the `$sessions` window (their `project_id` drives Undo), then
- *  any loaded row with that id (the chat header and tab menus pass no owner route). */
+ *  lists, which reach chats older than the `$sessions` window (their `project_id` drives Undo). A
+ *  menu without an owner route (the chat header and tabs) then takes any loaded row with that id;
+ *  a routed lookup never borrows another owner's row. */
 export function portalSessionRowFor(
   liveRows: readonly SessionInfo[],
   hydrated: Readonly<Record<string, PortalProjectBackendSessions>>,
   owner: AgentSidebarOwner,
-  sessionId: string
+  sessionId: string,
+  options: { unrouted?: boolean } = {}
 ): SessionInfo | undefined {
   // `$sessions` holds every profile's and machine's rows, and the same id can exist in more than one.
   const live = liveRows.find(row => sessionRowMatchesPortalOwner(row, owner) && sessionMatchesStoredId(row, sessionId))
@@ -202,7 +204,7 @@ export function portalSessionRowFor(
     }
   }
 
-  return liveRows.find(row => sessionMatchesStoredId(row, sessionId))
+  return options.unrouted ? liveRows.find(row => sessionMatchesStoredId(row, sessionId)) : undefined
 }
 
 function membershipToStoredValue(membership: ProjectMembershipEdit): string | null {

@@ -229,14 +229,15 @@ def test_spent_account_four_twenty_nine_benches_for_its_reported_window(monkeypa
 def test_open_window_four_twenty_nine_keeps_the_account_briefly_benched_only(monkeypatch):
     """The open-window shape from the same report: unified-status ``allowed`` while the
     account kept serving the main loop. The bench must not outlive the account's real
-    availability, so it is capped to the brief transient cooldown, and a window named
+    availability, so it is the first transient throttle bench (#18697), and a window named
     by another header (a bucket reset) can never extend it past that.
     """
     pool = _pool_entry()
     monkeypatch.setattr(ac, "load_pool", lambda _provider: pool)
     monkeypatch.setattr(ac, "_evict_cached_clients", lambda _provider: None)
 
-    from agent.credential_pool import EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS
+    from agent.credential_pool import _exhausted_until
+    from agent.credential_pool_errors import TRANSIENT_BACKOFF_SECONDS
 
     now = time.time()
     # A per-bucket reset naming a long window must not override the open unified window.
@@ -249,9 +250,9 @@ def test_open_window_four_twenty_nine_keeps_the_account_briefly_benched_only(mon
     assert ac._recover_provider_pool("anthropic", exc, failed_api_key="sk-primary") is True
 
     benched = next(e for e in pool.entries() if e.id == "pref0000")
-    assert benched.last_error_reset_at == pytest.approx(
-        now + EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS, abs=5
-    )
+    assert benched.last_error_reset_at is None
+    assert benched.cooldown_kind == "transient"
+    assert _exhausted_until(benched) == pytest.approx(now + TRANSIENT_BACKOFF_SECONDS[0], abs=5)
 
 
 def _iso_later(seconds):

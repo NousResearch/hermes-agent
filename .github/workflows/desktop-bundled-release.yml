@@ -1557,8 +1557,8 @@ jobs:
         if: matrix.target.label == 'linux-arm64'
         shell: bash
         run: |
-          apt-get update -qq
-          apt-get install -y -qq --no-install-recommends git ca-certificates
+          apt-get update -qq -o Acquire::Retries=5
+          apt-get install -o Acquire::Retries=5 -y -qq --no-install-recommends git ca-certificates
 
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
@@ -1578,8 +1578,8 @@ jobs:
           BOOTSTRAP_PYTHON: ${{ matrix.target.python }}
           ALSA_PACKAGE: ${{ matrix.target.alsa }}
         run: |
-          apt-get update -qq
-          apt-get install -y -qq --no-install-recommends \
+          apt-get update -qq -o Acquire::Retries=5
+          apt-get install -o Acquire::Retries=5 -y -qq --no-install-recommends \
             ca-certificates git build-essential rustc cmake file xz-utils zstd \
             libatomic1 libx11-dev libxi-dev libxkbcommon0 \
             libgtk-3-0 libnss3 libgbm1 "$ALSA_PACKAGE" "$BOOTSTRAP_PYTHON"

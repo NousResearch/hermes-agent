@@ -282,6 +282,18 @@ class TestTeamsPluginRegistration:
         assert kwargs["allowed_users_env"] == "TEAMS_ALLOWED_USERS"
         assert kwargs["allow_all_env"] == "TEAMS_ALLOW_ALL_USERS"
 
+    def test_platform_hint_requires_explicit_verified_identity_for_mentions(self):
+        ctx = MagicMock()
+        register(ctx)
+        hint = ctx.register_platform.call_args.kwargs["platform_hint"]
+        assert "[[teams-mention:<exact AAD object UUID>|<exact display name>]]" in hint
+        assert "explicitly asks you to notify or @mention a person" in hint
+        assert "Do not add mentions unrequested" in hint
+        assert "Never look up, guess, or infer an ID from a name" in hint
+        assert "Ordinary text such as @Name is plain text" in hint
+        assert "ask for it or say you cannot send a native notification" in hint
+        assert "saved Cron prompt must include the exact token" in hint
+
 
 # ---------------------------------------------------------------------------
 # Tests: Interactive setup (import fix regression — #18325 / #19173)
@@ -469,6 +481,22 @@ class TestTeamsMessageHandling:
         adapter.handle_message.assert_awaited_once()
         event = adapter.handle_message.call_args[0][0]
         assert event.source.chat_type == "dm"
+        assert "Current sender AAD object UUID: aad-456" not in event.text
+
+    @pytest.mark.anyio
+    async def test_trusted_sender_context_exposes_valid_aad_uuid_and_display_name(self):
+        adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant"))
+        adapter._app = MagicMock()
+        adapter._app.id = "bot-id"
+        adapter.handle_message = AsyncMock()
+
+        aad_id = "11111111-2222-3333-4444-555555555555"
+        activity = self._make_activity(from_aad_id=aad_id, from_name="Jane Doe")
+        await adapter._on_message(self._make_ctx(activity))
+
+        text = adapter.handle_message.call_args.args[0].text
+        assert f"Current sender AAD object UUID: {aad_id}" in text
+        assert "Current sender display name: Jane Doe" in text
 
     @pytest.mark.anyio
     async def test_group_message_creates_group_event(self):

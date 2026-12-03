@@ -28,6 +28,24 @@ Teams delivers @mentions as regular messages with `<at>BotName</at>` tags, which
 
 Without resource-specific consent (RSC) Teams only delivers messages that @mention the bot, so no filtering is needed. Once the app manifest grants `ChannelMessage.Read.Group` or `ChatMessage.Read.Chat`, Teams delivers **every** message in the conversation — set `require_mention: true` (or `TEAMS_REQUIRE_MENTION=true`) so the bot only answers channel/group-chat messages that @mention it or reply to one of its own messages. Personal chats are never gated, and a gated message is dropped before its attachments are downloaded.
 
+### Mention a person in an outgoing message
+
+When you explicitly want Hermes to notify/@mention a person, it needs both the recipient's exact AAD object UUID and the matching display name. Use this structured token in the message; Hermes does not add native mentions unless requested:
+
+```text
+[[teams-mention:<exact-AAD-object-UUID>|<exact display name>]]
+```
+
+For example, replace both placeholders below with the recipient's verified identity values:
+
+```text
+I have an update for [[teams-mention:11111111-2222-3333-4444-555555555555|Jane Doe]].
+```
+
+The UUID above is illustrative only; it does not identify a real recipient. Hermes only turns a well-formed token into a Teams mention entity. **Never infer or look up an ID from a person's name.** Use the exact ID/name pair from trusted Teams identity context or values explicitly provided by the user. If the ID is missing, ask for it or say that you cannot notify the person. Plain text such as `@Jane Doe` remains plain text and does not notify anyone.
+
+For a scheduled Cron message, include the complete token in the **saved Cron prompt** and instruct Hermes to reproduce it verbatim in the delivered response. Cron delivery does not resolve names or infer mentions; a prompt that only says “@Jane Doe” will send plain text.
+
 ---
 
 For source or local installs, include the Teams extra so the bundled adapter can

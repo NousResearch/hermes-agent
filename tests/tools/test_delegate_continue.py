@@ -18,7 +18,7 @@ from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_read import conversation, session_row
 from tests.fixtures.storage_seed import seed_session
 from tests.waiting import wait_until
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 
 
 @pytest.fixture(autouse=True)

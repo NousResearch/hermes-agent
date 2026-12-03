@@ -37,7 +37,7 @@ def test_a_hosted_background_start_and_kill_leave_the_host_checkpoint_alone(prov
 def test_hosted_process_manage_does_not_load_or_prune_host_receipts(provider, monkeypatch):
     from gateway.session_context import scoped_current_session_id
     from hermes_constants import get_hermes_home
-    from tools import process_registry_results as results
+    from terminal_backends import process_registry_results as results
 
     directory = get_hermes_home() / "logs" / "process-results"
     directory.mkdir(parents=True, exist_ok=True)
@@ -65,7 +65,7 @@ def test_hosted_process_manage_does_not_load_or_prune_host_receipts(provider, mo
 
 def test_a_local_background_start_still_writes_the_checkpoint(tmp_path):
     from hermes_constants import get_hermes_home
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
     ckpt = get_hermes_home() / "processes.json"
     registry = ProcessRegistry()
     session = registry.spawn_local("sleep 30", cwd=str(tmp_path), task_id="t")

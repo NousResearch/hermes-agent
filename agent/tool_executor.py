@@ -55,7 +55,7 @@ from agent.tool_dispatch_helpers import (
     _context_pruned_argument_paths, _plan_tool_batch_segments, make_tool_result_message,
 )
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
-from tools.terminal_tool_lifecycle import get_active_env
+from terminal_backends.lifecycle import get_active_env
 from tools.context import propagate_context_to_thread
 from tools.results import (
     maybe_persist_tool_result,
@@ -111,7 +111,7 @@ def _ensure_file_checkpoint(agent, function_name: str, function_args: dict, effe
     if not file_path:
         return
     from agent.file_safety import is_nt_namespace_path
-    from tools.file_tools_paths import _resolve_path_for_task, container_backend_for_task
+    from terminal_backends.workspace_paths import _resolve_path_for_task, container_backend_for_task
 
     if container_backend_for_task(effective_task_id or "default") is not None:
         return  # container paths: nothing to checkpoint on the host
@@ -269,13 +269,13 @@ def _ra():
 
 
 def _is_interpreter_shutdown_submit_error(exc: RuntimeError) -> bool:
-    """Shutdown-race predicate; ``tools.interpreter_shutdown`` knows both CPython message variants.
+    """Shutdown-race predicate; ``agent.interpreter_shutdown`` knows both CPython message variants.
 
     Delegates so all sites (cron delivery, conversation-loop retry, tool submission) recognize both CPython
     shutdown-message variants instead of each matching its own substring (the bug class behind
     #55924/#58720).
     """
-    from tools.interpreter_shutdown import interpreter_shutting_down
+    from agent.interpreter_shutdown import interpreter_shutting_down
 
     return interpreter_shutting_down(exc)
 
@@ -370,18 +370,18 @@ def _append_skipped_tool_results(
 
 def _tool_search_scoped_names(agent) -> frozenset:
     """Deferrable tool names the session may invoke via ``tool_call``; the unwrap bypasses
-    the bridge's scope check in ``model_tools.handle_function_call``, so restricted sessions
+    the bridge's scope check in ``tools.calls.handle_function_call``, so restricted sessions
     validate against this set. Read through the ``get_tool_definitions`` memo on every call
     and never copied onto the agent: the memo expires with the check_fn verdicts it was
     filtered on, a per-agent copy keyed on registry generation would not, and a recovered
     MCP server's tools would stay uncallable for the agent's lifetime."""
     try:
-        import model_tools
-        from tools import tool_search as _ts
+        from tools import schemas as tool_schemas
+        from tools import deferral as _ts
     except Exception:
         return frozenset()
     try:
-        return _ts.scoped_deferrable_names(model_tools.get_tool_definitions(
+        return _ts.scoped_deferrable_names(tool_schemas.get_tool_definitions(
             enabled_toolsets=getattr(agent, "enabled_toolsets", None),
             disabled_toolsets=getattr(agent, "disabled_toolsets", None),
             quiet_mode=True, skip_tool_search_assembly=True,
@@ -392,7 +392,7 @@ def _tool_search_scoped_names(agent) -> frozenset:
 
 def _canonical_tool_name(function_name: str) -> str:
     """Map legacy tool-name aliases BEFORE agent-loop dispatch."""
-    from model_tools import _LEGACY_TOOL_ALIASES as _lta
+    from tools.calls import _LEGACY_TOOL_ALIASES as _lta
 
     return _lta.get(function_name, function_name)
 
@@ -412,7 +412,7 @@ def _unwrap_tool_search_call(
     """
     scope_block: Optional[str] = None
     try:
-        from tools import tool_search as _ts
+        from tools import deferral as _ts
         if function_name != _ts.TOOL_CALL_NAME:
             return function_name, function_args, None
         underlying, underlying_args, err = _ts.resolve_underlying_call(function_args)
@@ -958,7 +958,7 @@ def _run_sequential_tool_execution_middleware(
     if function_name in _NEVER_PARALLEL_TOOLS:
         return _run_agent_tool_execution_middleware(agent, **kwargs)
 
-    from tools.daemon_pool import DaemonThreadPoolExecutor
+    from agent.daemon_pool import DaemonThreadPoolExecutor
 
     if prepared is None:
         authorization_gate = _ConcurrentToolAuthorizationGate()
@@ -1069,7 +1069,7 @@ def _begin_tool_execution(agent, ref: _ToolCallRef, display_index: int | None) -
         elif function_name == "terminal":
             command = function_args.get("command", "")
             if _is_destructive_command(command):
-                from tools.file_tools_paths import container_backend_for_task
+                from terminal_backends.workspace_paths import container_backend_for_task
                 if container_backend_for_task(effective_task_id or "default") is None:
                     from agent.runtime_cwd import scope_terminal_cwd
                     cwd = function_args.get("workdir") or scope_terminal_cwd() or os.getcwd()
@@ -1535,7 +1535,7 @@ class _ConcurrentBatch:
         deadline = time.monotonic() + self.timeout_s if self.timeout_s is not None else None
         max_workers = _max_workers_for_tool_batch([(i, None, self.parsed_calls[i].name) for i in runnable])
         # Daemon workers: the stdlib pool's atexit join would let one wedged tool block exit.
-        from tools.daemon_pool import DaemonThreadPoolExecutor
+        from agent.daemon_pool import DaemonThreadPoolExecutor
         executor = DaemonThreadPoolExecutor(max_workers=max_workers)
         abandon_executor = False
         try:
@@ -1748,10 +1748,10 @@ def _resolve_sequential_dispatch(agent, ref: _ToolCallRef, messages: list) -> _S
 
     # Registry tools: post hook is owned by this executor (inner observer suppressed).
     def _execute(next_args: dict) -> Any:
-        import model_tools
+        from tools import calls as call_path
 
-        with model_tools.suppress_post_tool_call_hook():
-            return model_tools.handle_function_call(
+        with call_path.suppress_post_tool_call_hook():
+            return call_path.handle_function_call(
                 function_name,
                 next_args,
                 effective_task_id,

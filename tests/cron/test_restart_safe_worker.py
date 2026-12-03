@@ -366,7 +366,7 @@ def test_launch_external_worker_uses_restart_safe_scope_and_acknowledges(
     tmp_path, monkeypatch
 ):
     from cron import scheduler
-    from tools.env_passthrough import clear_env_passthrough, register_env_passthrough
+    from terminal_backends.env_passthrough import clear_env_passthrough, register_env_passthrough
 
     job = {"id": "job-1", "execution_id": "exec-1", "prompt": "work"}
     monkeypatch.setattr(scheduler, "_get_hermes_home", lambda: tmp_path)

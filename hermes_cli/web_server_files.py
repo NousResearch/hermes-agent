@@ -204,7 +204,7 @@ def _agent_path_scope(profile_home: Path | None = None) -> Iterator[None]:
         get_hermes_home_override, get_process_hermes_home, reset_hermes_home_override,
         set_hermes_home_override,
     )
-    from tools.terminal_scope import get_terminal_scope, install_profile_terminal_scope, reset_terminal_scope
+    from terminal_backends.terminal_scope import get_terminal_scope, install_profile_terminal_scope, reset_terminal_scope
 
     home_token = scope_token = None
     if profile_home is not None and Path(profile_home).resolve() != get_hermes_home().resolve():
@@ -245,7 +245,7 @@ def _agent_container_path(
         return None
     try:
         from hermes_cli.config import get_hermes_home
-        from tools.terminal_scope import (
+        from terminal_backends.terminal_scope import (
             build_profile_terminal_scope, get_terminal_scope, reset_terminal_scope,
         )
         from agent.runtime_scope import bind_terminal_policy

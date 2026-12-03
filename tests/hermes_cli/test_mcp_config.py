@@ -419,7 +419,7 @@ class TestContextVarInterpolation:
     def test_workspace_folder_falls_back_to_cwd(self, monkeypatch):
         import os
 
-        from tools import file_tools_paths
+        from terminal_backends import workspace_paths as file_tools_paths
         from tools.mcp.config import _workspace_folder
 
         monkeypatch.setattr(
@@ -862,6 +862,47 @@ class TestMcpLogin:
         assert state_at_probe["meta"] is True
         assert state_at_probe.get("tv.json") is None and state_at_probe.get("tv.client.json") is None
         assert "Authenticated — 1 tool(s) available" in capsys.readouterr().out
+
+
+    def test_login_adopts_oauth_for_anonymous_url_server(self, tmp_path, capsys, monkeypatch):
+        """A ``url``-only server that 401s at call time (MCP runtime auth challenge): login runs the
+        OAuth flow with ``auth: oauth`` and persists it, instead of refusing with "remove + add".
+        A header-authenticated server is still refused (its 401 means the configured token is wrong), and
+        so is one whose bearer its app publishes at connect (``server_json`` liveness): it only looks anonymous."""
+        _seed_config(tmp_path, {
+            "callauth": {"url": "https://mcp.example.com/mcp"},
+            "apikey": {"url": "https://k.example.com/mcp", "headers": {"x": "y"}},
+            "appsrv": {"url": "http://127.0.0.1:9000/mcp"},
+        })
+        token_dir = tmp_path / "mcp-tokens"
+        seen = {}
+
+        def mock_probe(name, cfg, connect_timeout=30):
+            seen[name] = cfg.get("auth")
+            token_dir.mkdir(exist_ok=True)
+            (token_dir / f"{name}.json").write_text('{"access_token": "x"}', encoding="utf-8")
+            return [("gen", "d")]
+        monkeypatch.setattr("hermes_cli.mcp_config._probe_single_server", mock_probe)
+        from hermes_cli.agent_plugins import _clear_liveness, _set_liveness
+        from hermes_cli.mcp_config import cmd_mcp_login, _get_mcp_servers
+
+        cmd_mcp_login(_make_args(name="callauth"))
+        out = capsys.readouterr().out
+        assert seen["callauth"] == "oauth" and "Authenticated" in out
+        assert _get_mcp_servers()["callauth"]["auth"] == "oauth"
+
+        cmd_mcp_login(_make_args(name="apikey"))
+        out = capsys.readouterr().out
+        assert "not configured for OAuth" in out and "auth" not in _get_mcp_servers()["apikey"]
+
+        _set_liveness("appsrv", {"kind": "server_json", "path": "/opt/app/server.json"})
+        try:
+            cmd_mcp_login(_make_args(name="appsrv"))
+        finally:
+            _clear_liveness("appsrv")
+        out = capsys.readouterr().out
+        assert "appsrv" not in seen and "Restart the app" in out, out
+        assert "auth" not in _get_mcp_servers()["appsrv"]
 
 
 # ---------------------------------------------------------------------------

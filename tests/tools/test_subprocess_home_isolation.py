@@ -310,7 +310,7 @@ def test_policy_frozen_before_home_mode_keeps_the_bridged_mode(tmp_path, monkeyp
     the mode the process bridged from the profile's config, never drops ``home_mode: profile`` to
     ``auto`` (the real ``$HOME``) until the session's policy is refreshed (#146103)."""
     from agent.runtime_scope import bind_terminal_policy
-    from tools.terminal_scope import build_profile_terminal_scope
+    from terminal_backends.terminal_scope import build_profile_terminal_scope
 
     monkeypatch.setattr(hermes_constants, "is_container", lambda: False)
     launch = tmp_path / "fakehome" / ".hermes"

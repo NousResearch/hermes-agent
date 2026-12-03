@@ -142,3 +142,26 @@ it.each(['member turn cancelled', 'Stopped by the operator'])('keeps only useful
 
   expect(container.textContent).toBe(reason === 'member turn cancelled' ? 'Turn cancelled' : `Turn cancelled: ${reason}`)
 })
+
+it('aligns user bubbles right (with composer-human-message) and bots left with avatar + @handle', () => {
+  const events: CanonicalGroupEvent[] = [
+    { seq: 1, kind: 'message.user', actor: { kind: 'user', id: 'desktop' }, payload: { text: 'Hey @ops check this' }, created_at: 1700000000 },
+    { seq: 2, kind: 'message.member', actor: { kind: 'member', id: 'm1' }, payload: { text: 'On it @user' }, created_at: 1700000010 }
+  ]
+  const members = [{ member_id: 'm1', profile: 'ops', handle: 'ops', display_name: 'Ops Bot' }]
+  const { container } = render(
+    <CanonicalGroupHistory avatarFor={(name, size) => <span data-avatar={`${name}:${size}`} />} binding={binding} events={events} members={members} />
+  )
+
+  const userRow = container.querySelector('[data-room-message="user"]') as HTMLElement
+  const botRow = container.querySelector('[data-room-message="member"]') as HTMLElement
+
+  expect(userRow.className).toContain('items-end')
+  expect(userRow.querySelector('.composer-human-message')).not.toBeNull()
+  expect(userRow.querySelector('[data-avatar]')).toBeNull()
+
+  expect(botRow.className).toContain('items-start')
+  expect(botRow.querySelector('[data-avatar="ops:28"]')).not.toBeNull()
+  expect(botRow.textContent).toContain('Ops Bot')
+  expect(botRow.textContent).toContain('@ops')
+})

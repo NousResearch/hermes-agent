@@ -10,8 +10,8 @@ import types
 import pytest
 
 from tools import terminal_tool as tt
-from tools import terminal_tool_sudo as tts
-from tools import terminal_tool_sudo_askpass as askpass
+from terminal_backends import sudo as tts
+from terminal_backends import sudo_askpass as askpass
 
 CONFIGURED = "canary-configured-pw-7f3a"
 PROMPTED = "canary-typed-at-prompt-91c2"
@@ -49,7 +49,7 @@ class _FakeResponse:
 
 def _exec_payloads(monkeypatch, command, stdin_data):
     """Run *command* through the real ManagedModalEnvironment.execute over a fake HTTP transport."""
-    from tools import credential_files
+    from terminal_backends import credential_files
     from terminal_backends import managed_modal
 
     monkeypatch.setattr(credential_files, "get_credential_file_mounts", list)

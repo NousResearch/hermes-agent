@@ -26,8 +26,9 @@ OTHER_TENANT_A = Scope("globex", "agent-a", Principal("u1"), owner=Principal("u1
 
 @pytest.fixture
 def provider(monkeypatch):
-    import model_tools  # registers the tools the checks dispatch through the registry
-    from tools import file_tools, process_registry, terminal_tool
+    import tools.schemas  # registers the tools the checks dispatch through the registry
+    from tools import file_tools, terminal_tool
+    from terminal_backends import process_registry
 
     reg._reset_for_tests()
     stub = conformance.RecordingSandboxProvider()
@@ -80,7 +81,7 @@ def test_a_hosted_scope_with_a_host_backend_runs_nothing_here(provider, monkeypa
 
 def test_a_builtin_backend_is_refused_in_a_hosted_scope(monkeypatch, provider):
     from agent.runtime_scope import bind_state
-    from tools.terminal_tool_backends import _create_environment
+    from terminal_backends.backends import _create_environment
 
     with bind_state(A):
         with pytest.raises(HostedSandboxRequired):
@@ -124,7 +125,7 @@ def test_a_cached_environment_of_another_agent_is_refused_not_used(provider):
     with bind_state(B):
         conformance.call_tool("terminal", {"command": "true"}, task_id="t")
         env_b = conformance._env_for("t")
-    from tools.terminal_tool_lifecycle import get_active_env
+    from terminal_backends.lifecycle import get_active_env
 
     terminal_tool._active_environments[sandbox_identity(A).key] = env_b
     seen = len(provider.calls)
@@ -141,7 +142,7 @@ def test_another_agents_process_never_makes_a_prefix_ambiguous(provider):
     it neither resolves nor turns this agent's own lookup into an ambiguous miss (which would reveal
     that it exists)."""
     from agent.runtime_scope import bind_state
-    from tools.process_registry import ProcessSession, process_registry
+    from terminal_backends.process_registry import ProcessSession, process_registry
 
     own = ProcessSession(id="proc_abcdef000001", command="own", sandbox_key=sandbox_identity(B).key, exited=True)
     other = ProcessSession(id="proc_abcdef000002", command="other", sandbox_key=sandbox_identity(A).key, exited=True)
@@ -310,7 +311,7 @@ def test_a_tui_poller_leaves_another_agents_event_for_it():
     """The TUI notification poller under B, sharing A's session key, hands A's event back rather than
     rendering or consuming it."""
     from agent.runtime_scope import bind_state
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     from tui_gateway.session_notifications import _notif_handle_event
 
     evt = {"type": "completion", "session_id": "proc_tui_private", "session_key": "shared",
@@ -330,7 +331,7 @@ def test_a_hosted_process_is_never_checkpointed_and_a_recovered_one_stays_its_ag
     import os
     from unittest.mock import patch
     from agent.runtime_scope import bind_state
-    from tools.process_registry import ProcessRegistry, ProcessSession
+    from terminal_backends.process_registry import ProcessRegistry, ProcessSession
 
     registry = ProcessRegistry()
     key = sandbox_identity(A).key
@@ -338,7 +339,7 @@ def test_a_hosted_process_is_never_checkpointed_and_a_recovered_one_stays_its_ag
         id="proc_hosted_ckpt", command="sleep 600", task_id=key, sandbox_key=key, pid=os.getpid(),
         pid_scope="host", host_start_time=1.0)
     checkpoint = tmp_path / "procs.json"
-    with patch("tools.process_registry._checkpoint_path", return_value=checkpoint):
+    with patch("terminal_backends.process_registry._checkpoint_path", return_value=checkpoint):
         registry._write_checkpoint()
         assert json.loads(checkpoint.read_text()) == []
         checkpoint.write_text(json.dumps([{"session_id": "proc_hosted_ckpt", "command": "sleep 600",
@@ -388,7 +389,7 @@ def test_local_scopes_build_byte_identical_environments(monkeypatch):
     import types
     from contextlib import nullcontext
     from agent.runtime_scope import bind_state
-    from tools import terminal_tool_backends as backends
+    from terminal_backends import backends
     from terminal_backends import hosted_scope as sandbox_scope
     from terminal_backends import local
 

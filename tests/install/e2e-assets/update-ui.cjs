@@ -26,6 +26,7 @@ async function openAbout(page, { prepare, log, shot, confirmSettings = false, hi
     page.getByText(/choose a provider later/i),
   ]
   const settings = [
+    page.getByRole('button', { name: /^(?:open )?settings$/i }),
     page.getByRole('button', { name: /open settings|settings/i }),
     page.getByLabel('Open settings'), page.locator('[aria-label="Open settings"]'),
     page.locator('[title="Open settings"]'),
@@ -119,7 +120,7 @@ async function assertStagedBranch(page, expectedSha, log, { repoDir, gitExe } = 
 }
 
 async function waitForUpdate(page, { log, shot }) {
-  const update = page.getByRole('button', { name: /update now/i }).first()
+  const update = page.getByRole('button', { name: /(?:update now|restart to update)/i }).first()
   const details = page.getByRole('button', { name: /^see what['’]s new$/i }).first()
   const deadline = Date.now() + 180_000
   while (!await update.isVisible().catch(() => false) && Date.now() < deadline) {
@@ -128,8 +129,8 @@ async function waitForUpdate(page, { log, shot }) {
       log("opened See what's new")
       continue
     }
-    await page.getByRole('button', { name: /check now/i }).first().click({ timeout: 5_000 })
-      .then(() => log('nudged Check now')).catch(() => {})
+    await page.getByRole('button', { name: /^check (?:now|for updates)$/i }).first().click({ timeout: 5_000 })
+      .then(() => log('nudged Check for updates')).catch(() => {})
     await page.waitForTimeout(15_000)
   }
   if (!await update.isVisible().catch(() => false)) {

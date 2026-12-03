@@ -396,7 +396,7 @@ class TestSyncBackSecurity:
         skill.write_text("host-skill", encoding="utf-8")
 
         monkeypatch.setattr(
-            "tools.credential_files.get_credential_file_mounts",
+            "terminal_backends.credential_files.get_credential_file_mounts",
             lambda: [
                 {
                     "host_path": str(credential),
@@ -405,7 +405,7 @@ class TestSyncBackSecurity:
             ],
         )
         monkeypatch.setattr(
-            "tools.credential_files.iter_skills_files",
+            "terminal_backends.credential_files.iter_skills_files",
             lambda container_base="/root/.hermes": [
                 {
                     "host_path": str(skill),
@@ -414,7 +414,7 @@ class TestSyncBackSecurity:
             ],
         )
         monkeypatch.setattr(
-            "tools.credential_files.iter_cache_files",
+            "terminal_backends.credential_files.iter_cache_files",
             lambda container_base="/root/.hermes": [],
         )
 

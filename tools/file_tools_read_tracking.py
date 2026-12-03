@@ -28,7 +28,7 @@ import threading
 import time
 
 from tools.file_state import _evict_oldest
-from tools.file_tools_paths import _authoritative_workspace_root, _resolve_path_for_task
+from terminal_backends.workspace_paths import _authoritative_workspace_root, _resolve_path_for_task
 
 logger = logging.getLogger("tools.file_tools")
 

@@ -43,6 +43,8 @@ import type { SessionOwnerRoute } from '@/store/session-request-router'
 import { reloadOpenStarmapGraph, resetStarmapGraph } from '@/store/starmap'
 import type { ProfileInfo } from '@/types/hermes'
 
+import { $sessionListSpansProfiles } from './shell-policy'
+
 // Canonical key for a profile: trimmed, empty → "default". Used everywhere we
 // compare a session's owning profile against the live gateway's profile.
 export function normalizeProfileKey(name: string | null | undefined): string {
@@ -51,11 +53,23 @@ export function normalizeProfileKey(name: string | null | undefined): string {
   return value || 'default'
 }
 
+/** What the canonical `default` profile is called in the UI. The id itself
+ *  stays `default` everywhere (RPC, storage, keys). */
+export const DEFAULT_AGENT_DISPLAY_NAME = 'Hermes'
+
+/** Presentation-only name for an agent/profile: the default profile reads as
+ *  `Hermes`, every other name is returned untouched (including whitespace —
+ *  callers that care trim first). Never use the result as an identity. */
+export function defaultAgentDisplayName(name: string): string {
+  return name.trim().toLowerCase() === 'default' ? DEFAULT_AGENT_DISPLAY_NAME : name
+}
+
 // Presentation-only label: the display_name from profile.yaml when set (e.g. a
-// renamed default profile), else the canonical name. Never used for
-// comparison or routing — canonical `name` remains the identity everywhere.
+// renamed default profile), else the canonical name — with the untouched
+// default profile reading as "Hermes". Never used for comparison or routing —
+// canonical `name` remains the identity everywhere.
 export function profileLabel(profile: Pick<ProfileInfo, 'display_name' | 'name'>): string {
-  return (profile.display_name ?? '').trim() || profile.name
+  return (profile.display_name ?? '').trim() || defaultAgentDisplayName(profile.name)
 }
 
 // The profile the running local backend is actually scoped to (mirrors
@@ -473,9 +487,11 @@ export function resolveActiveSourceOwnerRoute(profile: string): AgentProfileRout
 // currently-open session (store/projects). The chat controller subscribes and
 // resets to the intro draft, so we never strand the user in an orphaned view.
 export const $freshSessionRequest = atom(0)
+export const $freshSessionRequestOptions = atom<{ preserveRoute?: boolean }>({})
 
-export function requestFreshSession(): void {
+export function requestFreshSession(options: { preserveRoute?: boolean } = {}): void {
   invalidateNewChatIntent()
+  $freshSessionRequestOptions.set(options)
   $freshSessionRequest.set($freshSessionRequest.get() + 1)
 }
 
@@ -1032,6 +1048,11 @@ persistStore($showAllProfiles, (value, options) => persistBoolean(SHOW_ALL_PROFI
 // in sync.
 export const $profileScope = computed([$showAllProfiles, $activeGatewayProfile], (showAll, gateway) =>
   showAll ? ALL_PROFILES : normalizeProfileKey(gateway)
+)
+
+// Browsing every agent must not change the owner of project or settings operations.
+export const $sessionListProfileScope = computed([$profileScope, $sessionListSpansProfiles], (scope, spans) =>
+  spans ? ALL_PROFILES : scope
 )
 
 // Switch the active context to `name`: leave "All profiles" mode, point new

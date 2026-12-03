@@ -89,7 +89,7 @@ def _install_fake_tools_package(*, credential_mounts=None):
             managed_mode=True,
         )
     )
-    sys.modules["tools.credential_files"] = types.SimpleNamespace(
+    sys.modules["terminal_backends.credential_files"] = types.SimpleNamespace(
         get_credential_file_mounts=lambda: list(credential_mounts or []),
     )
 

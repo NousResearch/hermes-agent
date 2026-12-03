@@ -220,7 +220,7 @@ def _is_local_terminal_backend() -> bool:
     from terminal_backends.hosted_scope import hosted_scope
     if hosted_scope() is not None:
         return False
-    from tools.terminal_scope import terminal_env
+    from terminal_backends.terminal_scope import terminal_env
     return terminal_env("TERMINAL_ENV", "local").strip().lower() in ("local", "")
 
 
@@ -253,7 +253,7 @@ def _permitted_host_read_target(p: Path, ctx: ResolveContext) -> Optional[Path]:
             return p.resolve()
         except Exception:
             return p
-    from tools.credential_files import from_agent_visible_cache_path
+    from terminal_backends.credential_files import from_agent_visible_cache_path
     try:
         real = Path(from_agent_visible_cache_path(str(p))).resolve()
     except Exception:
@@ -267,7 +267,7 @@ def _get_active_env(task_id: Optional[str]):
     if not task_id:
         return None
     try:
-        from tools.terminal_tool_lifecycle import get_active_env
+        from terminal_backends.lifecycle import get_active_env
         return get_active_env(task_id)
     except Exception:
         return None
@@ -312,7 +312,7 @@ async def _resolve_container_fallback(
             f"'{p}' is not reachable inside the sandbox and no active sandbox "
             f"session is available to read it",
             src=src, origin="container")
-    from tools.terminal_tool_config import translate_mounted_host_path
+    from terminal_backends.config import translate_mounted_host_path
     translated = translate_mounted_host_path(
         str(p),
         getattr(env, "host_cwd", None) or "",

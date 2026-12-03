@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional
 from terminal_backends.environment import BaseEnvironment, touch_activity_if_due
 from tools.context import is_interrupted
 from tools.managed_tool_gateway import resolve_managed_tool_gateway
-from tools.terminal_tool_sudo_askpass import fill_timeout_token
+from terminal_backends.sudo_askpass import fill_timeout_token
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +59,7 @@ class ManagedModalEnvironment(BaseEnvironment):
         super().__init__(cwd=cwd, timeout=timeout)
         # Managed Modal does not sync or mount host credential files.
         try:
-            from tools.credential_files import get_credential_file_mounts
+            from terminal_backends.credential_files import get_credential_file_mounts
         except Exception:
             get_credential_file_mounts = None
         if get_credential_file_mounts is not None and get_credential_file_mounts():

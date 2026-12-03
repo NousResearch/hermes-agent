@@ -180,9 +180,31 @@ def _remove_server_scope(key, scope: str) -> None:
             _core._server_tool_scopes[key] = scopes
         else:
             _core._server_tool_scopes.pop(key, None)
+        admitted = _core._server_adopted_identities.get(key)
+        if admitted is not None:
+            admitted.pop(scope, None)
+            if not admitted:
+                _core._server_adopted_identities.pop(key, None)
         _core._server_trust_levels.pop(_server_key(server_name, scope, current=False), None)
         _core._server_cost_policies.pop(_server_key(server_name, scope, current=False), None)
     _restore_server_toolset_alias(key)
+
+
+def _detach_lapsed_adoption(key, scope: str, admitted: str | None) -> bool:
+    """Drop *scope*'s adoption of *key* after a dispatch saw the connection's identity differ from
+    *admitted*, unless discovery re-judged it meanwhile: re-admitted under a new digest, already
+    detached, or this scope now has its own connection for the name (the overlay cleanup is by
+    name and would strip that connection's tools). Serialized with reconciliation."""
+    own = _server_key(_key_name(key), scope, current=False)
+    with _SCOPE_REFRESH_LOCKS[hash(scope) % len(_SCOPE_REFRESH_LOCKS)]:
+        with _core._lock:
+            current = (scope in _core._server_tool_scopes.get(key, ())
+                       and _core._server_adopted_identities.get(key, {}).get(scope) == admitted
+                       and own not in _core._servers and own not in _core._lazy_server_configs
+                       and own not in _core._server_connecting)
+        if current:
+            _remove_server_scope(key, scope)
+    return current
 
 
 def _select_utility_schemas(server_name: str, server: "MCPServerTask", config: dict) -> list[dict]:
@@ -435,7 +457,7 @@ def _write_schema_cache(name: str, server: "MCPServerTask", config: dict, should
 def _register_server_tools(name: str, server: "MCPServerTask", config: dict) -> list[str]:
     """Register a connected server's tools plus utilities (initial discovery and list_changed
     refresh); returns the names. Toolset aliases derive from the live registry, not
-    ``toolsets.TOOLSETS``; lossy normalization collisions (``read-file``/``read_file``) fail closed."""
+    ``tools.toolsets.TOOLSETS``; lossy normalization collisions (``read-file``/``read_file``) fail closed."""
     should_register = _make_tool_filter(name, config)
     key = _server_key_for_task(server)
     _record_tool_trust_metadata(name, config, server._tools, key)
@@ -591,6 +613,8 @@ def _register_connected_into_current_scope(servers: dict) -> int:
                     or not _same_server_route(server, config, cross_profile=cross_profile,
                                               resolved_identity=resolved_ids.get(name))):
                 stale.append(key)
+            elif cross_profile:  # re-admitted under the identity it carries now
+                _core._server_adopted_identities.setdefault(key, {})[scope] = resolved_ids.get(name)
     for key in stale:
         _remove_server_scope(key, scope)
 
@@ -612,6 +636,7 @@ def _register_connected_into_current_scope(servers: dict) -> int:
         # Visibility for this profile: the owner keeps teardown, this scope sees the connection.
         with _core._lock:
             _core._server_tool_scopes.setdefault(key, set()).add(scope)
+            _core._server_adopted_identities.setdefault(key, {})[scope] = resolved_ids.get(name)
         _record_scope_trust(name, config, scope)
         if registry.get_tool_names_for_toolset(f"mcp-{name}"):
             continue

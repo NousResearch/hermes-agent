@@ -186,7 +186,7 @@ class LintMixin:
             # Native Windows binaries need C:/... not MSYS /c/... (→ phantom ENOENT).
             result = self._exec(linter_cmd.replace("{file}", self._escape_native_tool_arg(path)), timeout=30)
         if result.exit_code != 0 and _looks_like_linter_unusable(base_cmd, result.stdout):
-            from tools.ansi_strip import strip_ansi
+            from utils.text import strip_ansi
             cleaned = strip_ansi(result.stdout).strip()
             # Collapse to one line — the npx banner is multi-line ASCII art.
             first_line = next((ln.strip() for ln in cleaned.splitlines() if ln.strip()), cleaned[:120])

@@ -359,7 +359,7 @@ def _shape_message(m: TranscriptRow | MessageRecord, anchor_id: Optional[int] = 
     strict redaction as compaction summaries (#113165)."""
     content = m.content
     if isinstance(content, str) and "\x1b" in content:  # archived terminal output carries ANSI
-        from tools.ansi_strip import strip_ansi
+        from utils.text import strip_ansi
         content = strip_ansi(content)
     if derived:
         content = _redact_derived_value(content)

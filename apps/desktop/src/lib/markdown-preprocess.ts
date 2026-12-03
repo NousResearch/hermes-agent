@@ -221,8 +221,18 @@ const FENCE_TOGGLE_RE = /^[ \t]*(?:```|~~~)/
 const FILE_LINK_RE =
   /(?<!!)\[(?<label>[^\]\n]+)\]\((?<target>(?:<(?:file:\/\/|\/|~\/|[a-z]:[\\/])[^>]*>)|(?:file:\/\/|\/|~\/|[a-z]:[\\/])[^)\s]*)\)/gi
 
-const LOCAL_IMAGE_MARKDOWN_RE =
-  /!\[([^\]\n]*(?:\\.[^\]\n]*)*)\]\(\s*(<file:[^>\n]+>|file:[^\s)\n]+)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/gi
+// Image markdown whose source is a path on the agent's machine in a shape
+// Streamdown's URL hardening blocks (`file:` URLs, `~/`, Windows drive and
+// UNC paths; a drive letter parses as a URL scheme): `![chart](D:\out\a.png)`
+// rendered "Image blocked". These ride the `#media:` door instead, which
+// resolves the path at view time like any delivered file. A POSIX `/…` source
+// already passes hardening and stays on the inline image path.
+const LOCAL_IMAGE_SOURCE = String.raw`(?:file:|~\/|[a-z]:[\\/]|\\\\)`
+
+const LOCAL_IMAGE_MARKDOWN_RE = new RegExp(
+  String.raw`!\[([^\]\n]*(?:\\.[^\]\n]*)*)\]\(\s*(<${LOCAL_IMAGE_SOURCE}[^>\n]+>|${LOCAL_IMAGE_SOURCE}[^\s)\n]+)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)`,
+  'gi'
+)
 
 // Transcript directives (`::name{...}`) carry DATA in their attributes: a task
 // brief, a signed URL with `_`/`~`/`&` in its query. Every prose rewrite here

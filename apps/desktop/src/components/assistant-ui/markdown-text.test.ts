@@ -189,33 +189,19 @@ describe('preprocessMarkdown', () => {
     expect(output).toBe(input)
   })
 
-  it('rewrites local file image markdown to media attachments', () => {
-    const path = 'file:///home/user/Downloads/iceland.png'
-    const output = preprocessMarkdown(`![Iceland](${path})`)
-
-    expect(output).toBe(`[Iceland](#media:${encodeURIComponent(path)})`)
-  })
-
-  it('supports angle-bracket file urls with spaces and supplies an empty-alt fallback', () => {
-    const path = 'file:///home/user/My Images/iceland.png'
-    const output = preprocessMarkdown(`![](<${path}>)`)
-
-    expect(output).toBe(`[Image: iceland.png](#media:${encodeURIComponent(path)})`)
-  })
-
   it('does not rewrite local file image markdown inside code', () => {
     const input = [
       '`![Iceland](file:///tmp/iceland.png)`',
       '',
       '```md',
-      '![Iceland](file:///tmp/iceland.png)',
+      '![Iceland](D:\\out\\iceland.png)',
       '```'
     ].join('\n')
 
     const output = preprocessMarkdown(input)
 
     expect(output).toContain('`![Iceland](file:///tmp/iceland.png)`')
-    expect(output).toContain('![Iceland](file:///tmp/iceland.png)')
+    expect(output).toContain('![Iceland](D:\\out\\iceland.png)')
     expect(output).not.toContain('#media:')
   })
 

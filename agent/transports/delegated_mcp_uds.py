@@ -1327,9 +1327,13 @@ def write_bootstrap_file(
 def read_bootstrap_file(path: str | os.PathLike[str], *, consume: bool = False) -> str:
     """Validate and read a mode-0600 bootstrap token file inside a 0o700 directory (fail-closed).
 
-    By default leaves the file on disk (``consume=False``) so multi-spawn MCP
-    clients (such as Codex launching separate MCP processes for thread startup
-    and status/discovery) can all authenticate until parent teardown unlinks it.
+    Opens with ``O_RDONLY|O_NOFOLLOW|O_NONBLOCK`` (when available) and checks
+    ``fstat`` (``S_ISREG``, ``st_uid == euid``, mode ``0o600``, ``st_nlink == 1``)
+    before reading so symlinks, FIFOs, and other non-regular files fail closed
+    immediately without blocking. By default leaves the file on disk
+    (``consume=False``) so multi-spawn MCP clients (such as Codex launching
+    separate MCP processes for thread startup and status/discovery) can all
+    authenticate until parent teardown unlinks it.
     """
     if not path:
         return ""
@@ -1339,10 +1343,12 @@ def read_bootstrap_file(path: str | os.PathLike[str], *, consume: bool = False) 
     dir_fd = _open_private_dir_fd(target.parent, create=False)
     if dir_fd is None:
         return ""
-    flags = os.O_RDONLY | os.O_NOFOLLOW
-    cloexec = getattr(os, "O_CLOEXEC", 0)
-    if cloexec:
-        flags |= cloexec
+    flags = (
+        os.O_RDONLY
+        | os.O_NOFOLLOW
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
     fd: int | None = None
     owned_regular = False
     try:
@@ -1403,10 +1409,10 @@ def read_bootstrap_from_env(
     """Read the per-child bootstrap secret from a mode-0600 token file (preferred), FD, or env.
 
     When ``HERMES_DELEGATED_MCP_BOOTSTRAP_FILE`` is set, pops the env var from
-    the child's environment (when ``pop_file_env=True``), opens with ``O_NOFOLLOW``,
-    verifies ``fstat`` ownership/mode ``0o600``/regular-file/``st_nlink==1``, and
-    reads the secret (failing closed without falling back to env if the file is
-    missing or invalid). Unlinks the file only if ``consume_file=True``; normally
+    the child's environment (when ``pop_file_env=True``), opens with
+    ``O_NOFOLLOW|O_NONBLOCK``, verifies ``fstat`` ownership/mode
+    ``0o600``/regular-file/``st_nlink==1``, and reads the secret (failing closed
+    without falling back to env if the file is missing, non-regular, or invalid). Unlinks the file only if ``consume_file=True``; normally
     the parent unlinks it on close, ``unregister_child()``, or ``atexit``.
     """
     raw_file = (

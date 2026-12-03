@@ -764,3 +764,74 @@ def test_bootstrap_file_fails_closed_on_missing_symlink_or_bad_mode(monkeypatch,
         for _ in range(4):
             uds.release_listener()
         uds.unregister_child(agent)
+
+
+@_LINUX_ONLY
+def test_bootstrap_fifo_fails_closed_fast_in_subprocess_server_startup(_short_uds_home):
+    """Subprocess _build_server() against a 0600 FIFO in a 0700 dir fails closed fast with zero session tools."""
+    import stat
+    import subprocess
+    import agent.transports.delegated_mcp_uds as uds
+
+    class _Agent:
+        session_id = "fifo-server-startup-agent"
+
+    agent = _Agent()
+    fifo_path = None
+    try:
+        assert uds.acquire_listener() is True
+        secret = uds.register_child(agent)
+        bridge_dir = uds.bridge_path().parent
+        fifo_path = bridge_dir / "fifo-server.tok"
+        os.mkfifo(fifo_path, 0o600)
+        os.chmod(fifo_path, 0o600)
+        assert stat.S_IMODE(os.lstat(bridge_dir).st_mode) == 0o700
+        assert stat.S_ISFIFO(os.lstat(fifo_path).st_mode)
+        assert stat.S_IMODE(os.lstat(fifo_path).st_mode) == 0o600
+
+        probe = (
+            "import asyncio, json, os, time; "
+            "import agent.transports.hermes_tools_mcp_server as srv; "
+            "t0 = time.monotonic(); "
+            "server = srv._build_server(); "
+            "tools = asyncio.run(server.list_tools()); "
+            "elapsed = time.monotonic() - t0; "
+            "print(json.dumps({"
+            "'elapsed': elapsed, "
+            "'env_popped': 'HERMES_DELEGATED_MCP_BOOTSTRAP_FILE' not in os.environ, "
+            "'tool_names': [t.name for t in tools]"
+            "}))"
+        )
+        env = dict(os.environ)
+        env["HERMES_HOME"] = str(_short_uds_home)
+        env["HERMES_DELEGATED_MCP_SOCKET"] = str(uds.bridge_path())
+        env["HERMES_DELEGATED_MCP_BOOTSTRAP_FILE"] = str(fifo_path)
+        # Keep a valid legacy env secret present to verify FIFO rejection fails closed without fallback.
+        env["HERMES_DELEGATED_MCP_BOOTSTRAP"] = secret
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+        t0 = time.monotonic()
+        proc = subprocess.run(
+            [sys.executable, "-c", probe],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=10.0,
+            check=False,
+        )
+        wall = time.monotonic() - t0
+        assert proc.returncode == 0, proc.stderr
+        payload = json.loads(proc.stdout.strip())
+        assert payload["env_popped"] is True
+        assert payload["elapsed"] < 3.0
+        assert wall < 10.0
+        tool_names = payload["tool_names"]
+        assert tool_names == list(EXPOSED_TOOLS)
+        assert not (set(tool_names) & set(SESSION_TOOL_NAMES))
+        assert fifo_path.exists()
+    finally:
+        if fifo_path is not None:
+            fifo_path.unlink(missing_ok=True)
+        for _ in range(4):
+            uds.release_listener()
+        uds.unregister_child(agent)

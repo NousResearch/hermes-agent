@@ -1910,3 +1910,57 @@ def test_concurrent_codex_teardown_releases_shared_listener_once(bridge, monkeyp
         release_unregister.set()
         bridge.unregister_child(agent_b)
         bridge.release_listener()
+
+
+@_LINUX_ONLY
+def test_read_bootstrap_file_rejects_fifo_without_blocking(bridge):
+    """A mode-0600 FIFO in a valid 0700 dir must fail closed immediately without blocking."""
+    assert bridge.acquire_listener() is True
+    bridge_dir = bridge.bridge_path().parent
+    fifo_path = bridge_dir / "fifo-bootstrap.tok"
+    os.mkfifo(fifo_path, 0o600)
+    os.chmod(fifo_path, 0o600)
+    try:
+        dir_st = os.lstat(bridge_dir)
+        fifo_st = os.lstat(fifo_path)
+        assert stat.S_ISDIR(dir_st.st_mode) and stat.S_IMODE(dir_st.st_mode) == 0o700
+        assert stat.S_ISFIFO(fifo_st.st_mode) and stat.S_IMODE(fifo_st.st_mode) == 0o600
+
+        # Run in a bounded subprocess first so any blocking regression fails fast instead of hanging pytest.
+        probe = (
+            "import json, sys, time; "
+            "from agent.transports.delegated_mcp_uds import read_bootstrap_file; "
+            "p = sys.argv[1]; "
+            "t0 = time.monotonic(); "
+            "plain = read_bootstrap_file(p); "
+            "consume = read_bootstrap_file(p, consume=True); "
+            "print(json.dumps({'plain': plain, 'consume': consume, 'elapsed': time.monotonic() - t0}))"
+        )
+        env = dict(os.environ)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        t0 = time.monotonic()
+        proc = subprocess.run(
+            [sys.executable, "-c", probe, str(fifo_path)],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=3.0,
+            check=False,
+        )
+        wall = time.monotonic() - t0
+        assert proc.returncode == 0, proc.stderr
+        payload = json.loads(proc.stdout.strip())
+        assert payload["plain"] == ""
+        assert payload["consume"] == ""
+        assert payload["elapsed"] < 1.0
+        assert wall < 3.0
+        assert fifo_path.exists()
+
+        # Also verify direct in-process rejection completes immediately without unlinking the FIFO.
+        t1 = time.monotonic()
+        assert bridge.read_bootstrap_file(fifo_path) == ""
+        assert bridge.read_bootstrap_file(fifo_path, consume=True) == ""
+        assert time.monotonic() - t1 < 0.5
+        assert fifo_path.exists()
+    finally:
+        fifo_path.unlink(missing_ok=True)

@@ -15583,8 +15583,6 @@ async function teardownConnectionScopedProfileBackend(connectionId, profile) {
 }
 
 async function handleHermesApiRequest(request) {
-  const createdProfile = profileNameFromCreateRequest(request)
-
   // Registry-pinned request (request.connectionId): the renderer is working
   // against a REGISTERED gateway connection, so the data — cron jobs and their
   // run sessions included — lives in THAT host's state.db, not any local
@@ -15611,6 +15609,8 @@ async function handleHermesApiRequest(request) {
 
 // Every request the launched-profile host does not answer itself.
 async function forwardHermesApiRequest(request, registryConnectionId) {
+  const createdProfile = profileNameFromCreateRequest(request)
+
   if (registryConnectionId) {
     if (isAllProfilesSessionListRequest(request?.method, request?.path)) {
       const aggregate = await interceptSessionRequestForRemote(request, registryConnectionId)

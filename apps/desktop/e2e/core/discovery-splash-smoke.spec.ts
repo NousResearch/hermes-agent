@@ -116,7 +116,7 @@ test.describe('waitForChatReady discovery-splash contract', () => {
     )
   })
 
-  test('Portal delayed rename splash dismisses via Escape and reports rename', async () => {
+  test('Portal rename splash that misses the first Escape closes on the retry and reports rename once seen', async () => {
     await withHtmlPage(
       `<!doctype html><html data-shell="portal"><head><style>${COMPOSER_STYLE}</style></head><body>
         <div id="chat-cover"><form data-slot="composer-root"><div contenteditable="true"></div></form></div>
@@ -126,8 +126,9 @@ test.describe('waitForChatReady discovery-splash contract', () => {
         await page.goto(url)
 
         await page.evaluate(() => {
-          const w = window as unknown as { __escapeCount: number }
+          const w = window as unknown as { __escapeCount: number; __seenAt: number }
           w.__escapeCount = 0
+          w.__seenAt = 0
 
           setTimeout(() => {
             localStorage.setItem('hermes.desktop.guidance.v1', JSON.stringify({ firstTimeSplash: 'not_applicable' }))
@@ -146,15 +147,26 @@ test.describe('waitForChatReady discovery-splash contract', () => {
               }
 
               w.__escapeCount += 1
-              localStorage.setItem(
-                'hermes.desktop.guidance.v1',
-                JSON.stringify({ firstTimeSplash: 'not_applicable', renameSplash: 'seen' })
-              )
+
+              // The first press arrives before the splash is listening; only the retry closes it.
+              if (w.__escapeCount < 2) {
+                return
+              }
+
               document.documentElement.removeAttribute('data-discovery-splash')
               layer.remove()
               cover.removeAttribute('data-route-covered')
               cover.removeAttribute('inert')
               window.removeEventListener('keydown', onKeyDown)
+
+              // The ledger mark lands after the layer has gone.
+              setTimeout(() => {
+                localStorage.setItem(
+                  'hermes.desktop.guidance.v1',
+                  JSON.stringify({ firstTimeSplash: 'not_applicable', renameSplash: 'seen' })
+                )
+                w.__seenAt = Date.now()
+              }, 300)
             }
 
             window.addEventListener('keydown', onKeyDown)
@@ -162,14 +174,22 @@ test.describe('waitForChatReady discovery-splash contract', () => {
           }, 200)
         })
 
-        const dismissed: DismissibleDiscoverySplash[] = []
+        const dismissed: { kind: DismissibleDiscoverySplash; at: number }[] = []
         await waitForChatReady(page, 10_000, {
           discoverySplash: 'dismiss',
-          onDiscoverySplashDismissed: kind => dismissed.push(kind)
+          onDiscoverySplashDismissed: kind => dismissed.push({ kind, at: Date.now() })
         })
 
-        expect(dismissed).toEqual(['rename'])
-        expect(await page.evaluate(() => (window as unknown as { __escapeCount: number }).__escapeCount)).toBe(1)
+        const fixture = await page.evaluate(() => {
+          const w = window as unknown as { __escapeCount: number; __seenAt: number }
+
+          return { escapes: w.__escapeCount, seenAt: w.__seenAt }
+        })
+
+        expect(dismissed.map(d => d.kind)).toEqual(['rename'])
+        expect(fixture.escapes).toBe(2)
+        expect(fixture.seenAt).toBeGreaterThan(0)
+        expect(dismissed[0].at).toBeGreaterThanOrEqual(fixture.seenAt)
       }
     )
   })

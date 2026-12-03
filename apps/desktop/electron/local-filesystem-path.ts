@@ -51,7 +51,7 @@ const LAUNCHABLE_EXTENSIONS = new Set(
     '.ws .wsf .wsh .wsc .hta .chm .lnk .url .scf .inf .reg .settingcontent-ms',
     // macOS bundles, installers, disk images and launchers.
     '.app .pkg .mpkg .dmg .command .tool .terminal .workflow .action .scpt .scptd .applescript',
-    '.prefpane .kext .webloc',
+    '.prefpane .kext .saver .screensaver .webloc',
     // Linux launchers and packages.
     '.desktop .appimage .run .bin .deb .rpm .snap .flatpak .flatpakref',
     // Scripts any OS can associate with an interpreter.
@@ -87,7 +87,10 @@ export function isLaunchableLocalPath(
   stat: (p: string) => LocalPathStat | null = statLocalPath
 ): boolean {
   const pathApi = platform === 'win32' ? path.win32 : path.posix
-  const name = pathApi.basename(String(filePath || '').replace(/[\\/]+$/, '')).toLowerCase()
+  // Win32 drops trailing dots/spaces and reads `name:stream` as the file
+  // `name`, so `setup.exe.` and `setup.exe::$DATA` still run setup.exe.
+  const base = pathApi.basename(String(filePath || '').replace(/[\\/]+$/, ''))
+  const name = (platform === 'win32' ? base.split(':')[0] : base).replace(/[. ]+$/, '').toLowerCase()
   const ext = pathApi.extname(name)
 
   if (LAUNCHABLE_EXTENSIONS.has(ext)) {

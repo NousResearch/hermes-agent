@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import RootModel
 
 from .base import JsonValue, Params, Result
-from .common import ProfileParams, TranscriptMessage
+from .common import CanonicalClientIdentity, ProfileParams, TranscriptMessage
 from .connectors_operation import ConnectionRequestPayload
 from .sessions import OpenRequestEntry, TodoState
 from .canonical import (AdmissionStatus, CanonicalClientLabel, CanonicalSessionRef, PromptResponseResult,
@@ -17,14 +17,6 @@ from .registry import canonical_method
 
 class CanonicalSessionParams(ProfileParams):
     session_id: str
-
-
-class CanonicalClientIdentity(Params):
-    """A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64
-    printable ASCII without spaces. Attribution only (owners advertising ``session-client-v1``)."""
-
-    name: str
-    version: str | None = None
 
 
 class CanonicalCreateParams(ProfileParams):
@@ -104,6 +96,13 @@ class CanonicalPendingAdmission(AdmissionStatus):
     # until that turn settles it, but it returns to ``queued`` if its text never reached the turn, so a
     # client keeps it at its queued rank. Absent from an owner that predates it.
     steering: bool | None = None
+    # The label the submitting connection announced (attribution only), and whether the gateway admitted
+    # it for an automation: a viewer that did not send the turn shows where it came from. Absent from an
+    # owner that predates them.
+    client: CanonicalClientLabel | None = None
+    automation: bool | None = None
+    #: ``hidden``: model-facing text (a widget intent, a goal control) no client shows as a user bubble.
+    display_kind: Literal['hidden'] | None = None
 
 
 class CanonicalPendingPrompt(Result):
@@ -182,11 +181,16 @@ class CanonicalListParams(ProfileParams):
     title: str | None = None
     include_hidden: bool = False
     # Only conversations of this folder, judged on each conversation's first row by the classic CLI's
-    # ``hermes -c`` rule (``hermes_state_sessions.workspace_key``): its git repo root equals this, or
+    # ``hermes -c`` rule (``persistence.conversation.sessions.workspace_key``): its git repo root equals this, or
     # (no root recorded) its cwd is this folder or under it. Pass the caller's repo root (else its cwd).
     workspace: str | None = None
     # Each row also carries the picker fields below (off by default: a live-list poll does not pay for them).
     picker: bool = False
+    # Stored scope only. ``query``: conversations whose title or id contains this text (1-200 characters).
+    # ``cursor``: an earlier stored page's ``next_cursor``, valid only with that page's ``workspace``,
+    # ``query`` and ``include_hidden``.
+    query: str | None = None
+    cursor: str | None = None
 
 
 class CanonicalSessionListRow(Result):
@@ -217,6 +221,8 @@ class CanonicalSessionListRow(Result):
 class CanonicalListResult(Result):
     sessions: list[CanonicalSessionListRow]
     scope: Literal['stored', 'live']
+    # Stored scope: null once the listing is exhausted (a last page may be empty). Live scope: absent.
+    next_cursor: str | None = None
 
 
 class CanonicalAttachment(Params):

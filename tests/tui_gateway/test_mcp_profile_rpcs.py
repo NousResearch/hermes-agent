@@ -146,7 +146,7 @@ def test_status_is_profile_scoped_and_credential_safe(hermes_root):
 
 def test_status_reports_parked_servers_and_flags_rejected_oauth(hermes_root):
     """Desktop's background health toast reads this flag instead of probing (#89576, #142406)."""
-    from tools import mcp_tool
+    from tools.mcp import client as mcp_tool
 
     for name in ("expired", "offline", "dropped"):
         _result(_call("mcp.servers.add", {"name": name, "config": {"url": f"https://{name}.example/mcp"}}))
@@ -176,7 +176,7 @@ def test_status_reports_parked_servers_and_flags_rejected_oauth(hermes_root):
 
 
 def test_status_does_not_mix_launch_runtime_into_another_profile(hermes_root):
-    from tools import mcp_tool
+    from tools.mcp import client as mcp_tool
 
     _result(
         _call(
@@ -216,7 +216,7 @@ def test_status_includes_named_profile_runtime_in_multiplex(hermes_root):
         reset_hermes_home_override,
         set_hermes_home_override,
     )
-    from tools import mcp_tool
+    from tools.mcp import client as mcp_tool
 
     _result(
         _call(
@@ -554,3 +554,25 @@ def test_test_resolves_env_refs_from_requested_profile_secret_scope(hermes_root,
     assert result["ok"] is True
     assert resolved["Authorization"] == "Bearer work-token"
     assert os.environ["ALPHA_ONLY_TOKEN"] == "default-process-token"
+
+
+def test_an_mcp_add_under_ignore_user_config_writes_no_secret(hermes_root, monkeypatch):
+    work = hermes_root / "profiles" / "work"
+    monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+    resp = _call("mcp.servers.add", {"profile": "work", "name": "gizmo",
+                                     "config": {"url": "https://mcp.example.com/gizmo"}, "bearer_token": "sk-new"})
+    assert "--ignore-user-config" in resp["error"]["message"]
+    assert not (work / ".env").exists()
+    assert "gizmo" not in _read_yaml(work / "config.yaml").get("mcp_servers", {})
+
+
+def test_a_refused_config_write_answers_the_rpc_with_the_refusal(monkeypatch):
+    from hermes_cli.config_backend import ConfigIgnoredError
+
+    def refuse(rid, params):
+        raise ConfigIgnoredError()
+
+    monkeypatch.setitem(server._methods, "test.refused_write", refuse)
+    resp = server.handle_request({"jsonrpc": "2.0", "id": 7, "method": "test.refused_write", "params": {}})
+    assert resp["error"]["code"] == 4001
+    assert "--ignore-user-config" in resp["error"]["message"]

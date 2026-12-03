@@ -42,9 +42,10 @@ class ConfigProviderRef(OpenModel):
 class ConfigGetResult(Result):
     """Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``,
     ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``,
-    ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``."""
+    ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``.
+    ``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``)."""
 
-    value: str | None = None
+    value: str | bool | None = None
     display: str | None = None
     tool_progress: str | None = None
     model: str | None = None
@@ -372,9 +373,8 @@ method("shared_metrics.desktop_feature_use", params=SharedMetricsDesktopFeatureU
 
 
 class SharedMetricsDesktopFrictionParams(ProfileParams):
-    """``kind`` notice_dismissed|error_toast|renderer_crash|backend_disconnect|slow_frame; ``detail`` a
-    closed code-defined word for that kind (notice id, error category, crash reason, drop reason, frame
-    duration bucket), never message text."""
+    """A Desktop friction kind and its code-defined detail (e.g. limit_card_shown / free_plan_limit).
+    Both are checked against the shared metrics vocabulary; never send message text."""
 
     kind: str
     detail: str
@@ -421,7 +421,7 @@ class SharedMetricsDesktopModeDay(Params):
 
 class SharedMetricsDesktopActionDay(Params):
     action: str
-    via: Literal["click", "menu", "palette", "shortcut"]
+    via: Literal["click", "menu", "palette", "shortcut", "state"]
     count: int
 
 
@@ -442,6 +442,27 @@ class SharedMetricsDesktopDailyResult(Result):
 method("shared_metrics.desktop_daily", params=SharedMetricsDesktopDailyParams,
        result=SharedMetricsDesktopDailyResult,
        doc="Record one finished Desktop day (mode use + button presses); recorded=false keeps it for a retry.")
+
+
+class SharedMetricsDesktopLongFrameCount(Params):
+    """Long animation frames counted in one duration bucket while the window was visible."""
+
+    bucket: Literal["50ms_to_100ms", "100ms_to_250ms", "250ms_to_1s", "1s_to_5s", "gte_5s"]
+    count: int
+
+
+class SharedMetricsDesktopLongFramesParams(ProfileParams):
+    """One finished UTC day's long-frame histogram and visible window time, aggregated on the client.
+    ``day`` (YYYY-MM-DD) only latches a resend and is never recorded."""
+
+    day: str
+    frames: list[SharedMetricsDesktopLongFrameCount] = Field(default_factory=list)
+    visible_ms: float = 0
+
+
+method("shared_metrics.desktop_long_frames", params=SharedMetricsDesktopLongFramesParams,
+       result=SharedMetricsDesktopDailyResult,
+       doc="Record one finished Desktop day's long-frame histogram (uncapped); recorded=false keeps it for a retry.")
 # ---- end v5 desktop ----
 
 
@@ -563,8 +584,13 @@ class ModelOptionProvider(OpenModel):
     free_tier_row: bool | None = None
     unavailable_models: list[str] | None = None
     plan_usage: PlanUsage | None = None
-    # Usage-window plans only: the gateway's per-plan word per model (free / low / medium / top_tier).
-    usage_levels: dict[str, str] | None = None
+    # Usage-window plans only: the gateway's cost multiplier per priced model (already rounded), the base
+    # model they are against (``1×``) with the gateway's name for it, and the models that draw nothing
+    # from the window (never dimmed).
+    usage_multipliers: dict[str, float] | None = None
+    usage_basis: str | None = None
+    usage_basis_name: str | None = None
+    usage_free_models: list[str] | None = None
     limit: ProviderLimit | None = None
     usage: ProviderUsage | None = None
 

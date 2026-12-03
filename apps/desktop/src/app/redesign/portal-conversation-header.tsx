@@ -1,0 +1,313 @@
+import { useStore } from '@nanostores/react'
+import { useLocation, useNavigate } from 'react-router'
+
+import { hudTargetSessionId } from '@/app/hud/handoff'
+import { $workspaceIsPage, appViewForPath, isOverlayView, SETTINGS_ROUTE } from '@/app/routes'
+import { $sidebarRevealSurface } from '@/app/shell/band-tools'
+import { useSidebarEdges } from '@/app/shell/titlebar-controls'
+import { TitlebarIcon } from '@/app/shell/titlebar-icon'
+import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
+import { tabStripVisibleForZone } from '@/components/pane-shell/tree/renderer/strip-visibility'
+import { paneChrome } from '@/components/pane-shell/tree/renderer/track-model'
+import type { ZoneHeaderHook } from '@/components/pane-shell/tree/renderer/zone-header-provider'
+import { $narrowViewport, activateTreePane, closeTabPane, isSessionStripPane } from '@/components/pane-shell/tree/store'
+import { Button } from '@/components/ui/button'
+import { Codicon } from '@/components/ui/codicon'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
+import { Tip } from '@/components/ui/tooltip'
+import { useI18n } from '@/i18n'
+import { canUseHud, toggleHud } from '@/store/hud'
+import { $showsAdvancedChrome } from '@/store/interface-mode'
+import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
+import { usePortalShell } from '@/store/shell-variant'
+
+import { isSidePanelZone } from './developer-tool-panel'
+import {
+  type OverflowTabEntry,
+  PortalPanelAddToolMenu,
+  PortalPanelMoreMenu,
+  PortalTabOverflowChip
+} from './portal-tab-overflow'
+/** Chat panes AND group/bot chat tabs (HADESK-228) share the conversation header contract:
+ *  no tab strip in Simple mode (floating toggle only), unified 48px chat bar in Engineer mode. */
+function isConversationPane(paneId: string): boolean {
+  return (
+    isSessionStripPane(paneId) ||
+    paneId.startsWith('plugin-workspace:hermes-bots:group:') ||
+    paneId.startsWith('hermes-bots:')
+  )
+}
+
+export function usePortalConversation(paneId: string) {
+  const portal = usePortalShell()
+  const page = useStore($workspaceIsPage)
+
+  return portal && isConversationPane(paneId) && (paneId !== 'workspace' || !page)
+}
+
+/** Zone header resolver for Portal (Figma 00 · Global / J / M):
+ *  - Simple (Default) mode chat column: NO top chat bar or tabs — only the floating 32px right-sidebar toggle.
+ *  - Simple (Default) mode side panel: NO tab row when Overview is alone; tab row appears once a second tab opens.
+ *  - Engineer (Advanced) mode chat column: 48px chat bar with tabs (no `+` button), +N overflow, side-panel toggle, and View menu.
+ *  - Engineer (Advanced) mode side panel: tab row with pinned Overview leftmost + `+` ("Open in this panel"). */
+export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
+  const portal = usePortalShell()
+  const advanced = useStore($showsAdvancedChrome)
+  const conversation = usePortalConversation(options.active)
+  const strip = tabStripVisibleForZone({ ...options, mode: node.tabStrip })
+  const sidePanel = portal && !node.minimized && isSidePanelZone(node.panes)
+
+  const toOverflowEntries = (): OverflowTabEntry[] =>
+    options.shown.map(id => {
+      const pane = options.paneFor(id)
+      const chrome = paneChrome(pane)
+      const label = chrome.tabTitleText?.() ?? pane?.title ?? id
+      const closeable = id !== OVERVIEW_PANE_ID && !chrome.uncloseable
+
+      return {
+        active: id === options.active,
+        closeable,
+        icon: chrome.tabLead?.(),
+        id,
+        label,
+        onClose: closeable ? () => closeTabPane(id) : undefined,
+        onSelect: () => activateTreePane(node.id, id)
+      }
+    })
+
+  if (sidePanel) {
+    const onlyOverview = options.shown.length <= 1 && options.shown[0] === OVERVIEW_PANE_ID
+    const overflowCount = Math.max(0, options.shown.length - 3)
+
+    return {
+      conversationBar: false,
+      conversationHeader: null,
+      hideNewTab: true,
+      pinFirstPaneId: OVERVIEW_PANE_ID,
+      stripTrailing: (
+        <>
+          {overflowCount > 0 && <PortalTabOverflowChip hiddenCount={overflowCount} tabs={toOverflowEntries()} />}
+          {advanced && (
+            <>
+              <PortalPanelAddToolMenu groupId={node.id} />
+              <PortalPanelMoreMenu shownPanes={options.shown} />
+            </>
+          )}
+        </>
+      ),
+      stripVisible: advanced ? true : !onlyOverview
+    }
+  }
+
+  if (conversation && !node.minimized) {
+    if (!advanced) {
+      return {
+        conversationBar: false,
+        conversationHeader: <PortalSimpleFloatingToggle paneId={options.active} />,
+        hideNewTab: true,
+        stripVisible: false
+      }
+    }
+
+    const overflowCount = Math.max(0, options.shown.length - 5)
+    const closeAllExtra = () => {
+      for (const id of options.shown) {
+        if (id !== 'workspace') {
+          closeTabPane(id)
+        }
+      }
+    }
+
+    return {
+      conversationBar: true,
+      conversationHeader: <PortalConversationHeader paneId={options.active} />,
+      hideNewTab: true,
+      stripTrailing:
+        overflowCount > 0 ? (
+          <PortalTabOverflowChip
+            hiddenCount={overflowCount}
+            onCloseAll={closeAllExtra}
+            searchable
+            tabs={toOverflowEntries()}
+          />
+        ) : null,
+      stripVisible: true
+    }
+  }
+
+  return {
+    conversationBar: false,
+    conversationHeader: null,
+    stripVisible: strip
+  }
+}
+
+/** Default (Simple) mode floating 32px right-sidebar toggle at top-right of the chat column (Figma M0/J1/N1). */
+function PortalSimpleFloatingToggle({ paneId }: { paneId: string }) {
+  const { pathname } = useLocation()
+  const { t } = useI18n()
+  const { right } = useSidebarEdges()
+  const page = useStore($workspaceIsPage)
+
+  if (isOverlayView(appViewForPath(pathname)) || (paneId === 'workspace' && page)) {
+    return null
+  }
+
+  const label = right.open ? t.titlebar.hideRightSidebar : t.titlebar.showRightSidebar
+
+  return (
+    <div className="portal-simple-panel-toggle-wrap" data-slot="portal-simple-panel-toggle">
+      <Tip label={label} placement="toolbar">
+        <button
+          aria-expanded={right.expanded}
+          aria-label={label}
+          aria-pressed={right.open}
+          className="portal-simple-panel-toggle"
+          data-active={right.open || undefined}
+          onClick={() => right.toggle()}
+          onPointerDown={event => event.stopPropagation()}
+          type="button"
+        >
+          <TitlebarIcon name="layout-sidebar-right" />
+        </button>
+      </Tip>
+    </div>
+  )
+}
+
+/** Chrome stays outside the chat host, so mode/theme changes cannot discard its draft.
+ *  Engineer mode 48px chat bar trailing controls (Figma J1–J3 / M3): sidebar reveal (when folded),
+ *  right side-panel toggle, and compact ⌄ View menu (bottom status bar stays intact). */
+export function PortalConversationHeader({ paneId }: { paneId: string }) {
+  const { pathname } = useLocation()
+  const page = useStore($workspaceIsPage)
+
+  if (isOverlayView(appViewForPath(pathname)) || (paneId === 'workspace' && page)) {
+    return null
+  }
+
+  return (
+    <div className="portal-chat-bar-tools" data-slot="portal-chat-bar-tools">
+      <PortalSidebarToggle />
+      <PortalSidePanelToggle />
+      <PortalViewMenu />
+    </div>
+  )
+}
+
+/** The bar's way back to a folded chat sidebar (the band's positional toggle, moved here), and the
+ *  chat sidebar's sheet menu below wide. Hidden while that sidebar is open at desktop width. */
+export function PortalSidebarToggle() {
+  const { t } = useI18n()
+  const { left } = useSidebarEdges()
+  const reveal = useStore($sidebarRevealSurface)
+  const narrow = useStore($narrowViewport)
+
+  if (!narrow && reveal !== 'band') {
+    return null
+  }
+
+  const label = left.open ? t.titlebar.hideSidebar : t.titlebar.showSidebar
+
+  return (
+    <Tip label={label} placement="toolbar">
+      <Button
+        aria-expanded={left.expanded}
+        aria-label={label}
+        className="portal-chrome-button"
+        data-slot="portal-sidebar-toggle"
+        onClick={() => left.toggle()}
+        onPointerDown={event => event.stopPropagation()}
+        size="icon-titlebar"
+        type="button"
+        variant="ghost"
+      >
+        <TitlebarIcon name={left.open ? 'layout-sidebar-left' : 'layout-sidebar-left-off'} />
+      </Button>
+    </Tip>
+  )
+}
+
+/** The chat bar's side-panel toggle: the developer tool panel where it has a column, the pane
+ *  sheets below wide (the same right edge the band's button drove). */
+export function PortalSidePanelToggle() {
+  const { t } = useI18n()
+  const { right } = useSidebarEdges()
+  const label = right.open ? t.titlebar.hideRightSidebar : t.titlebar.showRightSidebar
+
+  return (
+    <Tip label={label} placement="toolbar">
+      <Button
+        aria-expanded={right.expanded}
+        aria-label={label}
+        aria-pressed={right.open}
+        className="portal-chrome-button"
+        data-slot="portal-side-panel-toggle"
+        onClick={() => right.toggle()}
+        onPointerDown={event => event.stopPropagation()}
+        size="icon-titlebar"
+        type="button"
+        variant="ghost"
+      >
+        <TitlebarIcon name="layout-sidebar-right" />
+      </Button>
+    </Tip>
+  )
+}
+
+/** Engineer mode compact ⌄ "View" menu next to the side-panel toggle (Figma J3). */
+function PortalViewMenu() {
+  const { t } = useI18n()
+  const navigate = useNavigate()
+  const { right } = useSidebarEdges()
+  const hud = canUseHud()
+
+  return (
+    <DropdownMenu>
+      <Tip label={t.keybinds.categories.view} placement="toolbar">
+        <DropdownMenuTrigger asChild>
+          <Button
+            aria-label={t.keybinds.categories.view}
+            className="portal-chat-view portal-chrome-button [-webkit-app-region:no-drag]"
+            size="icon-titlebar"
+            type="button"
+            variant="ghost"
+          >
+            <TitlebarIcon name="chevron-down" />
+          </Button>
+        </DropdownMenuTrigger>
+      </Tip>
+      <DropdownMenuContent align="end" className="portal-chat-view-menu" sideOffset={8}>
+        <DropdownMenuLabel className="normal-case tracking-normal">{t.keybinds.categories.view}</DropdownMenuLabel>
+        <DropdownMenuItem onSelect={() => right.toggle()}>
+          <Codicon name="layout-sidebar-right" />
+          <span className="flex-1">{t.titlebar.showRightSidebar.replace(/^Show\s+/i, '')}</span>
+          {right.open && <Codicon className="text-(--portal-text-brand)" name="check" size="0.8125rem" />}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => toggleLayoutEditMode()}>
+          <Codicon name="layout" />
+          <span>{t.titlebar.layoutEditor}</span>
+        </DropdownMenuItem>
+        {hud && (
+          <DropdownMenuItem onSelect={() => toggleHud(hudTargetSessionId())}>
+            <Codicon name="comment-discussion" />
+            <span>{t.titlebar.enterHud}</span>
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => navigate(SETTINGS_ROUTE)}>
+          <Codicon name="settings-gear" />
+          <span>{t.titlebar.openSettings}</span>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}

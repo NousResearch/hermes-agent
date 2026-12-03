@@ -155,7 +155,8 @@ class TestKeepaliveInterval:
         task = MCPServerTask("test")
         task._config = config
         task._idle_timeout_seconds = idle_timeout
-        task.session = SimpleNamespace(send_ping=AsyncMock())
+        session = SimpleNamespace(send_ping=AsyncMock())
+        task.session = session
         timeouts = []
         real_wait = asyncio.wait
         elapsed = [0.0]
@@ -171,14 +172,16 @@ class TestKeepaliveInterval:
             )
 
         import tools.mcp.client as mcp_mod
-        import tools.mcp.server_run as run_mod
+        import tools.mcp.connection as run_mod
         orig, orig_time = mcp_mod.asyncio.wait, run_mod.time
         mcp_mod.asyncio.wait = fake_wait
         run_mod.time = SimpleNamespace(monotonic=lambda: orig_time.monotonic() + elapsed[0])
         try:
-            assert await task._wait_for_lifecycle_event() == "shutdown"
+            expected = "recycle" if idle_timeout is not None else "shutdown"
+            assert await task._wait_for_lifecycle_event() == expected
         finally:
             mcp_mod.asyncio.wait, run_mod.time = orig, orig_time
+        task._test_session = session
         return task, timeouts
 
     async def _captured_interval(self, config):
@@ -222,7 +225,7 @@ class TestKeepaliveInterval:
         task, timeouts = await self._run_lifecycle_cycles({"command": "example-mcp"}, idle_timeout=60)
         assert timeouts[0] == pytest.approx(60, abs=0.05)  # woke for the idle deadline, not the proof
         assert task._session_proven is False
-        task.session.send_ping.assert_not_called()
+        task._test_session.send_ping.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_stdio_recycle_wakes_after_active_rpc(self):

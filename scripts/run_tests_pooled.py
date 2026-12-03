@@ -398,7 +398,7 @@ def execute_pooled_work(
                     )
                 )
             return rows
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- worker boundary records batch failure for every file
             return _worker_crash_outcomes(batch, exc)
 
     def _exec_isolated(fpath: Path) -> list[FileOutcome]:
@@ -408,13 +408,13 @@ def execute_pooled_work(
                 fpath, pytest_passthrough, repo_root, ft, args.file_retries,
             )
             return [FileOutcome(fpath, rc, out, summary, wall)]
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- worker boundary records isolated-file failure
             return _worker_crash_outcomes([fpath], exc)
 
     def _on_done(targets: list[Path], fut: Future[list[FileOutcome]]) -> None:
         try:
             rows = fut.result()
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- callback boundary records every batch file as failed
             rows = _worker_crash_outcomes(targets, exc)
         for row in rows:
             on_file_result(row.file, row.rc, row.output, row.summary, row.wall_s)

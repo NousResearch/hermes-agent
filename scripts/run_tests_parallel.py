@@ -1356,8 +1356,8 @@ def _dispatch_suite_work(
     args: argparse.Namespace,
     pytest_passthrough: list[str],
     repo_root: Path,
-    record_result: Any,
-    on_done: Any,
+    record_result,
+    on_done,
 ) -> None:
     """Execute *files* via pooled batches when ``--pooled`` is on, else per-file."""
     if getattr(args, "pooled", False) and len(files) > 1:
@@ -1717,7 +1717,7 @@ def main() -> int:
     def _on_done(file: Path, started_at: float, fut: Future[tuple[Path, int, str, dict[str, int], float]]) -> None:
         try:
             fpath, rc, output, summary, subproc_wall = fut.result()
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- worker boundary records the exception as a test failure
             _record_result(file, 1, f"runner crashed: {exc!r}", {"crashed": 1}, 0.0, time.monotonic() - started_at)
             return
         _record_result(fpath, rc, output, summary, subproc_wall, time.monotonic() - started_at)

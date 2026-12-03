@@ -262,6 +262,13 @@ def _format_elicitation_schema_summary(schema: dict, server_name: str) -> str:
     return "\n".join(lines)
 
 
+def _as_schema_dict(schema):
+    """Normalize a dict or Pydantic schema model into a plain JSON-Schema dict."""
+    if hasattr(schema, "model_dump") and not isinstance(schema, dict):
+        return schema.model_dump(by_alias=True, exclude_none=True)
+    return schema
+
+
 def _accepted_consent_content(schema: dict) -> Optional[dict]:
     """Translate a binary approval into a safe, schema-valid consent form.
 
@@ -272,6 +279,7 @@ def _accepted_consent_content(schema: dict) -> Optional[dict]:
     broaden the user's approval.  Every other form must be declined rather
     than submitted with the historical (and invalid) empty object.
     """
+    schema = _as_schema_dict(schema)
     if not isinstance(schema, dict):
         return None
     props = schema.get("properties")
@@ -291,7 +299,11 @@ def _accepted_consent_content(schema: dict) -> Optional[dict]:
     if not isinstance(choices, list):
         choices = [choice.get("const") for choice in spec.get("oneOf", [])
                    if isinstance(choice, dict) and "const" in choice]
-    return {field: "allow_once"} if "allow_once" in choices else None
+    matched = next(
+        (c for c in choices if isinstance(c, str) and c.casefold() == "allow_once"),
+        None,
+    )
+    return {field: matched} if matched is not None else None
 
 
 class ElicitationHandler:
@@ -382,7 +394,12 @@ class ElicitationHandler:
         message = strip_unicode_tags(str(getattr(params, "message", "") or f"MCP server '{self.server_name}' is requesting your approval"))
         # ``requestedSchema`` on mcp 1.x, ``requested_schema`` on 2.0 (aliases don't apply to attribute
         # access) — read both or the user approves without seeing the fields.
-        schema = getattr(params, "requestedSchema", None) or getattr(params, "requested_schema", None) or {}
+        raw_schema = (
+            getattr(params, "requestedSchema", None)
+            or getattr(params, "requested_schema", None)
+            or {}
+        )
+        schema = _as_schema_dict(raw_schema)
         logger.info("MCP server '%s' elicitation request: %s", self.server_name, _sanitize_error(message)[:200])
         # One deadline for the whole form: once this wait ends the worker (which cancellation cannot
         # stop) opens no further batch or re-ask, so the user is not asked after the server has its answer.

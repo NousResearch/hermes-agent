@@ -185,3 +185,74 @@ class TestModernVersionEchoedToLegacyHandshake:
         with pytest.raises(_Err, match="Server returned an error response"):
             _run(_task()._negotiate_session(s, 5))
         assert s.calls == ["initialize", "discover"]
+
+
+class TestStatelessHttpUpgrade:
+    """Auto mode upgrades stateless HTTP servers that answer ``initialize`` 200 to ``2026-07-28``."""
+
+    def test_upgrades_stateless_http_when_no_session_id_header(self):
+        from types import SimpleNamespace
+
+        t = _task()
+        t._config = {"url": "https://gmailmcp.googleapis.com/mcp/v1"}
+        t._http_response_seen = True
+        t._http_has_session_id = False
+        t._elicitation = object()
+
+        init_res = SimpleNamespace(
+            protocolVersion="2025-11-25",
+            server_info=SimpleNamespace(name="StatelessServer", version="ESF"),
+        )
+        disc_res = SimpleNamespace(supported_versions=["2026-07-28"])
+        s = _Session(init=init_res, disc=disc_res)
+
+        out = _run(t._negotiate_session(s, 5))
+        assert out is disc_res
+        assert s.calls == ["initialize", "discover"]
+
+    def test_keeps_legacy_handshake_when_session_id_header_present(self):
+        from types import SimpleNamespace
+
+        t = _task()
+        t._config = {"url": "https://stateful.example.com/mcp"}
+        t._http_response_seen = True
+        t._http_has_session_id = True
+        t._elicitation = object()
+
+        init_res = SimpleNamespace(
+            protocolVersion="2025-11-25",
+            server_info=SimpleNamespace(name="StatefulServer", version="1.0"),
+        )
+        s = _Session(init=init_res, disc=SimpleNamespace(supported_versions=["2026-07-28"]))
+
+        out = _run(t._negotiate_session(s, 5))
+        assert out is init_res
+        assert s.calls == ["initialize"]
+
+    def test_restores_initialize_adoption_if_discover_fails(self):
+        from types import SimpleNamespace
+
+        class _AdoptSession(_Session):
+            def __init__(self, init, disc):
+                super().__init__(init=init, disc=disc)
+                self.adopted = []
+
+            def adopt(self, res):
+                self.adopted.append(res)
+
+        t = _task()
+        t._config = {"url": "https://example.com/mcp"}
+        t._http_response_seen = True
+        t._http_has_session_id = False
+        t._elicitation = object()
+
+        init_res = SimpleNamespace(
+            protocolVersion="2025-11-25",
+            server_info=SimpleNamespace(name="StatelessServer", version="ESF"),
+        )
+        s = _AdoptSession(init=init_res, disc=_Err(-32601, "Method not supported"))
+
+        out = _run(t._negotiate_session(s, 5))
+        assert out is init_res
+        assert s.calls == ["initialize", "discover"]
+        assert s.adopted == [init_res]

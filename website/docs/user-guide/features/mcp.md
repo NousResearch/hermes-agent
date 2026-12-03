@@ -1051,6 +1051,8 @@ mcp_servers:
 
 The 5-minute default timeout mirrors the gateway approval default so users on async surfaces have time to respond before the server gives up. Once it passes, the server is told the request was cancelled and no further question of that form is asked; a question already on screen stays until you answer or dismiss it (or the clarify timeout ends it), and that late answer is discarded. Per-server metrics (requests, accepted, declined, errors) are tracked on the handler.
 
+On stateless `2026-07-28` HTTP servers (such as Google Workspace MCP servers), Hermes negotiates `server/discover` with form-only `io.modelcontextprotocol/clientCapabilities` and drives SEP-2322 `InputRequiredResult` multi-round-trip requests (`tools/call`, `prompts/get`, `resources/read`) through the same clarify and approval surfaces.
+
 ## MCP Events (experimental)
 
 Some MCP servers can notify an agent when something happens upstream (a new email, an incident, a

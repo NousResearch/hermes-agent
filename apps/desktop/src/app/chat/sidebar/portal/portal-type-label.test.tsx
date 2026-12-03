@@ -39,6 +39,29 @@ describe('the Type transition offset', () => {
     expect(offsetOf(container)).toBe('-0ms')
   })
 
+  it('plays a change that lands mid-transition on fresh letters', () => {
+    const NEEDS: TypeLabelSegment[] = [{ text: 'Needs you', tone: 'attention' }]
+    const { container, rerender } = render(label(WORKING))
+    const layers = () => [...container.querySelectorAll('.portal-type-old, .portal-type-new')]
+
+    rerender(label(DONE))
+    const first = layers()
+
+    // An ordinary re-render keeps the running letters (and so their animations)...
+    clock += 100
+    rerender(label(DONE))
+    expect(layers()).toEqual(first)
+
+    // ...but a second change starts a new transition: reused nodes would keep the first one's
+    // animation start times, so the new letters would open part-way through.
+    rerender(label(NEEDS))
+    const second = layers()
+
+    expect(second).toHaveLength(2)
+    second.forEach(layer => expect(first).not.toContain(layer))
+    expect(offsetOf(container)).toBe('-0ms')
+  })
+
   it('resumes from the elapsed time when the label remounts mid-transition', () => {
     const first = render(label(WORKING))
     first.rerender(label(DONE))

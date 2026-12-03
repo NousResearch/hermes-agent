@@ -126,17 +126,41 @@ def earlier_record(home: Path) -> Optional[tuple[str, str]]:
     return f"its migration record {path} has an unrecognized state", status_command(home)
 
 
-def update_finished(restart, update_complete: Optional[bool]) -> bool:
+def dashboard_only_false_alarm(plan, restart) -> bool:
+    """The fleet check's "no rows even though gateway runtimes were expected" on a host where nothing but a
+    serve/dashboard unit ran: ``_fleet_probe_expected_runtimes`` counts every restarted service, the old backend's
+    unit too, but only gateways publish rows, so such an update always ends incomplete. True only when the restart
+    phase touched nothing but serve/dashboard units and nothing else says a gateway existed or was left owed."""
+    from hermes_cli.update_cmd_fleet import _is_serve_or_dashboard_unit
+    if plan is None or any(getattr(r, "kind", None) == "gateway" for r in getattr(plan, "runtimes", None) or ()):
+        return False
+    services = [str(u).rsplit("/", 1)[-1].removesuffix(".service") for u in getattr(restart, "restarted_services", ())]
+    if not services or not all(_is_serve_or_dashboard_unit(f"{name}.service") for name in services):
+        return False
+    pre, killed = restart.fleet_probe_signals()
+    return (pre is not None and not pre and not killed
+            and not any(getattr(restart, name, None) for name in (
+                "failed_or_stale_units", "stopped_unmapped_pids", "unrestarted_units", "left_running_units")))
+
+
+def update_finished(restart, update_complete: Optional[bool], plan=None) -> bool:
     """Is the fleet healthy on the new code? ``update_complete`` from this release's tail; for an older
-    release's tail (None), no owed restart and no unfinished follow-up on this update's receipt."""
-    if getattr(restart, "incomplete", True):
+    release's tail (None), no unfinished follow-up on this update's receipt. The fleet check's dashboard-only
+    false alarm (:func:`dashboard_only_false_alarm`, and the ``gateway_restart`` follow-up it records) does not
+    count: it is exactly the host this step is for."""
+    try:
+        false_alarm = bool(getattr(restart, "incomplete", True)) and dashboard_only_false_alarm(plan, restart)
+    except Exception:  # health: allow BLE001 -- an older release's restart record may lack a field: not proven
+        logger.debug("Dashboard-only fleet check not judged", exc_info=True)
+        false_alarm = False
+    if getattr(restart, "incomplete", True) and not false_alarm:
         return False
     if update_complete is not None:
         return bool(update_complete)
     from hermes_cli.update_receipt import read_latest_receipt
     receipt = read_latest_receipt() or {}
-    followups = receipt.get("followups") or []
-    return not any(isinstance(f, dict) and f.get("step") in _UNFINISHED_FOLLOWUPS for f in followups)
+    unfinished = _UNFINISHED_FOLLOWUPS - ({"gateway_restart"} if false_alarm else set())
+    return not any(isinstance(f, dict) and f.get("step") in unfinished for f in receipt.get("followups") or [])
 
 
 def _command(home: Path, args) -> list[str]:
@@ -330,7 +354,7 @@ def move_one(home: Path, notice: str, budget: Budget, *, notice_if_nothing: bool
 
 
 def move_or_explain(home: Path, notice: Optional[str], restart, *, update_complete: Optional[bool],
-                    siblings: tuple = (), budget: Optional[Budget] = None) -> None:
+                    siblings: tuple = (), budget: Optional[Budget] = None, plan=None) -> None:
     """The update's old-backend step for this profile (*home*; *notice* is its old-backend paragraph, or None
     when none was found) and for the other profiles whose backends the update saw (``(name, home)`` pairs)."""
     from hermes_constants import get_default_hermes_root
@@ -344,7 +368,7 @@ def move_or_explain(home: Path, notice: Optional[str], restart, *, update_comple
         for _home, text, _own in targets:
             print(f"\n{text}")
         return
-    if not update_finished(restart, update_complete):
+    if not update_finished(restart, update_complete, plan):
         for target, text, _own in targets:
             _not_moved(target, text, "the update did not finish on the new code (see the follow-ups above); the "
                                      "next `hermes update` tries again", apply_command(target), "deferred")

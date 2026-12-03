@@ -207,7 +207,7 @@ const NO_PLUGIN_SERVERS: LocalServerInput[] = []
 export function usePluginServers(scope: ProfileScope, enabled = true): LocalServerInput[] {
   const gatewayState = useStore($gatewayState)
   const plugins = useQuery({
-    enabled: enabled && gatewayState === 'open',
+    enabled,
     gcTime: CONNECTOR_GC_TIME,
     queryFn: async () => {
       const [list, runtime] = await Promise.all([listMcpServers(scope), mcpServerStatus(scope)])
@@ -215,9 +215,17 @@ export function usePluginServers(scope: ProfileScope, enabled = true): LocalServ
       return pluginServerRows({ runtime: runtime.servers, servers: list.servers })
     },
     queryKey: pluginServersQueryKey(scope),
-    retry: false,
+    retry: (count, error) =>
+      count < 3 && error instanceof Error && error.message.includes(GATEWAY_NOT_CONNECTED_MESSAGE),
+    retryDelay: 800,
     staleTime: PLUGIN_SERVERS_STALE_TIME
   })
+
+  useEffect(() => {
+    if (enabled && gatewayState === 'open' && plugins.isError) {
+      void plugins.refetch()
+    }
+  }, [enabled, gatewayState, plugins])
 
   return plugins.data ?? NO_PLUGIN_SERVERS
 }

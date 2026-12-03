@@ -13,30 +13,9 @@ logger = logging.getLogger(__name__)
 
 
 def server_configs_with_sources(config_servers: Mapping[str, dict]) -> tuple[dict[str, dict], dict[str, str | None]]:
-    servers = {name: dict(cfg) for name, cfg in config_servers.items() if isinstance(cfg, dict)}
-    plugins: dict[str, str | None] = {name: None for name in servers}
-    try:
-        from hermes_cli.config import load_config
-        from hermes_cli.mcp_config import get_mcp_tools_override
-        from hermes_cli.plugins import discover_plugins, get_plugin_manager
-        from tools.mcp.config import _filter_suspicious_mcp_servers
+    from hermes_cli.mcp_config import server_configs_with_sources as _merge_sources
 
-        discover_plugins()
-        manager = get_plugin_manager()
-        portable = _filter_suspicious_mcp_servers(manager.get_portable_mcp_servers())
-        owners_fn = getattr(manager, "get_portable_mcp_server_plugins", None)
-        owners = owners_fn() if callable(owners_fn) else {}
-        user_cfg = load_config() if portable else {}
-        for name, cfg in portable.items():
-            if name not in servers:
-                entry = dict(cfg)
-                if tools_override := get_mcp_tools_override(user_cfg, name):
-                    entry["tools"] = tools_override
-                servers[name] = entry
-                plugins[name] = owners.get(name)
-    except Exception:
-        pass
-    return servers, plugins
+    return _merge_sources(config_servers)
 
 
 def plugin_server_descriptions() -> dict[str, str]:

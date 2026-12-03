@@ -161,3 +161,14 @@ def test_plugin_remote_http_oauth_skips_config_write_while_stdio_rejected(tmp_pa
     )
     assert "error" not in _rpc("mcp.servers.oauth.start", {"name": "remote"})
     assert rpc_kwargs.get("persist_config") is False
+
+    # When saved OAuth tokens exist on disk, portable reload restores auth="oauth" without config.yaml shadow.
+    from tools.mcp.config import _portable_mcp_servers
+
+    tok_dir = home / "mcp-tokens"
+    tok_dir.mkdir(exist_ok=True)
+    (tok_dir / "remote.json").write_text('{"access_token": "tok"}', encoding="utf-8")
+    merged: dict[str, dict] = {}
+    _portable_mcp_servers(merged)
+    assert merged["remote"].get("auth") == "oauth"
+    assert "remote" not in (_read_yaml(home / "config.yaml").get("mcp_servers") or {})

@@ -3,8 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
-import { pluginSettingsRouteHref } from '@/contrib/settings-pages'
-import { type HermesGateway, type ProfileScope, profileScopeKey } from '@/hermes'
+import type { HermesGateway, ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { $freeTierStatus } from '@/store/free-tier'
 import { $freeTierSignIn, $openAppWindows } from '@/store/free-tier-sign-in'
@@ -244,12 +243,16 @@ export function ConnectorsTab({
     return { ok: true }
   }
 
+  const { pathname, search } = useLocation()
   const openPluginSettings = useCallback(
     (plugin: string) => {
-      const scopedProfile = profile ? profileScopeKey(profile).split(':').pop() ?? null : null
-      navigate(pluginSettingsRouteHref({ agent: plugin }, scopedProfile))
+      const params = new URLSearchParams(search)
+      params.set('tab', 'plugins')
+      params.set('plugin', plugin)
+      const targetPath = pathname === '/connections' ? '/capabilities' : pathname
+      navigate({ pathname: targetPath, search: `?${params.toString()}` })
     },
-    [navigate, profile]
+    [navigate, pathname, search]
   )
 
   return (

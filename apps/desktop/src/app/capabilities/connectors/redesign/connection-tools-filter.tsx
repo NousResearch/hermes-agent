@@ -255,7 +255,7 @@ function ToolFilterPopover({ copy, filter, filteredCount, onFilterChange, tools 
                       label={copy.badges[facet]}
                       onToggle={() =>
                         onFilterChange({
-                          facets: toggleToolFacetFilter(filter.facets, facet, visibleFacets)
+                          facets: toggleToolFacetFilter(filter.facets, facet, CONNECTION_TOOL_FACETS)
                         })
                       }
                     />

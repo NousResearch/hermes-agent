@@ -9,6 +9,7 @@ import { loadMcpUsage, okProbe, type Probe, serverCost, type ServerCost } from '
 
 export interface ProbeOptions {
   refresh?: boolean
+  useCache?: boolean
 }
 
 export interface McpProbes {
@@ -53,7 +54,7 @@ export function useMcpProbes({
     const epoch = profileEpoch.current
     const key = probeKey(serverName, servers[serverName], scopeProfileKey)
 
-    if (!options?.refresh) {
+    if (options?.useCache && !options.refresh) {
       const cached = freshProbe(key)
 
       if (cached) {
@@ -91,14 +92,14 @@ export function useMcpProbes({
         continue
       }
 
-      void runProbe(serverName)
+      void runProbe(serverName, { useCache: true })
     }
     for (const pluginServer of pluginServers) {
       if (!pluginServer.enabled || probesRef.current[pluginServer.name] !== undefined) {
         continue
       }
 
-      void runProbe(pluginServer.name)
+      void runProbe(pluginServer.name, { useCache: true })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pluginServers, servers])

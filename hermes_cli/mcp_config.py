@@ -577,6 +577,43 @@ def get_mcp_tools_override(config: object, server_name: str) -> dict[str, list[s
         return None
 
 
+def apply_portable_server_overrides(
+    name: str, cfg: Mapping[str, Any], user_cfg: object
+) -> dict[str, Any]:
+    """Overlay user tool filters (``mcp.tools.<name>``) and saved OAuth state onto a portable server."""
+    entry = dict(cfg)
+    if tools_override := get_mcp_tools_override(user_cfg, name):
+        entry["tools"] = tools_override
+    if entry.get("url") and not entry.get("auth") and not entry.get("headers") and _oauth_tokens_present(name):
+        entry["auth"] = "oauth"
+    return entry
+
+
+def server_configs_with_sources(
+    config_servers: Mapping[str, dict],
+) -> tuple[dict[str, dict], dict[str, str | None]]:
+    """Merge user ``mcp_servers`` with enabled portable plugin MCP servers and their overrides."""
+    servers = {name: dict(cfg) for name, cfg in config_servers.items() if isinstance(cfg, dict)}
+    plugins: dict[str, str | None] = {name: None for name in servers}
+    try:
+        from hermes_cli.plugins import get_plugin_manager
+        from tools.mcp.config import _filter_suspicious_mcp_servers
+
+        discover_plugins()
+        manager = get_plugin_manager()
+        portable = _filter_suspicious_mcp_servers(manager.get_portable_mcp_servers())
+        owners_fn = getattr(manager, "get_portable_mcp_server_plugins", None)
+        owners = owners_fn() if callable(owners_fn) else {}
+        user_cfg = load_config() if portable else {}
+        for name, cfg in portable.items():
+            if name not in servers:
+                servers[name] = apply_portable_server_overrides(name, cfg, user_cfg)
+                plugins[name] = owners.get(name)
+    except Exception:
+        logger.debug("Failed to load portable MCP servers for listing", exc_info=True)
+    return servers, plugins
+
+
 def save_mcp_server_tools_filter(
     name: str,
     *,
@@ -590,7 +627,6 @@ def save_mcp_server_tools_filter(
     """
     from hermes_cli import config as config_mod
     from hermes_cli import managed_scope
-    from tui_gateway.mcp_rpc_helpers import server_configs_with_sources
 
     raw_filter: dict[str, Any] = {}
     if include is not None:
@@ -602,11 +638,13 @@ def save_mcp_server_tools_filter(
     servers, plugins = server_configs_with_sources(_get_mcp_servers())
     if name not in servers:
         raise KeyError(f"Server '{name}' not found")
+    if config_mod.is_managed():
+        raise PermissionError("MCP tool settings cannot be changed in a managed install")
+    managed_key = f"mcp.tools.{name}" if plugins.get(name) else f"mcp_servers.{name}.tools"
+    if managed_scope.is_key_managed(managed_key):
+        raise PermissionError(f"MCP tool setting '{managed_key}' is administrator-managed")
+
     if plugins.get(name):
-        if config_mod.is_managed():
-            raise PermissionError("MCP tool settings cannot be changed in a managed install")
-        if managed_scope.is_key_managed(f"mcp.tools.{name}"):
-            raise PermissionError(f"MCP tool setting 'mcp.tools.{name}' is administrator-managed")
         with config_mod._CONFIG_LOCK:
             raw_cfg = config_mod.read_user_config_raw()
             mcp_cfg = raw_cfg.get("mcp")
@@ -679,8 +717,6 @@ def probe_or_live_mcp_server(name: str, cfg: dict, *, refresh: bool = False) -> 
             return {
                 "ok": True,
                 "tools": live["tools"],
-                "prompts": live.get("prompts", 0),
-                "resources": live.get("resources", 0),
                 "oauth_needed": needs_oauth_token,
                 "oauth_tokens_present": True if needs_oauth_token else None,
             }

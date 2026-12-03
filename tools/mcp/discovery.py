@@ -1026,7 +1026,7 @@ def get_live_mcp_server_tools(name: str, *, include_runtime: bool = True) -> dic
         if server is None or getattr(server, "session", None) is None:
             return None
         tools = list(getattr(server, "_tools", None) or ())
-    return {"tools": format_mcp_tool_rows(name, tools), "prompts": 0, "resources": 0}
+    return {"tools": format_mcp_tool_rows(name, tools)}
 
 
 def get_registered_mcp_server_names() -> set:

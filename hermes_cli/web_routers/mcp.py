@@ -231,12 +231,12 @@ async def test_mcp_server(name: str, profile: Optional[str] = None, refresh: boo
         return {"ok": False, "error": redact_mcp_probe_text(exc), "tools": []}
     if not result["ok"]:
         return {"ok": False, "error": result.get("error", ""), "tools": []}
-    return {
-        "ok": True,
-        "tools": result["tools"],
-        "prompts": result.get("prompts", 0),
-        "resources": result.get("resources", 0),
-    }
+    payload: dict[str, Any] = {"ok": True, "tools": result["tools"]}
+    if result.get("prompts") is not None:
+        payload["prompts"] = result["prompts"]
+    if result.get("resources") is not None:
+        payload["resources"] = result["resources"]
+    return payload
 
 
 @router.post("/api/mcp/servers/{name}/auth")

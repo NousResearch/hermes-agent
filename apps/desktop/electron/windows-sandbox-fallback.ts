@@ -194,6 +194,19 @@ export function writeSandboxMarker(
   writeFileSync(sandboxMarkerPath(dir), `${JSON.stringify(marker)}\n`, 'utf8')
 }
 
+export function tryWriteFallbackSandboxMarker(
+  getUserData: () => string,
+  reason: SandboxFallbackReason,
+  appVersion?: string,
+  buildIdentity?: string
+): void {
+  try {
+    writeSandboxMarker(getUserData(), fallbackMarker(reason, appVersion, buildIdentity))
+  } catch {
+    void 0
+  }
+}
+
 /**
  * Identity of the machine boot a witness was written in.
  *
@@ -281,6 +294,72 @@ export interface SandboxLaunchDecision {
   nextMarker: SandboxMarker
 }
 
+function makeBootingMarker(
+  bootIdentity: string,
+  buildIdentity: string,
+  bootAborts?: number,
+  extra: Partial<SandboxMarker> = {}
+): SandboxMarker {
+  const next: SandboxMarker = { state: 'booting', ...extra }
+
+  if (bootAborts !== undefined) {
+    next.bootAborts = bootAborts
+  }
+
+  if (bootIdentity) {
+    next.boot = bootIdentity
+  }
+
+  if (buildIdentity) {
+    next.build = buildIdentity
+  }
+
+  return next
+}
+
+function decideFromBootingMarker(
+  marker: SandboxMarker,
+  ctx: { appVersion: string; bootIdentity: string; buildIdentity: string }
+): SandboxLaunchDecision {
+  const { appVersion, bootIdentity, buildIdentity } = ctx
+
+  // A witness written in an earlier machine boot never reached a verdict:
+  // the host was powered off, hard-reset or the kernel died mid-launch. It
+  // says nothing about this boot's sandbox, so it must not arm the
+  // `--no-sandbox` step (fatal for renderers on user-namespace hosts). A
+  // pending post-update re-probe keeps its intent: if it was interrupted by
+  // the shutdown rather than by the sandbox, the next same-boot abort has to
+  // return to the fallback instead of restarting the ladder.
+  if (marker.boot && bootIdentity && !isSameBootWitness(marker.boot, bootIdentity)) {
+    return {
+      enable: false,
+      reason: null,
+      nextMarker: makeBootingMarker(bootIdentity, buildIdentity, undefined, marker.reprobe ? { reprobe: true } : {})
+    }
+  }
+
+  const abortsObserved = (marker.bootAborts ?? 0) + 1
+
+  if (marker.reprobe) {
+    // The one post-update sandboxed re-probe aborted → back to fallback.
+    return {
+      enable: true,
+      reason: 'reprobe-failed',
+      nextMarker: fallbackMarker('boot-loop', appVersion, buildIdentity)
+    }
+  }
+
+  if (abortsObserved >= BOOT_ABORTS_BEFORE_FALLBACK) {
+    return {
+      enable: true,
+      reason: 'boot-loop',
+      nextMarker: fallbackMarker('boot-loop', appVersion, buildIdentity)
+    }
+  }
+
+  return { enable: false, reason: null, nextMarker: makeBootingMarker(bootIdentity, buildIdentity, abortsObserved) }
+}
+
 /**
  * Single launch-time transition: decide whether this Windows launch disables
  * the Chromium sandbox AND what the marker becomes for crash-detection on the
@@ -331,28 +410,11 @@ export function decideWindowsSandboxLaunch(
   const env = options.env ?? process.env
   const marker = options.marker ?? null
 
-  const booting = (bootAborts?: number, extra: Partial<SandboxMarker> = {}): SandboxMarker => {
-    const next: SandboxMarker = { state: 'booting', ...extra }
-
-    if (bootAborts !== undefined) {
-      next.bootAborts = bootAborts
-    }
-
-    if (bootIdentity) {
-      next.boot = bootIdentity
-    }
-
-    if (buildIdentity) {
-      next.build = buildIdentity
-    }
-
-    return next
-  }
-
   if (alreadyHasNoSandbox(argv, env)) {
     // Honor the explicit flag; keep the marker lifecycle unchanged. When the
     // relaunch path set the flag, the fallback marker it wrote is preserved.
-    const nextMarker: SandboxMarker = marker?.state === 'fallback' ? marker : booting()
+    const nextMarker: SandboxMarker =
+      marker?.state === 'fallback' ? marker : makeBootingMarker(bootIdentity, buildIdentity)
 
     return { enable: true, reason: 'already-enabled', nextMarker }
   }
@@ -362,7 +424,11 @@ export function decideWindowsSandboxLaunch(
     // installs report `0.0.0` for every build, so a version-only comparison
     // would pin a fallback forever.
     if (launchMarkerNeedsReprobe(marker, { appVersion, buildIdentity })) {
-      return { enable: false, reason: null, nextMarker: booting(0, { reprobe: true }) }
+      return {
+        enable: false,
+        reason: null,
+        nextMarker: makeBootingMarker(bootIdentity, buildIdentity, 0, { reprobe: true })
+      }
     }
 
     return {
@@ -377,41 +443,11 @@ export function decideWindowsSandboxLaunch(
   }
 
   if (marker?.state === 'booting') {
-    // A witness written in an earlier machine boot never reached a verdict:
-    // the host was powered off, hard-reset or the kernel died mid-launch. It
-    // says nothing about this boot's sandbox, so it must not arm the
-    // `--no-sandbox` step (fatal for renderers on user-namespace hosts). A
-    // pending post-update re-probe keeps its intent: if it was interrupted by
-    // the shutdown rather than by the sandbox, the next same-boot abort has to
-    // return to the fallback instead of restarting the ladder.
-    if (marker.boot && bootIdentity && !isSameBootWitness(marker.boot, bootIdentity)) {
-      return { enable: false, reason: null, nextMarker: booting(undefined, marker.reprobe ? { reprobe: true } : {}) }
-    }
-
-    const abortsObserved = (marker.bootAborts ?? 0) + 1
-
-    if (marker.reprobe) {
-      // The one post-update sandboxed re-probe aborted → back to fallback.
-      return {
-        enable: true,
-        reason: 'reprobe-failed',
-        nextMarker: fallbackMarker('boot-loop', appVersion, buildIdentity)
-      }
-    }
-
-    if (abortsObserved >= BOOT_ABORTS_BEFORE_FALLBACK) {
-      return {
-        enable: true,
-        reason: 'boot-loop',
-        nextMarker: fallbackMarker('boot-loop', appVersion, buildIdentity)
-      }
-    }
-
-    return { enable: false, reason: null, nextMarker: booting(abortsObserved) }
+    return decideFromBootingMarker(marker, { appVersion, bootIdentity, buildIdentity })
   }
 
   // No marker, or a clean `ok` from the previous run.
-  return { enable: false, reason: null, nextMarker: booting() }
+  return { enable: false, reason: null, nextMarker: makeBootingMarker(bootIdentity, buildIdentity) }
 }
 
 export function fallbackMarker(

@@ -9,8 +9,8 @@ import {
   ALL_APPLICATION_PACKAGES_SID,
   alreadyHasNoSandbox,
   BOOT_ABORTS_BEFORE_FALLBACK,
-  buildIcaclsGrantArgs,
   BOOT_INSTANT_TOLERANCE_SECONDS,
+  buildIcaclsGrantArgs,
   buildNoSandboxRelaunchArgs,
   currentBootIdentity,
   decideWindowsSandboxLaunch,
@@ -552,6 +552,7 @@ test('a fallback written by another build re-probes once', () => {
 
 test('a fallback from this same build stays sticky', () => {
   const build = '0.0.0+gfeedface@2026-10-29T00:00:00+00:00'
+
   const decision = decideWindowsSandboxLaunch({
     platform: 'linux',
     marker: { state: 'fallback', reason: 'boot-loop', version: '0.0.0', build },
@@ -566,6 +567,7 @@ test('a fallback from this same build stays sticky', () => {
 
 test('an aborted post-update re-probe records the build so the next launch stops probing', () => {
   const build = '0.0.0+gfeedface@2026-10-29T00:00:00+00:00'
+
   const decision = decideWindowsSandboxLaunch({
     platform: 'linux',
     marker: { state: 'booting', reprobe: true, bootAborts: 0, boot: 'linux:boot-a' },
@@ -658,6 +660,7 @@ test('a boot-less witness still counts when the launch has an identity', () => {
 
 test('an unclean shutdown during a post-update re-probe returns to the fallback', () => {
   const build = '0.0.0+gfeedface@2026-10-29T00:00:00+00:00'
+
   const dropped = decideWindowsSandboxLaunch({
     platform: 'linux',
     marker: { state: 'booting', reprobe: true, bootAborts: 0, boot: 'linux:boot-a' },
@@ -727,6 +730,7 @@ test('a drift beyond the tolerance is treated as a new boot', () => {
 
 test('a booting decision records the build identity it was written by', () => {
   const build = '0.0.0+gfeedface@2026-10-29T00:00:00+00:00'
+
   const decision = decideWindowsSandboxLaunch({
     platform: 'linux',
     marker: null,

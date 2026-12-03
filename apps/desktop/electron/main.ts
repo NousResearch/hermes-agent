@@ -720,7 +720,6 @@ import {
   buildNoSandboxRelaunchArgs,
   currentBootIdentity,
   decideWindowsSandboxLaunch,
-  fallbackMarker,
   grantAllApplicationPackagesAcl,
   markerAfterSuccessfulBoot,
   readSandboxMarker,
@@ -728,6 +727,7 @@ import {
   shouldAttemptAclRepair,
   shouldRelaunchForGpuSandboxCrash,
   shouldRelaunchForRendererSandboxCrashLoop,
+  tryWriteFallbackSandboxMarker,
   writeSandboxMarker
 } from './windows-sandbox-fallback'
 import {
@@ -1142,14 +1142,7 @@ if (IS_WINDOWS || process.platform === 'linux') {
     windowsSandboxFallbackSticky = true
     windowsSandboxFallbackReason = 'gpu-breakpoint'
 
-    try {
-      writeSandboxMarker(
-        app.getPath('userData'),
-        fallbackMarker('gpu-breakpoint', app.getVersion(), DESKTOP_BUILD_IDENTITY)
-      )
-    } catch {
-      void 0
-    }
+    tryWriteFallbackSandboxMarker(() => app.getPath('userData'), 'gpu-breakpoint', app.getVersion(), DESKTOP_BUILD_IDENTITY)
 
     console.warn(
       `[hermes] GPU child died with the sandbox signature (exit=${details?.exitCode}); relaunching once with --no-sandbox (#38216)`
@@ -1197,14 +1190,7 @@ if (IS_WINDOWS || process.platform === 'linux') {
       windowsSandboxFallbackSticky = true
       windowsSandboxFallbackReason = 'gpu-breakpoint'
 
-      try {
-        writeSandboxMarker(
-          app.getPath('userData'),
-          fallbackMarker('gpu-breakpoint', app.getVersion(), DESKTOP_BUILD_IDENTITY)
-        )
-      } catch {
-        void 0
-      }
+      tryWriteFallbackSandboxMarker(() => app.getPath('userData'), 'gpu-breakpoint', app.getVersion(), DESKTOP_BUILD_IDENTITY)
 
       console.warn(
         `[hermes] Linux GPU child died with the sandbox signature (exit=${details?.exitCode}); relaunching once with --no-sandbox (#121954)`
@@ -13364,14 +13350,7 @@ function createWindow() {
         windowsSandboxFallbackSticky = true
         windowsSandboxFallbackReason = 'renderer-crash-loop'
 
-        try {
-          writeSandboxMarker(
-            app.getPath('userData'),
-            fallbackMarker('renderer-crash-loop', app.getVersion(), DESKTOP_BUILD_IDENTITY)
-          )
-        } catch {
-          void 0
-        }
+        tryWriteFallbackSandboxMarker(() => app.getPath('userData'), 'renderer-crash-loop', app.getVersion(), DESKTOP_BUILD_IDENTITY)
 
         rememberLog('[renderer] Windows sandbox crash loop detected; relaunching once with --no-sandbox (#38216)')
 

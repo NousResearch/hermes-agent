@@ -72,6 +72,15 @@ export function scheduleSubagentPopoverOpen(target: SubagentPopoverTarget, immed
     // ones the host then refuses would leave neither.
     if (target.anchorEl.isConnected && heldOpen(target) && eligibleNow(target.sessionId)) {
       $subagentPopoverTarget.set(target)
+
+      return
+    }
+
+    // Scheduling this open set aside the shown row's pending hide; it lands now instead.
+    const shown = $subagentPopoverTarget.get()
+
+    if (shown && !heldOpen(shown)) {
+      $subagentPopoverTarget.set(null)
     }
   }, HOVER_OPEN_DELAY_MS)
 }

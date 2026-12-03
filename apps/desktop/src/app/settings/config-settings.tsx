@@ -676,6 +676,27 @@ function ConfigSettingsInner({
     />
   )
 
+  // The routing section ends on the "Subagent defaults" heading, so only delegation.* rows may follow
+  // it; the model section's other rows (the main model's context window) go above it.
+  const mainModelFields =
+    activeSectionId === 'model' ? visibleFields.filter(([key]) => !key.startsWith('delegation.')) : []
+
+  const trailingFields = visibleFields.filter(field => !mainModelFields.includes(field))
+
+  const renderFields = (list: [string, ConfigFieldSchema][]) =>
+    list.length === 0 ? null : compactAgent ? (
+      <AgentConfigFields
+        // The provider status card is reference, not a primary control: it files under Advanced.
+        advancedExtra={activeSectionId === 'memory' ? memoryLayers : undefined}
+        fields={list}
+        renderField={renderField}
+        sectionId={activeSectionId}
+      />
+    ) : (
+      // The redesign files a page's rows on one card (856:3439); classic keeps the plain list.
+      <SettingsCard classicClassName="grid gap-1">{list.map(renderField)}</SettingsCard>
+    )
+
   return renderPage(
     <>
       {/* Device-local desktop prefs (not config.yaml) — they live here since
@@ -699,6 +720,7 @@ function ConfigSettingsInner({
           go through their own RPC rather than the generic field autosave. */}
       {showSharedMetrics ? <SharedMetricsSettings /> : null}
       {!(compactAgent && activeSectionId === 'memory') && memoryLayers}
+      {renderFields(mainModelFields)}
       {/* Routing picks the strategy and owns its routes; the subagent model row below is the
           Default strategy's route and goes inert while another strategy decides. */}
       <DelegationRoutingSlot
@@ -721,20 +743,7 @@ function ConfigSettingsInner({
           <ListRow description={c.voiceShortcutHintDesc} title={c.voiceShortcutHintTitle} />
         </SettingsCard>
       ) : null}
-      {showEmptyState ? (
-        <EmptyState description={c.emptyDesc} title={c.emptyTitle} />
-      ) : visibleFields.length === 0 ? null : compactAgent ? (
-        <AgentConfigFields
-          // The provider status card is reference, not a primary control: it files under Advanced.
-          advancedExtra={activeSectionId === 'memory' ? memoryLayers : undefined}
-          fields={visibleFields}
-          renderField={renderField}
-          sectionId={activeSectionId}
-        />
-      ) : (
-        // The redesign files a page's rows on one card (856:3439); classic keeps the plain list.
-        <SettingsCard classicClassName="grid gap-1">{visibleFields.map(renderField)}</SettingsCard>
-      )}
+      {showEmptyState ? <EmptyState description={c.emptyDesc} title={c.emptyTitle} /> : renderFields(trailingFields)}
     </>
   )
 }

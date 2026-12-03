@@ -70,8 +70,19 @@ export function installTitlebarBandProperty(root: HTMLElement = document.documen
 
   const stopStart = $portalBandStart.subscribe(start => root.style.setProperty('--portal-band-start', `${start}px`))
 
+  const stopChrome = $connection.subscribe(connection => {
+    const chrome = connection?.nativeChrome
+    root.style.setProperty('--window-native-start', `${chrome?.start ?? 0}px`)
+    root.style.setProperty('--window-native-top', `${chrome?.top ?? 0}px`)
+    root.style.setProperty('--window-controls-right', `${chrome?.end ?? connection?.nativeOverlayWidth ?? 0}px`)
+  })
+
   return () => {
     stopHeight()
     stopStart()
+    stopChrome()
+    root.style.removeProperty('--window-native-start')
+    root.style.removeProperty('--window-native-top')
+    root.style.removeProperty('--window-controls-right')
   }
 }

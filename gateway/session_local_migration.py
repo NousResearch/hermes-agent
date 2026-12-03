@@ -73,8 +73,12 @@ def _adoptable_cwd(row, value):
     on every roster click, #145332 and #163616). Dropping it lets the profile's resolved cwd
     stand, which is exactly the path a row that saved none already takes.
     """
-    if isinstance(value, str) and value and Path(value).is_absolute() and Path(value).is_dir():
-        return value
+    if isinstance(value, str) and value and Path(value).is_absolute():
+        try:
+            if Path(value).is_dir():
+                return value
+        except OSError:
+            pass  # permission denied, stale mount: not a workspace this host can launch in
     if value:
         logger.warning("legacy session %s: saved cwd %r is not an existing directory on this host; "
                        "adopting on the profile's cwd", row.session_id, value)

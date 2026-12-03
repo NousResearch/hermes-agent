@@ -15,7 +15,7 @@ import pytest
 from tests.fixtures.storage_seed import seed_session
 
 
-async def _authority(tmp_path, monkeypatch, *, cwd=None, model_config=None):
+async def _authority(tmp_path, monkeypatch, *, cwd=None):
     from gateway import run
     from gateway.config import GatewayConfig
     from gateway.session import SessionStore
@@ -34,8 +34,6 @@ async def _authority(tmp_path, monkeypatch, *, cwd=None, model_config=None):
     seed_fields = {'title': 'Bot Chat', 'hidden': True, 'model': 'saved-model'}
     if cwd is not None:
         seed_fields['cwd'] = cwd
-    if model_config is not None:
-        seed_fields['model_config'] = model_config
     seed_session(authority.persistence, 'bot-chat', 'desktop', **seed_fields)
     return store, authority
 
@@ -78,6 +76,32 @@ async def test_a_bot_chat_saved_on_a_container_only_path_adopts_on_the_profile_c
         ref = resolve_local_target(authority, connection.actor, 'bot-chat')
         policy = authority.persistence.bindings.receipt(ref.session_id).policy
         assert Path(policy['cwd']).is_dir() and policy['cwd'] != container_only
+    finally:
+        await connection.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('error', [PermissionError(13, 'Permission denied'), OSError(5, 'Input/output error')])
+async def test_a_saved_cwd_whose_stat_raises_adopts_on_the_profile_cwd(tmp_path, monkeypatch, error):
+    """A stale mount or permission-denied path raises from ``is_dir``; adoption must fall back, not crash."""
+    blocked = tmp_path / 'unreadable'
+    blocked.mkdir()
+    (store, authority) = await _authority(tmp_path, monkeypatch, cwd=str(blocked))
+    real_is_dir = Path.is_dir
+
+    def is_dir_raising(self):
+        if str(self) == str(blocked):
+            raise error
+        return real_is_dir(self)
+
+    monkeypatch.setattr(Path, 'is_dir', is_dir_raising)
+    connection = _connection(authority)
+    try:
+        from gateway.session_local_migration import resolve_local_target
+        ref = resolve_local_target(authority, connection.actor, 'bot-chat')
+        policy = authority.persistence.bindings.receipt(ref.session_id).policy
+        assert Path(policy['cwd']).is_dir() and policy['cwd'] != str(blocked)
     finally:
         await connection.close()
         store.close_all_db_handles()

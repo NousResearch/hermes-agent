@@ -11,7 +11,7 @@ import threading
 from dataclasses import dataclass
 from typing import Optional
 
-from hermes_constants import display_hermes_home, get_hermes_home, profile_cli_selector
+from hermes_constants import display_hermes_home, get_default_hermes_root, get_hermes_home, profile_cli_selector
 from sqlite_support import _WAL_INCOMPAT_MARKERS
 from storage_errors import classify_persistence_error, is_disk_full_error
 from storage_space import no_space_at
@@ -117,7 +117,15 @@ def error_type_name(exc: BaseException) -> str:
     return type(exc).__name__
 
 
-RESERVE_RELEASED = "Hermes deleted its emergency reserve so it can keep working for now."
+_RESERVE_RELEASED = "Hermes deleted its emergency reserve so it can keep working for now."
+_RESERVE_FREED_NOTHING = ("Hermes deleted its emergency reserve, but the disk is still full: a filesystem snapshot "
+                          "(Time Machine, btrfs, ZFS) may still hold its space.")
+
+
+def reserve_release_notice() -> str:
+    """What to say after the reserve was deleted. Asks the disk again: on a snapshotting filesystem the
+    delete frees nothing, and saying Hermes can keep working would then be false."""
+    return disk_full_notice(_RESERVE_FREED_NOTHING if no_space_at(get_default_hermes_root()) else _RESERVE_RELEASED)
 
 
 def says_disk_full(error) -> bool:

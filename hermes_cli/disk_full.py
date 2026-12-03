@@ -19,8 +19,8 @@ def survives_full_disk(entry):
 
         if release_reserve_if_full():
             # Imported on a full disk only: the copy module would cost every command ~60 ms.
-            from storage_user_copy import RESERVE_RELEASED, disk_full_notice
-            print(f"Warning: {disk_full_notice(RESERVE_RELEASED)}", file=sys.stderr)
+            from storage_user_copy import reserve_release_notice
+            print(f"Warning: {reserve_release_notice()}", file=sys.stderr)
         try:
             return entry()
         except OSError as exc:

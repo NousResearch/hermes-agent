@@ -22,11 +22,12 @@ import urllib.request
 import urllib.error
 import time
 from pathlib import Path
-from typing import Any, Optional, TYPE_CHECKING
+from typing import Any, Callable, Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from typing import TypeGuard
 
+from agent.command_token_source import materialize_probe_api_key
 from agent.proxy_bypass import is_loopback_host
 from agent.bedrock_service_tiers import BEDROCK_ULTRAFAST_ROUTES, bedrock_fast_mode_overrides
 from hermes_cli.route_identity import normalize_route_base_url
@@ -2296,7 +2297,7 @@ def _probe_result(
 
 
 def probe_api_models(
-    api_key: Optional[str], base_url: Optional[str], timeout: float = 5.0,
+    api_key: str | Callable[[], str] | None, base_url: Optional[str], timeout: float = 5.0,
     api_mode: Optional[str] = None, request_headers: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
     """Probe a ``/models`` endpoint with light URL heuristics (``base`` then ``base±/v1``).
@@ -2308,9 +2309,11 @@ def probe_api_models(
     from providers import profile_for_host
 
     owner = profile_for_host(normalized, metadata=True)
-    owned = owner.probe_models(base_url=normalized, api_key=api_key, timeout=timeout) if owner else None
-    if owned is not None:
-        return _probe_result(*owned)
+    if owner:
+        api_key = materialize_probe_api_key(api_key) if callable(api_key) else api_key
+        owned = owner.probe_models(base_url=normalized, api_key=api_key, timeout=timeout)
+        if owned is not None:
+            return _probe_result(*owned)
 
     alternate_base = normalized[:-3].rstrip("/") if normalized.endswith("/v1") else normalized + "/v1"
     candidates: list[tuple[str, bool]] = [(normalized, False)]
@@ -2328,6 +2331,7 @@ def probe_api_models(
     headers: dict[str, str] = {"User-Agent": hermes_user_agent()}
     if urllib.parse.urlparse(normalized).hostname == "generativelanguage.googleapis.com":
         headers["X-Goog-Api-Client"] = hermes_user_agent("hermes-agent")
+    api_key = materialize_probe_api_key(api_key) if callable(api_key) else api_key
     if api_key and api_mode == "anthropic_messages":
         headers["x-api-key"] = api_key
         headers["anthropic-version"] = "2023-06-01"
@@ -2592,7 +2596,6 @@ def cached_fetch_api_models(
     def _live():
         if fetch_models is not None:
             return fetch_models()
-        from agent.command_token_source import materialize_probe_api_key
         return fetch_api_models(materialize_probe_api_key(api_key), base_url, timeout=timeout, api_mode=api_mode, headers=headers)
 
     normalized_url = str(base_url or "").strip().rstrip("/").lower()

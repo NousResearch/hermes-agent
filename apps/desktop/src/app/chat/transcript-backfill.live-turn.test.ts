@@ -228,4 +228,122 @@ describe('a refresh that lands while the turn runs', () => {
       expect(count(merged, 'running skill...')).toBe(1)
     })
   })
+
+  describe.each(Object.entries(compositions))('through %s, a streaming duplicate (#162028)', (_label, refresh) => {
+    const row = (id: string, rowId: number): ChatMessage => ({
+      id,
+      role: 'user',
+      parts: [{ type: 'text', text: id }],
+      rowId
+    })
+
+    it('draws a streaming copy once when the page already holds its tool calls', () => {
+      // The window still draws the running turn live while the page already
+      // holds the same turn hydrated. The graft drops the live copy and the
+      // reconciler keeps the further-along live row in its place: one copy
+      // of the turn either way, never two.
+      const window: ChatMessage[] = [
+        row('tail-a', 700),
+        row('tail-b', 701),
+        row('tail-c', 746),
+        row('kcsie', 662),
+        {
+          id: 'assistant-stream-1',
+          role: 'assistant',
+          pending: true,
+          parts: [
+            { type: 'text', text: 'tail-c' },
+            { type: 'tool-call', toolCallId: 't1', toolName: 'terminal' }
+          ]
+        }
+      ]
+
+      const page: ChatMessage[] = [
+        row('kcsie', 662),
+        row('tail-a', 700),
+        row('tail-b', 701),
+        {
+          id: 'hydrated-746',
+          role: 'assistant',
+          rowId: 746,
+          parts: [
+            { type: 'text', text: 'tail-c' },
+            { type: 'tool-call', toolCallId: 't1', toolName: 'terminal' }
+          ]
+        },
+        row('next', 747)
+      ]
+
+      expect(count(refresh(page, window), 'tail-c')).toBe(1)
+    })
+
+    it('keeps a live streaming row whose content the page does not carry', () => {
+      const window: ChatMessage[] = [
+        row('tail-a', 700),
+        row('tail-b', 701),
+        row('tail-c', 746),
+        row('kcsie', 662),
+        {
+          id: 'assistant-stream-1',
+          role: 'assistant',
+          pending: true,
+          parts: [{ type: 'text', text: 'brand new live text' }]
+        }
+      ]
+
+      const page: ChatMessage[] = [
+        row('kcsie', 662),
+        row('tail-a', 700),
+        row('tail-b', 701),
+        row('tail-c', 746),
+        row('next', 747)
+      ]
+
+      const merged = refresh(page, window)
+
+      expect(count(merged, 'brand new live text')).toBe(1)
+      expect(merged.at(-1)?.id).toBe('assistant-stream-1')
+    })
+
+    it('keeps a genuinely new live row that repeats the previous reply word for word (#162028)', () => {
+      // The previous turn's reply was "Done." and it is the last assistant
+      // row on the page. A NEW turn is now streaming a reply that also
+      // reads "Done.". The graft text match drops the live row, but the
+      // reconciler sees it as a genuinely new pending turn and keeps it,
+      // so the transcript shows "Done." twice, once per turn.
+      const previousAnswer: SessionMessage = {
+        id: 20,
+        role: 'assistant',
+        content: 'Done.',
+        timestamp: 1020
+      } as SessionMessage
+
+      const page: ChatMessage[] = [
+        row('tail-a', 700),
+        row('tail-b', 701),
+        ...toChatMessages([previousAnswer])
+      ]
+
+      const window: ChatMessage[] = [
+        ...page,
+        {
+          id: 'user-sub-new',
+          role: 'user',
+          parts: [{ type: 'text', text: 'and the next one?' }],
+          timestamp: 1030,
+          attachmentRefs: []
+        },
+        {
+          id: 'assistant-stream-9',
+          role: 'assistant',
+          pending: true,
+          parts: [{ type: 'text', text: 'Done.' }]
+        }
+      ]
+
+      const merged = refresh(page, window)
+
+      expect(count(merged, 'Done.')).toBe(2)
+    })
+  })
 })

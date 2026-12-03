@@ -1338,6 +1338,36 @@ def _summary_notes(
     return notes
 
 
+def _add_pooled_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register pooled-worker CLI options (env defaults read and popped once)."""
+    env_pooled = os.environ.pop("HERMES_TEST_POOLED", "").strip().lower() in ("1", "true", "yes")
+    env_batch = int(os.environ.pop("HERMES_TEST_BATCH_SIZE", "30") or "30")
+    env_shuffle = os.environ.pop("HERMES_TEST_SHUFFLE", "").strip() or None
+    env_strict = os.environ.pop("HERMES_TEST_POOLED_STRICT", "").strip().lower() in ("1", "true", "yes")
+    parser.add_argument("--pooled", dest="pooled", action="store_true", default=env_pooled, help="Batch unit files into pooled persistent pytest workers.")
+    parser.add_argument("--no-pooled", dest="pooled", action="store_false", help="Force per-file subprocess isolation even when HERMES_TEST_POOLED=1.")
+    parser.add_argument("--batch-size", type=int, default=env_batch, help="Max files per pooled worker batch (default: 30).")
+    parser.add_argument("--shuffle", nargs="?", const="1", default=env_shuffle, help="Shuffle file order inside pooled workers via pytest_collection_modifyitems (optional seed).")
+    parser.add_argument("--strict-pooled", action="store_true", default=env_strict, help="Fail immediately on pooled batch failures without isolated per-file retry.")
+
+
+def _maybe_run_pooled(files: list[Path], args: argparse.Namespace, pytest_passthrough: list[str], repo_root: Path, test_counts: dict[Path, int]) -> int | None:
+    if not getattr(args, "pooled", False) or len(files) <= 1:
+        return None
+    if str(repo_root / "scripts") not in sys.path:
+        sys.path.insert(0, str(repo_root / "scripts"))
+    import run_tests_pooled  # type: ignore[import-not-found]
+    return run_tests_pooled.run_pooled_suite(sys.modules[__name__], files, args, pytest_passthrough, repo_root, test_counts)
+
+
+def _apply_slice_if_requested(files: list[Path], slice_index: int | None, slice_count: int, repo_root: Path, test_counts: dict[Path, int]) -> tuple[list[Path], dict[Path, int], int]:
+    if slice_index is not None:
+        durations = _load_durations(repo_root)
+        files = _slice_files(files, slice_index, slice_count, durations, repo_root)
+        test_counts = {f: test_counts[f] for f in files if f in test_counts}
+    return files, test_counts, sum(test_counts.values())
+
+
 def main() -> int:
     _make_stdio_glyph_safe()
     parser = argparse.ArgumentParser(
@@ -1444,45 +1474,14 @@ def main() -> int:
         ),
     )
     parser.add_argument("--require-paths", action="store_true", help="Refuse to run with no test path (`just test`).")
-    parser.add_argument(
-        "--fail-on-skip",
-        action="store_true",
-        help=(
-            "Fail the run if any test is skipped. For lanes whose whole point "
-            "is coverage a skip would hide (e.g. the real SSH/Docker backend "
-            "tests, which skip when their host is not wired through)."
-        ),
-    )
-    parser.add_argument(
-        "paths_positional",
-        nargs="*",
-        metavar="PATH",
-        help=(
-            "Restrict discovery to these paths (directories or .py files). "
-            "Mutually exclusive with --paths. Anything after a literal '--' "
-            "separator is passed through to each per-file pytest invocation."
-        ),
-    )
-    # Split argv into "our flags + positional paths" vs "pytest passthrough".
-    #
-    # Two ways to pass args through to the per-file pytest invocation:
-    #   1. Explicit ``--`` separator: everything after it goes to pytest.
-    #   2. Bare pytest flags anywhere before ``--``: any token starting with
-    #      ``-`` that isn't one of OUR options is routed to pytest, so a bare
-    #      ``-q`` / ``-v`` / ``-x`` / ``--tb=long`` / ``-k expr`` "just works"
-    #      without the developer remembering the ``--``. This matches the
-    #      docstring's promise and pytest muscle-memory.
-    #
-    # The subtlety bare-flag routing must handle: value-taking pytest flags
-    # given in space-separated form (``-k expr``, ``-m mark``, ``-p plugin``,
-    # ``-o name=val``). Naively, ``expr`` would look like a positional path and
-    # clobber discovery. We peel the following token along with such flags so
-    # it never reaches our positional ``paths``. ``=``-joined forms
-    # (``-k=expr``, ``--tb=long``) are self-contained and need no lookahead.
+    _add_pooled_arguments(parser)
+    parser.add_argument("--fail-on-skip", action="store_true", help="Fail the run if any test is skipped.")
+    parser.add_argument("paths_positional", nargs="*", metavar="PATH", help="Restrict discovery to these paths (directories or .py files); '--' forwards trailing flags to pytest.")
     OUR_FLAGS = {
         "-h", "--help", "-j", "--jobs", "--paths", "--include-integration",
         "--file-timeout", "--file-retries", "--slice", "--generate-slices", "--write-slice-weights", "--files",
-        "--files-from", "--fail-on-skip", "--require-paths",
+        "--files-from", "--fail-on-skip", "--require-paths", "--pooled", "--no-pooled",
+        "--batch-size", "--shuffle", "--strict-pooled",
     }
     # pytest short flags that consume the NEXT token as their value.
     PYTEST_VALUE_FLAGS = {"-k", "-m", "-p", "-o", "-c", "-r", "-W"}
@@ -1605,17 +1604,11 @@ def main() -> int:
         _print_slice_matrix(files, args.generate_slices, repo_root)
         return 0
 
-    # Count individual tests per file
+    # Count individual tests per file and apply slicing if requested.
     test_counts = _approximately_count_tests(files, repo_root)
-    approx_total_tests = sum(test_counts.values())
-
-    # Apply slicing if requested (partition from the checkout alone; see _slice_files).
-    if slice_index is not None:
-        durations = _load_durations(repo_root)
-        files = _slice_files(files, slice_index, slice_count, durations, repo_root)
-        # Recount after slicing.
-        test_counts = {f: test_counts[f] for f in files if f in test_counts}
-        approx_total_tests = sum(test_counts.values())
+    files, test_counts, approx_total_tests = _apply_slice_if_requested(
+        files, slice_index, slice_count, repo_root, test_counts,
+    )
 
     if roots:
         roots_str = [str(r.relative_to(repo_root)) if r.is_relative_to(repo_root) else str(r) for r in roots]
@@ -1631,6 +1624,9 @@ def main() -> int:
             flush=True,
         )
 
+    pooled_rc = _maybe_run_pooled(files, args, pytest_passthrough, repo_root, test_counts)
+    if pooled_rc is not None:
+        return pooled_rc
     # Capture and print on completion (out-of-order is fine — keeps the
     # terminal clean rather than interleaving N parallel pytest outputs).
     failures: list[tuple[Path, str, dict[str, int]]] = []

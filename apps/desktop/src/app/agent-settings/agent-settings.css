@@ -339,6 +339,7 @@
   color: var(--ui-text-primary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.55;
   text-align: start;
   cursor: pointer;

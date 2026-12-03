@@ -262,6 +262,7 @@
   color: var(--portal-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
 }
 
 .library-col-location [data-slot='path-text'] {
@@ -735,6 +736,7 @@
   color: var(--portal-text-primary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

@@ -95,6 +95,7 @@
   color: var(--portal-text-primary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-micro-size);
+  font-weight: var(--portal-weight-display);
 }
 
 /* The workspace is the one chip that gives way when the window is narrow. */

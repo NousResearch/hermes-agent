@@ -1458,7 +1458,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
           }
 
           if (ev.payload?.start_new_session !== false) {
-            await newSession()
+            newSession()
           }
 
           const sid = getUiState().sid

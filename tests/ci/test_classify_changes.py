@@ -298,28 +298,28 @@ CASES = {
     ".pth file → scan": (["evil.pth"], _lanes(python=True, scan=True)),
     "setup.py → scan": (["setup.py"], _lanes(python=True, scan=True, docker=True, nix=True, e2e_upgrade=True)),
     # Files CODEOWNERS owns carry no lane of their own: they only route as code.
-    "eslint config → frontend": (
-        ["apps/desktop/eslint.config.mjs"],
+    "oxlint config → frontend": (
+        ["apps/desktop/oxlint.config.ts"],
         _lanes(frontend=True),
     ),
-    "shared eslint config → python": (
-        ["eslint.config.shared.mjs"],
+    "shared oxlint config → python": (
+        ["oxlint.config.shared.mts"],
         _lanes(python=True),
     ),
-    "ui-tui eslint config → frontend": (
-        ["ui-tui/eslint.config.mjs"],
+    "ui-tui oxlint config → frontend": (
+        ["ui-tui/oxlint.config.ts"],
         _lanes(frontend=True),
     ),
-    "web eslint config → frontend": (
-        ["web/eslint.config.js"],
+    "web oxlint config → frontend": (
+        ["web/oxlint.config.ts"],
         _lanes(frontend=True),
     ),
-    "shared package eslint config → frontend": (
-        ["apps/shared/eslint.config.mjs"],
+    "shared package oxlint config → frontend": (
+        ["apps/shared/oxlint.config.ts"],
         _lanes(frontend=True),
     ),
-    "bootstrap-installer eslint config → frontend + bootstrap": (
-        ["apps/bootstrap-installer/eslint.config.mjs"],
+    "bootstrap-installer oxlint config → frontend + bootstrap": (
+        ["apps/bootstrap-installer/oxlint.config.ts"],
         _lanes(frontend=True, bootstrap=True),
     ),
     "prettier config → python": (

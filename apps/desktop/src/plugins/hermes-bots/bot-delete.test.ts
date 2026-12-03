@@ -231,7 +231,7 @@ describe('plugin-local state is cleaned up behind the delete', () => {
     expect(forgetSessionUnread).toHaveBeenCalledWith(['reg-1', 'tip-9'], 'researcher')
     expect($selectedBot.get()).toBe('default')
     expect(ops.at(-1)?.key).toBe('bot-meta')
-    expect((ops.at(-1)?.value as Record<string, unknown>).researcher).toBeUndefined()
+    expect((ops.at(-1)?.value as Record<string, unknown> | undefined)?.researcher).toBeUndefined()
     expect(invalidateQueries).toHaveBeenCalledTimes(1)
   })
 

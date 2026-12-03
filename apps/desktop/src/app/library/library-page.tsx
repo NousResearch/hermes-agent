@@ -1,6 +1,6 @@
 import './library.css'
 
-import { type ComponentProps, type ReactNode, useCallback, useMemo, useRef, useState } from 'react'
+import { type ComponentProps, type ReactNode, useCallback, useDeferredValue, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
@@ -237,7 +237,8 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 
   useRefreshHotkey(() => void index.refresh())
 
-  const query = normalize(queries[tab])
+  const deferredQuery = useDeferredValue(queries[tab])
+  const query = normalize(deferredQuery)
 
   const { images, rows } = useMemo(() => {
     const kept = items.filter(
@@ -373,11 +374,15 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const viewImage =
     previewIndex >= 0 ? { chats, index: previewIndex, items: images, onDownload: download, onOpenChat: openChat } : null
 
-  const tabItems = ARTIFACT_FILTERS.map(kind => ({
-    id: kind,
-    label: copy.tabs[kind],
-    meta: loading ? null : counts[kind]
-  }))
+  const tabItems = useMemo(
+    () =>
+      ARTIFACT_FILTERS.map(kind => ({
+        id: kind,
+        label: copy.tabs[kind],
+        meta: loading ? null : counts[kind]
+      })),
+    [copy.tabs, counts, loading]
+  )
 
   return (
     <section {...props} aria-label={t.simplifiedAgents.library} className="library-page" data-page-surface="">

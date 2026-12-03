@@ -257,8 +257,8 @@
   justify-content: flex-start;
   align-items: stretch;
   gap: var(--portal-rail-gap);
-  /* Clears macOS traffic lights (y=23..37 in 60px band) identically across expanded & collapsed states. */
-  padding: 3.5rem 0.75rem 1rem;
+  /* Clears macOS traffic lights across every zoom factor (HADESK-303). */
+  padding: max(3.5rem, var(--window-native-top, 0px)) 0.75rem 1rem;
 }
 
 html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='global-nav'].portal-rail {
@@ -266,11 +266,13 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 }
 
 :root[data-shell='portal'] [data-slot='global-nav'][data-collapsed='true'].portal-rail {
+  min-inline-size: var(--window-native-start, 0px);
   align-items: center;
-  padding: 3.5rem 0 var(--portal-rail-bottom);
+  padding: max(3.5rem, var(--window-native-top, 0px)) 0 var(--portal-rail-bottom);
 }
 
 html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='global-nav'][data-collapsed='true'].portal-rail {
+  min-inline-size: 0;
   padding-block-start: 1.25rem;
 }
 /* Global nav header (HADESK-265 §2): Wing badge 28px tall + Oswald Light 20/24 brand + Search 28px. */
@@ -1476,6 +1478,12 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
    sidebar's or a page's sheet (or opens alone on a page with none) at the window's edge, on the
    canvas, from the band down; the developer rail has no compact form. */
 @media (max-width: 639.98px) {
+  /* On macOS compact windows (rail hidden), reserve top clearance so traffic lights never cover frame/H1 (HADESK-303). */
+  :root[data-shell='portal'] [data-slot='layout-cover'] {
+    margin-inline-start: 0;
+    margin-block-start: max(var(--portal-workspace-inset-top), var(--window-native-top, 0px));
+  }
+
   :root[data-shell='portal'] :is([data-slot='global-nav'], [data-slot='developer-rail']) {
     display: none;
   }
@@ -1491,6 +1499,11 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
     background-color: var(--portal-surface-canvas);
     overscroll-behavior: contain;
   }
+}
+
+/* Windows/Linux/WSLg top-right caption guard for window-edge panel headers (HADESK-303). */
+:root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > [data-panel-header] {
+  padding-inline-end: max(0.5rem, var(--window-controls-right, 0px));
 }
 
 /* ── Safe areas (browser host, viewport-fit=cover: app/redesign/browser-chrome.ts) ──────────────

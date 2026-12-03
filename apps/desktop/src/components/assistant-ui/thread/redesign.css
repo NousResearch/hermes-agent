@@ -13,12 +13,7 @@
   --paragraph-gap: 0.75rem;
   --turn-block-gap: 1.25rem;
   --portal-conversation-fill: var(--portal-raw-ink-5);
-  /* The tool-steps row takes the same fill under its dashed edge (1089:8401: light/5). Figma draws the
-     dash at light/10 (16292:16175), about 1.3:1 on the navy stage: the row is a control, so its edge
-     takes ink .4 to hold the 3:1 a control's boundary needs, in both modes. Rules and table lines
-     keep the quiet dash. */
-  --portal-conversation-tool-fill: var(--portal-raw-ink-5);
-  --portal-conversation-tool-dash: var(--portal-raw-ink-40);
+  /* Collapsed tool-steps rows stay quiet and borderless at rest, with a subtle wash on hover. */
   --portal-conversation-dash: var(--portal-raw-ink-10);
   --portal-conversation-done: color-mix(in srgb, var(--portal-raw-green) 50%, transparent);
   --dt-user-bubble: var(--portal-conversation-fill);
@@ -38,10 +33,8 @@
 
 :root[data-shell='portal']:not(.dark) :is([data-slot='aui_thread-content'], [data-room-transcript]) {
   --portal-conversation-fill: var(--portal-raw-ink-2);
-  --portal-conversation-tool-fill: var(--portal-raw-ink-2);
   --portal-conversation-dash: var(--portal-raw-ink-5);
 }
-
 /* Group chat room transcript uses the same user bubble & composer card tokens as regular chat. */
 :root[data-shell='portal'] [data-room-transcript] {
   max-width: none;
@@ -321,12 +314,8 @@
   color: var(--portal-text-secondary);
 }
 
-/* ── Tool steps summary (491:40658) ────────────────────────────────────── */
+/* ── Tool steps summary: quiet borderless inline rows (no stacked dashed boxes) ── */
 
-/* Single-call runs have no aggregate header, so their collapsed row takes the
-   same frame: 2% / 5% fill, a 1px [2,4] dashed hairline, 6px corners, a 5px
-   pixel dot, 12px tertiary text and the disclosure at the far end. Expanded
-   payloads keep their own review surfaces. */
 :root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary],
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
@@ -334,23 +323,26 @@
   [data-tool-row]:not([data-tool-open]) {
   --conversation-tool-font-size: var(--conversation-caption-font-size);
   --conversation-line-height: calc(1.05rem * var(--chat-text-scale, 1));
-  --disclosure-caret-rest: 0.6;
-  --dash-x: repeating-linear-gradient(to right, var(--portal-conversation-tool-dash) 0 2px, transparent 2px 6px);
-  --dash-y: repeating-linear-gradient(to bottom, var(--portal-conversation-tool-dash) 0 2px, transparent 2px 6px);
-  padding: 0.5rem 0.625rem;
+  --disclosure-caret-rest: 0.45;
+  padding: 0.25rem 0.5rem;
+  margin-inline: -0.5rem;
   border: 0;
-  border-radius: var(--portal-radius-surface);
-  background:
-    var(--dash-x) top / 100% 1px no-repeat,
-    var(--dash-x) bottom / 100% 1px no-repeat,
-    var(--dash-y) left / 1px 100% no-repeat,
-    var(--dash-y) right / 1px 100% no-repeat,
-    var(--portal-conversation-tool-fill);
+  border-radius: var(--portal-radius-control);
+  background: transparent;
   color: var(--ui-text-tertiary);
   letter-spacing: var(--portal-tracking-ui);
   opacity: 1;
+  transition: background-color var(--portal-motion-fast) var(--portal-ease), color var(--portal-motion-fast) var(--portal-ease);
 }
 
+:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary]:is(:hover, :focus-within),
+:root[data-shell='portal']
+  [data-slot='aui_thread-content']
+  [data-tool-count='1']
+  [data-tool-row]:not([data-tool-open]):is(:hover, :focus-within) {
+  background-color: var(--portal-nav-fill-hover);
+  color: var(--portal-text-secondary);
+}
 :root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary] > div,
 :root[data-shell='portal']
   [data-slot='aui_thread-content']

@@ -431,6 +431,48 @@ it('draws the settings section list inside the Settings tab, below the tabs', as
   )
 })
 
+it('picks a pet avatar for the agent on the viewed machine', async () => {
+  const research = profileRow('research')
+  const image = 'data:image/png;base64,cGV0'
+  profilesBackend([research])
+  $profiles.set([research])
+
+  const scopedRequest: typeof requestGatewayForAgent = async <T,>(
+    _connection: null | string,
+    _profile: string,
+    method: string,
+    params?: Record<string, unknown>
+  ) => {
+    const replies: Record<string, unknown> = {
+      'pet.gallery': { enabled: true, pets: [{ slug: 'local-fox', displayName: 'Local fox', installed: true }] },
+      'pet.thumb': { ok: true, dataUri: image },
+      'profiles.list': { profiles: [research] },
+      'profiles.configure': { applied: { ui_meta: true } },
+      'profiles.set_asset': { ok: true }
+    }
+
+    return (replies[method] ?? await requestGateway(method, params)) as T
+  }
+
+  await vi.mocked(requestGatewayForAgent).withImplementation(scopedRequest, async () => {
+    const view = mount('/settings?agentProfile=research&connection=beta&panel=settings&tab=agent:general')
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose a pet' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Local fox' }))
+
+    await waitFor(() =>
+      expect(vi.mocked(requestGatewayForAgent).mock.calls).toContainEqual(
+        expect.arrayContaining([
+          'beta', 'research', 'profiles.set_asset', expect.objectContaining({ asset: 'avatar', data: image })
+        ])
+      )
+    )
+    expect(vi.mocked(requestGatewayForAgent).mock.calls).toContainEqual(
+      expect.arrayContaining(['beta', 'research', 'pet.thumb', expect.objectContaining({ slug: 'local-fox' })])
+    )
+    expect(view.container.querySelector('.agent-avatar-setting-actions img')?.getAttribute('src')).toBe(image)
+  })
+})
+
 function profileRow(name: string, extra: Record<string, unknown> = {}) {
   return {
     name,

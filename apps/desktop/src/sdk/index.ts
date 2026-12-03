@@ -1670,6 +1670,7 @@ export { Wordmark } from '@/components/chat/wordmark'
  *  Pair it with `anchor` (spawn corner, default `'top-right'`) plus
  *  `width`/`height`. */
 export type { FloatingAnchor } from '@/components/pane-shell/tree/renderer/floating-rect'
+export { PetAvatarPicker } from '@/components/pet/pet-avatar-picker'
 export { StatusDot, type StatusTone } from '@/components/status-dot'
 export { AgentMark } from '@/components/ui/agent-mark'
 export { AgentOrb } from '@/components/ui/agent-orb'

@@ -5,6 +5,7 @@ import {
   type Dispatch,
   type ReactNode,
   type SetStateAction,
+  useCallback,
   useContext,
   useEffect,
   useRef,
@@ -14,6 +15,7 @@ import { useLocation, useNavigate } from 'react-router'
 
 import { CodeEditor } from '@/components/chat/code-editor'
 import { PageLoader } from '@/components/page-loader'
+import { PetAvatarPicker } from '@/components/pet/pet-avatar-picker'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { AgentOrbPicker } from '@/components/ui/agent-orb-picker'
 import { Button } from '@/components/ui/button'
@@ -25,6 +27,7 @@ import { getProfileSoul, updateProfileSoul } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { PORTAL_AGENT_MASKS } from '@/lib/portal-profile-color'
 import { PROFILE_SWATCHES, resolveProfileColor } from '@/lib/profile-color'
+import { requestGatewayForAgent } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import { $portalAgentAvatars, $portalAgentPhotos, resolvePortalAgentAvatar } from '@/store/portal-agent-avatar'
 import {
@@ -143,7 +146,7 @@ export function AgentGeneralSettings({
           description={g.colorDescription}
           title={g.color}
         />
-        {redesign ? <PortalAvatarRow label={g.colorSwatch} owner={owner} /> : null}
+        {redesign ? <PortalAvatarRow key={JSON.stringify(agentSettingsKey(owner))} label={g.colorSwatch} owner={owner} /> : null}
       </AgentSettingsGroup>
       {profile.path && (
         <AgentSettingsGroup title={g.profile}>
@@ -411,12 +414,13 @@ function PortalColorSwatches({ owner, label }: PortalAppearanceProps) {
 
 /** Redesign artwork orb selector inside Agent Settings → General → Identity (HADESK-232). */
 function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
+  const { t } = useI18n()
   const { connectionId, profile } = owner
   const storedAvatars = useStore($portalAgentAvatars)
   useStore($portalAgentPhotos)
   const colors = useStore($profileColors)
-  const [pickerOpen, setPickerOpen] = useState(false)
-  const [uploading, setUploading] = useState(false)
+  const [picker, setPicker] = useState<'artwork' | 'pet' | null>(null)
+  const [saving, setSaving] = useState<'photo' | 'pet' | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const resolved = resolvePortalAgentAvatar(profile, storedAvatars, colors, undefined, connectionId)
   useEffect(() => {
@@ -426,12 +430,18 @@ function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
   const applyAppearance = (patch: PortalAgentAppearancePatch) =>
     persistPortalAgentAppearance({ connectionId, profile }, patch)
 
+  const requestPet = useCallback(
+    <T,>(method: string, params?: Record<string, unknown>, timeoutMs?: number) =>
+      requestGatewayForAgent<T>(connectionId, profile, method, params, timeoutMs, undefined, { spawnPriority: 'foreground' }),
+    [connectionId, profile]
+  )
+
   const uploadPhoto = async (file: File | undefined) => {
-    if (!file || uploading) {
+    if (!file || saving) {
       return
     }
 
-    setUploading(true)
+    setSaving('photo')
 
     try {
       const image = await normalizeAvatarPhoto(file)
@@ -439,11 +449,24 @@ function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
     } catch (error) {
       notifyError(error, 'Could not save that photo.')
     } finally {
-      setUploading(false)
+      setSaving(null)
 
       if (fileRef.current) {
         fileRef.current.value = ''
       }
+    }
+  }
+
+  const savePet = async (image: null | string) => {
+    setPicker(null)
+    setSaving('pet')
+
+    try {
+      await applyAppearance({ image })
+    } catch (error) {
+      notifyError(error, t.errors.genericFailure)
+    } finally {
+      setSaving(null)
     }
   }
 
@@ -454,27 +477,44 @@ function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
           <div className="agent-avatar-setting-actions">
             <AgentOrb connectionId={connectionId} profile={profile} size={36} />
             <Button
-              aria-expanded={pickerOpen}
-              onClick={() => setPickerOpen(open => !open)}
+              aria-expanded={picker === 'artwork'}
+              disabled={saving !== null}
+              onClick={() => setPicker(current => (current === 'artwork' ? null : 'artwork'))}
               size="sm"
               type="button"
               variant="secondary"
             >
-              {pickerOpen ? 'Done' : 'Choose artwork'}
+              {picker === 'artwork' ? 'Done' : 'Choose artwork'}
             </Button>
             <Button
-              disabled={uploading}
-              onClick={() => fileRef.current?.click()}
+              aria-expanded={picker === 'pet'}
+              disabled={saving !== null}
+              onClick={() => setPicker(current => (current === 'pet' ? null : 'pet'))}
               size="sm"
               type="button"
               variant="secondary"
             >
-              {uploading ? 'Uploading…' : 'Upload photo'}
+              {t.settings.appearance.pet.chooseTitle}
+            </Button>
+            <Button
+              disabled={saving !== null}
+              onClick={() => {
+                setPicker(null)
+                fileRef.current?.click()
+              }}
+              size="sm"
+              type="button"
+              variant="secondary"
+            >
+              {saving === 'photo' ? 'Uploading…' : 'Upload photo'}
             </Button>
             {resolved.image ? (
               <Button
-                disabled={uploading}
-                onClick={() => void applyAppearance({ image: null })}
+                disabled={saving !== null}
+                onClick={() => {
+                  setPicker(null)
+                  void applyAppearance({ image: null })
+                }}
                 size="sm"
                 type="button"
                 variant="ghost"
@@ -492,10 +532,9 @@ function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
             />
           </div>
         }
-        description="Pick one of 256 cyanotype artworks and mask mode for this agent."
-        title="Artwork"
+        title="Avatar"
       />
-      {pickerOpen ? (
+      {picker === 'artwork' ? (
         <div className="agent-avatar-picker-panel">
           <AgentOrbPicker
             color={resolved.mask.hue}
@@ -508,6 +547,17 @@ function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
           />
         </div>
       ) : null}
+      {picker === 'pet' && (
+        <div className="agent-avatar-picker-panel">
+          <PetAvatarPicker
+            image={resolved.image}
+            onImage={image => void savePet(image)}
+            onLoadError={() => notifyError(null, t.errors.genericFailure)}
+            request={requestPet}
+            scope={[connectionId, profile]}
+          />
+        </div>
+      )}
     </div>
   )
 }

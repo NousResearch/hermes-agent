@@ -16,19 +16,16 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { hostMock, UnboundedCache, useQueryMock } = vi.hoisted(() => ({
-  hostMock: { notify: vi.fn(), request: vi.fn() },
-  // Stand-in for the SDK's LruCache. Its ceiling has its own unit test and no
-  // fixture here approaches it, so the double just drops the bound.
-  UnboundedCache: class extends Map {
-    constructor(_max: number) {
-      super()
-    }
+const { hostMock, useQueryMock } = vi.hoisted(() => ({
+  hostMock: {
+    notify: vi.fn(),
+    request: vi.fn(),
+    state: { connectionId: { get: vi.fn() }, profile: { get: vi.fn() } }
   },
   useQueryMock: vi.fn()
 }))
 
-vi.mock('@hermes/plugin-sdk', () => ({
+vi.mock('@hermes/plugin-sdk', async () => ({
   AgentOrbPicker: () => null,
   Button: (props: React.ComponentProps<'button'>) => <button {...props} />,
   cn: (...parts: unknown[]) => parts.filter(Boolean).join(' '),
@@ -37,16 +34,17 @@ vi.mock('@hermes/plugin-sdk', () => ({
   GlyphSpinner: () => <span />,
   host: hostMock,
   Input: (props: React.ComponentProps<'input'>) => <input {...props} />,
-  LruCache: UnboundedCache,
+  PetAvatarPicker: (await import('@/components/pet/pet-avatar-picker')).PetAvatarPicker,
   RowButton: (props: React.ComponentProps<'button'>) => <button {...props} />,
   SegmentedControl: ({ onChange, options }: {
     onChange: (id: string) => void
     options: { id: string; label: string }[]
   }) => options.map(({ id, label }) => <button key={id} onClick={() => onChange(id)}>{label}</button>),
   usePortalShell: () => true,
-  useQuery: useQueryMock,
   useValue: (store: { get: () => unknown }) => store.get()
 }))
+
+vi.mock('@tanstack/react-query', async original => ({ ...(await original<object>()), useQuery: useQueryMock }))
 
 vi.mock('./avatar', () => ({ AVATAR_PICKER_SHAPES: [], avatarColor: () => '#000', BotFace: () => null }))
 vi.mock('./avatar-image', () => ({ $imagenAvailable: { get: () => false } }))
@@ -72,6 +70,7 @@ const ICON = 'data:image/png;base64,ok'
 
 /** Every `pet.thumb` call, so the cache behaviour is observable. */
 const thumbs: Array<{ slug: string; url: string }> = []
+let testConnection = 0
 
 function stubThumb(handler: () => Promise<{ dataUri?: string; ok: boolean }>) {
   hostMock.request.mockImplementation(async (method: string, params: { slug: string; url: string }) => {
@@ -86,13 +85,13 @@ function stubThumb(handler: () => Promise<{ dataUri?: string; ok: boolean }>) {
 }
 
 async function loadPetTab() {
-  vi.resetModules()
-
   return (await import('./pet')).PetTab
 }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  hostMock.state.connectionId.get.mockReturnValue(`connection-${++testConnection}`)
+  hostMock.state.profile.get.mockReturnValue('default')
   thumbs.length = 0
   useQueryMock.mockReturnValue({ data: { pets: [{ displayName: 'Axolotl', slug: 'axolotl', spritesheetUrl: SHEET }] } })
   stubThumb(async () => ({ ok: true, dataUri: ICON }))
@@ -220,5 +219,20 @@ describe('the pet thumb cache', () => {
 
     await waitFor(() => expect(second.container.querySelector('img')?.getAttribute('src')).toBe(ICON))
     expect(thumbs).toHaveLength(1)
+  })
+
+  it('does not reuse a thumbnail from another connection for the same pet slug', async () => {
+    const PetTab = await loadPetTab()
+    const first = render(<PetTab image={null} onImage={vi.fn()} />)
+
+    await waitFor(() => expect(first.container.querySelector('img')?.getAttribute('src')).toBe(ICON))
+    first.unmount()
+
+    hostMock.state.connectionId.get.mockReturnValue('remote')
+    const remoteIcon = 'data:image/png;base64,cmVtb3Rl'
+    stubThumb(async () => ({ ok: true, dataUri: remoteIcon }))
+    const second = render(<PetTab image={null} onImage={vi.fn()} />)
+
+    await waitFor(() => expect(second.container.querySelector('img')?.getAttribute('src')).toBe(remoteIcon))
   })
 })

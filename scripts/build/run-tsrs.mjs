@@ -8,7 +8,7 @@
  */
 
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -125,8 +125,10 @@ export function runTypecheck(args, options = {}) {
   return res.status ?? 1
 }
 
+// Node runs the main module from its realpath, so compare realpaths: a symlinked argv[1] must
+// not skip the check and exit 0.
 const isEntrypoint =
-  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+  process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)
 
 if (isEntrypoint) {
   process.exitCode = runTypecheck(process.argv.slice(2))

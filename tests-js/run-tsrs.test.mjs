@@ -149,4 +149,15 @@ describe('run-tsrs.mjs typechecker selection', () => {
     expect(bad.output).toContain('TS2322')
     expect(bad.output).toContain('using tsc')
   }, 120000)
+
+  test('a launcher reached through a symlinked directory still type-checks', () => {
+    const { launcher, project } = makeRepo({})
+    writeFileSync(path.join(project, 'sample.ts'), TYPE_ERROR)
+    const link = path.join(path.dirname(path.dirname(path.dirname(launcher))), 'linked-scripts')
+    symlinkSync(path.dirname(launcher), link, 'junction')
+
+    const res = typecheck(path.join(link, 'run-tsrs.mjs'), project)
+    expect(res.status).not.toBe(0)
+    expect(res.output).toContain('TS2322')
+  }, 120000)
 })

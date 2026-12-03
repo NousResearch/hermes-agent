@@ -4,6 +4,7 @@ import builtins
 from pathlib import Path
 
 import pm
+import pytest
 from hermes_cli import memory_provider_migration
 from plugins.memory.honcho import cli
 
@@ -47,6 +48,47 @@ def test_declining_dependency_preparation_does_not_call_pm(monkeypatch):
     )
 
     assert cli._ensure_sdk_installed() is False
+
+
+def test_dependency_preparation_reports_pm_install_failure(monkeypatch, capsys):
+    original_import = builtins.__import__
+
+    def without_honcho(name, *args, **kwargs):
+        if name == "honcho":
+            raise ImportError("not installed")
+        return original_import(name, *args, **kwargs)
+
+    def fail_sync(**kwargs):
+        raise pm.InstallError("honcho", "dependency preparation failed")
+
+    monkeypatch.setattr(builtins, "__import__", without_honcho)
+    monkeypatch.setattr(cli, "_prompt", lambda *args, **kwargs: "y")
+    monkeypatch.setattr(pm, "sync_venv", fail_sync)
+
+    assert cli._ensure_sdk_installed() is False
+    assert "Cannot prepare Honcho dependencies" in capsys.readouterr().out
+
+
+def test_unexpected_dependency_preparation_failure_is_not_hidden(monkeypatch):
+    original_import = builtins.__import__
+
+    def without_honcho(name, *args, **kwargs):
+        if name == "honcho":
+            raise ImportError("not installed")
+        return original_import(name, *args, **kwargs)
+
+    class UnexpectedFailure(Exception):
+        pass
+
+    def fail_sync(**kwargs):
+        raise UnexpectedFailure("unexpected failure")
+
+    monkeypatch.setattr(builtins, "__import__", without_honcho)
+    monkeypatch.setattr(cli, "_prompt", lambda *args, **kwargs: "y")
+    monkeypatch.setattr(pm, "sync_venv", fail_sync)
+
+    with pytest.raises(UnexpectedFailure):
+        cli._ensure_sdk_installed()
 
 
 def test_migration_seeds_utf8_bom_text_without_the_marker(tmp_path):

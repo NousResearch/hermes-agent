@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -646,7 +647,7 @@ def _ensure_sdk_installed() -> bool:
     import pm
     try:
         pm.sync_venv(explicit=True, plugins=pm.Candidates([Path(__file__).resolve().parent]))
-    except Exception as exc:
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         print(f"  Cannot prepare Honcho dependencies: {exc}\n")
         return False
     try:

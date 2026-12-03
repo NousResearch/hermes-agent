@@ -106,7 +106,7 @@ def _execute_code_tool_names(enabled_tools: list[str], enabled_toolsets: Optiona
     description is built before Tool Search deferral, so it already lists them (#161857)."""
     if "tool_call" not in enabled_tools:
         return enabled_tools
-    from tools import deferral as ts
+    from tools import deferral as ts  # health: allow PLC0415 -- deferral loads CLI config and connector gateway (~0.67s cold); only bridge sessions need it
     reachable = ts.scoped_deferrable_names(schemas.get_tool_definitions(
         enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
         quiet_mode=True, skip_tool_search_assembly=True) or [])

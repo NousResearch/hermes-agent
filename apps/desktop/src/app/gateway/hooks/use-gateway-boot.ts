@@ -647,35 +647,10 @@ export function useGatewayBoot({
           return
         }
 
-        // A respawned backend re-mints (recycles) runtime ids, so any tile's
-        // bound runtime id is now stale — drop them so each tile re-resumes.
-        // A legacy remote primary has no registry identity to scope by; fall
-        // back to preserving only Bot runtimes owned by provably-live
-        // secondaries so the restarted backend's own tiles still rebind.
-        const primaryConnectionId = primaryRuntimeConnectionId(conn)
-        resetTileRuntimeBindings(
-          manual && primaryConnectionId
-            ? { connectionId: primaryConnectionId, profile: manual.profile }
-            : (primaryConnectionId ?? { liveConnectionIds: liveSecondaryConnectionIds() })
-        )
-        // The status-stack poll guard latches session ids the OLD runtime
-        // reported gone (4001). A respawned backend re-mints runtimes, so
-        // those ids may be live again after re-resume — clear the latch with
-        // the same lifetime as the runtime bindings it shadows.
-        resetBackgroundPollingGuard()
+        const refresh = refreshReconnectedState(conn, manual)
 
-        // Same staleness, other half: pre-reconnect busy flags are keyed by
-        // those dead runtime ids and would never receive their terminal
-        // busy:false — clear them or the sidebar running arc lies forever
-        // (#53902/#73082). A genuinely live turn re-asserts busy on its next
-        // post-reconnect event.
-        // A manual retry may finish after the user has moved to another route.
-        if (!manual || (isActivePrimary() && gatewayActivationEpoch() === manual.activationEpoch)) {
-          reconcileBusyStatesOnReconnect()
-          await Promise.all([
-            callbacksRef.current.refreshHermesConfig().catch(() => undefined),
-            callbacksRef.current.refreshSessions().catch(() => undefined)
-          ])
+        if (refresh) {
+          await refresh
         }
       } catch (err) {
         // OAuth session expired mid-reconnect: surface the actionable "sign in
@@ -690,37 +665,72 @@ export function useGatewayBoot({
           notifyPrimaryReauth(primaryReauthError, () => primaryReauthError ?? '')
         }
       } finally {
-        const retryAction = wakeRecovery.finishReconnectAttempt(attempt)
+        finishReconnect(attempt, manual)
+      }
+    }
 
-        if (retryAction !== 'none') {
-          if (reconnectFailingSince === null) {
-            reconnectFailingSince = Date.now()
-          }
+    function refreshReconnectedState(
+      conn: HermesConnection,
+      manual?: { profile: string; activationEpoch: number }
+    ) {
+      // A respawned backend re-mints runtime ids. Preserve only provably-live
+      // secondary runtimes when a legacy primary has no registry identity.
+      const primaryConnectionId = primaryRuntimeConnectionId(conn)
+      resetTileRuntimeBindings(
+        manual && primaryConnectionId
+          ? { connectionId: primaryConnectionId, profile: manual.profile }
+          : (primaryConnectionId ?? { liveConnectionIds: liveSecondaryConnectionIds() })
+      )
+      // Clear the gone-id latch alongside the runtime bindings it shadows.
+      resetBackgroundPollingGuard()
 
-          if (Date.now() - reconnectFailingSince >= RECONNECT_ESCALATE_AFTER_MS && !escalated) {
-            escalated = true
-            // Non-blocking: chat stays readable/draftable while we keep retrying.
-            // Settings / Gateway menu remain reachable without a modal lockout.
-            notify({
-              kind: 'warning',
-              title: translateNow('boot.errors.gatewayConnectionLost'),
-              message: translateNow('boot.errors.gatewayConnectionLostDetail'),
-              durationMs: 0,
-              action: {
-                label: translateNow('boot.errors.reconnectNow'),
-                onClick: () => void reconnectGateway().catch(() => undefined)
-              },
-              secondaryAction: RECOVERY_ACTIONS.openGateways()
-            })
-          }
+      // Busy flags refer to dead runtime ids; a live turn reasserts them.
+      // A manual retry may finish after the user has moved to another route.
+      if (!manual || (isActivePrimary() && gatewayActivationEpoch() === manual.activationEpoch)) {
+        reconcileBusyStatesOnReconnect()
+        return Promise.all([
+          callbacksRef.current.refreshHermesConfig().catch(() => undefined),
+          callbacksRef.current.refreshSessions().catch(() => undefined)
+        ])
+      }
+    }
 
-          if (retryAction === 'prompt') {
-            clearReconnectTimer()
-            void attemptReconnect(manual, 'wake')
-          } else {
-            scheduleReconnect(manual)
-          }
-        }
+    function finishReconnect(
+      attempt: NonNullable<ReturnType<typeof wakeRecovery.beginReconnectAttempt>>,
+      manual?: { profile: string; activationEpoch: number }
+    ) {
+      const retryAction = wakeRecovery.finishReconnectAttempt(attempt)
+
+      if (retryAction === 'none') {
+        return
+      }
+
+      if (reconnectFailingSince === null) {
+        reconnectFailingSince = Date.now()
+      }
+
+      if (Date.now() - reconnectFailingSince >= RECONNECT_ESCALATE_AFTER_MS && !escalated) {
+        escalated = true
+        // Non-blocking: chat stays readable/draftable while we keep retrying.
+        // Settings / Gateway menu remain reachable without a modal lockout.
+        notify({
+          kind: 'warning',
+          title: translateNow('boot.errors.gatewayConnectionLost'),
+          message: translateNow('boot.errors.gatewayConnectionLostDetail'),
+          durationMs: 0,
+          action: {
+            label: translateNow('boot.errors.reconnectNow'),
+            onClick: () => void reconnectGateway().catch(() => undefined)
+          },
+          secondaryAction: RECOVERY_ACTIONS.openGateways()
+        })
+      }
+
+      if (retryAction === 'prompt') {
+        clearReconnectTimer()
+        void attemptReconnect(manual, 'wake')
+      } else {
+        scheduleReconnect(manual)
       }
     }
 

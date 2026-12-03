@@ -128,7 +128,6 @@ export function CapabilitiesView({
   const pluginTab = pluginTabs.find(tab => tab.id === mode) ?? null
   const pageDescription = useCapabilitiesPageDescription(mode === 'connectors')
   const connCopy = useConnectionsCopy()
-  const gateway = useStoreSelector($gateway, g => (mode === 'connectors' ? g : null))
   const [query, setQuery] = useState('')
   const [connectorsSubview, setConnectorsSubview] = useState(false)
 
@@ -140,8 +139,7 @@ export function CapabilitiesView({
   }, [mode])
 
   const scope = useCapabilityScope({ fixedConnection, fixedProfile })
-  const activeSessionId = useStore($activeSessionId)
-  const reloadsOwnerChat = useReloadsOwnerChat() && canReloadMcpForScope(scope.profile, activeSessionId)
+  const connectorsGateway = useConnectorsGateway(scope, mode)
 
   const pluginsReachable = usePluginsReachable(scope)
 
@@ -200,7 +198,7 @@ export function CapabilitiesView({
       <ConnectorsTab
         agentControls={!scope.resolving}
         agentLayout={presentation.agentLayout}
-        gateway={scope.crossBackend || !reloadsOwnerChat ? null : gateway}
+        gateway={connectorsGateway}
         key={`connectors-${scope.key}`}
         onSubviewChange={setConnectorsSubview}
         ownerLabel={inventoryOwnerLabel(presentation, scope)}
@@ -496,6 +494,15 @@ function useReloadsOwnerChat(): boolean {
   const activeProfile = useStore($activeGatewayProfile)
 
   return !owner || normalizeProfileKey(owner.profile) === normalizeProfileKey(activeProfile)
+}
+
+/** Live reload may only use the active socket for the chat owning this edit. */
+function useConnectorsGateway(scope: CapabilityScope, mode: string) {
+  const gateway = useStoreSelector($gateway, g => (mode === 'connectors' ? g : null))
+  const activeSessionId = useStore($activeSessionId)
+  const reloadsOwnerChat = useReloadsOwnerChat() && canReloadMcpForScope(scope.profile, activeSessionId)
+
+  return scope.crossBackend || !reloadsOwnerChat ? null : gateway
 }
 
 /** The modes the page addresses. An agent's own settings pin this view to that agent and address

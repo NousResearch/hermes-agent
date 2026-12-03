@@ -25,13 +25,27 @@ export interface McpReloadOutcome {
   sessionServers: null | string[]
 }
 
+function targetForScope(scope: ProfileScope, connection: null | string, profile: string) {
+  if (scope && typeof scope === 'object') {
+    return { connection: scope.connectionId?.trim() || 'local', profile: normalizeProfileKey(scope.profile) }
+  }
+
+  return { connection, profile: normalizeProfileKey(scope ?? profile) }
+}
+
+function targetForOwner(owner: ReturnType<typeof knownOwnerForSession>, connection: null | string, profile: string) {
+  if (owner && typeof owner === 'object') {
+    return { connection: owner.connectionId.trim(), profile: normalizeProfileKey(owner.targetProfile ?? owner.profile) }
+  }
+
+  return { connection, profile: normalizeProfileKey(owner ?? profile) }
+}
+
 /** A saved MCP edit may reload only the chat whose backend/profile owns that edit. */
 export function canReloadMcpForScope(scope: ProfileScope, sessionId: null | string | undefined): boolean {
   const registryTopology = hasRegistryTopology()
   const currentConnection = activeGatewayConnectionId() ?? (registryTopology ? null : 'local')
   const currentProfile = normalizeProfileKey($activeGatewayProfile.get())
-  const targetConnection = scope && typeof scope === 'object' ? (scope.connectionId?.trim() || 'local') : currentConnection
-  const targetProfile = normalizeProfileKey(scope && typeof scope === 'object' ? scope.profile : scope ?? currentProfile)
   const owner = knownOwnerForSession(sessionId)
 
   if (sessionId && !owner && !ambientGatewayOwnsEverySession()) {
@@ -42,12 +56,10 @@ export function canReloadMcpForScope(scope: ProfileScope, sessionId: null | stri
     return false
   }
 
-  const ownerConnection = owner && typeof owner === 'object' ? owner.connectionId.trim() : currentConnection
-  const ownerProfile = normalizeProfileKey(
-    owner && typeof owner === 'object' ? (owner.targetProfile ?? owner.profile) : (owner ?? currentProfile)
-  )
+  const target = targetForScope(scope, currentConnection, currentProfile)
+  const actual = targetForOwner(owner, currentConnection, currentProfile)
 
-  return Boolean(targetConnection && ownerConnection && targetConnection === ownerConnection && targetProfile === ownerProfile)
+  return Boolean(target.connection && actual.connection && target.connection === actual.connection && target.profile === actual.profile)
 }
 
 export async function reloadMcpForScope(

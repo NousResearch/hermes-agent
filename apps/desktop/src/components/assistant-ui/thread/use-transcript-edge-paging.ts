@@ -54,6 +54,8 @@ interface NewerPagePinOptions {
   budgetCut: number
   /** Each group's row key, as the rows render it. */
   groupKeys: readonly string[]
+  /** Each group's paint weight, in render-budget units. */
+  groups: readonly { weight: number }[]
   isHistorical: boolean
   sessionKey: string | null | undefined
 }
@@ -64,8 +66,12 @@ interface NewerPagePinOptions {
  * own included: a 120-row page has no paint-weight bound. Pin the first row the
  * reader had mounted, by row key (a re-read page keeps it), for the life of the
  * historical window; the cut may not pass it.
+ *
+ * `growBudget` grows the budget by one page of Show earlier from the rows
+ * actually mounted: while the pin holds more rows than the budget covers, a
+ * page grown from the budget alone would reveal nothing.
  */
-export function useNewerPagePin({ budgetCut, groupKeys, isHistorical, sessionKey }: NewerPagePinOptions) {
+export function useNewerPagePin({ budgetCut, groupKeys, groups, isHistorical, sessionKey }: NewerPagePinOptions) {
   const [pin, setPin] = useState<{ key: string; sessionKey: string | null | undefined } | null>(null)
   const live = pin !== null && isHistorical && pin.sessionKey === sessionKey
 
@@ -74,7 +80,14 @@ export function useNewerPagePin({ budgetCut, groupKeys, isHistorical, sessionKey
   }
 
   const pinned = live ? groupKeys.indexOf(pin.key) : -1
-  const hiddenCount = pinned < 0 ? budgetCut : Math.min(budgetCut, pinned)
+  const held = pinned >= 0 && pinned < budgetCut
+  const hiddenCount = held ? pinned : budgetCut
+  const mountedWeight = held ? groups.slice(pinned).reduce((sum, group) => sum + group.weight, 0) : 0
+
+  const growBudget = useCallback(
+    (budget: number, page: number) => Math.max(budget, mountedWeight) + page,
+    [mountedWeight]
+  )
 
   const pinFirstMountedRow = useCallback(() => {
     const key = groupKeys[hiddenCount]
@@ -82,7 +95,7 @@ export function useNewerPagePin({ budgetCut, groupKeys, isHistorical, sessionKey
     setPin(key === undefined ? null : { key, sessionKey })
   }, [groupKeys, hiddenCount, sessionKey])
 
-  return { hiddenCount, pinFirstMountedRow }
+  return { growBudget, hiddenCount, pinFirstMountedRow }
 }
 
 /**

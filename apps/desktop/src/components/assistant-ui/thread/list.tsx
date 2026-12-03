@@ -969,8 +969,14 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
   const groupKeys = useMemo(() => groups.map(group => groupRowKey(group, rowKeys)), [groups, rowKeys])
   const budgetCut = firstVisibleGroupIndex(weightedGroups, renderBudget, fullPage ? MIN_VISIBLE_GROUPS : 0, fullPage)
-  // A newer page never unmounts the rows the reader had (see useNewerPagePin).
-  const { hiddenCount, pinFirstMountedRow } = useNewerPagePin({ budgetCut, groupKeys, isHistorical, sessionKey })
+
+  const { growBudget, hiddenCount, pinFirstMountedRow } = useNewerPagePin({
+    budgetCut,
+    groupKeys,
+    groups: weightedGroups,
+    isHistorical,
+    sessionKey
+  })
 
   // Memoized for IDENTITY, not to save the slice: `rows` below keys off this
   // array, and an inline slice handed it a fresh array every render — so the
@@ -1556,7 +1562,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         captured = true
         windowCommitRef.current = structuralSignature
         anchorBeforePrepend()
-        setRenderBudget(budget => budget + paneBudget)
+        setRenderBudget(budget => growBudget(budget, paneBudget))
       })
 
       if (windowRequestRef.current === request) {
@@ -1579,7 +1585,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         setRestoreGrowTick(tick => tick + 1)
       }
     }
-  }, [anchorBeforePrepend, expandWindow, paneBudget, paneVisible, releaseParkedRestore, setRenderBudget, structuralSignature])
+  }, [anchorBeforePrepend, expandWindow, growBudget, paneBudget, paneVisible, releaseParkedRestore, setRenderBudget, structuralSignature])
 
   // Prepend an older page while preserving the on-screen position. The user is
   // scrolled up (reading history) so the stick-to-bottom lock is escaped and
@@ -1597,9 +1603,9 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       void growWindow()
     } else {
       anchorBeforePrepend()
-      setRenderBudget(budget => budget + paneBudget)
+      setRenderBudget(budget => growBudget(budget, paneBudget))
     }
-  }, [anchorBeforePrepend, growWindow, hiddenCount, olderAvailable, paneBudget, setRenderBudget])
+  }, [anchorBeforePrepend, growBudget, growWindow, hiddenCount, olderAvailable, paneBudget, setRenderBudget])
 
   const { showNewer } = useTranscriptEdgePaging({
     scrollRef,
@@ -1704,7 +1710,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       void growWindow()
     } else {
       autoGrowPagesRef.current += 1
-      startTransition(() => setRenderBudget(budget => budget + paneBudget))
+      startTransition(() => setRenderBudget(budget => growBudget(budget, paneBudget)))
     }
   }, [
     restoreGrowTick,
@@ -1714,6 +1720,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     hiddenCount,
     olderAvailable,
     paneBudget,
+    growBudget,
     growWindow,
     paneVisible,
     releaseParkedRestore,

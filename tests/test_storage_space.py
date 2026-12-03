@@ -2,7 +2,10 @@
 
 import shutil
 import sqlite3
+import zipfile
+from argparse import Namespace
 from collections import namedtuple
+from pathlib import Path
 
 import pytest
 
@@ -101,3 +104,25 @@ def test_the_space_probe_says_no_for_a_writable_directory_and_for_a_missing_one(
     roomy.mkdir()
     assert not no_space_at(roomy) and list(roomy.iterdir()) == []
     assert not no_space_at(tmp_path / "missing")
+
+
+def test_the_reserve_stays_with_its_root_out_of_backups_and_clones(tmp_path, monkeypatch):
+    """It is 16 MB of random bytes only the root's own release path manages: a backup would carry
+    it on every run, and a --clone-all copy would hold it in a profile where nothing releases it."""
+    from hermes_cli.backup import run_backup
+    from hermes_cli.profiles import create_profile
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    root = tmp_path / ".hermes"
+    root.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    (root / "config.yaml").write_text("model: test\n", encoding="utf-8")
+    ensure_reserve(1)
+    assert (root / ".disk_reserve").exists()
+
+    run_backup(Namespace(output=str(tmp_path / "backup.zip")))
+    with zipfile.ZipFile(tmp_path / "backup.zip") as archive:
+        assert "config.yaml" in archive.namelist()
+        assert not [name for name in archive.namelist() if name.endswith(".disk_reserve")]
+    clone = create_profile("coder", clone_all=True, no_alias=True)
+    assert (clone / "config.yaml").exists() and not (clone / ".disk_reserve").exists()

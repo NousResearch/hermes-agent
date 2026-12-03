@@ -36,13 +36,23 @@ async def _deliver(authority, key, pinned):
                                                        message='cron beat', **({'session_id': pinned} if pinned else {})))
 
 
-async def _reset_bot_chat(headless):
-    """A first beat mints the bound Bot Chat; a local reset then moves its route to a fresh child."""
+async def _first_beat(headless):
+    """The first beat mints the bound Bot Chat. Waits for its receipt to settle, not just its turn to
+    start: a reset refuses ``session_busy`` while the admission is still ``started``."""
     from tests.waiting import async_wait_until
-    from bots.live_delivery import _bot_chat_tip
+    from bots.live_delivery import _bot_chat_tip, read_delivery_result
+    home = _home(headless.authority)
+    root = (await _deliver(headless.authority, 'a', _bot_chat_tip(home)))['session_id']
+    await async_wait_until(lambda: (read_delivery_result(home, 'a' * 32) or {}).get('status') == 'settled',
+                           timeout=10, interval=.05)
+    assert len(headless.executed) == 1
+    return root
+
+
+async def _reset_bot_chat(headless):
+    """A local reset then moves the chat's route to a fresh child."""
     db = headless.authority.persistence
-    root = (await _deliver(headless.authority, 'a', _bot_chat_tip(_home(headless.authority))))['session_id']
-    await async_wait_until(lambda: len(headless.executed) == 1, timeout=10, interval=.05)
+    root = await _first_beat(headless)
     child = 'bot-chat-reset-successor'
     db.bindings.reset_target(epoch=headless.authority.epoch, parent_session_id=root,
                              entry=dict(db.bindings.receipt(root).entry, session_id=child))
@@ -75,11 +85,9 @@ async def test_a_beat_after_a_reset_pins_the_routed_successor_and_lands_once(hea
 
 @pytest.mark.asyncio
 async def test_a_pin_read_before_the_reset_is_still_refused(headless):
-    from tests.waiting import async_wait_until
     from bots.live_delivery import _bot_chat_tip
     db = headless.authority.persistence
-    root = (await _deliver(headless.authority, 'a', _bot_chat_tip(_home(headless.authority))))['session_id']
-    await async_wait_until(lambda: len(headless.executed) == 1, timeout=10, interval=.05)
+    root = await _first_beat(headless)
     stale = _bot_chat_tip(_home(headless.authority))
     assert stale == root
     db.bindings.reset_target(epoch=headless.authority.epoch, parent_session_id=root,

@@ -70,3 +70,16 @@ def test_bare_export_to_a_new_file_still_exports_everything(monkeypatch, tmp_pat
     _run(monkeypatch, str(target))
 
     assert json.loads(target.read_text(encoding="utf-8").splitlines()[0])["id"] == "sess-123"
+
+
+def test_session_id_is_refused_even_if_a_file_of_that_name_exists(monkeypatch, tmp_path, capsys):
+    """A leftover file named <id> (from the old behaviour) must not be overwritten with every session."""
+    _seed()
+    monkeypatch.chdir(tmp_path)
+    leftover = tmp_path / "sess-123"
+    leftover.write_text("keep me", encoding="utf-8")
+
+    code = _run(monkeypatch, "sess-123")
+
+    assert code == 1
+    assert leftover.read_text(encoding="utf-8") == "keep me"

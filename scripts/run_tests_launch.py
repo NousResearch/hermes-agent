@@ -25,12 +25,18 @@ from typing import Any, NamedTuple
 
 # Third-party modules nearly every test file imports. The fork server imports
 # them once; product code and tests/conftest.py stay out so each file imports
-# them fresh. pytest plugins (anyio, pytest_asyncio) stay out too: pytest must
-# import them itself to rewrite their asserts.
+# them fresh. pytest plugin modules (anyio.pytest_plugin, pytest_asyncio) stay
+# out too: pytest must import them itself to rewrite their asserts. The anyio
+# package itself is in (most files import it through httpx/starlette); pytest
+# then warns it cannot rewrite it, which pyproject's filterwarnings ignores.
 _FORK_PRELOAD = (
     "pytest", "_pytest.python", "_pytest.fixtures", "_pytest.assertion.rewrite",
     "asyncio", "email.message", "importlib.metadata", "psutil", "pygments",
     "pydantic", "httpx", "urllib3", "rich", "ruamel.yaml",
+    # "pydantic" alone is a lazy facade: pydantic.main is what every model import loads.
+    "pydantic.main", "annotated_types", "jiter", "dotenv", "anyio", "requests",
+    "charset_normalizer", "prompt_toolkit", "wcwidth", "starlette.applications",
+    "sse_starlette", "cryptography.x509", "httpcore", "h11",
 )
 # Process.start() is not thread-safe, and it also polls every live child
 # (multiprocessing.process._cleanup). A child's exit status is 8 bytes the fork

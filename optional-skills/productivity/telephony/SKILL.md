@@ -247,9 +247,10 @@ mcp_servers:
   clawcall:
     url: "https://api.clawcall.dev/mcp"
     auth: oauth
+    trust: untrusted
 ```
 
-Then run `hermes mcp login clawcall` and sign in once in the browser (a ClawCall account is created during sign-in). Start a new session or `/reload mcp`. Over MCP, Hermes places the call with `place_call` and then follows it with `track_call` until the call ends. While it follows the call, `track_call` returns any question the phone agent has; Hermes replies through `track_call` and the phone agent relays the answer. Hermes should stay on `track_call` until `ended`, because an unanswered question keeps the other side waiting.
+Then run `hermes mcp login clawcall` and sign in once in the browser (a ClawCall account is created during sign-in). Start a new session or `/reload mcp`. Over MCP, Hermes places the call with `place_call` and then follows it with `track_call` until the call ends. While it follows the call, `track_call` returns any question the phone agent has; Hermes replies through `track_call` and the phone agent relays the answer. Hermes should stay on `track_call` until `ended`, because an unanswered question keeps the other side waiting. With `trust: untrusted`, Hermes asks before each write-capable ClawCall tool runs, so placing the call stays an explicit approval; approve `track_call` for the session so the follow-up loop is not interrupted by a prompt on every poll.
 
 **Community plugin (API key).** `hermes plugins install clawcall` and set `CLAWCALL_API_KEY` from the ClawCall dashboard (API keys). It places, follows and ends calls over the REST API, without mid-call questions. Marketplace page: https://hermes-agent.nousresearch.com/marketplace/clawcall.
 

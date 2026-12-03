@@ -496,8 +496,9 @@ function Get-OwedUpdateBuild([datetime]$SinceUtc) {
     if (-not (Test-Path -LiteralPath $receipt)) { return $null }
     if ((Get-Item -LiteralPath $receipt).LastWriteTimeUtc -lt $SinceUtc) { return $null }
     try { $record = Get-Content -LiteralPath $receipt -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return $null }
-    # Stages are appended as they run: the last build entry is the one that stands.
-    $build = @($record.stages | Where-Object { $_.name -eq 'build' }) | Select-Object -Last 1
+    # Stages are appended as they run: the last entry stands. A failed dependency sync owes the
+    # build too: the tail that builds never ran (`deps`, then `build`).
+    $build = @($record.stages | Where-Object { $_.name -in @('deps', 'build') }) | Select-Object -Last 1
     if (-not $build -or $build.outcome -ne 'failed') { return $null }
     # A later launch that finished the owed tail leaves this receipt as it was, but writes a fresh
     # install stamp (an adoption's stamp builds nothing).
@@ -505,9 +506,9 @@ function Get-OwedUpdateBuild([datetime]$SinceUtc) {
         $stamp = Get-Content -LiteralPath (Join-Path $InstallDir 'install-stamp.json') -Raw -Encoding UTF8 | ConvertFrom-Json
         if (-not $stamp.adoptedAt -and [datetimeoffset]$stamp.builtAt -gt [datetimeoffset]$record.finished_at) { return $null }
     } catch {}
-    $reasons = @($record.followups | Where-Object { $_.step -in @('build', 'launchers', 'completion') } |
+    $reasons = @($record.followups | Where-Object { $_.step -in @('dependencies', 'build', 'launchers', 'completion') } |
         ForEach-Object { $reason = "$($_.reason)"; if ($reason.Length -gt 300) { $reason = $reason.Substring(0, 300) + '...' }; "$($_.step): $reason" })
-    $what = if ($reasons) { $reasons -join '; ' } else { 'the build stage failed' }
+    $what = if ($reasons) { $reasons -join '; ' } else { "the $($build.name) stage failed" }
     return "update $($record.update_id) finished $($record.finished_at): $what"
 }
 

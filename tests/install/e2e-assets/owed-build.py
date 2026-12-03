@@ -25,12 +25,14 @@ def owed_build(home: Path) -> str | None:
         record = json.loads((home / "logs" / "update_receipts" / "latest.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    builds = [stage for stage in record.get("stages") or [] if stage.get("name") == "build"]
-    if not builds or builds[-1].get("outcome") != "failed" or _built_since(home, record):
+    # A failed dependency sync owes the build too: the tail that builds never ran (`deps`, then `build`).
+    tail = [stage for stage in record.get("stages") or [] if stage.get("name") in ("deps", "build")]
+    if not tail or tail[-1].get("outcome") != "failed" or _built_since(home, record):
         return None
     reasons = [f"{item.get('step')}: {str(item.get('reason'))[:_REASON_CHARS]}"
-               for item in record.get("followups") or [] if item.get("step") in ("build", "launchers", "completion")]
-    return f"update {record.get('update_id')}: " + ("; ".join(reasons) or "the build stage failed")
+               for item in record.get("followups") or []
+               if item.get("step") in ("dependencies", "build", "launchers", "completion")]
+    return f"update {record.get('update_id')}: " + ("; ".join(reasons) or f"the {tail[-1]['name']} stage failed")
 
 
 def _built_since(home: Path, record: dict) -> bool:

@@ -75,3 +75,14 @@ def test_only_a_failed_build_stage_and_its_own_follow_ups_count(tmp_path):
     assert _run(_home(tmp_path / "a", [], [{"step": "build", "reason": "x"}])) == ""
     out = _run(_home(tmp_path / "b", ["failed"], [{"step": "gateway_restart", "reason": "unit still old"}]))
     assert "the build stage failed" in out and "gateway_restart" not in out
+
+
+def test_a_failed_dependency_sync_owes_the_build_too(tmp_path):
+    # update_completion._settle_after_commit: `deps` failed and a `dependencies` follow-up, no build stage.
+    home = _home(tmp_path, [], [{"step": "dependencies", "reason": "uv download: HTTP Error 618: jwt:expired"}])
+    receipt = home / "logs" / "update_receipts" / "latest.json"
+    record = json.loads(receipt.read_text(encoding="utf-8"))
+    receipt.write_text(json.dumps({**record, "stages": record["stages"] + [{"name": "deps", "outcome": "failed"}]}),
+                       encoding="utf-8")
+    out = _run(home)
+    assert "owed -- update u1: dependencies: uv download: HTTP Error 618" in out and EXPIRED in out

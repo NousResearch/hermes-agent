@@ -73,11 +73,15 @@ beforeEach(() => queryClient.clear())
 
 afterEach(() => {
   cleanup()
+  queryClient.clear()
   clearNotifications()
   platform.browserHosted = false
   vi.clearAllMocks()
-  // A test that queued status answers it did not use must not hand them to the next one.
+  // A test that queued status/action answers (or never-resolving promises) must not hand them to the next one.
   mocked.getWebAccessStatus.mockReset()
+  mocked.startWebAccess.mockReset()
+  mocked.stopWebAccess.mockReset()
+  mocked.restartWebAccess.mockReset()
 })
 
 describe('WebAccessSettings', () => {

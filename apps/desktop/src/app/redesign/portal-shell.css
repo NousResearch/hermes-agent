@@ -95,7 +95,7 @@
   }
 
   :root[data-shell='portal'] [data-slot='global-nav'][data-collapsed='false']::before {
-    block-size: 3rem;
+    block-size: 3.25rem;
   }
   /* The shadow lies under the frame; the highlight lies over it. */
   :root[data-shell='portal'] [data-slot='layout-cover']::before,
@@ -257,8 +257,8 @@
   justify-content: flex-start;
   align-items: stretch;
   gap: var(--portal-rail-gap);
-  /* Native Electron reserves the top band for macOS traffic lights so they never overlap the brand header. */
-  padding: 3.25rem 0.75rem 1rem;
+  /* Clears macOS traffic lights (y=23..37 in 60px band) identically across expanded & collapsed states. */
+  padding: 3.5rem 0.75rem 1rem;
 }
 
 html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='global-nav'].portal-rail {
@@ -267,7 +267,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 
 :root[data-shell='portal'] [data-slot='global-nav'][data-collapsed='true'].portal-rail {
   align-items: center;
-  padding: var(--portal-rail-top) 0 var(--portal-rail-bottom);
+  padding: 3.5rem 0 var(--portal-rail-bottom);
 }
 
 html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='global-nav'][data-collapsed='true'].portal-rail {
@@ -278,9 +278,9 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   display: flex;
   height: 2rem;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.625rem;
   margin-bottom: 0.5rem;
-  padding-inline: 0.25rem;
+  padding-inline: 0.5rem;
   -webkit-app-region: no-drag;
 }
 
@@ -292,14 +292,28 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 
 :root[data-shell='portal'] .portal-nav-wing-badge {
   display: inline-flex;
-  width: 1.75rem;
+  width: 1rem;
   height: 1.75rem;
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
   border-radius: var(--portal-radius-control);
   background-color: var(--portal-surface-brand);
   color: var(--portal-text-on-brand);
+}
+
+:root[data-shell='portal'] .portal-nav-wing-glyph {
+  display: block;
+  width: 0.6875rem;
+  aspect-ratio: 78.1 / 156.92;
+  flex-shrink: 0;
+  background: currentColor;
+  mask-mode: luminance;
+  mask-position: center;
+  mask-repeat: no-repeat;
+  mask-size: contain;
+  transform: rotate(22deg);
 }
 
 :root[data-shell='portal'] .portal-nav-brand {
@@ -451,7 +465,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   position: absolute;
   inset-block: 0.375rem;
   inset-inline-start: 0;
-  width: 4.625rem;
+  width: 5rem;
   border-inline-end: 1px dashed var(--portal-nav-collapse-outline);
   background: var(--portal-nav-collapse-tint);
   pointer-events: none;

@@ -124,7 +124,7 @@ it('opens the 240px Settings popover menu with sections, Agent settings, System 
   expect(screen.getByText('System status body')).toBeTruthy()
 })
 
-it('collapses to 74px and expands back to remembered width via `[` shortcut (HADESK-265)', () => {
+it('collapses to 80px and expands back to remembered width via `[` shortcut (HADESK-265)', () => {
   mount('/')
   const nav = screen.getByRole('navigation')
   expect(nav.getAttribute('data-collapsed')).toBe('false')
@@ -132,7 +132,7 @@ it('collapses to 74px and expands back to remembered width via `[` shortcut (HAD
 
   fireEvent.keyDown(window, { key: '[' })
   expect(nav.getAttribute('data-collapsed')).toBe('true')
-  expect(nav.style.width).toBe('74px')
+  expect(nav.style.width).toBe('80px')
 
   fireEvent.keyDown(window, { key: '[' })
   expect(nav.getAttribute('data-collapsed')).toBe('false')

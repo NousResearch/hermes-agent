@@ -343,7 +343,7 @@ export function OverviewPane() {
               className="portal-overview-orb-tile"
               connectionId={owner.connectionId}
               profile={profile}
-              size={72}
+              size={88}
             />
           </span>
           <h2 className="portal-overview-name">{name}</h2>

@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { type ReactNode, type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useLocation } from 'react-router'
 
+import catalogWingRetro from '@/assets/catalog-wing-retro.svg'
 import figmaRobot from '@/assets/figma-rail-robot.svg'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -220,16 +221,17 @@ function RailButton({
   )
 }
 
-/** Blue Hermes wing badge (HADESK-265 §2: 28px tall, centred on the icon column). */
+/** Blue Hermes wing badge (HADESK-265 §2: 16×28 vertical badge centred on the 16px icon column). */
 function GlobalNavWingBadge() {
   return (
     <span aria-hidden className="portal-nav-wing-badge" data-slot="global-nav-badge">
-      <svg fill="none" height="16" viewBox="0 0 18 18" width="16">
-        <path
-          d="M15.5 2.5C11.2 3.1 7.6 5.6 5.4 9.2L3 10.6L4.6 11.4C4.2 12.6 4.1 13.9 4.3 15.2C5.8 14.5 7.4 13.4 8.7 12L11.6 11.4L10.3 9.9C12.7 7.8 14.5 5.2 15.5 2.5Z"
-          fill="currentColor"
-        />
-      </svg>
+      <span
+        className="portal-nav-wing-glyph"
+        style={{
+          WebkitMaskImage: `url(${catalogWingRetro})`,
+          maskImage: `url(${catalogWingRetro})`
+        }}
+      />
     </span>
   )
 }

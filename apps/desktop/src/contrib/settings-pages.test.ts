@@ -67,6 +67,26 @@ describe('ctx.registerSettingsPage', () => {
 })
 
 describe('pluginSettingsEntries', () => {
+  it('keeps the core section a page asked to be listed under', () => {
+    const disposers: Array<() => void> = []
+    const ctx = createPluginContext('importer', dispose => disposers.push(dispose))
+
+    ctx.registerSettingsPage({ id: 'main', render, section: ' memory ', title: 'Importer' })
+    ctx.registerSettingsPage({ id: 'other', render, section: '  ', title: 'Other' })
+
+    const entries = pluginSettingsEntries({
+      configTitle: 'Agent settings',
+      contributions: registry.getArea(SETTINGS_PLUGINS_AREA).filter(c => c.source === 'plugin:importer'),
+      rows: []
+    })
+
+    disposers.forEach(dispose => dispose())
+    expect(entries.map(entry => [entry.title, entry.section])).toEqual([
+      ['Importer', 'memory'],
+      ['Other', undefined]
+    ])
+  })
+
   it('lists registered pages by order then title, dropping malformed ones', () => {
     const entries = pluginSettingsEntries({
       configTitle: 'Agent settings',

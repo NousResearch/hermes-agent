@@ -53,6 +53,22 @@ function chooseFile(name = 'chatgpt.zip') {
 afterEach(() => cleanup())
 afterAll(() => disposeLocales())
 
+describe('registration', () => {
+  it('lists the import page under Settings ▸ Memory & Context', () => {
+    const registerSettingsPage = vi.fn()
+
+    plugin.default.register({
+      i18n: { register: vi.fn(), t: (key: string) => key },
+      os: { openExternal: vi.fn() },
+      registerSettingsPage,
+      rest: vi.fn()
+    })
+
+    expect(registerSettingsPage).toHaveBeenCalledOnce()
+    expect(registerSettingsPage.mock.calls[0]![0]).toMatchObject({ id: 'import', section: 'memory' })
+  })
+})
+
 describe('createImportApi', () => {
   it('uploads the export as the single file the backend reads', async () => {
     const rest = vi.fn().mockResolvedValue(PREVIEW)

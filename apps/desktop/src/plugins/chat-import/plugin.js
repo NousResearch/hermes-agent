@@ -499,6 +499,8 @@ export default {
       icon: 'cloud-download',
       id: 'import',
       render: () => jsx(ChatImportPage, { api, openExternal: url => ctx.os.openExternal(url), signIn }),
+      // Imported chats become Hermes sessions, so the page lives under Settings > Memory & Context.
+      section: 'memory',
       title: ctx.i18n.t('title')
     })
   }

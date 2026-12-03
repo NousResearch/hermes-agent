@@ -63,9 +63,14 @@ import { NotificationsSettings } from './notifications-settings'
 import { organizationNavGroup } from './organization-nav'
 import {
   PAGE_SCOPED_PARAMS,
+  pluginEntryIcon,
+  PluginPageContent,
+  pluginPagesInSection,
   PLUGINS_NAV_ICON,
+  pluginSectionPageId,
   pluginSettingsNavChildren,
   PluginSettingsPane,
+  pluginsRailEntries,
   usePluginSettingsRoute
 } from './plugin-settings'
 import { SettingsBreadcrumbContext } from './primitives'
@@ -134,9 +139,19 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
   const [activeView] = useRouteEnumParam('tab', SETTINGS_VIEWS, 'config:model' as SettingsViewId)
 
   useEffect(() => recordFeatureUse(settingsArea(activeView)), [activeView])
+  const plugins = usePluginSettingsRoute(activeView === 'plugins')
+
+  // Views a plugin page may file itself under: the ones that already have sub-pages.
+  const pluginSections = useMemo(
+    () => SETTINGS_VIEWS.filter(view => view !== 'plugins' && settingsSubpages(view).length > 0),
+    []
+  )
+
+  const activePluginPages = pluginPagesInSection(plugins.entries, activeView, pluginSections)
   const params = new URLSearchParams(search)
   const requestedSubpage = params.get('page')
-  const subpage = resolveSettingsSubpage(activeView, params)
+  const subpage = resolveSettingsSubpage(activeView, params, activePluginPages.map(pluginSectionPageId))
+  const activePluginPage = activePluginPages.find(entry => pluginSectionPageId(entry) === subpage)
   const needsSubpageRedirect = Boolean(subpage && subpage !== requestedSubpage)
   const subpageSearch = new URLSearchParams(search)
 
@@ -213,7 +228,10 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
 
   const openKeysView = useCallback((view: KeysView) => openSubView('keys', 'kview', view, 'tools'), [openSubView])
 
-  const plugins = usePluginSettingsRoute(activeView === 'plugins')
+  const railPluginEntries = useMemo(
+    () => pluginsRailEntries(plugins.entries, pluginSections),
+    [plugins.entries, pluginSections]
+  )
 
   const importInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -433,7 +451,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
           },
           {
             active: activeView === 'plugins',
-            children: pluginSettingsNavChildren(plugins.entries, plugins.target, plugins.open),
+            children: pluginSettingsNavChildren(railPluginEntries, plugins.target, plugins.open),
             gapBefore: true,
             icon: PLUGINS_NAV_ICON,
             id: 'plugins',
@@ -468,13 +486,22 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
         return children.length
           ? {
               ...group,
-              children: children.map(page => ({
-                active: group.active && subpage === page.id,
-                icon: settingsSubpageIcon(page, group.icon),
-                id: `${view}:${page.id}`,
-                label: t.settings.subpages[page.labelKey],
-                onSelect: () => openSettingsPage(view, page.id)
-              }))
+              children: [
+                ...children.map(page => ({
+                  active: group.active && subpage === page.id,
+                  icon: settingsSubpageIcon(page, group.icon),
+                  id: `${view}:${page.id}`,
+                  label: t.settings.subpages[page.labelKey],
+                  onSelect: () => openSettingsPage(view, page.id)
+                })),
+                ...pluginPagesInSection(plugins.entries, view, pluginSections).map(entry => ({
+                  active: group.active && subpage === pluginSectionPageId(entry),
+                  icon: pluginEntryIcon(entry),
+                  id: `${view}:${pluginSectionPageId(entry)}`,
+                  label: entry.title,
+                  onSelect: () => openSettingsPage(view, pluginSectionPageId(entry))
+                }))
+              ]
             }
           : group
       }),
@@ -484,7 +511,9 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
       hasActiveOrganization,
       keysView,
       plugins,
+      pluginSections,
       providerView,
+      railPluginEntries,
       subpage,
       t,
       webAccessAvailable,
@@ -585,7 +614,9 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
 
   const SubpageView = SUBPAGE_VIEWS[activeView]
 
-  const activeSettingsContent = SubpageView ? (
+  const activeSettingsContent = activePluginPage?.render ? (
+    <PluginPageContent entry={activePluginPage} render={activePluginPage.render} />
+  ) : SubpageView ? (
     <SubpageView subpage={subpage} />
   ) : activeView === 'profile' ? (
     <ProfileSettings />
@@ -614,7 +645,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
     <WebAccessSettings />
   ) : activeView === 'plugins' ? (
     <PluginSettingsPane
-      entries={plugins.entries}
+      entries={railPluginEntries}
       missing={plugins.missing}
       onOpen={plugins.open}
       pending={plugins.pending}

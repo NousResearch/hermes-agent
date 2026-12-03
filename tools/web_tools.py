@@ -179,6 +179,10 @@ def _get_search_backend() -> str:
     The managed Nous route (a ``nous`` pin or shared selection) serves search from Perplexity (extract
     stays on Firecrawl); managed Firecrawl is the per-call fallback, see ``_memoized_search``."""
     pin = _configured_backend("search_backend")
+    # The \"auxiliary\" backend is an extract-only direct-fetch path.
+    # It is not a search provider, so it may only satisfy extract capability. Issue #52149.
+    if pin and pin.lower() == "auxiliary":
+        pin = ""
     if pin and pin != NOUS_MANAGED_PROVIDER:
         return pin
     return "perplexity" if _managed_web_search() else _get_backend()
@@ -188,6 +192,8 @@ def _get_extract_backend() -> str:
     """Backend for web_extract: ``web.extract_backend`` (strict, no probe) > ``web.backend`` > autodetect.
     A ``nous`` pin is managed Firecrawl; the client picks the gateway route for that capability."""
     pin = _configured_backend("extract_backend")
+    if pin and pin.lower() == "auxiliary" and _is_backend_available("auxiliary"):
+        return "auxiliary"
     return "firecrawl" if pin == NOUS_MANAGED_PROVIDER else pin or _get_backend()
 
 
@@ -225,6 +231,7 @@ _BUILTIN_AVAILABILITY = {
     "brave-free": lambda: _has_env("BRAVE_SEARCH_API_KEY"),
     "ddgs": lambda: _ddgs_package_importable(),
     "xai": _xai_available,
+    "auxiliary": lambda: True,
 }
 _LEGACY_WEB_BACKENDS = frozenset(_BUILTIN_AVAILABILITY)
 

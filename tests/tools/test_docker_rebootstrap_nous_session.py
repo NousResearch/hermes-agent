@@ -130,7 +130,8 @@ def test_stale_temp_from_a_killed_prior_run_does_not_block_reseed(tmp_path):
     assert mod.reseed_if_terminal(auth, _FRESH_SEED) == "reseeded"
     store = json.loads(Path(auth).read_text())
     assert store["providers"]["nous"]["refresh_token"] == "FRESH-rt"
-    assert sorted(p.name for p in home.iterdir()) == sorted(["auth.json", stale.name]), "no new temp survives"
+    # auth.lock is the store's lock file, which every locked writer leaves in place (not a temp).
+    assert sorted(p.name for p in home.iterdir()) == sorted(["auth.json", "auth.lock", stale.name]), "no new temp survives"
 
 
 # ---------------------------------------------------------------------------

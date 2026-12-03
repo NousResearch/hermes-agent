@@ -3975,6 +3975,9 @@ plan_usage:
   then_wait: "addig csak ingyenes modellek"
   then_wait_large: "a nagy modellek addig szünetelnek"
 shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "A(z) '{profile}' profilhoz nincs modellszolgáltató beállítva. A szolgáltatót profilonként kell kiválasztani: futtasd a `hermes -p {profile} model` parancsot, vagy állítsd be a model.provider értékét itt: {config_path}."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ A visszavont körökben módosított fájlok: {files}. Futtasd a /rollback parancsot az ellenőrzőpontok listázásához és egy visszaállításához."

@@ -99,7 +99,12 @@ describe('the content system (LB-08)', () => {
   it('keeps popovers, menus and drawers on a solid floating fill', () => {
     const elevated = [...declarations(color, '--portal-surface-elevated')]
 
-    expect(elevated).toEqual(['var(--portal-raw-elevated-dark)', 'var(--portal-raw-elevated-light)'])
+    // Base (Portal dark), Portal light, then a custom skin's own elevated seed.
+    expect(elevated).toEqual([
+      'var(--portal-raw-elevated-dark)',
+      'var(--portal-raw-elevated-light)',
+      'var(--ui-bg-elevated)'
+    ])
 
     for (const name of ['--portal-raw-elevated-dark', '--portal-raw-elevated-light']) {
       for (const value of declarations(raw, name)) {

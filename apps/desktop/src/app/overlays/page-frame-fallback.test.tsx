@@ -29,21 +29,20 @@ function renderPending(fallback: React.ReactNode, route = '/') {
 }
 
 describe('a routed page while its code loads', () => {
-  it('shows the page frame: its panel and a busy header, not an empty window', () => {
+  it('shows the full-page frame and busy header without a 340px list panel (HADESK-265)', () => {
     renderPending(<PageFrameFallback frame="schedules" onClose={vi.fn()} />)
 
-    expect(screen.getByRole('complementary', { name: en.cron.title })).toBeTruthy()
-    expect(screen.getByRole('heading', { level: 2, name: en.cron.title })).toBeTruthy()
+    expect(screen.queryByRole('complementary')).toBeNull()
     const header = screen.getByLabelText(en.common.loading)
     expect(header.getAttribute('aria-busy')).toBe('true')
     expect(header.querySelector('h1')).toBeTruthy()
   })
 
-  it('frames the Settings route as an agent page when it names an agent', () => {
-    renderPending(<SettingsFrameFallback onClose={vi.fn()} />, '/settings?agentProfile=work')
+  it('frames the Settings route as an agent page with eyebrow when it names an agent', () => {
+    const { container } = renderPending(<SettingsFrameFallback onClose={vi.fn()} />, '/settings?agentProfile=work')
 
-    expect(screen.getByRole('complementary', { name: en.simplifiedAgents.agents })).toBeTruthy()
-    expect(screen.queryByRole('complementary', { name: en.commandCenter.settings })).toBeNull()
+    expect(screen.queryByRole('complementary')).toBeNull()
+    expect(container.querySelector('.page-frame-eyebrow')).toBeTruthy()
   })
 
   it('gives a workspace page its known title in the page column', () => {

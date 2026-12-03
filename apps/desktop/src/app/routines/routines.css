@@ -10,13 +10,6 @@
   padding: 0;
 }
 
-@media (min-width: 1024px) {
-  /* Wide (breakpoints.ts): below it the panel is the band menu's sheet, not a column. */
-  [data-page-surface] .management-panel.routines-page:has(> .page-sidebar-panel) {
-    position: relative;
-    padding-inline-start: var(--portal-panel-width);
-  }
-}
 
 /* The stage scrolls at its own edge; its column is the page stage contract's (portal-pages.css). The
    first row (the deleted banner, else the breadcrumb) starts at the page top; the scroller ends in the
@@ -62,31 +55,150 @@
   background: var(--portal-text-brand);
 }
 
+.routines-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 2.1875rem;
+  margin-top: var(--portal-page-header-gap);
+}
+
+.routines-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 14rem;
+}
+.routines-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: 0.25rem;
+}
+
+.routines-section-head h2 {
+  margin: 0;
+  color: var(--portal-nav-ink-active);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-semibold);
+  line-height: 1.4286;
+}
+
+.routines-section-count {
+  color: var(--portal-nav-count-ink);
+  font-size: var(--portal-type-body-size);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4286;
+}
+
+.routines-surface {
+  display: flex;
+  flex-direction: column;
+  padding: 0.5rem 2rem;
+  border-radius: var(--portal-radius-settings-card);
+  background: var(--portal-settings-card);
+}
+
+.routines-row {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 3.5rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.75rem 0.5rem;
+  margin-inline: -0.5rem;
+  border-radius: var(--portal-radius-control);
+  text-align: start;
+  cursor: pointer;
+  transition: background-color var(--portal-motion-fast) var(--portal-ease);
+}
+
+.routines-row + .routines-row {
+  border-top: 1px solid var(--portal-stroke-divider);
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+
+.routines-row:hover {
+  background-color: var(--portal-nav-fill-hover);
+}
+
+.routines-row:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
+.routines-row-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.routines-row-title {
+  overflow: hidden;
+  color: var(--portal-nav-ink-active);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.4286;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.routines-row-schedule {
+  overflow: hidden;
+  color: var(--portal-nav-ink);
+  font-size: var(--portal-type-micro-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.3333;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.routines-row-meta {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.routines-row-chevron {
+  flex-shrink: 0;
+  color: var(--portal-text-tertiary);
+  font-size: var(--portal-chrome-glyph);
+  transition: color var(--portal-motion-fast) var(--portal-ease);
+}
+
+.routines-row:hover .routines-row-chevron {
+  color: var(--portal-nav-ink-active);
+}
+
+@media (max-width: 639.98px) {
+  .routines-surface {
+    padding: 0.5rem 1rem;
+  }
+}
+
 .routines-panel-skeleton {
   display: grid;
   gap: 1.25rem;
-  padding: 0.75rem 0.625rem;
+  padding: 1.25rem 2rem;
 }
 
 .routines-panel-empty {
-  padding: 0.5rem 0.625rem;
+  padding: 0.5rem 0.25rem;
   color: var(--ui-text-tertiary);
   font-size: var(--portal-type-meta-size);
   line-height: 1.4;
 }
-
-/* Group headers in the Routines sidebar (1383:21029): mono 13px sentence case ("Needs attention · 1"). */
-.routines-page .page-sidebar-caption {
-  font-family: var(--portal-font-mono);
-  font-size: var(--portal-type-ui-size);
-  letter-spacing: var(--portal-tracking-ui);
-  text-transform: none;
-}
-
 /* The agent a routine belongs to (1081:29517): quiet uppercase mono, no box border. */
 .routines-agent-tag {
   display: inline-block;
-  max-width: min(9rem, 45%);
+  max-width: 10rem;
   flex-shrink: 0;
   overflow: hidden;
   color: var(--portal-text-quaternary);
@@ -129,48 +241,7 @@
 
 /* ── Detail ── */
 
-/* The breadcrumb is the column's first row: it starts at the page top every page's first row does
-   (the stage's padding), never in the inset above it, and the heading follows it. It shares the
-   stage column with the cards below (the stage owns the inline padding). */
-.routines-breadcrumb {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin-bottom: 0.75rem;
-  color: var(--ui-text-tertiary);
-  font-family: var(--portal-font-mono);
-  font-size: var(--portal-type-micro-size);
-  letter-spacing: var(--portal-tracking-caption);
-  line-height: 1.4;
-  text-transform: uppercase;
-}
-
-.routines-breadcrumb::before {
-  content: '//';
-  opacity: 0.7;
-}
-.routines-breadcrumb > button {
-  font: inherit;
-  letter-spacing: inherit;
-  text-transform: inherit;
-}
-
-.routines-breadcrumb > button:hover {
-  color: var(--ui-text-primary);
-}
-
-.routines-breadcrumb > button:focus-visible {
-  border-radius: var(--portal-radius-chip);
-  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
-}
-
-.routines-breadcrumb > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
+/* Routine detail reuses the shared .portal-page-breadcrumb contract (portal-page-header.css). */
 /* The name and its status chip on the H1 line: a long name wraps, the chip rides its last line. The
    shared header keeps an H1 to one clipped line (portal-page-header.css); a routine's name is the
    person's own sentence, so here it wraps instead. The header shares the stage column with the

@@ -45,8 +45,9 @@ import { type AgentChatCount, agentChatCount } from './agent-chat-cap'
 import type { NewAgentOffer } from './new-agent-offers'
 import { PortalAgentContextMenu, PortalAgentMenu, PortalMachineContextMenu } from './portal-agent-menu'
 import { AgentScreenRow } from './portal-agent-screen'
+import { formatCollapsedRollupSpoken, PortalCollapsedRollup } from './portal-collapsed-rollup'
 import { PortalHiddenAgents } from './portal-hidden-agents'
-import { PortalCollapsedLiveMark, PortalCollapsedRunningArc, useCollapsedLiveState } from './portal-live-mark'
+import { useCollapsedLiveSummary } from './portal-live-mark'
 
 interface PortalAgentGroupsProps {
   agents: ReturnType<typeof useSimplifiedAgents>
@@ -135,7 +136,16 @@ function AgentCard({
   const hydratingConnections = useStore($hydratingSecondaryConnections)
   const toggleLabel = `${open ? t.common.collapse : t.common.expand}: ${agent.label}`
   const hydrating = chats.value === 0 && !chats.more && Boolean(agent.connectionId && hydratingConnections.has(agent.connectionId))
-  const collapsedLive = useCollapsedLiveState(open, collapsedSessions)
+  const collapsedLive = useCollapsedLiveSummary(open, collapsedSessions)
+  const rollupSpoken = formatCollapsedRollupSpoken(collapsedLive.summary, t.sidebar.row)
+  const collapsedRollup = collapsedLive.summary.dominant ? (
+    <PortalCollapsedRollup
+      align="start"
+      className="portal-collapsed-rollup--agent"
+      slotKey={`agent:${agentKey(agent)}`}
+      summary={collapsedLive.summary}
+    />
+  ) : undefined
 
   const chatSummary = chats.more
     ? t.simplifiedAgents.chatCountAtLeast(chats.value)
@@ -180,8 +190,12 @@ function AgentCard({
           onDragStart={order.onDragStart}
           onDrop={order.onDrop}
         >
-          <PortalCollapsedRunningArc state={collapsedLive.state} />
-          <SimplifiedBotChatRow agent={agent} fallbackSummary={summary} />
+          <SimplifiedBotChatRow
+            agent={agent}
+            ariaLabel={rollupSpoken ? `${agent.label}, ${rollupSpoken}` : undefined}
+            fallbackSummary={summary}
+            summary={collapsedRollup}
+          />
           <PortalAgentMenu
             agent={agent}
             hidden={hidden}
@@ -207,7 +221,6 @@ function AgentCard({
               <Plus aria-hidden />
             </Button>
           </Tip>
-          <PortalCollapsedLiveMark state={collapsedLive.state} />
           {foldable && (
             <Tip label={toggleLabel}>
               <Button

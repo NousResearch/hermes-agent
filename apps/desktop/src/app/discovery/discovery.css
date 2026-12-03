@@ -48,6 +48,13 @@
   color: var(--portal-text-primary);
 }
 
+:root[data-shell='portal'] .discovery-welcome-stage {
+  display: flex;
+  flex: 1;
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+
 /* The 640 column (the landing's, tokens/space.css), 85px under the stage's top (State content 18695:17157), 24 between
    its groups. */
 :root[data-shell='portal'] .discovery-welcome {
@@ -56,7 +63,6 @@
   gap: 1.5rem;
   /* How far the stage reaches past the column on each side: the artwork row runs into it. The
      stage here is the SPLASH's client box — the layer less the 0.5rem vertical scrollbar this
-     scroller always draws — so the row's negative margins end exactly at the scrollport instead of
      leaving the splash a horizontal scroll range when the mode swaps Light's two artworks for
      Dark's ten. */
   --discovery-stage: calc(100cqi - var(--portal-scrollbar-size));
@@ -621,6 +627,8 @@
   display: flex;
   flex-direction: column;
   gap: 1.5rem;
+  inline-size: 100%;
+  min-inline-size: 0;
 }
 
 :root[data-shell='portal'] .discovery-artworks > legend {
@@ -632,15 +640,52 @@
 
 /* The cards run the stage's whole width, the first 20px into the column, and fade off both of the
    stage's sides (18695:18059, 18695:18219); the row scrolls sideways. */
+:root[data-shell='portal'] .discovery-artworks-shell {
+  position: relative;
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+:root[data-shell='portal'] .discovery-artworks-nav {
+  position: absolute;
+  top: 50%;
+  display: inline-flex;
+  width: 2rem;
+  height: 2rem;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--portal-stroke-control);
+  border-radius: var(--portal-radius-round);
+  background: var(--portal-surface-elevated);
+  box-shadow: var(--portal-shadow-floating);
+  color: var(--portal-text-primary);
+  transform: translateY(-50%);
+  cursor: pointer;
+  transition: background-color var(--portal-motion-fast) var(--portal-ease);
+}
+
+:root[data-shell='portal'] .discovery-artworks-nav:hover {
+  background: var(--portal-surface-chrome-hover);
+}
+
+:root[data-shell='portal'] .discovery-artworks-nav[data-dir='prev'] {
+  inset-inline-start: 0.5rem;
+}
+
+:root[data-shell='portal'] .discovery-artworks-nav[data-dir='next'] {
+  inset-inline-end: 0.5rem;
+}
+
 :root[data-shell='portal'] .discovery-artworks-track {
   display: flex;
   gap: 1.25rem;
   margin-inline: calc(-1 * var(--discovery-bleed));
   padding-inline: calc(var(--discovery-bleed) + 1.25rem);
+  padding-bottom: 0.375rem;
   overflow-x: auto;
   scroll-padding-inline: calc(var(--discovery-bleed) + 1.25rem);
   scroll-snap-type: x proximity;
-  scrollbar-width: none;
+  scrollbar-color: var(--portal-stroke-control) transparent;
+  scrollbar-width: thin;
   mask-image: linear-gradient(
     to right,
     transparent,
@@ -649,7 +694,6 @@
     transparent
   );
 }
-
 /* A 135 × 200 card, 12 radius, the art covering it on the card's fill. */
 :root[data-shell='portal'] .discovery-artwork {
   position: relative;

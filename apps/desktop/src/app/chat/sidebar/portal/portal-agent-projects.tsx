@@ -60,7 +60,8 @@ import { ProjectAppearancePicker } from '../projects/project-appearance'
 import { startSimplifiedAgentSession } from '../simplified-new-session-model'
 import type { SimplifiedAgent } from '../use-simplified-agents'
 
-import { PortalCollapsedLiveMark, PortalCollapsedRunningArc, useCollapsedLiveState } from './portal-live-mark'
+import { formatCollapsedRollupSpoken, PortalCollapsedRollup } from './portal-collapsed-rollup'
+import { useCollapsedLiveSummary } from './portal-live-mark'
 import { usePortalProjectsCopy } from './portal-projects-copy'
 
 /** Custom MIME type keeps project reorders from claiming agent, machine, or session drags. */
@@ -223,7 +224,7 @@ function PortalProjectMenu({
 
 interface ProjectRowHeaderProps {
   checkTruncation: (node: HTMLSpanElement | null) => void
-  collapsedLive: ReturnType<typeof useCollapsedLiveState>
+  collapsedLive: ReturnType<typeof useCollapsedLiveSummary>
   count: number
   draft: string
   onCancelRename: () => void
@@ -255,8 +256,10 @@ function ProjectRowHeader({
   rowTooltip,
   truncated
 }: ProjectRowHeaderProps) {
+  const { t } = useI18n()
   const iconName = project.icon || 'folder'
   const iconStyle = project.color ? { color: project.color } : undefined
+  const rollupSpoken = formatCollapsedRollupSpoken(collapsedLive.summary, t.sidebar.row)
   const labelSpan = (
     <span className="portal-project-name" onMouseEnter={event => checkTruncation(event.currentTarget)}>
       {project.name}
@@ -293,6 +296,7 @@ function ProjectRowHeader({
   return (
     <button
       aria-expanded={open}
+      aria-label={rollupSpoken ? `${project.name}, ${rollupSpoken}` : undefined}
       className="portal-project-row"
       data-slot="portal-project-row"
       data-working={collapsedLive.workingAttr}
@@ -300,7 +304,6 @@ function ProjectRowHeader({
       onFocus={event => checkTruncation(event.currentTarget.querySelector('.portal-project-name'))}
       type="button"
     >
-      <PortalCollapsedRunningArc state={collapsedLive.state} />
       <Codicon aria-hidden className="portal-project-icon" name={iconName} size="0.875rem" style={iconStyle} />
       {truncated || project.path ? (
         <Tip label={rowTooltip} placement="row">
@@ -309,7 +312,12 @@ function ProjectRowHeader({
       ) : (
         labelSpan
       )}
-      <PortalCollapsedLiveMark state={collapsedLive.state} />
+      <PortalCollapsedRollup
+        align="end"
+        className="portal-collapsed-rollup--project"
+        slotKey={`project:${project.id}`}
+        summary={collapsedLive.summary}
+      />
       <span className="portal-project-count">{count}</span>
       <ChevronRight aria-hidden className="portal-project-chevron" />
     </button>
@@ -406,7 +414,7 @@ function PortalProjectRow({
   const p = t.sidebar.projects
   const copy = usePortalProjectsCopy()
   const hasDraftHere = useStoreSelector($pendingPortalProjectForNewChat, pending => pending?.projectId === project.id)
-  const collapsedLive = useCollapsedLiveState(open, sessions)
+  const collapsedLive = useCollapsedLiveSummary(open, sessions)
   const [truncated, setTruncated] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)

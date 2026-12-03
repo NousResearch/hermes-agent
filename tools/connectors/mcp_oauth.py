@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
+from tools.mcp.oauth_provider import interactive_login
+
 logger = logging.getLogger(__name__)
 
 URL_TIMEOUT_SECONDS = 30.0
@@ -163,7 +165,6 @@ def run_worker(
         from agent.secret_scope import (
             build_profile_secret_scope, reset_secret_scope, set_secret_scope)
         from tools.mcp.dashboard_oauth import dashboard_oauth_flow
-        from tools.mcp.oauth import force_interactive_oauth
         home_token = secret_token = None
         try:
             home_token = set_hermes_home_override(hermes_home)
@@ -171,7 +172,7 @@ def run_worker(
                 {**build_profile_secret_scope(Path(hermes_home)), **(env or {})}, profile_home=hermes_home)
             if not (reuse_saved and flow is not None
                     and _reuse_saved_authorization(server_name, cfg, flow, on_commit)):
-                with force_interactive_oauth(), dashboard_oauth_flow(flow):
+                with interactive_login(), dashboard_oauth_flow(flow):
                     probe_with_rollback(
                         server_name, cfg, hermes_home, flow, reconnect_live, on_commit=on_commit)
         finally:

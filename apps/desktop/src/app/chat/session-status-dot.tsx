@@ -50,12 +50,10 @@ const DOT_VARIANTS: Record<SessionDotState, DotVariant> = {
     role: 'status',
     title: r => r.sessionRunning
   },
-  // Violet pulse (HADESK-249) — the parent turn is parked waiting on active
-  // background subagents. Distinct from brand-accent `working`, emerald `unread`,
-  // amber `needs-input`, and quiet hollow-grey `background` shell jobs.
+  // Brand-accent dashed ring — parent turn finished while background subagents keep running.
   delegating: {
     ariaLabel: r => r.backgroundRunning,
-    className: `${DOT_BASE} bg-violet-500 animate-pulse`,
+    className: `${DOT_BASE} border border-dashed border-(--ui-accent)`,
     role: 'status',
     title: r => r.backgroundRunning
   },
@@ -101,7 +99,8 @@ const DOT_VARIANTS: Record<SessionDotState, DotVariant> = {
 export const sessionDotClassName = (state: SessionDotState): string => DOT_VARIANTS[state].className
 
 /** What a state's mark announces — for a surface that draws its own glyph (the portal
- *  sidebar's running spinner) but must say what every other status surface says. */
+ *  sidebar's running spinner) but must say what every other status surface says. A portal
+ *  row's running states say what its status label shows instead (`rowRunningStatusText`). */
 export const sessionDotLabel = (state: SessionDotState, r: Translations['sidebar']['row']): string | undefined =>
   DOT_VARIANTS[state].ariaLabel?.(r)
 

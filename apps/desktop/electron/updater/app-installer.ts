@@ -45,6 +45,8 @@ export interface AppInstallerStrategyDeps {
   /** The App Installer feed base URL; empty when nothing configured it. */
   feedBaseUrl: string
   installer: { prepare: (url: string) => Promise<string>; open: (file: string) => Promise<string> }
+  /** Optional descriptor reader that extracts MainBundle/MainPackage Version so pre-staged MSIX invalidates on newer releases. */
+  readDescriptorVersion?: (descriptorFile: string) => Promise<string | null>
   /**
    * Optional pre-stop MSIX stager (`StagePackageByUriAsync`; the relaunch waiter registers the expected full name).
    * Runs while Hermes and its bundled backend stay live; returning `null` falls back to App Installer UI.
@@ -109,29 +111,28 @@ export function createChannelAppInstallerStrategy(
   })
 }
 
+interface PreparedMsix {
+  version: string
+  stagedFullName: string
+  descriptorFile: string
+}
+
 export class AppInstallerStrategy {
   readonly mechanism = 'app-installer' as const
+  readonly canPrestage: boolean
+  private prepared: PreparedMsix | null = null
+  private preparing: Promise<{ version: string } | null> | null = null
+  private descriptorChain: Promise<void> = Promise.resolve()
 
-  constructor(private readonly deps: AppInstallerStrategyDeps) {}
-
-  async check(): Promise<UpdaterStatusWire> {
-    if (this.deps.feed) {
-      return {
-        supported: true,
-        mechanism: this.mechanism,
-        currentVersion: this.deps.appVersion,
-        updateAvailable: newerWindowsVersion(this.deps.feed.version, this.deps.appVersion),
-        fetchedAt: Date.now()
-      }
-    }
-
-    const { code, stdout } = await this.deps.run(this.deps.python, this.deps.module)
-    const check = parseCheckOutput(code, stdout)
-
-    return appInstallerCheckToStatus(check, this.deps.appVersion)
+  constructor(private readonly deps: AppInstallerStrategyDeps) {
+    this.canPrestage = Boolean(deps.stagePackage && !deps.feed)
   }
 
-  async apply(): Promise<UpdaterApplyResultWire> {
+  preparedVersion(): string | undefined {
+    return this.prepared?.version
+  }
+
+  private async resolveAppInstallerUrl(): Promise<string | null> {
     const feedBaseUrl = this.deps.feedBaseUrl
     const feed = this.deps.feed
     let sourceUri: string | undefined = feed?.url
@@ -142,10 +143,6 @@ export class AppInstallerStrategy {
 
       if (!sourceUri.startsWith(`${base}/`) || new URL(sourceUri).origin !== new URL(base).origin) {
         throw new Error('Native feed authority mismatch')
-      }
-
-      if (feed && !newerWindowsVersion(feed.version, this.deps.appVersion)) {
-        return { ok: true, mechanism: this.mechanism }
       }
     }
 
@@ -159,6 +156,162 @@ export class AppInstallerStrategy {
     }
 
     if (!feedBaseUrl && !sourceUri) {
+      return null
+    }
+
+    return (
+      sourceUri ||
+      `${feedBaseUrl.replace(/\/+$/, '')}/${win32AppInstallerFeedPath(this.deps.channel, this.deps.light)}${this.deps.channel}.appinstaller`
+    )
+  }
+
+  private serializeDescriptor<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.descriptorChain.then(task, task)
+    this.descriptorChain = run.then(
+      () => undefined,
+      () => undefined
+    )
+
+    return run
+  }
+
+  private readLiveFeed(appinstallerUrl: string): Promise<{ file: string; version: string | null }> {
+    return this.serializeDescriptor(async () => {
+      const file = await this.deps.installer.prepare(appinstallerUrl)
+
+      const version = this.deps.readDescriptorVersion
+        ? await this.deps.readDescriptorVersion(file).catch((): null => null)
+        : null
+
+      return { file, version: version?.trim() || null }
+    })
+  }
+
+  async check(): Promise<UpdaterStatusWire> {
+    if (this.deps.feed) {
+      return {
+        supported: true,
+        mechanism: this.mechanism,
+        prestageSupported: false,
+        currentVersion: this.deps.appVersion,
+        updateAvailable: newerWindowsVersion(this.deps.feed.version, this.deps.appVersion),
+        fetchedAt: Date.now()
+      }
+    }
+
+    const { code, stdout } = await this.deps.run(this.deps.python, this.deps.module)
+    const check = parseCheckOutput(code, stdout)
+
+    if (check.available === false) {
+      this.prepared = null
+    }
+
+    let liveVersion: string | undefined
+
+    if (check.available && this.canPrestage && this.deps.readDescriptorVersion) {
+      const appinstallerUrl = await this.resolveAppInstallerUrl().catch((): null => null)
+
+      if (appinstallerUrl) {
+        const live = await this.readLiveFeed(appinstallerUrl).catch((): null => null)
+
+        if (live?.version) {
+          liveVersion = live.version
+
+          if (this.prepared && this.prepared.version !== liveVersion) {
+            this.prepared = null
+          }
+        }
+      }
+    }
+
+    const status = appInstallerCheckToStatus(check, this.deps.appVersion)
+
+    const preparedVersion =
+      check.available && this.prepared && (!liveVersion || this.prepared.version === liveVersion)
+        ? this.prepared.version
+        : undefined
+
+    return {
+      ...status,
+      latestTag: liveVersion ?? status.latestTag,
+      prestageSupported: this.canPrestage,
+      preparedVersion,
+      prestageStatus: preparedVersion ? 'ready' : undefined
+    }
+  }
+
+  async prepare(): Promise<{ version: string } | null> {
+    if (!this.canPrestage || !this.deps.stagePackage) {
+      return null
+    }
+
+    if (this.preparing) {
+      return this.preparing
+    }
+
+    const stagePackage = this.deps.stagePackage
+
+    const run = (async (): Promise<{ version: string } | null> => {
+      const appinstallerUrl = await this.resolveAppInstallerUrl()
+
+      if (!appinstallerUrl) {
+        return null
+      }
+
+      if (this.prepared && !this.deps.readDescriptorVersion) {
+        return { version: this.prepared.version }
+      }
+
+      const { file, version: liveVersion } = await this.readLiveFeed(appinstallerUrl)
+
+      if (this.prepared && (!liveVersion || this.prepared.version === liveVersion)) {
+        return { version: this.prepared.version }
+      }
+
+      this.prepared = null
+      const staged = await stagePackage(file, appinstallerUrl, () => undefined)
+
+      if (staged?.alreadyCurrent) {
+        this.prepared = null
+
+        return null
+      }
+
+      if (!staged?.stagedFullName) {
+        return null
+      }
+
+      const version = staged.version || staged.stagedFullName
+      this.prepared = { version, stagedFullName: staged.stagedFullName, descriptorFile: file }
+
+      return { version }
+    })()
+
+    this.preparing = run
+
+    try {
+      return await run
+    } finally {
+      if (this.preparing === run) {
+        this.preparing = null
+      }
+    }
+  }
+
+  async apply(): Promise<UpdaterApplyResultWire> {
+    const feed = this.deps.feed
+
+    if (this.preparing) {
+      await this.preparing.catch(() => null)
+    }
+
+    const appinstallerUrl = await this.resolveAppInstallerUrl()
+
+    if (feed && !newerWindowsVersion(feed.version, this.deps.appVersion)) {
+      return { ok: true, mechanism: this.mechanism }
+    }
+
+    if (!appinstallerUrl) {
       this.deps.emitUpdateProgress({
         stage: 'manual',
         message: 'bundled install: update by installing the new app release',
@@ -190,28 +343,46 @@ export class AppInstallerStrategy {
         }
       },
       async (stop: () => Promise<void>): Promise<UpdaterApplyResultWire> => {
-        const appinstallerUrl =
-          sourceUri ||
-          `${feedBaseUrl.replace(/\/+$/, '')}/${win32AppInstallerFeedPath(this.deps.channel, this.deps.light)}${this.deps.channel}.appinstaller`
+        let file: string
+        let prefetchedFile: string | undefined
 
-        const file = await this.deps.installer.prepare(appinstallerUrl)
-        await this.deps.feed?.verifyPrepared(file)
+        if (this.prepared && !this.deps.feed && this.deps.readDescriptorVersion) {
+          const live = await this.readLiveFeed(appinstallerUrl).catch((): null => null)
 
-        if (this.deps.stagePackage && !this.deps.feed) {
-          this.deps.emitUpdateProgress({
-            stage: 'fetch',
-            message: 'Downloading and staging the Hermes update.',
-            percent: null
-          })
-
-          const staged = await this.deps.stagePackage(file, appinstallerUrl, this.deps.emitUpdateProgress)
-
-          if (staged?.alreadyCurrent) {
-            return { ok: true, updateAvailable: false, bundled: true, mechanism: this.mechanism }
+          if (live?.version && live.version !== this.prepared.version) {
+            this.prepared = null
+            prefetchedFile = live.file
           }
+        }
 
-          if (staged?.stagedFullName) {
-            stagedHandoff = { stagedPackageFullName: staged.stagedFullName, fallbackInstallerFile: file }
+        if (this.prepared && !this.deps.feed) {
+          file = this.prepared.descriptorFile
+          stagedHandoff = {
+            stagedPackageFullName: this.prepared.stagedFullName,
+            fallbackInstallerFile: file
+          }
+        } else {
+          file = prefetchedFile ?? (await this.serializeDescriptor(() => this.deps.installer.prepare(appinstallerUrl)))
+          await this.deps.feed?.verifyPrepared(file)
+
+          if (this.deps.stagePackage && !this.deps.feed) {
+            this.deps.emitUpdateProgress({
+              stage: 'fetch',
+              message: 'Downloading and staging the Hermes update.',
+              percent: null
+            })
+
+            const staged = await this.deps.stagePackage(file, appinstallerUrl, this.deps.emitUpdateProgress)
+
+            if (staged?.alreadyCurrent) {
+              this.prepared = null
+
+              return { ok: true, updateAvailable: false, bundled: true, mechanism: this.mechanism }
+            }
+
+            if (staged?.stagedFullName) {
+              stagedHandoff = { stagedPackageFullName: staged.stagedFullName, fallbackInstallerFile: file }
+            }
           }
         }
 
@@ -230,6 +401,7 @@ export class AppInstallerStrategy {
           const error = await this.deps.installer.open(file)
 
           if (error) {
+            this.prepared = null
             throw new Error(`App Installer could not open: ${error}`)
           }
         }

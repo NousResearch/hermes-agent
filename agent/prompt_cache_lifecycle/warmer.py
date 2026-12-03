@@ -388,10 +388,15 @@ class PromptCacheWarmer:
                 self._missed_route = None  # a model/provider switch: a different cache, warmed afresh
             return WARMING_DISABLED if self.warming_disabled else None
 
+    def _agent_client(self) -> Any:
+        """The agent's live client for its wire (rebuilt in place whenever its credential is renewed)."""
+        agent = self.agent
+        return getattr(agent, "_anthropic_client" if agent.api_mode == "anthropic_messages" else "client", None)
+
     def _replay_client(self, api_kwargs: dict[str, Any]) -> tuple[Any, Optional[str]]:
         agent = self.agent
         api_mode = agent.api_mode
-        client = getattr(agent, "_anthropic_client" if api_mode == "anthropic_messages" else "client", None)
+        client = self._agent_client()
         if client is None:
             return None, "no provider client"
         if not replay_cap_honoured(client, api_kwargs, getattr(agent, "model", ""), api_mode):
@@ -732,49 +737,48 @@ class PromptCacheWarmer:
             _remember_missed_route(b["session_id"], self._missed_route)
         logger.info("%sprompt cache warming disabled for session: keep-alive missed", self._prefix())
 
-    def _live_client_for(self, run: _Run, *, force_nous_refresh: bool = False) -> Any:
-        """The client a keep-alive should use. Nous Portal agent keys are short-lived JWTs that can
-        expire before a long-TTL keep-alive fires, so adopt a fresh key first (or, after a 401, force
-        a refresh) and follow the agent onto its rebuilt client. Other providers keep ``run.client``."""
-        client = run.client
-        if run.billing.get("provider") != "nous":
-            return client
-        agent = self.agent
-        name = "_try_refresh_nous_client_credentials" if force_nous_refresh else "_adopt_nous_key_before_expiry"
-        refresh = getattr(agent, name, None)
-        if callable(refresh):
-            try:
-                if force_nous_refresh:
-                    refresh(force=True)
-                else:
-                    refresh()
-            except Exception:
-                logger.debug("%sprompt cache keep-alive: Nous key refresh failed", self._prefix(), exc_info=True)
-        live = getattr(agent, "_anthropic_client" if run.api_mode == "anthropic_messages" else "client", None)
-        if live is not None and getattr(agent, "provider", None) == "nous":
-            client = run.client = live
-            fresh_key = getattr(agent, "api_key", None)
-            if fresh_key:
-                run.billing["api_key"] = fresh_key
-        return client
-
-    @staticmethod
-    def _is_auth_error(exc: Exception) -> bool:
-        if getattr(exc, "status_code", None) == 401:
-            return True
-        return getattr(getattr(exc, "response", None), "status_code", None) == 401
-
     def _send(self, run: _Run) -> Any:
-        client = self._live_client_for(run)
+        """One keep-alive on the credential a request sent now would carry. Credentials rotate while the
+        chat idles (Nous agent keys hourly, Anthropic OAuth tokens about every 8 h, pool rows renewed by a
+        sibling process), so the client is not the one armed with: first the turn loop's own pre-request
+        step (``_refresh_request_credentials``), then the agent's live client. A 401 gets the loop's
+        one-shot refresh (``refresh_after_401``) and, only when that renewed the credential, one resend.
+        Only the client changes; the replayed request is the same bytes."""
+        refresh = getattr(self.agent, "_refresh_request_credentials", None)
+        if callable(refresh):
+            refresh()
+        client = self._follow_credential(run)
         try:
             return self._send_with(run, client)
         except Exception as exc:
-            if run.billing.get("provider") != "nous" or not self._is_auth_error(exc):
+            if not self._renewed_after_401(exc):
                 raise
-            fresh = self._live_client_for(run, force_nous_refresh=True)
-            if fresh is client:
-                raise
-            return self._send_with(run, fresh)
+            return self._send_with(run, self._follow_credential(run))
+
+    def _follow_credential(self, run: _Run) -> Any:
+        """The agent's live client, on the route the run was armed on: a renewal that moved the endpoint
+        left this prefix behind, so nothing is sent there."""
+        from agent.prompt_cache_clock import _route_key
+
+        agent, b = self.agent, run.billing
+        if _route_key(agent.provider, agent.base_url, b["model"]) != _route_key(b["provider"], b["base_url"], b["model"]):
+            raise RuntimeError("credential renewal moved the route off the cached prefix")
+        run.client = self._agent_client() or run.client
+        b["api_key"] = getattr(agent, "api_key", b["api_key"])
+        return run.client
+
+    def _renewed_after_401(self, exc: Exception) -> bool:
+        """Whether a 401 was answered by renewing the credential (the turn loop's own refresh, its
+        chat notices dropped: nothing prints into the chat from this thread)."""
+        from agent.credential_auth_recovery import refresh_after_401
+        from agent.turn_retry_state import TurnRetryState
+
+        if getattr(exc, "status_code", None) != 401:
+            return False
+        renewed = refresh_after_401(self.agent, exc, TurnRetryState(), 401).refreshed
+        logger.info("%sprompt cache keep-alive got 401: credential %s", self._prefix(),
+                    "renewed, resending once" if renewed else "not renewed")
+        return renewed
 
     def _send_with(self, run: _Run, client: Any) -> Any:
         with_options = getattr(client, "with_options", None)

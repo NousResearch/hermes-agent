@@ -66,7 +66,7 @@
   color: var(--ui-text-primary);
   font-family: var(--portal-font-display);
   font-size: var(--portal-sidebar-wordmark-size);
-  font-weight: var(--portal-weight-light);
+  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-sidebar-wordmark-tracking);
   line-height: var(--portal-sidebar-wordmark-line);
 }
@@ -668,6 +668,12 @@ button.portal-section-title:hover {
 
 .portal-session-row[aria-current='page'] {
   background: var(--portal-sidebar-row-selected);
+}
+
+/* Open chat name stays SemiBold (600); idle/unread chat names rest at Medium (500) (HADESK-332). */
+.portal-session-row[aria-current='page'] .portal-session-title,
+.portal-sidebar [data-slot='group-chats-section'] [data-slot='row-button'][aria-current='page'] > span:last-child > span:first-child > span:first-child {
+  font-weight: var(--portal-weight-semibold);
 }
 
 [data-slot='gateway-heading']:has(> :is(.portal-machine-row, .portal-machine-status):active) {

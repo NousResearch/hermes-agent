@@ -593,8 +593,9 @@ function capabilitiesShellMeta({
   }
 }
 
-/** Classic keeps the scope selector beside the search; the inventory hands the scope to the tab's
- *  own tools row and puts the agent-settings hand-off in the page description (HADESK-336). */
+/** Classic keeps the scope selector beside the search; the catalog tabs hand the scope to their own
+ *  tools row (HADESK-336). Connections and Messaging keep it beside their one-row toolbar, so those
+ *  pages never grow a second row. */
 function capabilitiesHeaderActions(
   presentation: CapabilitiesPresentation,
   mode: CapabilityMode,
@@ -609,13 +610,19 @@ function capabilitiesHeaderActions(
     return {}
   }
 
-  return {
-    secondary: (
-      <div className="capability-header-scope" data-slot="capability-scope">
-        <CapabilityScopeSelector quiet scope={scope} />
-      </div>
-    )
+  const scopeEl = (
+    <div className="capability-header-scope" data-slot="capability-scope">
+      <CapabilityScopeSelector quiet scope={scope} />
+    </div>
+  )
+
+  // Passing `secondary` is what mounts the row below the tabs: only Plugins and Skills have tools
+  // of their own to put there. Every other tab keeps the header it had before HADESK-336.
+  if (mode === 'plugins' || mode === 'skills') {
+    return { secondary: scopeEl }
   }
+
+  return { trailing: scopeEl }
 }
 
 /** An agent editor scrolls as one page, so its capability list sizes to content. */

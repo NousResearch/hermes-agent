@@ -1345,4 +1345,37 @@ describe('Plugins & skills two-row header (HADESK-336)', { timeout: 60_000 }, ()
     expect(slot('page-sticky-row-secondary')!.contains(link)).toBe(false)
     expect(screen.queryByRole('button', { name: TRANSLATIONS.en.skills.openAgentSettings })).toBeNull()
   })
+
+  it('mounts the second row for Plugins and Skills only, keeping Connections at one row', async () => {
+    const renderTab = async (path: string, View: ComponentType) => {
+      await act(async () => {
+        render(
+          <QueryClientProvider client={queryClient}>
+            <MemoryRouter initialEntries={[path]}>
+              <View />
+            </MemoryRouter>
+          </QueryClientProvider>
+        )
+      })
+      await screen.findAllByRole('tab')
+    }
+
+    for (const path of ['/capabilities?tab=plugins', '/capabilities?tab=skills']) {
+      await renderTab(path, CapabilitiesPage)
+
+      expect(document.querySelector('[data-secondary]')).not.toBeNull()
+      expect(slot('page-sticky-row-secondary')).not.toBeNull()
+      cleanup()
+    }
+
+    for (const path of ['/connections?tab=connectors', '/connections?tab=messaging']) {
+      await renderTab(path, ConnectionsView)
+
+      // Connections owns a one-row toolbar: no second row appears, and the scope stays in row one.
+      expect(document.querySelector('[data-secondary]')).toBeNull()
+      expect(slot('page-sticky-row-secondary')).toBeNull()
+      expect(document.querySelector('[data-slot="capability-scope"]')).not.toBeNull()
+      cleanup()
+    }
+  })
 })

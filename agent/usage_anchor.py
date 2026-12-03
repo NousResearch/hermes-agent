@@ -174,7 +174,8 @@ def persist_usage_anchor(agent: Any, anchor: Optional[dict[str, Any]]) -> None:
         return
     patch = {USAGE_ANCHOR_MODEL_CONFIG_KEY: _serialize(anchor)}
     route = {key: getattr(agent, key, None) for key in ("model", "provider", "base_url")}
-    if all(isinstance(value, str) for value in route.values()) and route["model"]:
+    # Only beside a provider reading: a clear (compaction, rewind) leaves the row as it was.
+    if anchor is not None and all(isinstance(value, str) for value in route.values()) and route["model"]:
         patch[CONTEXT_ROUTE_MODEL_CONFIG_KEY] = route
     try:
         patcher(session_id, patch)

@@ -8,6 +8,7 @@ reinstallable (edits, untracked files, other ignored output) stays exactly where
 import argparse
 import os
 import subprocess
+import time
 
 import pytest
 
@@ -82,6 +83,15 @@ def test_a_dry_run_lists_what_it_would_delete_and_deletes_nothing(repo, capsys):
     assert _prune_emergency("--dry-run", "--repo", str(repo)) == 0
     assert "would delete hermes-idle/node_modules" in capsys.readouterr().out
     assert all((tree / rel).exists() for rel in _DEPS)
+
+
+def test_a_tree_old_enough_to_prune_is_still_old_once_its_dependencies_are_gone(repo):
+    """Deleting ``node_modules`` stamps the tree's directory, which is what the prune ages trees by."""
+    tree = _tree(repo, "hermes-old")
+    month_ago = time.time() - 30 * 86400
+    os.utime(tree, (month_ago, month_ago))
+    assert _prune_emergency("--older-than", "7", "--repo", str(repo)) == 0
+    assert not tree.exists()
 
 
 def test_it_reaches_every_repo_on_record_when_run_outside_a_repository(repo, tmp_path, monkeypatch):

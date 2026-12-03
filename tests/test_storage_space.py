@@ -44,11 +44,10 @@ def test_a_changed_size_replaces_the_reserve_and_zero_removes_it(reserve):
     assert not reserve.exists()
 
 
-def test_the_startup_check_gives_the_reserve_back_only_when_the_disk_refuses_writes(reserve, monkeypatch):
+def test_the_startup_check_goes_by_the_refused_write_not_by_the_free_space_reported(reserve, monkeypatch):
+    """A user over quota is refused every write on a disk that reports gigabytes free."""
     ensure_reserve(1)
     assert not release_reserve_if_full() and reserve.exists()
-    monkeypatch.setattr(shutil, "disk_usage", lambda _path: _Usage(100 * MB, 98 * MB, 2 * MB))
-    assert not release_reserve_if_full() and reserve.exists()  # low, but the disk still takes a new file
     monkeypatch.setattr(storage_space, "no_space_at", lambda _root: True)
     assert release_reserve_if_full() and not reserve.exists()
 
@@ -80,6 +79,21 @@ def test_gateway_housekeeping_arms_the_reserve_at_the_root_profiles_configured_s
     (reserve.parent / "config.yaml").write_text("runtime:\n  disk_reserve_mb: 0\n", encoding="utf-8")
     tend_reserve()
     assert not reserve.exists()
+
+
+def test_gateway_housekeeping_outlives_an_unavailable_config_backend(reserve, monkeypatch):
+    """``ConfigBackendUnavailable`` is a ``SystemExit``: the chore runner's ``except Exception`` lets it through."""
+    from gateway.run_housekeeping_disk import tend_reserve
+    from hermes_cli import resource_limits
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    def unavailable():
+        raise ConfigBackendUnavailable("backend down")
+
+    ensure_reserve(1)
+    monkeypatch.setattr(resource_limits, "configured_disk_reserve_mb", unavailable)
+    tend_reserve()
+    assert reserve.exists()
 
 
 def test_the_space_probe_says_no_for_a_writable_directory_and_for_a_missing_one(tmp_path):

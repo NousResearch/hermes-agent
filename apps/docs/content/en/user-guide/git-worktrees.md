@@ -288,8 +288,9 @@ hermes worktree prune --emergency
    `.next`, `.turbo`, `.cache` and `.gradle`. A reinstall or the next run rebuilds them.
    Tracked files, untracked files and every other ignored file are left alone, so no work
    is touched, whatever the tree's age.
-2. With that space back, it runs the regular tree prune described above. Branches are not
-   deleted in this mode, and there is no `--json` output.
+2. With that space back, it runs the regular tree prune described above, as `--trees-only`:
+   trees are removed exactly as in a regular prune (a merged tree's branch goes with it);
+   only the separate sweep of merged local branches is skipped. There is no `--json` output.
 
 Trees in use are skipped: one whose session is still running, one a live process is working
 in (including the shell you run the command from), one a resumable subagent owns, and Kanban

@@ -2,7 +2,8 @@
 
 A turn a person asked for runs these with no prompt, as before: an attended session, or their own
 ``hermes chat -q``. The approval gate checks them only in a context whose turn Hermes started by itself
-(cron, unattended platforms, Kanban / process / delegation wake turns) and whose
+(cron, unattended platforms, Kanban / process / delegation wake turns, a ``-q`` one of those ran, a Kanban
+worker: ``agent.turn_lineage``) and whose
 ``approvals.<ctx>_mode`` is ``deny``, so an agent nobody asked cannot merge a PR, publish or edit a release,
 write through the GitHub API or push to the default branch on its own. A feature-branch push stays allowed: Kanban workers and cron jobs push their
 branches as normal work. Each description is the approval key ``command_allowlist`` accepts.

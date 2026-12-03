@@ -5565,6 +5565,7 @@ export interface CanonicalSubmitParams {
   attachments?: CanonicalAttachment[] | null
   finite?: boolean
   unattended?: boolean
+  hermes_launched?: true | null
   surface?: string | null
   voice_context?: string | null
   interrupted?: boolean

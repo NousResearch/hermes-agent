@@ -16,7 +16,7 @@
   /* Collapsed tool-steps rows stay quiet and borderless at rest, with a subtle wash on hover. */
   --portal-conversation-dash: var(--portal-raw-ink-10);
   --portal-conversation-done: color-mix(in srgb, var(--portal-raw-green) 50%, transparent);
-  --dt-user-bubble: var(--portal-conversation-fill);
+  --dt-user-bubble: color-mix(in srgb, var(--portal-conversation-fill) var(--user-bubble-keep, 100%), transparent);
   /* The stage header overlays the top row (app/chat/stage.css): the first turn
      starts below it and a pinned prompt sticks under it. */
   --sticky-human-top: var(--portal-stage-header-height);
@@ -313,7 +313,7 @@
   border-color: transparent;
   border-radius: var(--portal-radius-surface);
   padding: calc(0.375rem - 1px) calc(0.625rem - 1px);
-  background-color: var(--portal-conversation-fill);
+  background-color: var(--dt-user-bubble);
   color: var(--ui-text-primary);
   line-height: var(--human-msg-line-height);
 }

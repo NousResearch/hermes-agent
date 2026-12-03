@@ -369,6 +369,7 @@ export function NarrowOverlays() {
           data-glass-opaque=""
           data-narrow-overlay={revealed.id}
           data-narrow-overlay-side={sideOf(revealed)}
+          data-narrow-pane-overlay=""
           onMouseLeave={onMouseLeave}
           ref={overlayRef}
           style={overlayStyle({

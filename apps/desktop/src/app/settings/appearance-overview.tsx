@@ -22,6 +22,7 @@ import { SettingsCard, SettingsDisclosure } from './settings-card'
 import { SETTING_IDS, settingElementId } from './settings-manifest'
 import { forHost, useSettingsPagesCopy } from './settings-pages-copy'
 import { useSettingDeepLink } from './use-setting-deep-link'
+import { WallpaperSetting } from './wallpaper-setting'
 
 const ids = SETTING_IDS.appearance
 
@@ -132,6 +133,7 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
               label={copy.artwork}
               onChange={setArtworkShown}
             />
+            {window.hermesDesktop?.wallpaper && <WallpaperSetting />}
           </SettingsCard>
         </section>
 

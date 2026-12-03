@@ -178,6 +178,10 @@ export const zhRedesign: RedesignOverlay = {
       sessions: '搜索已归档对话…'
     },
     appearance: {
+      wallpaper: {
+        description: '为这个智能体选择本地图片作为聊天背景。图片会在导入时优化。',
+        profileNote: agent => `已在此设备上为智能体「${agent}」保存。`
+      },
       themeProfileNote: profile => `已为智能体「${profile}」保存——每个智能体保留各自的主题。`,
       chatTextScaleTitle: '对话文字大小',
       sessionDensityTitle: '对话列表密度',

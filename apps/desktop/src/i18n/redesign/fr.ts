@@ -226,6 +226,10 @@ export const frRedesign: RedesignOverlay = {
         'Une petite bulle désigne occasionnellement une partie de l’application lorsque vous êtes inactif ou lorsque l’agent peut vous aider. Fermer une astuce la masque définitivement.',
       toursDesc:
         'Laissez l’agent vous guider dans l’application en assombrissant l’écran et en mettant chaque étape en évidence.',
+      wallpaper: {
+        description: 'Utilisez une image locale comme fond de discussion pour cet agent. Les images sont optimisées à l’importation.',
+        profileNote: agent => `Enregistré sur cet appareil pour l’agent ${agent}.`
+      },
       themeProfileNote: profile => `Enregistré pour l’agent ${profile} — chaque agent conserve son propre thème.`,
       pet: {
         intro:

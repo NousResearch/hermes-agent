@@ -194,6 +194,10 @@ export const deRedesign: RedesignOverlay = {
     appearance: {
       vibeHeartsDesc:
         'Schwebende Herzen, wenn Sie sich bedanken oder ein Herz senden. Unabhängig von den Nachrichten-Reaktionen oben.',
+      wallpaper: {
+        description: 'Ein lokales Bild als Chat-Hintergrund für diesen Agenten verwenden. Bilder werden beim Import optimiert.',
+        profileNote: agent => `Auf diesem Gerät für den Agenten ${agent} gespeichert.`
+      },
       themeProfileNote: profile => `Für den Agenten ${profile} gespeichert — jeder Agent behält sein eigenes Theme.`,
       sessionDensityTitle: 'Dichte der Chat-Liste',
       sessionDensityDesc: 'Wählen Sie, wie viel Kontext unter den Chat-Titeln in der Seitenleiste erscheint.',

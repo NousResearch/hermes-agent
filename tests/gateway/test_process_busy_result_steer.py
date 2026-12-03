@@ -16,7 +16,7 @@ from tests.gateway.test_completion_delivery import AdmittingHandler, _completion
 @pytest.fixture
 def steering_runner(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    import tools.process_registry as pr_module
+    import terminal_backends.process_registry as pr_module
     registry = pr_module.ProcessRegistry()
     monkeypatch.setattr(pr_module, "process_registry", registry)
     # Through the loader the gateway reads at delivery time, not a patched dict.

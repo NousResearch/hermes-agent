@@ -480,7 +480,8 @@ page in the stage instead, so every section stays reachable.
 
 Transcript styling is isolated in `components/assistant-ui/thread/redesign.css`,
 following the Figma conversation (`491:40346`; width from "Prod - Desktop" chat 16292:16175): one
-centred column shared with the docked composer, as wide as the stage allows up to 960px (`--portal-column-conversation`, read as
+centred column shared with the docked composer, as wide as the stage allows up to 960px (Settings ›
+Appearance › Reading width also offers 704px, 1200px and the full stage; `--portal-column-conversation`, read as
 `--portal-conversation-*` in `app/chat/stage.css`), the turns 20px inside the composer's edges
 (`--portal-composer-inset`, which is also the composer's own padding, so a reply's text and the composer's text share a left edge), 30px turn gaps and 20px output gaps. User bubbles hug their text at
 the right edge up to 380px, with 6px corners, 6/10px insets and a 5% (light 2%)

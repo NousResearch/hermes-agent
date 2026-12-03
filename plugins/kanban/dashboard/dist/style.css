@@ -63,6 +63,7 @@
 /* ---- Columns layout -------------------------------------------------- */
 
 .hermes-kanban-columns {
+  position: relative;
   display: flex;
   gap: 0.75rem;
   align-items: start;
@@ -233,8 +234,12 @@
 
 /* ---- Card ------------------------------------------------------------ */
 
+/* A card keeps its own compositing layer, so dimming it (opacity 0.35) repaints nothing else. */
+/* Position relative anchors the absolute pin button to its card. */
 .hermes-kanban-card {
   cursor: grab;
+  position: relative;
+  opacity: 0.999;
   transition: transform 100ms ease, box-shadow 100ms ease;
 }
 .hermes-kanban-card:hover {
@@ -1608,4 +1613,154 @@
 
 .hermes-kanban-trash-label {
   font-weight: 500;
+}
+
+/* ---- Dependency edges (hover / focus) -------------------------------- */
+
+.hermes-kanban-edges {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* Palette per tone. The tone is set by the plugin from the theme background (`edgeTone` in
+   dist/index.js; `applyTheme` in web/src/themes/context.tsx writes the palette on :root). Contrast on
+   the board background, WCAG 1.4.11 >= 3:1: light (nous-blue #E8F2FD) upstream #0072B2 4.58:1,
+   downstream #D55E00 3.42:1, lateral #767676 4.01:1; dark (#041c1c) upstream #56B4E9 7.66:1,
+   downstream #E69F00 7.85:1, lateral #767676 3.89:1. Lateral is neutral gray (0% HSL saturation):
+   no theme token is neutral (the midground carries the theme hue), so it is a fixed gray, like the
+   desktop's neutral text-secondary. shortcut: fixed gray, not theme-derived; upgrade if a theme
+   needs its own lateral tone. */
+[data-edge-tone] {
+  --kanban-edge-upstream: #0072b2;
+  --kanban-edge-downstream: #d55e00;
+  --kanban-edge-lateral: #767676;
+}
+
+[data-edge-tone="dark"] {
+  --kanban-edge-upstream: #56b4e9;
+  --kanban-edge-downstream: #e69f00;
+}
+
+.hermes-kanban-edge {
+  stroke: var(--kanban-edge-lateral);
+  stroke-width: 1.5;
+  opacity: 0.85;
+}
+
+/* Direct edges are solid, indirect (cluster) edges dashed; the arrow shape repeats the direction. */
+.hermes-kanban-edge[data-relation="indirect"] {
+  stroke-dasharray: 5 3;
+}
+
+.hermes-kanban-edge[data-direction="upstream"] {
+  stroke: var(--kanban-edge-upstream);
+}
+
+.hermes-kanban-edge[data-direction="downstream"] {
+  stroke: var(--kanban-edge-downstream);
+}
+
+.hermes-kanban-edge[data-dimmed="true"] {
+  opacity: 0.2;
+}
+
+.hermes-kanban-edge-clamp {
+  stroke: var(--kanban-edge-lateral);
+  stroke-width: 1.2;
+}
+
+.hermes-kanban-edge-head {
+  fill: var(--kanban-edge-lateral);
+}
+
+.hermes-kanban-edge-head-upstream {
+  fill: var(--kanban-edge-upstream);
+}
+
+.hermes-kanban-edge-head-downstream {
+  fill: var(--kanban-edge-downstream);
+}
+
+/* Legend, next to the mode selector. */
+.hermes-kanban-edges-legend {
+  display: flex;
+  align-items: center;
+  font-size: 0.75rem;
+}
+
+.hermes-kanban-edges-legend-defs {
+  position: absolute;
+}
+
+.hermes-kanban-edges-legend-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.hermes-kanban-edges-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.hermes-kanban-edges-swatch {
+  flex: none;
+  overflow: visible;
+}
+
+/* Scope toggle and pinned line, both in the legend. */
+.hermes-kanban-edges-scope[aria-pressed="true"],
+.hermes-kanban-edges-pinned {
+  font-weight: 600;
+}
+
+.hermes-kanban-edges-pinned {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-left: 0.5rem;
+}
+
+/* The pin button stays at full opacity (a dimmed icon would fall under WCAG 1.4.11); a pinned card carries a ring. */
+/* Absolute in the card's top-right corner, so showing it moves no row; the id and the checkbox sit at the left
+   of the row and keep their place. Only the row's right end (badges) can be overlapped, by a few pixels. */
+.hermes-kanban-edges-pin {
+  flex: none;
+  position: absolute;
+  top: 0.2rem;
+  right: 0.3rem;
+  font-size: 0.75rem;
+  line-height: 1;
+}
+/* Visibility is set here alone; the hover, focus and pin rules below only flip it. */
+.hermes-kanban-edges-pin {
+  visibility: hidden;
+}
+.hermes-kanban-card:hover .hermes-kanban-edges-pin,
+.hermes-kanban-card:focus-within .hermes-kanban-edges-pin,
+.hermes-kanban-card[data-pinned="true"] .hermes-kanban-edges-pin {
+  visibility: visible;
+}
+
+.hermes-kanban-card--pinned {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 1px;
+}
+
+.hermes-kanban-card[data-dimmed="true"] {
+  opacity: 0.35;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hermes-kanban-card {
+    transition: none;
+  }
 }

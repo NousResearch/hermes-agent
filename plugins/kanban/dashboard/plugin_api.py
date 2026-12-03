@@ -1155,15 +1155,23 @@ def _load_config_or_empty() -> dict:
         return {}
 
 
+# A tuple, not a set: ``in`` on a tuple never hashes, so an unhashable YAML value cannot raise.
+DEPENDENCY_LINE_MODES = ("off", "hover", "always")
+
+
 @router.get("/config")
 def get_config():
     """Kanban dashboard preferences from the ``dashboard.kanban`` config section."""
     k_cfg = (_load_config_or_empty().get("dashboard") or {}).get("kanban") or {}
+    dependency_lines = k_cfg.get("dependency_lines")
+    if dependency_lines is False:  # YAML 1.1 reads an unquoted `off` as False
+        dependency_lines = "off"
     return {
         "default_tenant": k_cfg.get("default_tenant") or "",
         "lane_by_profile": bool(k_cfg.get("lane_by_profile", True)),
         "include_archived_by_default": bool(k_cfg.get("include_archived_by_default", False)),
-        "render_markdown": bool(k_cfg.get("render_markdown", True))}
+        "render_markdown": bool(k_cfg.get("render_markdown", True)),
+        "dependency_lines": dependency_lines if dependency_lines in DEPENDENCY_LINE_MODES else "hover"}
 
 
 # --- Home-channel subscriptions (per-task, per-platform toggles) -------------

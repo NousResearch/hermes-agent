@@ -648,6 +648,13 @@
     const [includeArchived, setIncludeArchived] = useState(false);
     const [search, setSearch] = useState("");
     const [laneByProfile, setLaneByProfile] = useState(true);
+    const [dependencyLines, setDependencyLines] = useState("hover");
+    // The scope and the pin live with the mode, and are not persisted (a remount starts direct, unpinned).
+    // Scope and pin live in an external store (not in the page), so a hover or a pin never re-renders the cards.
+    const [edgeStore] = useState(function () {
+      return createEdgeStore({ shown: null, geom: null, scope: "direct", pinnedId: null, tone: "dark" });
+    });
+    const [edgeHover] = useState(function () { return createEdgeHover(edgeStore); });
     const [configApplied, setConfigApplied] = useState(false);
 
     const [selectedTaskId, setSelectedTaskId] = useState(null);
@@ -677,6 +684,7 @@
           if (!configApplied) {
             if (c.default_tenant) setTenantFilter(c.default_tenant);
             if (typeof c.lane_by_profile === "boolean") setLaneByProfile(c.lane_by_profile);
+            if (DEPENDENCY_LINE_MODES.includes(c.dependency_lines)) setDependencyLines(c.dependency_lines);
             if (typeof c.include_archived_by_default === "boolean") setIncludeArchived(c.include_archived_by_default);
             setConfigApplied(true);
           }
@@ -685,6 +693,19 @@
     }, []);  // eslint-disable-line react-hooks/exhaustive-deps
 
     // --- fetch full board ---------------------------------------------------
+    // The pin lives only while its mode is on and its card is on the board.
+    useEffect(function () {
+      if (dependencyLines === "off") edgeHover.setPin(null);
+    }, [dependencyLines, edgeHover]);
+    useEffect(function () {
+      const pinnedId = edgeStore.get().pinnedId;
+      if (!pinnedId || !boardData) return;
+      const onBoard = boardData.columns.some(function (col) {
+        return col.tasks.some(function (tk) { return tk.id === pinnedId; });
+      });
+      if (!onBoard) edgeHover.setPin(null);
+    }, [boardData, edgeHover, edgeStore]);
+
     const loadBoard = useCallback(() => {
       const qs = new URLSearchParams();
       if (tenantFilter) qs.set("tenant", tenantFilter);
@@ -1317,6 +1338,8 @@
           assigneeFilter, setAssigneeFilter,
           includeArchived, setIncludeArchived,
           laneByProfile, setLaneByProfile,
+          dependencyLines, setDependencyLines,
+          edgeHover,
           search, setSearch,
           onNudgeDispatch: function () {
             SDK.fetchJSON(withBoard(`${API}/dispatch?max=8`, board), { method: "POST" })
@@ -1342,6 +1365,8 @@
           board: filteredBoard,
           boardMeta: boardList.find(function (item) { return item.slug === board; }) || null,
           laneByProfile,
+          dependencyLines,
+          edgeHover,
           selectedIds,
           failedIds,
           draggingTaskId,
@@ -2597,6 +2622,18 @@
         }),
         tx(t, "lanesByProfile", "Lanes by profile"),
       ),
+      h("select", {
+        className: "h-8 border border-midground/15 bg-background/40 px-2 text-xs",
+        title: "When to draw the dependency lines between linked cards",
+        value: props.dependencyLines,
+        onChange: function (e) { props.setDependencyLines(e.target.value); },
+        "data-kanban-dependency-lines": "",
+      },
+        h("option", { value: "off" }, tx(t, "dependencyLinesOff", "No dependency lines")),
+        h("option", { value: "hover" }, tx(t, "dependencyLinesHover", "Lines on hover")),
+        h("option", { value: "always" }, tx(t, "dependencyLinesAlways", "Always show lines")),
+      ),
+      props.dependencyLines === "off" ? null : h(DependencyLegend, { edgeHover: props.edgeHover, board: props.board, mode: props.dependencyLines }),
       h("div", { className: "flex-1" }),
       h(Button, {
         onClick: props.onNudgeDispatch,
@@ -2812,8 +2849,516 @@
   // Columns
   // -------------------------------------------------------------------------
 
+  // -------------------------------------------------------------------------
+  // Hover/focus dependency edges. JS port of the desktop geometry
+  // (apps/desktop/src/plugins/kanban/dependency-edges.ts), no import.
+  // -------------------------------------------------------------------------
+
+  const EDGE_SAME_COLUMN_BULGE = 16;
+  const EMPTY_EDGE_LAYOUT = { paths: [], width: 0, height: 0 };
+  const NO_EDGES = [];
+  // Adjacency per `edges` array; a reload brings a new array, so the cache follows the data.
+  const ADJACENCY = new WeakMap();
+  const DEPENDENCY_LINE_MODES = ["off", "hover", "always"];
+
+  // Vertical anchor at the card's middle, pulled into the column's visible band when outside.
+  function edgeAnchor(box, x) {
+    const middle = (box.rect.top + box.rect.bottom) / 2;
+    if (middle < box.clip.top) return { point: { x: x, y: box.clip.top }, clamped: true };
+    if (middle > box.clip.bottom) return { point: { x: x, y: box.clip.bottom }, clamped: true };
+    return { point: { x: x, y: middle }, clamped: false };
+  }
+
+  function edgePath(edge, p, k, cls) {
+    // Parent on the left leaves from its right edge; on the right, from its left edge.
+    const fromX = p.column > k.column ? p.rect.left : p.rect.right;
+    const toX = p.column < k.column ? k.rect.left : k.rect.right;
+    const from = edgeAnchor(p, fromX);
+    const to = edgeAnchor(k, toX);
+    let d;
+    if (p.column === k.column) {
+      const bulgeX = Math.max(p.rect.right, k.rect.right) + EDGE_SAME_COLUMN_BULGE * 2;
+      d = `M ${from.point.x} ${from.point.y} C ${bulgeX} ${from.point.y} ${bulgeX} ${to.point.y} ${to.point.x} ${to.point.y}`;
+    } else {
+      const half = (to.point.x - from.point.x) / 2;
+      d = `M ${from.point.x} ${from.point.y} C ${from.point.x + half} ${from.point.y} ${to.point.x - half} ${to.point.y} ${to.point.x} ${to.point.y}`;
+    }
+    // An end out of view is a hollow circle, not a dashed stroke.
+    const marks = [];
+    if (from.clamped) marks.push(from.point);
+    if (to.clamped) marks.push(to.point);
+    const clamped = from.clamped && to.clamped ? "both" : from.clamped ? "from" : to.clamped ? "to" : undefined;
+    return {
+      parent: edge.parent, child: edge.child, d: d, marks: marks, clamped: clamped,
+      relation: cls.relation, direction: cls.direction, dimmed: cls.dimmed,
+    };
+  }
+
+  // `members` is the connected component of `id` (direction ignored); `ancestors` and `descendants`
+  // follow parent->child links up and down. None of the three contains `id`, except `members`, which always does.
+  // Built in O(E) once per `edges` array, not per hover.
+  function adjacency(edges) {
+    let adj = ADJACENCY.get(edges);
+    if (!adj) {
+      adj = { up: new Map(), down: new Map(), both: new Map() };
+      for (const e of edges) {
+        addEdge(adj.down, e.parent, e.child);
+        addEdge(adj.up, e.child, e.parent);
+        addEdge(adj.both, e.parent, e.child);
+        addEdge(adj.both, e.child, e.parent);
+      }
+      ADJACENCY.set(edges, adj);
+    }
+    return adj;
+  }
+
+  function dependencyCluster(edges, id) {
+    const adj = adjacency(edges);
+    const members = reach(adj.both, id);
+    members.add(id);
+    return { members: members, ancestors: reach(adj.up, id), descendants: reach(adj.down, id) };
+  }
+
+  function addEdge(graph, from, to) {
+    if (!graph.has(from)) graph.set(from, []);
+    graph.get(from).push(to);
+  }
+
+  // Nodes reachable from `start`, `start` excluded: a cycle may come back to it.
+  function reach(graph, start) {
+    const seen = new Set();
+    const stack = [start];
+    while (stack.length) {
+      const node = stack.pop();
+      for (const next of graph.get(node) || []) {
+        if (next !== start && !seen.has(next)) {
+          seen.add(next);
+          stack.push(next);
+        }
+      }
+    }
+    return seen;
+  }
+
+  // Relation and direction of an edge seen from the hovered card `id`. `cluster` is null when no card is hovered.
+  // Only `scoped` edges (drawn in the current scope) carry them; other edges of the cluster stay unclassified.
+  function classifyEdge(edge, id, cluster, scoped) {
+    if (!cluster) return { relation: undefined, direction: undefined, dimmed: false };
+    if (!cluster.members.has(edge.parent) || !cluster.members.has(edge.child)) {
+      return { relation: undefined, direction: undefined, dimmed: true };
+    }
+    if (!scoped) return { relation: undefined, direction: undefined, dimmed: false };
+    const inUp = function (x) { return x === id || cluster.ancestors.has(x); };
+    const inDown = function (x) { return x === id || cluster.descendants.has(x); };
+    let direction = "lateral";
+    if (inUp(edge.parent) && inUp(edge.child)) direction = "upstream";
+    else if (inDown(edge.parent) && inDown(edge.child)) direction = "downstream";
+    const relation = edge.parent === id || edge.child === id ? "direct" : "indirect";
+    return { relation: relation, direction: direction, dimmed: false };
+  }
+
+  // Scope: `direct` keeps the edges touching `id`, `cluster` every edge whose ends are in its cluster.
+  function scopeEdges(edges, id, cluster, scope) {
+    if (scope === "cluster") return edges.filter(function (e) { return cluster.members.has(e.parent) && cluster.members.has(e.child); });
+    return edges.filter(function (e) { return e.parent === id || e.child === id; });
+  }
+
+  // Cards lit (not dimmed) for `id` in `scope`: its cluster, or itself with its direct neighbours.
+  function litCards(edges, id, scope) {
+    if (scope === "cluster") return dependencyCluster(edges, id).members;
+    const r = directRelatives(edges, id);
+    return new Set([id].concat(Array.from(r.parents), Array.from(r.children)));
+  }
+
+  // Pure: paths from the measured geometry `geom`, no DOM read, so a scope change costs no measure.
+  // "hover" draws the scope of `id`; "always" draws every edge, classifying only the scope of `id`.
+  function buildDependencyLayout(geom, edges, id, scope, mode) {
+    if (!geom || mode === "off") return EMPTY_EDGE_LAYOUT;
+    const cluster = id ? dependencyCluster(edges, id) : null;
+    const scoped = new Set(id ? scopeEdges(edges, id, cluster, scope) : []);
+    const drawn = mode === "always" ? edges : Array.from(scoped);
+    const paths = [];
+    for (const edge of drawn) {
+      const p = geom.cards.get(edge.parent);
+      const k = geom.cards.get(edge.child);
+      if (p && k) paths.push(edgePath(edge, p, k, classifyEdge(edge, id, cluster, scoped.has(edge))));
+    }
+    return { paths: paths, width: geom.width, height: geom.height };
+  }
+
+  // The palette follows the theme background: `applyTheme` (web/src/themes/context.tsx) writes the
+  // palette on :root, and nous-blue (#E8F2FD) is the only light preset.
+  function edgeTone() {
+    const bg = getComputedStyle(document.documentElement).getPropertyValue("--background-base").trim();
+    const m = /^#([0-9a-f]{6})$/i.exec(bg);
+    if (!m) return "dark";
+    const v = parseInt(m[1], 16);
+    const luma = 0.2126 * ((v >> 16) & 255) + 0.7152 * ((v >> 8) & 255) + 0.0722 * (v & 255);
+    return luma > 128 ? "light" : "dark";
+  }
+
+  // One arrow per direction (the shape carries the direction too); lateral and undirected edges take the neutral one.
+  function arrowId(prefix, direction) {
+    const tone = direction === "upstream" || direction === "downstream" ? direction : "neutral";
+    return prefix + "-" + tone;
+  }
+
+  function arrowMarkers(prefix) {
+    return ["upstream", "downstream", "neutral"].map(function (tone) {
+      return h("marker", {
+        key: tone, id: prefix + "-" + tone, markerWidth: 7, markerHeight: 7, orient: "auto",
+        refX: 6, refY: 3.5, viewBox: "0 0 7 7",
+      }, h("path", { d: "M0,0 L7,3.5 L0,7 z", className: "hermes-kanban-edge-head hermes-kanban-edge-head-" + tone }));
+    });
+  }
+
+  // Direct parents and children only, never the transitive lineage.
+  function directRelatives(edges, id) {
+    const adj = adjacency(edges);
+    return { parents: new Set(adj.up.get(id) || []), children: new Set(adj.down.get(id) || []) };
+  }
+
+  // Reads card geometry of `involved` only, from the card index: every read comes before any write of the frame.
+  function measureDependencyCards(lane, involved, index) {
+    const origin = lane.getBoundingClientRect();
+    const columns = Array.from(lane.children);
+    const toContent = function (rect) {
+      return {
+        left: rect.left - origin.left + lane.scrollLeft,
+        top: rect.top - origin.top + lane.scrollTop,
+        right: rect.right - origin.left + lane.scrollLeft,
+        bottom: rect.bottom - origin.top + lane.scrollTop,
+      };
+    };
+    const cards = new Map();
+    for (const id of involved) {
+      const el = index.get(id);
+      if (!el) continue;
+      const body = el.closest(".hermes-kanban-column-body") || lane;
+      const clip = toContent(body.getBoundingClientRect());
+      cards.set(id, {
+        rect: toContent(el.getBoundingClientRect()),
+        column: columns.findIndex(function (col) { return col.contains(el); }),
+        clip: { top: clip.top, bottom: clip.bottom },
+      });
+    }
+    return { cards: cards, width: lane.scrollWidth, height: lane.scrollHeight };
+  }
+
+  // Cards to measure for `id`: every edge's ends in "always", the whole cluster of `id` in "hover" (so a scope
+  // change reuses them). Null when nothing is drawn.
+  function measuredCards(links, id, mode) {
+    if (mode === "always") return new Set(links.flatMap(function (e) { return [e.parent, e.child]; }));
+    if (mode === "hover" && id) return dependencyCluster(links, id).members;
+    return null;
+  }
+
+  // Card id -> element, rebuilt when the board changes (a reload brings new card nodes), never on hover.
+  function indexCards(lane) {
+    const index = new Map();
+    for (const el of Array.from(lane.querySelectorAll("[data-task-id]"))) {
+      index.set(el.getAttribute("data-task-id"), el);
+    }
+    return index;
+  }
+
+  // Keys ignored while typing, in a dialog, or with a modifier: the pin keys must not steal them.
+  function pinKeysBlocked(e) {
+    if (e.ctrlKey || e.metaKey || e.altKey) return true;
+    const target = e.target;
+    if (target && target.closest && target.closest("input, textarea, select, [contenteditable]:not([contenteditable=\"false\"])")) return true;
+    return document.querySelector("[role=\"dialog\"]") !== null;
+  }
+
+  // Hover, pin, scope and geometry live in this store, outside React. Only the layer and the legend subscribe
+  // to it; each card subscribes to its own pin. Written by the controller, never by a card.
+  function createEdgeStore(initial) {
+    let state = initial;
+    const listeners = new Set();
+    return {
+      get: function () { return state; },
+      set: function (patch) {
+        if (!Object.keys(patch).some(function (k) { return patch[k] !== state[k]; })) return;
+        state = Object.assign({}, state, patch);
+        listeners.forEach(function (listener) { listener(); });
+      },
+      subscribe: function (listener) {
+        listeners.add(listener);
+        return function () { listeners.delete(listener); };
+      },
+    };
+  }
+
+  function edgeState(s) { return s; }
+
+  function useEdgeSelector(store, select) {
+    return React.useSyncExternalStore(store.subscribe, function () { return select(store.get()); });
+  }
+
+  // One full apply of the controller state: reads the geometry it needs, then writes the dims, then the store.
+  function applyEdges(ctl) {
+    ctl.leftId = null;
+    const lane = ctl.lane;
+    if (!lane) return;
+    if (ctl.indexDirty) {
+      ctl.index = indexCards(lane);
+      ctl.indexDirty = false;
+      ctl.geomDirty = true;
+    }
+    const st = ctl.store.get();
+    const shown = ctl.mode === "off" || ctl.dragging ? null : st.pinnedId || ctl.hovered;
+    let geom = st.geom;
+    if (ctl.geomDirty || (ctl.mode === "hover" && shown !== st.shown)) {
+      const involved = measuredCards(ctl.links, shown, ctl.mode);
+      geom = involved ? measureDependencyCards(lane, involved, ctl.index) : null;
+      ctl.geomDirty = false;
+    }
+    const lit = shown ? litCards(ctl.links, shown, st.scope) : null;
+    ctl.index.forEach(function (el, id) {
+      const dimmed = lit !== null && !lit.has(id);
+      if (dimmed !== el.hasAttribute("data-dimmed")) {
+        if (dimmed) el.setAttribute("data-dimmed", "true");
+        else el.removeAttribute("data-dimmed");
+      }
+    });
+    ctl.store.set({ shown: shown, geom: geom });
+  }
+
+  // Controller: a hover only sets fields and asks for one animation frame, which applies the last state.
+  // Four shortcuts, each for a distinct case: `leave` removes at once; a `leave` then `enter` on the same card
+  // before the frame restores at once (no flicker to zero); board, mode, pin and scope apply at once.
+  function createEdgeHover(store) {
+    const engage = createEdgeStore({ engagedId: null });
+    const ctl = {
+      store: store, engage: engage, lane: null, links: NO_EDGES, mode: "hover", dragging: false, hovered: null, leftId: null,
+      index: new Map(), indexDirty: true, geomDirty: true, frame: 0,
+      schedule: function () {
+        if (!ctl.frame) {
+          ctl.frame = requestAnimationFrame(function () {
+            ctl.frame = 0;
+            applyEdges(ctl);
+          });
+        }
+      },
+      cancel: function () {
+        cancelAnimationFrame(ctl.frame);
+        ctl.frame = 0;
+      },
+      enter: function (id) {
+        const adj = adjacency(ctl.links);
+        const next = adj.up.has(id) || adj.down.has(id) ? id : null;
+        const restore = next !== null && next === ctl.leftId;
+        engage.set({ engagedId: id });
+        ctl.hovered = next;
+        if (restore) applyEdges(ctl);
+        else ctl.schedule();
+      },
+      leave: function () {
+        const left = ctl.hovered;
+        engage.set({ engagedId: null });
+        ctl.hovered = null;
+        applyEdges(ctl);
+        ctl.leftId = left;
+        ctl.schedule();
+      },
+      setPin: function (id) {
+        store.set({ pinnedId: id });
+        applyEdges(ctl);
+      },
+      togglePin: function (id) { ctl.setPin(store.get().pinnedId === id ? null : id); },
+      toggleScope: function () {
+        store.set({ scope: store.get().scope === "direct" ? "cluster" : "direct" });
+        applyEdges(ctl);
+      },
+    };
+    return ctl;
+  }
+
+  // The hook only feeds the controller: props are copied during render, so a frame never reads a stale mode.
+  function useDependencyEdges(ctl, board, laneRef, dragging, mode) {
+    ctl.links = (board && board.edges) || NO_EDGES;
+    ctl.mode = mode;
+    ctl.dragging = dragging;
+    const store = ctl.store;
+
+    // A new board brings new card nodes and maybe new edges: rebuild the index and apply at once.
+    useEffect(function () {
+      ctl.lane = laneRef.current;
+      ctl.indexDirty = true;
+      ctl.geomDirty = true;
+      applyEdges(ctl);
+    }, [board, mode]);
+
+    useEffect(function () {
+      if (dragging) {
+        ctl.hovered = null;
+        ctl.cancel();
+        applyEdges(ctl);
+      } else {
+        applyEdges(ctl);
+      }
+    }, [dragging]);
+
+    // Scroll and resize move the cards: measure again in the same frame as everything else.
+    useEffect(function () {
+      const lane = laneRef.current;
+      if (!lane) return undefined;
+      const onMove = function () {
+        ctl.geomDirty = true;
+        ctl.schedule();
+      };
+      lane.addEventListener("scroll", onMove, { capture: true, passive: true });
+      window.addEventListener("resize", onMove);
+      return function () {
+        ctl.cancel();
+        lane.removeEventListener("scroll", onMove, { capture: true });
+        window.removeEventListener("resize", onMove);
+      };
+    }, [laneRef]);
+
+    // The tone is read when the theme changes (style or class on <html>), never during a hover.
+    useEffect(function () {
+      const syncTone = function () { store.set({ tone: edgeTone() }); };
+      syncTone();
+      if (typeof MutationObserver === "undefined") return undefined;
+      const observer = new MutationObserver(syncTone);
+      observer.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class"] });
+      return function () { observer.disconnect(); };
+    }, [store]);
+
+    // Pin keys, capture phase: `P` pins or releases the hovered card, `Escape` releases a pin and stops there.
+    useEffect(function () {
+      if (mode === "off") return undefined;
+      function onKeyDown(e) {
+        if (pinKeysBlocked(e)) return;
+        const key = e.key.toLowerCase();
+        if (key === "escape" && store.get().pinnedId) {
+          e.stopPropagation();
+          ctl.setPin(null);
+        } else if (key === "p" && ctl.hovered) {
+          ctl.togglePin(ctl.hovered);
+        }
+      }
+      document.addEventListener("keydown", onKeyDown, true);
+      return function () { document.removeEventListener("keydown", onKeyDown, true); };
+    }, [mode, ctl, store]);
+
+    return ctl;
+  }
+
+  // Layer of edges inside the lane band: invisible to pointer and to assistive tech.
+  function DependencyEdgesLayer(props) {
+    const s = useEdgeSelector(props.store, edgeState);
+    // Stays mounted (empty <svg>) when there is no edge, so a hover never inserts it into the band; off mode unmounts it.
+    if (props.mode === "off") return null;
+    const layout = props.dragging ? EMPTY_EDGE_LAYOUT : buildDependencyLayout(s.geom, props.edges, s.shown, s.scope, props.mode);
+    return h("svg", {
+      "aria-hidden": "true",
+      className: "hermes-kanban-edges",
+      "data-kanban-edges": "",
+      "data-edge-tone": s.tone,
+      width: layout.width,
+      height: layout.height,
+    },
+      h("defs", null, arrowMarkers("hermes-kanban-edge-arrow")),
+      layout.paths.map(function (path) {
+        return h("path", {
+          key: path.parent + ">" + path.child,
+          className: "hermes-kanban-edge",
+          d: path.d,
+          "data-parent": path.parent,
+          "data-child": path.child,
+          "data-relation": path.relation,
+          "data-direction": path.direction,
+          "data-dimmed": path.dimmed ? "true" : undefined,
+          "data-clamped": path.clamped,
+          markerEnd: "url(#" + arrowId("hermes-kanban-edge-arrow", path.direction) + ")",
+          fill: "none",
+        });
+      }),
+      layout.paths.map(function (path) {
+        return path.marks.map(function (m, i) {
+          return h("circle", {
+            key: path.parent + ">" + path.child + "#" + i,
+            className: "hermes-kanban-edge-clamp", cx: m.x, cy: m.y, r: 3, fill: "none",
+          });
+        });
+      }),
+    );
+  }
+
+  // Five entries with text in the DOM; the swatches are decoration.
+  // The last one (the neutral link) is rendered by DependencyLegend only in always mode.
+  const LEGEND_ENTRIES = [
+    { key: "dependencyLegendUpstream", fallback: "Upstream: blocks the hovered card (dashed: through another card)", relation: "direct", direction: "upstream" },
+    { key: "dependencyLegendDownstream", fallback: "Downstream: depends on the hovered card (dashed: through another card)", relation: "direct", direction: "downstream" },
+    { key: "dependencyLegendLateral", fallback: "Other link of the group", relation: "indirect", direction: "lateral" },
+    { key: "dependencyLegendClamped", fallback: "End out of view", clamped: true },
+    { key: "dependencyLegendNotHighlighted", fallback: "Link not highlighted", relation: "direct" },
+  ];
+
+  function legendSwatch(entry) {
+    return h("svg", { "aria-hidden": "true", className: "hermes-kanban-edges-swatch", width: 28, height: 10, viewBox: "0 0 28 10" },
+      entry.clamped
+        ? h("circle", { className: "hermes-kanban-edge-clamp", cx: 14, cy: 5, r: 3, fill: "none" })
+        : h("path", {
+            className: "hermes-kanban-edge", d: "M1 5 L26 5", fill: "none",
+            "data-relation": entry.relation, "data-direction": entry.direction,
+            markerEnd: "url(#" + arrowId("hermes-kanban-legend-arrow", entry.direction) + ")",
+          }));
+  }
+
+  // Title of the pinned card for the legend; falls back to its id when the card has no title.
+  function pinnedCardTitle(board, id) {
+    if (!id) return null;
+    const cols = (board && board.columns) || [];
+    for (const col of cols) {
+      for (const tk of col.tasks) {
+        if (tk.id === id) return tk.title || id;
+      }
+    }
+    return id;
+  }
+
+  function DependencyLegend(props) {
+    const { t } = useI18n();
+    const s = useEdgeSelector(props.edgeHover.store, edgeState);
+    const cluster = s.scope === "cluster";
+    // The neutral link (last entry) only appears in always mode, like the desktop legend.
+    const entries = props.mode === "always" ? LEGEND_ENTRIES : LEGEND_ENTRIES.slice(0, -1);
+    return h("div", {
+      className: "hermes-kanban-edges-legend", role: "group", "data-kanban-edges-legend": "",
+      "data-edge-tone": s.tone, "aria-label": tx(t, "dependencyLegendTitle", "Dependency legend"),
+    },
+      h("svg", { "aria-hidden": "true", width: 0, height: 0, className: "hermes-kanban-edges-legend-defs" },
+        h("defs", null, arrowMarkers("hermes-kanban-legend-arrow"))),
+      h("ul", { className: "hermes-kanban-edges-legend-list" },
+        entries.map(function (entry) {
+          return h("li", { key: entry.key, className: "hermes-kanban-edges-legend-item" },
+            legendSwatch(entry),
+            h("span", null, tx(t, entry.key, entry.fallback)));
+        })),
+      h("button", {
+        type: "button", className: "hermes-kanban-edges-scope", "data-kanban-edges-scope": "",
+        "aria-pressed": cluster, "aria-label": tx(t, "dependencyScopeLabel", "Show the whole cluster"),
+        onClick: props.edgeHover.toggleScope,
+      }, tx(t, "dependencyScopeLabel", "Show the whole cluster")),
+      h("div", { "aria-live": "polite", className: "hermes-kanban-edges-pins" },
+        s.pinnedId
+          ? h("span", { "data-kanban-edges-pinned": "", className: "hermes-kanban-edges-pinned" },
+              tx(t, "dependencyPinnedLabel", "Pinned: {title}", { title: pinnedCardTitle(props.board, s.pinnedId) }),
+              h("button", {
+                type: "button", "data-kanban-edges-unpin": "",
+                onClick: function () { props.edgeHover.setPin(null); },
+              }, tx(t, "dependencyUnpinLabel", "Unpin")))
+          : null),
+    );
+  }
+
   function BoardColumns(props) {
     const columnsRef = useRef(null);
+    const edgeHover = props.edgeHover;
+    useDependencyEdges(edgeHover, props.board, columnsRef, Boolean(props.draggingTaskId), props.dependencyLines);
     const panRef = useRef({ isPanning: false, startX: 0, scrollLeft: 0 });
     const [isPanning, setIsPanning] = useState(false);
     const [isScrollable, setIsScrollable] = useState(false);
@@ -2923,6 +3468,7 @@
       props.board.columns.map(function (col) {
         return h(Column, {
           key: col.name,
+          edgeHover: edgeHover,
           column: col,
           boardMeta: props.boardMeta,
           laneByProfile: props.laneByProfile,
@@ -2938,6 +3484,10 @@
           onCreate: props.onCreate,
           allTasks: props.allTasks,
         });
+      }),
+      h(DependencyEdgesLayer, {
+        store: edgeHover.store, edges: props.board.edges || NO_EDGES,
+        mode: props.dependencyLines, dragging: Boolean(props.draggingTaskId),
       }),
       h(TrashDropZone, {
         draggingTaskId: props.draggingTaskId,
@@ -3065,7 +3615,7 @@
                   ),
                   lane.tasks.map(function (tk) {
                     return h(TaskCard, {
-                      key: tk.id, task: tk,
+                      key: tk.id, task: tk, edgeHover: props.edgeHover,
                       selected: props.selectedIds.has(tk.id),
                       failed: props.failedIds && props.failedIds.has(tk.id),
                       draggingTaskId: props.draggingTaskId,
@@ -3079,7 +3629,7 @@
               })
             : props.column.tasks.map(function (tk) {
                 return h(TaskCard, {
-                  key: tk.id, task: tk,
+                  key: tk.id, task: tk, edgeHover: props.edgeHover,
                   selected: props.selectedIds.has(tk.id),
                   failed: props.failedIds && props.failedIds.has(tk.id),
                   draggingTaskId: props.draggingTaskId,
@@ -3116,6 +3666,26 @@
     if (age >= tier.red)   return "hermes-kanban-card--stale-red";
     if (age >= tier.amber) return "hermes-kanban-card--stale-amber";
     return "";
+  }
+
+  // Always mounted when the mode is not off; the stylesheet alone shows it on hover, focus or pin (no hover subscription).
+  function EdgePinButton(props) {
+    const store = props.edgeHover.store;
+    const pinned = useEdgeSelector(store, function (s) { return s.pinnedId === props.id; });
+    if (props.edgeHover.mode === "off") return null;
+    const i18n = props.i18n;
+    return h("button", {
+      type: "button",
+      className: "hermes-kanban-edges-pin",
+      "data-kanban-edges-pin": "",
+      "aria-pressed": pinned,
+      "aria-label": tx(i18n, "dependencyPinLabel", "Pin the edges of this card"),
+      title: tx(i18n, "dependencyPinLabel", "Pin the edges of this card"),
+      onClick: function (e) {
+        e.stopPropagation();
+        props.edgeHover.togglePin(props.id);
+      },
+    }, "📌");
   }
 
   function TaskCard(props) {
@@ -3173,13 +3743,20 @@
     const progress = t.progress;
     const needsAssignee = t.status === "ready" && !t.assignee;
 
+    const pinned = useEdgeSelector(props.edgeHover.store, function (s) { return s.pinnedId === t.id; });
     return h("div", {
       ref: cardRef,
       "data-task-id": t.id,
+      "data-pinned": pinned ? "true" : undefined,
+      onMouseEnter: function () { props.edgeHover.enter(t.id); },
+      onMouseLeave: function () { props.edgeHover.leave(); },
+      onFocus: function () { props.edgeHover.enter(t.id); },
+      onBlur: function () { props.edgeHover.leave(); },
       className: cn(
         "hermes-kanban-card",
         props.selected ? "hermes-kanban-card--selected" : "",
         props.failed ? "hermes-kanban-card--failed" : "",
+        pinned ? "hermes-kanban-card--pinned" : "",
         props.draggingSource ? "hermes-kanban-card--dragging-source" : "",
         stalenessClass(t),
       ),
@@ -3248,6 +3825,7 @@
                   title: tx(i18n, "needsAssigneeHint", "Dependencies are satisfied, but the dispatcher skips this task until you assign a profile."),
                 }, tx(i18n, "needsAssignee", "Needs assignee"))
               : null,
+            h(EdgePinButton, { id: t.id, edgeHover: props.edgeHover, i18n: i18n }),
           ),
           h("div", { className: "hermes-kanban-card-title" },
             t.title || tx(i18n, "untitled", "(untitled)")),

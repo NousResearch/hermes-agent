@@ -133,7 +133,7 @@ function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: Rout
 
   return (
     <div className="routines-detail">
-      <PageHeader actions={newRoutine} title={t.cron.title} />
+      <PageHeader actions={newRoutine} description={copy.emptyDescription} title={t.cron.title} />
       <RoutineGroups actions={actions} shown={null} source={source} />
     </div>
   )

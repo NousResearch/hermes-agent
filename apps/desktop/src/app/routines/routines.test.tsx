@@ -190,9 +190,9 @@ describe('the Routines page', () => {
     renderPage()
 
     expect(screen.queryByRole('complementary')).toBeNull()
-    expect(screen.getByText(`${copy.groups.attention} · 1`)).toBeTruthy()
-    expect(screen.getByText(`${copy.groups.scheduled} · 1`)).toBeTruthy()
-    expect(screen.getByText(`${copy.groups.paused} · 1`)).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 2, name: copy.groups.attention })).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 2, name: copy.groups.scheduled })).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 2, name: copy.groups.paused })).toBeTruthy()
     expect(heading().textContent).toContain(en.cron.title)
 
     fireEvent.click(screen.getByRole('button', { name: /Flight price monitor/ }))
@@ -200,7 +200,6 @@ describe('the Routines page', () => {
     fireEvent.click(screen.getByRole('button', { name: en.cron.title }))
     expect(heading().textContent).toContain(en.cron.title)
   })
-
   it('says there are no routines yet, with New routine, when there are none', async () => {
     setCronJobs([])
     api.getCronJobs.mockResolvedValue([])

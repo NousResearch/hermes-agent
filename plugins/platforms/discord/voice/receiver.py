@@ -482,6 +482,32 @@ class VoiceReceiver:
                     self._capture_speaker.pop(ssrc, None)
         return completed
 
+    def drain_pending(self) -> list:
+        """Return and clear ALL buffered PCM per user (realtime streaming).
+
+        Unlike :meth:`check_silence` (which waits for an utterance to end),
+        this hands audio over continuously — the realtime backend does its
+        own server-side VAD. Buffers for SSRCs with no user mapping yet are
+        kept (SPEAKING event may still arrive) but capped to the last ~2 s
+        so an unmappable source can't grow without bound.
+        """
+        out = []
+        max_unmapped = 2 * self.SAMPLE_RATE * self.CHANNELS * 2
+        with self._lock:
+            for ssrc in list(self._buffers.keys()):
+                buf = self._buffers[ssrc]
+                if not buf:
+                    continue
+                # SPEAKING mapping, else the speaker every packet in the buffer named.
+                user_id = self._ssrc_to_user.get(ssrc) or self._capture_speaker.get(ssrc, 0)
+                if user_id:
+                    out.append((user_id, bytes(buf)))
+                    self._buffers[ssrc] = bytearray()
+                    self._capture_speaker.pop(ssrc, None)
+                elif len(buf) > max_unmapped:
+                    del buf[: len(buf) - max_unmapped]
+        return out
+
     def flush_pending(self) -> list:
         """Return buffered utterances that have not yet reached silence."""
         completed = []

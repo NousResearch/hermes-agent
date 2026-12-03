@@ -182,6 +182,11 @@ function membershipToStoredValue(membership: ProjectMembershipEdit): string | nu
   return membership.state === 'detached' ? DETACHED_PORTAL_PROJECT : null
 }
 
+/** Whether this window has a membership write in flight for this chat. */
+export function hasPendingPortalMembershipWrite(owner: AgentSidebarOwner, sessionId: string): boolean {
+  return membershipWrites.has(portalOptimisticKey(owner, sessionId))
+}
+
 /** End the optimistic state and settle the newest landed write's filing: settled legacy entries
  *  are dropped, and a local-only project (riding on an `auto` backend membership) is filed. */
 function settleMembershipWrites(owner: AgentSidebarOwner, sessionId: string, writes: MembershipWrites): void {

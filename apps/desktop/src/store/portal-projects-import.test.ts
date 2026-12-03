@@ -27,6 +27,7 @@ import {
   $portalProjectBackendSupport,
   $portalProjectImportDismissed,
   agentPortalProjectsFor,
+  createPortalProject,
   DETACHED_PORTAL_PROJECT,
   dismissPortalProjectImport,
   legacyPortalProjectImportCandidates,
@@ -35,6 +36,7 @@ import {
   recordPortalBackendProjectSupport
 } from '@/store/portal-projects'
 import { importLegacyPortalProjectMemberships } from '@/store/portal-projects-import'
+import { moveSessionToPortalProjectSynced } from '@/store/portal-projects-sync'
 import { $sessions } from '@/store/session'
 
 const owner = { connectionId: null, profile: 'hermes-contributor' }
@@ -203,4 +205,91 @@ it('reports the import in the selected language', async () => {
   } finally {
     setRuntimeI18nLocale('en')
   }
+})
+
+// The candidate list is read once, when the import starts. A move made while it runs owns the
+// chat's filing from then on: the import must neither write the old filing over it nor clear it.
+describe('a move made while the legacy import runs', () => {
+  const snapshot = { exists: true, project_id: null, runtime_generation: 1, runtime_revision: 5, session_id: 's-1' }
+
+  function seed() {
+    recordPortalBackendProjectSupport(owner, true)
+    mergeBackendPortalProjects(owner, [{ id: 'p_bundles', name: 'Bundles' }])
+    moveSessionToPortalProject(owner, 's-1', 'p_bundles')
+    $sessions.set([{ id: 's-1', profile: 'hermes-contributor', project_id: null, started_at: 1 } as never])
+
+    return createPortalProject(owner, 'Local')!.project
+  }
+
+  it('is not overwritten when it lands while the import reads that chat', async () => {
+    const local = seed()
+
+    let release: (value: unknown) => void = () => {}
+    getSessionMutationSnapshot.mockReturnValue(
+      new Promise(resolve => {
+        release = resolve
+      })
+    )
+    setSessionProjectMembershipRemote.mockResolvedValue({ ok: true, project_id: null, revision: 6 })
+
+    const importing = importLegacyPortalProjectMemberships(owner, { silent: true })
+    await vi.waitFor(() => expect(getSessionMutationSnapshot).toHaveBeenCalled())
+    await moveSessionToPortalProjectSynced(owner, 's-1', local)
+    release(snapshot)
+    await importing
+
+    expect(setSessionProjectMembershipRemote).not.toHaveBeenCalledWith(
+      's-1',
+      expect.objectContaining({ state: 'assigned' }),
+      expect.anything(),
+      expect.anything()
+    )
+    expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject['s-1']).toBe(local.id)
+  })
+
+  it('is not overwritten while its own write is still in flight when the import reads that chat', async () => {
+    const local = seed()
+    getSessionMutationSnapshot.mockResolvedValue(snapshot)
+
+    let landMove: (value: unknown) => void = () => {}
+    setSessionProjectMembershipRemote.mockImplementation((_sid: string, membership: { state: string }) =>
+      membership.state === 'auto'
+        ? new Promise(resolve => {
+            landMove = resolve
+          })
+        : Promise.resolve({ ok: true, project_id: 'p_bundles', revision: 7 })
+    )
+
+    const moving = moveSessionToPortalProjectSynced(owner, 's-1', local)
+    await vi.waitFor(() => expect(setSessionProjectMembershipRemote).toHaveBeenCalledTimes(1))
+    await importLegacyPortalProjectMemberships(owner, { silent: true })
+    landMove({ ok: true, project_id: null, revision: 6 })
+    await moving
+
+    expect(setSessionProjectMembershipRemote).toHaveBeenCalledTimes(1)
+    expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject['s-1']).toBe(local.id)
+  })
+
+  it('keeps its filing and row when it lands while the import writes that chat', async () => {
+    const local = seed()
+    getSessionMutationSnapshot.mockResolvedValue(snapshot)
+
+    let release: (value: unknown) => void = () => {}
+    setSessionProjectMembershipRemote.mockImplementation((_sid: string, membership: { state: string }) =>
+      membership.state === 'assigned'
+        ? new Promise(resolve => {
+            release = resolve
+          })
+        : Promise.resolve({ ok: true, project_id: null, revision: 7 })
+    )
+
+    const importing = importLegacyPortalProjectMemberships(owner, { silent: true })
+    await vi.waitFor(() => expect(setSessionProjectMembershipRemote).toHaveBeenCalledTimes(1))
+    await moveSessionToPortalProjectSynced(owner, 's-1', local)
+    release({ ok: true, project_id: 'p_bundles', revision: 6 })
+    await importing
+
+    expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject['s-1']).toBe(local.id)
+    expect($sessions.get()[0]?.project_id).toBeNull()
+  })
 })

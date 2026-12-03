@@ -23,7 +23,12 @@ import {
   ownerSupportsProjectMembership,
   recordPortalBackendProjectSupport
 } from '@/store/portal-projects'
-import { patchLoadedSessionProjectId, scopeForPortalOwner, syncPortalAgentProjects } from '@/store/portal-projects-sync'
+import {
+  hasPendingPortalMembershipWrite,
+  patchLoadedSessionProjectId,
+  scopeForPortalOwner,
+  syncPortalAgentProjects
+} from '@/store/portal-projects-sync'
 
 export interface LegacyPortalImportSummary {
   imported: number
@@ -45,6 +50,15 @@ function isConflictError(error: unknown): boolean {
   const text = error instanceof Error ? error.message : String(error ?? '')
 
   return /\b409\b|\brevision_conflict\b|\bstale_generation\b/i.test(text)
+}
+
+// Candidates are read once, when the import starts. A move made since then owns the chat's
+// filing: the import neither writes the old filing over it nor clears or patches what it filed.
+function legacyFilingIsCurrent(owner: AgentSidebarOwner, candidate: LegacyPortalImportCandidate): boolean {
+  return (
+    agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject[candidate.sessionId] ===
+      candidate.projectId && !hasPendingPortalMembershipWrite(owner, candidate.sessionId)
+  )
 }
 
 type CandidateOutcome =
@@ -80,6 +94,10 @@ async function importOneLegacyCandidate(
     return { kind: 'skipped', settle: true }
   }
 
+  if (!legacyFilingIsCurrent(owner, candidate)) {
+    return { kind: 'skipped', settle: false }
+  }
+
   const membership: ProjectMembershipEdit =
     candidate.projectId === DETACHED_PORTAL_PROJECT
       ? { state: 'detached' }
@@ -94,7 +112,10 @@ async function importOneLegacyCandidate(
   try {
     const res = await setSessionProjectMembershipRemote(candidate.sessionId, membership, scope, { identity })
     const confirmed = Object.hasOwn(res, 'project_id') ? (res.project_id ?? null) : candidate.projectId
-    patchLoadedSessionProjectId(owner, candidate.sessionId, confirmed)
+
+    if (legacyFilingIsCurrent(owner, candidate)) {
+      patchLoadedSessionProjectId(owner, candidate.sessionId, confirmed)
+    }
 
     return { kind: 'imported', settle: true }
   } catch (err) {
@@ -155,7 +176,7 @@ export async function importLegacyPortalProjectMemberships(
 
   $portalProjectImporting.set({ ...$portalProjectImporting.get(), [key]: true })
   const scope = scopeForPortalOwner(owner)
-  const settledIds: string[] = []
+  const settled: LegacyPortalImportCandidate[] = []
   const summary: LegacyPortalImportSummary = { failed: 0, imported: 0, missing: 0, skipped: 0 }
 
   try {
@@ -166,7 +187,7 @@ export async function importLegacyPortalProjectMemberships(
       summary[outcome.kind] += 1
 
       if (outcome.settle) {
-        settledIds.push(candidate.sessionId)
+        settled.push(candidate)
       }
 
       if (outcome.kind === 'failed' && outcome.unsupported) {
@@ -176,9 +197,10 @@ export async function importLegacyPortalProjectMemberships(
       }
     }
 
-    if (settledIds.length > 0) {
-      clearLegacyPortalSessionProjectEntries(owner, settledIds)
-    }
+    clearLegacyPortalSessionProjectEntries(
+      owner,
+      settled.filter(candidate => legacyFilingIsCurrent(owner, candidate)).map(candidate => candidate.sessionId)
+    )
 
     if (summary.imported > 0) {
       void syncPortalAgentProjects(owner)

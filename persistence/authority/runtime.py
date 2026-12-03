@@ -330,7 +330,9 @@ class Sidebar(_Command):
     _keys: ClassVar[tuple[str, ...]] = ("title", "archived", "hidden", "pinned", "unread")
 
     def payload(self) -> dict[str, Any]:
-        out = super().payload()
+        # Named, not zero-argument super(): ``slots=True`` rebuilds the class, and that form then
+        # raises TypeError on Python 3.11, which ``requires-python`` still admits.
+        out = _Command.payload(self)
         if self.project_membership is not None:
             out["project_membership"] = self.project_membership.to_wire()
         return out

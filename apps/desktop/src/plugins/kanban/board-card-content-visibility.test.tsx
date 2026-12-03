@@ -84,6 +84,25 @@ describe('kanban card root', () => {
     }
   })
 
+  it('gives every element carrying data-task-id the kanban-card class', async () => {
+    const { container } = renderBoard()
+
+    await screen.findByText('Ready card one')
+    await screen.findByText('Ready card two')
+    await screen.findByText('Running card')
+
+    const cards = Array.from(container.querySelectorAll<HTMLElement>('[data-task-id]'))
+
+    expect(cards.length, `expected exactly 3 elements with data-task-id, got ${cards.length}`).toBe(3)
+
+    for (const card of cards) {
+      expect(
+        card.classList.contains('kanban-card'),
+        `element with data-task-id "${card.dataset.taskId}" must carry the class kanban-card`
+      ).toBe(true)
+    }
+  })
+
   it('renders the activity ring inside the kanban-card root of a running card', async () => {
     renderBoard()
 

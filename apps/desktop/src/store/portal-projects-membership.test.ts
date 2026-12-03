@@ -127,3 +127,96 @@ describe('local-only project moves on a project_id-capable backend', () => {
     expect(shownProject('s-1')).toBe(localProject.id)
   })
 })
+
+describe('overlapping membership writes for one chat', () => {
+  function deferredReplies() {
+    const replies: { reject: (error: Error) => void; resolve: (value: unknown) => void }[] = []
+    setSessionProjectMembershipRemote.mockImplementation(
+      () =>
+        new Promise((resolve, reject) => {
+          replies.push({ reject, resolve })
+        })
+    )
+
+    return replies
+  }
+
+  function seedTwoBackendProjects(): PortalProject[] {
+    recordPortalBackendProjectSupport(owner, true)
+
+    const listed = [
+      { id: 'p_one', name: 'One' },
+      { id: 'p_two', name: 'Two' }
+    ]
+
+    mergeBackendPortalProjects(owner, listed)
+    requestGatewayForAgent.mockImplementation(async (_connection: unknown, _profile: unknown, method: string) =>
+      method === 'projects.list' ? { projects: listed } : { projects: [] }
+    )
+    $sessions.set([{ id: 's-1', profile: 'default', project_id: null, started_at: 1 } as SessionInfo])
+
+    return agentPortalProjectsFor($portalAgentProjects.get(), owner).projects
+  }
+
+  it('an older reply landing last does not overwrite the newer move', async () => {
+    const [one, two] = seedTwoBackendProjects()
+    const replies = deferredReplies()
+    const first = moveSessionToPortalProjectSynced(owner, 's-1', one)
+    const second = moveSessionToPortalProjectSynced(owner, 's-1', two)
+    await vi.waitFor(() => expect(replies).toHaveLength(2))
+
+    replies[1].resolve({ ok: true, project_id: 'p_two', revision: 3 })
+    await second
+    replies[0].resolve({ ok: true, project_id: 'p_one', revision: 2 })
+    await first
+
+    expect($sessions.get()[0].project_id).toBe('p_two')
+    expect(shownProject('s-1')).toBe('p_two')
+  })
+
+  it('keeps the newer move on screen while it is still in flight', async () => {
+    const [one, two] = seedTwoBackendProjects()
+    const replies = deferredReplies()
+    const first = moveSessionToPortalProjectSynced(owner, 's-1', one)
+    const second = moveSessionToPortalProjectSynced(owner, 's-1', two)
+    await vi.waitFor(() => expect(replies).toHaveLength(2))
+
+    replies[0].resolve({ ok: true, project_id: 'p_one', revision: 2 })
+    await first
+
+    expect(shownProject('s-1')).toBe('p_two')
+    replies[1].resolve({ ok: true, project_id: 'p_two', revision: 3 })
+    await second
+    expect(shownProject('s-1')).toBe('p_two')
+  })
+
+  it('an older write failing does not end the newer move still in flight', async () => {
+    const [one, two] = seedTwoBackendProjects()
+    const replies = deferredReplies()
+    const first = moveSessionToPortalProjectSynced(owner, 's-1', one)
+    const second = moveSessionToPortalProjectSynced(owner, 's-1', two)
+    await vi.waitFor(() => expect(replies).toHaveLength(2))
+
+    replies[0].reject(new Error('409 revision_conflict'))
+    await first
+
+    expect(shownProject('s-1')).toBe('p_two')
+    replies[1].resolve({ ok: true, project_id: 'p_two', revision: 2 })
+    await second
+  })
+
+  it('shows the older write when it is the one the backend kept', async () => {
+    const [one, two] = seedTwoBackendProjects()
+    const replies = deferredReplies()
+    const first = moveSessionToPortalProjectSynced(owner, 's-1', one)
+    const second = moveSessionToPortalProjectSynced(owner, 's-1', two)
+    await vi.waitFor(() => expect(replies).toHaveLength(2))
+
+    replies[1].reject(new Error('409 revision_conflict'))
+    await second
+    replies[0].resolve({ ok: true, project_id: 'p_one', revision: 2 })
+    await first
+
+    expect(shownProject('s-1')).toBe('p_one')
+  })
+})

@@ -26,6 +26,7 @@ import {
   ownerSupportsProjectMembership,
   patchPortalProject,
   PORTAL_PROJECT_NAME_MAX,
+  portalOptimisticKey,
   type PortalProject,
   type PortalProjectBackendSessions,
   portalProjectCacheKey,
@@ -47,6 +48,16 @@ const SYNC_TIMEOUT_MS = 8_000
 const TREE_SYNC_TIMEOUT_MS = 15_000
 const inFlightSync = new Map<string, Promise<void>>()
 const inFlightProjectSessions = new Map<string, Promise<void>>()
+// Membership writes to one chat can overlap (different targets are different mutation keys) and
+// their replies can land out of order: only the newest write ends the optimistic state, and a
+// reply patches the row only when its revision is newer than the last one applied. The record
+// lives while any write for that chat is in flight.
+interface MembershipWrites {
+  appliedRevision?: number
+  generation: number
+  pending: number
+}
+const membershipWrites = new Map<string, MembershipWrites>()
 function isActiveOwner(owner: AgentSidebarOwner): boolean {
   const activeConn = activeGatewayConnectionId()
   const activeProfile = ($activeGatewayProfile.get() || 'default').trim().toLowerCase()
@@ -177,6 +188,12 @@ export async function persistPortalSessionMembership(
   shownAs?: string
 ): Promise<boolean> {
   const optimistic = membershipToStoredValue(membership)
+  const writeKey = portalOptimisticKey(owner, sessionId)
+  const writes = membershipWrites.get(writeKey) ?? { generation: 0, pending: 0 }
+  const generation = ++writes.generation
+  const isLatestWrite = () => writes.generation === generation
+  writes.pending += 1
+  membershipWrites.set(writeKey, writes)
   setPortalOptimisticSessionProject(owner, sessionId, shownAs ?? optimistic)
 
   if (membership.state === 'assigned') {
@@ -187,15 +204,30 @@ export async function persistPortalSessionMembership(
     const res = await setSessionProjectMembershipRemote(sessionId, membership, scopeForPortalOwner(owner))
     recordPortalBackendProjectSupport(owner, true)
     const confirmed = Object.hasOwn(res, 'project_id') ? (res.project_id ?? null) : optimistic
-    patchLoadedSessionProjectId(owner, sessionId, confirmed)
-    clearPortalOptimisticSessionProject(owner, sessionId)
+    const applied = writes.appliedRevision
+    const fresh = typeof res.revision === 'number' ? applied === undefined || res.revision > applied : isLatestWrite()
+
+    if (fresh) {
+      if (typeof res.revision === 'number') {
+        writes.appliedRevision = res.revision
+      }
+
+      patchLoadedSessionProjectId(owner, sessionId, confirmed)
+    }
+
+    if (isLatestWrite()) {
+      clearPortalOptimisticSessionProject(owner, sessionId)
+    }
+
     clearLegacyPortalSessionProjectEntries(owner, [sessionId])
     void syncPortalAgentProjects(owner)
     refreshActiveProjectStores(owner)
 
     return true
   } catch (err) {
-    clearPortalOptimisticSessionProject(owner, sessionId)
+    if (isLatestWrite()) {
+      clearPortalOptimisticSessionProject(owner, sessionId)
+    }
 
     if (isUnsupportedProjectMembershipError(err)) {
       recordPortalBackendProjectSupport(owner, false)
@@ -208,6 +240,12 @@ export async function persistPortalSessionMembership(
     }
 
     return false
+  } finally {
+    writes.pending -= 1
+
+    if (writes.pending === 0) {
+      membershipWrites.delete(writeKey)
+    }
   }
 }
 

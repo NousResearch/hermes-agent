@@ -1237,3 +1237,107 @@ def test_reconcilers_bound_r2_time_and_warn_on_stalled_endpoint(monkeypatch, cap
         assert "::warning title=Microsoft Store::R2 GET /" in err and "-> 502: bad gateway." in err
     finally:
         close()
+
+
+def _published_store_records(versions_and_files):
+    manifests = {}
+    records = []
+    for version, filename in versions_and_files:
+        claim_tag = f"rc.1-v{version}"
+        raw = json.dumps({"files": [{"path": filename}]}).encode()
+        manifests[f"releases/tag/{claim_tag}/release-candidates.json"] = raw
+        records.append({
+            "state": "published",
+            "lanes": frozenset({"windows-store"}),
+            "version": version,
+            "tag": f"v{version}",
+            "claim_tag": claim_tag,
+            "candidate_manifest_sha256": hashlib.sha256(raw).hexdigest(),
+        })
+    return records, manifests
+
+
+def test_reconcile_store_reuses_token_and_pending_submission_across_published_fallback(monkeypatch):
+    from scripts.releases import sequencer, store
+    from tests.scripts.test_release_store import STORE_FILE, _Api
+
+    records, manifests = _published_store_records([
+        ("0.21.5", STORE_FILE),
+        ("0.21.6", "Store-HermesBundled-2026.7000.1.0-win.msixbundle"),
+        ("0.21.7", "Store-HermesBundled-2026.7001.1.0-win.msixbundle"),
+    ])
+    api = _Api(status="PendingCommit", files=[STORE_FILE])
+    release_from_env = store.release_from_env
+    monkeypatch.setattr(store, "release_from_env", lambda env, manifest: release_from_env(env, manifest, run=api))
+    env = {"MS_STORE_PRODUCT_ID": "9NTEST", "MS_STORE_TENANT_ID": "T",
+           "MS_STORE_CLIENT_ID": "C", "MS_STORE_CLIENT_SECRET": "S"}
+
+    sequencer._reconcile_store(env, records, manifests.__getitem__)
+
+    assert api.mode == "Immediate" and api.commits == 1
+    assert sum(1 for r in api.requests if r["url"].endswith("/token")) == 1
+    assert sum(1 for r in api.requests if r["method"] == "GET" and r["url"].endswith("/applications/9NTEST")) == 1
+    assert sum(1 for r in api.requests if r["method"] == "GET" and r["url"].endswith(f"/submissions/{api.pending}")) == 1
+
+
+def test_reconcile_store_stops_when_pending_draft_belongs_to_an_unpublished_claim(monkeypatch, capsys):
+    from scripts.releases import sequencer, store
+    from tests.scripts.test_release_store import STORE_FILE, _Api
+
+    records, manifests = _published_store_records([
+        ("0.21.4", "Store-HermesBundled-2026.6800.1.0-win.msixbundle"),
+        ("0.21.5", STORE_FILE),
+        ("0.21.6", "Store-HermesBundled-2026.7000.1.0-win.msixbundle"),
+    ])
+    records.append({
+        "state": "running",
+        "lanes": frozenset({"windows-store"}),
+        "version": "0.21.7",
+        "tag": "v0.21.7",
+        "claim_tag": "rc.1-v0.21.7",
+        "candidate_manifest_sha256": None,
+    })
+    api = _Api(
+        status="PendingCommit",
+        files=["Store-HermesBundled-2026.7100.1.0-win.msixbundle"],
+        claim_tag="rc.1-v0.21.7",
+    )
+    release_from_env = store.release_from_env
+    monkeypatch.setattr(store, "release_from_env", lambda env, manifest: release_from_env(env, manifest, run=api))
+    read_keys = []
+
+    def read_archive(key):
+        read_keys.append(key)
+        return manifests[key]
+
+    env = {"MS_STORE_PRODUCT_ID": "9NTEST", "MS_STORE_TENANT_ID": "T",
+           "MS_STORE_CLIENT_ID": "C", "MS_STORE_CLIENT_SECRET": "S"}
+
+    sequencer._reconcile_store(env, records, read_archive)
+
+    assert api.commits == 0
+    assert read_keys == ["releases/tag/rc.1-v0.21.6/release-candidates.json"]
+    assert sum(1 for r in api.requests if r["url"].endswith("/token")) == 1
+    assert sum(1 for r in api.requests if r["method"] == "GET" and r["url"].endswith("/applications/9NTEST")) == 1
+    assert capsys.readouterr().out.count("::warning title=Microsoft Store::") == 1
+
+
+def test_reconcile_store_walks_older_published_when_pending_claim_is_also_published(monkeypatch):
+    from scripts.releases import sequencer, store
+    from tests.scripts.test_release_store import STORE_FILE, _Api
+
+    records, manifests = _published_store_records([
+        ("0.21.5", STORE_FILE),
+        ("0.21.6", "Store-HermesBundled-2026.7000.1.0-win.msixbundle"),
+    ])
+    api = _Api(status="PendingCommit", files=[STORE_FILE], claim_tag="rc.1-v0.21.5")
+    release_from_env = store.release_from_env
+    monkeypatch.setattr(store, "release_from_env", lambda env, manifest: release_from_env(env, manifest, run=api))
+    env = {"MS_STORE_PRODUCT_ID": "9NTEST", "MS_STORE_TENANT_ID": "T",
+           "MS_STORE_CLIENT_ID": "C", "MS_STORE_CLIENT_SECRET": "S"}
+
+    sequencer._reconcile_store(env, records, manifests.__getitem__)
+
+    assert api.mode == "Immediate" and api.commits == 1
+    assert sum(1 for r in api.requests if r["url"].endswith("/token")) == 1
+    assert sum(1 for r in api.requests if r["method"] == "GET" and r["url"].endswith("/applications/9NTEST")) == 1

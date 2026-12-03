@@ -487,7 +487,14 @@ def _reconcile_store(env: dict, records: list[dict], read_archive) -> None:
     from scripts.releases import r2, store
 
     # Channels are already durable; Store recovery must not depend on advancing them again.
-    with r2.time_budget(RECONCILE_R2_BUDGET_SECONDS, per_request_timeout=RECONCILE_R2_REQUEST_TIMEOUT):
+    with (
+        r2.time_budget(RECONCILE_R2_BUDGET_SECONDS, per_request_timeout=RECONCILE_R2_REQUEST_TIMEOUT),
+        store.reconcile_session() as session,
+    ):
+        unpublished_claims = {
+            row["claim_tag"] for row in records
+            if row["state"] != "published" and row.get("claim_tag")
+        }
         for record in sorted(records, key=lambda row: _key(row["version"]), reverse=True):
             if record["state"] != "published" or "windows-store" not in record["lanes"]:
                 continue
@@ -503,6 +510,9 @@ def _reconcile_store(env: dict, records: list[dict], read_archive) -> None:
                 return
             # A newer public release may have failed its advisory upload, leaving an older one held.
             if result != "superseded":
+                return
+            owner_claim = session.pending_claim_tag()
+            if owner_claim and owner_claim in unpublished_claims:
                 return
 
 

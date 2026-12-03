@@ -199,6 +199,7 @@ from plugins.platforms.telegram import telegram_flood_window as _flood_window
 from plugins.platforms.telegram.telegram_media_fetch import (
     cache_replied_media, fetch_telegram_file, local_root, merged_typed_text, record_typed_text)
 from plugins.platforms.telegram.telegram_ids import normalize_telegram_chat_id, parse_send_target, parse_telegram_message_id
+from plugins.platforms.telegram.copy_tokens import monospace_tokens
 from plugins.platforms.telegram.telegram_resolved_prompt import edit_keeping_prompt
 from plugins.platforms.telegram.telegram_clarify_binding import ClarifyPrompt, tap_matches_prompt
 from plugins.platforms.telegram.telegram_clarify_multi import handle_multi_token, multi_prompt_extras, resolve_clarify_choice
@@ -1254,7 +1255,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     def _rich_message_payload(self, content: str, *, skip_entity_detection: bool = False) -> dict[str, Any]:
         """``InputRichMessage`` from RAW markdown — never ``format_message(content)``, whose MarkdownV2
-        escaping destroys table pipes. Currency ``$`` is escaped so two amounts never pair as inline math."""
+        escaping destroys table pipes. Currency ``$`` is escaped so two amounts never pair as inline math.
+        Data tokens are wrapped in inline code first, the same tap-to-copy rule as the legacy path."""
+        content = monospace_tokens(content)
         payload: dict[str, Any] = {"markdown": degrade_unrenderable_links(
             escape_rich_currency_dollars(rich_normalize_linebreaks(escape_literal_hash_prefixes(normalize_rich_latex(content)))))}
         if skip_entity_detection or RICH_EMAIL_TOKEN_RE.search(content):
@@ -5150,8 +5153,12 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return {"name": str(chat_id), "type": "dm", "error": str(e)}
 
     def format_message(self, content: str) -> str:
-        """Convert standard markdown to Telegram MarkdownV2 (``telegram_markdown.to_markdown_v2``)."""
-        return to_markdown_v2(content)
+        """Convert standard markdown to Telegram MarkdownV2 (``telegram_markdown.to_markdown_v2``).
+
+        Data tokens are wrapped in inline code first: MarkdownV2 escaping turns a late backtick
+        into literal ``\\```, so wrapping has to precede the conversion.
+        """
+        return to_markdown_v2(monospace_tokens(content))
 
 
     # ── Group mention gating ──────────────────────────────────────────────

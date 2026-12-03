@@ -13,8 +13,8 @@ image: https://raw.githubusercontent.com/kuboprotocol/hermes-vertal-run/384342fb
 readme: true
 platforms: []
 known_issues:
-  - "Sign in once after installing: hermes mcp add vertalrun --url https://vertalrun.com/mcp --auth oauth"
-  - "No browser (server, SSH, scheduled runs): use a Vertal Run API key instead: hermes mcp add vertalrun --url https://vertalrun.com/mcp --auth header"
+  - "Sign in once after installing: hermes mcp add vertalrun --url https://vertalrun.com/mcp --auth oauth --connect-timeout 300"
+  - "No browser (server, SSH, scheduled runs): use a Vertal Run API key instead: hermes mcp add vertalrun --url https://vertalrun.com/mcp --auth header --connect-timeout 300"
 capabilities:
   provides_tools: []
   provides_hooks: []

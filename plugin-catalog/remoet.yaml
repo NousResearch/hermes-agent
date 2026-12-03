@@ -12,7 +12,7 @@ docs_url: https://github.com/remoet-labs/agent-skills/blob/3e153fdadc552265f6281
 version: "1.0.0"
 platforms: []
 known_issues:
-  - 'Sign in once for the personal tools: hermes mcp add remoet --url https://api.remoet.dev/mcp/oauth --auth oauth, then add `trust: untrusted` under `mcp_servers.remoet` in config.yaml to keep the approval prompt'
+  - 'Sign in once for the personal tools: hermes mcp add remoet --url https://api.remoet.dev/mcp/oauth --auth oauth --connect-timeout 300, then add `trust: untrusted` under `mcp_servers.remoet` in config.yaml to keep the approval prompt'
 capabilities:
   provides_tools: []
   provides_hooks: []

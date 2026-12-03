@@ -13,7 +13,7 @@ image: https://raw.githubusercontent.com/adplug-app/adplug-hermes-plugin/7d3a8e7
 readme: true
 platforms: []
 known_issues:
-  - "Add AdPlug's server once after installing: hermes mcp add adplug --url https://api.adplug.app/mcp --auth oauth, sign in when the browser opens, then run /reload-mcp."
+  - "Add AdPlug's server once after installing: hermes mcp add adplug --url https://api.adplug.app/mcp --auth oauth --connect-timeout 300, sign in when the browser opens, then run /reload-mcp."
 capabilities:
   provides_tools: []
   provides_hooks: []

@@ -12,7 +12,7 @@ docs_url: https://tradytics.com/docs/mcp
 readme: true
 platforms: []
 known_issues:
-  - "Sign in once after installing: hermes mcp add tradytics --url https://tradytics.com/mcp --auth oauth"
+  - "Sign in once after installing: hermes mcp add tradytics --url https://tradytics.com/mcp --auth oauth --connect-timeout 300"
 capabilities:
   provides_tools: []
   provides_hooks: []

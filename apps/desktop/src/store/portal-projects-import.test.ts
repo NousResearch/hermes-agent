@@ -333,7 +333,9 @@ describe('a move made while the legacy import runs', () => {
   })
 
   it("keeps the import's filing over an older receipt that a pending move replays after it", async () => {
-    seed()
+    const local = seed()
+    // A local-only move's first attempt committed `auto` at revision 5 and timed out; the import read
+    // that snapshot, so its write lands at 6 while the retried move is pending.
     getSessionMutationSnapshot.mockResolvedValue(snapshot)
     requestGatewayForAgent.mockImplementation(async (_connection: unknown, _profile: unknown, method: string) =>
       method === 'projects.list' ? { projects: [{ id: 'p_bundles', name: 'Bundles' }] } : { projects: [] }
@@ -350,15 +352,16 @@ describe('a move made while the legacy import runs', () => {
 
     const importing = importLegacyPortalProjectMemberships(owner, { silent: true })
     await vi.waitFor(() => expect(replies.p_bundles).toBeDefined())
-    const moving = persistPortalSessionMembership(owner, 's-1', { project_id: 'p_a', state: 'assigned' })
-    await vi.waitFor(() => expect(replies.p_a).toBeDefined())
-    replies.p_bundles({ ok: true, project_id: 'p_bundles', revision: 7 })
+    const moving = moveSessionToPortalProjectSynced(owner, 's-1', local)
+    await vi.waitFor(() => expect(replies.auto).toBeDefined())
+    replies.p_bundles({ ok: true, project_id: 'p_bundles', revision: 6 })
     await importing
-    // A retried move replays the receipt of an attempt that committed before the import.
-    replies.p_a({ ok: true, project_id: 'p_a', revision: 6 })
+    // The retried move gets the first attempt's receipt back.
+    replies.auto({ ok: true, project_id: null, revision: 5 })
     await moving
 
     expect($sessions.get()[0]?.project_id).toBe('p_bundles')
+    expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject['s-1']).toBe('p_bundles')
   })
 
   it('keeps its filing and row when it lands while the import writes that chat', async () => {

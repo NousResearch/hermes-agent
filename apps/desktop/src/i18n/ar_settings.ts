@@ -810,7 +810,10 @@ export const arSettings = {
         noLan: 'لا يملك هذا الحاسوب عنوان شبكة يمكن للأجهزة الأخرى الوصول إليه.',
         modePublic: 'عنواني الخاص',
         modePublicDetail: port =>
-          `عنوان HTTPS تديره بالفعل، مثل Tailscale Serve أو نفق، يحوّل إلى http://127.0.0.1:${port}.`
+          `عنوان HTTPS تديره بالفعل، مثل Tailscale Serve أو نفق، يحوّل إلى http://127.0.0.1:${port}.`,
+        multiAccount: providers =>
+          `قد يسمح تسجيل الدخول عبر ${providers} بأكثر من حساب. كل من يسجّل الدخول يتصرّف باسمك، بالمحادثات والذاكرة والوكيل والطرفية نفسها. امنح كل شخص ملفًا شخصيًا خاصًا به أو نسخة Hermes خاصة به.`,
+        multiAccountDocs: 'مالك واحد لكل Hermes'
       }
     },
     keys: {

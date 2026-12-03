@@ -39,11 +39,37 @@ export const itNotices = {
       'Hermes può mantenere il computer sveglio mentre un’attività è in esecuzione. Lo schermo si spegne comunque, e a batteria il computer potrebbe comunque andare in riposo.',
     action: 'Tieni sveglio il computer mentre lavora'
   },
+  freePlanLimit: {
+    title: 'Hai raggiunto il limite gratuito',
+    body: time =>
+      (time ? `Il tuo utilizzo gratuito si azzera alle ${time}. ` : '') +
+      'I piani partono da 20 $ al mese, con utilizzo incluso su qualsiasi modello e Hermes nel cloud, che continua a lavorare anche a computer spento.',
+    status: time => (time ? `Limite gratuito raggiunto · Si azzera alle ${time}` : 'Limite gratuito raggiunto'),
+    viewPlans: 'Vedi i piani',
+    sendWhenResets: 'Invia quando si azzera',
+    sendsAt: time => `Invio alle ${time}`,
+    welcomeBack: 'Eccoti di nuovo! Vuoi che invii il prompt precedente?',
+    sendPrompt: 'Invia il prompt precedente'
+  },
+  billingBlock: {
+    titleNous: 'Senza crediti Nous',
+    titleProvider: provider => `Senza crediti: ${provider}`,
+    fallbackMessage: 'Il tuo account ha esaurito i crediti. Aggiungi crediti per continuare.',
+    openBilling: 'Apri la fatturazione',
+    addCredits: 'Aggiungi crediti',
+    dismiss: 'Ignora'
+  },
   connectorOffer: {
     heading: 'Mantieni le app connesse',
     body: 'Accedi con un account Nous gratuito per mantenere su tuo account le app che hai collegato, come Gmail o Slack.'
   }
 } satisfies Pick<
   TranslationOverrides,
-  'remoteDisplayBanner' | 'butterbar' | 'promptNotices' | 'keepAwakeOffer' | 'connectorOffer'
+  | 'remoteDisplayBanner'
+  | 'butterbar'
+  | 'promptNotices'
+  | 'keepAwakeOffer'
+  | 'connectorOffer'
+  | 'billingBlock'
+  | 'freePlanLimit'
 >

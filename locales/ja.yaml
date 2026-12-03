@@ -627,6 +627,8 @@ gateway:
   yolo:
     disabled: "⚠️ このセッションの YOLO モードは **OFF** — 危険なコマンドには承認が必要です。"
     enabled: "⚡ このセッションの YOLO モードは **ON** — すべてのコマンドが自動承認されます。注意して使用してください。"
+    admin_only: "YOLO モードを有効にできるのはゲートウェイ管理者だけです。"
+    shared_refused: "共有チャットやスレッドでは YOLO モードを有効にできません — 他のメンバーにも適用されてしまいます。DM を使ってください。"
   shared:
     fallback_model_suffix: " — 代替モデル、本来は `{primary}`"
     session_db_unavailable: "セッションデータベースが利用できません。"

@@ -10,7 +10,7 @@ from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
 from approval.context import reset_current_session_key, set_current_session_key
-from approval.gate import check_dangerous_command, disable_session_yolo, is_session_yolo_enabled
+from approval.gate import check_dangerous_command, disable_session_yolo, enable_session_yolo, is_session_yolo_enabled
 
 
 @pytest.fixture(autouse=True)
@@ -287,3 +287,36 @@ async def test_yolo_command_rejects_broadcast_sources_that_report_dm(platform):
     finally:
         disable_session_yolo(session_key)
 
+
+@pytest.mark.parametrize("source", [
+    # A Slack group DM keys "dm" but is shared by every member.
+    SessionSource(platform=Platform.SLACK, chat_id="G1", chat_type="dm", user_id="admin-1", shared_session=True),
+    # A Discord channel message keys on the auto-thread it opens, shared by default.
+    SessionSource(platform=Platform.DISCORD, chat_id="c1", chat_type="group", user_id="admin-1",
+                  prospective_thread_id="t1"),
+    # A participant-less group message keys the whole chat.
+    SessionSource(platform=Platform.TELEGRAM, chat_id="g1", chat_type="group"),
+    # A webhook route: one fixed sender id for whoever holds the route secret.
+    SessionSource(platform=Platform.WEBHOOK, chat_id="webhook:r1:d1", chat_type="webhook", user_id="webhook:r1"),
+], ids=["slack-group-dm", "discord-auto-thread", "no-participant", "webhook"])
+@pytest.mark.asyncio
+async def test_yolo_command_refuses_every_shared_key_shape(source):
+    """Each shape shares its session key with other senders, so enabling YOLO there is refused."""
+    runner = _make_runner()
+    key = runner._session_key_for_source(source)
+    response = await runner._handle_yolo_command(MessageEvent(text="/yolo", source=source))
+    assert "shared" in response.lower() and is_session_yolo_enabled(key) is False
+
+
+@pytest.mark.asyncio
+async def test_yolo_off_is_never_refused():
+    """A bypass already on (set before the guard existed) can still be switched off by anyone."""
+    runner = _make_runner()
+    runner.config = SimpleNamespace(group_sessions_per_user=False, platforms={
+        Platform.TELEGRAM: SimpleNamespace(extra={"group_allow_admin_from": ["admin-1"],
+                                                  "group_user_allowed_commands": ["yolo"]})})
+    event = _make_event("shared-chat", user_id="member-1", chat_type="group")
+    key = runner._session_key_for_source(event.source)
+    enable_session_yolo(key)
+    response = await runner._handle_yolo_command(event)
+    assert "OFF" in response and is_session_yolo_enabled(key) is False

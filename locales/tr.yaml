@@ -627,6 +627,8 @@ gateway:
   yolo:
     disabled: "⚠️ Bu oturumda YOLO modu **KAPALI** — tehlikeli komutlar onay gerektirecek."
     enabled: "⚡ Bu oturumda YOLO modu **AÇIK** — tüm komutlar otomatik onaylanır. Dikkatli kullanın."
+    admin_only: "YOLO modunu yalnızca gateway yöneticileri açabilir."
+    shared_refused: "YOLO modu paylaşılan bir sohbette veya ileti dizisinde açılamaz — diğer üyeler de devralır. Doğrudan mesaj kullanın."
   shared:
     fallback_model_suffix: " — yedek, asıl model `{primary}`"
     session_db_unavailable: "Oturum veritabanı kullanılamıyor."

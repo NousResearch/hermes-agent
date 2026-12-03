@@ -29,6 +29,7 @@ import {
 
 // Native completion notification.
 import { bindCompletionNotify, type CompletionEvent, onKanbanEventsFrame } from './completion-notify'
+import { parseDependencyLinesMode } from './dependency-edges'
 import type {
   BoardExportResult,
   BoardImportResult,
@@ -90,6 +91,10 @@ export const $lanesByProfile = atom<boolean>(false)
  *  auto: empty lanes collapse to a rail, occupied lanes expand. Persisted. */
 export const $collapsedLanes = atom<Record<string, boolean>>({})
 
+/** When dependency edges are drawn: never, on hover, or always. Persisted. */
+export type DependencyLinesMode = 'off' | 'hover' | 'always'
+export const $dependencyLines = atom<DependencyLinesMode>('hover')
+
 /** Cache scope of the local pool — the SDK atom's own spelling. */
 const LOCAL_SCOPE = 'local'
 
@@ -100,6 +105,7 @@ const PINNED_BOARDS_KEY = 'pinnedBoards'
 const INTRO_KEY = 'introDismissed'
 const LANES_KEY = 'lanesByProfile'
 const COLLAPSED_KEY = 'collapsedLanes'
+const DEPENDENCY_LINES_KEY = 'dependencyLines'
 
 // Last frame cursor per (connection, board) this plugin bind. The socket
 // reopens on every board switch and connection change; resuming from the last
@@ -247,14 +253,15 @@ export function bindApi(
   unsubs.push(() => queryClient.setQueryDefaults(KANBAN_KEY_ROOT, {}))
 
   // Hydrate an atom from storage and keep storage in sync with it.
-  const persist = <T>(atom: Persisted<T>, key: string, fallback: T) => {
-    atom.set(storage.get(key, fallback))
+  const persist = <T>(atom: Persisted<T>, key: string, fallback: T, parse: (stored: unknown) => T = v => v as T) => {
+    atom.set(parse(storage.get(key, fallback)))
     unsubs.push(atom.listen(value => storage.set(key, value)))
   }
 
   persist($introDismissed, INTRO_KEY, false)
   persist($lanesByProfile, LANES_KEY, false)
   persist($collapsedLanes, COLLAPSED_KEY, {})
+  persist($dependencyLines, DEPENDENCY_LINES_KEY, 'hover', parseDependencyLinesMode)
 
   eventCursorByBoard.clear()
 

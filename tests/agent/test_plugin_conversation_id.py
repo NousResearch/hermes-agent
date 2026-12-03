@@ -109,10 +109,10 @@ def test_conversation_id_survives_compression_rotation(path, source, tmp_path, p
 
 
 def test_delegated_child_reports_its_delegators_conversation(tmp_path, probe, monkeypatch):
-    from tools import delegate_tool
-    import tools.delegate_tool_config as delegate_config
+    from agent.subagents import spawn as delegate_tool
+    import agent.subagents.config as delegate_config
 
-    monkeypatch.setattr("tools.delegate_tool_config._load_config", dict)
+    monkeypatch.setattr("agent.subagents.config._load_config", dict)
     monkeypatch.setattr(delegate_config, "_load_config", dict)
     parent = _agent(None, session_id="parent-root")
     child = delegate_tool._build_child_agent(task_index=0, goal="goal", context=None, toolsets=["conv_probe"],

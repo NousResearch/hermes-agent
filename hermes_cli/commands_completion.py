@@ -123,8 +123,7 @@ def _tools_completions(sub_text: str, sub_lower: str):
         return
     already = set(completed[1:])
     from hermes_cli.config import load_config_readonly
-    from hermes_cli.tools_config import (
-        CONFIGURABLE_TOOLSETS, _get_platform_tools, _get_plugin_toolset_keys)
+    from tools.toolsets import CONFIGURABLE_TOOLSETS, _get_platform_tools, _get_plugin_toolset_keys
     # Readonly loader: per keystroke and never mutates, so skip load_config()'s deepcopy.
     # Read-only path: the completer only inspects the config (toolset enable state + MCP server names) — it
     # never mutates it. Use the readonly loader so the per-keystroke completion doesn't pay the defensive

@@ -402,6 +402,23 @@ def test_promote_writes_the_stable_mac_feed_from_the_attempt_archive(tmp_path, m
     assert [entry['url'].rsplit('/', 1)[1] for entry in feed['files']] == ['HermesBundled-1.2.3-mac-arm64.zip']
 
 
+def test_embedded_descriptor_is_the_stable_feed_promotion_publishes(tmp_path, monkeypatch, r2_server, https_origin,
+                                                                    staged_candidate):
+    """A sideload MSIX embeds (uap13:AutoUpdate) the descriptor its stable promotion publishes."""
+    import urllib.request
+
+    manifest, _, base = staged_candidate
+    monkeypatch.setattr(urllib.request, 'urlopen', https_origin.opener)
+    artifacts.promote(manifest, tmp_path / 'promote', base)
+    windows = next(row for row in manifest['packages'] if row['platform'] == 'windows')
+    bundle = next(item['path'] for item in manifest['files'] if item['url'] == windows['artifact']['url'])
+    embedded = tmp_path / 'Update.appinstaller'
+    artifacts.write_embedded_appinstaller(embedded, tag=manifest['tag'], archive=manifest['archive'], bundle=bundle,
+                                          identity=windows['identity'], publisher=windows['publisher'],
+                                          version=windows['version'], public_base=base + '/')
+    assert embedded.read_bytes() == r2_server.store['releases/win32/stable/stable.appinstaller'][0]
+
+
 def test_promote_refuses_when_the_macos_feed_is_missing(tmp_path, monkeypatch, r2_server, https_origin, staged_candidate):
     import urllib.request
 

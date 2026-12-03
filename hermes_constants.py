@@ -15,7 +15,7 @@ from pathlib import Path
 
 _profile_fallback_warned: bool = False
 
-# TUI busy-indicator styles (CLI /indicator, TUI gateway config, /help registry).
+# TUI busy-indicator styles (CLI /statusbar indicator, TUI gateway config, /help registry).
 # Keep in sync with INDICATOR_STYLES / DEFAULT_INDICATOR_STYLE in ui-tui/src/app/interfaces.ts.
 INDICATOR_STYLES: tuple[str, ...] = ("ascii", "emoji", "kaomoji", "unicode")
 DEFAULT_INDICATOR_STYLE: str = "kaomoji"
@@ -277,7 +277,7 @@ def pin_process_hermes_home(path: str | Path | None) -> None:
     ``os.environ["HERMES_HOME"]`` for legacy readers (Hermes WebUI) otherwise makes every turn's own
     profile look like the launch profile: ``agent.secret_scope.serves_routed_profile()`` turns
     False and that turn's MCP connections fall back to bare, cross-profile names; the sibling
-    launch-home checks (``secret_scope._is_process_home``, ``tools.environments.local._is_routed_home``,
+    launch-home checks (``secret_scope._is_process_home``, ``terminal_backends.local._is_routed_home``,
     ``hermes_cli.env_loader._process_hermes_home``) misjudge the same way. ``None`` clears the pin.
 
     Process-global on purpose: it names the process's own identity, not a per-task value. It is NOT
@@ -724,11 +724,19 @@ def display_hermes_home(home: Path | None = None) -> str:
 
 def profile_cli_selector() -> str:
     """``-p <name> `` (trailing space) pinning copy-pasteable ``hermes ...`` guidance to the
-    active NAMED profile, else ``""``: a bare ``hermes`` follows the sticky ``active_profile``
-    file, which can name a different database than the one that failed (#105887). A custom
-    home outside the profile tree has no selector (only HERMES_HOME names it)."""
+    active profile: a bare ``hermes`` follows the sticky ``active_profile`` file, which can name a
+    different database than the one that failed (#105887). A named profile gets ``-p <name> ``;
+    the root home (``default``, including a custom HERMES_HOME root) gets ``-p default `` only
+    while another profile is sticky, else ``""``. A home outside any root's profile tree gets
+    ``""`` (only HERMES_HOME names it)."""
     name = profile_name_for_home(get_hermes_home())
-    return f"-p {name} " if name and name != "default" else ""
+    if name != "default":
+        return f"-p {name} " if name else ""
+    try:  # the file the CLI's own -p pre-parse reads (hermes_cli.main._apply_profile_override)
+        sticky = (get_default_hermes_root() / "active_profile").read_text(encoding="utf-8-sig").strip()
+    except (OSError, UnicodeDecodeError):
+        sticky = ""
+    return "-p default " if sticky and sticky != "default" else ""
 
 
 def secure_parent_dir(path: Path) -> None:
@@ -830,8 +838,8 @@ def _bound_terminal_home_mode() -> str | None:
     without the key: a session policy frozen before ``home_mode`` was projected keeps the process value
     it ran with, not ``auto``. A served profile's turn must not read the LAUNCH profile's bridged value
     from ``os.environ`` (#146103). Read through ``sys.modules`` for the same boot-path reason as
-    ``get_hermes_home_override``: no scope can be bound before ``tools.terminal_scope`` is imported."""
-    get_terminal_scope = getattr(sys.modules.get("tools.terminal_scope"), "get_terminal_scope", None)
+    ``get_hermes_home_override``: no scope can be bound before ``terminal_backends.terminal_scope`` is imported."""
+    get_terminal_scope = getattr(sys.modules.get("terminal_backends.terminal_scope"), "get_terminal_scope", None)
     policy = get_terminal_scope() if get_terminal_scope is not None else None
     mode = None if policy is None else policy.get("TERMINAL_HOME_MODE")
     return None if mode is None else str(mode).strip() or "auto"
@@ -1047,6 +1055,14 @@ def apply_secure_dir_policy(path, *, home: str | Path | None = None) -> None:
     if get_managed_system(home) is not None:
         return
     explicit_mode = os.environ.get("HERMES_HOME_MODE", "").strip()
+    # Cron checks these directories every cycle. When the requested mode already matches and
+    # no ownership override applies, skip both container detection and the redundant chmod.
+    if not explicit_mode and _resolve_hermes_uid_gid() == (None, None):
+        try:
+            if stat.S_IMODE(os.stat(path).st_mode) == 0o700:
+                return
+        except OSError:
+            pass
     if _container_or_chmod_skipped() and not explicit_mode:
         _chown_to_hermes_uid(path)
         return
@@ -1558,7 +1574,7 @@ def venv_python_path(venv_dir, *, windows: bool | None = None) -> Path:
 # update post-probe shares this set so the guard that BLOCKS and the hint that EXPLAINS agree.
 FIRST_PARTY_MODULE_ROOTS = frozenset({
     "agent", "acp_adapter", "cli", "cron", "gateway", "model_tools", "plugins",
-    "providers", "tools", "toolsets", "run_agent", "tui_gateway", "utils", "hermes_agent",
+    "providers", "tools", "browser", "speech", "approval", "bots", "terminal_backends", "toolsets", "run_agent", "tui_gateway", "utils", "hermes_agent",
 })
 
 

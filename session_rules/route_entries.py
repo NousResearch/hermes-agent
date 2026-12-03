@@ -438,10 +438,8 @@ def build_session_key(
     else:
         # Threads are shared by default; per-user isolation only via thread_sessions_per_user or
         # outside a thread.
-        isolate_user = (
-            group_sessions_per_user and not (thread_id and not thread_sessions_per_user)
+        isolate_user = (thread_sessions_per_user if thread_id else group_sessions_per_user) \
             and not getattr(source, "shared_session", False)
-        )
     # Duck-typed sources may lack user_id_alt: read the participant only when it matters.
     participant_id = _canonical_participant(source) if (isolate_user or not is_dm) else None
 

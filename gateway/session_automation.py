@@ -489,13 +489,13 @@ def wake_route_envelope(authority, entry, requester_user_id=None):
     its session key. There a predecessor's envelope is borrowed only for the producer's authenticated
     user, or a result could be addressed to the predecessor's last speaker.
     """
-    from gateway.session import is_shared_multi_user_session
+    from gateway.session import is_shared_multi_user_session, session_isolation_policy
     config = getattr(getattr(authority.runner, 'session_store', None), 'config', None)
     origin = getattr(entry, 'origin', None)
+    group_sessions_per_user, thread_sessions_per_user = session_isolation_policy(origin, config) if origin is not None else (True, False)
     shared = bool(origin is not None and is_shared_multi_user_session(
-        origin,
-        group_sessions_per_user=getattr(config, 'group_sessions_per_user', True),
-        thread_sessions_per_user=getattr(config, 'thread_sessions_per_user', False),
+        origin, group_sessions_per_user=group_sessions_per_user,
+        thread_sessions_per_user=thread_sessions_per_user,
     ))
     requester = str(requester_user_id) if requester_user_id else None
     prefer_human = requester is not None

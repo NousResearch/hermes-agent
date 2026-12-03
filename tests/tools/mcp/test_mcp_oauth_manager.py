@@ -729,18 +729,22 @@ async def test_refresh_fails_closed_while_a_peer_holds_the_fence(tmp_path, monke
     endpoint = "https://idp.example.com/oauth/token"
     provider = _fenced_provider(tmp_path, monkeypatch, endpoint)
     await provider.context.storage.set_tokens(_token("A1", "R1"))
+    import tools.mcp.auth.storage as mcp_oauth_storage
+
     monkeypatch.setattr(
-        mcp_oauth, "acquire_refresh_fence", functools.partial(mcp_oauth.acquire_refresh_fence, timeout=0.2)
+        mcp_oauth_storage,
+        "acquire_refresh_fence",
+        functools.partial(mcp_oauth_storage.acquire_refresh_fence, timeout=0.2),
     )
 
     sent = []
 
-    peer_fd = await mcp_oauth.acquire_refresh_fence(provider.context.storage._tokens_path())
+    peer_fd = await mcp_oauth_storage.acquire_refresh_fence(provider.context.storage._tokens_path())
     try:
-        with pytest.raises(mcp_oauth.RefreshFenceTimeout):
+        with pytest.raises(mcp_oauth_storage.RefreshFenceTimeout):
             await _drive_flow(provider, sent.append)
     finally:
-        mcp_oauth.release_refresh_fence(peer_fd)
+        mcp_oauth_storage.release_refresh_fence(peer_fd)
 
     assert sent == []
     assert provider.context.current_tokens.refresh_token == "R1"

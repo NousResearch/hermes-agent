@@ -528,7 +528,7 @@ class HermesProviderMixin:
         be POSTed. A stale fence from an aborted attempt is replaced rather
         than stacked, so a crashed generator cannot leak ownership.
         """
-        from tools.mcp.auth.callback import acquire_refresh_fence
+        from tools.mcp.auth.storage import acquire_refresh_fence
 
         await self._hermes_release_refresh_fence()
         storage = self.context.storage

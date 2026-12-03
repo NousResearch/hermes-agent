@@ -386,6 +386,12 @@ def _reregister_orphaned_adopters() -> None:
 
 
 def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = None, timeout: float = 15.0):
+    """Shut down MCP servers cleanly.
+
+    Passing neither ``scope`` nor ``names`` stops every server across all scopes.
+    Passing ``scope=None`` with ``names={...}`` stops only the named unscoped servers;
+    passing a concrete ``scope`` restricts shutdown to that profile scope.
+    """
     wildcard = scope is None and names is None
     with _core._lock:
         selected = [key for key in _core._servers if wildcard or _core._server_scope_keys.get(key) == scope]
@@ -723,23 +729,6 @@ def live_mcp_server_names_in_scope(names: Iterable[str], scope: Optional[str]) -
             for name in names
             if (key := _server_key(name, scope)) in _core._servers and _core._servers[key].session
         ]
-
-
-def list_live_mcp_server_tools_in_scope(names: Iterable[str], scope: Optional[str]) -> list[Any]:
-    with _core._lock:
-        held = [
-            server
-            for server in (_core._servers.get(_server_key(name, scope)) for name in names)
-            if server is not None and getattr(server, "session", None) is not None
-        ]
-    if not held:
-        return []
-
-    async def _fetch(server) -> list[Any]:
-        async with server._rpc_lock:
-            return await _core._paginate_full_list(server.session.list_tools, "tools", server.name)
-
-    return _run_on_mcp_loop(lambda: asyncio.gather(*(_fetch(s) for s in held)), timeout=30.0)
 
 
 def get_live_mcp_server_if_idle(name: str) -> tuple[bool, Any]:

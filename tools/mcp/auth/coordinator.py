@@ -14,7 +14,10 @@ from urllib.parse import urljoin, urlsplit
 
 import anyio
 
+from tools.mcp.auth import storage as _auth_storage
+from tools.mcp.auth.callback import OAuthNonInteractiveError, _is_interactive
 from tools.mcp.auth.provider import HermesProviderMixin
+from tools.mcp.auth.storage import HermesTokenStorage, _get_token_dir, _safe_filename, remove_oauth_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +73,6 @@ class HermesMCPOAuthProvider(HermesProviderMixin, *_SDK_BASES):
         self._hermes_preregistered = preregistered
 
     def _hermes_storage(self):
-        from tools.mcp.auth import HermesTokenStorage
         return self.context.storage if isinstance(self.context.storage, HermesTokenStorage) else None
 
     def _log_nonfatal(self, what: str, exc: BaseException) -> None:
@@ -326,9 +328,8 @@ class MCPOAuthManager:
             logger.warning("MCP OAuth '%s': SDK auth module unavailable", server_name)
             return None
         from tools.mcp.auth.flows import get_dashboard_oauth_flow
-        from tools.mcp.auth import _OAUTH_AVAILABLE, OAuthNonInteractiveError, _is_interactive
         from tools.mcp.auth.provider import build_provider_kwargs, prepare_oauth_config
-        if not _OAUTH_AVAILABLE:
+        if not _auth_storage._OAUTH_AVAILABLE:
             return None
         cfg, storage = prepare_oauth_config(server_name, entry.server_url, entry.oauth_config)
         if get_dashboard_oauth_flow() is None and not _is_interactive() and not storage.has_cached_tokens():
@@ -346,7 +347,6 @@ class MCPOAuthManager:
 
     def remove(self, server_name: str, *, hermes_home: str | Path | None = None) -> _ProviderEntry | None:
         entry = self.evict(server_name, hermes_home=hermes_home)
-        from tools.mcp.auth import remove_oauth_tokens
         remove_oauth_tokens(server_name, hermes_home=hermes_home)
         logger.info("MCP OAuth '%s': evicted from cache and removed from disk", server_name)
         return entry
@@ -381,7 +381,6 @@ class MCPOAuthManager:
                 entry.pending_401.pop(key, None)
 
     async def invalidate_if_disk_changed(self, server_name: str, *, hermes_home: str | Path | None = None) -> bool:
-        from tools.mcp.auth import _get_token_dir, _safe_filename
         from utils import file_cache_version
         with self._entries_lock:
             entry = self._entries.get(self._key(server_name, hermes_home))

@@ -19,11 +19,14 @@ import threading
 
 threading.Lock = lambda: _thread.allocate_lock()  # the pre-3.13 shape: a function, not a class
 
-import tools.mcp.auth as module
+import tools.mcp.auth.callback as module
+import tools.mcp.auth.storage as storage_module
 
 functions = [
-    obj for obj in vars(module).values()
-    if inspect.isfunction(obj) and obj.__module__ == module.__name__
+    obj
+    for mod in (module, storage_module)
+    for obj in vars(mod).values()
+    if inspect.isfunction(obj) and obj.__module__ == mod.__name__
 ]
 assert functions
 for function in functions:

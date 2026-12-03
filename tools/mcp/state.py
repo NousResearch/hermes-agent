@@ -167,6 +167,12 @@ def current_registry_scope() -> Optional[str]:
 
 
 def _server_key(name: str, scope: Optional[str] = None, *, current: bool = True) -> ServerKey:
+    """Return the scoped key for ``name``.
+
+    When ``scope`` is ``None`` and ``current=True`` (the default), resolves the active
+    profile scope via ``_mcp_registry_scope()``. Pass ``current=False`` to address the
+    explicit unscoped key (``name``) even inside a scoped context.
+    """
     if scope is None and current:
         scope = _core._mcp_registry_scope()
     return name if scope is None else (scope, name)

@@ -26,6 +26,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from html import escape
 from pathlib import Path
@@ -45,6 +46,9 @@ API_BASE = "https://api.github.com"
 _RETRY_STATUSES = {403, 429, 500, 502, 503, 504}
 _MAX_ATTEMPTS = 5
 _MAX_RETRY_WAIT_S = 120.0
+# Concurrent job-log downloads for the cache report; a run has ~20-30 jobs.
+_LOG_FETCH_WORKERS = 8
+_LOG_RETRY_WAIT_S = 1.0
 
 
 class TimingsUnavailable(Exception):
@@ -150,31 +154,51 @@ def api_get(path: str, token: str, params: dict | None = None,
 
 
 def _job_log(job_id: int, repo: str, token: str) -> str:
+    # One retry, at most ~1 s later: concurrent downloads can hit a rate-limit or 5xx blip together,
+    # and a lost log becomes a gap in the main-push baseline. Waiting out a long limit is not worth
+    # holding the required gate job open, so the job falls back to "unavailable" instead.
+    # HTTP errors become a bare status: the signed blob URL must not reach the public report.
+    try:
+        return _job_log_once(job_id, repo, token)
+    except urllib.error.HTTPError as error:
+        if error.code not in _RETRY_STATUSES:
+            raise OSError(f"job log HTTP {error.code}") from error
+        wait = _retry_wait_s(error.headers, 0)
+    except OSError:
+        wait = _LOG_RETRY_WAIT_S
+    time.sleep(min(wait, _LOG_RETRY_WAIT_S))
+    try:
+        return _job_log_once(job_id, repo, token)
+    except urllib.error.HTTPError as error:
+        raise OSError(f"job log HTTP {error.code}") from error
+
+
+def _job_log_once(job_id: int, repo: str, token: str) -> str:
     request = urllib.request.Request(f"{API_BASE}/repos/{repo}/actions/jobs/{job_id}/logs", headers={
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "ci-timings-report",
     })
     request.add_unredirected_header("Authorization", f"Bearer {token}")
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return response.read().decode("utf-8-sig", errors="replace")
-    except urllib.error.HTTPError as error:
-        # Do not retain signed blob URLs in the public report.
-        raise OSError(f"job log HTTP {error.code}") from error
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return response.read().decode("utf-8-sig", errors="replace")
 
 
 def _collect_cache_data(jobs: list[dict], repo: str, token: str) -> dict:
-    entries, unavailable = [], []
-    seen: set[int] = set()
+    wanted: dict[int, dict] = {}
     for job in jobs:
         job_id = job.get("job_id")
-        if is_skipped(job) or not job_id or job_id in seen:
-            continue
-        seen.add(job_id)
+        if not is_skipped(job) and job_id and job_id not in wanted:
+            wanted[job_id] = job
+    # The report runs inside the required gate job, so its wall time holds the merge check open.
+    # Downloading ~20 logs one after another was most of it (~10 s); they are independent.
+    with ThreadPoolExecutor(max_workers=_LOG_FETCH_WORKERS) as pool:
+        logs = {job_id: pool.submit(_job_log, job_id, repo, token) for job_id in wanted}
+    entries, unavailable = [], []
+    for job_id, job in wanted.items():
         name = " / ".join(part for part in (job["workflow_name"], job["name"]) if part)
         try:
-            parsed = parse_cache_log(_job_log(job_id, repo, token), job["steps"])
+            parsed = parse_cache_log(logs[job_id].result(), job["steps"])
         except OSError as error:
             print(f"Cache data unavailable for {name}: {error}", file=sys.stderr)
             unavailable.append(name)

@@ -224,25 +224,29 @@ def _ctx_role_history(lines: list[str], conn: sqlite3.Connection, task: Task, no
     lines.append("")
 
 
-def recent_comments(conn: sqlite3.Connection, task_id: str) -> tuple[list[Comment], int]:
-    """The bounded comment read: the newest ``_CTX_MAX_COMMENTS`` comments,
-    each body capped at ``_CTX_MAX_COMMENT_BYTES``, and how many older ones
-    were left out. ``list_comments`` is the full, uncapped history."""
+def recent_comments(
+    conn: sqlite3.Connection, task_id: str, limit: Optional[int] = None,
+) -> tuple[list[Comment], int]:
+    """The bounded comment read: the newest ``limit`` (default ``_CTX_MAX_COMMENTS``)
+    comments, each body capped at ``_CTX_MAX_COMMENT_BYTES``, and how many older
+    ones were left out. ``list_comments`` is the full, uncapped history."""
     comments = _kb.list_comments(conn, task_id)
-    shown, _ = _ctx_tail(comments, _CTX_MAX_COMMENTS, "comment")
+    shown, _ = _ctx_tail(comments, _CTX_MAX_COMMENTS if limit is None else limit, "comment")
     capped = [replace(c, body=_ctx_cap(c.body, _CTX_MAX_COMMENT_BYTES)) for c in shown]
     return capped, len(comments) - len(shown)
 
 
-def recent_runs(conn: sqlite3.Connection, task_id: str) -> tuple[list[dict[str, Any]], int]:
-    """The bounded run read ``kanban_show`` returns: the newest
-    ``_CTX_MAX_PRIOR_ATTEMPTS`` runs as response dicts, each summary/error
+def recent_runs(
+    conn: sqlite3.Connection, task_id: str, limit: Optional[int] = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """The bounded run read ``kanban_show`` returns: the newest ``limit``
+    (default ``_CTX_MAX_PRIOR_ATTEMPTS``) runs as response dicts, each summary/error
     capped at ``_CTX_MAX_FIELD_BYTES`` (oversized metadata becomes its capped
     JSON text), and how many older runs were left out. Dicts, not ``Run``: the
     capped display text must not masquerade as ``Run.metadata``. ``list_runs``
     is the full history."""
     runs = _kb.list_runs(conn, task_id)
-    shown, _ = _ctx_tail(runs, _CTX_MAX_PRIOR_ATTEMPTS, "attempt")
+    shown, _ = _ctx_tail(runs, _CTX_MAX_PRIOR_ATTEMPTS if limit is None else limit, "attempt")
     capped = []
     for run in shown:
         meta = run.metadata

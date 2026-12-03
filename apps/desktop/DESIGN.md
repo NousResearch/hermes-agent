@@ -738,7 +738,6 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-raw-badge-red` | `#b42318` | ″ |  |
 | `--portal-raw-badge-red-tint` | `#fdecec` | ″ |  |
 | `--portal-raw-badge-amber-deep` | `#5c3b00` | ″ |  |
-| `--portal-raw-badge-amber-ink` | `#ffe0a3` | ″ |  |
 | `--portal-raw-amber` | `#f2c230` | ″ |  |
 | `--portal-raw-badge-amber` | `#8a4b00` | ″ |  |
 | `--portal-raw-badge-amber-tint` | `#fff4e0` | ″ |  |
@@ -827,7 +826,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-badge-error-fill` | `var(--portal-raw-badge-red)` | `var(--portal-raw-badge-red-tint)` |  |
 | `--portal-badge-error-ink` | `var(--portal-raw-pure-white)` | `var(--portal-raw-badge-red)` |  |
 | `--portal-badge-warn-fill` | `var(--portal-raw-badge-amber-deep)` | `var(--portal-raw-badge-amber-tint)` |  |
-| `--portal-badge-warn-ink` | `var(--portal-raw-badge-amber-ink)` | `var(--portal-raw-badge-amber)` |  |
+| `--portal-badge-warn-ink` | `var(--portal-status-attention)` | ″ |  |
 | `--portal-badge-neutral-fill` | `var(--portal-raw-badge-neutral-strong)` | `var(--portal-raw-badge-neutral-tint)` |  |
 | `--portal-badge-neutral-ink` | `var(--portal-raw-badge-neutral-ink)` | `var(--portal-raw-badge-neutral-ink-strong)` |  |
 | `--portal-badge-waiting-fill` | `var(--portal-badge-warn-fill)` | ″ |  |

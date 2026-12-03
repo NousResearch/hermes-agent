@@ -236,7 +236,7 @@ Set `stt.streaming: true` to transcribe while you speak instead of after you sto
 
 ```yaml
 stt:
-  provider: openai        # or xai, elevenlabs
+  provider: openai        # or xai, elevenlabs, local
   streaming: true
   openai:
     streaming_model: gpt-live-transcribe   # the default; the one OpenAI model that streams text mid-utterance
@@ -247,9 +247,12 @@ stt:
 | `openai` | Realtime transcription session | Needs your own `OPENAI_API_KEY`; the Nous-managed audio gateway serves file transcription only |
 | `xai` | `wss://api.x.ai/v1/stt` | Needs `XAI_API_KEY` (the Grok OAuth login is not used for live STT) |
 | `elevenlabs` | Scribe v2 realtime | `ELEVENLABS_API_KEY` |
+| `local` | faster-whisper, decoded chunk by chunk on this host | No key, no network. Pauses in the speech close a chunk, so the wait when you stop is the last pause's tail, not the whole take |
 | plugin | `TranscriptionProvider.streaming_capable` | Plugins opt in with `open_stream_session()` |
 
-Live transcription covers CLI and TUI voice mode and Desktop dictation. Local whisper, Groq, Mistral, DeepInfra and Gemini keep using the file path. If a live session can't open, or fails mid-recording, Hermes transcribes the recording as usual, so turning this on never loses a take.
+Live transcription covers CLI and TUI voice mode and Desktop dictation. Groq, Mistral, DeepInfra and Gemini keep using the file path. If a live session can't open, or fails mid-recording, Hermes transcribes the recording as usual, so turning this on never loses a take.
+
+For `local`, the audio is decoded chunk by chunk on this host while you talk, so no key and no network are involved. Total decode work rises by about a third because every chunk pays the model's fixed per-call cost, and it runs on about 30% of a single core. The difference shows up at stop: on an M-series laptop a two-minute dictation goes from about 15 seconds of waiting to about 2.5.
 
 **Desktop Voice Chat** streams on its own, without `stt.streaming`: `voice.streaming_stt` (default `auto`) streams each spoken turn whenever the STT provider above has a live wire and credentials, so the transcript is ready about when you stop talking. `on` also streams dictation; `off` sends Voice Chat back to the recorded-clip path. While streaming, the end-of-turn hold follows the live transcript: `voice.endpoint_ms` (default `600`) once what you said reads as finished (sentence punctuation, a question or a command), up to `voice.endpoint_max_ms` (default `1400`) while it trails off ("and", "um", "the", or a bare "stop"). A `voice.silence_duration` you changed still sets a fixed hold. A spoken stop phrase ends the chat only when nothing follows it: "Stop. Actually, what time is it in Tokyo?" interrupts the reply and asks the new question.
 

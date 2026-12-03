@@ -985,7 +985,7 @@ export const jaOverrides = {
     fieldDescriptions: defineFieldCopy({
       'voice.clientDirect':
         'このアプリがリモートマシンに接続しているとき、そのマシンの設定とキーを使って音声認識・音声合成プロバイダーを直接呼び出し、音声をマシン経由で送りません。オフにすると、すべての音声がマシンを経由します。',
-      'stt.streaming': '話している間に文字を表示します（OpenAI、xAI、ElevenLabs）。失敗した場合は録音を使います。',
+      'stt.streaming': '話している間に文字を表示します（OpenAI、xAI、ElevenLabs、Local Whisper）。失敗した場合は録音を使います。',
       'stt.echoTranscripts': '音声メッセージの生の 🎙️ 文字起こしをチャットに投稿します。',
       'tts.neutts.device': 'NeuTTS のローカル推論デバイス。',
       'tts.xai.autoSpeechTags': '合成の前に LLM が表現用の音声タグ（[laughing]、[sighs]）を台本に挿入します。',

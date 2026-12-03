@@ -1465,7 +1465,7 @@ export const esOverrides = {
       'voice.clientDirect':
         'Cuando esta app está conectada a una máquina remota, llama ella misma a los proveedores de voz a texto y de texto a voz con la configuración y la clave de esa máquina, en lugar de pasar el audio por ella. Desactivado: todo el audio pasa por la máquina.',
       'stt.streaming':
-        'Muestra el texto mientras hablas (OpenAI, xAI, ElevenLabs). Ante cualquier fallo usa la grabación.',
+        'Muestra el texto mientras hablas (OpenAI, xAI, ElevenLabs, Local Whisper). Ante cualquier fallo usa la grabación.',
       model: 'Se usa para chats nuevos salvo que elijas otro modelo en el compositor.',
       modelContextLength:
         'Sustituye la ventana de contexto detectada solo del modelo de chat PRINCIPAL (en tokens). Déjalo en 0 para usar el valor detectado del modelo seleccionado. No afecta a los modelos auxiliares/MoA.',

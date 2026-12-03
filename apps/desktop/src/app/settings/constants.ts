@@ -768,7 +768,7 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
     language:
       'The language you speak, sent to every transcription provider as a hint (en, es, …). Leave blank to let the provider auto-detect.',
     echoTranscripts: 'Post the raw 🎙️ transcript of voice messages back to the chat.',
-    streaming: 'Show text while you speak (OpenAI, xAI, ElevenLabs). Falls back to the recording on any failure.',
+    streaming: 'Show text while you speak (OpenAI, xAI, ElevenLabs, Local Whisper). Falls back to the recording on any failure.',
     elevenlabs: {
       languageCode: 'Optional ISO-639-3 language code. Blank lets ElevenLabs auto-detect.'
     }

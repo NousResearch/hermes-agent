@@ -1189,7 +1189,7 @@ export const zhOverrides = {
     fieldDescriptions: defineFieldCopy({
       'voice.clientDirect':
         '本应用连接到远程机器时，会使用该机器的设置和密钥直接调用语音转文字和文字转语音服务商，而不是通过该机器中转音频。关闭后，所有音频都经该机器中转。',
-      'stt.streaming': '说话时实时显示文字（OpenAI、xAI、ElevenLabs）。出现任何错误时改用录音。',
+      'stt.streaming': '说话时实时显示文字（OpenAI、xAI、ElevenLabs、Local Whisper）。出现任何错误时改用录音。',
       model: '用于新对话，除非你在输入框中选择其他模型。',
       modelContextLength: '保持为 0 则使用所选模型检测到的上下文窗口。',
       fallbackProviders: '默认模型失败时尝试的备用 provider:model 条目。',

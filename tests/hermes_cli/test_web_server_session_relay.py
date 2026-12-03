@@ -403,6 +403,66 @@ class TestRouteHook:
         assert "session_authority" not in ready["params"]["payload"]
 
 
+class TestOldShapes:
+    """Requests the in-process dispatcher accepted and the gateway refuses, rewritten in the relay only."""
+
+    @staticmethod
+    def _fix(method, params):
+        return json.loads(relay_mod.fix_up_old_shape(json.dumps({"jsonrpc": "2.0", "id": 7, "method": method,
+                                                                  "params": params})))
+
+    def test_a_prompt_without_an_id_gets_one_and_one_with_an_id_is_untouched(self):
+        fixed = self._fix("prompt.submit", {"session_id": "s", "text": "hi"})
+        assert fixed["id"] == 7 and fixed["params"]["submission_id"].startswith("relay-")
+        assert fixed["params"]["text"] == "hi"
+        for key in ("submission_id", "input_id"):
+            frame = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "prompt.submit",
+                                "params": {"session_id": "s", "text": "x", key: "mine"}})
+            assert relay_mod.fix_up_old_shape(frame) == frame
+
+    def test_the_web_sidebar_create_drops_close_on_disconnect(self):
+        assert self._fix("session.create", {"close_on_disconnect": True, "source": "tool"})["params"] == {
+            "source": "tool"}
+
+    def test_an_old_desktop_create_maps_like_the_desktop_canonical_adapter(self):
+        params = {"cols": 96, "source": "desktop", "cwd": "/w", "cwd_explicit": True, "profile": "default",
+                  "model": "m", "provider": "p", "reasoning_effort": "high", "fast": True}
+        assert self._fix("session.create", params)["params"] == {
+            "source": "gui", "cwd": "/w", "cwd_explicit": True, "profile": "default", "model": "m",
+            "provider": "p", "reasoning": "high", "service_tier": "priority"}
+        assert self._fix("session.create", {"fast": False, "service_tier": "ultrafast"})["params"] == {
+            "service_tier": "ultrafast"}
+        assert self._fix("session.create", {"room_plumbing": True, "idempotency_key": "k"})["params"] == {
+            "follow_profile_config": True, "request_id": "k"}
+
+    def test_a_lazy_resume_returns_the_transcript(self):
+        assert self._fix("session.resume", {"session_id": "s", "lazy": True})["params"] == {
+            "session_id": "s", "omit_messages": False}
+
+    @pytest.mark.parametrize("frame", [
+        '{"jsonrpc":"2.0","id":1,"method":"session.create","params":{"source":"gui","request_id":"r"}}'
+        .replace('"source":"gui","request_id":"r"', '"request_id":"r","source":"gui"'),
+        '{"jsonrpc":"2.0","id":1,"method":"ping"}',
+        'not json but names "prompt.submit"',
+        '{"jsonrpc":"2.0","id":1,"method":"prompt.submit","params":["positional"]}',
+    ])
+    def test_everything_else_passes_byte_for_byte(self, frame):
+        if '"session.create"' in frame:
+            assert json.loads(relay_mod.fix_up_old_shape(frame)) == json.loads(frame)
+        else:
+            assert relay_mod.fix_up_old_shape(frame) == frame
+
+    def test_the_pipe_applies_them(self, piped, gateway):
+        client, _ = piped
+        with client.websocket_connect("/api/ws") as ws:
+            ws.receive_text()
+            ws.send_text(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "session.create",
+                                     "params": {"close_on_disconnect": True}}))
+            assert json.loads(ws.receive_text())["params"] == {}
+            ws.close()
+            assert gateway.done.wait(10)
+
+
 def test_dashboard_sessions_is_a_known_config_key():
     from hermes_cli.config import _validate_config_key
     assert _validate_config_key("dashboard.sessions") == (True, None)

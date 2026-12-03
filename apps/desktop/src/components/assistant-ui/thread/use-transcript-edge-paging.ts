@@ -56,7 +56,11 @@ interface NewerPagePinOptions {
   groupKeys: readonly string[]
   /** Each group's paint weight, in render-budget units. */
   groups: readonly { weight: number }[]
-  isHistorical: boolean
+  /**
+   * An open historical window in a shown pane. A hidden pane keeps only its
+   * clamped live-tail budget, and the restore path brings the reader back.
+   */
+  holding: boolean
   sessionKey: string | null | undefined
 }
 
@@ -71,9 +75,9 @@ interface NewerPagePinOptions {
  * actually mounted: while the pin holds more rows than the budget covers, a
  * page grown from the budget alone would reveal nothing.
  */
-export function useNewerPagePin({ budgetCut, groupKeys, groups, isHistorical, sessionKey }: NewerPagePinOptions) {
+export function useNewerPagePin({ budgetCut, groupKeys, groups, holding, sessionKey }: NewerPagePinOptions) {
   const [pin, setPin] = useState<{ key: string; sessionKey: string | null | undefined } | null>(null)
-  const live = pin !== null && isHistorical && pin.sessionKey === sessionKey
+  const live = pin !== null && holding && pin.sessionKey === sessionKey
 
   if (pin !== null && !live) {
     setPin(null)

@@ -974,7 +974,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     budgetCut,
     groupKeys,
     groups: weightedGroups,
-    isHistorical,
+    holding: isHistorical && paneLifecycle !== 'hot-hidden',
     sessionKey
   })
 

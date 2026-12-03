@@ -103,6 +103,37 @@ def _scan_edited_modules(report):
         return []
 
 
+def _windows_open_file_hint(exc):
+    """A surviving cell variable may hold a Windows file open after a sharing error."""
+    try:
+        if sys.platform != "win32" or not (
+            (isinstance(exc, PermissionError) and getattr(exc, "winerror", None) in (5, 32, 33))
+            or type(exc).__name__ == "FzErrorSystem"
+        ):
+            return ""
+        handles = []
+        for name, value in list(GLOBALS.items()):
+            try:
+                if not isinstance(name, str) or name.startswith("__") or isinstance(value, type):
+                    continue
+                path = getattr(value, "name", None)
+                if not isinstance(path, str) or not path:
+                    continue
+                if ((isinstance(value, io.IOBase) and not value.closed)
+                        or (callable(getattr(value, "close", None))
+                            and getattr(value, "is_closed", None) is False)):
+                    handles.append(f"{name[:100]!r} ({path[:500]!r})")
+            except Exception:
+                continue
+        if handles:
+            return ("\\n[Windows file lock hint: these persistent kernel variables may hold open files: "
+                    + ", ".join(sorted(handles)[:10])
+                    + ". Close them or use reset=true before retrying.]\\n")
+    except Exception:
+        pass  # Diagnostics must not prevent the cell's original error from being returned.
+    return ""
+
+
 def run_cell(request, execution_count):
     """Exec one cell; returns (response payload, FULL stdout text)."""
     out, err = io.StringIO(), io.StringIO()
@@ -115,8 +146,9 @@ def run_cell(request, execution_count):
             exec(compile(request["code"], "<cell>", "exec"), GLOBALS)
     except SystemExit as exc:
         status, trace = "exit", "SystemExit: " + repr(exc.code)
-    except BaseException:
+    except BaseException as exc:
         status, trace = "error", traceback.format_exc()
+        trace += _windows_open_file_hint(exc)
     _scan_edited_modules(False)  # modules this cell imported are watched from now on
     stdout_text, stdout_clipped = _clip(out.getvalue())
     stderr_text, stderr_clipped = _clip(err.getvalue())

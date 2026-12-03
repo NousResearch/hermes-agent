@@ -65,6 +65,23 @@ def _run(code, **kwargs):
     return json.loads(execute_code(code, task_id="kernel-test", **kwargs))
 
 
+@pytest.mark.platforms("windows")
+def test_windows_locked_file_names_the_open_kernel_handle(tmp_path):
+    target = tmp_path / "locked.pdf"
+    target.write_bytes(b"test")
+    with _kernel_config():
+        assert _run(f"fh = open({str(target)!r}, 'rb')")["status"] == "success"
+        locked = _run(f"import os; os.remove({str(target)!r})")
+        assert locked["status"] == "error", locked
+        assert "WinError 32" in locked["error"], locked
+        assert "fh" in locked["error"] and "locked.pdf" in locked["error"], locked
+        assert "reset=true" in locked["error"], locked
+        assert _run("fh.close()")["status"] == "success"
+        assert _run(f"os.remove({str(target)!r})")["status"] == "success"
+        unrelated = _run("raise PermissionError('unrelated')")
+        assert "Windows file lock hint" not in unrelated["error"], unrelated
+
+
 class TestSessionStatePersistence(unittest.TestCase):
     def test_state_persists_across_cells(self):
         with _kernel_config():

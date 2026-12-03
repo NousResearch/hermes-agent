@@ -68,8 +68,8 @@ class TestLazyMcpRegistration:
     def test_registers_from_cache_without_connect(self):
         config = _lazy_config()
         with patch("tools.mcp.client._MCP_AVAILABLE", True), \
-             patch("tools.mcp.schema_cache.config_fingerprint", return_value="abc"), \
-             patch("tools.mcp.schema_cache.get_cached_entry", return_value=_fake_cache_entry()), \
+             patch("tools.mcp.schema.config_fingerprint", return_value="abc"), \
+             patch("tools.mcp.schema.get_cached_entry", return_value=_fake_cache_entry()), \
              patch(
                  "tools.mcp.registration._register_from_cache_sync",
                  return_value=["mcp_playwright_browser_navigate"],
@@ -88,8 +88,8 @@ class TestLazyMcpRegistration:
     def test_cache_miss_falls_back_to_eager_connect(self):
         config = _lazy_config()
         with patch("tools.mcp.client._MCP_AVAILABLE", True), \
-             patch("tools.mcp.schema_cache.config_fingerprint", return_value="abc"), \
-             patch("tools.mcp.schema_cache.get_cached_entry", return_value=None), \
+             patch("tools.mcp.schema.config_fingerprint", return_value="abc"), \
+             patch("tools.mcp.schema.get_cached_entry", return_value=None), \
              patch("tools.mcp.loop._ensure_mcp_loop"), \
              patch("tools.mcp.loop._run_on_mcp_loop") as mock_run:
 
@@ -100,7 +100,7 @@ class TestLazyMcpRegistration:
     def test_non_lazy_server_never_touches_cache(self):
         config = {"playwright": {"command": "npx", "args": []}}
         with patch("tools.mcp.client._MCP_AVAILABLE", True), \
-             patch("tools.mcp.schema_cache.get_cached_entry") as mock_get, \
+             patch("tools.mcp.schema.get_cached_entry") as mock_get, \
              patch("tools.mcp.loop._ensure_mcp_loop"), \
              patch("tools.mcp.loop._run_on_mcp_loop") as mock_run:
 
@@ -354,8 +354,8 @@ class TestLazyMcpStatus:
         with patch("tools.mcp.client._MCP_AVAILABLE", True), \
              patch.object(_mcp_config, "_load_mcp_config", return_value=dict(servers)), \
              patch.object(_mcp_loop, "_try_acquire_mcp_discovery_lock", return_value=mcp._LOCK_UNAVAILABLE), \
-             patch("tools.mcp.schema_cache.config_fingerprint", return_value="abc"), \
-             patch("tools.mcp.schema_cache.get_cached_entry", return_value=_fake_cache_entry()), \
+             patch("tools.mcp.schema.config_fingerprint", return_value="abc"), \
+             patch("tools.mcp.schema.get_cached_entry", return_value=_fake_cache_entry()), \
              patch("tools.mcp.registration._register_from_cache_sync", side_effect=_fake_register), \
              patch("tools.mcp.discovery._discover_and_register_server", new_callable=AsyncMock), \
              patch("tools.mcp.loop._ensure_mcp_loop"), patch("tools.mcp.loop._run_on_mcp_loop"), \

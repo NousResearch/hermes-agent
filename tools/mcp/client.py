@@ -661,8 +661,7 @@ def _server_visible_in_scope(key, scope: Optional[str]) -> bool:
 
 # Cross-process discovery guard: advisory file lock so gateway + CLI + TUI don't all discover.
 # See issue #62771.
-_LOCK_UNAVAILABLE: Any = object()  # sentinel: locking broken/unavailable
-_MCP_DISCOVERY_LOCK_PATH: Optional[str] = None  # resolved lazily
+_LOCK_UNAVAILABLE: Any = object()
 # A discovery pass (bounded gathers, one 120 s budget per wave) may legitimately
 # run past the 120 s a scatter completes in. The waiter must outlast the worst
 # legitimate holder (pass ceiling + slack), or it fails over at 120 s, discovers

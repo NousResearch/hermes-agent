@@ -53,7 +53,8 @@ _CAPABILITY_ROWS = (
     ("skills.catalog", (),
      "Show this plugin's skill catalog in Hermes. Catalog searches may contact its service. "
      "When you confirm an install, update or uninstall, the plugin performs it in this profile "
-     "under its own policy. Disabling the plugin leaves its installed files as ordinary local skills."),
+     "under its own policy. Marked skills stay read-only to local writes while this plugin is installed, "
+     "even if disabled or unavailable. Removing the plugin makes them ordinary local skills."),
     ("conversation.cards", (),
      "Post display-only cards into your conversations (no model call; the model is told a card "
      "was posted, never its text; the card renders in Desktop or as a system line)."),

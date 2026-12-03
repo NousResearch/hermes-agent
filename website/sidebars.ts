@@ -798,7 +798,6 @@ const sidebars: SidebarsConfig = {
               items: [
                 'developer-guide/plugin-llm-access',
                 'developer-guide/skill-catalog-provider',
-                'developer-guide/skill-catalog-provider-contract',
                 'developer-guide/observer-hooks',
                 'developer-guide/middleware',
                 'developer-guide/subagent-lifecycle-api',

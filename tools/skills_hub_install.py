@@ -8,6 +8,9 @@ is still read from there at call time.
 
 from __future__ import annotations
 
+from hermes_cli.skill_catalog import provenance
+from tools.skill_usage import skill_file_lock
+
 import logging
 import hashlib
 import shutil
@@ -182,16 +185,16 @@ def _replace_install_dir(quarantine_path: Path, install_dir: Path) -> None:
     """Replace the target under the shared catalog gate: a live provider claim or reservation on
     the target, an ancestor or a descendant refuses (ValueError, the caller's invalid-path branch)
     before the old tree is removed. The target is rechecked inside the hold."""
-    from hermes_cli.skill_catalog import admission
     try:
-        with admission.generic(install_dir):
+        with skill_file_lock(provenance.lock_path()):
+            provenance.refuse(install_dir)
             _check_install_target(install_dir)
             if install_dir.exists():
                 shutil.rmtree(install_dir)
             install_dir.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(quarantine_path), str(install_dir))
-    except admission.CatalogError as exc:
-        raise ValueError(admission.refusal(exc)) from None
+    except provenance.CatalogError as exc:
+        raise ValueError(str(exc)) from None
 
 
 def install_from_quarantine(
@@ -269,8 +272,13 @@ def uninstall_skill(skill_name: str) -> tuple[bool, str]:
         install_path = _resolve_lock_install_path(entry.get("install_path", ""), skill_name)
     except ValueError as exc:
         return False, f"Refusing to uninstall '{skill_name}': {exc}"
-    if install_path.exists():
-        shutil.rmtree(install_path)
+    try:
+        with skill_file_lock(provenance.lock_path()):
+            provenance.refuse(install_path)
+            if install_path.exists():
+                shutil.rmtree(install_path)
+    except provenance.CatalogError as exc:
+        return False, str(exc)
     lock.record_uninstall(skill_name)
     append_audit_log("UNINSTALL", skill_name, entry["source"], entry["trust_level"], "n/a", "user_request")
     from hermes_cli.observability.shared_metrics_disabled import record_skill_removed

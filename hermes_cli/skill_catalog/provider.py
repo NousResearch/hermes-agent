@@ -1,12 +1,12 @@
-"""Synchronous provider contract: discovery never supplies an install bundle."""
+"""Experimental synchronous catalog contract; providers own review and effects."""
 
 
 class SkillCatalogProvider:
-    """Experimental catalog API. Every method takes one core-stamped request.
+    """Methods receive core-stamped plain data and return an ok/data or error envelope.
 
-    Implement effects with the owning context's ``skill_catalog_mutations``
-    facade. Tokens and operation receipts belong to the provider, not core.
-    Future optional methods have unsupported defaults for additive evolution.
+    Honor context.deadline_ms cooperatively. Publish skill files and their
+    .hermes-catalog.json marker together under tools.skill_usage.skill_file_lock.
+    Review/confirm own exact consent, durable retries and pending-operation resume.
     """
 
     name = ""
@@ -19,29 +19,11 @@ class SkillCatalogProvider:
     def search(self, request: dict) -> dict:
         return self._unsupported()
 
-    def inspect(self, request: dict) -> dict:
-        return self._unsupported()
-
-    def scan(self, request: dict) -> dict:
-        return self._unsupported()
-
-    def installed(self, request: dict) -> dict:
-        return self._unsupported()
-
-    def check(self, request: dict) -> dict:
-        return self._unsupported()
-
-    def review(self, request: dict) -> dict:
-        return self._unsupported()
-
-    def reviewed(self, request: dict) -> dict:
-        return self._unsupported()
-
-    def confirm(self, request: dict) -> dict:
-        return self._unsupported()
-
-    def operation(self, request: dict) -> dict:
-        return self._unsupported()
+    inspect = search
+    installed = search
+    check = search
+    review = search
+    confirm = search
 
     @staticmethod
     def _unsupported() -> dict:

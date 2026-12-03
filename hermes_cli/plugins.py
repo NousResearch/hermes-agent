@@ -292,8 +292,6 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         self._saw_home = os.path.isdir(self.home_path)
         self._discovery_lock = threading.RLock()
         self._discovered: bool = False
-        self._catalog_epoch = 0
-        self._catalog_diagnostics = False
         # The plugin tree the last sweep ran against (``plugin_tree_signature`` under ``owner_home``); None
         # before the first.
         self.tree_signature: Optional[tuple] = None
@@ -487,9 +485,6 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             # whole sweep, so return where the locked re-entry used to. Every other caller still waits.
             return
         with self._discovery_lock, _plugin_home_scope(self.owner_home):
-            from hermes_cli.skill_catalog.activation import allowed
-            if not allowed(self):
-                return
             if self._discovered and not force:
                 return
             # ``on_plugin_loaded`` reports the plugins this sweep loads that the process did not have before

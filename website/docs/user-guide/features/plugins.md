@@ -652,6 +652,7 @@ working but are **deprecated** in favor of the consent flow:
 | `llm.task_override` | `llm.allow_task_override` |
 | `gateway.platform_actions` | `allow_platform_actions` |
 | `llm.side_question` | — |
+| `skills.catalog` | — |
 | `conversation.cards` | — |
 
 A gate is open when *either* the capability is granted *or* the legacy key is

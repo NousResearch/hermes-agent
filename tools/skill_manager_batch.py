@@ -3,6 +3,9 @@
 through ``tools.skill_manager_tool`` so that module owns it."""
 
 from contextlib import suppress
+from hermes_cli.skill_catalog import provenance
+from tools.skill_usage import skill_file_lock
+
 import json
 import logging
 import posixpath
@@ -253,7 +256,14 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
     # Every target's lock is held from the snapshot through commit or rollback; the per-op
     # skill_manage() calls re-enter them. Without the outer fence a concurrent writer landing
     # between the snapshot and a rollback would be silently reverted.
-    with _smt._skill_mutation_locks(names):
+    with _smt._skill_mutation_locks(names), skill_file_lock(provenance.lock_path()):
+        try:
+            for i, name in enumerate(names):
+                existing = _smt._find_skill(name)
+                target = existing['path'] if existing else _smt._resolve_skill_dir(name, operations[i].get('category'))
+                provenance.refuse(target, name=name)
+        except provenance.CatalogError as exc:
+            return tool_error(str(exc), success=False)
         snap_root = Path(tempfile.mkdtemp(prefix="skill_batch_"))
         create_targets = {names[i]: _smt._resolve_skill_dir(names[i], op.get("category"))
                           for i, op in enumerate(operations) if op.get("action") == "create"}

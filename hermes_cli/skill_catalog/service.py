@@ -1,11 +1,62 @@
-"""Profile-owned catalog orchestration; hub bundles never enter this service."""
+"""Request-owned catalog dispatch. No workers, projections or mutation authority."""
+import hashlib
 import time
+import uuid
 from pathlib import Path
 
-from hermes_constants import hermes_home_key
+from agent.runtime_scope import bind_profile_scope
 from hermes_cli.skill_catalog.registry import snapshot
-from hermes_cli.skill_catalog.validation import CatalogError, _reference, validate_request
-from hermes_cli.skill_catalog.worker import call, deadline_for
+from hermes_cli.skill_catalog.validation import CatalogError, _reference, validate_request, validate_result
+
+_BUDGETS = dict(availability=3, installed=3, search=5, inspect=15, check=15, review=60, confirm=60)
+
+
+def call(entry, method, payload, *, deadline=None):
+    end = min(deadline or float('inf'), time.monotonic() + _BUDGETS[method])
+    request = validate_request(method, payload)
+    def authorized():
+        return entry in snapshot(scope=entry.scope) and entry.authorized()
+    with bind_profile_scope(Path(entry.scope)):
+        if not authorized():
+            raise CatalogError('consent_required', 'Catalog consent is required.')
+        if time.monotonic() >= end:
+            raise CatalogError('timeout', 'Catalog request timed out.')
+        request['context'] = dict(profile_key=hashlib.sha256(entry.scope.encode()).hexdigest(),
+            plugin_key=entry.plugin_key, request_id=uuid.uuid4().hex,
+            deadline_ms=int((time.time() + end - time.monotonic()) * 1000))
+        try:
+            result = getattr(entry.provider, method)(request)
+        except TimeoutError:
+            raise CatalogError('outcome_unknown' if method == 'confirm' else 'timeout',
+                               'Catalog response timed out.') from None
+        except Exception:  # health: allow BLE001 -- plugin errors can contain credentials
+            code = 'outcome_unknown' if method == 'confirm' else 'provider_error'
+            raise CatalogError(code, 'Catalog operation outcome is unknown.' if method == 'confirm'
+                               else 'Catalog provider failed.') from None
+        if time.monotonic() >= end or not authorized():
+            code = 'outcome_unknown' if method == 'confirm' else 'timeout'
+            raise CatalogError(code, 'Catalog result is unavailable. Review again to resume.')
+        try:
+            return validate_result(method, result, entry)
+        except CatalogError as exc:
+            if method == 'confirm' and exc.code == 'invalid_response':
+                raise CatalogError('outcome_unknown', 'Catalog operation response is invalid. Review again to resume.') from None
+            raise
+
+
+def pages(entry, method, payload=None):
+    cursor, seen, rows = None, set(), []
+    end = time.monotonic() + _BUDGETS[method]
+    for _ in range(100):
+        page = call(entry, method, dict(payload or {}, cursor=cursor), deadline=end)
+        rows.extend(page['items'])
+        cursor = page['next_cursor']
+        if cursor is None:
+            return rows
+        if cursor in seen:
+            break
+        seen.add(cursor)
+    raise CatalogError('invalid_response', 'Catalog pagination is incomplete.')
 
 
 class Service:
@@ -13,7 +64,7 @@ class Service:
         self.home = Path(home)
 
     def entries(self):
-        return snapshot(scope=hermes_home_key(self.home))
+        return tuple(entry for entry in snapshot(scope=self.home) if entry.authorized())
 
     def resolve(self, identifier):
         try:
@@ -23,81 +74,39 @@ class Service:
         source, item = identifier.split(':')
         entry = next((e for e in self.entries() if e.source_id == source), None)
         if entry is None:
-            raise CatalogError('not_found', 'Catalog source is not registered.')
-        if not entry.authorized():
-            raise CatalogError('consent_required', 'Catalog consent is required.')
+            raise CatalogError('not_found', 'Catalog source is not registered or consented.')
         return entry, item
 
-    def sources(self, *, deadline=None):
-        deadline = deadline_for('availability', deadline)
+    def sources(self):
         rows = []
         for entry in self.entries():
             try:
-                state = call(entry, 'availability', {}, deadline=deadline)
+                state = call(entry, 'availability', {})
             except CatalogError as exc:
                 state = dict(state='unavailable', message=exc.message)
-            if state['state'] == 'hidden':
-                continue
-            rows.append(dict(id=entry.source_id, label=entry.descriptor.label, searchable=True,
-                provider=dict(id=entry.descriptor.name, plugin_id=entry.plugin_key), **state))
+            if state['state'] != 'hidden':
+                rows.append(dict(id=entry.source_id, label=entry.descriptor.label, searchable=True,
+                    provider=dict(id=entry.descriptor.name, plugin_id=entry.plugin_key), **state))
         return rows
 
-    def read(self, method, identifier, payload=None, *, deadline=None):
-        deadline = deadline_for(method, deadline)
+    def read(self, method, identifier, payload=None):
         entry, item = self.resolve(identifier)
-        request = dict(payload or {}, id=item)
-        return call(entry, method, request, deadline=deadline)
-
-    def review(self, identifier, action, version=None, *, deadline=None):
-        deadline = deadline_for('review', deadline)
-        result = self.read('review', identifier, dict(action=action, version=version), deadline=deadline)
-        entry, _ = self.resolve(identifier)
-        entry.mutations.reconcile(target=result['target_relative_path'], deadline=deadline)
-        if result['identifier'] != identifier or result['action'] != action:
-            raise CatalogError('invalid_response', 'Catalog review identity changed.')
+        result = call(entry, method, dict(payload or {}, id=item))
+        identity = result.get('identifier', result.get('entry', {}).get('identifier'))
+        if identity != identifier:
+            raise CatalogError('outcome_unknown' if method == 'confirm' else 'invalid_response',
+                               'Catalog response identity changed.')
         return result
 
-    def confirm(self, identifier, action, review_token, acknowledgements, *, deadline=None):
-        deadline = deadline_for('confirm', deadline)
-        entry, item = self.resolve(identifier)
-        payload = validate_request('confirm', dict(action=action, id=item, review_token=review_token,
-                                                   acknowledgements=acknowledgements, admission=None))
-        authority = call(entry, 'reviewed', dict(review_token=review_token), deadline=deadline)
-        plan = authority['review']
-        if plan['identifier'] != identifier or plan['action'] != action:
-            raise CatalogError('review_changed', 'Confirmation does not match its review.')
-        if authority['kind'] == 'completed':
-            # Completed replay never reserves, rechecks files or republishes ownership.
-            return authority['operation']
-        if set(acknowledgements) != set(plan['acknowledgements_required']):
-            raise CatalogError('acknowledgement_required', 'Acknowledge the exact review findings.')
-        if authority['kind'] == 'unstarted' and (
-                not plan['confirmable'] or plan['expires_at_ms'] <= int(time.time() * 1000)):
-            raise CatalogError('review_expired', 'Review again before confirming.')
-        from hermes_cli.skill_catalog.registry import retry_initialization
-        retry_initialization(self.home, deadline=deadline)
-        entry.mutations.reconcile(target=plan['target_relative_path'], deadline=deadline)
-        if time.monotonic() >= deadline:
-            raise CatalogError('timeout', 'Catalog request timed out.')
-        operation_id = authority['operation']['operation_id'] if authority['kind'] == 'pending' else None
-        admission = entry.mutations.projection.reserve(entry, plan, operation_id=operation_id,
-            recovery=authority['kind'] == 'pending', deadline=deadline)
-        payload['admission'] = admission
-        result = call(entry, 'confirm', payload, deadline=deadline)
-        if result['identifier'] != identifier or result['action'] != action:
-            raise CatalogError('invalid_response', 'Catalog operation identity changed.')
+    def review(self, identifier, action, version=None):
+        result = self.read('review', identifier, dict(action=action, version=version))
+        if result['action'] != action:
+            raise CatalogError('invalid_response', 'Catalog review action changed.')
         return result
 
-    def operation(self, identifier, operation_id, *, deadline=None):
-        deadline = deadline_for('operation', deadline)
-        entry, _ = self.resolve(identifier)
-        result = call(entry, 'operation', dict(operation_id=operation_id), deadline=deadline)
-        if result['identifier'] != identifier or result['operation_id'] != operation_id:
-            raise CatalogError('invalid_response', 'Catalog operation identity changed.')
-        if result['state'] in ('completed', 'failed'):
-            try:
-                entry.mutations.reconcile(operation_id=operation_id, deadline=deadline)
-            except CatalogError:
-                # A read still reports the terminal provider journal and finalizing state.
-                pass
-        return dict(result, settlement=entry.mutations.settlement(operation_id))
+    def confirm(self, identifier, action, review_token, acknowledgements):
+        result = self.read('confirm', identifier, dict(action=action, review_token=review_token,
+                                                     acknowledgements=acknowledgements))
+        if result['action'] != action:
+            raise CatalogError('outcome_unknown', 'Catalog operation outcome is unknown.')
+        return result

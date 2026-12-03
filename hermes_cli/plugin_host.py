@@ -19,6 +19,8 @@ and its plugins reloaded (bounded restarts; a plugin that killed the host while 
 
 from __future__ import annotations
 
+from hermes_cli.skill_catalog.provider import SkillCatalogProvider
+
 import asyncio
 import contextvars
 import dataclasses
@@ -201,11 +203,8 @@ class PluginHost:
             self._context_stale = False
             proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     env=env, cwd=str(self._home), bufsize=0)
-            diagnostic_home = self._home if getattr(self._manager, '_catalog_diagnostics', False) else None
-            from agent.memory_provider import spawn_context_thread
-            stderr_thread = spawn_context_thread(_pump_stderr, args=(proc, self._home.name, diagnostic_home),
-                                                 name=f"plugin-host-{proc.pid}-stderr")
-            stderr_thread.start()
+            threading.Thread(target=_pump_stderr, args=(proc, self._home.name), daemon=True,
+                             name=f"plugin-host-{proc.pid}-stderr").start()
             self._generation += 1
             channel = Channel(proc.stdout, proc.stdin, self._handle,  # type: ignore[arg-type]
                               name=f"plugin-host[{proc.pid}]",
@@ -420,6 +419,7 @@ class PluginHost:
         """``returns`` is the type a core ABC declares for the result; the reply is rebuilt as it. ``before_send``
         runs once the queued releases are flushed, right before *method* is sent."""
         channel = self._channel
+        deadline = time.monotonic() + timeout if timeout is not None else None
         try:
             if channel is None:
                 raise PluginHostUnavailable("not started")
@@ -427,9 +427,10 @@ class PluginHost:
                 raise PluginHostUnavailable("this object belonged to a plugin host process that has exited")
             if self._releases:
                 released, self._releases = self._releases, []
-                channel.call("release", {"refs": released})
+                channel.call("release", {"refs": released}, timeout=timeout)
             if before_send is not None:
                 before_send()
+            timeout = max(0, deadline - time.monotonic()) if deadline is not None else None
             resolve = functools.partial(self._resolve_result_ref, base=_host_object_base(returns))
             return restore(decode(channel.call(method, params, timeout=timeout), resolve), returns)
         except PluginHostUnavailable as exc:
@@ -474,13 +475,9 @@ class PluginHost:
         if method == "session_event":
             return self._serve_session_event(params)
         if method == "dispose":
-            handle_id = int(params['handle'])
-            handle = self._handles.get(handle_id)
+            handle = self._handles.pop(int(params["handle"]), None)
             if handle is not None:
-                if handle.kind != 'skill_catalog':
-                    self._handles.pop(handle_id, None)
                 handle.dispose()
-                self._handles.pop(handle_id, None)
             return None
         raise ValueError(f"unknown plugin host request {method!r}")
 
@@ -506,12 +503,10 @@ class PluginHost:
         if method == "register_skill_catalog":
             from hermes_cli.skill_catalog.identity import Descriptor
             tagged, = args
-            if type(tagged) is not dict or set(tagged) != {"catalog_descriptor", "object_ref"}:
-                raise ValueError("Invalid catalog registration transport.")
             descriptor = Descriptor.from_wire(tagged["catalog_descriptor"])
             provider = tagged["object_ref"]
             if base is None or not isinstance(provider, base):
-                raise ValueError("Invalid catalog object reference.")
+                raise ValueError("Invalid catalog reference.")
             object.__setattr__(provider, "_skill_catalog_descriptor", descriptor)
             args = [provider]
         result = getattr(ctx, method)(*args, **kwargs)
@@ -718,6 +713,13 @@ def _method_proxy(host: PluginHost, slot: _ObjectSlot, name: str, meta: dict[str
         return await asyncio.to_thread(host.obj_invoke, slot, name, args, kwargs, returns)
 
     def sync_method(self_: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(self_, SkillCatalogProvider):
+            request, = args
+            remaining = max(0, request['context']['deadline_ms'] / 1000 - time.time())
+            ref, generation = slot.live()
+            return host._call("obj_invoke", {"ref": ref, "method": name,
+                "args": encode(list(args)), "kwargs": encode(kwargs)}, generation=generation,
+                returns=returns, timeout=remaining)
         return host.obj_invoke(slot, name, args, kwargs, returns)
 
     method: Any = async_method if meta.get("async") else sync_method
@@ -742,15 +744,12 @@ def _import_ref(ref: str) -> type:
     return getattr(importlib.import_module(module), attr)
 
 
-def _pump_stderr(proc: subprocess.Popen, label: str, diagnostic_home=None) -> None:
+def _pump_stderr(proc: subprocess.Popen, label: str) -> None:
     """Plugin output and host logs go to the Hermes log, tagged with the host's profile."""
     stream = proc.stderr
     if stream is None:
         return
-    for raw in iter(lambda: stream.readline(4096), b""):
+    for raw in iter(stream.readline, b""):
         line = raw.decode("utf-8", "replace").rstrip()
-        if line and diagnostic_home is not None:
-            from hermes_cli.skill_catalog.diagnostics import write
-            write(diagnostic_home, line)
-        elif line:
+        if line:
             logger.info("plugin host [%s]: %s", label, line)

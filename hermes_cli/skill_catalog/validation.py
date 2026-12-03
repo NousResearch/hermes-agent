@@ -1,9 +1,4 @@
-"""Appendix A plain-data validation, without provider or filesystem authority.
-
-The caller supplies only a trusted registry entry, never a client Context. Token
-freshness, durable consent bindings and filesystem admission belong to their
-respective stateful boundaries; this module checks the wire facts only.
-"""
+"""Bounded plain JSON and catalog wire contracts; providers own consent receipts."""
 
 import json
 import math
@@ -176,27 +171,16 @@ def _request_id(value):
         raise CatalogError("invalid_identifier", "Invalid catalog item identifier.") from None
 
 
-def _admission(value):
-    if value is None:
-        return None  # Only the stateful dispatcher can authorize completed replay.
-    return _object(value, dict(registration_id=_token, generation=_token, review_id=_token,
-        reservation_id=_token, expected_path_revision=_integer,
-        expected_installation_revision=_nullable(_revision)), strict=True)
-
-
 _REQUESTS = {
     "availability": {},
     "search": dict(query=lambda v: _text(v, 256, descriptive=True),
                    limit=lambda v: _integer(v, 1, 100), cursor=_nullable(_token)),
     "inspect": dict(id=_request_id, version=_nullable(_version)),
-    "scan": dict(id=_request_id, version=_nullable(_version)),
     "installed": dict(limit=lambda v: _integer(v, 1, 100), cursor=_nullable(_token)),
     "check": dict(ids=_list(_request_id, 100), cursor=_nullable(_token)),
     "review": dict(action=_action, id=_request_id, version=_nullable(_version)),
-    "reviewed": dict(review_token=_token),
     "confirm": dict(action=_action, id=_request_id, review_token=_token,
-                    acknowledgements=_list(_item_id, 1000, unique=True), admission=_admission),
-    "operation": dict(operation_id=_token),
+                    acknowledgements=_list(_item_id, 1000, unique=True)),
 }
 _DEFAULTS = dict(query="", limit=20, version=None, cursor=None)
 
@@ -320,21 +304,6 @@ def _operation(value, owner):
     return data
 
 
-def _reviewed(value, owner):
-    data = _object(value, dict(kind=_enum("unstarted|pending|completed"),
-        review=lambda v: _review(v, owner), operation=_nullable(lambda v: _operation(v, owner))))
-    operation = data["operation"]
-    if data["kind"] == "unstarted":
-        _require(operation is None)
-    else:
-        _require(operation is not None)
-        _require(operation["identifier"] == data["review"]["identifier"]
-                 and operation["action"] == data["review"]["action"])
-        states = ("pending", "unknown") if data["kind"] == "pending" else ("completed", "failed")
-        _require(operation["state"] in states)
-    return data
-
-
 def _page(value, check):
     return _object(value, dict(items=_list(check, 100), next_cursor=_nullable(_token)))
 
@@ -344,10 +313,9 @@ _RESULTS = {
     "search": lambda v, e: _page(v, lambda item: _entry(item, e)),
     "inspect": lambda v, e: _object(v, dict(entry=lambda x: _entry(x, e), skill_md=_description_md,
                                             files=_list(_file, 2000), preview_complete=_boolean)),
-    "scan": lambda v, e: _object(v, dict(entry=lambda x: _entry(x, e), scan=_scan)),
     "installed": lambda v, e: _page(v, lambda item: _installation(item, e)),
     "check": lambda v, e: _page(v, lambda item: _update(item, e)),
-    "review": _review, "reviewed": _reviewed, "confirm": _operation, "operation": _operation,
+    "review": _review, "confirm": _operation,
 }
 
 

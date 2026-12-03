@@ -207,7 +207,7 @@
       ]
     },
     {
-      "source": "skill-catalog-provider.md (experimental, including registration and mutation handle shapes)",
+      "source": "skill-catalog-provider.md (experimental synchronous catalog and skill-local provenance)",
       "entries": [
         "hermes_cli.skill_catalog:SkillCatalogProvider"
       ]

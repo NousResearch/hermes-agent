@@ -26,7 +26,6 @@ from hermes_cli.skill_catalog.http import CatalogRoute, missing_extension
 hub_router = APIRouter(route_class=CatalogRoute)
 hub_router.add_api_route('/api/skills/hub/review', missing_extension, methods=['POST'])
 hub_router.add_api_route('/api/skills/hub/confirm', missing_extension, methods=['POST'])
-hub_router.add_api_route('/api/skills/hub/operation', missing_extension, methods=['GET'])
 router = APIRouter(route_class=CatalogRoute)
 
 _config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_profiles")

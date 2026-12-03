@@ -5,6 +5,7 @@ columns + Free/Pro badges and gate paid models on free Nous accounts, the
 same way the `hermes model` CLI picker does.
 """
 
+from tests.usage_window_fixtures import usage_window
 from threading import Event
 from time import monotonic
 
@@ -107,6 +108,58 @@ def test_apply_pricing_omits_sale_when_original_not_cheaper(monkeypatch):
     assert "discount_percent" not in rows[0]["pricing"]["a/eq"]
 
 
+def test_apply_pricing_window_plan_drops_prices_and_stamps_plan_usage(monkeypatch):
+    _patch_pricing(
+        monkeypatch, free_tier=False,
+        pricing={"nous": {
+            "a/m": {"prompt": "0.000001", "completion": "0.000005", "usage_multiplier": 3},
+            "base/m": {"prompt": "0.0000003", "completion": "0.0000006", "usage_multiplier": 1},
+            "gift/m:free": {"prompt": "0", "completion": "0"},
+        }},
+    )
+    monkeypatch.setattr(
+        "hermes_cli.model_picker_usage.nous_picker_usage",
+        lambda **_kw: __import__("hermes_cli.model_picker_usage", fromlist=["picker_usage_from_account"]).picker_usage_from_account(
+            {"logged_in": True, "subscription": {"plan": "Window Plan"},
+             "usage_window": usage_window(day_used_bp=1000, week_used_bp=500, top_tier_used_bp=0,
+                                          day_resets_at_ms=1, week_resets_at_ms=2)}
+        ),
+    )
+    monkeypatch.setattr("hermes_cli.model_picker_usage.usage_basis",
+                        lambda: {"model_id": "base/m", "name": "Base Model"})
+    rows = [{"slug": "nous", "models": ["a/m", "base/m", "gift/m:free"]}]
+    inv._apply_pricing(rows)
+    assert "pricing" not in rows[0]
+    assert rows[0]["plan_usage"]["kind"] == "usage_window"
+    assert rows[0]["plan_usage"]["plan"] == "Window Plan"
+    # The gateway's multipliers and basis, passed through; no prices and no Hermes-side tiers.
+    assert rows[0]["usage_multipliers"] == {"a/m": 3, "base/m": 1}
+    assert rows[0]["usage_basis"] == "base/m"
+    assert rows[0]["usage_basis_name"] == "Base Model"
+    assert rows[0]["usage_free_models"] == ["gift/m:free"]
+    assert "usage_levels" not in rows[0] and "cost_intensity" not in rows[0]
+
+
+def test_apply_pricing_credit_grant_keeps_prices_and_stamps_plan_usage(monkeypatch):
+    _patch_pricing(
+        monkeypatch, free_tier=False,
+        pricing={"nous": {"a/m": {"prompt": "0.000001", "completion": "0.000005"}}},
+    )
+    monkeypatch.setattr(
+        "hermes_cli.model_picker_usage.nous_picker_usage",
+        lambda **_kw: __import__("hermes_cli.model_picker_usage", fromlist=["picker_usage_from_account"]).picker_usage_from_account(
+            {"logged_in": True,
+             "subscription": {"plan": "Credit Plan", "monthly_credits": 20, "credits_remaining": 8},
+             "paid_service_access_info": {"subscription_credits_remaining": 8}}
+        ),
+    )
+    rows = [{"slug": "nous", "models": ["a/m"]}]
+    inv._apply_pricing(rows)
+    assert rows[0]["pricing"]["a/m"]["input"] == "$1.00"
+    # A credit-grant row is exactly main's: prices, no plan_usage.
+    assert "plan_usage" not in rows[0]
+
+
 def test_model_options_cold_pricing_fetch_runs_off_the_request_path(monkeypatch):
     """A cold pricing endpoint must not delay the first picker payload."""
     fetch_started = Event()
@@ -136,6 +189,9 @@ def test_model_options_cold_pricing_fetch_runs_off_the_request_path(monkeypatch)
     monkeypatch.setattr(inv, "_moa_provider_row", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(inv, "_apply_capabilities", lambda _rows, **_kwargs: None)
     monkeypatch.setattr(inv, "_apply_featured", lambda _rows, **_kwargs: None)
+    # The aggregator dedup asks models.dev about the row; in a cold process that is a live network
+    # fetch, which is not the pricing path this bound is about (CI saw it take 9.5 s).
+    monkeypatch.setattr(inv, "_strip_aggregator_overlaps", lambda _rows: None)
     monkeypatch.setattr(inv, "_pricing_prewarm_threads", {})
 
     try:

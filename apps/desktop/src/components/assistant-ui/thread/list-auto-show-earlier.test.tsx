@@ -3,6 +3,8 @@ import { act, render } from '@testing-library/react'
 import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { PaneLifecycleContext, PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
+
 import { stubThreadEnvironment, stubThreadViewportSize } from '../test-utils'
 
 import { TranscriptWindowProvider, type TranscriptWindowValue } from './transcript-window'
@@ -319,6 +321,28 @@ describe('top-edge auto Show earlier', () => {
     await settledGroupCount(container)
 
     expect(turnOf(prompts(container)[0])).toBeLessThan(turnOf(first))
+  })
+
+  it('lets a hidden pane drop the rows a newer page held', async () => {
+    const { HistoricalHarness } = heavyNewerPage('hist-pin-hidden')
+
+    const pane = (visible: boolean) => (
+      <PaneVisibleContext.Provider value={visible}>
+        <PaneLifecycleContext.Provider value={visible ? 'visible' : 'hot-hidden'}>
+          <HistoricalHarness />
+        </PaneLifecycleContext.Provider>
+      </PaneVisibleContext.Provider>
+    )
+
+    const { container, getByText, rerender } = render(pane(true))
+    await settledGroupCount(container)
+    act(() => getByText('Show newer messages').click())
+    const held = await settledGroupCount(container)
+
+    // A kept-alive pane in the background keeps only its live-tail budget.
+    rerender(pane(false))
+
+    expect(await settledGroupCount(container)).toBeLessThan(held)
   })
 
   it('returns to latest when a touch reader swipes up from the bottom of the last historical page', async () => {

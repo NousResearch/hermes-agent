@@ -271,7 +271,9 @@ Hermes turn launched (from its terminal tool, a background process, `execute_cod
 every [Kanban](./features/kanban.md) worker is that turn's request, not yours: under
 `single_query_mode: deny` it refuses the writes above too, so a woken turn cannot get a merge through
 by running `hermes chat -q "merge PR 5"`. The terminal tool stamps each command it runs, and the `-q`
-also checks the commands above it, so unsetting the stamp in the command does not make it yours.
+also checks the processes above it (the stamped shell, a `hermes gateway run`), so unsetting the stamp
+or `exec`-ing past the shell does not make it yours, and under a pseudo-terminal such a `-q` still runs
+single-query instead of opening an interactive session.
 
 A push to any other branch still runs, so cron jobs and woken turns keep pushing their work branches.
 To let an unattended job do one of these, add its rule key (shown in the refusal, e.g.

@@ -60,8 +60,9 @@ def admit_finite(params, *, submitter=None):
     if params.get('unattended') and submitter is not None and not _may_run_unattended(*submitter):
         raise AuthorityRefusal('invalid_params')
     # Any client may say a Hermes turn launched it: the flag only takes trust away, so it needs no
-    # authority, and only ``true`` on a finite turn has a meaning.
-    if 'hermes_launched' in params and (params['hermes_launched'] is not True or params.get('finite') is not True):
+    # authority. ``false`` is its absence; ``true`` has a meaning only on a finite turn.
+    if 'hermes_launched' in params and (type(params['hermes_launched']) is not bool
+                                        or (params['hermes_launched'] and params.get('finite') is not True)):
         raise AuthorityRefusal('invalid_params')
     if 'finite' not in params:
         return {}

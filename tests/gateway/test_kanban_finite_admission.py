@@ -321,12 +321,19 @@ def test_a_kanban_worker_pushes_its_branch_but_never_main(kanban_owner):
             sid = (await run_task(owner.connection, owner.params))['session_id']
             row = admission_row(authority.persistence.admissions.list(session_id=sid)[0])
             policy = policy_for_source(owner.runner, authority.sessions[sid].source)
-            frame = _bootstrap(authority, SessionRef(authority.profile_id, sid), row, policy, {'execution_id': 'probe'})
-            with worker_turn_scope(frame):
-                return {command: check_all_command_guards(command, 'local')['approved']
-                        for command in ('git push origin feature-x', 'git push origin main', 'gh pr merge 5')}
+            # A card admitted before cards were finite keeps its committed payload: the same turn.
+            pre_finite = {**row, 'payload': {k: v for k, v in row['payload'].items() if k != 'finite'}}
+            verdicts = []
+            for admitted in (row, pre_finite):
+                frame = _bootstrap(authority, SessionRef(authority.profile_id, sid), admitted, policy,
+                                   {'execution_id': 'probe'})
+                with worker_turn_scope(frame):
+                    verdicts.append({command: check_all_command_guards(command, 'local')['approved']
+                                     for command in ('git push origin feature-x', 'git push origin main',
+                                                     'gh pr merge 5')})
+            return verdicts
         finally:
             await owner.close()
 
-    assert asyncio.run(scenario()) == {'git push origin feature-x': True, 'git push origin main': False,
-                                       'gh pr merge 5': False}
+    card = {'git push origin feature-x': True, 'git push origin main': False, 'gh pr merge 5': False}
+    assert asyncio.run(scenario()) == [card, card]

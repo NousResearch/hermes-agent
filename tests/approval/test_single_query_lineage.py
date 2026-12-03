@@ -6,6 +6,7 @@ The terminal tool stamps every command it runs; the `-q` CLI it starts tells the
 `-q` sends no flag and still merges and pushes as before.
 """
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -54,15 +55,18 @@ async def test_a_chat_q_a_hermes_turn_ran_cannot_push_main_but_a_persons_own_can
             accepted = await _rpc(cli, 'prompt.submit', session_id=sid, input_id=request_id, text='merge PR 5',
                                   finite=True, **flags)
             assert accepted['result']['status'] == 'queued', accepted
-        # The flag only takes trust away; nothing a client sends with it can ask for more.
-        for request_id, flags in (('false', {'finite': True, 'hermes_launched': False}),
+        # The flag only takes trust away: `false` is its absence, and nothing sent with it asks for more.
+        accepted = await _rpc(cli, 'prompt.submit', session_id=sid, input_id='false', text='merge PR 5', finite=True,
+                              hermes_launched=False)
+        assert accepted['result']['status'] == 'queued', accepted
+        for request_id, flags in (('string', {'finite': True, 'hermes_launched': 'no'}),
                                   ('attended', {'hermes_launched': True})):
             refused = await _rpc(cli, 'prompt.submit', session_id=sid, input_id=request_id, text='x', **flags)
             assert refused.get('error', {}).get('message') == 'invalid_params', (request_id, refused)
         for record in authority.persistence.admissions.list(session_id=sid):
             row = admission_row(record)
             await execute_finite_admission(authority, SessionRef(authority.profile_id, sid), row)
-        assert verdicts == {'person': [True, True], 'launched': [False, False]}
+        assert verdicts == {'person': [True, True], 'false': [True, True], 'launched': [False, False]}
     finally:
         await cli.close()
         await dashboard.close()
@@ -77,4 +81,22 @@ def test_a_terminal_commands_descendants_stay_hermes_launched_after_stripping_th
     command = f'env -u HERMES_TURN_LINEAGE {sys.executable} -c "{probe}"; true'
     out = subprocess.run(['bash', '-c', command], env=_make_run_env({}), capture_output=True, text=True,
                          check=False, timeout=60, cwd=Path(__file__).resolve().parents[2])
+    assert out.stdout.strip() == 'True', out.stderr
+
+
+@pytest.mark.platforms('posix')  # `exec` replacing the shell
+@pytest.mark.spawns_gateway_lookalike  # a `gateway run` argv that only runs the probe, awaited below
+def test_a_chat_q_that_replaces_the_stamped_shell_still_sees_the_gateway_above_it(tmp_path):
+    """`exec env -u ...` leaves no stamped shell, but the process that spawned it, a gateway, is still there."""
+    root = Path(__file__).resolve().parents[2]
+    probe = 'from agent.turn_lineage import launched_by_hermes_turn; print(launched_by_hermes_turn())'
+    # A `gateway run` process (argv only: it never starts a gateway) runs the stamped shell as a
+    # terminal command would; the shell then execs the stripped child.
+    gateway = tmp_path / 'hermes'
+    gateway.write_text('import subprocess, sys\n'
+                       'from terminal_backends.local import _make_run_env\n'
+                       f'command = "exec env -u HERMES_TURN_LINEAGE {sys.executable} -c \\"{probe}\\""\n'
+                       'sys.exit(subprocess.run(["bash", "-c", command], env=_make_run_env({})).returncode)\n')
+    out = subprocess.run([sys.executable, str(gateway), 'gateway', 'run'], capture_output=True, text=True,
+                         check=False, timeout=60, cwd=root, env={**os.environ, 'PYTHONPATH': str(root)})
     assert out.stdout.strip() == 'True', out.stderr

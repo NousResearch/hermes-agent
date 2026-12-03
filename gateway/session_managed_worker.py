@@ -73,12 +73,13 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     # This turn's facts ride the per-turn hydrated request (the bootstrap field set is closed):
     # the admission's one-shot flags, the route's YOLO as of now (never the frozen launch flag) and
     # the committed surface (HUD / live voice / voice turn) when admission recorded one.
+    # A Kanban card's turn is the dispatcher's: finite (a card admitted before cards were finite keeps
+    # its committed payload) and never a person's; a `chat -q` a Hermes turn ran says so itself.
+    card = policy.kanban_json is not None
     request = dict(json.loads(policy.request_json), turn_v1={
-        'finite': row['payload'].get('finite', False), 'unattended': row['payload'].get('unattended') is True,
+        'finite': row['payload'].get('finite', False) or card, 'unattended': row['payload'].get('unattended') is True,
         'yolo': _session_yolo(authority, live.route, policy),
-        # A Kanban card's turn is the dispatcher's, never a person's; a `chat -q` a Hermes turn ran says so.
-        **({'hermes_launched': True} if row['payload'].get('hermes_launched') is True
-           or policy.kanban_json is not None else {}),
+        **({'hermes_launched': True} if row['payload'].get('hermes_launched') is True or card else {}),
         **({'surface_v1': row['payload']['surface_v1']} if row['payload'].get('surface_v1') else {}),
         **({'display_v1': row['payload']['display_v1']} if row['payload'].get('display_v1') else {})})
     from gateway.session_worker_construct import construct_inputs

@@ -392,7 +392,7 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     # like the env vars above: a test reads Hermes turn lineage only from the env it sets.
     from agent import turn_lineage
 
-    monkeypatch.setattr(turn_lineage, "_ancestor_environs", lambda: iter(()))
+    monkeypatch.setattr(turn_lineage, "_hermes_ancestors", lambda: iter(()))
     # A classic CLI's gateway-session toolset reader is process-global too (``_ensure_gateway_session``).
     toolsets_mod = sys.modules.get("tools.toolsets")
     if toolsets_mod is not None and hasattr(toolsets_mod, "_gateway_plugin_toolsets"):

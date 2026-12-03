@@ -19,6 +19,9 @@ vi.mock('@/store/gateway', async importOriginal => ({
   requestGatewayForAgent: (...args: unknown[]) => requestGatewayForAgent(...args)
 }))
 
+import { portalProjectsCopy } from '@/app/chat/sidebar/portal/portal-projects-copy'
+import { setRuntimeI18nLocale } from '@/i18n/runtime'
+import { $notifications } from '@/store/notifications'
 import {
   $portalAgentProjects,
   $portalProjectBackendSupport,
@@ -175,4 +178,29 @@ describe('legacy localStorage project membership import', () => {
     expect(Object.values($portalProjectImportDismissed.get())).toEqual([true])
     expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject).toEqual({ 's-1': 'p_bundles' })
   })
+})
+
+it('reports the import in the selected language', async () => {
+  setRuntimeI18nLocale('fr')
+
+  try {
+    recordPortalBackendProjectSupport(owner, true)
+    mergeBackendPortalProjects(owner, [{ id: 'p_bundles', name: 'Bundles' }])
+    moveSessionToPortalProject(owner, 's-import', 'p_bundles')
+    getSessionMutationSnapshot.mockResolvedValue({
+      exists: true,
+      project_id: null,
+      runtime_generation: 0,
+      runtime_revision: 1,
+      session_id: 's-import'
+    })
+    setSessionProjectMembershipRemote.mockResolvedValue({ ok: true, project_id: 'p_bundles', revision: 2 })
+    $notifications.set([])
+
+    await importLegacyPortalProjectMemberships(owner)
+
+    expect($notifications.get().map(item => item.message)).toContain(portalProjectsCopy('fr').importDone(1))
+  } finally {
+    setRuntimeI18nLocale('en')
+  }
 })

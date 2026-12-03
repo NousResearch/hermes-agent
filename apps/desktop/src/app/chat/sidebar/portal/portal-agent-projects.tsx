@@ -622,6 +622,7 @@ export function PortalAgentProjects({
   const backendSupport = useStore($portalProjectBackendSupport)
   const importDismissed = useStore($portalProjectImportDismissed)
   const importing = useStore($portalProjectImporting)
+  const copy = usePortalProjectsCopy()
   const [dragProject, setDragProject] = useState<null | string>(null)
   const [dropTarget, setDropTarget] = useState<null | string>(null)
   const ownerKey = agentSidebarKey(owner)
@@ -718,10 +719,7 @@ export function PortalAgentProjects({
     <div className="portal-agent-projects" data-slot="portal-agent-projects">
       {showImportBanner && (
         <div className="portal-project-import-banner" data-slot="portal-project-import-banner" role="region">
-          <span className="portal-project-import-text">
-            Sync {legacyCandidates.length} local project filing{legacyCandidates.length === 1 ? '' : 's'} to this
-            Hermes?
-          </span>
+          <span className="portal-project-import-text">{copy.importPrompt(legacyCandidates.length)}</span>
           <div className="portal-project-import-actions">
             <Button
               disabled={isImporting}
@@ -729,7 +727,7 @@ export function PortalAgentProjects({
               size="xs"
               variant="secondary"
             >
-              {isImporting ? 'Syncing…' : 'Sync'}
+              {isImporting ? copy.importSyncing : copy.importSync}
             </Button>
             <Button
               disabled={isImporting}
@@ -737,7 +735,7 @@ export function PortalAgentProjects({
               size="xs"
               variant="ghost"
             >
-              Dismiss
+              {copy.importDismiss}
             </Button>
           </div>
         </div>

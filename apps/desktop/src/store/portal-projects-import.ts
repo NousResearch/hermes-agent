@@ -7,7 +7,9 @@ import {
   isUnsupportedProjectMembershipError,
   setSessionProjectMembershipRemote
 } from '@/api/sessions'
+import { portalProjectsCopy } from '@/app/chat/sidebar/portal/portal-projects-copy'
 import type { ProjectMembershipEdit } from '@/hermes'
+import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { notify } from '@/store/notifications'
 import {
@@ -120,24 +122,14 @@ function classifyImportWriteError(owner: AgentSidebarOwner, err: unknown): Candi
 }
 
 function notifyLegacyImportSummary(summary: LegacyPortalImportSummary): void {
+  const copy = portalProjectsCopy(getRuntimeI18nLocale())
+
   if (summary.failed > 0) {
-    notify({
-      durationMs: 5_000,
-      kind: 'error',
-      message: `Synced ${summary.imported} chat${summary.imported === 1 ? '' : 's'}; ${summary.failed} failed and can be retried.`
-    })
+    notify({ durationMs: 5_000, kind: 'error', message: copy.importPartial(summary.imported, summary.failed) })
   } else if (summary.imported > 0) {
-    notify({
-      durationMs: 4_000,
-      kind: 'success',
-      message: `Synced ${summary.imported} local project filing${summary.imported === 1 ? '' : 's'} to this Hermes.`
-    })
+    notify({ durationMs: 4_000, kind: 'success', message: copy.importDone(summary.imported) })
   } else {
-    notify({
-      durationMs: 3_500,
-      kind: 'info',
-      message: 'All local project filings were already synced or no longer apply.'
-    })
+    notify({ durationMs: 3_500, kind: 'info', message: copy.importNothing })
   }
 }
 

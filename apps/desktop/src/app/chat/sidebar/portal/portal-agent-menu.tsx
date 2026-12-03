@@ -34,6 +34,7 @@ import {
   DROPDOWN_AGENT_MENU_KIT,
   PortalBotAgentItems
 } from './portal-bot-agent-items'
+import { usePortalProjectsCopy } from './portal-projects-copy'
 function HiddenAgentExplanation() {
   const c = useHiddenAgentCopy()
 
@@ -81,6 +82,7 @@ function PortalAgentMenuItems({
   const c = useHiddenAgentCopy()
   const owner = agentOwner(agent)
   const ownerKey = agentSidebarKey(owner)
+  const projectsCopy = usePortalProjectsCopy()
   const allProjects = useStore($portalAgentProjects)
   const backendSupport = useStore($portalProjectBackendSupport)
   const importDismissed = useStore($portalProjectImportDismissed)
@@ -110,7 +112,7 @@ function PortalAgentMenuItems({
           }}
         >
           <Codicon aria-hidden name="sync" size="1rem" />
-          Sync {legacyCount} local project filing{legacyCount === 1 ? '' : 's'}…
+          {projectsCopy.importRetry(legacyCount)}
         </kit.Item>
       )}
       {canOpenNewWindow() && (

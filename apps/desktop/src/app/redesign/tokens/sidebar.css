@@ -160,11 +160,21 @@
   --portal-sidebar-offer-art-opacity: 0.8;
 }
 
-/* Compact spacing (tokens/space.css): pinned rows 30, an agent's chats 32. An explicit Compact
-   choice applies on every pointer — touch, pen, or mouse. */
+/* Compact spacing (tokens/space.css): Pro-density 32px single-line chat rows, 30px pinned rows,
+   and tighter header/section rhythm. Independent of theme colours; applies on every pointer. */
 :root[data-shell='portal'][data-portal-density='compact'] {
+  --portal-sidebar-head-top: 1.125rem;
+  --portal-sidebar-head-bottom: 1rem;
+  --portal-sidebar-actions-gap: 0.625rem;
+  --portal-sidebar-row: 1.75rem;
   --portal-sidebar-pin-row: 1.875rem;
   --portal-sidebar-chat-row: 2rem;
+  --portal-sidebar-section-gap: 0.375rem;
+  --portal-sidebar-label-top: 0.375rem;
+  --portal-sidebar-label-bottom: 0.25rem;
+  --portal-sidebar-agent-pad-block: 0.5rem;
+  --portal-sidebar-agent-avatar: 1.5rem;
+  --portal-sidebar-chats-pad: 0.25rem;
 }
 
 :root[data-shell='portal']:not(.dark) {

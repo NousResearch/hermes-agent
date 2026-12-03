@@ -203,6 +203,8 @@
   --portal-composer-gap: 1rem;
   --portal-conversation-turn-gap: 1.875rem;
   --portal-conversation-prompt-clearance: 0.75rem;
+  /* Collapsed tool summary and thinking rows: 36px in Comfortable, 26px in Compact / Pro density. */
+  --portal-tool-row-height: 2.25rem;
 }
 
 /* Wide monitors (1440px+ / 1760px+): let Settings, Routines, Capabilities, Library, and Agents
@@ -261,13 +263,20 @@
   }
 }
 
-/* Compact spacing (Settings › Appearance › Spacing, store/portal-density.ts): shorter rows and
-   nothing else (the sidebar's rows: tokens/sidebar.css). An explicit Compact choice applies on
-   every pointer; the browser host's coarse-pointer block below still raises the chrome buttons
-   (`--portal-row-chrome`) that Compact leaves alone. */
+/* Compact spacing (Settings › Appearance › Spacing, store/portal-density.ts): Pro-density geometry —
+   32px rows, 26px tool/reasoning rows, tighter turn rhythm, and a slim 24px status bar. Independent
+   of theme colours. An explicit Compact choice applies on every pointer; the browser host's
+   coarse-pointer block below still raises chrome buttons that Compact leaves alone. */
 :root[data-shell='portal'][data-portal-density='compact'] {
   --portal-row-panel: 2rem;
   --portal-page-tab-height: var(--portal-row-chrome);
+  --portal-conversation-turn-gap: 1.125rem;
+  --portal-conversation-prompt-clearance: 0.5rem;
+  --portal-tool-row-height: 1.625rem;
+  --portal-status-bar-height: 1.5rem;
+  --portal-status-bar-gap: 0.375rem;
+  --portal-status-bar-floor: 0.375rem;
+  --portal-status-bar-open-inset: 2.125rem;
 }
 
 /* A coarse pointer on the browser host: chrome buttons (band, rails, pane headers) and panel rows take

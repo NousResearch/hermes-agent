@@ -1050,6 +1050,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-composer-gap` | `1rem` | ″ |  |
 | `--portal-conversation-turn-gap` | `1.875rem` | ″ |  |
 | `--portal-conversation-prompt-clearance` | `0.75rem` | ″ |  |
+| `--portal-tool-row-height` | `2.25rem` | ″ | Collapsed tool summary and thinking rows: 36px in Comfortable, 26px in Compact / Pro density. |
 
 #### Shape: radii, strokes, shadows (`shape.css`)
 

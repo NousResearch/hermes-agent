@@ -129,8 +129,9 @@ function keybindYieldsToActiveLayer(event: KeyboardEvent, combo: string): boolea
   }
 
   // An in-flight drag owns Escape (HADESK-169): yield so dnd-kit / drag-session cancels the drag
-  // without also aborting a running turn (`composer.cancel`).
-  return event.key === 'Escape' && !isTopEscapeLayer(ESCAPE_PRIORITY.drag - 1)
+  // without also aborting a running turn (`composer.cancel`). The open subagent popover owns it the
+  // same way, so its dismissal never also answers a pending approval.
+  return event.key === 'Escape' && !isTopEscapeLayer(ESCAPE_PRIORITY.subagentPopover - 1)
 }
 
 export interface KeybindRuntimeDeps {

@@ -4,6 +4,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 import { useI18n } from '@/i18n'
+import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
+import { OVERLAY_SURFACE } from '@/lib/keybinds/combo'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $interfaceMode } from '@/store/interface-mode'
 import { $sessionDotStateById } from '@/store/session-dot-state'
@@ -132,20 +134,38 @@ export function PortalSubagentPopoverHost() {
     }
   }, [eligible, target])
 
+  // Escape belongs to the open popover (desktop AGENTS.md: one cancel gesture does one thing). It claims
+  // the key on the window's capture phase, ahead of the composer's own Esc (stop the turn) and every
+  // window-level cancel, and registers its layer so the global dispatcher yields too. A dialog or menu
+  // holding focus keeps its own Escape, and a drag in flight still outranks the popover.
   useEffect(() => {
     if (!eligible) {
       return
     }
 
+    const releaseLayer = pushEscapeLayer(ESCAPE_PRIORITY.subagentPopover)
+
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        closeSubagentPopover()
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        !isTopEscapeLayer(ESCAPE_PRIORITY.subagentPopover) ||
+        (event.target instanceof Element && event.target.closest(OVERLAY_SURFACE))
+      ) {
+        return
       }
+
+      event.preventDefault()
+      event.stopPropagation()
+      closeSubagentPopover()
     }
 
-    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keydown', onKeyDown, true)
 
-    return () => window.removeEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      releaseLayer()
+    }
   }, [eligible])
 
   useLayoutEffect(() => {

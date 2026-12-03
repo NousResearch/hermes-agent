@@ -60,6 +60,9 @@ export interface PluginWorkspaceOptions {
   minWidth?: string
   onClose?: () => void
   render: () => ReactNode
+  /** `'tool-panel'` docks into the redesign's consolidated right-hand side panel beside Overview,
+   *  Files, Terminal, and Browser (Classic keeps a main workspace tab). */
+  surface?: 'tool-panel' | 'workspace'
   title?: string
   uncloseable?: boolean
 }

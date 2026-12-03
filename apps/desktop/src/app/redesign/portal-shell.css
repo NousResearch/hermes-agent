@@ -1002,6 +1002,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   [data-tree-group]:is(
     [data-zone-pane='portal-overview'],
     [data-zone-pane^='preview-tile'],
+    [data-zone-pane^='plugin-workspace:hermes-bots:screen:'],
     [data-zone-pane='files'],
     [data-zone-pane='review'],
     [data-zone-pane='terminal'],
@@ -1011,7 +1012,6 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   & [data-slot='pane-tab'] {
     flex: 0 0 auto;
   }
-
   & [data-slot='pane-tab'][data-closeable] > .pane-tab-content {
     mask-image: none;
   }

@@ -39,7 +39,8 @@ export function openBotScreen(bot: RosterRow, meta?: BotMeta | null): void {
 
   const close = host.openWorkspace(`${ID}:screen:${key}`, {
     title: `${displayName(bot, meta ?? null)} · ${botsText().screen.title}`,
-    minWidth: '28rem',
+    minWidth: '22rem',
+    surface: 'tool-panel',
     render: () => <BotScreenPane bot={bot} />,
     onClose: () => {
       openTabs.delete(key)

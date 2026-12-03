@@ -47,15 +47,30 @@ export const DEVELOPER_TOOL_PANEL_WIDTH = `var(${WIDTH_PROPERTY}, var(--portal-t
 
 // The tools the app ships, each with an app store owning its visibility (bindPaneVisibility /
 // bindToolPaneCollapse). Overview is always pinned first in Portal's consolidated side panel;
-// Browser tabs are tools too (isTool), each opened by the user or agent.
+// Browser tabs and tool-panel plugin panes (such as Bot Screen, HADESK-194) join the same panel.
 const BUILT_IN_TOOLS = [OVERVIEW_PANE_ID, ...TOOLS, CHAT_ITEMS_PANE_ID]
+const toolPanelPluginPanes = new Set<string>()
 
-// The chat's overview and items ride the same panel and width as a tool, like a preview tile.
-export const isTool = (paneId: string) => BUILT_IN_TOOLS.includes(paneId) || paneId.startsWith(`${PREVIEW_TILE_PREFIX}:`)
+export function registerToolPanelPane(paneId: string): void {
+  toolPanelPluginPanes.add(paneId)
+}
+
+export function unregisterToolPanelPane(paneId: string): void {
+  toolPanelPluginPanes.delete(paneId)
+}
+
+// The chat's overview, items, browser tabs, and tool-panel plugin panes share one side panel.
+export const isTool = (paneId: string) =>
+  BUILT_IN_TOOLS.includes(paneId) ||
+  paneId.startsWith(`${PREVIEW_TILE_PREFIX}:`) ||
+  toolPanelPluginPanes.has(paneId)
 
 /** True when a layout zone is the consolidated right-hand side panel (never workspace or sessions). */
 export const isSidePanelZone = (panes: readonly string[]) =>
-  !panes.includes('workspace') && !panes.includes('sessions') && panes.some(id => BUILT_IN_TOOLS.includes(id))
+  !panes.includes('workspace') &&
+  !panes.includes('sessions') &&
+  panes.some(id => BUILT_IN_TOOLS.includes(id) || toolPanelPluginPanes.has(id))
+
 /** A tool pane's sizing in the redesign: the shared width, never under the tool's own minimum (the
  *  terminal and the browser need more room than the file tree). Classic keeps each pane's own. */
 export function developerToolSizing(minWidth: string): PaneSizing {

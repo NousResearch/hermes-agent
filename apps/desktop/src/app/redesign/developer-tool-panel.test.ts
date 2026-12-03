@@ -278,6 +278,41 @@ it('defaults to Overview when no Browser is open in Advanced mode', () => {
   expect(isPaneVisible('portal-overview')).toBe(true)
   stop()
 })
+it('docks tool-panel plugin panes (e.g. Bot Screen) into the right-hand tool panel in Portal and main workspace in Classic', async () => {
+  const { openPluginWorkspace } = await import('@/sdk/open-workspace')
+  $shellChoice.set(true)
+  const stopOverview = registry.register({
+    id: 'portal-overview',
+    area: 'panes',
+    data: { placement: 'right', uncloseable: true },
+    render: () => null
+  })
+  $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), group(['portal-overview', 'files'])]))
+
+  const closePortal = openPluginWorkspace('hermes-bots:screen:ops', {
+    render: () => null,
+    surface: 'tool-panel',
+    title: 'Ops · Screen'
+  })
+
+  const registeredPortal = registry.getArea('panes').find(p => p.id === 'plugin-workspace:hermes-bots:screen:ops')
+  expect((registeredPortal?.data as { placement?: string })?.placement).toBe('right')
+  expect((registeredPortal?.data as { dock?: { pane: string } })?.dock?.pane).toBe('portal-overview')
+  closePortal()
+
+  $shellChoice.set(false)
+  const closeClassic = openPluginWorkspace('hermes-bots:screen:ops', {
+    render: () => null,
+    surface: 'tool-panel',
+    title: 'Ops · Screen'
+  })
+  const registeredClassic = registry.getArea('panes').find(p => p.id === 'plugin-workspace:hermes-bots:screen:ops')
+  expect((registeredClassic?.data as { placement?: string })?.placement).toBe('main')
+  expect((registeredClassic?.data as { dock?: { pane: string } })?.dock?.pane).toBe('workspace')
+  closeClassic()
+  stopOverview()
+})
+
 it('leaves the classic tree alone', () => {
   $shellChoice.set(false)
   $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), group(['files'])]))

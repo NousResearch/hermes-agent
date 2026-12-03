@@ -181,6 +181,35 @@ test('stale-ticket redial on a primary-routed GET invalidates only the primary d
   expect(sent.response).toEqual({ instance: 'primary-2' })
 })
 
+// A remote descriptor mints no local ticket: a request the server may have received is sent once,
+// even when its error reads like a stale ticket, and no cached descriptor is forgotten.
+test('a remote descriptor is sent once and forgets nothing, even on a stale-looking error', async () => {
+  const remote: { baseUrl: string; gatewayEndpoint?: unknown } = { baseUrl: 'https://box.example.test' }
+  const ensure = vi.fn(async () => remote)
+  const forget = vi.fn()
+
+  const fetch = vi.fn(async () => {
+    throw new Error('Gateway ticket bootstrap failed')
+  })
+
+  await expect(
+    sendProfileApiRequest({
+      ensure,
+      fetch,
+      forget,
+      method: 'POST',
+      rawPath: '/api/not-a-real-route/destroy',
+      requestPath: '/api/not-a-real-route/destroy',
+      routeProfile: 'work',
+      timeoutMs: 8_000
+    })
+  ).rejects.toThrow('Gateway ticket')
+
+  expect(ensure).toHaveBeenCalledTimes(1)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(forget).not.toHaveBeenCalled()
+})
+
 test('non-stale errors do not invalidate the cached descriptor or retry the request', async () => {
   const host = createFakeRoutingHost()
 

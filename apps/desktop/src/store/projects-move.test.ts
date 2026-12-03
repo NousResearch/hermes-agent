@@ -6,6 +6,7 @@ import type * as GatewayStore from '@/store/gateway'
 
 const gwRequest = vi.fn()
 const setSessionProjectMembershipRemote = vi.fn()
+let activeConnection: null | string = 'local'
 
 vi.mock('@/api/sessions', async importOriginal => ({
   ...(await importOriginal<typeof SessionsApi>()),
@@ -14,7 +15,7 @@ vi.mock('@/api/sessions', async importOriginal => ({
 vi.mock('@/store/gateway', async importOriginal => ({
   ...(await importOriginal<typeof GatewayStore>()),
   activeGateway: () => ({ request: (...args: unknown[]) => gwRequest(...args) }),
-  activeGatewayConnectionId: () => 'local',
+  activeGatewayConnectionId: () => activeConnection,
   ensureActiveGatewayOpen: async () => ({ request: (...args: unknown[]) => gwRequest(...args) })
 }))
 
@@ -26,6 +27,7 @@ import { $sessions } from '@/store/session'
 const owner = { connectionId: 'local', profile: 'default' }
 
 beforeEach(() => {
+  activeConnection = 'local'
   $portalProjectBackendSupport.set({})
   $activeGatewayProfile.set('default')
   $projects.set([])
@@ -110,4 +112,34 @@ describe('Classic moveSessionToProject ordering and membership sync', () => {
     )
     expect($sessions.get()[0].cwd).toBe('/work/app')
   })
+})
+
+it('keeps the membership write and cache patch on the machine that ran the move when the user switches mid-move', async () => {
+  recordPortalBackendProjectSupport(owner, true)
+  $projectTree.set([{ id: 'p_app', isAuto: false, label: 'App', path: '/work/app', repos: [], sessionCount: 0 }])
+  $sessions.set([{ cwd: '/work/old', id: 's-1', profile: 'default', project_id: null, started_at: 1 } as never])
+  let finishMove: ((payload: unknown) => void) | undefined
+  gwRequest.mockImplementation((method: string) =>
+    method === 'session.workspace.move'
+      ? new Promise(resolve => {
+          finishMove = resolve
+        })
+      : Promise.resolve({ projects: [] })
+  )
+  setSessionProjectMembershipRemote.mockResolvedValue({ ok: true, project_id: 'p_app', revision: 2 })
+
+  const moving = moveSessionToProject('s-1', 'p_app')
+  await vi.waitFor(() => expect(finishMove).toBeDefined())
+  // The window switches to another machine whose list holds a same-id copy of the chat.
+  activeConnection = 'remote-b'
+  $sessions.set([{ cwd: '/elsewhere', id: 's-1', profile: 'default', project_id: null, started_at: 1 } as never])
+  finishMove?.({ branch: 'main', cwd: '/work/app', git_repo_root: '/work/app' })
+  await moving
+
+  expect(setSessionProjectMembershipRemote).toHaveBeenCalledWith(
+    's-1',
+    { project_id: 'p_app', state: 'assigned' },
+    { connectionId: 'local', profile: 'default' }
+  )
+  expect($sessions.get()[0]).toMatchObject({ cwd: '/elsewhere', project_id: null })
 })

@@ -310,7 +310,7 @@ export async function followActiveSessionCwd(cwd: string): Promise<void> {
 // Issue a request on whichever gateway is currently active, reconnecting once
 // if the socket dropped. Projects are per-profile, so they intentionally follow
 // the active gateway just like the session list does.
-async function gatewayRequest<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+async function openActiveGateway(): Promise<HermesGateway> {
   let gateway = activeGateway()
 
   if (!gateway || gateway.connectionState !== 'open') {
@@ -321,7 +321,11 @@ async function gatewayRequest<T>(method: string, params: Record<string, unknown>
     throw new Error('Hermes gateway is not connected')
   }
 
-  return gateway.request<T>(method, params)
+  return gateway
+}
+
+async function gatewayRequest<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  return (await openActiveGateway()).request<T>(method, params)
 }
 
 function viewingAllProfiles(): boolean {
@@ -815,8 +819,16 @@ export async function moveSessionToProject(
     throw new Error(translateNow('sidebar.projects.moveNoFolder'))
   }
 
+  // Capture the owner with the gateway that runs the move: if the window switches machines while
+  // the move is in flight, the membership write and the cache patch still follow that owner.
+  const gateway = await openActiveGateway()
+  const ownerProfile = (profile || $activeGatewayProfile.get() || 'default').trim() || 'default'
+  const owner = { connectionId: activeGatewayConnectionId(), profile: ownerProfile }
+  const ownerRows = $sessions.get().filter(s => (s.profile || 'default').toLowerCase() === ownerProfile.toLowerCase())
+  const backendCapable = ownerSupportsProjectMembership(owner, ownerRows)
+
   // The shared owner refuses a move while a turn runs (its frozen policy would change under it).
-  const res = await gatewayRequest<WorkspaceMovePayload>('session.workspace.move', {
+  const res = await gatewayRequestOn<WorkspaceMovePayload>(gateway, 'session.workspace.move', {
     cwd,
     session_key: sessionId,
     ...(profile ? { profile } : {})
@@ -828,6 +840,11 @@ export async function moveSessionToProject(
 
   const moved = res.cwd || cwd
   const patchSessionRow = (extra?: { project_id?: string | null }) => {
+    // After a switch, `$sessions` lists another machine's rows; a same-id copy there is not this chat.
+    if (activeGatewayConnectionId() !== owner.connectionId) {
+      return
+    }
+
     setSessions(prev =>
       prev.map(s =>
         sessionMatchesStoredId(s, sessionId)
@@ -844,11 +861,7 @@ export async function moveSessionToProject(
   }
   patchSessionRow()
 
-  const ownerProfile = (profile || $activeGatewayProfile.get() || 'default').trim() || 'default'
-  const owner = { connectionId: activeGatewayConnectionId(), profile: ownerProfile }
-  const ownerRows = $sessions.get().filter(s => (s.profile || 'default').toLowerCase() === ownerProfile.toLowerCase())
-
-  if (ownerSupportsProjectMembership(owner, ownerRows)) {
+  if (backendCapable) {
     const isExplicitProject = Boolean(
       node ? !node.isAuto && !node.isNoProject : $projects.get().some(project => project.id === projectId)
     )

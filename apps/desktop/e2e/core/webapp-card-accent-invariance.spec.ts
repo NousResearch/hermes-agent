@@ -57,17 +57,15 @@ test('Portal cards and sidebar agent slabs stay navy across all Appearance accen
   test.setTimeout(180_000)
 
   await withWebapp('webapp-card-accent', async (sandbox, _provider, browser) => {
-    const guidanceValue = JSON.stringify(CARD_ACCENT_GUIDANCE)
-    // Seed the identical 4-mark guidance value on disk so `/api/ui-preferences` hydration preserves
-    // `checkIn` and `usageStatsOffer` instead of replacing them with the 2-mark default seed.
-    seedUiPreferences(sandbox.hermesHome, { 'hermes.desktop.guidance.v1': guidanceValue })
+    // The 4-mark guidance lives only on disk, so the page can hold it only through `/api/ui-preferences`
+    // hydration, and this explicit seed must outrank the 2-mark default withWebapp wrote.
+    seedUiPreferences(sandbox.hermesHome, { 'hermes.desktop.guidance.v1': JSON.stringify(CARD_ACCENT_GUIDANCE) })
 
     const context = await browser.newContext({ colorScheme: 'dark', viewport: { width: 1280, height: 900 } })
 
-    await context.addInitScript(guidance => {
-      localStorage.setItem('hermes.desktop.guidance.v1', guidance)
+    await context.addInitScript(() => {
       localStorage.setItem('hermes:update-toast-snooze-until', String(Date.now() + 86_400_000))
-    }, guidanceValue)
+    })
 
     const page = await context.newPage()
 

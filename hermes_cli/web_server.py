@@ -68,7 +68,6 @@ _log = logging.getLogger(__name__)
 
 
 from hermes_cli.web_server_lifecycle import (
-    PORT_IN_USE_EXIT_CODE,
     _dashboard_forwarded_allow_ips,
     _eager_reconcile_own_session_db,
     _maybe_open_browser,
@@ -94,20 +93,22 @@ def _gateway_owns_cron(name: str, home) -> bool:
 
 
 def _start_desktop_cron_ticker(stop_event: threading.Event, interval: int = 60) -> None:
-    """Tick the cron scheduler from inside the desktop dashboard backend.
+    """Tick the cron scheduler from inside a Desktop-owned dashboard backend.
 
-    The desktop spawns a ``hermes dashboard`` backend, not a gateway, so without
-    this a cron created in the app would never fire (no live adapters; delivery
-    falls back to the per-platform send path). The primary backend outlives the
-    per-profile pool (reaped after ~10 idle minutes), so it ticks EVERY local
-    profile's store like a multiplex gateway; external providers keep the
-    single-store behavior (registries are not profile-scoped). Cross-process
-    safe: the built-in tick takes the per-store ``cron/.tick.lock``.
+    ``is_desktop_owned_backend`` holds for the SSH remote spawn (``serve
+    --ssh-session-token-file``); a local Desktop attaches to the host gateway,
+    whose own ticker covers every profile. That backend is not a gateway, so
+    without this a cron created in the app would never fire on that host (no
+    live adapters; delivery falls back to the per-platform send path). It ticks
+    EVERY local profile's store like a multiplex gateway, gated per tick against
+    a gateway that owns it; external providers keep the single-store behavior
+    (registries are not profile-scoped). Cross-process safe: the built-in tick
+    takes the per-store ``cron/.tick.lock``.
 
-    Every local profile's store is ticked, not just this backend's own (#69377's desktop sibling): the
-    desktop pools per-profile backends and reaps them after ~10 idle minutes, so a secondary profile's
-    ticker dies with its backend and that profile's jobs silently stop firing until the user next opens it
-    ("tasks on the sleeping profile could be idle" — community report, Aug 2026).
+    Every profile's store is ticked, not just this backend's own (#69377's desktop sibling): the
+    old per-profile Desktop backends each ticked only their own store and stopped with it, so a
+    secondary profile's jobs silently stopped firing until the user next opened it ("tasks on the
+    sleeping profile could be idle" — community report, Aug 2026).
     """
     from cron.scheduler_provider import InProcessCronScheduler, resolve_cron_scheduler
     from hermes_constants import get_hermes_home, profile_name_for_home
@@ -116,8 +117,10 @@ def _start_desktop_cron_ticker(stop_event: threading.Event, interval: int = 60) 
     own_home = Path(get_hermes_home())
     own_name = profile_name_for_home(own_home) or "default"
     # Ownership is re-checked every tick, not once at startup, so Desktop takes over when the
-    # gateway stops (#126822).
-    profile_gate = lambda name, home: not _gateway_owns_cron(name, home)
+    # gateway stops (#126822). A profile a plugin runs elsewhere is never ticked here, even through
+    # the single-store fallback below.
+    from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
+    profile_gate = lambda name, home: not _gateway_owns_cron(name, home) and run_elsewhere_for_home(home) is None
 
     start_kwargs: dict = {"interval": interval}
     if isinstance(provider, InProcessCronScheduler):
@@ -341,6 +344,9 @@ def _require_token(request: Request) -> None:
     Hosted plugins receive this guard's decision via private IPC and request-local
     state, not via a forwarded gateway credential or a process-wide bypass.
     """
+    from hermes_cli.dashboard_auth.plugin_activation import has_plugin_activation_token
+    if has_plugin_activation_token(request):
+        return
     if (getattr(request.state, "native_http_principal", None)
             or getattr(request.state, "hosted_http_authenticated", None) is True):
         return
@@ -355,6 +361,7 @@ def _require_token(request: Request) -> None:
 from hermes_cli.web_server_boundary import (  # re-exported: web_server.<name> stays the public seam
     _DESKTOP_ATTACHMENT_WS_MAX_BYTES,
     _LOOPBACK_HOST_VALUES,
+    DashboardAuthRefusal,
     _dashboard_public_hosts,
     _dashboard_public_origins,
     _desktop_loopback_auth_exempt,
@@ -387,7 +394,8 @@ async def host_header_middleware(request: Request, call_next):
     # app.state.bound_host is set by start_server() at listen time.
     bound_host = getattr(app.state, "bound_host", None)
     if bound_host and not _is_accepted_host(
-        request.headers.get("host", ""), bound_host, getattr(app.state, "trusted_public_hosts", frozenset())
+        request.headers.get("host", ""), bound_host, getattr(app.state, "trusted_public_hosts", frozenset()),
+        bool(getattr(app.state, "loopback_companion", None)),
     ):
         return JSONResponse(
             status_code=400,
@@ -974,6 +982,23 @@ def _no_auth_provider_message(host: str) -> str:
     return msg + fix_hint
 
 
+def _sign_in_plugin_load_gaps() -> list[str]:
+    """Why a sign-in provider may be missing for a reason a restart can clear: each failed load of a plugin
+    that could register one (any non-bundled plugin; bundled ones only under ``dashboard_auth/``), or
+    plugin loading not finished in this process. Empty when the registry is the configuration's verdict."""
+    from agent.redact import redact_sensitive_text
+    from hermes_cli.plugins import failed_plugin_loads_nowait
+    from hermes_cli.plugins_manifest import manifest_key
+
+    failed = failed_plugin_loads_nowait()
+    if failed is None:
+        return ["plugin loading has not finished in this process"]
+    return [redact_sensitive_text(f"{p.manifest.name} failed to load: {p.error or '(no error message)'}",
+                                  force=True, redact_url_credentials=True)
+            for p in failed
+            if p.manifest.source != "bundled" or manifest_key(p.manifest).startswith("dashboard_auth/")]
+
+
 def _configure_auth_gate(
     host: str,
     allow_public: bool,
@@ -1026,7 +1051,11 @@ def _configure_auth_gate(
         # No escape hatch serves a gated dashboard without a provider.
         from hermes_cli.dashboard_auth import list_providers
         if not list_providers():
-            raise SystemExit(_no_auth_provider_message(host))
+            gaps = _sign_in_plugin_load_gaps()
+            message = _no_auth_provider_message(host)
+            if gaps:
+                message += "\n\nA restart may register a provider:\n" + "\n".join(f"  • {gap}" for gap in gaps)
+            raise DashboardAuthRefusal(message, retryable=bool(gaps))
         _log.info(
             "Dashboard binding to %s with auth gate enabled. Providers: %s",
             host,
@@ -1034,7 +1063,7 @@ def _configure_auth_gate(
         )
 
 
-def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False):
+def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False, external_supervisor: bool = False):
     """Build the uvicorn ``Config`` + ``Server`` for this bind (reads ``app.state.auth_required``).
 
     uvicorn.Server is driven directly (not uvicorn.run) so startup is split from
@@ -1078,6 +1107,11 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False):
         app.state.ssh_isolated_clients = IdleClientTracker()
         served_app = wrap_asgi_with_ws_tracking(app, app.state.ssh_isolated_clients)
         ping_interval, ping_timeout = TUNNEL_WS_PING_INTERVAL_S, TUNNEL_WS_PING_TIMEOUT_S
+    if external_supervisor:
+        # The dependency-generation watchdog never retires the dashboard under an open connection.
+        from hermes_cli.web_server_idle_exit import IdleClientTracker, wrap_asgi_with_ws_tracking
+        app.state.live_sockets = IdleClientTracker()
+        served_app = wrap_asgi_with_ws_tracking(served_app, app.state.live_sockets)
 
     _uvicorn_console_logging()  # log_config=None: uvicorn's dictConfig would close every live handler
     config = uvicorn.Config(
@@ -1211,6 +1245,7 @@ def _on_server_started(
     initial_profile: str,
     start_mcp_discovery_after_bind: bool,
     ssh_lock_path: Optional[Path] = None,
+    external_supervisor: bool = False,
 ) -> None:
     """Post-bind arming on the serving loop right after ``server.startup()``.
 
@@ -1265,6 +1300,12 @@ def _on_server_started(
         from hermes_cli.web_server_owner_exit import start_owner_watchdog
 
         start_owner_watchdog(server, lock_path=ssh_lock_path, nonce=_SSH_OWNER_NONCE)
+    if external_supervisor:
+        # s6 restarts the container dashboard on exit: retire (between sessions) once it pins a
+        # dependency generation the install has replaced, so the restart boots the selected one.
+        from hermes_cli.web_server_generation_exit import start_generation_watchdog
+
+        start_generation_watchdog(server, project_root=PROJECT_ROOT)
 
     actual_port = _read_bound_port(server, fallback=port)
     app.state.bound_port = actual_port
@@ -1373,7 +1414,7 @@ def _windows_serve_loop_factory(config):
     return factory
 
 
-def _run_serve(serve, config, host: str, port: int) -> None:
+def _run_serve(serve, config, host: str, port: int, *, headless: Optional[bool] = None) -> None:
     """Drive ``serve()`` on the loop uvicorn expects.
 
     POSIX keeps ``asyncio.run`` (already a SelectorEventLoop / uvloop). On
@@ -1412,8 +1453,7 @@ def _run_serve(serve, config, host: str, port: int) -> None:
         # Probe-to-bind race (#93608): uvicorn's bind_socket() exits 1 — re-check
         # and translate a confirmed conflict into the sentinel + distinct code.
         if exc.code == 1 and _port_bind_conflict(host, port):
-            _report_port_in_use(host, port)
-            raise SystemExit(PORT_IN_USE_EXIT_CODE) from None
+            raise SystemExit(_report_port_in_use(host, port, headless=headless)) from None
         raise
 
 
@@ -1436,6 +1476,7 @@ def _start_server_runtime(
     ssh_owner_nonce: Optional[str] = None,
     start_mcp_discovery_after_bind: bool = False,
     ssh_lock_path: Optional[Path] = None,
+    external_supervisor: bool = False,
 ):
     """Start the web UI server.
 
@@ -1447,6 +1488,8 @@ def _start_server_runtime(
     ``ssh_session_token``/``ssh_owner_nonce`` are process-local Desktop SSH
     bootstrap state, never persisted or exported to children; ``ssh_lock_path`` is the
     Desktop's ``backend.lock.json`` for that ownership slot (supersession watchdog).
+    ``external_supervisor`` (``--external-supervisor``): a supervisor restarts this process when
+    it exits, so it may retire itself to release a superseded dependency generation.
     ``start_mcp_discovery_after_bind`` (Desktop ``serve``) defers MCP discovery
     until the ready sentinel is written so its SDK import can't hold the GIL
     against the pre-bind path.
@@ -1476,6 +1519,8 @@ def _start_server_runtime(
     # host_header_middleware validates Host against this (DNS rebinding,
     # GHSA-ppp5-vxwm-4cf7).
     app.state.bound_host = host
+    # Only the gateway's Webapp listener binds a loopback socket beside a specific address.
+    app.state.loopback_companion = None
     # The SPA bootstrap reads this so profile-less deep links (/chat?resume=<id>) inherit the
     # launcher's preselected profile instead of silently running in the launch scope (#73085).
     app.state.initial_profile = str(initial_profile or "")
@@ -1483,7 +1528,8 @@ def _start_server_runtime(
     from hermes_cli.isolated_scope import record_launch_scope
     record_launch_scope(isolated=isolated, desktop_owned=is_desktop_owned_backend())
 
-    config, server = _build_uvicorn_server(host, port, ssh_isolated=bool(ssh_session_token))
+    config, server = _build_uvicorn_server(host, port, ssh_isolated=bool(ssh_session_token),
+                                           external_supervisor=external_supervisor)
 
     # Flush-on-kill guard (#94724): chaining SIGTERM/SIGINT handlers persist
     # in-memory transcripts to state.db before shutdown. Installed BEFORE
@@ -1501,8 +1547,7 @@ def _start_server_runtime(
     # surfaces as the BACKEND_PORT_IN_USE sentinel + distinct exit code.
     # ``--port 0`` is skipped by the probe.
     if _port_bind_conflict(host, port):
-        _report_port_in_use(host, port)
-        raise SystemExit(PORT_IN_USE_EXIT_CODE)
+        raise SystemExit(_report_port_in_use(host, port, headless=headless))
 
     # LAST boot step, deliberately. One host process serves every profile and this one can be asked
     # for any of them via ``?profile=``, so the decision is made here instead of on the first such
@@ -1540,6 +1585,7 @@ def _start_server_runtime(
                 initial_profile=initial_profile,
                 start_mcp_discovery_after_bind=start_mcp_discovery_after_bind,
                 ssh_lock_path=ssh_lock_path,
+                external_supervisor=external_supervisor,
             )
             if headless:
                 from hermes_cli.observability.shared_metrics_startup import record_process_ready
@@ -1549,4 +1595,4 @@ def _start_server_runtime(
             if server.started:
                 await server.shutdown()
 
-    _run_serve(_serve, config, host, port)
+    _run_serve(_serve, config, host, port, headless=headless)

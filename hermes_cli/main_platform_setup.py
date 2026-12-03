@@ -209,13 +209,23 @@ def cmd_whatsapp(args):
     _whatsapp_allowed_users(wa_mode, get_env_value, save_env_value)
     _whatsapp_warn_customer_facing(wa_mode, get_env_value)
 
-    from gateway.platforms.whatsapp_common import resolve_whatsapp_bridge_dir
-    bridge_dir = resolve_whatsapp_bridge_dir()
+    from gateway.platforms.whatsapp_common import WhatsAppBridgeUnavailable, resolve_whatsapp_bridge_dir
+    try:
+        bridge_dir = resolve_whatsapp_bridge_dir()
+    except WhatsAppBridgeUnavailable as exc:
+        print(f"\n✗ {exc}")
+        return
     bridge_script = bridge_dir / "bridge.js"
     if not bridge_script.exists():
         print(f"\n✗ Bridge script not found at {bridge_script}")
         return
     if not _whatsapp_install_bridge(bridge_dir):
+        return
+    from gateway.platforms.whatsapp_common import apply_web_version_env, web_version_from_config, whatsapp_web_version
+    try:  # once, before the re-pair prompt can clear a session that a malformed pin would then fail to replace
+        version_pin = whatsapp_web_version(web_version_from_config(get_hermes_home()))
+    except ValueError as exc:
+        print(f"\n✗ {exc}")
         return
 
     # Existing session: re-pair or keep.
@@ -261,9 +271,9 @@ def cmd_whatsapp(args):
     pair_command = [node, str(bridge_script), "--pair-only", "--session", str(session_dir)]
     if getattr(args, "passkey_browser", None):
         pair_command.extend(["--passkey-browser", args.passkey_browser])
-    from tools.environments.local import hermes_subprocess_env
-    # Pair-only bridge.js reads no Hermes env; its npm deps must not see Hermes' credentials.
-    pair_env = with_hermes_node_path(hermes_subprocess_env())
+    from terminal_backends.local import hermes_subprocess_env
+    # Pair-only bridge.js reads only the version pin below; its npm deps must not see Hermes' credentials.
+    pair_env = apply_web_version_env(with_hermes_node_path(hermes_subprocess_env()), version_pin)
     pair_result = None
     with contextlib.suppress(KeyboardInterrupt):
         # health: allow HX006 -- interactive child: ends on success, failure or Ctrl+C; a fixed bound kills it mid-prompt

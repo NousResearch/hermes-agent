@@ -14,13 +14,19 @@ from agent.relay_runtime import (
 )
 from hermes_cli.platforms import PLATFORMS
 from tools.connectors.gateway.names import CONNECTOR_NAME_PREFIX
-from toolsets import BUILTIN_TOOL_NAMES, BUILTIN_TOOLSET_NAMES
+from tools.toolsets import BUILTIN_TOOL_NAMES, BUILTIN_TOOLSET_NAMES
 
 from .shared_metrics_prepared_compaction import (
     PREPARED_COMPACTION_DIMENSIONS, PREPARED_COMPACTION_MARK, PREPARED_COMPACTION_METRIC,
     PREPARED_COMPACTION_SNAPSHOT_DIMENSIONS,
 )
+from .shared_metrics_desktop_contract import (
+    DESKTOP_ACTION_IDS, DESKTOP_ACTION_USE_MARK, DESKTOP_ACTION_USE_METRIC, DESKTOP_ACTION_VIAS,
+    DESKTOP_BUTTON_ACTION_IDS, DESKTOP_KEYBIND_ACTION_IDS,
+)
+from .shared_metrics_group_chats import GROUP_CHAT_SNAPSHOT_FIELDS
 from .shared_metrics_busy import BUSY_ARRIVAL_DISPOSITIONS, BUSY_ARRIVAL_METRIC, BUSY_PEAK_FIELD, BUSY_WAIT_BUCKETS
+from .shared_metrics_desktop_frames import DESKTOP_LONG_FRAME_ROW_BUCKETS, DESKTOP_LONG_FRAMES_METRIC
 
 SCHEMA_KEY = "hermes.metrics.schema_version"
 # A random per-emit token (no payload) on rows whose producer waits to learn they were SAVED: facts
@@ -141,7 +147,7 @@ SKILL_LIFECYCLE_ACTIONS = frozenset({
 SKILL_PROVENANCES = frozenset({"agent_created", "external", "installed", "local", "unknown"})
 SKILL_REUSE_STATES = frozenset({"first_use", "reused"})
 SKILL_POST_PATCH_STATES = frozenset({"no_new_patch", "not_applicable", "reused_after_patch"})
-CLIENT_OS_FAMILIES = frozenset({"linux", "macos", "unknown", "windows"})
+CLIENT_OS_FAMILIES = frozenset({"android", "linux", "macos", "unknown", "windows"})
 CLIENT_ARCHITECTURES = frozenset({"arm", "arm64", "unknown", "x86", "x86_64"})
 CLIENT_INSTALL_METHODS = frozenset({
     "apt", "docker", "git", "home-manager", "homebrew", "microsoft-store", "nixos", "pip", "unknown",
@@ -164,8 +170,8 @@ _CORE_GATEWAY_PLATFORMS = (frozenset(PLATFORMS) - {"api_server", "cli", "cron"})
 BRIDGE_TOOL_NAMES = frozenset({"tool_call", "tool_describe", "tool_search"})
 # Core tools a stable release shipped that core no longer has: setup_choose/start_chat with the old setup flow;
 # the built-in browser_* tools with agent-browser (the camofox plugin's same-named tools record as ``plugin``);
-# the five browser_vault_* tools folded into one browser_vault; spotify_* / yb_* when Spotify and Yuanbao left
-# core for their catalog plugins. v4 only adds values, and rows older releases saved with these names must still
+# the five browser_vault_* tools folded into one browser_vault; spotify_* / yb_* / feishu_* when Spotify, Yuanbao
+# and Feishu left core for their catalog plugins (Weixin's and QQ Bot's toolsets too). v4 only adds values, and rows older releases saved with these names must still
 # package; recording maps through the live sets (tool_metric_name, toolset_metric_name).
 RETIRED_TOOL_NAMES = frozenset({
     "setup_choose", "start_chat",
@@ -175,8 +181,11 @@ RETIRED_TOOL_NAMES = frozenset({
     "browser_vault_unlock",
     "spotify_albums", "spotify_devices", "spotify_library", "spotify_playback", "spotify_playlists",
     "spotify_queue", "spotify_search", "yb_query_group_info", "yb_query_group_members", "yb_search_sticker",
-    "yb_send_dm", "yb_send_sticker"})
-RETIRED_TOOLSET_NAMES = frozenset({"hermes-yuanbao", "setup", "spotify", "start_chat", "yuanbao"})
+    "yb_send_dm", "yb_send_sticker", "feishu_doc_read", "feishu_drive_add_comment",
+    "feishu_drive_list_comment_replies", "feishu_drive_list_comments", "feishu_drive_reply_comment"})
+RETIRED_TOOLSET_NAMES = frozenset({"feishu_doc", "feishu_drive", "hermes-dingtalk", "hermes-feishu", "hermes-qqbot",
+                                   "hermes-wecom", "hermes-wecom-callback", "hermes-weixin", "hermes-yuanbao", "setup",
+                                   "spotify", "start_chat", "yuanbao"})
 _LIVE_TOOL_NAMES = BUILTIN_TOOL_NAMES | BRIDGE_TOOL_NAMES | {"connector", "mcp", "plugin", "unknown"}
 TOOL_NAMES = _LIVE_TOOL_NAMES | RETIRED_TOOL_NAMES
 TOOL_ERROR_CLASSES = frozenset({
@@ -255,7 +264,7 @@ CONTEXT_FILL_BUCKETS = frozenset({"lt_50", "50_to_75", "75_to_90", "90_to_100", 
 EXTENSION_KINDS = frozenset({"mcp_server", "plugin", "skill"})
 EXTENSION_SOURCES = frozenset({"bundled", "catalog", "hub", "local", "other", "url"})
 EXTENSION_OUTCOMES = frozenset({"failed", "success"})
-# Every built-in backend in tools/terminal_tool_config.py::_BUILTIN_BACKENDS.
+# Every built-in backend in terminal_backends/config.py::_BUILTIN_BACKENDS.
 TERMINAL_BACKENDS = frozenset({
     "daytona", "docker", "local", "managed_modal", "modal", "other", "singularity", "ssh", "vercel_sandbox",
 })
@@ -356,6 +365,8 @@ RAM_BUCKETS = frozenset({
 })
 GPU_CLASSES = frozenset({"amd", "apple_silicon", "intel", "none", "nvidia", "unknown"})
 YES_NO = frozenset({"no", "yes"})
+# Who hosts the install, from HERMES_HOSTING (set by the hosting platform); anything else is self-hosted.
+HOSTINGS = frozenset({"nous_cloud", "self_hosted"})
 _INSTALL_V4_SNAPSHOT_DIMENSIONS = {
     "behind_bucket": BEHIND_BUCKETS, "gpu_class": GPU_CLASSES, "local_model_provider_used": YES_NO,
     "ram_bucket": RAM_BUCKETS, "release_channel": RELEASE_CHANNELS, "version_age_bucket": VERSION_AGE_BUCKETS,
@@ -683,7 +694,7 @@ DESKTOP_FEATURE_AREAS = DESKTOP_SETTINGS_AREAS | {
     # overlays and pickers
     "command_palette", "find_in_page", "model_picker", "session_picker", "session_switcher",
     # first-class features
-    "bot_mode", "projects", "session_search", "skins", "voice_conversation", "voice_dictation",
+    "bot_mode", "classic_sidebar", "simplified_sidebar", "projects", "session_search", "skins", "voice_conversation", "voice_dictation",
     # full pages (APP_ROUTES in apps/desktop/src/app/routes.ts, plus contributed plugin pages)
     "agents", "artifacts", "capabilities", "command_center", "cron", "extension_page", "kanban", "messaging",
     "profiles", "session_import", "starmap", "webhooks",
@@ -707,6 +718,7 @@ DESKTOP_SLOW_FRAME_BUCKETS = frozenset({"100ms_to_250ms", "250ms_to_1s", "1s_to_
 DESKTOP_FRICTION_DETAILS: dict[str, frozenset[str]] = {
     "backend_disconnect": frozenset({"backend_exit", "network", "timeout", "other"}),
     "error_toast": DESKTOP_ERROR_TOAST_CATEGORIES,
+    "limit_card_shown": frozenset({"free_plan_limit", "other"}),
     "notice_dismissed": DESKTOP_NOTICE_IDS,
     # Electron render-process-gone reasons: crashed -> crash; oom; killed; anything else -> other.
     "renderer_crash": frozenset({"crash", "killed", "oom", "other"}),
@@ -725,8 +737,7 @@ DESKTOP_ONBOARDING_EVENTS = frozenset({"abandoned", "completed", "reached"})
 DESKTOP_MODE_USE_MARK = DESKTOP_MODE_USE_METRIC = "hermes.desktop.mode_use"
 DESKTOP_MODES = frozenset({"bots", "sessions"})
 DESKTOP_ACTIVE_MINUTES_BUCKETS = frozenset({"0", "lt_5m", "5m_to_30m", "30m_to_2h", "2h_to_6h", "gte_6h"})
-_DESKTOP_ACTIVE_THRESHOLDS = ((300_000, "lt_5m"), (1_800_000, "5m_to_30m"), (7_200_000, "30m_to_2h"),
-                              (21_600_000, "2h_to_6h"))
+_DESKTOP_ACTIVE_THRESHOLDS = ((300_000, "lt_5m"), (1_800_000, "5m_to_30m"), (7_200_000, "30m_to_2h"), (21_600_000, "2h_to_6h"))
 
 
 def desktop_active_minutes_bucket(active_ms: Any) -> str:
@@ -736,30 +747,6 @@ def desktop_active_minutes_bucket(active_ms: Any) -> str:
 # ---- end v5 desktop ----
 
 # ---- v5 desktop actions ----
-# Button presses per day. Action ids are the Desktop keybinding registry (KEYBIND_ACTIONS in
-# apps/desktop/src/lib/keybinds/actions.ts) plus the typed button table DESKTOP_BUTTON_ACTIONS in
-# apps/desktop/src/store/desktop-metrics.ts; contributed/plugin actions collapse to `other`.
-DESKTOP_ACTION_USE_MARK = DESKTOP_ACTION_USE_METRIC = "hermes.desktop.action_use"
-DESKTOP_KEYBIND_ACTION_IDS = frozenset({
-    "appearance.toggleMode", "composer.cancel", "composer.dictate", "composer.focus", "composer.help",
-    "composer.history", "composer.mention", "composer.modelPicker", "composer.newline", "composer.queue",
-    "composer.reasoningDown", "composer.reasoningUp", "composer.send", "composer.sendQueued", "composer.slash",
-    "composer.steer", "composer.voice", "conversation.scrollPageDown", "conversation.scrollPageUp",
-    "hud.snapToPointer", "keybinds.openPanel", "nav.agents", "nav.artifacts", "nav.capabilities",
-    "nav.commandCenter", "nav.commandPalette", "nav.cron", "nav.messaging", "nav.profiles", "nav.settings",
-    "profile.create", "profile.default", "profile.next", "profile.prev", "profile.toggleAll",
-    "session.archive", "session.focusSearch", "session.new", "session.newTab", "session.newWindow",
-    "session.next", "session.prev", "session.togglePin", "view.closeTab", "view.closeTerminal",
-    "view.cycleSidebarGrouping", "view.findInPage", "view.findNext", "view.findPrevious", "view.flipPanes",
-    "view.newTerminal", "view.nextTerminal", "view.prevTerminal", "view.reopenTab", "view.selectionToComposer",
-    "view.showBrowser", "view.showFiles", "view.showTerminal", "view.terminalCopy", "view.terminalPaste",
-    "view.toggleHud", "view.toggleProfileRail", "view.toggleReview", "view.toggleRightSidebar",
-    "view.toggleSidebar", "view.toggleSimpleMode", "view.toggleStatusbar", "view.toggleTabStrip",
-    "workspace.newWorktree", "workspace.openFolder",
-})
-DESKTOP_BUTTON_ACTION_IDS = frozenset({"composer.attach", "message.copy", "message.retry"})
-DESKTOP_ACTION_IDS = DESKTOP_KEYBIND_ACTION_IDS | DESKTOP_BUTTON_ACTION_IDS | {"other"}
-DESKTOP_ACTION_VIAS = frozenset({"click", "menu", "palette", "shortcut"})
 # Dislike signals, each naming its target from a closed set (setting keys are DEFAULT_CONFIG leaf
 # paths, checked against the live schema by shared_metrics_desktop and shape-checked here).
 DESKTOP_DISLIKE_MARK = DESKTOP_DISLIKE_METRIC = "hermes.desktop.dislike"
@@ -769,7 +756,7 @@ DESKTOP_FLOW_IDS = frozenset({
 })
 DESKTOP_FEATURE_TOGGLES = frozenset({
     "backdrop", "bot_activity_toasts", "composer_popout_gestures", "intro_splash", "native_notifications",
-    "notification_kind", "reactions", "thread_timeline", "tips", "tours", "vibe_hearts", "other",
+    "notification_kind", "reactions", "simplified_sidebar", "thread_timeline", "tips", "tours", "vibe_hearts", "other",
 })
 DESKTOP_UNDO_TARGETS = frozenset({"closed_tab", "restored_draft", "other"})
 DESKTOP_DISLIKE_TARGETS: dict[str, frozenset[str]] = {
@@ -778,6 +765,9 @@ DESKTOP_DISLIKE_TARGETS: dict[str, frozenset[str]] = {
     "quick_close": DESKTOP_FEATURE_AREAS,
     "rage_click": DESKTOP_ACTION_IDS,
     "setting_off_default": frozenset({"setting"}),
+    "sidebar_disabled_reason": frozenset({
+        "missing_chats", "hard_to_navigate", "missing_features", "prefer_classic", "performance", "other",
+    }),
     "undo": DESKTOP_UNDO_TARGETS,
 }
 DESKTOP_DISLIKE_SIGNALS = frozenset(DESKTOP_DISLIKE_TARGETS)
@@ -791,7 +781,9 @@ _ARCHITECTURE_ALIASES = {
     "aarch64": "arm64", "arm64": "arm64",
     "i386": "x86", "i486": "x86", "i586": "x86", "i686": "x86", "x86": "x86",
 }
-_OS_FAMILIES = {"darwin": "macos", "linux": "linux", "macos": "macos", "windows": "windows"}
+_OS_FAMILIES = {
+    "android": "android", "darwin": "macos", "linux": "linux", "macos": "macos", "windows": "windows",
+}
 
 
 def _norm(value: Any) -> str:
@@ -914,6 +906,7 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str]]] = {
         "plugin_count_bucket": SIZE_BUCKETS, "profile_count_bucket": SIZE_BUCKETS,
         "skill_count_bucket": SIZE_BUCKETS, "terminal_backend": TERMINAL_BACKENDS,
         **_INSTALL_V4_SNAPSHOT_DIMENSIONS, **PREPARED_COMPACTION_SNAPSHOT_DIMENSIONS,
+        **dict.fromkeys(GROUP_CHAT_SNAPSHOT_FIELDS, SIZE_BUCKETS), "hosting": HOSTINGS,
     },
     SESSION_METRIC: {
         "active_duration_bucket": SESSION_DURATION_BUCKETS, "entrypoint": TASK_ENTRYPOINTS,
@@ -1034,10 +1027,8 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str]]] = {
     DESKTOP_FEATURE_USE_METRIC: {"area": DESKTOP_FEATURE_AREAS},
     DESKTOP_FRICTION_METRIC: {"detail": DESKTOP_FRICTION_DETAIL_VALUES, "kind": DESKTOP_FRICTION_KINDS},
     DESKTOP_ONBOARDING_METRIC: {"event": DESKTOP_ONBOARDING_EVENTS, "step": DESKTOP_ONBOARDING_STEPS},
-    DESKTOP_MODE_USE_METRIC: {
-        "active_minutes_bucket": DESKTOP_ACTIVE_MINUTES_BUCKETS, "bot_count_bucket": SIZE_BUCKETS,
-        "messages_sent_bucket": SIZE_BUCKETS, "mode": DESKTOP_MODES,
-    },
+    DESKTOP_MODE_USE_METRIC: {"active_minutes_bucket": DESKTOP_ACTIVE_MINUTES_BUCKETS, "bot_count_bucket": SIZE_BUCKETS, "messages_sent_bucket": SIZE_BUCKETS, "mode": DESKTOP_MODES},
+    DESKTOP_LONG_FRAMES_METRIC: {"frame_bucket": DESKTOP_LONG_FRAME_ROW_BUCKETS, "visible_minutes_bucket": DESKTOP_ACTIVE_MINUTES_BUCKETS},
     DESKTOP_ACTION_USE_METRIC: {"action": DESKTOP_ACTION_IDS, "count_bucket": SIZE_BUCKETS, "via": DESKTOP_ACTION_VIAS},
     DESKTOP_DISLIKE_METRIC: {
         "direction": DESKTOP_DISLIKE_DIRECTIONS, "signal": DESKTOP_DISLIKE_SIGNALS, "target": DESKTOP_DISLIKE_TARGET_VALUES,
@@ -1156,6 +1147,11 @@ _LEGACY_METRIC_FIELDS: dict[str, tuple[frozenset[str], ...]] = {
         _METRIC_FIELDS[INSTALL_SNAPSHOT_METRIC] - set(PREPARED_COMPACTION_SNAPSHOT_DIMENSIONS),
     ),
 }
+# The group chat counts and hosting arrived together: every earlier shape lacks both, and an unreadable
+# room store leaves out only the group chat counts.
+_LEGACY_METRIC_FIELDS[INSTALL_SNAPSHOT_METRIC] = (*(s - {*GROUP_CHAT_SNAPSHOT_FIELDS, "hosting"} for s in (
+    *_LEGACY_METRIC_FIELDS[INSTALL_SNAPSHOT_METRIC], _METRIC_FIELDS[INSTALL_SNAPSHOT_METRIC])),
+    _METRIC_FIELDS[INSTALL_SNAPSHOT_METRIC] - set(GROUP_CHAT_SNAPSHOT_FIELDS))
 # ---- v5 engagement ----
 _LEGACY_METRIC_FIELDS[SESSION_METRIC] = (_METRIC_FIELDS[SESSION_METRIC] - set(SESSION_VOLUME_DIMENSIONS),)
 # ---- end v5 engagement ----
@@ -1169,7 +1165,7 @@ _LEGACY_METRIC_FIELDS[UPDATE_RUN_METRIC] = (_METRIC_FIELDS[UPDATE_RUN_METRIC] - 
 _LEGACY_METRIC_FIELDS[ENGAGEMENT_DAY_METRIC] = (_METRIC_FIELDS[ENGAGEMENT_DAY_METRIC] - {BUSY_PEAK_FIELD},)  # busy-wait
 COUNTER_METRICS = frozenset(_METRIC_FIELDS) - {LEGACY_MODEL_CALL_METRIC}
 # Counters whose value is a summed quantity rather than an event count.
-SUM_METRICS = frozenset({MODEL_TOKENS_METRIC})
+SUM_METRICS = frozenset({MODEL_TOKENS_METRIC, DESKTOP_LONG_FRAMES_METRIC})  # long frames: the day's frame count
 _SKILL_MARK_METRICS = {
     SKILL_LIFECYCLE_MARK: SKILL_LIFECYCLE_METRIC, SKILL_LOAD_MARK: SKILL_LOAD_METRIC,
 }
@@ -1293,6 +1289,8 @@ def _event_shape_matches(event: Any, **expected: Any) -> bool:
 def _bounded_dimensions(metric_name: str, data: Any) -> dict[str, str] | None:
     """Project ``data`` onto the metric's closed field set, or None when it does not fit."""
     expected_fields = _METRIC_FIELDS[metric_name]
+    if metric_name == INSTALL_SNAPSHOT_METRIC and isinstance(data, dict) and not set(data) & set(GROUP_CHAT_SNAPSHOT_FIELDS):
+        expected_fields -= set(GROUP_CHAT_SNAPSHOT_FIELDS)  # an unreadable room store leaves out only these
     if not isinstance(data, dict) or set(data) != expected_fields:
         return None
     dimensions = {field: data.get(field) for field in sorted(expected_fields)}
@@ -1956,32 +1954,6 @@ _SIZE_THRESHOLDS = (
 def size_bucket(count: int) -> str:
     """Bucket a non-negative install-scale count."""
     return _bucket(max(0, int(count)), _SIZE_THRESHOLDS, "gte_251")
-
-
-def install_snapshot_fields(
-    *, memory_provider: Any, mcp_servers: int, plugins: int, skills: int, cron_jobs: int,
-    profiles: int, messaging_platforms: int, install_age_bucket: str, main_provider: Any,
-    terminal_backend: Any, display_language: Any,
-) -> dict[str, str]:
-    """Bounded daily configuration snapshot: counts, closed enums and public names only."""
-    from .shared_metrics_catalog import display_language_metric_name, provider_metric_name
-
-    provider = _norm(memory_provider)
-    backend = _norm(terminal_backend) or "local"
-    return {
-        "cron_job_count_bucket": size_bucket(cron_jobs),
-        "display_language": display_language_metric_name(display_language),
-        "install_age_bucket": install_age_bucket if install_age_bucket in INSTALL_AGE_BUCKETS else "unknown",
-        "main_provider": provider_metric_name(main_provider) if main_provider else "none",
-        "mcp_server_count_bucket": size_bucket(mcp_servers),
-        "memory_provider": "builtin" if not provider
-        else provider if provider in MEMORY_PROVIDERS else "plugin",
-        "messaging_platform_count_bucket": size_bucket(messaging_platforms),
-        "plugin_count_bucket": size_bucket(plugins),
-        "profile_count_bucket": size_bucket(profiles),
-        "skill_count_bucket": size_bucket(skills),
-        "terminal_backend": backend if backend in TERMINAL_BACKENDS else "other",
-    }
 
 
 def _metric_identifier(value: Any, *, max_length: int) -> str:

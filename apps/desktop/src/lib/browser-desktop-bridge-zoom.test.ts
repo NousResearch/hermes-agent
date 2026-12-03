@@ -4,7 +4,7 @@ import { pageStorage } from '@/test/page-storage'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
 import { installBrowserDesktopBridge } from './browser-desktop-bridge'
-import { createBrowserZoom } from './browser-zoom'
+import { browserUiScale, createBrowserZoom } from './browser-zoom'
 
 const win = window
 
@@ -18,6 +18,7 @@ afterEach(() => {
   Reflect.deleteProperty(win, 'hermesDesktop')
   clearWebappSession()
   document.documentElement.style.removeProperty('zoom')
+  document.documentElement.style.removeProperty('--browser-ui-scale')
   delete document.documentElement.dataset.hermesDesktopHost
   localStorage.clear()
   vi.unstubAllGlobals()
@@ -38,6 +39,7 @@ describe('browser UI scale', () => {
 
     expect((await zoom.get()).percent).toBe(150)
     expect(document.documentElement.style.zoom).toBe('1.5')
+    expect(document.documentElement.style.getPropertyValue('--browser-ui-scale')).toBe('1.5')
     expect(onChanged).toHaveBeenCalledWith(expect.objectContaining({ percent: 150 }))
     stop()
     zoom.setPercent(125)
@@ -77,5 +79,17 @@ describe('browser UI scale', () => {
     zoom.setPercent(-10)
     expect((await zoom.get()).percent).toBe(100)
     vi.restoreAllMocks()
+  })
+
+  it('prefers element.currentCSSZoom over --browser-ui-scale and falls back when absent', () => {
+    document.documentElement.style.setProperty('--browser-ui-scale', '1.5')
+    const element = document.createElement('div')
+    expect(browserUiScale(element)).toBe(1.5)
+
+    Object.defineProperty(element, 'currentCSSZoom', { configurable: true, value: 1 })
+    expect(browserUiScale(element)).toBe(1)
+
+    Object.defineProperty(element, 'currentCSSZoom', { configurable: true, value: 1.25 })
+    expect(browserUiScale(element)).toBe(1.25)
   })
 })

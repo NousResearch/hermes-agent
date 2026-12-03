@@ -207,8 +207,8 @@ class TestForkPath:
             def cleanup(self, **_kwargs):
                 _Env.cleaned = True
 
-        with patch("model_tools.get_tool_definitions", return_value=[]), \
-             patch("model_tools.check_toolset_requirements", return_value={}), \
+        with patch("tools.schemas.get_tool_definitions", return_value=[]), \
+             patch("tools.schemas.check_toolset_requirements", return_value={}), \
              patch("agent.model_metadata.fetch_model_metadata", return_value={}):
             parent = AIAgent(api_key="k", base_url="https://openrouter.ai/api/v1", model="test/model",
                              quiet_mode=True, skip_context_files=True, skip_memory=True, session_id="sess-btw")

@@ -351,6 +351,13 @@ def _import_project_id(value: Optional[str], profile_dir: Path) -> Optional[str]
     return value if value and is_active_project_id(profile_dir, value) else None
 
 
+def _import_memberships(sessions: Sequence[Any], profile_dir: Path) -> dict[str, Optional[str]]:
+    """Each payload session id's membership here (``_import_project_id``). Both importers resolve these before their
+    write transaction: each check opens projects.db, and state.db's write lock should not wait on another database."""
+    return {str(raw.get("id") or "").strip(): _import_project_id(raw.get("project_id"), profile_dir)
+            for raw in sessions if isinstance(raw, dict)}
+
+
 def _import_session_row(holder, conn, raw: dict[str, Any], messages: list[dict[str, Any]], session_id: str, *,
                         project_id: Optional[str] = None) -> None:
     """INSERT one normalized session + its messages; counts fixed up after. ``project_id`` is the membership
@@ -503,11 +510,7 @@ class SessionPortability:
         if errors:
             return ImportResult(ok=False, imported=0, skipped=0, detached=0, errors=tuple(errors))
         holder = self._store.holder()
-        # Resolved before the write transaction: each check opens projects.db, and state.db's write lock
-        # should not wait on another database.
-        memberships = {item["session"]["id"]: _import_project_id(item["session"].get("project_id"),
-                                                                 self._store.scope.profile_dir)
-                       for item in normalized}
+        memberships = _import_memberships([item["session"] for item in normalized], self._store.scope.profile_dir)
 
         def _do(conn):
             # A user-deleted id stays fenced for good: its row restored beside the fence would list

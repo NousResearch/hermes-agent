@@ -377,6 +377,24 @@ class TestHttpSessionProjectMembership:
         self.auth_client = TestClient(app)
         self.auth_client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
 
+    def test_http_import_keeps_the_membership_this_profile_can_honour(self):
+        """The dashboard import (the receipted ``import`` mutation) keeps a detach and an active
+        project of this profile; an archived project imports as auto."""
+        active_id = _create_project(self.home, "Bundles")
+        archived_id = _create_project(self.home, "Archived", archived=True)
+        filed = {"imp-assigned": active_id, "imp-detached": "", "imp-archived": archived_id, "imp-auto": None}
+
+        response = self.auth_client.post("/api/sessions/import", json={
+            "request_id": "http-import", "expected_revision": 0,
+            "sessions": [{"id": sid, "source": "gui", "project_id": value} for sid, value in filed.items()],
+        })
+        assert response.status_code == 200, response.text
+        assert response.json()["imported"] == len(filed)
+
+        listed = {row["id"]: row["project_id"] for row in self.auth_client.get("/api/sessions").json()["sessions"]}
+        assert {sid: listed[sid] for sid in filed} == {
+            "imp-assigned": active_id, "imp-detached": "", "imp-archived": None, "imp-auto": None}
+
     def test_http_patch_list_and_mutation_snapshot_preserve_tristate(self):
         from persistence_assembly import open_persistence, profile_scope
 

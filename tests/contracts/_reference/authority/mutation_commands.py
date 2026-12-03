@@ -179,7 +179,7 @@ def _import(repo: Any, session_id: str, payload: Mapping[str, Any], owner: Any) 
         if sid in sessions:
             skipped.append(sid)
             continue
-        store.maintenance._insert_imported(tables, raw, item["messages"], sid)
+        store.maintenance._insert_imported(tables, raw, item["messages"], sid, project_id=store.maintenance._imported_project_id(raw.get("project_id"), store.scope.profile_dir))
         if raw.get("parent_session_id"):
             parents.append((sid, raw["parent_session_id"]))
         imported.append(sid)

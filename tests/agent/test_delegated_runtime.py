@@ -374,6 +374,10 @@ class TestAgentInitIntegration:
 # ---------------------------------------------------------------------------
 
 
+class _LoopAgent(SimpleNamespace):
+    """Lease issue weak-references the agent. ``types.SimpleNamespace`` cannot."""
+
+
 class TestConversationLoopDispatch:
     def _loop_state(self):
         return SimpleNamespace(
@@ -408,7 +412,7 @@ class TestConversationLoopDispatch:
             }
 
         cleanup_modes(DelegatedRuntimeSpec(api_mode="custom_loop_rt", run_turn=_run_turn))
-        agent = SimpleNamespace(api_mode="custom_loop_rt")
+        agent = _LoopAgent(api_mode="custom_loop_rt")
         state = self._loop_state()
 
         res = _turn_without_loop(agent, state, "")
@@ -450,7 +454,7 @@ class TestConversationLoopDispatch:
                 activate_fallback=_fallback,
             )
         )
-        agent = SimpleNamespace(api_mode="custom_fallback_rt")
+        agent = _LoopAgent(api_mode="custom_fallback_rt")
         state = self._loop_state()
 
         res = cl._turn_without_loop(agent, state, "")
@@ -476,7 +480,7 @@ class TestConversationLoopDispatch:
                 "exit_reason": None,
             }
 
-        agent = SimpleNamespace(
+        agent = _LoopAgent(
             api_mode="codex_app_server",
             _run_codex_app_server_turn=_codex_turn,
             _has_pending_fallback=lambda: False,

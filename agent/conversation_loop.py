@@ -1637,26 +1637,17 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
     return _delegated_runtime_turn(agent, s, spec) if spec is not None else None
 
 
-def _delegated_runtime_turn(agent: Any, s: Any, spec: Any) -> Optional[dict[str, Any]]:
-    """Run one turn via a delegated runtime spec, or None when fallback re-runs it generically."""
-    delegated_result = spec.run_turn(
-        agent, user_message=s.user_message, original_user_message=s.original_user_message,
-        messages=s.messages, effective_task_id=s.effective_task_id,
-        should_review_memory=s._should_review_memory, turn_id=s.turn_id,
-    )
-    if spec.activate_fallback is None or not spec.activate_fallback(agent, delegated_result):
-        return delegated_result
-    # Fallback rewrote provider/model/api_mode: retry this user turn generically, keeping accounting.
-    s.api_call_count = int(delegated_result.get("api_calls") or 0)
-    s.active_system_prompt = _sync_failover_system_message(agent, None, s.active_system_prompt)
-    return None
-
-
-def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:
-    """Backwards-compatible wrapper dispatching to the registered ``codex_app_server`` runtime."""
-    from agent.delegated_runtime import get_delegated_runtime
-    spec = get_delegated_runtime("codex_app_server")
-    return _delegated_runtime_turn(agent, s, spec) if spec is not None else None
+from agent.delegated_turn import (
+    _codex_app_server_turn,
+    _delegated_epilogue,
+    _delegated_runtime_turn,
+    _drain_delegate_task_completions,
+    _notify_stdio_lease_clear,
+    _notify_stdio_lease_set,
+    _stdio_lease_push,
+    _turn_cwd,
+    _turn_project,
+)
 
 
 def _run_conversation_turn(

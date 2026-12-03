@@ -56,6 +56,10 @@ class DelegatedRuntimeSpec:
             teardown iterates all registered runtimes, implementations MUST be
             fast, idempotent no-ops when ``agent`` does not hold a session owned
             by this runtime.
+        lease_host_id: Optional callback ``(agent) -> str`` supplying the lease
+            host id. ``None`` means the envelope uses host id ``"stdio"``.
+            The callback must not open a socket. It is not called while the
+            spec is constructed.
 
     Note:
         Delegated runtimes that install interrupt/steer hooks via
@@ -72,6 +76,7 @@ class DelegatedRuntimeSpec:
     refuses_checkpoint_required: bool = True
     background_review_fallback_mode: Optional[str] = None
     close_session: Optional[Callable[[Any], None]] = None
+    lease_host_id: Optional[Callable[[Any], str]] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.api_mode, str) or not self.api_mode.strip():
@@ -98,6 +103,8 @@ class DelegatedRuntimeSpec:
             )
         if self.close_session is not None and not callable(self.close_session):
             raise TypeError("DelegatedRuntimeSpec.close_session must be callable or None")
+        if self.lease_host_id is not None and not callable(self.lease_host_id):
+            raise TypeError("DelegatedRuntimeSpec.lease_host_id must be callable or None")
 
 
 _LOCK = threading.RLock()

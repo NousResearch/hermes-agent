@@ -1,6 +1,8 @@
 """Tests for agent/skill_utils.py."""
 
 
+from pathlib import Path
+
 import pytest
 
 from agent.skill_utils import (
@@ -324,6 +326,17 @@ def test_iter_skill_index_files_skips_hidden_directories(tmp_path):
 
     assert list(iter_skill_index_files(tmp_path, "SKILL.md")) == [visible / "SKILL.md"]
     assert is_excluded_skill_path(hidden / "SKILL.md", root=tmp_path) is True
+
+
+def test_is_excluded_skill_path_without_root_ignores_the_absolute_prefix():
+    """Without *root*, hidden components above the skills root are not categories."""
+    # An earlier "skills" component in the absolute prefix is not the skills root.
+    assert is_excluded_skill_path(Path("/home/skills/.hermes/skills/demo/SKILL.md")) is False
+    assert is_excluded_skill_path(Path("/home/skills/.hermes/skills/.backup/demo/SKILL.md")) is True
+    # An external skills dir may itself live under a hidden path: the denylist still
+    # applies, a hidden ancestor alone does not exclude the skill.
+    assert is_excluded_skill_path(Path("/Users/x/.local/share/external-skills/demo/SKILL.md")) is False
+    assert is_excluded_skill_path(Path("/Users/x/.local/share/external-skills/node_modules/demo/SKILL.md")) is True
 
 
 def test_iter_skill_index_files_prunes_skill_support_dirs(tmp_path):

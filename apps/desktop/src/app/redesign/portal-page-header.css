@@ -412,8 +412,8 @@
 :where(:root[data-shell='portal']) .portal-page-sticky-bar {
   position: sticky;
   top: 0;
-  /* token-exempt: the launch spec pins the bar above the scrolling content at 10 */
-  z-index: 10;
+  /* token-exempt: pins above scrolling catalog/connector cards whose internal action buttons use z-10 */
+  z-index: 20;
   display: block;
   container: page-tab-bar / inline-size;
   min-height: 3rem;
@@ -445,9 +445,30 @@
 :where(:root[data-shell='portal']) .portal-page-sticky-row {
   display: flex;
   min-width: 0;
-  height: 3rem;
+  min-height: 3rem;
   align-items: center;
   gap: 1rem;
+}
+
+@container page-tab-bar (max-width: 36rem) {
+  :where(:root[data-shell='portal']) .portal-page-sticky-row {
+    flex-wrap: wrap;
+    gap: 0.25rem 0.5rem;
+    padding-bottom: 0.5rem;
+  }
+
+  :where(:root[data-shell='portal']) .portal-page-sticky-row > .portal-page-tabs {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  :where(:root[data-shell='portal']) .portal-page-sticky-row > .portal-page-sticky-controls {
+    flex: 1 0 100%;
+    justify-content: flex-start;
+    overflow: visible;
+  }
 }
 /* The compact name appears only once the big title is gone: it takes no space (and leaves the tabs
    on the column's edge) until then. */

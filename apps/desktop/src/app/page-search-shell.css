@@ -218,16 +218,23 @@
   }
 }
 
-@container page-tab-bar (max-width: 38rem) {
+@container page-tab-bar (max-width: 36rem) {
   .page-redesigned .portal-page-sticky-controls .capability-header-scope {
     display: none;
   }
 
-  .page-redesigned .portal-page-sticky-controls .capability-search-v2 > :first-child,
+  .page-redesigned .portal-page-sticky-controls .catalog-search-header,
   .page-redesigned .portal-page-sticky-controls .page-header-search,
+  .page-redesigned .portal-page-sticky-controls .conn-toolbar-wrap {
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .page-redesigned .portal-page-sticky-controls .capability-search-v2 > :first-child,
   :root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls .conn-search {
-    min-width: 4.5rem;
-    flex: 1 1 6rem;
+    min-width: 0;
+    max-width: none;
+    flex: 1 1 auto;
   }
 }
 

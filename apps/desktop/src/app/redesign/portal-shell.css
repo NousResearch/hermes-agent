@@ -658,6 +658,14 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   scrollbar-gutter: stable both-edges;
 }
 
+/* Expanded sidebar rows are left-aligned: drop both-edges scrollbar gutter so plugin icons
+   (e.g. Kanban Gantt) line up pixel-for-pixel with core destinations above the divider. */
+:root[data-shell='portal'] [data-slot='global-nav'][data-collapsed='false'] .portal-rail-plugins {
+  inline-size: auto;
+  margin-inline: -0.1875rem;
+  padding-inline: 0.1875rem;
+  scrollbar-gutter: auto;
+}
 @supports not selector(::-webkit-scrollbar) {
   :root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins {
     scrollbar-color: var(--portal-stroke-control) transparent;

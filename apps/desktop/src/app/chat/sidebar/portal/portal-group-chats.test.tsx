@@ -85,7 +85,16 @@ it('leaves no section behind while there is nothing to list (HADESK-132)', () =>
 
 const nextFrame = () => act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())))
 
-it('gives New group chat its own chat-plus glyph beside the New agent "+" (HADESK-277)', () => {
+it('gives the Group chats section its own plain "+" (HADESK-277)', () => {
+  render(<RootTooltipProvider><PortalNewGroupChatAction /></RootTooltipProvider>)
+  const chatIcon = screen.getByRole('button', { name: 'New group chat' }).querySelector('svg')
+  const expected = render(<Plus aria-hidden />).container.querySelector('svg')
+
+  expect(chatIcon).not.toBeNull()
+  expect(chatIcon!.outerHTML).toBe(expected!.outerHTML)
+})
+
+it('keeps the Agents header stand-in chat-plus distinct from the New agent "+" (HADESK-277)', () => {
   // Both actions as the Agents header lays them out while an empty Group chats stands down.
   render(
     <RootTooltipProvider>
@@ -93,16 +102,18 @@ it('gives New group chat its own chat-plus glyph beside the New agent "+" (HADES
         <button aria-label="New agent" type="button">
           <Plus aria-hidden />
         </button>
-        <PortalNewGroupChatAction />
+        <PortalNewGroupChatAction icon="chat-plus" />
       </div>
     </RootTooltipProvider>
   )
   const chatIcon = screen.getByRole('button', { name: 'New group chat' }).querySelector('svg')
   const agentIcon = screen.getByRole('button', { name: 'New agent' }).querySelector('svg')
   const expected = render(<MessageSquarePlus aria-hidden />).container.querySelector('svg')
+  const plusExpected = render(<Plus aria-hidden />).container.querySelector('svg')
 
   expect(chatIcon).not.toBeNull()
   expect(chatIcon!.outerHTML).toBe(expected!.outerHTML)
+  expect(agentIcon!.outerHTML).toBe(plusExpected!.outerHTML)
   expect(chatIcon!.outerHTML).not.toBe(agentIcon!.outerHTML)
 })
 

@@ -84,6 +84,8 @@ class TestQuotedOptionAndCommandWords:
             # A heredoc inside a substitution, and an unquoted body whose `x\\` line continues onto `EOF`.
             "echo \"$(cat <<'EOF'\nkill -9 '-1'\nEOF\n)\"",
             "cat <<EOF\nx\\\nEOF\nkill -9 '-1'\nEOF",
+            # The terminator line is the heredoc's, not a command.
+            "cat <<\"kill -9 '-1'\"\nnotes\nkill -9 '-1'",
         ],
     )
     def test_quoted_data_keeps_its_quotes(self, cmd):

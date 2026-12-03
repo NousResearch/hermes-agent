@@ -407,19 +407,21 @@ def test_installed_join_preserves_load_name_and_rejects_foreign_claim(catalog, m
 
 def test_concurrent_lookup_after_install_does_not_force_unload_twice(catalog, monkeypatch):
     import threading
-    import time
     from hermes_cli import plugins
     from hermes_cli.skill_catalog import http
 
     changed = {'value': True}
     forced = []
-    start = threading.Barrier(2, timeout=5)
+    in_tree = threading.Event()
+    second_started = threading.Event()
+    release = threading.Event()
 
     class FakeManager:
         def tree_changed(self):
             val = changed['value']
-            if val:
-                time.sleep(0.05)
+            if val and not in_tree.is_set():
+                in_tree.set()
+                release.wait(timeout=2)
             return val
 
         def discover_and_load(self, force=False):
@@ -428,14 +430,18 @@ def test_concurrent_lookup_after_install_does_not_force_unload_twice(catalog, mo
                 changed['value'] = False
 
     monkeypatch.setattr(plugins, 'get_plugin_manager', lambda: FakeManager())
-    def worker():
-        start.wait()
+    t1 = threading.Thread(target=http._lookup, args=(None,))
+    def second():
+        second_started.set()
         http._lookup(None)
-    threads = [threading.Thread(target=worker) for _ in range(2)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(timeout=5)
+    t2 = threading.Thread(target=second)
+    t1.start()
+    assert in_tree.wait(timeout=5)
+    t2.start()
+    assert second_started.wait(timeout=5)
+    release.set()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
     assert forced == [True, False], f'expected [True, False], got {forced}'
 
 

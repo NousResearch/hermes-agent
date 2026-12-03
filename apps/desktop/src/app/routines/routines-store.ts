@@ -26,9 +26,7 @@ export function selectRoutine(ref: null | RoutineRef): void {
 /** The create / edit sheet: the Routines page is the only place a routine is created or changed.
  *  `profile` preselects the agent of a new routine (an agent's page sends its own). */
 export type RoutineSheet =
-  | { mode: 'closed' }
-  | { mode: 'create'; profile: null | string }
-  | { mode: 'edit'; ref: RoutineRef }
+  { mode: 'closed' } | { mode: 'create'; profile: null | string } | { mode: 'edit'; ref: RoutineRef }
 
 export const $routineSheet = atom<RoutineSheet>({ mode: 'closed' })
 

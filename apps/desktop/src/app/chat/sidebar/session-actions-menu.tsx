@@ -302,10 +302,12 @@ function PortalMoveToProjectItems({
 }) {
   const allProjects = useStore($portalAgentProjects)
   const session = useStore($sessions).find(row => sessionMatchesStoredId(row, sessionId))
+
   const owner = {
     connectionId: ownerRoute?.connectionId ?? null,
     profile: ownerRoute?.targetProfile || ownerRoute?.profile || profile || 'default'
   }
+
   const agentLabel = owner.profile
   const entry = agentPortalProjectsFor(allProjects, owner)
   const currentProjectId = resolvePortalProjectForSession(entry, { cwd: session?.cwd, id: sessionId })
@@ -325,9 +327,11 @@ function PortalMoveToProjectItems({
               }
 
               triggerHaptic('selection')
+
               const previousProject = currentProjectId
                 ? (entry.projects.find(item => item.id === currentProjectId) ?? null)
                 : null
+
               moveSessionToPortalProjectSynced(owner, sessionId, project)
               notify({
                 action: {
@@ -358,9 +362,11 @@ function PortalMoveToProjectItems({
         <kit.Item
           onSelect={() => {
             triggerHaptic('selection')
+
             const previousProject = currentProjectId
               ? (entry.projects.find(item => item.id === currentProjectId) ?? null)
               : null
+
             moveSessionToPortalProjectSynced(owner, sessionId, null, { detach: true })
             notify({
               action: {
@@ -394,6 +400,7 @@ function PortalMoveToProjectItems({
     </>
   )
 }
+
 function matchesAmbientSessionOwner(ownerRoute: SessionOwnerRoute | undefined, profile: string | null): boolean {
   return (
     !ownerRoute ||
@@ -971,7 +978,9 @@ function RenameSessionDialog({
       // Same all-slices resolution as above: a messaging row's rename must
       // carry its owning bot profile, not the ambient gateway profile.
       const targetProfile =
-        (profile ?? '').trim() || ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, sessionId))?.profile || undefined
+        (profile ?? '').trim() ||
+        ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, sessionId))?.profile ||
+        undefined
 
       const result = await renameSessionPreferringRpc(sessionId, next, targetProfile, ownerRoute)
       const finalTitle = result.title || next || ''

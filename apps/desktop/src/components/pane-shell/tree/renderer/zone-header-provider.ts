@@ -30,6 +30,7 @@ const useSharedStrip: ZoneHeaderHook = (node, zone) => ({
   conversationHeader: null,
   stripVisible: tabStripVisibleForZone({ ...zone, mode: node.tabStrip })
 })
+
 let useProvidedZoneHeader: ZoneHeaderHook = useSharedStrip
 
 /** The app shell supplies its zone header (the redesign's conversation header) without this

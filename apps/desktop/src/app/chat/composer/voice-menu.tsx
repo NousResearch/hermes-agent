@@ -63,6 +63,7 @@ function WakeWordMenuItem({
   wakeListening: boolean
 }) {
   const detail = pending ? loadingLabel : notice
+
   const icon = pending ? (
     <Loader2 className={cn(iconSize.sm, 'animate-spin')} />
   ) : wakeListening ? (

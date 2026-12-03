@@ -187,3 +187,11 @@
 :root.dark[data-shell='portal'] {
   --portal-sidebar-action: var(--portal-raw-ink-5);
 }
+
+/* Custom skins (Noir, VS Code, YAML skins) drop Portal's blue tint from sidebar agent cards. */
+:root[data-shell='portal'][data-custom-skin] {
+  --portal-sidebar-agent-fill: var(--ui-bg-card);
+  --portal-sidebar-agent-fill-open: color-mix(in srgb, var(--ui-base) 8%, var(--ui-bg-card));
+  --portal-sidebar-agent-rule: var(--portal-stroke-hairline);
+  --portal-sidebar-agent-rule-open: var(--portal-stroke-control);
+}

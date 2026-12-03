@@ -107,8 +107,7 @@ function parseRosterTasks(raw: unknown): RosterSubagentTask[] | undefined {
     const goal = typeof row.goal === 'string' && row.goal.trim() ? row.goal : 'Subagent'
     const status: SubagentStatus = row.status === 'queued' ? 'queued' : 'running'
 
-    const startedAt =
-      typeof row.started_at === 'number' && Number.isFinite(row.started_at) ? row.started_at * 1000 : 0
+    const startedAt = typeof row.started_at === 'number' && Number.isFinite(row.started_at) ? row.started_at * 1000 : 0
 
     tasks.push({ goal, id, startedAt, status })
   }
@@ -232,23 +231,14 @@ export function rosterLiveEntries(
 
       const claimants = claimingSourcesFor(aliases, roster, routes, hasRoutes)
 
-      if (claimants.length === 1) {
-        if (claimants[0] !== source) {
+      if (claimants.length > 0) {
+        // Require a single authoritative owner: ambiguous multi-owner IDs withhold both
+        // task labels and counts from ID-only projections so an idle twin never lights up.
+        if (claimants.length !== 1 || claimants[0] !== source) {
           continue
         }
 
         entries.push({ aliases, count: counts[kind], tasks: kind === 'subagents' ? (counts.tasks ?? []) : [] })
-
-        continue
-      }
-
-      if (claimants.length > 1) {
-        if (!claimants.includes(source)) {
-          continue
-        }
-
-        // Multiple current owners claim this id (whether active, idle or pending): withhold labels.
-        entries.push({ aliases, count: counts[kind], tasks: [] })
 
         continue
       }
@@ -275,6 +265,60 @@ export function rosterLiveIds(
   return [...new Set(rosterLiveEntries(roster, kind, eventFedAt, sessions, routes).flatMap(entry => entry.aliases))]
 }
 
+let cachedLineageSessions: Parameters<typeof lineageAliases>[1] | null = null
+
+let cachedLineageProjects: Readonly<Record<string, { sessions: Parameters<typeof lineageAliases>[1] | null }>> | null =
+  null
+
+let cachedLineageCombined: Parameters<typeof lineageAliases>[1] | null = null
+
+/** Combine `$sessions` with hydrated project-only rows for lineage alias
+ *  expansion, preserving reference identity while neither store changes so the
+ *  reference-keyed lineage index cache stays warm during streaming. */
+export function sessionsWithHydratedProjects(
+  sessions: Parameters<typeof lineageAliases>[1],
+  projectSessions: Readonly<Record<string, { sessions: Parameters<typeof lineageAliases>[1] | null }>>
+): Parameters<typeof lineageAliases>[1] {
+  if (sessions === cachedLineageSessions && projectSessions === cachedLineageProjects && cachedLineageCombined) {
+    return cachedLineageCombined
+  }
+
+  let combined: Array<Parameters<typeof lineageAliases>[1][number]> | null = null
+
+  for (const entry of Object.values(projectSessions)) {
+    if (!entry.sessions?.length) {
+      continue
+    }
+
+    combined ??= [...sessions]
+    combined.push(...entry.sessions)
+  }
+
+  cachedLineageSessions = sessions
+  cachedLineageProjects = projectSessions
+  cachedLineageCombined = combined ?? sessions
+
+  return cachedLineageCombined
+}
+
+/** True when current routes claim any alias in `aliases` for two or more distinct
+ *  backend sources, so an ID-only projection cannot tell which twin owns it. */
+export function hasAmbiguousRosterRoute(aliases: readonly string[], routes: Readonly<LiveWorkRosterRoutes>): boolean {
+  let seen = 0
+
+  for (const covers of Object.values(routes)) {
+    if (aliases.some(alias => covers.has(alias))) {
+      seen++
+
+      if (seen > 1) {
+        return true
+      }
+    }
+  }
+
+  return false
+}
+
 /** True when a source that answers for this conversation read it AFTER `eventAt`
  *  and found no `kind` work: an event-fed "running" entry that old is a
  *  leftover from a pane that stopped listening (its poll pauses while hidden,
@@ -285,14 +329,23 @@ export function rosterSaysIdle(
   roster: LiveWorkRoster,
   kind: LiveWorkKind,
   aliases: readonly string[],
-  eventAt: number
+  eventAt: number,
+  routes: Readonly<LiveWorkRosterRoutes> = {}
 ): boolean {
-  return Object.values(roster).some(
-    ({ at, covers, sessions }) =>
-      at > eventAt &&
-      aliases.some(alias => covers.has(alias)) &&
-      aliases.every(alias => (sessions[alias]?.[kind] ?? 0) <= 0)
-  )
+  const hasRoutes = Object.keys(routes).length > 0
+  const claimants = hasRoutes ? claimingSourcesFor(aliases, roster, routes, true) : []
+
+  return Object.entries(roster).some(([source, { at, covers, sessions }]) => {
+    if (at <= eventAt || !aliases.some(alias => covers.has(alias))) {
+      return false
+    }
+
+    if (hasRoutes && (claimants.length !== 1 || claimants[0] !== source)) {
+      return false
+    }
+
+    return aliases.every(alias => (sessions[alias]?.[kind] ?? 0) <= 0)
+  })
 }
 
 /** Record `at` for every alias, keeping the freshest stamp per alias. */

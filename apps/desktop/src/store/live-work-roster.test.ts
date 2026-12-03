@@ -6,7 +6,12 @@ import {
   dismissBackgroundProcess,
   reconcileBackgroundProcesses
 } from './composer-status'
-import { $liveWorkRoster, $liveWorkRosterRoutes, setLiveWorkRosterRoutes, setLiveWorkRosterSource } from './live-work-roster'
+import {
+  $liveWorkRoster,
+  $liveWorkRosterRoutes,
+  setLiveWorkRosterRoutes,
+  setLiveWorkRosterSource
+} from './live-work-roster'
 import { $delegatingSessionIds } from './session-dot-state'
 import { $sessionSubagentSummaryById } from './session-subagent-summary'
 import { $subagentsBySession, type SubagentProgress } from './subagents'
@@ -156,14 +161,14 @@ describe('backend roster feeds rows no mounted tile speaks for', () => {
     expect($backgroundRunningSessionIds.get()).not.toContain('shared')
   })
 
-  it('withholds task labels whenever multiple current routes claim the same stored id', () => {
+  it('withholds both task labels and counts whenever multiple current routes claim the same stored id', () => {
     setLiveWorkRosterRoutes({ 'source-a': ['dup'], 'source-b': ['dup'] })
     // Source A is still pending (or idle); only source B replied.
     setLiveWorkRosterSource(
       'source-b',
       [
         {
-          background: 0,
+          background: 1,
           session_id: 'dup',
           subagents: 1,
           tasks: [{ goal: 'Ambiguous label', started_at: 10, status: 'running', subagent_id: 'b1' }]
@@ -173,7 +178,24 @@ describe('backend roster feeds rows no mounted tile speaks for', () => {
       ['dup']
     )
 
-    expect($sessionSubagentSummaryById.get().dup).toEqual({ activeCount: 1, tasks: [] })
+    expect($sessionSubagentSummaryById.get().dup).toBeUndefined()
+    expect($delegatingSessionIds.get()).not.toContain('dup')
+    expect($backgroundRunningSessionIds.get()).not.toContain('dup')
+  })
+
+  it('ignores a late empty idle reply from a former owner after a row moves to a new route', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000)
+    reconcileBackgroundProcesses('reassigned', [{ command: 'sleep', session_id: 'p1', status: 'running' }])
+    $subagentsBySession.set({ reassigned: [child('running', 1_000)] })
+    setLiveWorkRosterRoutes({ 'source-a': ['reassigned'], 'source-b': ['other-b'] })
+
+    // Former owner B delivers a late empty reply with its pre-reassignment covers containing 'reassigned'.
+    setLiveWorkRosterSource('source-b', [], 2_000, ['reassigned', 'other-b'])
+
+    expect($backgroundRunningSessionIds.get()).toContain('reassigned')
+    expect($delegatingSessionIds.get()).toContain('reassigned')
+    expect($sessionSubagentSummaryById.get().reassigned?.activeCount).toBe(1)
   })
 
   it('hydrates owned rows with tasks in multi-source setups while keeping unowned rows count-only', () => {

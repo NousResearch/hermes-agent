@@ -198,7 +198,6 @@ jobs:
     uses: ./.github/workflows/js-tests.yml
     with:
       commit: ${{ inputs.commit }}
-      upload_desktop_pack: ${{ needs.detect.outputs.e2e_desktop_core == 'true' }}
 
   rust-tests:
     name: Rust tests
@@ -246,14 +245,13 @@ jobs:
 
   e2e-desktop-core:
     name: Desktop core E2E
-    needs: [detect, js-tests]
-    # Reuses the Linux packaged app from js-tests when that lane ran so release/dispatch
-    # runs package Electron once instead of twice.
-    if: always() && needs.detect.outputs.e2e_desktop_core == 'true' && needs.js-tests.result != 'failure' && needs.js-tests.result != 'cancelled'
+    needs: detect
+    # The deterministic core suite (apps/desktop/e2e/core): transcript
+    # integrity, boot/respawn/orphans, clarify+approval. Required; retries 0.
+    if: needs.detect.outputs.e2e_desktop_core == 'true'
     uses: ./.github/workflows/e2e-desktop-core.yml
     with:
       commit: ${{ inputs.commit }}
-      reuse_desktop_pack: ${{ needs.js-tests.result == 'success' }}
 
   e2e-desktop-update:
     name: Desktop update E2E

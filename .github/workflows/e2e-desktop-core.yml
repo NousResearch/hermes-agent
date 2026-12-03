@@ -18,10 +18,6 @@ on:
         description: Commit to test and build. Empty keeps the triggering commit.
         type: string
         default: ''
-      reuse_desktop_pack:
-        description: Reuse the Linux packaged Desktop bundle uploaded by js-tests instead of rebuilding it.
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -57,55 +53,17 @@ jobs:
           extras: '[]'
           test-environment: 'true'
 
-      - name: Restore node_modules
-        id: node-modules-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            node_modules
-            apps/*/node_modules
-            ui-tui/node_modules
-            ui-tui/packages/*/node_modules
-            tests-js/node_modules
-            web/node_modules
-          key: node-modules-scripts-${{ runner.os }}-${{ runner.arch }}-node${{ steps.pm.outputs.node-version }}-pnpm${{ steps.pm.outputs.pnpm-version }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
-
+      # Native addons still need lifecycle scripts. Electron 42 requires
+      # explicit binary preparation before the native fixtures launch.
       - uses: ./.github/actions/retry
-        if: steps.node-modules-cache.outputs.cache-hit != 'true'
         with:
           command: just js-install
-
-      - name: Check the lockfile against the manifests and policy
-        if: steps.node-modules-cache.outputs.cache-hit == 'true'
-        run: pnpm install --frozen-lockfile --lockfile-only
 
       - name: Prepare locked Electron runtime
         run: just electron-runtime
 
-      - name: Download packaged Desktop bundle from js-tests
-        id: download-pack
-        if: inputs.reuse_desktop_pack
-        continue-on-error: true
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: desktop-linux-pack-${{ inputs.commit || github.sha }}
-          path: ${{ runner.temp }}/desktop-linux-pack
-
-      - name: Extract reused Desktop bundle
-        id: reused-pack
-        if: inputs.reuse_desktop_pack && steps.download-pack.outcome == 'success'
-        run: |
-          if [ -f "${{ runner.temp }}/desktop-linux-pack/desktop-linux-pack.tar" ]; then
-            tar -xf "${{ runner.temp }}/desktop-linux-pack/desktop-linux-pack.tar" -C apps/desktop
-            if [ -f apps/desktop/dist/electron-main.mjs ] && [ -x apps/desktop/release/linux-unpacked/Hermes ]; then
-              echo "reused=true" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          fi
-          echo "reused=false" >> "$GITHUB_OUTPUT"
-
       - name: Build the desktop app
-        if: steps.reused-pack.outputs.reused != 'true'
+        # The generator uses the runtime's Pillow + resvg-py, not a build-only venv.
         run: just desktop-build
 
       # webapp-gateway-attach.spec.ts drives the Webapp from a real browser: it needs the
@@ -119,8 +77,11 @@ jobs:
           working-directory: apps/desktop
           command: pnpm exec playwright install --with-deps chromium
 
+      # Package the Linux app the way users get it (electron-builder --dir; no
+      # installer formats, no publish). The packaging preparer acquires its
+      # pinned archive separately. packaged-smoke.spec.ts asserts the asarUnpack contract
+      # on this output (#121097) and boots the packaged binary to a first chat.
       - name: Package the desktop app (electron-builder --dir)
-        if: steps.reused-pack.outputs.reused != 'true'
         working-directory: apps/desktop
         run: pnpm run builder --dir --publish never --linux
 

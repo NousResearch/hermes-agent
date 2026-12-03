@@ -17,12 +17,7 @@ import pytest
 pytest.importorskip("mcp.client.auth.oauth2", reason="MCP SDK 1.26.0+ required")
 
 import tools.mcp.oauth as mo
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+from tests.loopback_ports import listen_port as _free_port
 
 
 def _get(port: int, path: str) -> int:

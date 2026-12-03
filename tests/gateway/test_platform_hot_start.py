@@ -16,12 +16,7 @@ from gateway.config import Platform, PlatformConfig
 from tests.gateway.test_multiplex_hot_serve_live import control, start_daemon, stop, tail
 from tests.waiting import wait_until
 from tests.fixtures.child_env import hermes_child_env
-
-
-def _free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+from tests.loopback_ports import listen_port as _free_port
 
 
 def _reconcile(root, params=None):

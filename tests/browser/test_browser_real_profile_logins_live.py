@@ -19,7 +19,6 @@ import http.server
 import json
 import os
 import shutil
-import socket
 import sqlite3
 import subprocess
 import threading
@@ -29,6 +28,7 @@ from pathlib import Path
 import pytest
 
 from tests.waiting import wait_until
+from tests.loopback_ports import listen_port as _free_port
 
 pytestmark = pytest.mark.platforms("linux")
 
@@ -54,14 +54,6 @@ def _encrypt_v10(plaintext: str) -> bytes:
     data += bytes([pad]) * pad
     enc = Cipher(algorithms.AES(_PBKDF_KEY), modes.CBC(b" " * 16)).encryptor()
     return b"v10" + enc.update(data) + enc.finalize()
-
-
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
 
 
 def _launch_chrome(profile_root: Path) -> tuple[subprocess.Popen, str]:

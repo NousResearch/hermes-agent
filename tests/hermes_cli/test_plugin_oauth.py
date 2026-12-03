@@ -27,6 +27,7 @@ from hermes_cli import plugin_oauth
 from hermes_cli import plugin_provider_requests as ppr
 from hermes_cli.auth_constants import AuthError
 from tests.providers.fake_pkce_idp import FakeIdP
+from tests.loopback_ports import listen_port
 
 CLIENT_ID = "voice-client.apps.example"
 SECRET = "canary-client-secret-7f3a91"
@@ -401,12 +402,9 @@ def test_entry_changed_since_sign_in_is_not_used(idp, api, change):
 def test_exact_redirect_and_comma_scopes_reach_the_idp_and_old_grants_keep_working(idp, api, granted):
     """An IdP that allowlists one redirect URI and wants ``read,write`` scopes (Linear) can be signed in to;
     an entry that declares neither keeps the fingerprint its existing grants were stored under."""
-    import socket
     from urllib.parse import parse_qs, urlparse
 
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    port = listen_port()
     idp.granted_scope = granted  # read back whichever separator the IdP answers with
     plugin = _signed_in(idp, scopes=["read", "write"], scope_separator=",", redirect_port=port,
                         redirect_path="/linear/callback")

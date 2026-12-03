@@ -148,7 +148,7 @@ function PortalOverlayChrome({
   return (
     <>
       <ShellSheetScrim />
-      <div className="pointer-events-auto absolute start-[var(--portal-space-tight)] top-[var(--portal-space-tight)] z-20 flex items-center sm:hidden [-webkit-app-region:no-drag] rtl:start-[max(var(--portal-space-tight),var(--window-controls-right,0px))]">
+      <div className="pointer-events-auto absolute start-[var(--portal-space-tight)] top-[calc(var(--window-native-top,0px)+var(--portal-space-tight))] z-20 flex items-center sm:hidden [-webkit-app-region:no-drag] rtl:start-[max(var(--portal-space-tight),var(--window-controls-right,0px))]">
         <Button
           aria-expanded={sheetOpen}
           aria-label={sheetOpen ? t.titlebar.hideSidebar : t.titlebar.showSidebar}
@@ -165,9 +165,10 @@ function PortalOverlayChrome({
       {(titlebarActions || !hideClose) && (
         // The close rides the window's end edge, where Windows/Linux paint their native caption
         // buttons: clear their real footprint (--window-controls-right) rather than sitting on the
-        // native X. They stay on the physical right in RTL, so the end edge only needs it in LTR.
+        // native X. On compact windows (<640px) where no left rail owns the top lane, clear
+        // --window-native-top vertically too so native chrome never overlaps overlay controls.
         <div
-          className="pointer-events-auto absolute end-[max(var(--portal-space-tight),var(--window-controls-right,0px))] top-[var(--portal-space-tight)] z-20 flex items-center gap-1.5 [-webkit-app-region:no-drag] rtl:end-[var(--portal-space-tight)]"
+          className="pointer-events-auto absolute end-[max(var(--portal-space-tight),var(--window-controls-right,0px))] top-[var(--portal-space-tight)] max-sm:top-[calc(var(--window-native-top,0px)+var(--portal-space-tight))] z-20 flex items-center gap-1.5 [-webkit-app-region:no-drag] rtl:end-[var(--portal-space-tight)]"
           data-slot="overlay-chrome-end"
         >
           {titlebarActions}
@@ -186,7 +187,9 @@ function PortalOverlayChrome({
         </div>
       )}
       {edgeBadge && (
-        <div className="absolute left-1/2 top-[var(--portal-space-tight)] z-20 -translate-x-1/2">{edgeBadge}</div>
+        <div className="absolute left-1/2 top-[var(--portal-space-tight)] max-sm:top-[calc(var(--window-native-top,0px)+var(--portal-space-tight))] z-20 -translate-x-1/2">
+          {edgeBadge}
+        </div>
       )}
     </>
   )

@@ -72,11 +72,12 @@ export function nativeChromeGeometry({
     }
   }
 
-  // Windows & native Linux caption buttons stay fixed in physical DIPs while page CSS scales by z.
+  // Windows & native Linux caption buttons stay fixed in physical DIPs while page CSS scales by z
+  // (with Electron clamping titleBarOverlay height to >= 30 physical DIPs at low zoom).
   return {
     end: Math.ceil(overlayFallbackWidth / z),
     start: 0,
-    top: Math.max(0, Math.ceil(titlebarHeight))
+    top: Math.max(0, Math.ceil(titlebarHeight), Math.ceil(30 / z))
   }
 }
 

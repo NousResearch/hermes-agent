@@ -254,14 +254,16 @@
 
 :root[data-shell='portal'] [data-slot='global-nav'].portal-rail {
   position: relative;
+  min-inline-size: var(--window-native-start, 0px);
   justify-content: flex-start;
   align-items: stretch;
   gap: var(--portal-rail-gap);
-  /* Clears macOS traffic lights across every zoom factor (HADESK-303). */
+  /* Clears native OS window chrome across every zoom factor and platform (HADESK-303). */
   padding: max(3.5rem, var(--window-native-top, 0px)) 0.75rem 1rem;
 }
 
 html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='global-nav'].portal-rail {
+  min-inline-size: 0;
   padding-block-start: 1.25rem;
 }
 
@@ -270,7 +272,6 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   align-items: center;
   padding: max(3.5rem, var(--window-native-top, 0px)) 0 var(--portal-rail-bottom);
 }
-
 html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='global-nav'][data-collapsed='true'].portal-rail {
   min-inline-size: 0;
   padding-block-start: 1.25rem;
@@ -1478,10 +1479,25 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
    sidebar's or a page's sheet (or opens alone on a page with none) at the window's edge, on the
    canvas, from the band down; the developer rail has no compact form. */
 @media (max-width: 639.98px) {
-  /* On macOS compact windows (rail hidden), reserve top clearance so traffic lights never cover frame/H1 (HADESK-303). */
+  /* Compact windows hide the left rail; reserve a dedicated top safe lane across BOTH workspace
+     frames AND routed page overlays so macOS traffic lights and Windows/Linux caption bars never
+     overlap page breadcrumbs, headers, or nav toggles on any route or OS (HADESK-303). */
+  :root[data-shell='portal'] [data-contrib-shell]::before {
+    content: '';
+    position: fixed;
+    z-index: 1;
+    inset: 0 0 auto;
+    block-size: max(var(--portal-workspace-inset-top), var(--window-native-top, 0px));
+    -webkit-app-region: drag;
+  }
+
   :root[data-shell='portal'] [data-slot='layout-cover'] {
     margin-inline-start: 0;
     margin-block-start: max(var(--portal-workspace-inset-top), var(--window-native-top, 0px));
+  }
+
+  :root[data-shell='portal'] [data-overlay-surface][data-page-surface] {
+    padding-block-start: max(var(--portal-workspace-inset-top), var(--window-native-top, 0px));
   }
 
   :root[data-shell='portal'] :is([data-slot='global-nav'], [data-slot='developer-rail']) {
@@ -1500,7 +1516,6 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
     overscroll-behavior: contain;
   }
 }
-
 /* Windows/Linux/WSLg top-right caption guard for window-edge panel headers (HADESK-303). */
 :root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > [data-panel-header] {
   padding-inline-end: max(0.5rem, var(--window-controls-right, 0px));

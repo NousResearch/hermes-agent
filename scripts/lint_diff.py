@@ -137,7 +137,7 @@ def _tool_report(
     base: list[dict],
     head: list[dict],
     base_available: bool,
-) -> str:
+) -> tuple[str, int]:
     new, fixed, unchanged = _diff(base, head)
     delta = len(head) - len(base)
     delta_str = f"+{delta}" if delta > 0 else str(delta)
@@ -158,7 +158,7 @@ def _tool_report(
     lines.append(
         f"**Unchanged:** {len(unchanged)} pre-existing issues carried over.\n"
     )
-    return "\n".join(lines)
+    return "\n".join(lines), len(new)
 
 
 def main() -> int:
@@ -169,6 +169,12 @@ def main() -> int:
     ap.add_argument("--head-ty", type=Path, required=True)
     ap.add_argument("--base-ref", default="base")
     ap.add_argument("--head-ref", default="HEAD")
+    ap.add_argument("--note", default="", help="Optional mode note included in the summary")
+    ap.add_argument(
+        "--fail-on-new",
+        action="store_true",
+        help="Exit 1 when new ruff or ty diagnostics are introduced",
+    )
     ap.add_argument(
         "--output", type=Path, help="Write summary to this file instead of stdout"
     )
@@ -187,10 +193,15 @@ def main() -> int:
     base_ruff_avail = args.base_ruff.exists() and args.base_ruff.stat().st_size > 0
     base_ty_avail = args.base_ty.exists() and args.base_ty.stat().st_size > 0
 
+    ruff_section, new_ruff = _tool_report("ruff", base_ruff, head_ruff, base_ruff_avail)
+    ty_section, new_ty = _tool_report("ty (type checker)", base_ty, head_ty, base_ty_avail)
+
     buf: list[str] = []
     buf.append(f"# 🔎 Lint report: `{args.head_ref}` vs `{args.base_ref}`\n")
-    buf.append(_tool_report("ruff", base_ruff, head_ruff, base_ruff_avail))
-    buf.append(_tool_report("ty (type checker)", base_ty, head_ty, base_ty_avail))
+    if args.note:
+        buf.append(f"_{args.note}_\n")
+    buf.append(ruff_section)
+    buf.append(ty_section)
     buf.append(
         "_Diagnostics are surfaced as warnings — this check never fails the build._\n"
     )
@@ -200,6 +211,8 @@ def main() -> int:
         args.output.write_text(summary, encoding="utf-8")
     else:
         print(summary)
+    if args.fail_on_new and (new_ruff > 0 or new_ty > 0):
+        return 1
     return 0
 
 

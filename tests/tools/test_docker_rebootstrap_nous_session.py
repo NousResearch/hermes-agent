@@ -64,6 +64,7 @@ _FRESH_SEED = json.dumps({
 })
 
 
+@pytest.mark.platforms("posix")  # a reseed takes the store lock, which is flock
 def test_reseeds_terminal_entry(tmp_path):
     """Terminal on-disk entry + valid seed → providers.nous replaced."""
     auth = _write_auth(tmp_path, {"nous": _terminal_nous_state()})
@@ -118,6 +119,7 @@ def test_terminal_entry_missing_marker_is_not_terminal(tmp_path):
     assert mod.reseed_if_terminal(auth, _FRESH_SEED) == "not_terminal"
 
 
+@pytest.mark.platforms("posix")  # a reseed takes the store lock, which is flock
 def test_stale_temp_from_a_killed_prior_run_does_not_block_reseed(tmp_path):
     """Boot-hook PIDs repeat inside a container: a temp left by a SIGKILL'd run must never make
     the next re-seed fail (main() swallows the exception, so the recovery path would be dead)."""
@@ -164,6 +166,7 @@ def test_declines_while_another_process_holds_the_auth_store_lock(tmp_path, monk
     assert Path(auth).read_text() == before
 
 
+@pytest.mark.platforms("posix")  # a reseed takes the store lock, which is flock
 def test_existing_lock_uncontended_still_reseeds(tmp_path):
     """A store some Hermes process already locked keeps its auth.lock; with nobody holding it the
     re-seed takes it and proceeds."""
@@ -198,6 +201,7 @@ def test_declines_against_the_real_hermes_cli_auth_lock(tmp_path, monkeypatch):
     assert Path(auth).read_text() == before
 
 
+@pytest.mark.platforms("posix")  # a reseed takes the store lock, which is flock
 def test_uncontended_reseed_is_unchanged(tmp_path):
     """The lock must not change the feature: with nothing holding it, a terminal entry is
     still replaced."""
@@ -210,16 +214,15 @@ def test_uncontended_reseed_is_unchanged(tmp_path):
 # The re-seed child stops right before its os.replace until the parent drops a "go" file; the writer
 # child is a real hermes_cli.auth load-modify-save under _auth_store_lock.
 _PAUSED_RESEED = """
-import importlib.util, os, sys, time
+import importlib.util, os, sys
+from tests.waiting import wait_until
 spec = importlib.util.spec_from_file_location("rb", sys.argv[1])
 rb = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rb)
 real_replace = os.replace
 def paused_replace(src, dst):
     open(sys.argv[3] + ".ready", "w").close()
-    deadline = time.monotonic() + 20
-    while not os.path.exists(sys.argv[3] + ".go") and time.monotonic() < deadline:
-        time.sleep(0.02)
+    wait_until(lambda: os.path.exists(sys.argv[3] + ".go"), timeout=20, what="parent's go file")
     real_replace(src, dst)
 os.replace = paused_replace
 print(rb.reseed_if_terminal(sys.argv[2], os.environ["SEED"]))
@@ -242,7 +245,8 @@ def test_first_writer_race_keeps_the_concurrent_hermes_write(tmp_path):
     replace must either wait for it or be read by it, never have its row erased."""
     import subprocess
     import sys
-    import time
+
+    from tests.waiting import wait_until
 
     home = tmp_path / "home"
     home.mkdir()
@@ -255,10 +259,9 @@ def test_first_writer_race_keeps_the_concurrent_hermes_write(tmp_path):
     reseed = subprocess.Popen(
         [sys.executable, "-c", _PAUSED_RESEED, str(_SCRIPT), auth, sync],
         env=env, stdout=subprocess.PIPE, text=True)
-    deadline = time.monotonic() + 20
-    while not os.path.exists(sync + ".ready"):
-        assert reseed.poll() is None and time.monotonic() < deadline, "re-seed never reached its replace"
-        time.sleep(0.02)
+    wait_until(lambda: os.path.exists(sync + ".ready") or reseed.poll() is not None, timeout=20,
+               what="re-seed reaching its replace")
+    assert reseed.poll() is None, "re-seed exited before its replace"
     writer = subprocess.Popen([sys.executable, "-c", _HERMES_WRITER], env=env, stdout=subprocess.PIPE, text=True)
     try:
         writer.wait(timeout=3)  # unlocked re-seed: the writer commits now; locked: it waits on us
@@ -308,6 +311,7 @@ def _symlinked_homes(tmp_path):
     return store, homes
 
 
+@pytest.mark.platforms("posix")  # a reseed takes the store lock, which is flock
 def test_symlinked_home_reseed_writes_the_shared_store_and_keeps_the_link(tmp_path):
     store, (_, link) = _symlinked_homes(tmp_path)
     assert mod.reseed_if_terminal(str(link), _FRESH_SEED) == "reseeded"

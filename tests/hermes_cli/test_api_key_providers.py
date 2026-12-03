@@ -11,9 +11,8 @@ from hermes_cli.auth import (
     get_api_key_provider_status,
     resolve_api_key_provider_credentials,
     AuthError,
-    STEPFUN_STEP_PLAN_INTL_BASE_URL,
-    STEPFUN_STD_INTL_BASE_URL,
 )
+from hermes_cli.auth_constants import STEPFUN_STEP_PLAN_INTL_BASE_URL, STEPFUN_STD_INTL_BASE_URL
 
 
 # =============================================================================

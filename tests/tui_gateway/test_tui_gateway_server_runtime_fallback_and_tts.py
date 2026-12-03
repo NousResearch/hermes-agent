@@ -1,4 +1,4 @@
-"""Init-time provider fallback and runtime resolution tests (split from test_tui_gateway_server.py)."""
+"""Init-time provider fallback, streaming TTS barge-in, and persistence tests (split from test_tui_gateway_server.py)."""
 from persistence.conversation.messages import ReplaceMode
 from persistence.conversation.messages import ReplaceResult
 from persistence.conversation.sessions import TitleSource

@@ -1,4 +1,4 @@
-"""Streaming TTS per-turn pipeline and barge-in tests (split from test_tui_gateway_server.py)."""
+"""Transcript rewind row-id resolution, profile paths, and workspace move tests (split from test_tui_gateway_server.py)."""
 from persistence.conversation.messages import ConversationMessage
 from persistence.conversation.messages import ConversationRequest
 from persistence.conversation.messages import ReplaceResult

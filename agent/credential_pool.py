@@ -1922,7 +1922,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             return None
         if not cleared or cleared <= (entry.last_status_at or 0.0):
             return None
-        return {"status_cleared_at": cleared, "model_cooldowns": row.get("model_cooldowns") or None}
+        return {"status_cleared_at": cleared, **{f: row.get(f) or None for f in ("model_cooldowns", "model_cooldown_kinds")}}
 
     def _resync_stale_entry(self, entry: PooledCredential) -> PooledCredential:
         """Re-read an exhausted/DEAD singleton-seeded entry from its token authority.

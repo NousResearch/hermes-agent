@@ -498,6 +498,7 @@ def _reconciled(entry: PooledCredential, row: dict[str, Any], counters: bool, *,
         cooldowns = merged.get("model_cooldowns") or None
         if cooldowns != (entry.model_cooldowns or None):
             updates["model_cooldowns"] = cooldowns
+            updates["model_cooldown_kinds"] = merged.get("model_cooldown_kinds") or None
         cleared = _parse_absolute_timestamp(row.get("status_cleared_at"))
         if cleared and cleared > (entry.status_cleared_at or 0.0):
             updates["status_cleared_at"] = cleared

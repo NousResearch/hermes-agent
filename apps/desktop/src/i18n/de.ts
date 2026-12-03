@@ -2556,6 +2556,19 @@ export const deOverrides = {
       desktopHalfRemote: 'nicht verfügbar (Remote-Backend)',
       desktopHalfRemoteTip:
         'Die Desktop-Hälfte dieses Pakets liegt auf der Festplatte des Remote-Backends, die diese App nicht lesen kann. Um sie hier zu nutzen, führen Sie „Aus Git installieren“ mit der Repository-URL des Pakets und aktiviertem Desktop-Ziel aus – dadurch wird die Desktop-Hälfte auf diesen Rechner geklont.',
+      desktopHalfStale: 'veraltet',
+      desktopHalfStaleTip: name =>
+        `Die Desktop-Hälfte von ${name} in dieser App stammt aus einem anderen Commit als die im Profil installierte. Installieren Sie die installierte Version neu.`,
+      installDesktopHere: 'Hier installieren',
+      reinstallDesktopHere: 'Neu installieren',
+      installMissingDesktops: count => `${count} Desktop-${count === 1 ? 'Hälfte' : 'Hälften'} installieren`,
+      installMissingDesktopsTip: 'Diese Pakete enthalten eine Desktop-Oberfläche, die auf diesem Rechner noch fehlt.',
+      installMissingDesktopsConsent: profile =>
+        `Jedes Paket wird aus seinem aufgezeichneten Repository am in ${profile} installierten Commit geklont und dann hier geladen.`,
+      installDesktopsDone: (installed, failed) =>
+        failed
+          ? `${installed} Desktop-Hälften installiert, ${failed} fehlgeschlagen.`
+          : `${installed} Desktop-${installed === 1 ? 'Hälfte' : 'Hälften'} installiert.`,
       emptyAll: 'Noch keine Plugins.',
       empty: 'Für dieses Profil sind keine Agent-Plugins installiert.',
       emptyHint: 'Durchsuchen Sie unten den Katalog und installieren Sie ein geprüftes Plugin mit einem Klick.',

@@ -2564,6 +2564,19 @@ export const frOverrides = {
       desktopHalfRemote: 'indisponible (backend distant)',
       desktopHalfRemoteTip:
         'La moitié bureau de ce paquet se trouve sur le disque du backend distant, que cette application ne peut pas lire. Pour l’utiliser ici, lancez Installer depuis Git avec l’URL du dépôt du paquet et la cible Bureau cochée — cela clone la moitié bureau sur cette machine.',
+      desktopHalfStale: 'obsolète',
+      desktopHalfStaleTip: name =>
+        `La partie Desktop de ${name} dans cette application vient d'un autre commit que celui installé dans le profil. Réinstallez-la pour l'aligner.`,
+      installDesktopHere: 'Installer ici',
+      reinstallDesktopHere: 'Réinstaller',
+      installMissingDesktops: count => `Installer ${count} ${count === 1 ? 'partie Desktop' : 'parties Desktop'}`,
+      installMissingDesktopsTip: 'Ces paquets fournissent une interface Desktop absente de cette machine.',
+      installMissingDesktopsConsent: profile =>
+        `Chaque paquet est cloné depuis son dépôt enregistré au commit installé dans ${profile}, puis chargé ici.`,
+      installDesktopsDone: (installed, failed) =>
+        failed
+          ? `${installed} parties Desktop installées, ${failed} en échec.`
+          : `${installed} ${installed === 1 ? 'partie Desktop installée' : 'parties Desktop installées'}.`,
       emptyAll: 'Aucun plugin pour le moment.',
       empty: "Aucun plugin d'agent installé pour ce profil.",
       emptyHint: 'Parcourez le catalogue ci-dessous pour installer un plugin vérifié en un clic.',

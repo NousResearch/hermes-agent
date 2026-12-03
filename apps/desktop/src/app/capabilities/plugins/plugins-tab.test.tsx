@@ -243,6 +243,39 @@ describe('PluginsTab', () => {
     expect(detail.queryByText('copying…')).toBeNull()
   })
 
+  it('offers to install a missing desktop half from the source the backend recorded', async () => {
+    $connection.set({ ...connectionFixture, mode: 'remote' })
+    vi.stubGlobal('hermesDesktop', { installDesktopPlugin: vi.fn(async () => ({ ok: true })) })
+    $agentPlugins.set([
+      {
+        description: '',
+        has_desktop_half: true,
+        installed_repo: 'acme/nous-prices',
+        installed_sha: 'a'.repeat(40),
+        installed_subdir: 'catalog',
+        key: 'nous-prices',
+        name: 'nous-prices',
+        source: 'catalog',
+        status: 'enabled',
+        version: '1'
+      }
+    ])
+
+    renderPlugins({ profile: null })
+
+    expect(await screen.findByRole('button', { name: 'Install 1 Desktop half' })).toBeTruthy()
+
+    const detail = within(screen.getByRole('row', { name: /^nous-prices/ }))
+    fireEvent.click(detail.getByRole('button', { name: 'Install here' }))
+
+    expect($confirmRequest.get()?.details).toEqual([
+      {
+        label: 'nous-prices',
+        value: `https://github.com/acme/nous-prices/tree/HEAD/catalog @ ${'a'.repeat(12)}`
+      }
+    ])
+  })
+
   it('keeps the pending desktop-half state on a local backend', () => {
     $agentPlugins.set([
       {

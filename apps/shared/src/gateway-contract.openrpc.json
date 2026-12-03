@@ -5260,6 +5260,30 @@
             "default": null,
             "title": "Pinned Sha"
           },
+          "installed_repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Installed Repo"
+          },
+          "installed_subdir": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Installed Subdir"
+          },
           "settings_schema": {
             "anyOf": [
               {

@@ -59,6 +59,11 @@ export interface AgentPluginRow {
   update_target?: string
   /** Full commit SHA a `--ref` install is pinned to (custom sources; refuses `update`). */
   pinned_sha?: string
+  /** Git installs: recorded source (`owner/repo` or URL) from `.install-metadata.json`, so a
+   *  native client on another machine can install this package's Desktop half from the same tree. */
+  installed_repo?: string
+  /** Git installs: the package root inside that source (a repo subdir such as `catalog`). */
+  installed_subdir?: string
   /** The package folder also ships `desktop/plugin.js` (unified agent+desktop package). */
   has_desktop_half?: boolean
   /** Absolute install dir on the backend (informational). */

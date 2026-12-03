@@ -28,11 +28,17 @@ class _FakeGateway:
         self.received: list[object] = []
         self.client_close: list[int | None] = []
         self.done = threading.Event()
+        self.conns: list = []
         self._server = serve(self._handler, "127.0.0.1", 0)
         self.port = self._server.socket.getsockname()[1]
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
 
+    def kick(self, code: int = 1012) -> None:
+        for conn in list(self.conns):
+            conn.close(code=code)
+
     def _handler(self, conn) -> None:
+        self.conns.append(conn)
         conn.send(json.dumps({"jsonrpc": "2.0", "method": "event",
                               "params": {"type": "gateway.ready", "payload": {"session_authority": True}}}))
         try:
@@ -84,6 +90,138 @@ def piped(monkeypatch, gateway, tmp_path):
     monkeypatch.setattr(relay_mod, "dial_gateway", dial)
     relay = relay_mod.SessionRelay(tmp_path)
     return TestClient(_app(relay)), dials
+
+
+class TestGatewayLifecycle:
+    def test_keeper_holds_one_socket_and_redials_after_the_gateway_closes_it(self, monkeypatch, gateway, tmp_path):
+        import asyncio
+
+        from websockets.asyncio.client import connect
+        dials = []
+
+        async def dial(home, subject):
+            dials.append(subject)
+            return await connect(f"ws://127.0.0.1:{gateway.port}", max_size=None)
+
+        monkeypatch.setattr(relay_mod, "dial_gateway", dial)
+
+        async def scenario():
+            relay = relay_mod.SessionRelay(tmp_path)
+            relay.start()
+            for _ in range(100):
+                if relay.snapshot()["state"] == "ready":
+                    break
+                await asyncio.sleep(0.05)
+            assert relay.snapshot()["state"] == "ready" and dials == [None]
+            await asyncio.to_thread(gateway.kick, 1012)  # a gateway restart: the keeper redials
+            for _ in range(100):
+                if len(dials) >= 2:
+                    break
+                await asyncio.sleep(0.05)
+            await relay.stop()
+            return relay
+
+        relay = asyncio.run(scenario())
+        assert len(dials) == 2
+        assert relay._keeper.done()
+
+    def test_an_unreachable_gateway_is_named_on_status_and_recovers(self, monkeypatch, tmp_path):
+        import asyncio
+        outcomes = [relay_mod.GatewayUnavailable("gateway_inaccessible:service_masked", "/path/hint")]
+
+        async def dial(home, subject):
+            if outcomes:
+                raise outcomes.pop()
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(relay_mod, "dial_gateway", dial)
+        relay = relay_mod.SessionRelay(tmp_path)
+
+        async def first_attempt():
+            relay.start()
+            for _ in range(200):  # bounded poll: the keeper's first dial fails at once
+                if relay.snapshot()["state"] == "unavailable":
+                    break
+                await asyncio.sleep(0)
+            snap = relay.snapshot()
+            await relay.stop()
+            return snap
+
+        snap = asyncio.run(first_attempt())
+        assert snap["state"] == "unavailable" and snap["reason"] == "gateway_inaccessible:service_masked"
+        assert "detail" not in snap  # paths and remedies stay in the log
+        relay._note(None)
+        assert relay.snapshot()["state"] == "ready" and relay.snapshot()["reason"] is None
+
+    @pytest.mark.parametrize("why", ["windows_service_session", "managed_install"])
+    def test_attach_only_hosts_never_start_a_gateway(self, monkeypatch, tmp_path, why):
+        from hermes_cli import gateway_runtime
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        monkeypatch.setattr(relay_mod, "attach_only_reason", lambda home=None: why)
+        monkeypatch.setattr(gateway_runtime, "run_elsewhere_verdict", lambda home: None)
+        monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime",
+                            lambda *a, **k: pytest.fail("an attach-only host started a gateway"))
+        monkeypatch.setattr(gateway_runtime, "discover_gateway_endpoint", lambda home, timeout: GatewayDiscovery("absent"))
+        found = relay_mod._resolve_gateway(tmp_path)
+        assert found.state == "absent" and found.reason_code == f"attach_only_{why}"
+
+    def test_other_hosts_ensure_with_idle_exit(self, monkeypatch, tmp_path):
+        from hermes_cli import gateway_runtime
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        calls = []
+        monkeypatch.setattr(relay_mod, "attach_only_reason", lambda home=None: None)
+        monkeypatch.setattr(gateway_runtime, "run_elsewhere_verdict", lambda home: None)
+        monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime",
+                            lambda home, **k: calls.append(k) or GatewayDiscovery("ready"))
+        assert relay_mod._resolve_gateway(tmp_path).state == "ready"
+        assert calls == [{"idle_exit": True}]
+
+    def test_a_profile_run_elsewhere_is_refused_before_any_start(self, monkeypatch, tmp_path):
+        from hermes_cli import gateway_runtime
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        elsewhere = GatewayDiscovery("inaccessible", reason_code="profile_runs_elsewhere")
+        monkeypatch.setattr(gateway_runtime, "run_elsewhere_verdict", lambda home: elsewhere)
+        monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime",
+                            lambda *a, **k: pytest.fail("started a profile that runs elsewhere"))
+        assert relay_mod._resolve_gateway(tmp_path) is elsewhere
+
+    def test_managed_install_is_read_from_the_dialed_home_and_its_root(self, monkeypatch, tmp_path):
+        """Review finding: a profile-launched serve dialing a NixOS-managed root must only attach."""
+        from hermes_cli import gateway_runtime, gateway_runtime_attach
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        root = tmp_path / "root"
+        work = root / "profiles" / "work"
+        work.mkdir(parents=True)
+        monkeypatch.setenv("HERMES_HOME", str(work))  # the launch home is not managed
+        monkeypatch.delenv("HERMES_MANAGED", raising=False)
+        monkeypatch.setattr(gateway_runtime_attach, "windows_service_session", lambda: False)
+        (root / ".managed").write_text("nixos")
+        assert relay_mod.attach_only_reason(root) == "managed_install"
+        assert relay_mod.attach_only_reason(work) == "managed_install"  # a profile of a managed root
+        calls = []
+        monkeypatch.setattr(gateway_runtime, "run_elsewhere_verdict", lambda home: None)
+        monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime",
+                            lambda *a, **k: calls.append("ensure") or GatewayDiscovery("absent"))
+        monkeypatch.setattr(gateway_runtime, "discover_gateway_endpoint",
+                            lambda *a, **k: calls.append("discover") or GatewayDiscovery("absent"))
+        assert relay_mod._resolve_gateway(root).reason_code == "attach_only_managed_install"
+        assert calls == ["discover"]
+        (root / ".managed").unlink()
+        (work / ".managed").write_text("nixos")  # only the launch home is managed: the root is not
+        assert relay_mod.attach_only_reason(root) is None
+
+    def test_attach_only_reason_reads_the_host(self, monkeypatch):
+        import hermes_constants
+        from hermes_cli import gateway_runtime_attach
+        monkeypatch.setattr(gateway_runtime_attach, "windows_service_session", lambda: False)
+        monkeypatch.setattr(hermes_constants, "get_managed_system", lambda home=None: None)
+        assert relay_mod.attach_only_reason() is None
+        monkeypatch.setattr(hermes_constants, "get_managed_system", lambda home=None: "nixos")
+        assert relay_mod.attach_only_reason() == "managed_install"
+        monkeypatch.setattr(hermes_constants, "get_managed_system", lambda home=None: "docker")
+        assert relay_mod.attach_only_reason() is None
+        monkeypatch.setattr(gateway_runtime_attach, "windows_service_session", lambda: True)
+        assert relay_mod.attach_only_reason() == "windows_service_session"
 
 
 def test_frames_pass_both_ways_and_the_client_close_reaches_the_gateway(piped, gateway):

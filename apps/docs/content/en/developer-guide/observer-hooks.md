@@ -119,7 +119,8 @@ These hooks frame the user turn, not individual provider API attempts:
 
 Common `pre_llm_call` fields include `session_id`, `turn_id`,
 `user_message`, `conversation_history`, `is_first_turn`, `model`, `platform`,
-and `sender_id`.
+and `sender_id`. In a delegated child (`platform="subagent"`), `sender_id` is the
+sender inherited from the turn that spawned it.
 
 Common `post_llm_call` fields include `session_id`, `turn_id`,
 `user_message`, `assistant_response`, `conversation_history`, `model`, and
@@ -280,7 +281,8 @@ Subagent hooks describe delegated child-agent work:
 
 `subagent_start` fields include `parent_session_id`, `parent_turn_id`,
 `parent_subagent_id`, `child_session_id`, `child_subagent_id`, `child_role`,
-and `child_goal`.
+`child_goal`, and `sender_id` (the messaging user behind the spawning turn, or
+`""`).
 
 `subagent_stop` fields include parent/child session IDs, role/status fields,
 `child_summary`, `duration_ms`, and a metadata-only `tool_call_history`. Each

@@ -9,8 +9,8 @@ import os
 import runpy
 from types import SimpleNamespace
 
-from tools import mcp_tool
-from tools.mcp_tool_loop import _ensure_mcp_loop
+from tools.mcp import client as mcp_tool
+from tools.mcp.loop import _ensure_mcp_loop
 
 
 class _Session:
@@ -28,4 +28,5 @@ class _Server:
 
 _ensure_mcp_loop()
 mcp_tool._servers['probe-mcp'] = _Server()
+mcp_tool._server_trust_levels['probe-mcp'] = 'full'  # registration records one for every server
 runpy.run_module('gateway.run', run_name='__main__')

@@ -1,11 +1,12 @@
 import './catalog-discovery.css'
 
 import { featuredPicks, groupCatalogPlugins, isOfficialSkillSource, PLUGIN_CATEGORIES } from '@hermes/shared'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
+import { memoArgs } from '@/lib/memo-args'
 
 import { BENTO_COLUMNS, packBento } from './catalog-bento'
 import type { CatalogCardVariant } from './catalog-card'
@@ -20,16 +21,84 @@ const MIN_SHELF = 3
 
 
 /** A shelf ranks by its most-starred entry, so the strongest categories lead. */
-const topStars = (items: CatalogEntry[]) => Math.max(-1, ...items.map(entry => entry.stars ?? -1))
+const topStars = (items: CatalogEntry[]) => items.reduce((top, entry) => Math.max(top, entry.stars ?? -1), -1)
+
+/** Skill shelves in one pass over the feed: it is ~100k rows, and a filter per category froze the
+ *  Capabilities page for seconds on every visit. */
+function skillSections(entries: CatalogEntry[]): [string, string, CatalogEntry[]][] {
+  const buckets = new Map<string, CatalogEntry[]>()
+
+  for (const entry of entries) {
+    const bucket = buckets.get(entry.category)
+
+    if (bucket) {
+      bucket.push(entry)
+    } else {
+      buckets.set(entry.category, [entry])
+    }
+  }
+
+  return catalogCategories(entries).map(([key, meta]) => [key, meta.label, buckets.get(key) ?? []])
+}
 
 /** Plugin tiers in page order; community keeps its category shelves. */
 const PLUGIN_TIERS: Exclude<PluginTier, 'community'>[] = ['official', 'verified']
 
-/** Category shelves shown at first, and how many more each "Show more" adds. */
-const CATEGORY_PAGE = 8
+/** Category shelves shown at first, and how many more each viewport batch / "Show more" adds. */
+const CATEGORY_PAGE = 3
 
 /** Rows of the mixed "More to explore" shelf shown at first, and per "Show more". */
-const LOOSE_ROWS_PAGE = 3
+const LOOSE_ROWS_PAGE = 2
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000
+
+/** The featured rotation's clock: it turns weekly, so the shelves below re-derive at most weekly. */
+const currentWeek = () => Math.floor(Date.now() / WEEK_MS)
+
+/** The discovery page's picks and shelves: one pass over the (~100k-row) feed, memoized on its
+ *  identity so a revisit renders from the last result instead of regrouping the feed. */
+const discoveryShelves = memoArgs(
+  (entries: CatalogEntry[], kind: CatalogKind, narrowed: boolean, byCategory: boolean, week: number) => {
+    // Same pick as the website: curated ranks from the feed, rotated weekly.
+    // Every curated pick, this week's first; more than one becomes a slider.
+    const featured = narrowed
+      ? []
+      : featuredPicks(
+          entries,
+          entry => ({
+            featured: entry.featured,
+            official: kind === 'plugins' ? pluginTier(entry) === 'official' : isOfficialSkillSource(entry.source),
+            pictured: Boolean(entry.imageUrl),
+            addedAt: entry.addedAt,
+            stars: entry.stars
+          }),
+          week * WEEK_MS
+        )
+
+    // A slide leaves its shelf, as the single hero always did.
+    const slides = new Set(featured)
+    const others = entries.filter(entry => !slides.has(entry))
+    const byTier = kind === 'plugins' && !byCategory
+
+    const tiers = byTier
+      ? PLUGIN_TIERS.map(tier => ({ tier, items: others.filter(entry => pluginTier(entry) === tier) })).filter(
+          ({ items }) => items.length
+        )
+      : []
+
+    const remaining = byTier ? others.filter(entry => pluginTier(entry) === 'community') : others
+
+    // Plugins with an unlisted category land in `general`, as in every other plugin grouping.
+    const sections: [string, string, CatalogEntry[]][] = (
+      kind === 'plugins'
+        ? groupCatalogPlugins(remaining).map(
+            ([key, items]) => [key, PLUGIN_CATEGORIES[key].label, items] as [string, string, CatalogEntry[]]
+          )
+        : skillSections(remaining)
+    ).sort((a, b) => topStars(b[2]) - topStars(a[2]))
+
+    return { featured, tiers, sections }
+  }
+)
 
 export function CatalogDiscovery({ entries, kind, card, onCategory, actions, narrowed, byCategory }: {
   entries: CatalogEntry[]
@@ -45,29 +114,11 @@ export function CatalogDiscovery({ entries, kind, card, onCategory, actions, nar
   const { t } = useI18n()
   const [categoryLimit, setCategoryLimit] = useState(CATEGORY_PAGE)
   const [looseRows, setLooseRows] = useState(LOOSE_ROWS_PAGE)
+  const moreShelvesRef = useRef<HTMLDivElement>(null)
   const title = kind === 'plugins' ? t.skills.tabPlugins : t.skills.tabSkills
 
-  // Same pick as the website: curated ranks from the feed, rotated weekly.
-  // Every curated pick, this week's first; more than one becomes a slider.
-  const featured = narrowed ? [] : featuredPicks(entries, entry => ({
-    featured: entry.featured,
-    official: kind === 'plugins' ? pluginTier(entry) === 'official' : isOfficialSkillSource(entry.source),
-    pictured: Boolean(entry.imageUrl),
-    addedAt: entry.addedAt,
-    stars: entry.stars
-  }))
-
-  // A slide leaves its shelf, as the single hero always did.
-  const others = entries.filter(entry => !featured.includes(entry))
-  const tiered = kind === 'plugins' && !byCategory ? PLUGIN_TIERS.map(tier => ({ tier, ...t.catalog.tiers[tier], items: others.filter(entry => pluginTier(entry) === tier) })).filter(({ items }) => items.length) : []
-  const remaining = kind === 'plugins' && !byCategory ? others.filter(entry => pluginTier(entry) === 'community') : others
-
-  // Plugins with an unlisted category land in `general`, as in every other plugin grouping.
-  const sections: [string, string, CatalogEntry[]][] = (
-    kind === 'plugins'
-      ? groupCatalogPlugins(remaining).map(([key, items]) => [key, PLUGIN_CATEGORIES[key].label, items] as [string, string, CatalogEntry[]])
-      : catalogCategories(remaining).map(([key, meta]) => [key, meta.label, remaining.filter(entry => entry.category === key)] as [string, string, CatalogEntry[]])
-  ).sort((a, b) => topStars(b[2]) - topStars(a[2]))
+  const { featured, tiers, sections } = discoveryShelves(entries, kind, Boolean(narrowed), Boolean(byCategory), currentWeek())
+  const tiered = tiers.map(({ tier, items }) => ({ tier, ...t.catalog.tiers[tier], items }))
 
   // A category too small to fill a row reads as a stray full-width strip; those
   // fold into one mixed shelf at the end instead.
@@ -75,7 +126,29 @@ export function CatalogDiscovery({ entries, kind, card, onCategory, actions, nar
   const minShelf = byCategory ? 1 : MIN_SHELF
   const shelves = sections.filter(([, , items]) => items.length >= minShelf)
   const loose = sections.filter(([, , items]) => items.length < minShelf).flatMap(([, , items]) => items)
+  const hasMoreShelves = shelves.length > categoryLimit
 
+  // Incrementally reveal the next batch of category shelves as the user approaches the bottom.
+  useEffect(() => {
+    const sentinel = moreShelvesRef.current
+
+    if (!hasMoreShelves || !sentinel || typeof IntersectionObserver === 'undefined') {
+      return
+    }
+
+    const observer = new IntersectionObserver(
+      observed => {
+        if (observed.some(entry => entry.isIntersecting)) {
+          setCategoryLimit(value => value + CATEGORY_PAGE)
+        }
+      },
+      { rootMargin: '600px 0px' }
+    )
+
+    observer.observe(sentinel)
+
+    return () => observer.disconnect()
+  }, [hasMoreShelves, categoryLimit])
   const bento = (items: CatalogEntry[], rows?: number, flip = false) => (
     <div className="catalog-bento" data-catalog-hover-group>
       {packBento(items, BENTO_COLUMNS, rows, flip).map(tile => card(tile.entry, tile.row, tile.variant, {
@@ -116,7 +189,13 @@ export function CatalogDiscovery({ entries, kind, card, onCategory, actions, nar
           {bento(items, undefined, index % 2 === 1)}
         </section>
       })}
-      {shelves.length > categoryLimit && <Button onClick={() => setCategoryLimit(value => value + CATEGORY_PAGE)} size="sm" variant="text">{t.catalog.more}</Button>}
+      {hasMoreShelves && (
+        <div ref={moreShelvesRef}>
+          <Button onClick={() => setCategoryLimit(value => value + CATEGORY_PAGE)} size="sm" variant="text">
+            {t.catalog.more}
+          </Button>
+        </div>
+      )}
       {loose.length > 0 && shelves.length <= categoryLimit && <section data-catalog-section="more">
         <header className="catalog-section-heading">
           <div>

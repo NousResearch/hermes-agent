@@ -1,27 +1,38 @@
 import { useQuery } from '@tanstack/react-query'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 
+import { CompactMarkdown } from '@/components/chat/compact-markdown'
 import { PageLoader } from '@/components/page-loader'
 import { Button } from '@/components/ui/button'
-import { getSkillContent, type ProfileScope, profileScopeKey } from '@/hermes'
+import { Skeleton } from '@/components/ui/skeleton'
+import { getSkillContent, type ProfileScope, profileScopeKey, setSkillLocked } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { Lock, LockOpen } from '@/lib/icons'
+import { queryClient } from '@/lib/query-client'
+import { cn } from '@/lib/utils'
+import { notifyError } from '@/store/notifications'
+import { usePortalShell } from '@/store/shell-variant'
 import type { SkillInfo } from '@/types/hermes'
 
 import { parseFrontmatter } from './frontmatter'
 import { isEditableProvenance } from './skill-provenance'
+import { skillsQueryKey } from './skills-data'
 
 export function SkillDetail({
   onArchive,
   onEdit,
   profile,
-  skill
+  skill,
+  agentControls = true
 }: {
   onArchive: () => void
   onEdit: () => void
   profile?: ProfileScope
   skill: SkillInfo
+  agentControls?: boolean
 }) {
   const { t } = useI18n()
+  const redesign = usePortalShell()
   // Origin only, never mutability: external mounts stay editable in place —
   // see ./skill-provenance (commit 8c8fc6c1ec).
   const editable = isEditableProvenance(skill.provenance)
@@ -35,6 +46,38 @@ export function SkillDetail({
     staleTime: 60_000
   })
 
+  // Lock is a user declaration against AGENT edits — offered for every provenance
+  // (bundled/hub/external can be locked too) and never blocks the user's own edits.
+  const locked = Boolean(skill.locked)
+  const [lockPending, setLockPending] = useState(false)
+
+  const setLocked = (name: string, next: boolean) =>
+    queryClient.setQueryData<SkillInfo[]>(skillsQueryKey(profile), current =>
+      current?.map(row => (row.name === name ? { ...row, locked: next } : row))
+    )
+
+  const toggleLock = async () => {
+    if (lockPending) {
+      return
+    }
+
+    const { name } = skill
+    const next = !locked
+    setLockPending(true)
+    await queryClient.cancelQueries({ queryKey: skillsQueryKey(profile), exact: true })
+    setLocked(name, next)
+
+    try {
+      await setSkillLocked(name, next, profile)
+    } catch (err) {
+      setLocked(name, !next)
+      notifyError(err, t.skills.failedToUpdate(name))
+    } finally {
+      setLockPending(false)
+      void queryClient.invalidateQueries({ queryKey: skillsQueryKey(profile), exact: true })
+    }
+  }
+
   const parsed = useMemo(
     () => (contentQuery.data ? parseFrontmatter(contentQuery.data.content) : null),
     [contentQuery.data]
@@ -42,18 +85,48 @@ export function SkillDetail({
 
   return (
     <>
-      {editable && (
+      <div className="grid gap-1">
         <div className="flex items-center gap-2">
-          <Button onClick={onEdit} size="xs" variant="text">
-            {t.skills.edit}
-          </Button>
-          <Button className="text-destructive hover:text-destructive" onClick={onArchive} size="xs" variant="text">
-            {t.skills.archive}
-          </Button>
+          {editable && (
+            <>
+              <Button onClick={onEdit} size="xs" variant="text">
+                {t.skills.edit}
+              </Button>
+              <Button className="text-destructive hover:text-destructive" onClick={onArchive} size="xs" variant="text">
+                {t.skills.archive}
+              </Button>
+            </>
+          )}
+          {agentControls && (
+            <Button
+              aria-pressed={locked}
+              className={cn(locked && 'text-foreground')}
+              data-slot="skill-lock-toggle"
+              disabled={lockPending}
+              onClick={() => void toggleLock()}
+              size="xs"
+              variant="text"
+            >
+              {locked ? <Lock /> : <LockOpen />}
+              {locked ? t.skills.locked : t.skills.lock}
+            </Button>
+          )}
         </div>
-      )}
+        {agentControls && (
+          <p className="text-xs text-(--ui-text-tertiary)">{locked ? t.skills.lockHint : t.skills.unlockedHint}</p>
+        )}
+      </div>
       {contentQuery.isLoading ? (
-        <PageLoader className="h-40" label={t.skills.loading} />
+        redesign ? (
+          <SkillBodySkeleton />
+        ) : (
+          <PageLoader className="h-40" label={t.skills.loading} />
+        )
+      ) : parsed && redesign ? (
+        // SKILL.md is markdown: the redesign reads it as a document, in the dialog's own type scale.
+        <div data-selectable-text="true">
+          <CompactMarkdown className="capability-markdown" text={parsed.body.trim() || t.skills.noDescription} />
+        </div>
       ) : parsed ? (
         <pre
           className="overflow-auto whitespace-pre-wrap wrap-break-word font-mono text-[0.68rem] leading-relaxed text-(--ui-text-secondary)"
@@ -63,5 +136,18 @@ export function SkillDetail({
         </pre>
       ) : null}
     </>
+  )
+}
+
+/** Lines a skill body reserves while it loads. */
+const BODY_LINES = [90, 100, 96, 70, 100, 84]
+
+function SkillBodySkeleton() {
+  return (
+    <div aria-busy="true" className="grid gap-2">
+      {BODY_LINES.map((width, index) => (
+        <Skeleton className="h-3.5" key={index} style={{ width: `${width}%` }} />
+      ))}
+    </div>
   )
 }

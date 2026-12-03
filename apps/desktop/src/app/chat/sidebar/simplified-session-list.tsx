@@ -47,6 +47,7 @@ import {
   $subagentPopoverTarget,
   isSubagentPopoverEligible,
   noteSubagentPopoverPointer,
+  releaseSubagentPopoverAnchor,
   scheduleSubagentPopoverHide,
   scheduleSubagentPopoverOpen,
   subagentPopoverIdFor
@@ -351,6 +352,16 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
   const stateLabel =
     rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row)
   const rowAccessibleName = stateLabel ? `${title}, ${stateLabel}` : title
+
+  useEffect(() => {
+    const rowEl = rowRef.current
+
+    return () => {
+      if (rowEl) {
+        releaseSubagentPopoverAnchor(rowEl)
+      }
+    }
+  }, [])
   const pinned = props.pinnedIds.has(sessionRowKey(row))
   const ambiguous = props.ambiguousIds.has(row.id)
   // Carried into a pane a chat opens there (split · stack · link), as it does from classic. A row

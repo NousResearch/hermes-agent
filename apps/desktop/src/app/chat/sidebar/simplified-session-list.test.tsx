@@ -658,6 +658,30 @@ describe('active running indicators (HADESK-284)', () => {
       }
     })
 
+    it('closes with its row when the list drops the row', () => {
+      const { controls, rowOf } = mountDelegatedRows(['hold-a', 'hold-b'])
+
+      act(() => rowOf('hold-a').rowButton.focus())
+      expect(screen.getByRole('tooltip')).toBeTruthy()
+
+      // A collapsing group or a search filter re-renders the list, not the host beside it.
+      act(() => controls.setShownIds(['hold-b']))
+
+      expect(screen.queryByRole('tooltip')).toBeNull()
+    })
+
+    it('closes when a page or overlay covers the sidebar', () => {
+      const { controls, rowOf } = mountDelegatedRows(['hold-a'])
+
+      fireEvent.mouseEnter(rowOf('hold-a').row)
+      act(() => rowOf('hold-a').rowButton.focus())
+      expect(screen.getByRole('tooltip')).toBeTruthy()
+
+      // Covered, the sidebar stays mounted and keeps focus and hover state, but nothing of it shows.
+      act(() => controls.setHostVisible(false))
+      expect(screen.queryByRole('tooltip')).toBeNull()
+    })
+
     it("opens the hovered row's details though the shown row's work ends before they appear", () => {
       vi.useFakeTimers()
 

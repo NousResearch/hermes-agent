@@ -193,8 +193,24 @@ function claimingSourcesFor(
   return claimants
 }
 
+/** Children keep the stored id of the segment that spawned them, so one read can
+ *  list a conversation's pre-compression segment and its tip as separate rows:
+ *  add them up per source instead of letting one segment hide the other. */
+function addConversationEntry(byConversation: Map<string, RosterLiveEntry>, entry: RosterLiveEntry) {
+  const key = [...entry.aliases].sort().join('\n')
+  const existing = byConversation.get(key)
+
+  byConversation.set(
+    key,
+    existing
+      ? { aliases: existing.aliases, count: existing.count + entry.count, tasks: [...existing.tasks, ...entry.tasks] }
+      : entry
+  )
+}
+
 /** Each conversation the roster says has `kind` running, with all its lineage
- *  aliases, the count, and any live subagent tasks the read reported.
+ *  aliases, the count, and any live subagent tasks the read reported (one entry
+ *  per conversation per source).
  *  `eventFedAt` maps each alias an event-fed entry speaks for to when that
  *  entry last heard from the backend: an entry NEWER than the roster read
  *  stays authoritative (a child that finished after the read was sent), while
@@ -218,6 +234,8 @@ export function rosterLiveEntries(
   const totalSources = new Set([...Object.keys(roster), ...routeKeys]).size
 
   for (const [source, { at, sessions: bucket }] of Object.entries(roster)) {
+    const byConversation = new Map<string, RosterLiveEntry>()
+
     for (const [storedId, counts] of Object.entries(bucket)) {
       if (counts[kind] <= 0) {
         continue
@@ -238,17 +256,23 @@ export function rosterLiveEntries(
           continue
         }
 
-        entries.push({ aliases, count: counts[kind], tasks: kind === 'subagents' ? (counts.tasks ?? []) : [] })
+        addConversationEntry(byConversation, {
+          aliases,
+          count: counts[kind],
+          tasks: kind === 'subagents' ? (counts.tasks ?? []) : []
+        })
 
         continue
       }
 
-      entries.push({
+      addConversationEntry(byConversation, {
         aliases,
         count: counts[kind],
         tasks: kind === 'subagents' && totalSources <= 1 ? (counts.tasks ?? []) : []
       })
     }
+
+    entries.push(...byConversation.values())
   }
 
   return entries

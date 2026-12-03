@@ -213,9 +213,9 @@ it('keeps the item details copy path control on the path row, not in the left pa
   fireEvent.click(await screen.findByRole('button', { name: 'brief.md' }))
 
   const preview = await screen.findByRole('heading', { name: 'brief.md' })
-  const meta = preview.closest('.library-preview')!.querySelector('.library-preview-meta')!
-  const pathRow = meta.querySelector('.library-preview-path')!
-  const actions = meta.querySelector('.library-preview-actions')!
+  const meta = preview.closest<HTMLElement>('.library-preview')!.querySelector<HTMLElement>('.library-preview-meta')!
+  const pathRow = meta.querySelector<HTMLElement>('.library-preview-path')!
+  const actions = meta.querySelector<HTMLElement>('.library-preview-actions')!
 
   // The path and the copy control sit in the one meta row — the value's own row —
   // so the button stays beside the value it copies instead of wrapping away from it.

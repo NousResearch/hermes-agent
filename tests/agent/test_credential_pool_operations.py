@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from agent.credential_pool import CredentialPool, PooledCredential
+from agent.credential_pool import CredentialPool, PooledCredential, load_pool
 from hermes_cli.auth import read_credential_pool, write_credential_pool
 
 
@@ -32,6 +32,37 @@ def test_target_reset_preserves_sibling_cooldown():
     assert after["row1"].get("last_error_reset_at") is None
     assert pool.reset_statuses() == 1
     assert all(e.get("last_status") is None for e in read_credential_pool(pool.provider))
+
+
+def test_reset_clears_state_another_process_wrote_after_the_pool_loaded():
+    """``hermes auth reset`` is a deliberate clear: a cooldown a peer wrote AFTER this pool read
+    the store must not be adopted back over the clear and then persisted (#73748).
+
+    ``_persist`` re-reads the store first (``_store_synced``) so a long-lived chat never puts an
+    older observation back over a login another process benched. For a row the write is *clearing*
+    that re-read returns the pre-clear state by definition, so adopting its health undid the clear
+    on the very next line: the reset reported success and changed nothing.
+    """
+    provider = "openrouter"
+    rows = [PooledCredential(
+        provider=provider, id="row0", label="account0", source="manual", auth_type="api_key",
+        access_token="fixture-0", priority=0,
+        last_status="exhausted", last_status_at=time.time() - 10, last_error_code=429,
+    )]
+    write_credential_pool(provider, [e.to_dict() for e in rows])
+    pool = load_pool(provider)  # a live process: it remembers the store rows it read
+    assert pool is not None and pool._store_seen, "the bug needs a pool that tracks the store"
+
+    # A gateway marks the same credential again, ten seconds newer, while this pool holds its snapshot.
+    write_credential_pool(provider, [{**rows[0].to_dict(), "last_status_at": time.time()}])
+
+    assert pool.reset_statuses() == 1
+
+    disk = read_credential_pool(provider)[0]
+    assert disk.get("last_status") is None, "the clear must land on disk instead of being adopted back"
+    assert disk.get("last_error_code") is None
+    assert disk.get("status_cleared_at"), "the marker is what tells a peer's pool the reset is newer"
+    assert pool._entries[0].last_status is None
 
 
 @pytest.mark.parametrize("strategy", ["fill_first", "round_robin", "random", "least_used"])

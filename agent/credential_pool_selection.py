@@ -42,7 +42,7 @@ class CredentialPoolSelectionMixin:
     _store_seen: Optional[dict] = None
 
     @contextlib.contextmanager
-    def _store_synced(self, *, counters: bool = False) -> Iterator[None]:
+    def _store_synced(self, *, counters: bool = False, status_cleared_ids=None) -> Iterator[None]:
         """Hold the auth-store lock with this pool's rows brought in line with the store (no-op for a pool it doesn't own).
 
         A chat holds its pool for hours while other processes change the store. A row this pool saw there and that is
@@ -52,13 +52,21 @@ class CredentialPoolSelectionMixin:
         (a lifted cooldown, a reset) stand. Use counts take the larger value, so a write never puts back older ones;
         ``counters`` also takes the store's order, which other runtimes advance between this pool's loads, and the
         caller's pick and write then happen under the same lock.
+
+        ``status_cleared_ids`` names rows THIS caller is deliberately clearing (``hermes auth reset``). Their health
+        is not adopted from the store: the row on disk is the pre-reset state by definition, so adopting it would
+        undo the clear that the very next line persists — the reset then reported success and changed nothing
+        (#73748). Credentials added or removed elsewhere are still taken.
         """
         from hermes_cli.auth import _auth_store_lock, _entry_ids, read_credential_pool
         if self._store_seen is None:
             yield
             return
         with _auth_store_lock():
-            self._adopt_store_rows(_entry_ids(read_credential_pool(self.provider)), counters=counters)
+            self._adopt_store_rows(
+                _entry_ids(read_credential_pool(self.provider)), counters=counters,
+                status_cleared_ids=status_cleared_ids,
+            )
             yield
 
     @contextlib.contextmanager
@@ -229,10 +237,17 @@ class CredentialPoolSelectionMixin:
         except (TimeoutError, OSError):  # a busy store or a failed save: the probe is optional, the request is not
             logger.debug("%s pool: renewing a cooling row for the quota probe failed", self.provider, exc_info=True)
 
-    def _adopt_store_rows(self, rows: dict[str, dict[str, Any]], *, counters: bool) -> None:
+    def _adopt_store_rows(
+        self, rows: dict[str, dict[str, Any]], *, counters: bool, status_cleared_ids=None,
+    ) -> None:
+        cleared = {cid for cid in (status_cleared_ids or ()) if cid}
         seen = self._store_seen
-        kept = [_reconciled(e, rows[e.id], counters, health=seen.get(e.id) != _health(rows[e.id])) if e.id in rows else e
-                for e in self._entries if e.id in rows or e.id not in seen]
+        kept = [_reconciled(
+            e, rows[e.id], counters,
+            health=seen.get(e.id) != _health(rows[e.id]),
+            status_cleared=e.id in cleared,
+        ) if e.id in rows else e
+            for e in self._entries if e.id in rows or e.id not in seen]
         if self._current_id is not None and self._current_id in seen and self._current_id not in rows:
             self._current_id = None
         self._entries = sorted(kept, key=lambda e: e.priority)
@@ -480,14 +495,20 @@ def seen_in_store(rows) -> dict[str, tuple]:
     return {row["id"]: _health(row) for row in rows if isinstance(row, dict) and row.get("id")}
 
 
-def _reconciled(entry: PooledCredential, row: dict[str, Any], counters: bool, *, health: bool) -> PooledCredential:
+def _reconciled(
+    entry: PooledCredential, row: dict[str, Any], counters: bool, *, health: bool,
+    status_cleared: bool = False,
+) -> PooledCredential:
     """*entry* with the store *row*'s health when another process changed it (``health``) and its observation is the
     newer one, the larger use count, and with ``counters`` its place in the order (a plain write keeps its own
-    round-robin move)."""
+    round-robin move).
+
+    ``status_cleared`` marks a row the caller is deliberately clearing in this very write: its stored health is
+    the pre-clear state, so adopting it would resurrect what the write removes (#73748)."""
     from agent.credential_pool_timestamps import _parse_absolute_timestamp
     from hermes_cli.auth import _POOL_STATUS_FIELDS, _merge_disk_cooldown_state
     updates: dict[str, Any] = {}
-    if health:
+    if health and not status_cleared:
         merged = _merge_disk_cooldown_state(entry.to_dict(), row, entry.provider)
         status = {f: merged.get(f) for f in _POOL_STATUS_FIELDS}
         status["last_status_at"] = _parse_absolute_timestamp(status["last_status_at"])

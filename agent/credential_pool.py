@@ -1094,8 +1094,9 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         status_cleared_ids: Optional[list[str]] = None,
     ) -> None:
         # Self-locking: snapshotting self._entries must not race a rotation; the store's own
-        # changes since this pool's last look (removals, benches) are taken first.
-        with self._lock, self._store_synced():
+        # changes since this pool's last look (removals, benches) are taken first — except the
+        # health of rows this very write clears, which is pre-clear on disk by definition.
+        with self._lock, self._store_synced(status_cleared_ids=status_cleared_ids):
             written = persist_pool_entries(
                 self.provider, [entry.to_dict() for entry in self._entries], removed_ids=removed_ids,
                 status_cleared_ids=status_cleared_ids, token_bases=self._persisted_token_pairs,

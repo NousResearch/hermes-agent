@@ -270,6 +270,7 @@ import {
   stopFind
 } from './find-in-page'
 import { createFirstRunSetupGate } from './first-run-setup-gate'
+import { rosterDialGuard } from './fleet-roster-policy'
 import { registerFsIpc } from './fs-ipc'
 import { directoryExists, fileExists, isGitCheckout } from './fs-probes'
 import { createDesktopGatewayConnectionsStore } from './gateway-connections-store'
@@ -14347,6 +14348,18 @@ async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRe
               installId: connectionInstallIds.get(connection.id)?.id
             }
           } else {
+            const rosterSkip = rosterDialGuard.skipReason(connection.id)
+
+            if (rosterSkip) {
+              raw = {
+                connection,
+                profiles: null,
+                error:
+                  rosterSkip === 'cooldown'
+                    ? rosterSourceErrors.get(connection.id) || 'connect-on-demand'
+                    : 'connect-on-demand'
+              }
+            } else {
             // Same connect-on-demand courtesy for the forced-local path: when
             // the primary route is remote, enumerating "This device" would
             // SPAWN a local backend this user has never asked for — a phantom
@@ -14407,8 +14420,11 @@ async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRe
               ...(installId ? { installId } : {}),
               ...(profileMetadata ? { profileMetadata } : {})
             }
+            rosterDialGuard.recordSuccess(connection.id)
+            }
           }
         } catch (error: any) {
+          rosterDialGuard.recordFailure(connection.id)
           sourceFailureDetail = [error?.statusCode, error?.cause?.message].filter(Boolean).join(' | ')
           raw = {
             connection,

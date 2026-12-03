@@ -82,4 +82,43 @@ describe('fleet roster recovery', () => {
     await refreshFleetRoster()
     expect(getAgentRoster).toHaveBeenCalledTimes(2)
   })
+
+  it("backs off repeated incomplete enumerations past the first 5s retry", async () => {
+    vi.useFakeTimers()
+    const getAgentRoster = vi.fn().mockResolvedValue(unreachable)
+    vi.stubGlobal("window", { hermesDesktop: { getAgentRoster } })
+
+    await refreshFleetRoster()
+    expect(getAgentRoster).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    await refreshFleetRoster()
+    expect(getAgentRoster).toHaveBeenCalledTimes(2)
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    await refreshFleetRoster()
+    expect(getAgentRoster).toHaveBeenCalledTimes(2)
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    await refreshFleetRoster()
+    expect(getAgentRoster).toHaveBeenCalledTimes(3)
+  })
+
+  it("does not enumerate when hermes.desktop.fleet-roster is off unless forced", async () => {
+    const getAgentRoster = vi.fn().mockResolvedValue(recovered)
+    const store = new Map<string, string>([["hermes.desktop.fleet-roster", "off"]])
+    vi.stubGlobal("window", {
+      hermesDesktop: { getAgentRoster },
+      localStorage: {
+        getItem: (key: string) => store.get(key) ?? null
+      }
+    })
+
+    await refreshFleetRoster()
+    expect(getAgentRoster).not.toHaveBeenCalled()
+
+    await refreshFleetRoster({ force: true })
+    expect(getAgentRoster).toHaveBeenCalledTimes(1)
+  })
+
 })

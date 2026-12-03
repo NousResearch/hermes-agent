@@ -23,7 +23,7 @@ import { FadeScroll } from '@/components/ui/fade-scroll'
 import { RowButton } from '@/components/ui/row-button'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { MoreVertical, Plus } from '@/lib/icons'
+import { MessageSquarePlus, MoreVertical } from '@/lib/icons'
 import { botOnConnection } from '@/plugins/hermes-bots/canonical-group-capabilities'
 import { useCanonicalGroupLabels } from '@/plugins/hermes-bots/canonical-group-labels'
 import {
@@ -103,10 +103,11 @@ export function useGroupChatMatches(query: string): GroupChatMatches {
   }
 }
 
-/** New group chat: the section's own "+", and the stand-in the Agents header carries while an
- *  empty Group chats stands down (HADESK-132) — creating the first one is never more than a click
- *  away. The dialog unmounts as it closes, so nothing returns focus for it: a dismissal hands focus
- *  back to "+", while a created group chat takes it (create calls onClose, then onCreated). */
+/** New group chat: the section's own chat-plus action, and the stand-in the Agents header carries
+ *  while an empty Group chats stands down (HADESK-132) — creating the first one is never more than
+ *  a click away, and the chat-plus keeps it distinct from the New agent "+" beside it. The dialog
+ *  unmounts as it closes, so nothing returns focus for it: a dismissal hands focus back to the
+ *  button, while a created group chat takes it (create calls onClose, then onCreated). */
 export function PortalNewGroupChatAction() {
   const b = useBots()
   const roster = useStore($lastRoster)
@@ -140,7 +141,7 @@ export function PortalNewGroupChatAction() {
           size="icon-xs"
           variant="ghost"
         >
-          <Plus aria-hidden />
+          <MessageSquarePlus aria-hidden />
         </Button>
       </Tip>
       {creating && (

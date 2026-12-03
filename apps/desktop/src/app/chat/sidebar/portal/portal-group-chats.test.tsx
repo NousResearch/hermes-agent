@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { RootTooltipProvider } from '@/components/ui/tooltip'
+import { MessageSquarePlus, Plus } from '@/lib/icons'
 import type * as GroupRegistry from '@/plugins/hermes-bots/canonical-group-registry'
 import { useGatewayGroupRooms } from '@/plugins/hermes-bots/canonical-group-registry'
 import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
@@ -83,6 +84,27 @@ it('leaves no section behind while there is nothing to list (HADESK-132)', () =>
 })
 
 const nextFrame = () => act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())))
+
+it('gives New group chat its own chat-plus glyph beside the New agent "+" (HADESK-277)', () => {
+  // Both actions as the Agents header lays them out while an empty Group chats stands down.
+  render(
+    <RootTooltipProvider>
+      <div data-slot="sidebar-section-label">
+        <button aria-label="New agent" type="button">
+          <Plus aria-hidden />
+        </button>
+        <PortalNewGroupChatAction />
+      </div>
+    </RootTooltipProvider>
+  )
+  const chatIcon = screen.getByRole('button', { name: 'New group chat' }).querySelector('svg')
+  const agentIcon = screen.getByRole('button', { name: 'New agent' }).querySelector('svg')
+  const expected = render(<MessageSquarePlus aria-hidden />).container.querySelector('svg')
+
+  expect(chatIcon).not.toBeNull()
+  expect(chatIcon!.outerHTML).toBe(expected!.outerHTML)
+  expect(chatIcon!.outerHTML).not.toBe(agentIcon!.outerHTML)
+})
 
 it('a dismissed group dialog hands focus back to its "+"; a created group chat keeps it', async () => {
   render(<RootTooltipProvider><PortalNewGroupChatAction /></RootTooltipProvider>)

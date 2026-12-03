@@ -363,10 +363,21 @@ function shouldCopyConfigFile(name) {
   )
 }
 
+function isLintConfigPath(repoRel) {
+  const base = path.posix.basename(repoRel)
+  return (
+    /^\.?oxlintrc(\..+)?$/.test(base) ||
+    /^oxlint\.config\..+$/.test(base) ||
+    /(^|\/)oxlint-plugins\//.test(repoRel)
+  )
+}
+
 /**
  * Materialize a lightweight symlink-overlay view of `baseRef` in a temp dir
- * (writing only modified/deleted files from git and omitting added/untracked
- * files), then run Oxlint on `candidateFiles` to obtain base warning counts.
+ * (writing only modified/deleted source files from git and omitting
+ * added/untracked source files while keeping the current Oxlint config and
+ * plugins so base and head are evaluated under the same rule set), then run
+ * Oxlint on `candidateFiles` to obtain base warning counts.
  */
 function collectBaseWarningCounts({ oxlintBin, scope, candidateFiles, targets }) {
   if (!scope.baseRef || candidateFiles.length === 0) {
@@ -377,14 +388,18 @@ function collectBaseWarningCounts({ oxlintBin, scope, candidateFiles, targets })
   try {
     const baseFiles = new Set()
     for (const file of scope.touchedFiles) {
-      if (!scope.addedFiles.has(file)) {
+      if (!scope.addedFiles.has(file) && !isLintConfigPath(file)) {
         baseFiles.add(file)
       }
     }
     for (const file of scope.deletedFiles) {
-      baseFiles.add(file)
+      if (!isLintConfigPath(file)) {
+        baseFiles.add(file)
+      }
     }
-    const omitFiles = new Set([...scope.addedFiles, ...scope.untrackedFiles])
+    const omitFiles = new Set(
+      [...scope.addedFiles, ...scope.untrackedFiles].filter(file => !isLintConfigPath(file))
+    )
 
     const expandDirs = new Set([''])
     const addAncestors = rel => {

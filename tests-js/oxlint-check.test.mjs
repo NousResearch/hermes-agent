@@ -288,6 +288,29 @@ describe('oxlint-check.mjs diff-scoped warning ratchet', () => {
     expect(prMergeRes.status).toBe(1)
     expect(prMergeRes.stderr).toContain('first.js:1:')
   })
+
+  test('keeps newly added lint config active when comparing base files so pre-existing warnings do not block unrelated edits', () => {
+    const dir = makeTempDir('oxlint-added-config-')
+    git(dir, 'init', '-q')
+    writeFileSync(path.join(dir, 'sample.js'), 'console.log("pre-existing")\nexport const a = 1\n')
+    git(dir, 'add', '.')
+    git(dir, 'commit', '-q', '-m', 'base without lint config')
+
+    // Head introduces the lint config and edits only an unrelated line in sample.js.
+    writeFileSync(
+      path.join(dir, '.oxlintrc.json'),
+      JSON.stringify({
+        categories: { correctness: 'off' },
+        rules: { 'no-console': 'warn' }
+      })
+    )
+    writeFileSync(path.join(dir, 'sample.js'), 'console.log("pre-existing")\nexport const a = 2\n')
+
+    const res = runCheck(dir)
+    expect(res.status).toBe(0)
+    expect(res.stdout).toContain('0 new warning(s) in diff')
+    expect(res.stdout).toContain('1 pre-existing outside diff')
+  })
 })
 
 describe('web React Hooks error rules', () => {

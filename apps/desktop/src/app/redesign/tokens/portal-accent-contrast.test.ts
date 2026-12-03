@@ -366,3 +366,33 @@ describe('navy surface accent invariance', () => {
     expect(snapshot(LIGHT_SIDEBAR_AGENT_TOKENS, active)).toEqual(snapshot(LIGHT_SIDEBAR_AGENT_TOKENS, lightBlue))
   })
 })
+
+describe('status attention amber contrast', () => {
+  const resolveRgb = (token: string, mode: 'dark' | 'light'): Rgb => {
+    const [r, g, b] = evaluateCssColor(`var(${token})`, tokenTable(mode, 'blue'))
+
+    return [r, g, b]
+  }
+
+  it('meets AA (>= 4.5:1) on dark sidebar and panels', () => {
+    const darkAttention = resolveRgb('--portal-status-attention', 'dark')
+    const darkSidebarAmber = resolveRgb('--portal-sidebar-amber', 'dark')
+
+    expect(darkSidebarAmber).toEqual(darkAttention)
+
+    for (const panel of darkPanels) {
+      expect(contrast(darkAttention, panel)).toBeGreaterThanOrEqual(AA)
+    }
+  })
+
+  it('meets AA (>= 4.5:1) on light sidebar and panels', () => {
+    const lightAttention = resolveRgb('--portal-status-attention', 'light')
+    const lightSidebarAmber = resolveRgb('--portal-sidebar-amber', 'light')
+
+    expect(lightSidebarAmber).toEqual(lightAttention)
+
+    for (const panel of [...lightPanels, rgb('#eeeeee')]) {
+      expect(contrast(lightAttention, panel)).toBeGreaterThanOrEqual(AA)
+    }
+  })
+})

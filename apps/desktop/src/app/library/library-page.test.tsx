@@ -69,12 +69,12 @@ const mount = (path = '/') =>
     </MemoryRouter>
   )
 
-it('counts each kind in the panel and pages the images 24 at a time', async () => {
+it('counts each kind in the horizontal tab bar and pages the images 24 at a time', async () => {
   mount('/?tab=image')
 
-  const nav = await screen.findByRole('complementary', { name: 'Library' })
-  await waitFor(() => expect(within(nav).getByRole('button', { name: /Images\s*30/ })).toBeTruthy())
-  expect(within(nav).getByRole('button', { name: /All\s*32/ })).toBeTruthy()
+  const tabs = await screen.findByRole('tablist', { name: 'Library' })
+  await waitFor(() => expect(within(tabs).getByRole('tab', { name: /Images,\s*30/ })).toBeTruthy())
+  expect(within(tabs).getByRole('tab', { name: /All,\s*32/ })).toBeTruthy()
   expect(screen.getByText('1–24 of 30 images')).toBeTruthy()
 
   fireEvent.click(screen.getByRole('button', { name: 'Page 2' }))

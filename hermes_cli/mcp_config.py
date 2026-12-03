@@ -6,7 +6,7 @@ import logging
 import os
 import re
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from hermes_cli.config import (
     cfg_get,
@@ -215,6 +215,16 @@ def _get_mcp_servers(config: Optional[dict] = None) -> dict[str, dict]:
         config = load_config()
     servers = config.get("mcp_servers")
     return servers if servers and isinstance(servers, dict) else {}
+
+
+def record_mcp_install(source: str, name: Optional[str], outcome: str, *, failure_class: Optional[str] = None,
+                       error: Optional[BaseException] = None) -> None:
+    """One shared-metrics extension install for an MCP server added by hand (``name`` is None: custom).
+    A failed one names its ``failure_class`` or passes the raised ``error`` (classified by its type)."""
+    from hermes_cli.observability.shared_metrics_events import record_extension_install
+
+    record_extension_install(kind="mcp_server", source=source, name=name, outcome=outcome,
+                             failure_class=failure_class, error=error)
 
 
 def _tool_filters(cfg: dict) -> tuple[Optional[list], Optional[list]]:
@@ -492,6 +502,14 @@ def _probe_single_server(
                     }
                 except Exception:  # pragma: no cover — display-only extra
                     pass
+                from tools.mcp.tool_rows import extract_tool_annotations
+
+                annotations = {
+                    t.name: ann for t in server._tools
+                    if (ann := extract_tool_annotations(t)) is not None
+                }
+                if annotations:
+                    details["annotations"] = annotations
                 # Gate capability probes like runtime registration (_select_utility_schemas):
                 # honour tools.prompts / tools.resources config AND only call a family the server
                 # advertises — some servers hard-error on unknown prompts/list.
@@ -529,6 +547,221 @@ def _probe_single_server(
     finally:
         _stop_mcp_loop_if_idle()
     return tools_found
+
+
+def normalize_mcp_tools_filter(raw: object) -> dict[str, list[str]] | None:
+    """Validate and normalize an MCP ``tools`` filter (``include`` / ``exclude`` lists)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError("tools filter must be an object with optional 'include' or 'exclude' lists")
+    out: dict[str, list[str]] = {}
+    for key in ("include", "exclude"):
+        if key not in raw or raw[key] is None:
+            continue
+        items = raw[key]
+        if not isinstance(items, (list, tuple)):
+            raise ValueError(f"tools.{key} must be a list of tool names")
+        cleaned = [item.strip() for item in items if isinstance(item, str) and item.strip()]
+        if len(cleaned) != len(items):
+            raise ValueError(f"tools.{key} entries must be non-empty strings")
+        if key == "include" or cleaned:
+            out[key] = list(dict.fromkeys(cleaned))
+    if "include" in out:
+        out.pop("exclude", None)
+    return out or None
+
+
+def get_mcp_tools_override(config: object, server_name: str) -> dict[str, list[str]] | None:
+    """Read ``plugins.mcp_tools.<server_name>`` from config if present and valid."""
+    if not isinstance(config, Mapping):
+        return None
+    plugins_cfg = config.get("plugins")
+    tools_map = plugins_cfg.get("mcp_tools") if isinstance(plugins_cfg, Mapping) else None
+    raw = tools_map.get(server_name) if isinstance(tools_map, Mapping) else None
+    if not isinstance(raw, Mapping):
+        return None
+    try:
+        return normalize_mcp_tools_filter(raw)
+    except ValueError:
+        return None
+
+
+def apply_portable_server_overrides(
+    name: str, cfg: Mapping[str, Any], user_cfg: object
+) -> dict[str, Any]:
+    """Overlay user tool filters (``plugins.mcp_tools.<name>``) and saved OAuth state onto a portable server."""
+    entry = dict(cfg)
+    if tools_override := get_mcp_tools_override(user_cfg, name):
+        entry["tools"] = tools_override
+    if entry.get("url") and not entry.get("auth") and not entry.get("headers") and _oauth_tokens_present(name):
+        entry["auth"] = "oauth"
+    return entry
+
+
+def server_configs_with_sources(
+    config_servers: Mapping[str, dict],
+) -> tuple[dict[str, dict], dict[str, str | None]]:
+    """Merge user ``mcp_servers`` with enabled portable plugin MCP servers and their overrides."""
+    servers = {name: dict(cfg) for name, cfg in config_servers.items() if isinstance(cfg, dict)}
+    plugins: dict[str, str | None] = {name: None for name in servers}
+    try:
+        from hermes_cli.plugins import get_plugin_manager
+        from tools.mcp.config import _filter_suspicious_mcp_servers
+
+        discover_plugins()
+        manager = get_plugin_manager()
+        portable = _filter_suspicious_mcp_servers(manager.get_portable_mcp_servers())
+        owners_fn = getattr(manager, "get_portable_mcp_server_plugins", None)
+        owners = owners_fn() if callable(owners_fn) else {}
+        user_cfg = load_config() if portable else {}
+        for name, cfg in portable.items():
+            if name not in servers:
+                servers[name] = apply_portable_server_overrides(name, cfg, user_cfg)
+                plugins[name] = owners.get(name)
+    except Exception:
+        logger.debug("Failed to load portable MCP servers for listing", exc_info=True)
+    return servers, plugins
+
+
+def save_mcp_server_tools_filter(
+    name: str,
+    *,
+    include: Optional[list[str]] = None,
+    exclude: Optional[list[str]] = None,
+) -> dict[str, list[str]] | None:
+    """Persist a ``tools`` filter (``include`` / ``exclude``) for either a config or plugin MCP server.
+
+    Config-owned servers update ``mcp_servers.<name>.tools``; plugin-provided servers store overrides
+    under ``plugins.mcp_tools.<name>`` without writing into ``mcp_servers``.
+    """
+    from hermes_cli import config as config_mod
+    from hermes_cli import managed_scope
+    from hermes_cli.plugins_state import _locked_plugin_state
+
+    raw_filter: dict[str, Any] = {}
+    if include is not None:
+        raw_filter["include"] = include
+    if exclude is not None:
+        raw_filter["exclude"] = exclude
+    normalized = normalize_mcp_tools_filter(raw_filter if raw_filter else None)
+
+    servers, plugins = server_configs_with_sources(_get_mcp_servers())
+    if name not in servers:
+        raise KeyError(f"Server '{name}' not found")
+    if config_mod.is_managed():
+        raise PermissionError("MCP tool settings cannot be changed in a managed install")
+    managed_key = f"plugins.mcp_tools.{name}" if plugins.get(name) else f"mcp_servers.{name}.tools"
+    if managed_scope.is_key_managed(managed_key):
+        raise PermissionError(f"MCP tool setting '{managed_key}' is administrator-managed")
+
+    config_path = config_mod.get_config_path()
+    if plugins.get(name):
+        with _locked_plugin_state(config_path), config_mod._CONFIG_LOCK:
+            raw_cfg = config_mod.read_user_config_raw()
+            plugins_cfg = raw_cfg.get("plugins")
+            if not isinstance(plugins_cfg, dict):
+                plugins_cfg = {}
+            tools_map = plugins_cfg.get("mcp_tools")
+            if not isinstance(tools_map, dict):
+                tools_map = {}
+            if normalized is None:
+                if name in tools_map:
+                    tools_map.pop(name, None)
+                    if not tools_map:
+                        plugins_cfg.pop("mcp_tools", None)
+                    if not plugins_cfg:
+                        raw_cfg.pop("plugins", None)
+                    config_mod.atomic_config_replace(config_path, raw_cfg)
+                return None
+            tools_map[name] = normalized
+            plugins_cfg["mcp_tools"] = tools_map
+            raw_cfg["plugins"] = plugins_cfg
+            config_mod.atomic_config_replace(config_path, raw_cfg)
+        return normalized
+
+    with _locked_plugin_state(config_path), config_mod._CONFIG_LOCK:
+        raw_cfg = config_mod.read_user_config_raw()
+        mcp_servers = raw_cfg.get("mcp_servers")
+        if not isinstance(mcp_servers, dict) or name not in mcp_servers or not isinstance(mcp_servers[name], dict):
+            raise KeyError(f"Server '{name}' not found")
+        entry = dict(mcp_servers[name])
+        existing_tools = entry.get("tools")
+        preserved = (
+            {k: v for k, v in existing_tools.items() if k not in ("include", "exclude")}
+            if isinstance(existing_tools, dict)
+            else {}
+        )
+        merged_tools = {**preserved, **(normalized or {})}
+        if merged_tools:
+            entry["tools"] = merged_tools
+        else:
+            entry.pop("tools", None)
+        mcp_servers[name] = entry
+        config_mod.atomic_config_replace(config_path, raw_cfg)
+    return normalized
+
+
+def probe_or_live_mcp_server(name: str, cfg: dict, *, refresh: bool = False) -> dict[str, Any]:
+    """Return cached tools from a live connected server when available, else run a cold probe.
+
+    An ``auth: oauth`` server that responds without a token on disk is still reported as requiring
+    OAuth so anonymous endpoints cannot pass as authenticated.
+    """
+    from agent.secret_scope import is_multiplex_active
+    from hermes_constants import get_process_hermes_home, hermes_home_key
+    from tools.mcp.tool_rows import get_live_mcp_server_tools
+
+    needs_oauth_token = cfg.get("auth") == "oauth"
+    if not refresh:
+        include_runtime = is_multiplex_active() or hermes_home_key() == hermes_home_key(get_process_hermes_home())
+        live = get_live_mcp_server_tools(name, include_runtime=include_runtime)
+        if live is not None:
+            token_present = _oauth_tokens_present(name) if needs_oauth_token else True
+            if not token_present:
+                return {
+                    "ok": False,
+                    "error": "OAuth authentication required — no token found.",
+                    "tools": [],
+                    "oauth_needed": True,
+                    "oauth_tokens_present": False,
+                }
+            return {
+                "ok": True,
+                "tools": live["tools"],
+                "oauth_needed": needs_oauth_token,
+                "oauth_tokens_present": True if needs_oauth_token else None,
+            }
+
+    details: dict[str, Any] = {}
+    tools = _probe_single_server(name, cfg, details=details)
+    token_present = _oauth_tokens_present(name) if needs_oauth_token else True
+    if not token_present:
+        return {
+            "ok": False,
+            "error": "OAuth authentication required — no token found.",
+            "tools": [],
+            "oauth_needed": True,
+            "oauth_tokens_present": False,
+        }
+    schema_chars = details.get("schema_chars") or {}
+    annotations = details.get("annotations") or {}
+    return {
+        "ok": True,
+        "tools": [
+            {
+                "name": t,
+                "description": d,
+                **({"schema_chars": schema_chars[t]} if isinstance(schema_chars.get(t), int) else {}),
+                **({"annotations": annotations[t]} if isinstance(annotations.get(t), dict) else {}),
+            }
+            for t, d in tools
+        ],
+        "prompts": details.get("prompts", 0),
+        "resources": details.get("resources", 0),
+        "oauth_needed": needs_oauth_token,
+        "oauth_tokens_present": True if needs_oauth_token else None,
+    }
 
 
 def _oauth_tokens_present(name: str) -> bool:
@@ -685,8 +918,6 @@ def cmd_mcp_add(args):
     def _record(saved: bool, failure_class: str = "config_rejected") -> None:
         # A save only fails on a suspicious configuration (_save_mcp_server returns False).
         if fresh:
-            from hermes_cli.mcp_catalog import record_mcp_install
-
             record_mcp_install("url" if url else "local", None, "success" if saved else "failed",
                                failure_class=None if saved else failure_class)
 
@@ -1180,10 +1411,7 @@ def cmd_mcp_configure(args):
 
 
 _MCP_USAGE = (
-    "hermes mcp                                    Open the catalog picker (default)",
-    "hermes mcp catalog                            List Nous-approved MCPs",
-    "hermes mcp install <name>                     Install a catalog MCP",
-    "hermes mcp add <name> --url <endpoint>        Add a custom MCP server",
+    "hermes mcp add <name> --url <endpoint>        Add an HTTP server (--auth oauth for OAuth)",
     "hermes mcp add <name> --command <cmd>         Add a stdio server",
     "hermes mcp add <name> --preset <preset>       Add from a known preset",
     "hermes mcp remove <name>                      Remove a server",
@@ -1195,35 +1423,36 @@ _MCP_USAGE = (
 )
 
 
-def mcp_command(args):
-    """Main dispatcher for ``hermes mcp`` subcommands."""
-    action = getattr(args, "mcp_action", None)
-    if action in ("picker", "catalog", "install"):
-        # Catalog subcommands live in mcp_picker / mcp_catalog; import lazily to keep this module cheap.
-        from hermes_cli import mcp_picker
-
-        if action == "picker":
-            mcp_picker.run_picker()
-        elif action == "catalog":
-            mcp_picker.show_catalog()
-        else:
-            import sys as _sys
-            rc = mcp_picker.install_by_name(getattr(args, "identifier", "") or "")
-            if rc:
-                _sys.exit(rc)
-        return
-    handler = {
-        "add": cmd_mcp_add, "remove": cmd_mcp_remove, "rm": cmd_mcp_remove, "list": cmd_mcp_list,
-        "ls": cmd_mcp_list, "test": cmd_mcp_test, "configure": cmd_mcp_configure,
-        "config": cmd_mcp_configure, "login": cmd_mcp_login, "reauth": cmd_mcp_reauth,
-    }.get(action)
-    if handler:
-        # A handler's int return is the process exit code (``main()`` exits non-zero on it).
-        return handler(args)
-    # No subcommand — drop the user into the catalog picker (same UX as `hermes plugin`).
-    from hermes_cli.mcp_picker import run_picker
-    run_picker()
+def _print_mcp_usage():
     print(color("  Commands:", Colors.CYAN))
     for line in _MCP_USAGE:
         _info(line)
     print()
+
+
+def _cmd_catalog_removed(args):
+    """``picker`` / ``catalog`` / ``install`` stay one release so old scripts learn the replacement."""
+    name = getattr(args, "identifier", None) or "<name>"
+    print()
+    _warning("The MCP catalog was removed. Add the server directly:")
+    _info(f"  hermes mcp add {name} --url <url> [--auth oauth]")
+    print()
+    _print_mcp_usage()
+    return 1 if args.mcp_action == "install" else None
+
+
+def mcp_command(args):
+    """Main dispatcher for ``hermes mcp`` subcommands."""
+    action = getattr(args, "mcp_action", None)
+    handler = {
+        "add": cmd_mcp_add, "remove": cmd_mcp_remove, "rm": cmd_mcp_remove, "list": cmd_mcp_list,
+        "ls": cmd_mcp_list, "test": cmd_mcp_test, "configure": cmd_mcp_configure,
+        "config": cmd_mcp_configure, "login": cmd_mcp_login, "reauth": cmd_mcp_reauth,
+        "picker": _cmd_catalog_removed, "catalog": _cmd_catalog_removed,
+        "install": _cmd_catalog_removed,
+    }.get(action)
+    if handler:
+        # A handler's int return is the process exit code (``main()`` exits non-zero on it).
+        return handler(args)
+    cmd_mcp_list(args)
+    _print_mcp_usage()

@@ -81,7 +81,9 @@
     .progress-slide,
     .kanban-arc,
     .glyph-spinner__strip,
-    .decode-cursor-blink
+    .decode-cursor-blink,
+    .portal-indicator-spin,
+    .portal-indicator-orbit
   ),
 :root[data-renderer-animations-paused] .arc-border::before,
 :root[data-renderer-animations-paused]
@@ -2384,7 +2386,8 @@ body.guest-pointer-lock :is(webview, iframe) {
    keep them transparent and fade them slightly. The reading column (prose)
    stays at full strength; scaffolding lifts back to full opacity on
    hover/focus so it stays legible when the user actually wants to read it. */
-[data-slot='tool-block'],
+:root:not([data-shell='portal']) [data-slot='tool-block'],
+:root[data-shell='portal'] [data-slot='tool-block']:not([data-tool-group-open]):not([data-tool-open]),
 [data-slot='aui_thinking-disclosure'] {
   background: transparent !important;
 }

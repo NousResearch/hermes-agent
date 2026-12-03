@@ -461,6 +461,7 @@ class MCPServerTask(MCPServerRunMixin, MCPServerTransportMixin, MCPServerHealthM
         # In-flight RPC bookkeeping (#48069 salvage): user-visible requests registered while running so a
         # reconnect/shutdown teardown can fail them fast instead of orphaning them on a dying transport.
         self._inflight_tasks: set = set()
+        self._teardown_reasons: dict = {}
         self._reconnecting: bool = False
         # Latched by races (teardown-vs-keepalive, auth-lock corruption).
         # See #77765, #81051, #84132.

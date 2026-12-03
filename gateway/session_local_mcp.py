@@ -138,7 +138,7 @@ def _configs(servers, names, cwd):
             if spec['type'] == 'sse':
                 config['transport'] = 'sse'
         # One bounded eager discovery; no lazy or late schema refresh.
-        config.update(connect_timeout=5, tool_timeout=30, lazy=False)
+        config.update(connect_timeout=5, timeout=30, lazy=False)
         configs[name] = config
     return configs
 

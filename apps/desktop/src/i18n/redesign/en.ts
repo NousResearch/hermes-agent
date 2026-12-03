@@ -65,7 +65,6 @@ export const enRedesign: RedesignOverlay = {
       disconnectBody:
         'This disconnects the account for all agents using the same Nous account, not just this agent. You can connect again at any time.',
       appSwitch: (name: string) => `The agent can use ${name}`,
-      bothOn: (name: string) => `Both are on, so the agent sees every ${name} tool twice.`,
       nousLine: 'Nous apps follow your account, not the agent.',
       rulesSignIn: 'Sign in to change what the agent may do here.'
     },

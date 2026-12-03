@@ -20,6 +20,7 @@ import {
   dominantLiveDotState,
   hasLiveTurn,
   showsRunningArc,
+  summarizeLiveDotStates,
   unreadSessionCount
 } from './session-dot-state'
 import { clearAllSessionStates, publishSessionState } from './session-states'
@@ -269,6 +270,35 @@ describe('dominantLiveDotState', () => {
 
     expect(dominantLiveDotState(sessions, { a: 'idle', b: 'delegating', c: 'unread' })).toBe('delegating')
     expect(dominantLiveDotState(sessions, { a: 'background', b: 'delegating', c: 'idle' })).toBe('delegating')
-    expect(dominantLiveDotState(sessions, { a: 'delegating', b: 'stalled', c: 'idle' })).toBe('stalled')
+    expect(dominantLiveDotState(sessions, { a: 'idle', b: 'unread', c: 'draft' })).toBeNull()
+  })
+})
+
+describe('summarizeLiveDotStates', () => {
+  it('tallies needs-input, working, and running chats and resolves the dominant glyph state', () => {
+    const sessions = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }, { id: 'e' }, { id: 'f' }]
+
+    expect(
+      summarizeLiveDotStates(sessions, {
+        a: 'needs-input',
+        b: 'working',
+        c: 'stalled',
+        d: 'delegating',
+        e: 'background',
+        f: 'unread'
+      })
+    ).toEqual({
+      dominant: 'needs-input',
+      needsInput: 1,
+      running: 2,
+      working: 2
+    })
+
+    expect(summarizeLiveDotStates(sessions, { a: 'idle', b: 'unread' })).toEqual({
+      dominant: null,
+      needsInput: 0,
+      running: 0,
+      working: 0
+    })
   })
 })

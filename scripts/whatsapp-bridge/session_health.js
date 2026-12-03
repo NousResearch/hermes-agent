@@ -10,6 +10,10 @@
  *
  * Errors other than pairwise-session ones are not counted: a missing group sender key, a duplicate
  * delivery ("Key used already") or an unencrypted placeholder says nothing about this session.
+ *
+ * Memory is O(threshold): any WhatsApp peer can push failing stubs at the bridge, allowlisted or
+ * not, so only the last `threshold` failed ids are kept to dedupe retries and `failedMessages`
+ * counts every failure not already in that window.
  */
 
 import { proto } from '@whiskeysockets/baileys';
@@ -23,7 +27,8 @@ export const DECRYPT_FAILURE_THRESHOLD = 5;
 export const REPAIR_HINT = 'Re-pair from the dashboard or run `hermes whatsapp`.';
 
 export function createDecryptHealth({ threshold = DECRYPT_FAILURE_THRESHOLD, now = Date.now } = {}) {
-  const failedIds = new Set();
+  const recentFailedIds = new Set(); // insertion-ordered: the oldest id is evicted first
+  let failedMessages = 0;
   let lastError = null;
   let lastFailureAt = null;
   let lastSuccessAt = null;
@@ -31,7 +36,7 @@ export function createDecryptHealth({ threshold = DECRYPT_FAILURE_THRESHOLD, now
 
   const snapshot = () => ({
     state: failing ? 'failing' : 'ok',
-    failedMessages: failedIds.size,
+    failedMessages,
     threshold,
     lastError,
     lastFailureAt,
@@ -43,17 +48,22 @@ export function createDecryptHealth({ threshold = DECRYPT_FAILURE_THRESHOLD, now
     if (msg?.messageStubType === CIPHERTEXT) {
       const error = String(msg.messageStubParameters?.[0] || '');
       if (!SESSION_ERROR.test(error)) return null;
-      failedIds.add(`${msg.key?.remoteJid || ''}/${msg.key?.id || ''}`);
       lastError = error;
       lastFailureAt = now();
-      if (failing || failedIds.size < threshold) return null;
+      const id = `${msg.key?.remoteJid || ''}/${msg.key?.id || ''}`;
+      if (recentFailedIds.has(id)) return null;
+      recentFailedIds.add(id);
+      if (recentFailedIds.size > threshold) recentFailedIds.delete(recentFailedIds.values().next().value);
+      failedMessages += 1;
+      if (failing || failedMessages < threshold) return null;
       failing = true;
       return 'failing';
     }
     // A message object that is not our own just-sent copy (PENDING) was decrypted from the wire.
     if (!msg?.message || msg.status === PENDING) return null;
     lastSuccessAt = now();
-    failedIds.clear();
+    recentFailedIds.clear();
+    failedMessages = 0;
     if (!failing) return null;
     failing = false;
     return 'recovered';

@@ -44,9 +44,9 @@ export function capturePortalCarrySource(owner: AgentSidebarOwner, row: SessionI
   return { epoch: ownerEpochs.get(agentSidebarKey(owner)) ?? 0, row, tombstones: captureSessionTombstoneGenerations() }
 }
 
-/** The captured row, unless its owner was renamed or deleted since the capture. */
-export function currentPortalCarryRow(owner: AgentSidebarOwner, source?: PortalCarrySource): SessionInfo | undefined {
-  return source && source.epoch === (ownerEpochs.get(agentSidebarKey(owner)) ?? 0) ? source.row : undefined
+/** False when the owner was renamed or deleted since the write captured `source`. */
+export function portalCarrySourceIsCurrent(owner: AgentSidebarOwner, source?: PortalCarrySource): boolean {
+  return !source || source.epoch === (ownerEpochs.get(agentSidebarKey(owner)) ?? 0)
 }
 
 function carriedKey(owner: AgentSidebarOwner, sessionId: string): string {

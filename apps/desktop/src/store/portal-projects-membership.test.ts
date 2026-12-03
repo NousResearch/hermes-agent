@@ -520,6 +520,8 @@ describe('an older chat moved outside the loaded window', () => {
     )
     const moving = persistPortalSessionMembership(owner, 's-owner', { state: 'detached' })
     change()
+    // A project hydration that was in flight lands for the old owner.
+    setPortalProjectSessionsLoaded(owner, 'p_backend', [older('s-owner')], ['s-owner'], 1)
     reply({ ok: true, project_id: '', revision: 2 })
     await moving
 

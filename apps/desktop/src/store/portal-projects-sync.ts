@@ -48,8 +48,8 @@ import {
 import {
   capturePortalCarrySource,
   carryPortalSession,
-  currentPortalCarryRow,
-  type PortalCarrySource
+  type PortalCarrySource,
+  portalCarrySourceIsCurrent
 } from '@/store/portal-projects-carried'
 import { $activeGatewayProfile } from '@/store/profile'
 import { refreshProjects, refreshProjectTree } from '@/store/projects'
@@ -158,10 +158,18 @@ export function patchLoadedSessionProjectId(
     $sessions.set(next)
   }
 
-  const hydrated = patchHydratedSessionProjectId(owner, sessionId, projectId) ?? currentPortalCarryRow(owner, source)
+  const hydrated = patchHydratedSessionProjectId(owner, sessionId, projectId)
+
   // A chat outside the `$sessions` window keeps its row where the move put it (a local-only project or
-  // the loose list render only loaded rows), after its source project's list moves on.
-  carryPortalSession(owner, sessionId, projectId, { hydrated, loaded, tombstones: source?.tombstones })
+  // the loose list render only loaded rows), after its source project's list moves on. A write sent
+  // before its owner was renamed or deleted carries nothing, even from a cache refilled since.
+  if (portalCarrySourceIsCurrent(owner, source)) {
+    carryPortalSession(owner, sessionId, projectId, {
+      hydrated: hydrated ?? source?.row,
+      loaded,
+      tombstones: source?.tombstones
+    })
+  }
 }
 
 /** Keep this owner's hydrated copies of the chat on the confirmed membership: a menu reading a chat

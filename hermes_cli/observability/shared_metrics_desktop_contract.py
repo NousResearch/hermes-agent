@@ -23,7 +23,7 @@ DESKTOP_KEYBIND_ACTION_IDS = frozenset({
 })
 DESKTOP_BUTTON_ACTION_IDS = frozenset({
     "composer.attach", "message.copy", "message.retry", "sidebar.simplified.enable_settings",
-    "sidebar.simplified.disable",
+    "sidebar.simplified.disable", "view_plans",
 })
 # Content-free IA counters; mirrored by store/ia-metrics-contract.ts in Desktop.
 DESKTOP_IA_ACTIONS = {

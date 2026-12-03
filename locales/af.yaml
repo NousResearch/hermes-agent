@@ -3958,6 +3958,9 @@ plan_usage:
   then_wait: "net gratis modelle tot dan"
   then_wait_large: "groot modelle tot dan gepouseer"
 shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "Profiel '{profile}' het geen modelverskaffer gestel nie. Verskafferkeuse is per profiel: voer `hermes -p {profile} model` uit of stel model.provider in {config_path}."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Lêers wat in die ongedane beurte verander is: {files}. Voer /rollback uit om kontrolepunte te lys en een te herstel."

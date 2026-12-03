@@ -3958,6 +3958,9 @@ plan_usage:
   then_wait: "o zamana kadar yalnızca ücretsiz modeller"
   then_wait_large: "büyük modeller o zamana kadar duraklatıldı"
 shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "'{profile}' profili için bir model sağlayıcısı ayarlanmamış. Sağlayıcı her profil için ayrı seçilir: `hermes -p {profile} model` komutunu çalıştırın veya {config_path} içinde model.provider değerini ayarlayın."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Geri alınan turlarda değişen dosyalar: {files}. Kontrol noktalarını listelemek ve birini geri yüklemek için /rollback çalıştırın."

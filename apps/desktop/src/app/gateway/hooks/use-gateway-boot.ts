@@ -34,6 +34,7 @@ import {
   applyDesktopUpdateHold,
   completeDesktopBoot,
   failDesktopBoot,
+  markDesktopBootSessionsLoaded,
   registerBootRetry,
   resumeDesktopBootForRetry,
   setDesktopBootStep
@@ -1773,9 +1774,16 @@ export function useGatewayBoot({
           // app usable with an empty sidebar (the reconnect/turn refreshes
           // retry it), not brick boot behind the "Hermes couldn't start"
           // overlay. Matches the reconnect + softSwitch call sites.
-          callbacksRef.current.refreshSessions().catch(() => {
-            setSessionsLoading(false)
-          })
+          callbacksRef.current
+            .refreshSessions()
+            .catch(() => {
+              setSessionsLoading(false)
+            })
+            .finally(() => {
+              if (!cancelled) {
+                markDesktopBootSessionsLoaded()
+              }
+            })
         ])
 
         if (cancelled) {

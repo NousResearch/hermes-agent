@@ -6,6 +6,7 @@ import { $routeCollapsedPanes, setPaneRouteCollapsed } from '@/components/pane-s
 import { persistentAtom } from '@/lib/persisted'
 import { $chatItemsOpen } from '@/store/chat-items'
 import { $fileBrowserOpen } from '@/store/layout'
+import { $overviewOpen } from '@/store/overview-pane'
 import { currentSessionId } from '@/store/preview-ownership'
 import { $reviewOpen } from '@/store/review'
 import { $focusedStoredSessionId, TILE_PANE_PREFIX } from '@/store/session-focus'
@@ -14,7 +15,6 @@ import { $portalShell } from '@/store/shell-variant'
 import { $terminalTakeover } from '../right-sidebar/store'
 
 import { isTool } from './developer-tool-panel'
-
 /**
  * The redesign's right-hand panel belongs to the chat on screen (design review 2026-11-17): no page
  * shows it, and every chat comes back to the panel it had.
@@ -28,6 +28,7 @@ import { isTool } from './developer-tool-panel'
  */
 
 const TOOL_STORES = {
+  overview: $overviewOpen,
   files: $fileBrowserOpen,
   review: $reviewOpen,
   terminal: $terminalTakeover,

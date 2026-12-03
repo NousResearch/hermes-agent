@@ -21,7 +21,8 @@ afterEach(() => {
 })
 
 vi.mock('@/hermes', () => ({
-  renameProfile: vi.fn(async () => ({ name: 'renamed', ok: true, path: '/x' }))
+  renameProfile: vi.fn(async () => ({ name: 'renamed', ok: true, path: '/x' })),
+  setApiRequestProfile: vi.fn()
 }))
 
 vi.mock('@/store/gateway', () => ({

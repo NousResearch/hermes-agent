@@ -23,8 +23,7 @@ import { registry } from '@/contrib/registry'
 import { $modeShadowed, setInterfaceMode } from '@/store/interface-mode'
 import { $fileBrowserOpen, setFileBrowserOpen } from '@/store/layout'
 import { $paneStates, setPaneWidthOverride } from '@/store/panes'
-import { $previewTabs, closeRightRail, openBrowserTab } from '@/store/preview'
-import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
+import { closeRightRail } from '@/store/preview'
 import { $shellChoice } from '@/store/shell-variant'
 
 import {
@@ -236,40 +235,49 @@ it('never takes a zone of Browser tabs for the panel', () => {
 // HADESK-82: Simple mode rests every built-in tool closed (SIMPLE_POLICY shadows them), so the
 // panel's reveal used to surface only Files and a Browser the user had open stayed away — with no
 // developer rail in Simple (Advanced chrome, by design) to bring it back.
-it('fronts the open Browser from the panel toggle in Simple mode, without surfacing Files or writing a preference', () => {
+it('opens Overview from the panel toggle in Simple mode, without surfacing Files or writing a preference', () => {
   $shellChoice.set(true)
   setInterfaceMode('simple')
-  openBrowserTab()
-  const browser = `${PREVIEW_TILE_PREFIX}:${$previewTabs.get()[0]!.id}`
-  const stop = registry.register({ id: browser, area: 'panes', data: { placement: 'main' }, render: () => null })
+  const stop = registry.register({
+    id: 'portal-overview',
+    area: 'panes',
+    data: { placement: 'right', uncloseable: true },
+    render: () => null
+  })
 
-  // Simple's resting shape for it: the tool panel beside the chat, folded, with Files resting closed.
-  $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), group([browser, 'files'])]))
-  setTreePaneHidden(browser, true)
+  $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), group(['portal-overview', 'files'])]))
+  setTreePaneHidden('portal-overview', true)
   setTreePaneHidden('files', true)
   $collapsedTreeSides.set(new Set(['right']))
 
   expect(toggleDeveloperToolPanel()).toBe(true)
 
-  expect(isPaneVisible(browser)).toBe(true)
+  expect(isPaneVisible('portal-overview')).toBe(true)
   // The mode still decides what rests: no developer instrumentation was turned on.
   expect(isPaneVisible('files')).toBe(false)
   expect($modeShadowed('fileBrowserOpen').get()).toBe(true)
   expect($fileBrowserOpen.get()).toBe(false)
-  expect($collapsedTreeSides.get().has('right')).toBe(true)
+  expect($collapsedTreeSides.get().has('right')).toBe(false)
 
   stop()
 })
 
-it('still reveals Files when no Browser is open', () => {
+it('defaults to Overview when no Browser is open in Advanced mode', () => {
   $shellChoice.set(true)
-  $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), group(['files'])]))
+  const stop = registry.register({
+    id: 'portal-overview',
+    area: 'panes',
+    data: { placement: 'right', uncloseable: true },
+    render: () => null
+  })
+  $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), group(['portal-overview', 'files'])]))
+  setTreePaneHidden('portal-overview', true)
   setTreePaneHidden('files', true)
 
   expect(toggleDeveloperToolPanel()).toBe(true)
-  expect(isPaneVisible('files')).toBe(true)
+  expect(isPaneVisible('portal-overview')).toBe(true)
+  stop()
 })
-
 it('leaves the classic tree alone', () => {
   $shellChoice.set(false)
   $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), group(['files'])]))

@@ -157,6 +157,7 @@ beforeEach(() => {
   // so existing tests see unchanged single-profile behavior.
   getProfiles.mockResolvedValue({ profiles: [{ name: 'default', is_default: true }] })
   queryClient.setQueryData(['public-catalog', 'skills'], [])
+  queryClient.setQueryData(['public-catalog', 'plugins'], [])
 })
 
 afterEach(() => {
@@ -193,32 +194,37 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
     }
   }
 
-  it('gives the redesign two destinations: Capabilities keeps Skills · Plugins', async () => {
+  it('gives the redesign two destinations: Plugins & skills opens Plugins · Skills', async () => {
     expect(await tabsAt('/capabilities')).toEqual({
-      order: ['Skills', 'Plugins'],
-      selected: 'Skills'
+      order: ['Plugins', 'Skills'],
+      selected: 'Plugins'
     })
-    expect(screen.getByRole('heading', { name: 'Capabilities' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Plugins & skills' })).toBeTruthy()
   })
 
-  it('gives Connections · Messaging to Connections, in that order', async () => {
+  it('gives Apps · Messaging to Connections, in that order (HADESK-236)', async () => {
     expect(await tabsAt('/connections', ConnectionsView)).toEqual({
-      order: ['Connections', 'Messaging'],
-      selected: 'Connections'
+      order: ['Apps', 'Messaging'],
+      selected: 'Apps'
     })
-    expect(screen.getByRole('heading', { name: 'Connections' })).toBeTruthy()
     cleanup()
     expect((await tabsAt('/connections?tab=messaging', ConnectionsView)).selected).toBe('Messaging')
   })
 
   it('still lands on the tab a link names', async () => {
     expect((await tabsAt('/capabilities?tab=skills')).selected).toBe('Skills')
+    cleanup()
+    expect((await tabsAt('/capabilities?tab=plugins')).selected).toBe('Plugins')
+  })
+
+  it('resolves a legacy Hub link to Skills, not to the new default', async () => {
+    expect((await tabsAt('/capabilities?tab=hub')).selected).toBe('Skills')
   })
 
   it('has no Tools tab in the redesign, and an old link to it lands on the first tab', async () => {
     expect(await tabsAt('/capabilities?tab=toolsets')).toEqual({
-      order: ['Skills', 'Plugins'],
-      selected: 'Skills'
+      order: ['Plugins', 'Skills'],
+      selected: 'Plugins'
     })
   })
 
@@ -418,7 +424,7 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
     }
   })
 
-  it('keeps classic order and its Skills default', async () => {
+  it('keeps classic order with Plugins first and its Plugins default', async () => {
     $shellChoice.set(false)
     await act(async () => {
       render(
@@ -433,8 +439,8 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
     // Classic's row is plain buttons, named for a tour by tab id.
     const tabs = [...document.querySelectorAll<HTMLElement>('[data-tour^="tab-"]')]
 
-    expect(tabs.map(tab => tab.dataset.tour)).toEqual(['tab-skills', 'tab-plugins', 'tab-connectors', 'tab-toolsets'])
-    expect(tabs.filter(tab => tab.dataset.active === 'true').map(tab => tab.dataset.tour)).toEqual(['tab-skills'])
+    expect(tabs.map(tab => tab.dataset.tour)).toEqual(['tab-plugins', 'tab-skills', 'tab-connectors', 'tab-toolsets'])
+    expect(tabs.filter(tab => tab.dataset.active === 'true').map(tab => tab.dataset.tour)).toEqual(['tab-plugins'])
   })
 })
 
@@ -653,7 +659,7 @@ describe('CapabilitiesView toolset management', { timeout: 60_000 }, () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
-          <CapabilitiesView embedded fixedConnection="homelab" fixedProfile="inbox-bot" />
+          <CapabilitiesView embedded fixedConnection="homelab" fixedMode="skills" fixedProfile="inbox-bot" />
         </MemoryRouter>
       </QueryClientProvider>
     )
@@ -683,7 +689,7 @@ describe('CapabilitiesView toolset management', { timeout: 60_000 }, () => {
       render(
         <QueryClientProvider client={queryClient}>
           <MemoryRouter>
-            <CapabilitiesView embedded fixedProfile="default" />
+            <CapabilitiesView embedded fixedMode="skills" fixedProfile="default" />
           </MemoryRouter>
         </QueryClientProvider>
       )

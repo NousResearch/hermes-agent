@@ -160,6 +160,7 @@ function buildProviderKeyGroups(vars: Record<string, EnvVarInfo>): ProviderKeyGr
 // sign-in flow; the key affordances open the API-key catalog below.
 function OAuthPicker({
   disconnecting,
+  onOpenKeys,
   onRemove,
   onTerminalDisconnect,
   onWantApiKey,
@@ -168,6 +169,7 @@ function OAuthPicker({
   profile
 }: {
   disconnecting: null | string
+  onOpenKeys: () => void
   onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
   onTerminalDisconnect: (provider: OAuthProvider) => void
   onWantApiKey: () => void
@@ -227,6 +229,7 @@ function OAuthPicker({
             <ConnectedProviderRow
               disconnecting={disconnecting === p.id}
               key={p.id}
+              onOpenKeys={onOpenKeys}
               onRemove={onRemove}
               onSelect={select}
               onTerminalDisconnect={onTerminalDisconnect}
@@ -324,12 +327,14 @@ function ProviderAccountFooter({
 
 function ConnectedProviderRow({
   disconnecting,
+  onOpenKeys,
   onRemove,
   onSelect,
   onTerminalDisconnect,
   provider
 }: {
   disconnecting: boolean
+  onOpenKeys: () => void
   onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
   onSelect: (provider: OAuthProvider) => void
   onTerminalDisconnect: (provider: OAuthProvider) => void
@@ -345,16 +350,35 @@ function ConnectedProviderRow({
   // External (CLI-managed) provider Hermes can't clear via the API, but ships a
   // command we can run in the embedded terminal (Electron shell only).
   const terminalDisconnect = !canDisconnect && Boolean(provider.disconnect_command) && canRunInTerminal()
-  // Only fall back to a static "remove it elsewhere" hint when we offer no button.
+  // An API-key-configured account is managed on the Keys page; an inherited
+  // login belongs to the default profile and must never be deleted from here.
+  const keyConfigured = provider.status?.source === 'env_var'
+  // Only fall back to a static hint when the backend supplies none.
+  const hint =
+    provider.disconnect_hint?.trim() ||
+    (provider.flow === 'external' ? copy.removeExternalGeneric(title) : copy.removeKeyManaged(title))
   const showHint = !canDisconnect && !terminalDisconnect
+  const open = () => {
+    if (terminalDisconnect) {
+      onTerminalDisconnect(provider)
+
+      return
+    }
+
+    if (keyConfigured) {
+      onOpenKeys()
+
+      return
+    }
+
+    onSelect(provider)
+  }
+  const openLabel = keyConfigured ? `${t.settings.nav.providerApiKeys} ${title}` : `${copy.connectAccount} ${title}`
 
   return (
     <div className="group rounded-[6px] transition-colors hover:bg-(--ui-control-hover-background)">
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1">
-        <RowButton
-          className="min-w-0 px-3 py-2.5 text-left"
-          onClick={() => (terminalDisconnect ? onTerminalDisconnect(provider) : onSelect(provider))}
-        >
+        <RowButton className="min-w-0 px-3 py-2.5 text-left" onClick={open}>
           <div className="flex min-w-0 items-center gap-2">
             <span className="truncate text-[length:var(--conversation-text-font-size)] font-semibold">{title}</span>
             <span className="inline-flex shrink-0 items-center gap-1 bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
@@ -369,9 +393,7 @@ function ConnectedProviderRow({
             {provider.subtitle || t.onboarding.flowSubtitles[provider.flow]}
           </p>
           {showHint && (
-            <p className="mt-0.5 truncate text-[0.68rem] leading-5 text-muted-foreground/70">
-              {provider.flow === 'external' ? copy.removeExternalGeneric(title) : copy.removeKeyManaged(title)}
-            </p>
+            <p className="mt-0.5 text-[0.68rem] leading-5 text-muted-foreground/70">{hint}</p>
           )}
         </RowButton>
         <div className="flex items-center gap-1 pr-2">
@@ -386,7 +408,15 @@ function ConnectedProviderRow({
               <Terminal className="size-4" />
             </Button>
           ) : (
-            <Trail className="size-4 text-muted-foreground transition group-hover:text-foreground" />
+            <Button
+              aria-label={openLabel}
+              onClick={open}
+              size="icon-xs"
+              type="button"
+              variant="ghost"
+            >
+              <Trail className="size-4 text-muted-foreground transition group-hover:text-foreground" />
+            </Button>
           )}
           {canDisconnect && !provider.split_sign_out && (
             <Button
@@ -790,6 +820,7 @@ export function ProvidersSettings({
       <SettingsProfileScope className="mb-5" />
       <OAuthPicker
         disconnecting={disconnecting}
+        onOpenKeys={() => onViewChange('keys')}
         onRemove={(provider, mode) => void handleRemoveAccount(provider, mode)}
         onTerminalDisconnect={provider => void handleTerminalDisconnect(provider)}
         onWantApiKey={() => onViewChange('keys')}

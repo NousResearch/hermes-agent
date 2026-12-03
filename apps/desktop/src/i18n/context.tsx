@@ -5,6 +5,7 @@ import { createContext, type ReactNode, useCallback, useContext, useEffect, useM
 import { getHermesConfigRecord, type HermesConfigRecord, retainConfigReadOrigin, saveHermesConfig } from '@/hermes'
 import { usePortalPresentation } from '@/store/shell-presentation'
 
+import { TRANSLATIONS } from './catalog'
 import {
   DEFAULT_LOCALE,
   isRtlLocale,
@@ -14,7 +15,7 @@ import {
   resolveInitialLocale
 } from './languages'
 import { $appLocaleVersion, normalizeLocaleId, resolveTranslations, shellWordingFor } from './registry'
-import { $requestedLocale, getRuntimeI18nLocale, runtimeTranslations, setRuntimeI18nLocale } from './runtime'
+import { $requestedLocale, setRuntimeI18nLocale } from './runtime'
 import { LOCALE_HINT_STORAGE_KEY, startupLocale } from './startup-locale'
 import type { Locale, Translations } from './types'
 
@@ -92,14 +93,10 @@ const I18nContext = createContext<I18nContextValue>({
   configLoadError: null,
   isLoadingConfig: false,
   isSavingLocale: false,
-  get locale() {
-    return getRuntimeI18nLocale()
-  },
+  locale: DEFAULT_LOCALE,
   saveError: null,
   setLocale: async () => {},
-  get t() {
-    return runtimeTranslations()
-  }
+  t: TRANSLATIONS[DEFAULT_LOCALE]
 })
 
 export interface I18nProviderProps {

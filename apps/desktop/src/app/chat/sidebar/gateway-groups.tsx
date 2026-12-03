@@ -26,7 +26,7 @@ import { useI18n } from '@/i18n'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
-import { newSessionInAgent, newSessionInProfile } from '@/store/profile'
+import { defaultAgentDisplayName, newSessionInAgent, newSessionInProfile } from '@/store/profile'
 import { $sessionProfilesUsage } from '@/store/session'
 import { $sidebarSessionRankIds } from '@/store/sidebar-sort'
 
@@ -128,7 +128,7 @@ export function GatewayProfileGroups({
               <GatewayProfileGroups
                 groups={oneGroupPerProfile(gatewayProfiles.get(group.id)!).map(profile => ({
                   ...profile,
-                  label: profile.profile!
+                  label: defaultAgentDisplayName(profile.profile!)
                 }))}
                 nested
                 onNewSessionSplit={onNewSessionSplit}

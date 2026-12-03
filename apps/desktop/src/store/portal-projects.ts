@@ -1,5 +1,6 @@
 import { atom } from 'nanostores'
 
+import type { SessionInfo } from '@/hermes'
 import { isUnderPath } from '@/lib/path-compare'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
@@ -214,11 +215,361 @@ export function agentPortalProjectsFor(
  *  workspace-folder project so `cwd` prefix matching does not silently pull it back in. */
 export const DETACHED_PORTAL_PROJECT = ''
 
+/** Runtime backend session membership & hydrated rows for a backend project (not persisted).
+ *  Keyed by `${agentSidebarKey(owner)}::${projectId}` so machines/profiles never collide. */
+export interface PortalProjectBackendSessions {
+  sessionIds: string[]
+  sessionCount: number
+  sessions: SessionInfo[] | null
+  loading: boolean
+  failed: boolean
+}
+
+export interface BackendProjectTreeSummary {
+  id: string
+  sessionCount?: number | null
+  sessionIds?: readonly string[] | null
+}
+
+export const $portalProjectSessions = atom<Record<string, PortalProjectBackendSessions>>({})
+
+export function portalProjectCacheKey(owner: AgentSidebarOwner, projectId: string): string {
+  return `${agentSidebarKey(owner)}::${projectId}`
+}
+
+/** Map of sessionId -> projectId from backend `projects.tree` / `projects.project_sessions` for one owner. */
+export function backendProjectOwnerMapForAgent(
+  cache: Readonly<Record<string, PortalProjectBackendSessions>>,
+  owner: AgentSidebarOwner,
+  validProjectIds: ReadonlySet<string>
+): Map<string, string> {
+  const prefix = `${agentSidebarKey(owner)}::`
+  const out = new Map<string, string>()
+
+  for (const [key, entry] of Object.entries(cache)) {
+    if (!key.startsWith(prefix)) {
+      continue
+    }
+
+    const projectId = key.slice(prefix.length)
+
+    if (!validProjectIds.has(projectId)) {
+      continue
+    }
+
+    for (const sid of entry.sessionIds) {
+      if (sid && !out.has(sid)) {
+        out.set(sid, projectId)
+      }
+    }
+  }
+
+  return out
+}
+
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((item, index) => item === b[index])
+}
+
+/** Merge authoritative `projects.tree` counts and session IDs for one owner into `$portalProjectSessions`.
+ *  Preserves already-hydrated `sessions` rows and returns hydrated project IDs whose backend session set changed. */
+export function applyBackendProjectTreeCounts(
+  owner: AgentSidebarOwner,
+  nodes: readonly BackendProjectTreeSummary[]
+): string[] {
+  const prefix = `${agentSidebarKey(owner)}::`
+  const current = $portalProjectSessions.get()
+  const next: Record<string, PortalProjectBackendSessions> = {}
+  const seenKeys = new Set<string>()
+  const changedHydratedIds: string[] = []
+  let changed = false
+
+  for (const [key, value] of Object.entries(current)) {
+    if (!key.startsWith(prefix)) {
+      next[key] = value
+    }
+  }
+
+  for (const node of nodes) {
+    if (!node.id) {
+      continue
+    }
+
+    const key = `${prefix}${node.id}`
+    seenKeys.add(key)
+    const sessionIds = Array.isArray(node.sessionIds) ? node.sessionIds.filter(Boolean) : []
+    const sessionCount =
+      typeof node.sessionCount === 'number' && Number.isFinite(node.sessionCount)
+        ? Math.max(0, node.sessionCount)
+        : sessionIds.length
+    const prev = current[key]
+
+    if (prev) {
+      const idsChanged = !sameStringList(prev.sessionIds, sessionIds)
+      const countChanged = prev.sessionCount !== sessionCount
+
+      if (!idsChanged && !countChanged) {
+        next[key] = prev
+      } else {
+        changed = true
+        next[key] = { ...prev, sessionCount, sessionIds }
+
+        if (prev.sessions !== null && (idsChanged || countChanged)) {
+          changedHydratedIds.push(node.id)
+        }
+      }
+    } else {
+      changed = true
+      next[key] = {
+        failed: false,
+        loading: false,
+        sessionCount,
+        sessionIds,
+        sessions: null
+      }
+    }
+  }
+
+  for (const key of Object.keys(current)) {
+    if (key.startsWith(prefix) && !seenKeys.has(key)) {
+      changed = true
+    }
+  }
+
+  if (changed) {
+    $portalProjectSessions.set(next)
+  }
+
+  return changedHydratedIds
+}
+
+export function setPortalProjectSessionsLoading(owner: AgentSidebarOwner, projectId: string, loading: boolean): void {
+  const key = portalProjectCacheKey(owner, projectId)
+  const current = $portalProjectSessions.get()
+  const prev = current[key]
+
+  if (prev?.loading === loading && !prev.failed) {
+    return
+  }
+
+  $portalProjectSessions.set({
+    ...current,
+    [key]: prev
+      ? { ...prev, failed: false, loading }
+      : { failed: false, loading, sessionCount: 0, sessionIds: [], sessions: null }
+  })
+}
+
+export function setPortalProjectSessionsLoaded(
+  owner: AgentSidebarOwner,
+  projectId: string,
+  sessions: SessionInfo[],
+  sessionIds: string[],
+  sessionCount: number
+): void {
+  const key = portalProjectCacheKey(owner, projectId)
+  const current = $portalProjectSessions.get()
+  $portalProjectSessions.set({
+    ...current,
+    [key]: {
+      failed: false,
+      loading: false,
+      sessionCount,
+      sessionIds,
+      sessions
+    }
+  })
+}
+
+export function setPortalProjectSessionsFailed(owner: AgentSidebarOwner, projectId: string): void {
+  const key = portalProjectCacheKey(owner, projectId)
+  const current = $portalProjectSessions.get()
+  const prev = current[key]
+  $portalProjectSessions.set({
+    ...current,
+    [key]: prev
+      ? { ...prev, failed: true, loading: false }
+      : { failed: true, loading: false, sessionCount: 0, sessionIds: [], sessions: null }
+  })
+}
+
+export function dropPortalProjectSessions(owner: AgentSidebarOwner, projectId: string): void {
+  const key = portalProjectCacheKey(owner, projectId)
+  const current = $portalProjectSessions.get()
+
+  if (!Object.hasOwn(current, key)) {
+    return
+  }
+
+  const { [key]: _dropped, ...rest } = current
+  $portalProjectSessions.set(rest)
+}
+
+export interface MergedPortalProjectView {
+  sessions: SessionInfo[]
+  count: number
+  loading: boolean
+  hydrated: boolean
+  failed: boolean
+}
+
+function sessionTimestamp(row: Pick<SessionInfo, 'last_active' | 'started_at'>): number {
+  return Number(row.last_active || row.started_at || 0)
+}
+
+/** Merge live `$sessions` rows with lazily hydrated `projects.project_sessions` rows and
+ *  compute the exact folder count (applying tombstones, archive state, pins, detaches, and moves). */
+export function mergePortalProjectView(params: {
+  agentProjects: AgentPortalProjects
+  project: PortalProject
+  loadedProjectSessions: readonly SessionInfo[]
+  allAgentSessionsById: ReadonlyMap<string, SessionInfo>
+  backendEntry: PortalProjectBackendSessions | undefined
+  backendOwnerMap?: ReadonlyMap<string, string>
+  removedIds: ReadonlySet<string>
+  archivedIds: ReadonlySet<string>
+  isPinned: (id: string, row?: Pick<SessionInfo, 'connection_id' | 'id' | 'profile'>) => boolean
+  searching: boolean
+  filtering?: boolean
+  filterSession?: (row: SessionInfo) => boolean
+}): MergedPortalProjectView {
+  const {
+    agentProjects,
+    allAgentSessionsById,
+    archivedIds,
+    backendEntry,
+    backendOwnerMap,
+    filtering,
+    filterSession,
+    isPinned,
+    loadedProjectSessions,
+    project,
+    removedIds,
+    searching
+  } = params
+  if (!project.backend || searching) {
+    return {
+      count: loadedProjectSessions.length,
+      failed: false,
+      hydrated: true,
+      loading: false,
+      sessions: [...loadedProjectSessions]
+    }
+  }
+
+  if (!backendEntry) {
+    return {
+      count: loadedProjectSessions.length,
+      failed: false,
+      hydrated: false,
+      loading: false,
+      sessions: [...loadedProjectSessions]
+    }
+  }
+
+  const excludedByState = (id: string, row?: Pick<SessionInfo, 'archived' | 'connection_id' | 'id' | 'profile'>) => {
+    if (!id || removedIds.has(id) || archivedIds.has(id) || row?.archived) {
+      return true
+    }
+
+    if (isPinned(id, row)) {
+      return true
+    }
+
+    const explicit = agentProjects.sessionProject[id]
+
+    if (explicit === DETACHED_PORTAL_PROJECT || (explicit && explicit !== project.id)) {
+      return true
+    }
+
+    const live = allAgentSessionsById.get(id)
+
+    if (live) {
+      if (live.archived || isPinned(id, live)) {
+        return true
+      }
+
+      if (resolvePortalProjectForSession(agentProjects, live, backendOwnerMap) !== project.id) {
+        return true
+      }
+    }
+
+    return false
+  }
+
+  const mergedById = new Map<string, SessionInfo>()
+
+  for (const row of loadedProjectSessions) {
+    if (!removedIds.has(row.id) && !archivedIds.has(row.id) && !row.archived) {
+      mergedById.set(row.id, row)
+    }
+  }
+
+  if (backendEntry.sessions !== null) {
+    const extra: SessionInfo[] = []
+
+    for (const row of backendEntry.sessions) {
+      if (mergedById.has(row.id) || excludedByState(row.id, row)) {
+        continue
+      }
+
+      if (filterSession && !filterSession(row)) {
+        continue
+      }
+
+      mergedById.set(row.id, row)
+      extra.push(row)
+    }
+
+    extra.sort((a, b) => sessionTimestamp(b) - sessionTimestamp(a))
+    const sessions = [...loadedProjectSessions.filter(row => mergedById.has(row.id)), ...extra]
+
+    return {
+      count: sessions.length,
+      failed: backendEntry.failed,
+      hydrated: true,
+      loading: backendEntry.loading,
+      sessions
+    }
+  }
+
+  if (filtering) {
+    const sessions = loadedProjectSessions.filter(row => mergedById.has(row.id))
+
+    return {
+      count: sessions.length,
+      failed: backendEntry.failed,
+      hydrated: false,
+      loading: backendEntry.loading,
+      sessions
+    }
+  }
+
+  const countedIds = new Set<string>(mergedById.keys())
+
+  for (const id of backendEntry.sessionIds) {
+    if (!countedIds.has(id) && !excludedByState(id)) {
+      countedIds.add(id)
+    }
+  }
+
+  const overflow = Math.max(0, backendEntry.sessionCount - backendEntry.sessionIds.length)
+  return {
+    count: countedIds.size + overflow,
+    failed: backendEntry.failed,
+    hydrated: false,
+    loading: backendEntry.loading,
+    sessions: [...mergedById.values()]
+  }
+}
+
 /** Resolve which project owns a session: explicit assignment wins (including explicit detach
- *  via `DETACHED_PORTAL_PROJECT`); otherwise longest matching workspace folder prefix (Classic parity). */
+ *  via `DETACHED_PORTAL_PROJECT`); otherwise longest matching workspace folder prefix (Classic parity),
+ *  then authoritative backend `projects.tree` ownership (covers linked worktrees outside primary_path). */
 export function resolvePortalProjectForSession(
   entry: AgentPortalProjects,
-  session: { id: string; cwd?: string | null }
+  session: { id: string; cwd?: string | null },
+  backendOwnerMap?: ReadonlyMap<string, string>
 ): string | null {
   const explicit = entry.sessionProject[session.id]
 
@@ -232,24 +583,33 @@ export function resolvePortalProjectForSession(
 
   const cwd = session.cwd?.trim()
 
-  if (!cwd) {
-    return null
-  }
-  let bestId: string | null = null
-  let bestLength = -1
+  if (cwd) {
+    let bestId: string | null = null
+    let bestLength = -1
 
-  for (const project of entry.projects) {
-    const roots = project.folders?.length ? project.folders : project.path ? [project.path] : []
+    for (const project of entry.projects) {
+      const roots = project.folders?.length ? project.folders : project.path ? [project.path] : []
 
-    for (const root of roots) {
-      if (root && isUnderPath(root, cwd) && root.length > bestLength) {
-        bestId = project.id
-        bestLength = root.length
+      for (const root of roots) {
+        if (root && isUnderPath(root, cwd) && root.length > bestLength) {
+          bestId = project.id
+          bestLength = root.length
+        }
       }
+    }
+
+    if (bestId) {
+      return bestId
     }
   }
 
-  return bestId
+  const backendId = backendOwnerMap?.get(session.id)
+
+  if (backendId && entry.projects.some(project => project.id === backendId)) {
+    return backendId
+  }
+
+  return null
 }
 
 export function projectInfoToPortalProject(project: BackendProjectRecord): PortalProject {
@@ -527,12 +887,31 @@ export function setPortalProjectExpanded(projectId: string, open: boolean): void
 export function rekeyPortalAgentProjects(fromKey: string, toKey?: string): void {
   const current = $portalAgentProjects.get()
 
-  if (!Object.hasOwn(current, fromKey)) {
-    return
+  if (Object.hasOwn(current, fromKey)) {
+    const { [fromKey]: entry, ...rest } = current
+    $portalAgentProjects.set(toKey === undefined ? rest : { ...rest, [toKey]: entry })
   }
 
-  const { [fromKey]: entry, ...rest } = current
-  $portalAgentProjects.set(toKey === undefined ? rest : { ...rest, [toKey]: entry })
+  const sessions = $portalProjectSessions.get()
+  const fromPrefix = `${fromKey}::`
+  let sessionsChanged = false
+  const nextSessions: Record<string, PortalProjectBackendSessions> = {}
+
+  for (const [key, value] of Object.entries(sessions)) {
+    if (key.startsWith(fromPrefix)) {
+      sessionsChanged = true
+
+      if (toKey !== undefined) {
+        nextSessions[`${toKey}::${key.slice(fromPrefix.length)}`] = value
+      }
+    } else {
+      nextSessions[key] = value
+    }
+  }
+
+  if (sessionsChanged) {
+    $portalProjectSessions.set(nextSessions)
+  }
 }
 
 /** Drop a deleted profile's projects and their expand state, so a later profile of the

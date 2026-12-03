@@ -1,6 +1,6 @@
 import './catalog.css'
 
-import { type CSSProperties, type ReactNode, useState } from 'react'
+import { type CSSProperties, memo, type ReactNode, useState } from 'react'
 
 import { RowButton } from '@/components/ui/row-button'
 import { useI18n } from '@/i18n'
@@ -93,7 +93,7 @@ function CatalogCardFooter({ entry, action, hero }: { entry: CatalogEntry; actio
   )
 }
 
-export function CatalogCard({ entry, kind, action, accentIndex, onOpen, onCategory, onTag, onSearch, variant = 'default', style }: CatalogCardProps) {
+export const CatalogCard = memo(function CatalogCard({ entry, kind, action, accentIndex, onOpen, onCategory, onTag, onSearch, variant = 'default', style }: CatalogCardProps) {
   const { t } = useI18n()
 
   return (
@@ -161,4 +161,4 @@ export function CatalogCard({ entry, kind, action, accentIndex, onOpen, onCatego
       </div>}
     </article>
   )
-}
+})

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import { $workspaceMode } from '@/components/pane-shell/workspace-scope'
+import { recordFreePlanLimitShown, recordFreePlanPlansClick } from '@/lib/free-plan-upgrade'
 import { pageStorage } from '@/test/page-storage'
 
 import {
@@ -103,6 +104,8 @@ function exerciseEverything() {
   trackArea('file_pane', true)
   trackArea('file_pane', false)
   recordFriction('error_toast', 'timeout')
+  recordFreePlanLimitShown({ code: 'free_plan_limit', layer: 'provider', retryable: true })
+  recordFreePlanPlansClick()
   recordFriction('slow_frame', '250ms_to_1s')
   recordOnboarding('provider_setup', 'reached')
   recordAction('composer.send', 'click')
@@ -204,6 +207,35 @@ describe('feature use', () => {
 })
 
 describe('friction', () => {
+  it('counts one impression for the same failed turn and both portal clicks without its account URL', async () => {
+    const { calls, request } = requester()
+
+    const surface = {
+      billingUrl: 'https://portal.example/manage-subscription?org_id=private',
+      code: 'free_plan_limit',
+      layer: 'provider' as const,
+      retryable: true
+    }
+
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    bindDesktopMetrics(request)
+    recordFreePlanLimitShown(surface)
+    recordFreePlanLimitShown(surface)
+    recordFreePlanPlansClick()
+    recordFreePlanPlansClick()
+    await flush()
+    vi.setSystemTime(DAY2)
+    tickDesktopMetrics()
+    await flush()
+
+    expect(calls.filter(([m]) => m === 'shared_metrics.desktop_friction')).toEqual([
+      ['shared_metrics.desktop_friction', { kind: 'limit_card_shown', detail: 'free_plan_limit' }]
+    ])
+    expect(calls.find(([m]) => m === 'shared_metrics.desktop_daily')?.[1].actions).toEqual([
+      { action: 'view_plans', via: 'click', count: 2 }
+    ])
+  })
+
   it('buckets slow frames and caps them per day', async () => {
     const { calls, request } = requester()
 

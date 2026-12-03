@@ -15,16 +15,17 @@ import { Input } from '@/components/ui/input'
 import { SheetTitle } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
-import type { ProfileScope } from '@/hermes'
+import type { McpToolAnnotations, ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { connectorIconUrl } from '@/lib/connector-tools'
+import type { McpServerEntry } from '@/lib/mcp-servers'
 import { isToolEnabled } from '@/lib/mcp-tool-filter'
 import { formatDate } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { readableError } from '@/store/notifications'
 
 import { StatusLabel } from '../../../redesign/status-label'
-import { okProbe, type Probe } from '../../mcp/mcp-status'
+import { canReauthenticate, okProbe, type Probe } from '../../mcp/mcp-status'
 import type { McpServersController } from '../../mcp/use-mcp-servers'
 import { type AccountOperation, syncAccountOperation } from '../data/account-operations'
 import { aliasProblem, type AliasProblem } from '../data/alias'
@@ -46,7 +47,7 @@ import type {
 import type { SaveResult } from '../use-tools-editor'
 
 import { useConnectionsCopy } from './connections-copy'
-import { isKnownFacet } from './filter-logic'
+import { isKnownFacet, type ToolFacet } from './filter-logic'
 import { cardCtaKind, taxonomyAppForCard } from './taxonomy'
 
 const NO_DISABLED_TOOLS: readonly string[] = []
@@ -70,6 +71,33 @@ export interface LocalToolsModel {
   rows: readonly ToolRowModel[]
   savedDisabled: readonly string[]
   status: ToolsEditorStatus | null
+}
+
+export function facetFromMcpAnnotations(annotations?: McpToolAnnotations): ToolFacet | 'unclassified' {
+  if (annotations?.destructiveHint === true) {
+    return 'destructive'
+  }
+
+  if (annotations?.readOnlyHint === true) {
+    return 'read'
+  }
+
+  if (annotations?.readOnlyHint === false) {
+    return 'write'
+  }
+
+  return 'unclassified'
+}
+
+export function canReauthenticateLocal(
+  server: McpServerEntry | undefined,
+  local: ConnectorWayLocal | null
+): boolean {
+  if (canReauthenticate(server)) {
+    return true
+  }
+
+  return local?.canAuthenticate === true || local?.authType === 'oauth'
 }
 
 function localToolsStatus(card: ConnectorCardModel, probe: Probe | undefined): ToolsEditorStatus | null {
@@ -99,6 +127,11 @@ export function useLocalTools(
   const name = localServerName(card)
   const probe = controller.probes[name]
   const entry = controller.servers[name]
+  const pluginToolsFilter = card.ways.local?.toolsFilter
+  const effectiveEntry = useMemo(
+    () => entry ?? (pluginToolsFilter ? { tools: pluginToolsFilter } : undefined),
+    [entry, pluginToolsFilter]
+  )
 
   useEffect(() => {
     if (enabled && probe === undefined) {
@@ -113,7 +146,7 @@ export function useLocalTools(
         categories: [],
         deprecated: false,
         description: tool.description ?? '',
-        facet: 'unclassified',
+        facet: facetFromMcpAnnotations(tool.annotations),
         hints: [],
         name: toolDisplayName(tool.name),
         slug: tool.name
@@ -121,13 +154,14 @@ export function useLocalTools(
     [probe]
   )
   const savedDisabled = useMemo(
-    () => discovered.filter(tool => entry !== undefined && !isToolEnabled(entry, tool)),
-    [discovered, entry]
+    () => discovered.filter(tool => effectiveEntry !== undefined && !isToolEnabled(effectiveEntry, tool)),
+    [discovered, effectiveEntry]
   )
   const rows = useMemo(() => toolRows(inputs, new Set(savedDisabled)), [inputs, savedDisabled])
   const onSave = useCallback(
-    async (disabled: string[]) => ((await controller.setServerTools(name, disabled, discovered)) ? 'saved' : 'failed'),
-    [controller, discovered, name]
+    async (disabled: string[]) =>
+      (await controller.setServerTools(name, disabled, discovered, pluginToolsFilter)) ? 'saved' : 'failed',
+    [controller, discovered, name, pluginToolsFilter]
   )
 
   return { discovered, onSave, rows, savedDisabled, status: localToolsStatus(card, probe) }
@@ -237,24 +271,30 @@ export function SheetHeader({ card, connected, menu, onClose }: SheetHeaderProps
 }
 
 export interface HeaderMenuProps {
+  canReconnect?: boolean
   disabled: boolean
   kind: 'hosted' | 'local'
   onDisconnect: () => void
+  onOpenPlugins?: () => void
   onReconnect: () => void
   onRefreshTools: () => void
   onRemoveLocal?: () => void
 }
 
 export function HeaderMenu({
+  canReconnect,
   disabled,
   kind,
   onDisconnect,
+  onOpenPlugins,
   onReconnect,
   onRefreshTools,
   onRemoveLocal
 }: HeaderMenuProps) {
   const copy = useConnectionsCopy()
+  const { t } = useI18n()
   const hosted = kind === 'hosted'
+  const showReconnect = hosted || canReconnect === true
 
   return (
     <DropdownMenu>
@@ -264,7 +304,7 @@ export function HeaderMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="z-(--z-modal-popover)">
-        {hosted ? (
+        {showReconnect ? (
           <DropdownMenuItem className={dropdownMenuRow} disabled={disabled} onSelect={onReconnect}>
             {copy.card.reconnect}
           </DropdownMenuItem>
@@ -272,6 +312,11 @@ export function HeaderMenu({
         <DropdownMenuItem className={dropdownMenuRow} onSelect={onRefreshTools}>
           {copy.card.refreshTools}
         </DropdownMenuItem>
+        {onOpenPlugins ? (
+          <DropdownMenuItem className={dropdownMenuRow} onSelect={onOpenPlugins}>
+            {t.connectorsPage.dialog.openPlugins}
+          </DropdownMenuItem>
+        ) : null}
         {hosted || onRemoveLocal ? (
           <>
             <DropdownMenuSeparator />
@@ -880,7 +925,8 @@ export function LocalServerCard({
   installFields = [],
   local,
   onAuthenticate,
-  onInstall
+  onInstall,
+  onOpenPlugins
 }: {
   card: ConnectorCardModel
   installing: boolean
@@ -888,6 +934,7 @@ export function LocalServerCard({
   local: ConnectorWayLocal
   onAuthenticate: () => void
   onInstall: (env: Record<string, string>) => void
+  onOpenPlugins?: (plugin: string) => void
 }) {
   const copy = useConnectionsCopy()
   const { t } = useI18n()
@@ -903,10 +950,14 @@ export function LocalServerCard({
     )
   }
 
+  const plugin = card.plugin
+
   return (
     <section className={cn(CARD, 'conn-card-local grid gap-3')}>
       <div>
-        <h3 className={CARD_TITLE}>{t.connectorsPage.residencyLocal}</h3>
+        <h3 className={CARD_TITLE}>
+          {plugin ? t.connectorsPage.dialog.providedByPlugin(plugin) : t.connectorsPage.residencyLocal}
+        </h3>
         <p className="mt-1 truncate font-mono text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)">
           {local.target ?? card.slug}
         </p>
@@ -914,11 +965,18 @@ export function LocalServerCard({
           {t.connectorsPage.card.state[localWord(local)]}
         </p>
       </div>
-      {local.verb === 'authenticate' ? (
-        <Button className={PRIMARY_BUTTON} onClick={onAuthenticate}>
-          {t.connectorsPage.card.verb.authenticate}
-        </Button>
-      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
+        {local.verb === 'authenticate' ? (
+          <Button className={PRIMARY_BUTTON} onClick={onAuthenticate}>
+            {t.connectorsPage.card.verb.authenticate}
+          </Button>
+        ) : null}
+        {plugin && onOpenPlugins ? (
+          <Button onClick={() => onOpenPlugins(plugin)} size="sm" variant="outline">
+            {t.connectorsPage.dialog.openPlugins}
+          </Button>
+        ) : null}
+      </div>
     </section>
   )
 }
@@ -937,6 +995,7 @@ export interface AccountSectionProps {
   onAuthenticate: () => void
   onGiveUp: (opId: string) => void
   onInstall: (env: Record<string, string>) => void
+  onOpenPlugins?: (plugin: string) => void
   onRemove: (account: AccountRow) => void
   onRename: (connectionId: string, alias: string) => Promise<WriteOutcome>
   onRenamed: (alias: string) => void
@@ -960,6 +1019,7 @@ export function AccountSection({
   onAuthenticate,
   onGiveUp,
   onInstall,
+  onOpenPlugins,
   onRemove,
   onRename,
   onRenamed,
@@ -980,6 +1040,7 @@ export function AccountSection({
         local={local}
         onAuthenticate={onAuthenticate}
         onInstall={onInstall}
+        onOpenPlugins={onOpenPlugins}
       />
     ) : null
 
@@ -1075,9 +1136,12 @@ export function ToolPermissionsCard({
     [onBySlug, rows]
   )
 
+  const loadingLocal = localTools?.status === 'loading'
+  const knownLocalCount = card.ways.local?.fact?.count ?? 0
   const total = rows.filter(row => !row.deprecated).length
-  // Local probes carry no facet metadata: show their one bucket so the card still counts them.
+  // Local probes carry real facets when annotated, and fall back to one bucket when unclassified.
   const facets = localTools ? summary : summary.filter(row => isKnownFacet(row.facet))
+  const reviewCount = loadingLocal ? knownLocalCount : total
 
   const toggle = async (facet: string, next: boolean) => {
     const targets = new Set(
@@ -1121,55 +1185,67 @@ export function ToolPermissionsCard({
             <Codicon name="question" size="0.875rem" />
           </span>
         </Tip>
-        <Button className="conn-section-link ms-auto" onClick={onOpen} size="inline" variant="textStrong">
-          {connected ? copy.sheet.reviewAll(total) : copy.sheet.previewAll(total)}
-        </Button>
+        {!loadingLocal || reviewCount > 0 ? (
+          <Button className="conn-section-link ms-auto" onClick={onOpen} size="inline" variant="textStrong">
+            {connected ? copy.sheet.reviewAll(reviewCount) : copy.sheet.previewAll(reviewCount)}
+          </Button>
+        ) : null}
       </div>
 
-      <ul className="mt-1">
-        {facets.map(row => {
-          const facet = row.facet
-          const danger = facet === 'destructive'
-          const known = isKnownFacet(facet)
-          const label = known ? copy.badges[facet] : copy.tools.title
-          const description = known ? copy.sheet.facetDescriptions[facet] : null
+      {loadingLocal ? (
+        <div
+          className="mt-2 flex items-center gap-2 py-2 text-[length:var(--portal-type-ui-size)] text-(--portal-text-tertiary)"
+          role="status"
+        >
+          <Codicon className="animate-spin" name="loading" size="0.875rem" />
+          <span>{t.connectorsPage.tools.loading}</span>
+        </div>
+      ) : (
+        <ul className="mt-1">
+          {facets.map(row => {
+            const facet = row.facet
+            const danger = facet === 'destructive'
+            const known = isKnownFacet(facet)
+            const label = known ? copy.badges[facet] : copy.tools.title
+            const description = known ? copy.sheet.facetDescriptions[facet] : null
 
-          return (
-            <li
-              className="flex items-center gap-3 border-t border-(--portal-stroke-divider) py-2 first:border-t-0"
-              key={facet}
-            >
-              <div className="min-w-0 flex-1">
-                <p
-                  className={cn(
-                    'text-[length:var(--portal-type-body-size)] font-medium',
-                    danger ? 'text-(--portal-text-danger)' : 'text-(--portal-text-primary)'
-                  )}
-                >
-                  {label}
-                </p>
-                <p className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)">
-                  {copy.sheet.toolsCount(row.total)}
-                  {description === null ? null : ` · ${description}`}
-                </p>
-              </div>
-              {connected ? (
-                <Switch
-                  aria-label={label}
-                  checked={row.switchState !== 'off'}
-                  disabled={!editable || row.locked || saving !== null}
-                  onCheckedChange={next => void toggle(facet, next)}
-                  size="xs"
-                />
-              ) : (
-                <span className="shrink-0 text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)">
-                  {danger ? copy.sheet.startsOff : copy.sheet.startsOn}
-                </span>
-              )}
-            </li>
-          )
-        })}
-      </ul>
+            return (
+              <li
+                className="flex items-center gap-3 border-t border-(--portal-stroke-divider) py-2 first:border-t-0"
+                key={facet}
+              >
+                <div className="min-w-0 flex-1">
+                  <p
+                    className={cn(
+                      'text-[length:var(--portal-type-body-size)] font-medium',
+                      danger ? 'text-(--portal-text-danger)' : 'text-(--portal-text-primary)'
+                    )}
+                  >
+                    {label}
+                  </p>
+                  <p className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)">
+                    {copy.sheet.toolsCount(row.total)}
+                    {description === null ? null : ` · ${description}`}
+                  </p>
+                </div>
+                {connected ? (
+                  <Switch
+                    aria-label={label}
+                    checked={row.switchState !== 'off'}
+                    disabled={!editable || row.locked || saving !== null}
+                    onCheckedChange={next => void toggle(facet, next)}
+                    size="xs"
+                  />
+                ) : (
+                  <span className="shrink-0 text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)">
+                    {danger ? copy.sheet.startsOff : copy.sheet.startsOn}
+                  </span>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
 
       {connected ? null : (
         <p className="mt-2 text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)">

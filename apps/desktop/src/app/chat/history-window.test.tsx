@@ -598,8 +598,10 @@ describe('paging newer from an open history window', () => {
     })
 
     // Turn 4060's 49 calls each render once, with their results.
-    const calls = coalesceToolOnlyAssistants(mounted.window.currentMessages ?? [], createToolMergeCache()).flatMap(
-      message => message.parts.flatMap(part => (part.type === 'tool-call' ? [part] : []))
+    const transcript = [...(mounted.window.currentMessages ?? [])]
+
+    const calls = coalesceToolOnlyAssistants(transcript, createToolMergeCache()).flatMap(message =>
+      message.parts.flatMap(part => (part.type === 'tool-call' ? [part] : []))
     )
 
     expect(calls.map(call => call.toolCallId)).toEqual(Array.from({ length: 49 }, (_, index) => `c${4061 + 2 * index}`))

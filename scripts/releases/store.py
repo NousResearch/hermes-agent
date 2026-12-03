@@ -78,10 +78,15 @@ Sources for the commands and fields above:
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+import http.client
 import json
+import math
 import os
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -89,6 +94,12 @@ import urllib.request
 API_ROOT = "https://manage.devcenter.microsoft.com/v1.0/my"
 TOKEN_URL = "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
 TOKEN_SCOPE = "https://manage.devcenter.microsoft.com/.default"
+
+REQUEST_TIMEOUT = 30.0
+_RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
+_MAX_ATTEMPTS = 4
+_BASE_DELAY = 1.0
+_MAX_RETRY_AFTER = 30.0
 
 _DRAFT = "PendingCommit"
 _FAILED = {"CommitFailed", "PreProcessingFailed", "CertificationFailed", "PublishFailed",
@@ -196,6 +207,35 @@ def submit(package: str, *, product_id: str, claim_tag: str | None = None,
     return {"productId": product_id, "targetPublishMode": "Immediate", "committed": False}
 
 
+def _parse_retry_after(value: object) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return min(max(float(value), 0.0), _MAX_RETRY_AFTER) if math.isfinite(value) else None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        seconds = float(text)
+    except ValueError:
+        try:
+            when = parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError):
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=UTC)
+        seconds = (when - datetime.now(UTC)).total_seconds()
+    return min(max(seconds, 0.0), _MAX_RETRY_AFTER) if math.isfinite(seconds) else None
+
+
+def _retry_delay(attempt: int, response: dict | None) -> float:
+    if response is not None:
+        parsed = _parse_retry_after(response.get("retry_after"))
+        if parsed is not None:
+            return parsed
+    return _BASE_DELAY * (2 ** (attempt - 1))
+
+
 def _http_run(request: dict) -> dict:
     """Default injected runner: one HTTP request, stdlib only."""
     url = request["url"]
@@ -210,27 +250,57 @@ def _http_run(request: dict) -> dict:
     req = urllib.request.Request(url, data=data, headers=headers,
                                  method=request["method"])
     try:
-        with urllib.request.urlopen(req) as response:
-            raw = response.read().decode()
+        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as response:
+            raw = response.read().decode("utf-8", errors="replace")
             return {"status": response.status,
                     "body": json.loads(raw) if raw else ""}
     except urllib.error.HTTPError as error:
-        raw = error.read().decode()
+        raw = error.read().decode("utf-8", errors="replace")
         try:
             parsed = json.loads(raw) if raw else {}
         except json.JSONDecodeError:
             parsed = {"message": raw}
-        return {"status": error.code, "body": parsed}
+        result: dict = {"status": error.code, "body": parsed}
+        retry_after = _parse_retry_after(error.headers.get("Retry-After") if error.headers else None)
+        if retry_after is not None:
+            result["retry_after"] = retry_after
+        return result
+
+
+def _run_with_retry(request: dict, *, run, label: str) -> dict:
+    for attempt in range(1, _MAX_ATTEMPTS + 1):
+        try:
+            response = run(request)
+        except (OSError, http.client.HTTPException) as exc:
+            if isinstance(exc, urllib.error.HTTPError) or attempt == _MAX_ATTEMPTS:
+                raise
+            delay = _retry_delay(attempt, None)
+            print(f"Store API {label} failed ({type(exc).__name__}: {exc}); "
+                  f"retrying ({attempt}/{_MAX_ATTEMPTS - 1}) in {delay:.1f}s.", file=sys.stderr)
+            time.sleep(delay)
+            continue
+        status = response["status"]
+        if status not in _RETRYABLE_STATUSES or attempt == _MAX_ATTEMPTS:
+            return response
+        delay = _retry_delay(attempt, response)
+        print(f"Store API {label} returned {status}; "
+              f"retrying ({attempt}/{_MAX_ATTEMPTS - 1}) in {delay:.1f}s.", file=sys.stderr)
+        time.sleep(delay)
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def _token(tenant_id: str, client_id: str, client_secret: str, run) -> str:
-    response = run({"method": "POST", "url": TOKEN_URL.format(tenant=tenant_id),
-                    "form": {
-                        "grant_type": "client_credentials",
-                        "client_id": client_id,
-                        "client_secret": client_secret,
-                        "scope": TOKEN_SCOPE,
-                    }})
+    response = _run_with_retry(
+        {"method": "POST", "url": TOKEN_URL.format(tenant=tenant_id),
+         "form": {
+             "grant_type": "client_credentials",
+             "client_id": client_id,
+             "client_secret": client_secret,
+             "scope": TOKEN_SCOPE,
+         }},
+        run=run,
+        label="POST /oauth2/v2.0/token",
+    )
     if response["status"] != 200 or "access_token" not in response["body"]:
         raise StoreError(f"token request failed: {response['status']}")
     return response["body"]["access_token"]
@@ -238,6 +308,39 @@ def _token(tenant_id: str, client_id: str, client_secret: str, run) -> str:
 
 class _Refused(StoreError):
     """The submission API answered 409: it will not change this submission now."""
+
+
+def _commit_submission(path: str, *, initial_state: str, auth: dict, run, call) -> str | None:
+    request = {"method": "POST", "url": API_ROOT + f"{path}/commit", "headers": auth}
+    label = f"POST {path}/commit"
+    for attempt in range(1, _MAX_ATTEMPTS + 1):
+        try:
+            response = run(request)
+        except (OSError, http.client.HTTPException) as exc:
+            if isinstance(exc, urllib.error.HTTPError) or attempt == _MAX_ATTEMPTS:
+                raise
+            delay = _retry_delay(attempt, None)
+            print(f"Store API {label} failed ({type(exc).__name__}: {exc}); "
+                  f"retrying ({attempt}/{_MAX_ATTEMPTS - 1}) in {delay:.1f}s.", file=sys.stderr)
+            time.sleep(delay)
+        else:
+            status = response["status"]
+            if status == 409:
+                raise _Refused(f"{label}: {response['body']}")
+            if 200 <= status < 300:
+                return None
+            if status not in _RETRYABLE_STATUSES or attempt == _MAX_ATTEMPTS:
+                raise StoreError(f"{label} failed: {status} {response['body']}")
+            delay = _retry_delay(attempt, response)
+            print(f"Store API {label} returned {status}; "
+                  f"retrying ({attempt}/{_MAX_ATTEMPTS - 1}) in {delay:.1f}s.", file=sys.stderr)
+            time.sleep(delay)
+        # Re-posting a draft whose commit already landed gets 409 and would misreport it as held.
+        if initial_state == _DRAFT:
+            probed = call("GET", f"{path}/status").get("status")
+            if probed in _COMMITTED or probed in _ALREADY_LIVE or probed in _FAILED:
+                return probed
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def release(*, product_id: str, store_file: str, tenant_id: str, client_id: str,
@@ -256,7 +359,7 @@ def release(*, product_id: str, store_file: str, tenant_id: str, client_id: str,
         request = {"method": method, "url": API_ROOT + path, "headers": auth}
         if body is not None:
             request["body"] = body
-        response = run(request)
+        response = _run_with_retry(request, run=run, label=f"{method} {path}")
         if response["status"] == 409 and method != "GET":
             raise _Refused(f"{method} {path}: {response['body']}")
         if not 200 <= response["status"] < 300:
@@ -296,7 +399,7 @@ def release(*, product_id: str, store_file: str, tenant_id: str, client_id: str,
     submission[mode_key] = target
     try:
         call("PUT", path, submission)
-        call("POST", f"{path}/commit")
+        probed_after = _commit_submission(path, initial_state=state, auth=auth, run=run, call=call)
     except _Refused as refused:
         # Nothing new was committed, so the committed mode decides: only Manual needs Publish now.
         if current == "Immediate" and state in _COMMITTED:
@@ -308,7 +411,7 @@ def release(*, product_id: str, store_file: str, tenant_id: str, client_id: str,
         _notice(f"Store submission {pending} stays as it was: the submission API refused to switch "
                 f"it to {target} ({refused}). {publish_now}")
         return "held"
-    after = call("GET", f"{path}/status").get("status")
+    after = probed_after or call("GET", f"{path}/status").get("status")
     if after in _FAILED:
         raise StoreError(f"Store submission {pending} is {after} after commit")
     if hold:

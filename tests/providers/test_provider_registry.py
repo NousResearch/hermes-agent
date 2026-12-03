@@ -663,3 +663,96 @@ def test_direct_auth_sync_stale_snapshot_cannot_revert_replacement(monkeypatch):
         for k in (name, "ssr-old", "ssr-new"):
             dict.pop(auth.PROVIDER_REGISTRY, k, None)
         auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(name)
+
+
+def test_direct_mirror_aliases_stale_race_cannot_resurrect_retired_alias(monkeypatch):
+    """A paused direct mirror_aliases(old_row, old) call must refuse stale/replaced/unregistered state."""
+    import threading
+    from hermes_cli import auth, auth_plugin_providers
+
+    _reset_registry()
+    name = "test-stale-alias-race"
+    old_alias = "mar-retired"
+    new_alias = "mar-current"
+    old = ProviderProfile(
+        name=name,
+        aliases=(old_alias,),
+        display_name="MAR Old",
+        auth_type="oauth_external",
+        base_url="https://old.example.invalid/v1",
+    )
+    new = ProviderProfile(
+        name=name,
+        aliases=(new_alias,),
+        display_name="MAR New",
+        auth_type="oauth_external",
+        base_url="https://new.example.invalid/v1",
+    )
+
+    paused = threading.Event()
+    resume = threading.Event()
+    real_lock_fn = auth_plugin_providers._auth_mirror_lock
+    worker_ident: list[int] = []
+    errors: list[Exception] = []
+
+    def _pausing_lock_fn():
+        if worker_ident and threading.get_ident() == worker_ident[0]:
+            paused.set()
+            assert resume.wait(timeout=5.0)
+        return real_lock_fn()
+
+    try:
+        providers.register_provider(old)
+        auth_plugin_providers.sync_plugin_provider_registry()
+        old_row = auth.PROVIDER_REGISTRY[name]
+        assert auth.PROVIDER_REGISTRY[old_alias].inference_base_url == "https://old.example.invalid/v1"
+
+        monkeypatch.setattr(auth_plugin_providers, "_auth_mirror_lock", _pausing_lock_fn)
+
+        def _stale_alias_publisher():
+            worker_ident.append(threading.get_ident())
+            try:
+                auth_plugin_providers.mirror_aliases(old_row, old)
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+
+        worker = threading.Thread(target=_stale_alias_publisher)
+        worker.start()
+        assert paused.wait(timeout=5.0)
+
+        # While the worker holds stale (old_row, old), unregister *old* and register *new*.
+        assert providers.unregister_provider(name, expected=old) is True
+        providers.register_provider(new)
+        assert auth.PROVIDER_REGISTRY.get(old_alias) is None
+        new_row = auth.PROVIDER_REGISTRY[name]
+        assert new_row.inference_base_url == "https://new.example.invalid/v1"
+
+        # Resuming the stale mirror_aliases call must NOT resurrect the retired alias.
+        resume.set()
+        worker.join(timeout=5.0)
+        assert not worker.is_alive()
+        assert errors == []
+        assert auth.PROVIDER_REGISTRY.get(old_alias) is None
+        assert auth_plugin_providers.registry_lookup(old_alias) is None
+        assert providers.get_provider_profile(name) is new
+        assert auth.PROVIDER_REGISTRY[name].inference_base_url == "https://new.example.invalid/v1"
+        assert auth.PROVIDER_REGISTRY[new_alias].inference_base_url == "https://new.example.invalid/v1"
+
+        # Mismatched row for the live profile must also be refused; matching row succeeds.
+        dict.pop(auth.PROVIDER_REGISTRY, new_alias, None)
+        auth_plugin_providers.mirror_aliases(old_row, new)
+        assert auth.PROVIDER_REGISTRY.get(new_alias) is None
+        auth_plugin_providers.mirror_aliases(new_row, new)
+        assert auth.PROVIDER_REGISTRY[new_alias].inference_base_url == "https://new.example.invalid/v1"
+
+        # After unregistering with no replacement, mirror_aliases must refuse publication.
+        assert providers.unregister_provider(name, expected=new) is True
+        auth_plugin_providers.mirror_aliases(new_row, new)
+        assert auth.PROVIDER_REGISTRY.get(new_alias) is None
+    finally:
+        resume.set()
+        providers.unregister_provider(name, expected=new)
+        providers.unregister_provider(name, expected=old)
+        for k in (name, old_alias, new_alias):
+            dict.pop(auth.PROVIDER_REGISTRY, k, None)
+        auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(name)

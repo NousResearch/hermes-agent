@@ -295,6 +295,10 @@ def mirror_aliases(pconfig: Any, pp: Any) -> None:
     whose alias the ``providers`` layer already resolves to it does — the same ownership rule as
     :func:`override_registry_row`, otherwise the alias kept resolving to the built-in row while
     ``providers.get_provider_profile`` followed the user's profile (#116668).
+
+    Validates under ``_AUTH_MIRROR_LOCK`` + ``providers._REGISTRY_LOCK`` that *pp* is still the
+    current registered profile for its provider and *pconfig* matches its current mirrored row,
+    refusing stale, unregistered, or replaced calls so retired aliases can never be resurrected.
     """
     from hermes_cli.auth import BUILTIN_PROVIDER_IDS, PROVIDER_REGISTRY
     import providers
@@ -302,8 +306,20 @@ def mirror_aliases(pconfig: Any, pp: Any) -> None:
     with _auth_mirror_lock():
         with providers._REGISTRY_LOCK:
             layer = providers._bound_home_layer_no_refresh()
+            is_current, is_home, _source = providers._auth_mirror_profile_state_locked(
+                pp, expected_gen=None, layer=layer, require_registered=True
+            )
+            if not is_current:
+                return
+            current_row = dict.get(PROVIDER_REGISTRY, pp.name)
+            if current_row is None or getattr(current_row, "id", None) != pp.name:
+                return
+            if pconfig is not current_row:
+                cached_home = _HOME_ROWS.get((id(current_row), id(pp)))
+                if not (is_home and cached_home is not None and cached_home[2] is pconfig):
+                    return
             _mirror_aliases_locked(
-                PROVIDER_REGISTRY, pconfig, pp, layer=layer, builtins=BUILTIN_PROVIDER_IDS
+                PROVIDER_REGISTRY, current_row, pp, layer=layer, builtins=BUILTIN_PROVIDER_IDS
             )
 
 

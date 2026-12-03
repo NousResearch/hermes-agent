@@ -499,6 +499,12 @@ function Get-OwedUpdateBuild([datetime]$SinceUtc) {
     # Stages are appended as they run: the last build entry is the one that stands.
     $build = @($record.stages | Where-Object { $_.name -eq 'build' }) | Select-Object -Last 1
     if (-not $build -or $build.outcome -ne 'failed') { return $null }
+    # A later launch that finished the owed tail leaves this receipt as it was, but writes a fresh
+    # install stamp (an adoption's stamp builds nothing).
+    try {
+        $stamp = Get-Content -LiteralPath (Join-Path $InstallDir 'install-stamp.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        if (-not $stamp.adoptedAt -and [datetimeoffset]$stamp.builtAt -gt [datetimeoffset]$record.finished_at) { return $null }
+    } catch {}
     $reasons = @($record.followups | Where-Object { $_.step -in @('build', 'launchers', 'completion') } |
         ForEach-Object { $reason = "$($_.reason)"; if ($reason.Length -gt 300) { $reason = $reason.Substring(0, 300) + '...' }; "$($_.step): $reason" })
     $what = if ($reasons) { $reasons -join '; ' } else { 'the build stage failed' }
@@ -1304,11 +1310,10 @@ function Invoke-GuiUpdateDesktopRoute([string]$TargetSha) {
         Stop-DesktopRecorder $recorder (Join-Path $proof "desktop-frames")
         $handoffLog = Join-Path $HermesHome "logs\desktop-update-handoff.log"
         if (Test-Path -LiteralPath $handoffLog) {
-            Write-Host "::group::desktop-update-handoff.log"
-            Get-Content -LiteralPath $handoffLog | Write-Host
-            Write-Host "::endgroup::"
             Copy-Item $handoffLog (Join-Path $proof "desktop-update-handoff.log") -Force -ErrorAction SilentlyContinue
         }
+        # The whole log keeps faults of attempts that recovered: print it only for a build still owed.
+        try { Show-OwedUpdateBuild ([datetime]::MinValue) } catch { Write-Host "  (could not read the update's logs: $($_.Exception.Message))" }
 
         # Quit the relaunched app so job teardown is clean.
         Stop-HermesAppProcesses "post-update"

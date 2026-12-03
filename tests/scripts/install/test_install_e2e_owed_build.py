@@ -48,3 +48,30 @@ def test_an_update_that_recovered_prints_nothing_even_with_a_fault_in_the_log(tm
 
 def test_a_home_with_no_receipt_prints_nothing(tmp_path):
     assert _run(tmp_path) == ""
+
+
+def _finish(home: Path, finished_at: str, stamp: dict | None = None) -> Path:
+    receipt = home / "logs" / "update_receipts" / "latest.json"
+    record = json.loads(receipt.read_text(encoding="utf-8"))
+    receipt.write_text(json.dumps({**record, "finished_at": finished_at}), encoding="utf-8")
+    if stamp is not None:
+        (home / "hermes-agent").mkdir(exist_ok=True)
+        (home / "hermes-agent" / "install-stamp.json").write_text(json.dumps(stamp), encoding="utf-8")
+    return home
+
+
+def test_a_build_a_later_launch_finished_prints_nothing(tmp_path):
+    # The next launch ran the owed tail and wrote a fresh stamp; the receipt still says failed.
+    home = _home(tmp_path, ["failed"], [{"step": "build", "reason": "node build exited 1"}])
+    _finish(home, "2026-12-03T18:00:00+00:00", {"builtAt": "2026-12-03T17:00:00+00:00"})
+    assert "owed" in _run(home)  # the install's own, older stamp
+    _finish(home, "2026-12-03T18:00:00+00:00", {"builtAt": "2026-12-03T18:05:00+00:00", "adoptedAt": "x"})
+    assert "owed" in _run(home)  # an adoption builds nothing
+    _finish(home, "2026-12-03T18:00:00+00:00", {"builtAt": "2026-12-03T18:05:00+00:00"})
+    assert _run(home) == ""
+
+
+def test_only_a_failed_build_stage_and_its_own_follow_ups_count(tmp_path):
+    assert _run(_home(tmp_path / "a", [], [{"step": "build", "reason": "x"}])) == ""
+    out = _run(_home(tmp_path / "b", ["failed"], [{"step": "gateway_restart", "reason": "unit still old"}]))
+    assert "the build stage failed" in out and "gateway_restart" not in out

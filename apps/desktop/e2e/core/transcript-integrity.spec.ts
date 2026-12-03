@@ -242,10 +242,8 @@ test('transcript oracle holds across every transition', async () => {
       const agent = page.locator('[data-slot="agent-group"][aria-label^="p2 · "]')
       await expect(agent).toBeVisible({ timeout: 60_000 })
       await agent.getByRole('button', { name: 'p2', exact: true }).click()
-      // The tab is named by its title; its status dot carries the draft state.
-      await expect(
-        page.getByRole('tab', { exact: true, name: 'P2', selected: true }).getByLabel(/Draft/)
-      ).toBeVisible({ timeout: 60_000 })
+      // Portal chat tabs are named by their title and omit the classic session status dot.
+      await expect(page.getByRole('tab', { exact: true, name: 'P2', selected: true })).toBeVisible({ timeout: 60_000 })
       provider.script(U(9), [{ text: words(A(9), 'profile', 'two', 'first') }])
       await send(page, `${U(9)} on p2`, 'Enter', ws)
       await finished(U(9))

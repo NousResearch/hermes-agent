@@ -44,7 +44,7 @@ import { messageRows, type SessionRow, sessionRows } from './remote-helpers'
 
 const KNOWN: Record<string, string> = {
   continuationAsBranch:
-    '#121148 a compression continuation renders as a nested └─ branch row under its sealed parent (Project grouping)'
+    '#121148 a compression continuation renders as a nested └─ branch row under its sealed parent (grouped by machine and agent)'
 }
 
 const nonce = Math.random()

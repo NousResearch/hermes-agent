@@ -228,6 +228,11 @@ class WindowsHost(FakeHost):
     def windows_task_writable(self, name):
         return self.task_writable
 
+    store_blocker = None
+
+    def windows_store_autostart(self):
+        return self.store_blocker
+
     def windows_task_state(self, name):
         return "enabled" if self.old["enabled"] else "disabled"
 
@@ -493,7 +498,8 @@ def test_who_may_change_a_task_is_read_from_its_security_descriptor(sddl, writab
 def _drive(**kw):
     item = BackendItem(supervisor=kw.pop("supervisor", "scheduled-task"), running=True, pid=4242,
                        unit=kw.pop("unit", "Hermes Dashboard"), unit_path=kw.pop("unit_path", None))
-    host = SimpleNamespace(windows_caller=lambda: kw.get("caller", {"elevated": False, "session": 1}),
+    host = SimpleNamespace(windows_store_autostart=lambda: kw.get("store"),
+                           windows_caller=lambda: kw.get("caller", {"elevated": False, "session": 1}),
                            windows_process=lambda pid: kw.get("backend", {"elevated": False, "session": 1}),
                            windows_task_writable=lambda name: kw.get("writable", True))
     return gw.drive_kind(item, host)
@@ -513,6 +519,8 @@ def _drive(**kw):
     ({"backend": {"elevated": None, "session": 1}}, "windows", "(pid 4242) runs as administrator"),
     ({"writable": False}, "windows", "an administrator registered it"),
     ({"writable": None}, "windows", "security descriptor cannot be read"),
+    ({"store": "a Store install"}, "windows", "a Store install"),
+    ({"supervisor": "manual", "unit": None, "store": "a Store install"}, "windows", "a Store install"),
 ])
 def test_only_what_the_signed_in_unelevated_user_can_undo_is_moved_automatically(kw, kind, why):
     got_kind, got_why = _drive(**kw)
@@ -714,3 +722,74 @@ def test_the_by_hand_rollback_steps_name_the_task_or_the_entry(tmp_path):
     steps = gw.rollback_steps({"home": r"C:\h", "old_address": "127.0.0.1:9230",
                                "old_backend": {"supervisor": "startup-folder", "unit_path": entry}})
     assert steps[0].startswith('move "') and steps[0].endswith(f'"{entry}"') and "127.0.0.1:9230" in steps[1]
+
+
+# --------------------------------------------------------------------------- Microsoft Store (MSIX) installs
+
+_PKG = r"C:\Program Files\WindowsApps\NousResearchInc.HermesAgent_2026.7946.591.0_x64__abc123"
+_PAYLOAD_PY = _PKG + r"\agent-payload\tools\python-3.14.9-win32-x64\python.exe"
+_ALIAS = r"C:\Users\u\AppData\Local\Microsoft\WindowsApps\hermes.exe"
+
+
+@pytest.mark.parametrize(("path", "inside"), [
+    (_PAYLOAD_PY, True), (_PKG.lower() + r"\python.exe", True), (r"D:\WindowsApps\Pkg_1.0_x64__x\python.exe", True),
+    (_ALIAS, False), (r"C:\Users\u\AppData\Local\hermes\tools\python-3.14.9\python.exe", False),
+    (r"C:\Program Files\WindowsApps", False), (r"C:\Program Files\WindowsApps\python.exe", False), ("", False)])
+def test_a_package_folder_is_told_from_the_app_execution_alias_folder(path, inside):
+    assert gw.in_package_folder(path) is inside
+
+
+@pytest.fixture
+def store(monkeypatch, tmp_path):
+    """A faked install root: ``pm.user_facing.applies`` says sealed Windows payload or not, and the launcher
+    interpreter is the one the move would write (no launcher installed yet)."""
+    import pm.user_facing
+    from hermes_cli import gateway_windows as w
+    state = {"sealed": True, "python": _PAYLOAD_PY}
+    monkeypatch.setattr(pm.user_facing, "applies", lambda: state["sealed"])
+    monkeypatch.setattr(w, "get_task_name", lambda: "Hermes_Gateway")
+    monkeypatch.setattr(w, "_launcher_settings", lambda home=None: (state["python"], str(tmp_path), str(tmp_path), ""))
+    monkeypatch.setattr(w, "_resolve_detached_python", lambda p: (p, Path(p).parent, []))
+    return state
+
+
+def test_a_store_install_whose_launcher_runs_the_packaged_python_is_a_plan_blocker(store, tmp_path):
+    why = gw.store_autostart_blocker(tmp_path)
+    assert why and "Microsoft Store (MSIX)" in why and _PAYLOAD_PY in why and "#154335" in why
+
+
+def test_a_store_install_whose_launcher_runs_the_alias_moves(store, tmp_path):
+    store["python"] = _ALIAS
+    assert gw.store_autostart_blocker(tmp_path) is None
+
+
+def test_an_installed_launcher_decides_over_the_one_the_move_would_write(store, tmp_path, monkeypatch):
+    from hermes_cli import gateway_runtime_service_identity as ident
+    store["python"] = _ALIAS
+    (tmp_path / "gateway-service").mkdir()
+    (tmp_path / "gateway-service" / "Hermes_Gateway.vbs").write_text("x")
+    monkeypatch.setattr(ident, "_vbs_identity", lambda text: (str(tmp_path), [_PAYLOAD_PY, "-m", "hermes_cli.main"]))
+    assert "Microsoft Store" in gw.store_autostart_blocker(tmp_path)
+
+
+@pytest.mark.parametrize("failure", ["unsealed", "raises"])
+def test_nothing_changes_for_an_install_that_is_not_a_sealed_payload(store, tmp_path, monkeypatch, failure):
+    import pm.user_facing
+    store["sealed"] = False
+    if failure == "raises":
+        monkeypatch.setattr(pm.user_facing, "applies", lambda: (_ for _ in ()).throw(OSError("no store root")))
+    assert gw.store_autostart_blocker(tmp_path) is None
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_store_install_keeps_the_printed_steps_and_changes_nothing(home, capsys, dry_run):
+    host = WindowsHost(home)
+    host.task_writable = True
+    host.store_blocker = gw.STORE_BLOCKER.format(interpreter=_PAYLOAD_PY)
+    before = _files(home)
+
+    code = engine.cmd_apply(host, _args(dry_run=dry_run))
+    out = capsys.readouterr().out
+
+    assert code == engine.EXIT_UNSUPPORTED and host.calls == [] and _files(home) == before
+    assert "Microsoft Store (MSIX) install" in out and 'schtasks /End /TN "Hermes Dashboard"' in out

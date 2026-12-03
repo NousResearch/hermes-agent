@@ -254,12 +254,15 @@ def _scan_shell(text: str, start: int = 0, end: int | None = None, *, subst: str
         elif ch == quote or (quote is None and ch in "'\""):
             kind = "quote"
         elif quote != "'" and ("q" if quote else "u") in subst and (
-            ch == "`" or text.startswith("$(", i) or (brace and not quote and text.startswith("${", i))
+            ch == "`" or text.startswith("$(", i) or is_funsub(text, i)
+            or (brace and not quote and text.startswith("${", i))
         ):
             if ch == "`":
                 close = text.find("`", i + 1) + 1 or None if naive_backtick else _scan_backtick_end(text, i)
             elif text[i + 1] == "(":
                 close = _scan_dollar_paren_end(text, i)
+            elif is_funsub(text, i):
+                close = memo(_funsub_end, text, i)
             else:
                 close = text.find("}", i + 2) + 1 or None
             if close is not None:
@@ -285,6 +288,32 @@ def _dollar_paren_end(command: str, start: int) -> int | None:
             depth += command.startswith("$(", i) - (command[i] == ")")
             if depth == 0:
                 return i + 1
+    return None
+
+
+def is_funsub(text: str, i: int) -> bool:
+    """True at a bash 5.3 command substitution ``${ cmd; }`` / ``${| cmd; }``: a ``${`` followed by a
+    blank, newline or ``|`` runs its body as commands (``${var}`` and ``${#x}`` never start that way)."""
+    return text.startswith("${", i) and text[i + 2:i + 3] in (" ", "\t", "\n", "|")
+
+
+def _funsub_end(command: str, start: int) -> int | None:
+    # The body ends at a `}` in command position (after `;`, `&`, `|`, a newline or `(`, like a brace
+    # group's); nested `{ ...; }` groups count, and quotes/substitutions are skipped as spans.
+    depth, at_command = 1, True
+    for kind, i, _, quote in _scan_shell(command, start + 2, subst="u", brace=True):
+        ch = command[i]
+        if kind != "char" or quote is not None:
+            at_command = False
+        elif ch in ";&|\n(":
+            at_command = True
+        elif ch in "{}" and at_command:
+            depth += 1 if ch == "{" else -1
+            if depth == 0:
+                return i + 1
+            at_command = ch == "{"
+        elif not ch.isspace():
+            at_command = False
     return None
 
 

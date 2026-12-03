@@ -384,9 +384,9 @@ def detect_hardline_command(command: str) -> tuple:
 # quotes (so `sh -c "mkfs …"` exposes its payload) and the compound-command keywords. The
 # quote-free variant keeps quotes out (they are deleted) and `${` intact, so `rm -rf ${HOME}` holds.
 _FALLBACK_COMMAND_START_RE = re.compile(
-    r"\$\(|[;&|(){}`'\"\n]|(?<![\w./-])(?:if|then|else|elif|do|while|until|!)(?=\s)")
+    r"\$\(|\$\{(?=[\s|])\|?|[;&|(){}`'\"\n]|(?<![\w./-])(?:if|then|else|elif|do|while|until|!)(?=\s)")
 _FALLBACK_UNQUOTED_START_RE = re.compile(
-    r"\$\(|[;&|()`\n]|(?<!\$)\{|\}|(?<![\w./-])(?:if|then|else|elif|do|while|until|!)(?=\s)")
+    r"\$\(|\$\{(?=[\s|])\|?|[;&|()`\n]|(?<!\$)\{|\}|(?<![\w./-])(?:if|then|else|elif|do|while|until|!)(?=\s)")
 
 
 def _hardline_fallback(command: str) -> str | None:
@@ -1426,8 +1426,8 @@ def _iter_shell_command_starts(command: str):
         for kind, i, j, quote in _scan_shell(command, start, end, subst="uq", stop_unterminated=True,
                                             comments=True):
             if kind == "subst":
-                # Record a nested $(...)/backtick command start and scan its body.
-                inner = i + (1 if command[i] == "`" else 2)
+                # Record a nested $(...)/backtick/${ ...; } command start and scan its body.
+                inner = i + (1 if command[i] == "`" else 3 if command.startswith("${|", i) else 2)
                 starts.append(inner)
                 scan(inner, end if j is None else j - 1)
             elif kind == "char" and quote is None and i != skip:

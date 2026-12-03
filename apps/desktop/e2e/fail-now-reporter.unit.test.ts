@@ -94,7 +94,7 @@ describe('FailNowReporter under Playwright', () => {
     expect(run.status, out + run.stderr).toBe(1)
     const block = out.indexOf('✘ failed now: probe.spec.ts › a failing probe')
     expect(block, out).toBeGreaterThanOrEqual(0)
-    expect(out.slice(block)).toContain('Error: probe value')
+    expect(out.slice(block, out.indexOf('a later probe'))).toContain('Error: probe value')
     // As it happens: before the list reporter reports the next test, not in the end summary.
     expect(block, out).toBeLessThan(out.indexOf('a later probe'))
   }, 150_000)

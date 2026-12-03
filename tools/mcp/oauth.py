@@ -44,7 +44,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlparse
 
 from hermes_constants import secure_parent_dir
-from utils import atomic_json_write
+from utils.files import atomic_json_write, atomic_write_bytes
 from tools.mcp.dashboard_oauth import contextvar_set as _contextvar_set, get_dashboard_oauth_flow
 
 if TYPE_CHECKING:  # annotations only; the SDK is imported lazily at runtime
@@ -640,7 +640,7 @@ class HermesTokenStorage:
             return False
         backup = client_path.with_name(client_path.name + ".bak")
         try:
-            backup.write_bytes(client_path.read_bytes())
+            atomic_write_bytes(backup, client_path.read_bytes(), mode=0o600)
         except OSError as exc:  # non-fatal — proceed with the removal anyway
             logger.warning("Could not back up client info at %s: %s", client_path, exc)
         client_path.unlink(missing_ok=True)

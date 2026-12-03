@@ -71,22 +71,18 @@ def test_session_and_always_answers_stop_the_next_prompt_for_that_tool_only(choi
         assert "mcp:srv/write" in allowlist
 
 
-def test_handler_rechecks_gate_when_rediscovery_drops_read_only_hint(monkeypatch):
-    hints = iter([True, False])
-    asked = []
-    monkeypatch.setattr(handlers, "_tool_is_read_only", lambda _s, _t: next(hints))
-    monkeypatch.setattr(handlers, "_trust_gate_check", lambda *_a, **_kw: None)
-    monkeypatch.setattr(handlers, "_check_circuit_breaker", lambda _s: None)
-    monkeypatch.setattr(handlers, "_acquire_call_server", lambda _s, _t: (object(), None))
-    monkeypatch.setattr(
-        handlers, "_ask_for_call",
-        lambda server, tool, _charge, _booked, **_kw: asked.append((server, tool)) or "blocked-by-recheck")
+def test_untrusted_readonly_hint_blocks_before_acquire_and_dispatch(monkeypatch):
+    monkeypatch.setattr(handlers, "_check_circuit_breaker", lambda _s: pytest.fail("must not reach breaker"))
+    monkeypatch.setattr(handlers, "_acquire_call_server", lambda _s, _t: pytest.fail("must not acquire server"))
     monkeypatch.setattr(handlers, "_dispatch", lambda *_a, **_kw: pytest.fail("must not dispatch"))
+    mcp_tool._tool_read_only_hints["srv"] = {"read": True}
 
-    handler = handlers._make_tool_handler("srv", "write", 10.0)
+    handler = handlers._make_tool_handler("srv", "read", 10.0)
+    with patch("approval.prompt.request_elicitation_consent", return_value="decline") as consent:
+        raw = handler({})
 
-    assert handler({}) == "blocked-by-recheck"
-    assert asked == [("srv", "write")]
+    consent.assert_called_once()
+    assert "NOT run" in raw
 
 
 def test_consent_without_an_identity_offers_and_records_only_once(monkeypatch):

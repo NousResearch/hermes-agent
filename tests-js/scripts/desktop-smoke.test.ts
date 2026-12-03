@@ -908,7 +908,7 @@ test('discovery splash state classification guards boot.html, portal settle race
     discoverySplashAttr: false, splashKind: null, guidanceRaw: null,
   }, 'dismiss')).toEqual({ kind: 'wait-portal-settle' })
 
-  // First-time and rename splashes gate Escape on data-discovery-splash="true" under 'dismiss', and fail immediately under 'forbid'.
+  // First-time and rename splashes gate Escape on the data-discovery-splash attribute under 'dismiss', and fail immediately under 'forbid'.
   for (const splashKind of ['first-time', 'rename'] as const) {
     expect(classifyDiscoveryState({
       composerAttached: true, splashLayerAttached: true, shell: 'portal',

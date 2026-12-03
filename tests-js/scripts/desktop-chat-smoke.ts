@@ -237,7 +237,8 @@ async function probeDiscoveryState(page: Page): Promise<DiscoveryProbeState> {
       composerAttached: document.querySelector('[data-slot="composer-root"]') !== null,
       splashLayerAttached: layer !== null,
       shell: document.documentElement.dataset.shell ?? null,
-      discoverySplashAttr: document.documentElement.getAttribute('data-discovery-splash') === 'true',
+      // useRootAttribute(..., true) sets the bare attribute (value ''), so presence is the signal.
+      discoverySplashAttr: document.documentElement.hasAttribute('data-discovery-splash'),
       splashKind: splash?.getAttribute('data-splash') ?? null,
       guidanceRaw,
     }

@@ -1,4 +1,5 @@
 import { arPluginPreviewAccess } from './ar_plugin_preview_access'
+import { arPluginUpdateAll } from './ar_plugin_update_all'
 import type { TranslationOverrides } from './define-locale'
 
 export const arCapabilities = {
@@ -14,8 +15,18 @@ export const arCapabilities = {
     source: 'المصدر'
   },
   skills: {
+    inventoryScopeHint:
+      'تخص عمليات التثبيت الوكيل والجهاز المحددين. تُدار خيارات تفعيل الأدوات والتجاوز الخاصة بكل وكيل في إعداداته. تُشارك حسابات الموصلات المستضافة بين الوكلاء الذين يستخدمون حساب Nous نفسه.',
+    agentScopeHint: 'تنطبق التغييرات على هذا الوكيل فقط. تحتفظ المحادثات الحالية بأدواتها الحالية.',
+    toolSecretsHint:
+      'مفاتيح API ونقاط الاتصال والمزودون الذين يستخدمهم هذا الوكيل. قد تُشارك بيانات تسجيل الدخول إلى المزودين بين الوكلاء؛ وتُشارك حسابات الموصلات المستضافة بين الوكلاء الذين يستخدمون حساب Nous نفسه.',
+    openAgentSettings: 'إعدادات الملف الشخصي',
+    openToolLibrary: 'تصفح مكتبة الأدوات',
+    remotePluginHint: 'افتح هذا الملف الشخصي على بوابته لإدارة إضافاته. يستخدم تثبيت الإضافات البوابة المتصلة.',
+    showAllToolsets: (count: number) => `عرض الكل (${count})`,
     plugins: {
       ...arPluginPreviewAccess,
+      ...arPluginUpdateAll,
       pageBlurb: 'يمكن للإضافة توسيع هذا التطبيق أو الوكيل أو كليهما — ولكل جزء مفتاح تشغيل مستقل.',
       folderAccess: {
         title: 'الوصول إلى المجلدات',
@@ -37,6 +48,10 @@ export const arCapabilities = {
     searchSkills: 'البحث في المهارات',
     searchToolsets: 'البحث في مجموعات الأدوات',
     refresh: 'تحديث',
+    lock: 'قفل',
+    locked: 'مقفلة',
+    lockHint: 'لا يمكن للوكيل تغيير هذه المهارة ما دامت مقفلة. لا يزال بإمكانك تعديلها بنفسك.',
+    unlockedHint: 'اقفلها لمنع الوكيل من تغيير هذه المهارة. لا يزال بإمكانك تعديلها بنفسك.',
     refreshing: 'جار التحديث...',
     loading: 'جار التحميل...',
     noSkillsTitle: 'لا توجد مهارات',

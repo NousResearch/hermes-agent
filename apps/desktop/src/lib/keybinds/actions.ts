@@ -5,11 +5,87 @@
 // like navigate / theme); labels come from i18n (`t.keybinds.actions[id]`). To
 // add a hotkey, add a row here and a handler there — nothing else.
 
-import { registry } from '@/contrib/registry'
+import { atom, computed, onMount, type ReadableAtom } from 'nanostores'
+
+import { $registryVersion, registry } from '@/contrib/registry'
 import type { Contribution } from '@/contrib/types'
+import { hostHas } from '@/lib/host-capabilities'
 import { isMacPlatform } from '@/lib/platform'
 
+import { inChromiumAppWindow } from './app-window'
+
 export type KeybindCategory = 'composer' | 'profiles' | 'session' | 'navigation' | 'view'
+
+// A browser tab acts on some chords before the page sees the keydown: new
+// window / tab / private window, close tab / window, reopen tab, and tab
+// cycling (Chrome, Edge and Firefox: Ctrl/⌘+N, T, W, their Shift forms,
+// Ctrl+Tab, Ctrl+PageUp/PageDown). Actions bound there get a browser default
+// instead: Alt + the same key on Windows and Linux (plain left Alt types no
+// character there; AltGr arrives as Ctrl+Alt or AltGraph), ⌃⌘ + the same key
+// on macOS (Option types a character). Alt+Tab is the OS window switcher, so
+// tab cycling takes ] and [. Native Desktop keeps the native chords.
+//
+// A Chromium app window (Install / "Open as window", `--app=`) reserves none
+// of them (see app-window.ts). Off macOS it keeps the native Ctrl chords, the
+// same ones Desktop ships; macOS keeps ⌃⌘ either way. The window kind can
+// change without a reload ("Open in Chrome"), so these rows resolve their
+// defaults on every read and the bindings store follows the change.
+
+interface BrowserChords {
+  /** Omitted: the native default already reaches the page on macOS. */
+  mac?: string
+  other: string
+}
+
+// A browser tab's own Back/Forward chords walk the same (hash) history, so it binds none; an installed
+// Chromium app window has no toolbar and keeps them, following a live move into or out of one.
+function historyAction(id: string, mac: string, other: string): KeybindActionMeta {
+  const combo = isMacPlatform() ? mac : other
+  const browserHost = hostHas('browserShortcutDefaults')
+
+  return {
+    id,
+    category: 'navigation',
+    get defaults() {
+      return browserHost && !inChromiumAppWindow() ? [] : [combo]
+    },
+    // ⌘[ / ⌘] indent in a code editor and Alt+←/→ jump words: inside an editable target the chord
+    // is an edit, and navigating away there could drop unsaved changes.
+    editableTargetPolicy: 'never'
+  }
+}
+
+// The host and platform are fixed for the page's life; only the window kind
+// moves, so a Windows/Linux browser row reads it on every access.
+function hostAction(
+  id: string,
+  category: KeybindCategory,
+  native: readonly string[],
+  browser: BrowserChords
+): KeybindActionMeta {
+  if (!hostHas('browserShortcutDefaults')) {
+    return { id, category, defaults: native }
+  }
+
+  if (isMacPlatform()) {
+    return { id, category, defaults: browser.mac ? [browser.mac] : native }
+  }
+
+  const tab = [browser.other]
+
+  return {
+    id,
+    category,
+    get defaults() {
+      return inChromiumAppWindow() ? native : tab
+    },
+    // Alt+letter has no Cmd/Ctrl, so it needs the editable-target opt-in to
+    // fire from the composer the way the native ⌘/Ctrl chord does. Fixed, not
+    // keyed on the window kind: a user's Alt rebind outlives a move into an
+    // app window, and the Ctrl defaults there pass the input gate anyway.
+    editableTargetPolicy: 'modified'
+  }
+}
 
 // The self-referential opener — bound + dispatched like any action, but shown in
 // the panel subtitle (not as its own row).
@@ -35,8 +111,9 @@ export interface KeybindActionMeta {
   /** `modified`: a combo carrying a non-Shift modifier may fire while an
    *  editable target (the composer) has focus, beyond the global combo-safety
    *  policy in `actionAllowedInInput`. Bare/shift-only rebinds never qualify,
-   *  so a text key stays typing-safe (#71627). */
-  editableTargetPolicy?: 'modified'
+   *  so a text key stays typing-safe (#71627). `never`: no combo fires while an
+   *  editable target has focus, not even a primary-modifier chord. */
+  editableTargetPolicy?: 'modified' | 'never'
 }
 
 // Positional switch slots for *named* profiles: ⌘1…⌘9 for profiles 1-9, then
@@ -113,18 +190,24 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   { id: 'profile.toggleAll', category: 'profiles', defaults: ['mod+shift+0'] },
   { id: 'profile.create', category: 'profiles', defaults: [] },
 
+  // The Agents page's "New agent" takes the new-chat chord there (its row draws the keycaps) and
+  // passes it through to `session.new` everywhere else, so it must stay listed before it.
+  // Assigned, not spread: a browser row's `defaults` is a getter that must keep following the window.
+  Object.assign(hostAction('agents.new', 'profiles', ['mod+n'], { mac: 'mod+ctrl+n', other: 'alt+n' }), {
+    passthrough: true as const
+  }),
+
   // ── Session ──────────────────────────────────────────────────────────────
   // `shift+n` was dropped from the defaults (#76185): a bare shifted letter
   // hijacked normal typing — pressing uppercase N outside an input (or via an
-  // IME) created a new session unexpectedly. The deliberate ⌘/Ctrl+N chord
-  // stays; users who liked ⇧N can rebind it in the panel.
-  { id: 'session.new', category: 'session', defaults: ['mod+n'] },
-  { id: 'session.newTab', category: 'session', defaults: ['mod+t'] },
-  { id: 'session.newWindow', category: 'session', defaults: ['mod+shift+n'] },
+  // IME) created a new session unexpectedly.
+  hostAction('session.new', 'session', ['mod+n'], { mac: 'mod+ctrl+n', other: 'alt+n' }),
+  hostAction('session.newTab', 'session', ['mod+t'], { mac: 'mod+ctrl+t', other: 'alt+t' }),
+  hostAction('session.newWindow', 'session', ['mod+shift+n'], { mac: 'mod+ctrl+shift+n', other: 'alt+shift+n' }),
   // ⌃Tab / ⌃⇧Tab — the universal tab-cycle chord. Literally Control, not Cmd
   // (macOS reserves Cmd+Tab for app switching); see `ctrl` in combo.ts.
-  { id: 'session.next', category: 'session', defaults: ['ctrl+tab', 'ctrl+pagedown'] },
-  { id: 'session.prev', category: 'session', defaults: ['ctrl+shift+tab', 'ctrl+pageup'] },
+  hostAction('session.next', 'session', ['ctrl+tab', 'ctrl+pagedown'], { mac: 'mod+ctrl+]', other: 'alt+]' }),
+  hostAction('session.prev', 'session', ['ctrl+shift+tab', 'ctrl+pageup'], { mac: 'mod+ctrl+[', other: 'alt+[' }),
   ...SESSION_SLOT_ACTIONS,
   { id: 'session.focusSearch', category: 'session', defaults: ['mod+shift+f'] },
   { id: 'session.togglePin', category: 'session', defaults: [] },
@@ -153,6 +236,9 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   { id: 'nav.artifacts', category: 'navigation', defaults: [] },
   { id: 'nav.cron', category: 'navigation', defaults: [] },
   { id: 'nav.agents', category: 'navigation', defaults: [] },
+  // The band's Back/Forward (see historyAction for which windows bind them).
+  historyAction('nav.back', 'mod+[', 'alt+left'),
+  historyAction('nav.forward', 'mod+]', 'alt+right'),
 
   // ── View (layout + appearance + the shortcuts panel itself) ───────────────
   { id: 'view.toggleSidebar', category: 'view', defaults: ['mod+b'] },
@@ -164,6 +250,7 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   // `workbench.action.toggleStatusbarVisibility` unbound (it's a chord-free
   // gap in their View family) and Hermes has no chord dispatcher, so this
   // takes the nearest free single combo instead of a ⌘K ⌘S two-stroke.
+  // Offered only where the shell has a strip (store/keybinds.ts declares it).
   { id: 'view.toggleStatusbar', category: 'view', defaults: ['mod+shift+s'] },
   // ⌥⌘T — "t" for tabs, reaching past ⇧ because ⌘⇧T is reopen-closed-tab
   // everywhere. Ships BOUND, unlike VS Code's settings-only tab-bar switch:
@@ -198,14 +285,14 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   // so these stay on `ctrl` — distinct on macOS, folding to Ctrl elsewhere.
   { id: 'view.nextTerminal', category: 'view', defaults: ['ctrl+shift+down'] },
   { id: 'view.prevTerminal', category: 'view', defaults: ['ctrl+shift+up'] },
-  { id: 'view.closeTerminal', category: 'view', defaults: ['ctrl+shift+w'] },
+  hostAction('view.closeTerminal', 'view', ['ctrl+shift+w'], { other: 'alt+shift+w' }),
   // ⌘\ — the backslash reads like a mirror line flipping the layout.
   { id: 'view.flipPanes', category: 'view', defaults: ['mod+\\'] },
   // ⌘W closes the focused zone's active tab — its own tab strip (preview) or
   // the tree tab (session tiles, files, terminal). The uncloseable workspace
   // is a no-op. ⌘⇧T reopens the last closed tab where it was.
-  { id: 'view.closeTab', category: 'view', defaults: ['mod+w'] },
-  { id: 'view.reopenTab', category: 'view', defaults: ['mod+shift+t'] },
+  hostAction('view.closeTab', 'view', ['mod+w'], { mac: 'mod+ctrl+w', other: 'alt+w' }),
+  hostAction('view.reopenTab', 'view', ['mod+shift+t'], { mac: 'mod+ctrl+shift+t', other: 'alt+shift+t' }),
   // ⌘F — open the find-in-page bar. `actionAllowedInInput` lets this action
   // fire from inside a textarea / contenteditable (matches browser behavior
   // so typing in the composer and pressing ⌘F focuses find, not 'f').
@@ -292,8 +379,9 @@ export function contributedKeybinds(
     .filter(k => Boolean(k?.id && k.label) && typeof k?.run === 'function' && !ACTION_BY_ID.has(k.id))
 }
 
-/** Built-ins + contributed, one metadata list (panel, bindings, conflicts). */
-export function allKeybindActions(contributions?: readonly Contribution[]): KeybindActionMeta[] {
+/** Built-ins + contributed, offered here or not: one metadata list for bindings, dispatch and
+ *  conflicts, which must not change when a shell flip makes an action unavailable. */
+export function keybindActionCatalog(contributions?: readonly Contribution[]): KeybindActionMeta[] {
   return [
     ...KEYBIND_ACTIONS,
     ...contributedKeybinds(contributions).map(k => ({
@@ -305,8 +393,59 @@ export function allKeybindActions(contributions?: readonly Contribution[]): Keyb
   ]
 }
 
+const availability = new Map<string, ReadableAtom<boolean>>()
+
+// Bumped whenever a declared availability changes, so `$offeredKeybindActions` recomputes. It
+// watches the declared stores only while something watches it: a declaration made at import never
+// evaluates window state (the window kind) before the app reads it.
+const $keybindAvailability = atom(0)
+const availabilityWatches = new Map<string, () => void>()
+
+const bumpAvailability = () => $keybindAvailability.set($keybindAvailability.get() + 1)
+
+const watchAvailability = (id: string, $available: ReadableAtom<boolean>) => {
+  availabilityWatches.get(id)?.()
+  availabilityWatches.set(id, $available.listen(bumpAvailability))
+}
+
+onMount($keybindAvailability, () => {
+  availability.forEach(($available, id) => watchAvailability(id, $available))
+
+  return () => {
+    availabilityWatches.forEach(stop => stop())
+    availabilityWatches.clear()
+  }
+})
+
+/** A window-dependent command declares when it does anything here, as a store, so this table stays
+ *  free of app state (store/keybinds.ts makes the declarations). An unavailable action keeps its
+ *  bindings and conflicts (a shell flip brings its context back) but leaves the shortcut map, and
+ *  the dispatcher lets its chord through instead of swallowing it. */
+export function declareKeybindAvailability(id: string, $available: ReadableAtom<boolean>): void {
+  availability.set(id, $available)
+
+  if ($keybindAvailability.lc > 0) {
+    watchAvailability(id, $available)
+    bumpAvailability()
+  }
+}
+
+export function keybindActionAvailable(id: string): boolean {
+  return availability.get(id)?.get() ?? true
+}
+
+/** The actions this window offers right now: what the shortcut map lists. */
+export function allKeybindActions(contributions?: readonly Contribution[]): KeybindActionMeta[] {
+  return keybindActionCatalog(contributions).filter(action => keybindActionAvailable(action.id))
+}
+
+/** `allKeybindActions` as a store for a list that must stay live: it follows late plugin
+ *  registrations and a runtime shell flip, which a memoized `allKeybindActions(contributions)`
+ *  call (React Compiler keys it on `contributions` alone) would miss. */
+export const $offeredKeybindActions = computed([$registryVersion, $keybindAvailability], () => allKeybindActions())
+
 export function keybindAction(id: string): KeybindActionMeta | undefined {
-  return ACTION_BY_ID.get(id) ?? allKeybindActions().find(action => action.id === id)
+  return ACTION_BY_ID.get(id) ?? keybindActionCatalog().find(action => action.id === id)
 }
 
 /** True when `combo` carries a modifier beyond Shift (mod, ctrl, or alt). */
@@ -324,6 +463,11 @@ export function keybindActionAllowedInEditableTarget(id: string, combo: string):
   return keybindAction(id)?.editableTargetPolicy === 'modified' && comboHasNonShiftModifier(combo)
 }
 
+/** True when the action never fires while an editable target has focus. */
+export function keybindActionYieldsToEditableTarget(id: string): boolean {
+  return keybindAction(id)?.editableTargetPolicy === 'never'
+}
+
 /** The contributed handler for an action id (built-ins wire theirs in use-keybinds). */
 export function contributedKeybindHandler(id: string): (() => void) | undefined {
   return contributedKeybinds().find(k => k.id === id)?.run
@@ -332,7 +476,7 @@ export function contributedKeybindHandler(id: string): (() => void) | undefined 
 export type KeybindBindings = Record<string, string[]>
 
 export function defaultBindings(): KeybindBindings {
-  return Object.fromEntries(allKeybindActions().map(action => [action.id, [...action.defaults]]))
+  return Object.fromEntries(keybindActionCatalog().map(action => [action.id, [...action.defaults]]))
 }
 
 // Fixed, non-rebindable shortcuts surfaced read-only in the panel so the map is

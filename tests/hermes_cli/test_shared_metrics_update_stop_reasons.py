@@ -15,6 +15,7 @@ from hermes_cli import update_receipt
 from hermes_cli.observability import relay_shared_metrics
 from hermes_cli.observability import shared_metrics_contract as contract
 from hermes_cli.observability import shared_metrics_update as update_metrics
+from tests.fixtures.child_env import hermes_child_env
 
 
 @pytest.fixture
@@ -213,15 +214,11 @@ def test_a_checkout_move_names_a_held_index_lock_apart_from_a_permission_error(r
     (repo / ".git/index.lock").write_text("")
     held = move()
     (repo / ".git/index.lock").unlink()
-    index_dir = tmp_path / "readonly-index"
-    index_dir.mkdir()
-    (index_dir / "index").write_bytes((repo / ".git/index").read_bytes())
-    monkeypatch.setenv("GIT_INDEX_FILE", str(index_dir / "index"))
-    index_dir.chmod(0o555)
+    (repo / ".git").chmod(0o555)  # run_git drops an inherited GIT_INDEX_FILE, so deny the lock in .git
     try:
         denied = move()
     finally:
-        index_dir.chmod(0o755)
+        (repo / ".git").chmod(0o755)
     assert (held, denied) == ("git_index_locked", "permission_denied")
     assert git("rev-parse", "HEAD") == old
 
@@ -334,7 +331,7 @@ def test_the_bare_bootstrap_interpreter_parks_and_the_next_start_applies_the_gat
     script = ("import json, sys; sys.path.insert(0, sys.argv[1]); from hermes_cli import update_receipt as r; "
               "assert 'ruamel' not in sys.modules; r._publish_shared_metrics(json.loads(sys.argv[2]))")
     subprocess.run([sys.executable, "-I", "-S", "-c", script, str(tree), json.dumps(receipt)], check=True,
-                   env={"HERMES_HOME": str(home), "HOME": str(home.parent), "PATH": os.environ.get("PATH", "")})
+                   env=hermes_child_env(("PATH",), HERMES_HOME=str(home), HOME=str(home.parent)))
     parked = sorted(path.name for path in pending.glob("*.json"))
     assert parked == ["0123456789abcdef0123456789abcdef.json", "earlier.json"]  # nothing emitted, nothing lost
     assert "alice" not in (pending / parked[0]).read_text()
@@ -351,3 +348,69 @@ def test_the_bare_bootstrap_interpreter_parks_and_the_next_start_applies_the_gat
     else:
         assert [(r["outcome"], r["failed_stage"], r["apply_mode"]) for r in runs] == [("success", "none", "git")]
         assert list(pending.glob("*.json")) == []
+
+
+def test_a_failed_fetch_stays_the_stop_reason_when_the_paused_gateways_do_not_come_back(
+        rows, monkeypatch, tmp_path, capsys):
+    """Invariant (#125437): an update stopped by its fetch reports the fetch, and a paused gateway
+    that cannot be restarted on the way out is a ``windows_resume`` follow-up with a next step,
+    never the exception that ends the run and replaces the fetch as the receipt's reason."""
+    import subprocess
+
+    from hermes_cli import main, update_cmd, update_lock, update_owning_install
+
+    repo = tmp_path / "checkout"
+    for argv in (["init", "-q", "-b", "main", str(repo)],
+                 ["-C", str(repo), "remote", "add", "origin", str(tmp_path / "no-such-origin.git")]):
+        subprocess.run(["git", *argv], check=True, capture_output=True)
+
+    class Free:
+        holder = None
+
+        def __init__(self, **_kw):
+            pass
+
+        def acquire(self):
+            return True
+
+        def release(self):
+            pass
+
+    def relaunch_fails(token):
+        token["resume_needed"] = False
+        raise RuntimeError("Windows gateway relaunch after update was not verified alive: default")
+
+    monkeypatch.setattr(main, "PROJECT_ROOT", repo)
+    monkeypatch.setattr(update_owning_install, "retarget_to_owning_install", lambda root: None)
+    monkeypatch.setattr(main, "_update_preflight_handled", lambda args: False)
+    monkeypatch.setattr(main, "_install_hangup_protection", lambda **kw: None)
+    monkeypatch.setattr(main, "_finalize_update_output", lambda state: None)
+    monkeypatch.setattr(update_lock, "UpdateLock", Free)
+    monkeypatch.setattr(update_cmd, "_resolve_update_options", lambda *_: update_cmd._UpdateOptions(
+        pre_update_version=None, gw_input_fn=None, assume_yes=True, keep_stash=False,
+        switch_branch=False, discard_local_changes=False, no_gateway_restart=True))
+    monkeypatch.setattr(update_cmd, "_begin_update_receipt_and_plan",
+                        lambda args: update_receipt.begin_update_receipt())
+    monkeypatch.setattr(main, "_run_pre_update_backup", lambda args: None)
+    monkeypatch.setattr(main, "_pause_windows_gateways_for_update", lambda: {"resume_needed": True})
+    monkeypatch.setattr(main, "_resume_windows_gateways_after_update", relaunch_fails)
+    monkeypatch.setattr(main, "_desktop_packaged_executable", lambda d: None)
+    monkeypatch.setattr(main, "_desktop_dist_exists", lambda d: False)
+    monkeypatch.setattr(main, "_installed_desktop_apps", list)
+    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (False, ["git"], False))
+    monkeypatch.setattr(update_cmd, "_source_completion_request", lambda *a: {
+        "home": str(rows.home), "receipt": {"update_id": update_receipt._current.get().data["update_id"]}})
+    monkeypatch.setattr(main, "_resolve_update_branch", lambda args: "main")
+
+    with pytest.raises(SystemExit) as stopped:
+        main.cmd_update(SimpleNamespace(gateway=False, branch="main", channel=None))
+
+    assert stopped.value.code == 1
+    (run,) = rows.runs()
+    assert run["failure_class"] == "fetch_failed"
+    (receipt,) = [json.loads(p.read_text(encoding="utf-8-sig"))
+                  for p in rows.home.rglob("update_*.json") if "followups" in p.read_text(encoding="utf-8-sig")]
+    assert receipt["stop_class"] == "fetch_failed"
+    assert [f["step"] for f in receipt["followups"]] == ["windows_resume"]
+    out = capsys.readouterr().out
+    assert "Failed to fetch updates" in out and "hermes gateway restart" in out

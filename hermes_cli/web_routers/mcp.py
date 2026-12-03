@@ -18,8 +18,10 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from hermes_cli.web_deps import late
-from hermes_cli.web_server_mcp import _mcp_oauth_flows, _mcp_server_summary, _normalize_mcp_server_create
-from hermes_cli.web_models import MCPCatalogInstall, MCPEnabledToggle, MCPServerCreate, MCPServersReplace
+from hermes_cli.web_server_mcp import _mcp_oauth_flows, _mcp_server_summary, normalize_mcp_server_create
+from hermes_cli.web_models import (
+    MCPCatalogInstall, MCPEnabledToggle, MCPServerCreate, MCPServersReplace, MCPServerToolsUpdate,
+)
 from hermes_cli.web_routers._common import (
     _profile_cli_args, _profile_scope, _spawn_hermes_action, config_write_scope, http_failure,
     log as _log, scoped_to_thread,
@@ -97,13 +99,15 @@ async def list_mcp_servers(profile: Optional[str] = None):
 
     def _read():
         config_servers = _get_mcp_servers()
-        from tui_gateway.mcp_rpc_helpers import server_configs_with_sources
+        from tui_gateway.mcp_rpc_helpers import plugin_server_descriptions, server_configs_with_sources
 
-        return server_configs_with_sources(config_servers)
+        servers, plugins = server_configs_with_sources(config_servers)
+        return servers, plugins, plugin_server_descriptions()
 
-    servers, plugins = await asyncio.to_thread(_secret_scoped(profile, _read))
+    servers, plugins, descriptions = await asyncio.to_thread(_secret_scoped(profile, _read))
     return {"servers": [
-        _mcp_server_summary(name, cfg, plugins[name]) for name, cfg in sorted(servers.items())
+        _mcp_server_summary(name, cfg, plugins[name], description=descriptions.get(name))
+        for name, cfg in sorted(servers.items())
     ]}
 
 
@@ -113,7 +117,7 @@ async def add_mcp_server(body: MCPServerCreate, profile: Optional[str] = None):
     from hermes_cli.mcp_config import _get_mcp_servers, _save_bearer_auth_token, _save_mcp_server
 
     try:
-        name, server_config, bearer_token = _normalize_mcp_server_create(body)
+        name, server_config, bearer_token = normalize_mcp_server_create(body)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -202,9 +206,9 @@ async def remove_mcp_server(name: str, profile: Optional[str] = None):
 
 
 @router.post("/api/mcp/servers/{name}/test")
-async def test_mcp_server(name: str, profile: Optional[str] = None):
-    """Connect to the server, list its tools, disconnect."""
-    from hermes_cli.mcp_config import _get_mcp_servers, _oauth_tokens_present, _probe_single_server
+async def test_mcp_server(name: str, profile: Optional[str] = None, refresh: bool = False):
+    """Return cached tools from a live server when available, else connect, list tools, disconnect."""
+    from hermes_cli.mcp_config import _get_mcp_servers, probe_or_live_mcp_server
 
     def _read():
         config_servers = _get_mcp_servers()
@@ -216,39 +220,23 @@ async def test_mcp_server(name: str, profile: Optional[str] = None):
     if name not in servers:
         raise HTTPException(status_code=404, detail=f"Server '{name}' not found")
 
-    details: dict[str, Any] = {}
-    # An `auth: oauth` server that serves tools/list anonymously would probe OK
-    # with no token — a false green. Require a token on disk, matching /auth.
-    needs_oauth_token = servers[name].get("auth") == "oauth"
-
     def _probe():
-        tools = _probe_single_server(name, servers[name], details=details)
-        return tools, (_oauth_tokens_present(name) if needs_oauth_token else True)
+        return probe_or_live_mcp_server(name, servers[name], refresh=refresh)
 
     try:  # probe blocks on a dedicated MCP event loop — keep it off the FastAPI loop
-        tools, token_present = await asyncio.to_thread(_secret_scoped(profile, _probe))
+        result = await asyncio.to_thread(_secret_scoped(profile, _probe))
     except Exception as exc:
         from hermes_cli.mcp_config import redact_mcp_probe_text
 
         return {"ok": False, "error": redact_mcp_probe_text(exc), "tools": []}
-    if not token_present:
-        return {"ok": False, "error": "OAuth authentication required — no token found.", "tools": []}
-    # Optional per-tool schema size (chars) for the desktop's cost overlay;
-    # failed probes simply omit it.
-    schema_chars = details.get("schema_chars") or {}
-    return {
-        "ok": True,
-        "tools": [
-            {
-                "name": t,
-                "description": d,
-                **({"schema_chars": schema_chars[t]} if isinstance(schema_chars.get(t), int) else {}),
-            }
-            for t, d in tools
-        ],
-        "prompts": details.get("prompts", 0),
-        "resources": details.get("resources", 0),
-    }
+    if not result["ok"]:
+        return {"ok": False, "error": result.get("error", ""), "tools": []}
+    payload: dict[str, Any] = {"ok": True, "tools": result["tools"]}
+    if result.get("prompts") is not None:
+        payload["prompts"] = result["prompts"]
+    if result.get("resources") is not None:
+        payload["resources"] = result["resources"]
+    return payload
 
 
 @router.post("/api/mcp/servers/{name}/auth")
@@ -256,7 +244,7 @@ async def auth_mcp_server(name: str, request: Request, profile: Optional[str] = 
     """Start MCP OAuth and hand the authorization URL to the dashboard browser."""
     from hermes_cli.mcp_config import _get_mcp_servers
     from hermes_constants import get_hermes_home
-    from tools.mcp_dashboard_oauth import DashboardOAuthFlow, exception_message
+    from tools.mcp.dashboard_oauth import DashboardOAuthFlow, exception_message
 
     _require_token(request)
     _gc_mcp_oauth_flows()
@@ -277,8 +265,7 @@ async def auth_mcp_server(name: str, request: Request, profile: Optional[str] = 
     servers, plugins, flow_home = await asyncio.to_thread(_read)
     if name not in servers:
         raise HTTPException(status_code=404, detail=f"Server '{name}' not found")
-    if plugin := plugins.get(name):
-        raise HTTPException(status_code=409, detail=f"Server '{name}' is provided by plugin '{plugin}' and cannot be modified")
+    plugin = plugins.get(name)
     cfg = dict(servers[name])
     if not cfg.get("url"):
         raise HTTPException(status_code=400, detail="stdio servers authenticate via env keys, not OAuth")
@@ -290,10 +277,10 @@ async def auth_mcp_server(name: str, request: Request, profile: Optional[str] = 
     flow = DashboardOAuthFlow(
         flow_id=flow_id,
         server_name=name,
-        profile=profile,
         hermes_home=flow_home,
         redirect_uri=(cfg.get("oauth") or {}).get("redirect_uri") or _mcp_oauth_callback_url(request, name),
         reconnect_live=flow_home == process_home,
+        persist_config=plugin is None,
     )
     with _mcp_oauth_flows_lock:
         live = [f for f in _mcp_oauth_flows.values() if not f.worker_done]
@@ -388,9 +375,30 @@ async def set_mcp_server_enabled(name: str, body: MCPEnabledToggle, profile: Opt
                 raise HTTPException(status_code=404, detail=f"Server '{name}' not found")
             if not isinstance(servers[name], dict):
                 raise HTTPException(status_code=400, detail="Malformed server config")
-            servers[name]["enabled"] = bool(body.enabled)
+            from tools.mcp.common import write_mcp_server_enabled
+            write_mcp_server_enabled(servers[name], body.enabled)
             save_config(cfg)
         return {"ok": True, "name": name, "enabled": bool(body.enabled)}
+
+    return await asyncio.to_thread(_run)
+
+
+@router.put("/api/mcp/servers/{name}/tools")
+async def set_mcp_server_tools(name: str, body: MCPServerToolsUpdate, profile: Optional[str] = None):
+    """Persist per-server include/exclude tool filters for both config and plugin MCP servers."""
+    from hermes_cli.mcp_config import save_mcp_server_tools_filter
+
+    def _run():
+        with config_write_scope(body.profile or profile):
+            try:
+                tools = save_mcp_server_tools_filter(name, include=body.include, exclude=body.exclude)
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except PermissionError as exc:
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "name": name, "tools": tools}
 
     return await asyncio.to_thread(_run)
 

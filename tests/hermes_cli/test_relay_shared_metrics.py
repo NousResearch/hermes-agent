@@ -52,6 +52,7 @@ from hermes_cli.observability.shared_metrics_contract import (
     client_architecture,
     client_install_method,
     client_os_family,
+    client_resource_is_valid,
     client_resource,
     model_call_dimensions,
     model_call_fields,
@@ -546,6 +547,22 @@ def test_microsoft_store_stamp_reports_its_own_install_method(tmp_path, monkeypa
 
     stamp.write_text(json.dumps({"updateMechanism": "app-installer"}), encoding="utf-8")
     assert detect_client_install_method() == "unknown"
+
+
+def test_termux_reports_android_not_linux(monkeypatch):
+    """Termux's Python says ``Linux``; without this the fleet cannot tell phones from Linux servers."""
+    import platform
+
+    from hermes_cli.observability.shared_metrics_install import client_os_name
+
+    monkeypatch.delenv("TERMUX_VERSION", raising=False)
+    monkeypatch.setenv("PREFIX", "/usr")
+    assert client_os_name() == platform.system()
+
+    monkeypatch.setenv("PREFIX", "/data/data/com.termux/files/usr")
+    resource = client_resource("1.0.0", os_name=client_os_name(), architecture="aarch64", install_method="apt")
+    assert resource["os_family"] == "android"
+    assert client_resource_is_valid(resource)
 
 
 def test_package_schema_matches_the_client_resource_contract():
@@ -1275,9 +1292,15 @@ def test_package_builder_rejects_tampered_dimensions(tmp_path):
 @pytest.mark.parametrize(("metric_name", "dimensions"), [
     ("hermes.tool_enabled_unused.count", {"toolset": "start_chat", "used": "yes"}),
     ("hermes.tool.usage.count", {"error_class": "none", "outcome": "success", "tool_name": "setup_choose"}),
+    # Spotify left core after v0.21.6; the browser_vault_* tools became one browser_vault after v0.21.7.
+    ("hermes.tool_enabled_unused.count", {"toolset": "spotify", "used": "no"}),
+    ("hermes.tool.usage.count", {"error_class": "none", "outcome": "success", "tool_name": "spotify_search"}),
+    ("hermes.tool_unavailable.count", {"model": "custom", "provider": "custom", "tool_name": "spotify_playback"}),
+    ("hermes.tool_unavailable.count", {"model": "custom", "provider": "custom", "tool_name": "browser_vault_fill"}),
 ])
-def test_a_saved_row_naming_a_retired_setup_tool_or_toolset_still_packages(tmp_path, metric_name, dimensions):
-    # v0.21.6/7 recorded these names before the old setup flow was deleted; v4 only adds values.
+def test_a_saved_row_naming_a_retired_tool_or_toolset_still_packages(tmp_path, metric_name, dimensions):
+    # A stable release recorded these names before core dropped them; v4 only adds values, so the
+    # row exports as recorded instead of re-bucketing (or, with no bucket, being left out).
     database_path = tmp_path / "metrics.sqlite3"
     store = SharedMetricsStore(database_path, tmp_path / "outbox")
     store.record_model_call(_dimensions(), _resource())

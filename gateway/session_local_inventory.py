@@ -33,7 +33,7 @@ def _start_update_prefetch():
 
 def _grouped(tools):
     """``{toolset: [tool names]}`` exactly as main's ``_session_info`` grouped ``agent.tools``."""
-    from model_tools import get_toolset_for_tool
+    from tools.schemas import get_toolset_for_tool
     grouped: dict[str, list[str]] = {}
     for tool in tools or []:
         name = tool["function"]["name"]
@@ -44,14 +44,14 @@ def _grouped(tools):
 def _policy_tools(policy, config):
     """The tool list the session's next agent build loads (``agent/agent_init.py`` tool snapshot):
     the policy's toolsets minus the configured, platform-gated and one-shot disabled ones."""
-    import model_tools
+    from tools import schemas as tool_schemas
     from agent.skill_utils import parse_config_string_list
-    from toolsets import session_disabled_toolsets, session_platform_tool_drops
+    from tools.toolsets import session_disabled_toolsets, session_platform_tool_drops
     enabled = list(policy.current_toolsets(config))
     disabled = session_disabled_toolsets(
         parse_config_string_list((config.get("agent") or {}).get("disabled_toolsets")) or None, policy.platform,
         oneshot=policy.source == "oneshot")
-    tools = model_tools.get_tool_definitions(enabled_toolsets=enabled, disabled_toolsets=disabled, quiet_mode=True)
+    tools = tool_schemas.get_tool_definitions(enabled_toolsets=enabled, disabled_toolsets=disabled, quiet_mode=True)
     drops = set(session_platform_tool_drops(policy.platform))
     return enabled, [tool for tool in tools or [] if tool["function"]["name"] not in drops]
 
@@ -79,9 +79,9 @@ def _cli_startup_notices(enabled):
     with contextlib.suppress(Exception):
         from hermes_cli.tool_availability_notices import (
             current_terminal_backend, filter_to_enabled_toolsets, tool_availability_warning_lines)
-        from model_tools import check_tool_availability
+        from tools.schemas import check_tool_availability
         from tools.terminal_tool import terminal_backend_unavailable_reason
-        from toolsets import resolve_toolset
+        from tools.toolsets import resolve_toolset
         _, unavailable = check_tool_availability()
         unavailable = filter_to_enabled_toolsets(unavailable, enabled or [], resolve_toolset)
         notices["tool_availability_warnings"] = tool_availability_warning_lines(
@@ -173,7 +173,7 @@ def session_inventory(authority, policy, agent, cwd):
                 from hermes_cli.banner import get_available_skills
                 info["skills"] = get_available_skills()
         with contextlib.suppress(Exception):
-            from tools.mcp_tool_discovery import get_mcp_status
+            from tools.mcp.discovery import get_mcp_status
             info["mcp_servers"] = get_mcp_status()
     with contextlib.suppress(Exception):
         from hermes_cli import __release_date__
@@ -200,6 +200,9 @@ async def snapshot_info(authority, ref):
     if info.get('tool_count') is None:
         # A lazy session: the tools its first turn loads (the banner's own count).
         info['tool_count'] = sum(len(names) for names in (inventory.get('tools') or {}).values())
+    from gateway.session_usage import snapshot_usage
+    if (usage := await asyncio.to_thread(snapshot_usage, authority, ref, agent)) is not None:
+        info['usage'] = usage
     return {**inventory, **info}
 
 

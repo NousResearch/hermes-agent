@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, Uni
 
 from utils import fast_safe_load
 from hermes_cli.plugin_capabilities import parse_declared_capabilities as _parse_declared_capabilities
+from hermes_cli.plugin_identity import tree_key
 
 try:
     import hermes_yaml as yaml
@@ -35,7 +36,7 @@ _KNOWN_MANIFEST_FIELDS: set[str] = {
     "pip_dependencies", "provides_browser_providers", "provides_web_providers",
     "manifest_version", "api_version", "requires_plugins", "python_dependencies", "config_schema",
     "license", "homepage", "tags", "capabilities", "emits", "listens", "hermes", "depends",
-    "requires_hermes", "python_runtime", "provides_locales", "requires_auth", "oauth",
+    "requires_hermes", "python_runtime", "provides_locales", "requires_auth", "oauth", "config_keys",
 }
 
 # Highest manifest schema version this Hermes understands.
@@ -107,6 +108,19 @@ def _manifest_list(data: Mapping, key: str, field_name: str, what: str, coerce: 
     return out
 
 
+def _config_key_path(item: object) -> Optional[str]:
+    """A ``config_keys`` entry: a dotted path at least two segments deep (``memory.mem0``), else None.
+    A bare section (``agent``) would silence typo notices for the whole section."""
+    parts = item.strip().split(".") if isinstance(item, str) else []
+    return ".".join(parts) if len(parts) >= 2 and all(parts) else None
+
+
+def manifest_config_keys(data: Mapping, key: str) -> list[str]:
+    """Validated ``config_keys`` of a manifest mapping (malformed entries warn and are skipped)."""
+    return _manifest_list(data, key, "config_keys", "a list of dotted config paths", _config_key_path,
+                          "Plugin %s: config_keys entry %r must be a dotted path at least two levels deep; skipping")
+
+
 def _dependency_entry(item: object) -> Optional[dict[str, Any]]:
     """``{id, version_range}`` from a requires_plugins item (str shorthand ok); None when malformed."""
     if isinstance(item, str):
@@ -175,6 +189,7 @@ def _parse_manifest_v2_fields(data: Mapping, key: str) -> dict[str, Any]:
     )
     schema = _config_schema_entries(key, _manifest_field_of_type(data, key, "config_schema", Mapping, "a mapping"))
     tags = [str(t) for t in (_manifest_field_of_type(data, key, "tags", list, "a list") or [])]
+    config_keys = manifest_config_keys(data, key)
     # Forward compat: unknown fields warn (never fail); v1 manifests only at debug.
     unknown = sorted(set(data.keys()) - _KNOWN_MANIFEST_FIELDS)
     if unknown:
@@ -185,7 +200,7 @@ def _parse_manifest_v2_fields(data: Mapping, key: str) -> dict[str, Any]:
     return {
         "manifest_version": mv, "api_version": api, "requires_plugins": deps, "python_dependencies": pydeps,
         "config_schema": schema, "license": str(data.get("license") or ""),
-        "homepage": str(data.get("homepage") or ""), "tags": tags,
+        "homepage": str(data.get("homepage") or ""), "tags": tags, "config_keys": config_keys,
     }
 
 
@@ -352,6 +367,7 @@ class PluginManifest:
     description: str = ""
     author: str = ""
     requires_env: list[str | dict[str, Any]] = field(default_factory=list)
+    optional_env: list[str | dict[str, Any]] = field(default_factory=list)
     provides_tools: list[str] = field(default_factory=list)
     provides_hooks: list[str] = field(default_factory=list)
     source: str = ""        # "bundled", "user", "project", or "entrypoint"
@@ -400,6 +416,9 @@ class PluginManifest:
     # ``{endonym, rtl}`` from the mapping form of a ``provides_locales`` entry.
     provides_locales: list[str] = field(default_factory=list)
     locale_metadata: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Dotted paths in Hermes' own config sections the plugin reads (``memory.mem0``), so
+    # ``hermes config get/set`` recognizes them while the plugin is active (hermes_cli/config_runtime_keys.py).
+    config_keys: list[str] = field(default_factory=list)
 
 
 def parse_provides_locales(raw: Any, key: str = "") -> tuple[list[str], dict[str, dict[str, Any]]]:
@@ -495,16 +514,17 @@ def requires_hermes_error(manifest: PluginManifest | Mapping[str, Any]) -> Optio
 
 def portable_plugin_manifest(child: Path, source: str, prefix: str) -> PluginManifest:
     """Build the manifest for a portable Agent Plugin directory (``plugin.json``); diagnostics warn."""
-    from hermes_cli.agent_plugins import manifest_config_schema, read_agent_plugin_manifest
+    from hermes_cli.agent_plugins import manifest_config_schema, manifest_hermes_extension, read_agent_plugin_manifest
     data, diagnostics = read_agent_plugin_manifest(child)
     for diagnostic in diagnostics:
         logger.warning("Agent Plugin '%s': %s", child, diagnostic.message)
-    key = f"{prefix}/{child.name}" if prefix else data["name"]
+    key = tree_key(prefix, child.name, data["name"])
     return PluginManifest(
         name=data["name"], version=data.get("version", ""), description=data.get("description", ""),
         author=_display_author(data.get("author", "")), source=source, path=str(child), key=key,
         portable=True, data_namespace=_portable_data_namespace(key),
         config_schema=_config_schema_entries(key, manifest_config_schema(data)),
+        config_keys=manifest_config_keys(manifest_hermes_extension(data), key),
     )
 
 
@@ -530,6 +550,12 @@ def _manifest_kind(data: Mapping, key: str, plugin_dir: Path) -> str:
     return kind
 
 
+def _env_name_list(value: Any) -> list:
+    """A manifest's ``requires_env`` / ``optional_env`` as a list: an empty key, a number or a boolean
+    declares no env names, so no reader has to unpack a non-list."""
+    return value if isinstance(value, list) else []
+
+
 def parse_manifest_file(
     manifest_file: Path, plugin_dir: Path, source: str, prefix: str
 ) -> Optional[PluginManifest]:
@@ -544,7 +570,7 @@ def parse_manifest_file(
                            manifest_file, type(data).__name__)
             return None
         name = data.get("name", plugin_dir.name)
-        key = f"{prefix}/{plugin_dir.name}" if prefix else name
+        key = tree_key(prefix, plugin_dir.name, name)
         kind = _manifest_kind(data, key, plugin_dir)
         logger.debug(
             "Parsed manifest: key=%s name=%s kind=%s source=%s path=%s", key, name, kind, source, plugin_dir)
@@ -552,7 +578,8 @@ def parse_manifest_file(
         return PluginManifest(
             name=name, version=str(data.get("version", "")),
             description=data.get("description", ""), author=_display_author(data.get("author", "")),
-            requires_env=data.get("requires_env", []),
+            requires_env=_env_name_list(data.get("requires_env")),
+            optional_env=_env_name_list(data.get("optional_env")),
             provides_tools=data.get("provides_tools", []),
             # ``hooks:`` is the spelling the bundled manifests carried for months; external copies of it
             # must keep declaring the same thing (#108371).

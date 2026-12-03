@@ -144,6 +144,8 @@ export function localWay(server: LocalServerInput): ConnectorWayLocal {
   const phase = LOCAL_PHASES[status]
 
   return {
+    authType: server.authType,
+    canAuthenticate: server.canAuthenticate,
     fact: localFact(server, phase.state),
     inCatalog: server.inCatalog,
     installed: true,
@@ -153,6 +155,7 @@ export function localWay(server: LocalServerInput): ConnectorWayLocal {
     serverName: server.name,
     state: phase.state,
     target: server.target,
+    toolsFilter: server.toolsFilter,
     unused: server.unused,
     verb: phase.verb === 'authenticate' && server.canAuthenticate === false ? 'openLogs' : phase.verb
   }

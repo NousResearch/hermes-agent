@@ -16,6 +16,7 @@ import logging
 import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.error import HTTPError
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +61,14 @@ def plugin_activation_summary(manager: Any, plugin_key: str) -> dict[str, Any]:
         now["callbacks"] = callbacks
     if kinds.get("locale"):  # language-pack layers: the i18n caches reset on registration, so live at once
         now["locales"] = sorted(kinds["locale"])
+    load_error = ""
+    if getattr(manifest, "kind", None) == "model-provider":
+        # providers/ discovery owns these and the forced sweep re-scans them: an updated tree serves new
+        # sessions once it imported; a failed import leaves the previous version serving (#153300).
+        from providers import plugin_load_error
+        load_error = plugin_load_error(Path(getattr(manifest, "path", None) or name).name)
+        if not load_error:
+            now["provider"] = [name]
     deferred: dict[str, list[str]] = {}
     tools = sorted(set(kinds.get("tool", ())) | set(getattr(loaded, "tools_registered", None) or ())
                    | set(getattr(manifest, "provides_tools", None) or ()))
@@ -72,6 +81,8 @@ def plugin_activation_summary(manager: Any, plugin_key: str) -> dict[str, Any]:
     if servers:
         deferred["mcp_servers"] = servers
     summary = {"name": name, "key": plugin_key, "activated_now": now, "deferred": deferred}
+    if load_error:
+        summary["load_error"] = load_error
     # Read in the process that loaded the plugin (for a gateway answer, the gateway): a dependency
     # installed after it booted is not importable there until it restarts.
     from hermes_cli.plugins_loader import missing_python_dependencies
@@ -115,6 +126,18 @@ def find_activation(summaries: Optional[list[dict[str, Any]]], name: str) -> Opt
     return None
 
 
+def _plugin_load_failed(manager: Any, name: str) -> bool:
+    """``name`` (matched as :func:`find_activation` does) was discovered and its load raised. A
+    deferred bundled platform or a plugin that is disabled or not enabled also has no activation
+    summary, and its placeholder's ``.error`` names that reason, but nothing failed there, so only
+    ``load_failed`` counts. Read under the discovery lock of the pass it judges."""
+    for key, loaded in list(manager._plugins.items()):
+        manifest_name = getattr(getattr(loaded, "manifest", None), "name", None)
+        if name in (manifest_name, key, key.rsplit("/", 1)[-1]) and getattr(loaded, "load_failed", False):
+            return True
+    return False
+
+
 def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]:
     """After an install/enable/update: load the plugin in THIS process (so ``on_plugin_loaded``
     subscribers here — the TUI/Desktop server — see it), connect its MCP servers and hand them plus
@@ -129,11 +152,15 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
     running), or when this process or the gateway cannot import the plugin's Python dependencies
     (``activation.missing_dependencies``; ``activation.missing_in`` names which: ``gateway`` and/or
     ``backend``, the Desktop / dashboard process): a running process never switches to the dependency
-    generation an enable just installed, so only restarting that process loads them."""
+    generation an enable just installed, so only restarting that process loads them. ``backend_error``,
+    when present, reports a separate dashboard / Desktop activation failure even if the gateway
+    reloaded successfully."""
     from hermes_constants import get_hermes_home
     activation: Optional[dict[str, Any]] = load_and_go_live(name) if in_process else None
+    backend = None
     if not in_process:
-        activation = (notify_serve_backend(name, Path(get_hermes_home())) or {}).get("activation")
+        backend = notify_serve_backend(name, Path(get_hermes_home()))
+        activation = (backend or {}).get("activation")
     answer = reload_running_gateway()
     reloaded = bool(answer and answer.get("reloaded"))
     gateway_activation = find_activation((answer or {}).get("activations"), name) if reloaded else None
@@ -145,8 +172,15 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
     if missing:
         activation = {**(activation or {"name": name, "key": name}), "missing_dependencies": missing,
                       "missing_in": [process for process, deps in gaps.items() if deps]}
-    return {"gateway_reloaded": reloaded, "activation": activation,
-            "restart_required": not reloaded or bool(missing)}
+    if gateway_error := (gateway_activation or {}).get("load_error"):
+        # The gateway's own import result decides what the gateway serves, whatever this process loaded.
+        now = {k: v for k, v in ((activation or {}).get("activated_now") or {}).items() if k != "provider"}
+        activation = {**(activation or gateway_activation), "activated_now": now, "load_error": gateway_error}
+    result = {"gateway_reloaded": reloaded, "activation": activation,
+              "restart_required": not reloaded or bool(missing)}
+    if backend and backend.get("error"):
+        result["backend_error"] = backend["error"]
+    return result
 
 
 def reload_running_gateway() -> Optional[dict[str, Any]]:
@@ -195,10 +229,18 @@ def load_and_go_live(name: str) -> Optional[dict[str, Any]]:
     # together (one card, two rows) each go live; the second one's pass must not run while the first
     # reads or connects, or the first plugin comes up with no tools. One go-live at a time.
     with _GO_LIVE_LOCK:
+        return _go_live(name)[0]
+
+
+def go_live_outcome(name: str) -> tuple[Optional[dict[str, Any]], bool]:
+    """:func:`load_and_go_live` plus whether the plugin's load failed in that same pass (discovery
+    raised, or the plugin was found with a load error). False when no summary is expected, such as a
+    deferred bundled platform."""
+    with _GO_LIVE_LOCK:
         return _go_live(name)
 
 
-def _go_live(name: str) -> Optional[dict[str, Any]]:
+def _go_live(name: str) -> tuple[Optional[dict[str, Any]], bool]:
     from hermes_cli.plugins_activation_live import connect_plugin_mcp, live_notice, plugin_skills
     try:
         from hermes_cli.plugins import _join_background_discovery, get_plugin_manager
@@ -210,13 +252,14 @@ def _go_live(name: str) -> Optional[dict[str, Any]]:
             manager.discover_and_load(force=True)
             activation = find_activation(activation_summaries(manager), name)
             blocked = None if activation else find_activation(dependency_blocked_summaries(manager), name)
+            failed = activation is None and _plugin_load_failed(manager, name)
             portable = manager.get_portable_mcp_servers()
             skills = plugin_skills(activation["key"]) if activation else []
     except Exception:
         logger.debug("in-process plugin reload after change to %r failed", name, exc_info=True)
-        return None
+        return None, True
     if activation is None:
-        return blocked
+        return blocked, failed
     servers = connect_plugin_mcp(activation, portable)
     activation["live_now"] = {"mcp_servers": servers, "skills": skills}
     activation["deferred"] = {k: v for k, v in (activation.get("deferred") or {}).items() if k != "mcp_servers"}
@@ -229,7 +272,7 @@ def _go_live(name: str) -> Optional[dict[str, Any]]:
             server.refresh_plugin_sessions(Path(get_hermes_home()), activation["key"], note)
         except Exception:
             logger.warning("open chats were not refreshed after activating %r", name, exc_info=True)
-    return activation
+    return activation, False
 
 
 def _serve_backend_record():
@@ -244,7 +287,8 @@ def _serve_backend_record():
 
 def notify_serve_backend(name: str, home: Path) -> Optional[dict[str, Any]]:
     """Ask the running dashboard / Desktop backend (``hermes serve``, found through its host record) to
-    run :func:`load_and_go_live` for ``name`` in ``home``. None when no backend answers. Never raises."""
+    run :func:`load_and_go_live` for ``name`` in ``home``. None when no backend is discovered;
+    ``{"ok": False, "error": ...}`` when the attempt fails. Never raises."""
     try:
         import json
         import urllib.request
@@ -260,10 +304,18 @@ def notify_serve_backend(name: str, home: Path) -> Optional[dict[str, Any]]:
             data=json.dumps({"name": name, "home": str(home)}).encode("utf-8"), method="POST",
             headers={"Content-Type": "application/json", "X-Hermes-Session-Token": token})
         with urllib.request.urlopen(request, timeout=60) as response:
-            return json.loads(response.read().decode("utf-8"))
-    except Exception:
-        logger.debug("serve backend activation for %r failed", name, exc_info=True)
-        return None
+            result = json.loads(response.read().decode("utf-8"))
+            if not isinstance(result, dict):
+                raise ValueError("Invalid backend activation response")
+            return result
+    except HTTPError as exc:
+        error = f"HTTP {exc.code}"
+        exc.close()
+    except Exception as exc:  # health: allow BLE001 -- best-effort boundary; tracebacks can expose credentials
+        error = type(exc).__name__
+    # Response bodies and exception messages can contain credentials or private URLs.
+    logger.warning("serve backend activation for %r failed: %s", name, error)
+    return {"ok": False, "error": error}
 
 
 def _gateway_present() -> bool:
@@ -313,22 +365,32 @@ def activation_hint(result: dict[str, Any]) -> str:
         lines.append(f"Live in open chats now: {tools} MCP tools, {len(live.get('skills') or ())} skills.")
     lines.extend(f"MCP server {s['name']} not connected: {s.get('error') or 'unknown error'}"
                  for s in live.get("mcp_servers") or () if not s.get("connected"))
+    has_activation_details = bool(lines)
+    if result.get("backend_error"):
+        lines.insert(0, f"Dashboard / Desktop backend activation failed: {result['backend_error']}. "
+                     "Restart that backend to load the plugin.")
     if missing := act.get("missing_dependencies"):
         return "\n".join([*lines, dependency_restart_hint(missing, act.get("missing_in") or [])])
+    if error := act.get("load_error"):
+        return "\n".join([*lines, f"The updated provider plugin failed to load ({error}); "
+                                  "the previous version keeps serving."])
     if not result.get("gateway_reloaded"):
         # Live in open chats, or no gateway runs or is installed for this profile (first-time setup):
         # a messaging gateway that starts later loads it at boot, so a restart applies to nothing.
-        if lines or not _gateway_present():
+        if has_activation_details or not _gateway_present():
             return "\n".join(lines)
         return "\n".join([*lines, "Restart the gateway for the plugin to take effect:\n  hermes gateway restart"])
     now, deferred = act.get("activated_now") or {}, act.get("deferred") or {}
     parts = []
     if now:
-        parts.append("active in the running gateway now: " + ", ".join(sorted(now)))
+        now_labels = {"provider": "model provider (new sessions use this version)"}
+        parts.append("active in the running gateway now: " + ", ".join(now_labels.get(k, k) for k in sorted(now)))
     if deferred:
         labels: dict[str, str] = {"tools": "tools (next session)", "prompt": "system prompt (next session)",
                                   "mcp_servers": "MCP servers (next session)"}
         parts.append("deferred: " + ", ".join(labels.get(k, k) for k in sorted(deferred)))
     if not parts:
+        if result.get("backend_error"):
+            return "\n".join([*lines, "Gateway reloaded plugins."])
         return "\n".join([*lines, "Gateway reloaded plugins; nothing of this plugin needs a session or restart."])
     return "\n".join([*lines, "Gateway reloaded plugins — " + "; ".join(parts) + "."])

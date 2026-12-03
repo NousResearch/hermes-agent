@@ -6,6 +6,14 @@ import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { adoptNewSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/composer'
 import { $confirmRequest, runConfirm, settleConfirm } from '@/store/confirm'
+import { $fleetRoster } from '@/store/fleet-roster'
+import {
+  $hydratingSecondaryConnections,
+  clearSecondaryConnectionsHydrating,
+  keepRoute,
+  keptRouteOpened,
+  secondaryRouteOpened
+} from '@/store/gateway-kept-routes'
 import { $hubInstalledOverride } from '@/store/hub-actions'
 import { requestMcpInstallFromDeepLink } from '@/store/mcp-deeplink-install'
 import { requestPluginCatalogInstallFromDeepLink } from '@/store/plugin-catalog-install'
@@ -1051,6 +1059,136 @@ describe('useDesktopIntegrations', () => {
 
       unmount()
       dropSessionState('runtime-999')
+    })
+  })
+
+  describe('kept gateway opens', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+      $fleetRoster.set(null)
+      clearSecondaryConnectionsHydrating()
+    })
+    it('folds the launch burst of kept-route opens into one sessions refresh, and drops a pending one on unmount', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const refreshSessions = vi.fn()
+      const gateways = ['homelab', 'vps', 'nas', 'office', 'lab']
+      const releases = gateways.map(gateway => keepRoute(gateway, 'default'))
+
+      const { unmount } = renderHook(() =>
+        useDesktopIntegrations({
+          activeProfile: 'default',
+          chatOpen: false,
+          hasPreview: false,
+          locationPathname: '/',
+          navigate,
+          profileReady: false,
+          refreshSessions,
+          resumeExhaustedSessionId: null,
+          resumeLastSession: false,
+          routedSessionId: null,
+          runtimeIdByStoredSessionId: { current: new Map() },
+          sessions: []
+        })
+      )
+
+      try {
+        for (const gateway of gateways) {
+          keptRouteOpened(gateway, 'default')
+          vi.advanceTimersByTime(100)
+        }
+
+        expect(refreshSessions).not.toHaveBeenCalled()
+        vi.advanceTimersByTime(1_000)
+        expect(refreshSessions).toHaveBeenCalledTimes(1)
+
+        keptRouteOpened('homelab', 'default')
+        unmount()
+        vi.advanceTimersByTime(1_000)
+        expect(refreshSessions).toHaveBeenCalledTimes(1)
+      } finally {
+        releases.forEach(release => release())
+      }
+    })
+
+    it('HADESK-234: refreshes sessions once when a secondary gateway becomes reachable in $fleetRoster or opens, marks it hydrating, and does not loop on steady roster polls', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      let resolveRefresh!: () => void
+      const refreshSessions = vi.fn(
+        () =>
+          new Promise<void>(resolve => {
+            resolveRefresh = resolve
+          })
+      )
+
+      const { unmount } = renderHook(() =>
+        useDesktopIntegrations({
+          activeProfile: 'default',
+          chatOpen: false,
+          hasPreview: false,
+          locationPathname: '/',
+          navigate,
+          profileReady: false,
+          refreshSessions,
+          resumeExhaustedSessionId: null,
+          resumeLastSession: false,
+          routedSessionId: null,
+          runtimeIdByStoredSessionId: { current: new Map() },
+          sessions: []
+        })
+      )
+
+      try {
+        // Primary-only roster: no secondary refresh yet.
+        $fleetRoster.set({
+          agents: [],
+          primaryConnectionId: 'causal-premise',
+          sources: [{ connectionId: 'causal-premise', kind: 'remote', label: 'Cloud', reachable: true }]
+        })
+        vi.advanceTimersByTime(1_000)
+        expect(refreshSessions).not.toHaveBeenCalled()
+
+        // Secondary gateway ham-sdhost-cc becomes reachable after cold boot -> schedules coalesced refresh & marks hydrating.
+        $fleetRoster.set({
+          agents: [],
+          primaryConnectionId: 'causal-premise',
+          sources: [
+            { connectionId: 'causal-premise', kind: 'remote', label: 'Cloud', reachable: true },
+            { connectionId: 'ham-sdhost-cc', kind: 'ssh', label: 'ham.sdhost.cc', reachable: true }
+          ]
+        })
+        expect($hydratingSecondaryConnections.get().has('ham-sdhost-cc')).toBe(true)
+
+        vi.advanceTimersByTime(500)
+        expect(refreshSessions).toHaveBeenCalledTimes(1)
+
+        resolveRefresh()
+        await Promise.resolve()
+        expect($hydratingSecondaryConnections.get().has('ham-sdhost-cc')).toBe(false)
+
+        // Steady-state roster poll with identical reachable sources must NOT trigger another refresh.
+        $fleetRoster.set({
+          agents: [],
+          primaryConnectionId: 'causal-premise',
+          sources: [
+            { connectionId: 'causal-premise', kind: 'remote', label: 'Cloud', reachable: true },
+            { connectionId: 'ham-sdhost-cc', kind: 'ssh', label: 'ham.sdhost.cc', reachable: true }
+          ]
+        })
+        vi.advanceTimersByTime(1_000)
+        expect(refreshSessions).toHaveBeenCalledTimes(1)
+
+        // Multiple profiles opening on another secondary ('local') fold into ONE refresh.
+        secondaryRouteOpened('local')
+        secondaryRouteOpened('local')
+        expect($hydratingSecondaryConnections.get().has('local')).toBe(true)
+        vi.advanceTimersByTime(500)
+        expect(refreshSessions).toHaveBeenCalledTimes(2)
+        resolveRefresh()
+        await Promise.resolve()
+        expect($hydratingSecondaryConnections.get().has('local')).toBe(false)
+      } finally {
+        unmount()
+      }
     })
   })
 })

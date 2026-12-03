@@ -1,0 +1,419 @@
+/* Active session & subagent sidebar indicators, Type label transitions, title mask reveal,
+   collapsed roll-ups, and hover/focus subagent popover (HADESK-284). */
+
+@property --portal-rv {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes portal-indicator-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes portal-type-ch-out {
+  to {
+    opacity: 0;
+    transform: translateX(2px);
+  }
+}
+
+@keyframes portal-type-ch-in {
+  from {
+    opacity: 0;
+    transform: translateX(-3px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes portal-type-fade-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes portal-type-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes portal-title-reveal {
+  from {
+    --portal-rv: var(--rv-from);
+  }
+
+  to {
+    --portal-rv: calc(var(--rv-to) + 32px);
+  }
+}
+
+/* ── Leading indicator glyphs (10px SVG spinner / dotted ring / static dot) ─────────────────── */
+
+.portal-indicator-glyph {
+  display: block;
+  width: 0.6875rem;
+  height: 0.6875rem;
+  flex-shrink: 0;
+  color: var(--portal-text-brand);
+}
+
+.portal-indicator-spin {
+  transform-origin: 50% 50%;
+  animation: portal-indicator-spin var(--portal-motion-spin) linear infinite;
+}
+
+.portal-indicator-orbit {
+  transform-origin: 50% 50%;
+  animation: portal-indicator-spin var(--portal-motion-orbit) linear infinite;
+}
+
+.portal-indicator-done {
+  color: var(--portal-status-online);
+}
+
+.portal-indicator-error {
+  color: var(--portal-status-error-ink);
+}
+
+.portal-indicator-dot {
+  display: block;
+  width: var(--portal-sidebar-dot);
+  height: var(--portal-sidebar-dot);
+  flex-shrink: 0;
+  border-radius: var(--portal-radius-round);
+}
+
+.portal-indicator-dot--attention {
+  background: var(--portal-sidebar-amber);
+}
+
+.portal-indicator-dot--unread {
+  background: var(--portal-text-primary);
+}
+
+/* ── Type label transition (fixed slot, zero reflow) ────────────────────────────────────────── */
+
+.portal-type-slot {
+  position: relative;
+  display: inline-grid;
+  align-items: center;
+  justify-items: end;
+  line-height: var(--portal-sidebar-label-line);
+}
+
+.portal-type-slot[data-align='start'] {
+  justify-items: start;
+}
+
+.portal-type-slot > * {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.portal-type-slot > .portal-type-old {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.portal-type-slot[data-align='start'] > .portal-type-old {
+  inset-inline-start: 0;
+  inset-inline-end: auto;
+}
+
+/* The outgoing label erases at its own width, past a box sized by the incoming one: the boxes that
+   clip their content (a row's meta, a collapsed project's roll-up) let it paint toward their start
+   while it plays, and keep clipping a longer incoming label at their end. */
+.portal-session-meta:has(.portal-type-slot.is-transitioning),
+.portal-collapsed-rollup--project:has(.portal-type-slot.is-transitioning) {
+  overflow: visible;
+  clip-path: inset(-0.5rem 0 -0.5rem -100vw);
+}
+
+[dir='rtl'] :is(.portal-session-meta, .portal-collapsed-rollup--project):has(.portal-type-slot.is-transitioning) {
+  clip-path: inset(-0.5rem -100vw -0.5rem 0);
+}
+
+.portal-type-seg {
+  display: inline-flex;
+  align-items: center;
+}
+
+.portal-type-seg[data-tone='brand'] {
+  color: var(--portal-text-brand);
+}
+
+.portal-type-seg[data-tone='attention'] {
+  color: var(--portal-sidebar-amber);
+}
+
+.portal-type-seg[data-tone='primary'] {
+  color: var(--portal-text-primary);
+}
+
+.portal-type-seg[data-tone='muted'] {
+  color: var(--portal-sidebar-meta);
+}
+
+.portal-type-ch {
+  display: inline-block;
+  white-space: pre;
+}
+
+.portal-type-slot.is-transitioning > .portal-type-old {
+  animation: portal-type-fade-out var(--ew) ease-in both;
+  animation-delay: var(--d);
+}
+
+.portal-type-slot.is-transitioning > .portal-type-new {
+  animation: portal-type-fade-in var(--tw) var(--portal-ease-type-fade) both;
+  animation-delay: calc(var(--d) + var(--t0));
+}
+
+.portal-type-slot.is-transitioning > .portal-type-old .portal-type-ch {
+  animation: portal-type-ch-out var(--portal-motion-type-out) ease-in both;
+  animation-delay: calc(var(--d) + var(--k) * var(--portal-motion-type-erase-step));
+}
+
+.portal-type-slot.is-transitioning > .portal-type-new .portal-type-ch {
+  animation: portal-type-ch-in var(--portal-motion-type-in) var(--portal-ease-type-in) both;
+  animation-delay: calc(var(--d) + var(--t0) + var(--k) * var(--portal-motion-type-in-step));
+}
+
+/* ── Title reveal mask when trailing label shrinks ──────────────────────────────────────────── */
+
+.portal-session-title.portal-title-reveal {
+  text-overflow: clip;
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    var(--portal-raw-black) calc(var(--portal-rv) - 32px),
+    transparent var(--portal-rv)
+  );
+  mask-image: linear-gradient(
+    90deg,
+    var(--portal-raw-black) calc(var(--portal-rv) - 32px),
+    transparent var(--portal-rv)
+  );
+  animation: portal-title-reveal var(--portal-motion-title-reveal) var(--portal-ease-reveal) both;
+}
+
+/* ── Collapsed agent & project roll-ups (Figma B) ───────────────────────────────────────────── */
+
+.portal-collapsed-rollup {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.375rem;
+  font-family: var(--portal-sidebar-meta-font);
+  font-size: var(--portal-sidebar-caption);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: var(--portal-tracking-ui);
+  line-height: var(--portal-sidebar-label-line);
+}
+
+.portal-collapsed-rollup--project {
+  flex-shrink: 1;
+  overflow: hidden;
+  margin-inline-end: 0.25rem;
+}
+
+/* A collapsed project's roll-up gives way to its name below this floor and clips at its end, where
+   the least urgent part sits ("1 needs you" leads); the row's accessible name carries all of it. */
+.portal-project-row:has(> .portal-collapsed-rollup--project) > .portal-project-name {
+  min-width: 3rem;
+}
+
+.portal-collapsed-rollup--agent {
+  display: flex;
+  flex-shrink: 1;
+  overflow: hidden;
+  line-height: inherit;
+}
+
+.portal-collapsed-rollup--agent .portal-type-slot {
+  line-height: inherit;
+}
+
+/* On the dark solid-blue selected agent card, brand ink drops below AA: switch roll-up ink & glyph to white. */
+:root.dark [data-slot='agent-heading'][data-active-agent] .portal-collapsed-rollup .portal-indicator-glyph,
+:root.dark [data-slot='agent-heading'][data-active-agent] .portal-collapsed-rollup .portal-type-seg[data-tone='brand'],
+:root.dark [data-slot='agent-heading'][data-active-agent] .portal-collapsed-rollup .portal-type-seg[data-tone='muted'] {
+  color: var(--portal-sidebar-row-selected-ink);
+}
+
+:root.dark [data-slot='agent-heading'][data-active-agent] .portal-collapsed-rollup .portal-indicator-dot--attention,
+:root.dark [data-slot='agent-heading'][data-active-agent] .portal-collapsed-rollup .portal-type-seg[data-tone='attention'] {
+  color: var(--portal-sidebar-amber);
+}
+
+/* ── Hover / focus subagent popover (Figma A, WCAG 1.4.13) ──────────────────────────────────── */
+
+.portal-subagent-popover {
+  position: fixed;
+  z-index: var(--portal-layer-popover);
+  display: flex;
+  width: 18rem;
+  max-width: calc(100vw - 1rem);
+  /* A long batch scrolls its task list inside the window's 8px margins rather than running off it. */
+  max-height: calc(100dvh - 1rem);
+  flex-direction: column;
+  border: 1px solid var(--portal-stroke-floating);
+  border-radius: var(--portal-sidebar-popover-radius);
+  background: var(--portal-surface-elevated);
+  box-shadow: var(--portal-shadow-floating);
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  opacity: 0;
+  transform: translateX(-4px);
+  transition:
+    opacity var(--portal-motion-fast) var(--portal-ease),
+    transform var(--portal-motion-fast) var(--portal-ease);
+}
+
+.portal-subagent-popover[data-positioned='true'] {
+  opacity: 1;
+  transform: none;
+}
+
+.portal-subagent-popover-status {
+  display: flex;
+  min-height: 2.75rem;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.625rem 0.875rem;
+  color: var(--portal-text-brand);
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-medium);
+}
+
+.portal-subagent-popover-list {
+  min-height: 0;
+  margin: 0;
+  padding: 0.25rem 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-top: 1px solid var(--portal-stroke-divider);
+  list-style: none;
+}
+
+.portal-subagent-popover-row {
+  display: grid;
+  min-height: 2.75rem;
+  grid-template-columns: 0.75rem 1fr auto;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.875rem;
+  color: var(--portal-text-secondary);
+}
+
+.portal-subagent-popover-row[data-done='true'] {
+  color: var(--portal-text-tertiary);
+}
+
+.portal-subagent-popover-task {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.portal-subagent-popover-id {
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-mono);
+  font-size: var(--portal-type-caption-size);
+}
+
+.portal-subagent-popover-row[data-done='true'] .portal-subagent-popover-id {
+  color: var(--portal-text-tertiary);
+}
+
+.portal-subagent-popover-sep {
+  color: var(--portal-text-tertiary);
+}
+
+.portal-subagent-popover-state {
+  flex-shrink: 0;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-mono);
+  font-size: var(--portal-type-caption-size);
+}
+
+/* ── Reduced motion & renderer-animations-paused (WCAG 2.2.2) ───────────────────────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  .portal-indicator-spin,
+  .portal-indicator-orbit {
+    animation: none;
+  }
+
+  .portal-type-slot.is-transitioning > .portal-type-old,
+  .portal-type-slot.is-transitioning > .portal-type-old .portal-type-ch {
+    animation: none;
+    opacity: 0;
+  }
+
+  .portal-type-slot.is-transitioning > .portal-type-new,
+  .portal-type-slot.is-transitioning > .portal-type-new .portal-type-ch {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+
+  .portal-session-title.portal-title-reveal {
+    animation: none;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+
+  .portal-subagent-popover {
+    transition: none;
+    transform: none;
+  }
+}
+
+:root[data-renderer-animations-paused] :is(.portal-indicator-spin, .portal-indicator-orbit) {
+  animation: none !important;
+}
+
+:root[data-renderer-animations-paused]
+  :is(.portal-type-slot.is-transitioning > .portal-type-old, .portal-type-slot.is-transitioning > .portal-type-old .portal-type-ch) {
+  animation: none !important;
+  opacity: 0;
+}
+
+:root[data-renderer-animations-paused]
+  :is(.portal-type-slot.is-transitioning > .portal-type-new, .portal-type-slot.is-transitioning > .portal-type-new .portal-type-ch) {
+  animation: none !important;
+  opacity: 1;
+  transform: none;
+}
+
+:root[data-renderer-animations-paused] .portal-session-title.portal-title-reveal {
+  animation: none !important;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+:root[data-renderer-animations-paused] .portal-subagent-popover {
+  transition: none !important;
+  transform: none;
+}

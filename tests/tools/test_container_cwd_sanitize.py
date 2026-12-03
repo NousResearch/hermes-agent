@@ -75,7 +75,7 @@ class TestOverrideCwdSanitizedAtCallSite:
         monkeypatch.setattr(tt, "_get_env_config", lambda: config)
         monkeypatch.setattr(tt, "_start_cleanup_thread", lambda: None)
         monkeypatch.setattr(tt, "_check_all_guards", lambda *a, **k: {"approved": True})
-        monkeypatch.setattr("tools.terminal_tool_backends._create_environment", fake_create_environment)
+        monkeypatch.setattr("terminal_backends.backends._create_environment", fake_create_environment)
         # Force a fresh environment build so _create_environment is invoked.
         monkeypatch.setattr(tt, "_active_environments", {})
         monkeypatch.setattr(tt, "_last_activity", {})
@@ -125,7 +125,6 @@ class TestFileOpsCwdSanitizedAtCallSite:
         config = {
             "env_type": env_type,
             "docker_image": "pytorch/pytorch:latest",
-            "singularity_image": "docker://pytorch/pytorch:latest",
             "modal_image": "pytorch/pytorch:latest",
             "daytona_image": "pytorch/pytorch:latest",
             "cwd": config_cwd,
@@ -163,7 +162,7 @@ class TestFileOpsCwdSanitizedAtCallSite:
 
         monkeypatch.setattr(tt, "_get_env_config", lambda: config)
         monkeypatch.setattr(tt, "_start_cleanup_thread", lambda: None)
-        monkeypatch.setattr("tools.terminal_tool_backends._create_environment", fake_create_environment)
+        monkeypatch.setattr("terminal_backends.backends._create_environment", fake_create_environment)
         # Force a fresh environment build.
         monkeypatch.setattr(tt, "_active_environments", {})
         monkeypatch.setattr(tt, "_last_activity", {})
@@ -191,7 +190,7 @@ class TestFileOpsCwdSanitizedAtCallSite:
         cwd = self._run_and_capture_cwd(monkeypatch, "/workspace/task42")
         assert cwd == "/workspace/task42"
 
-    def test_host_override_sanitized_on_singularity(self, monkeypatch):
+    def test_host_override_sanitized_on_daytona(self, monkeypatch):
         cwd = self._run_and_capture_cwd(
-            monkeypatch, "/Users/me/workspace", env_type="singularity")
+            monkeypatch, "/Users/me/workspace", env_type="daytona")
         assert cwd == "/workspace"

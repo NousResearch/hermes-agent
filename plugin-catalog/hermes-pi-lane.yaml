@@ -1,0 +1,26 @@
+name: hermes-pi-lane
+repo: https://github.com/Akshxdev/hermes-pi-lane
+sha: "01b9bd720d8a3a01d1520b29b121674b69c802a0"
+title: Hermes Pi Lane
+description: "Run the pi coding agent from Hermes as a worker. The plugin adds two tools. `pi_delegate` runs one task and returns the final text, the token count and the session id. Send the same session id in a later call to continue the work. `pi_lane` keeps one pi child alive over the pi RPC protocol. You can send more work, correct a run while it works, read the status, read the log and stop the child. A lane keeps its session across agent turns and belongs to the conversation that started it. The plugin allows one writer for each working directory and session id. The plugin makes no network calls of its own and has no Python dependencies. It bundles one skill, `pi-lane`, that tells the agent which tool to use. Disclosure: the plugin starts the `pi` binary with your user permissions. pi has no sandbox. pi can read and write files and run commands in the working directory. pi uses its own provider, model and credentials, and it inherits the environment of the Hermes process. The plugin writes one JSONL log for each lane, with mode 0600, under the plugin data directory of the profile. It keeps a small ledger of lane ids in the same directory. A lane stops after 60 minutes with no activity, and a lane left by a crash is ended when the next Hermes process starts. It reads four plugin settings that only the operator sets: `pi_path` selects the pi binary, `trust` enables project-local pi files, `share_lanes` lets another session read a lane and `idle_timeout_min` sets the idle limit. The agent cannot set them. RPC mode has no user interface, so the plugin cancels an approval dialog and records the event."
+maintainer: Akshxdev
+tier: community
+category: tools
+requires_hermes: ">=0.22.3"
+version: "0.2.1"
+docs_url: https://github.com/Akshxdev/hermes-pi-lane#readme
+image: https://raw.githubusercontent.com/Akshxdev/hermes-pi-lane/01b9bd720d8a3a01d1520b29b121674b69c802a0/assets/banner-catalog.png
+platforms: [linux, macos]
+known_issues:
+  - "pi is not bundled. Install it first, or set the `pi_path` setting to its path."
+  - "pi runs with your user permissions and has no sandbox. It can read, write and run commands in the working directory."
+  - "Windows is not listed and not tested. An orphan process is never signalled there: the plugin clears the record instead."
+  - "A lane belongs to the conversation that started it. Another conversation cannot see or drive it unless the operator sets `share_lanes`, and even then it can only read."
+  - "The lane limits (4 per conversation, 16 per profile), the delegation budget (240 s) and the log cap are constants. Only `pi_path`, `trust`, `share_lanes` and `idle_timeout_min` are settings."
+  - "The idle sweep runs when a lane starts or a status is read. There is no background thread. A lane stops at the next call after its timeout, not at the exact minute."
+  - "pi inherits the environment of the Hermes process, including provider keys."
+capabilities:
+  provides_tools: [pi_delegate, pi_lane]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

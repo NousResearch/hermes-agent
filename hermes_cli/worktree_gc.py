@@ -249,9 +249,10 @@ def reclaim_dependencies(repo_root: str, *, dry_run: bool = False) -> list[str]:
     from hermes_cli.worktree_retention import disposable_dirs
     from hermes_cli.worktree_sweep import live_process_pids, pinned_now
     actions: list[str] = []
-    for tree in sorted((Path(repo_root) / ".worktrees").glob("*/")):
+    for tree in sorted((Path(os.path.realpath(repo_root)) / ".worktrees").glob("*/")):
         path = str(tree)
-        if (tree.is_symlink() or _KANBAN_RE.match(tree.name) or pinned_now(path)
+        # A symlink or a Windows junction resolves elsewhere: another checkout's files, not this repo's.
+        if (os.path.realpath(path) != path or _KANBAN_RE.match(tree.name) or pinned_now(path)
                 or ops._worktree_lock_is_live(repo_root, path) == "live" or live_process_pids([path]).get(path)):
             continue
         try:
@@ -262,7 +263,10 @@ def reclaim_dependencies(repo_root: str, *, dry_run: bool = False) -> list[str]:
             if dry_run:
                 actions.append(f"would delete {tree.name}/{rel} ({_tree_size_mb(tree / rel) or 0} MB)")
                 continue
+            parent = (tree / rel).parent
+            stamp = parent.stat()
             shutil.rmtree(tree / rel, ignore_errors=True)
+            os.utime(parent, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))  # the prune that follows ages trees by mtime
             actions.append(f"{'could not delete' if (tree / rel).exists() else 'deleted'} {tree.name}/{rel}")
     return actions
 

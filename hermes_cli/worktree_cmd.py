@@ -188,7 +188,7 @@ def _emergency(worktree_gc, repo_root: Optional[str], args) -> int:
     if not repos:
         print("No git repository here and none with Hermes worktrees on record (or pass --repo <path>).")
         return 1
-    # Trees only: merged branches hold no space worth the risk. Plain text: this is a person's last resort.
+    # Trees only: the merged-branch sweep frees nothing worth the risk. Plain text: a person's last resort.
     args.trees_only, args.branches_only, args.json = True, False, False
     for repo in repos:
         print(f"{repo}: reinstallable dependency folders of idle worktrees")

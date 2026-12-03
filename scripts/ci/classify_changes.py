@@ -248,6 +248,11 @@ _WINDOWS_ARM64_PATHS = (
     "pyproject.toml",
     "uv.lock",
     "setup-hermes.ps1",
+    # install.ps1 selects native ARM64 Python; its suites check that branch on
+    # the ARM64 runner, and the upgrade E2E lane does not run on plain PRs.
+    "scripts/install.ps1",
+    "scripts/tests/test-install-ps1-",
+    "tests/scripts/install/test_install_ps1_",
     "hermes_cli/main_desktop.py",
     "hermes_cli/windows_ssh_runtime.py",
     "scripts/desktop-update/",

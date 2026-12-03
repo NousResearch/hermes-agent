@@ -203,9 +203,14 @@ CASES = {
     # Prose cannot change the closure or the binary.
     "docs-only → no nix": (["README.md"], _lanes()),
     # install.ps1 and its PowerShell suites are exercised by platforms("windows")
-    # pytest files, so they must turn on python (which gates tests-os).
-    "install.ps1 → python + e2e_upgrade": (["scripts/install.ps1"], _lanes(python=True, e2e_upgrade=True)),
-    "installer suite → python": (["scripts/tests/test-install-ps1-longpath.ps1"], _lanes(python=True)),
+    # pytest files, so they must turn on python (which gates tests-os). It picks
+    # native ARM64 Python, which only the Windows ARM64 slices exercise.
+    "install.ps1 → python + windows_arm64 + e2e_upgrade": (["scripts/install.ps1"], _lanes(python=True, windows_arm64=True, e2e_upgrade=True)),
+    "installer suite → python + windows_arm64": (["scripts/tests/test-install-ps1-longpath.ps1"], _lanes(python=True, windows_arm64=True)),
+    "installer pytest → windows_arm64": (
+        ["tests/scripts/install/test_install_ps1_managed_python_provenance.py"],
+        _lanes(python=True, python_prod=False, scan=True, windows_arm64=True),
+    ),
     # The Windows desktop-update hand-off is a PowerShell integration surface:
     # its tests spawn the real script and poll its loopback server. They run
     # when the script, the Electron side that launches it, or their own test

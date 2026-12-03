@@ -209,7 +209,7 @@ Then a gate step in `ci.yaml` rewrites the result:
 | `site` | the Docusaurus site |
 | `bootstrap` | `install.sh` and its pin fragments and stamp |
 | `desktop_updater` | `scripts/desktop-update/` and its Windows hand-off tests |
-| `windows_arm64` | `pm/`, `hermes_platform/`, `pyproject.toml`, `uv.lock`, `setup-hermes.ps1`, `hermes_cli/main_desktop.py`, `hermes_cli/windows_ssh_runtime.py`, `scripts/desktop-update/`, Windows build-dep scripts |
+| `windows_arm64` | `pm/`, `hermes_platform/`, `pyproject.toml`, `uv.lock`, `setup-hermes.ps1`, `scripts/install.ps1` and its suites, `hermes_cli/main_desktop.py`, `hermes_cli/windows_ssh_runtime.py`, `scripts/desktop-update/`, Windows build-dep scripts |
 | `remote_backends` | the SSH/Docker terminal backends, the terminal tool, their real-backend tests |
 | `uv_lock` | `pyproject.toml` or `uv.lock` |
 | `deps` | `pyproject.toml` |

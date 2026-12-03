@@ -4308,8 +4308,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if not query:
             return
         self._accept_update()
-        if query.message is None:  # DM Topics can omit the tapped card (#162919)
-            query = self._dm_prompt_index.restore(query, self._bot)
+        # DM Topics can omit the tapped card (#162919); edits of our DM cards keep its index current.
+        query = self._dm_prompt_index.track(query, self._bot)
         data = query.data or ""
         cb = self._callback_ctx(query)
         # Model picker / generic choice picker (/reasoning, /fast) need a chat id.

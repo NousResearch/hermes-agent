@@ -62,8 +62,9 @@ class TestIgnoreUserConfigEnvGate:
         (tmp_path / "config.yaml").write_text(config_yaml)
 
     def _reload_cli(self, monkeypatch, tmp_path):
-        """Point cli._hermes_home at tmp_path and return a fresh load_cli_config."""
+        """Point HERMES_HOME (and cli._hermes_home) at tmp_path and return a fresh load_cli_config."""
         import cli
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         monkeypatch.setattr(cli, "_hermes_home", tmp_path)
         return cli.load_cli_config
 
@@ -134,13 +135,10 @@ class TestIgnoreUserConfigDelegationDefault:
     delegation reader must give the same cap as ``DEFAULT_CONFIG``."""
 
     def test_builtin_delegation_default_matches_the_delegate_tool_default(self):
-        """The CLI's built-in default (``hermes_cli/cli_config_load.py``, re-exported by ``cli``) is the
-        value a `--ignore-user-config` run actually uses."""
-        import cli
+        """The shared default a `--ignore-user-config` run uses is the delegate tool's own default."""
         from agent.subagents.spawn import DEFAULT_MAX_ITERATIONS
 
         assert DEFAULT_MAX_ITERATIONS == _default("delegation", "max_iterations")
-        assert cli._cli_config_defaults()["delegation"]["max_iterations"] == DEFAULT_MAX_ITERATIONS
 
     def test_ignore_user_config_resolves_the_shared_iteration_cap(self, tmp_path):
         """Fresh startup sees the user cap without the flag and the shared cap with it."""
@@ -206,6 +204,42 @@ class TestSharedDefaults:
         assert cfg["agent"]["max_turns"] == shared["agent"]["max_turns"] == _default("agent", "max_turns")
         assert cfg["delegation"]["max_iterations"] == shared["delegation"]["max_iterations"] == (
             _default("delegation", "max_iterations"))
+
+    @pytest.mark.parametrize("section, key, cli_value, user_value", [
+        ("model", "provider", "auto", "openrouter"),
+        ("display", "streaming", True, False),
+        ("display", "cli_refresh_interval", 0, 5),
+        ("openrouter", "min_coding_score", None, 0.7),
+        ("terminal", "lifetime_seconds", 300, 900),
+    ])
+    def test_cli_only_defaults_apply_only_while_unset(self, tmp_path, monkeypatch, section, key, cli_value, user_value):
+        """The CLI keeps its own answer for a key the shared defaults answer differently, until the
+        user sets it; an unset shared terminal default is not exported to the environment."""
+        import cli
+        monkeypatch.delenv("TERMINAL_TIMEOUT", raising=False)
+        self._home(tmp_path, monkeypatch)
+        assert cli.load_cli_config()[section][key] == cli_value
+        assert "TERMINAL_TIMEOUT" not in os.environ
+        self._home(tmp_path, monkeypatch, f"{section}:\n  {key}: {user_value}\n")
+        assert cli.load_cli_config()[section][key] == user_value
+
+    def test_a_legacy_env_type_is_the_backend_the_cli_reports(self, tmp_path, monkeypatch):
+        """``terminal.env_type`` with no ``backend`` gives one answer in the CLI config and the env."""
+        monkeypatch.delenv("TERMINAL_ENV", raising=False)
+        self._home(tmp_path, monkeypatch, "terminal:\n  env_type: docker\n")
+        import cli
+        terminal = cli.load_cli_config()["terminal"]
+        assert terminal["backend"] == terminal["env_type"] == os.environ["TERMINAL_ENV"] == "docker"
+
+    def test_an_ignored_terminal_section_leaves_the_launch_terminal_env_alone(self, tmp_path, monkeypatch):
+        """Under ``--ignore-user-config`` the file's terminal section does not let the defaults
+        overwrite a TERMINAL_* value the launch already set."""
+        self._home(tmp_path, monkeypatch, "terminal:\n  backend: docker\n")
+        monkeypatch.setenv("TERMINAL_ENV", "ssh")
+        monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+        import cli
+        cli.load_cli_config()
+        assert os.environ["TERMINAL_ENV"] == "ssh"
 
     def test_a_shell_terminal_timeout_survives_a_file_terminal_section(self, tmp_path, monkeypatch):
         """``hermes chat`` mirrors the file's terminal section to env; a key the file does not set

@@ -403,3 +403,61 @@ def test_installed_join_preserves_load_name_and_rejects_foreign_claim(catalog, m
     output, = installed.extend_installed_rows([dict(name='category/managed')])
     assert output['provider']['actions'] == []
     assert output['managed_state'] == 'unavailable'
+
+
+def test_concurrent_lookup_after_install_does_not_force_unload_twice(catalog, monkeypatch):
+    import threading
+    from hermes_cli import plugins
+    from hermes_cli.skill_catalog import http
+
+    changed = {'value': True}
+    forced = []
+    in_tree = threading.Event()
+    second_started = threading.Event()
+    release = threading.Event()
+
+    class FakeManager:
+        def tree_changed(self):
+            val = changed['value']
+            if val and not in_tree.is_set():
+                in_tree.set()
+                release.wait(timeout=2)
+            return val
+
+        def discover_and_load(self, force=False):
+            forced.append(force)
+            if force:
+                changed['value'] = False
+
+    monkeypatch.setattr(plugins, 'get_plugin_manager', lambda: FakeManager())
+    t1 = threading.Thread(target=http._lookup, args=(None,))
+    def second():
+        second_started.set()
+        http._lookup(None)
+    t2 = threading.Thread(target=second)
+    t1.start()
+    assert in_tree.wait(timeout=5)
+    t2.start()
+    assert second_started.wait(timeout=5)
+    release.set()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
+    assert forced == [True, False], f'expected [True, False], got {forced}'
+
+
+def test_read_timeout_message_and_network_budgets(catalog, monkeypatch):
+    from hermes_cli.skill_catalog import service as svc
+    from hermes_cli.skill_catalog.registry import snapshot
+    assert svc._BUDGETS['availability'] >= 10
+    assert svc._BUDGETS['search'] >= 15
+    entry, = snapshot()
+    now = [0.0]
+    monkeypatch.setattr(svc.time, 'monotonic', lambda: now[0])
+    def slow_search(*_args, **_kwargs):
+        now[0] = 100.0
+        return {'ok': True, 'data': {'items': [], 'next_cursor': None}}
+    monkeypatch.setattr(type(entry.provider), 'search', slow_search)
+    with pytest.raises(svc.CatalogError) as exc:
+        svc.call(entry, 'search', {'query': 'x'})
+    assert exc.value.code == 'timeout'
+    assert 'Review again to resume' not in exc.value.message

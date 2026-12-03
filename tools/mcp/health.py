@@ -218,7 +218,7 @@ class MCPServerHealthMixin:
             logger.warning("MCP server '%s': revived — session healthy again after "
                            "parking (state: parked → connected)", self.name)
         # A proven fresh transport clears the one-time permanent-failure grace and any race bookkeeping.
-        self._permanent_grace_used = self._teardown_race = False
+        self._permanent_grace_used = self._teardown_race = self._reconnecting = False
 
     def mark_suspect(self, reason: str) -> None:
         """Latch a suspicion (no I/O) and log it once (#81051/#77765/#84132)."""
@@ -229,14 +229,18 @@ class MCPServerHealthMixin:
     def _fail_inflight_calls(self, reason: str) -> None:
         """Cancel every in-flight RPC BEFORE the transport unwinds: the SDK does not always fail
         pending requests when streams close, so a call would otherwise wait out the full tool
-        timeout. Cancelling anything flags ``_teardown_race`` so run() treats the next reconnect
-        as recovery rather than charging the rapid-drop budget."""
+        timeout. Cancelling anything on reconnect flags ``_teardown_race`` so run() treats the
+        next reconnect as recovery rather than charging the rapid-drop budget."""
         victims = [t for t in self._inflight_tasks if not t.done()]
         if not victims:
             return
-        self._reconnecting = self._teardown_race = True
+        if reason == "reconnect":
+            self._reconnecting = self._teardown_race = True
         self.mark_suspect(f"{reason} tore down {len(victims)} in-flight call(s)")
+        reasons = getattr(self, "_teardown_reasons", None)
         for task in victims:
+            if isinstance(reasons, dict):
+                reasons[task] = reason
             task.cancel()
 
     def _stdio_children_dead(self) -> bool:

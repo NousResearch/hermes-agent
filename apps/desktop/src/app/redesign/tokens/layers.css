@@ -17,4 +17,6 @@
   /* A splash row's spotlight on the nav (app/discovery/nav-spotlight.tsx): over the rail, the chat
      sidebar and their sheets, which it points into; it is never hit. */
   --portal-layer-spotlight: 52;
+  /* Hover/focus popovers floating beside the sidebar: above sheets and the rail. */
+  --portal-layer-popover: 55;
 }

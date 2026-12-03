@@ -1,6 +1,7 @@
 """Request-bound provider routing around unchanged stock Skills handlers."""
 import asyncio
 import json
+import threading
 from pathlib import Path
 
 from fastapi import HTTPException, Request
@@ -12,6 +13,9 @@ from hermes_cli.skill_catalog.registry import snapshot
 from hermes_cli.skill_catalog.service import Service, call, pages
 from hermes_cli.skill_catalog.validation import CatalogError
 from hermes_cli.web_routers._common import destructive_profile
+
+
+_load_lock = threading.Lock()
 
 
 class CatalogRoute(APIRoute):
@@ -43,8 +47,9 @@ def _lookup(profile):
                and gate_manifest(manifest, set(disabled), set(enabled) if enabled is not None else None).action in ('load', 'load_now')
                and plugin_capability_granted(key, 'skills.catalog', config=config)
                for key, manifest in manifests.items()):
-            manager = get_plugin_manager()
-            manager.discover_and_load(force=manager.tree_changed())
+            with _load_lock:
+                manager = get_plugin_manager()
+                manager.discover_and_load(force=manager.tree_changed())
         return Service(home)
 
 

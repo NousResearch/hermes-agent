@@ -11,6 +11,7 @@ import { triggerHaptic } from '@/lib/haptics'
 import { $chatTextScale, setChatTextScale } from '@/store/chat-text-scale'
 import { $spentTipCount, $tipsEnabled, resetTips, setTipsEnabled } from '@/store/tips'
 import { $toursEnabled, setToursEnabled } from '@/store/tours'
+import { useTheme } from '@/themes/context'
 
 import { MakeItYours } from '../discovery/make-it-yours'
 import { $artworkChoice, NO_ARTWORK, setArtworkShown } from '../redesign/artwork'
@@ -33,6 +34,8 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
   const { t, locale, isSavingLocale } = useI18n()
   const copy = appearanceOverviewCopy(locale)
   const pages = useSettingsPagesCopy()
+  const { defaultThemeName, themeName } = useTheme()
+  const ownsArtwork = themeName === defaultThemeName
   const chatTextScale = useStore($chatTextScale)
   const tipsEnabled = useStore($tipsEnabled)
   const toursEnabled = useStore($toursEnabled)
@@ -40,7 +43,6 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
   const artworkChoice = useStore($artworkChoice)
   const advancedRef = useRef<HTMLDetailsElement>(null)
   const pendingSetting = useSettingDeepLink('config:appearance')
-
   // Saved general-setting links must reveal their target before highlighting it.
   useEffect(() => {
     if (
@@ -125,13 +127,15 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
                 }}
               />
             </div>
-            <ToggleRow
-              checked={artworkChoice !== NO_ARTWORK}
-              description={copy.artworkDescription}
-              id={settingElementId(ids.artwork)}
-              label={copy.artwork}
-              onChange={setArtworkShown}
-            />
+            {ownsArtwork && (
+              <ToggleRow
+                checked={artworkChoice !== NO_ARTWORK}
+                description={copy.artworkDescription}
+                id={settingElementId(ids.artwork)}
+                label={copy.artwork}
+                onChange={setArtworkShown}
+              />
+            )}
           </SettingsCard>
         </section>
 

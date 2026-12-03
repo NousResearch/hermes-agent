@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 
 import type { CatalogKind } from './catalog-data'
 import { type CatalogFacets, type CatalogSort, EMPTY_FACETS } from './catalog-query'
@@ -13,33 +13,60 @@ const toggled = (list: string[], value: string) =>
 export function useCatalogFilters(kind: CatalogKind, onChange: () => void) {
   const [facets, setFacets] = useState(EMPTY_FACETS)
   const [sort, setSortState] = useState<CatalogSort>(kind === 'plugins' ? 'stars' : 'discover')
+  const onChangeRef = useRef(onChange)
+  onChangeRef.current = onChange
 
-  const update = (next: (current: CatalogFacets) => CatalogFacets) => {
+  const update = useCallback((next: (current: CatalogFacets) => CatalogFacets) => {
     setFacets(next)
-    onChange()
-  }
+    onChangeRef.current()
+  }, [])
 
-  // `null` clears the facet (its "All" row).
-  const toggle = (facet: ListFacet) => (value: string | null) =>
-    update(current => ({ ...current, [facet]: value === null ? [] : toggled(current[facet], value) }))
+  const toggleFacet = useCallback(
+    (facet: ListFacet, value: string | null) =>
+      update(current => ({ ...current, [facet]: value === null ? [] : toggled(current[facet], value) })),
+    [update]
+  )
+
+  const setSort = useCallback((value: CatalogSort) => {
+    setSortState(value)
+    onChangeRef.current()
+  }, [])
+
+  const toggleSource = useCallback((value: string | null) => toggleFacet('sources', value), [toggleFacet])
+  // A source whose descriptor was retired leaves the rail with its selection.
+  const dropSources = useCallback(
+    (ids: string[]) => update(current => ({ ...current, sources: current.sources.filter(id => !ids.includes(id)) })),
+    [update]
+  )
+  const toggleCategory = useCallback((value: string | null) => toggleFacet('categories', value), [toggleFacet])
+  const toggleTag = useCallback((value: string | null) => toggleFacet('tags', value), [toggleFacet])
+  const toggleInstalled = useCallback(
+    () => update(current => ({ ...current, installedOnly: !current.installedOnly })),
+    [update]
+  )
+  const toggleUpdates = useCallback(
+    () => update(current => ({ ...current, updatesOnly: !current.updatesOnly })),
+    [update]
+  )
+  // Cards and "See all" drill into one category rather than toggling it.
+  const chooseCategory = useCallback(
+    (value: string) => update(current => ({ ...current, categories: [value], tags: [] })),
+    [update]
+  )
+  const clear = useCallback(() => update(() => EMPTY_FACETS), [update])
 
   return {
     facets,
     sort,
-    setSort: (value: CatalogSort) => {
-      setSortState(value)
-      onChange()
-    },
-    toggleSource: toggle('sources'),
-    // A source whose descriptor was retired leaves the rail with its selection.
-    dropSources: (ids: string[]) => update(current => ({ ...current, sources: current.sources.filter(id => !ids.includes(id)) })),
-    toggleCategory: toggle('categories'),
-    toggleTag: toggle('tags'),
-    toggleInstalled: () => update(current => ({ ...current, installedOnly: !current.installedOnly })),
-    toggleUpdates: () => update(current => ({ ...current, updatesOnly: !current.updatesOnly })),
-    // Cards and "See all" drill into one category rather than toggling it.
-    chooseCategory: (value: string) => update(current => ({ ...current, categories: [value], tags: [] })),
-    clear: () => update(() => EMPTY_FACETS)
+    setSort,
+    toggleSource,
+    dropSources,
+    toggleCategory,
+    toggleTag,
+    toggleInstalled,
+    toggleUpdates,
+    chooseCategory,
+    clear
   }
 }
 

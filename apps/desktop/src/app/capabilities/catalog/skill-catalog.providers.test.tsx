@@ -145,7 +145,7 @@ it.each([['searched cards', true, 'example'], ['list rows', false, '']] as const
   const { container } = render(<QueryClientProvider client={queryClient}><SkillCatalog profile={profile} query={query} renderInstalledDetail={() => null} skills={[]} /></QueryClientProvider>)
   await waitFor(() => expect(api.mock.calls.some(([request]) => request.path.includes('/search'))).toBe(true))
   await waitFor(() => expect(container.querySelector(`[data-entry-id="${identifier}"]`)).not.toBeNull())
-  expect(container.querySelectorAll('[data-entry-id]')).toHaveLength(60)
+  expect(container.querySelectorAll('[data-entry-id]')).toHaveLength(24)
 
   if (!cards) { expect(container.querySelector('[data-entry-id]')!.getAttribute('data-entry-id')).toBe(identifier) }
 

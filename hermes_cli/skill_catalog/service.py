@@ -8,7 +8,7 @@ from agent.runtime_scope import bind_profile_scope
 from hermes_cli.skill_catalog.registry import snapshot
 from hermes_cli.skill_catalog.validation import CatalogError, _reference, validate_request, validate_result
 
-_BUDGETS = dict(availability=3, installed=3, search=5, inspect=15, check=15, review=60, confirm=60)
+_BUDGETS = dict(availability=10, installed=5, search=15, inspect=20, check=20, review=60, confirm=60)
 
 
 def call(entry, method, payload, *, deadline=None):
@@ -34,8 +34,11 @@ def call(entry, method, payload, *, deadline=None):
             raise CatalogError(code, 'Catalog operation outcome is unknown.' if method == 'confirm'
                                else 'Catalog provider failed.') from None
         if time.monotonic() >= end or not authorized():
-            code = 'outcome_unknown' if method == 'confirm' else 'timeout'
-            raise CatalogError(code, 'Catalog result is unavailable. Review again to resume.')
+            if method == 'confirm':
+                raise CatalogError('outcome_unknown', 'Catalog operation outcome is unknown. Review again to resume.')
+            if not authorized():
+                raise CatalogError('consent_required', 'Catalog consent is required.')
+            raise CatalogError('timeout', 'Catalog response timed out.')
         try:
             return validate_result(method, result, entry)
         except CatalogError as exc:

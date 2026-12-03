@@ -48,13 +48,6 @@
   color: var(--portal-text-primary);
 }
 
-:root[data-shell='portal'] .discovery-welcome-stage {
-  display: flex;
-  flex: 1;
-  inline-size: 100%;
-  min-inline-size: 0;
-}
-
 /* The 640 column (the landing's, tokens/space.css), 85px under the stage's top (State content 18695:17157), 24 between
    its groups. */
 :root[data-shell='portal'] .discovery-welcome {

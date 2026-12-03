@@ -989,7 +989,7 @@ export const frOverrides = {
         description: 'Espace de travail sans éblouissement'
       },
       system: {
-        label: 'Système',
+        label: 'Automatique',
         description: "Suivre l'apparence du système"
       }
     },

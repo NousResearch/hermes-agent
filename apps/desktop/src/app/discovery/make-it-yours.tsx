@@ -21,12 +21,13 @@ import {
 import { appearanceAdvancedCopy } from '../settings/appearance-advanced-copy'
 
 import { useFirstTimeCopy } from './first-time-copy'
-const MODES = ['light', 'dark'] as const
+// Automatic follows the OS (`prefers-color-scheme`), the default for someone who has never picked.
+const MODES = ['system', 'light', 'dark'] as const
 
 /**
- * "Make it yours" (Figma 18695:18059): eight colours, light or dark, comfortable or compact
- * spacing, and the artworks (including a plain no-background option). Shared across first-time
- * onboarding, returning-user splash, and Settings › Appearance.
+ * "Make it yours" (Figma 18695:18059): eight colours, automatic / light / dark, comfortable or
+ * compact spacing, and the artworks (including a plain no-background option). Shared across
+ * first-time onboarding, returning-user splash, and Settings › Appearance.
  */
 export function MakeItYours() {
   const { locale, t } = useI18n()
@@ -36,7 +37,7 @@ export function MakeItYours() {
     comfortable: t.settings.appearance.sessionDensityComfortable,
     compact: t.settings.appearance.sessionDensityCompact
   }
-  const { defaultThemeName, renderedMode, setMode, themeName } = useTheme()
+  const { defaultThemeName, mode, renderedMode, setMode, themeName } = useTheme()
   const ownsArtwork = themeName === defaultThemeName
   const accent = useStore($portalAccent)
   const density = useStore($portalDensity)
@@ -146,22 +147,22 @@ export function MakeItYours() {
             ))}
           </fieldset>
           <fieldset className="discovery-theme-modes">
-            <legend className="sr-only">{copy.mode}</legend>
-            {MODES.map(mode => (
-              <label className="discovery-theme-mode" key={mode}>
+            <legend className="sr-only">{t.settings.appearance.colorMode}</legend>
+            {MODES.map(option => (
+              <label className="discovery-theme-mode" key={option}>
                 <input
-                  checked={renderedMode === mode}
+                  checked={mode === option}
                   className="sr-only"
                   name={`${group}-mode`}
                   onChange={() => {
                     triggerHaptic('crisp')
-                    setMode(mode)
-                    recordIaAction(`ia.theme_pick.mode_${mode}`)
+                    setMode(option)
+                    recordIaAction(`ia.theme_pick.mode_${option}`)
                   }}
                   type="radio"
-                  value={mode}
+                  value={option}
                 />
-                <span>{copy[mode]}</span>
+                <span>{t.settings.modeOptions[option].label}</span>
               </label>
             ))}
           </fieldset>

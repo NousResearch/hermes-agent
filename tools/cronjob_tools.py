@@ -65,7 +65,10 @@ from cron.job_args import (
 from cron.inbox import default_deliver as _inbox_default_deliver
 from cron.inbox import script_job_error as _inbox_script_job_error
 from agent.subagents.config import _get_max_async_children
+from gateway.session_context import get_session_env
+from hermes_cli.config_home import HomeInitializationError
 from tools.registry import registry, tool_error
+from utils import is_truthy_value
 
 
 def _dumps(payload: dict[str, Any]) -> str:
@@ -1070,6 +1073,26 @@ def _resolve_job_or_error(job_id: str):
     return job, None
 
 
+def _cron_session_create_blocked() -> bool:
+    """CLI half of the #25752 loop prevention: the cronjob model tool is withheld from
+    cron-spawned agents (``_resolve_cron_disabled_toolsets``) unless
+    ``cron.allow_agent_scheduling`` lifts it, but their terminal reaches this module anyway
+    (``hermes cron add``). A cron run stamps ``HERMES_CRON_SESSION`` on its subprocesses, so
+    under that marker ``create`` answers to the same switch. A config that cannot be loaded
+    reads as defaults, which leaves the switch off and creation blocked."""
+    if not is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")):
+        return False
+    try:
+        # Deferred, not module-top: hermes_cli.config is heavy on first import, and a module-top
+        # from-import could capture a test's load_config patch permanently (runtime_provider.py's
+        # late-bound delegates exist for the same reason).
+        from hermes_cli.config import load_config  # health: allow PLC0415 -- deliberate lazy import: keeps tool discovery off the config machinery and the binding patchable
+        cron_cfg = (load_config() or {}).get("cron") or {}
+    except HomeInitializationError:
+        cron_cfg = {}
+    return not cron_cfg.get("allow_agent_scheduling")
+
+
 def cronjob(
     action: str,
     job_id: Optional[str] = None,
@@ -1109,6 +1132,13 @@ def cronjob(
     a = dict(locals())
     try:
         normalized = (action or "").strip().lower()
+        if normalized == "create" and _cron_session_create_blocked():
+            return tool_error(
+                "Blocked: creating cron jobs from inside a cron run is disallowed "
+                "(loop prevention, the same rule that withholds the cronjob tool). "
+                "Add the job from an interactive session, or set "
+                "cron.allow_agent_scheduling: true in config.yaml to allow it.",
+                success=False)
         handler = _JOBLESS_ACTIONS.get(normalized)
         if handler is not None:
             return handler(a)

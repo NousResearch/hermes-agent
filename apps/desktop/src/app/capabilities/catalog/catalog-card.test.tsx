@@ -31,12 +31,18 @@ const entry = {
 
 afterEach(cleanup)
 
-it.each(['default', 'compact'] as const)('a %s card with no author names its source once, on the badge', variant => {
+// No author, or one that only repeats the badge in another case: the source is named once either way.
+it.each([
+  ['default', ''],
+  ['compact', ''],
+  ['default', 'community'],
+  ['compact', 'Community']
+] as const)('a %s card with author %j names its source once, on the badge', (variant, author) => {
   render(
     <CatalogCard
       accentIndex={0}
       action={null}
-      entry={entry}
+      entry={{ ...entry, author }}
       onCategory={() => {}}
       onOpen={() => {}}
       onSearch={() => {}}
@@ -45,7 +51,7 @@ it.each(['default', 'compact'] as const)('a %s card with no author names its sou
     />
   )
 
-  expect(screen.getAllByText('Community')).toHaveLength(1)
+  expect(screen.getAllByText(/^community$/i)).toHaveLength(1)
 })
 
 it('a card whose author is a real publisher keeps the author line beside the source badge', () => {

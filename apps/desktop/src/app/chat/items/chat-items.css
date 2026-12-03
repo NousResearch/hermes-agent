@@ -50,7 +50,7 @@
   color: var(--portal-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-micro-size);
-  font-weight: var(--portal-weight-regular);
+  font-weight: var(--portal-weight-display);
 }
 
 .chat-items-body {
@@ -182,6 +182,7 @@
   color: var(--portal-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-micro-size);
+  font-weight: var(--portal-weight-display);
 }
 
 .chat-items-trailing {

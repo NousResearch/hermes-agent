@@ -548,6 +548,7 @@
   color: var(--portal-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-micro-size);
+  font-weight: var(--portal-weight-display);
   letter-spacing: normal;
   overflow-wrap: anywhere;
 }

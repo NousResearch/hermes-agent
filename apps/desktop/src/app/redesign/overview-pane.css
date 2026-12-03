@@ -200,6 +200,7 @@
   color: var(--portal-text-brand);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.25;
 }
 
@@ -350,6 +351,7 @@
   color: var(--portal-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1;
   white-space: nowrap;
 }

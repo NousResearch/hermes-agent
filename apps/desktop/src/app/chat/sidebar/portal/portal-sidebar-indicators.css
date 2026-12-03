@@ -224,6 +224,7 @@
   font-family: var(--portal-sidebar-meta-font);
   font-size: var(--portal-sidebar-caption);
   font-variant-numeric: tabular-nums;
+  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-ui);
   line-height: var(--portal-sidebar-label-line);
 }
@@ -340,6 +341,7 @@
   color: var(--portal-text-primary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-caption-size);
+  font-weight: var(--portal-weight-display);
 }
 
 .portal-subagent-popover-row[data-done='true'] .portal-subagent-popover-id {
@@ -355,6 +357,7 @@
   color: var(--portal-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-caption-size);
+  font-weight: var(--portal-weight-display);
 }
 
 /* ── Reduced motion & renderer-animations-paused (WCAG 2.2.2) ───────────────────────────────── */

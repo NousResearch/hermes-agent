@@ -57,6 +57,7 @@
   color: var(--portal-sidebar-offer-body-ink);
   font-family: var(--portal-sidebar-meta-font);
   font-size: var(--portal-sidebar-label-size);
+  font-weight: var(--portal-weight-display);
   line-height: var(--portal-sidebar-row-line);
   text-wrap: pretty;
 }
@@ -91,6 +92,7 @@
   color: var(--portal-sidebar-offer-decline-ink);
   font-family: var(--portal-sidebar-meta-font);
   font-size: var(--portal-sidebar-label-size);
+  font-weight: var(--portal-weight-display);
   line-height: var(--portal-sidebar-row-line);
 }
 

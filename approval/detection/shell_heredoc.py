@@ -255,6 +255,27 @@ def iter_heredoc_bodies(command: str):
         command_start = body_cursor
 
 
+def heredoc_body_spans(command: str) -> list[tuple[int, int]] | None:
+    """``(start, end)`` of every heredoc body, quoted delimiter or not, terminator line included.
+    ``None`` when an opener cannot be parsed or a body is unterminated: the caller cannot tell the
+    command's words from body text then."""
+    spans: list[tuple[int, int]] = []
+    command_start = 0 if "<<" in command else len(command)
+    while command_start < len(command):
+        command_end, specs, unknown_operator, _operators, _owner = _scan_heredoc_command_unit(command, command_start)
+        if unknown_operator:
+            return None
+        body_cursor = command_end + 1
+        for delimiter, strip_tabs, _quoted, _opener in specs:
+            close_end = _find_heredoc_close(command, body_cursor, delimiter, strip_tabs)
+            if close_end is None:
+                return None
+            spans.append((body_cursor, close_end))
+            body_cursor = close_end
+        command_start = body_cursor if specs else command_end + 1
+    return spans
+
+
 def _inert_heredoc_body_ranges(
         command: str, consumer_re: re.Pattern = _INERT_HEREDOC_CONSUMER_RE) -> list[tuple[int, int]]:
     """``(start, end)`` of every provably inert body incl. its terminator line (see module

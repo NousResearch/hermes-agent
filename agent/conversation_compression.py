@@ -1147,6 +1147,9 @@ def run_compress_context_with_progress_timeout(
     # the Desktop for 10 minutes per turn).
     if request_exceeds_window:
         ceiling = idle
+    if telemetry_agent is not None and getattr(telemetry_agent, "_compression_blocked_transient", None) == "pool_saturated":
+        with contextlib.suppress(Exception):
+            telemetry_agent._compression_blocked_transient = None
     wait_started = time.monotonic()
     if precommit_deadline_monotonic is None:
         precommit_deadline_monotonic = wait_started + ceiling
@@ -1170,11 +1173,8 @@ def run_compress_context_with_progress_timeout(
     # poll idle budget + ceiling, fence-cancel on timeout so no late commit lands.
     from tools.context import propagate_context_to_thread
     executor = _get_compress_timeout_executor()
-    # Refuse rather than queue when the pool is full: a queued job would wait out
-    # its budget unstarted and run stale later. Skip compression this cycle.
-    # A queued job would silently wait out its whole budget without starting and stay eligible to run as a
-    # stale cancelled job when a worker recovers. Fail fast: continue without compression this cycle. See
-    # #76354.
+    # Refuse rather than queue when the pool is full: a queued job would wait out its budget
+    # unstarted and run stale later. Fail fast and continue without compression this cycle (#76354).
     if not _try_admit_compression_job():
         logger.warning(
             "Context compression pool saturated (%d workers busy) — refusing new compression this cycle and continuing without "
@@ -1185,6 +1185,8 @@ def run_compress_context_with_progress_timeout(
         # Saturation refusals must hit the same telemetry stream as other failures, or
         # a wedged pool looks like compression simply stopped being attempted.
         if telemetry_agent is not None:
+            with contextlib.suppress(Exception):
+                telemetry_agent._compression_blocked_transient = "pool_saturated"
             _emit_compression_attempt_telemetry(
                 telemetry_agent, started_at=time.monotonic(), commit_status="aborted", split_status="aborted",
                 failure_class="pool_saturated", include_last_telemetry=False,
@@ -1440,18 +1442,11 @@ def _automatic_compression_gate_blocks(
 
 
 def compression_blocked_transiently(agent: Any) -> bool:
-    """Type-pinned read of the transient-block signal.
-    Set when an automatic pass no-ops on a TRANSIENT guard (summary-failure cooldown or structural backoff).
-    Consumers must defer, not count it toward ``compression_exhausted``, or an overflow auto-reset wipes a
-    session that was merely cooling down. The permanent ``ineffective`` breaker never sets it.
-
-    See #97488.
-    Consumers (the overflow-recovery loops in ``conversation_loop``) must treat such a no-op as a temporary
-    defer, NOT as evidence the session is incompressible: counting it toward ``compression_exhausted`` lets
-    a real upstream ``context_length_exceeded`` auto-reset (wipe) a session whose compression was merely
-    cooling down (#97488). The permanent ``ineffective`` breaker intentionally does NOT set this signal — a
-    genuinely incompressible session must still be able to exhaust.
-    """
+    """Type-pinned read of the transient-block signal (#97488).
+    Set when an automatic pass no-ops on a TRANSIENT guard (summary-failure cooldown, structural backoff,
+    or compression-pool saturation). Consumers must defer rather than count it toward
+    ``compression_exhausted`` (which triggers gateway auto-reset); the permanent ``ineffective`` breaker
+    intentionally leaves it unset."""
     _sig = getattr(agent, "_compression_blocked_transient", None)
     return isinstance(_sig, str) and bool(_sig)
 

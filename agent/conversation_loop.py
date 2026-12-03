@@ -1185,10 +1185,16 @@ def _compression_deferred_result(agent, messages: list[dict], api_call_count: in
             "turn deferred: compression transiently blocked (%s) (session=%s) — not counting as "
             "compression exhaustion", block if isinstance(block, str) else "unknown guard", session,
         )
-        _final = (
-            "Context compression is temporarily paused after a recent failed attempt. Please retry "
-            "in a moment — compression will resume automatically (or run /compress to force a retry now)."
-        )
+        if block == "pool_saturated":
+            _final = (
+                "Context compression is temporarily busy across other active sessions. Please retry "
+                "in a moment — compression will resume automatically (or run /compress to try again now)."
+            )
+        else:
+            _final = (
+                "Context compression is temporarily paused after a recent failed attempt. Please retry "
+                "in a moment — compression will resume automatically (or run /compress to force a retry now)."
+            )
     else:
         holder = getattr(agent, "_compression_skipped_due_to_lock", None)
         logger.info(

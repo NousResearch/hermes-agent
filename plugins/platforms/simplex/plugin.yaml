@@ -47,6 +47,13 @@ optional_env:
     description: "Human label for the home channel (defaults to the ID)"
     prompt: "Home channel display name (or empty)"
     password: false
+  - name: SIMPLEX_FILES_DIR
+    description: >-
+      The daemon's --files-folder. Received files are reported relative to
+      it; without this, inbound attachments (voice notes, images, files)
+      are dropped.
+    prompt: "Daemon --files-folder path (or empty)"
+    password: false
   - name: HERMES_SIMPLEX_TEXT_BATCH_DELAY
     description: >-
       Quiet-period seconds (default: 0.8) used to concatenate rapid-fire

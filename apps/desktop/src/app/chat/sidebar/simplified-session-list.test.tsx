@@ -498,16 +498,22 @@ describe('active running indicators (HADESK-284)', () => {
 
       $subagentsBySession.set(Object.fromEntries(ids.map(id => [`rt-${id}`, [delegatedTask(id)]])))
 
-      const controls = { setHostVisible: (_: boolean) => {}, setShownIds: (_: readonly string[]) => {} }
+      const controls = {
+        setAmbiguousIds: (_: ReadonlySet<string>) => {},
+        setHostVisible: (_: boolean) => {},
+        setShownIds: (_: readonly string[]) => {}
+      }
 
       function List() {
         const [shownIds, setShownIds] = useState(ids)
+        const [ambiguousIds, setAmbiguousIds] = useState<ReadonlySet<string>>(new Set())
         controls.setShownIds = setShownIds
+        controls.setAmbiguousIds = setAmbiguousIds
 
         return (
           <SimplifiedSessionList
             activeSessionId={null}
-            ambiguousIds={new Set()}
+            ambiguousIds={ambiguousIds}
             onArchiveSession={noop}
             onBranchSession={noop}
             onDeleteSession={noop}
@@ -666,6 +672,19 @@ describe('active running indicators (HADESK-284)', () => {
 
       // A collapsing group or a search filter re-renders the list, not the host beside it.
       act(() => controls.setShownIds(['hold-b']))
+
+      expect(screen.queryByRole('tooltip')).toBeNull()
+    })
+
+    it('closes when its row is rebuilt under a new wrapper', () => {
+      const { controls, rowOf } = mountDelegatedRows(['hold-a'])
+
+      act(() => rowOf('hold-a').rowButton.focus())
+      expect(screen.getByRole('tooltip')).toBeTruthy()
+
+      // A twin with the same id drops the row's context menu wrapper: the row element is replaced
+      // while the row component stays mounted.
+      act(() => controls.setAmbiguousIds(new Set(['hold-a'])))
 
       expect(screen.queryByRole('tooltip')).toBeNull()
     })

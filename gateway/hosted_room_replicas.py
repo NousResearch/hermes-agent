@@ -17,41 +17,13 @@ from gateway.hosted_rooms import (
     local_authority_gateway_id)
 from gateway.hosted_rooms_common import bounded_int, clock
 from persistence.gateway.hosted_rooms import HostedPlacement, ReplicaError, ReplicaGapError, ReplicaPage
+from session_rules.hosted_rooms import _validate_page
 
 if TYPE_CHECKING:
     from persistence_assembly import Persistence
 
 
 _positive_int = partial(bounded_int, error=ReplicaError, low=1)
-
-
-def _validate_page(page: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    if not isinstance(page, dict):
-        raise ReplicaError("page must be an object")
-    events, authority = page.get("events"), page.get("authority")
-    if not isinstance(events, list):
-        raise ReplicaError("page.events must be a list")
-    if not isinstance(authority, dict):
-        raise ReplicaError("page.authority is required for replication")
-    gateway_id = _validate_identifier(
-        authority.get("gateway_id"), label="page.authority.gateway_id", max_chars=MAX_ACTOR_ID_CHARS)
-    epoch = _positive_int(authority.get("epoch"), message="page.authority.epoch must be a positive integer")
-    previous_seq: int | None = None
-    for event in events:
-        if not isinstance(event, dict):
-            raise ReplicaError("page events must be objects")
-        seq = _positive_int(event.get("seq"), message="event.seq must be a positive integer")
-        if previous_seq is not None and seq != previous_seq + 1:
-            raise ReplicaGapError("page events must be contiguous")
-        previous_seq = seq
-        for field in ("event_id", "kind"):
-            if not isinstance(event.get(field), str) or not event[field]:
-                raise ReplicaError(f"event.{field} must be a non-empty string")
-        if not isinstance(event.get("actor"), dict):
-            raise ReplicaError("event.actor must be an object")
-        if "payload" not in event:
-            raise ReplicaError("event.payload is required")
-    return events, {"gateway_id": gateway_id, "epoch": epoch}
 
 
 def ingest_page(

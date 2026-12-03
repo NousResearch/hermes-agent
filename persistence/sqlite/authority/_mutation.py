@@ -234,12 +234,13 @@ def _carrier_live_view(holder, conn, session_id, message_id):
 
 
 def _import(holder, conn, session_id, payload, *, owner):
+    from session_rules.imports import validate_import_payload
     from ..conversation._store.core import _IMPORT_MAX_SESSIONS
-    from ..housekeeping._portability import _attach_import_parents, _import_session_row, _validate_import_payload
+    from ..housekeeping._portability import _attach_import_parents, _import_session_row
     rows = payload['sessions']
     if len(rows) > _IMPORT_MAX_SESSIONS:
         raise AuthorityRefusal('invalid_params')
-    normalized, errors = _validate_import_payload(rows)
+    normalized, errors = validate_import_payload(rows)
     if errors or not normalized or session_id != normalized[0]['session']['id']:
         raise AuthorityRefusal('invalid_params')
     imported, skipped, parents = [], [], []

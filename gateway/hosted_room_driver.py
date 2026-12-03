@@ -8,28 +8,21 @@ and fencing are testable without process-global state.
 
 from __future__ import annotations
 
-import hashlib
 import math
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from functools import partial
 from typing import Any, Callable
 
-from gateway.hosted_rooms_common import bounded_int, canonical_json, compact_json, identifier, text
+from gateway.hosted_rooms_common import bounded_int, canonical_json, compact_json, identifier
 from persistence.gateway.hosted_rooms import (
     SHOWN_TASK_STATUSES, TASK_STATUSES, DriverLease, DriverValidationError, HostedPlacement, HostedTaskIdentity,
     RoomChangeRows, TaskAttempt, TaskStatus, TerminalStatus)
+from session_rules.hosted_tasks import (
+    MAX_IDENTIFIER_CHARS, MAX_PROMPT_BYTES, MAX_RESULT_JSON_BYTES, MAX_RETAINED_TERMINAL_TASKS,
+    MAX_TASK_PRUNE_BATCH, TERMINAL_TASK_RETENTION_SECONDS, _TASK_PAYLOAD_OPTIONAL_FIELDS,
+    _TASK_PAYLOAD_REQUIRED_FIELDS, normalize_task_payload as _task_payload, validate_bound_task_manifest)
 
 Clock = Callable[[], float]
-
-MAX_IDENTIFIER_CHARS = 128
-MAX_PROMPT_BYTES = 128 * 1024
-MAX_RESULT_JSON_BYTES = 256 * 1024
-TERMINAL_TASK_RETENTION_SECONDS = 30 * 24 * 60 * 60
-MAX_RETAINED_TERMINAL_TASKS = 2048
-MAX_TASK_PRUNE_BATCH = 1000
-
-_TASK_PAYLOAD_REQUIRED_FIELDS = frozenset({"target_profile", "prompt", "source_event_seq"})
-_TASK_PAYLOAD_OPTIONAL_FIELDS = frozenset({"target_member_id", "input_context", "attachments", "lead_routing"})
 
 
 _identifier = partial(identifier, error=DriverValidationError, max_chars=MAX_IDENTIFIER_CHARS)
@@ -61,57 +54,6 @@ def _lease_window(ttl_seconds: Any, clock: Clock) -> tuple[float, float]:
     if not math.isfinite(now + ttl):
         raise DriverValidationError("lease expiry must be finite")
     return now, ttl
-
-
-def validate_bound_task_manifest(value: Any) -> list[dict[str, Any]]:
-    """Validate store metadata plus the exact source event for each task input."""
-    from gateway.hosted_room_attachments import validate_task_manifest
-
-    if not isinstance(value, list) or not value:
-        raise DriverValidationError("attachments must be a non-empty list")
-    if any(not isinstance(item, Mapping) or "event_id" not in item for item in value):
-        raise DriverValidationError("task attachment requires event_id")
-    event_ids = [_identifier(item["event_id"], label="attachment event_id") for item in value]
-    try:
-        manifest = validate_task_manifest([
-            {key: val for key, val in item.items() if key != "event_id"} for item in value])
-    except ValueError as exc:
-        raise DriverValidationError(str(exc)) from exc
-    return [{**item, "event_id": event_id} for item, event_id in zip(manifest, event_ids)]
-
-
-def _task_payload(value: Any) -> tuple[dict[str, Any], str, str]:
-    if not isinstance(value, dict):
-        raise DriverValidationError("payload must be an object")
-    unknown = set(value) - _TASK_PAYLOAD_REQUIRED_FIELDS - _TASK_PAYLOAD_OPTIONAL_FIELDS
-    missing = _TASK_PAYLOAD_REQUIRED_FIELDS - set(value)
-    if unknown:
-        raise DriverValidationError(f"unknown payload fields: {', '.join(sorted(unknown))}")
-    if missing:
-        raise DriverValidationError(f"missing payload fields: {', '.join(sorted(missing))}")
-    target_profile = _identifier(value["target_profile"], label="target_profile")
-    prompt = text(value["prompt"], error=DriverValidationError, label="prompt", max_bytes=MAX_PROMPT_BYTES, strip=False)
-    source_event_seq = _bounded_int(
-        value["source_event_seq"], message="source_event_seq must be a positive integer", low=1)
-    normalized = {"target_profile": target_profile, "prompt": prompt, "source_event_seq": source_event_seq}
-    if "input_context" in value:
-        from gateway.hosted_room_task_input import validate_task_input
-
-        try:
-            normalized["input_context"] = validate_task_input(value["input_context"])
-        except ValueError as exc:
-            raise DriverValidationError(str(exc)) from exc
-    if "target_member_id" in value:
-        normalized["target_member_id"] = _identifier(value["target_member_id"], label="target_member_id")
-    if "attachments" in value:
-        normalized["attachments"] = validate_bound_task_manifest(value["attachments"])
-    if "lead_routing" in value:
-        # Present only on a lead's routing turn, and then exactly true: absence is an ordinary member turn.
-        if value["lead_routing"] is not True:
-            raise DriverValidationError("lead_routing must be true when present")
-        normalized["lead_routing"] = True
-    encoded = compact_json(normalized)
-    return normalized, encoded, hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def _check_same_room(lease: DriverLease, identity: HostedTaskIdentity) -> None:

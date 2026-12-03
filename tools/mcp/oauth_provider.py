@@ -142,17 +142,38 @@ class HermesProviderMixin:
         # step-up challenges into it), so the configured value is kept here and re-applied (#93719, #101467).
         self._hermes_configured_scope = getattr(self.context.client_metadata, "scope", None) or None
         self._hermes_challenge_scope: str | None = None
+        # The challenge's status distinguishes an advertisement (401: the resource states what it
+        # accepts) from a demand (403 insufficient_scope: the resource wants more than the grant
+        # carries). RFC 6750 section 3.1.
+        self._hermes_challenge_status: int | None = None
 
     def _hermes_pin_configured_scope(self) -> None:
         """Request exactly ``oauth.scope`` when it is set. Scopes the SDK would add from ``scopes_supported``
-        are dropped (logged); scopes the server's 401/403 challenge *demands* beyond it fail closed, so a
-        step-up never opens a broader consent screen than the operator configured."""
+        are dropped (logged); scopes the server's 403 ``insufficient_scope`` challenge *demands* beyond it fail
+        closed, so a step-up never opens a broader consent screen than the operator configured.
+
+        A 401 challenge is an *advertisement*, not a demand: per RFC 9728 the resource's protected-resource
+        metadata lists every scope the resource accepts, so a server exposing read and write tools on one
+        endpoint advertises their union. Failing closed on it makes such a server unreachable with any
+        narrower scope than that union -- the operator's configured ``oauth.scope`` is still what is
+        requested, and the consent screen stays read-only. Only a 403 ``insufficient_scope`` (RFC 6750
+        section 3.1) states that the authenticated grant itself is insufficient, and that still fails closed.
+        """
         pinned, challenge = self._hermes_configured_scope, self._hermes_challenge_scope
+        status = self._hermes_challenge_status
         self._hermes_challenge_scope = None
+        self._hermes_challenge_status = None
         if not pinned:
             return
         demanded = sorted(set((challenge or "").split()) - set(pinned.split()))
-        if demanded:
+        # A 401 challenge is the resource stating what it *accepts*; a 403
+        # ``insufficient_scope`` is a genuine demand for more (RFC 6750 section 3.1). And a
+        # challenge that does not even cover the configured scope is a demand whatever the
+        # status. So a challenge is an advertisement only when it is a 401 whose scope is a
+        # superset of the configured scope -- the server listing its full capability set,
+        # which necessarily includes what the operator asked for.
+        advertisement = status == 401 and set(pinned.split()) <= set((challenge or "").split())
+        if demanded and not advertisement:
             from mcp.client.auth.exceptions import OAuthFlowError  # health: allow PLC0415 -- the MCP SDK is imported lazily across this module
             raise OAuthFlowError(f"MCP server demands scopes outside the configured oauth.scope ({' '.join(demanded)}); "
                                  "not requesting them. Add them to oauth.scope if you mean to grant them.")
@@ -357,6 +378,7 @@ class HermesProviderMixin:
             # Only the resource's own challenge is a scope demand; discovery errors are not.
             from mcp.client.auth.utils import extract_scope_from_www_auth  # health: allow PLC0415 -- the MCP SDK is imported lazily across this module
             self._hermes_challenge_scope = extract_scope_from_www_auth(sent)
+            self._hermes_challenge_status = getattr(sent, "status_code", None)
         failure = _asm_discovery_failure(sent)
         if failure:
             discovery_failures.append(failure)

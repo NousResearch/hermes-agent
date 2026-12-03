@@ -86,7 +86,9 @@ export function useNewerPagePin({ budgetCut, groupKeys, groups, holding, session
   const pinned = live ? groupKeys.indexOf(pin.key) : -1
   const held = pinned >= 0 && pinned < budgetCut
   const hiddenCount = held ? pinned : budgetCut
-  const mountedWeight = held ? groups.slice(pinned).reduce((sum, group) => sum + group.weight, 0) : 0
+  // A grown budget is at least a full page, whose cut leaves the newest group
+  // out of its sum (firstVisibleGroupIndex), so the mounted weight does too.
+  const mountedWeight = held ? groups.slice(pinned, -1).reduce((sum, group) => sum + group.weight, 0) : 0
 
   const growBudget = useCallback(
     (budget: number, page: number) => Math.max(budget, mountedWeight) + page,

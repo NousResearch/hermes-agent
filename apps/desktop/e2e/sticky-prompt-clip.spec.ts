@@ -33,7 +33,7 @@ test('the sticky-prompt clip applies to its host without inheriting into the tur
 
   await page.setContent(`
     <style>${rendererCss()}</style>
-    <div data-sticky-prompt-clip data-testid="host" style="--sticky-prompt-clip: 24px">
+    <div data-sticky-prompt-clip data-testid="host" style="--sticky-prompt-clip: 24">
       <p data-testid="child">covered turn content</p>
     </div>
   `)
@@ -44,5 +44,5 @@ test('the sticky-prompt clip applies to its host without inheriting into the tur
   }))
 
   expect(styles.hostClipPath).toBe('inset(24px 0px 0px)')
-  expect(styles.childClip).toBe('0px')
+  expect(styles.childClip).toBe('0')
 })

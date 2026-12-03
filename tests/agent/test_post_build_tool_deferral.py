@@ -103,8 +103,8 @@ def _use_config(monkeypatch, defer):
 def build_agent(monkeypatch):
     """Build real AIAgents with a stub engine and memory provider; only external boundaries are faked."""
     monkeypatch.setattr("agent.model_metadata.get_model_context_length", lambda *_a, **_k: 204_800)
-    monkeypatch.setattr("model_tools.get_tool_definitions", lambda **_k: [])
-    monkeypatch.setattr("model_tools.check_toolset_requirements", lambda **_k: {})
+    monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda **_k: [])
+    monkeypatch.setattr("tools.schemas.check_toolset_requirements", lambda **_k: {})
     monkeypatch.setattr("agent.process_bootstrap.OpenAI", Mock())
 
     def build():
@@ -183,7 +183,7 @@ def test_bridge_searches_describes_and_validates_deferred_tools(deferred):
 
 
 def test_refresh_keeps_tool_bytes_and_deferred_calls(deferred):
-    from tools.mcp_tool_agent import refresh_agent_mcp_tools
+    from agent.tool_snapshot import refresh_agent_mcp_tools
     agent, engine, _ = deferred
     before = json.dumps(agent.tools)
 
@@ -198,7 +198,7 @@ def test_refresh_keeps_tool_bytes_and_deferred_calls(deferred):
 
 
 def test_refresh_drops_a_deferred_tool_whose_toolset_is_disabled(deferred):
-    from tools.mcp_tool_agent import refresh_agent_mcp_tools
+    from agent.tool_snapshot import refresh_agent_mcp_tools
     agent, engine, provider = deferred
 
     refresh_agent_mcp_tools(agent, disabled_override=["memory"])
@@ -218,7 +218,7 @@ def test_refresh_drops_a_deferred_tool_whose_toolset_is_disabled(deferred):
 def test_refresh_routes_a_deferred_engine_tool_it_admits(build_agent, monkeypatch):
     """The bridge names stay the same across these refreshes, so the request bytes do not change,
     but engine routing must follow the deferred catalog or an admitted call fails as unknown."""
-    from tools.mcp_tool_agent import refresh_agent_mcp_tools
+    from agent.tool_snapshot import refresh_agent_mcp_tools
     _use_config(monkeypatch, [*DEFERRED, "stub_status", "stub_recall_new"])
     agent, engine, _ = build_agent()
 

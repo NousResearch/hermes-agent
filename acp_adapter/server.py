@@ -490,7 +490,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
             logger.warning("Session %s: failed to register ACP MCP servers", state.session_id, exc_info=True)
             return
         try:
-            from model_tools import get_tool_definitions
+            from tools.schemas import get_tool_definitions
             from agent.memory_manager_tools import inject_memory_provider_tools
 
             agent = state.agent
@@ -506,7 +506,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
             )
             agent.valid_tool_names = {tool["function"]["name"] for tool in agent.tools or []}
             inject_memory_provider_tools(agent)
-            from tools.tool_search import defer_post_build_tools, post_build_tool_sources
+            from tools.deferral import defer_post_build_tools, post_build_tool_sources
             agent.tools, agent._deferred_post_build_tools = defer_post_build_tools(
                 agent.tools or [], enabled_toolsets=agent.enabled_toolsets,
                 disabled_toolsets=getattr(agent, "disabled_toolsets", None),
@@ -561,7 +561,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                     if any(int(getattr(agent, k, 0) or 0) > 0 for k in ("_user_turn_count", "_api_call_count")):
                         return
 
-                    from tools.mcp_tool_agent import refresh_agent_mcp_tools
+                    from agent.tool_snapshot import refresh_agent_mcp_tools
 
                     added = refresh_agent_mcp_tools(agent, quiet_mode=True)
                 if added:

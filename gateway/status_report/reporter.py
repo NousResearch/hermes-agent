@@ -36,6 +36,8 @@ _BEAT_TIMEOUT_S = 10.0
 # A machine freezes 2 to 4 s after its suspend is accepted; a goodbye still unanswered by then is lost anyway.
 _GOODBYE_TIMEOUT_S = 3.0
 _GOODBYE_QUIET_S = 60.0
+# For the whole last report of a gateway that is stopping: its exit can be this much later.
+_STOP_TIMEOUT_S = 3.0
 _TICK_S = 1.0
 # A wall-clock jump this long across one sleep of the loop is taken for the machine resuming from a
 # suspend. A loop stall or a forward clock step that long reads the same. Keep the loop's tick well under it.
@@ -54,8 +56,8 @@ def _jittered(interval_s: float) -> float:
 
 class StatusReporter:
     """Reports this gateway's status to the deployment's URL: a beat about every ``INTERVAL_S``, or
-    the interval the receiver's last stored reply set, and a goodbye before the gateway suspends
-    its own machine.
+    the interval the receiver's last stored reply set, a goodbye before the gateway suspends its
+    own machine, and one last beat that says it is not running as it begins to stop.
 
     Timed on the WALL clock. A machine suspend stops the monotonic clock the event loop sleeps on
     while the wall clock keeps host time, so a slept interval would resume with its remainder after
@@ -95,10 +97,12 @@ class StatusReporter:
         self._pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
         self._confirming: Optional[asyncio.Task[bool]] = None
         self._stopped = False
+        self._stopping = False
 
     async def run(self, is_running: Callable[[], bool], *, tick: float = _TICK_S) -> None:
-        """Poll until the gateway stops. The sleep between polls only bounds how soon a due report
-        is noticed; whether one is due is decided on the wall clock."""
+        """Poll until the gateway stops, then say that it is stopping. The sleep between polls
+        only bounds how soon a due report is noticed; whether one is due is decided on the wall
+        clock. A watcher that dies is not a stop: its supervisor respawns it, and it says nothing."""
         self._stopped = False
         try:
             while is_running():
@@ -112,6 +116,14 @@ class StatusReporter:
                 await asyncio.sleep(tick)
                 if time.time() - self._clock_seen_at >= _RESUMED_GAP_S:
                     self.awake()
+        except asyncio.CancelledError:
+            # A stop also cancels its watchers, and one with nothing to finish gets there before
+            # this loop has looked at the flag again.
+            if not is_running():
+                await self._say_stopping()
+            raise
+        else:
+            await self._say_stopping()
         finally:
             self._stopped = True
             for task in list(self._goodbyes):  # a goodbye outliving the watcher would report for it
@@ -188,9 +200,10 @@ class StatusReporter:
     def goodbye(self) -> None:
         """Start the last report before this machine suspends and return at once: the caller never
         waits for the receiver. One attempt with a short timeout, on its own task, which confirms
-        the sender lock first. Skipped by a gateway that is not the sender, or no longer is, and
-        while the receiver holds the sender off."""
-        if not self._is_sender or self._receiver_holds_off:
+        the sender lock first. Skipped by a gateway that is not the sender, or no longer is,
+        while the receiver holds the sender off, and once the gateway has begun to stop: a goodbye
+        then, after its last report or in its place, would have the receiver read a sleeping machine."""
+        if not self._is_sender or self._receiver_holds_off or self._stopping:
             return
         self._retry_body = None
         self._goodbyes_said += 1
@@ -243,6 +256,89 @@ class StatusReporter:
         self._hold_after_goodbye(outcome)
         logger.info("status report: goodbye %s (%s)", outcome.kind, outcome.status or "no reply")
 
+    async def _say_stopping(self) -> None:
+        """The last report of a gateway that begins to stop: a beat that says it is not running.
+        One attempt, never retried, with the sender lock confirmed first and still held. Skipped
+        by a gateway that is not the sender, while the receiver holds the sender off, and in the
+        quiet minute of a goodbye: a stop then is the machine going to sleep, which the goodbye
+        has said.
+
+        A stop cancels this task without waiting for it, the loop cancels every task again as it
+        closes, and the process then exits without joining its threads. So the report is waited
+        for here, through those cancels, until ``_STOP_TIMEOUT_S`` has passed: a stopped gateway's
+        process can exit about that much later when the lock, the status read or the receiver is
+        slow to answer, and the stop itself never waits. Work a thread gets to only after the
+        deadline is not run, so nothing is sent late; a post sent in time may be answered late."""
+        self._stopping = True
+        if not self._is_sender or self._receiver_holds_off or time.time() < self._no_beat_before:
+            return
+        seq = next(self._seqs)  # above a beat still on the wire, whichever reply comes first
+        deadline = asyncio.get_running_loop().time() + _STOP_TIMEOUT_S
+        if not await self._still_the_sender(deadline):
+            logger.debug("status report: stopping not sent (not the sender, or no lock answer in time)")
+            return
+        source = await self._done_by(deadline, lambda _left: self._read_scoped_source())
+        if source is None:
+            logger.debug("status report: stopping not sent (status not read: late or failed)")
+            return
+        body = build_report("beat", seq=seq, boot_id=self.boot_id, source=source, running=False)
+        outcome = await self._done_by(  # the post's timeout is what is left, not three seconds more
+            deadline, lambda left: post_report(self._target, body, timeout=left, opener=self._opener))
+        if outcome is None:
+            logger.debug("status report: stopping not answered (late or failed)")
+        else:
+            logger.info("status report: stopping %s (%s)", outcome.kind, outcome.status or "no reply")
+
+    async def _done_by(self, deadline: float, fn: Callable[[float], _T]) -> Optional[_T]:
+        """``fn(seconds_left)`` on the reporter's threads, waited for until *deadline* (the loop's
+        clock). None when it failed or is not done by then, so *fn* never returns None. A thread
+        that gets to it only after the deadline, behind busy ones, does not run it at all."""
+        until = time.monotonic() + (deadline - asyncio.get_running_loop().time())
+
+        def by_the_deadline() -> _T:
+            left = until - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("past the stop deadline")
+            return fn(left)
+
+        return await self._outlast(asyncio.wrap_future(self._submit(by_the_deadline)), deadline)
+
+    async def _still_the_sender(self, deadline: float) -> bool:
+        """The sender lock as of the stop, for the last report. Asked on the reporter's thread and
+        waited for here, not on a task of its own as before a beat: the loop's shutdown would
+        cancel that task before it had run."""
+        if self._confirming is not None and not self._confirming.done():
+            # One confirmation at a time: the one a beat left out answers for this report too. No
+            # answer by the deadline, or one the loop's shutdown cancelled, is no report.
+            return bool(await self._outlast(self._confirming, deadline))
+        taking = self._submit(acquire_scoped_lock, _LOCK_SCOPE, self._target.url)
+        answer = await self._outlast(asyncio.wrap_future(taking), deadline)
+        if answer is None:
+            # No answer in time, so no report. A late one would take the lock after run() has
+            # given it back, so the release is the thread's from here, and only its: the loop
+            # does not wait on a lock directory that is slow to answer.
+            self._is_sender = False
+            taking.add_done_callback(lambda done: self._give_back_if_held(done, True))
+            return False
+        self._is_sender = answer[0]
+        return self._is_sender
+
+    @staticmethod
+    async def _outlast(work: asyncio.Future[_T], deadline: float) -> Optional[_T]:
+        """The result of *work*, waited for until *deadline* (the loop's clock) through any cancel
+        of this task; None when it is late, failed or was cancelled itself. *work* is left running."""
+        work.add_done_callback(consume_detached_task_result)  # unread, the loop would log its error's text
+        loop = asyncio.get_running_loop()
+        while not work.done() and loop.time() < deadline:
+            try:
+                await asyncio.wait({work}, timeout=deadline - loop.time())
+            except asyncio.CancelledError:
+                continue
+        # Late also when the answer is in but the loop was kept from reading it until now.
+        if loop.time() >= deadline or not work.done() or work.cancelled() or work.exception() is not None:
+            return None
+        return work.result()
+
     async def _become_sender(self) -> bool:
         """Take, or confirm, the machine-local sender lock for this report URL before each report.
         Gateways of one machine that inherit the same URL share the lock, so it decides which of them
@@ -264,8 +360,9 @@ class StatusReporter:
             acquired, _holder = await asyncio.shield(asyncio.wrap_future(taking))
         except asyncio.CancelledError:
             # Callers wait through a shield; this is the loop's shutdown, after which nothing on
-            # it runs, so the thread releases.
-            was_sender = self._is_sender
+            # it runs, so the thread releases, and only the thread: a watcher still waiting for
+            # its last report must not release as well.
+            was_sender, self._is_sender = self._is_sender, False
             taking.add_done_callback(lambda done: self._give_back_if_held(done, was_sender))
             raise
         except Exception as exc:  # health: allow BLE001 -- an unexpected error must not keep a stopped watcher's lock

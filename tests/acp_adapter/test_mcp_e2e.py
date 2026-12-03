@@ -83,7 +83,7 @@ class TestMcpRegistrationE2E:
         ]
 
         with patch("tools.mcp.discovery.register_mcp_servers", side_effect=mock_register), \
-             patch("model_tools.get_tool_definitions", return_value=fake_tools):
+             patch("tools.schemas.get_tool_definitions", return_value=fake_tools):
             resp = await acp_agent.new_session(cwd="/tmp", mcp_servers=servers)
 
         assert isinstance(resp, NewSessionResponse)
@@ -220,7 +220,7 @@ class TestMcpRegistrationE2E:
         config = {"tools": {"tool_search": {"enabled": "on", "defer": ["stub_memory_search"]}}}
         servers = [McpServerStdio(name="srv", command="/bin/test", args=[], env=[])]
         with patch("tools.mcp.discovery.register_mcp_servers", return_value=[]), \
-             patch("model_tools.get_tool_definitions", return_value=[{"function": {"name": "terminal"}}]), \
+             patch("tools.schemas.get_tool_definitions", return_value=[{"function": {"name": "terminal"}}]), \
              patch("hermes_cli.config.load_config", return_value=config), \
              patch("hermes_cli.config.load_config_readonly", return_value=config):
             await acp_agent.load_session(cwd="/tmp", session_id=create_resp.session_id, mcp_servers=servers)
@@ -257,7 +257,7 @@ class TestSessionLifecycleMcpE2E:
         state.agent.valid_tool_names = set()
 
         with patch("tools.mcp.discovery.register_mcp_servers", side_effect=mock_register), \
-             patch("model_tools.get_tool_definitions", return_value=[]):
+             patch("tools.schemas.get_tool_definitions", return_value=[]):
             await acp_agent.load_session(cwd="/tmp", session_id=sid, mcp_servers=servers)
 
         assert "srv" in registered
@@ -284,7 +284,7 @@ class TestSessionLifecycleMcpE2E:
         state.agent.valid_tool_names = set()
 
         with patch("tools.mcp.discovery.register_mcp_servers", side_effect=mock_register), \
-             patch("model_tools.get_tool_definitions", return_value=[]):
+             patch("tools.schemas.get_tool_definitions", return_value=[]):
             await acp_agent.resume_session(cwd="/tmp", session_id=sid, mcp_servers=servers)
 
         assert "srv2" in registered
@@ -306,7 +306,7 @@ class TestSessionLifecycleMcpE2E:
 
         # Need to set up the forked session's agent too
         with patch("tools.mcp.discovery.register_mcp_servers", side_effect=mock_register), \
-             patch("model_tools.get_tool_definitions", return_value=[]):
+             patch("tools.schemas.get_tool_definitions", return_value=[]):
             fork_resp = await acp_agent.fork_session(
                 cwd="/tmp", session_id=sid, mcp_servers=servers
             )

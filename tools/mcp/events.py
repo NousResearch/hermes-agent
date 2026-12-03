@@ -23,6 +23,7 @@ from datetime import datetime
 from typing import Any, Optional
 
 from tools.mcp.common import _parse_boolish
+from tools.mcp.scope import _check_call_admission
 from tools.registry import tool_error
 
 logger = logging.getLogger("tools.mcp.client")
@@ -465,6 +466,7 @@ def _make_events_handler(op: str, label: str, rpc, *, needs_name: bool = True, n
 
             async def _call():
                 async with server._rpc_lock:
+                    _check_call_admission(server)
                     result = await rpc(server.session, args, server_name)
                 return json.dumps(result, ensure_ascii=False)
             return _handlers._dispatch(

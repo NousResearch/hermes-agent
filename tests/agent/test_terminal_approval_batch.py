@@ -25,11 +25,11 @@ def _agent():
     from tools.terminal_tool import TERMINAL_SCHEMA
     from tools.file_tools import READ_FILE_SCHEMA
     with (
-        patch("model_tools.get_tool_definitions", return_value=[
+        patch("tools.schemas.get_tool_definitions", return_value=[
             {"type": "function", "function": schema}
             for schema in (TERMINAL_SCHEMA, READ_FILE_SCHEMA)
         ]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
         patch("agent.model_metadata.fetch_model_metadata", return_value={}),
     ):

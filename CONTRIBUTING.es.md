@@ -122,8 +122,6 @@ Para JavaScript, ejecuta `pnpm install --frozen-lockfile` en la raíz del reposi
 hermes-agent/
 ├── run_agent.py              # Clase AIAgent — bucle de conversación central, despacho de herramientas, persistencia de sesión
 ├── cli.py                    # Clase HermesCLI — TUI interactiva, integración prompt_toolkit
-├── model_tools.py            # Orquestación de herramientas (capa delgada sobre tools/registry.py)
-├── toolsets.py               # Agrupaciones y presets de herramientas (hermes-cli, hermes-telegram, etc.)
 ├── persistence/              # Contratos de almacenamiento; persistence/sqlite/ es el backend SQLite (búsqueda FTS5, títulos de sesión)
 ├── persistence_assembly.py   # open_persistence(): la única entrada al almacén de un perfil
 ├── batch_runner.py           # Procesamiento en lote paralelo para generación de trayectorias
@@ -223,7 +221,7 @@ Mensaje del usuario → AIAgent._run_agent_loop()
 
 ### Patrones de Diseño Clave
 
-- **Herramientas auto-registradas**: Cada archivo de herramienta llama a `registry.register()` en el momento de importación. `model_tools.py` activa el descubrimiento importando todos los módulos de herramientas.
+- **Herramientas auto-registradas**: Cada archivo de herramienta llama a `registry.register()` en el momento de importación. `tools/schemas.py` activa el descubrimiento importando todos los módulos de herramientas.
 - **Agrupación en toolsets**: Las herramientas se agrupan en toolsets (`web`, `terminal`, `file`, `browser`, etc.) que pueden habilitarse/deshabilitarse por plataforma.
 - **Persistencia de sesión**: Todas las conversaciones se almacenan en SQLite a través de la interfaz de almacenamiento (`persistence/`, abierta con `persistence_assembly.open_persistence`) con búsqueda de texto completo y títulos de sesión únicos.
 - **Inyección efímera**: Los prompts del sistema y los mensajes de relleno se inyectan en el momento de la llamada API, nunca se persisten en la base de datos ni en los logs.
@@ -293,10 +291,10 @@ registry.register(
 
 **Listar el módulo y conectarlo a un toolset (ambos requeridos):** Añade el nombre del módulo
 a `_TOOL_MODULES` en `tools/registry.py`. `discover_builtin_tools()` importa exactamente esa
-lista cuando `model_tools` se carga, y `just check` falla cuando un archivo con una llamada de
+lista cuando `tools.schemas` se carga, y `just check` falla cuando un archivo con una llamada de
 nivel superior `registry.register(...)` no está en ella.
 
-Todavía debes añadir el nombre de la herramienta a la lista apropiada en `toolsets.py`
+Todavía debes añadir el nombre de la herramienta a la lista apropiada en `tools/toolsets.py`
 (por ejemplo `_HERMES_CORE_TOOLS` o un toolset dedicado); de lo contrario la herramienta
 se registra pero nunca se expone al agente.
 

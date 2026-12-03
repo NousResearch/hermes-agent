@@ -213,3 +213,70 @@ class TestFill:
             out = json.loads(browser_vault_tool.browser_vault_save_login(task_id="t"))
         assert [m.origin for m in store.list_items()] == ["https://bank.example"]
         _refused_before_resolution(out["fill"], backend, page)
+
+
+class _UnboundSupervisor(_FakePage):
+    """A supervisor that is attached but holds no page it can read (Lightpanda's single page)."""
+
+    def __init__(self):
+        super().__init__("", [])
+
+    def focus_page(self, origin, accept=None) -> dict:
+        return {"ok": False, "error": "no open page"}
+
+    def evaluate_runtime(self, expression: str, *, session_id=None, **kwargs) -> dict:
+        return {"ok": False, "error": "supervisor has no attached page session"}
+
+
+@pytest.mark.parametrize(("session", "supervisor", "error_type"), [
+    ({"session_name": "bu-direct", "features": {}}, None, "supervisor_required"),  # a session with no CDP endpoint
+    ({"features": {"local": True, "lightpanda": True}}, _UnboundSupervisor(), "engine_unsupported"),
+])
+def test_a_browser_the_vault_cannot_read_is_named_instead_of_asking_for_the_open_page(vault, session, supervisor,
+                                                                                      error_type):
+    """#132492, #157904: the login page is open, but the vault cannot reach or read the browser; the refusal
+    names that, not "navigate to the login page first", and nothing is resolved."""
+    from tools import browser_vault_tool
+
+    store, backend, _ = vault
+    meta = _login(store, otp=False)
+    with patch("browser.session.session_for_task", return_value=session), \
+            patch.object(browser_vault_tool, "_ensure_supervisor", return_value=supervisor):
+        filled = json.loads(browser_vault_tool.browser_vault_fill(meta.id, task_id="t"))
+        saved = json.loads(browser_vault_tool.browser_vault_save_login(task_id="t"))
+    assert (filled["success"], filled["error_type"]) == (False, error_type)
+    assert (saved["success"], saved["error_type"]) == (False, error_type)
+    assert backend.resolved == []
+
+
+def test_with_no_browser_open_yet_the_vault_asks_for_the_login_page(vault):
+    """No browser session at all is not a browser the vault cannot reach: fill, save_login and enter_code
+    ask for the page to be opened (browser_exec starts the browser), and nothing is resolved."""
+    from tools import browser_vault_tool
+
+    store, backend, _ = vault
+    meta = _login(store, otp=False)
+    with patch("browser.session.session_for_task", return_value={}), \
+            patch.object(browser_vault_tool, "_ensure_supervisor", return_value=None):
+        outs = [json.loads(op()) for op in (lambda: browser_vault_tool.browser_vault_fill(meta.id, task_id="t"),
+                                            lambda: browser_vault_tool.browser_vault_save_login(task_id="t"),
+                                            lambda: browser_vault_tool.browser_vault_enter_code(task_id="t"))]
+    assert [(o["success"], o.get("error_type")) for o in outs] == [(False, None)] * 3
+    assert "Navigate to the login page first" in outs[0]["error"]
+    assert backend.resolved == []
+
+
+def test_a_login_saved_for_an_ipv6_literal_fills_on_that_page(vault):
+    """#134207: the login saved as ``http://[FD00:0DB8::1]`` binds the origin the browser reports for the
+    page (``http://[fd00:db8::1]``), so the fill writes instead of refusing every time."""
+    from tools import browser_vault_tool
+
+    store, backend, _ = vault
+    meta = _login(store, origin="http://[FD00:0DB8::1]", otp=False)
+    assert meta.origin == "http://[fd00:db8::1]"
+    page = _FakePage("http://[fd00:db8::1]/login", _LOGIN_CONTROLS)
+    with _on_page(page):
+        out = json.loads(browser_vault_tool.browser_vault_fill(meta.id, task_id="t"))
+    assert out.get("error_type") != "origin_mismatch", out
+    assert backend.resolved == ["password"] and len(page.writes) == 1
+    assert '"http://[fd00:db8::1]"' in page.writes[0]  # the in-page origin assert names the page's own origin

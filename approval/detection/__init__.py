@@ -8,6 +8,7 @@
 - ``quoted_newlines``: quote-aware newline masking.
 - ``ansi_c``: rewrites bash/zsh ANSI-C quoting into plain single quotes.
 - ``env_split``: the GNU ``env -S`` projection.
+- ``deny_projection``: the executable projections the ``approvals.deny`` matcher reads.
 - ``home_fold``: folds the user home and ``HERMES_HOME`` to ``~/`` and ``~/.hermes/``.
 - ``hermes_store``: shell-path patterns for the Hermes home and its protected stores.
 - ``grep_spans``: quoted grep operand spans (inert data, not commands).
@@ -19,6 +20,7 @@
 - ``applescript``: AppleScript / JXA (``osascript``) classification.
 - ``windows_hardline``: Windows hardline rules.
 - ``wmic``: the ``wmic shadowcopy delete`` matcher.
+- ``sudo_stdin``: the sudo stdin guard (``sudo -S`` with no profile ``SUDO_PASSWORD``).
 - ``variation_selectors``: the hidden variation-selector matcher.
 """
 from hermes_agent.compat.loaded_modules import rebind_loaded_modules

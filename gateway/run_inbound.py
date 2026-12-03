@@ -42,9 +42,7 @@ from gateway.run_turn_setup_guard import (
     DurableCleanupKey, cancel_preagent_setup, drop_turn_marker_attrs, mark_durable_active_turn,
     pending_setup_busy_notice, run_bounded_durable_cleanup,
 )
-from gateway.session import (
-    SessionSource, build_session_context, label_shared_sender,
-)
+from gateway.session import SessionSource, build_session_context, label_shared_sender
 from gateway.turn_lease import TurnLeaseTimeoutError
 from hermes_cli.observability.shared_metrics_busy import (
     note_busy_admitting, note_busy_outcome, settle_busy_arrival, stamp_busy_arrival)

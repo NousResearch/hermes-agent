@@ -1,7 +1,7 @@
 name: identyclaw-auth
 title: IdentyClaw Auth
 repo: https://github.com/discernible-io/hermes-identyclaw-auth
-sha: e84519dcacf610787a3d2401fba18775553de135
+sha: 92e9132269994e44837e00b88eb82e2cdfe81389
 version: "0.3.4"
 description: >-
   Passport identity for Hermes: enroll a NEAR account, host-login JWT sessions,

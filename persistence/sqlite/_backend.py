@@ -36,7 +36,7 @@ from persistence import (
 )
 from storage_errors import is_disk_full_error, is_fts_scoped_corruption_error, is_sqlite_lock_error
 from storage_space import release_reserve
-from storage_user_copy import RESERVE_RELEASED, disk_full_notice
+from storage_user_copy import reserve_release_notice
 
 from . import _registry
 from ._holder import StoreHolder
@@ -152,7 +152,7 @@ def translated() -> Iterator[None]:
         error = _store_error(exc)
         # Give back the emergency reserve so the writes after this one (and the log line) have room.
         if isinstance(error, DiskFull) and release_reserve():
-            logger.warning("%s", disk_full_notice(RESERVE_RELEASED))
+            logger.warning("%s", reserve_release_notice())
         raise error from exc
 
 

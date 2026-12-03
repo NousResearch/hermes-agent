@@ -49,10 +49,10 @@ def tend_reserve() -> None:
     from hermes_cli.config_backend import ConfigBackendUnavailable
     from hermes_cli.resource_limits import configured_disk_reserve_mb
     from storage_space import ensure_reserve, release_reserve_if_full
-    from storage_user_copy import RESERVE_RELEASED, disk_full_notice
+    from storage_user_copy import reserve_release_notice
 
     if release_reserve_if_full():
-        logger.warning("%s", disk_full_notice(RESERVE_RELEASED))
+        logger.warning("%s", reserve_release_notice())
         return
     try:
         ensure_reserve(configured_disk_reserve_mb())

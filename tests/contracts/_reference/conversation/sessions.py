@@ -410,9 +410,10 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         table = self._table(scope)
         existing = table.get(spec.session_id)
         if existing is not None:
+            adds_parent_edge = existing["parent_session_id"] is None
             self._upsert(existing, spec, config, self._backend.owner_profile)
             if spec.parent_session_id:
-                self._inherit_from_parent(table, existing)
+                self._inherit_from_parent(table, existing, inherit_project=adds_parent_edge)
             return SessionId(spec.session_id)
         # A retired ABSENT id is never creatable again; the fence sits after the upsert arm.
         if spec.session_id in authority_state(self._backend, scope).snapshot["retired"]:
@@ -430,7 +431,7 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         owner = self._backend.owner_profile
         row["profile_name"] = spec.profile_name if (spec.profile_name or "").strip() else owner
         sync_lineage_markers(row)
-        self._inherit_from_parent(table, row)
+        self._inherit_from_parent(table, row, inherit_project=True)
         table[spec.session_id] = row
         self._backend.lineage._stamp_ancestors(scope, table, spec.session_id)
         return SessionId(spec.session_id)
@@ -457,8 +458,8 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         sync_lineage_markers(row)
 
     @staticmethod
-    def _inherit_from_parent(table: dict[str, dict[str, Any]], row: dict[str, Any]) -> None:
-        """Fill the unset columns a child inherits: cwd and git always, the owner within the same ``agent:<ns>:`` key namespace, and the routing and peer columns when the parent ended by compression and the child is no delegate or branch fork of it."""
+    def _inherit_from_parent(table: dict[str, dict[str, Any]], row: dict[str, Any], *, inherit_project: bool) -> None:
+        """Fill the unset columns a child inherits: cwd and git always, project membership only from the write that adds the parent edge (afterwards an unset one is the user's auto), the owner within the same ``agent:<ns>:`` key namespace, and the routing and peer columns when the parent ended by compression and the child is no delegate or branch fork of it."""
         parent = table.get(row["parent_session_id"]) if row["parent_session_id"] else None
         if parent is None:
             return
@@ -466,7 +467,7 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             if row[field] is None:
                 row[field] = parent[field]
         config = row["model_config"]
-        if row.get("project_id") is None and parent["session_id"] not in (
+        if inherit_project and row.get("project_id") is None and parent["session_id"] not in (
             config.get("_delegate_from"),
             config.get("_reset_from"),
         ):

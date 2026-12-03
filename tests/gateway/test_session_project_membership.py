@@ -272,6 +272,61 @@ async def test_sidebar_membership_mutation_lineage_inheritance_and_revision_bump
         store.close_all_db_handles()
 
 
+@pytest.mark.asyncio
+async def test_reupserting_a_branch_keeps_its_auto_membership(tmp_path, monkeypatch):
+    """A branch inherits its parent's project once, when its row gains the parent edge. After the
+    user resets it to auto (NULL), the constructor upsert the legacy server repeats on every submit
+    (``_ensure_session_db_row``) must not copy the parent's project back."""
+    from gateway.session_authority import SessionRef, initialize_session_authority
+    from gateway.session_controls import AuthorityConnection
+    from gateway.session_local import create_local_session
+    from gateway.session_mutations import mutate_session
+    from persistence import SessionId
+    from persistence.conversation.sessions import NewSession, SessionLineageKind
+
+    store, runner = _authority_fixture(tmp_path, monkeypatch)
+    authority = await initialize_session_authority(runner, profile_id="fixture", instance_id="owner")
+    actor = AuthorityConnection(authority, object(), {"user_id": "human", "profile_id": "fixture"}).actor
+    sessions = authority.persistence.sessions
+    work = tmp_path / "work"
+    work.mkdir()
+    project = _create_project(authority.persistence.scope.profile_dir, "Bundles")
+
+    def branch_of(parent: str, child: str) -> NewSession:
+        # Owned like a real branch: the parent's login stamp is what lets the actor mutate it.
+        return NewSession(session_id=SessionId(child), source="gui", parent_session_id=SessionId(parent),
+                          lineage_kind=SessionLineageKind.BRANCH, user_id=sessions.get(SessionId(parent)).user_id)
+
+    try:
+        ref = create_local_session(
+            authority, actor, {"request_id": "c1", "source": "gui", "cwd": str(work), "model": "m", "toolsets": []},
+        )
+        parent_id = authority.persistence.bindings.receipt(ref.session_id).entry["session_id"]
+        await mutate_session(authority, actor, ref, {
+            "session_id": ref.session_id, "request_id": "m1", "expected_revision": 0, "operation": "sidebar",
+            "payload": {"project_membership": {"state": "assigned", "project_id": project}},
+        })
+        sessions.create(branch_of(parent_id, "branch"))
+        assert sessions.get(SessionId("branch")).project_id == project
+
+        branch_ref = SessionRef(profile_id="fixture", session_id="branch")
+        await mutate_session(authority, actor, branch_ref, {
+            "session_id": "branch", "request_id": "m2",
+            "expected_revision": sessions.get(SessionId("branch")).runtime_revision, "operation": "sidebar",
+            "payload": {"project_membership": {"state": "auto"}},
+        })
+        sessions.create(branch_of(parent_id, "branch"))
+        assert sessions.get(SessionId("branch")).project_id is None
+
+        # A placeholder row minted before its creator (token accounting) has no parent edge yet:
+        # the creator's upsert adds it, and that is the write that inherits.
+        sessions.create(NewSession(session_id=SessionId("late-branch"), source="unknown"))
+        sessions.create(branch_of(parent_id, "late-branch"))
+        assert sessions.get(SessionId("late-branch")).project_id == project
+    finally:
+        store.close_all_db_handles()
+
+
 class TestHttpSessionProjectMembership:
     """Real FastAPI HTTP endpoints preserve ``""`` vs ``null``, honor ``model_fields_set``,
     and enforce active-project validation with HTTP 422."""

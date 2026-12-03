@@ -170,7 +170,7 @@ class TestPerJobToolsetMcpMerge:
     def test_resolver_keeps_memory_from_platform_fallback(self):
         job = {"enabled_toolsets": None}
         with patch(
-            "hermes_cli.tools_config._get_platform_tools",
+            "tools.toolsets._get_platform_tools",
             return_value={"web", "memory", "file"},
         ):
             result = _resolve_cron_enabled_toolsets(job, {})

@@ -77,9 +77,9 @@ async def show_tools(connection, ref, params):
     agent = authority.agent(ref)
 
     def build():
-        import model_tools
+        from tools import schemas as tool_schemas
         from agent.skill_utils import parse_config_string_list
-        from toolsets import session_disabled_toolsets
+        from tools.toolsets import session_disabled_toolsets
         with owner_scope(authority):
             if agent is not None:
                 enabled, disabled = getattr(agent, 'enabled_toolsets', None), getattr(agent, 'disabled_toolsets', None)
@@ -90,7 +90,7 @@ async def show_tools(connection, ref, params):
                     (config.get('agent') or {}).get('disabled_toolsets')) or None,
                     policy.platform if policy is not None else 'cli',
                     oneshot=policy is not None and policy.source == 'oneshot')
-            tools = model_tools.get_tool_definitions(enabled_toolsets=enabled, disabled_toolsets=disabled,
+            tools = tool_schemas.get_tool_definitions(enabled_toolsets=enabled, disabled_toolsets=disabled,
                                                      quiet_mode=True, skip_tool_search_assembly=True)
             sections = {}
             for tool in sorted(tools or [], key=lambda item: item['function']['name']):
@@ -98,7 +98,7 @@ async def show_tools(connection, ref, params):
                 desc = str(tool['function'].get('description', '') or '').split('\n')[0]
                 if '. ' in desc:
                     desc = desc[:desc.index('. ') + 1]
-                sections.setdefault(model_tools.get_toolset_for_tool(name) or 'unknown', []).append(
+                sections.setdefault(tool_schemas.get_toolset_for_tool(name) or 'unknown', []).append(
                     {'name': name, 'description': desc})
         return {'sections': [{'name': n, 'tools': rows} for n, rows in sorted(sections.items())],
                 'total': len(tools or [])}
@@ -401,7 +401,7 @@ def _session_servers(authority, sid, ready):
     import json
     from gateway.session_policy import restore_policy
     from gateway.session_persistence import authority_persistence
-    from hermes_cli.tools_config import enabled_mcp_server_names
+    from tools.toolsets import enabled_mcp_server_names
     policy = restore_policy(authority_persistence(authority).bindings.receipt(sid).policy)
     return sorted(set(policy.toolsets) & enabled_mcp_server_names(json.loads(policy.config_json)) & set(ready))
 
@@ -569,8 +569,10 @@ def _below_owned(record, owned, expected_db, registry):
     """A worker of a child this roster already owns, in the same profile's store. After a parent
     rebuild or eviction the orchestrator is found by its durable owner id, but its worker's owner id names the
     orchestrator and its spawn ancestry runs through the old parent, so only the orchestrator links it."""
-    expected = _store_key(expected_db)
-    if expected is None or _store_key(getattr(record.get('agent'), '_session_db', None)) != expected:
+    from persistence_assembly import store_home_key
+
+    expected = store_home_key(expected_db)
+    if expected is None or store_home_key(getattr(record.get('agent'), '_session_db', None)) != expected:
         return False
     return any(registry._is_descendant_of(record.get('agent'), r.get('agent')) for r in owned)
 
@@ -583,20 +585,10 @@ def _owned_by_lineage(record, target_sids, expected_db):
     kept counting them. Control and tail stay pinned to the resident parent."""
     if not target_sids or record.get('owner_agent_session_id') not in target_sids:
         return False
-    expected = _store_key(expected_db)
-    return expected is not None and _store_key(getattr(record.get('agent'), '_session_db', None)) == expected
+    from persistence_assembly import store_home_key
 
-
-def _store_key(store):
-    """Which profile's store *store* (a storage interface handle or a SessionDB) writes, or None."""
-    from persistence_assembly import Persistence
-    if isinstance(store, Persistence):
-        return store.scope.hermes_home_key
-    path = getattr(store, 'db_path', None)
-    if path is None:
-        return None
-    from hermes_constants import hermes_home_key
-    return hermes_home_key(Path(path).parent)
+    expected = store_home_key(expected_db)
+    return expected is not None and store_home_key(getattr(record.get('agent'), '_session_db', None)) == expected
 
 
 def _compression_lineage(db, session_id):

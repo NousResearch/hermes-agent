@@ -86,7 +86,7 @@ _LEDGER_PASSTHROUGH_KEYS = (
 # so the authority's ``message.complete`` carries the same error card the TUI path builds;
 # ``usage_window_message`` also marks a window-plan refusal for the chat rewording.
 _FAILURE_DESCRIPTOR_KEYS = (
-    "free_tier", "failure_retryable", "failure_resets_at", "usage_window_message", "primary_auth_failure")
+    "free_tier", "free_plan_limit", "failure_retryable", "failure_resets_at", "usage_window_message", "primary_auth_failure")
 
 
 def _finite_viewer_turn() -> bool:
@@ -172,6 +172,16 @@ def _settle_api_runtime_lock(agent, result, captured):
         result.update(final_response='', failed=True, completed=False, error=str(exc))
 
 
+def _cause_chain(exc: BaseException):
+    """``exc`` and every ``__cause__``/``__context__`` link below it, each once."""
+    seen: set[int] = set()
+    link: BaseException | None = exc
+    while link is not None and id(link) not in seen:
+        seen.add(id(link))
+        yield link
+        link = link.__cause__ or link.__context__
+
+
 def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, str, bool]:
     """``(chat text, failure_reason, retryable)`` for a model/credential resolution failure before the turn."""
     from agent.error_classifier import FailoverReason
@@ -183,6 +193,17 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         # The chosen model is configured; its local server is down. Not a credential verdict, so
         # the client must not offer "Update API key" or sign-in: the sentence names the fix.
         return f"⚠️ {exc}", exc.error_code, exc.retryable
+    if any(isinstance(link, AuthError) and link.code == "invalid_provider" for link in _cause_chain(exc)):
+        # The chat names a provider that is no longer registered (a renamed or removed custom
+        # provider kept in a session pin): pick another model, no key or sign-in can fix it (#151085).
+        # Checked down the chain: the gateway's channel resolver wraps it in a RuntimeError.
+        return f"⚠️ {exc}", "invalid_provider", False
+    no_provider = next((link for link in _cause_chain(exc)
+                        if isinstance(link, AuthError) and link.code == "no_provider_configured"), None)
+    if no_provider is not None:
+        # Nothing is selected, so the generic "use /login" reply misleads a named profile whose login
+        # is shared but whose provider choice is its own: the resolver's sentence names the fix (#88609).
+        return f"⚠️ {no_provider}", auth_permanent, False
     if isinstance(exc, AuthorityRefusal) and exc.reason == 'launch_credentials_unavailable':
         # The session's launch key is gone (a restart revoked a CLI --api-key, a route key changed):
         # the shared refusal copy names /new, never a resend.
@@ -202,14 +223,9 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         # The local operator reads the terminal: the resolver's own sentence ("provider 'custom'
         # resolved without credentials ...") is the diagnosis; /login is not.
         return f"⚠️ {exc}", auth_permanent, False
-    seen: set[int] = set()
-    host = auth = False
-    link: BaseException | None = exc
-    while link is not None and id(link) not in seen:
-        seen.add(id(link))
-        host = host or isinstance(link, OSError)
-        auth = auth or isinstance(link, AuthError)
-        link = link.__cause__ or link.__context__
+    links = list(_cause_chain(exc))
+    host = any(isinstance(link, OSError) for link in links)
+    auth = any(isinstance(link, AuthError) for link in links)
     if host and not auth:
         # A host-side failure (a CA bundle deleted under a long-lived process, an unreadable file)
         # with no credential verdict: /login cannot fix it, the gateway log can (#140344).

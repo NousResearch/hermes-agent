@@ -16,6 +16,7 @@ whose own scope has none.
 
 from __future__ import annotations
 
+import contextvars
 from typing import Optional, Tuple, Union
 
 from tools.mcp.common import _core
@@ -63,9 +64,48 @@ def _resolve_server_key(name: str, scope: Optional[str] = None, *, current: bool
     return own
 
 
+def _foreign_admission(name: str, server) -> tuple[ServerKey, str | None] | None:
+    """``(key, identity digest the current scope was admitted under)`` when *server*, the
+    connection a call from the current scope already selected, belongs to another profile; None
+    when it is the scope's own (or no multiplexer). Judged by the selected object, never by a fresh
+    name lookup: once the adoption is dropped that lookup falls back to the scope's own absent key.
+    Admission is judged once per discovery pass; dispatch compares this digest with the
+    connection's current one (#133722). A digest of None (no record, detached) never matches."""
+    scope = _core._mcp_registry_scope()
+    if scope is None:
+        return None
+    with _core._lock:
+        key = next((k for k, live in _core._servers.items() if live is server), None)
+        if key is None:  # torn down since selection: the name's current route decides
+            key = _resolve_server_key(name, scope, current=False)
+        if _key_scope(key) == scope or _core._server_scope_keys.get(key) == scope:
+            return None
+        return key, _core._server_adopted_identities.get(key, {}).get(scope)
+
+
+class _AdmissionLapsed(Exception):
+    """The adopted connection no longer carries the identity this call was admitted under."""
+
+
+_UNGUARDED = object()
+# The identity digest the running foreign call was admitted under (``_UNGUARDED`` for a scope's own
+# connection). Set by ``tools.mcp.handlers._run_admitted`` around the attempt, read at session selection.
+_call_admission: contextvars.ContextVar = contextvars.ContextVar("mcp_call_admission", default=_UNGUARDED)
+
+
+def _check_call_admission(server) -> None:
+    """Raise :class:`_AdmissionLapsed` unless *server* still carries the identity the running foreign
+    call was admitted under. Called with no await before the call reads ``server.session``, i.e.
+    after any ``_rpc_lock`` wait: a reconnect publishes its digest before its session (#133722)."""
+    admitted = _call_admission.get()
+    if admitted is not _UNGUARDED and (admitted is None or getattr(server, "_resolved_identity", None) != admitted):
+        raise _AdmissionLapsed(getattr(server, "name", ""))
+
+
 # Ledgers keyed by connection key (``tools.mcp.client``).
 _KEYED_LEDGERS = (
-    "_servers", "_server_scope_keys", "_server_tool_scopes", "_server_connect_errors",
+    "_servers", "_server_scope_keys", "_server_tool_scopes", "_server_adopted_identities",
+    "_server_connect_errors",
     "_lazy_server_configs", "_lazy_server_fingerprints", "_lazy_server_tool_names",
     "_server_connect_retry_after", "_server_connect_failures", "_server_error_counts",
     "_server_breaker_opened_at", "_server_errors_all_application", "_server_trust_levels",

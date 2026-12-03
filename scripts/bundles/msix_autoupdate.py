@@ -20,7 +20,9 @@ from urllib.parse import unquote
 UAP13_XMLNS = "http://schemas.microsoft.com/appx/manifest/uap/windows10/13"
 APPINSTALLER_XMLNS = "http://schemas.microsoft.com/appx/appinstaller/2017/2"
 VERDICT_NAME = "windows-autoupdate.json"
+VM_PROOFS_PATH = Path(__file__).with_name("windows_vm_proofs.json")
 ARCHES = ("x64", "arm64")
+_UNSET = object()
 
 
 def _extract_uap13_appinstaller_path(appx_bytes: bytes) -> str | None:
@@ -147,6 +149,114 @@ def attested(verdict: object, *, arch: str, sha256: str, **expected: str) -> boo
     entry = bundles.get(arch) if isinstance(bundles, dict) else None
     return (isinstance(entry, dict) and entry.get("sha256") == sha256
             and carries(entry.get("facts"), expected_arch=arch, **expected))
+
+
+def _is_sha256(value: object) -> bool:
+    return isinstance(value, str) and len(value) == 64 and all(ch in "0123456789abcdef" for ch in value)
+
+
+def _proof_covers_both_arches(verified_on: object) -> bool:
+    if not isinstance(verified_on, list):
+        return False
+    labels = [item for item in verified_on if isinstance(item, str) and item.strip()]
+    return any(label.endswith("-x64") for label in labels) and any(label.endswith("-arm64") for label in labels)
+
+
+def load_vm_proofs(path: Path = VM_PROOFS_PATH) -> dict | None:
+    """Load the reviewed VM-verification registry; unreadable or invalid JSON fails closed as None."""
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _receipt_arch_digests(manifest: dict) -> dict[str, str] | None:
+    files = manifest.get("files")
+    if not isinstance(files, list):
+        return None
+    found: dict[str, list[str]] = {arch: [] for arch in ARCHES}
+    for item in files:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("path")
+        sha = item.get("sha256")
+        if not isinstance(name, str) or name.startswith(("Store-", "HermesLight-")) or not _is_sha256(sha):
+            continue
+        for arch in ARCHES:
+            if name.endswith(f"-win-{arch}.msixbundle"):
+                found[arch].append(sha)
+    if any(len(found[arch]) != 1 for arch in ARCHES):
+        return None
+    return {arch: found[arch][0] for arch in ARCHES}
+
+
+def has_verified_windows_autoupdate(manifest: object, *, proofs: object = _UNSET) -> bool:
+    """True iff *manifest* carries valid ``windowsAutoUpdate`` metadata whose exact
+    ``(channel, version, x64 sha256, arm64 sha256)`` matches both its own receipted packages/files
+    AND a reviewed VM proof covering both architectures.
+
+    Any later candidate with valid XML and a new digest that lacks a matching reviewed VM entry
+    returns ``False`` (fail closed), keeping manual download labels and leaving primary aliases
+    unadvanced.
+    """
+    from hermes_cli.update_channel import is_commit_tag
+    from scripts.releases.r2 import channel_for_tag
+
+    if not isinstance(manifest, dict):
+        return False
+    tag = manifest.get("tag")
+    if not isinstance(tag, str) or not tag or is_commit_tag(tag):
+        return False
+    try:
+        channel = channel_for_tag(tag)
+    except ValueError:
+        return False
+    if channel not in ("stable", "canary"):
+        return False
+
+    record_obj = manifest.get("windowsAutoUpdate")
+    if not isinstance(record_obj, dict) or record_obj.get("channel") != channel:
+        return False
+    version = record_obj.get("version")
+    digests = record_obj.get("digests")
+    if (
+        not isinstance(version, str)
+        or not version
+        or not isinstance(digests, dict)
+        or set(digests) != set(ARCHES)
+        or not all(_is_sha256(digests[arch]) for arch in ARCHES)
+    ):
+        return False
+
+    packages = manifest.get("packages")
+    if not isinstance(packages, list):
+        return False
+    win_by_arch = {
+        row.get("arch"): row
+        for row in packages
+        if isinstance(row, dict) and row.get("platform") == "windows"
+    }
+    if set(win_by_arch) != set(ARCHES) or any(win_by_arch[arch].get("version") != version for arch in ARCHES):
+        return False
+
+    if _receipt_arch_digests(manifest) != digests:
+        return False
+
+    registry = load_vm_proofs() if proofs is _UNSET else proofs
+    if not isinstance(registry, dict) or registry.get("schema") != 1:
+        return False
+    entries = registry.get("proofs")
+    if not isinstance(entries, list):
+        return False
+    return any(
+        isinstance(entry, dict)
+        and entry.get("channel") == channel
+        and entry.get("version") == version
+        and entry.get("digests") == digests
+        and _proof_covers_both_arches(entry.get("verifiedOn"))
+        for entry in entries
+    )
 
 
 def record(release_dir: Path) -> dict | None:

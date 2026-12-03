@@ -60,7 +60,7 @@ def _contained_host_path(rel: str, hermes_home: Path, abs_msg: str, traversal_ms
         logger.warning(abs_msg, rel)
         return None
     host_path = hermes_home / rel
-    from tools.path_security import validate_within_dir  # resolves symlinks and ``..`` before checking
+    from utils.path_safety import validate_within_dir  # resolves symlinks and ``..`` before checking
 
     if containment_error := validate_within_dir(host_path, hermes_home):
         logger.warning(traversal_msg, rel, containment_error)

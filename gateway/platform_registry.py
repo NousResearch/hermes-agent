@@ -191,6 +191,12 @@ class PlatformEntry:
     # Env names whose presence drives that enable, cited by the explicit-disable WARNING and used by
     # ``hermes_cli.profile_channels`` as the platform's credential set; () = none declared.
     env_enable_credentials: tuple = ()
+    # False: the credential is not a single-owner bot identity (a push relay install key: every
+    # profile's adapter delivers with it independently). ``create_adapter`` stamps it on the adapter
+    # in the owning profile's scope, so the multiplexer takes no credential claim for it (nothing is
+    # parked); the migrate preflight, doctor, gateway status and ``hermes profile list`` read it per
+    # profile (``profile_channels.non_exclusive_platforms``). True (default) = one owner.
+    credential_exclusive: bool = True
 
     # --- transport traits core keyed by platform name before the adapter left core ---
     # ``extra -> bool``: the adapter binds a host TCP port for this config (a webhook mode); None = the
@@ -619,10 +625,13 @@ class PlatformRegistry:
                 logger.warning("Platform '%s' config validation error: %s", entry.label, e)
                 return None
         try:
-            return entry.adapter_factory(config)
+            adapter = entry.adapter_factory(config)
         except Exception as e:
             logger.error("Failed to create adapter for platform '%s': %s", entry.label, e, exc_info=True)
             return None
+        if adapter is not None and not entry.credential_exclusive:
+            adapter.credential_exclusive = False  # read by GatewayRunner._adapter_credential_claim
+        return adapter
 
 
 # Module-level singleton

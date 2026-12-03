@@ -707,10 +707,12 @@ class TestManifestMatchesInRepoLists:
         )
 
     def test_nous_lists_portal_served_muse_spark_but_not_contributor_twins(self):
-        """The Portal serves plain muse-spark 1.2/1.3; only the -contributor twins are OpenRouter-only."""
-        from hermes_cli.models_catalog_static import _PROVIDER_MODELS
+        """The Portal serves plain muse-spark; only the -contributor twins are OpenRouter-only."""
+        from hermes_cli.models_catalog_static import _PROVIDER_MODELS, OPENROUTER_MODELS
 
         nous = _PROVIDER_MODELS["nous"]
-        for version in ("1.2", "1.3"):
-            assert f"meta/muse-spark-{version}" in nous
-            assert f"meta/muse-spark-{version}-contributor" not in nous
+        twins = [m for m, _ in OPENROUTER_MODELS if m.startswith("meta/muse-spark-") and m.endswith("-contributor")]
+        assert twins
+        for twin in twins:
+            assert twin.removesuffix("-contributor") in nous
+            assert twin not in nous

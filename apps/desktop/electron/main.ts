@@ -592,7 +592,7 @@ import { resolveSshBinary, windowsSshEnv } from './ssh-binary'
 import { createBootstrapCoordinator, sshConfigFingerprint } from './ssh-bootstrap-coordinator'
 import { collectSshConfigHosts, parseSshGOutput } from './ssh-config'
 import { assertBootstrapNotSuperseded, createSshProbeConnection, pickLocalPort, redactSecrets, SshConnection } from './ssh-connection'
-import { connectPosixSshGateway, sshGatewayBootstrapResult, sshGatewayConnectionDescriptor } from './ssh-gateway-attach'
+import { connectPosixSshGateway, discardDeadSshState, releaseSshGatewayState, sshGatewayBootstrapResult, sshGatewayConnectionDescriptor } from './ssh-gateway-attach'
 import { createSshIsolatedKeepaliveRegistry } from './ssh-isolated-keepalive'
 import { managedSshConfig, resolveSharedSshProfileBackend, sharedSshProfiles } from './ssh-shared-profile-backend'
 import { createSshTeardownTracker } from './ssh-teardown'
@@ -8977,8 +8977,11 @@ async function teardownSshConnection(profile) {
         ownershipId: state.ownershipId || sshOwnershipKey(profile)
       },
       {
-        cleanupRemote:
-          state.remotePlatform === 'Windows'
+        // A connection attached to the host's gateway owns no remote process: it only closes its
+        // ticket command. The gateway and its turns keep running.
+        cleanupRemote: state.gateway
+          ? () => releaseSshGatewayState(state)
+          : state.remotePlatform === 'Windows'
             ? async () => {
                 // connectWindowsRemote does not share POSIX lock/kill. Stay
                 // silent on the kill path, but leave a log so quit is not a
@@ -9189,11 +9192,37 @@ async function bootstrapSshConnection(
   )
 }
 
+// The gateway twin of rollbackSshBootstrapResult: an attached gateway is the host's, never this
+// bootstrap's, so there is nothing to fence. Detach (ticket command + forward) and drop the transport.
+async function rollbackSshGatewayBootstrap(ssh, result, profile) {
+  const scope = sshScopeKey(profile)
+  const state = sshConnections.get(scope)
+
+  if (state?.gateway === result.gateway) {
+    await releaseSshGatewayState(state)
+    sshConnections.delete(scope)
+  }
+
+  await result.gateway.detach()
+
+  try {
+    await ssh.close()
+  } catch {
+    void 0
+  }
+}
+
 // Tear down a bootstrap result whose publication lost the managed-update
 // fence: exact-terminate the serve this bootstrap owns (never a foreign one),
 // drop its forward and transport, and surface a fence error so the managed
 // updater refuses to mutate a remote install with an unfenced serve.
 async function rollbackSshBootstrapResult(ssh, result, profile, sshConfig, boundaryError) {
+  if (result.gateway) {
+    await rollbackSshGatewayBootstrap(ssh, result, profile)
+
+    return
+  }
+
   const cleanupErrors: string[] = []
   const scope = sshScopeKey(profile)
 
@@ -9237,7 +9266,14 @@ async function rollbackSshBootstrapResult(ssh, result, profile, sshConfig, bound
     cleanupErrors.push(String(error?.message || error))
   }
 
-  if (sshConnections.get(scope)?.ssh === ssh) {
+  const current = sshConnections.get(scope)
+
+  if (current?.ssh === ssh) {
+    // A previous attachment over this transport is released before its state goes.
+    if (current.gateway) {
+      await releaseSshGatewayState(current)
+    }
+
     sshIsolatedKeepalives.stop(scope)
     sshConnections.delete(scope)
   }
@@ -9266,15 +9302,8 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
   let ssh = sshConnections.get(scope)?.ssh
 
   if (ssh && !(await ssh.isAlive())) {
-    try {
-      await ssh.close()
-    } catch {
-      void 0
-    }
-
+    await discardDeadSshState(sshConnections, scope, key => sshIsolatedKeepalives.stop(key))
     ssh = null
-    sshIsolatedKeepalives.stop(scope)
-    sshConnections.delete(scope)
   }
 
   const created = !ssh
@@ -9391,8 +9420,13 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
       }
     },
     publish: () => {
-      persistSshConnectionToken(profile, source, result.token, metadata.registryConnectionId)
+      // An attached gateway hands out no reusable token: tickets are minted per request.
+      if (!result.gateway) {
+        persistSshConnectionToken(profile, source, result.token, metadata.registryConnectionId)
+      }
+
       removeForceCleanup()
+      const previous = sshConnections.get(scope)
       sshConnections.set(scope, {
         ssh,
         fingerprint,
@@ -9424,13 +9458,23 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
           ? { gateway: result.gateway, unregisterGatewayTickets: registerRemoteGatewayTickets(result.baseUrl, result.gateway.endpoint, result.gateway.tickets) }
           : {})
       })
-      sshIsolatedKeepalives.start(scope, { baseUrl: result.baseUrl, token: result.token })
+
+      // A re-attach over the same transport replaces the previous attachment: detach it (its
+      // ticket command and forward) now that the new one is published.
+      if (previous?.gateway && previous.gateway !== result.gateway) {
+        void releaseSshGatewayState(previous).then(() => previous.gateway.detach())
+      }
+
+      // The keepalive holds a private serve's idle exit off; the host's gateway owns its lifetime.
+      if (!result.gateway) {
+        sshIsolatedKeepalives.start(scope, { baseUrl: result.baseUrl, token: result.token })
+      }
     },
     rollback: error => rollbackSshBootstrapResult(ssh, result, profile, sshConfig, error)
   })
 
   sshRememberLog(
-    `[ssh] connection ${result.reused ? 'REUSED' : 'spawned'} dashboard: ` +
+    `[ssh] connection ${result.gateway ? 'ATTACHED to the host gateway' : result.reused ? 'REUSED dashboard' : 'spawned dashboard'}: ` +
       `${result.hermesVersion || 'hermes (version unknown)'} at ${result.hermesPath || '?'}`
   )
 
@@ -10757,6 +10801,11 @@ async function drainManagedSshScope(scope) {
       }
 
       if (state && sshConnections.get(scope.key) === state) {
+        // An attachment never reaches a drain (managedSshDrainBlocker); released all the same.
+        if (state.gateway) {
+          await releaseSshGatewayState(state)
+        }
+
         sshIsolatedKeepalives.stop(scope.key)
         sshConnections.delete(scope.key)
       }
@@ -17443,12 +17492,19 @@ function quitStopsBackendWork(): boolean {
     return true
   }
 
+  // An SSH connection attached to its host's gateway owns nothing there: the turn keeps running.
+  const sshStates = [...sshConnections.values()]
+  const ownedSshCount = sshStates.filter(state => !state?.gateway).length
+
   const ownedBackendCount =
     (backendConnectionState.getProcess() ? 1 : 0) +
     [...backendPool.values()].filter(entry => entry?.process).length +
-    sshConnections.size
+    ownedSshCount
 
-  return backendOwnedByApp({ ownedBackendCount, primaryRouteKind })
+  // Unknown (no SSH state yet) stays owned: the lost-work warning is the safe side.
+  const primarySshAttached = sshStates.length > 0 && ownedSshCount === 0
+
+  return backendOwnedByApp({ ownedBackendCount, primaryRouteKind, primarySshAttached })
 }
 
 // Ask before a quit kills a turn in flight. True when the quit was intercepted

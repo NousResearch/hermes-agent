@@ -535,3 +535,44 @@ export function sshGatewayConnectionDescriptor({
     gatewayEndpoint: endpoint
   }
 }
+
+/**
+ * The remote half of tearing down an attached connection (disconnect, quit, profile removal, a
+ * replaced attachment): forget its minter and close its ticket command. It runs no remote command,
+ * so the gateway and every turn on it keep running; the caller drops the forward and transport.
+ */
+export async function releaseSshGatewayState(state: { gateway?: SshGatewayConnection; unregisterGatewayTickets?: () => void }) {
+  try {
+    state.unregisterGatewayTickets?.()
+  } finally {
+    await state.gateway?.tickets.close().catch(() => undefined)
+  }
+}
+
+/**
+ * Discard `scope`'s SSH state whose transport is dead. An attachment is released first, as a
+ * disconnect does (its ticket issuer unregistered, its ticket command closed), so a request still
+ * holding the old descriptor reads as a gone owner and never mints, or reopens a ticket command,
+ * through the discarded transport. A state without one goes exactly as before: close, stop its
+ * keepalive, drop it.
+ */
+export async function discardDeadSshState<TState extends { ssh?: { close: () => Promise<unknown> }; gateway?: SshGatewayConnection; unregisterGatewayTickets?: () => void }>(
+  states: Map<string, TState>,
+  scope: string,
+  stopKeepalive: (scope: string) => void
+): Promise<void> {
+  const state = states.get(scope)
+
+  if (state?.gateway) {
+    await releaseSshGatewayState(state).catch(() => undefined)
+  }
+
+  try {
+    await state?.ssh?.close()
+  } catch {
+    void 0
+  }
+
+  stopKeepalive(scope)
+  states.delete(scope)
+}

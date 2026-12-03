@@ -37,7 +37,7 @@ class _RefusedRetry(str):
 
 
 class _StdioChildExited(RuntimeError):
-    def __init__(self, message: str, *, in_flight: bool = False):
+    def __init__(self, message: str, *, in_flight: bool):
         super().__init__(message)
         self.in_flight = in_flight
 

@@ -511,7 +511,7 @@ def test_session_expired_retry_only_for_read_only_tools(monkeypatch, tmp_path, r
 def test_tool_is_read_only_fails_safe():
     """Unknown server/tool metadata and untrusted servers classify as write-capable (False)."""
     from tools.mcp import client as mcp_tool
-    from tools.mcp.handlers import _tool_is_read_only
+    from tools.mcp.policy import _tool_is_read_only
 
     assert _tool_is_read_only("no-such-server", "tool") is False
     mcp_tool._tool_read_only_hints["known"] = {"reader": True, "writer": False}

@@ -758,7 +758,7 @@ def _warn_deprecated_timing_knobs(name: str, cfg: dict) -> None:
         if marker not in _warned_deprecated_knobs:
             _warned_deprecated_knobs.add(marker)
             logger.warning(
-                "MCP server '%s': '%s' is deprecated and uses internal defaults; set 'timeout' for slow tool calls",
+                "MCP server '%s': '%s' is deprecated and will be removed in a future release (internal defaults are recommended)",
                 name,
                 key,
             )

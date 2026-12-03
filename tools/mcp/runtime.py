@@ -167,6 +167,22 @@ def reconnect_mcp_server(server_name: str) -> bool:
     return server is not None and _signal_reconnect(server)
 
 
+def wake_disconnected_mcp_servers(*, timeout: float = 15.0) -> list[str]:
+    """Signal reconnect and wait for configured live tasks in the current scope whose session is None."""
+    scope = _core._mcp_registry_scope()
+    with _core._lock:
+        parked = [
+            (_key_name(key), srv)
+            for key, srv in _core._servers.items()
+            if _core._server_scope_keys.get(key) == scope and getattr(srv, "session", None) is None
+        ]
+    woken: list[str] = []
+    for name, srv in parked:
+        if _signal_reconnect_and_wait(name, srv, op_description="explicit reload", timeout=timeout):
+            woken.append(name)
+    return woken
+
+
 def _wait_for_server_session_ready(srv: Any, *, old_session: Any = None, timeout: float = 15.0) -> bool:
     iterations = max(1, int(max(float(timeout), 0.0) / 0.25))
     for i in range(iterations):

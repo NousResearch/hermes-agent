@@ -366,27 +366,37 @@ export function captureBaselineDomState(): void {
     // requestAnimationFrame (whose single setInterval wedges if any test calls
     // `vi.useFakeTimers({ toFake: ['setInterval', ...] })`).
     let nextRafId = 1
-    const pendingRafs = new Map<number, ReturnType<typeof nodeSetTimeout>>()
+    let rafTimer: ReturnType<typeof nodeSetTimeout> | null = null
+    const pendingRafs = new Map<number, FrameRequestCallback>()
+
+    const flushRafFrame = (): void => {
+      rafTimer = null
+      const frame = [...pendingRafs.entries()]
+      pendingRafs.clear()
+      const now = performance.now()
+
+      for (const [, callback] of frame) {
+        callback(now)
+      }
+    }
 
     const safeRequestAnimationFrame = (callback: FrameRequestCallback): number => {
       const id = nextRafId++
+      pendingRafs.set(id, callback)
 
-      const timer = nodeSetTimeout(() => {
-        pendingRafs.delete(id)
-        callback(performance.now())
-      }, 16)
-
-      pendingRafs.set(id, timer)
+      if (rafTimer === null) {
+        rafTimer = nodeSetTimeout(flushRafFrame, 16)
+      }
 
       return id
     }
 
     const safeCancelAnimationFrame = (id: number): void => {
-      const timer = pendingRafs.get(id)
+      pendingRafs.delete(id)
 
-      if (timer !== undefined) {
-        pendingRafs.delete(id)
-        nodeClearTimeout(timer)
+      if (pendingRafs.size === 0 && rafTimer !== null) {
+        nodeClearTimeout(rafTimer)
+        rafTimer = null
       }
     }
 

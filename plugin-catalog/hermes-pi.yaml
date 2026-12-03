@@ -1,7 +1,7 @@
 name: hermes-pi
 title: Hermes Pi
 repo: https://github.com/shroomgaze/hermes-pi
-sha: d26fb16b8fc05010b14e8b6c0f5ddc0ce56aac95
+sha: 57f7f609f8ece2b156615103a6d23b22f2e55394
 description: "Delegate coding, refactoring, and read-only repository reviews to the Pi CLI (@earendil-works/pi-coding-agent) using Hermes's built-in terminal and process tools. Portable Agent Plugins v1 package (plugin.json + skills/pi/SKILL.md) with zero Python code, zero background processes, and zero MCP servers. Disclosure — no code runs at plugin load; the bundled skill instructs Hermes to invoke your installed `pi` CLI via `terminal` and `process`. Pi runs with your user permissions and has no interactive permission prompts when `bash`/`edit`/`write` are active, so the skill pins `--tools read,grep,find,ls --no-approve --no-extensions --no-mcp` for read-only and untrusted checkouts and avoids `--credentials` on `pi auth check`."
 maintainer: shroomgaze
 tier: community

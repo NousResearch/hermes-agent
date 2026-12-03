@@ -372,15 +372,15 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     creating: 'جارٍ الإنشاء…',
     createAndMove: 'إنشاء ونقل',
     createProject: 'إنشاء مشروع',
-    importPrompt: count => `هل تريد مزامنة تصنيفات المحادثات المحلية في المشاريع (${count}) مع Hermes هذا؟`,
+    importPrompt: count => `هل تريد مزامنة الروابط المحلية بين المحادثات والمشاريع (${count}) مع Hermes هذا؟`,
     importSync: 'مزامنة',
     importSyncing: 'جارٍ المزامنة…',
     importDismiss: 'تجاهل',
-    importRetry: count => `مزامنة تصنيفات المشاريع المحلية (${count})…`,
+    importRetry: count => `مزامنة الروابط المحلية بين المحادثات والمشاريع (${count})…`,
     importPartial: (imported, failed) =>
       `المحادثات التي تمت مزامنتها: ${imported}؛ تعذّرت مزامنة ${failed} ويمكن إعادة المحاولة.`,
-    importDone: count => `تمت مزامنة تصنيفات المشاريع المحلية مع Hermes هذا: ${count}.`,
-    importNothing: 'كل تصنيفات المشاريع المحلية متزامنة بالفعل أو لم تعد سارية.'
+    importDone: count => `تمت مزامنة الروابط المحلية بين المحادثات والمشاريع مع Hermes هذا: ${count}.`,
+    importNothing: 'كل الروابط المحلية بين المحادثات والمشاريع متزامنة بالفعل أو لم تعد سارية.'
   }
 }
 

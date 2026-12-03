@@ -139,18 +139,18 @@
   /* Menus, popovers, dialogs, drawers, toasts: the solid floating fill (#0D0D1E on dark, #FFFFFF on
      light). Solid, never see-through (LB-08). */
   --portal-surface-elevated: var(--portal-raw-elevated-dark);
-  /* Cards of grouped rows (1036:7576, 18563:9589): white .02 / black .60 / brand .10 over artwork. */
+  /* Cards of grouped rows (1036:7576, 18563:9589): white .02 / black .60 / blue .10 over artwork. */
   --portal-surface-card: color-mix(
     in srgb,
     var(--portal-raw-pure-white) 2%,
-    color-mix(in srgb, var(--portal-raw-black) 60%, var(--portal-raw-brand-10))
+    color-mix(in srgb, var(--portal-raw-black) 60%, color-mix(in srgb, var(--portal-raw-blue) 10%, transparent))
   );
   /* Global Settings' cards lift off the page with no stroke (18563:9589): white .02 / black .60 /
      blue .10 stacked (~65% opaque dark navy-black); their dividers light/5. Section heads at .8 ink. */
   --portal-settings-card: color-mix(
     in srgb,
     var(--portal-raw-pure-white) 2%,
-    color-mix(in srgb, var(--portal-raw-black) 65%, var(--portal-raw-brand-10))
+    color-mix(in srgb, var(--portal-raw-black) 65%, color-mix(in srgb, var(--portal-raw-blue) 10%, transparent))
   );
   --portal-settings-divider: var(--portal-raw-ink-10);
   /* The first-time splash's cards (Onboarding 18695:17163 "Information", the artwork cards): white .02

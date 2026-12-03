@@ -590,6 +590,21 @@ def test_rate_limited_recovery_keeps_reasoning_off_until_its_tool_reply(endpoint
     assert after_tool == cut and cut["reasoning_effort"] != "none"
 
 
+def test_a_streamed_refusal_surfaces_only_public_text(endpoint, caplog):
+    # The refusal frame also carries circling reasoning: the frame is terminal, so it is not cut,
+    # and the refusal copy, warning and returned error must not quote that private reasoning.
+    server = endpoint(Reply(reasoning=_restated_plan(80), finish="content_filter", single_frame=True))
+
+    with caplog.at_level("WARNING"):
+        result = _run(_agent(server))
+
+    assert len(server.bodies) == 1 and result["completed"] is not True
+    surfaced = json.dumps({k: v for k, v in result.items() if k != "messages"}, ensure_ascii=False, default=str)
+    assert "the model returned no explanation" in result["final_response"]
+    for text in (surfaced, caplog.text):
+        assert not any(statement.lower() in text.lower() for statement in _PLAN)
+
+
 def test_a_localized_text_with_an_inline_tag_still_dispatches_its_tool(endpoint, tmp_path):
     # "İ".lower() is two code points: tag offsets must stay in the original string's coordinates.
     index = tmp_path / "cities.txt"

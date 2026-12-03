@@ -834,7 +834,12 @@ def handle_content_policy_refusal(
 
     _refusal_result = normalize_response_for_agent(agent, response)
     _refusal_text = (getattr(_refusal_result, "content", None) or "").strip()
-    if not _refusal_text:
+    if getattr(response, "_streamed_chat_refusal", False) is True:
+        # A streamed refusal frame is terminal, so it is never cut for recovery and arrives here with its
+        # reasoning: surface public copy only (the provider's refusal, else visible text, else neutral copy).
+        _public = (getattr(_refusal_result, "provider_data", None) or {}).get("refusal")
+        _refusal_text = (_public or agent._strip_think_blocks(_refusal_text)).strip()
+    elif not _refusal_text:
         _refusal_text = (agent._extract_reasoning(_refusal_result) or "").strip()
     # Anthropic stop_reason=refusal carries its reason on stop_details (category + optional explanation),
     # not in a content block — without it a classifier halt reads as "(no text)" (#113689).

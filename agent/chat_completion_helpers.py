@@ -3266,7 +3266,7 @@ class _StreamingCall(StreamingWaitMonitor):
         # The provider's id when the chunks carried one (chatcmpl-/gen-...): it is what a provider needs to
         # look a request up. Fabricated only when the stream never sent one.
         response = SimpleNamespace(id=response_id or ("stream-" + str(uuid.uuid4())), model=model_name, usage=usage_obj,
-            provider=upstream_provider,
+            provider=upstream_provider, _streamed_chat_refusal=finish_reason == "content_filter" or bool(refusal_parts),
             choices=[SimpleNamespace(index=0, message=message, finish_reason=effective_finish_reason)])
         # A held router timeout shim (#68396) is rejected by validate_response and retried;
         # releasing its text here would show the provider failure as assistant output.

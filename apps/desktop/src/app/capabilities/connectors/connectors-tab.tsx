@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
+import { capabilityScoped } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import type { HermesGateway, ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -74,7 +75,8 @@ export function ConnectorsTab({
   const agentCopy = useAgentCapabilityCopy()
 
   const hosted = useHostedConnectors(profile)
-  const mcp = useMcpServers({ gateway, profile })
+  const pluginServers = usePluginServers(profile)
+  const mcp = useMcpServers({ gateway, pluginServers, profile })
   const abandoned = useStore($abandonedConnects)
   const freeTier = useStore($freeTierStatus)
 
@@ -110,7 +112,6 @@ export function ConnectorsTab({
   const bundled = useMemo(() => joinBundledEntries(mcp.availableCatalog), [mcp.availableCatalog])
 
   const lastKnownServers = useMemo(() => seedLocalServers(profile), [profile])
-  const pluginServers = usePluginServers(profile)
 
   const servers = useMemo(
     () => [...(mcp.configLoading ? lastKnownServers : local), ...pluginServers],
@@ -243,6 +244,29 @@ export function ConnectorsTab({
     return { ok: true }
   }
 
+  const { pathname, search } = useLocation()
+
+  const openPluginSettings = useCallback(
+    (plugin: string) => {
+      const params = new URLSearchParams(search)
+      params.set('tab', 'plugins')
+      params.set('plugin', plugin)
+      const { connectionId, profile: explicitProfile } = capabilityScoped(profile)
+
+      if (explicitProfile) {
+        params.set('agentProfile', explicitProfile)
+      }
+
+      if (connectionId) {
+        params.set('connection', connectionId)
+      }
+
+      const targetPath = pathname === '/connections' ? '/capabilities' : pathname
+      navigate({ pathname: targetPath, search: `?${params.toString()}` })
+    },
+    [navigate, pathname, profile, search]
+  )
+
   return (
     <div
       className={
@@ -300,6 +324,7 @@ export function ConnectorsTab({
           onGiveUp={opId => void write(connector.giveUp(opId))}
           onInstall={(card, env) => void startInstall(card, env)}
           onOpenCard={card => setOpenKey(cardKey(card))}
+          onOpenPlugins={openPluginSettings}
           onPrefetch={card => prefetchConnectorTools(profile, card)}
           onReconnect={(card, account) => void startConnect(card, true, account)}
           onRemoveAccount={(_, account) => remover.disconnect(account.connection_id)}

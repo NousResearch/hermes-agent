@@ -41,6 +41,7 @@ export interface ConnectionsViewProps {
   onGiveUp: (opId: string) => void
   onInstall: (card: ConnectorCardModel, env: Record<string, string>) => void
   onOpenCard: (card: ConnectorCardModel) => void
+  onOpenPlugins?: (plugin: string) => void
   onPrefetch?: (card: ConnectorCardModel) => void
   onReconnect: (card: ConnectorCardModel, account?: AccountRow) => void
   onRemoveAccount: (card: ConnectorCardModel, account: AccountRow) => Promise<WriteOutcome>
@@ -86,6 +87,7 @@ export function ConnectionsView({
   onGiveUp,
   onInstall,
   onOpenCard,
+  onOpenPlugins,
   onPrefetch,
   onReconnect,
   onRemoveAccount,
@@ -211,6 +213,7 @@ export function ConnectionsView({
           key={cardKey(toolsCard)}
           onBack={() => setToolsCardKey(null)}
           onDisconnect={() => disconnectFromTools(toolsCard)}
+          onOpenPlugins={onOpenPlugins}
           onReconnect={() => onReconnect(toolsCard)}
           onRemoveLocalServer={() => onRemoveLocalServer(toolsCard)}
           profile={profile}
@@ -265,6 +268,7 @@ export function ConnectionsView({
           onDisconnectDismiss={dismissDisconnect}
           onGiveUp={onGiveUp}
           onInstall={env => onInstall(openCard, env)}
+          onOpenPlugins={onOpenPlugins}
           onOpenToolsPage={openToolsPage}
           onReconnect={account => onReconnect(openCard, account)}
           onRemoveAccount={account => onRemoveAccount(openCard, account)}

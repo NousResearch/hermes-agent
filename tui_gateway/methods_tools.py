@@ -1482,10 +1482,12 @@ def _(rid, params: dict) -> dict:
 @_mcp_rpc("list", required=())
 def _(rid, params: dict) -> dict:
     """``{servers: [{name, transport, url, command, args, env (key names), auth, oauth_tokens_present,
-    enabled, tools}]}``"""
+    enabled, tools, description?}]}``"""
     servers, plugins = _mcp_server_rows()
+    descriptions = _tools_mod("tui_gateway.mcp_rpc_helpers").plugin_server_descriptions()
     return _ok(rid, {"servers": [
-        _mcp_summarize_server(name, cfg, plugins[name]) for name, cfg in sorted(servers.items())
+        _mcp_summarize_server(name, cfg, plugins[name], description=descriptions.get(name))
+        for name, cfg in sorted(servers.items())
     ]})
 
 
@@ -1584,32 +1586,13 @@ def _(rid, params: dict) -> dict:
 
 @_mcp_rpc("test")
 def _(rid, params: dict) -> dict:
-    """Connect, list tools, disconnect → ``{ok, tools, prompts, resources, oauth_needed,
-    oauth_tokens_present}`` (``{ok: false, error, tools: []...}`` on failure). RPC pool: cold npx blocks."""
-    mc = _tools_mod("hermes_cli.mcp_config")
+    """Return cached live tools when connected (unless ``refresh=True``), else cold probe."""
     name, servers, err = _mcp_named_server(rid, params)
     if err:
         return err
-    cfg = servers[name]
-    # An `auth: oauth` server serving tools/list anonymously would probe OK with no
-    # token — a false green. Require a token on disk for it.
-    needs_oauth_token = cfg.get("auth") == "oauth"
-    details: dict = {}
-
-    def failure(error: str, oauth_needed: bool, tokens_present) -> dict:
-        return _ok(rid, {"ok": False, "error": error, "tools": [], "oauth_needed": oauth_needed,
-                         "oauth_tokens_present": tokens_present})
-    try:
-        tools = mc._probe_single_server(name, cfg, details=details)
-        token_present = mc._oauth_tokens_present(name) if needs_oauth_token else True
-    except Exception as exc:
-        return failure(str(exc), needs_oauth_token, mc._oauth_tokens_present(name) if needs_oauth_token else None)
-    if not token_present:
-        return failure("OAuth authentication required — no token found.", True, False)
-    return _ok(rid, {
-        "ok": True, "tools": [{"name": t, "description": d} for t, d in tools],
-        "prompts": details.get("prompts", 0), "resources": details.get("resources", 0),
-        "oauth_needed": needs_oauth_token, "oauth_tokens_present": True if needs_oauth_token else None})
+    res = _tools_mod("tui_gateway.mcp_rpc_helpers").test_mcp_server_rpc(
+        name, servers[name], refresh=bool(params.get("refresh")))
+    return _ok(rid, res)
 
 
 @_mcp_rpc("remove")
@@ -1625,27 +1608,12 @@ def _(rid, params: dict) -> dict:
 
 @_mcp_rpc("oauth.start")
 def _(rid, params: dict) -> dict:
-    """Begin a session-backed OAuth flow → ``{ok, session_id, auth_url, flow: "pkce"}``; the client
-    opens ``auth_url`` and polls ``mcp.servers.oauth.poll``. With ``client_redirect_uri`` the CLIENT
-    hosts the loopback and relays the code via ``mcp.servers.oauth.callback`` (desktop and gateway
-    on different machines). Runs on the RPC pool (_LONG_HANDLERS)."""
-    client_redirect_uri = _str_arg(params, "client_redirect_uri") or None
-    try:
-        name, servers, err = _mcp_config_server_or_error(rid, params)
-        if err:
-            return err
-        cfg = dict(servers[name])
-        if not cfg.get("url"):
-            return _err(rid, 4001, "stdio servers authenticate via env keys, not OAuth")
-        if cfg.get("headers") and cfg.get("auth") != "oauth":
-            return _err(rid, 4001, "this server uses header/API-key auth, not OAuth")
-        cfg["auth"] = "oauth"
-        hermes_home = str(_tools_mod("hermes_constants").get_hermes_home().expanduser().resolve(strict=False))
-        result = _tools_mod("tui_gateway.mcp_oauth_sessions").start_flow(
-            hermes_home, name, cfg, client_redirect_uri=client_redirect_uri)
-    except ValueError as e:
-        return _err(rid, 4001, str(e))
-    return _ok(rid, {"ok": True, **{k: result[k] for k in ("session_id", "auth_url", "flow")}})
+    """Begin a session-backed OAuth flow → ``{ok, session_id, auth_url, flow: "pkce"}``."""
+    servers, plugins = _mcp_server_rows()
+    res, err = _tools_mod("tui_gateway.mcp_rpc_helpers").start_mcp_oauth_rpc(
+        _str_arg(params, "name"), servers, plugins,
+        client_redirect_uri=_str_arg(params, "client_redirect_uri") or None)
+    return _err(rid, *err) if err else _ok(rid, res)
 
 
 @_mcp_rpc("oauth.poll", _NAME_SESSION)

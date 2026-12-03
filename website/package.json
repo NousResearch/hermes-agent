@@ -35,6 +35,7 @@
     "@docusaurus/module-type-aliases": "3.10.2",
     "@docusaurus/tsconfig": "3.10.2",
     "@docusaurus/types": "3.10.2",
+    "tar": "8.1.2",
     "typescript": "6.0.3"
   },
   "overrides": {
@@ -47,7 +48,7 @@
     "katex": "0.19.0",
     "mermaid": "11.17.2",
     "image-size": "npm:@nous-research/image-size@2.0.3",
-    "tar": "7.5.24",
+    "tar": "8.1.2",
     "tinypool": "2.2.0",
     "postcss-selector-parser": "7.1.6",
     "websocket-driver": "0.8.3"

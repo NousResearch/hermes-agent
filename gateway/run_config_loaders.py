@@ -135,6 +135,13 @@ _DM_CHAT_TYPES = frozenset({"dm", "private", "direct", ""})
 class GatewayConfigLoadersMixin:
     """Config/env loaders (busy modes, reasoning, service tier, timeouts, fallback) for GatewayRunner."""
 
+    def _served_profile_config(self, profile: Optional[str]) -> Any:
+        """The GatewayConfig the multiplexer loaded for served *profile*; None for the launch
+        profile (``self.config`` is its own) and for a profile not loaded yet."""
+        if not profile or profile == (getattr(self, "_primary_profile_name", None) or "default"):
+            return None
+        return (getattr(self, "_profile_configs", None) or {}).get(profile)
+
     @staticmethod
     def _cfg_str(section: str, key: str) -> str:
         """``<section>.<key>`` from the gateway runtime config as a stripped string ("" when unset)."""

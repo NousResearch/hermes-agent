@@ -21,7 +21,7 @@ from agent.session_activity import format_iteration_progress
 from gateway.config import Platform
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
-from gateway.session import SessionSource
+from gateway.session import SessionSource, session_isolation_kwargs
 from gateway.session_identity import receiving_bridge_home
 from gateway.whatsapp_identity import canonical_whatsapp_identifier
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -589,8 +589,7 @@ class GatewayBusySessionMixin:
 
         source = event.source
         text = label_shared_sender(
-            source, text, group_sessions_per_user=getattr(self.config, "group_sessions_per_user", True),
-            thread_sessions_per_user=getattr(self.config, "thread_sessions_per_user", False))
+            source, text, **session_isolation_kwargs(self.config, source, getattr(self, "_served_profile_config", None)))
         origin = {
             "platform": source.platform.value,
             **{key: getattr(source, key) for key in (

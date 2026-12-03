@@ -654,12 +654,13 @@ export function mergeSessionPage(
   // primary-pool rows retain their legacy local identity; registry rows never
   // borrow titles/activity from a same-id conversation on another gateway.
   const profileKeyOf = (session: SessionInfo) => (session.profile ?? '').trim() || 'default'
+
   const ownerKeyOf = (session: SessionInfo) =>
     JSON.stringify([session.connection_id?.trim() || 'local', profileKeyOf(session)])
+
   const identity = (session: SessionInfo) => `${ownerKeyOf(session)}::${session.id}`
 
-  const lineageIdentity = (session: SessionInfo) =>
-    `${ownerKeyOf(session)}::${session._lineage_root_id ?? session.id}`
+  const lineageIdentity = (session: SessionInfo) => `${ownerKeyOf(session)}::${session._lineage_root_id ?? session.id}`
 
   // Carry a known title onto a row that arrives title-less, so a freshly
   // submitted session (e.g. a branch draft) holds its placeholder instead of
@@ -679,8 +680,10 @@ export function mergeSessionPage(
     .filter(session => !session.is_internal_child)
     .map(session => {
       const exactPrev = prevById.get(identity(session)) ?? prevByLineage.get(lineageIdentity(session))
+
       const loosePrev =
         !exactPrev && !session.connection_id?.trim() ? prevByProfileId.get(profileIdentity(session)) : undefined
+
       const prev = exactPrev ?? loosePrev
       // (last_active = MAX(messages.timestamp)). Keep the fresher of the two.
       const last_active = Math.max(prev?.last_active ?? 0, session.last_active ?? 0)
@@ -705,12 +708,15 @@ export function mergeSessionPage(
   }
 
   const incomingIds = new Set(merged.map(identity))
+
   const incomingUntaggedProfileIds = new Set(
     merged.filter(session => !session.connection_id?.trim()).map(profileIdentity)
   )
+
   const incomingTaggedProfileIds = new Set(
     merged.filter(session => Boolean(session.connection_id?.trim())).map(profileIdentity)
   )
+
   // Deduplicate by compression lineage: when auto-compression rotates the tip
   // id (old #4 → new #5), the incoming page carries the new tip but the
   // previous list still holds the old one.  Without lineage-level dedup both
@@ -766,7 +772,9 @@ export function mergeSessionPage(
       !session.hidden &&
       !tombstoned(session) &&
       !incomingIds.has(identity(session)) &&
-      !(session.connection_id?.trim() ? incomingUntaggedProfileIds.has(profileIdentity(session)) : incomingTaggedProfileIds.has(profileIdentity(session))) &&
+      !(session.connection_id?.trim()
+        ? incomingUntaggedProfileIds.has(profileIdentity(session))
+        : incomingTaggedProfileIds.has(profileIdentity(session))) &&
       !incomingLineageKeys.has(lineageIdentity(session)) &&
       !incomingLineageIdMembers.has(identity(session)) &&
       (keep.has(session.id) || (session._lineage_root_id != null && keep.has(session._lineage_root_id)))
@@ -1031,7 +1039,6 @@ export function messagingListServerForFetch(
     profile: profile && profile !== 'all' ? profile : null
   }
 }
-
 
 /** Keep a non-primary list's connection on messaging rows that arrived without
  *  one. Does not invent a profile and does not tag the primary pool — a bare

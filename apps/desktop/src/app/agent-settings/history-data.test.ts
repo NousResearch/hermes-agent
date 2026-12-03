@@ -64,6 +64,7 @@ const now = 2_000_000_000
 /** A room record with everything a stored one always carries, plus the test's own fields. */
 const room = (overrides: Partial<GroupChat> = {}): GroupChat => ({ log: [], watermarks: {}, ...overrides })
 const seat = (overrides: Partial<GroupMember> = {}): GroupMember => ({ name: 'research', ...overrides })
+
 const canonical = (overrides: Partial<CanonicalRoom> = {}): CanonicalRoom => ({
   room_id: 'r1',
   name: 'Team',
@@ -315,6 +316,7 @@ it('hides a gateway room this window saw disband, even from a list read before t
     canonical({ room_id: 'r2', name: 'Tombstoned', updated_at: 800, disbanded_at: 1 }),
     canonical({ room_id: 'r3', name: 'Hidden', updated_at: 700 })
   ]
+
   // A stale Desktop record of a disbanded room must not stand in for it either.
   const rooms = { Stale: room({ roomId: 'r2', members: [seat({ connectionId: 'alpha' })] }) }
   plugin.gateway = gateway
@@ -340,6 +342,7 @@ it('seats the local owner through the unsourced descriptors legacy rooms hold, a
 
 it('names a room once, keeps the gateway facts, and lists Desktop-only rooms beside it', () => {
   const message = (at: number) => ({ at, from: { kind: 'user' as const, name: 'You' }, text: 'hi' })
+
   const rooms = {
     // The local record of a room the gateway lists: one row, from the gateway.
     Team: room({ members: [seat({ connectionId: 'alpha' })], roomId: 'r1', log: [message(60_000)] }),

@@ -113,4 +113,25 @@ describe('ProjectTree context-menu clicks', () => {
 
     expect(onPreviewFile).toHaveBeenCalledWith('/w/a.ts')
   })
+
+  it('HADESK-135: suppresses F2 inline rename in remote/browser mode', async () => {
+    const { $renamingPath } = await import('@/store/file-actions')
+    const { $connection } = await import('@/store/session')
+    $renamingPath.set(null)
+    $connection.set({ mode: 'remote' } as never)
+
+    try {
+      renderTree()
+      await waitFor(() => {
+        expect(screen.getByText('a.ts')).toBeTruthy()
+      })
+
+      fireEvent.click(screen.getByText('a.ts'))
+      fireEvent.keyDown(screen.getByText('a.ts'), { key: 'F2' })
+      expect($renamingPath.get()).toBeNull()
+    } finally {
+      $connection.set(null)
+      $renamingPath.set(null)
+    }
+  })
 })

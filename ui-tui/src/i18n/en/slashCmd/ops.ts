@@ -8,14 +8,15 @@ export const slashCmdOpsEn = {
       stoppedOther: (count: string) => `stopped ${count} background processes`
     },
     reloadMcp: {
-      confirmRequired: '/reload-mcp requires confirmation',
+      confirmRequired: '/reload mcp requires confirmation',
       reloaded: 'MCP servers reloaded',
-      reloadedAlways: 'MCP servers reloaded · future /reload-mcp will run without confirmation',
+      reloadedAlways: 'MCP servers reloaded · future /reload mcp will run without confirmation',
       complete: 'reload complete'
     },
     reloadEnv: {
       reloadedOne: (count: string) => `reloaded .env (${count} var updated)`,
-      reloadedOther: (count: string) => `reloaded .env (${count} vars updated)`
+      reloadedOther: (count: string) => `reloaded .env (${count} vars updated)`,
+      usage: 'usage: /reload [mcp [now|always]|skills]'
     },
     browser: {
       usage: 'usage: /browser [connect|disconnect|status] [url] · persistent: set browser.cdp_url in config.yaml',
@@ -74,6 +75,17 @@ export const slashCmdOpsEn = {
     reloadSkills: {
       reloaded: 'skills reloaded',
       pageTitle: 'Reload Skills'
+    },
+    pluginsUpdate: {
+      running: 'checking installed plugins for updates…',
+      title: 'Plugin updates:',
+      updated: '✓ updated',
+      current: '= already current',
+      failed: '✗ failed',
+      needsReview: '! needs review',
+      skipped: (name: string, reason: string) => `skipped ${name}: ${reason}`,
+      none: 'No plugin updates to apply.',
+      review: 'Review those with `hermes plugins update <name>` in a terminal.'
     },
     slashWorker: {
       warning: (warning: string) => `warning: ${warning}`,

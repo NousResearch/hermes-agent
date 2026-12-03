@@ -440,11 +440,10 @@ def harden_import_path(src_root: str | None = None) -> None:
     absolute path (venv activation, PYTHONPATH), so both are handled: relative forms are
     dropped and the Hermes root is *relocated* to the front, not merely inserted when
     absent. ``src_root`` defaults to this module's directory (the repo root for every
-    shipped entry point), so no spawner env var is required.
+    shipped entry point), never an inherited ``HERMES_PYTHON_SRC_ROOT``: a checkout's dev
+    shell exports that, and an install started from it would import the checkout's code.
     """
-    root = src_root or os.environ.get("HERMES_PYTHON_SRC_ROOT") or os.path.dirname(
-        os.path.abspath(__file__)
-    )
+    root = src_root or os.path.dirname(os.path.abspath(__file__))
 
     sys.path[:] = [p for p in sys.path if p not in ("", ".")]
 
@@ -543,6 +542,11 @@ def _settle_interrupted_update() -> None:
 
 _settle_interrupted_update()
 
+# After the repair above: a merge killed while writing hermes_agent/ must not keep the repair from running.
+from hermes_agent.compat import install as _install_compat
+
+_install_compat()
+
 
 def _pin_launcher_home() -> None:
     """A minted launcher (``hermes_cli._launchers``) pins ``HERMES_HOME`` to the install's default
@@ -593,9 +597,10 @@ if not _pm_repair:
                 getattr(_main_spec, "name", None),
             )
             if os.name == "nt":
-                import subprocess
+                # Not a bare subprocess.call: the child must keep the launcher's job (see helper).
+                from hermes_cli.update_lock import call_relaunched
 
-                raise RelaunchExit(subprocess.call(_command))
+                raise RelaunchExit(call_relaunched(_command))
             os.execv(str(_launch_python), _command)
     except Exception as exc:
         if isinstance(exc, PermissionError) and (message := install_state_permission_message(_root, exc)):

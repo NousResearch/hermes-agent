@@ -66,7 +66,7 @@ on:
         type: string
         default: ''
       bundle-arch:
-        description: 'Architecture of the bundled pair: arm64 (macos-15) or x64 (macos-15-intel).'
+        description: 'Architecture of the bundled pair. Only arm64 (blacksmith-12vcpu-macos-15) runs: there is no Intel macOS leg.'
         required: false
         type: string
         default: arm64
@@ -101,7 +101,7 @@ jobs:
       update-ref: ${{ inputs.update-ref }}
       tag-has-desktop: ${{ inputs.tag-has-desktop }}
       leg-id: ${{ inputs.leg-id }}
-      runner: macos-latest
+      runner: blacksmith-6vcpu-macos-latest
       timeout-minutes: ${{ inputs.timeout-minutes }}
 
   # ---- arm 2: the published dmg, then Playwright drives the app ------------
@@ -112,13 +112,13 @@ jobs:
     if: >-
       inputs.install-method == 'desktop-installer@latest' && inputs.tag-has-desktop
       && contains(fromJSON('["open-app-update", "hermes-desktop-app-update", "hermes-update", "installer-script", "installer-script+desktop"]'), inputs.update-method)
-    runs-on: macos-latest
+    runs-on: blacksmith-12vcpu-macos-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
 
     steps:
       # Full history: the driver bare-clones this checkout as the repo the
       # installer/updater talk to.
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
           ref: ${{ inputs.commit || github.sha }}
           fetch-depth: 0
@@ -134,7 +134,7 @@ jobs:
 
       - name: Install locked chat driver dependencies
         shell: bash
-        run: npm ci --workspace tests-js --include-workspace-root --omit=dev --ignore-scripts --no-audit --no-fund
+        run: just js-install-tests
 
       - name: Start screen recording
         uses: ./.github/actions/e2e-screen-record
@@ -142,37 +142,40 @@ jobs:
           mode: start
           output: ${{ runner.temp }}/e2e-logs/recording.mkv
 
-      - name: Stage serve repo (main -> ${{ inputs.install-ref }})
+      # leg_retry.py stops a first-pass gateway only once its start time proves it is the one
+      # gateway.pid records; on macOS that fingerprint is psutil's, as gateway.status reads it.
+      - name: Install the leg retry's dependency
+        shell: bash
         run: |
           set -euo pipefail
-          tests/install/macos-desktop-e2e.sh --phase stage \
+          uv="$(command -v uv || find "$HERMES_RUNTIME_DIR" -maxdepth 2 -name uv -type f | head -1)"
+          [ -n "$uv" ] || { echo "::error::uv not found under $HERMES_RUNTIME_DIR"; exit 1; }
+          "$uv" pip install --python "$HERMES_PYTHON" --quiet "psutil==7.2.2"
+          python3 -c "import psutil; print('leg retry dependency ready: psutil', psutil.__version__)"
+
+      # The whole leg is ONE step: stage -> install -> update share the workroot, so
+      # e2e-assets/leg_retry.py reruns all three from a fresh workroot when any fails: it kills
+      # the first pass's processes and the detached gateway its HERMES_HOME records (that gateway
+      # keeps the first pass's mock URL), moves the workroot to <workroot>-attempt-1 and the logs
+      # to attempt-1/, and leaves the running recording and its .state/.ctl in place. A known
+      # failure exits 0 and is never retried; a pass on the retry is flagged FLAKY.
+      - name: Install ${{ inputs.install-ref }} via Hermes-Setup.dmg, update to ${{ inputs.update-ref }} (${{ inputs.update-method }})
+        id: update
+        run: |
+          set -euo pipefail
+          work="$HERMES_E2E_WORKROOT"
+          python3 tests/install/e2e-assets/leg_retry.py \
+            --archive "$HERMES_E2E_LOG_DIR=$HERMES_E2E_LOG_DIR/attempt-1" --keep recording.mkv \
+            --gateway-home "$work/home/.hermes" --archive "$work=$work-attempt-1" \
+            --phase stage --phase install --phase update -- \
+            tests/install/macos-desktop-e2e.sh --phase '{phase}' \
             --update-method '${{ inputs.update-method }}' \
             --install-ref '${{ inputs.install-ref }}' \
             --update-ref '${{ inputs.update-ref }}' \
             --dmg-url '${{ inputs.dmg-url }}'
         env:
           HERMES_E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
-
-      - name: Install ${{ inputs.install-ref }} via Hermes-Setup.dmg
-        run: |
-          set -euo pipefail
-          tests/install/macos-desktop-e2e.sh --phase install \
-            --update-method '${{ inputs.update-method }}' \
-            --install-ref '${{ inputs.install-ref }}' \
-            --dmg-url '${{ inputs.dmg-url }}'
-        env:
-          HERMES_E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
-
-      - name: Update ${{ inputs.install-ref }} -> ${{ inputs.update-ref }} (${{ inputs.update-method }})
-        id: update
-        run: |
-          set -euo pipefail
-          tests/install/macos-desktop-e2e.sh --phase update \
-            --update-method '${{ inputs.update-method }}' \
-            --install-ref '${{ inputs.install-ref }}' \
-            --dmg-url '${{ inputs.dmg-url }}'
-        env:
-          HERMES_E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
+          HERMES_E2E_WORKROOT: ${{ runner.temp }}/hermes-macos-desktop-e2e
 
       # Only the classifier's receipt (tests/install/KNOWN_FAILURES.md) turns
       # a failed update into a non-red known-failure cell in the report.
@@ -225,11 +228,24 @@ jobs:
   bundled-e2e:
     name: packaged bundle (open-app-update)
     if: inputs.install-method == 'packaged-app' && inputs.update-method == 'open-app-update'
-    runs-on: ${{ inputs.bundle-arch == 'x64' && 'macos-15-intel' || 'macos-15' }}
+    # Not macos-15: v0.22.0 gives Squirrel.Mac 120 s to unpack and verify an update, and macos-15 takes 112-149 s.
+    runs-on: blacksmith-12vcpu-macos-15
     timeout-minutes: ${{ inputs.timeout-minutes }}
 
     steps:
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      # The runner is Apple Silicon and no Intel macOS bundle ships, so an x64
+      # pair would only reach app launch (or Rosetta) before failing.
+      - name: Reject an unsupported bundle architecture
+        shell: bash
+        env:
+          BUNDLE_ARCH: ${{ inputs.bundle-arch }}
+        run: |
+          if [ "$BUNDLE_ARCH" != arm64 ]; then
+            echo "::error::unsupported macOS bundle architecture '$BUNDLE_ARCH': only arm64 bundles are built and tested"
+            exit 1
+          fi
+
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
           ref: ${{ inputs.commit || github.sha }}
 
@@ -244,7 +260,7 @@ jobs:
 
       - name: Install locked chat driver dependencies
         shell: bash
-        run: npm ci --workspace tests-js --include-workspace-root --omit=dev --ignore-scripts --no-audit --no-fund
+        run: just js-install-tests
 
       - name: Start screen recording
         uses: ./.github/actions/e2e-screen-record

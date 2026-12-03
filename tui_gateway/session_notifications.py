@@ -40,8 +40,8 @@ def _notif_resolve_event_key(evt_key: str, session: dict | None = None) -> str:
     ``session``'s own store: a named-profile session's lineage lives in ``profiles/<x>/state.db``,
     where the launch handle cannot see it."""
     try:
-        with _session_db(session or {}) as db:
-            return (db.resolve_resume_session_id(evt_key) if db is not None else evt_key) or evt_key
+        with _session_db(session or {}) as db, _persistence_for(db) as persistence:
+            return (persistence.lineage.resolve_resume_target(evt_key) if persistence is not None else evt_key) or evt_key
     except Exception:
         return evt_key
 
@@ -154,6 +154,16 @@ _KANBAN_POLL_SECONDS = _LOOP_POLL_SECONDS = 5.0
 def _notif_release_turn(session: dict) -> None:
     with session["history_lock"]:
         session["running"] = False
+        session.pop("_notif_turn_claim", None)
+
+
+def _notif_release_claim(session: dict, claim) -> None:
+    """Release ``running`` only while it is still ``claim``'s: admission that refused (or a turn that ended) already
+    released it, and a user prompt may own ``running`` since — clearing it would run two turns on one agent."""
+    with session["history_lock"]:
+        if claim is not None and session.get("_notif_turn_claim") is claim:
+            session["running"] = False
+            session.pop("_notif_turn_claim", None)
 
 
 def _notif_claim_turn(session: dict) -> bool:
@@ -164,6 +174,7 @@ def _notif_claim_turn(session: dict) -> bool:
         if not admitted or session.get("running") or session.get("_turn_cancel_requested"):
             return False
         session["running"] = True
+        session["_notif_turn_claim"] = object()  # this claim's identity; every release of it pops the token
         return True
 
 
@@ -196,7 +207,7 @@ def _notif_unowned_event(sid: str, evt: dict, deferred) -> None:
             "Dropping unowned %s notification (origin=%r key=%r) instead of delivering to session %s",
             evt_type, origin, key, sid)
         if is_delegation:
-            from tools.async_delegation import return_completion_offer
+            from agent.subagents.background import return_completion_offer
             return_completion_offer(evt)
 
 
@@ -215,19 +226,21 @@ def _notif_refusal_backoff(session: dict) -> None:
 
 
 def _notif_submit(rid: str, sid: str, session: dict, text: str, what: str, **kwargs) -> bool:
-    """Only the execution gate can acknowledge a claimed notification turn."""
+    """Only the execution gate can acknowledge a claimed notification turn. Every caller claimed ``running`` just
+    before, so the token read here is its own; nothing else can claim while ``running`` stays True."""
+    claim = session.get("_notif_turn_claim")
     try:
         accepted = _run_prompt_submit(rid, sid, session, text, **kwargs)
         if accepted:
             session.pop("_notif_refusal_delay", None)
         else:
-            # Admission can refuse even after the local running flag was claimed. A caller that
-            # requeues the notice backs off first (_notif_refusal_backoff); the rest return at once.
-            _notif_release_turn(session)
+            # A refusing admission already released ``running``, and a user prompt may own it since. A caller
+            # that requeues the notice backs off first (_notif_refusal_backoff); the rest return at once.
+            _notif_release_claim(session, claim)
         return accepted
     except Exception as exc:
         _notif_log_failure(what, exc)
-        _notif_release_turn(session)
+        _notif_release_claim(session, claim)
         raise
 
 
@@ -275,9 +288,9 @@ def _notif_gateway_owns_heartbeat(session: dict, session_key: str) -> bool:
     own store for a per-profile gateway), so both are consulted; no entry is fail-open.
     """
     try:
-        with _session_db(session) as db:
-            for store in {id(d): d for d in (db, _get_db()) if d is not None}.values():
-                if (entry := store.gateway_routing_entry_for_session(session_key)) is not None:
+        with _session_db(session) as db, _persistence_for(db) as own, _persistence_for(_get_db()) as launch:
+            for store in {id(p): p for p in (own, launch) if p is not None}.values():
+                if (entry := store.routing.routing_entry_for_session(session_key)) is not None:
                     return bool(entry.get("origin")) and not entry.get("suspended")
         return False
     except Exception:
@@ -305,6 +318,7 @@ def _maybe_fire_tui_heartbeat_tick(sid: str, session: dict) -> None:
         return  # not due, or the gateway poller owns the routed conversation — stays due there
     if not _notif_claim_turn(session):
         return  # busy — the tick coalesces to the next idle poll
+    claim = session.get("_notif_turn_claim")
     if not (prompt := mgr.due_prompt()):
         _notif_release_turn(session)
         return
@@ -315,8 +329,8 @@ def _maybe_fire_tui_heartbeat_tick(sid: str, session: dict) -> None:
     except Exception as exc:
         _notif_log_failure("heartbeat dispatch failed", exc)
     if not started:
-        # _run_prompt_submit releases ``running`` itself when it refuses the turn; make it unconditional.
-        _notif_release_turn(session)
+        # A refusing admission already released ``running`` (a user prompt may own it since): release only our claim.
+        _notif_release_claim(session, claim)
         with contextlib.suppress(Exception):
             mgr.abandon_fire()
 
@@ -353,7 +367,7 @@ def _session_owns_live_wakeup_schedule(session: dict) -> bool:
 
 def _session_owns_pending_process_notification(session: dict) -> bool:
     """True while a background process this session started will still report back into it (``notify_on_complete``
-    or ``watch_patterns``): running, or its notice not yet routed (see ``tools.process_registry_awaiting``). The notice
+    or ``watch_patterns``): running, or its notice not yet routed (see ``agent.completion_notices.awaiting``). The notice
     reaches the model only through THIS session's notification poller, and closing the session kills the process
     (``agent_close``), so the reapers must keep it alive. Ownership is the set close() kills by — the agent's raw
     spawning task ids, which keep pre-compression ids after the session key rotates. Bounded by delivery: the session
@@ -362,8 +376,8 @@ def _session_owns_pending_process_notification(session: dict) -> bool:
         # After Stop no notification turn can start until the user's next prompt (``_notif_claim_turn``), so a
         # pending notice is no reason to keep the session: the user's prompt resumes it like any other.
         return False
-    from tools.process_registry import process_registry
-    from tools.process_registry_awaiting import awaits_notification
+    from terminal_backends.process_registry import process_registry
+    from agent.completion_notices.awaiting import awaits_notification
     return awaits_notification(process_registry, _session_process_owners(session))
 
 
@@ -387,6 +401,7 @@ def _maybe_fire_tui_loop_tick(sid: str, session: dict) -> None:
         return  # not due, or the gateway's wakeup scanner owns the routed chat — stays due there
     if not _notif_claim_turn(session):
         return  # busy — stays due, next poll retries
+    claim = session.get("_notif_turn_claim")
     if not (wakeup := mgr.fire_tick()):
         _notif_release_turn(session)
         return
@@ -398,13 +413,21 @@ def _maybe_fire_tui_loop_tick(sid: str, session: dict) -> None:
             _notif_slash_loop_tick(rid, sid, session, mgr, wakeup)
         else:
             _emit("message.start", sid)
-            _run_prompt_submit(rid, sid, session, wakeup)
+            if not _run_prompt_submit(rid, sid, session, wakeup):
+                # Refused at admission (another surface owns the chat): no turn will settle this tick. Admission
+                # already released ``running``; only the loop state rolls back here.
+                _notif_abandon_loop_tick(sid, session, mgr)
     except Exception as exc:
         _notif_log_failure("loop wakeup dispatch failed", exc)
-        _notif_release_turn(session)
-        with contextlib.suppress(Exception):
-            mgr.abandon_tick()
-        _publish_session_control_snapshot(sid, session)  # back to the countdown, not "running now"
+        _notif_release_claim(session, claim)  # still ours unless admission released it before raising
+        _notif_abandon_loop_tick(sid, session, mgr)
+
+
+def _notif_abandon_loop_tick(sid: str, session: dict, mgr) -> None:
+    """Roll the fired tick back to the countdown. Never touches ``running``: it may be another turn's by now."""
+    with contextlib.suppress(Exception):
+        mgr.abandon_tick()
+    _publish_session_control_snapshot(sid, session)  # back to the countdown, not "running now"
 
 
 def _kb_first_line(value: Any, limit: int) -> str:
@@ -459,12 +482,51 @@ def _kb_board_key(_kb, board_meta) -> tuple[str, str]:
         return slug, f"slug:{slug}"
 
 
-def _kb_poll_board(_kb, slug: str, session_key: str) -> list:
+def _kb_stray_delegate_keys(session: dict, session_key: str) -> tuple:
+    """This session's marked delegate subagent ids, looked up once per live session. Before the reserved child
+    kept its ``_delegate_from`` marker, ``kanban_create`` resolved the parent's key to the unmarked child and
+    subscribed the card under the child's id, so its completions went to the subagent (#150198)."""
+    if (cached := session.get("_kanban_stray_keys")) is not None:
+        return cached
+    import sqlite3
+    from persistence.core.errors import PermanentStoreError, StoreUnavailable, TransientStoreError
+    try:
+        with _session_db(session) as db, _persistence_for(db) as persistence:
+            if persistence is None:
+                return ()  # store unavailable: not cached, so a later poll retries
+            keys = persistence.lineage.delegate_descendant_ids(session_key)
+    except (sqlite3.Error, TransientStoreError, PermanentStoreError, StoreUnavailable) as exc:
+        # busy/locked store: not cached, so a later poll retries
+        _notif_log_failure("kanban stray-subscription lookup failed", exc)
+        return ()
+    session["_kanban_stray_keys"] = keys
+    return keys
+
+
+def _kb_reclaim_stray_subs(_kbn, slug: str, session_key: str, stray: tuple) -> bool:
+    """Re-key ``tui`` subscriptions bound to this session's own subagents back onto it. True when the board is
+    clean afterwards (nothing to move, or moved); False on a DB error so the caller retries next poll."""
+    import sqlite3
+    from hermes_cli import kanban_db_connect as _kbc
+    try:
+        if not any(_kbn.count_notify_subs(board=slug, platform="tui", chat_id=k) for k in stray):
+            return True
+        with contextlib.closing(_kbc.connect(board=slug)) as conn:
+            _kbn.retarget_notify_subs(conn, platform="tui", from_chat_ids=stray, to_chat_id=session_key)
+        return True
+    except sqlite3.Error as exc:  # busy/locked board: the caller retries next poll
+        _notif_log_failure(f"kanban stray-subscription reclaim failed on {slug}", exc)
+        return False
+
+
+def _kb_poll_board(_kb, slug: str, session_key: str, stray: tuple = (), unreclaimed: list | None = None) -> list:
     """Claim + format this session's unseen events on one board. One poller per live session: the board is not opened
     writable unless it has a subscription owned by this exact session (a failed read-only probe — locked/corrupt DB —
-    falls through so delivery is preserved)."""
+    falls through so delivery is preserved). A board whose stray-subscription reclaim failed lands in ``unreclaimed``."""
     from hermes_cli import kanban_db_connect as _kbc
     from hermes_cli import kanban_db_notify as _kbn
+    if stray and not _kb_reclaim_stray_subs(_kbn, slug, session_key, stray) and unreclaimed is not None:
+        unreclaimed.append(slug)
     with contextlib.suppress(Exception):
         if _kbn.count_notify_subs(board=slug, platform="tui", chat_id=session_key) == 0:
             return []
@@ -526,7 +588,11 @@ def _collect_kanban_notifications(session: dict) -> list:
     unique = {}
     for slug, resolved in (_kb_board_key(_kb, board_meta) for board_meta in boards):
         unique.setdefault(resolved, slug)
-    return [t for slug in unique.values() for t in _kb_poll_board(_kb, slug, session_key)]
+    stray, unreclaimed = _kb_stray_delegate_keys(session, session_key), []
+    texts = [t for slug in unique.values() for t in _kb_poll_board(_kb, slug, session_key, stray, unreclaimed)]
+    if stray and not unreclaimed:
+        session["_kanban_stray_keys"] = ()  # every board is clean; stop probing
+    return texts
 
 
 def _notif_poll_kanban(sid: str, session: dict) -> None:
@@ -564,8 +630,8 @@ def _notif_poll_kanban_scoped(sid: str, session: dict) -> None:
 
 
 def _notif_defer_event(evt, claim, put=None):
-    from tools.async_delegation import defer_completion_delivery
-    from tools.process_registry import process_registry
+    from agent.subagents.background import defer_completion_delivery
+    from terminal_backends.process_registry import process_registry
     if claim:
         defer_completion_delivery(evt['delegation_id'], claim)
     (put or process_registry.completion_queue.put)(evt)
@@ -582,7 +648,8 @@ def _background_notifications_off(session: dict) -> bool:
 
 def _notif_dispatch_event(sid: str, session: dict, evt: dict, text: str) -> None:
     """Run the claimed (running=True) agent turn for one notification event."""
-    from tools.async_delegation import claim_event_delivery, complete_event_delivery, release_event_delivery
+    from agent.subagents.background import claim_event_delivery, complete_event_delivery, release_event_delivery
+    turn_claim = session.get("_notif_turn_claim")
     try:
         claim = claim_event_delivery(evt, "tui-poller")
     except Exception as exc:  # shared ledger busy/unreadable: the durable row stays pending and replays
@@ -592,7 +659,7 @@ def _notif_dispatch_event(sid: str, session: dict, evt: dict, text: str) -> None
         # Another consumer holds the durable row — a gateway sharing this home claims before it verifies
         # the target. No turn will run, and nothing else clears ``running``: a busy session is exempt
         # from the reaper, keeps its lease, and never reaches its bot mailbox again.
-        _notif_release_turn(session)
+        _notif_release_claim(session, turn_claim)
         return
     evt_type = evt.get("type")
     kwargs: dict = {}
@@ -602,7 +669,7 @@ def _notif_dispatch_event(sid: str, session: dict, evt: dict, text: str) -> None
         # Model-facing scaffolding: the process row on the status stack already says it is running,
         # so the wake never paints as a user bubble (Desktop, TUI and the transcript preview all
         # honour ``hidden``). Only what the agent says about the new output is visible.
-        from tools.process_registry_notifications import HEARTBEAT_DISPLAY_KIND
+        from agent.completion_notices.rendering import HEARTBEAT_DISPLAY_KIND
         kwargs = {"display_kind": HEARTBEAT_DISPLAY_KIND}
     from agent.notification_presentation import diagnostic_process_event
     if diagnostic_process_event(evt):
@@ -628,7 +695,8 @@ def _notif_handle_event(sid, session, evt, emitted, registry, fmt, deferred, com
     ``_session_owns_notification_event`` (the post-turn safety net), so lineage resolves once."""
     queue = registry.completion_queue
     evt_type, is_delegation = evt.get("type", "completion"), evt.get("type") == "async_delegation"
-    if not owned and _notification_event_belongs_elsewhere(sid, session, evt):
+    from terminal_backends.hosted_scope import event_visible
+    if not event_visible(evt) or not owned and _notification_event_belongs_elsewhere(sid, session, evt):
         if deferred is not None:
             deferred.append(evt)
         else:  # otherwise a process started in session A surfaces in whichever poller wakes first
@@ -647,7 +715,7 @@ def _notif_handle_event(sid, session, evt, emitted, registry, fmt, deferred, com
     # while distinct watch_match events from one process must stay visible.
     dedup_key = _notification_event_dedup_key(evt)
     if dedup_key not in emitted:
-        from tools.process_registry_notifications import async_delegation_display_text, process_completion_display_text
+        from agent.completion_notices.rendering import async_delegation_display_text, process_completion_display_text
         display_text = (async_delegation_display_text(evt) if is_delegation
                         else process_completion_display_text([evt]) if evt_type == "completion" else text)
         from agent.notification_presentation import diagnostic_process_event
@@ -673,8 +741,8 @@ def _notif_handle_event(sid, session, evt, emitted, registry, fmt, deferred, com
 
 
 def _notif_dispatch_completions(sid, session, notifications, registry, deferred):
-    from tools.process_registry_notifications import PROCESS_COMPLETE_DISPLAY_KIND, ProcessNotificationBatch
-    from tools.async_delegation import claim_event_delivery, complete_event_delivery, release_event_delivery
+    from agent.completion_notices.rendering import PROCESS_COMPLETE_DISPLAY_KIND, ProcessNotificationBatch
+    from agent.subagents.background import claim_event_delivery, complete_event_delivery, release_event_delivery
 
     if not notifications:
         return
@@ -737,7 +805,7 @@ def _notif_handle_ready(sid, session, events, emitted, registry, fmt, deferred, 
             for remaining in events[index + 1:]:
                 hand_back(remaining)
             _notif_dispatch_completions(sid, session, completions, registry, deferred)
-            from tools.async_delegation import return_completion_offer
+            from agent.subagents.background import return_completion_offer
             return_completion_offer(event)
             raise
         if not routed:
@@ -762,11 +830,11 @@ def _notification_poller_scoped_loop(stop_event: threading.Event, sid: str, sess
     subscriptions and delivers terminal task events the same way (status.update + agent turn) — the delivery
     path tools/kanban_tools.py documents for platform="tui" rows (issue #59890).
     """
-    from tools import async_delegation
-    from tools.process_registry import process_registry
-    from tools.process_registry_awaiting import release as release_in_flight, take_ready
+    from agent.subagents import background as async_delegation
+    from terminal_backends.process_registry import process_registry
+    from agent.completion_notices.awaiting import release as release_in_flight, take_ready
     from tui_gateway import notification_park
-    from tools.process_registry_notifications import format_process_notification
+    from agent.completion_notices.rendering import format_process_notification
     process_registry.restore_completions()  # first consumer in a TUI process (#123265)
     queue = process_registry.completion_queue
     emitted = session.setdefault("_notification_emitted", set())
@@ -822,7 +890,7 @@ def _notification_poller_scoped_loop(stop_event: threading.Event, sid: str, sess
 
 def _async_delegation_display_metadata(evt: dict) -> dict:
     """Build display-only metadata before the completion event is formatted."""
-    from tools.process_registry_notifications import async_delegation_display_text
+    from agent.completion_notices.rendering import async_delegation_display_text
     raw_results = evt.get("results")
     results: list[dict] = [r for r in raw_results if isinstance(r, dict)] if isinstance(raw_results, list) else []
     task_count = len(results) or 1
@@ -843,7 +911,7 @@ def _wire_desktop_sinks() -> None:
     `terminal.close` (drops a tab without killing the process) route to the window owning the process; desktop-only
     tools pass the turn's ``HERMES_UI_SESSION_ID`` as ``sid``. `_emit` is thread-safe."""
     global _desktop_ui_wired
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     def _owner_sid(session) -> str:
         # session may be None (process already finished/pruned) — the tab can still linger and be closed.

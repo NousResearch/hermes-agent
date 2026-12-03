@@ -12,17 +12,17 @@ name: OS-specific tests
 # is where those markers actually execute:
 #
 #   macos    → ``-m platforms``    on blacksmith-12vcpu-macos-latest
-#   windows  → ``-m platforms``    on blacksmith-32vcpu-windows-2025 and windows-latest-32-arm-core
+#   windows  → ``-m platforms``    on blacksmith-16vcpu-windows-2025 and windows-latest-16-core-arm
 #
 # (tests/conftest.py's ``pytest_collection_modifyitems`` hook skips
 # foreign-OS ``platforms(...)`` markers on each host, so one shared ``-m
 # platforms`` expression selects "this host's own marked tests" on either
 # lane — the helper narrows WHICH FILES get imported first.)
 #
-# Deliberately NOT sliced. The marked set is small (tens of tests, not
-# thousands), so one plain ``pytest`` process per OS is both faster and far
-# less machinery than the per-file parallel runner the Linux lane uses.
-# Each lane FAILS when it selects zero tests (pytest exit code 5) — a
+# Not sliced on macOS and Windows x64. The marked set is small next to the
+# Linux suite, so one runner per OS is enough; only the Windows arm64 lane is
+# sliced, because its native build setup takes ~2.5 min per job. Each lane
+# FAILS when it selects zero tests (pytest exit code 5) — a
 # renamed marker or bad selector can never report a green job that ran
 # nothing.
 
@@ -82,26 +82,29 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Two slices: on the old free standard runner (3 cores, 3 workers) one lane ran
-          # ~7.5 min and became the slowest required job once the Linux suite split.
-          - name: macOS-only tests (1/2)
+          # One job: on 12 vCPU the whole lane takes ~3.6 min (two slices took ~2.5 min
+          # each, and every slice bills its own setup and rounded-up minute), which still
+          # finishes well before the slowest required jobs (~6 min).
+          - name: macOS-only tests
             runner: blacksmith-12vcpu-macos-latest
             marker: macos
-            slice: 1/2
-          - name: macOS-only tests (2/2)
-            runner: blacksmith-12vcpu-macos-latest
-            marker: macos
-            slice: 2/2
+          # 16 vCPU (16 workers, as on 32): the job takes ~4 min instead of ~3.2, still
+          # ~2 min ahead of the slowest required jobs, for half the price per minute.
           - name: Windows-only tests
-            runner: blacksmith-32vcpu-windows-2025
+            runner: blacksmith-16vcpu-windows-2025
             marker: windows
+          # 16 cores (16 workers, as on 32): the two slices take as long as on 32 cores
+          # (slowest job 318-351 s vs 332-346 s) because about half of each job is
+          # checkout and setup, for half the price per minute. Three 8-core slices were
+          # cheaper still, but there test_failed_setup_never_runs_child_and_releases_handles
+          # (tests/hermes_cli/test_local_runtime_processes.py) failed in 2 of 7 runs.
           - name: Windows-only tests (arm64, 1/2)
-            runner: windows-latest-32-arm-core
+            runner: windows-latest-16-core-arm
             marker: windows
             timeout: 60
             slice: 1/2
           - name: Windows-only tests (arm64, 2/2)
-            runner: windows-latest-32-arm-core
+            runner: windows-latest-16-core-arm
             marker: windows
             timeout: 60
             slice: 2/2
@@ -122,11 +125,22 @@ jobs:
           # Installer stage tests inherit setup-pm's HERMES_RUNTIME_DIR. Prepare
           # the verified Git pin once, before per-file parallelism; otherwise
           # each isolated PowerShell stage races to download/extract the archive.
-          packages: ${{ matrix.marker == 'windows' && 'git,ripgrep' || 'ripgrep' }}
+          # pnpm (and with it PM's Node): tests that drive the real
+          # scripts/build/node-deps.mjs and source builds need it on PATH.
+          packages: ${{ matrix.marker == 'windows' && 'git,ripgrep,pnpm' || 'ripgrep,pnpm' }}
           # keychain: the vault-key tests run against the host's real Keychain / Credential Manager.
           extras: '["all", "telegram", "anthropic", "mistral", "fal", "modal", "daytona", "parallel-web", "keychain"]'
           test-environment: 'true'
           prune-python-cache: true
+
+      - name: Warm PowerShell's module analysis cache
+        # Every PowerShell child a test spawns reads this cache (run_tests.sh forwards
+        # PSModuleAnalysisCachePath); cold, each launch costs ~22s on arm64. Started
+        # from cmd: a PowerShell step's own shell would pay the cold analysis too.
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        shell: cmd
+        run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\ci\warm_powershell_module_cache.ps1
 
       - name: Run ${{ matrix.marker }} tests
         # scripts/run_tests.sh — the canonical runner, same as every other
@@ -242,10 +256,10 @@ jobs:
     # xfails (per-file KNOWN tables), so a fix turns this job red until the entry goes.
     name: Windows E2E (real processes)
     if: inputs.e2e
-    # 32-core like os-tests' Windows row: seven files run in parallel and each spawns
-    # process trees; on the 4-vCPU image the suite step took 153-171 s (job 4.7-5.6 min),
-    # here 124 s (job 3.1 min), with headroom against scheduling-starved timeouts.
-    runs-on: blacksmith-32vcpu-windows-2025
+    # Seven files, six at a time, each spawning process trees; on the 4-vCPU image the
+    # suite step took 153-171 s (job 4.7-5.6 min), on 32 cores 124 s (job 3.1 min). 8 cores
+    # measured as fast as 32 (job 3.4 vs 3.45 min).
+    runs-on: blacksmith-8vcpu-windows-2025
     timeout-minutes: 25
     steps:
       - name: Checkout code

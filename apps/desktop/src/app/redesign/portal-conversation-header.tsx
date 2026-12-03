@@ -82,10 +82,18 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
       }
     })
 
+  if (portal && options.active === 'sessions') {
+    return {
+      conversationBar: false,
+      conversationHeader: null,
+      hideNewTab: true,
+      stripVisible: false
+    }
+  }
+
   if (sidePanel) {
     const onlyOverview = options.shown.length <= 1 && options.shown[0] === OVERVIEW_PANE_ID
     const overflowCount = Math.max(0, options.shown.length - 3)
-
     return {
       conversationBar: false,
       conversationHeader: null,

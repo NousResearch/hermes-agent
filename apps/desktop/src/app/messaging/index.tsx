@@ -15,6 +15,7 @@ import { DisclosureCaret } from '@/components/ui/disclosure-caret'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { ErrorBanner } from '@/components/ui/error-state'
 import { Input } from '@/components/ui/input'
+import { SearchField } from '@/components/ui/search-field'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { ResponsiveTabs } from '@/components/ui/tab-dropdown'
@@ -51,7 +52,7 @@ import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 import { useRouteEnumParam } from '../hooks/use-route-enum-param'
 import { DetailColumn, ListColumn, MasterDetail } from '../master-detail'
 import { usePageFrameCopy } from '../overlays/page-frame-copy'
-import { PageSearchShell } from '../page-search-shell'
+import { PageSearchShell, PageStickyControls } from '../page-search-shell'
 import { CREDENTIAL_CONTROL_CLASS } from '../settings/credential-key-ui'
 import { credentialPreview } from '../settings/helpers'
 import { ListRow } from '../settings/primitives'
@@ -330,7 +331,8 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
   // the active profile; the API helpers treat null as "target primary").
   const requestedProfile = useStore($settingsRequestProfile)
   const pinnedOwner = useSettingsOwner()
-  const agentLayout = usePortalShell() && Boolean(pinnedOwner) && !embedded
+  const portal = usePortalShell()
+  const agentLayout = portal && Boolean(pinnedOwner) && !embedded
   const scopeProfile = pinnedOwner ?? requestedProfile
   // An agent page restarts (and watches) its pinned machine + profile owner; classic keeps the active one.
   const restartScope = pinnedOwner
@@ -871,28 +873,41 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
     )
   }
 
+  const embeddedInRedesign = embedded && portal
+  const sticky = buildMessagingStickyProps({
+    activeStatusFilter,
+    embeddedInRedesign,
+    m,
+    onQueryChange: setQuery,
+    onStatusFilter: handleStatusFilter,
+    platforms,
+    presentTones,
+    query,
+    tryHint: t.common.tryHint
+  })
+
   return (
     <PageSearchShell
       headerless={embedded}
       pageDescription={frame.messagingDescription}
       pageTitle={pinnedOwner ? undefined : t.sidebar.nav.messaging}
       {...props}
-      onSearchChange={setQuery}
-      searchHidden={(platforms?.length ?? 0) === 0}
-      searchHints={platforms?.slice(0, 5).map(platform => t.common.tryHint(platform.name.toLowerCase()))}
+      onSearchChange={sticky.shellOnSearchChange}
+      searchHidden={sticky.shellSearchHidden}
+      searchHints={sticky.searchHints}
       searchPlaceholder={m.search}
-      searchTrailingAction={
-        presentTones.length > 1 && (
-          <ResponsiveTabs
-            align="end"
-            onChange={id => handleStatusFilter(id as 'all' | StatusTone)}
-            tabs={(['all', ...presentTones] as const).map(id => ({ id, label: m.statusFilter[id] }))}
-            value={activeStatusFilter}
-          />
-        )
-      }
+      searchTrailingAction={sticky.shellTrailingAction}
       searchValue={query}
     >
+      <MessagingStickyTools
+        active={embeddedInRedesign}
+        hints={sticky.searchHints}
+        onQueryChange={setQuery}
+        placeholder={m.search}
+        query={query}
+        searchHidden={sticky.searchHidden}
+        statusTabs={sticky.statusTabs}
+      />
       {!platforms ? (
         <MessagingLoading label={m.loading} />
       ) : (
@@ -931,6 +946,88 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
 
       {revokeDialog}
     </PageSearchShell>
+  )
+}
+function buildMessagingStickyProps({
+  activeStatusFilter,
+  embeddedInRedesign,
+  m,
+  onQueryChange,
+  onStatusFilter,
+  platforms,
+  presentTones,
+  query: _query,
+  tryHint
+}: {
+  activeStatusFilter: 'all' | StatusTone
+  embeddedInRedesign: boolean
+  m: ReturnType<typeof useI18n>['t']['messaging']
+  onQueryChange: (value: string) => void
+  onStatusFilter: (value: 'all' | StatusTone) => void
+  platforms: MessagingPlatformInfo[] | null
+  presentTones: readonly StatusTone[]
+  query: string
+  tryHint: (name: string) => string
+}) {
+  const searchHints = platforms?.slice(0, 5).map(platform => tryHint(platform.name.toLowerCase()))
+  const statusTabs =
+    presentTones.length > 1 ? (
+      <ResponsiveTabs
+        align="end"
+        onChange={id => onStatusFilter(id as 'all' | StatusTone)}
+        tabs={(['all', ...presentTones] as const).map(id => ({ id, label: m.statusFilter[id] }))}
+        value={activeStatusFilter}
+      />
+    ) : null
+  const searchHidden = (platforms?.length ?? 0) === 0
+
+  return {
+    searchHidden,
+    searchHints,
+    shellOnSearchChange: embeddedInRedesign ? undefined : onQueryChange,
+    shellSearchHidden: embeddedInRedesign || searchHidden,
+    shellTrailingAction: embeddedInRedesign ? undefined : statusTabs,
+    statusTabs
+  }
+}
+
+function MessagingStickyTools({
+  active,
+  hints,
+  onQueryChange,
+  placeholder,
+  query,
+  searchHidden,
+  statusTabs
+}: {
+  active: boolean
+  hints?: string[]
+  onQueryChange: (value: string) => void
+  placeholder: string
+  query: string
+  searchHidden: boolean
+  statusTabs: React.ReactNode
+}) {
+  if (!active || (searchHidden && !statusTabs)) {
+    return null
+  }
+
+  return (
+    <PageStickyControls>
+      {!searchHidden && (
+        <div className="page-header-search">
+          <SearchField
+            containerClassName="w-full min-w-0"
+            hints={hints}
+            onChange={onQueryChange}
+            placeholder={placeholder}
+            value={query}
+            variant="box"
+          />
+        </div>
+      )}
+      {statusTabs}
+    </PageStickyControls>
   )
 }
 

@@ -1,8 +1,9 @@
 /**
- * HADESK-242: In the redesigned Portal sidebar, a running chat must display an unmistakable
- * active indicator (animated running arc + braille spinner + full-ink title) distinct from a
- * finished unread chat (static green dot, no arc) and an idle chat, without shifting the shared
- * title column, and a collapsed agent card must surface active work inside it.
+ * HADESK-284: In the redesigned Portal sidebar, active chats render a calm leading glyph
+ * (1.2s SVG spinner while working, 2.2s dotted ring while delegating/background, static dot
+ * for needs-input/unread) plus a right-hand Simple/Advanced status label with zero `.arc-border.arc-row`,
+ * zero horizontal title shift, zero hover reflow when `•••` replaces the status label, and a
+ * collapsed-agent roll-up ("1 working") replacing the subtitle line in place.
  */
 
 import { expect, type Locator, type Page, test } from '@playwright/test'
@@ -21,7 +22,7 @@ function sidebarRow(page: Page, snippet: string): Locator {
   return page.locator('.portal-session-row', { hasText: snippet }).first()
 }
 
-test('Portal sidebar distinguishes running chats from unread and idle chats, including when folded', async () => {
+test('Portal sidebar renders HADESK-284 glyphs, labels, zero border arcs, hover swap, and collapsed roll-up', async () => {
   test.setTimeout(300_000)
   const holdRunning = gate()
   const holdUnread = gate()
@@ -79,24 +80,31 @@ test('Portal sidebar distinguishes running chats from unread and idle chats, inc
       const unreadRow = sidebarRow(page, 'U2-unread')
       const idleRow = sidebarRow(page, 'U1-idle')
 
+      // Running row: leading SVG spinner, right-hand "Working" label, zero .arc-border.arc-row anywhere.
       await expect(runningRow).toBeVisible({ timeout: 30_000 })
       await expect(runningRow).toHaveAttribute('data-working', 'true')
-      await expect(runningRow.locator('.arc-border.arc-row')).toBeVisible()
-      await expect(runningRow.locator('.portal-row-mark[data-state="working"] .portal-row-spinner')).toBeVisible()
+      await expect(page.locator('.arc-border.arc-row')).toHaveCount(0)
+      await expect(runningRow.locator('.portal-row-mark[data-state="working"] [data-glyph="spinner"]')).toBeVisible()
+      await expect(runningRow.locator('[data-slot="session-meta"]')).toHaveText('Working')
+      await expect(runningRow.locator('.portal-session-open')).toHaveAttribute('aria-label', /Working$/)
 
-      await expect(unreadRow.locator('.portal-row-mark[data-state="unread"]')).toBeVisible({ timeout: 30_000 })
+      // Unread row: full-ink still dot (primary ink, not green), timestamp, zero spinner/arc.
+      await expect(unreadRow.locator('.portal-row-mark[data-state="unread"] [data-glyph="dot"]')).toBeVisible({
+        timeout: 30_000
+      })
       await expect(unreadRow).not.toHaveAttribute('data-working', 'true')
-      await expect(unreadRow.locator('.arc-border.arc-row')).toHaveCount(0)
-      await expect(unreadRow.locator('.portal-row-spinner')).toHaveCount(0)
+      await expect(unreadRow.locator('[data-glyph="spinner"]')).toHaveCount(0)
 
+      // Idle row: quiet dot, timestamp, zero spinner/arc.
       await expect(idleRow.locator('.portal-row-mark[data-state="idle"]')).toBeVisible()
-      await expect(idleRow.locator('.arc-border.arc-row')).toHaveCount(0)
-      await expect(idleRow.locator('.portal-row-spinner')).toHaveCount(0)
+      await expect(idleRow.locator('[data-glyph="spinner"]')).toHaveCount(0)
 
       // Verify visual geometry & color separation in real Chromium:
       // - Titles remain vertically aligned across spinner and dot rows (no horizontal shift).
       // - Running title ink matches full-ink unread brightness (not dimmed like idle).
-      // - Running spinner color differs from unread green dot.
+      // - Running spinner color (brand) differs from unread dot (primary text ink).
+      // - Hovering the running row swaps the label to `•••` with zero row-height reflow.
+      const beforeHoverHeight = (await runningRow.boundingBox())!.height
       const metrics = await page.evaluate(() => {
         const rows = Array.from(document.querySelectorAll<HTMLElement>('.portal-session-row'))
         const by = (needle: string) => rows.find(r => r.textContent?.includes(needle))!
@@ -107,10 +115,10 @@ test('Portal sidebar distinguishes running chats from unread and idle chats, inc
         const titleX = (r: HTMLElement) =>
           r.querySelector<HTMLElement>('button')!.getBoundingClientRect().x
 
-        const spinnerColor = getComputedStyle(rRun.querySelector<HTMLElement>('.portal-row-spinner')!).color
+        const spinnerColor = getComputedStyle(rRun.querySelector<HTMLElement>('[data-glyph="spinner"]')!).color
 
         const unreadDotBg = getComputedStyle(
-          rUnread.querySelector<HTMLElement>('.portal-row-mark[data-state="unread"] > span > span')!
+          rUnread.querySelector<HTMLElement>('.portal-indicator-dot--unread')!
         ).backgroundColor
 
         return {
@@ -131,20 +139,34 @@ test('Portal sidebar distinguishes running chats from unread and idle chats, inc
       expect(metrics.runColor).not.toBe(metrics.idleColor)
       expect(metrics.spinnerColor).not.toBe(metrics.unreadDotBg)
 
-      // 4. Collapsing the agent card surfaces the running indicator on the heading.
+      await runningRow.hover()
+      const hoverHeight = (await runningRow.boundingBox())!.height
+      expect(Math.abs(hoverHeight - beforeHoverHeight)).toBeLessThanOrEqual(1)
+      await page.mouse.move(640, 400)
+
+      // 4. Collapsing the agent card replaces its subtitle with the roll-up ("1 working")
+      //    with zero card height jump and zero `.arc-border.arc-row`.
+      const heading = page.locator('[data-slot="agent-heading"]').first()
+      const expandedCardHeight = (await heading.boundingBox())!.height
       const collapseBtn = page.locator('.portal-agent-collapse').first()
       await collapseBtn.click()
-      const heading = page.locator('[data-slot="agent-heading"]').first()
+
       await expect(heading).toHaveAttribute('data-working', 'true')
-      await expect(heading.locator('.arc-border.arc-row')).toBeVisible()
-      await expect(heading.locator('[data-slot="collapsed-live-status"][data-state="working"] .portal-row-spinner')).toBeVisible()
+      await expect(page.locator('.arc-border.arc-row')).toHaveCount(0)
+      await expect(heading.locator('[data-slot="collapsed-live-rollup"][data-state="working"]')).toContainText(
+        '1 working'
+      )
+      await expect(heading.locator('.portal-agent-chat')).toHaveAttribute('aria-label', /1 working/)
+      const collapsedCardHeight = (await heading.boundingBox())!.height
+      expect(Math.abs(collapsedCardHeight - expandedCardHeight)).toBeLessThanOrEqual(1)
 
       // Expand again and finish the running turn: running indicators clear cleanly.
       await collapseBtn.click()
       holdRunning.open()
       await expect(runningRow).not.toHaveAttribute('data-working', 'true', { timeout: 30_000 })
-      await expect(runningRow.locator('.arc-border.arc-row')).toHaveCount(0)
-      await expect(runningRow.locator('.portal-row-spinner')).toHaveCount(0)
+      await expect(page.locator('.arc-border.arc-row')).toHaveCount(0)
+      await expect(runningRow.locator('[data-glyph="spinner"]')).toHaveCount(0)
+      await expect(runningRow.locator('[data-slot="session-meta"]')).not.toHaveText('Working')
     } finally {
       holdUnread.open()
       holdRunning.open()

@@ -32,6 +32,7 @@ from urllib.parse import urlparse
 
 from hermes_constants import OPENROUTER_BASE_URL, hermes_home_key, mkdir_under_hermes_home, secure_parent_dir
 from agent.credential_persistence import sanitize_borrowed_credential_payload
+from hermes_cli.auth_store_read import read_store_text
 from utils import atomic_json_write, env_float, file_cache_version, is_truthy_value
 from hermes_cli.auth_zai_kimi import (
     ZAI_ENDPOINTS, detect_zai_endpoint)
@@ -727,11 +728,10 @@ def _load_auth_store(auth_file: Optional[Path] = None) -> dict[str, Any]:
     if not auth_file.exists():
         return _empty_auth_store()
     try:
-        raw = json.loads(auth_file.read_text(encoding="utf-8-sig"))
+        raw = json.loads(read_store_text(auth_file))  # rides out a Windows reader colliding with a save
     except OSError:
-        # Exists but unreadable (EMFILE, EACCES, EIO, stalled mount): contents are not bad, and this
-        # module read-modify-writes everywhere, so an empty store here is one _save_auth_store()
-        # away from erasing every credential. Fail loudly.
+        # Still unreadable (EMFILE, EACCES, EIO, stalled mount): contents are not bad, and this module
+        # read-modify-writes everywhere, so an empty store here would erase every credential. Fail loudly.
         logger.warning(
             "auth: could not read %s, leaving the store on disk untouched "
             "rather than degrading to an empty one",
@@ -982,7 +982,10 @@ def _token_pairs_by_id(rows: Iterable[Any]) -> dict[str, tuple[Any, Any]]:
     A blank base is a known generation ("no pair when we last looked"), so a peer that
     later lands a pair on that row is kept by ``_merge_pool_row_generation`` on every
     flush alike; dropping blank bases would make the first and later flushes disagree."""
-    return {row_id: _credential_token_pair(row) for row_id, row in _entry_ids(rows).items()}
+    from agent.credential_pool_selection import TokenBases
+    by_id = _entry_ids(rows)
+    return TokenBases({row_id: _credential_token_pair(row) for row_id, row in by_id.items()}, {
+        row_id: fp for row_id, row in by_id.items() if (fp := row.get("secret_fingerprint"))})
 
 
 def _merge_pool_row_generation(
@@ -990,7 +993,7 @@ def _merge_pool_row_generation(
     disk_entry: Optional[dict[str, Any]],
     provider_id: str,
     *,
-    base_pair: Optional[tuple[Any, Any]] = None,
+    base_pair: Optional[tuple[Any, Any]] = None, base_fingerprint: Optional[str] = None,
     status_cleared: bool = False,
 ) -> dict[str, Any]:
     """Keep a newer on-disk token generation authoritative during stale writes.
@@ -1004,7 +1007,7 @@ def _merge_pool_row_generation(
     merge_disk = None if status_cleared else disk_entry
     disk_pair = _credential_token_pair(disk_entry)
     if base_pair is None or not any(disk_pair) or disk_pair == base_pair:
-        return _merge_disk_cooldown_state(entry, merge_disk, provider_id)
+        return _merge_disk_cooldown_state(entry, merge_disk, provider_id, base_fingerprint=base_fingerprint)
 
     merged = dict(entry)
 
@@ -1020,11 +1023,11 @@ def _merge_pool_row_generation(
     _take_from_disk(_POOL_TOKEN_GENERATION_FIELDS)
     if not status_cleared and entry.get("last_status") == STATUS_DEAD:
         _take_from_disk((*_POOL_STATUS_FIELDS, "failure_reason"))
-    return _merge_disk_cooldown_state(merged, merge_disk, provider_id)
+    return _merge_disk_cooldown_state(merged, merge_disk, provider_id, base_fingerprint=base_fingerprint)
 
 
 def _merge_disk_cooldown_state(
-    entry: dict[str, Any], disk_entry: Optional[dict[str, Any]], provider_id: str,
+    entry: dict[str, Any], disk_entry: Optional[dict[str, Any]], provider_id: str, *, base_fingerprint: Optional[str] = None,
 ) -> dict[str, Any]:
     """Keep a newer on-disk cooldown/quarantine over a stale in-memory one.
 
@@ -1033,33 +1036,30 @@ def _merge_disk_cooldown_state(
     rate-limited key as healthy and both processes resume hammering it. The mirror image is a
     ``hermes auth reset`` that postdates the snapshot's cooldown (``status_cleared_at`` newer than
     its ``last_status_at``): the disk row wins there too, or a live session's next ordinary flush
-    would write the reset cooldown straight back (#89415)."""
+    would write the reset cooldown straight back (#89415); one it never saw cleared its model cooldowns (#148937)."""
     if not isinstance(disk_entry, dict):
         return entry
     try:
         from agent.credential_pool import (
             PooledCredential, STATUS_DEAD, STATUS_EXHAUSTED, _exhausted_until, _parse_absolute_timestamp,
         )
-
-        # Model cooldowns are independent observations: keep the latest reset per model so a
-        # writer that just cooled one model cannot erase another process's cooldown for another.
-        from agent.credential_pool_model_cooldowns import merge_model_cooldowns
-        merged_cooldowns = merge_model_cooldowns(disk_entry.get("model_cooldowns"), entry.get("model_cooldowns"))
-        merged = {**entry, "model_cooldowns": merged_cooldowns} if merged_cooldowns else entry
+        # Per model, the latest cooldown wins; a newer reset wins for the cooldowns (and kinds) it cleared, and a
+        # re-authed entry cleared its status on purpose: no old cooldown is resurrected onto the fresh credential.
+        from agent.credential_pool_model_cooldowns import merge_row_model_cooldowns
+        cleared_ts = _parse_absolute_timestamp(disk_entry.get("status_cleared_at")) or 0.0
+        if cleared_ts > (_parse_absolute_timestamp(entry.get("status_cleared_at")) or 0.0):
+            reset_fields = ("model_cooldowns", "model_cooldown_kinds", "status_cleared_at")
+            entry = {**entry, **{f: disk_entry.get(f) for f in reset_fields}}
+        merged, reauthed = merge_row_model_cooldowns(entry, disk_entry, base_fingerprint)
         disk_status_fields = {f: disk_entry.get(f) for f in _POOL_STATUS_FIELDS}
 
         mem_ts = _parse_absolute_timestamp(entry.get("last_status_at")) or 0.0
-        cleared_ts = _parse_absolute_timestamp(disk_entry.get("status_cleared_at")) or 0.0
         if entry.get("last_status") in (STATUS_DEAD, STATUS_EXHAUSTED) and cleared_ts > mem_ts:
             return {**merged, **disk_status_fields}
         disk_status = disk_entry.get("last_status")
         if disk_status not in (STATUS_DEAD, STATUS_EXHAUSTED):
             return merged
-        # A token change means the caller re-authed this entry and intentionally cleared its status:
-        # never resurrect the old cooldown onto fresh credentials.
-        mem_access = entry.get("access_token") or ""
-        disk_access = disk_entry.get("access_token") or ""
-        if mem_access and disk_access and mem_access != disk_access:
+        if reauthed:
             return entry
         disk_ts = _parse_absolute_timestamp(disk_entry.get("last_status_at")) or 0.0
         if disk_ts <= mem_ts:
@@ -1107,7 +1107,7 @@ def write_credential_pool(
         merged: list[dict[str, Any]] = [
             _merge_pool_row_generation(
                 e, existing_by_id.get(e.get("id")), provider_id,
-                base_pair=bases.get(e.get("id")),
+                base_pair=bases.get(e.get("id")), base_fingerprint=getattr(bases, "fingerprints", {}).get(e.get("id")),
                 status_cleared=e.get("id") in status_cleared,
             )
             if isinstance(e, dict) else e

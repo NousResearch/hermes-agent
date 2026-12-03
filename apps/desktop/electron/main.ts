@@ -403,6 +403,7 @@ import {
   NativeAuthChangedError
 } from './native-access-token'
 import { oauthSessionIsLive, resolveJsonBody, resolveReadinessProbeAuth } from './native-auth-decisions'
+import { buildNativeWindowState } from './native-chrome'
 import {
   nativeRefreshUrl,
   type NativeTokenSet,
@@ -668,6 +669,7 @@ import { createElectronUpdaterStrategy, type ElectronUpdaterClientDeps } from '.
 import { ExternalStrategy } from './updater/external'
 import { readUpdatesFeedBaseFromConfig, resolveFeedBaseUrl } from './updater/feed-config'
 import { UpdateOperation } from './updater/operation'
+import { createDesktopPrestageController, registerPrestageIpc } from './updater/prestage-controller'
 import {
   type ConsumedRelaunch,
   consumePendingRelaunch,
@@ -3406,7 +3408,7 @@ async function checkUpdates(opts: { force?: boolean } = {}): Promise<UpdaterStat
     strategy = await resolvePackagedUpdateStrategy()
 
     if (strategy) {
-      return await strategy.check(opts)
+      return prestageController.observeCheck(await strategy.check(opts), strategy, opts)
     }
   } catch (error) {
     return {
@@ -3418,21 +3420,15 @@ async function checkUpdates(opts: { force?: boolean } = {}): Promise<UpdaterStat
     }
   }
 
-  // Checkout install: dispatch through the strategy layer — one mechanism,
-  // one stamp, no direct body path. The flow lives in updater/checkout.ts;
-  // this is the only production door to the checkout arms.
   return resolveCheckoutUpdateStrategy().check(opts)
 }
 
 let updateInFlight = false
+const prestageController = createDesktopPrestageController(DESKTOP_UPDATE_CONFIG_PATH, BrowserWindow, rememberLog)
 
-// ── bundled / App Installer helpers ─────────────────────────────────────────
-
-/**
- * Keep the native updater instance alive across check, download and install.
- * Its identity comes from the packaged app, not its optional Python payload.
- */
-const updateOperation: UpdateOperation = new UpdateOperation(createPackagedUpdateStrategy)
+const updateOperation: UpdateOperation = new UpdateOperation(createPackagedUpdateStrategy, active =>
+  prestageController.markApplying(active)
+)
 
 const desktopMetrics: DesktopSharedMetrics = registerDesktopSharedMetrics()
 
@@ -5985,33 +5981,30 @@ async function waitForHermes(
 }
 
 function getWindowButtonPosition(win = mainWindow) {
-  if (!IS_MAC) {
-    return null
-  }
-
-  // Fullscreen hides the traffic lights — treat as no left-side controls so the
-  // renderer drops the traffic-light dodge inset and Y nudge.
-  if (win?.isFullScreen?.()) {
+  if (!IS_MAC || win?.isFullScreen?.()) {
     return null
   }
 
   return win?.getWindowButtonPosition?.() || windowChrome.buttonPositionFor(windowChrome.kindOf(win))
 }
 
-function getNativeOverlayWidth() {
-  return nativeOverlayWidth({ isWindows: IS_WINDOWS, isWsl: IS_WSL, isMac: IS_MAC })
-}
+const getNativeOverlayWidth = () => nativeOverlayWidth({ isWindows: IS_WINDOWS, isWsl: IS_WSL, isMac: IS_MAC })
 
 function getWindowState(win = mainWindow) {
-  return {
+  return buildNativeWindowState({
+    buttonPosition: getWindowButtonPosition(win),
+    controls: windowControlState(win, !IS_WINDOWS && IS_WSL),
+    darwinMajor: DARWIN_MAJOR,
     isFullscreen: Boolean(win?.isFullScreen?.()),
+    isMac: IS_MAC,
     isMinimized: Boolean(win?.isMinimized?.()),
     isVisible: Boolean(win?.isVisible?.()),
-    nativeOverlayWidth: getNativeOverlayWidth(),
-    windowButtonPosition: getWindowButtonPosition(win),
-    darwinMajor: IS_MAC ? DARWIN_MAJOR : 0,
-    ...windowControlState(win, !IS_WINDOWS && IS_WSL)
-  }
+    isWindows: IS_WINDOWS,
+    isWsl: IS_WSL,
+    overlayFallbackWidth: getNativeOverlayWidth(),
+    titlebarHeight: windowChrome.titlebarHeightFor(windowChrome.kindOf(win)),
+    zoomFactor: win?.webContents?.getZoomFactor?.() ?? 1
+  })
 }
 
 function sendBackendExit(payload) {
@@ -6536,11 +6529,7 @@ function setAndPersistZoomLevel(window, zoomLevel) {
   // changes made via the keyboard shortcuts or the View menu.
   const next = applyZoomLevel(window.webContents, zoomLevel)
 
-  // The native window-controls overlay doesn't scale with the page; re-apply
-  // it at the new zoom so its height tracks the zoomed titlebar (#81086).
-  applyTitleBarOverlay(window, getTitleBarOverlayOptions(window))
-
-  // Primary store: main-process JSON (survives crash recovery — #56726).
+  syncZoomChrome(window)
   writeZoomState(next)
   // Secondary mirror: renderer localStorage (legacy store; kept in sync so a
   // downgrade or JSON read failure still finds a sane value).
@@ -6578,16 +6567,13 @@ function restorePersistedZoomLevel(window) {
     }
 
     applyZoomLevel(window.webContents, saved)
-    applyTitleBarOverlay(window, getTitleBarOverlayOptions(window))
+    syncZoomChrome(window)
 
     return
   }
 
-  // No JSON yet: paint the shipped default immediately so a fresh install
-  // doesn't flash Chromium 100%, then try localStorage for pre-JSON installs
-  // and overwrite if a legacy value is there.
   applyZoomLevel(window.webContents, DEFAULT_ZOOM_LEVEL)
-  applyTitleBarOverlay(window, getTitleBarOverlayOptions(window))
+  syncZoomChrome(window)
 
   window.webContents
     .executeJavaScript(
@@ -6598,12 +6584,16 @@ function restorePersistedZoomLevel(window) {
         return
       }
 
-      const level = stored == null ? DEFAULT_ZOOM_LEVEL : Number(stored)
-      const applied = applyZoomLevel(window.webContents, level)
+      const applied = applyZoomLevel(window.webContents, stored == null ? DEFAULT_ZOOM_LEVEL : Number(stored))
       writeZoomState(applied)
-      applyTitleBarOverlay(window, getTitleBarOverlayOptions(window))
+      syncZoomChrome(window)
     })
     .catch(error => rememberLog(`[zoom] restore failed: ${error?.message || error}`))
+}
+
+function syncZoomChrome(window) {
+  applyTitleBarOverlay(window, getTitleBarOverlayOptions(window))
+  sendWindowStateChanged(undefined, window)
 }
 
 function installZoomShortcuts(window) {
@@ -11581,8 +11571,9 @@ function wireCommonWindowHandlers(win, { zoom = true }: { zoom?: boolean } = {})
   }
 
   if (zoom) {
+    // Lock trackpad visual pinch-zoom (unobserved by webContents zoom-changed) so traffic lights never collide.
+    void win.webContents.setVisualZoomLevelLimits?.(1, 1).catch(() => undefined)
     installZoomShortcuts(win)
-    // Re-apply persisted zoom on show/restore/resize/cross-display move
     // (Chromium can drop webContents zoom after these window transitions), on
     // EVERY full load — not once, since crash recovery reloads and would
     // outlive a spent `once` listener (#46429) — and after in-page navigation,
@@ -16616,12 +16607,12 @@ ipcMain.handle('hermes:updates:apply', async (_event, payload) =>
   }))
 )
 
-// About ▸ Updates channel selector; source checkouts only (packages bake their channel).
 ipcMain.handle('hermes:updates:channel:set', async (_event, name: unknown): Promise<UpdaterStatusWire> => {
   assertSourceUpdateChannel(INSTALL_STAMP)
 
   return resolveCheckoutUpdateStrategy().check({ force: true, setChannel: sourceChannelName(name) })
 })
+registerPrestageIpc(ipcMain, prestageController, resolvePackagedUpdateStrategy)
 
 function resolveHermesVersion(scope: { connectionId?: string; profile?: string } = {}): Promise<string> {
   return resolveGatewayVersion(path => handleHermesApiRequest({ ...scope, path, timeoutMs: 5000 }))

@@ -993,7 +993,13 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       screenRecording: string
       driverHealth: string
     }
-    about: { updates: string; channel: UpdateChannelCopy }
+    about: {
+      updates: string
+      channel: UpdateChannelCopy
+      prestageTitle: string
+      prestageDesc: string
+      prestageFailed: string
+    }
     config: {
       minimizeToTrayTitle: string
       minimizeToTrayDesc: string
@@ -2946,6 +2952,26 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       finishedUnread: string
       backgroundRunning: string
       draftSession: string
+      statusWorking: string
+      statusNeedsYou: string
+      statusNeedsInput: string
+      statusDelegatingSimple: (count: number) => string
+      statusDelegatingAdvanced: (count: number) => string
+      statusBackgroundSimple: string
+      statusBackgroundAdvanced: string
+      popoverWorkingSimple: (count: number) => string
+      popoverWorkingAdvanced: (count: number) => string
+      popoverDelegatingSimple: (count: number) => string
+      popoverDelegatingAdvanced: (count: number) => string
+      taskStatusRunning: string
+      taskStatusDone: string
+      srDelegatingSimple: (count: number) => string
+      srDelegatingAdvanced: (count: number) => string
+      srAllTasksDoneSimple: string
+      srAllTasksDoneAdvanced: string
+      rollupNeedsYou: (count: number) => string
+      rollupWorking: (count: number) => string
+      rollupRunning: (count: number) => string
       handoffOrigin: (platform: string) => string
       ownedByProfile: (profile: string) => string
       renamed: string
@@ -3281,6 +3307,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     availableBodyNoChangelog: string
     availableBodyAppInstaller: string
     updateNow: string
+    restartToUpdate: string
+    updateStagedReady: string
+    updatePreparingBackground: string
     maybeLater: string
     moreChanges: (count: number) => string
     copyFullLog: string

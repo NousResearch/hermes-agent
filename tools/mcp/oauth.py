@@ -16,6 +16,7 @@ import html
 import importlib.util as _importlib_util
 import json
 import logging
+import math
 import os
 import re
 import socket
@@ -399,6 +400,17 @@ def _write_json(path: Path, data: dict) -> None:
     atomic_json_write(path, data, mode=0o600, default=str)
 
 
+def _remaining_seconds(absolute_expiry: Any) -> int:
+    """Whole seconds until the epoch timestamp *absolute_expiry*, 0 when past or not a finite number."""
+    if isinstance(absolute_expiry, bool) or not isinstance(absolute_expiry, (int, float)):
+        return 0
+    try:
+        remaining = float(absolute_expiry) - time.time()
+    except OverflowError:
+        return 0
+    return int(remaining) if math.isfinite(remaining) and remaining > 0 else 0
+
+
 def _model_json(model: Any) -> dict:
     """The on-disk JSON shape of an SDK pydantic model."""
     return model.model_dump(mode="json", exclude_none=True)
@@ -467,11 +479,11 @@ class HermesTokenStorage:
         to zero (self-heals on the next ``set_tokens``)."""
         absolute_expiry = data.pop("expires_at", None)
         if absolute_expiry is not None:
-            data["expires_in"] = int(max(absolute_expiry - time.time(), 0))
+            # A corrupt stamp ("soon", NaN, inf, an object) reads as expired so the SDK refreshes (#118714).
+            data["expires_in"] = _remaining_seconds(absolute_expiry)
         elif data.get("expires_in") is not None:
-            with contextlib.suppress(OSError, TypeError, ValueError):
-                implied_expiry = self._tokens_path().stat().st_mtime + int(data["expires_in"])
-                data["expires_in"] = int(max(implied_expiry - time.time(), 0))
+            with contextlib.suppress(OSError, TypeError, ValueError, OverflowError):
+                data["expires_in"] = _remaining_seconds(self._tokens_path().stat().st_mtime + int(data["expires_in"]))
 
     def _fixup_loaded_tokens(self, data: dict) -> None:
         # ``hermes_issuer`` is Hermes bookkeeping, not an SDK OAuthToken field: pop before validation.
@@ -486,7 +498,7 @@ class HermesTokenStorage:
         payload = _model_json(tokens)
         # Absolute ``expires_at``: see _rebase_expires_in.
         if payload.get("expires_in") is not None:
-            with contextlib.suppress(TypeError, ValueError):  # mock tokens / odd shapes: skip, don't fail persistence
+            with contextlib.suppress(TypeError, ValueError, OverflowError):  # mock tokens / odd shapes: skip, don't fail persistence
                 payload["expires_at"] = time.time() + int(payload["expires_in"])
         if self._bound_issuer:  # which authorization server granted these tokens (never sent on the wire)
             payload["hermes_issuer"] = self._bound_issuer

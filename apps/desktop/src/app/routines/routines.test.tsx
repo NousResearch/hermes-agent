@@ -114,12 +114,11 @@ function renderPage(path = '/cron') {
   )
 }
 
-const panel = () => screen.getByRole('complementary')
 const heading = () => screen.getByRole('heading', { level: 1 })
 const sheet = () => screen.getByRole('dialog')
 
 async function openNewRoutine() {
-  fireEvent.click(within(panel()).getByRole('button', { name: en.cron.newCron }))
+  fireEvent.click(screen.getByRole('button', { name: en.cron.newCron }))
 
   return screen.findByRole('dialog', { name: copy.createTitle })
 }
@@ -187,20 +186,20 @@ afterEach(() => {
 })
 
 describe('the Routines page', () => {
-  it('lists every routine by state in the panel, and opens the first one with nothing selected', async () => {
+  it('lands on the full-page Routines list by state, and opens detail with a Routines breadcrumb', async () => {
     renderPage()
 
-    expect(within(panel()).getByText(`${copy.groups.attention} · 1`)).toBeTruthy()
-    expect(within(panel()).getByText(`${copy.groups.scheduled} · 1`)).toBeTruthy()
-    expect(within(panel()).getByText(`${copy.groups.paused} · 1`)).toBeTruthy()
-    // No "All routines" row and no table of every routine: the panel is the list.
-    expect(screen.queryByText('All routines')).toBeNull()
-    expect(screen.queryByRole('table', { name: /routines/i })).toBeNull()
-    // The first in the list (Needs attention) is on the stage, marked current in the panel.
-    expect(heading().textContent).toContain('Flight price monitor')
-    expect(within(panel()).getByRole('button', { name: /Flight price monitor/ }).getAttribute('aria-current')).toBe('page')
-  })
+    expect(screen.queryByRole('complementary')).toBeNull()
+    expect(screen.getByRole('heading', { level: 2, name: copy.groups.attention })).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 2, name: copy.groups.scheduled })).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 2, name: copy.groups.paused })).toBeTruthy()
+    expect(heading().textContent).toContain(en.cron.title)
 
+    fireEvent.click(screen.getByRole('button', { name: /Flight price monitor/ }))
+    expect(heading().textContent).toContain('Flight price monitor')
+    fireEvent.click(screen.getByRole('button', { name: en.cron.title }))
+    expect(heading().textContent).toContain(en.cron.title)
+  })
   it('says there are no routines yet, with New routine, when there are none', async () => {
     setCronJobs([])
     api.getCronJobs.mockResolvedValue([])
@@ -277,6 +276,7 @@ describe('the Routines page', () => {
 
   it('says which run failed and why, and retries it', async () => {
     api.triggerCronJob.mockResolvedValue(failing)
+    selectRoutine({ id: failing.id, profile: 'ops' })
     renderPage()
 
     expect(screen.getByText(copy.banner.failed.yesterday(''))).toBeTruthy()
@@ -455,10 +455,10 @@ describe('creating a routine', () => {
 describe('editing a routine', () => {
   it('opens its sheet from the pencil, keeps the agent fixed, and saves to its owner', async () => {
     api.updateCronJob.mockResolvedValue({ ...failing, name: 'Flights' })
+    selectRoutine({ id: failing.id, profile: 'ops' })
     renderPage()
     fireEvent.click(screen.getByRole('button', { name: en.cron.edit }))
     const edit = await screen.findByRole('dialog', { name: copy.editTitle('Flight price monitor') })
-
     const agent = within(edit).getByLabelText(copy.agent) as HTMLInputElement
     expect(agent.readOnly && agent.getAttribute('aria-disabled')).toBe('true')
     keyboardFocus(agent)
@@ -508,10 +508,8 @@ describe('deleting a routine', () => {
     // Every hold call reaches the routine's owner: its agent, on this window's machine.
     expect(api.pauseCronJob).toHaveBeenCalledWith(brief.id, { connectionId: null, profile: 'default' })
     expect(api.deleteCronJob).not.toHaveBeenCalled()
-    expect(within(panel()).queryByRole('button', { name: /Daily brief/ })).toBeNull()
     expect(heading().textContent).toContain('Weekly review')
     expect(screen.getByText(copy.deleted('Daily brief'))).toBeTruthy()
-
     await act(async () => fireEvent.click(screen.getByRole('button', { name: copy.actions.undo })))
 
     expect(api.resumeCronJob).toHaveBeenCalledWith(brief.id, { connectionId: null, profile: 'default' })

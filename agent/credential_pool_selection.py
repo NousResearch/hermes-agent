@@ -243,7 +243,12 @@ class CredentialPoolSelectionMixin:
         from agent.credential_pool import PooledCredential
         from hermes_cli import auth as auth_mod
         rows = auth_mod._entry_ids(written)
+        read_fingerprints = getattr(self._persisted_token_pairs, "fingerprints", {})
         self._persisted_token_pairs = auth_mod._token_pairs_by_id(written)
+        for entry in self._entries:  # the store kept a peer's newer key: this pool still holds the one it read
+            if entry.id in read_fingerprints and entry.extra.get("secret_fingerprint") != (
+                    self._persisted_token_pairs.fingerprints.get(entry.id)):
+                self._persisted_token_pairs.fingerprints[entry.id] = read_fingerprints[entry.id]
         if self._store_seen is not None:
             self._store_seen = seen_in_store(written)
         for entry in self._entries:
@@ -435,15 +440,39 @@ class CredentialPoolSelectionMixin:
             available = _serving(self._available_entries(model=model)[0], endpoint_url)
             return next((e for e in available if current and e.id == current.id), next(iter(available), None))
 
+    def reclaim(self, credential_id: str, *, model: Optional[str] = None) -> Optional[PooledCredential]:
+        """Entry *credential_id* once its cooldown has lifted (cleared and token-refreshed the way ``select`` would), else
+        ``None``. Never bumps ``request_count`` or round-robin order: a live session asking "may I go back?" every turn is
+        not a request. Answered from rows brought in line with the store, like ``select``'s pick, so a login another
+        process removed (``hermes auth remove``) or benched since this pool loaded is never handed back."""
+        with self._lock:
+            pending = self._available_entries(clear_expired=True, refresh=True, model=model)[1]
+        if any(e.id == credential_id for e in pending):
+            self._refresh_pending_entries([e for e in pending if e.id == credential_id])
+        with self._lock, self._store_synced():
+            available = self._available_entries(clear_expired=True, refresh=True, model=model)[0]
+        return next((e for e in available if e.id == credential_id), None)
+
 
 
 def _health(row: dict[str, Any]) -> tuple:
-    return row.get("last_status"), row.get("last_status_at"), row.get("status_cleared_at")
+    cooldowns = row.get("model_cooldowns")  # a model-only 429 changes nothing else on the row
+    return (row.get("last_status"), row.get("last_status_at"), row.get("status_cleared_at"),
+            tuple(sorted(cooldowns.items())) if isinstance(cooldowns, dict) else None)
 
 
 def persisted_row(rows, entry_id: str) -> dict[str, Any]:
     """The row *entry_id* among stored pool *rows* (``read_credential_pool(provider)``), or ``{}``."""
     return next((row for row in rows if isinstance(row, dict) and row.get("id") == entry_id), {})
+
+
+class TokenBases(dict):
+    """Row id -> token pair a pool last read from the store, plus ``fingerprints``: row id -> the borrowed-secret
+    fingerprint it read (those rows store no token), the version its next write is compared against."""
+
+    def __init__(self, pairs: dict[str, tuple[Any, Any]], fingerprints: dict[str, str]) -> None:
+        super().__init__(pairs)
+        self.fingerprints = fingerprints
 
 
 def seen_in_store(rows) -> dict[str, tuple]:
@@ -464,6 +493,15 @@ def _reconciled(entry: PooledCredential, row: dict[str, Any], counters: bool, *,
         status["last_status_at"] = _parse_absolute_timestamp(status["last_status_at"])
         if (status["last_status"], status["last_status_at"]) != (entry.last_status, entry.last_status_at):
             updates = status
+        # Model cooldowns are health too: another pool's model-only 429 benches the model here as well, and a
+        # `hermes auth reset` run elsewhere cleared this pool's (#148937), which a later write must not put back.
+        cooldowns = merged.get("model_cooldowns") or None
+        if cooldowns != (entry.model_cooldowns or None):
+            updates["model_cooldowns"] = cooldowns
+            updates["model_cooldown_kinds"] = merged.get("model_cooldown_kinds") or None
+        cleared = _parse_absolute_timestamp(row.get("status_cleared_at"))
+        if cleared and cleared > (entry.status_cleared_at or 0.0):
+            updates["status_cleared_at"] = cleared
     if int(row.get("request_count") or 0) > entry.request_count:  # counts only grow: never write older ones back
         updates["request_count"] = int(row["request_count"])
     if counters:

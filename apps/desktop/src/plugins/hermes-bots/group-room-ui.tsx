@@ -192,8 +192,8 @@ export function RoomMessage({ actions, author, avatar, badge, children, handle, 
 
   if (isUser) {
     return <div className="group/room-message flex flex-col items-end py-2.5" data-room-message="user">
-      <div className="mb-1 flex max-w-[min(100%,max(23.75rem,60%))] items-center justify-end gap-1.5">
-        {actions && <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/room-message:opacity-100 focus-within:opacity-100">{actions}</div>}
+      <div className="mb-1 flex max-w-[min(100%,max(23.75rem,60%))] items-center justify-end gap-1.5" data-room-message-meta="">
+        {actions && <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/room-message:opacity-100 focus-within:opacity-100" data-room-message-actions="">{actions}</div>}
         {author && <span className="truncate text-xs font-medium text-(--ui-text-tertiary)">{author}</span>}
         {badge}
         {timeNode}
@@ -209,12 +209,12 @@ export function RoomMessage({ actions, author, avatar, badge, children, handle, 
   return <div className="group/room-message flex items-start gap-3 py-2.5" data-room-message="member">
     <div className={cn(AVATAR_COLUMN, 'mt-0.5')}>{avatar}</div>
     <div className="min-w-0 flex-1">
-      <div className="flex min-h-5 items-center gap-2">
-        {author && <span className="truncate text-[0.8125rem] font-semibold text-foreground">{author}</span>}
-        {showHandle && <span className="shrink-0 text-xs text-(--ui-text-tertiary)">@{handle}</span>}
+      <div className="flex min-h-5 items-center gap-2" data-room-message-meta="">
+        {author && <span className="truncate text-[0.8125rem] font-semibold text-foreground" data-room-speaker-name="">{author}</span>}
+        {showHandle && <span className="shrink-0 text-xs text-(--ui-text-tertiary)" data-room-speaker-handle="">@{handle}</span>}
         {badge}
         {timeNode}
-        {actions && <div className="ml-auto flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/room-message:opacity-100 focus-within:opacity-100">{actions}</div>}
+        {actions && <div className="ml-auto flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/room-message:opacity-100 focus-within:opacity-100" data-room-message-actions="">{actions}</div>}
       </div>
       <div className={cn(ROOM_TEXT_SCALE, 'wrap-anywhere mt-1 min-w-0 text-pretty text-[length:var(--conversation-text-font-size)] leading-(--dt-line-height) text-foreground [&_pre]:whitespace-pre-wrap')} data-selectable-text="true" dir="auto">
         {children}
@@ -293,8 +293,8 @@ export function RoomHeader({ backLabel, children, onBack, onStop, onTitle, stopD
 }) {
   // Inner column matches the transcript and composer so every edge aligns with regular chat;
   // right padding keeps room for Simple mode's floating top-right panel toggle.
-  return <header className="shrink-0 border-b border-(--ui-stroke-secondary) px-4 pb-2.5 pt-2 pr-12">
-    <div className="mx-auto flex w-full max-w-[var(--portal-conversation-column,48rem)] min-w-0 flex-col gap-2">
+  return <header className="shrink-0 border-b border-(--ui-stroke-secondary) px-4 pb-2.5 pt-2 pr-12" data-room-header="">
+    <div className="mx-auto flex w-full max-w-[var(--portal-conversation-column,48rem)] min-w-0 flex-col gap-2" data-room-header-inner="">
     <div className="flex min-w-0 items-center gap-1">
       {onBack && <Tip label={backLabel}>
         <Button aria-label={backLabel} className="text-(--ui-text-tertiary)" onClick={onBack} size="icon-sm" variant="ghost"><Codicon name="arrow-left" /></Button>
@@ -306,7 +306,7 @@ export function RoomHeader({ backLabel, children, onBack, onStop, onTitle, stopD
           </Button>
         </Tip>
         : <h2 className="min-w-0 flex-1 truncate px-1 text-[0.9375rem] font-semibold text-foreground">{title}</h2>}
-      <div className="ml-auto flex shrink-0 items-center gap-0.5">
+      <div className="ml-auto flex shrink-0 items-center gap-0.5" data-room-header-actions="">
         {working && onStop && <Tip label={stopLabel}>
           <Button aria-label={stopLabel} className="text-(--ui-accent)" disabled={stopDisabled} onClick={onStop} size="icon-sm" variant="ghost"><Codicon name="debug-stop" /></Button>
         </Tip>}
@@ -337,17 +337,20 @@ export function RoomComposer({ above, attach, canSend, children, onSubmit, sendL
   /** The room's slim status strip (round, who works), docked on the surface's top edge. */
   status?: ReactNode
 } & Omit<ComponentProps<'form'>, 'onSubmit'>) {
-  return <form {...form} className={cn('pb-3 pt-1', form.className)} onSubmit={(event: FormEvent) => { event.preventDefault(); onSubmit() }}>
+  return <form {...form} className={cn('pb-3 pt-1', form.className)} data-room-composer="" onSubmit={(event: FormEvent) => { event.preventDefault(); onSubmit() }}>
     {status}
     <div className={cn('relative isolate rounded-2xl', composerSurfaceRing)} data-room-composer-surface="" data-slot="room-composer-surface">
+      <span aria-hidden className="portal-composer-edge hidden" data-room-composer-edge="" />
       <div aria-hidden className={composerInputBacking} />
-      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-end gap-x-(--composer-control-gap) gap-y-1 px-(--composer-surface-pad-x) py-(--composer-surface-pad-y) [grid-template-areas:'reply_reply_reply''files_files_files''attach_input_send']">
-        {above && <div className="min-w-0 [grid-area:reply]">{above}</div>}
+      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-end gap-x-(--composer-control-gap) gap-y-1 px-(--composer-surface-pad-x) py-(--composer-surface-pad-y) [grid-template-areas:'reply_reply_reply''files_files_files''attach_input_send']" data-room-composer-grid="">
+        {above && <div className="min-w-0 [grid-area:reply]" data-room-reply-slot="">{above}</div>}
         {attach}
         <div className="min-w-0 [grid-area:input]">{children}</div>
         <Tip label={sendLabel}>
-          <Button aria-label={sendLabel} className={cn(PRIMARY_ICON_BTN, 'mb-1 [grid-area:send]')} disabled={!canSend} type="submit">
-            <Codicon name="arrow-up" size="0.875rem" />
+          <Button aria-label={sendLabel} className={cn(PRIMARY_ICON_BTN, 'room-composer-send mb-1 [grid-area:send]')} disabled={!canSend} type="submit">
+            <span aria-hidden="true" className="room-composer-send-label hidden min-w-0 truncate">{sendLabel}</span>
+            <Codicon className="room-composer-send-icon-classic" name="arrow-up" size="0.875rem" />
+            <Codicon className="room-composer-send-icon-portal hidden" name="newline" size="1rem" />
           </Button>
         </Tip>
       </div>

@@ -163,6 +163,23 @@ class TestGetTokensReconstructsExpiresIn:
             "is_token_valid() returns False and preemptive refresh fires."
         )
 
+    @pytest.mark.parametrize("corrupt", ['"soon"', "{}", "[]", "NaN", "Infinity", "1e400", "true"])
+    def test_get_tokens_reads_a_corrupt_expires_at_as_expired(self, tmp_path, monkeypatch, corrupt):
+        """#118714: a corrupt stamp loads as an expired token (refresh fires) instead of crashing auth init."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        from tools.mcp.oauth import HermesTokenStorage, _get_token_dir
+
+        token_dir = _get_token_dir()
+        token_dir.mkdir(parents=True, exist_ok=True)
+        (token_dir / "srv.json").write_text(
+            '{"access_token": "a", "token_type": "Bearer", "expires_in": 3600, '
+            f'"refresh_token": "r", "expires_at": {corrupt}}}'
+        )
+
+        reloaded = asyncio.run(HermesTokenStorage("srv").get_tokens())
+        assert reloaded is not None and reloaded.refresh_token == "r"
+        assert reloaded.expires_in == 0
+
     def test_get_tokens_legacy_file_without_expires_at_is_loadable(
         self, tmp_path, monkeypatch
     ):

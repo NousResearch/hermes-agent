@@ -106,6 +106,10 @@ const {
   startUpdatePoller,
   stopUpdatePoller,
   $updateStatus,
+  $prestageUpdates,
+  ingestUpdateStatusPatch,
+  refreshPrestagePreference,
+  setPrestagePreference,
   BACKGROUND_UPDATE_CHECK_MS
 } = await import('./updates')
 
@@ -1899,5 +1903,45 @@ describe('discontinued retirement notice', () => {
     await checkUpdates({ force: true })
 
     expect(notifySpy.mock.calls.filter(call => call[0]?.id === 'desktop-build-discontinued')).toHaveLength(0)
+  })
+})
+
+describe('background pre-stage status patches and preference', () => {
+  afterEach(() => {
+    $updateStatus.set(null)
+    $prestageUpdates.set(null)
+  })
+
+  it('merges live pre-stage status patches without clobbering errored or retired statuses', () => {
+    $updateStatus.set({ supported: true, mechanism: 'electron-updater', updateAvailable: true })
+    ingestUpdateStatusPatch({ prestageStatus: 'staging', prestageSupported: true })
+    expect($updateStatus.get()).toMatchObject({ prestageStatus: 'staging', prestageSupported: true })
+
+    ingestUpdateStatusPatch({ preparedVersion: '0.24.0', prestageStatus: 'ready', prestageSupported: true })
+    expect($updateStatus.get()).toMatchObject({
+      preparedVersion: '0.24.0',
+      prestageStatus: 'ready',
+      prestageSupported: true
+    })
+
+    $updateStatus.set({ supported: true, error: 'check-failed' })
+    ingestUpdateStatusPatch({ preparedVersion: '0.24.0', prestageStatus: 'ready', prestageSupported: true })
+    expect($updateStatus.get()?.preparedVersion).toBeUndefined()
+  })
+
+  it('reads and updates the prestage preference through the desktop bridge', async () => {
+    const getPrestage = vi.fn().mockResolvedValue({ enabled: true, supported: true })
+    const setPrestage = vi.fn().mockResolvedValue({ enabled: false, supported: true })
+    vi.stubGlobal('window', { hermesDesktop: { updates: { getPrestage, setPrestage } } })
+
+    try {
+      expect(await refreshPrestagePreference()).toEqual({ enabled: true, supported: true })
+      expect($prestageUpdates.get()).toEqual({ enabled: true, supported: true })
+      expect(await setPrestagePreference(false)).toEqual({ enabled: false, supported: true })
+      expect(setPrestage).toHaveBeenCalledWith(false)
+      expect($prestageUpdates.get()).toEqual({ enabled: false, supported: true })
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

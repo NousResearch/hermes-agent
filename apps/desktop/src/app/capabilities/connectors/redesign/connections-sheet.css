@@ -81,6 +81,9 @@
   font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-display);
   line-height: 1.05;
+  /* An unbroken app name must wrap inside the drawer instead of widening the header. */
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 :root[data-shell='portal'] .conn-sheet-subtitle {

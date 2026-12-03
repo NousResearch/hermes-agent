@@ -333,6 +333,20 @@ SUMMARY_PREFIX = (
 )
 LEGACY_SUMMARY_PREFIX = "[CONTEXT SUMMARY]:"
 
+# Convergence guard for repeated in-turn compaction. Every boundary resets the model's
+# "I have enough, let me answer" state, so a turn that is compacted again and again can keep
+# gathering evidence for hours without ever delivering anything. After COMPRESSION_LOOP_LIMIT
+# compactions inside COMPRESSION_LOOP_WINDOW_SECONDS the handoff carries an explicit
+# convergence directive: answer the live request now with the facts already in hand.
+COMPRESSION_LOOP_LIMIT = 3
+COMPRESSION_LOOP_WINDOW_SECONDS = 900
+COMPRESSION_CONVERGENCE_DIRECTIVE = (
+    "[CONVERGENCE REQUIRED] This turn has been compacted {count} times in the last {window_minutes} minutes. "
+    "Stop gathering evidence: do NOT call more tools to verify 'one more thing'. Answer the live user "
+    "request NOW with the facts you already have, and say plainly which items are still unverified. "
+    "A late partial answer beats a silent turn."
+)
+
 
 # Underscore prefix ON PURPOSE: wire sanitizers strip ``_``-keys; strict gateways
 # reject unknown keys, so a bare key would poison every request in the session.

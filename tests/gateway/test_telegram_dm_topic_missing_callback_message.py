@@ -90,3 +90,53 @@ async def test_message_less_taps_from_another_user_or_a_group_fail_closed(adapte
     assert set(adapter._approval_state) == {group_ea, dm_ea}
     adapter._bot.edit_message_text.assert_not_awaited()
     cm.clear_session("sk-g")
+
+
+def _native_tap(data, chat_id, message_id):
+    """A tap that carries its card: the query edits the card itself."""
+    message = SimpleNamespace(chat_id=chat_id, message_id=message_id, message_thread_id=486133, text="Prompt",
+                              text_html="Prompt", chat=SimpleNamespace(id=chat_id, type="private"))
+    query = AsyncMock(data=data, message=message, inline_message_id=None,
+                      from_user=SimpleNamespace(id=USER, first_name="Ana"))
+    return SimpleNamespace(callback_query=query)
+
+
+@pytest.mark.asyncio
+async def test_two_dm_cards_sharing_callback_data_never_guess_on_a_message_less_tap(adapter):
+    """Two /reasoning cards (other topic, same ``cp:0``): a message-less tap is refused while both are
+    live, and once the newest card is resolved by a tap carrying its message, a message-less tap on the
+    older card is bound to the OLDER card (expired), never to the newest prompt."""
+    chosen = AsyncMock(return_value="Set")
+    for thread in ("111", "222"):
+        await adapter.send_choice_picker(str(USER), "Reasoning", [{"value": "high", "label": "High"}], "sk-r", chosen,
+                                         metadata={"thread_id": thread})
+    newest = adapter._choice_picker_state[str(USER)]["msg_id"]
+
+    ambiguous = _tap("cp:0")
+    await adapter._handle_callback_query(ambiguous, MagicMock())
+    ambiguous.callback_query.answer.assert_awaited()
+    chosen.assert_not_awaited()
+
+    await adapter._handle_callback_query(_native_tap("cp:0", USER, newest), MagicMock())
+    chosen.assert_awaited_once()
+
+    stale = _tap("cp:0")  # only the older card still carries cp:0
+    await adapter._handle_callback_query(stale, MagicMock())
+    stale.callback_query.answer.assert_awaited()
+    chosen.assert_awaited_once()
+    assert {c.kwargs["message_id"] for c in adapter._bot.edit_message_text.await_args_list} <= {newest - 1}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_carries_message", [True, False])
+async def test_model_picker_steps_mix_message_bearing_and_message_less_taps(adapter, first_carries_message):
+    """The keyboard re-rendered by a tap that carried its message is indexed too (and vice versa)."""
+    selected = AsyncMock(return_value="Switched")
+    await adapter.send_model_picker(str(USER), [{"slug": "demo", "name": "Demo", "models": ["demo/one"], "total_models": 1}],
+                                    "old", "other", "sk-m", selected, metadata={"thread_id": "486133"})
+    card_id = adapter._model_picker_state[str(USER)]["msg_id"]
+    for data, native in (("mp:demo", first_carries_message), ("mm:0", not first_carries_message)):
+        tap = _native_tap(data, USER, card_id) if native else _tap(data)
+        await adapter._handle_callback_query(tap, MagicMock())
+        tap.callback_query.answer.assert_awaited()
+    selected.assert_awaited_once_with(str(USER), "demo/one", "demo")

@@ -3,8 +3,8 @@ import { setTimeout as nodeSetTimeout } from 'node:timers'
 import { configure } from '@testing-library/react'
 import { afterAll, afterEach } from 'vitest'
 
-import { clearPlaybackSourceCache } from './src/lib/playback-source-cache'
 import { InertResizeObserver } from './src/test/jsdom'
+import { captureBaselineDomState, resetDesktopFileState, resetDesktopTestState } from './src/test/reset-desktop-state'
 
 // Shared tooltips measure their arrow through Radix's useSize hook.
 // Geometry assertions still belong in a real browser, not this inert observer. Assigned,
@@ -83,9 +83,9 @@ if ('Element' in globalThis) {
 // genuinely hung await still surfaces as this assertion, not a test timeout.
 configure({ asyncUtilTimeout: 12_000 })
 
-// Resolved stream URLs outlive a mount on purpose; a test file reusing one path must not
-// inherit the previous case's source.
-afterEach(() => clearPlaybackSourceCache())
+captureBaselineDomState()
+
+afterEach(() => resetDesktopTestState())
 
 // Radix overlays (menus, popovers, dialogs) hand focus back from a
 // `setTimeout(0)` scheduled when their FocusScope unmounts. When a file's last
@@ -98,4 +98,7 @@ afterEach(() => clearPlaybackSourceCache())
 // environment. Node's own timer, not the global: a test that stubs or fakes
 // `setTimeout` and is not restored (a `-t` filter skipping the restore) must not
 // hang this hook; the real timer shares the queue Radix's timer sits in.
-afterAll(() => new Promise<void>(resolve => nodeSetTimeout(resolve, 0)))
+afterAll(async () => {
+  await new Promise<void>(resolve => nodeSetTimeout(resolve, 0))
+  resetDesktopFileState()
+})

@@ -184,9 +184,14 @@ describe('an SDK that predates blobatarSvg', () => {
       }
     })
 
-    const { BotFace, defaultShapeFor } = await import('./avatar')
-    const { container } = render(<BotFace color="#38bdf8" name="agent" shape="blobatar" size={32} />)
+    try {
+      const { BotFace, defaultShapeFor } = await import('./avatar')
+      const { container } = render(<BotFace color="#38bdf8" name="agent" shape="blobatar" size={32} />)
 
-    expect(container.querySelector('svg[data-hb-math]')?.getAttribute('data-hb-shape')).toBe(defaultShapeFor('agent'))
+      expect(container.querySelector('svg[data-hb-math]')?.getAttribute('data-hb-shape')).toBe(defaultShapeFor('agent'))
+    } finally {
+      vi.doUnmock('@hermes/plugin-sdk')
+      vi.resetModules()
+    }
   })
 })

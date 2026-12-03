@@ -72,10 +72,10 @@ describe('durable submit acknowledgement', () => {
     const os = await import('node:os')
     const path = await import('node:path')
     vi.doMock('electron', () => ({ app: {}, ipcMain: {} }))
-    // Exercise the native module at runtime without importing its separate,
-    // non-strict Electron project into the renderer's TypeScript project.
+    // Exercise the native module at runtime without pulling it into the renderer tsconfig.
     const nativeJournalModule = '../../../../../electron/prepared-submissions'
     const { preparedJournal } = await import(nativeJournalModule)
+    vi.doUnmock('electron')
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-retire-'))
     const journal = preparedJournal(home, 'http://native-fixture')
     const previous = window.hermesDesktop

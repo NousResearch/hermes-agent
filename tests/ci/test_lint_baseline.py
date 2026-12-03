@@ -209,6 +209,43 @@ def test_sparse_fallback_on_cache_miss_subtracts_preexisting_and_catches_new(tmp
     assert _git(repo, "status", "--short") == ""
 
 
+def test_cache_miss_base_ty_scan_resolves_imports_from_base_tree_only(tmp_path):
+    from ty import find_ty_bin
+
+    repo, _ = _init_repo(tmp_path)
+    (repo / "pkg/__init__.py").write_text("", encoding="utf-8")
+    (repo / "pkg/provider.py").write_text("def get() -> int:\n    return 1\n", encoding="utf-8")
+    (repo / "pkg/consumer.py").write_text(
+        "from pkg.provider import get\n\nVALUE: int = get()\n", encoding="utf-8"
+    )
+    _git(repo, "add", "--all")
+    _git(repo, "commit", "-q", "-m", "typed provider + consumer")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+
+    # The provider's return type changes; the consumer only gets a comment. The consumer's
+    # invalid-assignment is new in HEAD, so the base scan must import the base provider.
+    (repo / "pkg/provider.py").write_text("def get() -> str:\n    return 'a'\n", encoding="utf-8")
+    (repo / "pkg/consumer.py").write_text(
+        "# comment-only change\nfrom pkg.provider import get\n\nVALUE: int = get()\n", encoding="utf-8"
+    )
+    _git(repo, "commit", "-q", "-am", "provider returns str")
+
+    ruff_bin, _ = _make_fake_tools(tmp_path)
+    out = tmp_path / "out"
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", find_ty_bin(),
+        "diff", "--base-sha", base_sha, "--baseline-dir", str(tmp_path / "no-cache"),
+        "--out-dir", str(out),
+    ]) == 0
+    head_ty = json.loads((out / "head/ty.json").read_text(encoding="utf-8-sig"))
+    base_ty = json.loads((out / "base/ty.json").read_text(encoding="utf-8-sig"))
+    assert [d["check_name"] for d in head_ty] == ["invalid-assignment"]
+    assert base_ty == []
+    assert "**🆕 New issues (1):**" in (out / "summary.md").read_text(encoding="utf-8-sig")
+    assert _git(repo, "status", "--short") == ""
+    assert _git(repo, "worktree", "list").count("\n") == 0
+
+
 @pytest.mark.parametrize("cfg", ["ty.toml", ".ruff.toml", "pkg/ruff.toml", "pkg/pyproject.toml"])
 def test_any_discovered_lint_config_change_forces_full_comparison(tmp_path, cfg):
     repo, base_sha = _init_repo(tmp_path)
@@ -235,8 +272,6 @@ def test_any_discovered_lint_config_change_forces_full_comparison(tmp_path, cfg)
 
 
 def test_baseline_key_ty_pin_and_rejects_failed_or_invalid_scans(tmp_path, capsys):
-    import pytest
-
     repo, base_sha = _init_repo(tmp_path)
     pinned = lint_baseline.pinned_ty_version(repo)
     assert lint_baseline.main(["--repo", str(repo), "ty-pin"]) == 0

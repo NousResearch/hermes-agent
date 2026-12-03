@@ -231,7 +231,8 @@ jobs:
 
       # Reports live under $RUNNER_TEMP, not the checkout: the clean-worktree step at the end of
       # the job fails on untracked files. On cache hit, diffs full HEAD against cached main JSON
-      # with zero base scan; on cache miss, falls back to sparse touched-files diff.
+      # with zero base scan; on cache miss, diffs only the touched files, the base side checked
+      # out in a temporary worktree so it resolves imports and configs from the base tree.
       - name: Run ruff + ty diff and generate summary
         if: ${{ !cancelled() && steps.base.outcome == 'success' }}
         continue-on-error: true

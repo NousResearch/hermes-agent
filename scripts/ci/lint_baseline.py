@@ -4,9 +4,9 @@
 On ``push`` to ``main``, ``generate`` computes full-repo ``ruff.json`` and ``ty.json``
 once so pull requests can restore the exact baseline for ``HEAD^1`` from cache instead
 of checking out a full ``git worktree`` and re-running both linters on the base commit.
-On a cache miss, ``diff`` falls back to materializing only the PR-touched Python files
-from the base commit into a temporary directory and running ``ruff`` + ``ty`` over that
-narrow file set on both sides.
+On a cache miss, ``diff`` checks out the base commit in a temporary worktree and runs
+``ruff`` + ``ty`` over only the PR-touched Python files on both sides, so base files still
+resolve imports and configs from the base tree.
 """
 
 from __future__ import annotations
@@ -20,7 +20,9 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -185,16 +187,8 @@ def _run_ruff(cwd: Path, files: list[str] | None, ruff_bin: str) -> str:
     return _normalize_ruff_json(proc.stdout, cwd)
 
 
-def _run_ty(
-    cwd: Path,
-    files: list[str] | None,
-    ty_bin: str,
-    *,
-    extra_search_path: Path | None = None,
-) -> str:
+def _run_ty(cwd: Path, files: list[str] | None, ty_bin: str) -> str:
     cmd = [ty_bin, "check", "--output-format", "gitlab", "--exit-zero"]
-    if extra_search_path is not None:
-        cmd.extend(["--extra-search-path", str(extra_search_path)])
     if files is not None:
         if not files:
             return "[]"
@@ -224,17 +218,10 @@ def _run_ty(
     return json.dumps(data)
 
 
-def _run_pair_parallel(
-    cwd: Path,
-    files: list[str] | None,
-    ruff_bin: str,
-    ty_bin: str,
-    *,
-    extra_search_path: Path | None = None,
-) -> tuple[str, str]:
+def _run_pair_parallel(cwd: Path, files: list[str] | None, ruff_bin: str, ty_bin: str) -> tuple[str, str]:
     with ThreadPoolExecutor(max_workers=2) as pool:
         f_ruff = pool.submit(_run_ruff, cwd, files, ruff_bin)
-        f_ty = pool.submit(_run_ty, cwd, files, ty_bin, extra_search_path=extra_search_path)
+        f_ty = pool.submit(_run_ty, cwd, files, ty_bin)
         return f_ruff.result(), f_ty.result()
 
 
@@ -269,23 +256,21 @@ def _changed_python_files(repo: Path, base_sha: str, head_rev: str = "HEAD") -> 
     return sorted(base_py), existing_head
 
 
-def _materialize_sparse_base(repo: Path, base_sha: str, base_py: list[str], dest: Path) -> list[str]:
-    """Write ``ruff.toml``, ``pyproject.toml``, and ``base_py`` from ``base_sha`` into ``dest``."""
-    for cfg in ("ruff.toml", "pyproject.toml"):
-        proc = _git(repo, "show", f"{base_sha}:{cfg}", check=False)
-        if proc.returncode == 0:
-            target = dest / cfg
-            target.write_text(proc.stdout, encoding="utf-8", newline="")
-    present: list[str] = []
-    for rel in base_py:
-        proc = _git(repo, "show", f"{base_sha}:{rel}", check=False)
-        if proc.returncode != 0:
-            continue
-        target = dest / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(proc.stdout, encoding="utf-8", newline="")
-        present.append(rel)
-    return present
+@contextmanager
+def _base_worktree(repo: Path, base_sha: str) -> Generator[Path]:
+    """Check out ``base_sha`` in a detached temporary worktree, removed on exit.
+
+    The base side must see only base files: ty resolves imports from the checkout it runs in
+    and ruff merges the configs above each file, so a sparse copy beside the HEAD tree would
+    type-check base code against HEAD modules.
+    """
+    with tempfile.TemporaryDirectory(prefix="hermes-lint-base-") as tmp:
+        wt = Path(tmp) / "base"
+        _git(repo, "worktree", "add", "--detach", str(wt), base_sha)
+        try:
+            yield wt
+        finally:
+            _git(repo, "worktree", "remove", "--force", str(wt), check=False)
 
 
 def _baseline_matches(baseline_dir: Path | None, expected_sha: str, expected_cfg_hash: str) -> bool:
@@ -369,27 +354,20 @@ def _collect_diff_reports(
         return head_ruff, head_ty, base_ruff, base_ty, f"Comparison mode: cached main baseline ({base_sha[:12]})."
     # Config changes affect untouched files too, so fall back to a full comparison.
     if _config_hash_at(repo, base_sha) != cfg_hash:
-        with tempfile.TemporaryDirectory(prefix="hermes-lint-base-full-") as tmp:
-            wt = Path(tmp) / "base"
-            _git(repo, "worktree", "add", "--detach", str(wt), base_sha)
-            try:
-                head_ruff, head_ty = _run_pair_parallel(repo, None, ruff_bin, ty_bin)
-                base_ruff, base_ty = _run_pair_parallel(wt, None, ruff_bin, ty_bin)
-            finally:
-                _git(repo, "worktree", "remove", "--force", str(wt), check=False)
+        with _base_worktree(repo, base_sha) as wt:
+            head_ruff, head_ty = _run_pair_parallel(repo, None, ruff_bin, ty_bin)
+            base_ruff, base_ty = _run_pair_parallel(wt, None, ruff_bin, ty_bin)
         return head_ruff, head_ty, base_ruff, base_ty, f"Comparison mode: full diff (lint config changed vs {base_sha[:12]})."
     base_py, head_py = _changed_python_files(repo, base_sha, "HEAD")
     if not base_py and not head_py:
         return "[]", "[]", "[]", "[]", f"Comparison mode: sparse fallback (0 Python files changed vs {base_sha[:12]})."
-    with tempfile.TemporaryDirectory(prefix="hermes-lint-base-sparse-") as tmp:
-        sparse_root = Path(tmp)
-        present_base = _materialize_sparse_base(repo, base_sha, base_py, sparse_root)
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            f_hr = pool.submit(_run_ruff, repo, head_py, ruff_bin)
-            f_ht = pool.submit(_run_ty, repo, head_py, ty_bin)
-            f_br = pool.submit(_run_ruff, sparse_root, present_base, ruff_bin)
-            f_bt = pool.submit(_run_ty, sparse_root, present_base, ty_bin, extra_search_path=repo)
-            head_ruff, head_ty, base_ruff, base_ty = f_hr.result(), f_ht.result(), f_br.result(), f_bt.result()
+    with _base_worktree(repo, base_sha) as wt, ThreadPoolExecutor(max_workers=4) as pool:
+        present_base = [rel for rel in base_py if (wt / rel).is_file()]
+        f_hr = pool.submit(_run_ruff, repo, head_py, ruff_bin)
+        f_ht = pool.submit(_run_ty, repo, head_py, ty_bin)
+        f_br = pool.submit(_run_ruff, wt, present_base, ruff_bin)
+        f_bt = pool.submit(_run_ty, wt, present_base, ty_bin)
+        head_ruff, head_ty, base_ruff, base_ty = f_hr.result(), f_ht.result(), f_br.result(), f_bt.result()
     note = (
         f"Comparison mode: sparse touched-files fallback "
         f"(baseline cache miss for {base_sha[:12]}; scoped to {len(head_py)} head / {len(base_py)} base "

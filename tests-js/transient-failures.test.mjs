@@ -22,6 +22,10 @@ const TRANSIENT = [
   'error: RPC failed; curl 56 GnuTLS recv error (-9): Error decoding the received TLS packet.',
   'TypeError: fetch failed [cause]: SocketError: other side closed',
   'ConnectTimeoutError: Connect Timeout Error (attempted address: github.com:443, timeout: 10000ms) code: UND_ERR_CONNECT_TIMEOUT',
+  // curl and PowerShell 5.1 print only the status code, never jwt:expired (install.sh's pinned
+  // uv download, the Windows driver's downloads).
+  'curl: (22) The requested URL returned error: 618',
+  'Invoke-WebRequest : The remote server returned an error: (618).',
 ]
 
 // Lines from deterministic canary failures: a retry only doubles the time to the same red.

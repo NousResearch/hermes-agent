@@ -3,9 +3,9 @@
   "patterns": [
     "jwt:expired",
     "response code 618",
-    "\\b(?:http(?: error| status)?|response code|status code|returned error:?)[ :(]*(?:408|429|50[0-4])\\b",
+    "\\b(?:http(?: error| status)?|response code|status code|returned error:?)[ :(]*(?:408|429|50[0-4]|618)\\b",
     "\\b(?:408 request time-?out|429 too many requests|500 internal server error|502 bad gateway|503 service unavailable|504 gateway time-?out)\\b",
-    "returned an error: \\((?:408|429|50[0-4])\\)|does not indicate success: (?:408|429|50[0-4])\\b|\\b(?:408|429|50[0-4]) (?:client|server) error\\b",
+    "returned an error: \\((?:408|429|50[0-4]|618)\\)|does not indicate success: (?:408|429|50[0-4]|618)\\b|\\b(?:408|429|50[0-4]) (?:client|server) error\\b",
     "\\b(?:econnreset|econnaborted|etimedout|eai_again|enotfound|epipe|enetunreach|ehostunreach|err_socket_timeout|err_stream_premature_close)\\b",
     "socket hang up",
     "the read operation timed out|read timed out|tls handshake timeout",

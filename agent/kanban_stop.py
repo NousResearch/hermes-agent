@@ -4,14 +4,24 @@ the card to whoever owns it next (``kanban_complete``, ``kanban_block``,
 and stop with no tool calls; Hermes treats that as a clean exit → ``rc=0`` → dispatcher
 ``protocol_violation``. Policy-only: return a bounded synthetic nudge so the loop continues
 instead of exiting.
+
+Also the opposite guard: once the board has ended the worker's own run (it blocked or
+completed the card, or someone else did), :func:`kanban_run_end_notice` tells the tool
+round to run nothing more and end the turn.
 """
 
 from __future__ import annotations
 
+from contextlib import closing
+import logging
 import os
+from pathlib import Path
+import sqlite3
 from typing import Any, Iterable, Optional
 
 from agent.delegation_context import owned_kanban_task
+
+logger = logging.getLogger(__name__)
 
 
 # Every tool that ends this worker's responsibility for the card, not just the two that
@@ -61,6 +71,48 @@ def session_called_kanban_terminal(messages: Iterable[dict] | None) -> bool:
     return False
 
 
+def kanban_run_end_notice() -> Optional[str]:
+    """Why the dispatcher-owned worker must stop: its own run has ended on the board.
+
+    Every lifecycle write that takes a card away from its worker ends the worker's run
+    (``kanban_block`` of any kind, ``kanban_complete``, review/schedule handoffs, archive,
+    reclaim), whether the worker made it or an orchestrator or operator did. The worker
+    process itself is only signalled later by the dispatcher's terminal-worker reaper, so
+    until then the agent loop would keep running tools on a card it no longer owns.
+
+    Returns ``None`` (keep going, today's behaviour) unless the board positively says the
+    run pinned in ``HERMES_KANBAN_RUN_ID`` has ended: not the dispatcher-owned worker (an
+    orchestrator, a delegate child, a cron run), no pinned board/run, or an unreadable
+    board. Board writes are still fenced by the run-id compare-and-swap in ``kanban_db``.
+    """
+    task_id = owned_kanban_task()
+    if not task_id:
+        return None
+    db_path = (os.environ.get("HERMES_KANBAN_DB") or "").strip()
+    run_id = (os.environ.get("HERMES_KANBAN_RUN_ID") or "").strip()
+    if not db_path or not run_id.isdigit():
+        return None
+    try:
+        uri = f"{Path(db_path).absolute().as_uri()}?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
+            run = conn.execute(
+                "SELECT ended_at, outcome FROM task_runs WHERE id = ? AND task_id = ?",
+                (int(run_id), task_id),
+            ).fetchone()
+            if run is None or run[0] is None:
+                return None
+            task = conn.execute("SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    except (sqlite3.Error, OSError, ValueError):
+        logger.debug("kanban run-end check failed for %s run %s", task_id, run_id, exc_info=True)
+        return None
+    status = (task[0] if task else None) or "unknown"
+    return (
+        f"Kanban run {run_id} of task {task_id} has ended (outcome: {run[1] or 'ended'}; "
+        f"task status is now '{status}'), so this worker no longer owns the task and its "
+        "turn ends here. No further tool calls are run."
+    )
+
+
 def build_kanban_stop_nudge(
     *,
     messages: Iterable[dict] | None = None,
@@ -69,11 +121,13 @@ def build_kanban_stop_nudge(
     task_id: Optional[str] = None,
 ) -> Optional[str]:
     """Synthetic follow-up when a kanban worker exits without a terminal tool; ``None`` when
-    the guard should not fire (not a kanban worker, already completed/blocked, budget exhausted)."""
+    the guard should not fire (not a kanban worker, already completed/blocked, budget
+    exhausted, or the run was already ended for it, e.g. blocked by an orchestrator)."""
     if (
         not kanban_stop_nudge_enabled()
         or attempts >= max_attempts
         or session_called_kanban_terminal(messages)
+        or kanban_run_end_notice() is not None
     ):
         return None
 
@@ -98,4 +152,7 @@ def build_kanban_stop_nudge(
     )
 
 
-__all__ = ["build_kanban_stop_nudge", "kanban_stop_nudge_enabled", "session_called_kanban_terminal"]
+__all__ = [
+    "build_kanban_stop_nudge", "kanban_run_end_notice", "kanban_stop_nudge_enabled",
+    "session_called_kanban_terminal",
+]

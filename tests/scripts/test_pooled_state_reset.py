@@ -25,6 +25,20 @@ def test_importorskip_skips_when_sys_modules_only_holds_test_stub(monkeypatch):
         pytest.importorskip("_hermes_fake_ns_for_test")
 
 
+def test_gateway_mock_installer_preserves_installed_but_unimported_sdk(monkeypatch):
+    import importlib.util
+    from tests.gateway import conftest as gw_conftest
+
+    monkeypatch.delitem(sys.modules, "telegram", raising=False)
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *_a, **_kw: object() if name == "telegram" else None,
+    )
+    gw_conftest._ensure_telegram_mock()
+    assert "telegram" not in sys.modules
+
+
 def test_cross_file_teardown_resets_leaked_singletons_and_contextvars(tmp_path, monkeypatch):
     import hermes_scope
     from hermes_cli import backend_retirement, config_backend, update_receipt

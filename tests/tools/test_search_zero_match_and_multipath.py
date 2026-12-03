@@ -96,6 +96,18 @@ class TestZeroMatchProbe:
         assert "warning" not in r
 
 
+class TestFilesTargetPatternRecovery:
+    def test_dot_pattern_lists_files_with_warning(self, proj):
+        """The tool-level path: ``target="files"`` with a dot pattern must list the files
+        rather than return an empty, error-free result."""
+        r = json.loads(search_tool(".", path=str(proj / "proj"), target="files", task_id="t-files-dot"))
+        assert "error" not in r
+        assert r["total_count"] >= 2
+        blob = json.dumps(r)
+        assert "a.py" in blob and "b.py" in blob
+        assert "Interpreted file-search pattern '.' as '*'" in r.get("warning", "")
+
+
 class TestMultiPathRecovery:
     def test_two_existing_paths_merged(self, proj):
         p = f"{proj / 'proj'} {proj / 'extra'}"

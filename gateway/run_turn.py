@@ -1090,6 +1090,14 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         except Exception as _stts_err:
             logger.debug("Could not set up streaming TTS consumer: %s", _stts_err)
 
+    async def _run_agent_stream_consumer_task(self, stream_consumer_holder: list) -> None:
+        """Wait (up to 10s) for the stream consumer to be created inside run_sync, then run it."""
+        for _ in range(200):
+            if stream_consumer_holder[0] is not None:
+                await stream_consumer_holder[0].run()
+                return
+            await asyncio.sleep(0.05)
+
     @staticmethod
     async def _await_stream_task(stream_task) -> None:
         """Give the stream consumer task 5s to flush, then cancel it."""
@@ -2043,8 +2051,10 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         _status_thread_metadata = self._run_agent_bind_turn_wiring(
             turn_ctx, turn_runner, source, event_message_id, disp._native_slack_task_cards,
         )
-        # Two independent quiet reasons: a muted diagnostic wake (ours) and a scheduled heartbeat.
-        if not (scheduled_heartbeat or turn_ctx.mute_notification_reply):
+        # No streaming TTS for a muted diagnostic wake (ours), a scheduled heartbeat, or a realtime
+        # supervisor consult (the voice model speaks for it; raw output would talk over it).
+        if not (scheduled_heartbeat or turn_ctx.mute_notification_reply
+                or self._voice_consult_owns_turn(source, message_type, message)):
             self._run_agent_start_streaming_tts(
                 source, message_type, _status_thread_metadata, turn_ctx.streaming_tts_consumer_holder,
             )

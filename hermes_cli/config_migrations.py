@@ -885,6 +885,10 @@ def _migrate_to_57(results: dict[str, Any], quiet: bool) -> None:
     is_cn = "api.stepfun.com" in effective
     new_provider = ("stepfun-plan-cn" if is_cn else "stepfun-plan") if is_plan else (
         "stepfun-cn" if is_cn else "stepfun")
+    # A config already on the standard international id is where the split resolves it, so a
+    # legacy-key pass over it changes nothing and must not announce one.
+    if new_provider == "stepfun":
+        return
 
     model_cfg["provider"] = new_provider
     config["model"] = model_cfg
@@ -1112,8 +1116,10 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], bool], None]], ...] = (
 #: out: it clears OPENAI_MODEL from .env, a generic name Hermes never reads but the user's tools may.
 #: v41 is left out too: it rewrites profile SOUL.md on a heading match, an artifact whose
 #: provenance the config stamp says nothing about. v56 is in: a retired model id is dead whoever
-#: wrote it.
-LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56})
+#: wrote it. v57 is in: the pre-split ``stepfun`` id is one no runtime reads any more — it now
+#: names standard chat — so rewriting it to the endpoint the config actually reached is right
+#: however old the file is, and a config already resolved is left alone.
+LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 57})
 
 #: Legacy-key steps that run on every migration pass whatever the stamp says, because a stamp at
 #: or past their version does not prove they ran: unreleased builds of the gateway-runtime branch

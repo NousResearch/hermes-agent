@@ -78,6 +78,30 @@ class TestStepfunSplit:
         assert out["_env"].get("STEPFUN_CN_API_KEY") == "china-key"
         assert not out["_env"].get("STEPFUN_API_KEY")
 
+    def test_unstamped_config_still_splits(self, tmp_path, monkeypatch):
+        """The pre-split `stepfun` id is dead whoever wrote it, so a config.yaml with no
+        `_config_version` gets this step too; installers stamp, hand-written files do not."""
+        home = tmp_path / ".hermes"
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "config.yaml").write_text(
+            yaml.safe_dump({"model": {"provider": "stepfun", "default": "step-3.5-flash"}}),
+            encoding="utf-8")
+        (home / ".env").write_text('STEPFUN_BASE_URL="https://api.stepfun.ai/step_plan/v1"\n',
+                                   encoding="utf-8")
+
+        from hermes_cli import config as config_mod
+
+        monkeypatch.setattr(config_mod, "get_hermes_home", lambda: home)
+        monkeypatch.setattr(config_mod, "_RAW_CONFIG_CACHE", {})
+        config_mod.invalidate_env_cache()
+        for var in ("STEPFUN_BASE_URL", "STEPFUN_STEP_PLAN_BASE_URL", "STEPFUN_CN_BASE_URL",
+                    "STEPFUN_CN_STEP_PLAN_BASE_URL", "STEPFUN_API_KEY", "STEPFUN_CN_API_KEY"):
+            monkeypatch.delenv(var, raising=False)
+
+        config_mod.migrate_config(interactive=False, quiet=True)
+        out = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8")) or {}
+        assert out["model"]["provider"] == "stepfun-plan"
+
     def test_non_stepfun_config_untouched(self, tmp_path, monkeypatch):
         out = self._run(
             tmp_path, monkeypatch, {"provider": "openrouter", "default": "z-ai/glm-5.2"})

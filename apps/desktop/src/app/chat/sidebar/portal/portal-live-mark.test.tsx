@@ -318,4 +318,36 @@ describe('PortalSidebarLiveRegion (HADESK-284 § 6)', () => {
     })
     expect(region.textContent).toBe('Refactor auth middleware: Needs your input')
   })
+
+  it('announces a chat that asks for input again with the same words', () => {
+    const chat = makeCwdSession('/repo', {
+      connection_id: 'studio',
+      id: 'live-2',
+      profile: 'default',
+      title: 'Deploy preview'
+    })
+
+    $sessions.set([chat])
+    publishSessionState('rt-live-2', { ...createClientSessionState('live-2'), busy: true })
+
+    const { container } = render(<PortalSidebarLiveRegion sessions={[chat]} />)
+    const region = container.querySelector<HTMLElement>('[data-slot="sidebar-live-region"]')!
+
+    const ask = () =>
+      act(() =>
+        publishSessionState('rt-live-2', { ...createClientSessionState('live-2'), busy: true, needsInput: true })
+      )
+
+    ask()
+    const firstAnnouncement = region.firstChild
+    expect(region.textContent).toBe('Deploy preview: Needs your input')
+
+    // Answered, then asked again: nothing announced in between, so the words repeat exactly.
+    act(() => publishSessionState('rt-live-2', { ...createClientSessionState('live-2'), busy: true }))
+    ask()
+
+    expect(region.textContent).toBe('Deploy preview: Needs your input')
+    // A screen reader hears a live region change; an identical string in the same node is none.
+    expect(region.firstChild).not.toBe(firstAnnouncement)
+  })
 })

@@ -43,10 +43,16 @@ export function resolveSidebarAnnouncement(
   return null
 }
 
-/** One polite live region for the whole sidebar (HADESK-284 § 6). */
+interface Announcement {
+  seq: number
+  text: string
+}
+
+/** One polite live region for the whole sidebar (HADESK-284 § 6). Each announcement mounts a fresh
+ *  node, so a chat that asks for input again with the same words is announced again. */
 export function PortalSidebarLiveRegion({ sessions }: { sessions: readonly SessionInfo[] }) {
   const { t } = useI18n()
-  const [announcement, setAnnouncement] = useState('')
+  const [announcement, setAnnouncement] = useState<Announcement | null>(null)
 
   useEffect(() => {
     const initialDots = $sessionDotStateById.get()
@@ -83,14 +89,15 @@ export function PortalSidebarLiveRegion({ sessions }: { sessions: readonly Sessi
       previous = nextMap
 
       if (nextMessage) {
-        setAnnouncement(nextMessage)
+        const text = nextMessage
+        setAnnouncement(current => ({ seq: (current?.seq ?? 0) + 1, text }))
       }
     })
   }, [sessions, t.sidebar.row])
 
   return (
     <div aria-atomic="true" aria-live="polite" className="sr-only" data-slot="sidebar-live-region">
-      {announcement}
+      {announcement && <span key={announcement.seq}>{announcement.text}</span>}
     </div>
   )
 }

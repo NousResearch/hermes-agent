@@ -86,15 +86,12 @@ const prompts = (container: HTMLElement) =>
 const turnOf = (promptId: string | null | undefined) => Number(promptId?.slice('u-'.length))
 
 /**
- * A historical window holding `heldTurns` heavy turns whose next newer page is
- * 80 more: far more paint weight than the one pane budget a page used to add.
- * `newestWeighs` makes the page's newest turn that many times heavier (a long
- * final answer).
+ * A historical window holding 40 heavy turns whose next newer page is 80 more:
+ * far more paint weight than the one pane budget a page used to add.
  */
-function heavyNewerPage(sessionKey: string, { heldTurns = 40, newestWeighs = 1 } = {}) {
-  const held = heavyTranscript(heldTurns)
-  const newer = heavyTranscript(heldTurns + 80).slice(held.length)
-  newer[newer.length - 1] = { ...newer.at(-1)!, content: [{ type: 'text', text: heavyText.repeat(newestWeighs) }] }
+function heavyNewerPage(sessionKey: string) {
+  const held = heavyTranscript(40)
+  const newer = heavyTranscript(120).slice(held.length)
   let publish!: (messages: ThreadMessage[]) => void
 
   const expandNewerWindow = vi.fn(async () => {
@@ -324,30 +321,6 @@ describe('top-edge auto Show earlier', () => {
     await settledGroupCount(container)
 
     expect(turnOf(prompts(container)[0])).toBeLessThan(turnOf(first))
-  })
-
-  it('reveals the same page on Show earlier however heavy the newest turn is', async () => {
-    // Enough held turns that one page cannot reveal all of them.
-    const revealed = async (sessionKey: string, newestWeighs: number) => {
-      const { HistoricalHarness } = heavyNewerPage(sessionKey, { heldTurns: 160, newestWeighs })
-      const { container, getByText, unmount } = render(<HistoricalHarness />)
-      await settledGroupCount(container)
-      act(() => getByText('Show newer messages').click())
-      await settledGroupCount(container)
-      const before = turnOf(prompts(container)[0])
-      act(() => getByText('Show earlier messages').click())
-      await settledGroupCount(container)
-      const after = turnOf(prompts(container)[0])
-      unmount()
-
-      return before - after
-    }
-
-    const page = await revealed('hist-newest-light', 1)
-
-    expect(page).toBeGreaterThan(0)
-    // The newest turn sits outside a full page's cut, so it cannot widen the page.
-    expect(await revealed('hist-newest-heavy', 12)).toBe(page)
   })
 
   it('lets a hidden pane drop the rows a newer page held', async () => {

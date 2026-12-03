@@ -1740,9 +1740,21 @@ def is_env_dump_command(command: str | None) -> bool:
             tokens = shlex.split(seg)
         except ValueError:
             tokens = seg.split()
-        if tokens and tokens[0] in _ENV_DUMP_COMMANDS:
+        if tokens and (tokens[0] in _ENV_DUMP_COMMANDS or _prints_process_environment(tokens)):
             return True
     return False
+
+
+# ``ps e`` / ``ps eww`` (BSD-style letters, Linux and macOS) and macOS ``ps -E`` append each process's
+# environment to its command line; ``/proc/<pid>/environ`` is that environment as a file. Both print
+# what ``env`` prints. ``ps -e`` / ``-ef`` select every process and are not environment dumps.
+_PROC_ENVIRON_RE = re.compile(r"/proc/(?:\d+|self|\$\w+|\$\{\w+\})/environ\b")
+
+
+def _prints_process_environment(tokens: list[str]) -> bool:
+    if tokens[0].rsplit("/", 1)[-1] == "ps":
+        return any(t == "-E" or (t.isalpha() and "e" in t) for t in tokens[1:] if not t.startswith("--"))
+    return any(_PROC_ENVIRON_RE.search(t) for t in tokens)
 
 
 REDACTION_UNAVAILABLE = "[redaction-unavailable]"

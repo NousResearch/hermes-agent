@@ -15,6 +15,10 @@ interface AppearanceOverviewCopy {
   artworkDisabledNote: string
   switchToPortal: string
   advancedDescription: string
+  contrastLowBadge: string
+  contrastLowTooltip: string
+  contrastCustomCssBadge: string
+  contrastCustomCssTooltip: string
 }
 
 const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
@@ -31,7 +35,11 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artworkDescription: 'Paints an artwork behind the app. Off leaves the plain background and its grain.',
     artworkDisabledNote: 'Background artwork is only available on the default Portal theme.',
     switchToPortal: 'Switch to Portal',
-    advancedDescription: 'Themes, scale, fonts, chat details and window layout'
+    advancedDescription: 'Themes, scale, fonts, chat details and window layout',
+    contrastLowBadge: 'Low contrast',
+    contrastLowTooltip: 'Some colors in this custom theme fall below WCAG AA contrast (4.5:1 text / 3:1 UI).',
+    contrastCustomCssBadge: 'Custom CSS',
+    contrastCustomCssTooltip: 'Includes custom CSS whose contrast cannot be verified automatically.'
   },
   zh: {
     intro: '选择 Hermes 的外观。下方是基本选项，其他设置都在「高级」中。',
@@ -44,7 +52,11 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artworkDescription: '在应用背景中显示图案。关闭后只保留纯色背景和颗粒质感。',
     artworkDisabledNote: '背景图案仅在默认的 Portal 主题中可用。',
     switchToPortal: '切换到 Portal',
-    advancedDescription: '主题、缩放、字体、对话细节和窗口布局'
+    advancedDescription: '主题、缩放、字体、对话细节和窗口布局',
+    contrastLowBadge: '低对比度',
+    contrastLowTooltip: '此自定义主题中的部分颜色低于 WCAG AA 对比度标准（文本 4.5:1 / 界面 3:1）。',
+    contrastCustomCssBadge: '自定义 CSS',
+    contrastCustomCssTooltip: '包含自定义 CSS，无法自动验证其对比度。'
   },
   'zh-hant': {
     intro: '選擇 Hermes 的外觀。下方是基本選項，其他設定都在「進階」中。',
@@ -57,7 +69,11 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artworkDescription: '在應用程式背景中顯示圖案。關閉後只保留純色背景和顆粒質感。',
     artworkDisabledNote: '背景圖案僅在預設的 Portal 主題中可用。',
     switchToPortal: '切換到 Portal',
-    advancedDescription: '主題、縮放、字型、對話細節和視窗版面配置'
+    advancedDescription: '主題、縮放、字型、對話細節和視窗版面配置',
+    contrastLowBadge: '低對比度',
+    contrastLowTooltip: '此自訂主題中的部分顏色低於 WCAG AA 對比度標準（文字 4.5:1 / 介面 3:1）。',
+    contrastCustomCssBadge: '自訂 CSS',
+    contrastCustomCssTooltip: '包含自訂 CSS，無法自動驗證其對比度。'
   },
   ja: {
     intro: 'Hermes の外観を選びます。基本設定は以下に、その他の設定は「詳細」にあります。',
@@ -70,7 +86,11 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artworkDescription: 'アプリの背景にアートワークを表示します。オフにすると、無地の背景と粒状感だけになります。',
     artworkDisabledNote: '背景アートワークは既定の Portal テーマでのみ利用できます。',
     switchToPortal: 'Portal に切り替える',
-    advancedDescription: 'テーマ、拡大率、フォント、チャットの詳細、ウィンドウの配置'
+    advancedDescription: 'テーマ、拡大率、フォント、チャットの詳細、ウィンドウの配置',
+    contrastLowBadge: '低コントラスト',
+    contrastLowTooltip: 'このカスタムテーマの一部の色は WCAG AA コントラスト基準（テキスト 4.5:1 / UI 3:1）を下回っています。',
+    contrastCustomCssBadge: 'カスタム CSS',
+    contrastCustomCssTooltip: 'カスタム CSS が含まれているため、コントラストを自動検証できません。'
   },
   ar: {
     intro: 'اختر مظهر Hermes. الإعدادات الأساسية أدناه، والباقي ضمن الخيارات المتقدمة.',
@@ -83,7 +103,11 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artworkDescription: 'تعرض صورة فنية خلف التطبيق. عند الإيقاف تبقى الخلفية السادة وحبيباتها فقط.',
     artworkDisabledNote: 'صورة الخلفية متاحة فقط في سمة Portal الافتراضية.',
     switchToPortal: 'التبديل إلى Portal',
-    advancedDescription: 'السمات والتكبير والخطوط وتفاصيل المحادثة وتخطيط النافذة'
+    advancedDescription: 'السمات والتكبير والخطوط وتفاصيل المحادثة وتخطيط النافذة',
+    contrastLowBadge: 'تباين منخفض',
+    contrastLowTooltip: 'بعض ألوان هذه السمة المخصصة أقل من معيار تباين WCAG AA ‏(4.5:1 للنص / 3:1 للواجهة).',
+    contrastCustomCssBadge: 'CSS مخصص',
+    contrastCustomCssTooltip: 'تتضمن CSS مخصصًا لا يمكن التحقق من تباينه تلقائيًا.'
   },
   ru: {
     intro: 'Выберите внешний вид Hermes. Основные настройки ниже, остальные — в разделе «Дополнительно».',
@@ -96,7 +120,11 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artworkDescription: 'Показывает изображение за интерфейсом. Если выключить, останутся ровный фон и его зернистость.',
     artworkDisabledNote: 'Фоновое изображение доступно только в стандартной теме Portal.',
     switchToPortal: 'Переключиться на Portal',
-    advancedDescription: 'Темы, масштаб, шрифты, детали чата и расположение окон'
+    advancedDescription: 'Темы, масштаб, шрифты, детали чата и расположение окон',
+    contrastLowBadge: 'Низкий контраст',
+    contrastLowTooltip: 'Некоторые цвета этой темы ниже порога контрастности WCAG AA (4.5:1 для текста / 3:1 для интерфейса).',
+    contrastCustomCssBadge: 'Свой CSS',
+    contrastCustomCssTooltip: 'Содержит пользовательский CSS — контрастность нельзя проверить автоматически.'
   },
   fr: {
     intro: 'Choisissez l’apparence de Hermes. Les réglages essentiels sont ci-dessous, les autres dans Avancé.',
@@ -109,7 +137,11 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artworkDescription: 'Affiche une illustration derrière l’application. Désactivée, il reste le fond uni et son grain.',
     artworkDisabledNote: 'L’illustration d’arrière-plan n’est disponible que sur le thème Portal par défaut.',
     switchToPortal: 'Passer à Portal',
-    advancedDescription: 'Thèmes, échelle, polices, détails des discussions et disposition des fenêtres'
+    advancedDescription: 'Thèmes, échelle, polices, détails des discussions et disposition des fenêtres',
+    contrastLowBadge: 'Faible contraste',
+    contrastLowTooltip: 'Certaines couleurs de ce thème personnalisé sont sous le seuil WCAG AA (4,5:1 texte / 3:1 interface).',
+    contrastCustomCssBadge: 'CSS personnalisé',
+    contrastCustomCssTooltip: 'Contient du CSS personnalisé dont le contraste ne peut pas être vérifié automatiquement.'
   },
   de: {
     intro: 'Wähle das Aussehen von Hermes. Die Grundlagen stehen unten, alles Weitere unter Erweitert.',
@@ -122,7 +154,11 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artworkDescription: 'Zeigt ein Bild hinter der App. Ausgeschaltet bleiben der einfarbige Hintergrund und seine Körnung.',
     artworkDisabledNote: 'Das Hintergrundbild ist nur im Standarddesign Portal verfügbar.',
     switchToPortal: 'Zu Portal wechseln',
-    advancedDescription: 'Themes, Skalierung, Schriften, Chatdetails und Fensterlayout'
+    advancedDescription: 'Themes, Skalierung, Schriften, Chatdetails und Fensterlayout',
+    contrastLowBadge: 'Geringer Kontrast',
+    contrastLowTooltip: 'Einige Farben dieses benutzerdefinierten Themes liegen unter WCAG AA (4,5:1 Text / 3:1 UI).',
+    contrastCustomCssBadge: 'Eigenes CSS',
+    contrastCustomCssTooltip: 'Enthält eigenes CSS, dessen Kontrast nicht automatisch geprüft werden kann.'
   },
   es: {
     intro: 'Elige el aspecto de Hermes. Los ajustes básicos están abajo; el resto, en Avanzado.',
@@ -135,7 +171,11 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artworkDescription: 'Muestra una imagen detrás de la app. Desactivada, queda el fondo liso con su grano.',
     artworkDisabledNote: 'La imagen de fondo solo está disponible en el tema Portal predeterminado.',
     switchToPortal: 'Cambiar a Portal',
-    advancedDescription: 'Temas, escala, fuentes, detalles del chat y disposición de ventanas'
+    advancedDescription: 'Temas, escala, fuentes, detalles del chat y disposición de ventanas',
+    contrastLowBadge: 'Bajo contraste',
+    contrastLowTooltip: 'Algunos colores de este tema personalizado están por debajo del contraste WCAG AA (4.5:1 texto / 3:1 interfaz).',
+    contrastCustomCssBadge: 'CSS personalizado',
+    contrastCustomCssTooltip: 'Incluye CSS personalizado cuyo contraste no se puede verificar automáticamente.'
   }
 }
 

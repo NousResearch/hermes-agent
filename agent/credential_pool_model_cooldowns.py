@@ -15,6 +15,10 @@ from __future__ import annotations
 import time
 from typing import Any, Dict, Iterable, Optional, TYPE_CHECKING
 
+from agent.credential_pool_errors import (
+    COOLDOWN_KIND_ENTITLEMENT, COOLDOWN_KIND_TRANSIENT, COOLDOWN_KIND_WINDOW, COOLDOWN_KINDS, bench_kind,
+    next_transient_strike,
+)
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
 from agent.retry_utils import LIVE_RETRY_WAIT_CAP_S
 
@@ -98,9 +102,8 @@ MODEL_USAGE_WINDOW_CAP_SECONDS = 32 * 24 * 60 * 60
 # A usage-window plan limit: this model is refused until the allowance resets; every other model
 # (a Free one, or any while another allowance has room) stays usable on the same credential.
 FAILURE_REASON_USAGE_WINDOW = "usage_window"
-# Kind of a per-model cooldown, stored beside it in ``model_cooldown_kinds`` (#156399).
-COOLDOWN_KIND_ENTITLEMENT = "entitlement"
-COOLDOWN_KIND_WINDOW = "window"
+# Kind of a per-model cooldown, stored beside it in ``model_cooldown_kinds`` (#156399): the
+# ``credential_pool_errors`` kinds, the same vocabulary a credential-wide bench records (#18697).
 
 
 def pool_failure_reason(reason: Any, error_context: Optional[dict[str, Any]], billing_unverified: bool) -> str:
@@ -123,7 +126,7 @@ def is_entitlement_bench(entry: PooledCredential, model: str, until: float, now:
     recorded) falls back to that reading: further out than any rate window resets.
     """
     kind = (entry.model_cooldown_kinds or {}).get(model)
-    if kind in (COOLDOWN_KIND_ENTITLEMENT, COOLDOWN_KIND_WINDOW):
+    if kind in COOLDOWN_KINDS:
         return kind == COOLDOWN_KIND_ENTITLEMENT
     return until - now > MODEL_USAGE_WINDOW_CAP_SECONDS
 
@@ -253,7 +256,8 @@ class CredentialPoolModelCooldownMixin:
         """Record a cooldown for *model* on *entry* and every sibling sharing its key.
 
         Same TTL policy as a credential-wide 429 (provider ``reset_at`` wins, capped at
-        the longest real window; a sole credential keeps its short bench), except a ``model_entitlement``
+        the longest real window; a throttle naming no reset backs off briefly per repeat on the
+        key; a sole credential keeps its short bench), except a ``model_entitlement``
         rejection, which stays benched until the explicit reset path clears it.
         Siblings matter because a ``model_config`` twin seeded from the same key
         would otherwise be re-selected for the very model that just failed.
@@ -262,21 +266,26 @@ class CredentialPoolModelCooldownMixin:
         from agent.credential_pool import _exhausted_ttl, _normalize_error_context
 
         now = time.time()
-        kind = COOLDOWN_KIND_ENTITLEMENT if failure_reason == "model_entitlement" else COOLDOWN_KIND_WINDOW
-        if kind == COOLDOWN_KIND_ENTITLEMENT:
-            until = now + MODEL_ENTITLEMENT_BENCH_SECONDS
+        normalized = _normalize_error_context(error_context)
+        strike = None
+        if failure_reason == "model_entitlement":
+            kind, until = COOLDOWN_KIND_ENTITLEMENT, now + MODEL_ENTITLEMENT_BENCH_SECONDS
         else:
+            kind = bench_kind(429, normalized, failure_reason) or COOLDOWN_KIND_WINDOW
+            strike = next_transient_strike(entry.extra, now) if kind == COOLDOWN_KIND_TRANSIENT else None
+            reset_at = normalized.get("reset_at") if kind == COOLDOWN_KIND_WINDOW else None
             cap = MODEL_USAGE_WINDOW_CAP_SECONDS if failure_reason == FAILURE_REASON_USAGE_WINDOW else (
                 MODEL_WINDOW_COOLDOWN_CAP_SECONDS)
-            until = min(now + cap, _normalize_error_context(error_context).get("reset_at") or (
-                now + _exhausted_ttl(429, sole_credential=self._is_sole_credential())))
+            until = min(now + cap, reset_at or (now + _exhausted_ttl(
+                429, sole_credential=self._is_sole_credential(), cooldown_kind=kind, transient_strikes=strike)))
         failed_key = entry.runtime_api_key
         for scoped in list(self._entries):
             if scoped.id != entry.id and not (failed_key and scoped.runtime_api_key == failed_key):
                 continue
             cooldowns = merge_model_cooldowns(scoped.model_cooldowns, {model: until})
             kinds = {**(scoped.model_cooldown_kinds or {}), model: kind}
-            self._adopt(scoped, persist=False, model_cooldowns=cooldowns, model_cooldown_kinds=kinds)
+            extra = scoped.extra if strike is None else {**scoped.extra, "transient_strikes": strike, "transient_at": now}
+            self._adopt(scoped, persist=False, model_cooldowns=cooldowns, model_cooldown_kinds=kinds, extra=extra)
         self._persist()
 
     def limit_state(self, models: Iterable[str]) -> Optional[dict[str, Any]]:

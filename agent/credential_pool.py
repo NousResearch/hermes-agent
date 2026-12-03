@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from agent.credential_pool_admin import CredentialPoolAdminMixin
 from agent.credential_pool_model_cooldowns import CredentialPoolModelCooldownMixin, model_cooldown_until
-from agent.credential_pool_errors import _normalize_error_context, redact_error_text
+from agent.credential_pool_errors import (
+    COOLDOWN_KIND_TRANSIENT, _normalize_error_context, bench_fields, redact_error_text, transient_bench_seconds)
 from agent.credential_pool_selection import CredentialPoolSelectionMixin, persisted_row, seen_in_store
-from agent.credential_pool_timestamps import _parse_absolute_timestamp
+from agent.credential_pool_timestamps import _parse_absolute_timestamp, singleton_predates_entry
 
 import contextlib
 import logging
@@ -127,7 +128,9 @@ SUPPORTED_POOL_STRATEGIES = {
 }
 
 # Cooldowns before retrying an exhausted credential. Transient 401s cool down
-# briefly so single-key setups recover; 429/402/other take an hour.
+# briefly so single-key setups recover; a 429 that says an allowance is spent (402, billing or
+# quota wording) and other failures take an hour; a throttle that names no reset backs off
+# briefly (``credential_pool_errors.TRANSIENT_BACKOFF_SECONDS``, #18697).
 # Provider-supplied reset_at timestamps override these defaults.
 EXHAUSTED_TTL_401_SECONDS = 5 * 60
 EXHAUSTED_TTL_429_SECONDS = 60 * 60
@@ -147,11 +150,7 @@ FAILURE_REASON_BILLING = "billing"
 # billing gets the short transient cooldown; genuine depletion re-latches.
 FAILURE_REASON_BILLING_UNVERIFIED = "billing_unverified"
 
-# Throttle window for the "no available entries" INFO line. Selection runs on
-# every model call; on Windows several processes share one rotating log behind
-# a cross-process lock, and per-selection logging stormed that lock, pegged a
-# core, and stalled the event loop (Desktop backend readiness timeouts).
-# Credential selection runs on a hot path (every model call, plus auxiliary tasks like
+# Throttle window for the "no available entries" INFO line. Credential selection runs on a hot path (every model call, plus auxiliary tasks like
 # compression/moa/titles), so when a pool is empty or fully exhausted the un-throttled log fires on *every*
 # selection. On Windows several Hermes processes share one rotating log guarded by concurrent-log-handler's
 # cross-process lock; that per-selection volume storms the lock (``RuntimeError: Cannot acquire lock after
@@ -177,6 +176,9 @@ _EXTRA_KEYS = frozenset({
     # raw status cannot size a cooldown; persisted so a restart doesn't downgrade
     # a billing bench to a 60s transient cooldown.
     "failure_reason",
+    # The cooldown kind (``credential_pool_errors.bench_kind``) and, for transient throttles, the repeat
+    # count and time of the last one: a reload must keep a 30s throttle bench from reading as the hour.
+    "cooldown_kind", "transient_strikes", "transient_at",
 })
 
 # Nous singleton metadata mirrored between auth.json state and ``entry.extra``.
@@ -373,6 +375,8 @@ def _exhausted_ttl(
     *,
     sole_credential: bool = False,
     failure_reason: Optional[str] = None,
+    cooldown_kind: Optional[str] = None,
+    transient_strikes: Any = None,
 ) -> int:
     """Return cooldown seconds based on the HTTP status that caused exhaustion.
 
@@ -386,9 +390,16 @@ def _exhausted_ttl(
     bench regardless of status; 402 is billing by definition.
     Unverified billing (#82154) gets the short cooldown regardless of pool
     size (the credential may be healthy), unless the status is a true 402.
+
+    *cooldown_kind* ``transient`` (a throttle that named no reset) backs off by repeat count
+    (*transient_strikes*) instead of the hour, still capped for a sole credential; ``quota`` keeps
+    the hour. A kindless row (written before kinds were recorded) keeps the status table.
     """
     if error_code == 401:
         return EXHAUSTED_TTL_401_SECONDS
+    if cooldown_kind == COOLDOWN_KIND_TRANSIENT:
+        brief = transient_bench_seconds(transient_strikes)
+        return min(brief, EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS) if sole_credential else brief
     base = EXHAUSTED_TTL_429_SECONDS if error_code == 429 else EXHAUSTED_TTL_DEFAULT_SECONDS
     if failure_reason == FAILURE_REASON_BILLING_UNVERIFIED and error_code != 402:
         return min(base, EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS)
@@ -396,23 +407,6 @@ def _exhausted_ttl(
     if sole_credential and not is_billing:
         return min(base, EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS)
     return base
-
-
-def _singleton_predates_entry(state: Any, entry: PooledCredential) -> bool:
-    """True only when the auth.json singleton is PROVABLY older than *entry*.
-
-    Both sides stamp ``last_refresh`` on every successful rotation. When
-    either side lacks a parseable stamp this returns False (cannot prove),
-    which keeps the historical adopt-on-difference behavior (#70111) intact
-    for legacy writers.
-    """
-    entry_ts = _parse_absolute_timestamp(entry.last_refresh)
-    if entry_ts is None:
-        return False
-    state_ts = _parse_absolute_timestamp(state.get("last_refresh") if isinstance(state, dict) else None)
-    if state_ts is None:
-        return False
-    return state_ts < entry_ts
 
 
 def _exhausted_until(entry: PooledCredential, *, sole_credential: bool = False) -> Optional[float]:
@@ -426,6 +420,8 @@ def _exhausted_until(entry: PooledCredential, *, sole_credential: bool = False) 
             entry.last_error_code,
             sole_credential=sole_credential,
             failure_reason=entry.failure_reason,
+            cooldown_kind=entry.cooldown_kind,
+            transient_strikes=entry.transient_strikes,
         )
     return None
 
@@ -1164,20 +1160,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # its reason (Codex ``token_invalidated``) names the access token, not the grant.
         terminal = entry.last_status == STATUS_DEAD or (
             not bench and self._is_terminal_auth_failure(status_code, normalized_error))
-        # Carry the classifier's verdict so the cooldown is sized by what actually failed (a billing 403 must not get
-        # the sole-credential transient cooldown); absent a classification, clear a stale one.
-        # A window the provider says is open is not a bench: the account-level 429 fired on
-        # one request's size while the account keeps serving others (#131360), so the bench
-        # is the brief transient cooldown even when some other header named a longer window.
-        reset_at = normalized_error.get("reset_at")
-        if normalized_error.get("account_window_open"):
-            brief = time.time() + EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS
-            reset_at = brief if reset_at is None else min(reset_at, brief)
-        updated_extra = dict(entry.extra)
-        if failure_reason:
-            updated_extra["failure_reason"] = failure_reason
-        else:
-            updated_extra.pop("failure_reason", None)
+        reset_at, updated_extra = bench_fields(entry.extra, status_code, normalized_error, failure_reason)
         return self._adopt(
             entry,
             persist=persist,
@@ -1323,7 +1306,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                     entry.id,
                 )
                 should_adopt = True
-            if should_adopt and _singleton_predates_entry(state, entry):
+            if should_adopt and singleton_predates_entry(state, entry):
                 # #106705: manual:* entries never write back to the singleton (#39236), so after a pool-side rotation
                 # the singleton sits one chain behind. Adopting it would replay the consumed refresh token.
                 # ``last_refresh`` is stamped on every successful rotation on both sides; when either side lacks a
@@ -1418,7 +1401,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                     return True
                 stored = str(((state.get("tokens") or {}).get("refresh_token")) or "")
                 if spent is not None and stored not in ("", spent, entry.refresh_token) and not (
-                        _singleton_predates_entry(state, entry)):
+                        singleton_predates_entry(state, entry)):
                     return False
                 global_root = _global_auth_file_path()
                 is_from_root = bool(

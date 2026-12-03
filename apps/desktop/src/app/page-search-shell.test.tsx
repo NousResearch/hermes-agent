@@ -113,7 +113,7 @@ it('scrolls the H1 with the page and pins the tabs and search in one slim bar', 
   expect(screen.getByRole('status').closest('.page-search-body')).toBe(body)
 })
 
-it('names the page in the bar once the sentinel leaves the scroller top', () => {
+it('pins the tab bar fill once the sentinel leaves the scroller top without repeating the page name', () => {
   let observer: { emit: (isIntersecting: boolean) => void } | null = null
 
   class Observer {
@@ -140,12 +140,12 @@ it('names the page in the bar once the sentinel leaves the scroller top', () => 
   render(<Page />)
   const bar = () => document.querySelector<HTMLElement>('[data-slot="page-sticky-bar"]')!
 
-  expect(bar().getAttribute('data-title-visible')).toBeNull()
+  expect(bar().getAttribute('data-pinned')).toBeNull()
   act(() => observer!.emit(false))
-  expect(bar().getAttribute('data-title-visible')).toBe('')
-  expect(bar().querySelector('[data-slot="page-sticky-name"]')?.textContent).toBe('Capabilities')
+  expect(bar().getAttribute('data-pinned')).toBe('')
+  expect(bar().querySelector('[data-slot="page-sticky-name"]')).toBeNull()
   act(() => observer!.emit(true))
-  expect(bar().getAttribute('data-title-visible')).toBeNull()
+  expect(bar().getAttribute('data-pinned')).toBeNull()
 })
 
 it('keeps the classic shell’s header and body stacked, with no pinned bar', () => {

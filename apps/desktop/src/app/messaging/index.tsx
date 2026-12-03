@@ -15,6 +15,7 @@ import { DisclosureCaret } from '@/components/ui/disclosure-caret'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { ErrorBanner } from '@/components/ui/error-state'
 import { Input } from '@/components/ui/input'
+import { SearchField } from '@/components/ui/search-field'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { ResponsiveTabs } from '@/components/ui/tab-dropdown'
@@ -51,7 +52,7 @@ import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 import { useRouteEnumParam } from '../hooks/use-route-enum-param'
 import { DetailColumn, ListColumn, MasterDetail } from '../master-detail'
 import { usePageFrameCopy } from '../overlays/page-frame-copy'
-import { PageSearchShell } from '../page-search-shell'
+import { PageSearchShell, PageStickyControls } from '../page-search-shell'
 import { CREDENTIAL_CONTROL_CLASS } from '../settings/credential-key-ui'
 import { credentialPreview } from '../settings/helpers'
 import { ListRow } from '../settings/primitives'
@@ -330,7 +331,8 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
   // the active profile; the API helpers treat null as "target primary").
   const requestedProfile = useStore($settingsRequestProfile)
   const pinnedOwner = useSettingsOwner()
-  const agentLayout = usePortalShell() && Boolean(pinnedOwner) && !embedded
+  const portal = usePortalShell()
+  const agentLayout = portal && Boolean(pinnedOwner) && !embedded
   const scopeProfile = pinnedOwner ?? requestedProfile
   // An agent page restarts (and watches) its pinned machine + profile owner; classic keeps the active one.
   const restartScope = pinnedOwner
@@ -871,28 +873,49 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
     )
   }
 
+  const embeddedInRedesign = embedded && portal
+  const searchHints = platforms?.slice(0, 5).map(platform => t.common.tryHint(platform.name.toLowerCase()))
+  const statusTabs =
+    presentTones.length > 1 ? (
+      <ResponsiveTabs
+        align="end"
+        onChange={id => handleStatusFilter(id as 'all' | StatusTone)}
+        tabs={(['all', ...presentTones] as const).map(id => ({ id, label: m.statusFilter[id] }))}
+        value={activeStatusFilter}
+      />
+    ) : null
+  const messagingSearchHidden = (platforms?.length ?? 0) === 0
+
   return (
     <PageSearchShell
       headerless={embedded}
       pageDescription={frame.messagingDescription}
       pageTitle={pinnedOwner ? undefined : t.sidebar.nav.messaging}
       {...props}
-      onSearchChange={setQuery}
-      searchHidden={(platforms?.length ?? 0) === 0}
-      searchHints={platforms?.slice(0, 5).map(platform => t.common.tryHint(platform.name.toLowerCase()))}
+      onSearchChange={embeddedInRedesign ? undefined : setQuery}
+      searchHidden={embeddedInRedesign || messagingSearchHidden}
+      searchHints={searchHints}
       searchPlaceholder={m.search}
-      searchTrailingAction={
-        presentTones.length > 1 && (
-          <ResponsiveTabs
-            align="end"
-            onChange={id => handleStatusFilter(id as 'all' | StatusTone)}
-            tabs={(['all', ...presentTones] as const).map(id => ({ id, label: m.statusFilter[id] }))}
-            value={activeStatusFilter}
-          />
-        )
-      }
+      searchTrailingAction={embeddedInRedesign ? undefined : statusTabs}
       searchValue={query}
     >
+      {embeddedInRedesign && (!messagingSearchHidden || statusTabs) && (
+        <PageStickyControls>
+          {!messagingSearchHidden && (
+            <div className="page-header-search">
+              <SearchField
+                containerClassName="w-full min-w-0"
+                hints={searchHints}
+                onChange={setQuery}
+                placeholder={m.search}
+                value={query}
+                variant="box"
+              />
+            </div>
+          )}
+          {statusTabs}
+        </PageStickyControls>
+      )}
       {!platforms ? (
         <MessagingLoading label={m.loading} />
       ) : (

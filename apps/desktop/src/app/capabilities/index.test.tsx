@@ -202,12 +202,11 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
     expect(screen.getByRole('heading', { name: 'Capabilities' })).toBeTruthy()
   })
 
-  it('gives Connections · Messaging to Connections, in that order', async () => {
+  it('gives Apps · Messaging to Connections, in that order (HADESK-236)', async () => {
     expect(await tabsAt('/connections', ConnectionsView)).toEqual({
-      order: ['Connections', 'Messaging'],
-      selected: 'Connections'
+      order: ['Apps', 'Messaging'],
+      selected: 'Apps'
     })
-    expect(screen.getByRole('heading', { name: 'Connections' })).toBeTruthy()
     cleanup()
     expect((await tabsAt('/connections?tab=messaging', ConnectionsView)).selected).toBe('Messaging')
   })

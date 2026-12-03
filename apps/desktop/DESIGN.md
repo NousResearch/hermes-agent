@@ -895,6 +895,11 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-orb-mask-green` | `var(--portal-raw-green)` | `var(--portal-raw-badge-green)` |  |
 | `--portal-orb-mask-cyan` | `var(--portal-raw-cyan)` | `var(--portal-raw-cyan-ink-light)` |  |
 | `--portal-orb-ring` | `var(--portal-stroke-hairline)` | ″ |  |
+| `--portal-tab-ink` | `color-mix(in srgb, var(--ui-base) 72%, transparent)` | ″ | Page tabs (Foundations 03.1, HADESK-236): 72% rest, 90% hover/selected, 60% count, 20%/90% underline. |
+| `--portal-tab-ink-active` | `color-mix(in srgb, var(--ui-base) 90%, transparent)` | ″ |  |
+| `--portal-tab-count-ink` | `color-mix(in srgb, var(--ui-base) 60%, transparent)` | ″ |  |
+| `--portal-tab-underline-hover` | `color-mix(in srgb, var(--ui-base) 20%, transparent)` | ″ |  |
+| `--portal-tab-underline-active` | `color-mix(in srgb, var(--ui-base) 90%, transparent)` | ″ |  |
 
 #### Type (`type.css`)
 
@@ -1055,6 +1060,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | Token | Dark | Light | Note |
 |---|---|---|---|
 | `--portal-motion-fast` | `120ms` | ″ |  |
+| `--portal-motion-tab` | `150ms` | ″ |  |
 | `--portal-motion-base` | `180ms` | ″ |  |
 | `--portal-motion-slow` | `240ms` | ″ |  |
 | `--portal-motion-pulse` | `1.8s` | ″ |  |

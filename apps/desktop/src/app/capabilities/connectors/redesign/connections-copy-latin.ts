@@ -108,6 +108,7 @@ export const fr: ConnectionsCopy = {
     title: 'Filtres'
   },
   page: {
+    appsTab: 'Applis',
     subtitle: 'Les applis et outils que Hermes peut utiliser pour vous.',
     title: 'Connexions'
   },
@@ -349,6 +350,7 @@ export const de: ConnectionsCopy = {
     title: 'Filter'
   },
   page: {
+    appsTab: 'Apps',
     subtitle: 'Apps und Werkzeuge, die Hermes für dich nutzen kann.',
     title: 'Verbindungen'
   },
@@ -592,6 +594,7 @@ export const es: ConnectionsCopy = {
     title: 'Filtros'
   },
   page: {
+    appsTab: 'Apps',
     subtitle: 'Las apps y herramientas que Hermes puede usar por ti.',
     title: 'Conexiones'
   },

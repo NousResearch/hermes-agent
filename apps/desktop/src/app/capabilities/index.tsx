@@ -266,7 +266,7 @@ export function CapabilitiesView({
     connCopy,
     connectorsDrilldown,
     connectorsFrame,
-    connectorsLabel: redesignedInventory ? connCopy.page.title : undefined,
+    connectorsLabel: redesignedInventory ? connCopy.page.appsTab : undefined,
     description: pageDescription,
     fixedMode,
     modes,

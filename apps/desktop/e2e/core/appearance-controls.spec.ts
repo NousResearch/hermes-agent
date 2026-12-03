@@ -34,7 +34,7 @@ test('redesign Appearance keeps text size, artwork and theme accent preferences'
     const browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
 
     try {
-      const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' })
+      const page = await browser.newPage({ colorScheme: 'dark', viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' })
       const errors: string[] = []
       page.on('pageerror', error => errors.push(error.message))
       // No real backend or third-party traffic can be reached by this regression test.
@@ -78,6 +78,15 @@ test('redesign Appearance keeps text size, artwork and theme accent preferences'
       await page.reload()
       await expect(control).toHaveText('90%')
 
+      await page.getByRole('radio', { name: 'No background', exact: true }).focus()
+      await page.keyboard.press('ArrowRight')
+      await expect(page.getByRole('radio', { name: 'Ascend', exact: true })).toBeChecked({ timeout: 3_000 })
+      await page.keyboard.press('ArrowRight')
+      await expect(page.getByRole('radio', { name: 'Cathedral', exact: true })).toBeChecked({ timeout: 3_000 })
+      await page.reload()
+      await expect(page.getByRole('radio', { name: 'Cathedral', exact: true })).toBeChecked()
+      await expect(page.locator('.discovery-artworks').getByRole('radio').first()).toHaveAccessibleName('No background')
+
       for (const [locale, label] of [['fr', 'Sans arrière-plan'], ['ar', 'بدون خلفية']]) {
         await page.goto(`${url}?locale=${locale}`)
         const radio = page.getByRole('radio', { name: label, exact: true })
@@ -91,6 +100,13 @@ test('redesign Appearance keeps text size, artwork and theme accent preferences'
         await page.reload()
         await expect(radio).toBeChecked()
       }
+
+      const arabicArtworkTrack = page.locator('.discovery-artworks-track')
+      await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
+      await arabicArtworkTrack.hover()
+      await page.mouse.wheel(0, 500)
+      await expect.poll(() => arabicArtworkTrack.evaluate(element => element.scrollLeft)).toBeLessThan(0)
+      await expect(page.getByRole('button', { name: 'الخلفيات السابقة' })).toBeEnabled()
 
       await page.evaluate(() => {
         localStorage.setItem('hermes-desktop-theme-v2', 'classic')
@@ -112,6 +128,31 @@ test('redesign Appearance keeps text size, artwork and theme accent preferences'
 
       await page.goto(`${url}?font=Atkinson+Hyperlegible`)
       await expect(page.getByText('Connected', { exact: true })).toHaveCSS('font-family', /^"?Atkinson Hyperlegible"?\s*,/, { timeout: 5_000 })
+
+      await page.evaluate(() => localStorage.setItem('hermes-desktop-theme-v2', 'catppuccin'))
+      await page.reload()
+      await expect(page.locator('html')).toHaveAttribute('data-hermes-theme', 'catppuccin')
+      await themeAccent.locator('..').click()
+      await expect(darkMode).toHaveCSS('background-color', 'rgb(203, 166, 247)')
+      await expect(darkMode).toHaveCSS('color', 'rgb(0, 0, 0)')
+
+      await page.evaluate(() => localStorage.setItem('hermes-desktop-theme-v2', 'noir'))
+      await page.reload()
+
+      const openAgentFill = await page.evaluate(() => {
+        const sample = document.createElement('span')
+        sample.style.backgroundColor = 'var(--portal-sidebar-agent-fill-open)'
+        document.body.append(sample)
+        const canvas = document.createElement('canvas')
+        canvas.width = canvas.height = 1
+        const context = canvas.getContext('2d')!
+        context.fillStyle = getComputedStyle(sample).backgroundColor
+        context.fillRect(0, 0, 1, 1)
+
+        return [...context.getImageData(0, 0, 1, 1).data].slice(0, 3)
+      })
+
+      expect(new Set(openAgentFill).size).toBe(1)
 
       expect(errors).toEqual([])
     } finally {

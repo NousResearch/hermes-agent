@@ -425,6 +425,15 @@
   --portal-status-chip-fill: var(--portal-surface-chrome);
 }
 
+:root[data-shell='portal'][data-custom-skin][data-portal-accent='theme'] {
+  /* Move the fill away from its label's ink in every interaction state. */
+  --portal-surface-brand-hover: color-mix(in srgb, var(--portal-surface-brand) 86%, var(--portal-theme-accent-shade));
+  --portal-surface-brand-pressed: color-mix(in srgb, var(--portal-surface-brand) 80%, var(--portal-theme-accent-shade));
+  --portal-surface-brand-tile-hover: color-mix(in srgb, var(--portal-surface-brand) 85%, var(--portal-theme-accent-shade));
+  --portal-surface-brand-tile-pressed: color-mix(in srgb, var(--portal-surface-brand) 70%, var(--portal-theme-accent-shade));
+  --portal-surface-brand-chip-hover: var(--portal-surface-brand-tile-hover);
+}
+
 /* Window Glass (macOS default): the native material shows only on the canvas — the rails and the
    band — tinted with the portal canvas at the user's Glass intensity (0 = solid). styles.css clears
    the shell's own canvas paint for Glass; <body> is the canvas's one painter. Panels, cards and the

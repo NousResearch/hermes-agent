@@ -103,13 +103,11 @@ describe('ingestBackendSkin', () => {
     expect($backendCustomCSS.get().mono).toBe('.chat-input { font-size: 16px; }')
   })
 
-  it('keys default-named skin CSS under the resolved desktop default', () => {
+  it('keeps default-named skin CSS available to either shell', () => {
     ingestBackendSkin(skinWithCSS('default', 'body { background: red; }'), { apply: true })
 
     expect($backendThemes.get().default).toBeUndefined()
-    // setTheme normalizes `default` → DEFAULT_SKIN_NAME ('nous'), so the CSS
-    // must be findable under that name when the theme is derived.
-    expect($backendCustomCSS.get().nous).toBe('body { background: red; }')
+    expect($backendCustomCSS.get().default).toBe('body { background: red; }')
   })
 
   it('clears customCSS when a built-in-named skin drops the field', () => {

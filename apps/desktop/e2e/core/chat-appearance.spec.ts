@@ -86,9 +86,9 @@ test('native bubble transparency affects prompt and edit fills without fading co
         canvas.width = canvas.height = 1
         const context = canvas.getContext('2d')!
 
-        const alpha = (element: Element) => {
+        const alpha = (colour: string) => {
           context.clearRect(0, 0, 1, 1)
-          context.fillStyle = getComputedStyle(element).backgroundColor
+          context.fillStyle = colour
           context.fillRect(0, 0, 1, 1)
 
           return context.getImageData(0, 0, 1, 1).data[3]
@@ -98,8 +98,9 @@ test('native bubble transparency affects prompt and edit fills without fading co
           setUserBubbleTransparency(transparency)
 
           return {
-            bubbles: [...document.querySelectorAll('.composer-human-message')].map(alpha),
-            code: alpha(document.querySelector('[data-slot="code-card"]')!)
+            bubbles: [...document.querySelectorAll('.composer-human-message')].map(element => alpha(getComputedStyle(element).backgroundColor)),
+            outlines: [...document.querySelectorAll('[data-chat-surface] .composer-human-message')].map(element => alpha(getComputedStyle(element).borderTopColor)),
+            code: alpha(getComputedStyle(document.querySelector('[data-slot="code-card"]')!).backgroundColor)
           }
         })
       }, dark)
@@ -115,6 +116,8 @@ test('native bubble transparency affects prompt and edit fills without fading co
 
       expect(fills[0].code).toBeGreaterThan(0)
       expect(fills.map(fill => fill.code)).toEqual(Array(4).fill(fills[0].code))
+      expect(fills[0].outlines[0]).toBe(0)
+      expect(Math.min(...fills[2].outlines)).toBeGreaterThan(0)
     }
   } finally {
     await page.close()

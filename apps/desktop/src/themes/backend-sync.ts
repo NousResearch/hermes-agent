@@ -21,7 +21,7 @@ import { atom } from 'nanostores'
 
 import { readJson, writeJson } from '@/lib/storage'
 
-import { BUILTIN_THEMES, DEFAULT_SKIN_NAME, RETIRED_SKINS } from './presets'
+import { BUILTIN_THEMES, RETIRED_SKINS } from './presets'
 import { skinToDesktopTheme } from './skin'
 import { type DesktopTheme, isValidTheme } from './types'
 
@@ -132,16 +132,15 @@ export function ingestBackendSkin(skin: HermesSkin | undefined | null, { apply }
     // applyTheme can inject it on top of the built-in palette; dropping the
     // field from the YAML clears the entry so stale rules don't linger.
     const css = skin?.customCSS?.trim() ?? ''
-    const cssKey = name === 'default' ? DEFAULT_SKIN_NAME : name
     const current = $backendCustomCSS.get()
 
     if (css) {
-      if (current[cssKey] !== css) {
-        $backendCustomCSS.set({ ...current, [cssKey]: css })
+      if (current[name] !== css) {
+        $backendCustomCSS.set({ ...current, [name]: css })
       }
-    } else if (current[cssKey]) {
+    } else if (current[name]) {
       const next = { ...current }
-      delete next[cssKey]
+      delete next[name]
       $backendCustomCSS.set(next)
     }
   }

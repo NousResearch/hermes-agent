@@ -672,6 +672,15 @@
   inset-inline-end: 0.5rem;
 }
 
+:root[data-shell='portal'] .discovery-artworks-nav[aria-disabled='true'] {
+  cursor: default;
+  opacity: 0.5;
+}
+
+:root[data-shell='portal'] .discovery-artworks-nav:dir(rtl) > * {
+  scale: -1 1;
+}
+
 :root[data-shell='portal'] .discovery-artworks-track {
   display: flex;
   gap: 1.25rem;

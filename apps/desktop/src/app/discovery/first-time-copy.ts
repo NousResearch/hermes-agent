@@ -31,7 +31,14 @@ export interface FirstTimeCopy {
       back: string
       color: string
       colors: Record<PortalAccentChoice, string>
-      artwork: { title: string; selected: string; noBackground: string; names: Record<Artwork, string> }
+      artwork: {
+        title: string
+        selected: string
+        noBackground: string
+        previous: string
+        next: string
+        names: Record<Artwork, string>
+      }
     }
     ready: string
     footnote: string
@@ -179,6 +186,8 @@ const en: FirstTimeCopy = {
         title: 'Make it beautiful',
         selected: 'Selected',
         noBackground: 'No background',
+        previous: 'Previous backgrounds',
+        next: 'Next backgrounds',
         names: {
           ascend: 'Ascend',
           cathedral: 'Cathedral',
@@ -338,6 +347,8 @@ const fr: FirstTimeCopy = {
         title: 'Rendez-le beau',
         selected: 'Choisi',
         noBackground: 'Sans arrière-plan',
+        previous: 'Arrière-plans précédents',
+        next: 'Arrière-plans suivants',
         names: {
           ascend: 'Ascend',
           cathedral: 'Cathedral',
@@ -497,6 +508,8 @@ const de: FirstTimeCopy = {
         title: 'Mach es schön',
         selected: 'Ausgewählt',
         noBackground: 'Kein Hintergrund',
+        previous: 'Vorherige Hintergründe',
+        next: 'Nächste Hintergründe',
         names: {
           ascend: 'Ascend',
           cathedral: 'Cathedral',
@@ -657,6 +670,8 @@ const es: FirstTimeCopy = {
         title: 'Hazlo bonito',
         selected: 'Elegida',
         noBackground: 'Sin fondo',
+        previous: 'Fondos anteriores',
+        next: 'Fondos siguientes',
         names: {
           ascend: 'Ascend',
           cathedral: 'Cathedral',
@@ -816,6 +831,8 @@ const ja: FirstTimeCopy = {
         title: '美しく彩る',
         selected: '選択中',
         noBackground: '背景なし',
+        previous: '前の背景',
+        next: '次の背景',
         names: {
           ascend: 'Ascend',
           cathedral: 'Cathedral',
@@ -975,6 +992,8 @@ const zh: FirstTimeCopy = {
         title: '让它更美',
         selected: '已选',
         noBackground: '无背景',
+        previous: '上一组背景',
+        next: '下一组背景',
         names: {
           ascend: 'Ascend',
           cathedral: 'Cathedral',
@@ -1134,6 +1153,8 @@ const zhHant: FirstTimeCopy = {
         title: '讓它更美',
         selected: '已選',
         noBackground: '無背景',
+        previous: '上一組背景',
+        next: '下一組背景',
         names: {
           ascend: 'Ascend',
           cathedral: 'Cathedral',
@@ -1293,6 +1314,8 @@ const ru: FirstTimeCopy = {
         title: 'Сделайте красиво',
         selected: 'Выбрано',
         noBackground: 'Без фона',
+        previous: 'Предыдущие фоны',
+        next: 'Следующие фоны',
         names: {
           ascend: 'Ascend',
           cathedral: 'Cathedral',
@@ -1452,6 +1475,8 @@ const ar: FirstTimeCopy = {
         title: 'اجعله جميلًا',
         selected: 'محدد',
         noBackground: 'بدون خلفية',
+        previous: 'الخلفيات السابقة',
+        next: 'الخلفيات التالية',
         names: {
           ascend: 'Ascend',
           cathedral: 'Cathedral',

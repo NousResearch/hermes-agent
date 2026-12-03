@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter } from 'react-router'
 
+import { installArtworkAttributes } from '@/app/redesign/artwork'
 import { StatusLabel } from '@/app/redesign/status-label'
 import { AppearanceOverview } from '@/app/settings/appearance-overview'
 import { I18nProvider } from '@/i18n'
@@ -17,6 +18,7 @@ import { ThemeProvider } from '@/themes/context'
 document.documentElement.dataset.shell = 'portal'
 $shellChoice.set(true)
 installPortalAccentAttribute()
+installArtworkAttributes()
 const params = new URLSearchParams(location.search)
 const locale = params.get('locale') ?? 'en'
 setChatFontFamilyFromConfig(params.get('font'))

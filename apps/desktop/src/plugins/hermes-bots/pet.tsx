@@ -4,7 +4,7 @@
  */
 
 import { Button, cn, GlyphSpinner, host, Input, LruCache, RowButton, useQuery } from '@hermes/plugin-sdk'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { useBots } from './i18n'
 import { ID } from './shared'
@@ -135,6 +135,11 @@ export function PetTab({ image, onImage }: PetTabProps) {
   // uploaded/generated image (a direct meta write here gets clobbered by
   // Save's own image state).
   const [selectedSlug, setSelectedSlug] = useState<null | string>(null)
+  const selection = useRef(0)
+
+  useEffect(() => () => {
+    selection.current += 1
+  }, [])
 
   const { data, isLoading } = useQuery({
     queryKey: [ID, 'pet-gallery'],
@@ -203,6 +208,7 @@ export function PetTab({ image, onImage }: PetTabProps) {
         <Button
           className="justify-center"
           onClick={() => {
+            selection.current += 1
             setSelectedSlug(null)
             onImage(null)
           }}
@@ -238,8 +244,13 @@ export function PetTab({ image, onImage }: PetTabProps) {
                   // becomes the dialog's avatar image (works for locally
                   // hatched pets too — they have no spritesheet URL at all).
                   // Persisted when the user hits Save.
+                  const request = ++selection.current
                   setSelectedSlug(pet.slug)
                   void petThumbIcon(pet.slug, pet.spritesheetUrl).then(icon => {
+                    if (request !== selection.current) {
+                      return
+                    }
+
                     if (icon) {
                       onImage(icon)
                     } else {

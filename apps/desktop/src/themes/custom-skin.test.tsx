@@ -4,6 +4,8 @@ import { afterEach, beforeEach, expect, it } from 'vitest'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { type ThemeContextValue, ThemeProvider, useTheme } from './context'
+import { portalTheme } from './portal'
+import { installUserTheme, removeUserTheme } from './user-themes'
 
 let seen: ThemeContextValue | null = null
 
@@ -96,4 +98,17 @@ it('hides the Portal artwork gallery when a non-Portal skin is active', async ()
 
   act(() => seen?.setTheme('portal'))
   expect(container.querySelector('.discovery-artworks')).not.toBeNull()
+
+  const retinted = { ...portalTheme, name: 'portal-accent-6432a8', accentOf: portalTheme.name }
+
+  try {
+    act(() => {
+      installUserTheme(retinted)
+      seen?.setTheme(retinted.name)
+    })
+    expect(window.document.documentElement.hasAttribute('data-custom-skin')).toBe(false)
+    expect(container.querySelector('.discovery-artworks')).not.toBeNull()
+  } finally {
+    act(() => removeUserTheme(retinted.name))
+  }
 })

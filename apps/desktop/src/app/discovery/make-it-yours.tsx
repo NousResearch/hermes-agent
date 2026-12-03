@@ -8,8 +8,7 @@ import { recordIaAction } from '@/store/ia-metrics'
 import type { IaAction } from '@/store/ia-metrics-contract'
 import { $portalAccent, pickPortalAccent, PORTAL_ACCENT_CHOICES } from '@/store/portal-accent'
 import { $portalDensity, PORTAL_DENSITIES, setPortalDensity } from '@/store/portal-density'
-import { useTheme } from '@/themes/context'
-import type { ThemeMode } from '@/themes/context'
+import { type ThemeMode, useTheme } from '@/themes/context'
 
 import {
   $artworkChoice,
@@ -23,6 +22,7 @@ import {
 import { appearanceAdvancedCopy } from '../settings/appearance-advanced-copy'
 
 import { useFirstTimeCopy } from './first-time-copy'
+
 // Automatic follows the OS (`prefers-color-scheme`), the default for someone who has never picked.
 const MODES = ['system', 'light', 'dark'] as const
 
@@ -31,6 +31,8 @@ const MODE_PICKS: Partial<Record<ThemeMode, IaAction>> = {
   light: 'ia.theme_pick.mode_light',
   dark: 'ia.theme_pick.mode_dark'
 }
+
+const scrollDirection = (track: HTMLElement) => (track.matches(':dir(rtl)') ? -1 : 1)
 
 /**
  * "Make it yours" (Figma 18695:18059): eight colours, automatic / light / dark, comfortable or
@@ -47,8 +49,7 @@ export function MakeItYours() {
     compact: t.settings.appearance.sessionDensityCompact
   }
 
-  const { defaultThemeName, mode, renderedMode, setMode, themeName } = useTheme()
-  const ownsArtwork = themeName === defaultThemeName
+  const { mode, renderedMode, setMode, usesPortalArtwork } = useTheme()
   const accent = useStore($portalAccent)
   const density = useStore($portalDensity)
   const choice = useStore($artworkChoice)
@@ -56,18 +57,15 @@ export function MakeItYours() {
   const group = useId()
   const noArtworkSelected = choice === NO_ARTWORK
   const trackRef = useRef<HTMLDivElement>(null)
-  const [scrollEdges, setScrollEdges] = useState({ left: false, right: false })
+  const [scrollEdges, setScrollEdges] = useState({ previous: false, next: false })
+  const hasOverflow = scrollEdges.previous || scrollEdges.next
 
-  const modeArtworks = useMemo(() => artworksFor(renderedMode), [renderedMode])
-  const activeArtwork = !noArtworkSelected && painted ? painted[renderedMode] : null
+  const selectedArtwork = painted?.[renderedMode]
 
-  const selectedArtwork: Artwork | null =
-    activeArtwork && activeArtwork !== NO_ARTWORK && modeArtworks.includes(activeArtwork) ? activeArtwork : null
-
-  // Stable order: "No background" always leads, followed by the mode's artworks without jumping on selection.
+  // Keep "No background" first and preserve arrow-key order when a background is selected.
   const orderedItems = useMemo<Array<Artwork | typeof NO_ARTWORK>>(
-    () => [NO_ARTWORK, ...modeArtworks],
-    [modeArtworks]
+    () => [NO_ARTWORK, ...artworksFor(renderedMode)],
+    [renderedMode]
   )
 
   const syncScrollEdges = useCallback(() => {
@@ -77,10 +75,11 @@ export function MakeItYours() {
       return
     }
 
-    const left = el.scrollLeft > 4
-    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4
+    const offset = el.scrollLeft * scrollDirection(el)
+    const previous = offset > 4
+    const next = offset + el.clientWidth < el.scrollWidth - 4
 
-    setScrollEdges(prev => (prev.left === left && prev.right === right ? prev : { left, right }))
+    setScrollEdges(prev => (prev.previous === previous && prev.next === next ? prev : { previous, next }))
   }, [])
 
   useEffect(() => {
@@ -107,7 +106,8 @@ export function MakeItYours() {
         return
       }
 
-      const next = Math.min(maxScroll, Math.max(0, el.scrollLeft + event.deltaY))
+      const direction = scrollDirection(el)
+      const next = Math.min(maxScroll, Math.max(0, el.scrollLeft * direction + event.deltaY)) * direction
 
       if (next !== el.scrollLeft) {
         event.preventDefault()
@@ -122,7 +122,7 @@ export function MakeItYours() {
       observer?.disconnect()
       el.removeEventListener('wheel', onWheel)
     }
-  }, [orderedItems, ownsArtwork, syncScrollEdges])
+  }, [orderedItems, syncScrollEdges, usesPortalArtwork])
 
   const scrollTrack = (direction: -1 | 1) => {
     const el = trackRef.current
@@ -131,7 +131,7 @@ export function MakeItYours() {
       return
     }
 
-    el.scrollBy({ behavior: 'smooth', left: direction * 280 })
+    el.scrollBy({ behavior: 'smooth', left: direction * scrollDirection(el) * 280 })
   }
 
   return (
@@ -205,7 +205,7 @@ export function MakeItYours() {
           </fieldset>
         </div>
       </div>
-      {ownsArtwork && (
+      {usesPortalArtwork && (
         <fieldset className="discovery-artworks">
           <legend className="discovery-welcome-lead-title">{copy.artwork.title}</legend>
           <div className="discovery-artworks-shell">
@@ -263,23 +263,25 @@ export function MakeItYours() {
                 )
               })}
             </div>
-            {scrollEdges.left && (
+            {hasOverflow && (
               <button
-                aria-label="Scroll backgrounds left"
+                aria-disabled={!scrollEdges.previous}
+                aria-label={copy.artwork.previous}
                 className="discovery-artworks-nav"
                 data-dir="prev"
-                onClick={() => scrollTrack(-1)}
+                onClick={() => scrollEdges.previous && scrollTrack(-1)}
                 type="button"
               >
                 <Codicon aria-hidden name="chevron-left" />
               </button>
             )}
-            {scrollEdges.right && (
+            {hasOverflow && (
               <button
-                aria-label="Scroll backgrounds right"
+                aria-disabled={!scrollEdges.next}
+                aria-label={copy.artwork.next}
                 className="discovery-artworks-nav"
                 data-dir="next"
-                onClick={() => scrollTrack(1)}
+                onClick={() => scrollEdges.next && scrollTrack(1)}
                 type="button"
               >
                 <Codicon aria-hidden name="chevron-right" />

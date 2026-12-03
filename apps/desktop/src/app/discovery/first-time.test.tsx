@@ -24,7 +24,7 @@ import type { SessionInfo } from '@/types/hermes'
 
 import { ComposerModelRow } from '../chat/composer/controls'
 import type { ChatBarState } from '../chat/composer/types'
-import { $artworkChoice, installArtworkAttributes } from '../redesign/artwork'
+import { $artworkChoice, installArtworkAttributes, setArtworkShown } from '../redesign/artwork'
 
 import { DeveloperViewOffer } from './developer-view-offer'
 import { discoveryCopy } from './discovery-copy'
@@ -106,7 +106,7 @@ beforeEach(() => {
   $firstTimeSplashPlace.set(null)
   $newVersionReady.set(false)
   $portalAccent.set('blue')
-  $artworkChoice.set(null)
+  setArtworkShown(true)
   $visitorAccess.set({ kind: 'open' })
   $signInFailed.set(false)
   takeHeldPrompt()

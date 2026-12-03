@@ -13,7 +13,7 @@
  * of the session. A failure must be evicted; a success must not be re-requested.
  */
 
-import { fireEvent, render, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { hostMock, UnboundedCache, useQueryMock } = vi.hoisted(() => ({
@@ -111,6 +111,28 @@ describe('the pet gallery', () => {
     fireEvent.click(view.getByRole('button', { name: 'Pet' }))
     fireEvent.click(view.getByRole('button', { name: 'Axolotl' }))
     await waitFor(() => expect(onImage).toHaveBeenCalledWith(ICON))
+  })
+
+  it('keeps the latest selection when pet thumbnails finish out of order', async () => {
+    useQueryMock.mockReturnValue({
+      data: { pets: [{ displayName: 'Axolotl', slug: 'axolotl' }, { displayName: 'Cat', slug: 'cat' }] }
+    })
+    const first = Promise.withResolvers<{ dataUri: string; ok: boolean }>()
+    const second = Promise.withResolvers<{ dataUri: string; ok: boolean }>()
+    hostMock.request.mockImplementation((_method, { slug }) => (slug === 'axolotl' ? first.promise : second.promise))
+    const PetTab = await loadPetTab()
+    const onImage = vi.fn()
+    const view = render(<PetTab image={null} onImage={onImage} />)
+
+    fireEvent.click(view.getByRole('button', { name: 'Axolotl' }))
+    fireEvent.click(view.getByRole('button', { name: 'Cat' }))
+    second.resolve({ dataUri: ICON, ok: true })
+    await waitFor(() => expect(onImage).toHaveBeenCalledWith(ICON))
+    await act(async () => {
+      first.resolve({ dataUri: 'data:image/png;base64,old', ok: true })
+      await first.promise
+    })
+    expect(onImage).toHaveBeenCalledTimes(1)
   })
 
   it('keeps selection while scrolling for more and resets the search window', async () => {

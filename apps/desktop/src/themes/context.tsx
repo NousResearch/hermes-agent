@@ -9,7 +9,7 @@
  * The two are persisted independently. Shift+X toggles light/dark.
  */
 
-import { ensureContrast, mix, parseColor } from '@hermes/shared/color'
+import { ensureContrast, mix, parseColor, readableOn } from '@hermes/shared/color'
 import { useStore } from '@nanostores/react'
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 
@@ -212,9 +212,19 @@ function paletteFor(seed: DesktopTheme, mode: 'light' | 'dark'): DesktopThemeCol
 
 // A backend skin named `default`/`mono`/… keeps the desktop's own palette
 // (never shadowed — see ingestBackendSkin), but its customCSS is carried
-// separately in $backendCustomCSS. The seed's own customCSS (non-built-in
-// backend skins) wins when both exist.
-const customCSSOf = (seed: DesktopTheme): string | undefined => seed.customCSS ?? $backendCustomCSS.get()[seed.name]
+// separately. Default-named CSS follows either shell's default palette and
+// comes after built-in rules so user declarations take precedence.
+function customCSSOf(seed: DesktopTheme): string | undefined {
+  const css = $backendCustomCSS.get()
+  const isShellDefault = seed.name === defaultSkinName(false) || seed.name === defaultSkinName(true)
+  const override = css[seed.name] ?? (isShellDefault ? css.default : undefined)
+
+  return seed.customCSS && override ? `${seed.customCSS}\n${override}` : seed.customCSS ?? override
+}
+
+function usesPortalPalette(theme: DesktopTheme): boolean {
+  return (theme.accentOf ?? theme.name.replace(/-(light|dark)$/, '')) === PORTAL_SKIN_NAME
+}
 
 function deriveFrom(seed: DesktopTheme, mode: 'light' | 'dark'): DesktopTheme {
   return {
@@ -359,6 +369,7 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
   const typo = { ...DEFAULT_TYPOGRAPHY, ...nousTheme.typography, ...theme.typography }
   const rendered = renderedModeFor(c, mode)
   const isDark = rendered === 'dark'
+  const themeAccentInk = readableOn(c.primary)
   const midground = c.midground ?? c.ring
   const skinName = theme.name.endsWith(`-${mode}`) ? theme.name.slice(0, -mode.length - 1) : theme.name
   // The Portal palette is the only skin that owns the redesign's Figma token layer. Every other skin
@@ -366,7 +377,7 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
   // shell out of its own seeds. The attribute is the CSS switch (tokens/color.css,
   // portal-artwork.css) and is absent for the default Portal skin, so its dark and light modes stay
   // exactly as drawn. An accent-retinted copy of Portal is still Portal (it only moves the accent).
-  const customSkin = (theme.accentOf ?? skinName) !== PORTAL_SKIN_NAME
+  const customSkin = !usesPortalPalette(theme)
 
   holdTransitionsThroughModeSwitch(root, rendered)
   root.style.setProperty('color-scheme', rendered)
@@ -400,7 +411,9 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
     '--theme-card-seed': c.card,
     '--theme-elevated-seed': c.popover,
     '--theme-bubble-seed': c.userBubble ?? c.popover,
-    '--portal-theme-accent-ink': ensureContrast(c.primary, c.background, 4.5)
+    '--portal-theme-accent-on': themeAccentInk,
+    '--portal-theme-accent-shade': themeAccentInk === '#000000' ? '#ffffff' : '#000000',
+    '--portal-theme-accent-ink': ensureContrast(c.primary, mix(c.background, c.primary, isDark ? 0.25 : 0.12), 4.5)
   }
 
   // shadcn/Tailwind tokens that aren't derived from the seed chain.
@@ -526,6 +539,7 @@ if (typeof window !== 'undefined') {
 export interface ThemeContextValue {
   theme: DesktopTheme
   themeName: string
+  usesPortalArtwork: boolean
   /** What an unchosen skin resolves to in this shell (see defaultSkinName). */
   defaultThemeName: string
   mode: ThemeMode
@@ -557,6 +571,7 @@ const SKIN_LIST = BUILTIN_THEME_LIST.filter(({ name }) => skinInShell(name, fals
 const ThemeContext = createContext<ThemeContextValue>({
   theme: nousTheme,
   themeName: defaultSkinName(false),
+  usesPortalArtwork: false,
   defaultThemeName: defaultSkinName(false),
   mode: 'light',
   resolvedMode: 'light',
@@ -750,6 +765,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     () => ({
       theme: paintedTheme,
       themeName: committedName,
+      usesPortalArtwork: usesPortalPalette(paintedTheme),
       defaultThemeName: defaultSkinName(portalShell),
       mode,
       resolvedMode,

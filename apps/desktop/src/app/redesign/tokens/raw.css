@@ -175,7 +175,7 @@
 
 :root[data-shell='portal'][data-custom-skin][data-portal-accent='theme'] {
   --portal-raw-accent: var(--theme-primary);
-  --portal-raw-accent-on: var(--dt-primary-foreground);
+  --portal-raw-accent-on: var(--portal-theme-accent-on);
   --portal-raw-accent-ink-light: var(--portal-theme-accent-ink);
   --portal-raw-accent-ink-dark: var(--portal-theme-accent-ink);
 }

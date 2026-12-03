@@ -341,7 +341,8 @@ describe('ThemeProvider customCSS injection', () => {
     expect(cssVar('--theme-background-seed')).not.toBe('#ff00ff')
   })
 
-  it('applies customCSS from a default-named user skin under the desktop default', () => {
+  it.each([false, true])('applies default-named skin CSS with redesign enabled = %s', portal => {
+    $shellChoice.set(portal)
     render(
       <ThemeProvider>
         <div />
@@ -355,7 +356,11 @@ describe('ThemeProvider customCSS injection', () => {
       )
     )
 
-    expect(customStyleEl()?.textContent).toBe('.chat-input { font-size: 18px; }')
+    expect(customStyleEl()?.textContent).toContain('.chat-input { font-size: 18px; }')
+
+    if (portal) {
+      expect(customStyleEl()?.textContent).toContain('--portal-skin-window')
+    }
   })
 })
 

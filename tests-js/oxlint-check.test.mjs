@@ -91,7 +91,8 @@ describe('oxlint-check.mjs diff-scoped warning ratchet', () => {
   function runCheck(cwd, ...extraArgs) {
     return spawnSync(process.execPath, [CHECK_SCRIPT, ...extraArgs, '.'], {
       cwd,
-      encoding: 'utf8'
+      encoding: 'utf8',
+      env: { ...process.env, OXLINT_WARN_BASE: '' }
     })
   }
 

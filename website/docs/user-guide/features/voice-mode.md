@@ -180,7 +180,7 @@ Set `stt.streaming: true` to transcribe while you speak instead of after you sto
 
 ```yaml
 stt:
-  provider: openai        # or xai, elevenlabs
+  provider: openai        # or xai, elevenlabs, local
   streaming: true
   openai:
     streaming_model: gpt-live-transcribe   # the default; the one OpenAI model that streams text mid-utterance
@@ -191,9 +191,12 @@ stt:
 | `openai` | Realtime transcription session | Needs your own `OPENAI_API_KEY`; the Nous-managed audio gateway serves file transcription only |
 | `xai` | `wss://api.x.ai/v1/stt` | Needs `XAI_API_KEY` (the Grok OAuth login is not used for live STT) |
 | `elevenlabs` | Scribe v2 realtime | `ELEVENLABS_API_KEY` |
+| `local` | faster-whisper, decoded chunk by chunk on this host | No key, no network. Pauses in the speech close a chunk, so the wait when you stop is the last pause's tail, not the whole take |
 | plugin | `TranscriptionProvider.streaming_capable` | Plugins opt in with `open_stream_session()` |
 
-Live transcription covers CLI and TUI voice mode and Desktop dictation. Local whisper, Groq, Mistral and DeepInfra keep using the file path. If a live session can't open, or fails mid-recording, Hermes transcribes the recording as usual, so turning this on never loses a take.
+Live transcription covers CLI and TUI voice mode and Desktop dictation. Groq, Mistral and DeepInfra keep using the file path. If a live session can't open, or fails mid-recording, Hermes transcribes the recording as usual, so turning this on never loses a take.
+
+For `local`, the total decode work rises by roughly half because every chunk pays the model's fixed per-call cost, but it runs while you talk (about 30% of a single core). What you feel is the difference at stop: on an M-series laptop a two-minute dictation goes from about 15 seconds of waiting to about 2.5.
 
 ### Streaming TTS
 

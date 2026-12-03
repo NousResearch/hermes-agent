@@ -141,7 +141,7 @@ jobs:
 
       # Advisory: continue-on-error and a step timeout each, so neither a failure nor an overrun
       # reaches the blocking checks. Compare HEAD^1 (the base branch tip merged into HEAD) to
-      # HEAD directly on the depth-2 blobless checkout without extra network deepening.
+      # HEAD directly without extra network deepening.
       - name: Profile-scope patterns on added lines (advisory)
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.python && github.event_name == 'pull_request' }}
         continue-on-error: true
@@ -162,7 +162,7 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         uses: ./.github/actions/retry
         with:
-          command: python -m scripts.ci.python_packages "$(python -m scripts.code_health --print-pins)" ${{ inputs.python && (inputs.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'ty==1.1.0' || '' }}
+          command: python -m scripts.ci.python_packages "$(python -m scripts.code_health --print-pins)" ${{ inputs.python && (inputs.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && '"$(python scripts/ci/lint_baseline.py ty-pin)"' || '' }}
 
       # ── Blocking ruff (python lane) ────────────────────────────────────────────────────────
 
@@ -191,13 +191,13 @@ jobs:
         id: main-baseline-key
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.python }}
         continue-on-error: true
-        run: python scripts/ci/lint_baseline.py key --base-sha "$(git rev-parse HEAD)" --ty-version 0.0.89
+        run: python scripts/ci/lint_baseline.py key --base-sha "$(git rev-parse HEAD)"
 
       - name: Generate lint baseline (main)
         id: main-baseline-gen
         if: ${{ !cancelled() && steps.main-baseline-key.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.python }}
         continue-on-error: true
-        run: python scripts/ci/lint_baseline.py generate --out-dir "$RUNNER_TEMP/lint-baseline" --ty-version 0.0.89
+        run: python scripts/ci/lint_baseline.py generate --out-dir "$RUNNER_TEMP/lint-baseline"
 
       - name: Save lint baseline cache (main)
         if: ${{ !cancelled() && steps.main-baseline-gen.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.python }}
@@ -217,7 +217,7 @@ jobs:
         run: |
           BASE_SHA=$(git rev-parse HEAD^1 2>/dev/null || git merge-base "origin/${{ github.base_ref }}" HEAD)
           echo "ref=HEAD^1" >> "$GITHUB_OUTPUT"
-          python scripts/ci/lint_baseline.py key --base-sha "$BASE_SHA" --ty-version 0.0.89
+          python scripts/ci/lint_baseline.py key --base-sha "$BASE_SHA"
 
       - name: Restore main lint baseline cache
         id: baseline-cache
@@ -239,13 +239,19 @@ jobs:
           HEAD_REF: ${{ github.head_ref || github.ref_name }}
         run: |
           R="$RUNNER_TEMP/lint-reports"
+          set +e
           python scripts/ci/lint_baseline.py diff \
             --base-sha "${{ steps.base.outputs.sha }}" \
             --base-ref "${{ steps.base.outputs.ref }}" \
             --head-ref "$HEAD_REF" \
             --baseline-dir "$RUNNER_TEMP/lint-baseline" \
             --out-dir "$R"
-          cat "$R/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          rc=$?
+          set -e
+          if [ -f "$R/summary.md" ]; then
+            cat "$R/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$rc"
 
       - name: Check the checkout is clean
         # Last step of every job (tests/ci/test_clean_worktree_check.py): a test or CI step that

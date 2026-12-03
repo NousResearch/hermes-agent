@@ -106,37 +106,53 @@ def _init_repo(tmp_path: Path) -> tuple[Path, str]:
     return repo, _git(repo, "rev-parse", "HEAD")
 
 
+def _make_failing_tool(tmp_path: Path, name: str, body: str) -> str:
+    tool = tmp_path / f"{name}.py"
+    tool.write_text("#!/usr/bin/env python3\n" + body, encoding="utf-8")
+    tool.chmod(0o755)
+    if sys.platform == "win32":
+        cmd = tmp_path / f"{name}.cmd"
+        cmd.write_text(f'@"{sys.executable}" "{tool}" %*\r\n', encoding="utf-8")
+        return str(cmd)
+    return str(tool)
+
+
 def test_cached_baseline_diff_ignores_preexisting_and_flags_planted_errors(tmp_path):
     repo, base_sha = _init_repo(tmp_path)
     ruff_bin, ty_bin = _make_fake_tools(tmp_path)
     baseline_dir = tmp_path / "baseline"
     assert lint_baseline.main([
         "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
-        "generate", "--out-dir", str(baseline_dir), "--ty-version", "0.0.89",
+        "generate", "--out-dir", str(baseline_dir),
     ]) == 0
-    assert json.loads((baseline_dir / "meta.json").read_text(encoding="utf-8-sig"))["sha"] == base_sha
+    meta = json.loads((baseline_dir / "meta.json").read_text(encoding="utf-8-sig"))
+    assert meta["sha"] == base_sha
+    assert meta["ty_version"] == lint_baseline.pinned_ty_version(repo)
 
-    # Clean PR change passes against cached baseline (pre-existing errors stay unchanged).
+    # Clean PR change reports no new issues against cached baseline (pre-existing stay unchanged).
     (repo / "pkg/mod.py").write_text("def ok() -> int:\n    return 2\n", encoding="utf-8")
     _git(repo, "commit", "-q", "-am", "clean")
     out_clean = tmp_path / "out-clean"
     assert lint_baseline.main([
         "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
         "diff", "--base-sha", base_sha, "--baseline-dir", str(baseline_dir),
-        "--out-dir", str(out_clean), "--fail-on-new",
+        "--out-dir", str(out_clean),
     ]) == 0
-    assert "cached main baseline" in (out_clean / "summary.md").read_text(encoding="utf-8-sig")
+    clean_summary = (out_clean / "summary.md").read_text(encoding="utf-8-sig")
+    assert "cached main baseline" in clean_summary
+    assert clean_summary.count("**🆕 New issues:** none") == 2
 
-    # Planted ruff + ty errors fail red under --fail-on-new.
+    # Planted ruff + ty errors are surfaced as new issues.
     (repo / "pkg/mod.py").write_text("def bad() -> int:\n    a = 1  # PLANTED_RUFF\n    b: int = 'x'  # PLANTED_TY\n    return 0\n", encoding="utf-8")
     _git(repo, "commit", "-q", "-am", "planted")
     out_bad = tmp_path / "out-bad"
     assert lint_baseline.main([
         "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
         "diff", "--base-sha", base_sha, "--baseline-dir", str(baseline_dir),
-        "--out-dir", str(out_bad), "--fail-on-new",
-    ]) == 1
+        "--out-dir", str(out_bad),
+    ]) == 0
     summary = (out_bad / "summary.md").read_text(encoding="utf-8-sig")
+    assert summary.count("**🆕 New issues (1):**") == 2
     assert "F841" in summary and "invalid-assignment" in summary
 
 
@@ -153,7 +169,7 @@ def test_sparse_fallback_on_cache_miss_subtracts_preexisting_and_catches_new(tmp
     ruff_bin, ty_bin = _make_fake_tools(tmp_path)
     empty_cache = tmp_path / "empty-baseline"
 
-    # Modifying pkg/mod.py without adding new warnings subtracts OLD_WARN as unchanged (exit 0).
+    # Modifying pkg/mod.py without adding new warnings subtracts OLD_WARN as unchanged.
     (repo / "pkg/mod.py").write_text(
         "OLD_WARN = 1  # PLANTED_RUFF PLANTED_TY\ndef ok() -> int:\n    return 2\n",
         encoding="utf-8",
@@ -163,12 +179,14 @@ def test_sparse_fallback_on_cache_miss_subtracts_preexisting_and_catches_new(tmp
     assert lint_baseline.main([
         "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
         "diff", "--base-sha", base_sha, "--baseline-dir", str(empty_cache),
-        "--out-dir", str(out_clean), "--fail-on-new",
+        "--out-dir", str(out_clean),
     ]) == 0
     clean_summary = (out_clean / "summary.md").read_text(encoding="utf-8-sig")
     assert "**Unchanged:** 1 pre-existing issues carried over." in clean_summary
+    assert clean_summary.count("**🆕 New issues:** none") == 2
+    assert "not repository-wide" in clean_summary
 
-    # Adding new ruff + ty errors fails red under --fail-on-new.
+    # Adding new ruff + ty errors surfaces both as new issues.
     (repo / "pkg/mod.py").write_text(
         "OLD_WARN = 1  # PLANTED_RUFF PLANTED_TY\n"
         "def bad() -> int:\n    a = 1  # PLANTED_RUFF\n    b: int = 'x'  # PLANTED_TY\n    return 0\n",
@@ -179,38 +197,74 @@ def test_sparse_fallback_on_cache_miss_subtracts_preexisting_and_catches_new(tmp
     rc = lint_baseline.main([
         "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
         "diff", "--base-sha", base_sha, "--baseline-dir", str(empty_cache),
-        "--out-dir", str(out_miss), "--fail-on-new",
+        "--out-dir", str(out_miss),
     ])
-    assert rc == 1
+    assert rc == 0
     summary = (out_miss / "summary.md").read_text(encoding="utf-8-sig")
     assert "sparse touched-files fallback" in summary
+    assert summary.count("**🆕 New issues (1):**") == 2
     assert "F841" in summary and "invalid-assignment" in summary
     assert _git(repo, "status", "--short") == ""
 
 
-def test_baseline_key_and_generate_rejects_failed_checker(tmp_path):
+def test_baseline_key_ty_pin_and_rejects_failed_or_invalid_scans(tmp_path, capsys):
+    import pytest
+
     repo, base_sha = _init_repo(tmp_path)
-    k1 = lint_baseline.compute_key(repo, base_sha, "0.0.89")["key"]
-    k_ty = lint_baseline.compute_key(repo, base_sha, "0.0.90")["key"]
+    pinned = lint_baseline.pinned_ty_version(repo)
+    assert lint_baseline.main(["--repo", str(repo), "ty-pin"]) == 0
+    assert capsys.readouterr().out.strip() == f"ty=={pinned}"
+
+    k1 = lint_baseline.compute_key(repo, base_sha)["key"]
+    assert f"-ty{pinned}-" in k1
+    k_ty = lint_baseline.compute_key(repo, base_sha, "9.9.9")["key"]
     assert k1 != k_ty
     (repo / "ruff.toml").write_text((repo / "ruff.toml").read_text(encoding="utf-8-sig") + "\n# tweak\n", encoding="utf-8")
-    k_cfg = lint_baseline.compute_key(repo, base_sha, "0.0.89")["key"]
+    k_cfg = lint_baseline.compute_key(repo, base_sha)["key"]
     assert k1 != k_cfg
 
     # A failing checker aborts baseline generation instead of caching an empty baseline.
-    bad_bin = tmp_path / "fail.py"
-    bad_bin.write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(2)\n", encoding="utf-8")
-    bad_bin.chmod(0o755)
-    bad_tool = str(bad_bin)
-    if sys.platform == "win32":
-        bad_cmd = tmp_path / "fail.cmd"
-        bad_cmd.write_text(f'@"{sys.executable}" "{bad_bin}" %*\r\n', encoding="utf-8")
-        bad_tool = str(bad_cmd)
+    bad_exit = _make_failing_tool(tmp_path, "fail_exit", "import sys\nsys.exit(2)\n")
     out_dir = tmp_path / "failed-baseline"
-    import pytest
     with pytest.raises(RuntimeError, match="failed"):
         lint_baseline.main([
-            "--repo", str(repo), "--ruff-bin", bad_tool, "--ty-bin", bad_tool,
-            "generate", "--out-dir", str(out_dir), "--ty-version", "0.0.89",
+            "--repo", str(repo), "--ruff-bin", bad_exit, "--ty-bin", bad_exit,
+            "generate", "--out-dir", str(out_dir),
         ])
     assert not (out_dir / "meta.json").exists()
+
+    # A crashed or malformed head scan during diff must never report 0 diagnostics or fixed issues.
+    ruff_bin, ty_bin = _make_fake_tools(tmp_path)
+    _git(repo, "checkout", "--", "ruff.toml")
+    baseline_dir = tmp_path / "good-baseline"
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "generate", "--out-dir", str(baseline_dir),
+    ]) == 0
+    (repo / "pkg/mod.py").write_text("def ok() -> int:\n    return 3\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "head change")
+
+    bad_json = _make_failing_tool(tmp_path, "bad_json", "print('{not json')\n")
+    empty_out = _make_failing_tool(tmp_path, "empty_out", "pass\n")
+    for label, broken_ty in (("exit", bad_exit), ("json", bad_json), ("empty", empty_out)):
+        diff_out = tmp_path / f"diff-fail-{label}"
+        rc = lint_baseline.main([
+            "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", broken_ty,
+            "diff", "--base-sha", base_sha, "--baseline-dir", str(baseline_dir),
+            "--out-dir", str(diff_out),
+        ])
+        assert rc == 2, label
+        summary = (diff_out / "summary.md").read_text(encoding="utf-8-sig")
+        assert "Lint report unavailable" in summary
+        assert "Fixed issues" not in summary
+        assert not (diff_out / "head" / "ty.json").exists()
+
+    # Multiline or shell-metacharacter version pins in pyproject.toml are rejected.
+    bad_repo = tmp_path / "bad-pin-repo"
+    bad_repo.mkdir()
+    (bad_repo / "pyproject.toml").write_text(
+        '[dependency-groups]\ndev = [\'\'\'ty==1.1.0\nsha=injected"; echo pwned\'\'\', "ruff==0.15.22"]\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="invalid ty version pin"):
+        lint_baseline.pinned_ty_version(bad_repo)

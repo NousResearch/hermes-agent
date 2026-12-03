@@ -15,9 +15,11 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -27,6 +29,8 @@ sys.path.insert(0, str(REPO))
 from scripts.code_health.ruff_runner import pinned_version
 
 KEY_SCHEMA_VERSION = "v1"
+_SAFE_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9A-Za-z_-]+)*$")
+_SAFE_OUTPUT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -83,33 +87,32 @@ def _config_hash_at(repo: Path, rev: str) -> str:
     return h.hexdigest()[:12]
 
 
-def _detect_ty_version(ty_cmd: list[str]) -> str:
-    proc = subprocess.run(
-        [*ty_cmd, "--version"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        stdin=subprocess.DEVNULL,
-        timeout=30,
-        check=False,
-    )
-    parts = proc.stdout.strip().split()
-    return parts[1] if len(parts) >= 2 else "unknown"
+def _validate_version(tool: str, version: str) -> str:
+    if not _SAFE_VERSION_RE.fullmatch(version):
+        raise ValueError(f"invalid {tool} version pin: {version!r}")
+    return version
 
 
-def compute_key(repo: Path, base_sha: str, ty_version: str) -> dict[str, str]:
+def pinned_ty_version(repo: Path) -> str:
+    data = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8-sig"))
+    for spec in data.get("dependency-groups", {}).get("dev", []):
+        if isinstance(spec, str) and spec.startswith("ty=="):
+            return _validate_version("ty", spec.split("==", 1)[1].strip())
+    raise RuntimeError("pyproject.toml [dependency-groups].dev has no ty==<version> pin")
+
+
+def compute_key(repo: Path, base_sha: str, ty_version: str | None = None) -> dict[str, str]:
     sha = _resolve_sha(repo, base_sha)
-    ruff_ver = pinned_version(repo)
+    ruff_ver = _validate_version("ruff", pinned_version(repo))
+    ty_ver = _validate_version("ty", ty_version) if ty_version else pinned_ty_version(repo)
     cfg_hash = _config_hash(repo)
-    prefix = f"lint-baseline-{KEY_SCHEMA_VERSION}-ruff{ruff_ver}-ty{ty_version}-{cfg_hash}-"
+    key = f"lint-baseline-{KEY_SCHEMA_VERSION}-ruff{ruff_ver}-ty{ty_ver}-{cfg_hash}-{sha}"
     return {
         "sha": sha,
         "ruff_version": ruff_ver,
-        "ty_version": ty_version,
+        "ty_version": ty_ver,
         "config_hash": cfg_hash,
-        "prefix": prefix,
-        "key": f"{prefix}{sha}",
+        "key": key,
     }
 
 
@@ -120,18 +123,14 @@ def _atomic_write_text(path: Path, content: str) -> None:
     tmp.replace(path)
 
 
-def _normalize_ruff_json(raw: str, scan_root: Path, *, strict: bool = False) -> str:
+def _normalize_ruff_json(raw: str, scan_root: Path) -> str:
     """Rewrite ruff's absolute ``filename`` paths to POSIX paths relative to ``scan_root``."""
     try:
-        entries = json.loads(raw or "[]")
+        entries = json.loads(raw)
     except json.JSONDecodeError as exc:
-        if strict:
-            raise RuntimeError(f"ruff emitted invalid JSON: {exc}") from exc
-        return "[]"
+        raise RuntimeError(f"ruff emitted invalid JSON: {exc}") from exc
     if not isinstance(entries, list):
-        if strict:
-            raise RuntimeError("ruff JSON output was not a list")
-        return "[]"
+        raise RuntimeError("ruff JSON output was not a list")
     root_resolved = scan_root.resolve()
     for entry in entries:
         if not isinstance(entry, dict):
@@ -147,7 +146,7 @@ def _normalize_ruff_json(raw: str, scan_root: Path, *, strict: bool = False) -> 
     return json.dumps(entries)
 
 
-def _run_ruff(cwd: Path, files: list[str] | None, ruff_bin: str, *, strict: bool = False) -> str:
+def _run_ruff(cwd: Path, files: list[str] | None, ruff_bin: str) -> str:
     cmd = [ruff_bin, "check", "--output-format", "json", "--exit-zero"]
     if files is not None:
         if not files:
@@ -164,11 +163,11 @@ def _run_ruff(cwd: Path, files: list[str] | None, ruff_bin: str, *, strict: bool
         timeout=300,
         check=False,
     )
-    if strict and proc.returncode != 0:
+    if proc.returncode != 0:
         raise RuntimeError(f"ruff failed (exit {proc.returncode}): {proc.stderr.strip()[:400]}")
-    if strict and not proc.stdout.strip():
+    if not proc.stdout.strip():
         raise RuntimeError(f"ruff emitted empty stdout: {proc.stderr.strip()[:400]}")
-    return _normalize_ruff_json(proc.stdout, cwd, strict=strict)
+    return _normalize_ruff_json(proc.stdout, cwd)
 
 
 def _run_ty(
@@ -177,7 +176,6 @@ def _run_ty(
     ty_bin: str,
     *,
     extra_search_path: Path | None = None,
-    strict: bool = False,
 ) -> str:
     cmd = [ty_bin, "check", "--output-format", "gitlab", "--exit-zero"]
     if extra_search_path is not None:
@@ -197,22 +195,18 @@ def _run_ty(
         timeout=300,
         check=False,
     )
-    if strict and proc.returncode != 0:
+    if proc.returncode != 0:
         raise RuntimeError(f"ty failed (exit {proc.returncode}): {proc.stderr.strip()[:400]}")
     raw = proc.stdout.strip()
-    if strict and not raw:
+    if not raw:
         raise RuntimeError(f"ty emitted empty stdout: {proc.stderr.strip()[:400]}")
     try:
-        data = json.loads(raw or "[]")
-        if not isinstance(data, list):
-            if strict:
-                raise RuntimeError("ty JSON output was not a list")
-            return "[]"
-        return json.dumps(data)
+        data = json.loads(raw)
     except json.JSONDecodeError as exc:
-        if strict:
-            raise RuntimeError(f"ty emitted invalid JSON: {exc}") from exc
-        return "[]"
+        raise RuntimeError(f"ty emitted invalid JSON: {exc}") from exc
+    if not isinstance(data, list):
+        raise RuntimeError("ty JSON output was not a list")
+    return json.dumps(data)
 
 
 def _run_pair_parallel(
@@ -222,11 +216,10 @@ def _run_pair_parallel(
     ty_bin: str,
     *,
     extra_search_path: Path | None = None,
-    strict: bool = False,
 ) -> tuple[str, str]:
     with ThreadPoolExecutor(max_workers=2) as pool:
-        f_ruff = pool.submit(_run_ruff, cwd, files, ruff_bin, strict=strict)
-        f_ty = pool.submit(_run_ty, cwd, files, ty_bin, extra_search_path=extra_search_path, strict=strict)
+        f_ruff = pool.submit(_run_ruff, cwd, files, ruff_bin)
+        f_ty = pool.submit(_run_ty, cwd, files, ty_bin, extra_search_path=extra_search_path)
         return f_ruff.result(), f_ty.result()
 
 
@@ -290,25 +283,35 @@ def _baseline_matches(baseline_dir: Path | None, expected_sha: str, expected_cfg
         return False
     try:
         meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
+        ruff_data = json.loads(ruff_path.read_text(encoding="utf-8-sig"))
+        ty_data = json.loads(ty_path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError):
         return False
     return (
         isinstance(meta, dict)
+        and isinstance(ruff_data, list)
+        and isinstance(ty_data, list)
         and meta.get("sha") == expected_sha
         and meta.get("config_hash") == expected_cfg_hash
     )
 
 
+def cmd_ty_pin(args: argparse.Namespace) -> int:
+    print(f"ty=={pinned_ty_version(args.repo.resolve())}")
+    return 0
+
+
 def cmd_key(args: argparse.Namespace) -> int:
     repo = args.repo.resolve()
-    ty_ver = args.ty_version or _detect_ty_version([args.ty_bin])
-    info = compute_key(repo, args.base_sha, ty_ver)
+    info = compute_key(repo, args.base_sha, args.ty_version or None)
+    output_fields = ("sha", "key", "ruff_version", "ty_version", "config_hash")
+    for k in output_fields:
+        if not _SAFE_OUTPUT_RE.fullmatch(info[k]):
+            raise ValueError(f"unsafe GITHUB_OUTPUT value for {k}: {info[k]!r}")
     gh_out = os.environ.get("GITHUB_OUTPUT")
     if gh_out:
         with open(gh_out, "a", encoding="utf-8") as fh:
-            fh.writelines(
-                f"{k}={info[k]}\n" for k in ("sha", "key", "prefix", "ruff_version", "ty_version", "config_hash")
-            )
+            fh.writelines(f"{k}={info[k]}\n" for k in output_fields)
     print(f"sha={info['sha']}")
     print(f"key={info['key']}")
     return 0
@@ -317,9 +320,8 @@ def cmd_key(args: argparse.Namespace) -> int:
 def cmd_generate(args: argparse.Namespace) -> int:
     repo = args.repo.resolve()
     sha = _resolve_sha(repo, "HEAD")
-    ty_ver = args.ty_version or _detect_ty_version([args.ty_bin])
-    info = compute_key(repo, sha, ty_ver)
-    ruff_json, ty_json = _run_pair_parallel(repo, None, args.ruff_bin, args.ty_bin, strict=True)
+    info = compute_key(repo, sha, args.ty_version or None)
+    ruff_json, ty_json = _run_pair_parallel(repo, None, args.ruff_bin, args.ty_bin)
     out_dir = args.out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     _atomic_write_text(out_dir / "ruff.json", ruff_json)
@@ -375,7 +377,8 @@ def _collect_diff_reports(
             head_ruff, head_ty, base_ruff, base_ty = f_hr.result(), f_ht.result(), f_br.result(), f_bt.result()
     note = (
         f"Comparison mode: sparse touched-files fallback "
-        f"(baseline cache miss for {base_sha[:12]}; {len(head_py)} head / {len(base_py)} base files)."
+        f"(baseline cache miss for {base_sha[:12]}; scoped to {len(head_py)} head / {len(base_py)} base "
+        f"changed Python files — totals are not repository-wide and cross-file diagnostics in untouched files are omitted)."
     )
     return head_ruff, head_ty, base_ruff, base_ty, note
 
@@ -389,16 +392,26 @@ def cmd_diff(args: argparse.Namespace) -> int:
     base_dir = out_dir / "base"
     head_dir.mkdir(parents=True, exist_ok=True)
     base_dir.mkdir(parents=True, exist_ok=True)
+    summary_path = out_dir / "summary.md"
 
-    head_ruff, head_ty, base_ruff, base_ty, note = _collect_diff_reports(
-        repo, base_sha, head_sha, args.baseline_dir, args.ruff_bin, args.ty_bin
-    )
+    try:
+        head_ruff, head_ty, base_ruff, base_ty, note = _collect_diff_reports(
+            repo, base_sha, head_sha, args.baseline_dir, args.ruff_bin, args.ty_bin
+        )
+    except RuntimeError as exc:
+        _atomic_write_text(
+            summary_path,
+            f"# 🔎 Lint report: `{args.head_ref}` vs `{args.base_ref}`\n\n"
+            f"_Lint report unavailable: {exc}_\n",
+        )
+        print(f"lint_baseline diff failed: {exc}", file=sys.stderr)
+        return 2
+
     _atomic_write_text(head_dir / "ruff.json", head_ruff)
     _atomic_write_text(head_dir / "ty.json", head_ty)
     _atomic_write_text(base_dir / "ruff.json", base_ruff)
     _atomic_write_text(base_dir / "ty.json", base_ty)
 
-    summary_path = out_dir / "summary.md"
     diff_cmd = [
         sys.executable,
         str(repo / "scripts" / "lint_diff.py"),
@@ -411,8 +424,6 @@ def cmd_diff(args: argparse.Namespace) -> int:
         "--note", note,
         "--output", str(summary_path),
     ]
-    if args.fail_on_new:
-        diff_cmd.append("--fail-on-new")
     proc = subprocess.run(diff_cmd, cwd=repo, check=False, timeout=120)
     print(note)
     print(f"HEAD ruff: {(head_dir / 'ruff.json').stat().st_size} bytes")
@@ -428,6 +439,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ruff-bin", default="ruff")
     parser.add_argument("--ty-bin", default="ty")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p_pin = sub.add_parser("ty-pin", help="print the pinned ty==<version> spec from pyproject.toml")
+    p_pin.set_defaults(func=cmd_ty_pin)
 
     p_key = sub.add_parser("key", help="compute the cache key for a base commit")
     p_key.add_argument("--base-sha", required=True)
@@ -445,7 +459,6 @@ def main(argv: list[str] | None = None) -> int:
     p_diff.add_argument("--head-ref", default="HEAD")
     p_diff.add_argument("--baseline-dir", type=Path, default=None)
     p_diff.add_argument("--out-dir", type=Path, required=True)
-    p_diff.add_argument("--fail-on-new", action="store_true")
     p_diff.set_defaults(func=cmd_diff)
 
     args = parser.parse_args(argv)

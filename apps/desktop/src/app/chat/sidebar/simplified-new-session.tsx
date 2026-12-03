@@ -12,6 +12,7 @@ import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { useI18n } from '@/i18n'
 import { ChevronDown, Message as IconMessage } from '@/lib/icons'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { $defaultProfileRoute } from '@/store/default-profile'
 import { recordAction } from '@/store/desktop-metrics'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $bindings, bindingsFor } from '@/store/keybinds'
@@ -21,6 +22,7 @@ import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
 import { claimSimplifiedNewSession } from '@/store/simplified-new-session'
 
+import { agentMachine } from '../../agent-settings/landing'
 import { tileOwnerRoute } from '../session-tile-owner'
 
 import { useNewSessionCopy } from './simplified-new-session-copy'
@@ -59,6 +61,7 @@ export function SimplifiedNewSession({
   const { agents, owner } = useSimplifiedAgents([])
   const profile = useStore($activeGatewayProfile)
   const profiles = useStore($profiles)
+  const defaultRoute = useStore($defaultProfileRoute)
   const focusedSessionId = useStore($focusedStoredSessionId)
   const tiles = useStore($sessionTiles)
 
@@ -95,7 +98,15 @@ export function SimplifiedNewSession({
   })
 
   const ranked = rankNewSessionAgents(agents, sessions, owner, viewedAgent)
-  const defaultProfile = profiles.find(item => item.is_default)?.name ?? 'default'
+
+  const savedLocalDefault =
+    defaultRoute &&
+    agentMachine(defaultRoute.connectionId) === agentMachine(owner) &&
+    profiles.some(item => item.name === defaultRoute.profile)
+      ? defaultRoute.profile
+      : null
+
+  const defaultProfile = savedLocalDefault ?? profiles.find(item => item.is_default)?.name ?? 'default'
 
   // The button's own target: the agent of the chat being viewed (so, after a pick, the agent just
   // used), else the most recently used one.

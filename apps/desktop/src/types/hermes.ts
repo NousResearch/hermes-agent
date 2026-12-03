@@ -88,6 +88,11 @@ export interface OAuthProviderStatus {
    *  token exists — so this is the only way to tell the two apart. */
   free_tier?: boolean
   has_refresh_token?: boolean
+  /** A named profile reads this login from the default profile through its
+   *  root fallback. The default profile owns it: disconnecting here would sign
+   *  every profile out, so the account card offers a per-profile sign-in
+   *  instead of a remove action. */
+  inherited?: boolean
   last_refresh?: null | string
   logged_in: boolean
   source?: null | string

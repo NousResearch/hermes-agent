@@ -123,11 +123,15 @@
   align-items: center;
   gap: 0.75rem;
   padding: 0.875rem 1rem;
-  border-radius: var(--portal-radius-control);
+  border-radius: inherit;
   list-style: none;
   cursor: pointer;
 }
 
+.global-settings-disclosure[open] > summary {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
 .global-settings-disclosure > summary::-webkit-details-marker {
   display: none;
 }

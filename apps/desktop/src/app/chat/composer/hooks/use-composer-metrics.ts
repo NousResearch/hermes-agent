@@ -9,6 +9,7 @@ import {
   setSurfaceVar
 } from '@/app/chat/surface-vars'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
+import { browserUiScale } from '@/lib/browser-zoom'
 import { hostHas } from '@/lib/host-capabilities'
 
 import {
@@ -158,9 +159,11 @@ export function useComposerMetrics({
       return
     }
 
-    const { height } = dock.getBoundingClientRect()
-    const { width } = composer.getBoundingClientRect()
-    const surfaceHeight = composerSurfaceRef.current?.getBoundingClientRect().height
+    const scale = browserUiScale(dock)
+    const height = dock.getBoundingClientRect().height / scale
+    const width = composer.getBoundingClientRect().width / browserUiScale(composer)
+    const surface = composerSurfaceRef.current
+    const surfaceHeight = surface ? surface.getBoundingClientRect().height / browserUiScale(surface) : undefined
 
     if (width > 0) {
       const nextFit = composerFit(composer, width)
@@ -226,6 +229,8 @@ export function useComposerMetrics({
   useEffect(() => {
     syncComposerMetrics()
   }, [poppedOut, syncComposerMetrics])
+
+  useEffect(() => window.hermesDesktop?.zoom?.onChanged?.(syncComposerMetrics), [syncComposerMetrics])
 
   // eslint-disable-next-line no-restricted-syntax -- resets a publish-dedupe cache in cleanup, not a mirrored atom
   useEffect(() => {

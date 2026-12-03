@@ -3,11 +3,13 @@ import { useLocation, useNavigate } from 'react-router'
 
 // Read/write an enum-shaped URL search param (e.g. ?tab=foo). Used to make
 // tabbed views survive a refresh. Always navigates with replace so tab clicks
-// don't pile up in history.
+// don't pile up in history. `aliases` resolves retired values (e.g. the old
+// `?tab=hub`) to the tab that replaced them.
 export function useRouteEnumParam<T extends string>(
   key: string,
   values: readonly T[],
-  fallback: T
+  fallback: T,
+  aliases?: Readonly<Record<string, T>>
 ): [T, (next: T) => void] {
   const { hash, pathname, search } = useLocation()
   const navigate = useNavigate()
@@ -15,8 +17,12 @@ export function useRouteEnumParam<T extends string>(
   const value = useMemo<T>(() => {
     const raw = new URLSearchParams(search).get(key)
 
-    return raw && values.includes(raw as T) ? (raw as T) : fallback
-  }, [fallback, key, search, values])
+    if (!raw) {
+      return fallback
+    }
+
+    return values.includes(raw as T) ? (raw as T) : (aliases?.[raw] ?? fallback)
+  }, [aliases, fallback, key, search, values])
 
   const setValue = useCallback(
     (next: T) => {

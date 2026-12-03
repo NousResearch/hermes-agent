@@ -84,7 +84,7 @@ export interface ConnectionsCopy {
     statusNotConnected: string
     title: string
   }
-  page: { subtitle: string; title: string }
+  page: { appsTab: string; subtitle: string; title: string }
   removeAccount: {
     body: (name: string) => string
     cancel: string
@@ -293,6 +293,7 @@ export const en: ConnectionsCopy = {
     title: 'Filters'
   },
   page: {
+    appsTab: 'Apps',
     subtitle: 'Connect the apps you already use. Connections follow your account; choose which agents use each one in Agent settings.',
     title: 'Connections'
   },

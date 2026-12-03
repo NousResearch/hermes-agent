@@ -496,6 +496,30 @@ export const itWorkspace = {
       finishedUnread: 'Terminata (da leggere)',
       backgroundRunning: 'Attività in background in esecuzione',
       draftSession: 'Bozza: non è ancora stato inviato nulla',
+      statusWorking: 'Al lavoro',
+      statusNeedsYou: 'Ti aspetta',
+      statusNeedsInput: 'Serve una risposta',
+      statusDelegatingSimple: count => `${count} in corso`,
+      statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'subagente' : 'subagenti'}`,
+      statusBackgroundSimple: 'In corso',
+      statusBackgroundAdvanced: 'Attività in background',
+      popoverWorkingSimple: count => `Scrive la risposta · ${count} attività in corso`,
+      popoverWorkingAdvanced: count =>
+        `Scrive la risposta · ${count} ${count === 1 ? 'subagente in esecuzione' : 'subagenti in esecuzione'}`,
+      popoverDelegatingSimple: count =>
+        `Sta finendo · ${count === 1 ? 'manca 1 attività' : `mancano ${count} attività`}`,
+      popoverDelegatingAdvanced: count =>
+        `${count} ${count === 1 ? 'subagente in esecuzione' : 'subagenti in esecuzione'}`,
+      taskStatusRunning: 'In corso',
+      taskStatusDone: 'Completata',
+      srDelegatingSimple: count => `risposta pronta, ${count} attività ancora in corso`,
+      srDelegatingAdvanced: count =>
+        `risposta pronta, ${count} ${count === 1 ? 'subagente ancora in esecuzione' : 'subagenti ancora in esecuzione'}`,
+      srAllTasksDoneSimple: 'tutte le attività completate',
+      srAllTasksDoneAdvanced: 'tutti i subagenti hanno finito',
+      rollupNeedsYou: count => `${count} ${count === 1 ? 'ti aspetta' : 'ti aspettano'}`,
+      rollupWorking: count => `${count} al lavoro`,
+      rollupRunning: count => `${count} in corso`,
       handoffOrigin: platform => `Trasferito da ${platform}`,
 
       ownedByProfile: profile => `Profilo: ${profile}`,

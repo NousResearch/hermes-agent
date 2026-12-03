@@ -949,7 +949,11 @@ export const itSettings = {
           'Hermes passerà all’ultima release pubblicata, che può essere più vecchia del codice che usi ora. I dati scritti da codice più recente potrebbero non essere leggibili correttamente: fai prima un backup.',
         stableConfirm: 'Passa alla stabile',
         allChanges: 'Vedi tutte le modifiche'
-      }
+      },
+      prestageTitle: 'Prepara gli aggiornamenti in background',
+      prestageDesc:
+        'Scarica e prepara gli aggiornamenti dell’app mentre Hermes è in esecuzione, così il riavvio richiede pochi secondi.',
+      prestageFailed: 'Impossibile salvare l’impostazione degli aggiornamenti in background'
     },
     config: {
       minimizeToTrayTitle: 'Minimizza nell’area di notifica',

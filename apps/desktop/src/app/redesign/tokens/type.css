@@ -33,6 +33,8 @@
   --portal-type-display-xl-size: 2.5rem;
   /* Panel title, sub-page H2, dialog and drawer title (1036:7476, 1038:7797). */
   --portal-type-display-lg-size: 1.875rem;
+  /* Global nav brand mark (HADESK-265 / Figma 2659:20401: Oswald Light 20/24, -1%). */
+  --portal-type-display-sm-size: 1.25rem;
   /* Section heading, stat value (1036:7481). */
   --portal-type-section-size: 0.875rem;
   /* Row label, button, tab, input value (label 500, body 400); a dialog's body, its field labels and
@@ -73,6 +75,7 @@
   /* Tracking per role: page titles take -3px, other display titles tighten a hair, small UI opens up,
      captions and chips open most. */
   --portal-tracking-title: -3px;
+  --portal-tracking-overview: -0.03em;
   --portal-tracking-display: -0.01em;
   --portal-tracking-ui: 0.01em;
   --portal-tracking-chip: 0.04em;

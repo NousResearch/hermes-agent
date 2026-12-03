@@ -108,6 +108,7 @@ export const ja: ConnectionsCopy = {
     title: 'フィルター'
   },
   page: {
+    appsTab: 'アプリ',
     subtitle: 'Hermes があなたの代わりに使えるアプリとツール。',
     title: '接続'
   },
@@ -351,6 +352,7 @@ export const zh: ConnectionsCopy = {
     title: '筛选'
   },
   page: {
+    appsTab: '应用',
     subtitle: 'Hermes 可以为你使用的应用和工具。',
     title: '连接'
   },
@@ -592,6 +594,7 @@ export const zhHant: ConnectionsCopy = {
     title: '篩選'
   },
   page: {
+    appsTab: '應用程式',
     subtitle: 'Hermes 可以為你使用的應用程式與工具。',
     title: '連線'
   },
@@ -852,6 +855,7 @@ export const ru: ConnectionsCopy = {
     title: 'Фильтры'
   },
   page: {
+    appsTab: 'Приложения',
     subtitle: 'Приложения и инструменты, которые Hermes может использовать за вас.',
     title: 'Подключения'
   },
@@ -1096,6 +1100,7 @@ export const ar: ConnectionsCopy = {
     title: 'عوامل التصفية'
   },
   page: {
+    appsTab: 'التطبيقات',
     subtitle: 'التطبيقات والأدوات التي يمكن لـ Hermes استخدامها نيابةً عنك.',
     title: 'الاتصالات'
   },

@@ -704,6 +704,18 @@ export const itApp = {
       creditsTitle: 'Crediti'
     }
   },
+  freePlanLimit: {
+    title: 'Hai raggiunto il limite gratuito',
+    body: time =>
+      (time ? `Il tuo utilizzo gratuito si azzera alle ${time}. ` : '') +
+      'I piani partono da 20 $ al mese, con utilizzo incluso su qualsiasi modello e Hermes nel cloud, che continua a lavorare anche a computer spento.',
+    status: time => (time ? `Limite gratuito raggiunto · Si azzera alle ${time}` : 'Limite gratuito raggiunto'),
+    viewPlans: 'Vedi i piani',
+    sendWhenResets: 'Invia quando si azzera',
+    sendsAt: time => `Invio alle ${time}`,
+    welcomeBack: 'Eccoti di nuovo! Vuoi che invii il prompt precedente?',
+    sendPrompt: 'Invia il prompt precedente'
+  },
   billingBlock: {
     titleNous: 'Senza crediti Nous',
     titleProvider: provider => `Senza crediti: ${provider}`,
@@ -1745,6 +1757,9 @@ export const itApp = {
     availableBodyNoChangelog:
       'Una versione più recente è pronta. Le note di versione non sono disponibili per questo tipo di installazione.',
     updateNow: 'Aggiorna ora',
+    restartToUpdate: 'Riavvia per aggiornare',
+    updateStagedReady: 'Aggiornamento pronto: riavvia per applicarlo',
+    updatePreparingBackground: 'Preparazione dell’aggiornamento in background…',
     maybeLater: 'Forse più tardi',
     moreChanges: count => `+ ${count} ${count === 1 ? 'modifica inclusa' : 'modifiche incluse'}.`,
     copyFullLog: 'Copia il log completo delle modifiche',

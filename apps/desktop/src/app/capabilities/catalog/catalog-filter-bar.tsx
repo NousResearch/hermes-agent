@@ -144,17 +144,22 @@ export function CatalogFilterBar(props: CatalogFilterBarProps) {
           </Button>
         )}
         <div className="catalog-filter-trigger">
-          <span
-            className="text-xs font-medium uppercase tracking-wider text-(--ui-text-tertiary)"
-            id={`${panelId}-label`}
-          >
-            {c.filters}
-            {activeCount > 0 && ` · ${activeCount}`}
-          </span>
           <Popover onOpenChange={setExpanded} open={expanded}>
             <PopoverTrigger asChild>
-              <Button aria-labelledby={`${panelId}-label`} size="icon-xs" variant={expanded ? 'default' : 'secondary'}>
+              <Button
+                aria-expanded={expanded}
+                aria-label={activeCount > 0 ? `${c.filters} · ${activeCount}` : c.filters}
+                className={activeCount > 0 ? 'catalog-filter-btn is-filtered' : 'catalog-filter-btn'}
+                data-active={activeCount > 0 || undefined}
+                size="sm"
+                type="button"
+                variant="ghost"
+              >
                 <IconFilter2 />
+                <span className="catalog-filter-btn-label" id={`${panelId}-label`}>
+                  {c.filters}
+                  {activeCount > 0 && ` · ${activeCount}`}
+                </span>
               </Button>
             </PopoverTrigger>
             <PopoverContent

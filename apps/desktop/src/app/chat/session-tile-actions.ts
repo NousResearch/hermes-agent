@@ -273,6 +273,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
                 path: next.path,
                 mime: next.mime,
                 refText: next.refText,
+                stagedUpload: next.stagedUpload,
                 uploadState: next.uploadState
               })
             } else {
@@ -360,6 +361,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
 
     // Frontend busy clears immediately; gateway wind-down can lag (#83855).
     markSessionRecentlyInterrupted(sessionId)
+    flushStreamDeltas(sessionId)
 
     update(state => ({
       ...state,
@@ -532,7 +534,8 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
       truncateRowId?: number,
       sourceText?: string,
       rebindRowIds?: readonly number[],
-      confirmDeepTruncate?: boolean
+      confirmDeepTruncate?: boolean,
+      submissionId?: string
     ) =>
       runRewindSubmit(
         requestSessionGateway,
@@ -548,7 +551,8 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
         truncateRowId,
         sourceText,
         rebindRowIds,
-        confirmDeepTruncate
+        confirmDeepTruncate,
+        submissionId
       ),
     [bindRecoveredRuntime, requestSessionGateway]
   )
@@ -609,7 +613,8 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
             plan.truncateRowId,
             plan.sourceText,
             durableRowIdsForRebind(messages),
-            plan.confirmDeepTruncate
+            plan.confirmDeepTruncate,
+            plan.submissionId
           )
         )
       } catch (err) {

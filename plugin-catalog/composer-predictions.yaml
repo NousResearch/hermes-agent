@@ -1,0 +1,25 @@
+name: composer-predictions
+title: Hermes Composer Predictions
+repo: https://github.com/xuhuawork/hermes-composer-predictions
+sha: 5e2eb5334d6acfac380356649943ca5b19d580f4
+description: "Up to four context-aware next-step suggestions below the Hermes Desktop composer. Short labels expand to full editable prompts; suggestions follow the latest user message and never auto-send. Old choices stay visible during refresh. Desktop only, enabled by default: new generation reads up to six visible user/assistant messages (12,000 characters total) via session.history and makes one extra stateless llm.oneshot call through the configured provider (task composer_predictions). Validated cache hits require no inference. Drafts are not sent to the model; visible history is not automatically redacted. Disable in the strip to stop requests. Disclosure — Desktop-only plugin, on by default: after every completed assistant reply it reads up to the latest 6 visible user/assistant messages (12,000-character cap) via session.history and makes one extra stateless llm.oneshot request (task 'composer_predictions') through the session's configured model provider, skipped only when the same turn was already answered from its in-memory cache; visible history is sent without redaction, drafts are never sent, and it never writes conversation history, reads credential files, runs shell commands, or submits turns automatically. Switch it off in the strip to stop the requests."
+maintainer: xuhuawork
+tier: community
+category: desktop
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/xuhuawork/hermes-composer-predictions#readme
+version: "0.3.0"
+image: https://raw.githubusercontent.com/xuhuawork/hermes-composer-predictions/5e2eb5334d6acfac380356649943ca5b19d580f4/docs/banner.png
+readme: true
+platforms: []
+screenshots:
+  - https://raw.githubusercontent.com/xuhuawork/hermes-composer-predictions/5e2eb5334d6acfac380356649943ca5b19d580f4/docs/screenshots/composer-predictions.png
+  - https://raw.githubusercontent.com/xuhuawork/hermes-composer-predictions/5e2eb5334d6acfac380356649943ca5b19d580f4/docs/posters/poster-en.png
+  - https://raw.githubusercontent.com/xuhuawork/hermes-composer-predictions/5e2eb5334d6acfac380356649943ca5b19d580f4/docs/posters/poster-zh-cn.png
+known_issues:
+  - "In-composer gray preview and Tab / ArrowRight / Escape require a Hermes Desktop build with PR #151206; current Desktop builds use the bottom suggestion chips."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -1,0 +1,266 @@
+import { useStore } from '@nanostores/react'
+import { type ComponentProps, type SetStateAction, useCallback, useEffect, useMemo, useState } from 'react'
+
+import { mutateSessionHttp } from '@/api/sessions'
+import { type SessionInfo } from '@/hermes'
+import { useI18n } from '@/i18n'
+import { sessionMatchesSearch } from '@/lib/session-search'
+import { MESSAGING_SESSION_SOURCE_IDS, normalizeSessionSource } from '@/lib/session-source'
+import { $hiddenSidebarAgents, $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
+import {
+  $pinnedSessionIds,
+  $sidebarOrdering,
+  $sidebarShowArchived,
+  $sidebarStatusFilter
+} from '@/store/layout'
+import { notifyError } from '@/store/notifications'
+import { $sessionListProfileScope, messagingTotalsKey, sidebarProfileForScope } from '@/store/profile'
+import {
+  $cronSessions,
+  $messagingPlatformTotals,
+  $messagingSessions,
+  $messagingTruncated,
+  $sessionProfilesTruncated,
+  $sessions,
+  $sessionsLoadError,
+  $sessionsLoading,
+  sessionPinId
+} from '@/store/session'
+import { $sessionDotStateById } from '@/store/session-dot-state'
+import { $focusedStoredSessionId } from '@/store/session-focus'
+import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
+import { $removedSessionIds } from '@/store/session-removal'
+import { $archivedSessions, $archivedSessionsLoading, loadArchivedSessions } from '@/store/sidebar-archive'
+
+import { filterPortalSessions, hasPortalSessionFilter } from './portal/portal-session-filter'
+import { sessionRowKey } from './simplified-session-identity'
+import { ambiguousSessionIds, simplifiedPins } from './simplified-session-model'
+import { useIaSearchMetrics } from './use-ia-search-metrics'
+import { sessionAgentKey, useSimplifiedAgents, useSimplifiedOwner } from './use-simplified-agents'
+import { useSimplifiedPinWrites } from './use-simplified-pin-writes'
+import { useSimplifiedSessionSearch } from './use-simplified-session-search'
+
+import type { ChatSidebar } from './index'
+/** Session ownership and writes for the normal agent sidebar. */
+export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
+  const { t } = useI18n()
+  const owner = useSimplifiedOwner()
+  const pinWrites = useSimplifiedPinWrites(owner, props.onRetrySessions)
+  const sessions = useStore($sessions)
+  const messaging = useStore($messagingSessions)
+  const cron = useStore($cronSessions)
+  const removed = useStore($removedSessionIds)
+  const pinIds = useStore($pinnedSessionIds)
+  const unconfirmed = useStore($unconfirmedPinWrites)
+  const activeSessionId = useStore($focusedStoredSessionId)
+  const loading = useStore($sessionsLoading)
+  const archivedLoading = useStore($archivedSessionsLoading)
+  const error = useStore($sessionsLoadError)
+  const truncated = useStore($sessionProfilesTruncated)
+  const messagingTruncated = useStore($messagingTruncated)
+  const messagingTotals = useStore($messagingPlatformTotals)
+  const messagingProfile = sidebarProfileForScope(useStore($sessionListProfileScope))
+  const ordering = useStore($sidebarOrdering)
+  const statusFilter = useStore($sidebarStatusFilter)
+  const showArchived = useStore($sidebarShowArchived)
+  const archivedSessions = useStore($archivedSessions)
+  const dotStates = useStore($sessionDotStateById)
+  const filtering = hasPortalSessionFilter(statusFilter, showArchived)
+
+  useEffect(() => {
+    if (showArchived) {
+      void loadArchivedSessions()
+    }
+  }, [showArchived])
+  const pageableMessaging = useMemo(
+    () =>
+      MESSAGING_SESSION_SOURCE_IDS.filter(platform => {
+        const loaded = messaging.filter(
+          row =>
+            normalizeSessionSource(row.source) === platform &&
+            (messagingProfile === 'all' || (row.profile || 'default') === messagingProfile)
+        ).length
+
+        const total = messagingTotals[messagingTotalsKey(messagingProfile, platform)]
+
+        return loaded > 0 && (total === undefined ? messagingTruncated : loaded < total)
+      }),
+    [messaging, messagingProfile, messagingTotals, messagingTruncated]
+  )
+
+  const [query, setQuery] = useState('')
+  const expanded = useStore($sidebarAgentExpanded)
+  const hiddenAgents = useStore($hiddenSidebarAgents)
+
+  const setExpanded = (value: SetStateAction<Record<string, boolean>>) => {
+    $sidebarAgentExpanded.set(typeof value === 'function' ? value($sidebarAgentExpanded.get()) : value)
+  }
+
+  const [revealSession, setRevealSession] = useState<{ key: string } | null>(null)
+  const [loadingMore, setLoadingMore] = useState(false)
+
+  const allCandidates = useMemo(
+    () =>
+      [
+        ...new Map(
+          [...pinWrites.rows, ...cron, ...messaging, ...sessions].map(row => [
+            sessionRowKey(row, sessionPinId(row)),
+            row
+          ])
+        ).values()
+      ]
+        .filter(row => !row.hidden && !removed.has(row.id) && !removed.has(sessionRowKey(row)))
+        .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at)),
+    [sessions, messaging, cron, removed, pinWrites.rows]
+  )
+
+  const all = useMemo(() => allCandidates.filter(row => !row.archived), [allCandidates])
+
+  const archivedCandidates = useMemo(
+    () =>
+      archivedSessions
+        .filter(row => !row.hidden && row.archived && !removed.has(row.id) && !removed.has(sessionRowKey(row)))
+        .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at)),
+    [archivedSessions, removed]
+  )
+
+  const trimmedQuery = query.trim()
+  const isSearching = Boolean(trimmedQuery)
+
+  const matches = useCallback(
+    (row: SessionInfo) =>
+      !trimmedQuery ||
+      sessionMatchesSearch(row, trimmedQuery) ||
+      (row.profile ?? 'default').toLowerCase().includes(trimmedQuery.toLowerCase()),
+    [trimmedQuery]
+  )
+
+  const search = useSimplifiedSessionSearch(trimmedQuery)
+  const restingPool = showArchived ? archivedCandidates : all
+  const searchRows = useMemo(
+    () =>
+      isSearching
+        ? [
+            ...new Map(
+              [...search.rows, ...(showArchived ? archivedCandidates : allCandidates).filter(matches)].map(row => [
+                sessionRowKey(row),
+                row
+              ])
+            ).values()
+          ]
+        : restingPool,
+    [allCandidates, archivedCandidates, isSearching, matches, restingPool, search.rows, showArchived]
+  )
+
+  // Archived chats stay out of the resting list unless the Archived filter or search is active;
+  // routine runs stay out of the per-agent chats unless search is active (Classic parity:
+  // Routines owns run history). Both remain in `all`, so a pinned run keeps its Pinned row and
+  // search can still find one to open.
+  const rows = useMemo(() => {
+    const visible = searchRows.filter(
+      row =>
+        !row.hidden &&
+        (showArchived
+          ? Boolean(row.archived)
+          : isSearching || (!row.archived && normalizeSessionSource(row.source) !== 'cron')) &&
+        !removed.has(row.id) &&
+        !removed.has(sessionRowKey(row))
+    )
+
+    return filterPortalSessions(visible, statusFilter, dotStates)
+  }, [dotStates, isSearching, removed, searchRows, showArchived, statusFilter])
+  useIaSearchMetrics(trimmedQuery, search.pending, search.failed, rows.length)
+  const agents = useSimplifiedAgents(rows)
+  const pinnedBase = showArchived
+    ? []
+    : filterPortalSessions(simplifiedPins(all, pinIds, unconfirmed, pinWrites.value), statusFilter, dotStates)
+  const pinnedIds = new Set(pinnedBase.map(row => sessionRowKey(row)))
+  const shared = {
+    searching: Boolean(query.trim()),
+    activeSessionId,
+    pinnedIds,
+    pinPending: pinWrites.pending,
+    onResumeSession: props.onResumeSession,
+    onDeleteSession: props.onDeleteSession,
+    onArchiveSession: props.onArchiveSession,
+    onBranchSession: props.onBranchSession,
+    ambiguousIds: ambiguousSessionIds([...all, ...rows]),
+    onUpdate: (row: SessionInfo, field: 'pinned' | 'unread', value: boolean) => {
+      void updateRow(row, field, value)
+    }
+  }
+
+  async function updateRow(row: SessionInfo, field: 'pinned' | 'unread', value: boolean) {
+    const scope = { connectionId: row.connection_id || undefined, profile: row.profile || 'default' }
+
+    try {
+      if (field === 'pinned') {
+        await pinWrites.setPinned(row, value)
+
+        return
+      }
+
+      await mutateSessionHttp(row.id, 'PATCH', { [field]: value }, scope)
+      await props.onRetrySessions()
+    } catch (error) {
+      notifyError(error, t.errors.genericFailure)
+    }
+  }
+
+  async function loadMore() {
+    setLoadingMore(true)
+
+    try {
+      await Promise.all([
+        props.onLoadMoreSessions(),
+        ...(props.onLoadMoreMessaging ? pageableMessaging.map(platform => props.onLoadMoreMessaging!(platform)) : [])
+      ])
+    } catch (error) {
+      notifyError(error, t.errors.genericFailure)
+    } finally {
+      setLoadingMore(false)
+    }
+  }
+
+  function resumePinned(id: string, row?: SessionInfo) {
+    if (row) {
+      setRevealSession({ key: sessionRowKey(row) })
+      const owner = row.connection_id || agents.owner
+      setExpanded(current => ({
+        ...current,
+        [JSON.stringify(['gateway', owner])]: true,
+        [sessionAgentKey(row, agents.owner)]: true
+      }))
+    }
+
+    props.onResumeSession(id, row)
+  }
+
+  return {
+    t,
+    all,
+    query,
+    setQuery,
+    search,
+    rows,
+    shared,
+    agents,
+    expanded,
+    setExpanded,
+    revealSession,
+    loading: loading || (showArchived && archivedLoading),
+    error,
+    loadingMore,
+    loadMore,
+    resumePinned,
+    ordering,
+    statusFilter,
+    showArchived,
+    dotStates,
+    filtering,
+    pinned: pinnedBase.filter(row => matches(row) && (query.trim() || !hiddenAgents.includes(sessionAgentKey(row, owner)))),
+    hasMore:
+      !showArchived &&
+      (Object.values(truncated).some(Boolean) || Boolean(pageableMessaging.length && props.onLoadMoreMessaging))
+  }
+}

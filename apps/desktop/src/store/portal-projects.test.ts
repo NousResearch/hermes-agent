@@ -29,7 +29,6 @@ vi.mock('@/store/projects', async importOriginal => ({
   refreshProjectTree: () => refreshProjectTree()
 }))
 
-import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import {
   $pendingPortalProjectForNewChat,
   $portalAgentProjects,
@@ -127,9 +126,8 @@ describe('portal-projects store', () => {
     moveSessionToPortalProject(owner, 's2', null)
     expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject.s2).toBeUndefined()
 
-    const fromKey = agentSidebarKey(owner)
     const toOwner = { connectionId: null, profile: 'ops' }
-    rekeyPortalAgentProjects(fromKey, agentSidebarKey(toOwner))
+    rekeyPortalAgentProjects(owner, toOwner)
     expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).projects).toHaveLength(0)
     expect(agentPortalProjectsFor($portalAgentProjects.get(), toOwner).projects[0].name).toBe('Launch v2')
   })

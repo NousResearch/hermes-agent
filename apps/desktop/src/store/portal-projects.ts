@@ -4,7 +4,7 @@ import type { SessionInfo } from '@/hermes'
 import { isUnderPath } from '@/lib/path-compare'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
-import { dropPortalCarriedSessions } from '@/store/portal-projects-carried'
+import { dropPortalCarriedSessions, rekeyPortalCarriedSessions } from '@/store/portal-projects-carried'
 
 export interface BackendProjectRecord {
   id: string
@@ -1164,7 +1164,10 @@ export function setPortalProjectExpanded(projectId: string, open: boolean): void
   $portalProjectExpanded.set({ ...$portalProjectExpanded.get(), [projectId]: open })
 }
 
-export function rekeyPortalAgentProjects(fromKey: string, toKey?: string): void {
+/** Move an agent's project state to another owner (a profile rename), or drop it with no `to`. */
+export function rekeyPortalAgentProjects(from: AgentSidebarOwner, to?: AgentSidebarOwner): void {
+  const fromKey = agentSidebarKey(from)
+  const toKey = to && agentSidebarKey(to)
   const current = $portalAgentProjects.get()
 
   if (Object.hasOwn(current, fromKey)) {
@@ -1227,6 +1230,10 @@ export function rekeyPortalAgentProjects(fromKey: string, toKey?: string): void 
   if (optChanged) {
     $portalOptimisticSessionProject.set(nextOpt)
   }
+
+  if (to) {
+    rekeyPortalCarriedSessions(from, to)
+  }
 }
 
 /** Drop a deleted profile's projects and their expand state, so a later profile of the
@@ -1240,7 +1247,7 @@ export function dropPortalAgentProjects(owner: AgentSidebarOwner): void {
     return
   }
 
-  rekeyPortalAgentProjects(key)
+  rekeyPortalAgentProjects(owner)
 
   const dropped = new Set(entry.projects.map(project => project.id))
   const expanded = $portalProjectExpanded.get()

@@ -40,18 +40,13 @@ import { stableArray } from '@/lib/stable-array'
 import { readJson, writeJson } from '@/lib/storage'
 import type { SessionInfo } from '@/types/hermes'
 
-import {
-  agentSidebarKey,
-  dropAgentSidebarPreferences,
-  migrateAgentSidebarPreferences
-} from './agent-sidebar-preferences'
+import { dropAgentSidebarPreferences, migrateAgentSidebarPreferences } from './agent-sidebar-preferences'
 import { dropQueuedLaunchPicksForProfile, migrateQueuedLaunchPicksForProfile } from './composer-queued-pick'
 import { dropStatusDrawersForProfile, migrateStatusDrawersForProfile } from './composer-status-drawer'
 import { registryConnectionKind } from './connection-registry-state'
 import { dropDesktopMetricsForProfile, migrateDesktopMetricsForProfile, recordDislike } from './desktop-metrics'
 import { dialedGatewayModeFor } from './gateway'
 import { dropPortalAgentProjects, rekeyPortalAgentProjects } from './portal-projects'
-import { rekeyPortalCarriedSessions } from './portal-projects-carried'
 import {
   adoptPendingRuntimeTabs,
   dropPreviewTabsForProfile,
@@ -2794,11 +2789,7 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
   migrateAgentSidebarPreferences({ connectionId: null, profile: from }, to)
   // Redesign projects live under the same agent key: a rename carries them, or the
   // renamed profile opens with an empty project list while the old name keeps them.
-  rekeyPortalAgentProjects(
-    agentSidebarKey({ connectionId: null, profile: from }),
-    agentSidebarKey({ connectionId: null, profile: to })
-  )
-  rekeyPortalCarriedSessions({ connectionId: null, profile: from }, { connectionId: null, profile: to })
+  rekeyPortalAgentProjects({ connectionId: null, profile: from }, { connectionId: null, profile: to })
   migrateQueuedLaunchPicksForProfile(from, to)
 }
 

@@ -1005,8 +1005,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
     [data-zone-pane^='plugin-workspace:hermes-bots:screen:'],
     [data-zone-pane='files'],
     [data-zone-pane='review'],
-    [data-zone-pane='terminal'],
-    [data-zone-pane='chat-items']
+    [data-zone-pane='terminal']
   )
   > [data-panel-header] {
   & [data-slot='pane-tab'] {
@@ -1027,7 +1026,8 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
     width: 1.125rem;
   }
 
-  & [data-slot='pane-tab'][data-closeable]:is(:hover, :focus-visible) > .pane-tab-content > span:first-child {
+  /* The icon is the first of TWO children; a tab without one has only its label. */
+  & [data-slot='pane-tab'][data-closeable]:is(:hover, :focus-visible) > .pane-tab-content > span:first-child:not(:last-child) {
     opacity: 0;
   }
 

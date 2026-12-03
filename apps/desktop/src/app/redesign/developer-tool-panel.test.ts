@@ -321,3 +321,42 @@ it('leaves the classic tree alone', () => {
   expect(toggleDeveloperToolPanel()).toBe(false)
   expect($layoutTree.get()).toBe(tree)
 })
+
+// HADESK-194 follow-up: a tool-panel plugin pane (Bot Screen) has no rail tile, so the side toggle
+// hid its tab along with the built-in tools and left it mounted but unreachable.
+it('restores a tool-panel plugin pane (Bot Screen) when the side is hidden and shown again', async () => {
+  const { openPluginWorkspace } = await import('@/sdk/open-workspace')
+  $shellChoice.set(true)
+  const stopOverview = registry.register({
+    id: 'portal-overview',
+    area: 'panes',
+    data: { placement: 'right', uncloseable: true },
+    render: () => null
+  })
+  $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), group(['portal-overview', 'files'])]))
+
+  const paneId = 'plugin-workspace:hermes-bots:screen:a'
+  const close = openPluginWorkspace('hermes-bots:screen:a', {
+    render: () => null,
+    surface: 'tool-panel',
+    tabLead: () => null,
+    title: 'A · Screen'
+  })
+
+  expect(findGroupOfPane($layoutTree.get()!, paneId)?.id).toBe(findGroupOfPane($layoutTree.get()!, 'portal-overview')?.id)
+  expect(isPaneVisible(paneId)).toBe(true)
+
+  expect(toggleDeveloperToolPanel()).toBe(true)
+  expect(isPaneVisible(paneId)).toBe(false)
+  expect($hiddenTreePanes.get().has(paneId)).toBe(true)
+
+  expect(toggleDeveloperToolPanel()).toBe(true)
+  expect($hiddenTreePanes.get().has(paneId)).toBe(false)
+  expect(isPaneVisible(paneId)).toBe(true)
+  expect((registry.getArea('panes').find(p => p.id === paneId)?.data as { tabLead?: unknown })?.tabLead).toBeTypeOf(
+    'function'
+  )
+
+  close()
+  stopOverview()
+})

@@ -40,6 +40,7 @@ export function openPluginWorkspace(id: string, options: PluginWorkspaceOptions)
       headerVeto: options.headerVeto,
       minWidth: options.minWidth ?? '22rem',
       placement: inToolPanel ? 'right' : 'main',
+      tabLead: options.tabLead,
       uncloseable: options.uncloseable
     },
     id: paneId,

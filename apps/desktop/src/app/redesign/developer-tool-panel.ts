@@ -273,6 +273,16 @@ export function toggleDeveloperToolPanel(): boolean {
     restoreTreePane(OVERVIEW_PANE_ID)
     prepareDeveloperToolPanel(OVERVIEW_PANE_ID)
 
+    // A tool-panel plugin pane (Bot Screen) has no rail tile of its own, so hiding the side hid its
+    // tab too; re-showing the side must bring it back rather than strand it mounted-but-hidden.
+    const tree = $layoutTree.get()
+    const panel = tree ? toolPanel(tree) : null
+    const pluginPanes = (panel?.panes ?? []).filter(
+      id => isRegisteredToolPanelPane(id) && $hiddenTreePanes.get().has(id)
+    )
+
+    pluginPanes.forEach(restoreTreePane)
+
     if (target !== OVERVIEW_PANE_ID) {
       revealTreePane(target)
       prepareDeveloperToolPanel(target)

@@ -63,6 +63,9 @@ export interface PluginWorkspaceOptions {
   /** `'tool-panel'` docks into the redesign's consolidated right-hand side panel beside Overview,
    *  Files, Terminal, and Browser (Classic keeps a main workspace tab). */
   surface?: 'tool-panel' | 'workspace'
+  /** A leading icon for the pane's tab in the redesign's side panel (e.g. a Codicon), matching the
+   *  built-in tools — whose hover ✕ swaps over that icon instead of covering the label. */
+  tabLead?: () => ReactNode
   title?: string
   uncloseable?: boolean
 }

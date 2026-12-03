@@ -3,6 +3,7 @@ import { atom } from 'nanostores'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
+import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { useI18n } from '@/i18n'
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
 import { OVERLAY_SURFACE } from '@/lib/keybinds/combo'
@@ -112,6 +113,18 @@ export function closeSubagentPopover() {
   scheduleSubagentPopoverHide(true)
 }
 
+/** A row leaving the list takes its details with it: the host beside the list doesn't re-render when
+ *  a group collapses or a filter drops the row, so nothing else would notice. */
+export function releaseSubagentPopoverAnchor(anchorEl: HTMLElement) {
+  if (pointerAnchor === anchorEl) {
+    pointerAnchor = null
+  }
+
+  if ($subagentPopoverTarget.get()?.anchorEl === anchorEl) {
+    $subagentPopoverTarget.set(null)
+  }
+}
+
 function measurePopoverPosition(anchorEl: HTMLElement, popoverHeight: number, popoverWidth: number) {
   const rowRect = anchorEl.getBoundingClientRect()
   const sidebar = anchorEl.closest<HTMLElement>('.portal-sidebar')
@@ -134,6 +147,8 @@ export function PortalSubagentPopoverHost() {
   const { t } = useI18n()
   const popoverRef = useRef<HTMLDivElement | null>(null)
   const [coords, setCoords] = useState<{ left: number; top: number } | null>(null)
+  // A page or overlay covering the sidebar leaves it mounted, focus and hover state included.
+  const sidebarVisible = usePaneVisible()
 
   const dotState = useStoreSelector($sessionDotStateById, states =>
     target ? (states[target.sessionId] ?? 'idle') : 'idle'
@@ -144,7 +159,7 @@ export function PortalSubagentPopoverHost() {
   )
 
   const eligible = Boolean(
-    target && target.anchorEl.isConnected && isSubagentPopoverEligible(dotState, summary.activeCount)
+    sidebarVisible && target && target.anchorEl.isConnected && isSubagentPopoverEligible(dotState, summary.activeCount)
   )
 
   // Only the shown details go: a pending open for another row stays.

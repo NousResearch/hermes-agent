@@ -18,6 +18,7 @@ from gateway.session_context import clear_session_vars, set_session_vars
 REMOTE_WRITES = [
     "gh pr merge 60 --squash --delete-branch", "gh -R o/r pr merge 5", "timeout 30 gh pr merge 1",
     "sh -c 'cd repo && gh pr merge 1'", "gh release create v1.0", "gh release delete v1 -y",
+    "gh release edit v1 --draft=false", "gh -R o/r release edit v1 --tag v2",
     "gh api -X POST repos/o/r/merges", "gh api --method=DELETE repos/o/r/git/refs/heads/x",
     "gh api repos/o/r/issues -f title=x",
     "gh api graphql -f query='mutation { resolveReviewThread(input:{threadId:\"x\"}) { thread { id } } }'",
@@ -31,7 +32,7 @@ REMOTE_WRITES = [
     "git push origin>/dev/null main",
 ]
 NOT_REMOTE_WRITES = [
-    "gh pr view 60", "gh pr list --search merge", "gh release list", "gh api repos/o/r/pulls",
+    "gh pr view 60", "gh pr list --search merge", "gh release list", "gh release view v1", "gh api repos/o/r/pulls",
     "gh api -X GET repos/o/r/issues -f state=open", "gh api graphql -f query='query { viewer { login } }'",
     "echo 'gh pr merge 5'", "git push origin feature-x", "git push -u origin fix/main-menu", "git push origin main-fix",
     "git push --dry-run origin main", "git pull origin main", "git checkout main", "grep -r 'git push origin main' docs",

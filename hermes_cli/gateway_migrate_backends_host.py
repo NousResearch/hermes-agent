@@ -1069,6 +1069,10 @@ class SystemHost:
         from hermes_cli.gateway_migrate_backends_windows import process_facts
         return process_facts(pid)
 
+    def windows_store_autostart(self) -> Optional[str]:
+        from hermes_cli.gateway_migrate_backends_windows import store_autostart_blocker
+        return store_autostart_blocker(Path(self.home))
+
     def windows_task_writable(self, name: str) -> Optional[bool]:
         from hermes_cli.gateway_migrate_backends_windows import task_writable
         return task_writable(name)

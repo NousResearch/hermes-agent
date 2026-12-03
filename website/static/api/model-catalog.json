@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-11-23T20:38:09Z",
+  "updated_at": "2026-12-02T06:15:28Z",
   "metadata": {
     "source": "hermes-agent repo",
     "docs": "https://hermes-agent.nousresearch.com/docs/reference/model-catalog"
@@ -290,6 +290,10 @@
           "description": ""
         },
         {
+          "id": "amazon/ergo-1.0",
+          "description": ""
+        },
+        {
           "id": "openrouter/pareto-code",
           "description": "auto-routes to cheapest coder meeting openrouter.min_coding_score"
         },
@@ -544,6 +548,9 @@
         },
         {
           "id": "upstage/solar-mini4"
+        },
+        {
+          "id": "amazon/ergo-1.0"
         },
         {
           "id": "stealth/space-bunny-alpha"

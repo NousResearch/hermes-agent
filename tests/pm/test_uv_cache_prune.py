@@ -16,6 +16,7 @@ import zipfile
 import pytest
 
 from pm.uv_cache_prune import prune_uv_cache_to_lock
+from scripts.bundles.native import stage_uv_cache
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -336,9 +337,17 @@ def test_pruned_cache_supports_offline_editable_sync_with_build_backend_not_in_l
         server.server_close()
         thread.join(timeout=5)
 
-    # Prune the cache as bundle staging does, then rebuild from a fresh workspace path
+    # Stage and prune the cache as the bundle does, then rebuild from a fresh workspace path
     # (as Venv.apply does in environments/<gen>/workspace) so uv must invoke the build backend.
-    prune_uv_cache_to_lock(cache, project)
+    # The backend's editable wheel holds editable_app.pth, not a PEP 660 __editable__*.pth, so
+    # only the sdists-v*/editable pointers identify its bucket.
+    shipped = tmp_path / "shipped-cache"
+    stage_uv_cache(cache, shipped)
+    prune_uv_cache_to_lock(shipped, project)
+    assert not list(shipped.glob("sdists-v*/editable"))
+    assert not list(shipped.glob("archive-v0/*/editable_app.pth"))
+    assert not list(shipped.glob("archive-v0/*/editable_app-0.1.0.dist-info"))
+    env["UV_CACHE_DIR"] = str(shipped)
     rebuild_workspace = tmp_path / "rebuild-workspace"
     shutil.copytree(project, rebuild_workspace, ignore=shutil.ignore_patterns(".venv"))
 
@@ -353,3 +362,37 @@ def test_pruned_cache_supports_offline_editable_sync_with_build_backend_not_in_l
         cwd=tmp_path, env=env, capture_output=True, text=True, check=True, timeout=30,
     )
     assert probe.stdout.strip() == "True 42"
+
+
+def test_prune_drops_builder_editable_buckets_and_sdist_editable_metadata(tmp_path):
+    """Builder-local editable project caches carry the runner's temp path and a fresh random
+    archive-v0 id on every CI run; pruning drops them even though the project name is in uv.lock,
+    while preserving real third-party wheels (including setuptools' editable_wheel.py)."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "uv.lock").write_text(
+        'version = 1\n\n[[package]]\nname = "hermes-agent"\nversion = "0.23.5"\n'
+        '\n[[package]]\nname = "setuptools"\nversion = "75.0.0"\n',
+        encoding="utf-8",
+    )
+    cache = tmp_path / "uv-cache"
+    editable_bucket = cache / "archive-v0" / "EPSXV4nc1zSmWrMZ"
+    (editable_bucket / "hermes_agent-0.23.5.dist-info").mkdir(parents=True)
+    (editable_bucket / "__editable__.hermes_agent-0.23.5.pth").write_text("C:/runner/tmp\n", encoding="utf-8")
+    (editable_bucket / "__editable___hermes_agent_0_23_5_finder.py").write_text("# finder\n", encoding="utf-8")
+
+    editable_sdist = cache / "sdists-v10" / "editable" / "41249dcef36e59ed"
+    editable_sdist.mkdir(parents=True)
+    (editable_sdist / "revision.rev").write_bytes(b"rev")
+
+    real_wheel = cache / "archive-v0" / "REALWHEEL1234567"
+    (real_wheel / "setuptools-75.0.0.dist-info").mkdir(parents=True)
+    (real_wheel / "setuptools" / "command").mkdir(parents=True)
+    (real_wheel / "setuptools" / "command" / "editable_wheel.py").write_text("# real\n", encoding="utf-8")
+
+    pruned = prune_uv_cache_to_lock(cache, repo)
+
+    assert pruned >= 2
+    assert not editable_bucket.exists()
+    assert not (cache / "sdists-v10" / "editable").exists()
+    assert (real_wheel / "setuptools" / "command" / "editable_wheel.py").is_file()

@@ -79,8 +79,8 @@ def _send(target: str, sent):
         return {"success": True, "message_id": "m1"}
 
     with patch("gateway.config.load_gateway_config", return_value=config), patch(
-        "tools.interrupt.is_interrupted", return_value=False
-    ), patch("model_tools._run_async", side_effect=lambda c: asyncio.run(c)), patch(
+        "tools.context.is_interrupted", return_value=False
+    ), patch("gateway.outbound.send.run_async", side_effect=lambda c: asyncio.run(c)), patch(
         "gateway.outbound.send._send_to_platform", side_effect=_record
     ), patch(
         "gateway.mirror.mirror_to_session", return_value=False
@@ -249,8 +249,8 @@ def _send_slack(target: str, sent, *, resolves_to: str | None = SLACK_DM):
         return (resolves_to, None)
 
     with patch("gateway.config.load_gateway_config", return_value=config), patch(
-        "tools.interrupt.is_interrupted", return_value=False
-    ), patch("model_tools._run_async", side_effect=lambda c: asyncio.run(c)), patch(
+        "tools.context.is_interrupted", return_value=False
+    ), patch("gateway.outbound.send.run_async", side_effect=lambda c: asyncio.run(c)), patch(
         "gateway.outbound.send._send_to_platform", side_effect=_record
     ), patch(
         "gateway.outbound.send._resolve_slack_user_target", side_effect=_resolve

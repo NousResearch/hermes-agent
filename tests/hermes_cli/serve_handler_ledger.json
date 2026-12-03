@@ -2,12 +2,12 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 355
+   "undecided": 358
   },
   "rpc": {
-   "authority": 113,
+   "authority": 117,
    "keep-host-wide": 1,
-   "undecided": 181
+   "undecided": 179
   },
   "websocket": {
    "undecided": 10
@@ -177,6 +177,7 @@
   {"current_path": "hermes_cli.web_routers.skills:get_skills", "decision": "undecided", "handler": "GET /api/skills", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.skills:get_skill_content", "decision": "undecided", "handler": "GET /api/skills/content", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.skills:list_official_skills", "decision": "undecided", "handler": "GET /api/skills/hub/official", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.skill_catalog.http:missing_extension", "decision": "undecided", "handler": "GET /api/skills/hub/operation", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.skills:preview_skill_hub", "decision": "undecided", "handler": "GET /api/skills/hub/preview", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.skills:scan_skill_hub", "decision": "undecided", "handler": "GET /api/skills/hub/scan", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.skills:search_skills_hub", "decision": "undecided", "handler": "GET /api/skills/hub/search", "kind": "http", "ref": ""},
@@ -329,7 +330,9 @@
   {"current_path": "hermes_cli.web_routers.sessions:backfill_session_owner_profiles", "decision": "undecided", "handler": "POST /api/sessions/owner-backfill", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.sessions:prune_sessions_endpoint", "decision": "undecided", "handler": "POST /api/sessions/prune", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.skills:create_skill", "decision": "undecided", "handler": "POST /api/skills", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.skill_catalog.http:missing_extension", "decision": "undecided", "handler": "POST /api/skills/hub/confirm", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.skills:install_skill_hub", "decision": "undecided", "handler": "POST /api/skills/hub/install", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.skill_catalog.http:missing_extension", "decision": "undecided", "handler": "POST /api/skills/hub/review", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.skills:uninstall_skill_hub", "decision": "undecided", "handler": "POST /api/skills/hub/uninstall", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.skills:update_skills_hub", "decision": "undecided", "handler": "POST /api/skills/hub/update", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.tools:grant_computer_use_permissions", "decision": "undecided", "handler": "POST /api/tools/computer-use/permissions/grant", "kind": "http", "ref": ""},
@@ -491,6 +494,8 @@
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "image.detach", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "image.generate", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "image.render", "kind": "rpc", "ref": "D3"},
+  {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "inbox.list", "kind": "rpc", "ref": ""},
+  {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "inbox.read", "kind": "rpc", "ref": ""},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "input.detect_drop", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "insights.get", "kind": "rpc", "ref": "D3"},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "kanban.run", "kind": "rpc", "ref": ""},
@@ -515,10 +520,10 @@
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "model.disconnect", "kind": "rpc", "ref": "D3"},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "model.options", "kind": "rpc", "ref": ""},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "model.save_key", "kind": "rpc", "ref": "D3"},
-  {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "onboarding.set_run", "kind": "rpc", "ref": "D3"},
+  {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "onboarding.set_run", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "onboarding.skip", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "onboarding.start", "kind": "rpc", "ref": ""},
-  {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "onboarding.state", "kind": "rpc", "ref": "D3"},
+  {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "onboarding.state", "kind": "rpc", "ref": ""},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "paste.collapse", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "pdf.attach", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "pet.cancel", "kind": "rpc", "ref": "D3"},

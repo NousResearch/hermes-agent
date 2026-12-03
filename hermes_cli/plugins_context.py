@@ -155,6 +155,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         self, provider: Any, *, kind: str, base_class: type, registry: Any, label: str,
         article: str = "a", normalize: Optional[Callable[[str], str]] = lambda n: n.strip(),
         register: Optional[Callable[..., Any]] = None, reject_message: Optional[str] = None,
+        key_override: Optional[str] = None,
     ) -> Optional[PluginRegistration]:
         """Shared body of the ``register_<category>_provider`` methods: type-check (warn + ignore),
         register in the scope-keyed ``registry``, lease the slot so unload restores the displaced entry.
@@ -162,7 +163,8 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         set, or a falsy ``register``)."""
         if self._wrong_type(provider, base_class, label, article):
             return None
-        registry_name = provider.name if normalize is None else normalize(provider.name)
+        registry_name = key_override if key_override is not None else (
+            provider.name if normalize is None else normalize(provider.name))
         scope = self._manager.scope_key
         previous = registry.snapshot_registration(registry_name, scope=scope)
         try:
@@ -328,7 +330,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         self, server: str, tool: str, arguments: Optional[dict[str, Any]] = None,
         timeout: float = 30,
     ) -> dict[str, Any]:
-        """Call ``tool`` on MCP ``server`` synchronously through :mod:`tools.mcp_tool`'s native client
+        """Call ``tool`` on MCP ``server`` synchronously through :mod:`tools.mcp.client`'s native client
         (same trust gates, breaker, reconnect — never a parallel connection). Servers not in
         ``plugins.entries.<plugin_id>.mcp_allowlist`` raise ``PermissionError`` (default-deny). ``timeout``
         clamps to 1–600s; results over ~64KB are truncated with a marker.
@@ -349,7 +351,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         except (TypeError, ValueError):
             timeout = 30.0
         timeout = max(1.0, min(timeout, 600.0))
-        from tools.mcp_tool_handlers import _make_tool_handler
+        from tools.mcp.handlers import _make_tool_handler
         raw = _make_tool_handler(server, tool, timeout)(dict(arguments or {}))
         _facade().logger.debug("Plugin %s called MCP %s/%s (timeout=%ss, %d chars returned)",
                                self.manifest.name, server, tool, timeout, len(raw or ""))
@@ -896,6 +898,10 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
     # -- scoped provider registrars ----------------------------------------------------------------
     # One method per row of plugins_registrars.py's table, which also holds each method's docstring.
+
+    @scoped_provider_registrar
+    def register_skill_catalog(self, provider):
+        return register_scoped_provider(self, "register_skill_catalog", provider)
 
     @scoped_provider_registrar
     def register_login_backend(self, provider):

@@ -137,7 +137,7 @@ class TestIgnoreUserConfigDelegationDefault:
         """The CLI's built-in default (``hermes_cli/cli_config_load.py``, re-exported by ``cli``) is the
         value a `--ignore-user-config` run actually uses."""
         import cli
-        from tools.delegate_tool import DEFAULT_MAX_ITERATIONS
+        from agent.subagents.spawn import DEFAULT_MAX_ITERATIONS
 
         assert DEFAULT_MAX_ITERATIONS == _default("delegation", "max_iterations")
         assert cli._cli_config_defaults()["delegation"]["max_iterations"] == DEFAULT_MAX_ITERATIONS
@@ -152,7 +152,7 @@ class TestIgnoreUserConfigDelegationDefault:
         root = Path(__file__).resolve().parents[2]
         (tmp_path / "config.yaml").write_text("delegation:\n  max_iterations: 7\n")
         script = (
-            "import json, cli; from tools import delegate_tool_config; "
+            "import json, cli; from agent.subagents import config as delegate_tool_config; "
             "print(json.dumps([cli.CLI_CONFIG['delegation']['max_iterations'], "
             "delegate_tool_config._load_config()['max_iterations']]))"
         )
@@ -218,6 +218,129 @@ class TestSharedDefaults:
 
 
 
+_USER_FILE = """# mine
+delegation:
+  max_iterations: 7
+display:
+  skin: ares
+mcp_servers:
+  notes:
+    command: notes-mcp
+"""
+
+
+class TestIgnoreUserConfigInSharedLoaders:
+
+    @pytest.fixture
+    def home(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        (tmp_path / "config.yaml").write_text(_USER_FILE, encoding="utf-8")
+        monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+        return tmp_path
+
+    def test_every_loader_skips_the_user_file(self, home):
+        from agent.subagents.config import _load_config as delegation_config
+        from hermes_cli.config import load_config, load_config_readonly, read_raw_config
+        from hermes_cli.config_effective import load_user_config_effective
+
+        for loaded in (load_config(), load_config_readonly()):
+            assert loaded["delegation"]["max_iterations"] == _default("delegation", "max_iterations")
+            assert loaded["display"]["skin"] == _default("display", "skin")
+            assert "notes" not in (loaded.get("mcp_servers") or {})
+        assert read_raw_config()["delegation"]["max_iterations"] == 7  # the write-back view is the file
+        assert "delegation" not in load_user_config_effective()
+        assert delegation_config()["max_iterations"] == _default("delegation", "max_iterations")
+
+    @pytest.mark.parametrize("write", ["save_config", "atomic_config_replace", "set_config_value"])
+    def test_every_config_write_is_refused(self, home, write):
+        from hermes_cli import config as config_mod
+        from hermes_cli.config_backend import ConfigIgnoredError
+
+        cfg = config_mod.load_config()
+        cfg["stt"]["enabled"] = True
+        with pytest.raises(ConfigIgnoredError):
+            {"save_config": lambda: config_mod.save_config(cfg),
+             "atomic_config_replace": lambda: config_mod.atomic_config_replace(home / "config.yaml", cfg),
+             "set_config_value": lambda: config_mod.set_config_value("display.compact", "true")}[write]()
+        assert (home / "config.yaml").read_text(encoding="utf-8") == _USER_FILE
+
+    def test_a_provider_switch_is_refused_before_auth_json(self, home):
+        from hermes_cli.auth import _update_config_for_provider
+        from hermes_cli.config_backend import ConfigIgnoredError
+
+        with pytest.raises(ConfigIgnoredError):
+            _update_config_for_provider("openrouter", "https://openrouter.ai/api/v1")
+        assert not (home / "auth.json").exists()
+        assert (home / "config.yaml").read_text(encoding="utf-8") == _USER_FILE
+
+    @pytest.mark.parametrize("argv,runs", [
+        (["tools", "disable", "web"], False),
+        (["config", "set", "display.compact", "true"], False),
+        (["doctor", "--fix"], False),
+        (["doctor", "--ack", "HSA-0001"], False),
+        (["config", "migrate"], False),
+        (["acp", "--setup-browser"], False),
+        (["acp", "--check"], True),
+        (["config", "get", "display.compact"], True),
+        (["doctor"], True),
+        (["gateway", "run"], True),
+        (["dashboard"], False),
+        (["serve"], False),
+        (["sessions"], True),
+        (["sessions", "stats"], True),
+    ])
+    def test_only_commands_that_leave_config_alone_run(self, home, capsys, argv, runs):
+        from hermes_cli.main import _build_cli_parser
+        from hermes_cli.main_ignored_config import run_command
+
+        parser, _subparsers = _build_cli_parser()
+        args = parser.parse_args(argv)
+        ran = []
+        args.func = ran.append
+        if runs:
+            run_command(args)
+        else:
+            with pytest.raises(SystemExit) as exit_info:
+                run_command(args)
+            assert exit_info.value.code == 1
+            assert "--ignore-user-config" in capsys.readouterr().err
+        assert ran == ([args] if runs else [])
+
+    def test_a_classic_chat_setting_says_it_was_not_saved(self, home, capsys):
+        from cli import save_config_value
+
+        assert save_config_value("display.battery", True) is False
+        assert "--ignore-user-config" in capsys.readouterr().out
+        assert (home / "config.yaml").read_text(encoding="utf-8") == _USER_FILE
+
+    def test_a_classic_approval_toggle_says_it_was_not_changed(self, home, capsys):
+        from cli import save_config_value
+        from hermes_cli.write_approval_commands import handle_pending_subcommand
+
+        out = handle_pending_subcommand("skills", ["approval", "on"],
+                                        set_mode_fn=lambda on: save_config_value("skills.write_approval", on))
+        assert out == "skills.write_approval was not changed."
+        assert "--ignore-user-config" in capsys.readouterr().out
+
+    def test_serve_skips_its_fast_launch(self, home, monkeypatch):
+        from hermes_cli import main
+
+        launched = []
+        monkeypatch.setattr(main.sys, "argv", ["hermes", "serve"])
+        monkeypatch.setattr(main, "cmd_dashboard", launched.append)
+        assert main._try_fast_serve_launch() is False
+        assert launched == []
+
+    def test_migrations_leave_the_ignored_file_alone(self, home):
+        from hermes_cli.config import migrate_config
+
+        before = (home / "config.yaml").read_bytes()
+        results = migrate_config(interactive=False, quiet=True)
+        assert (home / "config.yaml").read_bytes() == before
+        assert results.get("failed_step") is None
+        assert any("--ignore-user-config" in w for w in results["warnings"])
+
+
 @pytest.mark.parametrize("limit,label", [(19, "19"), (None, "unlimited")])
 def test_classic_config_renders_the_resolved_budget(capsys, limit, label):
     from datetime import datetime
@@ -235,3 +358,17 @@ def test_classic_config_renders_the_resolved_budget(capsys, limit, label):
     assert row.removeprefix(turn_label).strip() == label
     if limit is None:
         assert str(resolved) not in output
+
+
+def test_the_terminal_bridge_leaves_launch_env_alone_when_the_config_is_ignored(tmp_path, monkeypatch):
+    from hermes_cli.config import apply_terminal_config_to_env
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text("terminal:\n  backend: docker\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+
+    env = apply_terminal_config_to_env(env={"TERMINAL_ENV": "ssh"})
+
+    assert env["TERMINAL_ENV"] == "ssh"

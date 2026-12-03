@@ -96,6 +96,13 @@ class CanonicalPendingAdmission(AdmissionStatus):
     # until that turn settles it, but it returns to ``queued`` if its text never reached the turn, so a
     # client keeps it at its queued rank. Absent from an owner that predates it.
     steering: bool | None = None
+    # The label the submitting connection announced (attribution only), and whether the gateway admitted
+    # it for an automation: a viewer that did not send the turn shows where it came from. Absent from an
+    # owner that predates them.
+    client: CanonicalClientLabel | None = None
+    automation: bool | None = None
+    #: ``hidden``: model-facing text (a widget intent, a goal control) no client shows as a user bubble.
+    display_kind: Literal['hidden'] | None = None
 
 
 class CanonicalPendingPrompt(Result):

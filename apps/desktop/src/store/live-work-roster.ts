@@ -134,3 +134,21 @@ export function noteEventFed(eventFedAt: Map<string, number>, aliases: readonly 
 /** True when the source's last read reported any live work. */
 export const rosterSourceHasWork = (roster: LiveWorkRoster, source: string) =>
   Object.values(roster[source]?.sessions ?? {}).some(c => c.subagents > 0 || c.background > 0)
+
+/** Newest roster read timestamp reporting active `kind` work for any alias of a
+ *  session, or null when no source currently reports work for it. */
+export function latestRosterKindAt(
+  roster: LiveWorkRoster,
+  kind: keyof LiveWorkCounts,
+  aliases: readonly string[]
+): null | number {
+  let latest: null | number = null
+
+  for (const { at, sessions } of Object.values(roster)) {
+    if (aliases.some(alias => (sessions[alias]?.[kind] ?? 0) > 0)) {
+      latest = latest === null ? at : Math.max(latest, at)
+    }
+  }
+
+  return latest
+}

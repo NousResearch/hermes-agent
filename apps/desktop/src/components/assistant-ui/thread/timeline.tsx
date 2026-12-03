@@ -168,6 +168,16 @@ const ActiveThreadTimeline: FC = () => {
       const controller = new AbortController()
       pending.current = controller
       viewport.dataset.timelineJumping = 'true'
+
+      // A replaced jump resumes after its successor marked the viewport, and
+      // cancelJump already cleared the marker for it: only the jump that still
+      // owns `pending` may release it.
+      const releaseMarker = () => {
+        if (pending.current === controller) {
+          delete viewport.dataset.timelineJumping
+        }
+      }
+
       setLoadingId(id)
       triggerHaptic('selection')
 
@@ -201,7 +211,7 @@ const ActiveThreadTimeline: FC = () => {
         })
 
         if (!revealed || controller.signal.aborted) {
-          delete viewport.dataset.timelineJumping
+          releaseMarker()
 
           return
         }
@@ -209,7 +219,7 @@ const ActiveThreadTimeline: FC = () => {
         const node = viewport.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(revealed)}"]`)
 
         if (!node) {
-          delete viewport.dataset.timelineJumping
+          releaseMarker()
 
           return
         }
@@ -239,11 +249,7 @@ const ActiveThreadTimeline: FC = () => {
             // Keep the marker across one animation frame so the browser's async
             // `scroll` event for the final scrollTop write still sees it and
             // does not auto-page Show earlier on landing at scrollTop 0.
-            jumpFrame.current = requestAnimationFrame(() => {
-              if (!controller.signal.aborted) {
-                delete viewport.dataset.timelineJumping
-              }
-            })
+            jumpFrame.current = requestAnimationFrame(releaseMarker)
           }
         }
 

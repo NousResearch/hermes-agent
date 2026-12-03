@@ -259,7 +259,8 @@ export function applyPortalMembershipReply(
   owner: AgentSidebarOwner,
   sessionId: string,
   projectId: string | null,
-  revision: number | undefined
+  revision: number | undefined,
+  source?: PortalCarrySource
 ): void {
   const writes = membershipWrites.get(portalOptimisticKey(owner, sessionId))
   const applied = writes?.applied
@@ -276,7 +277,13 @@ export function applyPortalMembershipReply(
     writes.landed = undefined
   }
 
-  patchLoadedSessionProjectId(owner, sessionId, projectId)
+  patchLoadedSessionProjectId(owner, sessionId, projectId, source)
+}
+
+/** Taken before a membership write is sent: a live refresh once the backend commits can drop the
+ *  chat's hydrated copy before the reply lands, and an archive can start while it is in flight. */
+export function capturePortalMembershipSource(owner: AgentSidebarOwner, sessionId: string): PortalCarrySource {
+  return capturePortalCarrySource(owner, portalSessionRowFor([], $portalProjectSessions.get(), owner, sessionId))
 }
 
 /** A chat's writes settle once no newer write of this window and no import reply is outstanding. */
@@ -370,12 +377,7 @@ async function writePortalSessionMembership(
     setPortalProjectExpanded(membership.project_id, true)
   }
 
-  // A live refresh once the backend commits can drop the chat's hydrated copy before the reply lands,
-  // and an archive can start while the write is in flight.
-  const carrySource = capturePortalCarrySource(
-    owner,
-    portalSessionRowFor([], $portalProjectSessions.get(), owner, sessionId)
-  )
+  const carrySource = capturePortalMembershipSource(owner, sessionId)
 
   try {
     const res = await setSessionProjectMembershipRemote(sessionId, membership, scopeForPortalOwner(owner))

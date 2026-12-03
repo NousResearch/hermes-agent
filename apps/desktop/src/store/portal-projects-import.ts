@@ -25,6 +25,7 @@ import {
 } from '@/store/portal-projects'
 import {
   applyPortalMembershipReply,
+  capturePortalMembershipSource,
   hasPendingPortalMembershipWrite,
   holdPortalMembershipSettlement,
   scopeForPortalOwner,
@@ -115,6 +116,8 @@ async function importOneLegacyCandidate(
     request_id: randomUuid()
   }
 
+  const source = capturePortalMembershipSource(owner, candidate.sessionId)
+
   try {
     return await holdPortalMembershipSettlement(owner, candidate.sessionId, async () => {
       const res = await setSessionProjectMembershipRemote(candidate.sessionId, membership, scope, { identity })
@@ -123,7 +126,7 @@ async function importOneLegacyCandidate(
       // A move that settled since the check is newer than this write; one started meanwhile is ordered
       // against it by revision, and settles only after this reply.
       if (legacyFilingUnchanged(owner, candidate)) {
-        applyPortalMembershipReply(owner, candidate.sessionId, confirmed, res.revision)
+        applyPortalMembershipReply(owner, candidate.sessionId, confirmed, res.revision, source)
       }
 
       return { kind: 'imported', settle: true } as const

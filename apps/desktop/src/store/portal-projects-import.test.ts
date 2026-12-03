@@ -35,8 +35,10 @@ import {
   mergeBackendPortalProjects,
   moveSessionToPortalProject,
   portalOptimisticKey,
-  recordPortalBackendProjectSupport
+  recordPortalBackendProjectSupport,
+  setPortalProjectSessionsLoaded
 } from '@/store/portal-projects'
+import { $portalCarriedSessions, visiblePortalCarriedRows } from '@/store/portal-projects-carried'
 import { importLegacyPortalProjectMemberships } from '@/store/portal-projects-import'
 import { moveSessionToPortalProjectSynced, persistPortalSessionMembership } from '@/store/portal-projects-sync'
 import { $sessions } from '@/store/session'
@@ -211,6 +213,42 @@ it('reports the import in the selected language', async () => {
 
 // The candidate list is read once, when the import starts. A move made while it runs owns the
 // chat's filing from then on: the import must neither write the old filing over it nor clear it.
+describe('a legacy detach of a chat older than the loaded window', () => {
+  it('keeps its row when its backend project refreshes before the import replies', async () => {
+    $portalCarriedSessions.set({})
+    recordPortalBackendProjectSupport(owner, true)
+    mergeBackendPortalProjects(owner, [{ id: 'p_backend', name: 'Backend' }])
+    moveSessionToPortalProject(owner, 's-old', null, { detach: true })
+    const older = { id: 's-old', profile: owner.profile, project_id: null, started_at: 1, title: 'Older' } as never
+    setPortalProjectSessionsLoaded(owner, 'p_backend', [older], ['s-old'], 1)
+    getSessionMutationSnapshot.mockResolvedValue({
+      exists: true,
+      project_id: null,
+      runtime_generation: 1,
+      runtime_revision: 5,
+      session_id: 's-old'
+    })
+
+    let reply: (value: unknown) => void = () => {}
+
+    setSessionProjectMembershipRemote.mockReturnValue(
+      new Promise(resolve => {
+        reply = resolve
+      })
+    )
+    const importing = importLegacyPortalProjectMemberships(owner, { silent: true })
+    await vi.waitFor(() => expect(setSessionProjectMembershipRemote).toHaveBeenCalled())
+    // The backend committed the detach, and a live refresh of the project no longer lists the chat.
+    setPortalProjectSessionsLoaded(owner, 'p_backend', [], [], 0)
+    reply({ ok: true, project_id: DETACHED_PORTAL_PROJECT, revision: 6 })
+    await importing
+
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get())).toEqual([
+      expect.objectContaining({ id: 's-old', project_id: DETACHED_PORTAL_PROJECT })
+    ])
+  })
+})
+
 describe('a move made while the legacy import runs', () => {
   const snapshot = { exists: true, project_id: null, runtime_generation: 1, runtime_revision: 5, session_id: 's-1' }
 

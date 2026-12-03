@@ -1,0 +1,23 @@
+name: delegation-handoff-watch
+title: Delegation Handoff Watch
+repo: https://github.com/ErtzFiend/hermes-delegation-handoff-watch
+sha: "8f43075c0ac98d9ca1d191c0aacc099cc5ee2657"
+description: "Observe subagent lifecycle and later parent activity in a bounded local SQLite log. Stores pseudonymized identifiers, not prompts or results; no network access or automatic resume."
+maintainer: ErtzFiend
+tier: community
+category: automation
+requires_hermes: ">=0.23.5"
+version: "0.1.0"
+readme: true
+known_issues:
+  - A later parent API attempt does not prove delivery or consumption of a child result. Live Desktop reconnect has not been verified.
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_tool_call
+    - post_tool_call
+    - subagent_start
+    - subagent_stop
+    - pre_api_request
+  provides_middleware: []
+  requires_env: []

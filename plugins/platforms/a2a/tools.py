@@ -102,6 +102,11 @@ def _send_task(agent_label: str, peer: dict, message: str, context_id: str) -> t
         card = _fetch_card(base_url, headers, min(timeout, 30))  # best-effort, to learn the rpc URL
     except Exception:
         card = None
+    # A required signature must also block calls when fetching the Agent Card fails:
+    # the configured base URL is not an authenticated fallback.
+    trusted, reason = security.verify_peer_card(card)
+    if not trusted:
+        raise ValueError(f"Peer '{agent_label}' Agent Card rejected: {reason}")
     ctx = context_id or protocol.new_context_id()
     safe_message = security.redact_outbound(message)
     # v1.0: contextId lives inside the Message, not at the params top level.
@@ -154,6 +159,9 @@ def a2a_discover(args: dict, **_: Any) -> str:
         return f"Error: discovery failed — HTTP {e.code} from {url}."
     except Exception as e:
         return f"Error: could not reach {url} — {e}."
+    trusted, reason = security.verify_peer_card(card)
+    if not trusted:
+        return f"Error: refusing the Agent Card at {url} — {reason}. Its endpoints and skills are not shown."
     caps = card.get("capabilities", {}) or {}
     skills = card.get("skills", []) or []
     auth = "yes" if card.get("security") else "no"
@@ -296,8 +304,8 @@ def _str(description: str) -> dict:
 # name -> (handler, description, properties, required)
 _TOOLS: dict[str, tuple[Any, str, dict, list[str]]] = {
     "a2a_discover": (a2a_discover,
-                     "Fetch and summarize another agent's A2A Agent Card from a URL (its name, description, "
-                     "capabilities, and skills). Use this to find out what a remote agent can do before calling it.",
+                     "Fetch a remote agent's A2A Agent Card (name, capabilities, skills) from a URL. "
+                     "Use this to find out what a remote agent can do before calling it.",
                      {"url": _str("Base URL of the remote A2A agent, e.g. http://localhost:9999")}, ["url"]),
     "a2a_call": (a2a_call,
                  "Send a natural-language task to a remote A2A agent and return its reply. The agent is a peer "
@@ -309,8 +317,8 @@ _TOOLS: dict[str, tuple[Any, str, dict, list[str]]] = {
                  ["agent", "message"]),
     "a2a_list": (a2a_list, "List configured A2A peer agents, persisted A2A conversations, and metrics.", {}, []),
     "a2a_history": (a2a_history,
-                    "Recall a persisted A2A conversation transcript by context_id (survives restarts and "
-                    "context compaction). Use a2a_list to see known context ids.",
+                    "Recall a persisted A2A conversation transcript by context_id. It survives restarts and "
+                    "context compaction; use a2a_list to see known context ids.",
                     {"context_id": _str("Context id of the conversation to recall."),
                      "limit": {"type": "integer", "description": "Max messages to return (default 50, max 200)."}},
                     ["context_id"]),

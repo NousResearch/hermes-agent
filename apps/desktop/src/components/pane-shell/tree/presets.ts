@@ -14,6 +14,12 @@ import { asLayoutIntent, type Tiered } from '@/store/interface-mode'
 import { $paneStates } from '@/store/panes'
 
 import { allPaneIds, findGroupOfPane, isLayoutNode, type LayoutNode } from './model'
+import {
+  $paneSurfaceColors,
+  type PaneSurfaceColors,
+  replacePaneSurfaceColors,
+  sanitizePaneColors
+} from './pane-colors'
 import { stripPresetLivePanes, stripPresetResting } from './preset-tree'
 import {
   $activePresetId,
@@ -40,12 +46,13 @@ export interface LayoutPresetSpec extends Tiered {
   /** `false` keeps a preset off every picker and out of `apply_layout`; only its owner applies it. */
   listed?: false
   order: number
+  paneColors?: PaneSurfaceColors
   resting?: readonly string[]
   title: string
   tree: LayoutNode
 }
 
-const specs = new Map<string, Pick<LayoutPresetSpec, 'resting' | 'tier'>>()
+const specs = new Map<string, Pick<LayoutPresetSpec, 'paneColors' | 'resting' | 'tier'>>()
 
 export function registerBundledPresets(bundled: readonly LayoutPresetSpec[]) {
   for (const spec of bundled) {
@@ -64,9 +71,12 @@ export function registerBundledPresets(bundled: readonly LayoutPresetSpec[]) {
   )
 }
 
-function rememberSpec(id: string, { resting, tier }: Pick<LayoutPresetSpec, 'resting' | 'tier'>) {
-  specs.set(id, { resting, tier })
+function rememberSpec(id: string, { paneColors, resting, tier }: Pick<LayoutPresetSpec, 'paneColors' | 'resting' | 'tier'>) {
+  specs.set(id, { paneColors, resting, tier })
 }
+
+/** Saved per-pane surface colours for a preset, if any. */
+export const layoutPresetPaneColors = (id: string): PaneSurfaceColors | undefined => specs.get(id)?.paneColors
 
 /** User decks have no tier, so every shelf carries them. */
 export const layoutPresetTier = (id: string) => specs.get(id)?.tier
@@ -86,6 +96,7 @@ writeKey('hermes.desktop.layoutPresets.v1', null)
 
 interface StoredPreset {
   name: string
+  paneColors?: Record<string, string>
   resting?: string[]
   tree: LayoutNode
 }
@@ -115,12 +126,20 @@ function loadUserPresets(): Record<string, StoredPreset> {
     }
 
     const resting = stripPresetResting(preset.resting, tree)
+    const allowedPanes = new Set(allPaneIds(tree))
+    const rawColors = preset.paneColors
+    const cleanColors = rawColors ? sanitizePaneColors(rawColors, allowedPanes) : {}
+    const paneColors = Object.keys(cleanColors).length > 0 ? cleanColors : undefined
 
-    if (tree !== preset.tree || resting.length !== (preset.resting?.length ?? 0)) {
+    if (
+      tree !== preset.tree ||
+      resting.length !== (preset.resting?.length ?? 0) ||
+      (rawColors !== undefined && JSON.stringify(rawColors) !== JSON.stringify(cleanColors))
+    ) {
       healed = true
     }
 
-    out[id] = { name: preset.name, resting, tree }
+    out[id] = { name: preset.name, resting, tree, ...(paneColors && { paneColors }) }
     rememberSpec(id, out[id])
   }
 
@@ -156,7 +175,12 @@ for (const [id, preset] of Object.entries(userPresets)) {
  *  but only for the panes a preset can carry: a live tile (session / preview /
  *  route) is a snapshot of conversations open NOW, not layout, and restoring
  *  one remounts a foreign-profile session (#94260). */
-export function saveLayoutPresetTree(name: string, tree: LayoutNode, resting: readonly string[] = []): string | null {
+export function saveLayoutPresetTree(
+  name: string,
+  tree: LayoutNode,
+  resting: readonly string[] = [],
+  paneColors?: PaneSurfaceColors
+): string | null {
   const trimmed = name.trim()
 
   if (!tree || !trimmed) {
@@ -179,7 +203,14 @@ export function saveLayoutPresetTree(name: string, tree: LayoutNode, resting: re
       .replace(/^-+|-+$/g, '') || Date.now().toString(36)
   }`
 
-  userPresets[id] = { name: trimmed, tree: geometry, resting: stripPresetResting(resting, geometry) }
+  const cleanColors = sanitizePaneColors(paneColors, new Set(allPaneIds(geometry)))
+
+  userPresets[id] = {
+    name: trimmed,
+    tree: geometry,
+    resting: stripPresetResting(resting, geometry),
+    ...(Object.keys(cleanColors).length > 0 && { paneColors: cleanColors })
+  }
   persistUserPresets(userPresets)
   rememberSpec(id, userPresets[id])
   registerUserPreset(id, userPresets[id])
@@ -199,7 +230,7 @@ export function saveCurrentLayoutAs(name: string) {
     const dismissed = $dismissedPanes.get()
     const rests = (id: string) => hidden.has(id) || dismissed.has(id) || Boolean(findGroupOfPane(tree, id)?.minimized)
 
-    saveLayoutPresetTree(name, tree, allPaneIds(tree).filter(rests))
+    saveLayoutPresetTree(name, tree, allPaneIds(tree).filter(rests), $paneSurfaceColors.get())
   }
 }
 
@@ -234,6 +265,10 @@ export function applyLayoutPreset(id: string, tree: LayoutNode) {
   }
 
   asLayoutIntent(() => applyTree(geometry, id, specs.get(id)?.resting))
+
+  if (isUserPreset(id) || specs.get(id)?.paneColors !== undefined) {
+    replacePaneSurfaceColors(specs.get(id)?.paneColors ?? {})
+  }
 }
 
 /** Keep a preview through `send` (true once the pick is applied), or restore the prior layout. */
@@ -246,6 +281,7 @@ export interface PreviewUndo {
 export function snapshotChatLayout(): PreviewUndo {
   const snapshot = {
     id: $activePresetId.get(),
+    paneColors: $paneSurfaceColors.get(),
     panes: $paneStates.get(),
     placed: $userPlacedPanes.get(),
     tree: $layoutTree.get()
@@ -256,6 +292,7 @@ export function snapshotChatLayout(): PreviewUndo {
       $layoutTree.set(snapshot.tree)
       $paneStates.set(snapshot.panes)
       $userPlacedPanes.set(snapshot.placed)
+      replacePaneSurfaceColors(snapshot.paneColors)
       markActivePreset(snapshot.id)
       persistTree()
     }

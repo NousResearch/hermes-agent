@@ -28,6 +28,7 @@ import {
   findGroup,
   findGroupOfPane,
   findParentSplit,
+  findSplitWeights,
   groupLeafIds,
   type GroupNode,
   insertAtGroup,
@@ -48,6 +49,7 @@ import {
   type SplitNode,
   type TabStripMode
 } from './model'
+import { pruneUnknownPaneColors, resetPaneSurfaceColors } from './pane-colors'
 import { isTreePaneParked } from './parked-panes'
 import { FLOATING_PLACEMENT } from './renderer/floating-rect'
 import { tabStripVisibleForZone } from './renderer/strip-visibility'
@@ -1557,6 +1559,10 @@ export function adoptContributedPanes(): void {
       commit(healed)
     }
 
+    if (panes.length > 0) {
+      pruneUnknownPaneColors(new Set<string>([...panes.map(p => p.id), ...allPaneIds(healed)]))
+    }
+
     return
   }
 
@@ -1609,6 +1615,12 @@ export function adoptContributedPanes(): void {
     if (dataOf(pane.id)?.defaultCollapsed) {
       setPaneCollapsed(pane.id, true)
     }
+  }
+
+  // Drop persisted per-pane surface colours for unknown/removed pane ids once panes have registered.
+  if (panes.length > 0) {
+    const validIds = new Set<string>([...panes.map(p => p.id), ...allPaneIds(next)])
+    pruneUnknownPaneColors(validIds)
   }
 }
 
@@ -2188,26 +2200,6 @@ export function setTreeSplitWeights(splitId: string, weights: number[]) {
   }
 }
 
-function findSplitWeights(node: LayoutNode, splitId: string): number[] | null {
-  if (node.type !== 'split') {
-    return null
-  }
-
-  if (node.id === splitId) {
-    return node.weights
-  }
-
-  for (const child of node.children) {
-    const hit = findSplitWeights(child, splitId)
-
-    if (hit) {
-      return hit
-    }
-  }
-
-  return null
-}
-
 /**
  * The weights a layout preset declares for `splitId` — the ACTIVE preset
  * first, then any other preset that knows the id. (Rearranging panes marks
@@ -2237,6 +2229,7 @@ export function persistTree() {
 export function resetLayoutTree() {
   persist(null)
   clearAllPaneSizeOverrides()
+  resetPaneSurfaceColors()
   // Reset restores EVERYTHING — closed panes included — and hands pane
   // placement back to the app (user-placed pins cleared).
   $dismissedPanes.set(new Set())

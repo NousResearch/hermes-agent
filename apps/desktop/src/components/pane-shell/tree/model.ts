@@ -146,6 +146,27 @@ export function findParentSplit(node: LayoutNode, childId: string): SplitNode | 
   return null
 }
 
+/** Find a split node's declared weights anywhere in `node`, or null. */
+export function findSplitWeights(node: LayoutNode, splitId: string): number[] | null {
+  if (node.type !== 'split') {
+    return null
+  }
+
+  if (node.id === splitId) {
+    return node.weights
+  }
+
+  for (const child of node.children) {
+    const hit = findSplitWeights(child, splitId)
+
+    if (hit) {
+      return hit
+    }
+  }
+
+  return null
+}
+
 // ---------------------------------------------------------------------------
 // Structural edits (pure)
 // ---------------------------------------------------------------------------

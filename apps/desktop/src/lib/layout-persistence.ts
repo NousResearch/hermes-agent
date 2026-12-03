@@ -26,6 +26,7 @@ export const LAYOUT_KEYS = {
   tree: 'hermes.desktop.layoutTree.v2',
   preset: 'hermes.desktop.layoutPreset.active',
   panes: 'hermes.desktop.paneStates.v1',
+  paneColors: 'hermes.desktop.paneColors.v1',
   dismissed: 'hermes.desktop.dismissedPanes.v1',
   shares: 'hermes.desktop.paneShare.v1',
   sharePartners: 'hermes.desktop.paneSharePartners.v1',

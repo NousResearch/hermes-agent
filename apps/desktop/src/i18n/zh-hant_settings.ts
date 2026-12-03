@@ -218,7 +218,7 @@ export const zhHantSettings = {
       intro: '原生桌面通知，與應用程式內提示不同。設定會依裝置保存，每台電腦各自獨立。',
       enableAll: '啟用通知',
       enableAllDesc: '關閉後靜音下方所有通知。',
-      focusedHint: '完成提醒僅在 Hermes 位於背景時觸發。',
+      focusedHint: '目前對話的完成提醒僅在 Hermes 位於背景時觸發。',
       kinds: {
         approval: {
           label: '需要核准',
@@ -230,7 +230,7 @@ export const zhHantSettings = {
         },
         turnDone: {
           label: '回覆就緒',
-          description: 'Hermes 在背景時完成了一輪對話。'
+          description: '你在其他對話或其他應用程式中時，一則回覆已完成。'
         },
         turnError: {
           label: '本輪失敗',

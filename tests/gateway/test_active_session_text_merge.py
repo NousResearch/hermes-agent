@@ -394,8 +394,8 @@ async def test_control_and_clarify_messages_bypass_text_debounce():
             "debounce",
             ("a", "b", "c"),
             (None, None, None),
-            (("one", 0, 0, (0,)), ("two\nthree", 1, 2, (1, 2))),
-            id="debounce-runnerless-fallback",
+            (("one", 0, 0, (0,)), ("two", 1, 1, (1,)), ("three", 2, 2, (2,))),
+            id="debounce-third-reply-waits",
         ),
         pytest.param(
             "debounce",
@@ -491,6 +491,6 @@ async def test_busy_merges_preserve_reply_context_and_attachments(
     actual = [adapter._pending_messages[session_key]]
     buffered = adapter._text_debounce.get(session_key)
     if buffered is not None:
-        actual.append(buffered.event)
+        actual.extend([buffered.event, *buffered.queued])
     adapter._discard_text_debounce(session_key)
     assert actual == expected

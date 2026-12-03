@@ -63,6 +63,7 @@ it("lists exactly main's skins, in main's order, in classic and adds Portal only
 
   act(() => $shellChoice.set(false))
   expect(seen?.availableThemes.map(theme => theme.name)).toEqual([
+    'precision-studio',
     'nous',
     'github',
     'catppuccin',

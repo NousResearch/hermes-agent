@@ -129,7 +129,7 @@ _CLI_DEFAULTS: tuple[tuple[tuple[str, str], Any], ...] = (
     (("terminal", "lifetime_seconds"), 300),
 )
 
-#: terminal.* keys exported to TERMINAL_* even when no config layer sets them (cwd keeps its own rules).
+#: terminal.* keys the bridge exports even when no config layer sets them (same env precedence as a set key).
 _TERMINAL_DEFAULTS_BRIDGED = (
     "cwd", "home_mode", "lifetime_seconds", "docker_image", "docker_forward_env", "modal_image",
     "daytona_image", "docker_volumes", "docker_mount_cwd_to_workspace", "docker_shared_container_key",

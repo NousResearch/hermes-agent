@@ -175,8 +175,8 @@ def apply_managed_overlay(config: dict, *, strict: bool = False) -> dict:
     ``${VAR}`` refs in the managed config expand against the PROCESS env only, so a user cannot
     shadow a managed literal via a ref they control; a bare root ``model: x/y`` string is promoted
     to ``model.default`` so it can't clobber the dict shape callers expect; managed values
-    deep-merge ON TOP per leaf while sibling keys stay user-controlled. Fail-open: returns
-    ``config`` unchanged when no scope is present or on any error; *strict* raises instead.
+    deep-merge ON TOP per leaf while sibling keys stay user-controlled. Returns ``config`` unchanged
+    when no scope is present; an error also returns it unchanged, or raises under *strict*.
     Otherwise returns a merged copy.
     """
     try:

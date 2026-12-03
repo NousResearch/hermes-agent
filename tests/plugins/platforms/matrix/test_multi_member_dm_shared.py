@@ -1,6 +1,6 @@
-"""An unnamed m.direct room is classed "dm" whatever its size (``_resolve_room_identity``). With more
-than two members its one room-keyed session is shared, so the source must say so: otherwise an admin's
-/yolo there would switch approvals off for every member."""
+"""An unnamed m.direct room is classed "dm" whatever its size (``_resolve_room_identity``). Unless it
+provably has at most two members its one room-keyed session may be shared, so the source must say so:
+otherwise an admin's /yolo there would switch approvals off for every member."""
 
 import types
 
@@ -41,7 +41,8 @@ def _adapter(member_count):
     return adapter
 
 
-@pytest.mark.parametrize(("member_count", "shared"), [(2, False), (5, True)])
+@pytest.mark.parametrize(("member_count", "shared"), [(2, False), (5, True), (None, True)],
+                         ids=["two-members", "five-members", "count-unknown"])
 @pytest.mark.asyncio
 async def test_multi_member_direct_room_is_a_shared_session(member_count, shared):
     adapter = _adapter(member_count)

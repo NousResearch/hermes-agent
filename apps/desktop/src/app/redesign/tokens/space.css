@@ -123,7 +123,7 @@
   --portal-column-landing: 40rem;
   /* The developer tool panel's default width (Files, Terminal, Review and Browser share one width,
      redesign/developer-tool-panel.ts): room for an 80-column terminal beside the conversation. */
-  --portal-tool-panel-width: 26.25rem;
+  --portal-tool-panel-width: 23.75rem;
   /* The least a page's column keeps clear of its stage's sides, when the stage is narrower than the
      column. */
   --page-content-inset: 1.5rem;

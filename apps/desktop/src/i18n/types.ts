@@ -95,7 +95,7 @@ interface ModeOptionCopy {
   description: string
 }
 
-export interface Translations extends NoticeTranslations {
+export interface Translations extends NoticeTranslations, BillingTranslations {
   simplifiedAgents: SimplifiedAgentsCopy
   /** Shared-metrics consent: first-run dialog + Settings › Safety toggles. */
   sharedMetrics: SharedMetricsTranslations
@@ -540,8 +540,6 @@ export interface Translations extends NoticeTranslations {
       creditsTitle: string
     }
   }
-
-  billingBlock: BillingTranslations['billingBlock']
 
   sendDiagnostics: {
     title: string

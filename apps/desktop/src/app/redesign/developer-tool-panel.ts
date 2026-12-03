@@ -17,19 +17,20 @@ import {
   moveTreePanes,
   restoreTreePane,
   revealTreePane,
-  setTreePaneHidden
+  setTreePaneHidden,
+  setTreeSideCollapsed
 } from '@/components/pane-shell/tree/store'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { CHAT_ITEMS_PANE_ID } from '@/store/chat-items'
 import { $interfaceMode } from '@/store/interface-mode'
 import { $rightRailActiveTabId } from '@/store/layout'
+import { $overviewOpen, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $paneStates, setPaneWidthOverride } from '@/store/panes'
-import { $visiblePreviewTabs, browserTabFor, openBrowserTab } from '@/store/preview'
+import { $visiblePreviewTabs, browserTabFor } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { $portalShell } from '@/store/shell-variant'
 
 const TOOLS = ['files', 'review', 'terminal']
-
 const WIDTH_PROPERTY = '--developer-tool-panel-width'
 
 /** The redesign's tool panel has ONE width, whatever tool it shows: a user's resize (px), or null for
@@ -45,12 +46,16 @@ export const $developerToolPanelWidth = persistentAtom<null | number>(
 export const DEVELOPER_TOOL_PANEL_WIDTH = `var(${WIDTH_PROPERTY}, var(--portal-tool-panel-width))`
 
 // The tools the app ships, each with an app store owning its visibility (bindPaneVisibility /
-// bindToolPaneCollapse). Browser tabs are tools too (isTool), but each is a pane the user opens.
-const BUILT_IN_TOOLS = [...TOOLS, CHAT_ITEMS_PANE_ID]
+// bindToolPaneCollapse). Overview is always pinned first in Portal's consolidated side panel;
+// Browser tabs are tools too (isTool), each opened by the user or agent.
+const BUILT_IN_TOOLS = [OVERVIEW_PANE_ID, ...TOOLS, CHAT_ITEMS_PANE_ID]
 
-// The chat's items ride the same panel and width as a tool, like a preview tile.
+// The chat's overview and items ride the same panel and width as a tool, like a preview tile.
 export const isTool = (paneId: string) => BUILT_IN_TOOLS.includes(paneId) || paneId.startsWith(`${PREVIEW_TILE_PREFIX}:`)
 
+/** True when a layout zone is the consolidated right-hand side panel. */
+export const isSidePanelZone = (panes: readonly string[]) =>
+  !panes.includes('workspace') && panes.some(id => BUILT_IN_TOOLS.includes(id))
 /** A tool pane's sizing in the redesign: the shared width, never under the tool's own minimum (the
  *  terminal and the browser need more room than the file tree). Classic keeps each pane's own. */
 export function developerToolSizing(minWidth: string): PaneSizing {
@@ -149,6 +154,10 @@ export function prepareDeveloperToolPanel(paneId: string): void {
   }
 
   if (panel) {
+    if (!panel.panes.includes(OVERVIEW_PANE_ID) && findGroupOfPane(tree, OVERVIEW_PANE_ID)) {
+      moveTreePane(OVERVIEW_PANE_ID, { groupId: panel.id, pos: 'center' })
+    }
+
     if (!panel.panes.includes(paneId) && findGroupOfPane(tree, paneId)) {
       moveTreePane(paneId, { groupId: panel.id, pos: 'center' })
     }
@@ -156,7 +165,7 @@ export function prepareDeveloperToolPanel(paneId: string): void {
     return
   }
 
-  const panes = [...new Set([...TOOLS, paneId])].filter(id => findGroupOfPane(tree, id))
+  const panes = [...new Set([OVERVIEW_PANE_ID, ...TOOLS, paneId])].filter(id => findGroupOfPane(tree, id))
   moveTreePanes(panes, { groupId: main.id, pos: 'right' }, paneId)
 }
 
@@ -247,31 +256,24 @@ export function toggleDeveloperToolPanel(): boolean {
   const shown = shownTools()
 
   if (shown.length === 0) {
-    // Front what the panel already holds — a Browser the user opened there (including one dismissed
-    // via ⌘⇧L) — so Simple mode is not the one mode whose Browser has no way back. In Simple mode
-    // with no Browser yet, open a fresh Browser rather than surfacing Files (developer chrome).
+    // Per Figma M0 / J1 / M3: always ensure pinned Overview is present in the consolidated side panel.
+    // Simple mode opens directly onto Overview; Engineer mode defaults to Overview (or fronts an open
+    // Browser tab if the user already had one in the panel).
     const browser = openBrowserPane()
+    const target = $interfaceMode.get() === 'advanced' && browser ? browser : OVERVIEW_PANE_ID
 
-    if (browser) {
-      revealTreePane(browser)
-      prepareDeveloperToolPanel(browser)
+    openOverviewPane()
+    setTreeSideCollapsed('right', false)
+    revealTreePane(OVERVIEW_PANE_ID)
+    restoreTreePane(OVERVIEW_PANE_ID)
+    prepareDeveloperToolPanel(OVERVIEW_PANE_ID)
 
-      return true
+    if (target !== OVERVIEW_PANE_ID) {
+      revealTreePane(target)
+      prepareDeveloperToolPanel(target)
+    } else if (!$overviewOpen.get()) {
+      openOverviewPane()
     }
-
-    if ($interfaceMode.get() === 'simple') {
-      openBrowserTab()
-      const opened = openBrowserPane()
-
-      if (opened) {
-        prepareDeveloperToolPanel(opened)
-      }
-
-      return true
-    }
-
-    restoreTreePane('files')
-    prepareDeveloperToolPanel('files')
 
     return true
   }

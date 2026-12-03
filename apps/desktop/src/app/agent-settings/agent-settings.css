@@ -62,13 +62,7 @@
   width: 56px;
   height: 56px;
   flex-shrink: 0;
-  border-radius: var(--portal-radius-card);
-}
-
-.agent-management-avatar > img {
-  width: 32px;
-  height: 32px;
-  margin: auto;
+  border-radius: var(--portal-radius-round);
 }
 
 /* The machine chip beside the name (18563:12863): 10px caps on the status green, black ink, as the

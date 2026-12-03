@@ -52,14 +52,16 @@ import { ToolsetsTab } from './toolsets/toolsets-tab'
 import { AgentCapabilitySkeleton } from './ui/agent-capability'
 import { CapabilitySearch } from './ui/capability-search'
 
-// Skills Hub browsing lives inside the Skills tab. Legacy `?tab=hub`
-// links fall back to 'skills' via useRouteEnumParam.
-const CAPABILITY_MODES = ['skills', 'plugins', 'connectors', 'toolsets'] as const
+// Skills Hub browsing lives inside the Skills tab. Legacy `?tab=hub` links resolve to
+// 'skills' through the tab aliases below, while a bare page opens on Plugins.
+const CAPABILITY_MODES = ['plugins', 'skills', 'connectors', 'toolsets'] as const
 
 // The redesign splits today's Capabilities page in two: Connections owns apps and messaging,
-// Capabilities owns skills and plugins. Both keep classic's tab ids, so old deep links resolve.
+// Capabilities owns plugins and skills. Both keep classic's tab ids, so old deep links resolve.
 const CONNECTIONS_MODES = ['connectors', 'messaging'] as const
-const CAPABILITIES_MODES = ['skills', 'plugins'] as const
+const CAPABILITIES_MODES = ['plugins', 'skills'] as const
+/** Old Hub links named the Skills tab; a bare `?tab=` value is not in `values`, so map it here. */
+const CAPABILITY_TAB_ALIASES = { hub: 'skills' } as const
 
 type CapabilityMode = (typeof CAPABILITY_MODES)[number] | (typeof CONNECTIONS_MODES)[number]
 type CapabilitySurface = 'all' | 'capabilities' | 'connections'
@@ -632,7 +634,7 @@ function usePluginCatalogWarmup(mode: CapabilityMode, installedOnly: boolean) {
 /** The tab the page is on, and its setter. Both hooks run unconditionally (rules of hooks); embedded
  *  picks the local one so tab clicks inside a dialog don't rewrite the page URL. */
 function useSelectedMode(modes: readonly CapabilityMode[], embedded?: boolean) {
-  const routeTab = useRouteEnumParam('tab', modes, modes[0])
+  const routeTab = useRouteEnumParam('tab', modes, modes[0], CAPABILITY_TAB_ALIASES)
   const localTab = useState<CapabilityMode>(modes[0])
 
   return embedded ? localTab : routeTab

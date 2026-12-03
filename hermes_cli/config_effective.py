@@ -26,7 +26,7 @@ from agent.runtime_scope import bind_profile_scope
 from agent.safe_worker_policy import worker_config_snapshot
 from hermes_cli import config as _config
 from hermes_cli import managed_scope
-from hermes_cli.config_backend import read_config_doc
+from hermes_cli.config_backend import read_config_doc, user_config_ignored
 from hermes_cli.config_read_errors import _warn_config_parse_failure
 from hermes_constants import get_default_hermes_root, get_hermes_home
 
@@ -76,6 +76,8 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
     snapshot = worker_config_snapshot()
     if snapshot is not None:
         return _effective(snapshot)
+    if user_config_ignored():
+        return _effective({})
     if config_path is None:
         config_path = _config.get_config_path()
     path_key = str(config_path)

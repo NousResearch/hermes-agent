@@ -554,3 +554,25 @@ def test_test_resolves_env_refs_from_requested_profile_secret_scope(hermes_root,
     assert result["ok"] is True
     assert resolved["Authorization"] == "Bearer work-token"
     assert os.environ["ALPHA_ONLY_TOKEN"] == "default-process-token"
+
+
+def test_an_mcp_add_under_ignore_user_config_writes_no_secret(hermes_root, monkeypatch):
+    work = hermes_root / "profiles" / "work"
+    monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+    resp = _call("mcp.servers.add", {"profile": "work", "name": "gizmo",
+                                     "config": {"url": "https://mcp.example.com/gizmo"}, "bearer_token": "sk-new"})
+    assert "--ignore-user-config" in resp["error"]["message"]
+    assert not (work / ".env").exists()
+    assert "gizmo" not in _read_yaml(work / "config.yaml").get("mcp_servers", {})
+
+
+def test_a_refused_config_write_answers_the_rpc_with_the_refusal(monkeypatch):
+    from hermes_cli.config_backend import ConfigIgnoredError
+
+    def refuse(rid, params):
+        raise ConfigIgnoredError()
+
+    monkeypatch.setitem(server._methods, "test.refused_write", refuse)
+    resp = server.handle_request({"jsonrpc": "2.0", "id": 7, "method": "test.refused_write", "params": {}})
+    assert resp["error"]["code"] == 4001
+    assert "--ignore-user-config" in resp["error"]["message"]

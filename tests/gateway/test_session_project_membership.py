@@ -395,6 +395,26 @@ class TestHttpSessionProjectMembership:
         assert {sid: listed[sid] for sid in filed} == {
             "imp-assigned": active_id, "imp-detached": "", "imp-archived": None, "imp-auto": None}
 
+    def test_http_import_over_the_session_limit_reads_no_project_database(self, monkeypatch):
+        """An import the store refuses for size is refused before any project lookup: the body cap
+        alone would otherwise let one request open ``projects.db`` once per row."""
+        from persistence.sqlite.conversation._store.core import _IMPORT_MAX_SESSIONS
+        from persistence.sqlite.housekeeping import _portability
+
+        active_id = _create_project(self.home, "Bundles")
+        lookups = []
+        real = _portability.is_active_project_id
+        monkeypatch.setattr(_portability, "is_active_project_id",
+                            lambda home, project_id: lookups.append(project_id) or real(home, project_id))
+
+        response = self.auth_client.post("/api/sessions/import", json={
+            "request_id": "http-import-over", "expected_revision": 0,
+            "sessions": [{"id": f"over-{i}", "source": "gui", "project_id": active_id}
+                         for i in range(_IMPORT_MAX_SESSIONS + 1)],
+        })
+        assert response.status_code >= 400, response.text
+        assert lookups == []
+
     def test_http_patch_list_and_mutation_snapshot_preserve_tristate(self):
         from persistence_assembly import open_persistence, profile_scope
 

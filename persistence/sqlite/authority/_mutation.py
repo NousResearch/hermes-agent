@@ -59,9 +59,13 @@ def mutate_runtime_session(holder, *, epoch: int, principal_id: str, session_id:
     payload = json.loads(_json(payload))
     key, digest = mutation_receipt_key(principal_id, session_id, request_id, operation=operation, payload=payload,
                                        expected_revision=expected_revision, expected_generation=expected_generation)
+    from ..conversation._store.core import _IMPORT_MAX_SESSIONS
     from ..housekeeping._portability import _import_memberships
-    memberships = (_import_memberships(payload['sessions'], profile_dir)
-                   if operation == 'import' and profile_dir is not None else {})
+    memberships = {}
+    # An over-limit import is refused in the transaction; looking its rows up first would cost one
+    # projects.db open per row of a payload only the body size bounds.
+    if operation == 'import' and profile_dir is not None and len(payload['sessions']) <= _IMPORT_MAX_SESSIONS:
+        memberships = _import_memberships(payload['sessions'], profile_dir)
 
     def write(conn):
         _epoch(conn, epoch)

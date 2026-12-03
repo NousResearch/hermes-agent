@@ -68,6 +68,42 @@ export const PLUGINS_NAV_ICON = iconFor('extensions')
 
 const entryIcon = (entry: PluginSettingsEntry) => iconFor(entry.icon ?? 'plug')
 
+export const pluginEntryIcon = entryIcon
+
+/** The core section a desktop page asked for, when it is one of `sections`
+ *  (the Settings views that have sub-pages). A page names its section by
+ *  config section id (`'memory'`) or by view id (`'sessions'`). */
+export function pluginPageSection<View extends string>(
+  entry: PluginSettingsEntry,
+  sections: readonly View[]
+): undefined | View {
+  if (entry.kind !== 'desktop' || !entry.section) {
+    return undefined
+  }
+
+  return sections.find(view => view === `config:${entry.section}` || view === entry.section)
+}
+
+/** Desktop pages filed under `view`, in rail order. */
+export function pluginPagesInSection<View extends string>(
+  entries: readonly PluginSettingsEntry[],
+  view: View,
+  sections: readonly View[]
+): PluginSettingsEntry[] {
+  return entries.filter(entry => pluginPageSection(entry, sections) === view)
+}
+
+/** The entries Settings ▸ Plugins lists: everything not filed under a core section. */
+export function pluginsRailEntries<View extends string>(
+  entries: readonly PluginSettingsEntry[],
+  sections: readonly View[]
+): PluginSettingsEntry[] {
+  return entries.filter(entry => !pluginPageSection(entry, sections))
+}
+
+/** The `page` id a section-filed plugin page takes among its section's sub-pages. */
+export const pluginSectionPageId = (entry: PluginSettingsEntry) => `plugin:${entry.key}`
+
 /** Query params owned by one settings page; switching pages drops them. */
 export const PAGE_SCOPED_PARAMS = [
   'page',
@@ -435,11 +471,25 @@ export function PluginSettingsPane({
     return <PluginSettingsOverview entries={entries} missing onOpen={onOpen} />
   }
 
-  // Keyed per page so a sub-page switch remounts the plugin's tree (fresh
-  // hook state, fresh error boundary) instead of reconciling across pages.
+  return <PluginPageContent entry={target.entry} page={target.child?.id} render={render} />
+}
+
+/** A desktop plugin's page body, wherever Settings shows it (Plugins, or a
+ *  core section the page filed itself under). Keyed per page so a switch
+ *  remounts the plugin's tree (fresh hook state, fresh error boundary)
+ *  instead of reconciling across pages. */
+export function PluginPageContent({
+  entry,
+  page,
+  render
+}: {
+  entry: PluginSettingsEntry
+  page?: string
+  render: NonNullable<PluginSettingsNode['render']>
+}) {
   return (
-    <SettingsContent key={JSON.stringify([target.entry.uid, target.child?.id ?? null])}>
-      <ContribBoundary id={target.entry.key}>
+    <SettingsContent key={JSON.stringify([entry.uid, page ?? null])}>
+      <ContribBoundary id={entry.key}>
         <ContribRender render={render} />
       </ContribBoundary>
     </SettingsContent>

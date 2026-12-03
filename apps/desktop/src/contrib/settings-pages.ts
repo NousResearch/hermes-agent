@@ -57,6 +57,12 @@ export interface PluginSettingsPage {
   render: () => ReactNode
   /** Sub-pages listed beneath the entry when it is selected. */
   children?: PluginSettingsSubpage[]
+  /** A core Settings section to list this page under instead of Plugins, by
+   *  its id (`'memory'` = Memory & Context). The page becomes one of that
+   *  section's sub-pages (its own `children` are not shown there). A section
+   *  that has no sub-pages, or that Settings does not know, keeps the page
+   *  under Plugins. */
+  section?: string
 }
 
 export interface PluginSettingsNode {
@@ -85,6 +91,8 @@ export interface PluginSettingsEntry extends PluginSettingsNode {
   /** Registering desktop plugin id, when contributed by one. */
   pluginId?: string
   children: PluginSettingsNode[]
+  /** The core section the page asked to be listed under (desktop pages only). */
+  section?: string
 }
 
 export interface PluginSettingsTarget {
@@ -138,7 +146,7 @@ export function pluginSettingsNavId(entry: PluginSettingsEntry, child?: PluginSe
 export function settingsPageContribution(page: PluginSettingsPage): Omit<Contribution, 'source'> {
   return {
     area: SETTINGS_PLUGINS_AREA,
-    data: { children: page.children ?? [], icon: page.icon },
+    data: { children: page.children ?? [], icon: page.icon, section: page.section },
     id: page.id,
     order: page.order,
     render: page.render,
@@ -204,6 +212,9 @@ export function pluginSettingsEntries({
 
     const icon = isRecord(contribution.data) && nonEmpty(contribution.data.icon) ? contribution.data.icon : undefined
 
+    const section =
+      isRecord(contribution.data) && nonEmpty(contribution.data.section) ? contribution.data.section.trim() : undefined
+
     entries.push({
       children: subpagesOf(contribution.data),
       icon,
@@ -213,6 +224,7 @@ export function pluginSettingsEntries({
       order: typeof contribution.order === 'number' ? contribution.order : 0,
       pluginId: pluginIdOf(contribution.source),
       render: contribution.render,
+      section,
       title: contribution.title,
       uid: `desktop:${contribution.id}`
     })

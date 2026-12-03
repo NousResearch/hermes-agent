@@ -46,6 +46,7 @@ import {
   portalOptimisticKey,
   resolvePortalProjectForSession
 } from '@/store/portal-projects'
+import { $portalCarriedSessions, visiblePortalCarriedRows } from '@/store/portal-projects-carried'
 import {
   moveSessionToPortalProjectSynced,
   portalSessionRowFor,
@@ -314,11 +315,17 @@ function PortalMoveToProjectItems({
   const optimisticMap = useStore($portalOptimisticSessionProject)
   const liveRows = useStore($sessions)
   const hydratedRows = useStore($portalProjectSessions)
+  const carried = useStore($portalCarriedSessions)
   const owner = {
     connectionId: ownerRoute?.connectionId ?? null,
     profile: ownerRoute?.targetProfile || ownerRoute?.profile || profile || 'default'
   }
-  const session = portalSessionRowFor(liveRows, hydratedRows, owner, sessionId, { unrouted: !ownerRoute })
+
+  const session = portalSessionRowFor(liveRows, hydratedRows, owner, sessionId, {
+    carried: visiblePortalCarriedRows(carried),
+    unrouted: !ownerRoute
+  })
+
   const agentLabel = owner.profile
   const entry = agentPortalProjectsFor(allProjects, owner)
   const backendSupportsProjectId = ownerSupportsProjectMembership(owner, session ? [session] : undefined, backendSupport)

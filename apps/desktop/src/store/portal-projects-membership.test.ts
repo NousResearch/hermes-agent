@@ -34,6 +34,7 @@ import {
   $portalProjectSessions,
   agentPortalProjectsFor,
   createPortalProject,
+  dropPortalAgentProjects,
   mergeBackendPortalProjects,
   portalOptimisticKey,
   type PortalProject,
@@ -41,6 +42,7 @@ import {
   resolvePortalProjectForSession,
   setPortalProjectSessionsLoaded
 } from '@/store/portal-projects'
+import { $portalCarriedSessions, visiblePortalCarriedRows } from '@/store/portal-projects-carried'
 import {
   createPortalProjectSynced,
   deletePortalProjectSynced,
@@ -51,6 +53,7 @@ import {
   syncPortalAgentProjects
 } from '@/store/portal-projects-sync'
 import { $sessions } from '@/store/session'
+import { $removedSessionIds, tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 
 const owner = { connectionId: null, profile: 'default' }
 
@@ -61,6 +64,7 @@ beforeEach(() => {
   $portalProjectSessions.set({})
   $portalProjectBackendSupport.set({})
   $portalOptimisticSessionProject.set({})
+  $portalCarriedSessions.set({})
   $sessions.set([])
   requestGatewayForAgent.mockReset()
   // The post-write projects.list sync must keep listing the backend project, or it drops it.
@@ -414,6 +418,99 @@ describe('the stored row a session menu acts on', () => {
     const live = [row('default', 'p_other'), row('research', 'p_live')]
 
     expect(portalSessionRowFor(live, $portalProjectSessions.get(), research, 's-1')?.project_id).toBe('p_live')
+  })
+})
+
+// Local-only projects and the loose list render only loaded rows: a chat older than the `$sessions`
+// window that the user moves there must not drop out of the sidebar once its source list moves on.
+describe('an older chat moved outside the loaded window', () => {
+  const older = (id: string) =>
+    ({ id, profile: 'default', project_id: 'p_backend', started_at: 1, title: 'Older chat' }) as SessionInfo
+
+  /** Move an older chat (only in the backend project's hydrated list) and drop it from that list. */
+  async function moveOlder(id: string, target: 'detached' | 'local-only'): Promise<PortalProject> {
+    const { localProject } = seedProjects()
+    setPortalProjectSessionsLoaded(owner, 'p_backend', [older(id)], [id], 1)
+    const stored = target === 'local-only' ? null : ''
+    setSessionProjectMembershipRemote.mockResolvedValue({ ok: true, project_id: stored, revision: 2 })
+
+    const moved =
+      target === 'local-only'
+        ? await moveSessionToPortalProjectSynced(owner, id, localProject)
+        : await persistPortalSessionMembership(owner, id, { state: 'detached' })
+
+    expect(moved).toBe(true)
+    setPortalProjectSessionsLoaded(owner, 'p_backend', [], [], 0)
+
+    return localProject
+  }
+
+  it.each(['local-only', 'detached'] as const)('keeps its confirmed row after a %s move', async target => {
+    const localProject = await moveOlder(`s-${target}`, target)
+    const carried = visiblePortalCarriedRows($portalCarriedSessions.get())
+
+    expect(carried).toEqual([expect.objectContaining({ id: `s-${target}`, title: 'Older chat' })])
+
+    const filed = resolvePortalProjectForSession(
+      agentPortalProjectsFor($portalAgentProjects.get(), owner),
+      carried[0],
+      undefined,
+      {
+        backendSupportsProjectId: true
+      }
+    )
+
+    expect(filed).toBe(target === 'local-only' ? localProject.id : null)
+    // The session menu still finds the row, so its check marks and Undo read the new filing.
+    expect(portalSessionRowFor([], $portalProjectSessions.get(), owner, `s-${target}`, { carried })).toBe(carried[0])
+  })
+
+  it('follows a second move made while it is still outside the loaded window', async () => {
+    await moveOlder('s-again', 'detached')
+    setSessionProjectMembershipRemote.mockResolvedValue({ ok: true, project_id: 'p_backend', revision: 3 })
+
+    expect(await persistPortalSessionMembership(owner, 's-again', { project_id: 'p_backend', state: 'assigned' })).toBe(
+      true
+    )
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get())).toEqual([
+      expect.objectContaining({ id: 's-again', project_id: 'p_backend' })
+    ])
+  })
+
+  it('hides it once archived or deleted, also after the refresh prunes the tombstone', async () => {
+    await moveOlder('s-archived', 'detached')
+    tombstoneSessions(['s-archived'])
+
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get())).toEqual([])
+    // The projects.tree prune drops the tombstone without a release edge.
+    $removedSessionIds.set(new Set())
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get())).toEqual([])
+  })
+
+  it('shows it again when the archive fails and is rolled back', async () => {
+    await moveOlder('s-rollback', 'detached')
+    tombstoneSessions(['s-rollback'])
+    untombstoneSessions(['s-rollback'])
+
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get()).map(row => row.id)).toEqual(['s-rollback'])
+  })
+
+  it('gives way to a loaded row once the chat moves again', async () => {
+    await moveOlder('s-loaded', 'detached')
+    $sessions.set([{ ...older('s-loaded'), project_id: '' }])
+    setSessionProjectMembershipRemote.mockResolvedValue({ ok: true, project_id: 'p_backend', revision: 3 })
+
+    expect(
+      await persistPortalSessionMembership(owner, 's-loaded', { project_id: 'p_backend', state: 'assigned' })
+    ).toBe(true)
+    expect($portalCarriedSessions.get()).toEqual({})
+  })
+
+  it("drops a deleted profile's carried chats", async () => {
+    await moveOlder('s-profile', 'detached')
+    dropPortalAgentProjects(owner)
+
+    expect($portalCarriedSessions.get()).toEqual({})
   })
 })
 

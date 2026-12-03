@@ -14,6 +14,7 @@ import {
   $sidebarStatusFilter
 } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
+import { $portalCarriedSessions, visiblePortalCarriedRows } from '@/store/portal-projects-carried'
 import { $sessionListProfileScope, messagingTotalsKey, sidebarProfileForScope } from '@/store/profile'
 import {
   $cronSessions,
@@ -50,6 +51,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const messaging = useStore($messagingSessions)
   const cron = useStore($cronSessions)
   const removed = useStore($removedSessionIds)
+  const carried = useStore($portalCarriedSessions)
   const pinIds = useStore($pinnedSessionIds)
   const unconfirmed = useStore($unconfirmedPinWrites)
   const activeSessionId = useStore($focusedStoredSessionId)
@@ -103,7 +105,8 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     () =>
       [
         ...new Map(
-          [...pinWrites.rows, ...cron, ...messaging, ...sessions].map(row => [
+          // Older chats this window moved come first, so a loaded row for the same chat replaces them.
+          [...visiblePortalCarriedRows(carried), ...pinWrites.rows, ...cron, ...messaging, ...sessions].map(row => [
             sessionRowKey(row, sessionPinId(row)),
             row
           ])
@@ -111,7 +114,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       ]
         .filter(row => !row.hidden && !removed.has(row.id) && !removed.has(sessionRowKey(row)))
         .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at)),
-    [sessions, messaging, cron, removed, pinWrites.rows]
+    [carried, sessions, messaging, cron, removed, pinWrites.rows]
   )
 
   const all = useMemo(() => allCandidates.filter(row => !row.archived), [allCandidates])

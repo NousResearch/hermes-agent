@@ -4,6 +4,7 @@ import type { SessionInfo } from '@/hermes'
 import { isUnderPath } from '@/lib/path-compare'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
+import { dropPortalCarriedSessions } from '@/store/portal-projects-carried'
 
 export interface BackendProjectRecord {
   id: string
@@ -1231,6 +1232,7 @@ export function rekeyPortalAgentProjects(fromKey: string, toKey?: string): void 
 /** Drop a deleted profile's projects and their expand state, so a later profile of the
  *  same name starts with a clean sidebar instead of inheriting orphaned rows. */
 export function dropPortalAgentProjects(owner: AgentSidebarOwner): void {
+  dropPortalCarriedSessions(owner)
   const key = agentSidebarKey(owner)
   const entry = $portalAgentProjects.get()[key]
 

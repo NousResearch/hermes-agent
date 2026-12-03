@@ -1,0 +1,84 @@
+import { atom } from 'nanostores'
+
+import type { SessionInfo } from '@/hermes'
+import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
+import {
+  captureSessionTombstoneGenerations,
+  sessionRemovalIntersected,
+  type SessionTombstoneGenerationSnapshot,
+  tombstoneRowIds
+} from '@/store/session-removal'
+
+interface CarriedPortalSession {
+  agent: string
+  row: SessionInfo
+  /** Tombstone generations when it was carried: archiving or deleting the chat since then hides it,
+   *  also after a refresh prunes the tombstone. */
+  tombstones: SessionTombstoneGenerationSnapshot
+}
+
+/** Chats older than the `$sessions` window that a membership write in this window moved. Local-only
+ *  projects and the loose list render only loaded rows, and the backend cannot list a local-only
+ *  project's chats, so such a chat keeps its confirmed row here for this window's lifetime (a reload
+ *  loses it). A loaded row for the chat replaces it. */
+export const $portalCarriedSessions = atom<Readonly<Record<string, CarriedPortalSession>>>({})
+
+function carriedKey(owner: AgentSidebarOwner, sessionId: string): string {
+  return `${agentSidebarKey(owner)}\0${sessionId}`
+}
+
+/** Record a confirmed membership for one chat. With no loaded row, the chat's carried copy (or else
+ *  `hydrated`, this owner's hydrated copy) takes `projectId`; a loaded row drops the carried copy. */
+export function carryPortalSession(
+  owner: AgentSidebarOwner,
+  sessionId: string,
+  projectId: null | string,
+  source: { hydrated?: SessionInfo; loaded: boolean }
+): void {
+  const key = carriedKey(owner, sessionId)
+  const current = $portalCarriedSessions.get()
+  const entry = current[key]
+
+  if (source.loaded) {
+    if (entry) {
+      const next = { ...current }
+      delete next[key]
+      $portalCarriedSessions.set(next)
+    }
+
+    return
+  }
+
+  const row = entry?.row ?? source.hydrated
+
+  if (!row) {
+    return
+  }
+
+  $portalCarriedSessions.set({
+    ...current,
+    [key]: {
+      agent: agentSidebarKey(owner),
+      row: { ...row, project_id: projectId },
+      tombstones: entry?.tombstones ?? captureSessionTombstoneGenerations()
+    }
+  })
+}
+
+/** The carried rows the sidebar renders: chats archived or deleted since they were carried stay out. */
+export function visiblePortalCarriedRows(carried: Readonly<Record<string, CarriedPortalSession>>): SessionInfo[] {
+  return Object.values(carried)
+    .filter(entry => !tombstoneRowIds(entry.row).some(id => sessionRemovalIntersected(entry.tombstones, id)))
+    .map(entry => entry.row)
+}
+
+/** Drop a deleted profile's carried chats, so they bring back no agent for it. */
+export function dropPortalCarriedSessions(owner: AgentSidebarOwner): void {
+  const agent = agentSidebarKey(owner)
+  const current = $portalCarriedSessions.get()
+  const next = Object.fromEntries(Object.entries(current).filter(([, entry]) => entry.agent !== agent))
+
+  if (Object.keys(next).length !== Object.keys(current).length) {
+    $portalCarriedSessions.set(next)
+  }
+}

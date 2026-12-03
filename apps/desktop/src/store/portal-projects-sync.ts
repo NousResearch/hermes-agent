@@ -45,6 +45,7 @@ import {
   setPortalProjectSessionsLoading,
   upsertPortalProject
 } from '@/store/portal-projects'
+import { carryPortalSession } from '@/store/portal-projects-carried'
 import { $activeGatewayProfile } from '@/store/profile'
 import { refreshProjects, refreshProjectTree } from '@/store/projects'
 import { $sessions, sessionMatchesStoredId } from '@/store/session'
@@ -127,8 +128,11 @@ export function patchLoadedSessionProjectId(
 ): void {
   const current = $sessions.get()
   let changed = false
+  let loaded = false
   const next = current.map(row => {
     if (sessionMatchesStoredId(row, sessionId) && sessionRowMatchesPortalOwner(row, owner)) {
+      loaded = true
+
       if (row.project_id === projectId && Object.hasOwn(row, 'project_id')) {
         return row
       }
@@ -145,51 +149,64 @@ export function patchLoadedSessionProjectId(
     $sessions.set(next)
   }
 
-  patchHydratedSessionProjectId(owner, sessionId, projectId)
+  const hydrated = patchHydratedSessionProjectId(owner, sessionId, projectId)
+  // A chat outside the `$sessions` window keeps its row where the move put it (a local-only project or
+  // the loose list render only loaded rows), after its source project's list moves on.
+  carryPortalSession(owner, sessionId, projectId, { hydrated, loaded })
 }
 
 /** Keep this owner's hydrated copies of the chat on the confirmed membership: a menu reading a chat
- *  older than the `$sessions` window would otherwise find its source list's old row. */
-function patchHydratedSessionProjectId(owner: AgentSidebarOwner, sessionId: string, projectId: string | null): void {
+ *  older than the `$sessions` window would otherwise find its source list's old row. Returns the
+ *  first patched copy. */
+function patchHydratedSessionProjectId(
+  owner: AgentSidebarOwner,
+  sessionId: string,
+  projectId: string | null
+): SessionInfo | undefined {
   const prefix = portalProjectCacheKey(owner, '')
   const current = $portalProjectSessions.get()
   const next = { ...current }
-  let changed = false
+  let patched: SessionInfo | undefined
 
   for (const [key, entry] of Object.entries(current)) {
     if (!key.startsWith(prefix) || !entry.sessions?.some(row => sessionMatchesStoredId(row, sessionId))) {
       continue
     }
 
-    next[key] = {
-      ...entry,
-      sessions: entry.sessions.map(row => (sessionMatchesStoredId(row, sessionId) ? { ...row, project_id: projectId } : row))
-    }
-    changed = true
+    const sessions = entry.sessions.map(row =>
+      sessionMatchesStoredId(row, sessionId) ? { ...row, project_id: projectId } : row
+    )
+
+    patched ??= sessions.find(row => sessionMatchesStoredId(row, sessionId))
+    next[key] = { ...entry, sessions }
   }
 
-  if (changed) {
+  if (patched) {
     $portalProjectSessions.set(next)
   }
+
+  return patched
 }
 
 function ownerLoadedSessions(owner: AgentSidebarOwner): SessionInfo[] {
   return $sessions.get().filter(row => sessionRowMatchesPortalOwner(row, owner))
 }
 
-/** The stored row a session menu acts on: this owner's `$sessions` row, then its hydrated project
- *  lists, which reach chats older than the `$sessions` window (their `project_id` drives Undo). A
- *  menu without an owner route (the chat header and tabs) then takes any loaded row with that id;
- *  a routed lookup never borrows another owner's row. */
+/** The stored row a session menu acts on: this owner's `$sessions` row, then its carried row (an
+ *  older chat this window moved), then its hydrated project lists, which reach chats older than the
+ *  `$sessions` window (their `project_id` drives Undo). A menu without an owner route (the chat
+ *  header and tabs) then takes any loaded row with that id; a routed lookup never borrows another
+ *  owner's row. */
 export function portalSessionRowFor(
   liveRows: readonly SessionInfo[],
   hydrated: Readonly<Record<string, PortalProjectBackendSessions>>,
   owner: AgentSidebarOwner,
   sessionId: string,
-  options: { unrouted?: boolean } = {}
+  options: { carried?: readonly SessionInfo[]; unrouted?: boolean } = {}
 ): SessionInfo | undefined {
+  const ownRow = (row: SessionInfo) => sessionRowMatchesPortalOwner(row, owner) && sessionMatchesStoredId(row, sessionId)
   // `$sessions` holds every profile's and machine's rows, and the same id can exist in more than one.
-  const live = liveRows.find(row => sessionRowMatchesPortalOwner(row, owner) && sessionMatchesStoredId(row, sessionId))
+  const live = liveRows.find(ownRow) ?? options.carried?.find(ownRow)
 
   if (live) {
     return live

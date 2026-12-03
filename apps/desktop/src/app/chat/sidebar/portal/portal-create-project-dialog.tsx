@@ -19,6 +19,7 @@ import {
   ownerSupportsProjectMembership,
   PORTAL_PROJECT_NAME_MAX
 } from '@/store/portal-projects'
+import { $portalCarriedSessions, visiblePortalCarriedRows } from '@/store/portal-projects-carried'
 import { createPortalProjectSynced, deletePortalProjectSynced, portalSessionRowFor } from '@/store/portal-projects-sync'
 import { pickProjectFolder } from '@/store/projects'
 import { $sessions } from '@/store/session'
@@ -103,6 +104,7 @@ export function PortalCreateProjectDialog() {
       : undefined
     const priorSession = sessionId
       ? portalSessionRowFor($sessions.get(), $portalProjectSessions.get(), owner, sessionId, {
+          carried: visiblePortalCarriedRows($portalCarriedSessions.get()),
           unrouted: activeRequest.unrouted
         })
       : undefined

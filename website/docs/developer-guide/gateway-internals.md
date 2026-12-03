@@ -773,7 +773,7 @@ The gateway reads configuration from multiple sources:
 | `~/.hermes/config.yaml` | Model settings, tool configuration, display options |
 | Environment variables | Override any of the above |
 
-Unlike the CLI (whose `load_cli_config()` is `load_config()`, with the shared `DEFAULT_CONFIG` merged in), the gateway reads `config.yaml` without defaults (`load_user_config_effective()`). A key the user's file does not set is absent there, so a gateway reader supplies its own fallback.
+Unlike the CLI (whose `load_cli_config()` is `load_config()`, with the shared `DEFAULT_CONFIG` merged in, plus a few CLI-only defaults), the gateway reads `config.yaml` and the managed overlay without defaults (`load_user_config_effective()`). A key neither sets is absent there, so a gateway reader supplies its own fallback.
 
 ## Platform Adapters
 

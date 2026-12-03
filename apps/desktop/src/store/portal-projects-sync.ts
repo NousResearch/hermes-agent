@@ -1,6 +1,7 @@
 import { isDefinitiveSessionMutationRejection } from '@hermes/shared'
 
 import {
+  getSessionMutationSnapshot,
   isInvalidProjectError,
   isUnsupportedProjectMembershipError,
   setSessionProjectMembershipRemote
@@ -498,8 +499,30 @@ export interface CreateSyncedProjectOptions {
 
 /** Create a project backed by `projects.db` (supports both folder-less and folder-backed projects).
  *  Falls back to local persistence if the backend is unavailable. */
-/** `moveRefused`: the chat was not moved into the new project (the backend rejected its assignment;
- *  a timeout or lost reply may have come after it committed, so it does not count). */
+// A timeout or lost reply may come after the backend committed the move, or before anything was
+// sent: read the chat's stored membership to tell. If that read fails too, count the chat as not
+// moved, so Undo never writes over a filing this move may not have changed.
+async function chatStayedOut(
+  owner: AgentSidebarOwner,
+  sessionId: string,
+  projectId: string,
+  outcome: MembershipWriteOutcome
+): Promise<boolean> {
+  if (outcome !== 'unknown') {
+    return outcome === 'refused'
+  }
+
+  try {
+    const snapshot = await getSessionMutationSnapshot(sessionId, scopeForPortalOwner(owner))
+
+    return snapshot.project_id !== projectId
+  } catch {
+    return true
+  }
+}
+
+/** `moveRefused`: the chat was not moved into the new project (the backend rejected the assignment,
+ *  or after an ambiguous failure the chat is not stored in the new project). */
 export interface CreatePortalProjectSyncedResult extends CreatePortalProjectResult {
   moveRefused?: boolean
 }
@@ -555,7 +578,9 @@ export async function createPortalProjectSynced(
 
         refreshActiveProjectStores(owner)
 
-        return outcome === 'refused' ? { ...result, moveRefused: true } : result
+        return (await chatStayedOut(owner, options.moveSessionId, mapped.id, outcome))
+          ? { ...result, moveRefused: true }
+          : result
       }
 
       const result = upsertPortalProject(owner, mapped, options.moveSessionId)

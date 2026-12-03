@@ -5,11 +5,13 @@ import type * as SessionsApi from '@/api/sessions'
 import type * as GatewayStore from '@/store/gateway'
 import type * as ProjectsStore from '@/store/projects'
 
+const getSessionMutationSnapshot = vi.fn()
 const requestGatewayForAgent = vi.fn()
 const setSessionProjectMembershipRemote = vi.fn()
 
 vi.mock('@/api/sessions', async importOriginal => ({
   ...(await importOriginal<typeof SessionsApi>()),
+  getSessionMutationSnapshot: (...args: unknown[]) => getSessionMutationSnapshot(...args),
   setSessionProjectMembershipRemote: (...args: unknown[]) => setSessionProjectMembershipRemote(...args)
 }))
 vi.mock('@/store/gateway', async importOriginal => ({
@@ -66,6 +68,7 @@ beforeEach(() => {
     method === 'projects.list' ? { projects: [{ id: 'p_backend', name: 'Backend' }] } : { projects: [] }
   )
   setSessionProjectMembershipRemote.mockReset()
+  getSessionMutationSnapshot.mockReset()
 })
 
 /** Where the sidebar files the chat now, as the resolver every view uses decides it. */
@@ -450,18 +453,26 @@ it('create-and-move resolves only once the assignment has landed', async () => {
   expect(shownProject('s-1')).toBe('p_new')
 })
 
-// A lost reply or timeout may come after the backend committed the assignment, so only a definitive
-// rejection marks the move as refused (Undo then leaves the chat alone).
+// A timeout or lost reply may come after the backend committed the assignment, or before anything was
+// sent: the chat's stored membership tells which. Undo restores only a move that happened.
 it.each([
-  ['a definitive rejection', new Error('409 revision_conflict'), true],
-  ['a timeout', new Error('Request timed out'), undefined]
-])('create-and-move reports a refused move only for %s', async (_label, error, refused) => {
+  ['a definitive rejection', new Error('409 revision_conflict'), 'p_new', true],
+  ['a timeout after the assignment committed', new Error('Request timed out'), 'p_new', undefined],
+  ['a timeout before anything was sent', new Error('Request timed out'), 'p_other', true],
+  ['a timeout whose check also fails', new Error('Request timed out'), new Error('offline'), true]
+])('create-and-move reports whether the chat moved after %s', async (_label, error, stored, refused) => {
   recordPortalBackendProjectSupport(owner, true)
   $sessions.set([{ id: 's-1', profile: 'default', project_id: null, started_at: 1 } as SessionInfo])
   requestGatewayForAgent.mockImplementation(async (_connection: unknown, _profile: unknown, method: string) =>
     method === 'projects.create' ? { project: { id: 'p_new', name: 'New' } } : { projects: [] }
   )
   setSessionProjectMembershipRemote.mockRejectedValue(error)
+
+  if (stored instanceof Error) {
+    getSessionMutationSnapshot.mockRejectedValue(stored)
+  } else {
+    getSessionMutationSnapshot.mockResolvedValue({ exists: true, project_id: stored, runtime_revision: 3 })
+  }
 
   const created = await createPortalProjectSynced(owner, 'New', { moveSessionId: 's-1' })
 

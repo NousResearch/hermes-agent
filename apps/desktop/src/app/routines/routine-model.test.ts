@@ -39,9 +39,9 @@ describe('needs attention', () => {
   it('flags a failed last run, an undelivered one and an overdue slot, in that order', () => {
     expect(routineIssue(job({ latest_execution: failedRun }), NOW)).toBe('failed')
     expect(routineIssue(job({ last_status: 'error' }), NOW)).toBe('failed')
-    expect(routineIssue(job({ latest_execution: { delivery_outcome: 'failed', id: 'x', status: 'completed' } }), NOW)).toBe(
-      'delivery'
-    )
+    expect(
+      routineIssue(job({ latest_execution: { delivery_outcome: 'failed', id: 'x', status: 'completed' } }), NOW)
+    ).toBe('delivery')
     expect(routineIssue(job({ next_run_at: '2026-11-12T08:00:00Z' }), NOW)).toBe('overdue')
     expect(routineIssue(job({}), NOW)).toBeNull()
   })
@@ -93,7 +93,14 @@ describe('grouping by status', () => {
   it('lists routines in the panel’s order, and lands on the next one when one leaves', () => {
     const order = routinesInPanelOrder(jobs, NOW).map(routineTitle)
 
-    expect(order).toEqual(['Flight price monitor', 'Daily brief', 'Weekly review', 'Candidate follow-ups', 'Switched off', 'Done once'])
+    expect(order).toEqual([
+      'Flight price monitor',
+      'Daily brief',
+      'Weekly review',
+      'Candidate follow-ups',
+      'Switched off',
+      'Done once'
+    ])
     expect(neighbourInList(order, title => title === 'Daily brief')).toBe('Weekly review')
     expect(neighbourInList(order, title => title === 'Done once')).toBe('Switched off')
     expect(neighbourInList(['Only'], title => title === 'Only')).toBeNull()
@@ -142,9 +149,9 @@ describe('run chips', () => {
 
     expect(runChip(run({ ended_at: null, scheduler_owned: true }), subject)).toBe('running')
     expect(runChip(run({ cron_execution_id: 'exec-2' }), subject)).toBe('delivery')
-    expect(runChip(run({ cron_execution_id: 'exec-2' }), job({ latest_execution: { id: 'exec-2', status: 'completed' } }))).toBe(
-      'succeeded'
-    )
+    expect(
+      runChip(run({ cron_execution_id: 'exec-2' }), job({ latest_execution: { id: 'exec-2', status: 'completed' } }))
+    ).toBe('succeeded')
     expect(runChip(run({ cron_execution_id: 'exec-1' }), subject)).toBeNull()
     expect(runChip(run({}), job({}))).toBeNull()
   })
@@ -159,6 +166,7 @@ describe('run chips', () => {
 
   it('gives OK and ERROR runs their real outcome, for the newest row and every older one', () => {
     const newest = run({ id: 'cron_output:job:latest', source: 'cron_output', title: 'OK · Finished in 4s' })
+
     const older = run({
       cron_execution_id: 'exec-old',
       id: 'cron_output:job:exec:1',
@@ -166,6 +174,7 @@ describe('run chips', () => {
       started_at: 1,
       title: 'ERROR · RuntimeError: model unreachable\nstderr: …'
     })
+
     // A newest execution the row does not belong to must not lend it that attempt's verdict.
     const subject = job({ latest_execution: { id: 'exec-new', status: 'completed' } })
 

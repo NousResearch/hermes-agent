@@ -376,6 +376,7 @@ const toolPanes = (portal: boolean) => [
     render: renderChatItemsPane
   }
 ]
+
 registry.registerMany(toolPanes($portalShell.get()))
 $portalShell.listen(portal => registry.registerMany(toolPanes(portal)))
 installDeveloperToolPanelWidth()
@@ -612,9 +613,7 @@ const syncWorkspaceTitle = () => {
     ),
     data: {
       // Per Figma 00 · Global: Portal chat tabs carry no leading icon/dot; classic keeps the status dot.
-      tabLead: $portalShell.get()
-        ? undefined
-        : () => <SessionStatusDot session={stored} storedSessionId={selected} />,
+      tabLead: $portalShell.get() ? undefined : () => <SessionStatusDot session={stored} storedSessionId={selected} />,
       // A draft's name lives in its composer, not in any session row, so the
       tabTitle: stored ? undefined : () => <SessionDraftTitle scope={selected} />,
       // Pages aren't tab-able: the main zone's bar stands down while one shows.

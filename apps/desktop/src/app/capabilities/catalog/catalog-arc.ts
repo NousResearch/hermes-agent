@@ -35,11 +35,15 @@ function start(card: HTMLElement) {
   if (reduced()) {
     return
   }
-  const animation = card.animate({ '--catalog-arc': ['0deg', '360deg'] }, {
-    duration: TURN_MS,
-    iterations: Infinity,
-    pseudoElement: '::after'
-  })
+
+  const animation = card.animate(
+    { '--catalog-arc': ['0deg', '360deg'] },
+    {
+      duration: TURN_MS,
+      iterations: Infinity,
+      pseudoElement: '::after'
+    }
+  )
 
   animation.startTime = 0
   arcs.set(card, { animation, timer: 0 })
@@ -52,6 +56,7 @@ function cancelNow(card: HTMLElement) {
   if (!current) {
     return
   }
+
   clearTimeout(current.timer)
   current.animation.cancel()
   arcs.delete(card)
@@ -85,6 +90,7 @@ function onScroll() {
     }
   }
 }
+
 const cardOf = (node: EventTarget | null) => (node instanceof Element ? node.closest<HTMLElement>(CARD) : null)
 
 function enter(event: Event) {

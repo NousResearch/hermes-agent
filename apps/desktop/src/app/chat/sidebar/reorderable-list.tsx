@@ -129,6 +129,7 @@ export function ReorderableList({
     mark(null)
     endPinDrag(pinDrag)
     releaseDragEscape()
+
     // dnd-kit only restores focus for keyboard drags; after a pointer drop the
     // browser leaves :focus on the grab handle, which keeps a focus-within
     // grabber/affordance reveal stuck "on". Drop that focus so the row returns

@@ -96,7 +96,7 @@ function useWindowRoutineSource(): RoutineSource {
   }, [refresh])
 
   const mutate = useCallback(
-    async <T,>(change: () => Promise<T>): Promise<null | T> => {
+    async <T>(change: () => Promise<T>): Promise<null | T> => {
       const { refreshError, stale, value } = await mutateAndRefreshCronJobs(listProfile, change)
 
       if (refreshError) {

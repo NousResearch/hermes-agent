@@ -218,18 +218,14 @@ jobs:
         uses: ./.github/actions/check-clean-worktree
 
   os-tests-win-arm64:
-    name: ${{ matrix.name }}
+    name: Windows-only tests (arm64, ${{ matrix.slice }})
     if: inputs.windows_arm64
     runs-on: windows-latest-16-core-arm
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Windows-only tests (arm64, 1/2)
-            slice: 1/2
-          - name: Windows-only tests (arm64, 2/2)
-            slice: 2/2
+        slice: ['1/2', '2/2']
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1

@@ -132,9 +132,7 @@ def test_invalid_extras_do_not_export_or_install(extras, tmp_path):
     assert not home.exists()
 
 
-def test_windows_environment_ready_avoids_duplicate_native_build_probe(tmp_path, monkeypatch):
-    from pm import native_build
-
+def _ready_arm64_env(tmp_path: Path) -> tuple[dict[str, str], Path]:
     openssl = tmp_path / "openssl"
     for rel in ("include/openssl/ssl.h", "lib/libcrypto.lib", "lib/libssl.lib"):
         p = openssl / rel
@@ -146,8 +144,7 @@ def test_windows_environment_ready_avoids_duplicate_native_build_probe(tmp_path,
         t = bin_dir / tool
         t.write_text("", encoding="utf-8")
         t.chmod(0o755)
-
-    ready_env = {
+    return {
         "VSCMD_ARG_HOST_ARCH": "arm64",
         "VSCMD_ARG_TGT_ARCH": "arm64",
         "INCLUDE": str(tmp_path / "inc"),
@@ -157,17 +154,28 @@ def test_windows_environment_ready_avoids_duplicate_native_build_probe(tmp_path,
         "CC_AARCH64_PC_WINDOWS_MSVC": str(bin_dir / "clang.exe"),
         "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER": str(bin_dir / "link.exe"),
         "PATH": str(bin_dir),
-    }
+    }, openssl
+
+
+def test_windows_environment_ready_checks_required_toolchain_fields(tmp_path):
+    from pm import native_build
+
+    ready_env, _openssl = _ready_arm64_env(tmp_path)
     assert native_build.windows_environment_ready(ready_env) is True
     for drop_key in ("VSCMD_ARG_TGT_ARCH", "OPENSSL_DIR", "CC_AARCH64_PC_WINDOWS_MSVC", "PATH"):
         broken = {k: v for k, v in ready_env.items() if k != drop_key}
         assert native_build.windows_environment_ready(broken) is False, drop_key
 
+
+@pytest.mark.platforms("windows", arch="arm64")
+def test_source_build_environment_reuses_ready_arm64_environment(tmp_path, monkeypatch):
+    from pm import native_build
+
+    ready_env, openssl = _ready_arm64_env(tmp_path)
     source = tmp_path / "src"
     provider = source / "scripts" / "build" / "windows-deps.ps1"
     provider.parent.mkdir(parents=True)
     provider.write_text("# stub\n", encoding="utf-8")
-    monkeypatch.setattr("pm.store.current_target", lambda: "win32-arm64")
     for k, v in ready_env.items():
         monkeypatch.setenv(k, v)
     called = []

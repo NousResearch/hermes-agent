@@ -22,6 +22,10 @@ _PROVIDER = Path("scripts/build/windows-deps.ps1")
 _OPENSSL_FILES = ("include/openssl/ssl.h", "lib/libcrypto.lib", "lib/libssl.lib")
 
 
+def _command_on_path(path_value: str, name: str) -> bool:
+    return any((Path(entry) / name).is_file() for entry in path_value.split(os.pathsep) if entry)
+
+
 def windows_environment_ready(env: Mapping[str, str]) -> bool:
     """True when *env* already carries an initialized ARM64 MSVC/Clang/Rust/OpenSSL toolchain."""
     folded = {k.upper(): v for k, v in env.items()}
@@ -48,8 +52,8 @@ def windows_environment_ready(env: Mapping[str, str]) -> bool:
     path = folded.get("PATH")
     return bool(
         path
-        and shutil.which("cl.exe", path=path)
-        and (shutil.which("rustc.exe", path=path) or shutil.which("rustc", path=path))
+        and _command_on_path(path, "cl.exe")
+        and (_command_on_path(path, "rustc.exe") or _command_on_path(path, "rustc"))
     )
 
 

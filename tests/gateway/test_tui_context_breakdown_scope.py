@@ -215,50 +215,48 @@ async def test_an_idle_meter_reads_the_window_of_the_endpoint_the_session_switch
     assert payload['context_max'] == 8192, payload
 
 
-def test_the_idle_window_is_the_resolvers_offline_answer_for_every_route(tmp_path, monkeypatch):
-    """Over a corpus of routes and configs: with no network, the full resolver's answer is its offline
-    steps then a guess. The idle meter's local lookup must return that answer whenever the resolver did
-    not guess, and 0 (the token total) where it did: same order, no step of its own."""
+def test_the_idle_window_is_the_resolvers_own_answer_for_every_route(tmp_path, monkeypatch):
+    """Over a corpus of routes and configs, an idle read never resolves: before any resolution it knows only
+    the route's pin and the window the resolver persisted. After the resolver ran for the route (a turn, or
+    the gateway's startup warm-up), it reads exactly that answer, or 0 where the resolver guessed."""
     import itertools
     import requests
     from agent.context_pin import is_fallback_context_length
-    from agent.model_metadata import DEFAULT_CONTEXT_LENGTHS, get_model_context_length
+    from agent.model_metadata import get_model_context_length, save_context_length
     from gateway.session_mutation_compress import _configured_context_length
-    from gateway.session_tui_reads import _idle_route, _local_context_length
+    from gateway.session_tui_reads import _idle_lookup, _idle_route
     from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
+    from hermes_constants import OPENROUTER_BASE_URL
 
     def offline(*args, **kwargs):
         raise requests.ConnectionError('offline corpus')
     monkeypatch.setattr(requests.Session, 'request', offline)
     monkeypatch.setattr(requests, 'get', offline)
     monkeypatch.setattr(requests, 'post', offline)
-    from agent.model_metadata import save_context_length
-    from hermes_constants import OPENROUTER_BASE_URL
-    models = [*sorted(DEFAULT_CONTEXT_LENGTHS)[:4], 'deepseek-chat', 'claude-opus-4-6', 'cached-model-y',
-              'or-only-model', 'unlisted-model-x']
-    catalog = json.dumps({'deepseek': {'id': 'deepseek', 'models': {'deepseek-chat': {
-        'id': 'deepseek-chat', 'limit': {'context': 128000, 'output': 8000}}}}})
     loop = 'http://127.0.0.1:9/v1'
     routes = {'': '', 'openrouter': OPENROUTER_BASE_URL, 'anthropic': 'https://api.anthropic.com',
-              'deepseek': 'https://api.deepseek.com/v1', 'custom': loop, 'loopalt': loop}
-    providers = list(routes)
+              'deepseek': 'https://api.deepseek.com/v1', 'minimax': 'https://api.minimax.io/anthropic',
+              'custom': loop, 'loopalt': loop}
+    models = ['claude-opus-4-6', 'deepseek-chat', 'MiniMax-M3', 'cached-model-y', 'or-only-model', 'unlisted-model-x']
     configs = [
         {},
         {'model_overrides': {'deepseek': {'deepseek-chat': {'context_window': 64000}}}},
         {'custom_providers': [{'name': 'loopalt', 'base_url': loop,
                                'models': {'unlisted-model-x': {'context_length': 8192}}}]},
     ]
-    checked = 0
-    for index, (extra, model, provider) in enumerate(itertools.product(configs, models, providers)):
+    # Every local source holds something, so an answer the idle read re-derived would differ somewhere.
+    catalog = json.dumps({
+        'deepseek': {'id': 'deepseek', 'models': {'deepseek-chat': {'id': 'deepseek-chat', 'limit': {'context': 128000}}}},
+        'minimax': {'id': 'minimax', 'models': {'MiniMax-M3': {'id': 'MiniMax-M3', 'limit': {'context': 512000}}}}})
+    for index, (extra, model, provider) in enumerate(itertools.product(configs, models, routes)):
+        if provider == 'loopalt' and 'custom_providers' not in extra:
+            continue  # a named endpoint exists only where config declares it
         home = tmp_path / f'home{index}'
-        home.mkdir()
+        (home / 'cache').mkdir(parents=True)
         monkeypatch.setenv('HERMES_HOME', str(home))
-        config = {'model': {'default': model, 'provider': provider,
-                            **({'base_url': loop} if provider == 'custom' else {})}, **extra}
-        (home / 'config.yaml').write_text(json.dumps(config))
-        # Every local source holds something, so a step out of the resolver's order changes an answer.
+        (home / 'config.yaml').write_text(json.dumps({'model': {
+            'default': model, 'provider': provider, **({'base_url': loop} if provider == 'custom' else {})}, **extra}))
         (home / 'models_dev_cache.json').write_text(catalog)
-        (home / 'cache').mkdir()
         (home / 'cache' / 'openrouter_model_metadata.json').write_text(json.dumps(
             {'or-only-model': {'context_length': 444444}, 'deepseek-chat': {'context_length': 99999}}))
         for url, length in ((OPENROUTER_BASE_URL, 333333), ('https://api.deepseek.com/v1', 222222)):
@@ -266,11 +264,13 @@ def test_the_idle_window_is_the_resolvers_offline_answer_for_every_route(tmp_pat
         config = load_config_readonly()
         base_url = routes[provider]  # the endpoint the runtime calls: the resolver's input
         custom = get_compatible_custom_providers(config)
-        full = get_model_context_length(
-            model, base_url=base_url, provider=provider, custom_providers=custom,
-            config_context_length=_configured_context_length(config, model, provider, base_url, custom))
+        pin = _configured_context_length(config, model, provider, base_url, custom)
+        assert _idle_route(config)[1].rstrip('/') == base_url.rstrip('/'), (provider, _idle_route(config))
+        cold = _idle_lookup(config, model)
+        full = get_model_context_length(model, base_url=base_url, provider=provider, custom_providers=custom,
+                                        config_context_length=pin)
         guessed = is_fallback_context_length(full, model=model, base_url=base_url)
-        local = _local_context_length(config, model, *_idle_route(config))
-        assert local == (0 if guessed else full), (model, provider, extra, base_url, full, local)
-        checked += 1
-    assert checked == len(configs) * len(models) * len(providers)
+        warm = _idle_lookup(config, model)
+        case = (model, provider, extra, full, cold, warm)
+        assert cold in {0, full} and (cold == full if pin else True), case
+        assert warm == (0 if guessed else full), case

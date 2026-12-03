@@ -27,7 +27,7 @@ from tools.mcp.oauth import (
     _make_callback_handler,
     _paste_callback_reader,
 )
-from tools.mcp.oauth_manager import MCPOAuthManager
+from tools.mcp.auth.coordinator import MCPOAuthManager
 
 
 def _find_free_port() -> int:
@@ -169,7 +169,7 @@ class TestHermesTokenStorage:
     def test_corrupt_tokens_returns_none(self, tmp_path, monkeypatch):
         import asyncio
         from mcp.shared.auth import OAuthMetadata
-        from tools.mcp.oauth_device import DeviceOAuthMetadata
+        from tools.mcp.auth.device import DeviceOAuthMetadata
 
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         storage = HermesTokenStorage("bad-server")
@@ -905,7 +905,8 @@ def test_provider_preserves_server_url_path():
     itself for authorization-server discovery via
     ``OAuthContext.get_authorization_base_url``; Hermes must not pre-strip.
     """
-    from tools.mcp import oauth as mcp_oauth, oauth_manager as mcp_oauth_manager
+    from tools.mcp import oauth as mcp_oauth
+    from tools.mcp.auth import coordinator as mcp_oauth_manager
 
     captured: dict = {}
 

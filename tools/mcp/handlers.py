@@ -444,7 +444,7 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
     *swallowed_401* answers whether the wire saw a 401 for this call that the SDK folded into *exc*."""
     if not _is_auth_error(exc) and not swallowed_401():
         return None
-    from tools.mcp.oauth_manager import get_manager
+    from tools.mcp.auth.coordinator import get_manager
     try:
         recovered = _loop._run_on_mcp_loop(lambda: get_manager().handle_401(server_name, None), timeout=10)
     except Exception as rec_exc:

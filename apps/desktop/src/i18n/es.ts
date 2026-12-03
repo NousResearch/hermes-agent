@@ -992,7 +992,7 @@ export const esOverrides = {
         description: 'Espacio de trabajo con menos brillo'
       },
       system: {
-        label: 'Sistema',
+        label: 'Automático',
         description: 'Seguir la apariencia del SO'
       }
     },

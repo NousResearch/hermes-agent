@@ -627,6 +627,8 @@ gateway:
   yolo:
     disabled: "⚠️ Mód YOLO **AS** don seisiún seo — beidh cead de dhíth d'orduithe contúirteacha."
     enabled: "⚡ Mód YOLO **AR** don seisiún seo — gach ordú ceadaithe go huathoibríoch. Úsáid go cúramach."
+    admin_only: "Ní féidir ach le riarthóirí an gheata mód YOLO a chasadh air."
+    shared_refused: "Ní féidir mód YOLO a chasadh air i gcomhrá nó i snáithe roinnte — gheobhadh baill eile é freisin. Úsáid teachtaireacht dhíreach."
   shared:
     fallback_model_suffix: " — cúltaca do `{primary}`"
     session_db_unavailable: "Níl bunachar sonraí na seisiún ar fáil."

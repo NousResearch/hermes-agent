@@ -29,12 +29,15 @@ def reload_env(monkeypatch, tmp_path):
                         lambda *, scope=None: shutdown_scopes.append(scope))
     scoped_homes: list[str] = []
 
-    def _discover():
-        discovered_homes.append(hermes_constants.hermes_home_key())
+    def _reconcile():
+        home_key = hermes_constants.hermes_home_key()
+        discovered_homes.append(home_key)
+        shutdown_scopes.append(home_key)
         if current_secret_scope() is not None:
-            scoped_homes.append(hermes_constants.hermes_home_key())
+            scoped_homes.append(home_key)
+        return {"removed": [], "restarted": [], "added": [], "pending": []}
 
-    monkeypatch.setattr(_mcp_discovery, "discover_mcp_tools", _discover)
+    monkeypatch.setattr(_mcp_discovery, "reconcile_mcp_servers_with_config", _reconcile)
     monkeypatch.setattr(_mcp_agent, "refresh_agent_mcp_tools",
                         lambda agent, **_kw: refreshed.append(agent.name) or set())
     monkeypatch.setattr(srv, "_compute_mcp_rev", lambda: "rev-a")

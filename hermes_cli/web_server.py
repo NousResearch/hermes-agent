@@ -1061,6 +1061,9 @@ def _configure_auth_gate(
             host,
             ", ".join(p.name for p in list_providers()),
         )
+        from hermes_cli.dashboard_auth.single_owner import multi_account_providers, multi_account_warning
+        if multi_account := multi_account_providers():
+            _log.warning("%s", multi_account_warning(multi_account))
 
 
 def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False, external_supervisor: bool = False):

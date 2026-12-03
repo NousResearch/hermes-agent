@@ -253,6 +253,9 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     attachments: list[CanonicalAttachment] | None = None
     finite: bool = False
     unattended: bool = False
+    # A Hermes turn ran this finite submitter (``agent.turn_lineage``). It only removes trust (no
+    # remote repository writes under ``single_query_mode: deny``); ``false`` is the same as omitting it.
+    hermes_launched: bool = False
     surface: str | None = None
     voice_context: str | None = None
     interrupted: bool = False

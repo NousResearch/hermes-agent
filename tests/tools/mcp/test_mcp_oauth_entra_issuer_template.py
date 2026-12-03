@@ -47,7 +47,7 @@ def _asm_doc(issuer, **extra):
 
 
 def test_template_matches_only_the_two_entra_multi_tenant_endpoints():
-    from tools.mcp.oauth_device import DeviceOAuthMetadata
+    from tools.mcp.auth.device import DeviceOAuthMetadata
     from tools.mcp.oauth_provider import entra_issuer_template_matches
 
     def meta(issuer):
@@ -112,7 +112,7 @@ def test_template_matches_tolerates_plain_metadata_objects():
 @pytest.mark.asyncio
 async def test_device_flow_accepts_the_entra_template_document():
     from mcp.client.auth.exceptions import OAuthFlowError
-    from tools.mcp.oauth_device import DeviceOAuthMetadata, _device_metadata
+    from tools.mcp.auth.device import DeviceOAuthMetadata, _device_metadata
     from tools.mcp.client import sdk_httpx
 
     httpx = sdk_httpx()
@@ -234,7 +234,7 @@ async def _run_browser_flow(tmp_path, monkeypatch, *, asm_issuer, redirect_iss):
     from pydantic import AnyUrl
 
     from tools.mcp.oauth import HermesTokenStorage, _authorization_code_result
-    from tools.mcp.oauth_manager import _HERMES_PROVIDER_CLS, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
     from tools.mcp.client import sdk_httpx
 
     httpx = sdk_httpx()

@@ -935,14 +935,16 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-settings-row-label-line` | `1.4` | ″ |  |
 | `--portal-settings-section-line` | `1.25rem` | ″ | Section heads: Nous/Compact SemiBold on a 20px line, at the UI step (Figma's 13 drawn at 14). |
 | `--portal-settings-meta-font` | `var(--portal-font-body)` | ″ |  |
-| `--portal-weight-extralight` | `200` | ″ | Weights: Display ExtraLight 200 and Light 300, Body Regular 400, UI Medium 500, SemiBold 600. |
+| `--portal-weight-display` | `400` | ″ | Weights (HADESK-332): Oswald display headers stay Regular 400; Mona Sans shifts up one step (400 -> 500, 500 -> 600, 600/700 unchanged) for legibility on dark surfaces. |
 | `--portal-weight-light` | `300` | ″ |  |
-| `--portal-weight-regular` | `400` | ″ |  |
-| `--portal-weight-medium` | `500` | ″ |  |
+| `--portal-weight-regular` | `500` | ″ |  |
+| `--portal-weight-medium` | `600` | ″ |  |
 | `--portal-weight-semibold` | `600` | ″ |  |
-| `--portal-tracking-title` | `-3px` | ″ | Tracking per role: page titles take -3px, other display titles tighten a hair, small UI opens up, captions and chips open most. |
-| `--portal-tracking-overview` | `-0.03em` | ″ |  |
-| `--portal-tracking-display` | `-0.01em` | ″ |  |
+| `--font-weight-normal` | `500` | ″ |  |
+| `--font-weight-medium` | `600` | ″ |  |
+| `--portal-tracking-title` | `-1px` | ″ | Tracking per role: display headers take -1px (HADESK-332), small UI opens up, captions and chips open most. |
+| `--portal-tracking-overview` | `-1px` | ″ |  |
+| `--portal-tracking-display` | `-1px` | ″ |  |
 | `--portal-tracking-ui` | `0.01em` | ″ |  |
 | `--portal-tracking-chip` | `0.04em` | ″ |  |
 | `--portal-tracking-caption` | `0.06em` | ″ |  |
@@ -1174,7 +1176,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-label-size` | `var(--portal-type-ui-size)` | ″ |  |
 | `--portal-sidebar-label-line` | `1rem` | ″ |  |
 | `--portal-sidebar-label-glyph` | `1rem` | ″ |  |
-| `--portal-sidebar-row-weight` | `600` | ″ | Row titles: Nous/Compact SemiBold at 20px line (16292:15538). |
+| `--portal-sidebar-row-weight` | `500` | ″ | Row titles: Nous/Compact at 20px line (16292:15538) — Medium 500 at rest, SemiBold 600 when open (HADESK-332). |
 | `--portal-sidebar-row-line` | `1.25rem` | ″ |  |
 | `--portal-sidebar-hover` | `var(--portal-raw-ink-4)` | ″ |  |
 | `--portal-sidebar-press` | `color-mix(in srgb, var(--ui-base) 7%, transparent)` | ″ |  |

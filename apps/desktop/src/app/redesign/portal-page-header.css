@@ -68,6 +68,7 @@
   color: var(--ui-text-secondary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-ui);
   line-height: 1.5;
 }
@@ -448,6 +449,40 @@
   min-height: 3rem;
   align-items: center;
   gap: 1rem;
+}
+
+/* HADESK-336: the tab's own tools sit on a second row under the tab row. Row 1 keeps HADESK-236's
+   bottom divider; the bar's own bottom edge makes way for it so there is exactly one hairline. */
+:where(:root[data-shell='portal']) .portal-page-sticky-bar[data-secondary] {
+  border-bottom: 0;
+}
+
+:where(:root[data-shell='portal'])
+  .portal-page-sticky-bar[data-secondary]
+  > .portal-page-sticky-row:first-child {
+  border-bottom: 1px solid var(--portal-stroke-divider);
+}
+
+:where(:root[data-shell='portal']) .portal-page-sticky-row-secondary {
+  min-height: 3rem;
+}
+
+@container page-tab-bar (max-width: 36rem) {
+  /* Row 1 is only tabs and the view toggle: keep them on one line instead of pushing the toggle
+     onto its own wrapped row. Row 2 owns the wrapping tools. */
+  :where(:root[data-shell='portal'])
+    .portal-page-sticky-bar[data-secondary]
+    > .portal-page-sticky-row:first-child {
+    flex-wrap: nowrap;
+  }
+
+  :where(:root[data-shell='portal'])
+    .portal-page-sticky-bar[data-secondary]
+    > .portal-page-sticky-row:first-child
+    > .portal-page-sticky-controls {
+    flex: 0 0 auto;
+    justify-content: flex-end;
+  }
 }
 
 @container page-tab-bar (max-width: 36rem) {

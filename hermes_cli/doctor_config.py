@@ -799,3 +799,20 @@ def _check_retired_session_reset(should_fix: bool, f: Finding) -> None:
     else:
         check_warn(format_notice(*found))
         f.manual_issues.append(format_notice(*found))
+
+
+@doctor_check("Dashboard sign-in", "(could not check: {e})")
+def _check_dashboard_sign_in(should_fix: bool, f: Finding) -> None:
+    """Warn when a configured dashboard sign-in can admit more than one account: each one acts as the owner.
+    A warning, not an issue: who may sign in is the operator's call, and nothing here can fix it."""
+    from hermes_cli.dashboard_auth.single_owner import DOCS_URL, multi_account_providers
+    from hermes_cli.plugins import discover_plugins
+    discover_plugins()  # the dashboard-auth plugins register a provider only when it is configured
+    names = multi_account_providers()
+    if not names:
+        check_ok("Dashboard sign-in admits one account at most", "(or none is configured)")
+        return
+    check_warn("Dashboard sign-in can admit more than one account", f"({', '.join(names)})")
+    check_info("Everyone who signs in acts as you: the same chats, memory, agent and terminal.")
+    check_info("Give each person their own Hermes profile or instance, or limit the login app to your account.")
+    check_info(DOCS_URL)

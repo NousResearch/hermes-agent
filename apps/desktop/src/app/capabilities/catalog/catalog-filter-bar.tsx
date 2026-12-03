@@ -33,6 +33,8 @@ interface CatalogFilterBarProps {
   sortControl: ReactNode
   actions: ReactNode
   resultCount: number
+  /** Render Sort beside Filters (row 2) instead of inside the popover (classic/HADESK-336). */
+  sortInline?: boolean
 }
 
 /** Chips shown before the rest collapse behind "+N"; a selected chip always shows. */
@@ -40,6 +42,25 @@ const VISIBLE_CHIPS = 3
 
 const sourceFacetLabel = (value: string, tierLabel: string | undefined, sourceLabels?: Record<string, string>) =>
   tierLabel ?? sourceLabels?.[value] ?? catalogLabel(value)
+
+/** The popover's "Sort by" field; row 2 hides it because Sort stands beside Filters (HADESK-336). */
+function FilterSortField({ control, inline, label }: { control: ReactNode; inline: boolean; label: string }) {
+  if (inline) {
+    return null
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <span className="text-xs text-(--ui-text-tertiary)">{label}</span>
+      {control}
+    </div>
+  )
+}
+
+/** The standalone Sort control, right after Filters on row 2 (HADESK-336). */
+function FilterRowSort({ inline, control }: { inline: boolean; control: ReactNode }) {
+  return inline && control ? <div className="catalog-filter-sort">{control}</div> : null
+}
 
 export function CatalogFilterBar(props: CatalogFilterBarProps) {
   const { t } = useI18n()
@@ -183,10 +204,7 @@ export function CatalogFilterBar(props: CatalogFilterBarProps) {
                     {c.clearFilters}
                   </Button>
                 </div>
-                <div className="flex flex-col gap-2">
-                  <span className="text-xs text-(--ui-text-tertiary)">{c.sortBy}</span>
-                  {props.sortControl}
-                </div>
+                <FilterSortField control={props.sortControl} inline={Boolean(props.sortInline)} label={c.sortBy} />
                 <div className="flex items-center justify-between gap-3">
                   <Button
                     aria-pressed={props.facets.installedOnly}
@@ -257,6 +275,7 @@ export function CatalogFilterBar(props: CatalogFilterBarProps) {
             </PopoverContent>
           </Popover>
         </div>
+        <FilterRowSort control={props.sortControl} inline={Boolean(props.sortInline)} />
       </div>
     </div>
   )

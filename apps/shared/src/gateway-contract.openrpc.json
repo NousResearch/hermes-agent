@@ -12043,6 +12043,11 @@
             "title": "Unattended",
             "type": "boolean"
           },
+          "hermes_launched": {
+            "default": false,
+            "title": "Hermes Launched",
+            "type": "boolean"
+          },
           "surface": {
             "anyOf": [
               {

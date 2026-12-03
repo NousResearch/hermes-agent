@@ -46,6 +46,7 @@ describe('portal-session-filter (HADESK-247)', () => {
     output_tokens: 50,
     started_at: 100
   })
+
   const s2 = makeSessionInfo({
     actual_cost_usd: 0.5,
     id: 's2',
@@ -54,6 +55,7 @@ describe('portal-session-filter (HADESK-247)', () => {
     output_tokens: 1000,
     started_at: 250
   })
+
   const s3 = makeSessionInfo({
     actual_cost_usd: 0.01,
     id: 's3',
@@ -62,15 +64,15 @@ describe('portal-session-filter (HADESK-247)', () => {
     output_tokens: 5,
     started_at: 50
   })
+
   const dots: Record<string, SessionDotState> = { s1: 'idle', s2: 'unread', s3: 'working' }
 
   it('filters sessions by selected status buckets (folding background/stalled into working)', () => {
     expect(filterPortalSessions([s1, s2, s3], [], dots).map(s => s.id)).toEqual(['s1', 's2', 's3'])
     expect(filterPortalSessions([s1, s2, s3], ['unread', 'working'], dots).map(s => s.id)).toEqual(['s2', 's3'])
-    expect(filterPortalSessions([s1, s2, s3], ['working'], { s1: 'background', s2: 'idle', s3: 'stalled' }).map(s => s.id)).toEqual([
-      's1',
-      's3'
-    ])
+    expect(
+      filterPortalSessions([s1, s2, s3], ['working'], { s1: 'background', s2: 'idle', s3: 'stalled' }).map(s => s.id)
+    ).toEqual(['s1', 's3'])
   })
 
   it('sorts sessions by created, status, tokens, and cost while preserving drag order on updated', () => {

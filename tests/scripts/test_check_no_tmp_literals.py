@@ -188,7 +188,22 @@ def test_base_scopes_scan_to_changed_files_and_fails_open_on_guard_edit(tmp_path
     assert "tools/clean.py:1" in out
     assert "plugin-catalog/drift.yaml" not in out
 
+    # Replacing a symlink with a regular file (git status T) is still checked.
+    (repo / "tools" / "clean.py").write_text("X = 2\n", encoding="utf-8")
+    (repo / "tools" / "link.py").symlink_to("clean.py")
+    git("add", "-A")
+    git("commit", "-q", "-m", "add symlink")
+    link_base = git("rev-parse", "HEAD")
+    (repo / "tools" / "link.py").unlink()
+    (repo / "tools" / "link.py").write_text('Y = "/tmp/replaced"\n', encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "replace symlink with regular file")
+    capsys.readouterr()
+    assert mod.main(["--base", link_base]) == 1
+    assert "tools/link.py:1" in capsys.readouterr().out
+
     # Editing the guard itself fails open to a full-repo scan.
+    (repo / "tools" / "link.py").write_text("Y = 1\n", encoding="utf-8")
     (repo / "tools" / "clean.py").write_text("X = 3\n", encoding="utf-8")
     (repo / "scripts").mkdir()
     (repo / "scripts" / "check_no_tmp_literals.py").write_text("# edited\n", encoding="utf-8")

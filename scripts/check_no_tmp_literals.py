@@ -209,9 +209,9 @@ def _is_excluded_rel(rel: Path) -> bool:
 
 
 def _changed_files(root: Path, base: str) -> list[Path] | None:
-    """Added/modified/renamed files relative to *base*, or None to fail open to a full scan."""
+    """Added/modified/renamed/type-changed files relative to *base*, or None to fail open."""
     proc = subprocess.run(
-        ["git", "-C", str(root), "diff", "--name-only", "--diff-filter=ACMR", "-z", base, "HEAD"],
+        ["git", "-C", str(root), "diff", "--name-only", "--diff-filter=ACMRT", "-z", base, "HEAD"],
         capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
         stdin=subprocess.DEVNULL, timeout=120, check=False,
     )

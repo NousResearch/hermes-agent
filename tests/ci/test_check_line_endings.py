@@ -80,3 +80,18 @@ def test_base_ignores_preexisting_crlf_and_catches_new_crlf(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "catalog/new.yaml" in out
     assert "catalog/drift.yaml" not in out
+
+    # Deleting a nested .gitattributes fails open to a full-index check so newly exposed CRLF fails.
+    (repo / "catalog" / "new.yaml").write_bytes(b"name: y\n")
+    _git(repo, "add", "catalog/new.yaml")
+    (repo / "sub").mkdir()
+    (repo / "sub" / ".gitattributes").write_text("*.txt -text\n")
+    _stage_raw(repo, "sub/kept.txt", b"hello\r\n")
+    _git(repo, "add", "sub/.gitattributes")
+    _git(repo, "-c", "user.name=T", "-c", "user.email=t@e.com", "commit", "-q", "-m", "nested attrs")
+    attr_base = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "rm", "-q", "sub/.gitattributes")
+    _git(repo, "-c", "user.name=T", "-c", "user.email=t@e.com", "commit", "-q", "-m", "drop nested attrs")
+    capsys.readouterr()
+    assert cle.main(["--root", str(repo), "--base", attr_base]) == 1
+    assert "sub/kept.txt" in capsys.readouterr().out

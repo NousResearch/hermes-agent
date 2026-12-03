@@ -29,17 +29,23 @@ _BAD_INDEX = {"i/crlf", "i/mixed"}
 
 
 def _changed_paths(root: Path, base: str) -> set[str] | None:
-    """Added/modified/renamed paths since *base*, or None to fail open to a full-index check."""
+    """Added/modified/renamed/type-changed paths since *base*, or None to fail open."""
+    all_diff = subprocess.run(
+        ["git", "diff", "--name-only", "-z", base, "HEAD"],
+        cwd=root, capture_output=True, stdin=subprocess.DEVNULL, timeout=120, check=False,
+    )
+    if all_diff.returncode != 0:
+        return None
+    all_rels = {r.decode("utf-8", errors="surrogateescape") for r in all_diff.stdout.split(b"\0") if r}
+    if any(Path(p).name == ".gitattributes" or p == "scripts/ci/check_line_endings.py" for p in all_rels):
+        return None
     proc = subprocess.run(
-        ["git", "diff", "--name-only", "--diff-filter=ACMR", "-z", base, "HEAD"],
+        ["git", "diff", "--name-only", "--diff-filter=ACMRT", "-z", base, "HEAD"],
         cwd=root, capture_output=True, stdin=subprocess.DEVNULL, timeout=120, check=False,
     )
     if proc.returncode != 0:
         return None
-    rels = {r.decode("utf-8", errors="surrogateescape") for r in proc.stdout.split(b"\0") if r}
-    if ".gitattributes" in rels or "scripts/ci/check_line_endings.py" in rels:
-        return None
-    return rels
+    return {r.decode("utf-8", errors="surrogateescape") for r in proc.stdout.split(b"\0") if r}
 
 
 def offenders(root: Path, base: str | None = None) -> list[str]:

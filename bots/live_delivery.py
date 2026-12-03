@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from hermes_cli.active_sessions import _FileLock
+from persistence.core.errors import AuthorityRefusal
 from tools.context import run_async
 
 log = logging.getLogger(__name__)
@@ -60,7 +61,12 @@ def _bound_local_target(store, sid):
     marks = store.bindings.binding_marks(owner, lineage_of=sid)
     if not marks.policy or marks.lineage_owner != owner:
         return None
-    receipt = store.bindings.receipt(owner)
+    try:
+        receipt = store.bindings.receipt(owner)
+    except AuthorityRefusal:
+        # An unreadable receipt is the gateway's to refuse (``storage_unavailable``); raised here, a
+        # producer would read it as an unreachable authority and park the output for good.
+        return None
     return receipt.current_target if sid in receipt.lineage else None
 
 

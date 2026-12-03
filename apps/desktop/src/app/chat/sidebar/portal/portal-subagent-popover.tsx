@@ -215,6 +215,7 @@ export function PortalSubagentPopoverHost() {
 
   const r = t.sidebar.row
   const count = summary.activeCount
+  const taskStatusText = { done: r.taskStatusDone, failed: t.common.failed, working: r.taskStatusRunning }
 
   const heading =
     dotState === 'working'
@@ -268,7 +269,7 @@ export function PortalSubagentPopoverHost() {
                   )}
                   <span className="portal-subagent-popover-goal">{task.goal}</span>
                 </span>
-                <span className="portal-subagent-popover-state">{active ? r.taskStatusRunning : r.taskStatusDone}</span>
+                <span className="portal-subagent-popover-state">{taskStatusText[glyphState]}</span>
               </li>
             )
           })}

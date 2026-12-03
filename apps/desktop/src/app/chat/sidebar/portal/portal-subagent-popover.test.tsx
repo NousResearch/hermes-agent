@@ -9,7 +9,7 @@ import { ESCAPE_PRIORITY, pushEscapeLayer } from '@/lib/escape-layers'
 import { releaseApprovalKey } from '@/lib/keybinds/approval-keys'
 import { $sessions } from '@/store/session'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
-import { $subagentsBySession } from '@/store/subagents'
+import { $subagentsBySession, type SubagentProgress, type SubagentStatus } from '@/store/subagents'
 import { makeCwdSession } from '@/test/session-info'
 
 import {
@@ -41,27 +41,25 @@ function KeybindHarness() {
   return null
 }
 
-/** A delegating chat whose row is hovered: the popover host shows its running task. */
-function mountOpenPopover(extra: ReactNode = null) {
+const task = (id: string, status: SubagentStatus, taskIndex = 0): SubagentProgress => ({
+  filesRead: [],
+  filesWritten: [],
+  goal: `Goal ${id}`,
+  id,
+  parentId: null,
+  startedAt: 1 + taskIndex,
+  status,
+  stream: [],
+  taskCount: 1,
+  taskIndex,
+  updatedAt: 2
+})
+
+/** A delegating chat whose row is hovered: the popover host lists its tasks. */
+function mountOpenPopover(extra: ReactNode = null, tasks: SubagentProgress[] = [task('audit', 'running')]) {
   $sessions.set([makeCwdSession('/repo', { id: SESSION_ID, title: 'Delegating chat' })])
   publishSessionState(`rt-${SESSION_ID}`, { ...createClientSessionState(SESSION_ID), busy: true })
-  $subagentsBySession.set({
-    [`rt-${SESSION_ID}`]: [
-      {
-        filesRead: [],
-        filesWritten: [],
-        goal: 'Audit contrast',
-        id: 'audit',
-        parentId: null,
-        startedAt: 1,
-        status: 'running',
-        stream: [],
-        taskCount: 1,
-        taskIndex: 0,
-        updatedAt: 2
-      }
-    ]
-  })
+  $subagentsBySession.set({ [`rt-${SESSION_ID}`]: tasks })
 
   const view = render(
     <MemoryRouter>
@@ -180,5 +178,24 @@ describe('Escape over the open subagent popover', () => {
 
     expect(screen.queryByRole('tooltip')).toBeNull()
     expect(deny).not.toHaveBeenCalled()
+  })
+})
+
+describe('the popover task list', () => {
+  it('names failed and interrupted tasks as failed, not done', () => {
+    mountOpenPopover(null, [
+      task('live', 'running', 0),
+      task('broke', 'failed', 1),
+      task('cut', 'interrupted', 2),
+      task('ok', 'completed', 3)
+    ])
+
+    const stateOf = (id: string) =>
+      screen.getByText(`Goal ${id}`).closest('li')!.querySelector('.portal-subagent-popover-state')!.textContent
+
+    expect(stateOf('live')).toBe('Running')
+    expect(stateOf('broke')).toBe('Failed')
+    expect(stateOf('cut')).toBe('Failed')
+    expect(stateOf('ok')).toBe('Done')
   })
 })

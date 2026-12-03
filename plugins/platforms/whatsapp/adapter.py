@@ -604,6 +604,10 @@ _BRIDGE_PASSTHROUGH_ENV = (
     "WHATSAPP_MENTION_PATTERNS", "WHATSAPP_FREE_RESPONSE_CHATS", "WHATSAPP_DEBUG",
     "WHATSAPP_FORWARD_OWNER_MESSAGES", "WHATSAPP_MAX_MESSAGE_LENGTH",
     "WHATSAPP_CHUNK_DELAY_MS", "WHATSAPP_SEND_TIMEOUT_MS",
+    # Baileys local patch (validate-connection.js) reads this at load to declare the SMB_ANDROID
+    # companion platform in the login payload, which makes WhatsApp deliver view-once media with
+    # content instead of an empty stub (oprek view-once SMB identity test, 3 Dec 2026).
+    "WHATSAPP_SMB_ANDROID_IDENTITY",
 )
 # Everything a bridge bakes in at startup and never re-reads: the passthrough env plus the keys
 # _bridge_env() resolves itself (mode mirrors the --mode argv). Adoption must verify all of it,

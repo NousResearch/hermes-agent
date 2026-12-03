@@ -37,6 +37,7 @@ import { createOutboundIdTracker } from './outbound_ids.js';
 import { classifyOwnerMessageGate } from './owner_message_gate.js';
 import { bridgeAuthProof, createBridgeAuthMiddleware } from './bridge_auth.js';
 import { installStatusAck } from './status_ack.js';
+import { createDecryptHealth, REPAIR_HINT } from './session_health.js';
 import {
   addMentions,
   buildPollPayload,
@@ -426,6 +427,24 @@ function enqueueDeliveryStatus(args) {
   }
 }
 
+// Process-wide, not per socket: a desynced session stays desynced across reconnects (#163178).
+const decryptHealth = createDecryptHealth();
+
+function reportDecryptHealth(change) {
+  const health = decryptHealth.snapshot();
+  if (change === 'failing') {
+    console.error(`❌ WhatsApp cannot decrypt incoming messages: ${health.failedMessages} messages failed `
+      + `(${health.lastError}) and none decrypted since. The Signal session is out of sync. ${REPAIR_HINT}`);
+  } else {
+    console.log('✅ WhatsApp decrypted an incoming message again; session healthy.');
+  }
+  // The adapter has no /health poll while running: the transition rides the /messages queue it already drains.
+  deliveryQueue.push({ event: 'session_health', ...health, hint: health.state === 'failing' ? REPAIR_HINT : '' });
+  if (deliveryQueue.length > MAX_QUEUE_SIZE) {
+    deliveryQueue.shift();
+  }
+}
+
 let sock = null;
 let connectionState = 'disconnected';
 
@@ -650,6 +669,8 @@ async function startSocket() {
     ].filter(Boolean)));
 
     for (const msg of messages) {
+      const decryptChange = decryptHealth.observe(msg);
+      if (decryptChange) reportDecryptHealth(decryptChange);
       if (!msg.message) continue;
 
       const chatId = msg.key.remoteJid;
@@ -1264,8 +1285,12 @@ app.get('/chat/:id', async (req, res) => {
 
 // Health check
 app.get('/health', (req, res) => {
+  const decrypt = decryptHealth.snapshot();
   res.json({
+    // ``status`` stays the transport state (adoption and startup wait on it); ``healthy`` also needs decrypting sessions.
     status: connectionState,
+    healthy: connectionState === 'connected' && decrypt.state === 'ok',
+    decrypt,
     queueLength: messageQueue.length,
     uptime: process.uptime(),
     scriptHash: SCRIPT_HASH,

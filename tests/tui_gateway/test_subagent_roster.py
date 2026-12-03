@@ -122,16 +122,14 @@ def test_roster_includes_live_top_level_child_tasks_in_start_order(roster):
     register, call, _db, _home = roster
     register("c-late", parent="parent-a", goal="Verify dark contrast", depth=1, started_at=200.0, status="queued")
     register("c-early", parent="parent-a", goal="Audit 14 screens", depth=1, started_at=100.0, status="running")
-    register("c-weird", parent="parent-a", goal="Coerced status", depth=1, started_at=None, status="unexpected")
     register("g1", parent="parent-a", goal="Grandchild internal step", depth=2, started_at=150.0, status="running")
 
     entry = call()["parent-a"]
 
-    assert entry["subagents"] == 3
+    assert entry["subagents"] == 2
     assert entry.get("tasks") == [
         {"subagent_id": "c-early", "goal": "Audit 14 screens", "status": "running", "started_at": 100.0},
         {"subagent_id": "c-late", "goal": "Verify dark contrast", "status": "queued", "started_at": 200.0},
-        {"subagent_id": "c-weird", "goal": "Coerced status", "status": "running", "started_at": None},
     ]
     assert "Grandchild internal step" not in json.dumps(entry)
 

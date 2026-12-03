@@ -38,7 +38,8 @@ Behaviour (all behaviours selectable via env var ``MOCK_LSP_SCRIPT``):
   diagnostics.  Holds every push until the file named by ``MOCK_LSP_GATE`` exists (a server slower
   than the write, released by the test), else after ``MOCK_LSP_PUSH_DELAY`` (default 0.4s).
 - ``"incremental"`` — apply ranged edits as UTF-16 and expose the server's
-  document mirror through hover, for synchronization contract tests.
+  document mirror through hover, for synchronization contract tests. With
+  ``MOCK_LSP_WATCH_PATH``, a changed-file watch notification reloads that file.
 - ``"clean_eof"`` — closes stdout after ``didOpen`` but keeps the
   process and stdin alive.
 - ``"malformed_frame"`` — writes an invalid frame after ``didOpen``,
@@ -60,6 +61,7 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 
 def _push_by_content(params, is_change, error_diag):
@@ -93,6 +95,19 @@ def _push_slow(params, is_change, error_diag):
 
 _PUSH_HANDLERS = {"by_content": _push_by_content, "slow_push": _push_slow}
 _IGNORED_NOTIFICATIONS = {"initialized", "workspace/didChangeConfiguration", "workspace/didChangeWatchedFiles"}
+
+
+def _ignore_or_reload_notification(msg, documents):
+    method = msg.get("method")
+    if method not in _IGNORED_NOTIFICATIONS:
+        return False
+    if method == "workspace/didChangeWatchedFiles" and (
+        watched_path := os.environ.get("MOCK_LSP_WATCH_PATH")
+    ):
+        for change in msg["params"]["changes"]:
+            if change["type"] == 2 and change["uri"] in documents:
+                documents[change["uri"]] = Path(watched_path).read_text(encoding="utf-8")
+    return True
 
 
 def _late_pull(msg: dict) -> bool:
@@ -210,7 +225,7 @@ def main():
                 return 0
             continue
 
-        if msg.get("method") in _IGNORED_NOTIFICATIONS:
+        if _ignore_or_reload_notification(msg, documents):
             continue
 
         if msg.get("method") == "workspace/didChangeWorkspaceFolders":

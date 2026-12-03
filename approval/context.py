@@ -9,6 +9,7 @@ import contextvars
 import logging
 import os
 from agent.i18n import t
+from gateway.session_context import bound_turn_origin
 from hermes_cli.config import cfg_get
 from utils import env_var_enabled, is_truthy_value
 
@@ -206,6 +207,27 @@ def _is_unattended_platform_approval_context() -> bool:
 # fire-and-forget ``POST -> 202`` with no reader. Notifier presence is only a meaningful
 # "someone can answer" discriminator on api_server, whose turn paths choose whether to register one.
 _NOTIFIER_BLIND_APPROVAL_PLATFORMS = frozenset({"webhook", "msgraph_webhook"})
+
+
+# ``MessageEvent.turn_origin`` values: turns Hermes starts by itself, with no person's input and
+# nobody known to be waiting (#60056): a Kanban card's terminal event waking its subscriber, a
+# background process's notification, an async delegation's result. A prompt in that chat may have
+# no one to answer it, so the turn resolves from ``approvals.unattended_mode`` like a webhook turn.
+# All three, or an unattended turn launders a refused write through a background process or a
+# delegation whose result turn would run it. A person's steer joining the turn clears its origin.
+_UNATTENDED_TURN_STARTERS = {"kanban_wake": "a Kanban notification",
+                             "process_notification": "a background process notification",
+                             "delegation_result": "a background delegation's result"}
+
+
+def _unattended_turn_starter() -> str | None:
+    """What started the running gateway turn when Hermes started it by itself, else None."""
+    return _UNATTENDED_TURN_STARTERS.get(bound_turn_origin())
+
+
+def _is_unattended_turn_approval_context() -> bool:
+    """True inside a gateway turn Hermes started by itself (a Kanban wake, a process or delegation result)."""
+    return _unattended_turn_starter() is not None
 
 
 def _is_single_query_approval_context() -> bool:

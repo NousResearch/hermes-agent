@@ -5,6 +5,7 @@ import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { DEFAULT_BACKEND_READY_TIMEOUT_MS } from './backend-health'
+import { teardownSshState } from './connection-apply'
 import { sshGatewayAttachEnabled } from './feature-flags'
 import {
   type GatewayEndpoint,
@@ -19,6 +20,7 @@ import {
   attachSshGateway,
   connectSshGateway,
   createSshGatewayTickets,
+  discardDeadSshState,
   parseTicketsProbe,
   PROBE_ATTEMPTS,
   PROBE_LOCAL_MARGIN_MS,
@@ -28,6 +30,7 @@ import {
   probeAttemptBoundMs,
   probeCommand,
   probeSshGateway,
+  releaseSshGatewayState,
   REQUIRED_TICKET_PURPOSES,
   SERVICE_SESSION_NOT_RUNNING,
   sshGatewayConnectionDescriptor,
@@ -471,5 +474,96 @@ describe('the remote branch of the native helpers', () => {
     expect(await tickets.mint('native-http')).toBe('tk-native-http-own')
     await tickets.close()
     await expect(tickets.mint('native-http')).rejects.toThrow(/^Gateway ticket channel/)
+  })
+})
+
+describe('detach-only lifecycle', () => {
+  test('disconnect/quit of an attached connection closes its ticket command, forward and transport, and runs no remote command', async () => {
+    const ssh: any = fakeSsh(command => (command.includes('--probe') ? PROBE : attachReply({ state: 'ready', endpoint: ENDPOINT })))
+    ssh.cancelForward = vi.fn(async () => undefined)
+    ssh.close = vi.fn(async () => undefined)
+
+    const gateway = (await connectSshGateway({
+      ssh,
+      hermes: 'hermes',
+      openForward: async () => 51000,
+      cancelForward: (l, r) => ssh.cancelForward(l, r)
+    }))!
+
+    const unregisterGatewayTickets = registerRemoteGatewayTickets(gateway.baseUrl, gateway.endpoint, gateway.tickets)
+    const state = { ssh, gateway, unregisterGatewayTickets, localPort: 51000, remotePort: 47001, ownershipId: 'o1' }
+    const execsBefore = ssh.execs.length
+
+    // main.ts teardownSshConnection: the gateway branch's cleanupRemote.
+    await teardownSshState(state, { cleanupRemote: () => releaseSshGatewayState(state) })
+
+    expect(ssh.execs).toHaveLength(execsBefore)
+    expect(ssh.cancelForward).toHaveBeenCalledWith(51000, 47001)
+    expect(ssh.close).toHaveBeenCalledTimes(1)
+    // The descriptor's minter is gone: a request on it reads as a gone owner (redial attaches again).
+    await expect(nativeGatewayHttpHeaders({ baseUrl: gateway.baseUrl, gatewayEndpoint: gateway.endpoint }, `${gateway.baseUrl}/api/config`)).rejects.toThrow('Gateway ticket channel is closed')
+  })
+
+  test('release is safe on a state without a gateway and when unregister throws', async () => {
+    await releaseSshGatewayState({})
+    const close = vi.fn(async () => undefined)
+
+    await expect(releaseSshGatewayState({
+      gateway: { tickets: { close } } as any,
+      unregisterGatewayTickets: () => {
+        throw new Error('boom')
+      }
+    })).rejects.toThrow('boom')
+    expect(close).toHaveBeenCalled()
+  })
+})
+
+describe('discarding a dead transport', () => {
+  test('releases the attachment before the state is dropped, and nothing reopens a ticket command through it', async () => {
+    let opens = 0
+    const order: string[] = []
+
+    const ssh: any = {
+      exec: async () => '',
+      close: async () => {
+        order.push('close')
+      },
+      openLines: () => {
+        opens += 1
+        throw new Error('the retired transport was reopened')
+      }
+    }
+
+    const endpoint: GatewayEndpoint = { ...ENDPOINT, transport: 'ssh' }
+    const baseUrl = 'http://127.0.0.1:51000'
+    const tickets = createSshGatewayTickets(ssh, 'hermes', endpoint)
+    const registered = registerRemoteGatewayTickets(baseUrl, endpoint, tickets)
+    const states = new Map<string, any>()
+
+    states.set('office', {
+      ssh,
+      gateway: { tickets },
+      unregisterGatewayTickets: () => {
+        order.push(`unregister (state cached: ${states.has('office')})`)
+        registered()
+      }
+    })
+
+    await discardDeadSshState(states, 'office', scope => order.push(`keepalive ${scope}`))
+
+    expect(order).toEqual(['unregister (state cached: true)', 'close', 'keepalive office'])
+    expect(states.has('office')).toBe(false)
+    // A request still holding the old descriptor reads as a gone owner and opens nothing.
+    await expect(nativeGatewayHttpHeaders({ baseUrl, gatewayEndpoint: endpoint }, `${baseUrl}/api/status`)).rejects.toThrow('Gateway ticket channel is closed')
+    await expect(tickets.mint('native-http')).rejects.toThrow(/^Gateway ticket channel/)
+    expect(opens).toBe(0)
+  })
+
+  test('a private-serve state goes exactly as before: close, keepalive, drop', async () => {
+    const order: string[] = []
+    const states = new Map<string, any>([['box', { ssh: { close: async () => { order.push('close') } } }]])
+    await discardDeadSshState(states, 'box', scope => order.push(`keepalive ${scope}`))
+    expect(order).toEqual(['close', 'keepalive box'])
+    expect(states.size).toBe(0)
   })
 })

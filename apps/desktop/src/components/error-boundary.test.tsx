@@ -398,6 +398,7 @@ describe('RootErrorFallback classic recovery', () => {
         <Bomb />
       </RootErrorBoundary>
     )
+
     expect(screen.queryByRole(SWITCH.role, { name: SWITCH.name })).toBeNull()
     classic.unmount()
 

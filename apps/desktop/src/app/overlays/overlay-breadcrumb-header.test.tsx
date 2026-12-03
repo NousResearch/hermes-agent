@@ -19,6 +19,7 @@ it('shares the V2 destination title while retaining breadcrumb and toolbar actio
   const group = { id: 'plugins', label: 'Plugins', active: true, icon: Wrench, onSelect: openGroup }
   const child = { ...group, id: 'kanban', label: 'Kanban', onSelect: openChild }
   const grandchild = { ...child, id: 'board', label: 'Board' }
+
   const { container } = render(
     <OverlayBreadcrumbHeader
       child={child}
@@ -28,6 +29,7 @@ it('shares the V2 destination title while retaining breadcrumb and toolbar actio
       trailing={<button onClick={refresh}>Refresh</button>}
     />
   )
+
   expect(screen.getByRole('heading', { level: 1, name: 'Board' })).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
 

@@ -81,8 +81,7 @@ describe('browserTabExternalUrl', () => {
 })
 
 type DockData =
-  | { collapsible?: boolean; dock?: { pane?: string; pos?: string }; lifecycleKeepAlive?: boolean }
-  | undefined
+  { collapsible?: boolean; dock?: { pane?: string; pos?: string }; lifecycleKeepAlive?: boolean } | undefined
 
 function paneDataOf(paneId: string) {
   return registry.getArea('panes').find(entry => entry.id === paneId)?.data as DockData
@@ -223,12 +222,14 @@ describe('preview tiles mirror the visible session tabs', () => {
     preview.openBrowserTab()
     const browser = tree.treePanesWithPrefix('preview-tile:')[0]
     expect(browser).toBeTruthy()
-    expect(model.findGroupOfPane(tree.$layoutTree.get()!, browser)?.id)
-      .toBe(model.findGroupOfPane(tree.$layoutTree.get()!, 'files')?.id)
+    expect(model.findGroupOfPane(tree.$layoutTree.get()!, browser)?.id).toBe(
+      model.findGroupOfPane(tree.$layoutTree.get()!, 'files')?.id
+    )
     session.$selectedStoredSessionId.set('sess-2')
     session.$selectedStoredSessionId.set('sess-1')
-    expect(model.findGroupOfPane(tree.$layoutTree.get()!, browser)?.id)
-      .toBe(model.findGroupOfPane(tree.$layoutTree.get()!, 'files')?.id)
+    expect(model.findGroupOfPane(tree.$layoutTree.get()!, browser)?.id).toBe(
+      model.findGroupOfPane(tree.$layoutTree.get()!, 'files')?.id
+    )
   })
 
   const htmlTarget = (path: string) =>

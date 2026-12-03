@@ -47,9 +47,7 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
   const labels = redesignSettingsLabels(t, navCopy)
 
   const currentTab =
-    pathname === SETTINGS_ROUTE
-      ? (new URLSearchParams(search).get('tab') ?? REDESIGN_SETTINGS_SECTIONS[0])
-      : null
+    pathname === SETTINGS_ROUTE ? (new URLSearchParams(search).get('tab') ?? REDESIGN_SETTINGS_SECTIONS[0]) : null
 
   useEffect(() => {
     $globalSettingsMenuOpen.set(false)
@@ -57,6 +55,7 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
   }, [pathname, search])
 
   useEffect(() => () => $globalSettingsMenuOpen.set(false), [])
+
   const setOpen = (next: boolean) => {
     $globalSettingsMenuOpen.set(next)
 
@@ -187,7 +186,9 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
               className="portal-settings-menu-item"
               onClick={() => {
                 setOpen(false)
-                void navigate(agentPageHref({ connectionId: activeConnectionId || 'local', profile: activeProfile || 'default' }))
+                void navigate(
+                  agentPageHref({ connectionId: activeConnectionId || 'local', profile: activeProfile || 'default' })
+                )
               }}
               role="menuitem"
               type="button"

@@ -313,3 +313,61 @@ def test_catalog_batch_does_not_snapshot_a_marked_skill(catalog, monkeypatch):
         old_string='Original', new_string='Changed')]))
     assert not result['success'], result
     assert calls == []
+
+
+@pytest.mark.parametrize('route', ['preview', 'search'])
+def test_provider_scope_never_borrows_another_profile(client, catalog, monkeypatch, route):
+    home = get_hermes_home()
+    other = home / 'profiles/other'
+    other.mkdir(parents=True)
+    (other / 'config.yaml').write_text('{}')
+    from hermes_cli import profiles
+    monkeypatch.setattr(profiles, '_get_profiles_root', lambda: home / 'profiles')
+    params = {'profile': 'other', 'identifier': plan()['identifier']} if route == 'preview' else {
+        'profile': 'other', 'source': source_id('fixture-catalog', 'team'), 'q': 'x'}
+    response = client.get('/api/skills/hub/' + route, params=params)
+    assert response.status_code == 404, response.text
+
+
+def test_provider_name_uninstall_alias_never_spawns_stock(client, catalog, monkeypatch):
+    from hermes_cli.web_routers import skills
+    monkeypatch.setattr(skills, 'spawn_profile_action', lambda *_args, **_kw: pytest.fail('stock spawn'))
+    result = client.post('/api/skills/hub/uninstall', json={'name': plan()['identifier']})
+    assert result.status_code == 409, result.text
+    assert result.json()['error']['code'] == 'review_required'
+
+
+def test_read_host_timeout_is_source_scoped(catalog, monkeypatch):
+    from hermes_cli.skill_catalog.registry import snapshot
+    from hermes_cli.skill_catalog.service import Service
+    entry, = snapshot()
+    def timeout(*_args, **_kwargs):
+        raise TimeoutError('private')
+    monkeypatch.setattr(type(entry.provider), 'availability', timeout)
+    source, = Service(get_hermes_home()).sources()
+    assert source['state'] == 'unavailable'
+    assert 'private' not in source['message']
+
+
+def test_installed_join_preserves_load_name_and_rejects_foreign_claim(catalog, monkeypatch):
+    from hermes_cli.skill_catalog.registry import snapshot
+    from hermes_cli.skill_catalog import installed
+    from tools import skills_tool
+    home = get_hermes_home()
+    target = home / 'skills/category/managed'
+    target.mkdir(parents=True)
+    (target / 'SKILL.md').write_text('---\nname: managed\ndescription: Managed\n---\nOriginal')
+    (target / '.hermes-catalog.json').write_text(json.dumps(dict(schema_version=1,
+        plugin_id='fixture-catalog', source=source_id('fixture-catalog', 'team'), identifier=plan()['identifier'])))
+    entry, = snapshot()
+    row = dict(identifier=plan()['identifier'], name='managed', target_relative_path='category/managed',
+        managed_state='installed', installed_version='1', latest_version='2', installation_revision='r1', actions=['update'])
+    monkeypatch.setattr(installed, 'pages', lambda *_args: [row])
+    monkeypatch.setattr(skills_tool, '_skill_catalog', lambda **_kwargs: [dict(load_name='category/managed', path=target / 'SKILL.md')])
+    output, = installed.extend_installed_rows([dict(name='category/managed')])
+    assert output['name'] == 'category/managed'
+    assert output['actions'] == ['update']
+    row['identifier'] = entry.source_id + ':foreign'
+    output, = installed.extend_installed_rows([dict(name='category/managed')])
+    assert output['provider']['actions'] == []
+    assert output['managed_state'] == 'unavailable'

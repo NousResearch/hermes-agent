@@ -209,7 +209,8 @@
     {
       "source": "skill-catalog-provider.md (experimental synchronous catalog and skill-local provenance)",
       "entries": [
-        "hermes_cli.skill_catalog:SkillCatalogProvider"
+        "hermes_cli.skill_catalog:SkillCatalogProvider",
+        "tools.skill_usage:skill_file_lock"
       ]
     },
     {

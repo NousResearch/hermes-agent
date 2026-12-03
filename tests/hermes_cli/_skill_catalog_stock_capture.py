@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-BASE = '31ce88f86e6cf4a66ef6aa315e4657a31bcf9915'
+BASE = 'cdf7f4ca5f066ac47c87a80cdf01d52e0c221fe7'
 STATES = ('never-used', 'previously-disabled', 'flag-off', 'signed-out')
 REQUESTS = (
     ('GET', '/api/skills', None),

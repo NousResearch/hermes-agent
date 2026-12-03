@@ -133,13 +133,7 @@ async def delegate(request, stock):
     extension = route in ('review', 'confirm')
     selected = body.get('profile') if type(body) is dict else None
     if provider or extension:
-        if len(raw) > 256 * 1024:
-            raise CatalogError('request_too_large', 'Catalog request exceeds 256 KiB.')
-        if (selected is not None and type(selected) is not str) or (
-                selected is not None and query.get('profile') not in (None, selected)):
-            raise CatalogError('invalid_request', 'Conflicting catalog profiles.')
-        if len(query.getlist('profile')) > 1:
-            raise CatalogError('invalid_request', 'Ambiguous catalog profiles.')
+        _admit(raw, selected, query)
     service = await asyncio.to_thread(_lookup, selected or query.get('profile'))
     if provider or extension:
         return await _action(request, stock, service, body, identifier, route, selected)
@@ -192,24 +186,34 @@ async def missing_extension(request: Request):
 
 
 async def _action(request, stock, service, body, identifier, route, selected):
-        if not service.entries():
-            if route in ('review', 'confirm') and not (type(identifier) is str and identifier.startswith('plugin.')):
-                return await stock(request)
-            service.resolve(identifier)
-        if request.method == 'POST':
-            destructive_profile(selected or request.query_params.get('profile'), 'Skill catalog action')
-        if route == 'preview':
-            _fields(body, ('identifier',), ('profile', 'version'))
-            return JSONResponse(await _run(service, service.read, 'inspect', identifier, dict(version=body.get('version'))))
-        if route == 'review':
-            _fields(body, ('identifier', 'action'), ('profile', 'version'))
-            return JSONResponse(await _run(service, service.review, identifier, body['action'], body.get('version')))
-        if route in ('confirm', 'install', 'update', 'uninstall'):
-            action = body.get('action') if route == 'confirm' else route
-            _fields(body, ('identifier',), ('profile', 'action', 'review_token', 'acknowledgements', 'name'))
-            service.resolve(identifier)
-            if 'review_token' not in body:
-                raise CatalogError('review_required', 'Review this action before confirming.')
-            return JSONResponse(await _run(service, service.confirm, identifier, action,
-                                           body['review_token'], body.get('acknowledgements', [])))
-        raise CatalogError('unsupported', 'Catalog action is unsupported.')
+    if not service.entries():
+        if route in ('review', 'confirm') and not (type(identifier) is str and identifier.startswith('plugin.')):
+            return await stock(request)
+        service.resolve(identifier)
+    if request.method == 'POST':
+        destructive_profile(selected or request.query_params.get('profile'), 'Skill catalog action')
+    if route == 'preview':
+        _fields(body, ('identifier',), ('profile', 'version'))
+        return JSONResponse(await _run(service, service.read, 'inspect', identifier, dict(version=body.get('version'))))
+    if route == 'review':
+        _fields(body, ('identifier', 'action'), ('profile', 'version'))
+        return JSONResponse(await _run(service, service.review, identifier, body['action'], body.get('version')))
+    if route in ('confirm', 'install', 'update', 'uninstall'):
+        action = body.get('action') if route == 'confirm' else route
+        _fields(body, ('identifier',), ('profile', 'action', 'review_token', 'acknowledgements', 'name'))
+        service.resolve(identifier)
+        if 'review_token' not in body:
+            raise CatalogError('review_required', 'Review this action before confirming.')
+        return JSONResponse(await _run(service, service.confirm, identifier, action,
+                                       body['review_token'], body.get('acknowledgements', [])))
+    raise CatalogError('unsupported', 'Catalog action is unsupported.')
+
+
+def _admit(raw, selected, query):
+        if len(raw) > 256 * 1024:
+            raise CatalogError('request_too_large', 'Catalog request exceeds 256 KiB.')
+        if (selected is not None and type(selected) is not str) or (
+                selected is not None and query.get('profile') not in (None, selected)):
+            raise CatalogError('invalid_request', 'Conflicting catalog profiles.')
+        if len(query.getlist('profile')) > 1:
+            raise CatalogError('invalid_request', 'Ambiguous catalog profiles.')

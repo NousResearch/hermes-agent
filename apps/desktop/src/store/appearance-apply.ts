@@ -14,10 +14,19 @@ import { layoutPresetTier, LAYOUTS_AREA } from '@/components/pane-shell/tree/pre
 import { registry } from '@/contrib/registry'
 import { matchesQuery } from '@/hooks/use-media-query'
 import { ACCENT_SWATCH_IDS, resolveAccentPick, type ResolvedAccent } from '@/themes/accents'
+import { persistBaseColor } from '@/themes/base-color'
 import type { ThemeMode } from '@/themes/context'
 import { persistAccent } from '@/themes/persist-accent'
+import {
+  BASE_COLOR_SWATCH_IDS,
+  DARK_VARIANTS,
+  type DarkVariant,
+  resolveBaseColorPick,
+  type ResolvedBaseColor
+} from '@/themes/precision-studio'
 import { requestMode } from '@/themes/request'
 
+import { isDarkVariant, persistDarkVariant } from './dark-variant'
 import { $interfaceMode, setInterfaceMode } from './interface-mode'
 import { applyDesktopLayoutPreset, openLayoutPickPanes } from './pane-focus'
 
@@ -25,13 +34,17 @@ export const THEME_MODES: readonly ThemeMode[] = ['light', 'dark', 'system']
 
 export interface AppearanceValues {
   accent?: string
+  baseColor?: string
+  darkVariant?: DarkVariant
   layout?: string
   mode?: ThemeMode
 }
 
-/** What was applied, in the ids the agent reads: `accent` is a swatch id, `custom:#rrggbb`, or null for the theme's own. */
+/** What was applied, in the ids the agent reads: `accent`/`baseColor` is a swatch id, `custom:#rrggbb`, or null for default. */
 export interface AppliedAppearance {
   accent?: null | string
+  baseColor?: null | string
+  darkVariant?: DarkVariant
   layout?: string
   mode?: ThemeMode
 }
@@ -92,6 +105,28 @@ export function applyAppearance(values: AppearanceValues): AppearanceAnswer {
     }
   }
 
+  let baseColor: ResolvedBaseColor | undefined
+
+  if (values.baseColor !== undefined) {
+    baseColor = resolveBaseColorPick(values.baseColor)
+
+    if (!baseColor) {
+      return {
+        available: [...BASE_COLOR_SWATCH_IDS, 'default'],
+        error: `Unknown base color "${values.baseColor}".`,
+        success: false
+      }
+    }
+  }
+
+  if (values.darkVariant !== undefined && !isDarkVariant(values.darkVariant)) {
+    return {
+      available: [...DARK_VARIANTS],
+      error: `Unknown dark variant "${values.darkVariant}".`,
+      success: false
+    }
+  }
+
   if (values.layout !== undefined && !listedLayoutIds().includes(values.layout)) {
     return { available: listedLayoutIds(), error: `Unknown layout "${values.layout}".`, success: false }
   }
@@ -106,6 +141,16 @@ export function applyAppearance(values: AppearanceValues): AppearanceAnswer {
   if (accent) {
     persistAccent(accent.hex)
     applied.accent = accent.id
+  }
+
+  if (baseColor) {
+    persistBaseColor(baseColor.id)
+    applied.baseColor = baseColor.id
+  }
+
+  if (values.darkVariant !== undefined) {
+    persistDarkVariant(values.darkVariant)
+    applied.darkVariant = values.darkVariant
   }
 
   if (values.layout !== undefined) {

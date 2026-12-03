@@ -16,7 +16,16 @@ import { createContext, type ReactNode, useCallback, useContext, useEffect, useM
 import { $registryVersion } from '@/contrib/registry'
 import { matchesQuery, useMediaQuery } from '@/hooks/use-media-query'
 import { persistString, persistStringRecord, storedString, storedStringRecord } from '@/lib/storage'
+import {
+  $darkVariantVersion,
+  activeDarkVariant,
+  DARK_VARIANT_STORAGE_KEYS,
+  notifyDarkVariantStorageChange,
+  persistDarkVariant,
+  storedDarkVariant as readStoredDarkVariant
+} from '@/store/dark-variant'
 import { recordFeatureUse } from '@/store/desktop-metrics'
+import { $portalAccent, type PortalAccent } from '@/store/portal-accent'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $connection } from '@/store/session'
 import { $portalShell, usePortalShell } from '@/store/shell-variant'
@@ -30,9 +39,25 @@ import {
   localDisplaySkinName,
   localDisplaySkinProfile
 } from './backend-sync'
+import {
+  $baseColorOverride,
+  $baseColorVersion,
+  activeBaseColor,
+  BASE_COLOR_STORAGE_KEYS,
+  notifyBaseColorStorageChange,
+  persistBaseColor
+} from './base-color'
 import { writeBootPalette } from './boot-palette'
 import { $chatFontFamily, chosenChatFontFamily, resolveChatFontFamily } from './chat-font'
 import { harmonize, normalizeHex, readableInk } from './color'
+import {
+  buildPrecisionStudioTheme,
+  type DarkVariant,
+  PORTAL_ACCENT_HEX,
+  PRECISION_STUDIO_DEFAULT_ACCENT,
+  PRECISION_STUDIO_THEME_NAME,
+  type ResolvedBaseColor
+} from './precision-studio'
 import {
   BUILTIN_THEME_LIST,
   DEFAULT_TYPOGRAPHY,
@@ -227,12 +252,80 @@ function deriveFrom(seed: DesktopTheme, mode: 'light' | 'dark'): DesktopTheme {
   }
 }
 
-const deriveTheme = (skinName: string, mode: 'light' | 'dark'): DesktopTheme =>
-  deriveFrom({ ...(resolveTheme(skinName) ?? nousTheme), name: skinName }, mode)
-
 /** The theme a saved accent was retinted from; any other theme is its own base. */
 export const accentBase = (theme: DesktopTheme): DesktopTheme =>
   (theme.accentOf && resolveTheme(theme.accentOf)) || theme
+
+const isPrecisionSeed = (seed: DesktopTheme): boolean =>
+  (seed.accentOf ?? seed.name) === PRECISION_STUDIO_THEME_NAME
+
+function resolvePrecisionAccentHex(
+  seed: DesktopTheme,
+  accentOverride: null | string,
+  portalAccent: PortalAccent,
+  portalShell: boolean
+): string {
+  if (accentOverride) {
+    return normalizeHex(accentOverride) ?? PRECISION_STUDIO_DEFAULT_ACCENT
+  }
+
+  const prefix = `${PRECISION_STUDIO_THEME_NAME}-accent-`
+
+  if (seed.accentOf === PRECISION_STUDIO_THEME_NAME && seed.name.startsWith(prefix)) {
+    const parsed = normalizeHex(seed.name.slice(prefix.length))
+
+    if (parsed) {
+      return parsed
+    }
+  }
+
+  if (portalShell) {
+    return PORTAL_ACCENT_HEX[portalAccent]
+  }
+
+  return PRECISION_STUDIO_DEFAULT_ACCENT
+}
+
+function resolveDynamicTheme(
+  seed: DesktopTheme,
+  mode: 'light' | 'dark',
+  options: {
+    accentOverride: null | string
+    baseHex: string
+    darkVariant: DarkVariant
+    portalAccent: PortalAccent
+    portalShell: boolean
+  }
+): DesktopTheme {
+  if (!isPrecisionSeed(seed)) {
+    return options.accentOverride === null
+      ? deriveFrom(seed, mode)
+      : deriveFrom(accentedTheme(seed, options.accentOverride), mode)
+  }
+
+  const accentHex = resolvePrecisionAccentHex(seed, options.accentOverride, options.portalAccent, options.portalShell)
+
+  const built = buildPrecisionStudioTheme({
+    accentHex,
+    baseHex: options.baseHex,
+    mode,
+    variant: options.darkVariant
+  })
+
+  const extraBackendCSS = $backendCustomCSS.get()[PRECISION_STUDIO_THEME_NAME]
+  const customCSS = extraBackendCSS ? `${built.customCSS}\n${extraBackendCSS}` : built.customCSS
+
+  return deriveFrom(
+    {
+      ...built,
+      name: seed.name,
+      label: seed.label,
+      accentOf: seed.accentOf,
+      customCSS
+    },
+    mode
+  )
+}
 
 /**
  * `theme` with only its accent moved to `accent`, both modes painted exactly as the live accent preview
@@ -243,6 +336,23 @@ export const accentBase = (theme: DesktopTheme): DesktopTheme =>
 export function accentedTheme(theme: DesktopTheme, accent: string): DesktopTheme {
   const base = accentBase(theme)
   const hex = normalizeHex(accent)
+
+  if (base.name === PRECISION_STUDIO_THEME_NAME) {
+    if (!hex || hex === normalizeHex(PRECISION_STUDIO_DEFAULT_ACCENT)) {
+      return base
+    }
+
+    const baseHex = activeBaseColor().hex
+    const variant = activeDarkVariant(matchesQuery('(prefers-contrast: more)'))
+    const built = buildPrecisionStudioTheme({ accentHex: hex, baseHex, mode: 'dark', variant })
+
+    return {
+      ...built,
+      name: `${base.name}-accent-${hex.slice(1)}`,
+      label: `${base.label} · ${hex}`,
+      accentOf: base.name
+    }
+  }
 
   if (!hex || hex === normalizeHex(base.colors.primary)) {
     return base
@@ -349,7 +459,28 @@ function holdTransitionsThroughModeSwitch(root: HTMLElement, rendered: 'dark' | 
   requestAnimationFrame(() => requestAnimationFrame(() => delete root.dataset.themeSwitching))
 }
 
-function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily = $chatFontFamily.get()) {
+function syncDarkVariantAttribute(
+  root: HTMLElement,
+  theme: DesktopTheme,
+  skinName: string,
+  isDark: boolean,
+  darkVariant: DarkVariant
+) {
+  const isPrecision = (theme.accentOf ?? skinName) === PRECISION_STUDIO_THEME_NAME
+
+  if (isPrecision && isDark && darkVariant !== 'default') {
+    root.dataset.hermesDarkVariant = darkVariant
+  } else {
+    delete root.dataset.hermesDarkVariant
+  }
+}
+
+function applyTheme(
+  theme: DesktopTheme,
+  mode: 'light' | 'dark',
+  chatFontFamily = $chatFontFamily.get(),
+  darkVariant: DarkVariant = 'default'
+) {
   if (typeof document === 'undefined') {
     return
   }
@@ -372,6 +503,7 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
   root.style.setProperty('color-scheme', rendered)
   root.dataset.hermesTheme = skinName
   root.dataset.hermesMode = rendered
+  syncDarkVariantAttribute(root, theme, skinName, isDark, darkVariant)
 
   if (customSkin) {
     root.dataset.customSkin = ''
@@ -515,8 +647,19 @@ if (typeof window !== 'undefined') {
   const profile = BOOT_PROFILE_KEY
   const pref = modePref.resolve(profile)
   const resolved = resolveMode(pref)
-  const theme = deriveTheme(normalizeSkin(storedSkin(profile)), resolved)
-  applyTheme(theme, resolved)
+  const bootSkinName = normalizeSkin(storedSkin(profile))
+  const bootSeed = { ...(resolveTheme(bootSkinName) ?? nousTheme), name: bootSkinName }
+  const bootVariant = activeDarkVariant(matchesQuery('(prefers-contrast: more)'), profile)
+
+  const theme = resolveDynamicTheme(bootSeed, resolved, {
+    accentOverride: null,
+    baseHex: activeBaseColor(profile).hex,
+    darkVariant: bootVariant,
+    portalAccent: $portalAccent.get(),
+    portalShell: $portalShell.get()
+  })
+
+  applyTheme(theme, resolved, $chatFontFamily.get(), bootVariant)
   syncNativeTheme(pref, renderedModeFor(theme.colors, resolved))
 }
 
@@ -537,9 +680,17 @@ export interface ThemeContextValue {
    * this so it matches what's on screen instead of inverting.
    */
   renderedMode: 'light' | 'dark'
+  /** Committed base colour for Precision Studio (id is swatch id, `custom:#rrggbb`, or null for default slate). */
+  baseColor: ResolvedBaseColor
+  /** Effective dark-mode contrast variant (`default` | `dimmed` | `high-contrast`), including OS prefers-contrast fallback. */
+  darkVariant: DarkVariant
+  /** Explicitly persisted dark variant (`null` when following default / OS `prefers-contrast: more`). */
+  storedDarkVariant: DarkVariant | null
   availableThemes: Array<{ name: string; label: string; description: string }>
   setTheme: (name: string) => void
   setMode: (mode: ThemeMode) => void
+  setBaseColor: (value: null | string) => void
+  setDarkVariant: (variant: DarkVariant | null) => void
   /**
    * Paint a theme with an explicit light/dark, without persistence. This is
    * the highlight preview for the palette. A commit (`setTheme`) or
@@ -560,9 +711,14 @@ const ThemeContext = createContext<ThemeContextValue>({
   mode: 'light',
   resolvedMode: 'light',
   renderedMode: 'light',
+  baseColor: { id: null, hex: '#131822' },
+  darkVariant: 'default',
+  storedDarkVariant: null,
   availableThemes: SKIN_LIST,
   setTheme: () => {},
   setMode: () => {},
+  setBaseColor: () => {},
+  setDarkVariant: () => {},
   previewTheme: () => {},
   clearThemePreview: () => {}
 })
@@ -623,8 +779,25 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   // the OTHER windows, which is exactly the set that needs to catch up.
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
-      if (event.key && !APPEARANCE_KEYS.has(event.key)) {
-        return
+      if (event.key) {
+        if (BASE_COLOR_STORAGE_KEYS.has(event.key)) {
+          notifyBaseColorStorageChange()
+
+          return
+        }
+
+        if (DARK_VARIANT_STORAGE_KEYS.has(event.key)) {
+          notifyDarkVariantStorageChange()
+
+          return
+        }
+
+        if (!APPEARANCE_KEYS.has(event.key)) {
+          return
+        }
+      } else {
+        notifyBaseColorStorageChange()
+        notifyDarkVariantStorageChange()
       }
 
       const live = normalizeProfileKey($activeGatewayProfile.get())
@@ -639,7 +812,34 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const systemDark = useMediaQuery('(prefers-color-scheme: dark)')
+  const prefersMoreContrast = useMediaQuery('(prefers-contrast: more)')
   const resolvedMode = resolveMode(mode, systemDark)
+
+  const baseColorOverride = useStore($baseColorOverride)
+  const baseColorVersion = useStore($baseColorVersion)
+  const darkVariantVersion = useStore($darkVariantVersion)
+  const portalAccent = useStore($portalAccent)
+
+  const baseColor = useMemo(
+    () => activeBaseColor(profileKey),
+    // baseColorVersion is the storage reactivity token.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [profileKey, baseColorVersion]
+  )
+
+  const storedDarkVariant = useMemo(
+    () => readStoredDarkVariant(profileKey),
+    // darkVariantVersion is the storage reactivity token.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [profileKey, darkVariantVersion]
+  )
+
+  const darkVariant = useMemo(
+    () => activeDarkVariant(prefersMoreContrast, profileKey),
+    // darkVariantVersion is the storage reactivity token.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [prefersMoreContrast, profileKey, darkVariantVersion]
+  )
 
   // Transient highlight preview (palette theme picker). It is never
   // persisted. A commit or an explicit clear returns the paint to the
@@ -659,28 +859,37 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const paintedName = preview ? preview.name : committedName
   const paintedMode = preview ? preview.mode : resolvedMode
 
-  const activeTheme = useMemo(
-    () => deriveTheme(paintedName, paintedMode),
-    // deriveTheme resolves its seed through the merged registry, so the theme
-    // stores are its reactivity too — an in-place palette edit of the ACTIVE
-    // skin (live theme authoring) must repaint, not just a name switch. The
-    // backend CSS store matters the same way for built-in-named user skins.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [paintedName, paintedMode, userThemes, backendThemes, backendCustomCSS, registryVersion]
-  )
-
   // Unsaved accent preview (dev picker, onboarding accent card). `null` returns
   // the theme untouched.
   const accentOverride = useStore($accentOverride)
+  const effectiveBaseHex = baseColorOverride ?? baseColor.hex
 
-  // Painted from the same theme persistAccent saves, so committing the accent changes nothing on screen.
-  const paintedTheme = useMemo(
-    () =>
-      accentOverride === null
-        ? activeTheme
-        : deriveFrom(accentedTheme(resolveTheme(paintedName) ?? nousTheme, accentOverride), paintedMode),
-    [activeTheme, accentOverride, paintedName, paintedMode]
-  )
+  // Painted from the same theme persistAccent / persistBaseColor save, so committing changes nothing on screen.
+  const paintedTheme = useMemo(() => {
+    const seed = { ...(resolveTheme(paintedName) ?? nousTheme), name: paintedName }
+
+    return resolveDynamicTheme(seed, paintedMode, {
+      accentOverride,
+      baseHex: effectiveBaseHex,
+      darkVariant,
+      portalAccent,
+      portalShell
+    })
+    // userThemes + backendThemes + backendCustomCSS + registryVersion ARE resolveTheme's reactivity.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    paintedName,
+    paintedMode,
+    accentOverride,
+    effectiveBaseHex,
+    darkVariant,
+    portalAccent,
+    portalShell,
+    userThemes,
+    backendThemes,
+    backendCustomCSS,
+    registryVersion
+  ])
 
   // What actually gets painted (matches the `.dark` class applyTheme toggles).
   const renderedMode = useMemo(() => renderedModeFor(paintedTheme.colors, paintedMode), [paintedTheme, paintedMode])
@@ -689,7 +898,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   // in front of the theme's own stack, so an empty value is exactly the theme.
   const chatFontFamily = useStore($chatFontFamily)
 
-  useEffect(() => applyTheme(paintedTheme, paintedMode, chatFontFamily), [paintedTheme, paintedMode, chatFontFamily])
+  useEffect(
+    () => applyTheme(paintedTheme, paintedMode, chatFontFamily, darkVariant),
+    [paintedTheme, paintedMode, chatFontFamily, darkVariant]
+  )
 
   // Keep the native window appearance pinned to the app theme (vibrancy
   // material, titlebar, new-window pre-paint background).
@@ -712,6 +924,16 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     setPreview(null)
     setModeState(next)
     modePref.assign(liveProfile(), next)
+  }, [])
+
+  const setBaseColor = useCallback((next: null | string) => {
+    recordFeatureUse('skins')
+    persistBaseColor(next, liveProfile())
+  }, [])
+
+  const setDarkVariant = useCallback((next: DarkVariant | null) => {
+    recordFeatureUse('skins')
+    persistDarkVariant(next, liveProfile())
   }, [])
 
   const previewTheme = useCallback((name: string, previewMode: 'light' | 'dark') => {
@@ -753,9 +975,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       mode,
       resolvedMode,
       renderedMode,
+      baseColor,
+      darkVariant,
+      storedDarkVariant,
       availableThemes,
       setTheme,
       setMode,
+      setBaseColor,
+      setDarkVariant,
       previewTheme,
       clearThemePreview
     }),
@@ -766,9 +993,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       mode,
       resolvedMode,
       renderedMode,
+      baseColor,
+      darkVariant,
+      storedDarkVariant,
       availableThemes,
       setTheme,
       setMode,
+      setBaseColor,
+      setDarkVariant,
       previewTheme,
       clearThemePreview
     ]

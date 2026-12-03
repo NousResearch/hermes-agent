@@ -182,6 +182,16 @@ def _stored_session_runtime_overrides(row: dict | None) -> dict:
     return overrides
 
 
+def _scoped_session_runtime_overrides(row: dict | None, profile_home) -> dict:
+    """``_stored_session_runtime_overrides`` under the session's own profile. The lookup reads config and
+    provider routing only, so a multiplexed gateway must resolve it against that profile and skip its
+    external secret sources (``op run``/``bws`` are subprocesses this read never needs)."""
+    with _session_profile_runtime_scope(
+        {"profile_home": str(profile_home) if profile_home else None}, hydrate_secrets=False
+    ):
+        return _stored_session_runtime_overrides(row)
+
+
 def _scoped_session_provider(agent, session: dict) -> str:
     """The entry an agent on the ``custom`` adapter runs, resolved in the session's own profile: clients
     reuse this identity for new chats without the endpoint or key, and callers need not be bound to it."""

@@ -115,6 +115,12 @@ def test_mcp_get_and_list_redact_url_credentials_and_logout_all_clears_plugin_se
     assert "sk-live-cmdsecret888" not in cmd_out
     assert "argsecret777" not in cmd_out
 
+    mcp_command(_parse(["list"]))
+    plain_list_out = capsys.readouterr().out
+    assert "sk-live-supersecret999" not in plain_list_out
+    assert "sk-live-cmdsecret888" not in plain_list_out
+    assert "argsecret777" not in plain_list_out
+
     asyncio.run(HermesTokenStorage("plugin_srv", hermes_home=tmp_path).set_tokens(OAuthToken(access_token="t1", token_type="Bearer")))
     assert (tmp_path / "mcp-tokens" / "plugin_srv.json").exists()
     monkeypatch.setattr(

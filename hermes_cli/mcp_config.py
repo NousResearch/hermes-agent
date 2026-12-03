@@ -1041,14 +1041,20 @@ def cmd_mcp_list(args=None):
     print(f"  {'Name':<16} {'Transport':<30} {'Tools':<12} {'Status':<10}")
     print(f"  {'─' * 16} {'─' * 30} {'─' * 12} {'─' * 10}")
 
+    from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- keep CLI startup lean
+
     for name, cfg in servers.items():
         if "url" in cfg:
-            transport = cfg["url"]
+            transport = redact_sensitive_text(str(cfg["url"]), force=True, redact_url_credentials=True)
         elif "command" in cfg:
-            transport = cfg["command"]
+            transport = redact_sensitive_text(str(cfg["command"]), force=True, redact_url_credentials=True)
             cmd_args = cfg.get("args", [])
             if isinstance(cmd_args, list) and cmd_args:
-                transport = f"{transport} {' '.join(str(a) for a in cmd_args[:2])}"
+                redacted_args = [
+                    redact_sensitive_text(str(a), force=True, redact_url_credentials=True)
+                    for a in cmd_args[:2]
+                ]
+                transport = f"{transport} {' '.join(redacted_args)}"
         else:
             transport = "?"
         if len(transport) > 28:

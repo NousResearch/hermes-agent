@@ -358,3 +358,91 @@ def test_hard_exit_kill_never_blocks_on_a_slow_remote_cancel(monkeypatch):
     base.kill_live_foreground_processes(now=True)
     elapsed = time.monotonic() - t0
     assert cancelled.is_set() and elapsed < 1.0, f"blocked {elapsed:.2f}s"
+
+
+def test_graceful_cleanup_signals_known_handles_before_waiting_on_stalled_spawn(monkeypatch):
+    """Already-known foreground handles must be signalled immediately even when another spawn is stalled."""
+    from terminal_backends import environment as base
+
+    monkeypatch.setattr(base, "_GRACEFUL_SPAWN_WAIT_S", 5.0)
+    known_killed = threading.Event()
+    stalled_entered = threading.Event()
+    release_stalled = threading.Event()
+
+    class _KnownEnv:
+        def _kill_process(self, _proc):
+            known_killed.set()
+
+    known_proc = object()
+    monkeypatch.setitem(base._live_foreground, id(known_proc), (_KnownEnv(), known_proc))
+
+    def stalled_spawn():
+        epoch = base._enter_foreground_spawn()
+        assert epoch is not None
+        stalled_entered.set()
+        release_stalled.wait(10.0)
+        base._leave_foreground_spawn(_KnownEnv(), None, epoch)
+
+    spawn_thread = threading.Thread(target=stalled_spawn, daemon=True)
+    cleanup_thread = threading.Thread(target=base.kill_live_foreground_processes, daemon=True)
+    try:
+        spawn_thread.start()
+        assert stalled_entered.wait(5.0)
+        cleanup_thread.start()
+        # Causal proof: known handle is signalled BEFORE release_stalled is ever set.
+        assert known_killed.wait(1.0), "known foreground handle was delayed by stalled spawn"
+    finally:
+        release_stalled.set()
+        spawn_thread.join(timeout=5.0)
+        cleanup_thread.join(timeout=5.0)
+
+
+@pytest.mark.platforms("linux")
+def test_graceful_cleanup_late_registration_after_timeout_self_kills(monkeypatch):
+    """A spawn that registers after graceful cleanup's wait budget expires must self-kill instead of escaping."""
+    from terminal_backends import environment as base
+
+    monkeypatch.setattr(base, "_GRACEFUL_SPAWN_WAIT_S", 0.05)
+    env = LocalEnvironment(cwd="/tmp")
+    spawned, release = threading.Event(), threading.Event()
+    holder: list = []
+    real_run_bash = LocalEnvironment._run_bash
+
+    def gated(self, command, **kw):
+        proc = real_run_bash(self, command, **kw)
+        if "sleep 3519" in command:
+            holder.append(proc)
+            spawned.set()
+            release.wait(10.0)
+        return proc
+
+    monkeypatch.setattr(LocalEnvironment, "_run_bash", gated)
+    result: dict = {}
+    t = threading.Thread(target=lambda: result.update(env.execute("sleep 3519", timeout=600)), daemon=True)
+    try:
+        t.start()
+        assert spawned.wait(20.0), "test setup: gated spawn never fired"
+        pgid = os.getpgid(holder[0].pid)
+
+        # Cleanup times out while the spawn is still blocked in _run_bash.
+        base.kill_live_foreground_processes(now=False)
+        assert not release.is_set()
+
+        # Now let the spawn finish and register late; epoch ownership must kill it instead of leaking.
+        release.set()
+        assert _wait_for_pgid_exit(pgid, timeout=15.0), (
+            f"late-registered spawn escaped graceful cleanup:\n{_process_group_snapshot(pgid)}"
+        )
+        t.join(timeout=15.0)
+        assert not t.is_alive() and result.get("returncode") not in (None, 0), result
+        assert id(holder[0]) not in base._live_foreground
+
+        # Graceful cleanup must not permanently fence subsequent commands.
+        after = env.execute("echo ok", timeout=30)
+        assert after.get("returncode") == 0 and "ok" in after.get("output", ""), after
+    finally:
+        release.set()
+        if holder:
+            with contextlib.suppress(Exception):
+                os.killpg(os.getpgid(holder[0].pid), signal.SIGKILL)
+        env.cleanup()

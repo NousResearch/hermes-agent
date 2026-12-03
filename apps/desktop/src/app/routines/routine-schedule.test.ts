@@ -11,6 +11,7 @@ import {
   machineZoneNote,
   pickForSchedule,
   runDay,
+  scheduleFrequency,
   type SchedulePick
 } from './routine-schedule'
 import { routinesCopy } from './routines-copy'
@@ -79,6 +80,50 @@ describe('When to run: the picker composes what the scheduler accepts', () => {
       frequency: 'custom'
     })
     expect(pickForSchedule({ kind: 'interval', minutes: 90 }, '', NOW).custom).toBe('every 90m')
+  })
+})
+
+describe('how often a stored schedule fires', () => {
+  const freq = (schedule: Parameters<typeof scheduleFrequency>[0]) => scheduleFrequency(schedule, '', NOW)
+
+  it('reads the presets as the picker does', () => {
+    expect(freq({ expr: '0 * * * *', kind: 'cron' })).toBe('hourly')
+    expect(freq({ expr: '0 7 * * *', kind: 'cron' })).toBe('daily')
+    expect(freq({ expr: '30 7 * * 1-5', kind: 'cron' })).toBe('weekdays')
+    expect(freq({ expr: '0 16 * * 5', kind: 'cron' })).toBe('weekly')
+    expect(freq({ expr: '0 9 15 * *', kind: 'cron' })).toBe('monthly')
+    expect(freq({ kind: 'once', run_at: '2026-11-14T08:15:00' })).toBe('once')
+  })
+
+  // pickForSchedule files every interval under Custom, so "every 30m" must not read as rare here.
+  it('counts an interval up to a day as hourly or daily, and a longer one as custom', () => {
+    expect(freq({ kind: 'interval', minutes: 5 })).toBe('hourly')
+    expect(freq({ kind: 'interval', minutes: 60 })).toBe('hourly')
+    expect(freq({ kind: 'interval', minutes: 61 })).toBe('daily')
+    expect(freq({ kind: 'interval', minutes: 120 })).toBe('daily')
+    expect(freq({ kind: 'interval', minutes: 1440 })).toBe('daily')
+    expect(freq({ kind: 'interval', minutes: 1441 })).toBe('custom')
+    expect(freq({ kind: 'interval', minutes: 2880 })).toBe('custom')
+    expect(freq({ kind: 'interval' })).toBe('custom')
+    expect(freq({ kind: 'interval', minutes: 0 })).toBe('custom')
+  })
+
+  it('counts a stepped cron on every day as hourly or daily', () => {
+    expect(freq({ expr: '*/15 * * * *', kind: 'cron' })).toBe('hourly')
+    expect(freq({ expr: '0 */2 * * *', kind: 'cron' })).toBe('hourly')
+    expect(freq({ expr: '15 * * * *', kind: 'cron' })).toBe('hourly')
+    expect(freq({ expr: '0 9,17 * * *', kind: 'cron' })).toBe('daily')
+    expect(freq({ expr: '*/10 9-17 * * 1-5', kind: 'cron' })).toBe('weekdays')
+  })
+
+  it('leaves anything it cannot read as custom: unknown is never called frequent', () => {
+    expect(freq({ expr: '0 9 1,15 * *', kind: 'cron' })).toBe('custom')
+    expect(freq({ expr: '0 9 * * 1,3,5', kind: 'cron' })).toBe('custom')
+    expect(freq({ expr: '0 9 * 6 *', kind: 'cron' })).toBe('custom')
+    expect(freq({ expr: 'every tuesday', kind: 'cron' })).toBe('custom')
+    expect(freq({ kind: 'cron' })).toBe('custom')
+    expect(freq(undefined)).toBe('custom')
+    expect(freq(null)).toBe('custom')
   })
 })
 

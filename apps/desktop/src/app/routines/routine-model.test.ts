@@ -3,13 +3,17 @@ import { describe, expect, it } from 'vitest'
 import type { CronJob, SessionInfo } from '@/hermes'
 
 import {
+  applyRoutineFilters,
   deliveryTargets,
   filterRoutines,
   groupRoutines,
   neighbourInList,
+  NO_ROUTINE_FILTERS,
   outputRunStatus,
   remembersLastRun,
+  routineFrequency,
   routineGroup,
+  routineIsFrequent,
   routineIssue,
   routinesInPanelOrder,
   routineStatus,
@@ -100,6 +104,88 @@ describe('grouping by status', () => {
   })
 })
 
+describe('filtering the list', () => {
+  const cron = (expr: string) => ({ expr, kind: 'cron' as const })
+  const hourly = job({ name: 'Hourly poll', schedule: cron('0 * * * *') })
+  const everyHalfHour = job({ name: 'Half-hourly', schedule: { kind: 'interval', minutes: 30 } })
+  const daily = job({ name: 'Daily brief', schedule: cron('0 7 * * *') })
+  const weekdays = job({ name: 'Standup', schedule: cron('0 9 * * 1-5') })
+  const weekly = job({ name: 'Weekly review', schedule: cron('0 9 * * 1') })
+  const monthly = job({ name: 'Monthly invoice', schedule: cron('0 9 1 * *') })
+  const everyTwoDays = job({ name: 'Alternate days', schedule: { kind: 'interval', minutes: 2880 } })
+  const once = job({ name: 'One-off', schedule: { kind: 'once', run_at: '2026-12-01T09:00:00' } })
+  const paused = job({ name: 'Paused weekly', schedule: cron('0 9 * * 1'), state: 'paused' })
+  const switchedOff = job({ enabled: false, name: 'Switched off', schedule: cron('0 9 * * 1'), state: null })
+  const names = (jobs: readonly CronJob[]) => jobs.map(routineTitle).sort()
+
+  it('calls a routine frequent when it fires hourly, daily or on weekdays, intervals included', () => {
+    expect(names([hourly, everyHalfHour, daily, weekdays, weekly, monthly, everyTwoDays, once].filter(j => routineIsFrequent(j, NOW)))).toEqual([
+      'Daily brief',
+      'Half-hourly',
+      'Hourly poll',
+      'Standup'
+    ])
+    expect(routineFrequency(everyHalfHour, NOW)).toBe('hourly')
+    expect(routineFrequency(job({ schedule: undefined }), NOW)).toBe('custom')
+    expect(routineIsFrequent(job({ schedule: undefined }), NOW)).toBe(false)
+  })
+
+  const all = [hourly, everyHalfHour, daily, weekdays, weekly, monthly, everyTwoDays, once, paused, switchedOff]
+
+  it('hides nothing with no filter on', () => {
+    expect(applyRoutineFilters(all, NO_ROUTINE_FILTERS, NOW)).toHaveLength(all.length)
+  })
+
+  it('hides paused routines, a switched-off one with them, and nothing else', () => {
+    expect(names(applyRoutineFilters(all, { hideFrequent: false, hidePaused: true }, NOW))).toEqual(
+      names(all.filter(j => j !== paused && j !== switchedOff))
+    )
+  })
+
+  it('hides frequent routines so the weekly and monthly ones are what is left', () => {
+    expect(names(applyRoutineFilters(all, { hideFrequent: true, hidePaused: false }, NOW))).toEqual([
+      'Alternate days',
+      'Monthly invoice',
+      'One-off',
+      'Paused weekly',
+      'Switched off',
+      'Weekly review'
+    ])
+  })
+
+  it('composes: both filters leave only the live routines that fire less than daily', () => {
+    expect(names(applyRoutineFilters(all, { hideFrequent: true, hidePaused: true }, NOW))).toEqual([
+      'Alternate days',
+      'Monthly invoice',
+      'One-off',
+      'Weekly review'
+    ])
+  })
+
+  // A filter must not become a way to stop seeing a problem: it is filed under Needs attention for the same reason.
+  it('never hides a routine that needs attention, whatever its cadence or state', () => {
+    const failingHourly = job({ latest_execution: failedRun, name: 'Failing hourly', schedule: cron('0 * * * *') })
+    const failingPaused = job({ latest_execution: failedRun, name: 'Failing paused', schedule: cron('0 9 * * 1'), state: 'paused' })
+    const overdueDaily = job({ name: 'Overdue daily', next_run_at: '2026-11-12T08:00:00Z', schedule: cron('0 7 * * *') })
+    const hide = { hideFrequent: true, hidePaused: true }
+
+    expect(names(applyRoutineFilters([failingHourly, failingPaused, overdueDaily, hourly, paused], hide, NOW))).toEqual([
+      'Failing hourly',
+      'Failing paused',
+      'Overdue daily'
+    ])
+    expect(groupRoutines(applyRoutineFilters([failingHourly, failingPaused, hourly], hide, NOW), NOW).attention).toHaveLength(2)
+  })
+
+  it('composes with search: the filters narrow whatever the words matched', () => {
+    const label = (profile: string) => profile
+    const searched = filterRoutines(all, 'weekly', label)
+
+    expect(names(searched)).toEqual(['Paused weekly', 'Weekly review'])
+    expect(names(applyRoutineFilters(searched, { hideFrequent: false, hidePaused: true }, NOW))).toEqual(['Weekly review'])
+  })
+})
+
 describe('what the routine is called', () => {
   it("drops the Bots plugin's [bot:name] namespace from the title", () => {
     expect(routineTitle(job({ name: '[bot:ops] Standup digest' }))).toBe('Standup digest')
@@ -159,6 +245,7 @@ describe('run chips', () => {
 
   it('gives OK and ERROR runs their real outcome, for the newest row and every older one', () => {
     const newest = run({ id: 'cron_output:job:latest', source: 'cron_output', title: 'OK · Finished in 4s' })
+
     const older = run({
       cron_execution_id: 'exec-old',
       id: 'cron_output:job:exec:1',
@@ -166,6 +253,7 @@ describe('run chips', () => {
       started_at: 1,
       title: 'ERROR · RuntimeError: model unreachable\nstderr: …'
     })
+
     // A newest execution the row does not belong to must not lend it that attempt's verdict.
     const subject = job({ latest_execution: { id: 'exec-new', status: 'completed' } })
 

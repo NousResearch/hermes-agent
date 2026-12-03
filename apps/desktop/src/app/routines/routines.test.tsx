@@ -17,6 +17,7 @@ import { $shellChoice } from '@/store/shell-variant'
 
 import { SimplifiedGlobalNav } from '../chat/sidebar/simplified-global-nav'
 
+import { $routineFilters, resetRoutineFilters } from './routine-filters'
 import { $heldRoutine } from './routine-held-delete'
 import { RUNS_BATCH } from './routine-runs'
 import { routinesByAgent } from './routines-by-agent'
@@ -177,6 +178,7 @@ afterEach(() => {
   queryClient.clear()
   closeRoutineSheet()
   selectRoutine(null)
+  resetRoutineFilters()
   $heldRoutine.set(null)
   setCronFocusJobId(null)
   setCronJobs([])
@@ -295,6 +297,162 @@ describe('the Routines page', () => {
     expect(within(summary).getByText(copy.lastRan)).toBeTruthy()
     expect(within(summary).getByText(copy.notRunYet)).toBeTruthy()
     expect(within(summary).getByText(copy.keptInRuns)).toBeTruthy()
+  })
+})
+
+describe('filtering the Routines list', () => {
+  const at = (id: string, name: string, schedule: CronJob['schedule'], patch: Partial<CronJob> = {}) =>
+    ({ ...brief, id, name, schedule, ...patch }) as CronJob
+
+  const cron = (expr: string) => ({ expr, kind: 'cron' as const })
+  const hourlyPoll = at('j-hourly', 'Hourly poll', cron('0 * * * *'))
+  const halfHourly = at('j-half', 'Half-hourly sync', { kind: 'interval', minutes: 30 })
+  const monthly = at('j-monthly', 'Monthly invoice', cron('0 9 1 * *'))
+  const pausedWeekly = at('j-pw', 'Paused weekly', cron('0 9 * * 1'), { enabled: false, state: 'paused' })
+  const failingHourly = at('j-fail', 'Failing hourly', cron('0 * * * *'), { latest_execution: { id: 'e9', status: 'failed' } })
+
+  // Nine routines is where the search box (and with it the filter menu) appears.
+  const nine = [
+    hourlyPoll,
+    halfHourly,
+    monthly,
+    pausedWeekly,
+    failingHourly,
+    at('j-weekly', 'Weekly review', cron('0 9 * * 1')),
+    at('j-daily', 'Daily brief', cron('0 7 * * *')),
+    at('j-daily2', 'Daily digest', cron('0 8 * * *')),
+    at('j-once', 'One-off report', { kind: 'once', run_at: '2099-01-01T09:00:00' })
+  ]
+
+  // By text, not role: an open Radix menu is modal and marks the page behind it aria-hidden.
+  const row = (name: string) => screen.queryByText(name)
+
+  function openFilters() {
+    const trigger = screen.getByRole('button', { name: copy.filters.label })
+
+    // Radix opens a dropdown on pointerdown; a bare click does nothing in jsdom.
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+  }
+
+  const choose = (label: string) => fireEvent.click(screen.getByRole('menuitemcheckbox', { name: label }))
+
+  const closeMenu = async () => {
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+  }
+
+  beforeEach(() => {
+    setCronJobs(nine)
+    api.getCronJobs.mockResolvedValue(nine)
+  })
+
+  it('offers the filter beside the search box, and lists everything until one is chosen', () => {
+    renderPage()
+
+    expect(screen.getByRole('textbox', { name: copy.search })).toBeTruthy()
+    expect(screen.getByRole('button', { name: copy.filters.label })).toBeTruthy()
+    expect(row('Hourly poll')).toBeTruthy()
+    expect(row('Paused weekly')).toBeTruthy()
+    expect(screen.queryByText(/^Hidden:/)).toBeNull()
+  })
+
+  it('hides paused routines, stays open to compose, and says how many it left out', async () => {
+    renderPage()
+    openFilters()
+    choose(copy.filters.hidePaused)
+
+    expect(row('Paused weekly')).toBeNull()
+    expect(screen.queryByRole('heading', { level: 2, name: copy.groups.paused })).toBeNull()
+    expect(row('Hourly poll')).toBeTruthy()
+    expect(screen.getByText(copy.filters.hidden(1))).toBeTruthy()
+    // Still open: the next choice composes with this one.
+    expect(screen.getByRole('menuitemcheckbox', { name: copy.filters.hideFrequent })).toBeTruthy()
+  })
+
+  it('hides hourly and daily routines, intervals too, so weekly, monthly and one-off stand out', () => {
+    renderPage()
+    openFilters()
+    choose(copy.filters.hideFrequent)
+
+    for (const gone of ['Hourly poll', 'Half-hourly sync', 'Daily brief', 'Daily digest']) {
+      expect(row(gone), gone).toBeNull()
+    }
+
+    for (const kept of ['Monthly invoice', 'Weekly review', 'One-off report', 'Paused weekly']) {
+      expect(row(kept), kept).toBeTruthy()
+    }
+  })
+
+  it('keeps a failing routine listed under both filters', () => {
+    renderPage()
+    openFilters()
+    choose(copy.filters.hideFrequent)
+    choose(copy.filters.hidePaused)
+
+    expect(row('Failing hourly')).toBeTruthy()
+    expect(screen.getByRole('heading', { hidden: true, level: 2, name: copy.groups.attention })).toBeTruthy()
+    expect(row('Paused weekly')).toBeNull()
+    expect(row('Hourly poll')).toBeNull()
+  })
+
+  it('composes with search, and counts only what the search matched', () => {
+    renderPage()
+    fireEvent.change(screen.getByRole('textbox', { name: copy.search }), { target: { value: 'weekly' } })
+    openFilters()
+    choose(copy.filters.hidePaused)
+
+    expect(row('Weekly review')).toBeTruthy()
+    expect(row('Paused weekly')).toBeNull()
+    expect(screen.getByText(copy.filters.hidden(1))).toBeTruthy()
+    expect(row('Monthly invoice')).toBeNull()
+  })
+
+  it('shows everything again from Show all, and persists the choice for the next launch', async () => {
+    renderPage()
+    openFilters()
+    choose(copy.filters.hidePaused)
+
+    expect(JSON.parse(localStorage.getItem('hermes.desktop.routines.filters.v1') ?? 'null')).toEqual({
+      hideFrequent: false,
+      hidePaused: true
+    })
+
+    await closeMenu()
+    fireEvent.click(screen.getByRole('button', { name: copy.filters.showAll }))
+
+    expect(row('Paused weekly')).toBeTruthy()
+    expect($routineFilters.get()).toEqual({ hideFrequent: false, hidePaused: false })
+    expect(screen.queryByText(/^Hidden:/)).toBeNull()
+  })
+
+  it('keeps the menu on a short list while a saved filter hides something, so it can be undone', () => {
+    setCronJobs([hourlyPoll, monthly])
+    $routineFilters.set({ hideFrequent: true, hidePaused: false })
+    renderPage()
+
+    expect(screen.queryByRole('textbox', { name: copy.search })).toBeNull()
+    expect(screen.getByRole('button', { name: copy.filters.label })).toBeTruthy()
+    expect(row('Hourly poll')).toBeNull()
+    expect(screen.getByText(copy.filters.hidden(1))).toBeTruthy()
+    expect(row('Monthly invoice')).toBeTruthy()
+  })
+
+  it('says nothing matches when the filters leave nothing', () => {
+    setCronJobs([hourlyPoll, halfHourly])
+    $routineFilters.set({ hideFrequent: true, hidePaused: false })
+    renderPage()
+
+    expect(screen.getByText(copy.noMatchesDescription)).toBeTruthy()
+  })
+
+  it('reads a stored filter only as real booleans', async () => {
+    localStorage.setItem('hermes.desktop.routines.filters.v1', JSON.stringify({ hideFrequent: 'yes', hidePaused: true, extra: 1 }))
+    vi.resetModules()
+    const { $routineFilters: fresh } = await import('./routine-filters')
+
+    expect(fresh.get()).toEqual({ hideFrequent: false, hidePaused: true })
   })
 })
 

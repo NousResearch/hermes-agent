@@ -195,6 +195,57 @@
   font-size: var(--portal-type-meta-size);
   line-height: 1.4;
 }
+
+/* The search box and the filter menu share one row; the box takes what the menu leaves. */
+.routines-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.routines-controls > .routines-list-search {
+  min-width: 0;
+  flex: 1;
+}
+
+/* A filter that is on says so on its button, in the brand ink the other active toggles use. */
+.routines-filter-toggle[data-active='true'] {
+  color: var(--portal-text-brand);
+}
+
+.routines-filter-hint {
+  max-width: 14rem;
+  padding: 0.25rem 0.5rem;
+  color: var(--ui-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+  line-height: 1.4;
+}
+
+/* What the filters leave out, with the way back, so a hidden routine is never silently lost. */
+.routines-filter-note {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding-inline: 0.25rem;
+  color: var(--ui-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+  line-height: 1.4;
+}
+
+.routines-filter-reset {
+  color: var(--ui-text-secondary);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.routines-filter-reset:hover {
+  color: var(--ui-text-primary);
+}
+
+.routines-filter-reset:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
 /* The agent a routine belongs to (1081:29517): quiet uppercase mono, no box border. */
 .routines-agent-tag {
   display: inline-block;

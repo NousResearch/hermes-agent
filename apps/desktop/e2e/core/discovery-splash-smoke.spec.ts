@@ -95,7 +95,8 @@ test.describe('waitForChatReady discovery-splash contract', () => {
             }
 
             window.addEventListener('keydown', onKeyDown)
-            document.documentElement.setAttribute('data-discovery-splash', 'true')
+            // What the app's useRootAttribute('data-discovery-splash', true) writes: the bare attribute.
+            document.documentElement.setAttribute('data-discovery-splash', '')
           }, 350)
         })
 
@@ -155,7 +156,7 @@ test.describe('waitForChatReady discovery-splash contract', () => {
             }
 
             window.addEventListener('keydown', onKeyDown)
-            document.documentElement.setAttribute('data-discovery-splash', 'true')
+            document.documentElement.setAttribute('data-discovery-splash', '')
           }, 200)
         })
 
@@ -173,7 +174,7 @@ test.describe('waitForChatReady discovery-splash contract', () => {
 
   test('SignInRecovery (data-splash="recovery") fails immediately without pressing Escape', async () => {
     await withHtmlPage(
-      `<!doctype html><html data-shell="portal" data-discovery-splash="true"><head><style>${COMPOSER_STYLE}</style></head><body>
+      `<!doctype html><html data-shell="portal" data-discovery-splash><head><style>${COMPOSER_STYLE}</style></head><body>
         <div data-route-covered="true" inert><form data-slot="composer-root"><div contenteditable="true"></div></form></div>
         <div data-slot="discovery-splash-layer"><section data-slot="discovery-splash" data-splash="recovery">Try signing in again</section></div>
       </body></html>`,
@@ -228,7 +229,7 @@ test.describe('waitForChatReady discovery-splash contract', () => {
     )
 
     await withHtmlPage(
-      `<!doctype html><html data-shell="portal" data-discovery-splash="true"><head><style>${COMPOSER_STYLE}</style></head><body>
+      `<!doctype html><html data-shell="portal" data-discovery-splash><head><style>${COMPOSER_STYLE}</style></head><body>
         <div data-route-covered="true" inert><form data-slot="composer-root"><div contenteditable="true"></div></form></div>
         <div data-slot="discovery-splash-layer"><section data-slot="discovery-splash" data-splash="first-time">Welcome</section></div>
       </body></html>`,

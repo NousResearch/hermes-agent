@@ -704,7 +704,7 @@ export async function waitForInteractive(
           chain,
           composerAttached: root !== null,
           composerCovered: Boolean(root?.closest('[data-route-covered="true"], [inert]')),
-          discoverySplashAttr: document.documentElement.getAttribute('data-discovery-splash') === 'true',
+          discoverySplashAttr: document.documentElement.hasAttribute('data-discovery-splash'),
           guidanceRaw,
           route: location.hash,
           shell: document.documentElement.dataset.shell ?? 'classic',

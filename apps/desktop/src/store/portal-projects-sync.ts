@@ -223,6 +223,25 @@ export function hasPendingPortalMembershipWrite(owner: AgentSidebarOwner, sessio
   return membershipWrites.has(portalOptimisticKey(owner, sessionId))
 }
 
+/** Apply a membership write made outside this module (the legacy import) to the loaded rows, also
+ *  while this window has its own write for the chat in flight: if that write is refused, the
+ *  confirmed value is what shows. A write of this window that already landed is newer (it read the
+ *  chat after this one committed, or this one would have been refused), so it keeps the row. */
+export function applyPortalMembershipReply(
+  owner: AgentSidebarOwner,
+  sessionId: string,
+  projectId: string | null,
+  revision: number | undefined
+): void {
+  const applied = membershipWrites.get(portalOptimisticKey(owner, sessionId))?.applied
+
+  if (applied && (typeof revision !== 'number' || revision <= applied.revision)) {
+    return
+  }
+
+  patchLoadedSessionProjectId(owner, sessionId, projectId)
+}
+
 /** End the optimistic state and settle the newest landed write's filing: settled legacy entries
  *  are dropped, and a local-only project (riding on an `auto` backend membership) is filed. */
 function settleMembershipWrites(owner: AgentSidebarOwner, sessionId: string, writes: MembershipWrites): void {

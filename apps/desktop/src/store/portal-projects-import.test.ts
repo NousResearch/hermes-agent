@@ -36,7 +36,7 @@ import {
   recordPortalBackendProjectSupport
 } from '@/store/portal-projects'
 import { importLegacyPortalProjectMemberships } from '@/store/portal-projects-import'
-import { moveSessionToPortalProjectSynced } from '@/store/portal-projects-sync'
+import { moveSessionToPortalProjectSynced, persistPortalSessionMembership } from '@/store/portal-projects-sync'
 import { $sessions } from '@/store/session'
 
 const owner = { connectionId: null, profile: 'hermes-contributor' }
@@ -268,6 +268,68 @@ describe('a move made while the legacy import runs', () => {
 
     expect(setSessionProjectMembershipRemote).toHaveBeenCalledTimes(1)
     expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject['s-1']).toBe(local.id)
+  })
+
+  it("applies the import's confirmed filing when the move pending at its reply is then refused", async () => {
+    const local = seed()
+    getSessionMutationSnapshot.mockResolvedValue(snapshot)
+
+    let landImport: (value: unknown) => void = () => {}
+
+    let refuseMove: (error: Error) => void = () => {}
+
+    setSessionProjectMembershipRemote.mockImplementation(
+      (_sid: string, membership: { state: string }) =>
+        new Promise((resolve, reject) => {
+          if (membership.state === 'assigned') {
+            landImport = resolve
+          } else {
+            refuseMove = reject
+          }
+        })
+    )
+
+    const importing = importLegacyPortalProjectMemberships(owner, { silent: true })
+    await vi.waitFor(() => expect(setSessionProjectMembershipRemote).toHaveBeenCalledTimes(1))
+    const moving = moveSessionToPortalProjectSynced(owner, 's-1', local)
+    await vi.waitFor(() => expect(setSessionProjectMembershipRemote).toHaveBeenCalledTimes(2))
+    landImport({ ok: true, project_id: 'p_bundles', revision: 6 })
+    await importing
+    refuseMove(new Error('409 revision_conflict'))
+
+    expect(await moving).toBe(false)
+    expect($sessions.get()[0]?.project_id).toBe('p_bundles')
+  })
+
+  it("does not let the import's reply replace a newer write this window already applied", async () => {
+    seed()
+    getSessionMutationSnapshot.mockResolvedValue(snapshot)
+    // The post-write project sync must keep listing the imported project, or it drops the filing.
+    requestGatewayForAgent.mockImplementation(async (_connection: unknown, _profile: unknown, method: string) =>
+      method === 'projects.list' ? { projects: [{ id: 'p_bundles', name: 'Bundles' }] } : { projects: [] }
+    )
+
+    const replies: Record<string, { reject: (error: Error) => void; resolve: (value: unknown) => void }> = {}
+    setSessionProjectMembershipRemote.mockImplementation(
+      (_sid: string, membership: { project_id?: string }) =>
+        new Promise((resolve, reject) => {
+          replies[membership.project_id ?? 'auto'] = { reject, resolve }
+        })
+    )
+
+    const importing = importLegacyPortalProjectMemberships(owner, { silent: true })
+    await vi.waitFor(() => expect(replies.p_bundles).toBeDefined())
+    const older = persistPortalSessionMembership(owner, 's-1', { project_id: 'p_a', state: 'assigned' })
+    const newer = persistPortalSessionMembership(owner, 's-1', { project_id: 'p_b', state: 'assigned' })
+    await vi.waitFor(() => expect(replies.p_b).toBeDefined())
+    replies.p_a.resolve({ ok: true, project_id: 'p_a', revision: 8 })
+    await older
+    replies.p_bundles.resolve({ ok: true, project_id: 'p_bundles', revision: 6 })
+    await importing
+    replies.p_b.reject(new Error('409 revision_conflict'))
+    await newer
+
+    expect($sessions.get()[0]?.project_id).toBe('p_a')
   })
 
   it('keeps its filing and row when it lands while the import writes that chat', async () => {

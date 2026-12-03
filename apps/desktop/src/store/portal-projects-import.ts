@@ -24,8 +24,8 @@ import {
   recordPortalBackendProjectSupport
 } from '@/store/portal-projects'
 import {
+  applyPortalMembershipReply,
   hasPendingPortalMembershipWrite,
-  patchLoadedSessionProjectId,
   scopeForPortalOwner,
   syncPortalAgentProjects
 } from '@/store/portal-projects-sync'
@@ -54,11 +54,16 @@ function isConflictError(error: unknown): boolean {
 
 // Candidates are read once, when the import starts. A move made since then owns the chat's
 // filing: the import neither writes the old filing over it nor clears or patches what it filed.
-function legacyFilingIsCurrent(owner: AgentSidebarOwner, candidate: LegacyPortalImportCandidate): boolean {
+// A move still in flight has not changed the filing yet (it files on landing).
+function legacyFilingUnchanged(owner: AgentSidebarOwner, candidate: LegacyPortalImportCandidate): boolean {
   return (
     agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject[candidate.sessionId] ===
-      candidate.projectId && !hasPendingPortalMembershipWrite(owner, candidate.sessionId)
+    candidate.projectId
   )
+}
+
+function legacyFilingIsCurrent(owner: AgentSidebarOwner, candidate: LegacyPortalImportCandidate): boolean {
+  return legacyFilingUnchanged(owner, candidate) && !hasPendingPortalMembershipWrite(owner, candidate.sessionId)
 }
 
 type CandidateOutcome =
@@ -113,8 +118,10 @@ async function importOneLegacyCandidate(
     const res = await setSessionProjectMembershipRemote(candidate.sessionId, membership, scope, { identity })
     const confirmed = Object.hasOwn(res, 'project_id') ? (res.project_id ?? null) : candidate.projectId
 
-    if (legacyFilingIsCurrent(owner, candidate)) {
-      patchLoadedSessionProjectId(owner, candidate.sessionId, confirmed)
+    // A move that settled since the check is newer than this write; one still in flight is ordered
+    // against it by revision.
+    if (legacyFilingUnchanged(owner, candidate)) {
+      applyPortalMembershipReply(owner, candidate.sessionId, confirmed, res.revision)
     }
 
     return { kind: 'imported', settle: true }

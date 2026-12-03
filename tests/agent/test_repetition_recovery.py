@@ -588,3 +588,18 @@ def test_rate_limited_recovery_keeps_reasoning_off_until_its_tool_reply(endpoint
     cut, limited, retried, after_tool = (_reasoning_fields(body) for body in server.bodies)
     assert limited["reasoning_effort"] == retried["reasoning_effort"] == "none"
     assert after_tool == cut and cut["reasoning_effort"] != "none"
+
+
+def test_a_localized_text_with_an_inline_tag_still_dispatches_its_tool(endpoint, tmp_path):
+    # "İ".lower() is two code points: tag offsets must stay in the original string's coordinates.
+    index = tmp_path / "cities.txt"
+    index.write_text("City index ready.", encoding="utf-8")
+    cities = "İstanbul, İzmir, İzmit, İnegöl, İskenderun, İznik, İpsala, İnebolu, İdil, İbradı. <think></think>"
+    server = endpoint(Reply(content=cities, tool_call=("read_file", {"path": str(index)})),
+                      Reply(content="City index ready."))
+
+    result = _run(_agent(server, toolsets=["file"]))
+
+    assert (result["completed"], result["final_response"]) == (True, "City index ready.")
+    assert len(server.bodies) == 2
+    assert any(m["role"] == "tool" for m in result["messages"])

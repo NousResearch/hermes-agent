@@ -27,6 +27,9 @@ THINK_TAG_NAMES: tuple[str, ...] = (
 )
 THINK_OPEN_TAGS: tuple[str, ...] = tuple(f"<{name.lower()}>" for name in THINK_TAG_NAMES)
 THINK_CLOSE_TAGS: tuple[str, ...] = tuple(f"</{name.lower()}>" for name in THINK_TAG_NAMES)
+# Tag names are ASCII (or caseless CJK): lowering only ASCII keeps every index in the original
+# string's coordinates. ``str.lower()`` can change the length ("İ" becomes two code points).
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 
 class StreamingThinkScrubber:
@@ -134,13 +137,13 @@ class StreamingThinkScrubber:
     @staticmethod
     def _find_first_tag(buf: str, tags: tuple[str, ...]) -> tuple[int, int]:
         """Return (earliest_index, tag_length) over *tags* (case-insensitive), or (-1, 0)."""
-        buf_lower = buf.lower()
+        buf_lower = buf.translate(_ASCII_LOWER)
         hits = [(idx, len(tag)) for tag in tags if (idx := buf_lower.find(tag)) != -1]
         return min(hits) if hits else (-1, 0)
 
     def _find_earliest_closed_pair(self, buf: str):
         """(start_idx, end_idx) of the earliest ``<tag>...</tag>`` pair (non-greedy, case-insensitive), else None."""
-        buf_lower = buf.lower()
+        buf_lower = buf.translate(_ASCII_LOWER)
         pairs = []
         for open_tag, close_tag in zip(self._OPEN_TAGS, self._CLOSE_TAGS):
             open_idx = buf_lower.find(open_tag)
@@ -151,7 +154,7 @@ class StreamingThinkScrubber:
 
     def _find_open_at_boundary(self, buf: str, already_emitted: list[str]) -> tuple[int, int]:
         """Return the earliest block-boundary open-tag (idx, len), or (-1, 0)."""
-        buf_lower = buf.lower()
+        buf_lower = buf.translate(_ASCII_LOWER)
         hits = []
         for tag in self._OPEN_TAGS:
             idx = buf_lower.find(tag)
@@ -175,7 +178,7 @@ class StreamingThinkScrubber:
     @classmethod
     def _max_partial_suffix(cls, buf: str, tags: tuple[str, ...]) -> int:
         """Longest buf-suffix that is a strict prefix of any tag (full matches are real tags, handled elsewhere)."""
-        buf_lower = buf.lower()
+        buf_lower = buf.translate(_ASCII_LOWER)
         for i in range(min(len(buf_lower), cls._MAX_TAG_LEN - 1), 0, -1):
             suffix = buf_lower[-i:]
             if any(len(tag) > i and tag.startswith(suffix) for tag in tags):

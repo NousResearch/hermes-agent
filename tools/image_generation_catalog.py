@@ -139,9 +139,10 @@ FAL_MODELS: dict[str, dict[str, Any]] = {
     # GPT Image 2 uses FAL's preset enum (unlike 1.5's literal dims) mapped to the
     # 4:3 variants: the 16:9 presets (1024x576) fall below its 655,360 min-pixel
     # requirement. openai_api_key (BYOK) is deliberately not in `supports` — all
-    # users go through the shared FAL billing path. Its edit endpoint lives under
-    # the OpenAI namespace (NOT fal-ai/) and auto-infers size, so no image_size.
-    "fal-ai/gpt-image-2": _model(
+    # users go through the shared FAL billing path. Both endpoints live under the
+    # OpenAI namespace on FAL (the old fal-ai/ id is gone, see RETIRED_FAL_MODELS);
+    # the edit endpoint auto-infers size, so no image_size.
+    "openai/gpt-image-2": _model(
         "GPT Image 2", "~20s", "SOTA text rendering + CJK, world-aware photorealism", "$0.04–0.06/image",
         style="image_size_preset", sizes={
             "landscape": "landscape_4_3", "square": "square_hd", "portrait": "portrait_4_3",
@@ -403,6 +404,17 @@ FAL_MODELS: dict[str, dict[str, Any]] = {
         max_reference_images=10,
     ),
 }
+
+
+# Old FAL ids a stored ``image_gen.model`` may still hold → the catalog id now serving that
+# model. FAL dropped ``fal-ai/gpt-image-2`` from its catalog; the same model is listed under
+# ``openai/gpt-image-2``.
+RETIRED_FAL_MODELS = {"fal-ai/gpt-image-2": "openai/gpt-image-2"}
+
+
+def current_model_id(model_id: Optional[str]) -> Optional[str]:
+    """``model_id`` with a retired FAL id swapped for its current one (anything else unchanged)."""
+    return RETIRED_FAL_MODELS.get(model_id, model_id) if isinstance(model_id, str) else model_id
 
 
 # Fastest reasonable option; cheap and sub-1s.

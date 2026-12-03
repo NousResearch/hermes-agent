@@ -1294,7 +1294,13 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         path = self._expand_path(path)
         file_size, status = self._probe_regular_file(path)
         if status == "missing":
-            return ReadResult(error=f"File not found: {path}", not_found=True)
+            # Same recovery as the text read path (_read_file_missing): a model that retypes an NFD
+            # name (iOS/macOS uploads) produces NFC, which renders identically but misses byte-for-byte.
+            variant = self._unicode_variant_match(path)
+            if variant is None:
+                return ReadResult(error=f"File not found: {path}", not_found=True)
+            path = variant
+            file_size, status = self._probe_regular_file(path)
         if status == "not_regular":
             return self._not_regular_error(path)
         if status not in ("ok", "bad_size"):

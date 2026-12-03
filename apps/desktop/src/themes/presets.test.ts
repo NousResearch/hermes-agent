@@ -63,14 +63,38 @@ describe('theme typography Latin Extended fallback (#61392)', () => {
 })
 
 describe('theme typography Thai script fallback (HADESK-266)', () => {
-  it('places modern Thai sans-serif fallbacks before generic system-ui/sans-serif', () => {
-    const stack = DEFAULT_TYPOGRAPHY.fontSans
-    const genericIdx = Math.min(stack.indexOf('system-ui'), stack.indexOf('sans-serif'))
+  const thaiFamilies = ['Noto Sans Thai', 'Sukhumvit Set', 'Thonburi', 'Leelawadee UI']
 
-    for (const face of ['Noto Sans Thai', 'Sukhumvit Set', 'Thonburi', 'Leelawadee UI']) {
+  // A theme may override only fontMono (fontSans then falls back to the
+  // default, which already carries the Thai families), so test the stack each
+  // skin actually renders with — the portal shell included.
+  const sansStacks: Array<[string, string]> = [
+    ['DEFAULT_TYPOGRAPHY.fontSans', DEFAULT_TYPOGRAPHY.fontSans],
+    ...BUILTIN_THEME_LIST.map(
+      theme =>
+        [
+          `${theme.name}.effectiveFontSans`,
+          theme.typography?.fontSans ?? DEFAULT_TYPOGRAPHY.fontSans
+        ] as [string, string]
+    )
+  ]
+
+  it.each(sansStacks)('%s places Thai sans-serif fallbacks before generic families', (label, stack) => {
+    // Cyberpunk's sans stack falls back through the mono chain, so `monospace`
+    // is the generic family that follows its Thai faces.
+    const genericIndexes = ['system-ui', 'sans-serif', 'monospace']
+      .map(face => stack.indexOf(face))
+      .filter(index => index >= 0)
+
+    expect(genericIndexes.length).toBeGreaterThan(0)
+
+    const genericIdx = Math.min(...genericIndexes)
+
+    for (const face of thaiFamilies) {
       const idx = stack.indexOf(face)
-      expect(idx, `${face} missing from DEFAULT_TYPOGRAPHY.fontSans`).toBeGreaterThanOrEqual(0)
-      expect(idx).toBeLessThan(genericIdx)
+
+      expect(idx, `${face} missing from ${label}`).toBeGreaterThanOrEqual(0)
+      expect(idx, `${face} must precede the generic families in ${label}`).toBeLessThan(genericIdx)
     }
   })
 })

@@ -20,18 +20,12 @@
 
 import { THEME_PRESET_PALETTES } from '@hermes/shared'
 
+import { EMOJI_FALLBACK, THAI_SANS_FALLBACK } from './font-stacks'
 import { portalTheme } from './portal'
 import { skinToDesktopTheme } from './skin'
 import type { DesktopTheme, DesktopThemeTypography } from './types'
 
-// Color-emoji fonts to append to every stack as a last resort. None of the UI
-// text/mono fonts carry emoji glyphs, so without this emoji render as tofu
-// boxes on platforms whose default text font lacks them (e.g. Linux/#40364).
-// Covers macOS, Windows, Linux, plus the `emoji` generic for anything else.
-export const EMOJI_FALLBACK = '"Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji", emoji'
-
-// Neo-grotesque Thai fallbacks matching Mona Sans's proportions across Linux, macOS, and Windows (HADESK-266).
-const THAI_SANS_FALLBACK = '"Noto Sans Thai", "Sukhumvit Set", "Thonburi", "Leelawadee UI"'
+export { EMOJI_FALLBACK, THAI_SANS_FALLBACK } from './font-stacks'
 
 const SYSTEM_SANS =
   '"Segoe WPC", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", ' +
@@ -503,7 +497,7 @@ export const cyberpunkTheme: DesktopTheme = {
   ...THEME_PRESET_PALETTES.cyberpunk,
   typography: {
     fontMono: `"Courier New", Courier, ${SYSTEM_MONO}`,
-    fontSans: `"Courier New", Courier, ${SYSTEM_MONO}`
+    fontSans: `"Courier New", Courier, ${THAI_SANS_FALLBACK}, ${SYSTEM_MONO}`
   }
 }
 

@@ -16,8 +16,7 @@ import time
 from typing import Any, Dict, Iterable, Optional, TYPE_CHECKING
 
 from agent.credential_pool_errors import (
-    COOLDOWN_KIND_ENTITLEMENT, COOLDOWN_KIND_TRANSIENT, COOLDOWN_KIND_WINDOW, COOLDOWN_KINDS, bench_kind,
-    next_transient_strike,
+    COOLDOWN_KIND_ENTITLEMENT, COOLDOWN_KIND_TRANSIENT, COOLDOWN_KIND_WINDOW, COOLDOWN_KINDS, bench_fields,
 )
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
 from agent.retry_utils import LIVE_RETRY_WAIT_CAP_S
@@ -266,14 +265,13 @@ class CredentialPoolModelCooldownMixin:
         from agent.credential_pool import _exhausted_ttl, _normalize_error_context
 
         now = time.time()
-        normalized = _normalize_error_context(error_context)
         strike = None
         if failure_reason == "model_entitlement":
             kind, until = COOLDOWN_KIND_ENTITLEMENT, now + MODEL_ENTITLEMENT_BENCH_SECONDS
-        else:
-            kind = bench_kind(429, normalized, failure_reason) or COOLDOWN_KIND_WINDOW
-            strike = next_transient_strike(entry.extra, now) if kind == COOLDOWN_KIND_TRANSIENT else None
-            reset_at = normalized.get("reset_at") if kind == COOLDOWN_KIND_WINDOW else None
+        else:  # the credential-wide bench's kind and reset, then the model caps
+            kind, reset_at, extra = bench_fields(entry.extra, 429, _normalize_error_context(error_context), failure_reason)
+            kind = kind or COOLDOWN_KIND_WINDOW
+            strike = extra.get("transient_strikes") if kind == COOLDOWN_KIND_TRANSIENT else None
             cap = MODEL_USAGE_WINDOW_CAP_SECONDS if failure_reason == FAILURE_REASON_USAGE_WINDOW else (
                 MODEL_WINDOW_COOLDOWN_CAP_SECONDS)
             until = min(now + cap, reset_at or (now + _exhausted_ttl(

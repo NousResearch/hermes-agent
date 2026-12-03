@@ -92,14 +92,12 @@ def set_reset_from_unified_headers(context: dict[str, Any], headers: Any) -> Non
         context["account_window_open"] = True
     if normalized_status not in ("blocked", "rejected") or "reset_at" in context:
         return
-    resets = [
-        seconds
-        for name in _UNIFIED_RESET_HEADERS
-        if isinstance(headers.get(name), str) and headers[name].strip()
-        and (seconds := _header_reset_seconds(headers[name])) is not None
-    ]
+    # Instants (epoch seconds or ISO-8601), never durations: a bare epoch read as seconds-from-now is decades.
+    now = time.time()
+    resets = [until for name in _UNIFIED_RESET_HEADERS
+              if (until := _parse_absolute_timestamp(headers.get(name))) is not None and until > now]
     if resets:
-        context["reset_at"] = time.time() + min(resets)
+        context["reset_at"] = min(resets)
 
 
 def metadata_header(payload: dict[str, Any], name: str) -> Any:

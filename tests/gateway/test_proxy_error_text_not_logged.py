@@ -116,7 +116,7 @@ def test_telegram_polling_error_after_retries(monkeypatch, caplog, proxy, passwo
 
 
 @pytest.mark.parametrize("proxy, password", CASES)
-def test_standalone_telegram_sender_proxy_fallback(monkeypatch, caplog, proxy, password):
+def test_standalone_telegram_sender_proxy_failure(monkeypatch, caplog, proxy, password):
     import sys
 
     import telegram
@@ -124,11 +124,13 @@ def test_standalone_telegram_sender_proxy_fallback(monkeypatch, caplog, proxy, p
     from plugins.platforms.telegram import standalone as send_message_senders  # 150996 moved _telegram_bot here
 
     monkeypatch.setenv("TELEGRAM_PROXY", proxy)
-    monkeypatch.setattr(sys.modules["telegram"], "Bot", lambda **kw: MagicMock())
+    bot = MagicMock()
+    monkeypatch.setattr(sys.modules["telegram"], "Bot", bot)
     monkeypatch.setattr(sys.modules["telegram.request"], "HTTPXRequest",
                         lambda **kw: httpx.AsyncClient(proxy=kw["proxy"]))
-    with caplog.at_level(logging.DEBUG):
+    with caplog.at_level(logging.DEBUG), pytest.raises(RuntimeError, match="proxy transport unavailable"):
         send_message_senders._telegram_bot("123456:TOKEN")
+    bot.assert_not_called()
     _assert_safe(_logs(caplog), password, _httpx_error(proxy))
 
 

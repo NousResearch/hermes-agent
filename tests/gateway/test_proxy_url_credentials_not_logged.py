@@ -204,13 +204,21 @@ def test_proxy_secret_never_logged_in_any_shape(monkeypatch, caplog, shape):
     monkeypatch.setenv("MATRIX_PROXY", proxy)
     monkeypatch.setenv("TELEGRAM_PROXY", proxy)
     monkeypatch.setitem(sys.modules, "aiohttp_socks", None)
-    monkeypatch.setattr(sys.modules["telegram"], "Bot", lambda **kw: MagicMock())
+    bot = MagicMock()
+    monkeypatch.setattr(sys.modules["telegram"], "Bot", bot)
     monkeypatch.setattr(sys.modules["telegram.request"], "HTTPXRequest", lambda **kw: kw)
     with caplog.at_level(logging.INFO):
         matrix_adapter.MatrixAdapter(PlatformConfig(
             enabled=True, token="syt_test_token",
             extra={"homeserver": "https://matrix.example.org", "user_id": "@bot:example.org"}))
-        send_message_senders._telegram_bot("123456:TOKEN")
+        try:
+            send_message_senders._telegram_bot("123456:TOKEN")
+        except RuntimeError as exc:
+            assert "proxy transport unavailable" in str(exc)
+            _assert_token_absent(str(exc))
+            bot.assert_not_called()
+        else:
+            bot.assert_called_once()
         gw_base._aiohttp_socks_connector("socks5://" + proxy.split("://", 1)[-1])
     assert _proxy_lines(caplog), "the adapter must still announce that a proxy is in use"
     _assert_token_absent("\n".join(r.getMessage() for r in caplog.records))

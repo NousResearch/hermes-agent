@@ -104,6 +104,7 @@ export const TABLER_PIXEL = {
   MessageCircle: 'comment',
   MessageCode: 'message-text',
   MessageQuestion: 'comment-text', // "Help & Feedback" (747:3892)
+  MessageSquarePlus: 'message-plus',
   MessageSquareText: 'message-text',
   Mic: 'mic', // composer (906:19863)
   MicOff: 'mic-off',

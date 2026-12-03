@@ -49,7 +49,7 @@ beforeEach(() => {
   $sessions.set([])
   getSessionMutationSnapshot.mockReset()
   setSessionProjectMembershipRemote.mockReset()
-  requestGatewayForAgent.mockClear()
+  requestGatewayForAgent.mockReset().mockResolvedValue({ projects: [] })
 })
 
 describe('legacy localStorage project membership import', () => {

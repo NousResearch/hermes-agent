@@ -123,6 +123,8 @@ describe('useComposerMetrics', () => {
     dockWidth = 480
     surfaceHeight = 72
     vi.restoreAllMocks()
+    window.document.documentElement.style.removeProperty('--browser-ui-scale')
+    Reflect.deleteProperty(window, 'hermesDesktop')
     vi.unstubAllGlobals()
     delete window.document.documentElement.dataset.hermesDesktopHost
   })
@@ -397,5 +399,66 @@ describe('useComposerMetrics', () => {
     rerender(<MetricsHarness running={false} />)
     act(syncMetrics)
     expect(stacked()).toBe(false)
+  })
+
+  it('converts measured heights and fit width from screen px to CSS px under Webapp UI scale and resyncs on zoom change', () => {
+    window.document.documentElement.style.setProperty('--browser-ui-scale', '1.5')
+
+    let onZoomChanged: (() => void) | undefined
+    const unsubscribe = vi.fn()
+    Object.assign(window, {
+      hermesDesktop: {
+        zoom: {
+          onChanged: (callback: () => void) => {
+            onZoomChanged = callback
+
+            return unsubscribe
+          }
+        }
+      }
+    })
+
+    dockHeight = 300
+    surfaceHeight = 180
+    dockWidth = (COMPOSER_MINIMAL_PX - 1) * 1.5
+    mockComposerRects()
+    const { container, unmount } = renderHarness(false)
+
+    act(syncMetrics)
+
+    const surface = surfaceOf(container)
+    expect(surface.style.getPropertyValue(COMPOSER_HEIGHT_VAR)).toBe('200px')
+    expect(surface.style.getPropertyValue(COMPOSER_SURFACE_HEIGHT_VAR)).toBe('120px')
+    const fit = () => JSON.parse(container.querySelector<HTMLElement>('[data-slot="composer-root"]')!.dataset.fit!)
+    expect(fit()).toMatchObject({ minimal: true })
+
+    window.document.documentElement.style.setProperty('--browser-ui-scale', '1')
+    act(() => onZoomChanged?.())
+
+    expect(surface.style.getPropertyValue(COMPOSER_HEIGHT_VAR)).toBe('304px')
+    expect(surface.style.getPropertyValue(COMPOSER_SURFACE_HEIGHT_VAR)).toBe('184px')
+    expect(fit()).toMatchObject({ minimal: false })
+
+    unmount()
+    expect(unsubscribe).toHaveBeenCalledTimes(1)
+  })
+
+  it('retains CSS-pixel clearance through scaled status cleanup and settlement, then releases it for the next run', () => {
+    window.document.documentElement.style.setProperty('--browser-ui-scale', '1.5')
+    dockHeight = 480
+    mockComposerRects()
+    const view = renderHarness(true)
+    const surface = surfaceOf(view.container)
+
+    expect(surface.style.getPropertyValue(COMPOSER_HEIGHT_VAR)).toBe('320px')
+    dockHeight = 180
+    act(syncMetrics)
+    expect(surface.style.getPropertyValue(COMPOSER_HEIGHT_VAR)).toBe('120px')
+    expect(surface.style.getPropertyValue(THREAD_SETTLED_CLEARANCE_VAR)).toBe('320px')
+
+    view.rerender(<MetricsHarness running={false} />)
+    expect(surface.style.getPropertyValue(THREAD_SETTLED_CLEARANCE_VAR)).toBe('320px')
+    view.rerender(<MetricsHarness running />)
+    expect(surface.style.getPropertyValue(THREAD_SETTLED_CLEARANCE_VAR)).toBe('0px')
   })
 })

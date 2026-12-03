@@ -6,5 +6,6 @@
   --portal-motion-fast: 120ms;
   --portal-motion-base: 180ms;
   --portal-motion-slow: 240ms;
+  --portal-motion-pulse: 1.8s;
   --portal-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 }

@@ -1537,7 +1537,13 @@ export const esOverrides = {
       screenRecording: 'Grabación de pantalla',
       driverHealth: 'Estado del controlador'
     },
-    about: { updates: 'Actualizaciones', channel: esUpdateChannel },
+    about: {
+      updates: 'Actualizaciones',
+      channel: esUpdateChannel,
+      prestageTitle: 'Preparar actualizaciones en segundo plano',
+      prestageDesc: 'Descargar y preparar actualizaciones mientras Hermes se ejecuta para reiniciar en segundos.',
+      prestageFailed: 'No se pudo guardar el ajuste de preparación en segundo plano'
+    },
     config: {
       minimizeToTrayTitle: 'Minimizar a la bandeja',
       minimizeToTrayDesc:
@@ -4308,6 +4314,9 @@ export const esOverrides = {
     availableBodyNoChangelog:
       'Hay una versión más reciente lista. Las notas de la versión no están disponibles para este tipo de instalación.',
     updateNow: 'Actualizar ahora',
+    restartToUpdate: 'Reiniciar para actualizar',
+    updateStagedReady: 'Actualización lista — reinicia para aplicar',
+    updatePreparingBackground: 'Preparando actualización en segundo plano…',
     maybeLater: 'Quizá más tarde',
     moreChanges: count => `+ ${count} ${count === 1 ? 'cambio incluido' : 'cambios incluidos'}.`,
     copyFullLog: 'Copiar el registro de cambios completo',

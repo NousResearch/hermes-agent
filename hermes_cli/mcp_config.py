@@ -972,17 +972,21 @@ def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = N
     # The probe triggers the OAuth flow (browser redirect + callback capture). Its bound must outlast
     # the oauth.timeout callback window (plus headroom for the token exchange), or a user who raised
     # oauth.timeout still gets cut off at the old fixed floor — matching the GUI re-auth path in
-    # web_server_mcp.py and tui_gateway/mcp_oauth_sessions.py. force_interactive_oauth: `hermes mcp
+    # web_server_mcp.py and tui_gateway/mcp_oauth_sessions.py, which share this login mode
+    # (oauth_provider.interactive_login). Interactive: `hermes mcp
     # login` is explicitly user-initiated even when stdin isn't a TTY (desktop / agent-spawned
     # terminals), where _is_interactive() alone would refuse to open a browser.
     try:
-        from tools.mcp.oauth import force_interactive_oauth, login_connect_timeout
+        from tools.mcp.oauth import login_connect_timeout
+        from tools.mcp.oauth_provider import interactive_login
 
         if selected_flow == "device":
             from tools.mcp.oauth_device import login_device
             asyncio.run(login_device(name, url, oauth_cfg))
         probe_config = {**server_config, "oauth": {**oauth_cfg, "flow": selected_flow}}
-        with force_interactive_oauth():
+        # interactive_login: a server that serves initialize + tools/list anonymously never
+        # challenges the probe, so the login must start the authorization itself (#89412).
+        with interactive_login():
             tools = _probe_single_server(
                 name, probe_config, connect_timeout=login_connect_timeout(probe_config)
             )

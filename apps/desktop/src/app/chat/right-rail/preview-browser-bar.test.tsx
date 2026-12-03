@@ -1,8 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { $shellChoice } from '@/store/shell-variant'
 
 import { normalizePreviewAddress, PreviewBrowserBar } from './preview-browser-bar'
-
 const baseProps = {
   canGoBack: false,
   canGoForward: false,
@@ -29,9 +30,14 @@ function installBridge(writeClipboard: ReturnType<typeof vi.fn>) {
   desktopWindow.hermesDesktop = { writeClipboard } as unknown as Window['hermesDesktop']
 }
 
+beforeEach(() => {
+  $shellChoice.set(false)
+})
+
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  $shellChoice.set(null)
   delete desktopWindow.hermesDesktop
 })
 

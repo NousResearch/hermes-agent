@@ -14,6 +14,12 @@ export interface ZoneHeaderChrome {
    *  48px row at the top of the column. */
   conversationBar: boolean
   conversationHeader: ReactNode
+  /** Omit the inline "+" new-tab button from this zone's strip (Portal chat bar per Figma 00). */
+  hideNewTab?: boolean
+  /** Keep this pane pinned leftmost and non-draggable in the strip (Overview per Figma M). */
+  pinFirstPaneId?: string
+  /** Trailing controls rendered at the far end of the tab strip (e.g. side panel `+` tool picker). */
+  stripTrailing?: ReactNode
   stripVisible: boolean
 }
 
@@ -24,7 +30,6 @@ const useSharedStrip: ZoneHeaderHook = (node, zone) => ({
   conversationHeader: null,
   stripVisible: tabStripVisibleForZone({ ...zone, mode: node.tabStrip })
 })
-
 let useProvidedZoneHeader: ZoneHeaderHook = useSharedStrip
 
 /** The app shell supplies its zone header (the redesign's conversation header) without this

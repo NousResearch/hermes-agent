@@ -33,4 +33,10 @@ describe('InterfaceModeSettings', () => {
     expect(screen.getByText(en.interfaceMode.title)).toBeTruthy()
     expect(settingSearchTargets(en, false).some(target => target.label === en.simplifiedAgents.title)).toBe(false)
   })
+
+  it('omits the shell toggle when includeShellToggle is false so Appearance Advanced does not duplicate it', () => {
+    render(<InterfaceModeSettings includeShellToggle={false} />)
+    expect(screen.queryByText(en.simplifiedAgents.title)).toBeNull()
+    expect(screen.getByText(en.interfaceMode.title)).toBeTruthy()
+  })
 })

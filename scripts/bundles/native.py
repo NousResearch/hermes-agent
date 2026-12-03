@@ -5,6 +5,7 @@ import argparse
 import filecmp
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -103,6 +104,88 @@ def _raise_walk_error(error: OSError) -> None:
     raise error
 
 
+_MSIX_BLOCK_BYTES = 65_536
+_ZIP_PAD_TAG = 0x4D58  # Private extra-field tag for LFH-only 64 KiB section alignment.
+
+
+def _uv_cache_section_key(rel: str) -> tuple[int, str]:
+    """Group ``archive-v0/<bucket>/...`` per bucket and keep non-archive metadata in one tail."""
+    if rel.startswith("archive-v0/"):
+        parts = rel.split("/", 2)
+        if len(parts) >= 3:
+            return (0, parts[1])
+    return (1, "")
+
+
+def _zip_pad_extra(length: int) -> bytes:
+    """Return one valid ZIP extra-field TLV record of exact *length* bytes (0, or 4..65535)."""
+    if length == 0:
+        return b""
+    return struct.pack("<HH", _ZIP_PAD_TAG, length - 4) + (b"\x00" * (length - 4))
+
+
+def _uses_zip64(file_size: int) -> bool:
+    """zipfile's own rule (``_open_to_write``): a member within 5% of ZIP64_LIMIT gets a ZIP64 record too."""
+    return file_size * 1.05 > zipfile.ZIP64_LIMIT
+
+
+def _zip64_extra_len(file_size: int) -> int:
+    return 20 if _uses_zip64(file_size) else 0
+
+
+def _zip_entry_span(rel: str, file_size: int) -> int:
+    """Exact Local File Header + stored payload byte span (excluding user extra) written by zipfile."""
+    return 30 + len(rel.encode("utf-8")) + _zip64_extra_len(file_size) + file_size
+
+
+def _header_holds_pad(pad: int, file_size: int) -> bool:
+    """True when a member's Local File Header extra field holds *pad* bytes beside zipfile's ZIP64 record."""
+    return pad == 0 or 4 <= pad <= 65_535 - _zip64_extra_len(file_size)
+
+
+def _group_uv_cache_sections(entries: list[tuple[str, Path]]) -> list[list[tuple[str, Path]]]:
+    sections: list[list[tuple[str, Path]]] = []
+    current_key: tuple[int, str] | None = None
+    for rel, candidate in entries:
+        key = _uv_cache_section_key(rel)
+        if key != current_key:
+            sections.append([])
+            current_key = key
+        sections[-1].append((rel, candidate))
+    return sections
+
+
+def _section_tail_pad(
+    zf: zipfile.ZipFile,
+    section: list[tuple[str, Path]],
+    index: int,
+    rel: str,
+    file_size: int,
+) -> bytes:
+    """Compute LFH-only zero padding so the next section starts on a 64 KiB MSIX block boundary.
+
+    Padding is 0 or 4+ bytes, and a ZIP64 header leaves 65,515 bytes of extra field. When the last
+    member can't take the whole remainder (1-3 bytes, or more than its room), the member before it
+    takes half of it (of it plus one block, for 1-3) and the last member the rest. A one-member
+    section can't split; uv buckets are unpacked wheels, with at least three dist-info files.
+    """
+    last_index = len(section) - 1
+    if index == last_index - 1:
+        last_rel, last_candidate = section[last_index]
+        last_size = last_candidate.stat().st_size
+        projected = zf.fp.tell() + _zip_entry_span(rel, file_size) + _zip_entry_span(last_rel, last_size)
+        rem = (_MSIX_BLOCK_BYTES - (projected % _MSIX_BLOCK_BYTES)) % _MSIX_BLOCK_BYTES
+        if _header_holds_pad(rem, last_size):
+            return b""
+        return _zip_pad_extra((rem + (_MSIX_BLOCK_BYTES if rem < 4 else 0)) // 2)
+    if index == last_index:
+        projected = zf.fp.tell() + _zip_entry_span(rel, file_size)
+        rem = (_MSIX_BLOCK_BYTES - (projected % _MSIX_BLOCK_BYTES)) % _MSIX_BLOCK_BYTES
+        if _header_holds_pad(rem, file_size):
+            return _zip_pad_extra(rem)
+    return b""
+
+
 def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
     """Pack a staged Windows uv-cache tree into a deterministic ZIP_STORED ``.hpkg``.
 
@@ -110,7 +193,10 @@ def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
     DEFLATE-compresses each 64 KiB block natively (preserving MSIX size and
     block-level delta updates) while collapsing tens of thousands of cache files
     into one MSIX entry. Members are sorted with ``archive-v0/`` first so
-    streaming extraction publishes archive buckets before wheel pointers.
+    streaming extraction publishes archive buckets before wheel pointers. Each
+    ``archive-v0/<bucket>`` section (and the non-archive tail) starts on a 64 KiB
+    MSIX block boundary via LFH-only zero padding so updating one dependency wheel
+    never cascades block-hash changes across subsequent unchanged buckets.
     """
     root = long_root(source)
     entries: list[tuple[str, Path]] = []
@@ -130,6 +216,7 @@ def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
                 continue
             entries.append((rel, candidate))
     entries.sort(key=lambda item: (not item[0].startswith("archive-v0/"), item[0]))
+    sections = _group_uv_cache_sections(entries)
 
     archive_path.parent.mkdir(parents=True, exist_ok=True)
     # A fixed name, so the next pack replaces what a killed one left: desktop packaging ships
@@ -139,15 +226,21 @@ def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
     staging_path.unlink(missing_ok=True)
     try:
         with zipfile.ZipFile(staging_path, "x", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
-            for rel, candidate in entries:
-                info = zipfile.ZipInfo(filename=rel, date_time=_DETERMINISTIC_ZIP_TIME)
-                info.compress_type = zipfile.ZIP_STORED
-                info.external_attr = 0o644 << 16
-                with candidate.open("rb") as src:
-                    # zipfile chooses the member's ZIP64 header from this size before writing.
-                    info.file_size = os.fstat(src.fileno()).st_size
-                    with zf.open(info, "w") as dst:
-                        shutil.copyfileobj(src, dst, length=1024 * 1024)
+            for section_idx, section in enumerate(sections):
+                align_after = section_idx < len(sections) - 1
+                for entry_idx, (rel, candidate) in enumerate(section):
+                    info = zipfile.ZipInfo(filename=rel, date_time=_DETERMINISTIC_ZIP_TIME)
+                    info.compress_type = zipfile.ZIP_STORED
+                    info.external_attr = 0o644 << 16
+                    with candidate.open("rb") as src:
+                        # zipfile chooses the member's ZIP64 header from this size before writing.
+                        info.file_size = os.fstat(src.fileno()).st_size
+                        if align_after:
+                            info.extra = _section_tail_pad(zf, section, entry_idx, rel, info.file_size)
+                        with zf.open(info, "w", force_zip64=_uses_zip64(info.file_size)) as dst:
+                            shutil.copyfileobj(src, dst, length=1024 * 1024)
+                    # Clear LFH-only alignment padding before Central Directory emission.
+                    info.extra = b""
         os.replace(staging_path, archive_path)
     finally:
         staging_path.unlink(missing_ok=True)
@@ -156,11 +249,24 @@ def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
 
 # Audited non-runtime PortableGit trees to trim on Windows payloads:
 #   - usr/share/vim (2,362 Vim runtime/syntax/doc files)
-#   - <mingw>/share/doc/git-doc (1,162 Git .adoc/.html manpages & RelNotes),
+#   - <mingw>/share/doc/git-doc (1,162 Git .adoc/.html manpages & RelNotes)
+#   - <mingw>/lib/{tcl8.6,tk8.6} and <mingw>/share/{git-gui,gitk} (~1,037 Tcl/Tk GUI files for gitk/git-gui),
 #     where <mingw> is ucrt64 in the x64 build and clangarm64 in the arm64 one
 # Never touches bash.exe, git.exe, sh.exe, ssh.exe, coreutils, zoneinfo, or
 # license files (<mingw>/share/doc/xz/COPYING*, usr/share/licenses/**).
-PORTABLE_GIT_TRIM_SUBDIRS = ("usr/share/vim", "ucrt64/share/doc/git-doc", "clangarm64/share/doc/git-doc")
+PORTABLE_GIT_TRIM_SUBDIRS = (
+    "usr/share/vim",
+    "ucrt64/share/doc/git-doc",
+    "clangarm64/share/doc/git-doc",
+    "ucrt64/lib/tcl8.6",
+    "ucrt64/lib/tk8.6",
+    "ucrt64/share/git-gui",
+    "ucrt64/share/gitk",
+    "clangarm64/lib/tcl8.6",
+    "clangarm64/lib/tk8.6",
+    "clangarm64/share/git-gui",
+    "clangarm64/share/gitk",
+)
 _LICENSE_NAME_TOKENS = ("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT")
 
 
@@ -203,6 +309,10 @@ def stage_uv_cache(source: Path, destination: Path) -> None:
     symlinks into ``archive-v0/``, and they ship as links. Following them
     stored every unpacked wheel a second time and gave the seeded machine
     cache directories where uv renames its own links (#141891).
+
+    The builder's editable caches (``sdists-v*/editable``) are copied too:
+    ``prune_uv_cache_to_lock`` reads their pointers to find the editable
+    wheel buckets, then drops both.
     """
     def ignore(directory: str, names: list[str]) -> set[str]:
         path = Path(directory)

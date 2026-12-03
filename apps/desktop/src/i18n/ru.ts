@@ -920,7 +920,13 @@ export const ruOverrides = {
           'Когда Hermes обновляет себя из приложения (без запроса в терминале), сохранять локальные правки исходников (stash) или выбрасывать (discard). Обновления из терминала всегда спрашивают.'
       }
     }),
-    about: { updates: 'Обновления', channel: ruUpdateChannel },
+    about: {
+      updates: 'Обновления',
+      channel: ruUpdateChannel,
+      prestageTitle: 'Подготавливать обновления в фоне',
+      prestageDesc: 'Загружать и подготавливать обновления во время работы Hermes, чтобы перезапуск занимал секунды.',
+      prestageFailed: 'Не удалось сохранить настройку фоновой подготовки'
+    },
     config: {
       minimizeToTrayTitle: 'Сворачивать в трей',
       minimizeToTrayDesc:
@@ -3042,6 +3048,9 @@ export const ruOverrides = {
     availableBodyBackend: 'Новая версия подключённого бэкенда Hermes готова к установке.',
     availableBodyNoChangelog: 'Новая версия готова. Заметки о выпуске недоступны для этого типа установки.',
     updateNow: 'Обновить сейчас',
+    restartToUpdate: 'Перезапустить для обновления',
+    updateStagedReady: 'Обновление готово — перезапустите для применения',
+    updatePreparingBackground: 'Подготовка обновления в фоне…',
     maybeLater: 'Возможно позже',
     moreChanges: count => `+ ещё ${count} ${RU_NOUN(count, 'изменение', 'изменения', 'изменений')} включено.`,
     copyFullLog: 'Скопировать полный список изменений',

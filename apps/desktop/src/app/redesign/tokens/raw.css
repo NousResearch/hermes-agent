@@ -23,6 +23,7 @@
   --portal-raw-orange-ink-dark: #ff9a52;
   --portal-raw-yellow: #f2f200;
   --portal-raw-yellow-ink-light: #666000;
+  --portal-raw-orb-yellow-light: #9e7400;
   --portal-raw-green-deep: #086b36;
   --portal-raw-green-ink-dark: #3fd68a;
   --portal-raw-cyan: #00f2f2;
@@ -112,8 +113,6 @@
   --portal-raw-brand-10: color-mix(in srgb, var(--portal-raw-accent) 10%, transparent);
   --portal-raw-brand-12: color-mix(in srgb, var(--portal-raw-accent) 12%, transparent);
   --portal-raw-brand-25: color-mix(in srgb, var(--portal-raw-accent) 25%, transparent);
-  /* The blue under a sidebar agent card (16292:15630). */
-  --portal-raw-brand-30: color-mix(in srgb, var(--portal-raw-accent) 30%, transparent);
   --portal-raw-brand-60: color-mix(in srgb, var(--portal-raw-accent) 60%, transparent);
   /* Danger tints (1038:7836): the tint 8, its hover and pressed steps 14 and 20, the stroke 50. */
   --portal-raw-danger-8: color-mix(in srgb, var(--portal-raw-danger) 8%, transparent);

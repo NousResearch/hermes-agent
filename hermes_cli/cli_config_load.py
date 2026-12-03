@@ -261,6 +261,7 @@ def load_cli_config() -> dict[str, Any]:
     """
     from cli import _cli_config_defaults, _hermes_home, _merge_file_config, _mirror_config_to_env
     from hermes_cli.config_backend import config_exists, read_config_doc
+    from hermes_cli.config_backend import user_config_ignored
     config_path = _hermes_home / 'config.yaml'
 
     defaults = _cli_config_defaults()
@@ -268,7 +269,7 @@ def load_cli_config() -> dict[str, Any]:
     # Only a file's terminal section may overwrite terminal env vars already set by .env.
     _file_has_terminal_config = False
 
-    if os.environ.get("HERMES_IGNORE_USER_CONFIG") != "1" and config_exists(config_path):
+    if not user_config_ignored() and config_exists(config_path):
         try:
             from hermes_cli.config import _normalize_root_model_keys
 

@@ -349,11 +349,12 @@ export function OverlayNav({ footer, groups, related, title, titleAction }: Over
       {/* Narrow: ride the OverlayView titlebar strip so the dropdown shares the
           close button's row instead of taking its own. The bar is
           pointer-events-none (children opt back in) so the floating X underneath
-          stays clickable; pr clears it, no-drag beats the strip's drag region,
-          and the height matches the strip so the trigger lines up with the X. */}
+          stays clickable; pr clears it (and the native caption buttons it now
+          keeps clear of), no-drag beats the strip's drag region, and the height
+          matches the strip so the trigger lines up with the X. */}
       <div
         className={cn(
-          'pointer-events-none relative z-20 h-[calc(var(--titlebar-height)+0.1875rem)] items-center justify-between gap-2 pl-3 pr-[calc(var(--titlebar-tools-right,0.75rem)+2.25rem)]',
+          'pointer-events-none relative z-20 h-[calc(var(--titlebar-height)+0.1875rem)] items-center justify-between gap-2 pl-3 pr-[calc(max(var(--titlebar-tools-right,0.75rem),var(--window-controls-right,0px))+2.25rem)]',
           BAR_HIDDEN
         )}
         data-slot="overlay-nav-bar"

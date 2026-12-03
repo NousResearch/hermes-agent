@@ -380,3 +380,12 @@ it('hands Esc to the list’s own drag, so a carried chat is set back down at on
   await letGo(150, 50)
   expect(onUpdate).not.toHaveBeenCalled()
 })
+
+it('HADESK-237: shows both agent name and relative timestamp on Pinned session rows', () => {
+  render(<Sidebar onUpdate={vi.fn()} pinned={[chats[0]]} />)
+  const pinnedMeta = doc.querySelector<HTMLElement>('[data-slot="pinned-section"] [data-slot="session-meta"]')
+
+  expect(pinnedMeta).not.toBeNull()
+  expect(pinnedMeta?.querySelector('.portal-session-meta-agent')?.textContent).toBe('Hermes')
+  expect(pinnedMeta?.querySelector('time')?.textContent?.trim()).toBeTruthy()
+})

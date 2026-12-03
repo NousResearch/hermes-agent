@@ -207,6 +207,24 @@ def _policy_env_keys(source_dir: Optional[Path] = None) -> set[str]:
     return names
 
 
+def non_exclusive_platforms(home: Optional[Path], names: Iterable[str]) -> frozenset[str]:
+    """The *names* that declare ``credential_exclusive=False`` in ``home``'s plugin scope (ambient when
+    ``None``): every profile may hold that credential and the multiplexer never parks it. Resolves only
+    *names*, never the whole registry, so a check imports no unrelated adapter. A parked profile's
+    plugins are never discovered here (#123386), so it declares none."""
+    from hermes_cli.profiles import profile_is_parked
+    wanted = set(names)
+    if not wanted or (home is not None and profile_is_parked(home)):
+        return frozenset()
+    with _plugin_scope(home):
+        with contextlib.suppress(Exception):
+            from hermes_cli.plugins import discover_plugins
+            discover_plugins()  # idempotent per profile scope
+        from gateway.platform_registry import platform_registry
+        return frozenset(name for name in wanted
+                         if not getattr(platform_registry.get(name), "credential_exclusive", True))
+
+
 _CREDENTIAL_SUFFIXES = (
     "_TOKEN", "_SECRET", "_KEY", "_PASSWORD", "_APP_ID", "_CLIENT_ID", "_BOT_ID", "_ACCOUNT_SID",
     "_SERVICE_ACCOUNT_JSON", "_PROJECT_ID",
@@ -489,7 +507,9 @@ def clone_channels_refusal(source_dir: Path, source_label: str) -> Optional[str]
         normalize_profile_name(p) for p in served
     }:
         return None
-    platforms = channel_platforms_configured(source_dir)
+    configured = channel_platforms_configured(source_dir)
+    shareable = non_exclusive_platforms(source_dir, configured)
+    platforms = [p for p in configured if p not in shareable]
     if not platforms:
         return None
     return (
@@ -523,7 +543,9 @@ def _config_platform_tokens(config_path: Path) -> dict[str, str]:
 def shared_channel_credentials(profile_dir: Path, source_dir: Path) -> list[str]:
     """Platforms whose CONNECTING credential (bot token / app id / account) in ``profile_dir`` is
     byte-identical to ``source_dir``'s — the bots that will collide. Pure file reads: no secret
-    manager, no gateway config load, so ``hermes profile list`` can afford it per profile."""
+    manager, no gateway config load, so ``hermes profile list`` can afford it per profile. A platform
+    declaring ``credential_exclusive=False`` (a push relay key) never collides: the multiplexer runs
+    one adapter per profile with it, so it is not reported."""
     wanted = credential_env_keys()
     mine = _env_values(profile_dir / ".env", wanted)
     theirs = _env_values(source_dir / ".env", wanted)
@@ -531,7 +553,9 @@ def shared_channel_credentials(profile_dir: Path, source_dir: Path) -> list[str]
     mine_cfg = _config_platform_tokens(profile_dir / "config.yaml")
     theirs_cfg = _config_platform_tokens(source_dir / "config.yaml")
     shared.update(pid for pid, token in mine_cfg.items() if theirs_cfg.get(pid) == token)
-    return sorted(shared)
+    # Parked only when BOTH adapters claim the credential, so either profile's declaration clears it.
+    shareable = non_exclusive_platforms(profile_dir, shared) | non_exclusive_platforms(source_dir, shared)
+    return sorted(shared - shareable)
 
 
 def shared_credential_warning(profile: str, platforms: list[str], source: str = "default") -> str:

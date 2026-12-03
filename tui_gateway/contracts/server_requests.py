@@ -214,7 +214,7 @@ class ApprovalRequestParams(ServerRequestParams):
     label: str | None = None
     risk: str | None = None
     # The approval queue entry carries tool-specific context the card may render; the closed set
-    # of keys is owned by tools/approval.py, so it stays open here.
+    # of keys is owned by approval/gate.py, so it stays open here.
     model_config = Params.model_config | {"extra": "allow"}
 
     @model_validator(mode="after")
@@ -423,7 +423,7 @@ class RequestCancelReason(WireEnum):
 class RequestCancelPayload(Payload):
     id: str
     method: str
-    reason: str  # a RequestCancelReason value; callers in tools/approval may pass their own wording
+    reason: str  # a RequestCancelReason value; callers in approval/gate may pass their own wording
 
 
 event("request.cancel", RequestCancelPayload,

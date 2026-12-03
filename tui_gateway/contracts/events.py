@@ -238,7 +238,7 @@ class UsageLimit(Payload):
 class ErrorSurface(Payload):
     """``agent/error_surface.py::_surface`` — advisory {layer, code, retryable} (+ identity, + auth hint,
     + ``resets_at`` epoch seconds when the provider named when its limit lifts, + ``usage_limit`` on a
-    usage-window plan's limit)."""
+    usage-window plan's limit, or ``org_id`` and an external ``billing_url`` on ``free_plan_limit``)."""
 
     layer: str
     code: str
@@ -246,6 +246,8 @@ class ErrorSurface(Payload):
     provider: str | None = None
     model: str | None = None
     resets_at: float | None = None
+    billing_url: str | None = None
+    org_id: str | None = None
     usage_limit: UsageLimit | None = None
     model_config = Payload.model_config | {"extra": "allow"}
 
@@ -478,7 +480,7 @@ event("tool.output_risk", ToolOutputRiskPayload, doc="Tool output was classified
 
 
 class ToolProgressPayload(Payload):
-    """``agent.tool_progress_relay.tool_progress_payload`` — an MCP server's
+    """``tools.context.tool_progress_payload`` — an MCP server's
     ``notifications/progress`` for a running call, throttled to one per 500 ms per call."""
 
     tool_id: str
@@ -653,7 +655,7 @@ event("preview.restart.progress", PreviewRestartProgressPayload, doc="Progress l
 
 
 class SubagentOutputTailEntry(Payload):
-    """``tools/delegate_tool_results.py::_extract_output_tail`` row."""
+    """``agent/subagents/results.py::_extract_output_tail`` row."""
 
     tool: str
     preview: str

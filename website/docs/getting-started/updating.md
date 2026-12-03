@@ -80,10 +80,25 @@ Windows 11 earlier than 22H2 use `install.ps1` or
 [WSL2](../user-guide/windows-wsl-quickstart.md).
 
 On Windows, the sideload app checks the registered App Installer source. Apply
-downloads the `.appinstaller` descriptor before stopping app-owned backends,
-opens that local file, and quits for Windows to replace the package.
-A detached waiter attempts automatic relaunch after the package version changes.
-A waiter-registration failure produces a manual-reopen warning.
+downloads the `.appinstaller` descriptor and stages the MSIX package before
+stopping app-owned backends, then hands off to Windows to register and relaunch
+the updated version. A detached waiter attempts automatic relaunch after the
+package version changes. A waiter-registration failure produces a manual-reopen
+warning.
+
+#### Background update pre-staging
+
+On Linux AppImage, macOS Squirrel/Zip, and Windows `.appinstaller` MSIX
+installs, Hermes pre-downloads and pre-stages available updates in the
+background by default while the app stays interactive, never restarting on its
+own. Once staging finishes, the update button switches from **Update now** to
+**Restart to update**. Microsoft Store installs and source checkouts do not use
+background pre-staging.
+
+To opt out (deferring download and staging until you click **Update now**),
+turn off **Settings → About → Prepare updates in the background**, or set
+`"backgroundPrestage": false` in `updates.json` inside the Desktop app's
+Electron `userData` folder (the setting defaults to `true` when omitted).
 
 On macOS, apply downloads the signed ZIP update and waits for Squirrel.Mac to
 accept the signed app before stopping backends. Only that apply
@@ -189,7 +204,7 @@ On Linux and macOS, `hermes update` stops every gateway running from this instal
 - The update prints one line naming what it paused (`⏸ Paused for the update: hermes-gateway.service`) and one when it is back (`▶ Restarted paused gateway(s): …`).
 - systemd units and launchd agents are stopped and started through systemd/launchd, so the service manager cannot restart them on old code mid-update. A gateway you started by hand (`hermes gateway run`) is drained and then started again in the background from the same command line and Hermes home; its output goes to `logs/gateway-update-resume.log` in that home instead of your terminal.
 - `/update` from chat survives the pause: when the update runs inside the gateway's own systemd unit, it first moves itself into a scope of its own. A prompt asked while the gateways are paused takes its default immediately, because no gateway can relay it.
-- The paused set is recorded in the Hermes home before the first stop. If the update is killed, the next `hermes` command (or `hermes update`) starts exactly those gateways again. A failed update that never changed the checkout restarts them on the old code. If the dependency sync fails after the checkout moved, they restart once a launch has synced the dependencies.
+- The paused set is recorded in the Hermes home before the first stop. If the update is killed, the next `hermes` command (or `hermes update`) starts exactly those gateways again. A failed update that never changed the checkout restarts them on the old code. If the dependency sync fails after the checkout moved, they restart on the new code with the previous dependencies (the ones a `hermes` command runs on while its sync keeps failing), and the update says so before restarting them. They stay on those dependencies until they restart, even after a later `hermes update` finishes the sync: run `hermes update` again, then `hermes gateway restart`.
 - A gateway the updater cannot stop through its supervisor (an s6 or custom systemd unit, `--external-supervisor`, a launchd job that started this update) is left running and refreshed after the update, as before.
 - `--no-gateway-restart` stops nothing; you manage the gateways.
 - `hermes update --force` (Linux and macOS) skips the wait for in-flight work. Each gateway is stopped at once and prints one `⏹ <gateway>: stopped by --force, interrupting N unit(s): …` line naming the chat turns, cron jobs and background delegations it was running. Those are interrupted (background delegations as resumable) and its tool and background processes are stopped; a gateway still alive about 12 seconds later is killed, and the background processes it recorded are stopped for it (`⏹ <gateway>: also stopped N background process(es) it left behind`). The update then runs and the gateways start again on the new code as usual. If a stop still has not finished after the kill (a systemd stop job still running, or a process that survives SIGKILL), the update stops before changing the checkout and names the unit or PID to check; nothing is started behind that stop, and the next `hermes` command restarts the stopped gateways once it has finished.
@@ -683,6 +698,20 @@ For source installs, review `hermes uninstall --dry-run` before removal.
 The default removal can preserve configuration and user data. `--full` also
 removes data. `--data` removes user data without deleting package-owned code.
 These modes are destructive; make a backup first.
+
+Every mode checks `HERMES_HOME` before it removes anything, and exits non-zero
+with the reason (nothing removed) when the directory is a filesystem root, your
+home folder or a folder above it, inside the installation directory, not a
+directory at all, or holds no Hermes state: a `config.yaml` Hermes wrote (or one
+with only keys Hermes reads; a project's own `config.yaml` does not count), a
+`state.db` database, an `auth.json` credential store, or the installer's
+`hermes-agent` checkout. `--data` leaves a small
+`.hermes-data-removed` file behind so a later `--full` or default uninstall still
+recognises the home it cleaned. `--full` also refuses a `HERMES_HOME`
+that is itself a symlink; point `HERMES_HOME` at the real directory instead. A
+full uninstall from the default profile keeps `profiles/` unless you agree to
+remove the named profiles, and `--yes --full` never removes them. If the home
+cannot be fully removed, the uninstall exits non-zero and says what is left.
 
 For MSIX/Store, use Windows Settings → Apps → Installed apps. For macOS,
 quit Hermes and move the app for your channel to Trash: `Hermes Agent.app`

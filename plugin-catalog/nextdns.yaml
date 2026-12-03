@@ -17,4 +17,4 @@ capabilities:
   provides_hooks: []
   provides_middleware: []
   requires_env:
-  - name
+  - NEXTDNS_API_KEY

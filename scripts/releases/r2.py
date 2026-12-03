@@ -415,14 +415,18 @@ def verify_remote_artifact(
 
 def download_object(
     creds: dict[str, str], base: str, bucket: str, key: str, file: Path, now: str,
-    *, expected_size: int, expected_sha256: str,
+    *, expected_size: int, expected_sha256: str, part_size: int | None = None, ranged: bool = False,
 ) -> None:
     url = R2Scope.configured().object_url(base, bucket, key)
     parsed = urlparse(url)
-    def headers(attempt: int) -> dict[str, str]:
-        return r2_headers("GET", parsed.netloc, parsed.path, "", EMPTY_SHA,
-                          now if attempt == 1 else amz_timestamp(), creds)
-    _download_url(url, file, headers, expected_size=expected_size, expected_sha256=expected_sha256)
+
+    def headers(attempt: int, range_header: str | None = None, *, fresh_timestamp: bool = False) -> dict[str, str]:
+        stamp = amz_timestamp() if (fresh_timestamp or attempt > 1) else now
+        extra = {"Range": range_header} if range_header is not None else None
+        return r2_headers("GET", parsed.netloc, parsed.path, "", EMPTY_SHA, stamp, creds, extra_headers=extra)
+
+    _download_url(url, file, headers, expected_size=expected_size, expected_sha256=expected_sha256,
+                  part_size=part_size, ranged=ranged)
 
 
 def public_artifact_url(base: str, key: str) -> str:
@@ -460,20 +464,47 @@ class _TransferMismatch(ValueError):
     """A completed download whose size or SHA256 disagrees with its receipt."""
 
 
-def download_public_object(base: str, key: str, file: Path, *, expected_size: int, expected_sha256: str) -> None:
-    _download_url(public_artifact_url(base, key), file, lambda _attempt: {},
-                  expected_size=expected_size, expected_sha256=expected_sha256)
+def download_public_object(
+    base: str, key: str, file: Path, *, expected_size: int, expected_sha256: str,
+    part_size: int | None = None, ranged: bool = False,
+) -> None:
+    def headers(_attempt: int, range_header: str | None = None, *, fresh_timestamp: bool = False) -> dict[str, str]:
+        return {"Range": range_header} if range_header is not None else {}
+
+    _download_url(public_artifact_url(base, key), file, headers,
+                  expected_size=expected_size, expected_sha256=expected_sha256,
+                  part_size=part_size, ranged=ranged)
 
 
-def _download_url(url: str, file: Path, request_headers: Callable[[int], dict[str, str]],
-                  *, expected_size: int, expected_sha256: str) -> None:
+def _download_url(
+    url: str, file: Path, request_headers: Callable[..., dict[str, str]],
+    *, expected_size: int, expected_sha256: str, part_size: int | None = None, ranged: bool = False,
+) -> None:
     """Publish a download locally only after its exact receipt matches."""
-    import tempfile
+    from . import r2_multipart
 
     if type(expected_size) is not int or expected_size < 0 or not re.fullmatch(r"[a-f0-9]{64}", expected_sha256):
         raise ValueError("Invalid artifact size or SHA256")
+    effective_part_size = r2_multipart.DOWNLOAD_PART_SIZE if part_size is None else part_size
+    if effective_part_size <= 0:
+        raise ValueError("Download part_size must be positive")
     file = Path(file)
     file.parent.mkdir(parents=True, exist_ok=True)
+    if ranged and expected_size > effective_part_size:
+        if r2_multipart.download_file(
+            url, file, request_headers,
+            expected_size=expected_size, expected_sha256=expected_sha256, part_size=effective_part_size,
+        ):
+            return
+    _download_single(url, file, request_headers, expected_size=expected_size, expected_sha256=expected_sha256)
+
+
+def _download_single(
+    url: str, file: Path, request_headers: Callable[..., dict[str, str]],
+    *, expected_size: int, expected_sha256: str,
+) -> None:
+    import tempfile
+
     parsed = urlparse(url)
     for attempt in range(1, 4):
         conn = _connection(url, timeout=_effective_timeout(600.0))
@@ -644,8 +675,24 @@ def channel_dmg_key_for(channel: str, arch: str = "arm64") -> str:
     return f"{feed_dir_for('darwin', channel)}/HermesBundled-mac-{arch}.dmg"
 
 
+def channel_msixbundle_key_for(channel: str, arch: str) -> str:
+    """The mutable unversioned single-arch Windows .msixbundle alias for a release channel."""
+    if arch not in ("x64", "arm64"):
+        raise ValueError(f"Unsupported Windows architecture for channel alias: {arch!r}")
+    return f"{feed_dir_for('win32', channel)}/HermesBundled-win-{arch}.msixbundle"
+
+
+_MUTABLE_WIN_ALIAS_KEYS = frozenset({
+    channel_msixbundle_key_for(channel, arch)
+    for channel in ("stable", "canary")
+    for arch in ("x64", "arm64")
+})
+
+
 def cache_control_for(key: str) -> str | None:
     """APT indexes are mutable; by-hash indexes and versioned packages are not."""
+    if key.startswith("ci-cache/"):
+        return "private, no-store"
     if key.startswith("releases/channels/"):
         return "no-store"
     if key.startswith(("releases/channel-builds/", "releases/channel-identities/")):
@@ -653,6 +700,7 @@ def cache_control_for(key: str) -> str | None:
     if (
         key.endswith((".appinstaller", ".html"))
         or key.startswith("releases/stable/")
+        or key in _MUTABLE_WIN_ALIAS_KEYS
         or (key.startswith("releases/darwin/") and key.endswith(("-mac.yml", ".dmg")))
         or (key.startswith("releases/linux/") and key.endswith(("-linux.yml", "-linux-arm64.yml")))
     ):
@@ -1207,6 +1255,8 @@ def stale_feed_bundle_keys(
         for key in keys:
             if not key.startswith(prefix):
                 continue
+            if key in _MUTABLE_WIN_ALIAS_KEYS:
+                continue  # primary per-arch channel aliases stay
             if not re.search(r"\.(?:msixbundle|msix)$", key, re.IGNORECASE):
                 continue  # pointers + metadata stay
             if key[len(prefix):] in referenced:
@@ -1321,6 +1371,7 @@ def prune(
         channel_page_key_for("stable"),
         channel_page_key_for("canary"),
         channel_dmg_key_for("stable"),
+        *_MUTABLE_WIN_ALIAS_KEYS,
     }
     for key in [k for k in keys if k.endswith(".appinstaller")]:
         dir_key = key[: key.rfind("/")]

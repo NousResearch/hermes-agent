@@ -33,7 +33,7 @@
   --portal-type-display-xl-size: 2.5rem;
   /* Panel title, sub-page H2, dialog and drawer title (1036:7476, 1038:7797). */
   --portal-type-display-lg-size: 1.875rem;
-  /* Global nav brand mark (HADESK-265 / Figma 2660:22050: Oswald Light at 200px sidebar width). */
+  /* Global nav brand mark (HADESK-265 / Figma 2676:31923: Oswald Light, fits 200px sidebar cleanly). */
   --portal-type-display-sm-size: 1.125rem;
   /* Section heading, stat value (1036:7481). */
   --portal-type-section-size: 0.875rem;

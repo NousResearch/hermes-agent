@@ -1990,7 +1990,6 @@ def _bedrock_table_window(model: str, _base_url: str) -> int:
     return bedrock_table_context_length(model)
 
 
-@model_metadata_http.offline_skip(_bedrock_table_window)  # the ARN lookup and the probe are AWS calls
 def _resolve_bedrock_context_length(model: str, base_url: str) -> Optional[int]:
     """Step 1b: Bedrock static table + one cached live probe (Bedrock exposes no context window via
     metadata APIs); None when boto3 is absent. Only provider-confirmed windows from a probe
@@ -2004,6 +2003,8 @@ def _resolve_bedrock_context_length(model: str, base_url: str) -> Optional[int]:
     cached = get_cached_context_length(model, cache_key_url, bedrock_confirmed=True)
     if cached is not None and cached > 0:
         return cached
+    if model_metadata_http.is_offline():  # the ARN lookup and the probe are AWS calls
+        return _bedrock_table_window(model, base_url)
     # Legacy scalars have no trustworthy source. Ignore them until a successful
     # probe replaces them; deleting here could erase a concurrent confirmed write
     # or reset the failure cooldown repeatedly when the cache is read-only.

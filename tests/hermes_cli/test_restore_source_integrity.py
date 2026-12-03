@@ -125,3 +125,29 @@ def test_corrupt_source_cannot_replace_a_healthy_database(
     with closing(sqlite3.connect(live)) as db:
         assert db.execute("SELECT value FROM evidence").fetchall() == [("live",)]
     _assert_no_decoy(tmp_path, home.name)
+
+
+def test_verify_sqlite_integrity_non_store_db_is_tristate_when_locked_or_held(tmp_path, monkeypatch):
+    """Non-store SQLite files follow the same #147938 tri-state contract as state.db:
+    a held/locked DB returns valid=True (if SQLite probe succeeds) or valid=None (indeterminate),
+    never valid=False."""
+    from hermes_cli import backup_integrity
+    from hermes_cli.sqlite_safe_read import connect_tracked
+
+    db = tmp_path / "other.db"
+    _database(db, 2)
+
+    holder = connect_tracked(db)
+    try:
+        res_pragma = backup_integrity.verify_sqlite_integrity(db, check_header=True, run_pragma=True)
+        assert res_pragma["valid"] is True, res_pragma
+        res_header_only = backup_integrity.verify_sqlite_integrity(db, check_header=True, run_pragma=False)
+        assert res_header_only["valid"] is None, res_header_only
+    finally:
+        holder.close()
+
+    busy = sqlite3.OperationalError("database is locked")
+    busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+    monkeypatch.setattr(backup_integrity, "_query_ro_sqlite", lambda _p, _fn: (None, busy))
+    res_busy = backup_integrity.verify_sqlite_integrity(db, check_header=True, run_pragma=True)
+    assert res_busy["valid"] is None, res_busy

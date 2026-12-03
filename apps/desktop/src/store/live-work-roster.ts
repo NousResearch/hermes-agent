@@ -69,19 +69,24 @@ export function setLiveWorkRosterSource(
   $liveWorkRoster.set({ ...current, [source]: { at, covers: new Set(covers), sessions: bucket } })
 }
 
-/** Stored ids (all lineage aliases) the roster says have `kind` running.
- *  `eventFedAt` maps each alias an event-fed entry speaks for to when that
- *  entry last heard from the backend: an entry NEWER than the roster read stays
- *  authoritative (a child that finished after the read was sent), while an older
- *  one (retained history from a pane that stopped listening) never hides work
- *  the roster saw start since. */
-export function rosterLiveIds(
+export interface RosterLiveEntry {
+  aliases: string[]
+  count: number
+}
+
+/** Each conversation the roster says has `kind` running, with all its lineage
+ *  aliases and the count the read reported. `eventFedAt` maps each alias an
+ *  event-fed entry speaks for to when that entry last heard from the backend:
+ *  an entry NEWER than the roster read stays authoritative (a child that
+ *  finished after the read was sent), while an older one (retained history from
+ *  a pane that stopped listening) never hides work the roster saw start since. */
+export function rosterLiveEntries(
   roster: LiveWorkRoster,
   kind: keyof LiveWorkCounts,
   eventFedAt: ReadonlyMap<string, number>,
   sessions: Parameters<typeof lineageAliases>[1]
-): string[] {
-  const ids = new Set<string>()
+): RosterLiveEntry[] {
+  const entries: RosterLiveEntry[] = []
 
   for (const { at, sessions: bucket } of Object.values(roster)) {
     for (const [storedId, counts] of Object.entries(bucket)) {
@@ -95,13 +100,21 @@ export function rosterLiveIds(
         continue
       }
 
-      for (const alias of aliases) {
-        ids.add(alias)
-      }
+      entries.push({ aliases, count: counts[kind] })
     }
   }
 
-  return [...ids]
+  return entries
+}
+
+/** Stored ids (all lineage aliases) the roster says have `kind` running; see `rosterLiveEntries`. */
+export function rosterLiveIds(
+  roster: LiveWorkRoster,
+  kind: keyof LiveWorkCounts,
+  eventFedAt: ReadonlyMap<string, number>,
+  sessions: Parameters<typeof lineageAliases>[1]
+): string[] {
+  return [...new Set(rosterLiveEntries(roster, kind, eventFedAt, sessions).flatMap(entry => entry.aliases))]
 }
 
 /** True when a source that answers for this conversation read it AFTER `eventAt`
@@ -134,3 +147,21 @@ export function noteEventFed(eventFedAt: Map<string, number>, aliases: readonly 
 /** True when the source's last read reported any live work. */
 export const rosterSourceHasWork = (roster: LiveWorkRoster, source: string) =>
   Object.values(roster[source]?.sessions ?? {}).some(c => c.subagents > 0 || c.background > 0)
+
+/** Newest roster read timestamp reporting active `kind` work for any alias of a
+ *  session, or null when no source currently reports work for it. */
+export function latestRosterKindAt(
+  roster: LiveWorkRoster,
+  kind: keyof LiveWorkCounts,
+  aliases: readonly string[]
+): null | number {
+  let latest: null | number = null
+
+  for (const { at, sessions } of Object.values(roster)) {
+    if (aliases.some(alias => (sessions[alias]?.[kind] ?? 0) > 0)) {
+      latest = latest === null ? at : Math.max(latest, at)
+    }
+  }
+
+  return latest
+}

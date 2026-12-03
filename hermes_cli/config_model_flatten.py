@@ -15,6 +15,9 @@ from typing import Any
 # Consumed here, or deleted later as the model-id alias. Not data to lift.
 _CONSUMED_NESTED_KEYS = frozenset({"model", "default", "provider", "name"})
 
+# ``name`` is absent on purpose: it is not lifted, and the caller still warns that it was discarded.
+_ID_KEYS = frozenset({"model", "default", "provider"})
+
 
 def flatten_dict_valued_model_ids(model: dict[str, Any]) -> dict[str, Any]:
     """Flatten dict-valued ``default`` / ``model`` / ``name`` in place.
@@ -42,3 +45,36 @@ def flatten_dict_valued_model_ids(model: dict[str, Any]) -> dict[str, Any]:
                 continue
             lifted[extra_key] = extra_val
     return lifted
+
+
+def unconsumed_nested_model_keys(model: dict[str, Any]) -> list[tuple[str, str]]:
+    """``(source key, nested key)`` pairs flatten will not treat as the id or provider.
+
+    Call before :func:`flatten_dict_valued_model_ids`, which replaces the dict.
+    ``name`` is included so a discarded nested name can still be disclosed.
+    """
+    found: list[tuple[str, str]] = []
+    for key in ("default", "model", "name"):
+        value = model.get(key)
+        if not isinstance(value, dict):
+            continue
+        for extra_key in value:
+            if extra_key in _ID_KEYS:
+                continue
+            found.append((key, extra_key))
+    return found
+
+
+def apply_unset_lifted_model_keys(model: dict[str, Any], lifted: dict[str, Any]) -> set[str]:
+    """Copy lifted keys onto ``model`` only when that key is not already set.
+
+    Returns the keys actually written. A key already present, including one resolved
+    from a root key or ``api_base`` before this call, is left as-is.
+    """
+    applied: set[str] = set()
+    for extra_key, extra_val in lifted.items():
+        if extra_key in model:
+            continue
+        model[extra_key] = extra_val
+        applied.add(extra_key)
+    return applied

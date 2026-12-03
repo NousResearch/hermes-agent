@@ -712,7 +712,7 @@ button.portal-section-title:hover {
 .portal-machine-status {
   display: flex;
   flex-shrink: 0;
-  max-width: 40%;
+  max-width: 50%;
   align-items: center;
   gap: 0.25rem;
   margin-inline-start: auto;
@@ -753,8 +753,7 @@ button.portal-section-title:hover {
   color: var(--ui-text-tertiary);
 }
 
-/* The 5px leading dot (notif 16292:15533): quiet when settled, full ink for the open chat, green for
-   unread news (1252:38769), brand spinner + arc while a turn runs, orange while waiting. */
+/* The leading glyph slot: quiet 5px dot when settled, SVG spinner/dotted ring or static dot when live. */
 .portal-row-mark {
   display: inline-flex;
   flex-shrink: 0;
@@ -764,20 +763,12 @@ button.portal-section-title:hover {
   height: var(--portal-sidebar-dot);
 }
 
-.portal-row-mark > span:not(.portal-row-spinner),
-.portal-row-mark > span:not(.portal-row-spinner) > span {
+.portal-row-mark > span:not(.portal-indicator-dot),
+.portal-row-mark > span:not(.portal-indicator-dot) > span {
   display: block;
   width: 100%;
   height: 100%;
   border-radius: 50%;
-}
-
-.portal-row-mark > .portal-row-spinner {
-  flex-shrink: 0;
-  width: 0.75rem;
-  height: 0.75rem;
-  color: var(--portal-text-brand);
-  font-size: var(--portal-type-meta-size);
 }
 
 .portal-row-mark[data-state='idle'] > span > span {
@@ -785,94 +776,22 @@ button.portal-section-title:hover {
 }
 
 .portal-row-mark[data-state='draft'] > span > span {
-  background: transparent;
   border: 1px solid var(--portal-sidebar-dot-ink);
-}
-
-.portal-row-mark[data-state='unread'] > span > span {
-  background: var(--portal-sidebar-green);
+  background: transparent;
 }
 
 [aria-current='page'] > .portal-row-mark[data-state='idle'] > span > span {
   background: var(--portal-sidebar-row-selected-ink);
 }
 
-/* Agent Screen uses data-state="working" for an agent-held live screen (DESIGN.md: green). */
-.portal-agent-screen .portal-row-mark[data-state='working'] > span:not(.portal-row-spinner) > span {
+/* Agent Screen uses data-state="working" for an agent-held live screen (DESIGN.md: green) and
+   "needs-input" when a person holds it (amber). */
+.portal-agent-screen .portal-row-mark[data-state='working'] > span > span {
   background: var(--portal-sidebar-green);
 }
 
-.portal-row-mark[data-state='stalled'] > span > span {
-  border: 1.5px solid var(--portal-text-brand);
-  background: transparent;
-}
-
-/* Sessions waiting on background subagents (HADESK-249): distinct pulsing violet mark. */
-@keyframes portal-delegating-pulse {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--portal-sidebar-violet) 55%, transparent);
-    opacity: 1;
-  }
-
-  50% {
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--portal-sidebar-violet) 0%, transparent);
-    opacity: 0.65;
-  }
-}
-
-.portal-row-mark[data-state='delegating'] > span > span {
-  background: var(--portal-sidebar-violet);
-  animation: portal-delegating-pulse var(--portal-motion-pulse) ease-in-out infinite;
-}
-
-.portal-row-mark[data-state='background'] > span > span {
-  border: 1.5px solid var(--ui-text-secondary);
-  background: transparent;
-}
-
-.portal-row-mark[data-state='needs-input'] > span > span {
-  background: var(--portal-sidebar-orange);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .portal-row-mark[data-state='delegating'] > span > span {
-    animation: none;
-  }
-}
-
-.portal-sidebar .portal-session-row > .arc-border.arc-row {
-  --arc-c0: transparent;
-  --arc-c1: var(--portal-text-brand);
-  --arc-radius: var(--portal-sidebar-chat-radius);
-}
-
-.portal-sidebar .portal-project-row > .arc-border.arc-row {
-  --arc-c0: transparent;
-  --arc-c1: var(--portal-text-brand);
-  --arc-radius: var(--portal-sidebar-row-radius);
-}
-
-.portal-sidebar [data-slot='agent-heading'] > .arc-border.arc-row {
-  --arc-c0: transparent;
-  --arc-c1: var(--portal-text-brand);
-  --arc-radius: var(--portal-sidebar-agent-radius);
-}
-
-:root.dark .portal-sidebar [data-slot='agent-heading'][data-active-agent] > .arc-border.arc-row {
-  --arc-c1: var(--portal-sidebar-row-selected-ink);
-}
-
-:root.dark
-  .portal-sidebar
-  [data-slot='agent-heading'][data-active-agent]
-  .portal-collapsed-live-mark
-  > .portal-row-spinner {
-  color: var(--portal-sidebar-row-selected-ink);
-}
-
-.portal-collapsed-live-mark {
-  margin-inline: 0.25rem;
+.portal-agent-screen .portal-row-mark[data-state='needs-input'] > span > span {
+  background: var(--portal-sidebar-amber);
 }
 
 /* Trailing actions take the meta label's place on hover, keyboard focus or an open menu. The box is a
@@ -1855,7 +1774,7 @@ button.portal-section-title:hover {
   transform: rotate(90deg);
 }
 
-.portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-collapsed-live-mark,
+.portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-collapsed-rollup,
 .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-count,
 .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-chevron {
   opacity: 0;

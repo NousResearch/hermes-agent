@@ -132,12 +132,22 @@ const LIVE_STATE_RANK: Record<LiveSessionDotState, number> = {
   background: 4
 }
 
-export function dominantLiveDotState(
+export interface CollapsedLiveSummary {
+  dominant: LiveSessionDotState | null
+  needsInput: number
+  working: number
+  running: number
+}
+
+export function summarizeLiveDotStates(
   sessions: readonly { id: string }[],
   states: Readonly<Record<string, SessionDotState>>
-): LiveSessionDotState | null {
-  let best: LiveSessionDotState | null = null
+): CollapsedLiveSummary {
+  let dominant: LiveSessionDotState | null = null
   let bestRank = Infinity
+  let needsInput = 0
+  let working = 0
+  let running = 0
 
   for (const session of sessions) {
     const state = states[session.id]
@@ -150,16 +160,27 @@ export function dominantLiveDotState(
     const rank = LIVE_STATE_RANK[liveState]
 
     if (rank < bestRank) {
-      best = liveState
+      dominant = liveState
       bestRank = rank
+    }
 
-      if (rank === 0) {
-        break
-      }
+    if (liveState === 'needs-input') {
+      needsInput += 1
+    } else if (liveState === 'working' || liveState === 'stalled') {
+      working += 1
+    } else {
+      running += 1
     }
   }
 
-  return best
+  return { dominant, needsInput, running, working }
+}
+
+export function dominantLiveDotState(
+  sessions: readonly { id: string }[],
+  states: Readonly<Record<string, SessionDotState>>
+): LiveSessionDotState | null {
+  return summarizeLiveDotStates(sessions, states).dominant
 }
 
 let dotStates: Readonly<Record<string, SessionDotState>> = {}

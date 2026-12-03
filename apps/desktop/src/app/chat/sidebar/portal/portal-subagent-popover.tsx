@@ -1,0 +1,238 @@
+import { useStore } from '@nanostores/react'
+import { atom } from 'nanostores'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+
+import { useI18n } from '@/i18n'
+import { useStoreSelector } from '@/lib/use-session-slice'
+import { $interfaceMode } from '@/store/interface-mode'
+import { $sessionDotStateById } from '@/store/session-dot-state'
+import { $sessionSubagentSummaryById, EMPTY_SUBAGENT_SUMMARY } from '@/store/session-subagent-summary'
+
+import { PortalStatusGlyph } from './portal-live-mark'
+
+const HOVER_OPEN_DELAY_MS = 280
+const HIDE_GRACE_MS = 160
+const POPOVER_GAP_PX = 8
+const VIEWPORT_MARGIN_PX = 8
+const HEADER_CENTER_OFFSET_PX = 22
+
+export interface SubagentPopoverTarget {
+  anchorEl: HTMLElement
+  popoverId: string
+  sessionId: string
+}
+
+export const $subagentPopoverTarget = atom<SubagentPopoverTarget | null>(null)
+
+let openTimer: number | null = null
+let hideTimer: number | null = null
+
+function clearTimers() {
+  if (openTimer !== null) {
+    window.clearTimeout(openTimer)
+    openTimer = null
+  }
+
+  if (hideTimer !== null) {
+    window.clearTimeout(hideTimer)
+    hideTimer = null
+  }
+}
+
+export const subagentPopoverIdFor = (sessionId: string) =>
+  `portal-subagent-popover-${sessionId.replace(/[^a-zA-Z0-9_-]/g, '_')}`
+
+export function isSubagentPopoverEligible(dotState: string, activeSubagents: number): boolean {
+  return (dotState === 'working' || dotState === 'delegating') && activeSubagents > 0
+}
+
+export function scheduleSubagentPopoverOpen(target: SubagentPopoverTarget, immediate = false) {
+  clearTimers()
+
+  if (immediate || $subagentPopoverTarget.get()?.sessionId === target.sessionId) {
+    $subagentPopoverTarget.set(target)
+
+    return
+  }
+
+  openTimer = window.setTimeout(() => {
+    openTimer = null
+
+    if (target.anchorEl.isConnected) {
+      $subagentPopoverTarget.set(target)
+    }
+  }, HOVER_OPEN_DELAY_MS)
+}
+
+export function cancelSubagentPopoverHide() {
+  if (hideTimer !== null) {
+    window.clearTimeout(hideTimer)
+    hideTimer = null
+  }
+}
+
+export function scheduleSubagentPopoverHide(immediate = false) {
+  clearTimers()
+
+  if (immediate) {
+    $subagentPopoverTarget.set(null)
+
+    return
+  }
+
+  hideTimer = window.setTimeout(() => {
+    hideTimer = null
+    $subagentPopoverTarget.set(null)
+  }, HIDE_GRACE_MS)
+}
+
+export function closeSubagentPopover() {
+  scheduleSubagentPopoverHide(true)
+}
+
+function measurePopoverPosition(anchorEl: HTMLElement, popoverHeight: number, popoverWidth: number) {
+  const rowRect = anchorEl.getBoundingClientRect()
+  const sidebar = anchorEl.closest<HTMLElement>('.portal-sidebar')
+  const sideRect = sidebar ? sidebar.getBoundingClientRect() : rowRect
+  const isRtl = typeof document !== 'undefined' && document.documentElement.dir === 'rtl'
+  const rawLeft = isRtl ? sideRect.left - popoverWidth - POPOVER_GAP_PX : sideRect.right + POPOVER_GAP_PX
+  const maxLeft = Math.max(VIEWPORT_MARGIN_PX, window.innerWidth - popoverWidth - VIEWPORT_MARGIN_PX)
+  const left = Math.max(VIEWPORT_MARGIN_PX, Math.min(maxLeft, rawLeft))
+  const desiredTop = rowRect.top + rowRect.height / 2 - HEADER_CENTER_OFFSET_PX
+  const maxTop = Math.max(VIEWPORT_MARGIN_PX, window.innerHeight - popoverHeight - VIEWPORT_MARGIN_PX)
+  const top = Math.max(VIEWPORT_MARGIN_PX, Math.min(maxTop, desiredTop))
+
+  return { left: Math.round(left), top: Math.round(top) }
+}
+
+/** Hover/focus subagent details popover (HADESK-284 § 4 & § 6, WCAG 1.4.13). */
+export function PortalSubagentPopoverHost() {
+  const target = useStore($subagentPopoverTarget)
+  const mode = useStore($interfaceMode)
+  const { t } = useI18n()
+  const popoverRef = useRef<HTMLDivElement | null>(null)
+  const [coords, setCoords] = useState<{ left: number; top: number } | null>(null)
+
+  const dotState = useStoreSelector($sessionDotStateById, states =>
+    target ? (states[target.sessionId] ?? 'idle') : 'idle'
+  )
+
+  const summary = useStoreSelector($sessionSubagentSummaryById, map =>
+    target ? (map[target.sessionId] ?? EMPTY_SUBAGENT_SUMMARY) : EMPTY_SUBAGENT_SUMMARY
+  )
+
+  const eligible = Boolean(
+    target && target.anchorEl.isConnected && isSubagentPopoverEligible(dotState, summary.activeCount)
+  )
+
+  useEffect(() => {
+    if (target && !eligible) {
+      closeSubagentPopover()
+    }
+  }, [eligible, target])
+
+  useEffect(() => {
+    if (!eligible) {
+      return
+    }
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        closeSubagentPopover()
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [eligible])
+
+  useLayoutEffect(() => {
+    if (!eligible || !target) {
+      setCoords(null)
+
+      return
+    }
+
+    const update = () => {
+      const el = popoverRef.current
+      const width = el?.offsetWidth || 280
+      const height = el?.offsetHeight || 120
+      setCoords(measurePopoverPosition(target.anchorEl, height, width))
+    }
+
+    update()
+    window.addEventListener('resize', update)
+    window.addEventListener('scroll', update, true)
+
+    return () => {
+      window.removeEventListener('resize', update)
+      window.removeEventListener('scroll', update, true)
+    }
+  }, [eligible, summary.tasks.length, target])
+
+  if (!eligible || !target || typeof document === 'undefined') {
+    return null
+  }
+
+  const r = t.sidebar.row
+  const count = summary.activeCount
+
+  const heading =
+    dotState === 'working'
+      ? mode === 'simple'
+        ? r.popoverWorkingSimple(count)
+        : r.popoverWorkingAdvanced(count)
+      : mode === 'simple'
+        ? r.popoverDelegatingSimple(count)
+        : r.popoverDelegatingAdvanced(count)
+
+  const content = (
+    <div
+      className="portal-subagent-popover"
+      data-positioned={coords ? 'true' : undefined}
+      data-slot="subagent-popover"
+      id={target.popoverId}
+      onMouseEnter={cancelSubagentPopoverHide}
+      onMouseLeave={() => scheduleSubagentPopoverHide()}
+      ref={popoverRef}
+      role="tooltip"
+      style={coords ? { left: `${coords.left}px`, top: `${coords.top}px` } : undefined}
+    >
+      <div className="portal-subagent-popover-status" data-state={dotState}>
+        <PortalStatusGlyph state={dotState} />
+        <span>{heading}</span>
+      </div>
+      {summary.tasks.length > 0 && (
+        <ul className="portal-subagent-popover-list">
+          {summary.tasks.map(task => {
+            const active = task.status === 'running' || task.status === 'queued'
+            const failed = task.status === 'failed' || task.status === 'interrupted'
+            const glyphState = active ? 'working' : failed ? 'failed' : 'done'
+
+            return (
+              <li className="portal-subagent-popover-row" data-done={!active || undefined} key={task.id}>
+                <PortalStatusGlyph state={glyphState} />
+                <span className="portal-subagent-popover-task">
+                  {mode === 'advanced' && (
+                    <>
+                      <code className="portal-subagent-popover-id">{task.id}</code>
+                      <span aria-hidden="true" className="portal-subagent-popover-sep">
+                        {' · '}
+                      </span>
+                    </>
+                  )}
+                  <span className="portal-subagent-popover-goal">{task.goal}</span>
+                </span>
+                <span className="portal-subagent-popover-state">{active ? r.taskStatusRunning : r.taskStatusDone}</span>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </div>
+  )
+
+  return createPortal(content, document.body)
+}

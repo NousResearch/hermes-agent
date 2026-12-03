@@ -1,0 +1,96 @@
+import { useEffect, useState } from 'react'
+
+import type { SessionInfo } from '@/hermes'
+import { type Translations, useI18n } from '@/i18n'
+import { sessionTitle } from '@/lib/chat-runtime'
+import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
+import { $sessionDotStateById, type SessionDotState } from '@/store/session-dot-state'
+import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
+
+type RowCopy = Translations['sidebar']['row']
+
+/** HADESK-284 § 6: announce ONLY state changes — reply ready (with count), all tasks done,
+ *  and needs input. Never letters, ticks, or count decrements in between. */
+export function resolveSidebarAnnouncement(
+  prev: SessionDotState | undefined,
+  next: SessionDotState,
+  title: string,
+  activeSubagents: number,
+  mode: InterfaceMode,
+  r: RowCopy
+): string | null {
+  if (!prev || prev === next) {
+    return null
+  }
+
+  if ((prev === 'working' || prev === 'stalled') && next === 'delegating' && activeSubagents > 0) {
+    const stateText =
+      mode === 'simple' ? r.srDelegatingSimple(activeSubagents) : r.srDelegatingAdvanced(activeSubagents)
+
+    return `${title}: ${stateText}`
+  }
+
+  if (prev === 'delegating' && (next === 'unread' || next === 'idle')) {
+    const stateText = mode === 'simple' ? r.srAllTasksDoneSimple : r.srAllTasksDoneAdvanced
+
+    return `${title}: ${stateText}`
+  }
+
+  if (next === 'needs-input') {
+    return `${title}: ${r.needsInput}`
+  }
+
+  return null
+}
+
+/** One polite live region for the whole sidebar (HADESK-284 § 6). */
+export function PortalSidebarLiveRegion({ sessions }: { sessions: readonly SessionInfo[] }) {
+  const { t } = useI18n()
+  const [announcement, setAnnouncement] = useState('')
+
+  useEffect(() => {
+    const initialDots = $sessionDotStateById.get()
+    let previous = new Map<string, SessionDotState>()
+
+    for (const session of sessions) {
+      previous.set(session.id, initialDots[session.id] ?? 'idle')
+    }
+
+    return $sessionDotStateById.listen(dots => {
+      const summaries = $sessionSubagentSummaryById.get()
+      const mode = $interfaceMode.get()
+      const nextMap = new Map<string, SessionDotState>()
+      let nextMessage: string | null = null
+
+      for (const session of sessions) {
+        const currentState = dots[session.id] ?? 'idle'
+        nextMap.set(session.id, currentState)
+
+        const candidate = resolveSidebarAnnouncement(
+          previous.get(session.id),
+          currentState,
+          sessionTitle(session),
+          summaries[session.id]?.activeCount ?? 0,
+          mode,
+          t.sidebar.row
+        )
+
+        if (candidate) {
+          nextMessage = candidate
+        }
+      }
+
+      previous = nextMap
+
+      if (nextMessage) {
+        setAnnouncement(nextMessage)
+      }
+    })
+  }, [sessions, t.sidebar.row])
+
+  return (
+    <div aria-atomic="true" aria-live="polite" className="sr-only" data-slot="sidebar-live-region">
+      {announcement}
+    </div>
+  )
+}

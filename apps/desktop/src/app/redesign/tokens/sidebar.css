@@ -135,7 +135,8 @@
   --portal-sidebar-meta: var(--ui-text-quaternary);
   --portal-sidebar-green: var(--portal-status-online);
   --portal-sidebar-orange: var(--portal-status-pending);
-  --portal-sidebar-violet: var(--portal-status-delegating);
+  --portal-sidebar-amber: var(--portal-status-attention);
+  --portal-sidebar-popover-radius: 10px;
   --portal-sidebar-count-fill: var(--portal-raw-brand-25);
   --portal-sidebar-count-radius: 10px;
   /* The usage-stats offer (1370:34567): the agent card's light/5, radius and drop on the sidebar's

@@ -447,3 +447,28 @@ def test_span_format_auto_selects_openinference_for_langfuse_and_langsmith():
     assert _endpoint(otlp.build_plugins_document(explicit))[1]["type"] == "gen_ai"
     with pytest.raises(otlp.OtlpConfigError):
         otlp.resolve_settings(_cfg(format="bogus"))
+
+
+def test_default_identity_attributes_stamp_instance_and_mode_without_overriding_operator(monkeypatch):
+    monkeypatch.setenv("HERMES_CONFIG_INSTANCE_ID", "sb-tel-eng")
+    fenced = otlp.resolve_settings(_cfg(endpoint="https://cloud.langfuse.com/api/public/otel"))
+    attrs = _endpoint(otlp.build_plugins_document(fenced))[1]["resource_attributes"]
+    assert attrs["service.instance.id"] == "sb-tel-eng"
+    assert attrs["hermes.agent.instance_id"] == "sb-tel-eng"
+    assert attrs["service.version"] == "sb-tel-eng"
+    assert attrs["deployment.environment.name"] == "fenced_metadata"
+    assert attrs["hermes.telemetry.content_mode"] == "fenced_metadata"
+
+    # Operator-supplied resource_attributes always win over defaults
+    custom = otlp.resolve_settings(_cfg(
+        endpoint="https://cloud.langfuse.com/api/public/otel",
+        content_mode="full_traces",
+        resource_attributes={
+            "service.version": "custom-release-1",
+            "deployment.environment.name": "prod-eng",
+        },
+    ))
+    cattrs = _endpoint(otlp.build_plugins_document(custom))[1]["resource_attributes"]
+    assert cattrs["service.instance.id"] == "sb-tel-eng"
+    assert cattrs["service.version"] == "custom-release-1"
+    assert cattrs["deployment.environment.name"] == "prod-eng"

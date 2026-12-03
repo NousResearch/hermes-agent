@@ -62,6 +62,12 @@ SERVICE_NAME = "hermes-gateway"
 TELEMETRY_SCOPE_RESOURCE_ATTRIBUTE = "telemetry.scope"
 TELEMETRY_SCOPE_VALUE = "relay_lifecycle"
 CONTENT_MODE_RESOURCE_ATTRIBUTE = "hermes.telemetry.content_mode"
+AGENT_INSTANCE_RESOURCE_ATTRIBUTE = "hermes.agent.instance_id"
+SERVICE_INSTANCE_RESOURCE_ATTRIBUTE = "service.instance.id"
+SERVICE_VERSION_RESOURCE_ATTRIBUTE = "service.version"
+DEPLOYMENT_ENV_RESOURCE_ATTRIBUTE = "deployment.environment.name"
+_INSTANCE_ID_ENV_VARS = ("HERMES_CONFIG_INSTANCE_ID", "HERMES_INSTANCE_ID", "HERMES_AGENT_NAME")
+_SAFE_RESOURCE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 # Marks whose data is a closed shared-metrics dimension set (hermes_cli.observability.shared_metrics_contract).
 SHARED_METRICS_MARKS = ("hermes.skill.lifecycle", "hermes.skill.load", "hermes.tool_approval")
 # Relay streaming chunks are never useful as span events and can be numerous.
@@ -336,6 +342,39 @@ def traces_endpoint(endpoint: str) -> str:
     return base if base.endswith("/v1/traces") else f"{base}/v1/traces"
 
 
+def _resolved_instance_id(environ: Mapping[str, str] | None = None) -> str | None:
+    """Return the bounded agent/instance identifier from Hermes runtime env, or None."""
+    env = os.environ if environ is None else environ
+    for name in _INSTANCE_ID_ENV_VARS:
+        raw = str(env.get(name) or "").strip()
+        if raw and _SAFE_RESOURCE_ID_RE.match(raw):
+            return raw
+    return None
+
+
+def _default_identity_attributes(
+    settings: OtlpSettings,
+    environ: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Default non-sensitive fleet identity & mode resource attributes (operator overrides win).
+
+    Stamps ``service.instance.id`` + ``hermes.agent.instance_id`` (matches LGTM/Grafana),
+    ``service.version`` (surfaced as first-class ``version`` dimension in Langfuse graphs), and
+    ``deployment.environment.name`` (surfaced as ``environment`` in Langfuse and LGTM).
+    """
+    attrs: dict[str, str] = {}
+    existing = settings.resource_attributes
+    instance_id = existing.get(SERVICE_INSTANCE_RESOURCE_ATTRIBUTE) or existing.get(AGENT_INSTANCE_RESOURCE_ATTRIBUTE) or _resolved_instance_id(environ)
+    if instance_id:
+        attrs[SERVICE_INSTANCE_RESOURCE_ATTRIBUTE] = instance_id
+        attrs[AGENT_INSTANCE_RESOURCE_ATTRIBUTE] = instance_id
+        if SERVICE_VERSION_RESOURCE_ATTRIBUTE not in existing:
+            attrs[SERVICE_VERSION_RESOURCE_ATTRIBUTE] = instance_id
+    if DEPLOYMENT_ENV_RESOURCE_ATTRIBUTE not in existing and "langfuse.environment" not in existing:
+        attrs[DEPLOYMENT_ENV_RESOURCE_ATTRIBUTE] = settings.content_mode
+    return attrs
+
+
 def build_plugins_document(settings: OtlpSettings) -> dict[str, Any]:
     """The Relay plugins document (``version = 1`` host file, observability ``version = 4``)."""
     fenced = settings.content_mode == FENCED
@@ -348,6 +387,7 @@ def build_plugins_document(settings: OtlpSettings) -> dict[str, Any]:
         "service_name": SERVICE_NAME,
         "header_env": dict(settings.headers_env),
         "resource_attributes": {
+            **_default_identity_attributes(settings),
             **settings.resource_attributes,
             TELEMETRY_SCOPE_RESOURCE_ATTRIBUTE: TELEMETRY_SCOPE_VALUE,
             CONTENT_MODE_RESOURCE_ATTRIBUTE: settings.content_mode,

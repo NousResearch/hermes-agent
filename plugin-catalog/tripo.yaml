@@ -1,7 +1,7 @@
 name: tripo
 title: Tripo3D
 repo: https://github.com/Tripo-Developer/tripo-hermes-plugin
-sha: b9b7271ae68a73ec91b9931bf000027b98582bb2
+sha: ab736e9a7deecb058362649cabb92b5c280c1493
 version: "0.1.2"
 description: >-
   Tripo's official plugin, made by VAST, the company behind Tripo. Tripo's own tripo-cli
@@ -36,7 +36,7 @@ tier: verified
 category: tools
 requires_hermes: ">=0.22.3"
 docs_url: https://github.com/Tripo-Developer/tripo-hermes-plugin#readme
-image: https://raw.githubusercontent.com/Tripo-Developer/tripo-hermes-plugin/b9b7271ae68a73ec91b9931bf000027b98582bb2/assets/catalog-banner.jpg
+image: https://raw.githubusercontent.com/Tripo-Developer/tripo-hermes-plugin/ab736e9a7deecb058362649cabb92b5c280c1493/assets/catalog-banner.jpg
 platforms: [windows, macos, linux]
 capabilities:
   provides_tools: []

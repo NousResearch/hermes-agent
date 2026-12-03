@@ -103,6 +103,21 @@ def test_an_admitted_bot_message_refreshes_chain_cooldown(clock):
     assert guard.chain_admit(CHAT, PEER, "third", is_bot=True) == (True, "ok")
 
 
+def test_refusals_leave_a_hold_in_charge_of_its_chain(clock):
+    """A hold outlives the cooldown whatever was refused before it, and a hold that resets starts a fresh chain."""
+    guard = _guard(clock, max_hops=1)
+    assert guard.chain_admit(CHAT, PEER, "question", is_bot=True) == (True, "ok")
+    guard.note_reply(CHAT, PEER)
+    clock.advance(100)
+    assert guard.chain_admit(CHAT, PEER, "follow-up", is_bot=True) == (False, "reply_to_reply")
+    guard.hold(CHAT)
+    clock.advance(5_000)  # far past cooldown_seconds: the sweep must keep the open-ended hold
+    assert guard.chain_admit(CHAT, PEER, "still there?", is_bot=True) == (False, "held")
+    guard.hold(CHAT, seconds=300)
+    clock.advance(301)
+    assert guard.chain_admit(CHAT, PEER, "limit reset?", is_bot=True) == (True, "ok")
+
+
 @pytest.mark.asyncio
 async def test_ingress_drops_the_bot_reply_and_still_admits_the_human(monkeypatch, clock):
     from gateway.platforms.base import MessageEvent

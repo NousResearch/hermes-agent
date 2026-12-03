@@ -25,7 +25,6 @@ from typing import Mapping
 from typing import Optional
 from typing import TYPE_CHECKING
 
-from hermes_cli.kanban_worker_outcomes import exit_code_kind as _exit_code_kind
 from hermes_cli.quiet_single_query import KANBAN_WORKER_EXIT_TRAILER
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.kanban_worker_log import open_task_worker_log as _open_worker_log
@@ -194,12 +193,10 @@ def _record_worker_exit(pid: int, raw_status: int) -> None:
 
 
 def _classify_worker_exit(pid: int) -> tuple[str, Optional[int]]:
-    """``(kind, code)`` for a reaped worker PID: ``clean_exit`` (rc 0 while
-    still ``running`` = protocol violation), ``rate_limited``
-    (``KANBAN_RATE_LIMIT_EXIT_CODE``, never counts as a failure),
-    ``provider_unavailable`` (``KANBAN_PROVIDER_UNAVAILABLE_EXIT_CODE``, likewise),
-    ``terminal_provider``, ``nonzero_exit``, ``signaled`` (``code`` is the signal), ``unknown`` (pid
-    not in the reap registry; ``code`` None)."""
+    """``(kind, code)`` for a reaped worker PID: ``clean_exit`` (rc 0 while still
+    ``running`` = protocol violation), ``rate_limited`` / ``provider_unavailable`` (75 / 76,
+    never count as a failure), ``terminal_provider``, ``nonzero_exit``, ``signaled``
+    (``code`` is the signal), ``unknown`` (pid not in the reap registry; ``code`` None)."""
     entry = _recent_worker_exits.get(int(pid))
     if entry is None:
         return ("unknown", None)
@@ -215,6 +212,19 @@ def _classify_worker_exit(pid: int) -> tuple[str, Optional[int]]:
     if signal_number != 0x7F:
         return ("signaled", signal_number)
     return ("unknown", None)
+
+
+def _exit_code_kind(code: int) -> tuple[str, int]:
+    """``(kind, code)`` for a worker's exit code, however it was observed."""
+    if code == 0:
+        return ("clean_exit", 0)
+    if code == _kb.KANBAN_RATE_LIMIT_EXIT_CODE:
+        return ("rate_limited", code)
+    if code == _kb.KANBAN_PROVIDER_UNAVAILABLE_EXIT_CODE:
+        return ("provider_unavailable", code)
+    if code == _kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE:
+        return ("terminal_provider", code)
+    return ("nonzero_exit", code)
 
 
 _EXIT_TRAILER_RE = re.compile(
@@ -907,10 +917,9 @@ def _protocol_violation_streak(conn: sqlite3.Connection, task_id: str) -> int:
 
     Walks closed runs newest-first (including the one ``detect_crashed_workers``
     just closed). ``rate_limited`` and ``provider_unavailable`` runs are neutral
-    and skipped; any other closed run breaks the streak, so
-    the budget counts ONLY protocol violations. Violations are recognized by the
-    ``protocol_violation`` run-metadata marker, with the error text as fallback
-    for runs recorded before the marker existed.
+    and skipped; any other closed run breaks the streak, so the budget counts ONLY
+    protocol violations, recognized by the ``protocol_violation`` run-metadata
+    marker, with the error text as fallback for runs recorded before it existed.
     """
     streak = 0
     rows = conn.execute(
@@ -1008,14 +1017,12 @@ class _DeadWorker:
     event_kind: str
     event_payload: dict
     protocol_violation: bool = False
-    rate_limited: bool = False
     terminal_provider: bool = False
     """``KANBAN_TERMINAL_PROVIDER_EXIT_CODE``: the provider rejected the worker's
     credential/model — trips the breaker on this first occurrence."""
 
     @property
     def run_outcome(self) -> str:
-        # Retryable provider failures retain their category without a phantom crash.
         return self.kind if self.kind in {"rate_limited", "provider_unavailable"} else "crashed"
 
 
@@ -1027,10 +1034,10 @@ def _classify_dead_worker(
 
     A clean exit or a crash carries the worker's own last output (``worker_output``
     in the event payload, appended to the error text) so the board and the retry
-    worker see WHY instead of a bare label; a rate-limited requeue does not need it.
+    worker see WHY instead of a bare label; a rate-limited or provider-unavailable requeue does not need it.
     """
     dead = _classify_dead_worker_exit(pid, claimer, exit_code, task_id=task_id, board=board)
-    if task_id and not dead.rate_limited:
+    if task_id and dead.kind not in {"rate_limited", "provider_unavailable"}:
         worker_output = _worker_final_output(task_id, board=board)
         if worker_output:
             dead.error_text += f"{WORKER_OUTPUT_SEP}{worker_output!r}"
@@ -1075,14 +1082,12 @@ def _classify_dead_worker_exit(
             protocol_violation=True,
         )
     if kind in {"rate_limited", "provider_unavailable"}:
-        # Both retry without spending the card's failure budget; only 75 means quota.
         reason = "rate-limited (quota wall)" if kind == "rate_limited" else "provider unavailable (transport/server error)"
         return _DeadWorker(
             kind, code,
             f"pid {pid} exited {reason} — requeued without counting a failure",
             kind,
             {"pid": pid, "claimer": claimer, "exit_code": code},
-            rate_limited=kind == "rate_limited",
         )
     if kind == "terminal_provider":
         # The worker classified its own provider failure as unhealable (credential

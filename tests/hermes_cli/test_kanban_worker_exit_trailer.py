@@ -86,6 +86,7 @@ def test_fresh_process_sweep_books_the_logged_exit_code(kanban_home, rc, event, 
         if rc == 76:
             assert "quota" not in run["error"]
             assert "provider unavailable" in run["error"]
+            assert "the model said something" not in run["error"]  # an outage, like a quota wall, carries no worker output
             assert kbd.detect_crashed_workers._last_provider_unavailable == [tid]
             assert kbd.detect_crashed_workers._last_rate_limited == []
             assert kbd.check_respawn_guard(conn, tid) == "provider_unavailable_cooldown"

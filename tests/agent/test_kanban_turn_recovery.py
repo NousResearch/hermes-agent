@@ -35,7 +35,7 @@ from agent.kanban_turn_recovery import (
     should_recover_turn,
     worker_claim_is_live,
 )
-from hermes_cli.kanban_db import KANBAN_RATE_LIMIT_EXIT_CODE
+from hermes_cli.kanban_db import KANBAN_PROVIDER_UNAVAILABLE_EXIT_CODE, KANBAN_RATE_LIMIT_EXIT_CODE
 
 KANBAN_ENV = (
     "HERMES_KANBAN_TASK",
@@ -520,11 +520,11 @@ def test_recovers_in_place(owner_worker):
 
 
 def test_budget_exhausted_stops_and_releases(owner_worker):
-    """Bounded, then released: the loop stops at the cap, and the exhausted transient wall
-    still reaches the dispatcher as the neutral code."""
+    """Bounded, then released: the loop stops at the cap, and the exhausted transient outage
+    still reaches the dispatcher as a neutral code."""
     run, entered, _ = owner_worker(_failed, recovery=1)  # never recovers
 
-    assert run() == KANBAN_RATE_LIMIT_EXIT_CODE
+    assert run() == KANBAN_PROVIDER_UNAVAILABLE_EXIT_CODE
     assert len(entered) == 2  # original + one recovery attempt
 
 
@@ -576,7 +576,7 @@ def test_claim_denial_stops_before_model_reentry(owner_worker, caplog):
 
     run, entered, _ = owner_worker([_failed()], expires=1)
     with caplog.at_level(logging.WARNING, logger="agent.kanban_turn_recovery"):
-        assert run() == KANBAN_RATE_LIMIT_EXIT_CODE
+        assert run() == KANBAN_PROVIDER_UNAVAILABLE_EXIT_CODE
     assert len(entered) == 1
     assert "no longer holds a live run/claim" in caplog.text
 
@@ -584,7 +584,7 @@ def test_claim_denial_stops_before_model_reentry(owner_worker, caplog):
 def test_worker_client_reports_the_owner_exit_and_reply(owner_worker, monkeypatch, capsys):
     """The dispatcher-spawned process is the client half: it exits with the code the owner
     booked for this exact attempt, ends its log with the attempt's reply, and writes the
-    exit trailer the dead-worker sweep reads — so an exhausted wall still releases as 75."""
+    exit trailer the dead-worker sweep reads — so an exhausted outage still releases as 76."""
     import asyncio
     from contextlib import asynccontextmanager
 
@@ -592,7 +592,7 @@ def test_worker_client_reports_the_owner_exit_and_reply(owner_worker, monkeypatc
     from hermes_cli.quiet_single_query import KANBAN_WORKER_EXIT_TRAILER
 
     run, _entered, context = owner_worker(_failed, recovery=1)
-    assert run() == KANBAN_RATE_LIMIT_EXIT_CODE
+    assert run() == KANBAN_PROVIDER_UNAVAILABLE_EXIT_CODE
     submitted = []
 
     class _Owner:
@@ -616,11 +616,11 @@ def test_worker_client_reports_the_owner_exit_and_reply(owner_worker, monkeypatc
         monkeypatch.setenv(key, value)
     capsys.readouterr()
 
-    assert kanban_worker_client.main() == KANBAN_RATE_LIMIT_EXIT_CODE
+    assert kanban_worker_client.main() == KANBAN_PROVIDER_UNAVAILABLE_EXIT_CODE
     out, err = capsys.readouterr()
     assert submitted == ["kanban.run"]  # the client never re-enters the model itself
     assert "API call failed" in out
-    assert f"{KANBAN_WORKER_EXIT_TRAILER}{KANBAN_RATE_LIMIT_EXIT_CODE}" in err
+    assert f"{KANBAN_WORKER_EXIT_TRAILER}{KANBAN_PROVIDER_UNAVAILABLE_EXIT_CODE}" in err
 
 
 @pytest.mark.asyncio
@@ -659,17 +659,17 @@ def _goal_cases():
     """One row per way model entry can be refused while goal mode is ON:
     ``(id, setup, script, expected exit code, expected model entries)``. Each row carries
     its own setup, because the refusal reason IS the setup."""
-    neutral = KANBAN_RATE_LIMIT_EXIT_CODE
+    neutral, outage = KANBAN_RATE_LIMIT_EXIT_CODE, KANBAN_PROVIDER_UNAVAILABLE_EXIT_CODE  # _failed is a timeout
     return [
-        pytest.param("recovery-denied", {"expires": 1}, _failed, neutral, 1),
+        pytest.param("recovery-denied", {"expires": 1}, _failed, outage, 1),
         pytest.param("lease-expired-during-backoff", {"expires": 1_600, "clock": (1_000, 1_700)},
-                     _failed, neutral, 1),
+                     _failed, outage, 1),
         pytest.param("quota-wall-billing", {}, lambda: _failed(reason="billing"), neutral, 1),
         pytest.param("quota-wall-upstream", {}, lambda: _failed(reason="upstream_rate_limit"),
                      neutral, 1),
         pytest.param("interrupt", {}, _interrupted, 130, 1),
-        pytest.param("terminal-settlement", {}, _settled, neutral, 1),
-        pytest.param("budget-exhausted", {"recovery": 1}, _failed, neutral, 2),
+        pytest.param("terminal-settlement", {}, _settled, outage, 1),
+        pytest.param("budget-exhausted", {"recovery": 1}, _failed, outage, 2),
         pytest.param("unfinished-nonfailed", {}, _partial, 1, 1),
     ]
 

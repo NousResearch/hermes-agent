@@ -133,11 +133,9 @@ def read_workflow_trace(session_id: str, *, db=None, max_messages: int = DEFAULT
             owner = getattr(db, "_own_profile_name", lambda: None)()
             if owner and owner != active_profile:
                 raise PermissionError("workflow trace profile is not the active profile")
-        messages = db.get_messages_as_conversation(
-            sid, include_ancestors=True, limit=limit + 1, latest=True, exclude_roles=("tool",)) or []
-        truncated = len(messages) > limit
-        visible = [m for m in messages if isinstance(m, dict) and m.get("role") != "tool"]
-        messages = visible[-limit:]
+        rows = db.get_messages(sid, include_ancestors=True, limit=limit + 1, latest=True) or []
+        truncated = len(rows) > limit
+        messages = [m for m in rows if isinstance(m, dict) and m.get("role") != "tool"][-limit:]
         steps = []
         for message in messages:
             calls = message.get("tool_calls") or []

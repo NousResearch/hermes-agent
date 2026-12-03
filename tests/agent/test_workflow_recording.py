@@ -83,7 +83,7 @@ def test_trace_rejects_db_owned_by_another_active_profile(tmp_path):
 def test_trace_uses_bounded_source_query(tmp_path):
     class BoundedDB:
         def __init__(self): self.calls = []
-        def get_messages_as_conversation(self, *args, **kwargs):
+        def get_messages(self, *args, **kwargs):
             self.calls.append((args, kwargs))
             return []
     db = BoundedDB()
@@ -91,7 +91,6 @@ def test_trace_uses_bounded_source_query(tmp_path):
     assert db.calls[0][1]["limit"] == 4
     assert db.calls[0][1]["include_ancestors"] is True
     assert db.calls[0][1]["latest"] is True
-    assert db.calls[0][1]["exclude_roles"] == ("tool",)
 
 
 def test_trace_marks_truncated_only_when_an_extra_row_exists():
@@ -100,7 +99,7 @@ def test_trace_marks_truncated_only_when_an_extra_row_exists():
             self.rows = rows
             self.calls = []
 
-        def get_messages_as_conversation(self, *args, **kwargs):
+        def get_messages(self, *args, **kwargs):
             self.calls.append(kwargs)
             return self.rows
 
@@ -134,7 +133,7 @@ def test_trace_reads_ancestor_lineage_with_bounded_limit():
         def __init__(self):
             self.kwargs = None
 
-        def get_messages_as_conversation(self, *args, **kwargs):
+        def get_messages(self, *args, **kwargs):
             self.kwargs = kwargs
             return []
 

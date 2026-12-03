@@ -299,6 +299,47 @@ describe('live: GET burst against a server that resets keep-alive sockets', () =
   }, 20_000)
 })
 
+describe('live: liveness probe past a stalled keep-alive socket (#131765)', () => {
+  it('a freshSocket agent reaches the healthy server a stalled pooled socket cannot', async () => {
+    // An SSH forward channel that stalls mid-session: the socket stays open
+    // but never answers again. Fresh connections are served normally.
+    const seen = new Set<unknown>()
+
+    const server = http.createServer((req, res) => {
+      if (seen.has(req.socket)) {
+        return
+      }
+
+      seen.add(req.socket)
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ sockets: seen.size }))
+    })
+
+    const base = await listen(server)
+
+    const probe = (agent: http.Agent) =>
+      new Promise((resolve, reject) => {
+        const req = http.get(new URL(`${base}/api/health`), { agent }, res => {
+          const chunks: Buffer[] = []
+          res.on('data', c => chunks.push(c))
+          res.on('end', () => resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))))
+        })
+
+        req.on('error', reject)
+        req.setTimeout(1_000, () => req.destroy(new Error('probe timed out')))
+      })
+
+    try {
+      // Warm the shared pool: this socket now sits idle in it, stalled.
+      await expect(bareJsonGet(`${base}/api/sessions`)).resolves.toEqual({ sockets: 1 })
+      await expect(probe(jsonAgentFor('http:', true))).resolves.toEqual({ sockets: 2 })
+    } finally {
+      server.closeAllConnections()
+      server.close()
+    }
+  }, 10_000)
+})
+
 describe('live: POST reset after server-side processing', () => {
   it('does not double-submit: server hit count stays 1, error surfaces', async () => {
     // The server fully receives and "processes" the POST (counter increments),

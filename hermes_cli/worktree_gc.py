@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional
 
+from utils.git import run_git
+
 logger = logging.getLogger(__name__)
 
 # Branches never considered for deletion, in any mode.
@@ -50,12 +52,6 @@ class BranchRecord:
     reason: str
 
 
-def _run(cmd: list, timeout: int, cwd: Optional[str] = None,
-         env: Optional[dict] = None) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          timeout=timeout, cwd=cwd, env=env, stdin=subprocess.DEVNULL, check=False)
-
-
 @dataclass
 class ExternalTreeRecord:
     """A linked worktree registered on the repo but living OUTSIDE
@@ -79,17 +75,21 @@ def _git(args: list, cwd: str, timeout: int = 15) -> subprocess.CompletedProcess
         return subprocess.CompletedProcess(args=["git", *args], returncode=1, stdout="",
                                            stderr=FILTER_DISCOVERY_FAILED)
     try:
-        return _run(["git", *args], timeout, cwd, env=env)
+        return run_git(args, cwd=cwd, env=env, timeout=timeout)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(args=["git", *args], returncode=124, stdout="",
                                            stderr=f"timeout after {timeout}s")
 
 
 def _tree_size_mb(path: Path, timeout: int = 30) -> Optional[int]:
-    """Cheap directory size via ``du -sm`` — best-effort, None on failure."""
+    """Cheap directory size via ``du -sm`` — best-effort, None on failure or timeout. Not
+    ``subprocess.run``: its post-kill ``wait()`` never returns for a ``du`` stuck in uninterruptible
+    disk I/O, so the caller (a ``hermes -w`` launch, the cron prune thread) would hang with it."""
+    from hermes_cli._subprocess_compat import bounded_probe_run
+
     try:
-        result = _run(["du", "-sm", str(path)], timeout)
-        return int(result.stdout.split()[0]) if result.returncode == 0 and result.stdout.strip() else None
+        result = bounded_probe_run(["du", "-sm", str(path)], timeout=timeout)
+        return int(result.stdout.split()[0]) if result and result.returncode == 0 and result.stdout.strip() else None
     except Exception:
         return None
 
@@ -422,8 +422,10 @@ def reclaim_branches(
     return actions
 
 
-def worktrees_summary(repo_root: str) -> tuple[int, Optional[int]]:
-    """(tree_count, total_size_mb) for the escalation notice; size is best-effort with a timeout."""
+def worktrees_summary(repo_root: str, *, size_below_count: Optional[int] = None) -> tuple[int, Optional[int]]:
+    """(tree_count, total_size_mb) for the escalation notice; size is best-effort with a timeout,
+    and skipped (None) once the count reaches *size_below_count*: sizing walks every file of every
+    tree, node_modules included."""
     worktrees_dir = Path(repo_root) / ".worktrees"
     if not worktrees_dir.exists():
         return 0, None
@@ -431,4 +433,6 @@ def worktrees_summary(repo_root: str) -> tuple[int, Optional[int]]:
         count = sum(1 for e in worktrees_dir.iterdir() if e.is_dir())
     except Exception:
         return 0, None
+    if size_below_count is not None and count >= size_below_count:
+        return count, None
     return count, _tree_size_mb(worktrees_dir, timeout=20)

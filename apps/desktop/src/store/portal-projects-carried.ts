@@ -2,6 +2,7 @@ import { atom } from 'nanostores'
 
 import type { SessionInfo } from '@/hermes'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
+import { sessionMatchesStoredId } from '@/store/session'
 import {
   captureSessionTombstoneGenerations,
   sessionRemovalIntersected,
@@ -11,6 +12,8 @@ import {
 
 interface CarriedPortalSession {
   agent: string
+  /** The carry clock when this window last confirmed the chat's membership. */
+  carriedAt: number
   row: SessionInfo
   /** Tombstone generations when it was carried: archiving or deleting the chat since then hides it,
    *  also after a refresh prunes the tombstone. */
@@ -22,6 +25,15 @@ interface CarriedPortalSession {
  *  project's chats, so such a chat keeps its confirmed row here for this window's lifetime (a reload
  *  loses it). A loaded row for the chat replaces it. */
 export const $portalCarriedSessions = atom<Readonly<Record<string, CarriedPortalSession>>>({})
+
+/** Orders carries against backend reads: a project list requested after a chat was carried is newer
+ *  than the carried copy, one requested before it is not. */
+let carryClock = 0
+
+/** Read before requesting a project list; pass it to `reconcilePortalCarriedSessions` with the reply. */
+export function portalCarryClock(): number {
+  return carryClock
+}
 
 /** Bumped when an owner's carried chats are rekeyed or dropped: a write captured before then must
  *  not carry its row under the old owner, which would bring that agent back. */
@@ -86,10 +98,39 @@ export function carryPortalSession(
     ...current,
     [key]: {
       agent: agentSidebarKey(owner),
+      carriedAt: ++carryClock,
       row: { ...row, project_id: projectId },
       tombstones: entry?.tombstones ?? source.tombstones ?? captureSessionTombstoneGenerations()
     }
   })
+}
+
+/** The backend stays authoritative: a project list requested at `requestedAt` or later lists a carried
+ *  chat as it is now (another device may have refiled it), so its row replaces the carried copy. */
+export function reconcilePortalCarriedSessions(
+  owner: AgentSidebarOwner,
+  rows: readonly SessionInfo[],
+  requestedAt: number
+): void {
+  const agent = agentSidebarKey(owner)
+  const current = $portalCarriedSessions.get()
+  let next: Record<string, CarriedPortalSession> | undefined
+
+  for (const [key, entry] of Object.entries(current)) {
+    const listed =
+      entry.agent === agent && entry.carriedAt <= requestedAt
+        ? rows.find(row => sessionMatchesStoredId(row, key.slice(agent.length + 1)))
+        : undefined
+
+    if (listed) {
+      next ??= { ...current }
+      next[key] = { ...entry, row: listed }
+    }
+  }
+
+  if (next) {
+    $portalCarriedSessions.set(next)
+  }
 }
 
 /** The carried rows the sidebar renders: chats archived or deleted since they were carried stay out. */

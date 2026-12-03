@@ -48,8 +48,10 @@ import {
 import {
   capturePortalCarrySource,
   carryPortalSession,
+  portalCarryClock,
   type PortalCarrySource,
-  portalCarrySourceIsCurrent
+  portalCarrySourceIsCurrent,
+  reconcilePortalCarriedSessions
 } from '@/store/portal-projects-carried'
 import { $activeGatewayProfile } from '@/store/profile'
 import { refreshProjects, refreshProjectTree } from '@/store/projects'
@@ -513,6 +515,7 @@ export function fetchPortalProjectSessions(
   }
 
   setPortalProjectSessionsLoading(owner, projectId, true)
+  const requestedAt = portalCarryClock()
 
   const job = requestGatewayForAgent<{ project?: SidebarProjectTree | null }>(
     owner.connectionId,
@@ -532,6 +535,7 @@ export function fetchPortalProjectSessions(
 
       observePortalBackendSessionsSupport(owner, rows)
       setPortalProjectSessionsLoaded(owner, projectId, rows, sessionIds, sessionCount)
+      reconcilePortalCarriedSessions(owner, rows, requestedAt)
     })
     .catch(() => {
       setPortalProjectSessionsFailed(owner, projectId)

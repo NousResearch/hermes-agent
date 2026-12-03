@@ -51,6 +51,7 @@ import {
 import {
   createPortalProjectSynced,
   deletePortalProjectSynced,
+  fetchPortalProjectSessions,
   moveSessionToPortalProjectSynced,
   persistPortalSessionMembership,
   portalSessionRowFor,
@@ -526,6 +527,54 @@ describe('an older chat moved outside the loaded window', () => {
     await moving
 
     expect(visiblePortalCarriedRows($portalCarriedSessions.get())).toEqual([])
+  })
+
+  /** Answer `projects.project_sessions` for p_backend with these rows (a list from the backend). */
+  function listBackendProject(rows: SessionInfo[]) {
+    return (_connection: unknown, _profile: unknown, method: string) =>
+      method === 'projects.project_sessions'
+        ? { project: { id: 'p_backend', repos: [{ groups: [{ sessions: rows }] }], sessionCount: rows.length } }
+        : method === 'projects.list'
+          ? { projects: [{ id: 'p_backend', name: 'Backend' }] }
+          : { projects: [] }
+  }
+
+  it("takes the backend's row from a project list requested after the move", async () => {
+    await moveOlder('s-refiled', 'detached')
+    // Another device files the chat into p_backend; this window then lists that project.
+    requestGatewayForAgent.mockImplementation(async (...args: [unknown, unknown, string]) =>
+      listBackendProject([{ ...older('s-refiled'), project_id: 'p_backend', title: 'Refiled' }])(...args)
+    )
+    await fetchPortalProjectSessions(owner, 'p_backend', { force: true })
+
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get())).toEqual([
+      expect.objectContaining({ id: 's-refiled', project_id: 'p_backend', title: 'Refiled' })
+    ])
+  })
+
+  it('keeps its move over a project list requested before the move', async () => {
+    seedProjects()
+    setPortalProjectSessionsLoaded(owner, 'p_backend', [older('s-early')], ['s-early'], 1)
+
+    let listed: (value: unknown) => void = () => {}
+
+    requestGatewayForAgent.mockImplementation(async (_connection: unknown, _profile: unknown, method: string) =>
+      method === 'projects.project_sessions'
+        ? new Promise(resolve => {
+            listed = resolve
+          })
+        : { projects: [{ id: 'p_backend', name: 'Backend' }] }
+    )
+    const listing = fetchPortalProjectSessions(owner, 'p_backend', { force: true })
+    setSessionProjectMembershipRemote.mockResolvedValue({ ok: true, project_id: '', revision: 2 })
+    expect(await persistPortalSessionMembership(owner, 's-early', { state: 'detached' })).toBe(true)
+    // The list read before the detach still has the chat in p_backend.
+    listed({ project: { id: 'p_backend', repos: [{ groups: [{ sessions: [older('s-early')] }] }], sessionCount: 1 } })
+    await listing
+
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get())).toEqual([
+      expect.objectContaining({ id: 's-early', project_id: '' })
+    ])
   })
 
   it('follows a second move made while it is still outside the loaded window', async () => {

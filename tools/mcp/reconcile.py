@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -119,3 +120,26 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
         "added": added,
         "pending": sorted(connecting - wanted),
     }
+
+
+def refresh_live_mcp_server_tools() -> None:
+    from tools.mcp import loop as _loop  # health: allow PLC0415 -- avoid loop<->reconcile cycle
+
+    scope = _core._mcp_registry_scope()
+    with _core._lock:
+        live = [
+            srv for key, srv in _core._servers.items()
+            if _core._server_scope_keys.get(key) == scope
+            and getattr(srv, "session", None) is not None
+            and callable(getattr(srv, "_refresh_tools", None))
+        ]
+    if not live or _loop._running_loop() is None:
+        return
+
+    async def _refresh_all() -> None:
+        await asyncio.gather(*(srv._refresh_tools() for srv in live), return_exceptions=True)
+
+    try:
+        _loop._run_on_mcp_loop(_refresh_all, timeout=30.0)
+    except Exception:
+        logger.debug("MCP live tool refresh skipped", exc_info=True)

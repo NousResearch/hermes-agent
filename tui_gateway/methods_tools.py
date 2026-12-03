@@ -390,7 +390,10 @@ def _(rid, params: dict) -> dict:
         with _session_profile_runtime_scope({"profile_home": target_home}):
             loaded = _compute_mcp_rev()
             for _ in range(_MCP_RELOAD_MAX_PASSES):
+                _mcp_discovery.retry_mcp_connections_now()
                 _mcp_discovery.reconcile_mcp_servers_with_config()
+                from tools.mcp.reconcile import refresh_live_mcp_server_tools  # health: allow PLC0415 -- keep mcp lazy on startup
+                refresh_live_mcp_server_tools()
                 _mcp_agent.reprobe_tool_availability()
                 after = _compute_mcp_rev()
                 if after == loaded:

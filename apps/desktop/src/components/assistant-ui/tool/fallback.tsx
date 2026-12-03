@@ -50,6 +50,7 @@ import { useEnterAnimation } from '@/lib/use-enter-animation'
 import { cn } from '@/lib/utils'
 import { recordPreviewArtifact } from '@/store/preview-status'
 import { sessionCommandApprovalPending } from '@/store/prompts'
+import { usePortalShell } from '@/store/shell-variant'
 import { $showToolActivity } from '@/store/tool-activity'
 import { $toolRowDismissed, dismissToolRow } from '@/store/tool-dismiss'
 import { $toolProgressFor, formatToolProgress } from '@/store/tool-progress'
@@ -254,7 +255,9 @@ function ToolGlyph({
   ) : null
 
   return node ? (
-    <span className={cn(TOOL_HEADER_GLYPH_WRAP_CLASS, legendary && 'tool-memory-legendary-glyph')}>{node}</span>
+    <span className={cn(TOOL_HEADER_GLYPH_WRAP_CLASS, legendary && 'tool-memory-legendary-glyph')} data-slot="tool-glyph">
+      {node}
+    </span>
   ) : null
 }
 
@@ -318,25 +321,27 @@ function ToolTitle({
   titleAction?: ToolTitleAction
 }) {
   return (
-    <FadeText
-      className={cn(
-        SCAFFOLD_LABEL_CLASS,
-        isPending && 'text-(--conversation-scaffold-meta)',
-        status === 'error' && 'text-destructive',
-        status === 'warning' && 'text-amber-700 dark:text-amber-300',
-        legendary && !isPending && 'tool-memory-legendary-title text-transparent'
-      )}
-    >
-      {isPending && titleAction ? (
-        <>
-          {titleAction.prefix}
-          <span className="shimmer">{titleAction.text}</span>
-          {titleAction.suffix}
-        </>
-      ) : (
-        title
-      )}
-    </FadeText>
+    <span className="min-w-0 truncate" data-slot="tool-title">
+      <FadeText
+        className={cn(
+          SCAFFOLD_LABEL_CLASS,
+          isPending && 'text-(--conversation-scaffold-meta)',
+          status === 'error' && 'text-destructive',
+          status === 'warning' && 'text-amber-700 dark:text-amber-300',
+          legendary && !isPending && 'tool-memory-legendary-title text-transparent'
+        )}
+      >
+        {isPending && titleAction ? (
+          <>
+            {titleAction.prefix}
+            <span className="shimmer">{titleAction.text}</span>
+            {titleAction.suffix}
+          </>
+        ) : (
+          title
+        )}
+      </FadeText>
+    </span>
   )
 }
 
@@ -657,7 +662,9 @@ function ToolEntry({ part }: ToolEntryProps) {
               titleAction={view.titleAction}
             />
             {!isPending && view.countLabel && (
-              <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)}>{view.countLabel}</span>
+              <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-meta">
+                {view.countLabel}
+              </span>
             )}
             {showDiffStats && diffStats && (
               <span className="flex shrink-0 items-center gap-1 font-mono text-[0.625rem] tabular-nums">
@@ -670,7 +677,9 @@ function ToolEntry({ part }: ToolEntryProps) {
               </span>
             )}
             {!isFileEdit && !isPending && view.durationLabel && (
-              <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)}>{view.durationLabel}</span>
+              <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-duration">
+                {view.durationLabel}
+              </span>
             )}
           </span>
         </DisclosureRow>
@@ -877,6 +886,7 @@ export function splitRunItems(toolNames: readonly string[]): RunItem[] {
 // ticker by default; its toggle can reveal the activity before it settles.
 function ToolRunHeader({
   completedAt,
+  count,
   live,
   onToggle,
   open,
@@ -884,12 +894,49 @@ function ToolRunHeader({
   summary
 }: {
   completedAt?: number
+  count: number
   live: boolean
   onToggle?: () => void
   open: boolean
   startedAt?: number
   summary: string
 }) {
+  const portal = usePortalShell()
+
+  if (portal) {
+    return (
+      <div data-conversation-scaffold="" data-tool-summary="">
+        <button
+          aria-expanded={onToggle ? open : undefined}
+          className="tool-summary-btn"
+          data-slot="disclosure-row-toggle"
+          disabled={!onToggle}
+          onClick={onToggle}
+          type="button"
+        >
+          <span aria-hidden className="tool-summary-icon">
+            {live ? <GlyphSpinner /> : <Codicon name="check" size="1rem" />}
+          </span>
+          <FadeText className="tool-summary-title">
+            {live ? <span className="shimmer">{summary}</span> : summary}
+          </FadeText>
+          <span className="tool-summary-count">{count} steps</span>
+          <span className="tool-summary-duration">
+            <TimelineTimestamp completedAt={completedAt} timestamp={startedAt} />
+          </span>
+          {onToggle && (
+            <Codicon
+              aria-hidden
+              className={cn('tool-summary-chevron', open && 'rotate-180')}
+              name="chevron-down"
+              size="1rem"
+            />
+          )}
+        </button>
+      </div>
+    )
+  }
+
   return (
     <div data-conversation-scaffold="" data-tool-summary="">
       <ScaffoldRow
@@ -1052,6 +1099,7 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
         data-slot="tool-block"
         data-tool-count={count}
         data-tool-group=""
+        data-tool-group-open={expanded ? '' : undefined}
         inert={collapsed}
         initial={currentTurn && approvalActivity && messageRunning && !reduced ? { height: 0 } : false}
         ref={enterRef}
@@ -1060,6 +1108,7 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
         {count > 1 && !representedByApproval && (
           <ToolRunHeader
             completedAt={completedAt}
+            count={count}
             live={live}
             onToggle={() => setToolDisclosureOpen(disclosureId, !expanded)}
             open={expanded}
@@ -1068,7 +1117,11 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
           />
         )}
         {count > 1 && live && !expanded && <ToolRunTicker>{children}</ToolRunTicker>}
-        {expanded && <div className="grid min-w-0 max-w-full gap-(--tool-row-gap)">{children}</div>}
+        {expanded && (
+          <div className="grid min-w-0 max-w-full gap-(--tool-row-gap)" data-tool-steps="">
+            {children}
+          </div>
+        )}
       </motion.div>
     </ToolRunDisclosureContext.Provider>
   )

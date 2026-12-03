@@ -314,19 +314,261 @@
   color: var(--portal-text-secondary);
 }
 
-/* ── Tool steps summary (Figma 2750:10217 / 2750:10226 "collapsed tool calls") ──
-   Replaces legacy 40%-opacity dashed boxes with a 12px-radius container, solid 1px subtle hairline
-   border, quiet summary fill, 10px×16px padding, and no green dot. */
+/* ── Tool steps card (Figma 2750:10217 closed / 2750:10226 open) ───────────
+   Closed (552×36): 12px radius, 1px hairline border, quiet summary row fill (10px×16px padding,
+   8px gap, 16px primary check, 12/16 Medium title, 12/16 Regular step count growing to push
+   duration + 16px down chevron right).
+   Open (552×181): same 12px hairline card with elevated card background (#fff light / card dark),
+   chevron rotated up, 1px hairline divider, step list (10px 0 padding, 4px row gap) of 28px step
+   rows (6px 16px padding, 8px gap, 16px secondary icon, 12/16 Medium title, secondary detail +
+   right-aligned duration). */
 
-:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary],
+:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-group]:not([data-tool-count='1']) {
+  gap: 0;
+  border: 1px solid var(--portal-stroke-hairline);
+  border-radius: var(--portal-radius-tile);
+  background: transparent;
+  overflow: hidden;
+}
+
+:root[data-shell='portal']
+  [data-slot='aui_thread-content']
+  [data-tool-group]:not([data-tool-count='1'])[data-tool-group-open] {
+  background: var(--portal-surface-card);
+}
+
+:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary] {
+  --conversation-tool-font-size: var(--portal-type-meta-size);
+  --conversation-line-height: 1rem;
+  opacity: 1;
+}
+
+:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary] .tool-summary-btn {
+  display: flex;
+  width: 100%;
+  min-height: 2.25rem;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.625rem 1rem;
+  background: var(--portal-raw-ink-2);
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-meta-size);
+  line-height: 1.333;
+  letter-spacing: var(--portal-tracking-ui);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--portal-motion-fast) var(--portal-ease);
+}
+
+:root[data-shell='portal']
+  [data-slot='aui_thread-content']
+  [data-tool-summary]
+  .tool-summary-btn:is(:hover, :focus-visible) {
+  background-color: var(--portal-nav-fill-hover);
+}
+
+:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary] .tool-summary-icon {
+  display: inline-flex;
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary] .tool-summary-title {
+  max-width: 70%;
+  flex-shrink: 0;
+  overflow: hidden;
+  color: var(--portal-text-primary);
+  font-weight: var(--portal-weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary] .tool-summary-count {
+  min-width: 1px;
+  flex: 1 0 0;
+  overflow: hidden;
+  color: var(--portal-text-secondary);
+  font-weight: var(--portal-weight-regular);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary] .tool-summary-duration {
+  flex-shrink: 0;
+  color: var(--portal-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary] .tool-summary-duration time {
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary] .tool-summary-chevron {
+  flex-shrink: 0;
+  color: var(--portal-text-secondary);
+  transition: transform var(--portal-motion-fast) var(--portal-ease);
+}
+
+/* Expanded step list inside a multi-step tool group (Figma 2750:10226). */
+:root[data-shell='portal']
+  [data-slot='aui_thread-content']
+  [data-tool-group]:not([data-tool-count='1'])
+  > [data-tool-steps] {
+  gap: 0.25rem;
+  padding: 0.625rem 0;
+  border-top: 1px solid var(--portal-stroke-hairline);
+}
+
+:root[data-shell='portal']
+  [data-slot='aui_thread-content']
+  [data-tool-group]:not([data-tool-count='1'])
+  > [data-tool-steps]
+  > [data-tool-row]:not([data-tool-open]) {
+  --conversation-tool-font-size: var(--portal-type-meta-size);
+  --conversation-line-height: 1rem;
+  --disclosure-caret-rest: 0;
+  min-height: 1.75rem;
+  padding: 0.375rem 1rem;
+  color: var(--portal-text-secondary);
+  letter-spacing: var(--portal-tracking-ui);
+  opacity: 1;
+  transition: background-color var(--portal-motion-fast) var(--portal-ease);
+}
+
+:root[data-shell='portal']
+  [data-slot='aui_thread-content']
+  [data-tool-group]:not([data-tool-count='1'])
+  > [data-tool-steps]
+  > [data-tool-row]:not([data-tool-open]):is(:hover, :focus-within) {
+  background-color: var(--portal-raw-ink-2);
+}
+
+:root[data-shell='portal']
+  [data-slot='aui_thread-content']
+  [data-tool-group]:not([data-tool-count='1'])
+  > [data-tool-steps]
+  > [data-tool-row]:not([data-tool-open])
+  > div
+  > button {
+  width: 100%;
+  max-width: none;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+:root[data-shell='portal']
+  [data-slot='aui_thread-content']
+  [data-tool-group]:not([data-tool-count='1'])
+  > [data-tool-steps]
+  > [data-tool-row]:not([data-tool-open])
+  > div
+  > button
+  > span:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+:root[data-shell='portal']
+  [data-slot='aui_thread-content']
+  [data-tool-group]:not([data-tool-count='1'])
+  > [data-tool-steps]
+  > [data-tool-row]:not([data-tool-open])
+  > div
+  > button
+  > span:first-child
+  > span {
+  width: 100%;
+  gap: 0.5rem;
+}
+
+:root[data-shell='portal']
+  [data-slot='aui_thread-content']
+  [data-tool-group]:not([data-tool-count='1'])
+  > [data-tool-steps]
+  > [data-tool-row]:not([data-tool-open])
+  [data-slot='tool-glyph'] {
+  width: 1rem;
+  height: 1rem;
+  color: var(--portal-text-secondary);
+}
+
+:root[data-shell='portal']
+  [data-slot='aui_thread-content']
+  [data-tool-group]:not([data-tool-count='1'])
+  > [data-tool-steps]
+  > [data-tool-row]:not([data-tool-open])
+  [data-slot='tool-title'] {
+  flex-shrink: 0;
+  max-width: 70%;
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.333;
+}
+:root[data-shell='portal']
+  [data-slot='aui_thread-content']
+  [data-tool-group]:not([data-tool-count='1'])
+  > [data-tool-steps]
+  > [data-tool-row]:not([data-tool-open])
+  [data-slot='tool-title']
+  > span {
+  color: inherit;
+  font-weight: inherit;
+}
+
+:root[data-shell='portal']
+  [data-slot='aui_thread-content']
+  [data-tool-group]:not([data-tool-count='1'])
+  > [data-tool-steps]
+  > [data-tool-row]:not([data-tool-open])
+  [data-slot='tool-meta'] {
+  min-width: 1px;
+  flex: 1 0 0;
+  overflow: hidden;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-meta-size);
+  line-height: 1.333;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-shell='portal']
+  [data-tool-group]:not([data-tool-count='1'])
+  > [data-tool-steps]
+  > [data-tool-row]:not([data-tool-open])
+  [data-slot='tool-duration'] {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-meta-size);
+  line-height: 1.333;
+}
+:root[data-shell='portal']
+  [data-slot='aui_thread-content']
+  [data-tool-group]:not([data-tool-count='1'])
+  > [data-tool-steps]
+  > [data-tool-row][data-tool-open] {
+  margin-inline: 0.75rem;
+  border: 1px solid var(--portal-stroke-hairline);
+  border-radius: var(--portal-radius-surface);
+}
+
+/* Standalone single tool call row matches the same 12px hairline summary card. */
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
   [data-tool-count='1']
   [data-tool-row]:not([data-tool-open]) {
-  --conversation-tool-font-size: var(--conversation-caption-font-size);
-  --conversation-line-height: calc(1rem * var(--chat-text-scale, 1));
+  --conversation-tool-font-size: var(--portal-type-meta-size);
+  --conversation-line-height: 1rem;
   --disclosure-caret-rest: 0.6;
   overflow: hidden;
+  min-height: 2.25rem;
   padding: 0.625rem 1rem;
   border: 1px solid var(--portal-stroke-hairline);
   border-radius: var(--portal-radius-tile);
@@ -334,10 +576,9 @@
   color: var(--portal-text-secondary);
   letter-spacing: var(--portal-tracking-ui);
   opacity: 1;
-  transition: background-color var(--portal-motion-fast) var(--portal-ease), color var(--portal-motion-fast) var(--portal-ease);
+  transition: background-color var(--portal-motion-fast) var(--portal-ease);
 }
 
-:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary]:is(:hover, :focus-within),
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
   [data-tool-count='1']
@@ -346,7 +587,6 @@
   color: var(--portal-text-primary);
 }
 
-:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary] > div,
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
   [data-tool-count='1']
@@ -356,13 +596,11 @@
   gap: 0.5rem;
 }
 
-:root[data-shell='portal'] [data-tool-summary] > div > button,
 :root[data-shell='portal'] [data-tool-count='1'] [data-tool-row]:not([data-tool-open]) > div > button {
   flex: 1;
   max-width: none;
 }
-/* The disclosure chevron, when the row has one, takes the far end. */
-:root[data-shell='portal'] [data-tool-summary] > div > button > span:last-child:not(:first-child),
+
 :root[data-shell='portal']
   [data-tool-count='1']
   [data-tool-row]:not([data-tool-open])
@@ -372,6 +610,11 @@
   margin-inline-start: auto;
 }
 
+:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-count='1'] [data-tool-row][data-tool-open] {
+  border: 1px solid var(--portal-stroke-hairline);
+  border-radius: var(--portal-radius-tile);
+  background: var(--portal-surface-card);
+}
 /* ── Cards in the transcript (routine card 491:42439) ──────────────────── */
 
 :root[data-shell='portal']

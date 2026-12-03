@@ -14,17 +14,19 @@
 }
 
 /* The jump-to-bottom pill mounts in `composer-bounds`, a sibling of the dock
-   rather than a child of the composer root, so it never inherited that fill and
-   fell back to classic's translucent card mix. Give the button the opaque portal
-   fill itself. Its shared offset clears the whole dock, but the dock's top 1rem is
-   the transparent fade (stage.css), so the pill floated ~2rem over the transcript;
-   trimming 2px leaves a 14px gap to the card's visible top edge in the portal
-   shell. `!important` overrides the shared inline offset; classic stays untouched. */
+   rather than a child of the composer root. Paint it as an elevated floating
+   control (opaque elevated surface + crisp border + grounding shadow) seated
+   cleanly just above the composer card's top edge rather than blending into
+   active transcript prose lines. `!important` overrides the shared inline
+   offset; classic stays untouched. */
 :root[data-shell='portal'] [data-chat-surface] .thread-jump-button {
-  --composer-fill: var(--portal-composer-fill);
-  /* max() keeps the popped-out composer (metrics publish 0) at the shared 1rem
-     seat instead of dropping the pill under the surface edge. */
-  bottom: max(1rem, calc(var(--composer-measured-height) - 0.125rem)) !important;
+  --composer-fill: var(--portal-surface-elevated);
+  border-color: var(--portal-stroke-control);
+  color: var(--portal-text-primary);
+  box-shadow: var(--portal-shadow-floating);
+  /* Seat 8px above the composer card's visible top edge (inside the fade zone)
+     while keeping popped-out composer (measured height 0) at 1rem. */
+  bottom: max(1rem, calc(var(--composer-measured-height) - var(--portal-composer-dock-fade) + 0.5rem)) !important;
 }
 
 /* Floating Composer, still docked: a 6px transparent grab band along the card's top edge. Without
@@ -224,9 +226,14 @@
   line-height: 1.4;
 }
 
+:root[data-shell='portal'] [data-redesigned-composer] button[data-size][data-variant].composer-send-label:disabled,
 :root[data-shell='portal'] [data-redesigned-composer] .composer-send-label:disabled {
-  color: var(--ui-text-tertiary);
+  color: var(--portal-text-disabled);
   opacity: 1;
+}
+
+:root[data-shell='portal'] [data-redesigned-composer] .composer-send-label:disabled .codicon {
+  color: currentColor;
 }
 
 :root[data-shell='portal'] [data-redesigned-composer] .composer-send-label .codicon {
@@ -563,10 +570,15 @@
   background-color: var(--chrome-action-hover);
 }
 
+:root[data-shell='portal'] [data-room-composer-grid] button[data-size][data-variant].room-composer-send:disabled,
 :root[data-shell='portal'] [data-room-composer-grid] .room-composer-send:disabled {
   background-color: transparent;
-  color: var(--ui-text-tertiary);
+  color: var(--portal-text-disabled);
   opacity: 1;
+}
+
+:root[data-shell='portal'] [data-room-composer-grid] .room-composer-send:disabled .room-composer-send-icon-portal {
+  color: currentColor;
 }
 
 :root[data-shell='portal'] [data-room-composer-grid] .room-composer-send-label {

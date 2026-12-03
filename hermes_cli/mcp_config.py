@@ -982,7 +982,7 @@ def cmd_mcp_add(args):
         _success(
             f"Saved '{name}' to {display_hermes_home()}/config.yaml ({tool_count}/{len(tools)} tools enabled)"
         )
-        _info("Start a new session to use these tools, or run /reload mcp to load them into open sessions.")
+        _info("Open sessions reconcile MCP server changes automatically.")
 
 
 def cmd_mcp_remove(args):

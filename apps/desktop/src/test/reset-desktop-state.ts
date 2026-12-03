@@ -346,6 +346,10 @@ function restoreDescriptors(target: object, descriptors: Map<string, SavedDescri
   }
 }
 
+export function hasCapturedBaselineDomState(): boolean {
+  return getWorkerBaseline().captured
+}
+
 export function captureBaselineDomState(): void {
   const baseline = getWorkerBaseline()
 
@@ -511,11 +515,11 @@ export function resetDesktopTestState(): void {
 }
 
 /**
- * Per-file cleanup before the shared jsdom worker moves to the next test file:
- * restore all window/document/navigator/prototype descriptors, remove tracked event
- * listeners, clear storage/URL/HMR state, restore mocks, and reset the module graph.
+ * Restore all shared worker globals, DOM, storage, listeners, and timers without resetting the
+ * Vite module graph. Safe to call at the start of `vitest.setup.ts` before file #2+ runs so
+ * filtered runs (`vitest -t`) whose skipped files never execute `afterAll` cannot leak globals.
  */
-export function resetDesktopFileState(): void {
+export function resetDesktopSharedGlobals(): void {
   const baseline = getWorkerBaseline()
 
   if (vi.isFakeTimers()) {
@@ -592,6 +596,13 @@ export function resetDesktopFileState(): void {
   } catch {
     // Discard any listener error left in nanostores' queue by a test that asserted on a throw.
   }
+}
 
+/**
+ * Per-file cleanup before the shared jsdom worker moves to the next test file:
+ * restore all shared worker globals/DOM/storage/listeners/timers and reset the module graph.
+ */
+export function resetDesktopFileState(): void {
+  resetDesktopSharedGlobals()
   vi.resetModules()
 }

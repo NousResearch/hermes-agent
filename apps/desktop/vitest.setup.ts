@@ -4,7 +4,13 @@ import { configure } from '@testing-library/react'
 import { afterAll, afterEach } from 'vitest'
 
 import { InertResizeObserver } from './src/test/jsdom'
-import { captureBaselineDomState, resetDesktopFileState, resetDesktopTestState } from './src/test/reset-desktop-state'
+import {
+  captureBaselineDomState,
+  hasCapturedBaselineDomState,
+  resetDesktopFileState,
+  resetDesktopSharedGlobals,
+  resetDesktopTestState
+} from './src/test/reset-desktop-state'
 
 // Shared tooltips measure their arrow through Radix's useSize hook.
 // Geometry assertions still belong in a real browser, not this inert observer. Assigned,
@@ -83,7 +89,14 @@ if ('Element' in globalThis) {
 // genuinely hung await still surfaces as this assertion, not a test timeout.
 configure({ asyncUtilTimeout: 12_000 })
 
-captureBaselineDomState()
+// Snapshot pristine jsdom descriptors on file #1. On file #2+, restore shared globals/DOM
+// without calling vi.resetModules() so skipped files (e.g. `vitest -t`) whose afterAll never
+// ran cannot leak prototype/global replacements while setup and test files keep one module graph.
+if (hasCapturedBaselineDomState()) {
+  resetDesktopSharedGlobals()
+} else {
+  captureBaselineDomState()
+}
 
 afterEach(() => resetDesktopTestState())
 

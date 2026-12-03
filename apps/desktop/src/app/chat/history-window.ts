@@ -30,8 +30,11 @@ interface HistoryPage {
   offset: number
   /** Exclusive end display-row offset covered by this window (wire rows, not folded ChatMessages). */
   endOffset: number
-  /** Greatest durable row id present in this window (detects multi-segment offset drift). */
-  lastRowId?: number
+  /**
+   * Durable id of this window's last display row. A forward offset read starts
+   * on it to prove it continues this window (see revealNewer).
+   */
+  boundaryRowId?: number
 }
 
 function historyRoute(storedId: string, scope: ProfileScope) {
@@ -44,18 +47,8 @@ function historyRoute(storedId: string, scope: ProfileScope) {
   }
 }
 
-function maxRawRowId(messages: readonly SessionMessage[]): number | undefined {
-  let max: number | undefined
-
-  for (const message of messages) {
-    const id = message.row_id ?? (typeof message.id === 'number' ? message.id : undefined)
-
-    if (id !== undefined && (max === undefined || id > max)) {
-      max = id
-    }
-  }
-
-  return max
+function rawRowId(message: SessionMessage | undefined): number | undefined {
+  return message?.row_id ?? (typeof message?.id === 'number' ? message.id : undefined)
 }
 
 export async function fetchHistoryWindow(
@@ -97,19 +90,25 @@ export async function fetchHistoryWindow(
     newerAvailable: response.pagination.has_newer === true,
     offset,
     endOffset: offset + returned,
-    lastRowId: maxRawRowId(response.messages)
+    boundaryRowId: rawRowId(response.messages.at(-1))
   }
 }
 
+/**
+ * Read forward from a window's last display row (`endOffset - 1`), so the
+ * first row returned proves whether the read continues the window. Only the
+ * rows after it are returned as `messages`.
+ */
 async function fetchNewerHistoryPage(
   storedId: string,
-  offset: number,
+  endOffset: number,
   scope: ProfileScope,
   signal: AbortSignal
 ): Promise<{
   messages: ChatMessage[]
+  headRowId?: number
   rawReturned: number
-  lastRowId?: number
+  boundaryRowId?: number
   hasMore: boolean
 }> {
   signal.throwIfAborted()
@@ -118,7 +117,7 @@ async function fetchNewerHistoryPage(
 
   const query = new URLSearchParams({
     order: 'oldest',
-    offset: String(offset),
+    offset: String(endOffset - 1),
     limit: String(HISTORY_WINDOW_LIMIT),
     include_compacted: 'true'
   })
@@ -139,14 +138,15 @@ async function fetchNewerHistoryPage(
     throw new Error('History response exceeds the bounded page size.')
   }
 
-  const rawReturned = response.messages.length
   const pageLimit = Number(response.pagination?.limit) || HISTORY_WINDOW_LIMIT
+  const newer = response.messages.slice(1)
 
   return {
-    messages: toChatMessages(response.messages),
-    rawReturned,
-    lastRowId: maxRawRowId(response.messages),
-    hasMore: rawReturned >= pageLimit
+    messages: toChatMessages(newer),
+    headRowId: rawRowId(response.messages[0]),
+    rawReturned: newer.length,
+    boundaryRowId: rawRowId(newer.at(-1)),
+    hasMore: response.messages.length >= pageLimit
   }
 }
 
@@ -170,7 +170,7 @@ function mergeOlderHistoryPages(current: HistoryPage, next: HistoryPage): { cont
       messages: mergeOlderTranscriptPage(current.messages, next.messages),
       newerAvailable: current.newerAvailable,
       endOffset: Math.max(current.endOffset, next.endOffset),
-      lastRowId: current.lastRowId ?? next.lastRowId
+      boundaryRowId: next.endOffset > current.endOffset ? next.boundaryRowId : current.boundaryRowId
     }
   }
 }
@@ -196,7 +196,7 @@ function mergeJumpedNewerHistoryPage(
       messages: merged,
       newerAvailable: jumped.newerAvailable,
       endOffset: Math.max(current.endOffset, jumped.endOffset),
-      lastRowId: jumped.lastRowId ?? current.lastRowId
+      boundaryRowId: jumped.endOffset >= current.endOffset ? jumped.boundaryRowId : current.boundaryRowId
     }
   }
 }
@@ -214,13 +214,13 @@ function spliceFromPrompt(current: HistoryPage, reread: HistoryPage, promptRowId
     messages: [...current.messages.slice(0, at), ...reread.messages],
     newerAvailable: reread.newerAvailable,
     endOffset: reread.endOffset,
-    lastRowId: reread.lastRowId ?? current.lastRowId
+    boundaryRowId: reread.boundaryRowId
   }
 }
 
 /**
- * The forward offset read landed behind this window (a rotated lineage counts
- * its ancestors' rows; `/around` counts the resolved session's). Continue on
+ * The forward offset read does not continue this window (a rotated lineage
+ * counts its ancestors' rows; `/around` counts the resolved session's). Continue on
  * `/around`'s own rows instead: first from the window's last prompt, whose turn
  * the 120-row page usually cut, then from the next prompt mark once that turn
  * alone fills a page. A lookup the index could not finish is not EOF.
@@ -457,16 +457,13 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
         return false
       }
 
-      // Multi-segment rotated compression lineages include ancestor rows in
-      // `/messages?order=oldest`, which shifts its offset relative to `/around`.
-      // If the returned page does not advance past this window's last durable
-      // row, continue on /around's own rows (resolveShiftedNewerPage).
-      const shiftedBehind =
-        current.lastRowId !== undefined &&
-        next.lastRowId !== undefined &&
-        next.lastRowId <= current.lastRowId
-
-      if (shiftedBehind) {
+      // A rotated compression lineage counts its ancestors' rows in
+      // `/messages?order=oldest`, so the same offset can land anywhere relative
+      // to `/around`'s window, overlapping it by part of a page. Row ids are not
+      // in display order after compaction, so only the row the read starts on
+      // proves it continues this window; otherwise continue on /around's own
+      // rows (resolveShiftedNewerPage).
+      if (current.boundaryRowId !== undefined && next.headRowId !== current.boundaryRowId) {
         const resolved = await resolveShiftedNewerPage(captured.storedId, captured.scope, current, controller.signal)
 
         if (isStale()) {
@@ -493,7 +490,7 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
           messages: merged,
           newerAvailable: next.hasMore,
           endOffset: current.endOffset + next.rawReturned,
-          lastRowId: next.lastRowId ?? current.lastRowId
+          boundaryRowId: next.boundaryRowId ?? current.boundaryRowId
         }
       })
 

@@ -6,7 +6,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { stubThreadEnvironment } from '@/components/assistant-ui/test-utils'
 import { type TranscriptWindowValue, useTranscriptWindow } from '@/components/assistant-ui/thread/transcript-window'
 import type { ChatMessage } from '@/lib/chat-messages'
+import { coalesceToolOnlyAssistants, createToolMergeCache } from '@/lib/chat-runtime'
 import { $transcriptTailBySessionId } from '@/store/transcript-tail'
+import type { SessionMessage } from '@/types/hermes'
 
 import { PRIMARY_SESSION_VIEW, SessionViewProvider } from './session-view'
 
@@ -450,8 +452,9 @@ describe('paging newer from an open history window', () => {
     const api = vi
       .spyOn(window.hermesDesktop, 'api')
       .mockResolvedValueOnce({ ...page(4000), pagination: { ...page(4000).pagination, offset: 300, has_newer: true } })
-      .mockResolvedValueOnce(olderStylePage(4120, 420, 120))
-      .mockResolvedValueOnce(olderStylePage(4240, 540, 35))
+      // Each forward read starts on the window's last row, which proves it continues the window.
+      .mockResolvedValueOnce(olderStylePage(4119, 419, 120))
+      .mockResolvedValueOnce(olderStylePage(4238, 538, 37))
 
     const mounted = mount('stored-newer')
     const live = mounted.view.$messages.get()
@@ -467,8 +470,8 @@ describe('paging newer from an open history window', () => {
       grew = (await mounted.window.expandNewerWindow()) === true
     })
     expect(grew).toBe(true)
-    expect(mounted.window.currentMessages?.map(m => m.rowId)).toHaveLength(240)
-    expect(mounted.window.currentMessages?.at(-1)?.rowId).toBe(4239)
+    expect(mounted.window.currentMessages?.map(m => m.rowId)).toHaveLength(239)
+    expect(mounted.window.currentMessages?.at(-1)?.rowId).toBe(4238)
     expect(mounted.window.newerAvailable).toBe(true)
 
     await act(async () => {
@@ -484,9 +487,9 @@ describe('paging newer from an open history window', () => {
     const paths = api.mock.calls.map(call => call[0].path)
     expect(paths[1]).toContain('/messages?')
     expect(paths[1]).toContain('order=oldest')
-    expect(paths[1]).toContain('offset=420')
+    expect(paths[1]).toContain('offset=419')
     expect(paths[1]).toContain('include_compacted=true')
-    expect(paths[2]).toContain('offset=540')
+    expect(paths[2]).toContain('offset=538')
   })
 
   it('falls back to the next timeline prompt when multi-segment offset paging lands at or behind the current window', async () => {
@@ -542,6 +545,37 @@ describe('paging newer from an open history window', () => {
     expect(mounted.window.newerAvailable).toBe(true)
   })
 
+  it('re-reads from the last prompt when a lineage shift overlaps the window by part of a page', async () => {
+    // 50 ancestor rows: the forward read lands 50 rows inside the window, in the
+    // middle of a tool-heavy turn the page limit cut.
+    routeLineage(
+      'stored-overlap',
+      [
+        [3960, 40],
+        [4000, 60],
+        [4060, 100],
+        [4160, 120]
+      ],
+      { ancestors: 50, toolTurns: [4060] }
+    )
+    const mounted = mount('stored-overlap')
+
+    await act(async () => {
+      await mounted.window.revealRow(4000, new AbortController().signal)
+    })
+    await act(async () => {
+      await mounted.window.expandNewerWindow()
+    })
+
+    // Turn 4060's 49 calls each render once, with their results.
+    const calls = coalesceToolOnlyAssistants(mounted.window.currentMessages ?? [], createToolMergeCache()).flatMap(
+      message => message.parts.flatMap(part => (part.type === 'tool-call' ? [part] : []))
+    )
+
+    expect(calls.map(call => call.toolCallId)).toEqual(Array.from({ length: 49 }, (_, index) => `c${4061 + 2 * index}`))
+    expect(calls.every(call => Object.hasOwn(call, 'result'))).toBe(true)
+  })
+
   it('keeps offering newer rows when the prompt index cannot name the next prompt yet', async () => {
     // One 200-row turn: the window and a re-read of its prompt end at the same row.
     routeLineage(
@@ -572,23 +606,48 @@ describe('paging newer from an open history window', () => {
   })
 })
 
+interface LineageOptions {
+  /** Rows the forward offset read counts before the resolved session's (default 200). */
+  ancestors?: number
+  incompleteIndex?: boolean
+  /** Turns whose replies are tool calls, each answered by the next row. */
+  toolTurns?: number[]
+}
+
+function lineageRow(prompt: number, index: number, count: number, tools: boolean): SessionMessage {
+  const id = prompt + index
+  const base = { id, timestamp: id }
+
+  if (index === 0) {
+    return { ...base, role: 'user', content: `prompt ${prompt}` }
+  }
+
+  if (!tools || index === count - 1) {
+    return { ...base, role: 'assistant', content: `reply ${id}` }
+  }
+
+  return index % 2
+    ? {
+        ...base,
+        role: 'assistant',
+        content: '',
+        tool_calls: [{ id: `c${id}`, function: { name: 'terminal', arguments: '{}' } }]
+      }
+    : { ...base, role: 'tool', tool_call_id: `c${id - 1}`, tool_name: 'terminal', content: `out ${id}` }
+}
+
 /**
  * A rotated lineage behind one session: `/around` and the prompt index count the
  * resolved session's rows (`turns`, as [prompt row id, row count]), while the
- * forward `/messages` offset read also counts 200 ancestor rows first. Reads are
+ * forward `/messages` offset read also counts the ancestor rows first. Reads are
  * answered by route, so a test does not depend on their order.
  */
-function routeLineage(storedId: string, turns: [number, number][], options: { incompleteIndex?: boolean } = {}) {
+function routeLineage(storedId: string, turns: [number, number][], options: LineageOptions = {}) {
   const rows = turns.flatMap(([prompt, count]) =>
-    Array.from({ length: count }, (_, index) => ({
-      id: prompt + index,
-      role: index === 0 ? ('user' as const) : ('assistant' as const),
-      content: index === 0 ? `prompt ${prompt}` : `reply ${prompt + index}`,
-      timestamp: prompt + index
-    }))
+    Array.from({ length: count }, (_, index) => lineageRow(prompt, index, count, !!options.toolTurns?.includes(prompt)))
   )
 
-  const ancestors = Array.from({ length: 200 }, (_, index) => ({
+  const ancestors = Array.from({ length: options.ancestors ?? 200 }, (_, index) => ({
     id: 1000 + index,
     role: 'user' as const,
     content: `ancestor ${1000 + index}`,

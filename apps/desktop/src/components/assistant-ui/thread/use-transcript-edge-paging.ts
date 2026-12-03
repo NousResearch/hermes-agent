@@ -1,4 +1,4 @@
-import { type MutableRefObject, type RefObject, useCallback, useEffect, useRef } from 'react'
+import { type MutableRefObject, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 
 import { onThreadPageScrollRequest, threadScrollStateFromMetrics } from '@/store/thread-scroll'
 
@@ -8,7 +8,6 @@ interface TranscriptEdgePagingOptions {
   scrollRef: RefObject<HTMLElement | null>
   sessionKey?: string | null
   paneVisible: boolean
-  paneBudget: number
   hiddenCount: number
   olderAvailable: boolean
   isAtBottom: boolean
@@ -22,7 +21,44 @@ interface TranscriptEdgePagingOptions {
   showEarlier: () => void
   expandNewerWindow: () => void | Promise<boolean>
   returnToLatest: () => void
-  onNewerApplied: (budgetDelta: number) => void
+  /** Called before a newer page is requested: pin the rows the reader has mounted. */
+  onNewerRequested: () => void
+}
+
+interface NewerPagePinOptions {
+  /** Where the render budget alone would start the mounted groups. */
+  budgetCut: number
+  /** Each group's row key, as the rows render it. */
+  groupKeys: readonly string[]
+  isHistorical: boolean
+  sessionKey: string | null | undefined
+}
+
+/**
+ * A newer page lands below the reader, and the newest-first render budget cuts
+ * whatever that page outweighs from the TOP of the mounted rows, the reader's
+ * own included: a 120-row page has no paint-weight bound. Pin the first row the
+ * reader had mounted, by row key (a re-read page keeps it), for the life of the
+ * historical window; the cut may not pass it.
+ */
+export function useNewerPagePin({ budgetCut, groupKeys, isHistorical, sessionKey }: NewerPagePinOptions) {
+  const [pin, setPin] = useState<{ key: string; sessionKey: string | null | undefined } | null>(null)
+  const live = pin !== null && isHistorical && pin.sessionKey === sessionKey
+
+  if (pin !== null && !live) {
+    setPin(null)
+  }
+
+  const pinned = live ? groupKeys.indexOf(pin.key) : -1
+  const hiddenCount = pinned < 0 ? budgetCut : Math.min(budgetCut, pinned)
+
+  const pinFirstMountedRow = useCallback(() => {
+    const key = groupKeys[hiddenCount]
+
+    setPin(key === undefined ? null : { key, sessionKey })
+  }, [groupKeys, hiddenCount, sessionKey])
+
+  return { hiddenCount, pinFirstMountedRow }
 }
 
 /**
@@ -34,7 +70,6 @@ export function useTranscriptEdgePaging({
   scrollRef,
   sessionKey,
   paneVisible,
-  paneBudget,
   hiddenCount,
   olderAvailable,
   isAtBottom,
@@ -48,7 +83,7 @@ export function useTranscriptEdgePaging({
   showEarlier,
   expandNewerWindow,
   returnToLatest,
-  onNewerApplied
+  onNewerRequested
 }: TranscriptEdgePagingOptions) {
   const newerRequestRef = useRef<object | null>(null)
   const atLiveBottom = isAtBottom && !isHistorical
@@ -70,16 +105,16 @@ export function useTranscriptEdgePaging({
     // Break any stick-to-bottom lock acquired at the bottom of the truncated
     // historical page so appending newer rows leaves scrollTop in place.
     stopScroll()
+    // Before the page can commit: appending newer rows at the bottom must not
+    // push older mounted rows past the newest-first renderBudget cut and shrink
+    // scrollHeight above the viewport while the user scrolls down.
+    onNewerRequested()
 
     try {
       const applied = await expandNewerWindow()
 
-      // Appending newer rows at the bottom must not push older mounted rows
-      // past the newest-first renderBudget cut and shrink scrollHeight above
-      // the viewport while the user scrolls down.
       if (newerRequestRef.current === request && applied !== false) {
         stopScroll()
-        onNewerApplied(paneBudget)
       }
     } catch {
       // The explicit Show newer button remains the retry path.
@@ -88,7 +123,7 @@ export function useTranscriptEdgePaging({
         newerRequestRef.current = null
       }
     }
-  }, [expandNewerWindow, isHistorical, newerAvailable, onNewerApplied, paneBudget, paneVisible, stopScroll])
+  }, [expandNewerWindow, isHistorical, newerAvailable, onNewerRequested, paneVisible, stopScroll])
 
   const showNewer = useCallback(() => {
     if (!isHistorical || !newerAvailable) {

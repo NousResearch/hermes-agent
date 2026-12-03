@@ -1,5 +1,6 @@
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
 import { act, render } from '@testing-library/react'
+import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { stubThreadEnvironment, stubThreadViewportSize } from '../test-utils'
@@ -239,5 +240,60 @@ describe('top-edge auto Show earlier', () => {
 
     expect(shield.hasAttribute('data-wheel-scrolling')).toBe(true)
     expect(content.hasAttribute('data-wheel-scrolling')).toBe(false)
+  })
+
+  it('keeps every row the reader had mounted when a newer page heavier than one pane lands', async () => {
+    const held = heavyTranscript(40)
+    // 80 more turns: far more paint weight than the one pane budget a page used to add.
+    const newer = heavyTranscript(120).slice(held.length)
+    let publish!: (messages: ThreadMessage[]) => void
+
+    const expandNewerWindow = vi.fn(async () => {
+      publish([...held, ...newer])
+
+      return true
+    })
+
+    function HistoricalHarness() {
+      const [messages, setMessages] = useState(held)
+      publish = setMessages
+
+      const runtime = useExternalStoreRuntime<ThreadMessage>({ isRunning: false, messages, onNew: async () => {} })
+
+      const value: TranscriptWindowValue = {
+        olderAvailable: true,
+        newerAvailable: true,
+        isHistorical: true,
+        expandWindow: vi.fn(async () => false),
+        expandNewerWindow,
+        returnToLatest: vi.fn()
+      }
+
+      return (
+        <AssistantRuntimeProvider runtime={runtime}>
+          <TranscriptWindowProvider value={value}>
+            <Thread sessionKey="hist-heavy-newer" />
+          </TranscriptWindowProvider>
+        </AssistantRuntimeProvider>
+      )
+    }
+
+    const prompts = (container: HTMLElement) =>
+      [...container.querySelectorAll('[data-slot="aui_user-message-root"]')].map(node =>
+        node.getAttribute('data-message-id')
+      )
+
+    const { container, getByText } = render(<HistoricalHarness />)
+    await settledGroupCount(container)
+    const mounted = prompts(container)
+
+    expect(mounted).toContain('u-39')
+    expect(mounted).not.toContain('u-0')
+
+    act(() => getByText('Show newer messages').click())
+    await settledGroupCount(container)
+
+    expect(expandNewerWindow).toHaveBeenCalledOnce()
+    expect(prompts(container)).toEqual(expect.arrayContaining([...mounted, 'u-40', 'u-119']))
   })
 })

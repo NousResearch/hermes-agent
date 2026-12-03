@@ -36,4 +36,4 @@ def open_lock_file(lock_path: Path, mode: str) -> IO[str]:
     except PermissionError:
         if not lock_path.exists():
             raise
-        return lock_path.open("r", encoding="utf-8")
+        return lock_path.open("r", encoding="utf-8-sig")

@@ -282,7 +282,7 @@ The four options:
 - **always** — add to permanent allowlist (saved to `config.yaml`)
 - **deny** (default) — block the command
 
-For half a second after the prompt appears (classic CLI and terminal UI, slash-command confirmations included), only deny or cancel can answer it: a key that lands as the prompt opens was typed for the message box (a steer or queued message), not read off the prompt, so Enter and the allow keys do nothing yet. Press it again once you have read the command.
+For half a second after the prompt appears on screen (classic CLI and terminal UI), only deny can answer it: a key that lands as the prompt opens was typed for the message box (a steer or queued message), not read off the prompt, so Enter and the allow keys do nothing yet. Press it again once you have read the command.
 
 ### Approval Flow (Gateway/Messaging)
 

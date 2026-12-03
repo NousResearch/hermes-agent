@@ -19,13 +19,15 @@ from hermes_cli.callbacks import prompt_for_secret
 from typing import Optional
 
 _TIMED_OUT = object()  # sentinel returned by _poll_modal_queue when the deadline passes
-# A key landing this soon after a confirm card paints was typed for the composer (a steer or queued
-# message), not read off the card: it must not allow a command the user has not seen yet.
+# A key landing this soon after an approval card first reaches a frame was typed for the composer (a steer
+# or queued message), not read off the card: it must not allow a command the user has not seen yet.
+# The clock starts when the panel renders (``_shown_modal_state``), so a held redraw keeps it closed.
 CONFIRM_ARM_SECONDS = 0.5
 
 
 def _answered_too_soon(state: dict) -> bool:
-    return _time.monotonic() - state.get("shown_at", 0.0) < CONFIRM_ARM_SECONDS
+    shown_at = state.get("shown_at")
+    return shown_at is None or _time.monotonic() - shown_at < CONFIRM_ARM_SECONDS
 
 
 def _raise_if_unanswered(result) -> None:
@@ -409,8 +411,7 @@ class CLIModalMixin:
                 "detail": detail,
                 "choices": choices,
                 "selected": 0,
-                "response_queue": response_queue,
-                "shown_at": _time.monotonic()}
+                "response_queue": response_queue}
             self._slash_confirm_deadline = _time.monotonic() + timeout
             self._sync_program_status()  # repaints via the throttled path, not _paint_now
             self._invalidate()
@@ -453,9 +454,16 @@ class CLIModalMixin:
                 _run_on_app_loop(_teardown_modal)
         return None
 
+    def _shown_modal_state(self, attr: str):
+        """The modal state a panel is rendering, stamped with when it first reached a frame."""
+        state = getattr(self, attr)
+        if state is not None and "shown_at" not in state:
+            state["shown_at"] = _time.monotonic()
+        return state
+
     def _submit_slash_confirm_response(self, value: str | None) -> None:
         state = self._slash_confirm_state
-        if not state or (value != "cancel" and _answered_too_soon(state)):
+        if not state:
             return
         state["response_queue"].put(value)
         self._slash_confirm_state = None
@@ -1181,8 +1189,7 @@ class CLIModalMixin:
                     allow_session=allow_session,
                     smart_denied=smart_denied),
                 "selected": 0,
-                "response_queue": response_queue,
-                "shown_at": _time.monotonic()}
+                "response_queue": response_queue}
             self._approval_deadline = _time.monotonic() + timeout
             self._ring_bell(prompt=True, context=t("cli.approval.bell_context"), detail=command)
             self._paint_now()
@@ -1217,7 +1224,7 @@ class CLIModalMixin:
 
     def _handle_approval_selection(self, index: int | None = None) -> None:
         """Process the dangerous-command approval choice at *index* (default: the highlighted one).
-        Only deny may answer while the card is still arming."""
+        An allow choice does nothing until the card has been on screen for CONFIRM_ARM_SECONDS."""
         state = self._approval_state
         if not state:
             return
@@ -1228,7 +1235,7 @@ class CLIModalMixin:
         if not (0 <= selected < len(choices)):
             return
         chosen = choices[selected]
-        if chosen != "deny" and _answered_too_soon(state):
+        if chosen in ("once", "session", "always") and _answered_too_soon(state):
             return
         state["selected"] = selected
         if chosen == "view":

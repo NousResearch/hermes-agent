@@ -156,7 +156,7 @@ class CLITuiMixin:
         and is truncated to the remaining row budget, so HSplit never clips approve/deny off-screen.
         """
         from cli import _panel_box_width, _wrap_panel_text_keep_ws
-        state = self._approval_state
+        state = self._shown_modal_state("_approval_state")
         if not state:
             return []
         wrap = _wrap_panel_text_keep_ws

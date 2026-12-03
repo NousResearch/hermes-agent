@@ -11,8 +11,8 @@ import { chipRowProps } from './overlayPrimitives.js'
 import { TextInput } from './textInput.js'
 
 const APPROVAL_OPTS = ['once', 'session', 'always', 'deny'] as const
-// A key landing this soon after a confirm card paints was typed for the composer (a steer or queued
-// message), not read off the card: only deny/cancel may answer that early.
+// A key landing this soon after an approval card paints was typed for the composer (a steer or queued
+// message), not read off the card: only deny may answer that early.
 export const CONFIRM_ARM_MS = 500
 // The backend forbids a permanent allow for this prompt, so drop "always".
 const APPROVAL_OPTS_NO_ALWAYS = APPROVAL_OPTS.filter(o => o !== 'always')
@@ -466,21 +466,15 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
 export function ConfirmPrompt({ onCancel, onConfirm, req, t }: ConfirmPromptProps) {
   const T = useT()
   const [sel, setSel] = useState(0)
-  const shownAt = useRef(Date.now())
-
-  useEffect(() => {
-    shownAt.current = Date.now()
-  }, [req])
 
   useInput((ch, key) => {
     const lower = ch.toLowerCase()
-    const armed = Date.now() - shownAt.current >= CONFIRM_ARM_MS
 
     if (key.escape || (key.ctrl && lower === 'c') || lower === 'n') {
       return onCancel()
     }
 
-    if (lower === 'y' && armed) {
+    if (lower === 'y') {
       return onConfirm()
     }
 
@@ -492,7 +486,7 @@ export function ConfirmPrompt({ onCancel, onConfirm, req, t }: ConfirmPromptProp
       setSel(1)
     }
 
-    if (key.return && armed) {
+    if (key.return) {
       sel === 0 ? onCancel() : onConfirm()
     }
   })

@@ -538,9 +538,10 @@ def task_writable(name: str) -> Optional[bool]:
 
 
 def startup_backup(home, unit_path: str) -> Path:
-    """Where an apply keeps a Startup-folder entry: the home's ``backend_migration\\startup`` folder."""
+    """Where an apply keeps a Startup-folder entry: the home's ``backend_migration`` folder, where the
+    printed steps move it too (:func:`_startup_entry_aside`)."""
     import ntpath
-    return Path(home) / "backend_migration" / "startup" / ntpath.basename(unit_path)
+    return Path(home) / "backend_migration" / ntpath.basename(unit_path)
 
 
 def _protected_pids() -> set[int]:

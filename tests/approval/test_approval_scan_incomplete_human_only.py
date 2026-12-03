@@ -26,6 +26,7 @@ BEAR_PAD = "\n".join(rf'v=$(grep -o "\"f{i}\":\"[^\"]*\"" out.json)' if i % 2 ==
 TEKNIUM_PAD = "\n".join(['if [ -f "$f" ]; then v=$(grep -o "name=\\"[^\\"]*\\"" "$f" | head -1); '
                          'echo "$(date) $v" >> log.txt; fi'] * 40)
 GREP_PAD = "\n".join([GREP] * 60)
+GREP_500 = "\n".join([GREP] * 500)
 FORK_BOMB = ":()" + "{ :|:& };:"
 
 PADDED_HARDLINE = [

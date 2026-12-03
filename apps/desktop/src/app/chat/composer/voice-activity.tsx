@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
@@ -168,6 +168,17 @@ export function VoiceActivity({ state }: { state: VoiceActivityState }) {
   // Subscribe the meter only: the recorder publishes level at the audio rate,
   // and re-rendering the whole composer for it was measurable voice-mode CPU.
   const level = useStore(state.levelStore)
+  // The preview follows the NEWEST words. Clipping a single line at the end kept
+  // the opening words and hid the ones just spoken, which is the half worth seeing.
+  const previewRef = useRef<HTMLDivElement | null>(null)
+
+  useLayoutEffect(() => {
+    const box = previewRef.current
+
+    if (box) {
+      box.scrollTop = box.scrollHeight
+    }
+  }, [state.partial])
 
   if (state.status === 'idle') {
     return null
@@ -175,12 +186,16 @@ export function VoiceActivity({ state }: { state: VoiceActivityState }) {
 
   const recording = state.status === 'recording'
   const title = recording ? t.composer.dictating : t.composer.transcribing
+  const partial = (state.partial ?? '').trim()
 
   return (
     <div
       aria-live="polite"
       className={cn(
-        'flex h-8 items-center gap-2 rounded-xl border border-border/55 bg-muted/55 px-2.5 text-xs text-muted-foreground',
+        'flex gap-2 rounded-xl border border-border/55 bg-muted/55 px-2.5 text-xs text-muted-foreground',
+        // A live partial gets four wrapped lines to grow into; anything else stays
+        // the compact one-line row.
+        partial ? 'min-h-8 items-start py-1.5' : 'h-8 items-center',
         'shadow-[inset_0_1px_0_rgba(255,255,255,0.35)] backdrop-blur-sm'
       )}
       role="status"
@@ -188,22 +203,33 @@ export function VoiceActivity({ state }: { state: VoiceActivityState }) {
       <div
         className={cn(
           'flex size-5 shrink-0 items-center justify-center rounded-full',
+          partial && 'mt-0.5',
           recording ? 'bg-primary/15 text-primary' : 'bg-primary/10 text-primary'
         )}
       >
         {recording ? <Mic className={iconSize.xs} /> : <Loader2 className={cn('animate-spin', iconSize.xs)} />}
       </div>
 
-      <div className="flex min-w-0 flex-1 items-center gap-2">
-        <span className="truncate font-medium text-foreground/85" title={state.partial || undefined}>
-          {state.partial || title}
-        </span>
-        <span aria-hidden="true" className="font-mono text-[0.6875rem] text-muted-foreground/85">
+      <div className="flex min-w-0 flex-1 items-start gap-2">
+        {partial ? (
+          <div
+            className="max-h-16 min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words font-medium text-foreground/85"
+            data-testid="voice-partial"
+            ref={previewRef}
+          >
+            {partial}
+          </div>
+        ) : (
+          <span className="min-w-0 flex-1 truncate font-medium text-foreground/85">{title}</span>
+        )}
+        <span aria-hidden="true" className="shrink-0 font-mono text-[0.6875rem] text-muted-foreground/85">
           {formatElapsed(state.elapsedSeconds)}
         </span>
       </div>
 
-      <VoiceLevelBars active={recording} level={level} />
+      <div className="mt-0.5 shrink-0">
+        <VoiceLevelBars active={recording} level={level} />
+      </div>
     </div>
   )
 }

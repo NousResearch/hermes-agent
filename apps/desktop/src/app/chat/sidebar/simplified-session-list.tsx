@@ -42,7 +42,7 @@ import {
   MAX_FOLDED_VISITED_KEEP
 } from './portal/agent-chat-cap'
 import { PortalRowMark } from './portal/portal-live-mark'
-import { buildRowStatusSegments, useTitleRevealMask } from './portal/portal-row-indicator'
+import { buildRowStatusSegments, rowRunningStatusText, useTitleRevealMask } from './portal/portal-row-indicator'
 import {
   $subagentPopoverTarget,
   isSubagentPopoverEligible,
@@ -348,7 +348,8 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
   const liveTurn = hasLiveTurn(dotState)
   const popoverEligible = isSubagentPopoverEligible(dotState, activeSubagents)
   const popoverId = subagentPopoverIdFor(row.id)
-  const stateLabel = sessionDotLabel(dotState, t.sidebar.row, { activeSubagents, mode })
+  const stateLabel =
+    rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row)
   const rowAccessibleName = stateLabel ? `${title}, ${stateLabel}` : title
   const pinned = props.pinnedIds.has(sessionRowKey(row))
   const ambiguous = props.ambiguousIds.has(row.id)

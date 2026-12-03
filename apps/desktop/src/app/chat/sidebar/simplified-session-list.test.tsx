@@ -297,9 +297,52 @@ describe('active running indicators (HADESK-284)', () => {
     expect(bgRow.querySelector('.portal-row-mark[data-state="background"] [data-glyph="orbit"]')).not.toBeNull()
     expect(bgRow.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Running')
 
+    // A running row's accessible name repeats its status label; a waiting one says what every
+    // status dot says.
+    expect(within(waitRow).getByRole('button', { name: 'Waiting chat, Needs your input' })).toBeTruthy()
+    expect(within(bgRow).getByRole('button', { name: 'Background job chat, Running' })).toBeTruthy()
+
     act(() => setInterfaceMode('advanced'))
     expect(waitRow.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe('Needs input')
     expect(bgRow.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe('Background job')
+    expect(within(waitRow).getByRole('button', { name: 'Waiting chat, Needs your input' })).toBeTruthy()
+    expect(within(bgRow).getByRole('button', { name: 'Background job chat, Background job' })).toBeTruthy()
+  })
+
+  it('names a delegating row by the count its status label shows', () => {
+    const delegating = makeCwdSession('/www/app', {
+      connection_id: 'local',
+      id: 'deleg-1',
+      profile: 'default',
+      title: 'Delegating chat'
+    })
+
+    $sessions.set([delegating])
+    publishSessionState('rt-deleg-1', { ...createClientSessionState('deleg-1'), busy: false })
+    $subagentsBySession.set({
+      'rt-deleg-1': [1, 2].map(n => ({
+        filesRead: [],
+        filesWritten: [],
+        goal: `Audit ${n}`,
+        id: `audit-${n}`,
+        parentId: null,
+        startedAt: n,
+        status: 'running' as const,
+        stream: [],
+        taskCount: 2,
+        taskIndex: n - 1,
+        updatedAt: n + 1
+      }))
+    })
+
+    const { container } = mount([delegating])
+    const row = container.querySelector<HTMLElement>('.portal-session-row')!
+
+    expect(row.querySelector('[data-slot="session-meta"]')?.textContent).toBe('2 running')
+    expect(within(row).getByRole('button', { name: 'Delegating chat, 2 running' })).toBeTruthy()
+
+    act(() => setInterfaceMode('advanced'))
+    expect(within(row).getByRole('button', { name: 'Delegating chat, 2 subagents' })).toBeTruthy()
   })
 
   it('opens the subagent hover/focus popover only for chats with running subagents and supports Escape', () => {

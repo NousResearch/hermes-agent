@@ -156,6 +156,23 @@ def _log_drain_failure(task):
 
 
 @contextlib.asynccontextmanager
+async def thread_owned_rlock(lock, *, poll_s=0.005):
+    """Acquire a ``threading.RLock`` without blocking the asyncio owner loop.
+
+    The loop thread must remain the RLock owner because code inside the critical section calls
+    re-entrant stream helpers.  A blocking acquire would freeze every control-plane task, so retry
+    the non-blocking acquire after a short async yield.  Cancellation while waiting owns nothing;
+    cancellation inside the section still releases on the same loop thread.
+    """
+    while not lock.acquire(blocking=False):
+        await asyncio.sleep(poll_s)
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+@contextlib.asynccontextmanager
 async def keyed_turn(table, key, *, queued=None):
     """One FIFO turn per *key*: ``table[key]`` is ``[asyncio.Lock(), holder + waiters]``, created on
     first use and deleted when the last one leaves. asyncio's Lock is FIFO and a cancelled waiter gives
@@ -427,13 +444,15 @@ class SessionAuthority:
             live = self.sessions[ref.session_id]
             fence = live.event_stream.durable_watermark()
             facts = await asyncio.to_thread(self._read_attach, ref, live, history, prepared)
-            # The last await before the join: the take-back of a chat a fresh launch was about to delete
-            # never yields, so the viewer joins in the same loop step. A wait for a delete in flight
-            # leaves the read stale: read again.
+            # Taking back a chat that a fresh launch was about to delete may wait. A contended stream
+            # lock may also yield so control-plane work stays responsive; either wait can stale the read.
             if await keep_from_discard(self, ref.session_id) or self.sessions.get(ref.session_id) is not live:
                 continue
             self.authorize(actor, ref, 'session:read')  # re-check serving/permissions after awaits (in-memory)
-            with live.event_stream.lock:
+            async with thread_owned_rlock(live.event_stream.lock):
+                if self.sessions.get(ref.session_id) is not live:
+                    continue
+                self.authorize(actor, ref, 'session:read')
                 if live.event_stream.durable_watermark() == fence:
                     snapshot = self._join_viewer(actor, ref, live, replay_from, *facts)
                     break

@@ -23,11 +23,19 @@ def _csv_or_list_to_set(raw: Any) -> set[str]:
 
 
 def startup_should_abort(runner: Any) -> bool:
-    """Single predicate for whether shutdown, drain, or restart must abort startup."""
+    """Single predicate for whether shutdown, drain, or restart must abort startup.
+
+    A restart that is only *pending* (requested, still waiting for idle) aborts boot, but not a
+    platform start on a gateway that is already serving: the hot reconcile reuses this boot path,
+    and treating the pending restart as a stop there called ``stop()`` at once, skipping the idle
+    wait and interrupting live turns. Once the wait ends it sets ``_draining`` (and ``stop()`` sets
+    ``_stop_task``), so a real stop still aborts.
+    """
     shutdown_event = getattr(runner, "_shutdown_event", None)
+    serving = bool(getattr(runner, "_running", False))
     return bool(
         getattr(runner, "_stop_task", None) is not None
-        or getattr(runner, "_restart_requested", False)
+        or (getattr(runner, "_restart_requested", False) and not serving)
         or getattr(runner, "_draining", False)
         or getattr(runner, "_stop_requested_by_signal", False)
         or getattr(runner, "_planned_takeover_shutdown", False)

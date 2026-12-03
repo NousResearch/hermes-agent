@@ -17,8 +17,14 @@ import { DatabaseSync } from 'node:sqlite'
 
 import { _electron, type Browser, chromium, type ElectronApplication, expect, type Page, test } from '@playwright/test'
 
+import {
+  type DiscoverySplashPolicy,
+  isDiscoveryLedgerSettled,
+  settleDiscoverySplash
+} from '../../../../tests-js/scripts/desktop-chat-smoke'
 import { resolveElectronBinary } from '../electron-binary'
 import { stopSandboxGatewayDaemons } from '../run-tmp-reaper'
+import { DISCOVERY_SPLASHES_SEEN, seedUiPreferences } from '../ui-preferences-seed'
 
 import { type ProcInfo, sandboxProcessesOf } from './process-census'
 import { type ScriptedProvider, startScriptedProvider } from './provider'
@@ -117,11 +123,16 @@ export function writeProviderHome(
   dir: string,
   providerUrl: string,
   extra = '',
-  approvals: 'manual' | 'off' = 'off'
+  approvals: 'manual' | 'off' = 'off',
+  options?: { seedDiscoverySplashes?: boolean }
 ): void {
   fs.mkdirSync(dir, { recursive: true })
   fs.writeFileSync(path.join(dir, 'config.yaml'), providerConfigYaml(providerUrl, extra, approvals))
   fs.writeFileSync(path.join(dir, '.env'), 'MOCK_API_KEY=core-e2e-key\n')
+
+  if (options?.seedDiscoverySplashes !== false) {
+    seedUiPreferences(dir, DISCOVERY_SPLASHES_SEEN, { overwrite: false })
+  }
 }
 
 const CREDENTIAL_RE = /(_API_KEY|_TOKEN|_SECRET|_PASSWORD|_CREDENTIALS|_ACCESS_KEY|_PRIVATE_KEY|_BASE_URL)$/
@@ -583,23 +594,72 @@ export function composer(page: Page) {
   return page.locator('[data-slot="composer-root"] [contenteditable="true"]').filter({ visible: true }).first()
 }
 
-/** Composer mounted, no full-viewport overlay above it, window visible. */
-export async function waitForInteractive(app: ElectronApplication, page: Page, timeout = 180_000): Promise<void> {
+/** Composer mounted, discovery settled, no overlay or covered subtree blocking it, window visible. */
+export async function waitForInteractive(
+  app: ElectronApplication,
+  page: Page,
+  timeout = 180_000,
+  options: { discoverySplash?: DiscoverySplashPolicy } = {}
+): Promise<void> {
+  const deadline = Date.now() + timeout
+  const remainingMs = () => Math.max(1, deadline - Date.now())
+
   try {
-    await expect(composer(page)).toBeVisible({ timeout })
+    await settleDiscoverySplash(page, deadline, { discoverySplash: options.discoverySplash ?? 'forbid' })
+    await expect(composer(page)).toBeVisible({ timeout: remainingMs() })
     await page.waitForFunction(
       () => {
-        const el = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2)
-        let node: Element | null = el
+        if (document.querySelector('[data-slot="discovery-splash-layer"]')) {
+          return false
+        }
 
-        if (!el) {
+        if (document.documentElement.dataset.shell === 'portal') {
+          try {
+            const raw = window.localStorage.getItem('hermes.desktop.guidance.v1')
+            const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : null
+
+            const settled =
+              Boolean(parsed) &&
+              ['seen', 'not_applicable'].includes(String(parsed?.firstTimeSplash ?? '')) &&
+              ['seen', 'not_applicable'].includes(String(parsed?.renameSplash ?? ''))
+
+            if (!settled) {
+              return false
+            }
+          } catch {
+            return false
+          }
+        }
+
+        const root = document.querySelector('[data-slot="composer-root"]')
+        const editor = root?.querySelector<HTMLElement>('[contenteditable="true"]')
+
+        if (!root || !editor || root.closest('[data-route-covered="true"], [inert]')) {
+          return false
+        }
+
+        const box = editor.getBoundingClientRect()
+
+        const hit =
+          box.width > 0 && box.height > 0
+            ? document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+            : null
+
+        return Boolean(hit && root.contains(hit))
+      },
+      undefined,
+      { timeout: remainingMs(), polling: 250 }
+    )
+    await page.waitForFunction(
+      () => {
+        let node: Element | null = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2)
+
+        if (!node) {
           return false
         }
 
         while (node) {
-          const cs = window.getComputedStyle(node)
-
-          if (cs.position === 'fixed') {
+          if (window.getComputedStyle(node).position === 'fixed') {
             const r = node.getBoundingClientRect()
 
             if (r.left <= 1 && r.top <= 1 && r.right >= window.innerWidth - 1 && r.bottom >= window.innerHeight - 1) {
@@ -613,7 +673,7 @@ export async function waitForInteractive(app: ElectronApplication, page: Page, t
         return true
       },
       undefined,
-      { timeout, polling: 250 }
+      { timeout: remainingMs(), polling: 250 }
     )
   } catch (error) {
     const blocker = await page
@@ -630,13 +690,47 @@ export async function waitForInteractive(app: ElectronApplication, page: Page, t
           node = node.parentElement
         }
 
-        return { chain, route: location.hash, text: document.body.innerText.replace(/\s+/g, ' ').slice(0, 800) }
+        const layer = document.querySelector('[data-slot="discovery-splash-layer"]')
+        const root = document.querySelector('[data-slot="composer-root"]')
+        let guidanceRaw: null | string = null
+
+        try {
+          guidanceRaw = window.localStorage.getItem('hermes.desktop.guidance.v1')
+        } catch {
+          guidanceRaw = null
+        }
+
+        return {
+          chain,
+          composerAttached: root !== null,
+          composerCovered: Boolean(root?.closest('[data-route-covered="true"], [inert]')),
+          discoverySplashAttr: document.documentElement.getAttribute('data-discovery-splash') === 'true',
+          guidanceRaw,
+          route: location.hash,
+          shell: document.documentElement.dataset.shell ?? 'classic',
+          splashKind: layer?.querySelector('[data-splash]')?.getAttribute('data-splash') ?? null,
+          text: document.body.innerText.replace(/\s+/g, ' ').slice(0, 800)
+        }
       })
-      .catch(e => ({ chain: [], route: '', text: `evaluate failed: ${String(e)}` }))
+      .catch(e => ({
+        chain: [],
+        composerAttached: false,
+        composerCovered: false,
+        discoverySplashAttr: false,
+        guidanceRaw: null,
+        route: '',
+        shell: 'unknown',
+        splashKind: null,
+        text: `evaluate failed: ${String(e)}`
+      }))
 
     throw new Error(
       `app never became interactive: ${(error as Error).message.split('\n')[0]}\n` +
-        `route: ${blocker.route}\ncenter element chain: ${blocker.chain.join(' < ')}\nbody text: ${blocker.text}\n` +
+        `route: ${blocker.route}\n` +
+        `shell: ${blocker.shell}, composerAttached: ${blocker.composerAttached}, composerCovered: ${blocker.composerCovered}, ` +
+        `data-discovery-splash: ${blocker.discoverySplashAttr}, splashKind: ${blocker.splashKind ?? 'none'}, ` +
+        `guidanceSettled: ${isDiscoveryLedgerSettled(blocker.guidanceRaw)}, guidance: ${blocker.guidanceRaw ?? 'unset'}\n` +
+        `center element chain: ${blocker.chain.join(' < ')}\nbody text: ${blocker.text}\n` +
         `main-process log tail:\n${appLogTail(app)}`
     )
   }
@@ -645,7 +739,7 @@ export async function waitForInteractive(app: ElectronApplication, page: Page, t
     .poll(
       () =>
         app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible() ?? false).catch(() => false),
-      { timeout, intervals: [250] }
+      { timeout: remainingMs(), intervals: [250] }
     )
     .toBe(true)
 }

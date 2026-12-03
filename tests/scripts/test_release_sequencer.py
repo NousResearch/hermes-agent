@@ -725,6 +725,48 @@ def test_store_reconciliation_finds_the_newest_matching_published_submission(mon
     assert api.mode == "Immediate" and api.commits == 1
 
 
+def test_store_reconciliation_stops_at_a_draft_an_abandoned_earlier_attempt_owns(monkeypatch):
+    """0.21.7's rc.1 uploaded the pending draft and was abandoned; rc.2 was abandoned too, so the
+    one-record-per-version view keeps only rc.2. The draft still has an unpublished owner."""
+    from scripts.releases import channel_releases, docker, sequencer, store
+    from tests.scripts.test_release_store import STORE_FILE, _Api
+
+    newest_file = "Store-HermesBundled-2026.7000.1.0-win.msixbundle"
+    manifests = {
+        f"releases/tag/rc.1-v{version}/release-candidates.json":
+            json.dumps({"files": [{"path": filename}]}).encode()
+        for version, filename in [("0.21.5", STORE_FILE), ("0.21.6", newest_file)]
+    }
+    tags, releases, run = _sequencer_fixture("0.21.5", "0.21.6", manifest_digest=None)
+    for version, raw in zip(("0.21.5", "0.21.6"), manifests.values()):
+        tags[f"v{version}"][2]["candidateManifestSha256"] = hashlib.sha256(raw).hexdigest()
+    for attempt, claim_object, marker_object in ((1, "c", "e"), (2, "d", "f")):
+        tags[f"rc.{attempt}-v0.21.7"] = (claim_object * 40, "a" * 40, _claim_message("0.21.7", attempt, "a" * 40))
+        tags[f"abandoned-rc.{attempt}-v0.21.7"] = (marker_object * 40, "a" * 40, {})
+    manifests["releases/stable/release-candidates.json"] = manifests["releases/tag/rc.1-v0.21.6/release-candidates.json"]
+    for row in releases:
+        row.update(draft=False, published_at="2026-09-22T01:00:00Z")
+    api = _Api(status="PendingCommit", files=["Store-HermesBundled-2026.7100.1.0-win.msixbundle"],
+               claim_tag="rc.1-v0.21.7")
+    seen = []
+    release_from_env = store.release_from_env
+
+    def release_store(env, manifest):
+        seen.append(store.store_bundle(manifest))
+        return release_from_env(env, manifest, run=api)
+
+    monkeypatch.setattr(store, "release_from_env", release_store)
+    monkeypatch.setattr(channel_releases, "stable_head_version", lambda _env: "0.21.6")
+    monkeypatch.setattr(docker, "stable_alias_digest", lambda: "sha256:" + "b" * 64)
+    monkeypatch.setattr(docker, "stable_desktop_alias_behind", lambda _tag: False)
+    env = {"GITHUB_REPOSITORY": "example/project", "MS_STORE_PRODUCT_ID": "9NTEST",
+           "MS_STORE_TENANT_ID": "T", "MS_STORE_CLIENT_ID": "C", "MS_STORE_CLIENT_SECRET": "S"}
+    assert sequencer.reconcile(
+        env, run=run, read_head=lambda: "0.21.6", read_archive=manifests.__getitem__) == []
+    assert seen == [newest_file]
+    assert api.commits == 0
+
+
 def _registry(monkeypatch, images: dict[str, str]) -> dict[str, str]:
     """A fake image registry behind docker._inspect: tag -> digest, a missing tag fails like the CLI."""
     from scripts.releases import docker

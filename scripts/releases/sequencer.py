@@ -663,7 +663,8 @@ def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
             notice(f"Stable channels advanced to {record['version']}", title="Stable sequencer")
 
     with group("Verify"):
-        final = {record["version"]: record for record in discover(repository, run)}
+        attempts = discover(repository, run)
+        final = {record["version"]: record for record in attempts}
     for step in steps:
         if "flip" in step and final[step["flip"]]["state"] != "published":
             raise ValueError(f"Stable release {step['flip']} did not publish")
@@ -676,7 +677,8 @@ def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
         if reached != expected:
             raise ValueError("Stable protected head did not reach the planned version")
     if production:
-        _reconcile_store(env, list(final.values()), read_archive)
+        # Every attempt, not one per version: a draft an abandoned attempt uploaded still has an owner.
+        _reconcile_store(env, attempts, read_archive)
         _reconcile_linux(list(final.values()))
     log("Stable sequencer finished: " + (", ".join(
         f"{kind} {version}" for step in steps for kind, version in step.items()) or "nothing to do"))

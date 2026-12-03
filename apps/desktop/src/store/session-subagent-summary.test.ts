@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { createClientSessionState } from '@/lib/chat-runtime'
+import type { SessionInfo } from '@/types/hermes'
 
 import { gatewayRouteState } from './gateway'
 import {
@@ -421,5 +422,72 @@ describe('$sessionSubagentSummaryById', () => {
     expect(summary?.tasks.map(t => ({ goal: t.goal, id: t.id, status: t.status }))).toEqual([
       { goal: 'Source A running task', id: 'a1', status: 'running' }
     ])
+  })
+
+  it('keeps every live task when one source lists children on both sides of a compression', () => {
+    // Children keep the stored id of the segment that spawned them, so one read
+    // can list every segment of a compressed conversation as its own row.
+    $sessions.set([{ _lineage_ids: ['root', 'mid', 'tip'], _lineage_root_id: 'root', id: 'tip' } as SessionInfo])
+    setLiveWorkRosterSource(
+      'local',
+      [
+        {
+          background: 0,
+          session_id: 'root',
+          subagents: 1,
+          tasks: [{ goal: 'First segment', started_at: 100, status: 'running', subagent_id: 'r1' }]
+        },
+        {
+          background: 0,
+          session_id: 'mid',
+          subagents: 1,
+          tasks: [{ goal: 'Middle segment', started_at: 200, status: 'running', subagent_id: 'm1' }]
+        },
+        {
+          background: 0,
+          session_id: 'tip',
+          subagents: 1,
+          tasks: [{ goal: 'After compression', started_at: 300, status: 'queued', subagent_id: 't1' }]
+        }
+      ],
+      500,
+      ['tip']
+    )
+
+    const expected = {
+      activeCount: 3,
+      tasks: [
+        { goal: 'First segment', id: 'r1', startedAt: 100_000, status: 'running' },
+        { goal: 'Middle segment', id: 'm1', startedAt: 200_000, status: 'running' },
+        { goal: 'After compression', id: 't1', startedAt: 300_000, status: 'queued' }
+      ]
+    }
+
+    for (const id of ['root', 'mid', 'tip']) {
+      expect($sessionSubagentSummaryById.get()[id]).toEqual(expected)
+    }
+  })
+
+  it("adds a count-only backend's pre- and post-compression rows for one conversation", () => {
+    $sessions.set([{ id: 'tip', _lineage_root_id: 'root' } as SessionInfo])
+    setLiveWorkRosterSource(
+      'local',
+      [
+        { background: 0, session_id: 'root', subagents: 2 },
+        { background: 0, session_id: 'tip', subagents: 1 }
+      ],
+      500,
+      ['tip']
+    )
+
+    expect($sessionSubagentSummaryById.get().tip).toEqual({ activeCount: 3, tasks: [] })
+  })
+
+  it('never adds counts that two sources report for the same conversation', () => {
+    $sessions.set([{ id: 'tip', _lineage_root_id: 'root' } as SessionInfo])
+    setLiveWorkRosterSource('source-a', [{ background: 0, session_id: 'root', subagents: 1 }], 500)
+    setLiveWorkRosterSource('source-b', [{ background: 0, session_id: 'tip', subagents: 1 }], 500)
+
+    expect($sessionSubagentSummaryById.get().tip).toEqual({ activeCount: 1, tasks: [] })
   })
 })

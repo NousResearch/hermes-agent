@@ -1205,9 +1205,9 @@ function ModelFamilyRow({
             <Codicon name={favorite ? 'star-full' : 'star-empty'} size="0.75rem" />
           </button>
         </Tip>
-        <span className={cn('flex min-w-0 flex-1 items-center gap-1.5', limit.tone)}>
+        <span className={cn('flex min-w-28 flex-1 items-center gap-1.5', limit.tone)}>
           {decoration.icon !== undefined ? <ModelMenuRowIcon icon={decoration.icon} /> : null}
-          <span className="min-w-0 truncate">
+          <span className="min-w-0 flex-1 truncate">
             <HighlightMatches foldSeparators query={search} text={name} />
           </span>
           {tag ? <ModelChip>{tag}</ModelChip> : null}
@@ -1217,25 +1217,30 @@ function ModelFamilyRow({
             </Badge>
           ) : null}
         </span>
-        <ModelResetBadge time={limit.reset} />
-        {loadProgress ? (
-          <span className="flex shrink-0 items-center gap-1.5" title={copyPicker.loadingIntoMemory}>
-            <span className="h-1 w-14 overflow-hidden rounded-full bg-(--ui-bg-tertiary)">
-              <span
-                className="block h-full rounded-full bg-primary transition-[width] duration-500"
-                style={{ width: `${Math.max(2, loadProgress.percent)}%` }}
-              />
+        {/* Secondary facts (reset, price, effort…) may wrap inside this column
+            while the name above keeps its floor: a wide price or sale tag must
+            never squeeze the model name to a stub (#163445). */}
+        <span className="ml-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
+          <ModelResetBadge time={limit.reset} />
+          {loadProgress ? (
+            <span className="flex shrink-0 items-center gap-1.5" title={copyPicker.loadingIntoMemory}>
+              <span className="h-1 w-14 overflow-hidden rounded-full bg-(--ui-bg-tertiary)">
+                <span
+                  className="block h-full rounded-full bg-primary transition-[width] duration-500"
+                  style={{ width: `${Math.max(2, loadProgress.percent)}%` }}
+                />
+              </span>
+              <span className="text-[0.62rem] tabular-nums text-(--ui-text-tertiary)">{loadProgress.percent}%</span>
             </span>
-            <span className="text-[0.62rem] tabular-nums text-(--ui-text-tertiary)">{loadProgress.percent}%</span>
-          </span>
-        ) : null}
-        {showPricing && pricing && !windowPlan ? <ModelPrice pricing={pricing} /> : null}
-        {windowPlan ? <UsageMultiplierChip basis={providerUsageBasis(provider)} chip={chip} /> : null}
-        {settings.map(setting => (
-          <ModelChip key={setting} setting>
-            {setting}
-          </ModelChip>
-        ))}
+          ) : null}
+          {showPricing && pricing && !windowPlan ? <ModelPrice pricing={pricing} /> : null}
+          {windowPlan ? <UsageMultiplierChip basis={providerUsageBasis(provider)} chip={chip} /> : null}
+          {settings.map(setting => (
+            <ModelChip key={setting} setting>
+              {setting}
+            </ModelChip>
+          ))}
+        </span>
         {isCurrent ? <Codicon className="text-foreground" name="check" size="0.75rem" /> : null}
       </DropdownMenuSubTrigger>
       <ModelEditSubmenu

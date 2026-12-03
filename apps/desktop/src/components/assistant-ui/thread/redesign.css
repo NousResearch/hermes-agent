@@ -578,8 +578,8 @@
 }
 
 :root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary] .tool-summary-title {
-  max-width: 70%;
-  flex-shrink: 0;
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   color: var(--portal-text-primary);
   font-weight: var(--portal-weight-medium);
@@ -588,8 +588,8 @@
 }
 
 :root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary] .tool-summary-count {
-  min-width: 1px;
-  flex: 1 0 0;
+  min-width: 0;
+  flex: 0 1 auto;
   overflow: hidden;
   color: var(--portal-text-secondary);
   font-weight: var(--portal-weight-regular);
@@ -704,8 +704,8 @@
   > [data-tool-steps]
   > [data-tool-row]:not([data-tool-open])
   [data-slot='tool-title'] {
-  flex-shrink: 0;
-  max-width: 70%;
+  flex: 1 1 auto;
+  min-width: 0;
   color: var(--portal-text-primary);
   font-size: var(--portal-type-meta-size);
   font-weight: var(--portal-weight-medium);
@@ -728,8 +728,8 @@
   > [data-tool-steps]
   > [data-tool-row]:not([data-tool-open])
   [data-slot='tool-meta'] {
-  min-width: 1px;
-  flex: 1 0 0;
+  min-width: 0;
+  flex: 0 1 auto;
   overflow: hidden;
   color: var(--portal-text-secondary);
   font-size: var(--portal-type-meta-size);

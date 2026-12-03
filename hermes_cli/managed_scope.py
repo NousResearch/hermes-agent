@@ -59,6 +59,18 @@ def get_managed_dir() -> Optional[Path]:
     return p if p.is_dir() else None
 
 
+def _raise_if_managed_dir_unreadable() -> None:
+    """For strict loads that found no scope: ``Path.is_dir`` also says False when the stat fails,
+    which must not read as "no managed scope"."""
+    override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
+    if not override and _under_pytest():
+        return
+    try:
+        (Path(override) if override else _DEFAULT_MANAGED_DIR).stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return
+
+
 def invalidate_managed_cache() -> None:
     """Drop cached managed config/env. For tests and post-edit reloads."""
     with _CACHE_LOCK:
@@ -66,17 +78,22 @@ def invalidate_managed_cache() -> None:
         _ENV_CACHE.clear()
 
 
-def _cached_read(path: Path, cache: dict[str, tuple], parse):
+def _cached_read(path: Path, cache: dict[str, tuple], parse, *, strict: bool = False):
     """Shared stat-signature-keyed read; returns a deepcopy of the parsed value.
 
     ``None`` when the file is absent or fails to parse (fail-open). A parse failure is logged
     LOUDLY — the admin needs to know their policy isn't applied — but never raises, so a malformed
-    managed file can't brick startup.
+    managed file can't brick startup. *strict* re-raises read/parse failures (only a missing file is
+    absent) for a security gate that must fail closed instead.
     """
     try:
         st = path.stat()
-    except OSError:
+    except FileNotFoundError:
         return None  # absent
+    except OSError:
+        if strict:
+            raise
+        return None
     key = file_cache_version(path, st)
     path_key = str(path)
     with _CACHE_LOCK:
@@ -86,6 +103,8 @@ def _cached_read(path: Path, cache: dict[str, tuple], parse):
     try:
         parsed = parse(path)
     except Exception as exc:
+        if strict:
+            raise
         logger.warning(
             "managed scope: failed to parse %s: %s — IGNORING this managed file. "
             "Admin policy from this file is NOT being applied. Fix and restart.",
@@ -96,22 +115,34 @@ def _cached_read(path: Path, cache: dict[str, tuple], parse):
     return parsed
 
 
-def _load_managed_file(name: str, cache: dict[str, tuple], parse) -> dict:
+def _load_managed_file(name: str, cache: dict[str, tuple], parse, *, strict: bool = False) -> dict:
     managed_dir = get_managed_dir()
     if managed_dir is None:
+        if strict:
+            _raise_if_managed_dir_unreadable()
         return {}
-    parsed = _cached_read(managed_dir / name, cache, parse)
-    return parsed if isinstance(parsed, dict) else {}
+    parsed = _cached_read(managed_dir / name, cache, parse, strict=strict)
+    if isinstance(parsed, dict):
+        return parsed
+    if strict and parsed is not None:
+        raise ValueError(f"managed {name}: the top level must be a mapping")
+    return {}
 
 
-def load_managed_config() -> dict:
+def load_managed_config(*, strict: bool = False) -> dict:
     """Parsed managed config.yaml, or {} when absent/malformed (fail-open). Always {} under a config
-    backend that takes config and locks from elsewhere (remote mode, D18; boot warns about the file)."""
+    backend that takes config and locks from elsewhere (remote mode, D18; boot warns about the file).
+    *strict* raises on an unreadable or malformed file instead of returning {}."""
     from hermes_cli.config_backend import get_config_backend
 
     if not get_config_backend().honors_managed_config():
         return {}
-    return _load_managed_file("config.yaml", _CONFIG_CACHE, lambda p: fast_safe_load(p.read_text(encoding="utf-8-sig")) or {})
+    return _load_managed_file("config.yaml", _CONFIG_CACHE, _parse_managed_config, strict=strict)
+
+
+def _parse_managed_config(path: Path):
+    doc = fast_safe_load(path.read_text(encoding="utf-8-sig"))
+    return {} if doc is None else doc  # an empty file is an empty layer; `[]` or `false` is malformed
 
 
 def load_managed_env() -> dict[str, str]:
@@ -126,17 +157,18 @@ def _parse_managed_env(path: Path) -> dict[str, str]:
     return load_env_file(path)
 
 
-def apply_managed_overlay(config: dict) -> dict:
+def apply_managed_overlay(config: dict, *, strict: bool = False) -> dict:
     """Overlay administrator-pinned config values on top of an already-built dict.
 
     ``${VAR}`` refs in the managed config expand against the PROCESS env only, so a user cannot
     shadow a managed literal via a ref they control; a bare root ``model: x/y`` string is promoted
     to ``model.default`` so it can't clobber the dict shape callers expect; managed values
     deep-merge ON TOP per leaf while sibling keys stay user-controlled. Fail-open: returns
-    ``config`` unchanged when no scope is present or on any error. Mutates and returns ``config``.
+    ``config`` unchanged when no scope is present or on any error; *strict* raises instead.
+    Mutates and returns ``config``.
     """
     try:
-        managed = load_managed_config()
+        managed = load_managed_config(strict=strict)
         if not managed:
             return config
         # Imported lazily to avoid an import cycle (config imports managed_scope).
@@ -150,6 +182,8 @@ def apply_managed_overlay(config: dict) -> dict:
             managed_expanded["model"] = {"default": managed_expanded["model"]}
         return _deep_merge(config, managed_expanded)
     except Exception:
+        if strict:
+            raise
         logger.warning("managed scope: failed to apply config overlay", exc_info=True)
         return config
 

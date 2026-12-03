@@ -25,7 +25,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
-from gateway.platforms.api_server_profile_prefix import DEFAULT_PROFILE_HANDLE, UNKNOWN_PROFILE_ERROR
+from gateway.platforms.api_server_profile_prefix import DEFAULT_PROFILE_HANDLE, unknown_profile_body
 from hermes_cli.dashboard_auth.audit import AuditEvent, audit_log
 from hermes_cli.dashboard_auth.peer_pass import PEER_PREFIX
 from hermes_cli.dashboard_auth.request_utils import client_ip
@@ -238,7 +238,7 @@ async def _outside_the_bot_chat(client: httpx.AsyncClient, base: str, key: str, 
     """The refusal for a messaging pass's request that would reach beyond the agent's canonical Bot
     Chat (other chats' titles and previews, turns in them, a session of its own), or None. A
     session id is checked by its title on the gateway itself, which keeps that title unique."""
-    from tools.bot_mode_probe import BOT_CHAT_TITLE
+    from bots.roster_probe import BOT_CHAT_TITLE
     if template == "api/sessions" and body is None:  # the listing: only the exact-title lookup
         titles = [value for name, value in query if name == "title"]
         return None if titles and all(title.strip() == BOT_CHAT_TITLE for title in titles) else _bot_chat_only()
@@ -307,7 +307,7 @@ async def peer_forward(request: Request, path: str):
 
     upstream_target = await asyncio.to_thread(_upstream, profile)
     if upstream_target is None:
-        return JSONResponse({"error": UNKNOWN_PROFILE_ERROR}, status_code=404)
+        return JSONResponse(unknown_profile_body(), status_code=404)
     base, key = upstream_target
     if not key:
         return _refusal("peer_gateway_unavailable", "This agent's API server has no key configured.", 503)

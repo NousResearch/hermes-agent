@@ -4,9 +4,10 @@ Soft/hard interrupt requests, tool-thread interrupt propagation, pending steer/r
 Extracted from ``run_agent.py``; every method resolves through ``AIAgent``'s MRO unchanged.
 """
 import contextlib
+from dataclasses import dataclass
 import logging
 import threading
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from agent.interrupt_compat import request_hard_interrupt
 from tools.context import request_yield as _request_yield
@@ -120,12 +121,69 @@ def requeue_drained_steer(agent, steer_text: str) -> None:
         _set_steer_parts(agent, _steer_parts(agent) + parts)
 
 
-def _ic_codex_method(agent, name: str):
-    """Codex app-server owns its model/tool loop; return its ``name`` hook or None."""
-    if getattr(agent, "api_mode", None) != "codex_app_server":
-        return None
-    method = getattr(getattr(agent, "_codex_session", None), name, None)
-    return method if callable(method) else None
+@dataclass(frozen=True)
+class _DelegatedInterruptHooks:
+    request_interrupt: Optional[Callable[[], Any]] = None
+    request_steer: Optional[Callable[[str], Any]] = None
+
+
+def register_delegated_interrupt_hooks(
+    agent: Any,
+    *,
+    request_interrupt: Optional[Callable[[], Any]] = None,
+    request_steer: Optional[Callable[[str], Any]] = None,
+) -> Callable[[], None]:
+    """Register active delegated-runtime interrupt/steer hooks on *agent*.
+
+    Returns a disposer callable that clears only this registration (identity-safe,
+    so a finished turn cannot clear a successor turn's hooks).
+    """
+    if request_interrupt is not None and not callable(request_interrupt):
+        raise TypeError("request_interrupt must be callable or None")
+    if request_steer is not None and not callable(request_steer):
+        raise TypeError("request_steer must be callable or None")
+    hooks = _DelegatedInterruptHooks(
+        request_interrupt=request_interrupt,
+        request_steer=request_steer,
+    )
+    with _ic_lock(agent, "_pending_redirect_lock"):
+        agent._delegated_interrupt_hooks = hooks
+
+    def _clear() -> None:
+        clear_delegated_interrupt_hooks(agent, expected=hooks)
+
+    return _clear
+
+
+def clear_delegated_interrupt_hooks(agent: Any, *, expected: Any = None) -> None:
+    """Clear active delegated-runtime interrupt/steer hooks on *agent*.
+
+    When *expected* is provided, clears only if the current registration matches it.
+    """
+    with _ic_lock(agent, "_pending_redirect_lock"):
+        current = getattr(agent, "_delegated_interrupt_hooks", None)
+        if expected is not None and current is not expected:
+            return
+        agent._delegated_interrupt_hooks = None
+
+
+def _ic_delegated_hook(agent: Any, name: str) -> Optional[Callable[..., Any]]:
+    """Return the active delegated runtime's ``request_interrupt`` or ``request_steer``
+    hook, or ``None``.
+
+    Checks explicitly registered hooks on *agent* first, then falls back to
+    ``agent._codex_session`` for ``codex_app_server`` parity.
+    """
+    hooks = getattr(agent, "_delegated_interrupt_hooks", None)
+    if hooks is not None:
+        method = getattr(hooks, name, None)
+        if callable(method):
+            return method
+    if getattr(agent, "api_mode", None) == "codex_app_server":
+        method = getattr(getattr(agent, "_codex_session", None), name, None)
+        if callable(method):
+            return method
+    return None
 
 
 def _ic_abort_active_request(agent, reason: str, failure_log: str) -> None:
@@ -234,13 +292,13 @@ class InterruptControlMixin:
             )
             self._pending_redirect = None
 
-        # Codex watches a private interrupt event rather than Hermes' per-thread flag.
-        _request_interrupt = _ic_codex_method(self, "request_interrupt")
+        # Delegated runtimes watch a private interrupt hook/event rather than Hermes' per-thread flag.
+        _request_interrupt = _ic_delegated_hook(self, "request_interrupt")
         if _request_interrupt is not None:
             try:
                 _request_interrupt()
             except Exception:
-                logger.debug("Failed to interrupt Codex app-server turn", exc_info=True)
+                logger.debug("Failed to interrupt delegated runtime turn", exc_info=True)
 
         # Cron turns request on the conversation thread (no nested interrupt-worker deadlock); their client
         # is registered here so this cross-thread interrupt can still shut the sockets.
@@ -329,7 +387,7 @@ class InterruptControlMixin:
             return False
         cleaned = text.strip()
 
-        _native_steer = _ic_codex_method(self, "request_steer")
+        _native_steer = _ic_delegated_hook(self, "request_steer")
         if _native_steer is not None:
             with _ic_lock(self, "_pending_redirect_lock"):
                 if self._interrupt_requested:
@@ -340,7 +398,7 @@ class InterruptControlMixin:
                     self._turn_user_intervened = True
                 return accepted
             except Exception:
-                logger.debug("Codex app-server turn/steer failed", exc_info=True)
+                logger.debug("Delegated runtime turn/steer failed", exc_info=True)
                 return False
 
         # Never kill a tool to deliver guidance; the steer drain puts it on the final tool result.

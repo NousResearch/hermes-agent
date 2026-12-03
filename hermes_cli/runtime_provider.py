@@ -176,8 +176,13 @@ def _parse_api_mode(raw: Any) -> Optional[str]:
     normalized = _config_mod._canonical_api_mode(raw).lower() if isinstance(raw, str) else ""
     if not normalized:
         return None
+    from agent.delegated_runtime import is_delegated_runtime
     from agent.transports import registered_api_modes
-    return normalized if normalized in _VALID_API_MODES or normalized in registered_api_modes() else None
+    return (
+        normalized
+        if normalized in _VALID_API_MODES or normalized in registered_api_modes() or is_delegated_runtime(normalized)
+        else None
+    )
 
 
 def _fallback_api_mode(provider: str, base_url: str, model: str = "") -> str:

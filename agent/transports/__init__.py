@@ -19,7 +19,14 @@ _TRANSPORT_MODULES = ("anthropic", "codex", "chat_completions", "bedrock")
 
 
 def register_transport(api_mode: str, transport_cls: type) -> None:
-    """Register a transport class for an api_mode string."""
+    """Register a transport class for an api_mode string.
+
+    Raises ``ValueError`` if *api_mode* is already registered as a delegated runtime.
+    """
+    from agent.delegated_runtime import is_delegated_runtime
+
+    if is_delegated_runtime(api_mode):
+        raise ValueError(f"API mode {api_mode!r} is already registered as a delegated runtime")
     _REGISTRY[api_mode] = transport_cls
 
 

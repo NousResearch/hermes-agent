@@ -134,3 +134,42 @@ def _compress_context_via_codex_app_server(
     # without it, matching the main compress_context() gating.
     _emit_compaction_done(agent)
     return messages, existing_prompt
+
+
+def _maybe_route_delegated_compaction(
+    agent: Any, messages: list, system_message: str, *, checkpoint_required: bool,
+    commit_fence: Any, attempt: Any, approx_tokens: Optional[int], task_id: str, force: bool,
+    route_codex: Any,
+) -> Optional[tuple[list, str]]:
+    """Handle compaction for any registered delegated runtime; return None to continue Hermes compaction."""
+    from agent.conversation_compression import _checkpoint_blocked, _existing_system_prompt
+    from agent.delegated_runtime import get_delegated_runtime
+
+    spec = get_delegated_runtime(getattr(agent, "api_mode", None))
+    if spec is None:
+        return None
+    if checkpoint_required and spec.refuses_checkpoint_required:
+        blocked = _checkpoint_blocked(
+            f"{spec.api_mode} owns the authoritative thread and does not expose a truthful pre-compaction transcript boundary"
+        )
+        _emit_bypassed_attempt_telemetry(
+            agent, attempt.started_at, commit_status="aborted", failure_class=f"exception:{type(blocked).__name__}",
+            approx_tokens=approx_tokens, route=spec.api_mode, attempt_seed=attempt.seed,
+        )
+        raise blocked
+    if spec.api_mode == "codex_app_server":
+        return route_codex(
+            agent, messages, system_message, commit_fence=commit_fence, attempt=attempt, approx_tokens=approx_tokens,
+            task_id=task_id, force=force,
+        )
+    if not spec.supports_hermes_compaction:
+        logger.info(
+            "Skipping Hermes context compression for delegated runtime %s (owns_authoritative_thread=%s)",
+            spec.api_mode, spec.owns_authoritative_thread,
+        )
+        _emit_bypassed_attempt_telemetry(
+            agent, attempt.started_at, commit_status="skipped", failure_class="delegated_runtime_unsupported",
+            approx_tokens=approx_tokens, route=spec.api_mode, attempt_seed=attempt.seed,
+        )
+        return messages, _existing_system_prompt(agent, system_message)
+    return None

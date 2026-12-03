@@ -3,6 +3,7 @@ import { useStore } from '@nanostores/react'
 import { type Translations, useI18n } from '@/i18n'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
+import type { InterfaceMode } from '@/store/interface-mode'
 import { $sessionColorById, sessionColorFor } from '@/store/session-color'
 import { $sessionDotStateById, type SessionDotState } from '@/store/session-dot-state'
 import type { SessionInfo } from '@/types/hermes'
@@ -50,12 +51,10 @@ const DOT_VARIANTS: Record<SessionDotState, DotVariant> = {
     role: 'status',
     title: r => r.sessionRunning
   },
-  // Violet pulse (HADESK-249) — the parent turn is parked waiting on active
-  // background subagents. Distinct from brand-accent `working`, emerald `unread`,
-  // amber `needs-input`, and quiet hollow-grey `background` shell jobs.
+  // Brand-accent dashed ring — parent turn finished while background subagents keep running.
   delegating: {
     ariaLabel: r => r.backgroundRunning,
-    className: `${DOT_BASE} bg-violet-500 animate-pulse`,
+    className: `${DOT_BASE} border border-dashed border-(--ui-accent)`,
     role: 'status',
     title: r => r.backgroundRunning
   },
@@ -100,10 +99,42 @@ const DOT_VARIANTS: Record<SessionDotState, DotVariant> = {
  *  of its own (it inherits the project's), so callers supply one. */
 export const sessionDotClassName = (state: SessionDotState): string => DOT_VARIANTS[state].className
 
-/** What a state's mark announces — for a surface that draws its own glyph (the portal
- *  sidebar's running spinner) but must say what every other status surface says. */
-export const sessionDotLabel = (state: SessionDotState, r: Translations['sidebar']['row']): string | undefined =>
-  DOT_VARIANTS[state].ariaLabel?.(r)
+export interface SessionDotLabelOptions {
+  activeSubagents?: number
+  mode?: InterfaceMode
+}
+
+/** What a state's mark announces — extended with subagent counts and interface-mode copy so every
+ *  sidebar surface shares one label map. */
+export function sessionDotLabel(
+  state: SessionDotState,
+  r: Translations['sidebar']['row'],
+  options?: SessionDotLabelOptions
+): string | undefined {
+  if (options) {
+    const mode = options.mode ?? 'advanced'
+
+    if (state === 'delegating') {
+      const count = options.activeSubagents ?? 0
+
+      if (count > 0) {
+        return mode === 'simple' ? r.statusDelegatingSimple(count) : r.statusDelegatingAdvanced(count)
+      }
+
+      return mode === 'simple' ? r.statusBackgroundSimple : r.statusBackgroundAdvanced
+    }
+
+    if (state === 'working' || state === 'stalled') {
+      return r.statusWorking
+    }
+
+    if (state === 'background') {
+      return mode === 'simple' ? r.statusBackgroundSimple : r.statusBackgroundAdvanced
+    }
+  }
+
+  return DOT_VARIANTS[state].ariaLabel?.(r)
+}
 
 export interface SessionStatusDotProps {
   /** The STORED session id — the key every live-state atom (working /

@@ -264,7 +264,7 @@
      4.5:1 on its mode's panels. */
   --portal-status-online: var(--portal-raw-green-60);
   --portal-status-pending: var(--portal-raw-orange);
-  --portal-status-delegating: var(--portal-raw-violet-ink-dark);
+  --portal-status-attention: var(--portal-raw-amber);
   --portal-status-error-ink: var(--portal-raw-danger-soft);
   --portal-focus-ring-color: var(--portal-text-brand);
   /* Interactive control state fills and strokes. */
@@ -382,7 +382,7 @@
   --portal-stroke-field: color-mix(in srgb, var(--ui-base) 32%, transparent);
   --portal-status-online: var(--portal-raw-mint-deep);
   --portal-status-pending: color-mix(in srgb, var(--portal-raw-orange) 70%, var(--portal-raw-black));
-  --portal-status-delegating: var(--portal-raw-violet);
+  --portal-status-attention: var(--portal-raw-badge-amber);
   --portal-status-error-ink: var(--portal-raw-danger);
   --portal-surface-card-inline: color-mix(in srgb, var(--ui-base) 2%, var(--ui-chat-surface-background));
   /* High-contrast light-mode orb masks & swatches for yellow, green, and cyan (HADESK-233). */

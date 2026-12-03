@@ -1,6 +1,6 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import { StableNavigateProvider } from '@/app/stable-navigate'
@@ -8,6 +8,8 @@ import { RootTooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { PROFILE_SWATCHES } from '@/lib/profile-color'
+import { setInterfaceMode } from '@/store/interface-mode'
+import { $liveWorkRoster } from '@/store/live-work-roster'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId, $sessions, sessionPinId } from '@/store/session'
 import { $sessionColorOverrides, setSessionColorOverride } from '@/store/session-color'
@@ -15,6 +17,8 @@ import { $sessionTiles, clearAllSessionStates, publishSessionState } from '@/sto
 import { $subagentsBySession } from '@/store/subagents'
 import { makeCwdSession } from '@/test/session-info'
 
+import { closeSubagentPopover, PortalSubagentPopoverHost } from './portal/portal-subagent-popover'
+import { clearTypeTransitions } from './portal/portal-type-label'
 import { SimplifiedSessionList } from './simplified-session-list'
 
 const noop = () => {}
@@ -55,6 +59,10 @@ function painted(color: string) {
 
 beforeEach(() => {
   clearAllSessionStates()
+  $liveWorkRoster.set({})
+  clearTypeTransitions()
+  closeSubagentPopover()
+  setInterfaceMode('simple')
   $subagentsBySession.set({})
   $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
   $activeGatewayProfile.set('default')
@@ -68,6 +76,10 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   clearAllSessionStates()
+  $liveWorkRoster.set({})
+  clearTypeTransitions()
+  closeSubagentPopover()
+  setInterfaceMode('simple')
   $subagentsBySession.set({})
   $sessions.set([])
   $sessionTiles.set([])
@@ -145,10 +157,7 @@ describe('the settled row mark', () => {
     expect(mark.querySelector<HTMLElement>('[style*="background"]')).toBeNull()
   })
 
-  it('HADESK-249: renders a distinct pulsing violet delegating mark when waiting on subagents', async () => {
-    const { $subagentsBySession } = await import('@/store/subagents')
-    const { clearAllSessionStates, publishSessionState } = await import('@/store/session-states')
-    const { createClientSessionState } = await import('@/lib/chat-runtime')
+  it('HADESK-284: replaces the pulsing violet delegating mark with a dotted ring and Simple/Advanced label', () => {
     const session = makeCwdSession('/www/app', {
       connection_id: 'local',
       id: 'sub-parent',
@@ -156,40 +165,59 @@ describe('the settled row mark', () => {
       title: 'Waiting on subagents'
     })
 
-    try {
-      $sessions.set([session])
-      publishSessionState('rt-sub', { ...createClientSessionState('sub-parent'), busy: false })
-      $subagentsBySession.set({
-        'rt-sub': [
-          {
-            filesRead: [],
-            filesWritten: [],
-            goal: 'research',
-            id: 'child-1',
-            parentId: null,
-            startedAt: 0,
-            status: 'running',
-            stream: [],
-            taskCount: 1,
-            taskIndex: 0,
-            updatedAt: 0
-          }
-        ]
-      })
-      const { container } = mount([session])
-      const mark = container.querySelector('.portal-row-mark')!
+    $sessions.set([session])
+    publishSessionState('rt-sub', { ...createClientSessionState('sub-parent'), busy: false })
+    $subagentsBySession.set({
+      'rt-sub': [
+        {
+          filesRead: [],
+          filesWritten: [],
+          goal: 'Checking contrast on 14 screens',
+          id: 'contrast-audit',
+          parentId: null,
+          startedAt: 10,
+          status: 'running',
+          stream: [],
+          taskCount: 2,
+          taskIndex: 0,
+          updatedAt: 20
+        },
+        {
+          filesRead: [],
+          filesWritten: [],
+          goal: 'Checking token coverage',
+          id: 'token-audit',
+          parentId: null,
+          startedAt: 15,
+          status: 'running',
+          stream: [],
+          taskCount: 2,
+          taskIndex: 1,
+          updatedAt: 25
+        }
+      ]
+    })
 
-      expect(mark.getAttribute('data-state')).toBe('delegating')
-      expect(mark.querySelector('.bg-violet-500.animate-pulse')).not.toBeNull()
-    } finally {
-      $subagentsBySession.set({})
-      clearAllSessionStates()
-    }
+    const { container } = mount([session])
+    const row = container.querySelector<HTMLElement>('.portal-session-row')!
+    const mark = row.querySelector('.portal-row-mark')!
+
+    expect(mark.getAttribute('data-state')).toBe('delegating')
+    expect(mark.getAttribute('aria-hidden')).toBe('true')
+    expect(mark.querySelector('[data-glyph="orbit"]')).not.toBeNull()
+    expect(mark.querySelector('.bg-violet-500')).toBeNull()
+    expect(row.querySelector('.arc-border.arc-row')).toBeNull()
+    expect(row.querySelector('[data-slot="session-meta"]')?.textContent).toBe('2 running')
+    expect(within(row).getByRole('button', { name: 'Waiting on subagents, 2 running' })).toBeTruthy()
+
+    act(() => setInterfaceMode('advanced'))
+    expect(row.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe('2 subagents')
+    expect(within(row).getByRole('button', { name: 'Waiting on subagents, 2 subagents' })).toBeTruthy()
   })
 })
 
-describe('active running indicators', () => {
-  it('renders a spinner, running arc, and data-working for a running chat, distinct from unread', () => {
+describe('active running indicators (HADESK-284)', () => {
+  it('renders leading spinner + Working label with no running arc, distinct from unread', () => {
     const running = makeCwdSession('/www/app', {
       connection_id: 'local',
       id: 'running-1',
@@ -216,32 +244,22 @@ describe('active running indicators', () => {
     const unreadRow = rows.find(row => row.textContent?.includes('Unread chat'))!
 
     expect(runningRow.dataset.working).toBe('true')
-    expect(runningRow.querySelector('.arc-border.arc-row')).not.toBeNull()
-    const spinner = runningRow.querySelector<HTMLElement>('.portal-row-mark[data-state="working"] .portal-row-spinner')
-    expect(spinner).not.toBeNull()
-    expect(spinner?.getAttribute('role')).toBe('status')
-    expect(spinner?.getAttribute('aria-label')).toBe('Session running')
+    expect(runningRow.querySelector('.arc-border.arc-row')).toBeNull()
+    expect(runningRow.querySelector('.portal-row-mark[data-state="working"] [data-glyph="spinner"]')).not.toBeNull()
+    expect(runningRow.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Working')
+    expect(within(runningRow).getByRole('button', { name: 'Running chat, Working' })).toBeTruthy()
 
     expect(unreadRow.dataset.working).toBeUndefined()
     expect(unreadRow.querySelector('.arc-border.arc-row')).toBeNull()
-    expect(unreadRow.querySelector('.portal-row-spinner')).toBeNull()
-    expect(unreadRow.querySelector('.portal-row-mark')?.getAttribute('data-state')).toBe('unread')
+    expect(unreadRow.querySelector('.portal-row-mark[data-state="unread"] [data-glyph="dot"]')).not.toBeNull()
+    expect(within(unreadRow).getByRole('button', { name: 'Unread chat, Finished — unread' })).toBeTruthy()
 
-    // Finishing the turn immediately clears the running arc and spinner.
     act(() => publishSessionState('rt-running-1', { ...createClientSessionState('running-1'), busy: false }))
     expect(runningRow.dataset.working).toBeUndefined()
-    expect(runningRow.querySelector('.arc-border.arc-row')).toBeNull()
-    expect(runningRow.querySelector('.portal-row-spinner')).toBeNull()
+    expect(runningRow.querySelector('[data-glyph="spinner"]')).toBeNull()
   })
 
-  it('keeps the running arc for background subagent work and omits it for needs-input', () => {
-    const background = makeCwdSession('/www/app', {
-      connection_id: 'local',
-      id: 'bg-1',
-      profile: 'default',
-      title: 'Background chat'
-    })
-
+  it('renders Simple/Advanced labels for needs-input and background without any border arc', () => {
     const waiting = makeCwdSession('/www/app', {
       connection_id: 'local',
       id: 'wait-1',
@@ -249,42 +267,190 @@ describe('active running indicators', () => {
       title: 'Waiting chat'
     })
 
-    $sessions.set([background, waiting])
-    publishSessionState('rt-bg-1', { ...createClientSessionState('bg-1'), busy: false })
-    $subagentsBySession.set({
-      'rt-bg-1': [
-        {
-          filesRead: [],
-          filesWritten: [],
-          goal: 'test',
-          id: 'sub-1',
-          parentId: null,
-          startedAt: 0,
-          status: 'running',
-          stream: [],
-          taskCount: 1,
-          taskIndex: 0,
-          updatedAt: 0
-        }
-      ]
-    })
-    publishSessionState('rt-wait-1', {
-      ...createClientSessionState('wait-1'),
-      busy: true,
-      needsInput: true
+    const bg = makeCwdSession('/www/app', {
+      connection_id: 'local',
+      id: 'bg-1',
+      profile: 'default',
+      title: 'Background job chat'
     })
 
-    const { container } = mount([background, waiting])
+    $sessions.set([waiting, bg])
+    publishSessionState('rt-wait-1', { ...createClientSessionState('wait-1'), busy: true, needsInput: true })
+    $liveWorkRoster.set({
+      local: {
+        at: Date.now(),
+        covers: new Set(['bg-1']),
+        sessions: { 'bg-1': { background: 1, subagents: 0 } }
+      }
+    })
+
+    const { container } = mount([waiting, bg])
     const rows = Array.from(container.querySelectorAll<HTMLElement>('.portal-session-row'))
-    const bgRow = rows.find(row => row.textContent?.includes('Background chat'))!
     const waitRow = rows.find(row => row.textContent?.includes('Waiting chat'))!
+    const bgRow = rows.find(row => row.textContent?.includes('Background job chat'))!
 
-    expect(bgRow.dataset.working).toBe('true')
-    expect(bgRow.querySelector('.arc-border.arc-row')).not.toBeNull()
-    expect(bgRow.querySelector('.portal-row-mark')?.getAttribute('data-state')).toBe('delegating')
-
-    expect(waitRow.dataset.working).toBe('true')
     expect(waitRow.querySelector('.arc-border.arc-row')).toBeNull()
-    expect(waitRow.querySelector('.portal-row-mark')?.getAttribute('data-state')).toBe('needs-input')
+    expect(waitRow.querySelector('.portal-row-mark[data-state="needs-input"] .portal-indicator-dot--attention')).not.toBeNull()
+    expect(waitRow.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Needs you')
+
+    expect(bgRow.querySelector('.arc-border.arc-row')).toBeNull()
+    expect(bgRow.querySelector('.portal-row-mark[data-state="background"] [data-glyph="orbit"]')).not.toBeNull()
+    expect(bgRow.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Running')
+
+    act(() => setInterfaceMode('advanced'))
+    expect(waitRow.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe('Needs input')
+    expect(bgRow.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe('Background job')
+  })
+
+  it('opens the subagent hover/focus popover only for chats with running subagents and supports Escape', () => {
+    vi.useFakeTimers()
+
+    try {
+      const delegated = makeCwdSession('/www/app', {
+        connection_id: 'local',
+        id: 'pop-1',
+        profile: 'default',
+        title: 'Refactor auth middleware'
+      })
+
+      const plainWorking = makeCwdSession('/www/app', {
+        connection_id: 'local',
+        id: 'pop-2',
+        profile: 'default',
+        title: 'Plain working chat'
+      })
+
+      $sessions.set([delegated, plainWorking])
+      publishSessionState('rt-pop-1', { ...createClientSessionState('pop-1'), busy: true })
+      publishSessionState('rt-pop-2', { ...createClientSessionState('pop-2'), busy: true })
+      $subagentsBySession.set({
+        'rt-pop-1': [
+          {
+            delegationId: 'd1',
+            filesRead: [],
+            filesWritten: [],
+            goal: 'Checking contrast on 14 screens',
+            id: 'contrast-audit',
+            parentId: null,
+            startedAt: 100,
+            status: 'running',
+            stream: [],
+            taskCount: 2,
+            taskIndex: 0,
+            updatedAt: 200
+          },
+          {
+            delegationId: 'd1',
+            filesRead: [],
+            filesWritten: [],
+            goal: 'Done item',
+            id: 'done-audit',
+            parentId: null,
+            startedAt: 50,
+            status: 'completed',
+            stream: [],
+            taskCount: 2,
+            taskIndex: 1,
+            updatedAt: 150
+          }
+        ]
+      })
+
+      const { container } = render(
+        <MemoryRouter>
+          <StableNavigateProvider>
+            <RootTooltipProvider>
+              <SimplifiedSessionList
+                activeSessionId={null}
+                ambiguousIds={new Set()}
+                onArchiveSession={noop}
+                onBranchSession={noop}
+                onDeleteSession={noop}
+                onResumeSession={noop}
+                onUpdate={noop}
+                pinnedIds={new Set()}
+                sessions={[delegated, plainWorking]}
+              />
+              <PortalSubagentPopoverHost />
+            </RootTooltipProvider>
+          </StableNavigateProvider>
+        </MemoryRouter>
+      )
+
+      const rows = Array.from(container.querySelectorAll<HTMLElement>('.portal-session-row'))
+      const delegatedRow = rows.find(r => r.textContent?.includes('Refactor auth middleware'))!
+      const plainRow = rows.find(r => r.textContent?.includes('Plain working chat'))!
+
+      // Plain working chat with 0 subagents never opens a popover.
+      fireEvent.mouseEnter(plainRow)
+      act(() => vi.advanceTimersByTime(400))
+      expect(screen.queryByRole('tooltip')).toBeNull()
+
+      // Delegated working chat opens after the ~280ms hover delay in Simple mode.
+      fireEvent.mouseEnter(delegatedRow)
+      act(() => vi.advanceTimersByTime(100))
+      expect(screen.queryByRole('tooltip')).toBeNull()
+      act(() => vi.advanceTimersByTime(220))
+
+      const popover = screen.getByRole('tooltip')
+      expect(popover.textContent).toContain('Writing reply · 1 task running')
+      expect(popover.textContent).toContain('Checking contrast on 14 screens')
+      expect(popover.textContent).toContain('Done item')
+      expect(popover.textContent).not.toContain('contrast-audit')
+
+      // Switching to Advanced mode reveals the monospace subagent id + Advanced copy.
+      act(() => setInterfaceMode('advanced'))
+      expect(popover.textContent).toContain('Writing reply · 1 subagent running')
+      expect(popover.textContent).toContain('contrast-audit')
+
+      // Moving the pointer onto the popover keeps it open (WCAG 1.4.13).
+      fireEvent.mouseLeave(delegatedRow)
+      fireEvent.mouseEnter(popover)
+      act(() => vi.advanceTimersByTime(300))
+      expect(screen.getByRole('tooltip')).toBeTruthy()
+
+      // Escape dismisses immediately.
+      fireEvent.keyDown(window, { key: 'Escape' })
+      expect(screen.queryByRole('tooltip')).toBeNull()
+
+      // Keyboard focus opens with zero delay and sets aria-describedby.
+      const rowButton = within(delegatedRow).getByRole('button', { name: 'Refactor auth middleware, Working' })
+      fireEvent.focus(rowButton)
+      const focusedPopover = screen.getByRole('tooltip')
+      expect(rowButton.getAttribute('aria-describedby')).toBe(focusedPopover.id)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('plays the per-letter Type transition on live state changes and skips it under reduced motion', () => {
+    const session = makeCwdSession('/www/app', {
+      connection_id: 'local',
+      id: 'type-1',
+      profile: 'default',
+      title: 'Type test chat'
+    })
+
+    $sessions.set([session])
+    publishSessionState('rt-type-1', { ...createClientSessionState('type-1'), busy: true })
+
+    const { container } = mount([session])
+    expect(container.querySelector('.portal-type-slot.is-transitioning')).toBeNull()
+
+    act(() => publishSessionState('rt-type-1', { ...createClientSessionState('type-1'), busy: true, needsInput: true }))
+    const transitioning = container.querySelector('.portal-type-slot.is-transitioning')
+    expect(transitioning).not.toBeNull()
+    expect(transitioning?.querySelectorAll('.portal-type-old .portal-type-ch').length).toBe('Working'.length)
+    expect(transitioning?.querySelectorAll('.portal-type-new .portal-type-ch').length).toBe('Needs you'.length)
+
+    // With animations paused / reduced motion, the transition swaps immediately with no letter spans.
+    document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+
+    try {
+      act(() => publishSessionState('rt-type-1', { ...createClientSessionState('type-1'), busy: false }))
+      expect(container.querySelector('.portal-type-slot.is-transitioning')).toBeNull()
+    } finally {
+      document.documentElement.removeAttribute('data-renderer-animations-paused')
+    }
   })
 })

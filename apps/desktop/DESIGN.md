@@ -739,6 +739,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-raw-badge-red-tint` | `#fdecec` | ″ |  |
 | `--portal-raw-badge-amber-deep` | `#5c3b00` | ″ |  |
 | `--portal-raw-badge-amber-ink` | `#ffe0a3` | ″ |  |
+| `--portal-raw-amber` | `#f2c230` | ″ |  |
 | `--portal-raw-badge-amber` | `#8a4b00` | ″ |  |
 | `--portal-raw-badge-amber-tint` | `#fff4e0` | ″ |  |
 | `--portal-raw-badge-neutral-strong` | `#2b2b3d` | ″ |  |
@@ -873,7 +874,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-stroke-floating` | `var(--portal-raw-ink-10)` | ″ |  |
 | `--portal-status-online` | `var(--portal-raw-green-60)` | `var(--portal-raw-mint-deep)` | Status inks, one set for the whole redesign (sidebar machines, dots, chips, page status text): online is secondary/green at .6 (1089:8305, the newest sidebar), pending Figma's orange, failed its soft red; each passes 4.5:1 on its mode's panels. |
 | `--portal-status-pending` | `var(--portal-raw-orange)` | `color-mix(in srgb, var(--portal-raw-orange) 70%, var(--portal-raw-black))` |  |
-| `--portal-status-delegating` | `var(--portal-raw-violet-ink-dark)` | `var(--portal-raw-violet)` |  |
+| `--portal-status-attention` | `var(--portal-raw-amber)` | `var(--portal-raw-badge-amber)` |  |
 | `--portal-status-error-ink` | `var(--portal-raw-danger-soft)` | `var(--portal-raw-danger)` |  |
 | `--portal-focus-ring-color` | `var(--portal-text-brand)` | ″ |  |
 | `--portal-surface-brand-pressed` | `color-mix(in srgb, var(--portal-surface-brand) 80%, var(--portal-raw-black))` | ″ | Interactive control state fills and strokes. |
@@ -1072,8 +1073,17 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-motion-tab` | `150ms` | ″ |  |
 | `--portal-motion-base` | `180ms` | ″ |  |
 | `--portal-motion-slow` | `240ms` | ″ |  |
-| `--portal-motion-pulse` | `1.8s` | ″ |  |
+| `--portal-motion-spin` | `1.2s` | ″ |  |
+| `--portal-motion-orbit` | `2.2s` | ″ |  |
+| `--portal-motion-type-erase-step` | `14ms` | ″ |  |
+| `--portal-motion-type-out` | `70ms` | ″ |  |
+| `--portal-motion-type-in-step` | `32ms` | ″ |  |
+| `--portal-motion-type-in` | `260ms` | ″ |  |
+| `--portal-motion-title-reveal` | `650ms` | ″ |  |
 | `--portal-ease` | `cubic-bezier(0.2, 0.8, 0.2, 1)` | ″ |  |
+| `--portal-ease-type-in` | `cubic-bezier(0.2, 0.7, 0.2, 1)` | ″ |  |
+| `--portal-ease-type-fade` | `cubic-bezier(0.3, 0.6, 0.4, 1)` | ″ |  |
+| `--portal-ease-reveal` | `cubic-bezier(0.25, 0.8, 0.25, 1)` | ″ |  |
 
 #### Layers (`layers.css`)
 
@@ -1086,6 +1096,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-layer-sheet-rail` | `51` | ″ |  |
 | `--portal-layer-status-bar` | `50` | ″ | The status bar stands in the canvas on route pages too (z-50, mounted before it), and under the menus and popovers opened after it. |
 | `--portal-layer-spotlight` | `52` | ″ | A splash row's spotlight on the nav (app/discovery/nav-spotlight.tsx): over the rail, the chat sidebar and their sheets, which it points into; it is never hit. |
+| `--portal-layer-popover` | `55` | ″ | Hover/focus popovers floating beside the sidebar: above sheets and the rail. |
 
 #### Bridge (`bridge.css`): portal roles under the names shared components read
 
@@ -1216,7 +1227,8 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-meta` | `var(--ui-text-quaternary)` | ″ |  |
 | `--portal-sidebar-green` | `var(--portal-status-online)` | ″ |  |
 | `--portal-sidebar-orange` | `var(--portal-status-pending)` | ″ |  |
-| `--portal-sidebar-violet` | `var(--portal-status-delegating)` | ″ |  |
+| `--portal-sidebar-amber` | `var(--portal-status-attention)` | ″ |  |
+| `--portal-sidebar-popover-radius` | `10px` | ″ |  |
 | `--portal-sidebar-count-fill` | `var(--portal-raw-brand-25)` | `var(--portal-raw-brand-10)` |  |
 | `--portal-sidebar-count-radius` | `10px` | ″ |  |
 | `--portal-sidebar-offer-fill` | `var(--portal-sidebar-card)` | ″ | The usage-stats offer (1370:34567): the agent card's light/5, radius and drop on the sidebar's opaque fill, so rows never show through; 16px pads, the text on the list's 32px inset past the lattice art, which lightens in at Figma's .8 (light multiplies it in, inverted, so the streak reads dark on white). |

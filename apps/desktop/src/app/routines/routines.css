@@ -198,7 +198,7 @@
 /* The agent a routine belongs to (1081:29517): quiet uppercase mono, no box border. */
 .routines-agent-tag {
   display: inline-block;
-  max-width: min(9rem, 45%);
+  max-width: 10rem;
   flex-shrink: 0;
   overflow: hidden;
   color: var(--portal-text-quaternary);

@@ -1055,10 +1055,23 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   flex-shrink: 0;
   align-items: center;
   justify-content: flex-end;
-  padding: 0.5rem max(0.75rem, calc(var(--window-controls-right, 0px) + 0.5rem)) 0.25rem 0.75rem;
+  padding: 0.5rem 0.75rem 0.25rem;
   pointer-events: auto;
   -webkit-app-region: no-drag;
 }
+
+@media (min-width: 640px) {
+  /* Desktop widths keep the frame at y=6px beside native window controls: grow the reserved nav
+     offset to match the widened rail under zoom, and clear Windows/Linux top-right caption buttons. */
+  :root[data-shell='portal'] {
+    --global-nav-width: max(var(--portal-rail-reserve), var(--window-native-start, 0px));
+  }
+
+  :root[data-shell='portal'] .portal-simple-panel-toggle-wrap {
+    padding-inline-end: max(0.75rem, calc(var(--window-controls-right, 0px) + 0.5rem));
+  }
+}
+
 :root[data-shell='portal'] .portal-simple-panel-toggle {
   display: grid;
   place-items: center;
@@ -1516,11 +1529,13 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
     overscroll-behavior: contain;
   }
 }
-/* Windows/Linux/WSLg top-right caption guard for window-edge panel headers (HADESK-303). */
-:root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > [data-panel-header] {
-  padding-inline-end: max(0.5rem, var(--window-controls-right, 0px));
+/* Windows/Linux/WSLg top-right caption guard for window-edge panel headers on desktop widths;
+   compact (<640px) frames already start below --window-native-top (HADESK-303). */
+@media (min-width: 640px) {
+  :root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > [data-panel-header] {
+    padding-inline-end: max(0.5rem, var(--window-controls-right, 0px));
+  }
 }
-
 /* ── Safe areas (browser host, viewport-fit=cover: app/redesign/browser-chrome.ts) ──────────────
    On a phone with a notch or a home indicator the whole app root is inset by the safe area, and is
    the containing block of everything fixed inside it (band clusters, route pages, sheets), so no

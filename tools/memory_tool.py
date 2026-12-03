@@ -284,7 +284,7 @@ def _memory_tool(action, target, content, old_text, new_text, operations, store)
     if action == "replace":
         return _invalid(_REPLACE_REMOVED)
     if action not in _STORE_ACTIONS:
-        return _invalid(f"Unknown action '{action}'. Use: add, patch, remove")
+        return _invalid(f"Unknown action '{action}'. Use: add, patch, remove, read")
     invalid = (_validate_single_op(store, action, target, content, old_text)
                or _background_delete_gate(store, action, None, target, content, old_text)
                or _apply_write_gate(store, action, target, content, old_text))

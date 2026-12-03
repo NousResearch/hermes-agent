@@ -22,6 +22,29 @@ function reducedMotionActive(): boolean {
   return false
 }
 
+/** What a running row (working, stalled, delegating, background) says about itself, in the copy its
+ *  status label shows and its accessible name repeats; null for the states that show something else. */
+export function rowRunningStatusText(
+  state: SessionDotState,
+  activeSubagents: number,
+  mode: InterfaceMode,
+  r: RowCopy
+): null | string {
+  if (state === 'working' || state === 'stalled') {
+    return r.statusWorking
+  }
+
+  if (state === 'delegating' && activeSubagents > 0) {
+    return mode === 'simple' ? r.statusDelegatingSimple(activeSubagents) : r.statusDelegatingAdvanced(activeSubagents)
+  }
+
+  if (state === 'delegating' || state === 'background') {
+    return mode === 'simple' ? r.statusBackgroundSimple : r.statusBackgroundAdvanced
+  }
+
+  return null
+}
+
 /** Build the right-hand label segments for a Portal sidebar chat row (HADESK-284 § 1 & § 5). */
 export function buildRowStatusSegments(
   state: SessionDotState,
@@ -30,25 +53,10 @@ export function buildRowStatusSegments(
   ageText: string,
   r: RowCopy
 ): TypeLabelSegment[] {
-  if (state === 'working' || state === 'stalled') {
-    return [{ text: r.statusWorking, tone: 'brand' }]
-  }
+  const running = rowRunningStatusText(state, activeSubagents, mode, r)
 
-  if (state === 'delegating') {
-    const text =
-      activeSubagents > 0
-        ? mode === 'simple'
-          ? r.statusDelegatingSimple(activeSubagents)
-          : r.statusDelegatingAdvanced(activeSubagents)
-        : mode === 'simple'
-          ? r.statusBackgroundSimple
-          : r.statusBackgroundAdvanced
-
-    return [{ text, tone: 'brand' }]
-  }
-
-  if (state === 'background') {
-    return [{ text: mode === 'simple' ? r.statusBackgroundSimple : r.statusBackgroundAdvanced, tone: 'brand' }]
+  if (running !== null) {
+    return [{ text: running, tone: 'brand' }]
   }
 
   if (state === 'needs-input') {

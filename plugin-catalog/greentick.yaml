@@ -1,0 +1,17 @@
+name: greentick
+title: GreenTick
+description: >-
+  Send and manage WhatsApp messages, templates, broadcasts, and automations
+  from a conversation. Hosted connector: tool calls go to the user's GreenTick
+  account, then WhatsApp through Meta. Hermes stores the OAuth tokens. No
+  local executable, telemetry, or credentials in the package. Sign-in needs
+  mcp_servers.greentick with auth: oauth, then hermes mcp login greentick.
+repo: https://github.com/AkshayAgrawal1997/greentick-plugins
+sha: "e4a74d93dd192ff183a62d6e5af428d14b34f397"
+subdir: hermes
+version: "1.0.0"
+category: tools
+maintainer: GreenTick
+docs_url: https://docs.greentick.ai/mcp-server
+known_issues:
+  - "mcp.json cannot declare OAuth. Add mcp_servers.greentick with auth: oauth and run hermes mcp login greentick."

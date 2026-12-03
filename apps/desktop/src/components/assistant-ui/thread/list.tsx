@@ -51,7 +51,7 @@ import { resolveShowEarlierAction, useTranscriptWindow } from './transcript-wind
 import { useMessagesBelow } from './use-messages-below'
 import { useStickyPromptClip } from './use-sticky-prompt-clip'
 import { useTimelineReveal } from './use-timeline-reveal'
-import { useTranscriptEdgePaging } from './use-transcript-edge-paging'
+import { useNewerPagePin, useTranscriptEdgePaging } from './use-transcript-edge-paging'
 import { useWheelScrollHoverRest } from './use-wheel-scroll-hover-rest'
 
 type ThreadMessageComponents = ComponentProps<typeof ThreadPrimitive.MessageByIndex>['components']
@@ -445,6 +445,11 @@ export function turnRowKeys(rowKeySignature: string, structuralSignature: string
 
     return unique
   })
+}
+
+/** A group's React key: its first message's row key, as the rows render it. */
+function groupRowKey(group: MessageGroup, rowKeys: readonly string[]): string {
+  return rowKeys[group.kind === 'turn' ? group.indices[0] : group.index] ?? group.id
 }
 
 interface TurnRowProps {
@@ -957,7 +962,15 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // clamp looks like a user scroll-up to use-stick-to-bottom.
   const fullPage = renderBudget >= paneBudget
 
-  const hiddenCount = firstVisibleGroupIndex(weightedGroups, renderBudget, fullPage ? MIN_VISIBLE_GROUPS : 0, fullPage)
+  const rowKeys = useMemo(
+    () => turnRowKeys(rowKeySignature, structuralSignature),
+    [rowKeySignature, structuralSignature]
+  )
+
+  const groupKeys = useMemo(() => groups.map(group => groupRowKey(group, rowKeys)), [groups, rowKeys])
+  const budgetCut = firstVisibleGroupIndex(weightedGroups, renderBudget, fullPage ? MIN_VISIBLE_GROUPS : 0, fullPage)
+  // A newer page never unmounts the rows the reader had (see useNewerPagePin).
+  const { hiddenCount, pinFirstMountedRow } = useNewerPagePin({ budgetCut, groupKeys, isHistorical, sessionKey })
 
   // Memoized for IDENTITY, not to save the slice: `rows` below keys off this
   // array, and an inline slice handed it a fresh array every render — so the
@@ -1588,18 +1601,10 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     }
   }, [anchorBeforePrepend, growWindow, hiddenCount, olderAvailable, paneBudget, setRenderBudget])
 
-  const onNewerApplied = useCallback(
-    (budgetDelta: number) => {
-      setRenderBudget(budget => budget + budgetDelta)
-    },
-    [setRenderBudget]
-  )
-
   const { showNewer } = useTranscriptEdgePaging({
     scrollRef,
     sessionKey,
     paneVisible,
-    paneBudget,
     hiddenCount,
     olderAvailable,
     isAtBottom,
@@ -1613,7 +1618,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     showEarlier,
     expandNewerWindow,
     returnToLatest,
-    onNewerApplied
+    onNewerRequested: pinFirstMountedRow
   })
 
   useTimelineReveal({
@@ -1724,11 +1729,10 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // "MessageRenderBoundary (children only)" by explain()). With it, React
   // bails out on element identity and a scroll flip re-renders nothing below.
   const rows = useMemo(() => {
-    const rowKeys = turnRowKeys(rowKeySignature, structuralSignature)
     const keys: string[] = []
 
     const rendered = visibleGroups.map((group, indexInVisible) => {
-      const key = rowKeys[group.kind === 'turn' ? group.indices[0] : group.index] ?? group.id
+      const key = groupRowKey(group, rowKeys)
       keys.push(key)
       const measuringPrepend = prependBaselineKeys !== null && !prependBaselineKeys.has(key)
 
@@ -1746,15 +1750,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     visibleRowKeysRef.current = keys
 
     return rendered
-  }, [
-    visibleGroups,
-    components,
-    prependBaselineKeys,
-    rowKeySignature,
-    structuralSignature,
-    tailStart,
-    visibleRowKeysRef
-  ])
+  }, [visibleGroups, components, prependBaselineKeys, rowKeys, structuralSignature, tailStart, visibleRowKeysRef])
 
   const followingBottom = isAtBottom && !isHistorical
 

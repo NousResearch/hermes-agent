@@ -1351,13 +1351,37 @@ def _add_pooled_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--strict-pooled", action="store_true", default=env_strict, help="Fail immediately on pooled batch failures without isolated per-file retry.")
 
 
-def _maybe_run_pooled(files: list[Path], args: argparse.Namespace, pytest_passthrough: list[str], repo_root: Path, test_counts: dict[Path, int]) -> int | None:
-    if not getattr(args, "pooled", False) or len(files) <= 1:
-        return None
-    if str(repo_root / "scripts") not in sys.path:
-        sys.path.insert(0, str(repo_root / "scripts"))
-    import run_tests_pooled  # type: ignore[import-not-found]
-    return run_tests_pooled.run_pooled_suite(sys.modules[__name__], files, args, pytest_passthrough, repo_root, test_counts)
+def _dispatch_suite_work(
+    files: list[Path],
+    args: argparse.Namespace,
+    pytest_passthrough: list[str],
+    repo_root: Path,
+    record_result: Any,
+    on_done: Any,
+) -> None:
+    """Execute *files* via pooled batches when ``--pooled`` is on, else per-file."""
+    if getattr(args, "pooled", False) and len(files) > 1:
+        if str(repo_root / "scripts") not in sys.path:
+            sys.path.insert(0, str(repo_root / "scripts"))
+        import run_tests_pooled  # type: ignore[import-not-found]
+        run_tests_pooled.execute_pooled_work(
+            sys.modules[__name__], files, args, pytest_passthrough, repo_root, record_result,
+        )
+        return
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        timeout_durations = _load_durations(repo_root)
+        futures: list[Future] = []
+        for file in _longest_first(files, timeout_durations, repo_root):
+            t0 = time.monotonic()
+            fut = pool.submit(
+                _run_one_file, file, pytest_passthrough, repo_root,
+                _effective_file_timeout(file, repo_root, args.file_timeout, timeout_durations),
+                args.file_retries,
+            )
+            fut.add_done_callback(lambda f, file=file, t0=t0: on_done(file, t0, f))
+            futures.append(fut)
+        for fut in futures:
+            fut.result() if fut.exception() is None else None
 
 
 def _apply_slice_if_requested(files: list[Path], slice_index: int | None, slice_count: int, repo_root: Path, test_counts: dict[Path, int]) -> tuple[list[Path], dict[Path, int], int]:
@@ -1624,9 +1648,6 @@ def main() -> int:
             flush=True,
         )
 
-    pooled_rc = _maybe_run_pooled(files, args, pytest_passthrough, repo_root, test_counts)
-    if pooled_rc is not None:
-        return pooled_rc
     # Capture and print on completion (out-of-order is fine — keeps the
     # terminal clean rather than interleaving N parallel pytest outputs).
     failures: list[tuple[Path, str, dict[str, int]]] = []
@@ -1652,30 +1673,19 @@ def main() -> int:
     files_crashed = 0
     lock = threading.Lock()
 
-    def _on_done(file: Path, started_at: float, fut: Future[tuple[Path, int, str, dict[str, int], float]]) -> None:
+    def _record_result(
+        fpath: Path,
+        rc: int,
+        output: str,
+        summary: dict[str, int],
+        subproc_wall: float,
+        dur: float | None = None,
+    ) -> None:
         nonlocal files_done, tests_done, pass_count, fail_count, tests_passed, tests_failed, tests_skipped
         nonlocal tests_collected, files_crashed, tests_errored
-        n_tests = test_counts.get(file, 0)
-        try:
-            fpath, rc, output, summary, subproc_wall = fut.result()
-        except Exception as exc:
-            with lock:
-                files_done += 1
-                tests_done += n_tests
-                fail_count += 1
-                failures.append((file, f"runner crashed: {exc!r}", {}))
-                _print_progress(
-                    tests_done, approx_total_tests, file, 1,
-                    time.monotonic() - started_at,
-                    repo_root, tests_passed, tests_failed,
-                    test_counts,
-                    subproc_wall=0.0,
-                )
-            return
         with lock:
             files_done += 1
-            tests_done += n_tests
-            # Accumulate test-level counts from parsed summary.
+            tests_done += test_counts.get(fpath, 0)
             tests_passed += summary.get("passed", 0)
             tests_failed += summary.get("failed", 0)
             tests_skipped += summary.get("skipped", 0)
@@ -1695,7 +1705,7 @@ def main() -> int:
                 failures.append((fpath, output, summary))
             _print_progress(
                 tests_done, approx_total_tests, fpath, rc,
-                time.monotonic() - started_at,
+                subproc_wall if dur is None else dur,
                 repo_root, tests_passed, tests_failed,
                 test_counts,
                 file_summary=summary,
@@ -1704,32 +1714,18 @@ def main() -> int:
             if rc != 0:
                 _print_inline_failure(fpath, output, repo_root, pytest_passthrough)
 
+    def _on_done(file: Path, started_at: float, fut: Future[tuple[Path, int, str, dict[str, int], float]]) -> None:
+        try:
+            fpath, rc, output, summary, subproc_wall = fut.result()
+        except Exception as exc:
+            _record_result(file, 1, f"runner crashed: {exc!r}", {"crashed": 1}, 0.0, time.monotonic() - started_at)
+            return
+        _record_result(fpath, rc, output, summary, subproc_wall, time.monotonic() - started_at)
+
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
     _sweep_killed_run_roots(_runner_scratch_root())
-
-    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        # Duration cache for the timeout scaler: known-slow files get
-        # proportional headroom instead of a false timeout-kill under
-        # CI load (see _effective_file_timeout).
-        timeout_durations = _load_durations(repo_root)
-        futures: list[Future] = []
-        for file in _longest_first(files, timeout_durations, repo_root):
-            t0 = time.monotonic()
-            fut = pool.submit(
-                _run_one_file, file, pytest_passthrough, repo_root,
-                _effective_file_timeout(
-                    file, repo_root, args.file_timeout, timeout_durations
-                ),
-                args.file_retries,
-            )
-            fut.add_done_callback(lambda f, file=file, t0=t0: _on_done(file, t0, f))
-            futures.append(fut)
-        # Block until everything's done. ThreadPoolExecutor.__exit__ waits
-        # for all submitted work, but doing it explicitly here makes the
-        # control flow obvious.
-        for fut in futures:
-            fut.result() if fut.exception() is None else None
+    _dispatch_suite_work(files, args, pytest_passthrough, repo_root, _record_result, _on_done)
 
     elapsed = time.monotonic() - started
     print()

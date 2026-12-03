@@ -1452,6 +1452,7 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.skip(reason=reason))
 
     if _wal_is_usable():
+        maybe_shuffle_items(items)
         return
 
     reason = (

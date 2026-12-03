@@ -112,3 +112,68 @@ def test_pooled_runner_executes_batches_records_durations_and_reports_failures(t
     assert "tests/test_root_ok.py" in durations
     assert "tests/pkg/deep/test_deep_ok.py" in durations
     assert "tests/pkg/deep/test_deep_fail.py" not in durations
+
+
+def test_real_conftest_hook_shuffles_items_when_wal_is_usable(monkeypatch):
+    from types import SimpleNamespace
+    import tests.conftest as root_conftest
+
+    class _Item:
+        def __init__(self, nodeid: str):
+            self.nodeid = nodeid
+            self.markers: list[object] = []
+
+        def iter_markers(self, name: str | None = None):
+            return iter(())
+
+        def get_closest_marker(self, name: str):
+            return None
+
+        def add_marker(self, marker):
+            self.markers.append(marker)
+
+    monkeypatch.setenv("HERMES_TEST_SHUFFLE_SEED", "20261204")
+    monkeypatch.setattr(root_conftest, "_wal_is_usable", lambda: True)
+    items = [_Item(f"tests/pkg/test_f{i:02d}.py::test_x") for i in range(12)]
+    before = [it.nodeid for it in items]
+
+    root_conftest.pytest_collection_modifyitems(SimpleNamespace(), items)
+    after = [it.nodeid for it in items]
+    assert sorted(after) == sorted(before)
+    assert after != before
+
+
+def test_killed_batch_is_never_retried_and_worker_exception_fails_all_files(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from scripts import run_tests_pooled as rp
+
+    f1 = tmp_path / "tests" / "a" / "test_one.py"
+    f2 = tmp_path / "tests" / "a" / "test_two.py"
+    f1.parent.mkdir(parents=True)
+    f1.write_text("def test_1(): pass\n", encoding="utf-8")
+    f2.write_text("def test_2(): pass\n", encoding="utf-8")
+
+    solo_calls: list[Path] = []
+    fake_runner = SimpleNamespace(
+        _load_durations=lambda _root: {},
+        _effective_file_timeout=lambda *_a: 60.0,
+        _parse_pytest_summary=lambda _out: {},
+        _run_one_file=lambda p, *_a: solo_calls.append(p) or (p, 0, "", {"passed": 1}, 0.1),
+    )
+    args = SimpleNamespace(batch_size=10, shuffle=None, strict_pooled=False, jobs=1, file_timeout=60, file_retries=2)
+
+    # 1. Timeout/signal kill (rc=124) must NOT trigger solo retries.
+    monkeypatch.setattr(rp, "_run_one_batch", lambda *_a: ([f1, f2], 124, "timed out", {}, 1.0))
+    recorded: list[tuple[Path, int, dict[str, int]]] = []
+    rp.execute_pooled_work(fake_runner, [f1, f2], args, [], tmp_path, lambda p, rc, _o, s, _w: recorded.append((p, rc, s)))
+    assert solo_calls == []
+    assert [(p, rc, s.get("crashed")) for p, rc, s in recorded] == [(f1, 124, 1), (f2, 124, 1)]
+
+    # 2. Unexpected worker exception (e.g. mkdtemp/Popen OSError) fails every file in batch.
+    def _boom(*_a):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(rp, "_run_one_batch", _boom)
+    recorded.clear()
+    rp.execute_pooled_work(fake_runner, [f1, f2], args, [], tmp_path, lambda p, rc, _o, s, _w: recorded.append((p, rc, s)))
+    assert [(p, rc, s.get("crashed")) for p, rc, s in recorded] == [(f1, 1, 1), (f2, 1, 1)]

@@ -99,7 +99,6 @@ def test_live_mcp_test_uses_cached_tools_and_annotations_unless_refresh(tmp_path
 
 
 def test_plugin_mcp_tools_override_persists_under_plugins_mcp_tools_and_merges(tmp_path, monkeypatch):
-    from hermes_cli.plugins_cmd import _forget_plugin_config
     from tools.mcp.config import _portable_mcp_servers
 
     home = tmp_path / "home"
@@ -122,8 +121,24 @@ def test_plugin_mcp_tools_override_persists_under_plugins_mcp_tools_and_merges(t
     assert row["tools"] == {"exclude": ["delete_model"]}
     assert row["description"] == "3D asset generation via Meshy"
 
-    # Uninstalling the plugin clears its plugins.mcp_tools entry automatically.
-    _forget_plugin_config({"meshy"}, mcp_servers={"meshy"})
+    # Removing a disabled/conflicting plugin declaring the same server name must NOT erase the active owner's rules.
+    from hermes_cli.plugins_cmd_remove import _remove_user_plugin
+
+    conflict_dir = home / "plugins" / "meshy-dupe"
+    conflict_dir.mkdir(parents=True, exist_ok=True)
+    (conflict_dir / "plugin.json").write_text(
+        json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "meshy-dupe", "version": "1.0.0"}),
+        encoding="utf-8",
+    )
+    (conflict_dir / "mcp.json").write_text(
+        json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {"meshy": {"type": "stdio", "command": "echo"}}}),
+        encoding="utf-8",
+    )
+    _remove_user_plugin(home / "plugins", "meshy-dupe", conflict_dir)
+    assert _read_yaml(home / "config.yaml")["plugins"]["mcp_tools"]["meshy"] == {"exclude": ["delete_model"]}
+
+    # Uninstalling the actual owner clears its plugins.mcp_tools entry automatically.
+    _remove_user_plugin(home / "plugins", "meshy", home / "plugins" / "meshy")
     assert "meshy" not in ((_read_yaml(home / "config.yaml").get("plugins") or {}).get("mcp_tools") or {})
 
 

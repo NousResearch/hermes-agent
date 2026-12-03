@@ -7,7 +7,8 @@ import logging
 from typing import Any, Iterable
 
 from tools.mcp import client as _core
-from tools.mcp.scope import _server_key
+from tools.mcp.schema import _convert_mcp_schema
+from tools.mcp.scope import _resolve_server_key
 
 logger = logging.getLogger(__name__)
 
@@ -40,15 +41,9 @@ def format_mcp_tool_rows(server_name: str, tools: Iterable[Any]) -> list[dict[st
         desc = (getattr(tool, "description", None) or "").strip()
         if len(desc) > 200:
             desc = desc[:197] + "..."
-        raw_schema = getattr(tool, "inputSchema", None) or getattr(tool, "input_schema", None) or {}
         schema_chars = 0
         try:
-            schema_chars = len(
-                json.dumps(
-                    {"name": f"mcp_{server_name}_{tool_name}", "description": desc, "parameters": raw_schema},
-                    default=str,
-                )
-            )
+            schema_chars = len(json.dumps(_convert_mcp_schema(server_name, tool), separators=(",", ":"), default=str))
         except Exception:
             logger.debug("MCP tool schema size computation failed for %s/%s", server_name, tool_name, exc_info=True)
         row: dict[str, Any] = {"name": tool_name, "description": desc, "schema_chars": schema_chars}
@@ -62,8 +57,8 @@ def get_live_mcp_server_tools(name: str, *, include_runtime: bool = True) -> dic
     """Return formatted tool rows from an already-connected MCP server for the active profile, or None."""
     if not include_runtime:
         return None
-    key = _server_key(name)
     with _core._lock:
+        key = _resolve_server_key(name)
         server = _core._servers.get(key)
         if server is None or getattr(server, "session", None) is None:
             return None

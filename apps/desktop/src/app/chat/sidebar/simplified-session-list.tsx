@@ -55,6 +55,7 @@ import {
 import { PortalTypeLabel } from './portal/portal-type-label'
 import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings } from './reorderable-list'
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
+import { resolveSessionRowClick } from './session-row-gesture'
 import { SessionRowSlot } from './session-row-slots'
 import { sessionRowKey } from './simplified-session-identity'
 
@@ -373,17 +374,19 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
   // whose id is live in two profiles has no single owner to open: its menu stands down too.
   const carryable = !ambiguous && Boolean(row.id)
 
+  const onPin = props.pinPending?.(row)
+    ? undefined
+    : (via: 'click' | 'menu') => {
+        recordIaAction(PIN_METRIC[surface], via)
+        props.onUpdate(row, 'pinned', !pinned)
+      }
+
   const actions = {
     archived: Boolean(row.archived),
     onArchive: () => props.onArchiveSession(row.id, row),
     onBranch: () => props.onBranchSession(row.id, row.profile, row),
     onDelete: () => props.onDeleteSession(row.id, row),
-    onPin: props.pinPending?.(row)
-      ? undefined
-      : () => {
-          recordIaAction(PIN_METRIC[surface], 'menu')
-          props.onUpdate(row, 'pinned', !pinned)
-        },
+    onPin: onPin && (() => onPin('menu')),
     onToggleUnread: () => props.onUpdate(row, 'unread', row.unread !== true),
     ownerRoute: sessionOwnerRouteFromRow(row),
     pinned,
@@ -393,7 +396,7 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
     unread: row.unread === true
   }
 
-  // The row is the click target (a modified click opens a tab or window), its title the one
+  // The row is the click target for the classic sidebar shortcuts, its title the one
   // focusable button, as in the classic sidebar: plugin decorations (`sessionRow.*`) sit in the row
   // beside that button, never inside it, so an interactive one stays a control of its own.
   // Both wear aria-current: the row for the selection rule, the button so Tab announces the page.
@@ -414,14 +417,33 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
       className="portal-session-row"
       data-working={liveTurn ? 'true' : undefined}
       onClick={event => {
+        // The 'window' intent already falls back to a tab without a standalone window bridge.
+        const action = resolveSessionRowClick(event, { canOpenWindow: true })
+
+        if (action === 'pin' || action === 'archive') {
+          event.preventDefault()
+          event.stopPropagation()
+
+          // As with the row menus, don't mutate a chat with no unique owner.
+          if (!ambiguous) {
+            if (action === 'pin') {
+              onPin?.('click')
+            } else {
+              actions.onArchive()
+            }
+          }
+
+          return
+        }
+
         recordIaAction(OPEN_METRIC[surface])
 
         if (surface === 'search') {
           recordIaAction('ia.search.selected')
         }
 
-        if (event.metaKey || event.ctrlKey) {
-          openSession(row.id, navigate, event.shiftKey ? 'window' : 'tab', {
+        if (action === 'newTab' || action === 'newWindow') {
+          openSession(row.id, navigate, action === 'newWindow' ? 'window' : 'tab', {
             workspaceMode: 'sessions',
             ownerRoute: sessionOwnerRouteFromRow(row)
           })

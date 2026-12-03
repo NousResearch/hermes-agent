@@ -148,6 +148,8 @@ def locate_all_commands(name: str, ctx: LookupContext | None = None) -> tuple[st
     is the current directory made absolute, so running a hit never searches PATH again. POSIX names only.
     """
     ctx = ctx or LookupContext()
+    if ctx.path == "":  # lookup disabled, as in locate_command
+        return ()
     effective = ctx.effective_path()
     path = os.environ.get("PATH", "") if effective is None else effective
     hits = (os.path.join(os.path.abspath(entry or "."), name) for entry in path.split(os.pathsep))

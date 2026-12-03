@@ -5,6 +5,7 @@ from argparse import Namespace
 import pytest
 
 from hermes_cli import doctor, doctor_path_installs
+from hermes_platform.resolver import LookupContext, locate_all_commands
 
 
 def _command(bin_dir, install_dir, version="Hermes Agent v9.9.9 (2026.1.1)", code=0):
@@ -61,10 +62,11 @@ def test_broken_first_command_is_reported_and_planted_copy_is_not_run(tmp_path, 
     out = capsys.readouterr().out
     assert f"{broken}  (--version failed: exit code 1)" in out
     assert "not run: another user may write" in out and not marker.exists()
+    assert locate_all_commands("hermes", LookupContext(path="")) == ()  # disabled lookup finds nothing, not cwd
 
 
 @pytest.mark.platforms("posix")
-def test_first_command_slower_than_desktop_probe_is_an_issue(tmp_path, monkeypatch, capsys):
+def test_first_command_slower_than_desktop_probe_is_flagged_not_failed(tmp_path, monkeypatch, capsys):
     ours = tmp_path / "ours"
     ours.mkdir()
     mine = _command(tmp_path / "bin-ours", ours)
@@ -73,5 +75,5 @@ def test_first_command_slower_than_desktop_probe_is_an_issue(tmp_path, monkeypat
     monkeypatch.setattr(doctor, "DOCTOR_CHECKS", ((None, doctor_path_installs._check_path_installs),))
     monkeypatch.setattr(doctor_path_installs, "_DESKTOP_PROBE_TIMEOUT_S", 0.0)  # every answer is "too slow"
 
-    assert doctor.run_doctor(Namespace(fix=False)) == 1
-    assert "Hermes Desktop waits 0 s" in capsys.readouterr().out
+    assert doctor.run_doctor(Namespace(fix=False)) == 0
+    assert "slower than Hermes Desktop's 0 s install probe" in capsys.readouterr().out

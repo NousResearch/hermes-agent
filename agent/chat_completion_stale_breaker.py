@@ -25,21 +25,27 @@ from agent.chat_completion_local import stale_giveup
 
 logger = logging.getLogger(__name__)
 
+# One lock owns both the streak and probe deadline, including resets and
+# read-modify-write increments. RLock permits the shared streak reader inside
+# transitions; no config loading or provider dispatch runs under this lock.
+_stale_state_lock = threading.RLock()
+
 
 def _stale_streak(agent) -> int:
     try:
-        return int(getattr(agent, "_consecutive_stale_streams", 0) or 0)
+        with _stale_state_lock:
+            return int(getattr(agent, "_consecutive_stale_streams", 0) or 0)
     except Exception:
         return 0
 
 
 def _bump_stale_streak(agent) -> None:
-    with contextlib.suppress(Exception):
+    with contextlib.suppress(Exception), _stale_state_lock:
         agent._consecutive_stale_streams = _stale_streak(agent) + 1
 
 
 def _reset_stale_streak(agent) -> None:
-    with contextlib.suppress(Exception):
+    with contextlib.suppress(Exception), _stale_state_lock:
         agent._consecutive_stale_streams = 0
         # A future fresh trip should start un-armed: its first over-threshold
         # call insta-fails and arms the probe window, rather than inheriting a
@@ -113,16 +119,6 @@ def _stale_probe_interval() -> float:
             interval = float(value)
     return interval
 
-# Serializes the check-elapsed → arm-next-window → admit-probe transition in
-# _check_stale_giveup: concurrent callers reaching an expired window boundary
-# must not each observe it elapsed and all claim the same probe opportunity —
-# at most one call per window reaches provider dispatch. Module-level (not
-# per-agent) because lazy per-agent lock creation would itself race; the
-# critical section is a few attribute reads/writes, so cross-agent contention
-# is negligible.
-_stale_probe_claim_lock = threading.Lock()
-
-
 def _check_stale_giveup(agent, *, allow_probe: bool = True) -> None:
     """Raise immediately when the consecutive-stale streak is past the
     give-up threshold — no network attempt, no stale-timeout wait.
@@ -146,38 +142,32 @@ def _check_stale_giveup(agent, *, allow_probe: bool = True) -> None:
         # access — below-threshold agents (including bare-mock test agents)
         # must never touch the probe state.
         return
-    _extra = ""
+    # Config reads can yield to a completed call or provider reset. Only the
+    # snapshot taken under the state lock below may decide whether to reject.
     _interval = _stale_probe_interval()
-    if allow_probe and _interval > 0:
-        try:
-            _admitted = False
-            _now = time.monotonic()
-            # The read-decide-write on ``_stale_probe_after`` is a claim:
-            # under the lock, exactly one caller at an expired-window
-            # boundary observes it elapsed, re-arms it, and is admitted —
-            # every concurrent loser sees the freshly armed window and
-            # falls through to the fail-fast raise below.
-            with _stale_probe_claim_lock:
+    _extra = ""
+    with _stale_state_lock:
+        _streak = _stale_streak(agent)
+        if _streak < _giveup:
+            return
+        if allow_probe and _interval > 0:
+            try:
+                _now = time.monotonic()
                 _probe_after = float(getattr(agent, "_stale_probe_after", 0.0) or 0.0)
                 if _probe_after and _now >= _probe_after:
                     agent._stale_probe_after = _now + _interval
-                    _admitted = True
-                elif not _probe_after:
-                    # First short-circuit past the threshold (the trip call,
-                    # or an interrupt-counted overshoot that never ran this
-                    # guard): arm the window so the probe fires only after a
-                    # cooldown, never as an immediate re-wait of the stale
-                    # timeout.
+                    logger.warning("Stale give-up breaker half-open: allowing one probe attempt "
+                                   "(streak=%d, next window in %.0fs).", _streak, _interval)
+                    return
+                if not _probe_after:
+                    # A fresh trip arms a cooldown rather than immediately
+                    # repeating the stale-timeout wait.
                     _probe_after = _now + _interval
                     agent._stale_probe_after = _probe_after
-            if _admitted:
-                logger.warning("Stale give-up breaker half-open: allowing one probe attempt "
-                               "(streak=%d, next window in %.0fs).", _streak, _interval)
-                return
-            _extra = f" Next automatic probe in ~{max(0, int(_probe_after - _now))}s."
-        except Exception:
-            # Probe bookkeeping must never mask the breaker: fall back to the plain latch.
-            logger.debug("stale probe window bookkeeping failed", exc_info=True)
+                _extra = f" Next automatic probe in ~{max(0, int(_probe_after - _now))}s."
+            except Exception:
+                # Probe bookkeeping must never mask the breaker: fall back to the plain latch.
+                logger.debug("stale probe window bookkeeping failed", exc_info=True)
     raise RuntimeError(
         "Provider has been unresponsive (no response received) for "
         f"{_streak} consecutive stale attempts — aborting this call to "

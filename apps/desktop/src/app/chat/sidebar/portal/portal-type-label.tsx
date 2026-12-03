@@ -32,9 +32,36 @@ interface StoredTransition {
 }
 
 const transitions = new Map<string, StoredTransition>()
+// Mounted labels per slot. The record outlives a label only so its replacement can pick up where it
+// left off; a slot no label shows any more is forgotten, so chats, projects and agents that leave the
+// sidebar leave nothing behind.
+const holders = new Map<string, number>()
 
 export function clearTypeTransitions() {
   transitions.clear()
+}
+
+function holdSlot(slotKey: string): () => void {
+  holders.set(slotKey, (holders.get(slotKey) ?? 0) + 1)
+
+  return () => {
+    const left = (holders.get(slotKey) ?? 1) - 1
+
+    if (left > 0) {
+      holders.set(slotKey, left)
+
+      return
+    }
+
+    holders.delete(slotKey)
+    // A live row swaps the wrapper around its label (`time` <-> `span`), unmounting the old label and
+    // mounting the new one in the same commit: decide once that commit's effects have all run.
+    queueMicrotask(() => {
+      if (!holders.has(slotKey)) {
+        transitions.delete(slotKey)
+      }
+    })
+  }
 }
 
 export function typeTransitionDuration(
@@ -198,6 +225,8 @@ export function PortalTypeLabel({
   const remaining = active!.duration > 0 ? active!.duration - elapsed : 0
   const transitioning = remaining > 0
   const transitionStartedAt = transitioning ? active!.startedAt : null
+
+  useEffect(() => holdSlot(slotKey), [slotKey])
 
   // `--d` is how far into its transition the letters' animations begin: zero for a fresh transition,
   // the elapsed time for letters remounted mid-way. It is written once, when the letters mount, and

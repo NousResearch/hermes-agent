@@ -6,6 +6,7 @@ from functools import cached_property
 import contextlib
 import json
 import logging
+import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from persistence.core.errors import AuthorityRefusal
@@ -168,6 +169,11 @@ class LocalSessionPolicy:
     # An ACP session's edit approval (``session.mutate edit_policy``; main's ACP modes): ``ask`` (Default),
     # ``workspace_session`` (Accept Edits) or ``session`` (Don't Ask). Sensitive paths always ask.
     edit_approval_policy: str = 'ask'
+    # A classic session's ssh workspace adopted on its first gateway open (``legacy_remote_workspace``): the
+    # ssh terminal's cwd ON THE REMOTE. ``cwd`` stays a directory on this host (host-side reads, project probes,
+    # approval roots never see this path). Kept apart so a resume refresh does not swap it for the profile's
+    # ``terminal.cwd``; a Move to project clears it. None for every other session.
+    remote_cwd: str | None = None
 
     def client_env(self):
         return None if self.client_env_json is None else json.loads(self.client_env_json)
@@ -432,7 +438,7 @@ def present_sections(config):
 
 
 def build_policy(params, config, *, private_secrets=None, profile_terminal=True, workspace_posture=False,
-                 client_local=False):
+                 client_local=False, remote_cwd=None, terminal_scope=None, host_anchor=None):
     from agent.runtime_cwd import resolve_agent_cwd
     from terminal_backends.terminal_scope import build_profile_terminal_scope, default_terminal_scope
     from hermes_constants import get_hermes_home
@@ -455,7 +461,11 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
     model = params.get('model')
     if 'model' in params and (not isinstance(model, str) or not model.strip()):
         _refuse('model', 'must be a non-empty string')
-    cwd = params.get('cwd', str(resolve_agent_cwd()))
+    # Owner-side (legacy ssh adoption): the host anchor is named, never resolved through the scoped TERMINAL_CWD,
+    # which names the ssh remote's folder and may collide with an unrelated directory of the same name here.
+    if host_anchor is None and remote_cwd is not None:
+        host_anchor = os.getcwd()
+    cwd = params.get('cwd', host_anchor if host_anchor is not None else str(resolve_agent_cwd()))
     if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
         _refuse('cwd', 'must be an absolute path to an existing directory')
     row_cwd = params.get('row_cwd')
@@ -488,11 +498,19 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
     named = workspace_posture and source != 'tool' and 'cwd' in params and 'toolsets' not in params
     coding_posture = named and _in_coding_workspace(config, source, cwd)
     enabled = _resolve_toolsets(params, config, source, safe_mode, coding_posture, bypass=ignore_user_config)
-    terminal = build_profile_terminal_scope(get_hermes_home()) if profile_terminal else default_terminal_scope()
+    if terminal_scope is not None:  # owner-side: the snapshot the caller already classified against
+        terminal = dict(terminal_scope)
+    else:
+        terminal = build_profile_terminal_scope(get_hermes_home()) if profile_terminal else default_terminal_scope()
+    # Owner-side only (legacy adoption), never a create field: the client cannot name a remote folder here.
+    if remote_cwd is not None and not (terminal_runs_remote(terminal) and remote_workspace_shape(remote_cwd)):
+        _refuse('cwd', 'a remote workspace needs an ssh terminal and an absolute POSIX or ~ path')
     # The client's launch folder is a path on THIS host: a remote or container backend keeps its own
     # configured cwd unless the user picked this folder for the session.
     if params.get('cwd_explicit') is True or terminal_uses_host_cwd(terminal):
         terminal['TERMINAL_CWD'] = cwd
+    elif remote_cwd is not None:
+        terminal['TERMINAL_CWD'] = remote_cwd
     client_env = rules = None
     if 'client_env' in params:
         from agent.session_client_env import client_env_rules, normalise_client_env
@@ -514,7 +532,32 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
                               safe_mode=safe_mode, ignore_user_config=ignore_user_config,
                               coding_posture=coding_posture, client_env_json=client_env,
                               client_env_remote=client_env is not None and not client_local,
-                              client_env_rules_json=rules)
+                              client_env_rules_json=rules, remote_cwd=remote_cwd)
+
+
+def terminal_runs_remote(terminal):
+    """Whether the terminal works on another host (ssh): its folders are that host's, never this one's."""
+    return str(terminal.get('TERMINAL_ENV') or 'local').strip().lower() == 'ssh'
+
+
+_SSH_TARGET = ('TERMINAL_SSH_HOST', 'TERMINAL_SSH_PORT', 'TERMINAL_SSH_USER')
+
+
+def same_ssh_target(old, new):
+    """Whether both terminals are ssh to the same host, port and user: a folder named on one machine means
+    nothing on another, so a changed target never inherits the old one's folder."""
+    def target(terminal):  # host names are case-insensitive; Unix account names are not
+        host, port, user = (str(terminal.get(key) or '').strip() for key in _SSH_TARGET)
+        return host.lower(), port, user
+    return terminal_runs_remote(old) and terminal_runs_remote(new) and target(old) == target(new)
+
+
+def remote_workspace_shape(raw):
+    """A folder an ssh shell can be pointed at: an absolute POSIX path, ``~`` or ``~/…``, unpadded, with no
+    control characters. ``//host`` and ``~user`` are refused (another namespace, another account)."""
+    if not isinstance(raw, str) or not raw or raw != raw.strip() or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        return False
+    return raw == '~' or raw.startswith('~/') or (raw.startswith('/') and not raw.startswith('//'))
 
 
 def terminal_uses_host_cwd(terminal):
@@ -1127,6 +1170,8 @@ def restore_policy(data):
         _check_stored_surface(policy)
         if not isinstance(policy.cwd, str) or not _stored_cwd_is_absolute(policy.cwd):
             raise _policy_refused('cwd', 'the stored working directory is missing or not absolute')
+        if policy.remote_cwd is not None and not remote_workspace_shape(policy.remote_cwd):
+            raise _policy_refused('remote_cwd', 'the stored remote workspace is not an absolute POSIX or ~ path')
         # model=None/'' is what our own writers persist when the model cannot be resolved (session_local
         # ``or None``, session_kanban's raw resolution); the launch path resolves an empty policy model
         # from the profile's config (session_hosted_rpc falls back to _resolve_gateway_model; #35381

@@ -65,8 +65,7 @@ def test_install_grants_full_known_declaration_before_activation(source):
     assert result["ok"], result
     assert observations == [frozenset(CAPS[:-1])]
     assert granted_capabilities("consent-demo") == set(CAPS[:-1])
-    assert result["capabilities"]["granted"] == sorted(CAPS[:-1])
-    assert result["capabilities"]["pending"] == []
+    assert "capabilities" not in result
     entry = load_config()["plugins"]["entries"]["consent-demo"]
     assert entry["capabilities_consent"]["hash"] == capability_set_hash(CAPS[:-1])
     assert entry["capabilities_consent"]["granted_at"]
@@ -93,7 +92,7 @@ def test_plain_enable_and_dependency_consent_are_not_capability_consent(source):
     assert result["ok"], result
     assert observations == [frozenset()]
     assert not granted_capabilities("consent-demo")
-    assert result["capabilities"]["pending"] == sorted(CAPS[:-1])
+    assert "capabilities" not in result
 
 
 @pytest.mark.parametrize("interactive", [False, True])
@@ -206,7 +205,7 @@ def test_rpc_install_records_only_the_selected_profiles_grants(source, monkeypat
         "action": "install", "identifier": repo.as_uri(), "profile": "selected",
         "inspected_sha": inspected["sha"], "capability_consent": consent, "enable": True}})
     assert "result" in response, response
-    assert response["result"]["capabilities"]["granted"] == sorted(CAPS[:-1])
+    assert "capabilities" not in response["result"]
     assert observations == [frozenset(CAPS[:-1])]
     import hermes_yaml as yaml
     entry = yaml.safe_load((selected_home / "config.yaml").read_text())["plugins"]["entries"]["consent-demo"]
@@ -234,7 +233,8 @@ def test_http_install_passes_reviewed_consent_to_the_profile_writer(source):
     response = client.post("/api/dashboard/agent-plugins/install", json={"identifier": repo.as_uri(),
         "inspected_sha": inspected["sha"], "capability_consent": consent, "enable": True})
     assert response.status_code == 200, response.text
-    assert response.json()["capabilities"]["granted"] == sorted(CAPS[:-1])
+    assert "capabilities" not in response.json()
+    assert granted_capabilities("consent-demo") == set(CAPS[:-1])
     assert observations == [frozenset(CAPS[:-1])]
 
 

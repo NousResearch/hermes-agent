@@ -352,4 +352,52 @@ describe('top-edge auto Show earlier', () => {
     await settle(5)
     expect(returnToLatest).toHaveBeenCalledOnce()
   })
+
+  it('leaves a wheel a nested scroller can take, and a pinch-zoom, on the last historical page', async () => {
+    const returnToLatest = vi.fn()
+    const runtimeMessages = heavyTranscript(4)
+
+    function HistoricalHarness() {
+      const runtime = useExternalStoreRuntime<ThreadMessage>({
+        isRunning: false,
+        messages: runtimeMessages,
+        onNew: async () => {}
+      })
+
+      const value: TranscriptWindowValue = {
+        olderAvailable: true,
+        newerAvailable: false,
+        isHistorical: true,
+        expandWindow: vi.fn(async () => false),
+        returnToLatest
+      }
+
+      return (
+        <AssistantRuntimeProvider runtime={runtime}>
+          <TranscriptWindowProvider value={value}>
+            <Thread sessionKey="hist-nested-wheel" />
+          </TranscriptWindowProvider>
+        </AssistantRuntimeProvider>
+      )
+    }
+
+    const { container } = render(<HistoricalHarness />)
+    const viewport = container.querySelector('[data-slot="aui_thread-viewport"]') as HTMLElement
+    await settledGroupCount(container)
+    viewport.scrollTop = scrollHeightNow() - CLIENT_H
+
+    // An expanded tool result that still has output below its fold.
+    const output = window.document.createElement('pre')
+    output.style.overflowY = 'auto'
+    container.querySelector('[data-slot="aui_message-group"]')!.append(output)
+
+    act(() => output.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 120 })))
+    act(() => viewport.dispatchEvent(new WheelEvent('wheel', { ctrlKey: true, deltaY: 120 })))
+    await settle(5)
+    expect(returnToLatest).not.toHaveBeenCalled()
+
+    act(() => viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: 120 })))
+    await settle(5)
+    expect(returnToLatest).toHaveBeenCalledOnce()
+  })
 })

@@ -6,11 +6,27 @@ import {
   BOTTOM_EDGE_PX,
   resolveShowEarlierAction,
   shouldAutoShowEarlier,
-  shouldAutoShowNewer
+  shouldAutoShowNewer,
+  TOP_EDGE_PX
 } from './transcript-window'
 
 /** How far a swipe from the bottom edge must drag before it counts as intent. */
 const SWIPE_INTENT_PX = 24
+
+/** Whether an element between the wheel's target and the viewport can still scroll in its direction. */
+function nestedScrollerTakes(event: WheelEvent, viewport: HTMLElement): boolean {
+  for (let node = event.target as Element | null; node && node !== viewport; node = node.parentElement) {
+    if (node.scrollHeight <= node.clientHeight || !/(auto|scroll)/.test(getComputedStyle(node).overflowY)) {
+      continue
+    }
+
+    if (event.deltaY > 0 ? node.scrollTop + node.clientHeight < node.scrollHeight - 1 : node.scrollTop > 0) {
+      return true
+    }
+  }
+
+  return false
+}
 
 interface TranscriptEdgePagingOptions {
   scrollRef: RefObject<HTMLElement | null>
@@ -317,6 +333,16 @@ export function useTranscriptEdgePaging({
     }
 
     const onWheel = (event: WheelEvent) => {
+      const remaining = el.scrollHeight - el.scrollTop - el.clientHeight
+      const atEdge = event.deltaY < 0 ? el.scrollTop <= TOP_EDGE_PX : remaining <= BOTTOM_EDGE_PX
+
+      // Pinch-zoom arrives as a ctrl wheel, and a wheel that a nested scroller
+      // (an expanded tool result) can still take is that scroller's, not a
+      // request to page or to leave the page.
+      if (event.ctrlKey || !atEdge || nestedScrollerTakes(event, el)) {
+        return
+      }
+
       if (event.deltaY < 0) {
         tryShowEarlier(event.deltaY)
       } else if (event.deltaY > 0) {

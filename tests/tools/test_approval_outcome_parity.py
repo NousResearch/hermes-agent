@@ -13,7 +13,7 @@ import pytest
 
 from approval import context as approval_context, human_wait as approval_human_wait
 from tools import terminal_tool
-from tools import terminal_tool_sudo
+from terminal_backends import sudo as terminal_tool_sudo
 
 
 @pytest.fixture(autouse=True)

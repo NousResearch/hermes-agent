@@ -13,10 +13,10 @@ import time
 
 import pytest
 
-import tools.process_registry as process_registry_module
+import terminal_backends.process_registry as process_registry_module
 from tools import terminal_tool as tt
-from tools.process_registry import ProcessRegistry, ProcessSession
-from tools.terminal_tool_lifecycle import _cleanup_inactive_envs, _evict_environment_for_task, cleanup_vm
+from terminal_backends.process_registry import ProcessRegistry, ProcessSession
+from terminal_backends.lifecycle import _cleanup_inactive_envs, _evict_environment_for_task, cleanup_vm
 
 RAW_ID = "20261014_014945_b75b1f"
 ENV_KEY = f"session:{RAW_ID}"

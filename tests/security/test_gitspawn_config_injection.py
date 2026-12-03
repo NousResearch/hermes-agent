@@ -163,7 +163,7 @@ def test_gateway_git_probe_is_safe(malicious_repo):
 
 
 def test_working_diff_is_safe(malicious_repo):
-    from tools.working_diff import collect_working_diff
+    from hermes_cli.working_diff import collect_working_diff
     repo, marker = malicious_repo
     collect_working_diff(str(repo), "working")
     assert _fired(marker) == []

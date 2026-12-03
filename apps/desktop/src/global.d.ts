@@ -439,6 +439,8 @@ declare global {
       localModelsEnabled?: boolean
       /** Dev-only launch flag (`--fresh-install`, unpackaged builds): onboarding treats this launch as a fresh install. */
       assumeFreshInstall?: boolean
+      /** Main-process fact: this app launch's id, the same in every window until the app quits. */
+      launchId?: string
       /** Sanitized local `display.skin`, available before any gateway connects. */
       localSkin?: { profile: string; skin: HermesSkin } | null
       /** This machine's shared UI preferences store (#145213): preload IPC natively,
@@ -786,6 +788,9 @@ declare global {
         apply: (opts?: DesktopUpdateApplyOptions) => Promise<DesktopUpdateApplyResult>
         /** Persist this source install's update channel and return the fresh check. */
         setChannel?: (name: 'main' | 'stable') => Promise<DesktopUpdateStatus>
+        getPrestage?: () => Promise<DesktopUpdatePrestagePreference>
+        setPrestage?: (enabled: boolean) => Promise<DesktopUpdatePrestagePreference>
+        onStatus?: (callback: (patch: DesktopUpdateStatusPatch) => void) => () => void
         onProgress: (callback: (payload: DesktopUpdateProgress) => void) => () => void
         /** Claim the pending packaged self-update run (null when none or already claimed). */
         takePendingRun?: () => Promise<UpdateRunReport | null>
@@ -1020,6 +1025,19 @@ export interface DesktopUpdateCommit {
 export type UpdaterMechanismClient =
   'app-installer' | 'electron-updater' | 'external' | 'microsoft-store' | 'windows-handoff' | 'posix-handoff' | 'manual'
 
+export type DesktopUpdatePrestageState = 'idle' | 'staging' | 'ready' | 'failed'
+
+export interface DesktopUpdatePrestagePreference {
+  enabled: boolean
+  supported: boolean
+}
+
+export interface DesktopUpdateStatusPatch {
+  preparedVersion?: string
+  prestageStatus: DesktopUpdatePrestageState
+  prestageSupported: boolean
+}
+
 export interface DesktopUpdateStatus {
   supported: boolean
   retirement?: {
@@ -1031,6 +1049,12 @@ export interface DesktopUpdateStatus {
   /** Which mechanism owns updates for this install (see electron/updater). */
   mechanism?: UpdaterMechanismClient
   updateAvailable?: boolean
+  /** Version already downloaded/staged in the background and ready for immediate restart. */
+  preparedVersion?: string
+  /** Current background pre-stage lifecycle state for packaged updates. */
+  prestageStatus?: DesktopUpdatePrestageState
+  /** True when this install supports background pre-download/pre-stage. */
+  prestageSupported?: boolean
   branch?: string
   currentBranch?: string
   reason?: string
@@ -1167,6 +1191,7 @@ export interface HermesConnection {
   remoteIdentity?: string
   remoteKind?: 'cloud' | 'ssh' | 'url'
   remoteHermesVersion?: string
+  nativeChrome?: { start: number; top: number; end: number }
   nativeOverlayWidth: number
   source?: 'env' | 'local' | 'settings'
   token: string
@@ -1216,6 +1241,7 @@ export interface HermesWindowState {
   isMaximized?: boolean
   isMinimized?: boolean
   isVisible?: boolean
+  nativeChrome?: { start: number; top: number; end: number }
   nativeOverlayWidth: number
   windowButtonPosition: { x: number; y: number } | null
 }
@@ -1423,6 +1449,13 @@ export interface DesktopRosterAgent {
   profile: string
   targetProfile?: string
   handle: string
+  /** Credential-free `/api/profiles` fields Electron enumerates for this row.
+   *  The only source of another machine's title/display name — the renderer's
+   *  own profile list answers for the active gateway alone. */
+  profileMetadata?: {
+    display_name?: string
+    title?: string
+  }
   // False when this source lists the profile but does not serve it.
   // Absent means the source's own reachable flag.
   reachable?: boolean

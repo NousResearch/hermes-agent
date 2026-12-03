@@ -240,6 +240,10 @@ class LoadedPlugin:
     load_failed: bool = False  # its import or register() raised or overran its deadline
     # Bundled platform recorded as a not-yet-imported loader (see _register_deferred_platform).
     deferred: bool = False
+    # Declared requirements this process cannot import, as the turn-start notice last read them
+    # (agent_init_plugin_deps); None until then, () once satisfied. A rediscovery builds fresh entries.
+    missing_dependencies: Optional[tuple[str, ...]] = None
+    dependencies_read_on: Optional[tuple[str, ...]] = None  # the sys.path that verdict was read under
 
 
 def _resolve_hook_callback_timeout() -> float:
@@ -1545,14 +1549,14 @@ def get_plugin_toolsets() -> list[tuple]:
         from tools.registry import registry
     except Exception:
         return []
-    from toolsets import TOOLSETS
+    from tools.toolsets import TOOLSETS
     # Group plugin tool names by their toolset, then map each toolset back to the plugin that
     # registered it (first owner wins) for the description.
     toolset_tools: dict[str, list[str]] = {}
     for tool_name in manager._plugin_tool_names:
         entry = registry.get_entry(tool_name)
-        # A toolset that toolsets.py declares stays a core toolset when a plugin adds a tool to it,
-        # the rule toolsets._get_plugin_toolset_names applies. Counted as a plugin toolset it would
+        # A toolset that tools/toolsets.py declares stays a core toolset when a plugin adds a tool to it,
+        # the rule tools.toolsets._get_plugin_toolset_names applies. Counted as a plugin toolset it would
         # be turned on for every platform (tools_config._enabled_plugin_toolsets).
         if entry and entry.toolset not in TOOLSETS:
             toolset_tools.setdefault(entry.toolset, []).append(entry.name)

@@ -13,7 +13,8 @@ def _mirror(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("_HERMES_GATEWAY", "1")  # inherited from the gateway that spawned the shell
     monkeypatch.setenv("TERMINAL_CWD", "/gateway/terminal/cwd")
-    _mirror_config_to_env({"terminal": {"backend": "local", "cwd": "/configured/cwd"}}, True)
+    terminal = {"backend": "local", "cwd": "/configured/cwd"}
+    _mirror_config_to_env({"terminal": dict(terminal)}, {"terminal": terminal}, True)
     return os.environ["TERMINAL_CWD"]
 
 

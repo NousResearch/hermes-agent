@@ -464,7 +464,7 @@ def _run_post_turn_followups(
     # and compression-chain aware (same fail-closed gate as the poller): session B must
     # not consume session A's event.  Unclaimable events are requeued for the poller.
     try:
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
         # _release_turn_scopes / _post_turn_housekeeping have released the worker's runtime scopes. Queue ownership,
         # notification policy and nested dispatch still belong to this session.
         from agent.completion_notices.awaiting import drained_for

@@ -113,7 +113,7 @@ OPERATOR_SECRETS = ["MY_APP_KEY", "DEPLOY_WEBHOOK_SECRET", "SLACK_USER_TOKEN", "
 @pytest.mark.parametrize("builder", ["foreground", "background", "nonterminal"])
 def test_adapter_and_provider_profile_secrets_never_reach_children(child_env, monkeypatch, builder):
     from providers import list_providers
-    from tools.env_passthrough import is_env_passthrough, register_env_passthrough
+    from terminal_backends.env_passthrough import is_env_passthrough, register_env_passthrough
     secrets = set(ADAPTER_SECRETS)
     # child_env's HERMES_HOME has no provider plugins, so these are the bundled profiles.
     secrets.update(name for profile in list_providers() for name in (profile.env_vars or ()))
@@ -146,7 +146,7 @@ def test_user_platform_plugin_secrets_belong_to_their_own_profile(child_env, mon
     it, the name is stripped from every child and refused for passthrough; bound to a sibling
     profile, the sibling's own same-named value is its user variable and reaches its children."""
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from tools.env_passthrough import is_env_passthrough, register_env_passthrough
+    from terminal_backends.env_passthrough import is_env_passthrough, register_env_passthrough
     a, b = child_env / "profiles" / "a", child_env / "profiles" / "b"
     _user_platform_plugin(a, "chatx", "CHATX_SIGNING_SECRET")
     b.mkdir(parents=True)
@@ -355,7 +355,7 @@ def test_inheriting_child_gets_provider_keys_but_never_adapter_secrets(child_env
 
 def test_runtime_adapter_secret_follows_the_bound_profiles_registry(child_env, monkeypatch):
     from gateway.platform_registry import PlatformEntry, platform_registry
-    from tools.env_passthrough import is_env_passthrough, register_env_passthrough
+    from terminal_backends.env_passthrough import is_env_passthrough, register_env_passthrough
     home_a, home_b = child_env / "hermes", child_env / "profile-b"
     home_a.mkdir(exist_ok=True)
     home_b.mkdir()
@@ -389,7 +389,7 @@ def test_passthrough_accepted_before_an_adapter_owns_the_name_stops_forwarding_i
     from agent import secret_scope as ss
     from gateway.platform_registry import PlatformEntry, platform_registry
     from tools.code_execution_env import _scrub_child_env
-    from tools.env_passthrough import register_env_passthrough
+    from terminal_backends.env_passthrough import register_env_passthrough
     name, names = "ACME_CHAT_SIGNING_SECRET", ["ACME_CHAT_SIGNING_SECRET", "MY_APP_KEY"]
     monkeypatch.setenv(name, "fake-secret")
     monkeypatch.setenv("MY_APP_KEY", "operator")
@@ -449,7 +449,7 @@ def test_builders_strip_runtime_markers_and_owned_paths(child_env, monkeypatch, 
     ("nonterminal", None, None),
 ])
 def test_force_prefix_is_not_plugin_passthrough(child_env, monkeypatch, builder, base_force, extra_force):
-    from tools.env_passthrough import register_env_passthrough, is_env_passthrough
+    from terminal_backends.env_passthrough import register_env_passthrough, is_env_passthrough
     register_env_passthrough(["OPENAI_API_KEY", "AUXILIARY_VISION_API_KEY", "SERVICE_TOKEN"])
     assert not is_env_passthrough("OPENAI_API_KEY")
     assert not is_env_passthrough("AUXILIARY_VISION_API_KEY")
@@ -472,7 +472,7 @@ def test_force_prefix_is_not_plugin_passthrough(child_env, monkeypatch, builder,
     assert "AUXILIARY_VISION_API_KEY" not in result
     assert not any(k.startswith("_HERMES_FORCE_") for k in result)
     # Even a buggy plugin hook cannot bypass dynamic-secret exclusion.
-    with patch("tools.env_passthrough.is_env_passthrough", return_value=True):
+    with patch("terminal_backends.env_passthrough.is_env_passthrough", return_value=True):
         assert "AUXILIARY_VISION_API_KEY" not in factories[builder]()
 
 
@@ -482,7 +482,7 @@ def test_buzz_context_and_plain_process_value(child_env, monkeypatch, managed, p
     from agent import secret_scope as ss
     from gateway.session_context import _SESSION_PLATFORM
     from tools.code_execution_env import _scrub_child_env
-    from tools.env_passthrough import register_env_passthrough, is_env_passthrough
+    from terminal_backends.env_passthrough import register_env_passthrough, is_env_passthrough
     buzz = {"BUZZ_PRIVATE_KEY": "fake-process", "BUZZ_AUTH_TAG": "fake-tag", "BUZZ_RELAY_URL": "fake-relay"}
     for k, v in buzz.items():
         monkeypatch.setenv(k, v)
@@ -537,7 +537,7 @@ def test_buzz_secret_never_reaches_second_profile_via_snapshot(child_env, monkey
 @pytest.mark.parametrize("scoped,expected", [({"SERVICE_TOKEN": "fake-routed"}, "fake-routed"), ({}, None)])
 def test_profile_passthrough_in_terminal_child(child_env, monkeypatch, scoped, expected):
     from agent import secret_scope as ss
-    from tools.env_passthrough import register_env_passthrough
+    from terminal_backends.env_passthrough import register_env_passthrough
     register_env_passthrough(["SERVICE_TOKEN"])
     monkeypatch.setenv("SERVICE_TOKEN", "fake-default")
     ss.set_multiplex_active(True)
@@ -989,7 +989,7 @@ class TestNativeEnvironmentContracts:
 
         with patch("tools.code_execution_tool._load_config",
                    return_value={"mode": "strict"}), \
-             patch("model_tools.handle_function_call",
+             patch("tools.calls.handle_function_call",
                    side_effect=_mock_handle_function_call), \
              patch("tools.code_execution_env._uses_hermes_python_environment",
                    return_value=same_env), \
@@ -1365,7 +1365,7 @@ class TestProfileScopedPassthrough:
     def test_make_run_env_uses_active_profile_for_passthrough(self, monkeypatch):
         """Allowlisted values must come from the routed profile, not os.environ."""
         from agent import secret_scope as ss
-        from tools.env_passthrough import clear_env_passthrough, register_env_passthrough
+        from terminal_backends.env_passthrough import clear_env_passthrough, register_env_passthrough
         from terminal_backends.local import _make_run_env
 
         clear_env_passthrough()
@@ -1385,7 +1385,7 @@ class TestProfileScopedPassthrough:
     def test_make_run_env_omits_missing_scoped_passthrough(self, monkeypatch):
         """A missing routed secret must not fall back to the default profile."""
         from agent import secret_scope as ss
-        from tools.env_passthrough import clear_env_passthrough, register_env_passthrough
+        from terminal_backends.env_passthrough import clear_env_passthrough, register_env_passthrough
         from terminal_backends.local import _make_run_env
 
         clear_env_passthrough()

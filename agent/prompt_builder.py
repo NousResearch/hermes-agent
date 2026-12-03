@@ -690,12 +690,16 @@ PLATFORM_HINTS = {
         "flavor (tables, syntax-highlighted code, math via $...$, task lists, callouts). Deliver files by writing "
         "MEDIA:/absolute/path/to/file — any file type: images/audio/video render inline, everything else becomes a "
         "card with Download and preview buttons. Remote image URLs render via ![alt](url); local files ONLY via MEDIA: "
-        "(local markdown images are blocked). Inline widget/chart (living IN the chat): write an HTML file, then put "
+        "(local markdown images are blocked). A page, app, mockup or game: write a self-contained HTML file with "
+        "its own styling and open it in the preview pane beside the chat with desktop_preview(action=\"open\", "
+        "url=\"/abs/path.html\"), never redrawn in the chat; a file you already made that the user asks to see opens "
+        "there as-is. Small inline widget "
+        "or chart (living IN the chat): write an HTML file, then put "
         "::preview{file=\"path.html\"} alone on its own line (plugins can register more ::name{...} directives). The "
         "frame already themes it — the app's live theme arrives as var(--foreground), var(--muted-foreground), "
         "var(--accent), var(--border), var(--card), plus the app font, zero margins, and a transparent background, "
-        "injected before your styles — so use those vars for color and don't set your own background, font, or margins "
-        "(only a standalone PAGE — mockup, poster, game — overrides them). The frame spans the chat column up to 960px "
+        "injected before your styles — so use those vars for color and don't set your own background, font, or "
+        "margins. The frame spans the chat column up to 960px "
         "and follows it on resize, and its height follows your content live up to 1200px: lay content out fluidly and "
         "flush left, with no centering wrappers, and size charts from the frame's current width, redrawing on resize. "
         "Widgets talk back: data-hermes-send=\"prompt\" on any clickable "
@@ -819,7 +823,7 @@ def _tenv_read(name: str, default: str = "") -> str:
     the active profile's settings (raw os.getenv could read a previous profile's value).
     Only an import failure falls back — an active refusal scope must raise."""
     try:
-        from tools.terminal_scope import terminal_env
+        from terminal_backends.terminal_scope import terminal_env
     except ImportError:
         return os.getenv(name, default)
     return terminal_env(name, default)
@@ -838,8 +842,8 @@ _BACKEND_PROBE_CMD = (
 
 def _run_backend_probe(env_type: str, terminal_tool) -> str:
     """Execute the probe command inside a freshly built backend; "" when it yields nothing."""
-    from tools.terminal_tool_backends import _container_config_from_config, _create_environment, _ssh_config_from_config
-    from tools.terminal_tool_lifecycle import _cleanup_env
+    from terminal_backends.backends import _container_config_from_config, _create_environment, _ssh_config_from_config
+    from terminal_backends.lifecycle import _cleanup_env
 
     config = terminal_tool._get_env_config()
     # Same container_config shaper as the live terminal path: a private copy of the key table here

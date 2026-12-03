@@ -9,10 +9,11 @@ import pytest
 
 from agent import terminal_env_registry as reg
 from agent.terminal_env_provider import TerminalEnvironmentProvider
-from tools import file_tools, file_tools_paths, terminal_tool
+from tools import file_tools, terminal_tool
+from terminal_backends import workspace_paths as file_tools_paths
 from bots.desktop import placement
 from terminal_backends import streams
-from tools.terminal_tool_backends import _create_environment
+from terminal_backends.backends import _create_environment
 
 
 class _SpaceEnv:
@@ -151,7 +152,7 @@ def test_a_string_exec_prefix_is_refused_instead_of_split_into_characters():
 
 
 def test_a_failed_sandbox_bring_up_is_not_retried_on_every_path_resolution(monkeypatch):
-    from tools import terminal_tool_lifecycle
+    from terminal_backends import lifecycle as terminal_tool_lifecycle
 
     attempts = []
 

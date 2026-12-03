@@ -3,13 +3,17 @@ Anthropic/Claude-Code status probes, and the poller for provider-profile device 
 """
 
 import contextlib
+import contextvars
 import logging
 import functools
 import os
+import secrets
 import threading
 import time
 from datetime import datetime, timezone, UTC
 from typing import Any, Dict, Optional
+
+from agent.deadline import poll_until
 
 # Same logger the code used before extraction (record parity).
 _log = logging.getLogger("hermes_cli.web_server")
@@ -40,9 +44,90 @@ def _token_status(source: str, source_label: str, creds: dict[str, Any]) -> dict
     }
 
 
+def is_hermes_minted_anthropic_oauth(row: Any) -> bool:
+    """A pooled OAuth row Hermes minted (``hermes auth add anthropic``, the PKCE file's seed): the rows
+    this card's sign-in is made of, and the only rows its disconnect removes.
+
+    ``claude_code`` rows belong to the claude-code card, ``env:*`` rows to the env-var leg below (which
+    keeps their "remove it under Keys" hint), and API-key rows to Keys."""
+    from agent.credential_pool import AUTH_TYPE_OAUTH
+
+    if not isinstance(row, dict) or row.get("auth_type") != AUTH_TYPE_OAUTH:
+        return False
+    source = str(row.get("source") or "")
+    return source != "claude_code" and not source.startswith("env:")
+
+
+def _is_hermes_owned_anthropic_login(row: Any) -> bool:
+    """A usable pooled sign-in this card owns: a Hermes-minted OAuth row with an access token, not
+    marked dead, and not expired with nothing to refresh it."""
+    from agent.credential_pool import STATUS_DEAD
+
+    if not is_hermes_minted_anthropic_oauth(row) or not row.get("access_token") or row.get("last_status") == STATUS_DEAD:
+        return False
+    expires_at_ms = row.get("expires_at_ms")
+    expired = isinstance(expires_at_ms, (int, float)) and expires_at_ms <= time.time() * 1000
+    return bool(row.get("refresh_token")) or not expired
+
+
+def own_credential_pool(provider_id: str) -> list[Any]:
+    """The ACTIVE profile's own pool rows for *provider_id*, without ``read_credential_pool``'s
+    global-root fallback: the rows a disconnect in this profile may rewrite."""
+    from hermes_cli.auth import _load_auth_store
+
+    pool = _load_auth_store().get("credential_pool")
+    rows = pool.get(provider_id) if isinstance(pool, dict) else None
+    return list(rows) if isinstance(rows, list) else []
+
+
+def login_inherited_from_root(provider_id: str) -> bool:
+    """True in a named profile whose ``auth.json`` holds nothing for *provider_id* while the default
+    profile's does: the login it shows is root's, read through the root fallback
+    (``read_credential_pool`` / ``_load_provider_state``). Root owns that login's lifecycle, so a
+    disconnect here must neither delete it nor write a profile copy of root's rows (a copy shadows
+    every later root change)."""
+    from hermes_cli.auth import _global_auth_file_path, _load_auth_store, _load_global_auth_store, pool_is_per_profile
+
+    if _global_auth_file_path() is None:
+        return False
+
+    def _holds(store: dict[str, Any], *, pool: bool) -> bool:
+        providers = store.get("providers")
+        if isinstance(providers, dict) and isinstance(providers.get(provider_id), dict):
+            return True
+        rows = store.get("credential_pool")
+        rows = rows.get(provider_id) if pool and isinstance(rows, dict) else None
+        return isinstance(rows, list) and bool(rows)
+
+    return not _holds(_load_auth_store(), pool=True) and _holds(
+        _load_global_auth_store(), pool=not pool_is_per_profile(provider_id))
+
+
+def _anthropic_pool_status() -> Optional[dict[str, Any]]:
+    """Status of the first Hermes-owned Anthropic sign-in in the credential pool, or None.
+
+    ``hermes auth add anthropic`` writes ONLY the pool (never ``.anthropic_oauth.json``), so
+    without this leg the card reads "Not connected" while that login serves every request (#130480).
+    Raw read (``read_credential_pool``): no seeding or persist from a status poll."""
+    from hermes_cli.auth import read_credential_pool
+
+    rows = [row for row in read_credential_pool("anthropic") if _is_hermes_owned_anthropic_login(row)]
+    if not rows:
+        return None
+    row = min(rows, key=lambda item: item.get("priority") if isinstance(item.get("priority"), int) else 0)
+    inherited = login_inherited_from_root("anthropic")
+    label = ", ".join(part for part in (
+        str(row.get("label") or row.get("id") or "").strip(), "default profile" if inherited else "") if part)
+    return {**_token_status(
+        "credential_pool", f"Credential pool ({label})" if label else "Credential pool",
+        {"accessToken": row.get("access_token"), "refreshToken": row.get("refresh_token"),
+         "expiresAt": row.get("expires_at_ms")},
+    ), "inherited": inherited}
+
+
 def _anthropic_oauth_status() -> dict[str, Any]:
-    """Status for the "Anthropic Account" card: Hermes-managed PKCE file first, then the
-    registry-ordered env vars (process env — where Bitwarden-sourced secrets land — then .env).
+    """Status for the "Anthropic Account" card: Hermes-managed PKCE credentials first,
+    then the credential pool and registry-ordered env vars.
 
     Claude Code's ``~/.claude/.credentials.json`` is deliberately NOT read here; it has its own
     ``claude-code`` entry, and counting it here would shadow a real ANTHROPIC_API_KEY.
@@ -54,6 +139,10 @@ def _anthropic_oauth_status() -> dict[str, Any]:
         hermes_creds = None
     if hermes_creds and hermes_creds.get("accessToken"):
         return _token_status("hermes_pkce", f"Hermes PKCE ({_get_hermes_oauth_file()})", hermes_creds)
+
+    pool_status = _anthropic_pool_status()
+    if pool_status is not None:
+        return pool_status
 
     env_var_order: tuple = ("ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
     try:
@@ -126,6 +215,17 @@ def _external_process_cli_command(provider_id: str, default: str) -> str:
     return default
 
 
+def _scoped_card(entry: dict[str, Any]) -> dict[str, Any]:
+    """A curated card rendered in the caller's profile scope: a discontinued login's command is its remedy,
+    ``hermes [-p <profile> ]model``, which must change THIS profile's model, not the sticky one."""
+    from agent.turn_failure_copy import discontinued_login_remedy, oauth_relogin_command
+
+    card = dict(entry)
+    if discontinued_login_remedy(card["id"]):
+        card["cli_command"] = oauth_relogin_command(card["id"])
+    return card
+
+
 # Hand-tuned OAuth/account cards: the bits not derivable from the unified provider catalog
 # (``flow``, ``status_fn``, ``cli_command``, display order). OVERRIDE BASE for
 # ``_build_oauth_catalog()``, which unions them with every accounts-tab provider so new
@@ -141,8 +241,10 @@ _OAUTH_PROVIDER_CATALOG: tuple[dict[str, Any], ...] = (
      "cli_command": "hermes auth add openai-codex", "docs_url": "https://platform.openai.com/docs",
      "status_fn": None},
     {"id": "qwen-oauth", "name": "Qwen (legacy Qwen CLI login, discontinued)", "flow": "external",
-     "cli_command": "hermes auth add qwen-oauth", "docs_url": "https://github.com/QwenLM/qwen-code",
-     "status_fn": None},
+     # The login is discontinued: the fix is an API-key Qwen provider picked in `hermes model`, which
+     # saves that choice itself, so the re-check confirms the saved model (#161244).
+     "cli_command": "hermes model", "docs_url": "https://github.com/QwenLM/qwen-code",
+     "status_fn": None, "completion": "saved_model"},
     # Structurally device-code (verification URI + user code + token polling) with a PKCE
     # code-binding extension that doesn't change the operator UX.
     {"id": "minimax-oauth", "name": "MiniMax (OAuth)", "flow": "device_code",
@@ -172,6 +274,69 @@ def _oauth_profile_name(profile: Optional[str]) -> Optional[str]:
     return requested
 
 
+# In-memory (single-process) session registry for the dashboard sign-in flows; GC'd on /start.
+_OAUTH_SESSION_TTL_SECONDS = 15 * 60
+
+
+def _new_oauth_session(provider_id: str, flow: str, profile: Optional[str] = None) -> tuple[str, dict[str, Any]]:
+    """Create + register a new OAuth session, return (session_id, session_dict)."""
+    sid = secrets.token_urlsafe(16)
+    sess = {
+        "session_id": sid, "provider": provider_id, "flow": flow, "profile": _oauth_profile_name(profile),
+        "created_at": time.time(),
+        "status": "pending",  # pending | approved | denied | expired | error
+        "error_message": None,
+    }
+    with _oauth_sessions_lock:
+        _oauth_sessions[sid] = sess
+    return sid, sess
+
+
+def _drop_oauth_session(sid: str) -> None:
+    """Forget a session that never got started, so the dashboard does not poll a corpse forever."""
+    with _oauth_sessions_lock:
+        _oauth_sessions.pop(sid, None)
+
+
+def _gc_oauth_sessions() -> None:
+    cutoff = time.time() - _OAUTH_SESSION_TTL_SECONDS
+    with _oauth_sessions_lock:
+        for sid in [sid for sid, sess in _oauth_sessions.items() if sess["created_at"] < cutoff]:
+            _oauth_sessions.pop(sid, None)
+
+
+def _start_poller(target, sid: str, prefix: str = "oauth-poll") -> None:
+    with _oauth_sessions_lock:
+        sess = _oauth_sessions.get(sid)
+
+    def run() -> None:
+        try:
+            target(sid)
+        finally:  # the session's status is final once its poller returns
+            from hermes_cli.observability.shared_metrics_setup import settle_oauth_setup
+            settle_oauth_setup(sess)
+
+    # The poller saves credentials under ``_profile_scope(sess['profile'])``; an implicit
+    # selector (None) must resolve in the REQUEST's home (a secondary-profile native ticket's
+    # override), so the thread runs in a copy of the starting request's context.
+    context = contextvars.copy_context()
+    threading.Thread(target=context.run, args=(run,), daemon=True, name=f"{prefix}-{sid[:6]}").start()
+
+
+def _track_oauth_setup(flow, session_id: str) -> None:
+    """Hand the setup flow to its session; settle it now if the poller already ended."""
+    from hermes_cli.observability.shared_metrics_setup import (
+        attach_oauth_setup, finish_provider_setup, settle_oauth_setup,
+    )
+    with _oauth_sessions_lock:
+        sess = _oauth_sessions.get(session_id)
+    if sess is None:  # cancelled before the start response even returned
+        finish_provider_setup(flow, "abandoned")
+        return
+    attach_oauth_setup(sess, flow)
+    settle_oauth_setup(sess)
+
+
 def _oauth_poller(label: str):
     """Wrap a device-code poller body ``fn(session_id, sess)``: vanished session is a no-op,
     success marks ``approved``, any exception records ``error`` + ``error_message`` on the
@@ -184,7 +349,8 @@ def _oauth_poller(label: str):
             if not sess:
                 return
             try:
-                fn(session_id, sess)
+                if fn(session_id, sess) is False:
+                    return
                 with _oauth_sessions_lock:
                     # A body that already settled the session (a sign-in the user declined in the
                     # browser is ``denied`` with a ``reason``) keeps its verdict.
@@ -355,15 +521,11 @@ def _xai_device_poller(session_id: str, sess: dict[str, Any]) -> None:
 
 def _sleep_unless_cancelled(sess: dict[str, Any], seconds: float) -> bool:
     """Sleep *seconds* in short ticks; True as soon as the session is cancelled."""
-    deadline = time.monotonic() + seconds
-    while True:
+    def _cancelled() -> bool:
         with _oauth_sessions_lock:
-            if sess.get("cancelled"):
-                return True
-        left = deadline - time.monotonic()
-        if left <= 0:
-            return False
-        time.sleep(min(0.25, left))
+            return bool(sess.get("cancelled"))
+
+    return poll_until(_cancelled, seconds, 0.25)
 
 
 _DEVICE_LOGIN_ENDINGS = {"denied": "Authorization was denied.", "expired": "Device code expired before approval"}
@@ -398,3 +560,12 @@ def _profile_device_poller(session_id: str, sess: dict[str, Any]) -> None:
             sess["error_message"] = result.get("message") or _DEVICE_LOGIN_ENDINGS.get(status) or "Sign-in failed"
             return
         profile.save_device_login(result.get("credential"))
+
+
+@_oauth_poller("provider-pkce")
+def _profile_pkce_poller(session_id: str, sess: dict[str, Any]) -> bool:
+    """Wait for a loopback PKCE callback owned by a provider profile's ``start_pkce_login``; the
+    body (``web_routers.oauth_pkce``) settles the session itself and so always returns False."""
+    from hermes_cli.web_routers.oauth_pkce import wait_for_callback
+
+    return wait_for_callback(session_id, sess)

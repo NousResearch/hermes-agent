@@ -192,7 +192,7 @@ def _stored_breakdown(row, conversation, usage, *, tip, store) -> dict:
     the next agent restores them (``pinned_tool_defs``); a pin hash whose row was swept reads as no pin."""
     from agent.context_breakdown import stored_context_breakdown
     from agent.prompt_cache_clock import current_generation, stored_cache_window
-    from tools.mcp_tool_agent import pinned_tool_defs
+    from agent.tool_snapshot import pinned_tool_defs
     breakdown = {'categories': [], 'estimated_total': 0}
     # No prompt until an agent first built one: nothing to measure yet, the contract's pre-build shape.
     if prompt := (row.system_prompt if row is not None else None):

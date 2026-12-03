@@ -21,8 +21,9 @@ import pytest
 
 from tests.tools.test_sudo_askpass_delivery import PW, _write_fake_sudo
 from tests.waiting import wait_until
-from tools import terminal_tool, terminal_tool_sudo
-from tools import terminal_tool_sudo_askpass as askpass
+from tools import terminal_tool
+from terminal_backends import sudo as terminal_tool_sudo
+from terminal_backends import sudo_askpass as askpass
 from terminal_backends.environment import BaseEnvironment
 
 pytestmark = [
@@ -150,7 +151,7 @@ class _GatewayResponse:
 
 
 def _managed_modal_env(runner, monkeypatch):
-    from tools import credential_files
+    from terminal_backends import credential_files
     from terminal_backends import managed_modal
 
     monkeypatch.setattr(credential_files, "get_credential_file_mounts", list)
@@ -467,7 +468,7 @@ def _probe_backends():
 @pytest.mark.parametrize("index", range(3))
 def test_local_docker_ssh_still_run_the_capability_probe_once(index, monkeypatch):
     cls = _probe_backends()[index]
-    monkeypatch.setattr("tools.terminal_tool_sudo_askpass.platform.system", lambda: "Linux")
+    monkeypatch.setattr("terminal_backends.sudo_askpass.platform.system", lambda: "Linux")
     env = cls.__new__(cls)
     calls = []
 

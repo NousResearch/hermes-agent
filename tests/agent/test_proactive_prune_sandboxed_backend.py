@@ -8,7 +8,7 @@ These tests use the real path translation (``to_agent_visible_cache_path`` is no
 
 import pytest
 
-from tools.credential_files import get_cache_directory_mounts
+from terminal_backends.credential_files import get_cache_directory_mounts
 from tools.results import archive_compaction_drops, write_pruned_original
 
 _BODY = "original body " * 200

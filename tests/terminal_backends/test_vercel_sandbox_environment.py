@@ -216,9 +216,9 @@ def vercel_sdk(monkeypatch):
 @pytest.fixture()
 def vercel_module(vercel_sdk, monkeypatch):
     monkeypatch.setattr("terminal_backends.environment.is_interrupted", lambda: False)
-    monkeypatch.setattr("tools.credential_files.get_credential_file_mounts", list)
-    monkeypatch.setattr("tools.credential_files.iter_skills_files", lambda **kwargs: [])
-    monkeypatch.setattr("tools.credential_files.iter_cache_files", lambda **kwargs: [])
+    monkeypatch.setattr("terminal_backends.credential_files.get_credential_file_mounts", list)
+    monkeypatch.setattr("terminal_backends.credential_files.iter_skills_files", lambda **kwargs: [])
+    monkeypatch.setattr("terminal_backends.credential_files.iter_cache_files", lambda **kwargs: [])
 
     module = importlib.import_module("terminal_backends.vercel_sandbox")
     module = importlib.reload(module)
@@ -292,7 +292,7 @@ class TestFileSync:
         src = tmp_path / "token.txt"
         src.write_text("secret-token")
         monkeypatch.setattr(
-            "tools.credential_files.get_credential_file_mounts",
+            "terminal_backends.credential_files.get_credential_file_mounts",
             lambda: [
                 {
                     "host_path": str(src),
@@ -300,8 +300,8 @@ class TestFileSync:
                 }
             ],
         )
-        monkeypatch.setattr("tools.credential_files.iter_skills_files", lambda **kwargs: [])
-        monkeypatch.setattr("tools.credential_files.iter_cache_files", lambda **kwargs: [])
+        monkeypatch.setattr("terminal_backends.credential_files.iter_skills_files", lambda **kwargs: [])
+        monkeypatch.setattr("terminal_backends.credential_files.iter_cache_files", lambda **kwargs: [])
 
         make_env()
 
@@ -319,7 +319,7 @@ class TestFileSync:
         src = tmp_path / "token.txt"
         src.write_text("secret-token")
         monkeypatch.setattr(
-            "tools.credential_files.get_credential_file_mounts",
+            "terminal_backends.credential_files.get_credential_file_mounts",
             lambda: [
                 {
                     "host_path": str(src),
@@ -327,8 +327,8 @@ class TestFileSync:
                 }
             ],
         )
-        monkeypatch.setattr("tools.credential_files.iter_skills_files", lambda **kwargs: [])
-        monkeypatch.setattr("tools.credential_files.iter_cache_files", lambda **kwargs: [])
+        monkeypatch.setattr("terminal_backends.credential_files.iter_skills_files", lambda **kwargs: [])
+        monkeypatch.setattr("terminal_backends.credential_files.iter_cache_files", lambda **kwargs: [])
 
         env = make_env()
         src.write_text("updated-secret-token")
@@ -354,7 +354,7 @@ class TestFileSync:
         src = tmp_path / "token.txt"
         src.write_text("host-token")
         monkeypatch.setattr(
-            "tools.credential_files.get_credential_file_mounts",
+            "terminal_backends.credential_files.get_credential_file_mounts",
             lambda: [
                 {
                     "host_path": str(src),
@@ -363,11 +363,11 @@ class TestFileSync:
             ],
         )
         monkeypatch.setattr(
-            "tools.credential_files.iter_skills_files",
+            "terminal_backends.credential_files.iter_skills_files",
             lambda **kwargs: [],
         )
         monkeypatch.setattr(
-            "tools.credential_files.iter_cache_files",
+            "terminal_backends.credential_files.iter_cache_files",
             lambda **kwargs: [],
         )
         env = make_env()
@@ -408,7 +408,7 @@ class TestFileSync:
         src = tmp_path / "token.txt"
         src.write_text("host-token")
         monkeypatch.setattr(
-            "tools.credential_files.get_credential_file_mounts",
+            "terminal_backends.credential_files.get_credential_file_mounts",
             lambda: [
                 {
                     "host_path": str(src),
@@ -417,11 +417,11 @@ class TestFileSync:
             ],
         )
         monkeypatch.setattr(
-            "tools.credential_files.iter_skills_files",
+            "terminal_backends.credential_files.iter_skills_files",
             lambda **kwargs: [],
         )
         monkeypatch.setattr(
-            "tools.credential_files.iter_cache_files",
+            "terminal_backends.credential_files.iter_cache_files",
             lambda **kwargs: [],
         )
         env = make_env()

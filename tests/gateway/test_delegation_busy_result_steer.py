@@ -16,14 +16,14 @@ from tests.gateway.test_completion_delivery import AdmittingHandler, _async_even
 @pytest.fixture
 def steering_runner(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    import tools.process_registry as pr_module
+    import terminal_backends.process_registry as pr_module
     registry = pr_module.ProcessRegistry()
     registry.completion_queue = queue.Queue()
     monkeypatch.setattr(pr_module, "process_registry", registry)
     monkeypatch.setattr("gateway.run._load_gateway_config",
                         lambda *a, **k: {"delegation": {"busy_result_mode": "steer"}})
     settled = []
-    from tools import async_delegation
+    from agent.subagents import background as async_delegation
     for op in ("complete", "defer", "release"):
         monkeypatch.setattr(async_delegation, f"{op}_completion_delivery",
                             lambda delegation_id, _claim, op=op: settled.append((op, delegation_id)) or True)

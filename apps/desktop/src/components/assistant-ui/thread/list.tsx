@@ -49,6 +49,7 @@ import { responseMessageRole, ResponseMessages } from './response-group'
 import { holdSessionSwitching } from './session-switching'
 import { resolveShowEarlierAction, useTranscriptWindow } from './transcript-window'
 import { useMessagesBelow } from './use-messages-below'
+import { usePrependMeasurementKeys } from './use-prepend-measurement-keys'
 import { useStickyPromptClip } from './use-sticky-prompt-clip'
 import { useTimelineReveal } from './use-timeline-reveal'
 import { useNewerPagePin, useTranscriptEdgePaging } from './use-transcript-edge-paging'
@@ -577,50 +578,6 @@ function useThreadScrollTarget(isHistorical: boolean): GetTargetScrollTop {
 
     return resolveThreadScrollTarget(target, context)
   }, [])
-}
-
-// Row keys already present before a scrolled-up prepend. Newly prepended rows
-// outside this set render unvirtualized for one paint so layout/scroll-anchor
-// sees their real height and records contain-intrinsic-size:auto before they
-// ever skip off-screen (eliminating multi-thousand-px placeholder jumps).
-function usePrependMeasurementKeys(
-  sessionKey: string | null | undefined,
-  renderBudget: number,
-  structuralSignature: string
-) {
-  const [baselineKeys, setBaselineKeys] = useState<ReadonlySet<string> | null>(null)
-  const [trackedSessionKey, setTrackedSessionKey] = useState(sessionKey)
-  const visibleRowKeysRef = useRef<string[]>([])
-
-  if (trackedSessionKey !== sessionKey) {
-    setTrackedSessionKey(sessionKey)
-    setBaselineKeys(null)
-  }
-
-  useEffect(() => {
-    if (!baselineKeys) {
-      return
-    }
-
-    let inner = 0
-
-    const outer = requestAnimationFrame(() => {
-      inner = requestAnimationFrame(() => setBaselineKeys(null))
-    })
-
-    return () => {
-      cancelAnimationFrame(outer)
-      cancelAnimationFrame(inner)
-    }
-  }, [baselineKeys, renderBudget, structuralSignature])
-
-  const captureBaseline = useCallback(() => {
-    if (visibleRowKeysRef.current.length > 0) {
-      setBaselineKeys(new Set(visibleRowKeysRef.current))
-    }
-  }, [])
-
-  return { baselineKeys, captureBaseline, visibleRowKeysRef }
 }
 
 function useThreadBottomFollow({

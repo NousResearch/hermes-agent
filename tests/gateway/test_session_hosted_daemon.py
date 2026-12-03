@@ -3,6 +3,7 @@ import asyncio
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import sqlite3
 import threading
 import time
 
@@ -114,8 +115,6 @@ def test_native_room_service_local_member_and_restart(tmp_path):
 
 
 def test_existing_room_member_switches_off_exhausted_provider(tmp_path):
-    import sqlite3
-
     from tests.fakes.fake_llm_provider import Error, FakeLLMServer, Raw, Text
     from tests.fakes.providers.catalog_oauth import make_jwt
 
@@ -281,23 +280,24 @@ def test_room_unknown_discard_releases_only_its_followers(tmp_path):
             reply = await rpc(ws, 'groups.send', room_id='unknown', event_id='follower',
                               payload={'text': 'FOLLOWER_HOSTED', 'thread_id': 'thread'})
             assert reply['result']['accepted'], reply
-            import sqlite3
             with sqlite3.connect(f'file:{home / "state.db"}?mode=ro', uri=True) as db:
                 previous["lease"] = db.execute("SELECT process_generation FROM hosted_room_driver_leases WHERE room_id=?", ("unknown",)).fetchone()[0]
             proc.kill()
             await asyncio.to_thread(proc.wait, 10)
+        # The restarted owner cannot steal its own gateway's live lease (a fresh process generation),
+        # so it would wait out the 30 s TTL (acquire_lease -> LeaseHeldError until expiry). Expire the
+        # row as the TTL running out would; the takeover below still goes through the real acquire path.
+        with sqlite3.connect(home / 'state.db') as db:
+            db.execute('UPDATE hosted_room_driver_leases SET expires_at=? WHERE room_id=?', (time.time() - 1, 'unknown'))
 
     async def recovered(desc):
         async with websocket(home, desc) as ws:
-            # The killed owner's room lease is same-gateway with a fresh process
-            # generation, so the restarted owner cannot steal it and waits out the
-            # 30s TTL (acquire_lease -> LeaseHeldError until expiry). Measured 30.2s.
+            # ``first`` expired the killed owner's lease: the restarted owner takes it and offers discard.
             deadline = time.monotonic() + 90
             while True:
                 snapshot = await state(ws)
                 actions = [a for a in snapshot['pending_actions'] if a['kind'] == 'discard']
                 if actions:
-                    import sqlite3
                     with sqlite3.connect(f'file:{home / "state.db"}?mode=ro', uri=True) as db:
                         lease = db.execute('SELECT process_generation FROM hosted_room_driver_leases WHERE room_id=?', ('unknown',)).fetchone()
                     if lease is not None and lease[0] != previous['lease']:

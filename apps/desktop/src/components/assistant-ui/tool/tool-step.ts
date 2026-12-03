@@ -184,3 +184,17 @@ export function useToolDrawerAutoRetract(messageId: string): void {
     }
   }, [messageId, running, step, threadRuntime])
 }
+
+/**
+ * Leaf-only mount for `useToolDrawerAutoRetract`.
+ *
+ * The hook subscribes to the message's run status and step signature, both of
+ * which flip at stream rate. Rendering it as its own null component keeps
+ * those subscriptions from re-rendering the assistant message root, whose
+ * subtree is the entire message (see status-invalidation-scope.test.tsx).
+ */
+export function ToolDrawerAutoRetract({ messageId }: { messageId: string }): null {
+  useToolDrawerAutoRetract(messageId)
+
+  return null
+}

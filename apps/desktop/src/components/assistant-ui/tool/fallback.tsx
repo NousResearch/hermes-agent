@@ -159,6 +159,7 @@ function ToolPayloadDisclosure({ args, result }: { args: unknown; result: unknow
 }
 
 interface ToolStatusCopy {
+  outputAlt: string
   statusDone: string
   statusError: string
   statusRecovered: string

@@ -88,81 +88,27 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _union_branch_types(schema: dict, root_schema: Any) -> str | list | None:
-    """Branch types of a type-less ``anyOf``/``oneOf`` property, desugared to the
-    equivalent ``type`` list so ``anyOf[X, Y]`` reuses the type-list coercion machinery
-    (bare-value wrap, null guard, ``_coerce_value``'s union path). Only the branch
-    *types* are derived: deep element normalization of a native container does not
-    descend into union branches (no ``items``/``properties`` propagation). That is
-    irrelevant for string-item arrays like ``notify`` and is not a regression — the
-    whole union was skipped before.
+    """Branch types of a type-less ``anyOf``/``oneOf`` property as the equivalent ``type`` list.
 
-    The main loop only read ``prop_schema["type"]``; a union without a top-level
-    ``type`` (terminal ``notify: anyOf[boolean, array]``, a non-nullable MCP
-    ``Union[bool, list[str]]`` rendered as ``anyOf[boolean, array]``, or a plugin
-    tool registered with a raw ``anyOf``) yielded ``expected=None`` and was skipped,
-    leaving string-typed args uncoerced (#123345). Deriving the branch types here
-    lets the existing type-list machinery (the bare-value wrap branch, the null
-    guard, and ``_coerce_value``'s union path) handle unions unchanged.
-
-    Nullable MCP ``Optional[X]`` unions are collapsed to ``{type: X, nullable: true}``
-    by ``_normalize_mcp_input_schema`` before registration, so they already reach
-    coercion as a plain type; this helper covers the unions that survive normalization.
-
-    A branch that is a local ``$ref`` counts with the type it points at. Returns
-    ``None`` (leave the value alone) when the union node itself or a branch is constrained
-    by ``enum``/``const`` (even with a plain type — coercion does not validate members, so
-    it must not fabricate a disallowed value), when the node or a branch composes constraints
-    (``allOf``/``anyOf``/``oneOf``/``not``/``if``, or both ``anyOf`` and ``oneOf`` on the node),
-    has no plain scalar type (a nested type-list, an ``allOf`` wrapper, or a dangling/cyclic
-    ``$ref``), or when any branch accepts ``string``: a string value is then already valid
-    (or ambiguous) and must not be reinterpreted ("007" stays "007").
-
-    Scope of the guard (deliberate): only membership constraints (``enum``/``const``) and
-    composition stop coercion. Range/format keywords (``minimum``/``maximum``/``pattern``/
-    ``multipleOf``/``minLength`` ...) do NOT — parity with the plain-type path, which also
-    coerces through them and leaves enforcement to the handler. A known cost of the
-    presence-based guard: a *valid* member of a constrained union is left unrepaired too
-    ("2" stays "2" for ``enum: [1, 2, 3]``); validating membership after coercion, and the
-    pre-existing plain-type path's same fabrication, are tracked as a follow-up, not here.
-
-    A single remaining branch collapses to its scalar type, so pure ``anyOf[array]``
-    behaves like ``type: array`` (bare-string wrapping included); ``anyOf[array, null]``
-    stays a list and does NOT wrap a bare string, exactly like ``type: [array, null]``.
-    Types are emitted in a canonical order (scalars before containers) to keep log
-    noise deterministic; the order does not affect the coerced value.
+    A union with no top-level ``type`` (terminal ``notify: anyOf[boolean, array]``, a
+    non-nullable MCP ``Union[bool, list[str]]``) otherwise yields ``expected=None`` and
+    its string-typed values reach the handler uncoerced (#123345). Desugaring to a type
+    list reuses the type-list machinery unchanged, so ``anyOf[X, Y]`` coerces exactly
+    like ``type: [X, Y]``. Returns ``None`` (leave the value alone) when a branch has
+    no plain scalar type (nested union, dangling/cyclic ``$ref``) or any branch accepts
+    ``string``: the string is then already valid and must not be reinterpreted.
     """
-    # The union node itself may carry constraints (enum/const) or composition (allOf/not/if,
-    # or both anyOf+oneOf) that coerce past the branch types — the same fabrication class as a
-    # constrained branch, one level up. Coercion validates none of it, so leave the value alone.
-    if any(k in schema for k in ("enum", "const", "allOf", "not", "if")) or (
-        "anyOf" in schema and "oneOf" in schema
-    ):
-        return None
     for union_key in ("anyOf", "oneOf"):
         branches = schema.get(union_key)
         if not isinstance(branches, list) or not branches:
             continue
         types: list[str] = []
         for branch in branches:
-            resolved = resolve_local_schema_ref(branch, root_schema)
-            if not isinstance(resolved, dict):
+            branch_type = resolve_local_schema_ref(branch, root_schema).get("type") if isinstance(branch, dict) else None
+            if not isinstance(branch_type, str) or branch_type == "string":
                 return None
-            if "enum" in resolved or "const" in resolved or any(
-                k in resolved for k in ("allOf", "anyOf", "oneOf", "not", "if")
-            ):
-                # A constrained branch (enum/const, even with a plain type) or a composed
-                # branch (allOf/anyOf/oneOf/not carrying constraints): type coercion validates
-                # neither members nor composed constraints, so coercing to the branch type
-                # could fabricate a disallowed value that reaches the handler. Leave it alone.
-                return None
-            branch_type = resolved.get("type")
-            if not isinstance(branch_type, str):
-                return None  # nested type-list, allOf, dangling/cyclic $ref
             types.append(branch_type)
-        if "string" in types:
-            return None  # string already valid; do not reinterpret
-        order = {"null": 0, "boolean": 1, "integer": 2, "number": 3, "array": 4, "object": 5}
-        unique = sorted(dict.fromkeys(types), key=lambda t: order.get(t, len(order)))
+        unique = list(dict.fromkeys(types))
         return unique[0] if len(unique) == 1 else unique
     return None
 

@@ -46,7 +46,15 @@ function normalizeVersion(version: null | string | undefined): string {
   return (version ?? '').trim().replace(/^v/i, '')
 }
 
-function matchesTargetVersion(prepared: string | undefined, status: UpdaterStatusWire): boolean {
+function parseVersionParts(version: string): { nums: number[]; suffix: string } {
+  const normalized = normalizeVersion(version)
+  const [core = '', ...rest] = normalized.split(/[+-]/)
+  const nums = core.split('.').map(part => (/^\d+$/.test(part) ? Number(part) : Number.NaN))
+
+  return { nums, suffix: rest.join('+') }
+}
+
+function isAtLeastTargetVersion(prepared: string | undefined, status: UpdaterStatusWire): boolean {
   if (!prepared) {
     return false
   }
@@ -57,7 +65,29 @@ function matchesTargetVersion(prepared: string | undefined, status: UpdaterStatu
     return true
   }
 
-  return normalizeVersion(prepared) === target
+  const left = parseVersionParts(prepared)
+  const right = parseVersionParts(target)
+
+  if (left.nums.some(Number.isNaN) || right.nums.some(Number.isNaN)) {
+    return normalizeVersion(prepared) === target
+  }
+
+  const len = Math.max(left.nums.length, right.nums.length)
+
+  for (let i = 0; i < len; i += 1) {
+    const a = left.nums[i] ?? 0
+    const b = right.nums[i] ?? 0
+
+    if (a !== b) {
+      return a > b
+    }
+  }
+
+  if (left.suffix === right.suffix) {
+    return true
+  }
+
+  return left.suffix > right.suffix
 }
 
 /**
@@ -127,7 +157,7 @@ export class PrestageController {
     this.lastCheck = { status, strategy }
 
     const candidate = status.updateAvailable ? (status.preparedVersion ?? strategy.preparedVersion?.()) : undefined
-    const prepared = matchesTargetVersion(candidate, status) ? candidate : undefined
+    const prepared = isAtLeastTargetVersion(candidate, status) ? candidate : undefined
 
     if (prepared) {
       return {
@@ -191,7 +221,11 @@ export class PrestageController {
         const result = await prepare()
         const activeStatus = this.lastCheck?.status ?? status
 
-        if (result?.version && matchesTargetVersion(result.version, activeStatus)) {
+        if (result?.version && isAtLeastTargetVersion(result.version, activeStatus)) {
+          if (normalizeVersion(result.version) !== normalizeVersion(activeStatus.latestTag)) {
+            this.lastCheck = { status: { ...activeStatus, latestTag: result.version }, strategy }
+          }
+
           this.deps.log(`[updates] background pre-stage ready: ${result.version}`)
           this.deps.emitStatusPatch({
             preparedVersion: result.version,
@@ -201,6 +235,10 @@ export class PrestageController {
         } else if (result?.version) {
           staleResult = true
           this.deps.log(`[updates] discarding stale pre-stage (${result.version}); feed advanced`)
+
+          if (!retryOnStale) {
+            this.deps.emitStatusPatch({ prestageStatus: 'idle', prestageSupported: true })
+          }
         } else {
           this.deps.emitStatusPatch({ prestageStatus: 'idle', prestageSupported: true })
         }

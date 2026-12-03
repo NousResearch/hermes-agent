@@ -273,4 +273,82 @@ describe('PrestageController', () => {
       prestageSupported: true
     })
   })
+
+  it('publishes ready when prepare() discovers a newer release than the initial check, and clears staging if a retry still mismatches', async () => {
+    const patches: PrestageStatusPatch[] = []
+
+    const controller = new PrestageController({
+      configPath: makeConfigPath(),
+      emitStatusPatch: patch => patches.push(patch),
+      log: () => undefined
+    })
+
+    // Initial check saw A (nothing staged yet), then strategy.prepare() fetched newer B directly from the feed.
+    let prepared: string | undefined
+
+    const strategy = makeStrategy({
+      prepare: vi.fn(async () => {
+        prepared = '0.25.0'
+
+        return { version: '0.25.0' }
+      }),
+      preparedVersion: () => prepared
+    })
+
+    controller.observeCheck(
+      {
+        supported: true,
+        mechanism: 'electron-updater',
+        channel: 'canary',
+        latestTag: 'v0.24.0',
+        updateAvailable: true
+      },
+      strategy
+    )
+    await controller.waitForIdle()
+
+    expect(patches.at(-1)).toEqual({
+      preparedVersion: '0.25.0',
+      prestageStatus: 'ready',
+      prestageSupported: true
+    })
+
+    // Now test the retry-exhausted path: check advances to C mid-flight, both prepare calls return stale A -> must finish at idle, never stuck at staging.
+    const patches2: PrestageStatusPatch[] = []
+
+    const controller2 = new PrestageController({
+      configPath: makeConfigPath(),
+      emitStatusPatch: patch => patches2.push(patch),
+      log: () => undefined
+    })
+
+    let finishFirst!: (value: { version: string }) => void
+
+    const strategy2 = makeStrategy({
+      prepare: vi
+        .fn<() => Promise<{ version: string } | null>>()
+        .mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              finishFirst = resolve
+            })
+        )
+        .mockResolvedValueOnce({ version: '0.24.0' }),
+      preparedVersion: () => '0.24.0'
+    })
+
+    controller2.observeCheck(
+      { supported: true, mechanism: 'electron-updater', latestTag: 'v0.24.0', updateAvailable: true },
+      strategy2
+    )
+    controller2.observeCheck(
+      { supported: true, mechanism: 'electron-updater', latestTag: 'v0.26.0', updateAvailable: true },
+      strategy2
+    )
+    finishFirst({ version: '0.24.0' })
+    await controller2.waitForIdle()
+    await controller2.waitForIdle()
+
+    expect(patches2.at(-1)).toEqual({ prestageStatus: 'idle', prestageSupported: true })
+  })
 })

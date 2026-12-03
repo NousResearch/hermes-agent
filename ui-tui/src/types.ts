@@ -256,9 +256,13 @@ export interface SlashCatalog {
   /** Registry commands only (`/name` and every alias): `slash_exec` is false when the shared
    *  gateway's slash.exec refuses the bare command, so only a client-local handler can run it. */
   commands?: Record<string, { slash_exec?: boolean | null }>
+  descriptionKeys?: Record<string, string>
   pairs: [string, string][]
   /** `/old` (lowercase, hyphen spelling) -> localized notice; see `retiredSlashNotice`. */
   retired?: Record<string, string>
   skillCount: number
   sub: Record<string, string[]>
 }
+
+/** Live tool progress carries state independently of the selected display language. */
+export type ToolTrailEntry = string | { kind: 'draft'; name: string } | { kind: 'analyze' }

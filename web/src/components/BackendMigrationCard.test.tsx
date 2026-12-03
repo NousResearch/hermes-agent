@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
+import { I18nContext, formatTranslation, resolveTranslations } from "@/i18n/runtime";
+import type { Locale } from "@/i18n/types";
 import { BackendMigrationCard } from "./BackendMigrationCard";
 import { containerPlans, systemSystemdPlans } from "./BackendMigrationCard.plans.fixture";
 import {
@@ -42,11 +44,15 @@ import {
 let container: HTMLDivElement;
 let root: Root;
 
-async function render(initial: BackendMigrationPlanResponse) {
+async function render(initial: BackendMigrationPlanResponse, locale: Locale = "en") {
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
-  await act(async () => root.render(<BackendMigrationCard initial={initial} />));
+  await act(async () => root.render(
+    <I18nContext.Provider value={{ locale, t: resolveTranslations(locale), format: formatTranslation, setLocale: async () => {} }}>
+      <BackendMigrationCard initial={initial} />
+    </I18nContext.Provider>,
+  ));
 }
 
 const none: BackendMigrationStatus = {
@@ -881,6 +887,16 @@ describe("BackendMigrationCard says what the browser gets before the move is con
     old_address: "127.0.0.1:9119", new_address: "127.0.0.1:9119", auth_before: { auth_required: false, providers: [] },
   };
   const restore = "To undo a finished move, run hermes -p work gateway migrate --backends --restore on this computer.";
+
+  it("shows the local launch and restore commands in the Simplified Chinese migration confirmation", async () => {
+    await render(planWith(loopback), "zh");
+    expect(container.textContent).toContain("请在本机运行 hermes -p work webapp，通过一次性链接打开网页应用。");
+
+    await act(async () => button("迁移")!.click());
+    expect(button("立即迁移")).toBeDefined();
+    expect(document.body.textContent).toContain("此回环地址未设置登录。请在本机运行 hermes -p work webapp 打开网页应用。");
+    expect(document.body.textContent).toContain("hermes -p work gateway migrate --backends --restore");
+  });
 
   it("names hermes webapp, the web app and the undo command for a loopback address with no sign-in", async () => {
     server(() => json(200, { ok: true, confirmed: true, requested_at: 100, ...loopback }),

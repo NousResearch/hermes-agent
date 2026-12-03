@@ -12,6 +12,9 @@
  * move started means "sign in again at this same address", never "failed".
  */
 import { authedFetch } from "@/lib/api";
+import { en } from "@/i18n/en";
+import { formatTranslation } from "@/i18n/runtime";
+import type { Translations } from "@/i18n/types";
 
 export type RunState = "none" | "running" | "done" | "rolled_back" | "failed" | "restored";
 
@@ -164,16 +167,10 @@ export function migrateCommand(
 }
 
 /** The finding, in plain words. */
-export function findingSentence(plan: BackendMigrationPlan): string {
+export function findingSentence(plan: BackendMigrationPlan, copy: Translations["backendMigration"]): string {
   const port = portOf(plan.old_address);
-  const where = port ? `on port ${port}` : "on this computer";
-  return `An older Hermes server is running ${where}. Phones and browsers that use it talk to a second copy of Hermes.`;
+  return port ? formatTranslation(copy.foundPort, { port }) : copy.foundLocal;
 }
-
-/** The dashboard's main pages, as its navigation labels them: named before a move, because the moved
- *  address serves the web app and none of them. */
-export const DASHBOARD_PAGES = "Sessions, Analytics, Logs, Cron, Skills, Plugins, MCP, Channels, Pairing, Config, Keys, System";
-const PAGES = `this dashboard's pages (${DASHBOARD_PAGES} and its other pages)`;
 
 /** The server's own spelling of `hermes webapp` (a profile outside the standard root keeps its
  *  `HERMES_HOME` pin). A server from before it sent one, such as an old backend not restarted since the
@@ -216,57 +213,53 @@ export function accessAfterMove(
 /** What the move does and what people will notice, one line each. */
 export function impactLines(
   plan: BackendMigrationPlan,
-  profile?: string | null,
-  commands?: MigrateCommands | null,
+  copy: Translations["backendMigration"],
+  profile: string | null,
+  commands: MigrateCommands | null,
 ): string[] {
   const lines: string[] = [];
-  const same = plan.old_address && plan.old_address === plan.new_address;
+  const oldAddress = plan.old_address;
   // An address the engine could not read is null: never printed, never guessed.
-  const at = plan.new_address ? ` ${plan.new_address}` : " its address";
   lines.push(
     plan.keep_webapp_address
-      ? `The older server is switched off; the web app stays${plan.new_address ? ` at ${plan.new_address}` : " where it is"}.`
-      : same
-        ? `Hermes itself takes over the same address (${plan.old_address}); nothing becomes reachable from anywhere new.`
-        : `Hermes itself takes over${at}.`,
+      ? plan.new_address ? formatTranslation(copy.keepWebappAddress, { address: plan.new_address }) : copy.keepWebapp
+      : oldAddress && oldAddress === plan.new_address
+        ? formatTranslation(copy.takeSameAddress, { address: oldAddress })
+        : plan.new_address ? formatTranslation(copy.takeAddress, { address: plan.new_address }) : copy.takeOldAddress,
   );
+  const pages = copy.dashboardPages;
   lines.push(
     plan.keep_webapp_address
-      ? same
-        ? `The web app stays on ${plan.new_address} and ${PAGES} are not served there.`
-        : `This dashboard's address stops answering: ${PAGES} are not served at the web app's address either.`
-      : `${plan.old_address ?? "This address"} then serves the Hermes web app (the browser version of Hermes Desktop), `
-        + `not this dashboard: ${PAGES} are not served there.`,
+      ? oldAddress && oldAddress === plan.new_address
+        ? formatTranslation(copy.pagesStayAt, { address: oldAddress, pages })
+        : formatTranslation(copy.pagesOldAddressStops, { pages })
+      : formatTranslation(copy.pagesReplaced, { address: oldAddress ?? copy.thisAddress, pages }),
   );
   const access = accessAfterMove(plan);
   if (access === "stays") {
-    lines.push("The web app opens at its address the way it does today.");
+    lines.push(copy.accessStays);
   } else if (access === "launch") {
-    lines.push(
-      "No sign-in is set up on this loopback address, so typing or reloading it does not open the web app: "
-      + `run ${webappCommand(profile, commands)} on this computer, which opens it through a one-use link.`,
-    );
+    lines.push(formatTranslation(copy.accessLaunchPlan, { command: webappCommand(profile, commands) }));
   } else if (plan.auth_before?.auth_required) {
-    lines.push("The same username and password keep working. Everyone signs in once more afterwards.");
+    lines.push(copy.signInSameCredentials);
   } else {
-    lines.push("Everyone signs in once more afterwards.");
+    lines.push(copy.everyoneSignsIn);
   }
   if (plan.webapp_bundle_missing) {
-    lines.push("The web app is built first; this can take a few minutes.");
+    lines.push(copy.buildWebapp);
   }
   if (!plan.gateway.installed) {
-    lines.push("Hermes is set up to start by itself when this computer starts.");
+    lines.push(copy.autoStart);
   }
-  lines.push("The address is unavailable for a few seconds during the switch.");
-  // Putting things back, and the undo command, are promised only for a move Hermes carries out and records,
-  // never for steps followed by hand.
-  if (plan.unsupported.length === 0) lines.push("If anything goes wrong, everything is put back the way it was.");
-  lines.push(
-    plan.unsupported.length > 0
-      ? "To keep this dashboard at this address, do not carry out the move."
-      : "To keep this dashboard at this address, do not move it. After a finished move, "
-        + `${migrateCommand(profile, "--restore", commands)} on this computer puts it back.`,
-  );
+  lines.push(copy.downtime);
+  // Rollback and undo apply to a move Hermes carries out, never to manual steps.
+  if (plan.unsupported.length === 0) {
+    lines.push(copy.rollbackOnError, formatTranslation(copy.keepDashboardRestore, {
+      command: migrateCommand(profile, "--restore", commands),
+    }));
+  } else {
+    lines.push(copy.keepDashboardManual);
+  }
   return lines;
 }
 
@@ -366,9 +359,7 @@ export function replacesConfigFile(step: string): boolean {
 }
 
 /** The CLI's advice before steps that replace or remove config.yaml or .env, shown whenever any step does. */
-export const SAVE_BOTH_WARNING = "Before running these steps, save a copy of your current config.yaml and .env: the "
-  + "steps may replace or remove them. To keep changes you made to those files, merge them into any backup copy a "
-  + "step copies back (before you run it), or re-apply them after the last step.";
+const SAVE_BOTH_WARNING = en.backendMigration.saveConfig;
 
 /** The engine's account of an incomplete rollback (`<reason>; rollback incomplete: <detail>`), or "". */
 export function incompleteDetail(status: BackendMigrationStatus): string {
@@ -506,19 +497,8 @@ export function applyOutcome(res: { status: number; body: Started | Refusal | nu
   return body.error === "already_running" ? { kind: "running" } : { kind: "refused", refusal: body };
 }
 
-const STEP_WORDS: Record<string, string> = {
-  preflight: "Checking",
-  manifest: "Saving how things are now",
-  webapp_bundle: "Building the web app",
-  write_config: "Writing the settings",
-  gateway_service: "Setting Hermes up to start by itself",
-  stop_old_backend: "Switching off the older server",
-  start_gateway: "Starting Hermes on the same address",
-  verify: "Checking the address answers",
-};
-
-export function stepWords(step: string): string {
-  return STEP_WORDS[step] ?? step.replace(/_/g, " ");
+export function stepWords(step: string, copy: Translations["backendMigration"]): string {
+  return Object.hasOwn(copy.steps, step) ? copy.steps[step] : step.replace(/_/g, " ");
 }
 
 // ── HTTP ─────────────────────────────────────────────────────────────

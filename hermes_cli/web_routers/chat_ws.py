@@ -670,6 +670,16 @@ def _authority_for_ticket_home(authority, home: str):
 async def gateway_ws(ws: WebSocket) -> None:
     if not await _close_unless_sidecar_allowed(ws, allow_internal=True, socket=GATEWAY_SOCKET):
         return
+    relay = getattr(ws.app.state, "session_relay", None)
+    if relay is not None:
+        # Standalone process with HERMES_SERVE_SESSIONS=gateway: the gateway runs every turn
+        # (``web_server_session_relay``); nothing is dispatched here. A profile-bound ticket closes
+        # as below: only the gateway mints one.
+        if getattr(ws, "_hermes_ticket_profile_home", None):
+            await ws.close(code=1013)
+            return
+        await relay.relay(ws, getattr(ws, "_hermes_auth_identity", None), getattr(ws, "_hermes_ws_subprotocol", None))
+        return
     from hermes_cli.mcp_startup import start_deferred_mcp_discovery_now
     from tui_gateway.ws import handle_ws
 

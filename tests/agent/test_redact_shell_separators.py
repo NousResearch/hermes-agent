@@ -48,3 +48,76 @@ def test_a_separator_that_is_not_a_command_boundary_never_leaks_the_value(text):
     config = [redact_sensitive_text(f"{k}={S};HiddenTail", force=True) for k in ("DB_PASSWORD", "spring.datasource.password")]
     for out in (redact_approval_display(text, force=True), redact_sensitive_text(text, force=True), *config):
         assert S not in out and "HiddenTail" not in out, out
+
+
+def test_approval_card_never_leaks_a_separator_inside_an_expansion():
+    # The ``;`` sits inside ``${...}``: it is part of the default value, not a command boundary.
+    out = redact_approval_display("export DB_PASSWORD=${UNSET:-abc;HiddenTail}", force=True)
+    assert "HiddenTail" not in out and "abc" not in out, out
+
+
+def test_approval_card_keeps_the_boundary_after_a_literal_brace_in_a_substitution():
+    # A bare ``{`` is an ordinary argument, not a frame: the ``)`` still closes
+    # the substitution, so the command after the ``;`` stays a separate command.
+    out = redact_approval_display("export DB_PASSWORD=$(cat{)}S3cretPassw0rd!x; rm -rf build", force=True)
+    assert out == "export DB_PASSWORD=***; rm -rf build", out
+
+
+def test_approval_card_never_leaks_a_separator_after_a_mismatched_delimiter():
+    # A ``)`` inside ``${...}`` does not close the expansion, so the ``;`` after
+    # it is still part of the default value, not a command boundary.
+    for text in ("export DB_PASSWORD=${UNSET:-x);HiddenTail}",
+                 "mysql --password=${UNSET:-x);HiddenTail}"):
+        out = redact_approval_display(text, force=True)
+        assert "HiddenTail" not in out, out
+
+
+def test_approval_card_masks_a_second_assignment_glued_after_the_first():
+    out = redact_approval_display("export DB_PASSWORD=First9Secret;DB_PASSWORD=Second9Secret", force=True)
+    assert out == "export DB_PASSWORD=***;DB_PASSWORD=***", out
+
+
+def test_prose_questions_keep_whole_value_masking():
+    # Clarify questions are prose, not shell: a ``;`` in a quoted config value is part of it.
+    out = redact_approval_display("DB_PASSWORD=abc;HiddenTail", force=True, prose=True)
+    assert "HiddenTail" not in out and "abc" not in out, out
+
+
+def test_approval_card_masks_a_glued_assignment_after_an_already_masked_one():
+    # The first value is already a marker, so its own pass leaves the match alone;
+    # the glued second assignment is a separate command and still has to mask.
+    out = redact_approval_display("export DB_PASSWORD=***;DB_PASSWORD=Second9Secret", force=True)
+    assert "Second9Secret" not in out, out
+
+
+def test_approval_card_masks_a_long_chain_of_glued_assignments():
+    chain = "export " + ";".join(f"DB_PASSWORD=SecretValue{i}" for i in range(12))
+    out = redact_approval_display(chain, force=True)
+    assert "SecretValue" not in out, out
+
+
+def test_approval_card_masks_a_long_chain_joined_by_double_ampersands():
+    chain = "export " + "&&".join(f"DB_PASSWORD=SecretValue{i}" for i in range(12))
+    out = redact_approval_display(chain, force=True)
+    assert "SecretValue" not in out, out
+
+
+def test_approval_card_masks_a_flag_value_expansion_default():
+    # ``${UNSET:-…}`` is not a variable reference: the literal is the value when unset.
+    out = redact_approval_display("mysql --password=${UNSET:-LiteralSecret}", force=True)
+    assert "LiteralSecret" not in out, out
+    # A pure reference still only names a variable, so it stays as written.
+    assert redact_approval_display("mysql --password=$DB_PASS", force=True) == "mysql --password=$DB_PASS"
+    assert redact_approval_display("mysql --password=${DB_PASS}", force=True) == "mysql --password=${DB_PASS}"
+
+
+def test_approval_card_masks_a_literal_expansion_nested_in_a_reference():
+    # A reference-shaped shell around an expansion is not a reference: the nested
+    # literal is a value, whether it rides in a path suffix or a subscript.
+    for text in ("mysql --password=$HOME/${UNSET:-LiteralSecret}",
+                 "mysql --password=${ARR[${UNSET:-LiteralSecret}]}"):
+        out = redact_approval_display(text, force=True)
+        assert "LiteralSecret" not in out, out
+    # An ordinary path suffix and a plain subscript still only name a variable.
+    assert redact_approval_display("cmd --password $HOME/.ssh/agent.sock", force=True) == "cmd --password $HOME/.ssh/agent.sock"
+    assert redact_approval_display("mysql --password=${ARR[0]}", force=True) == "mysql --password=${ARR[0]}"

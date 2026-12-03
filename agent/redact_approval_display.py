@@ -72,7 +72,7 @@ def split_shell_value(value: str) -> tuple[str, str]:
     shell separator outside quotes and ``$(…)``/``${…}``. Elsewhere, or for a URL, ``(value, "")``."""
     if not SHELL_COMMAND_DISPLAY.get() or "://" in value:
         return value, ""
-    quote, depth, i = "", 0, 0
+    quote, stack, i, first_inner_sep = "", [], 0, None
     while i < len(value):
         c = value[i]
         if c == "\\" and quote != "'":
@@ -82,13 +82,26 @@ def split_shell_value(value: str) -> tuple[str, str]:
             quote = "" if c == quote else quote
         elif c in "'\"`":
             quote = c
-        elif c == "$" and value[i + 1:i + 2] in ("(", "{"):
-            depth, i = depth + 1, i + 1
-        elif depth and c in "({":
-            depth += 1
-        elif depth and c in ")}":
-            depth -= 1
-        elif c in ";|&)":
+        elif c == "$" and value[i + 1:i + 2] == "(":
+            stack.append(")")
+            i += 1
+        elif c == "$" and value[i + 1:i + 2] == "{":
+            stack.append("}")
+            i += 1
+        elif stack and stack[-1] == ")" and c == "(":
+            # A bare ``(`` nests inside a paren frame (arithmetic, a subshell); a bare
+            # ``{`` opens nothing in shell, so it never pushes a frame.
+            stack.append(")")
+        elif stack and c == stack[-1]:
+            stack.pop()
+        elif c in ";|&)" and not stack:
             return (value[:i], value[i:]) if i else (value, "")
+        elif c in ";|&" and first_inner_sep is None:
+            first_inner_sep = i
         i += 1
+    if stack and first_inner_sep is not None:
+        # The value ends inside an expansion that never closes: it is a fragment (an
+        # earlier mask already replaced part of it), not a value the shell would run,
+        # so the first separator inside it still marks the command boundary.
+        return value[:first_inner_sep], value[first_inner_sep:]
     return value, ""

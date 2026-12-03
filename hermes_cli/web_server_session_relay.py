@@ -173,6 +173,61 @@ async def dial_gateway(home: Path, subject: str | None):
     return gateway
 
 
+# --- Old request shapes. The in-process dispatcher accepted these; the gateway refuses them with
+# 4001 ``invalid_params``. Each is rewritten here and nowhere else, the way current Desktop's own
+# canonical adapter (``apps/desktop/src/api/canonical-protocol.ts``) rewrites them, so an older client
+# that never negotiates the gateway's wire (Desktop older than v0.23.0, a web dashboard tab loaded
+# before the update, scripts) keeps working:
+#
+# - ``prompt.submit`` with no ``submission_id``/``input_id``: one is minted (the gateway's idempotency key);
+# - ``session.create``: ``close_on_disconnect``, ``cols`` dropped; ``reasoning_effort`` -> ``reasoning``,
+#   ``fast`` -> ``service_tier``, ``room_plumbing`` -> ``follow_profile_config``, ``idempotency_key`` ->
+#   ``request_id``, ``source: desktop`` -> ``gui``;
+# - ``session.resume`` with ``lazy``: dropped, the transcript is returned (``omit_messages: false``).
+_SHAPE_METHODS = ("prompt.submit", "session.create", "session.resume")
+
+
+def _create_params(params: dict) -> dict:
+    out = {key: value for key, value in params.items()
+           if key not in {"close_on_disconnect", "cols", "reasoning_effort", "fast", "room_plumbing", "idempotency_key"}}
+    if isinstance(params.get("reasoning_effort"), str) and params["reasoning_effort"] and "reasoning" not in out:
+        out["reasoning"] = params["reasoning_effort"]
+    if "service_tier" not in out and isinstance(params.get("fast"), bool):
+        out["service_tier"] = "priority" if params["fast"] else "normal"
+    if params.get("room_plumbing") is True and "follow_profile_config" not in out:
+        out["follow_profile_config"] = True
+    if params.get("idempotency_key") and "request_id" not in out:
+        out["request_id"] = params["idempotency_key"]
+    if out.get("source") == "desktop":
+        out["source"] = "gui"
+    return out
+
+
+def fix_up_old_shape(frame: str) -> str:
+    """One client text frame as the gateway accepts it; anything else passes through untouched."""
+    if not any(f'"{method}"' in frame for method in _SHAPE_METHODS):
+        return frame  # the cheap test first: frames can be attachment-sized
+    import json
+    try:
+        request = json.loads(frame)
+    except ValueError:
+        return frame
+    params = request.get("params") if isinstance(request, dict) else None
+    if not isinstance(params, dict):
+        return frame
+    method = request.get("method")
+    if method == "prompt.submit" and not params.get("submission_id") and not params.get("input_id"):
+        import uuid
+        params = {**params, "submission_id": f"relay-{uuid.uuid4()}"}
+    elif method == "session.create":
+        params = _create_params(params)
+    elif method == "session.resume" and "lazy" in params:
+        params = {**{k: v for k, v in params.items() if k != "lazy"}, "omit_messages": False}
+    else:
+        return frame
+    return json.dumps({**request, "params": params}, ensure_ascii=False)
+
+
 class SessionRelay:
     """One per standalone process: the gateway keeper and the per-socket pipes."""
 
@@ -279,7 +334,7 @@ class SessionRelay:
                 msg = await ws.receive()
                 if msg["type"] == "websocket.disconnect":
                     return "client", int(msg.get("code") or 1000), str(msg.get("reason") or "")
-                data = msg.get("text") if msg.get("text") is not None else msg.get("bytes")
+                data = fix_up_old_shape(msg["text"]) if msg.get("text") is not None else msg.get("bytes")
                 try:
                     await gateway.send(data)  # waits while the gateway's socket is backed up
                 except ConnectionClosed:

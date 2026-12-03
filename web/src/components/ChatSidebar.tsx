@@ -131,6 +131,14 @@ export function sidecarSessionCreateParams(profile?: string): Record<string, unk
   }
 }
 
+/** Whether the sidecar creates its throwaway session on this socket: not when
+ * the `gateway.ready` payload says `session_authority` (the gateway runs every
+ * session and refuses `close_on_disconnect`). */
+export function sidecarNeedsSession(readyPayload: unknown): boolean {
+  return !(readyPayload && typeof readyPayload === 'object' &&
+    (readyPayload as { session_authority?: unknown }).session_authority === true)
+}
+
 export function ChatSidebar({
   channel,
   profile,
@@ -336,13 +344,24 @@ export function ChatSidebar({
       }, delayMs);
     });
 
+    // The first `gateway.ready` names the wire. A session authority (a backend
+    // that pipes this socket to the gateway) refuses the throwaway session below,
+    // and the badge needs only the open socket, so none is created there.
+    const ready = new Promise<boolean>(resolve => {
+      const offReady = gw.on('gateway.ready', ev => {
+        offReady()
+        resolve(sidecarNeedsSession(ev.payload))
+      })
+    })
+
     // Create the sidecar session so the gateway surfaces session-scoped
     // signals (connection state, credential warnings). It's independent of the
     // PTY pane's session by design. The model picker no longer rides this
     // session — it writes config.yaml over REST — so we don't track its id.
     gw.connect()
-      .then(() => {
-        if (cancelled) {
+      .then(() => ready)
+      .then(needsSession => {
+        if (cancelled || !needsSession) {
           return
         }
         // close_on_disconnect: the gateway reaps this sidecar session (and its

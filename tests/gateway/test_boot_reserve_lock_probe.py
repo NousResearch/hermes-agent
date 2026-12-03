@@ -22,7 +22,7 @@ from gateway.run_bootstrap import _browse_reconcile_reserve_wait_s, _reserve_wai
 from gateway.run_profile_reconcile import GatewayProfileReconcileMixin
 from gateway.runtime_ownership import OwnershipConflict, ProfileOwnership, process_ownership
 
-pytestmark = pytest.mark.platforms("linux", "macos")
+pytestmark = pytest.mark.platforms("posix")
 
 
 def _homes(tmp_path):

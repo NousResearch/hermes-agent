@@ -26,7 +26,7 @@ def _stored_receipt(tmp_path, cwd):
     return asdict(replace(policy, cwd=cwd, terminal_json=json.dumps(terminal)))
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_a_windows_cwd_receipt_restores_and_only_its_turn_refuses(tmp_path):
     policy = restore_policy(_stored_receipt(tmp_path, WINDOWS_CWD))
     assert (policy.cwd, policy.model) == (WINDOWS_CWD, "fixture")

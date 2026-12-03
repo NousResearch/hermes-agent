@@ -1607,7 +1607,7 @@ def test_a_background_restore_of_a_hand_started_backend_changes_nothing(home, ca
 # --------------------------------------------------------------------------- unreadable turn markers, real apply path
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 @pytest.mark.parametrize("force", [False, True])
 def test_an_unreadable_turn_marker_blocks_the_real_apply_unless_forced(home, capsys, monkeypatch, force):
     """The real marker reader on a marker file that cannot be read: activity unknown, never idle. Without

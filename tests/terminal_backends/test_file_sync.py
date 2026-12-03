@@ -93,7 +93,7 @@ class TestMtimeSkip:
 
         assert uploaded == ['{"access":"AAAA"}', '{"access":"BBBB"}']
 
-    @pytest.mark.platforms("linux", "macos")
+    @pytest.mark.platforms("posix")
     def test_same_size_same_mtime_replace_is_re_uploaded(self, tmp_path):
         """An OAuth refresh atomically replaces a token with same-size bytes inside the mtime
         tick of the last sync; the remote must still receive the new credential."""

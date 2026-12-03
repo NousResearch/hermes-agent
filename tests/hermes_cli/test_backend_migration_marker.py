@@ -34,7 +34,7 @@ def test_an_unreadable_manifest_keeps_the_old_backend_down(tmp_path, content):
     assert backend_retired_by_migration(tmp_path) is True
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_an_unreadable_directory_behaves_like_no_marker(tmp_path):
     """Startup must never crash with PermissionError when the marker path cannot be searched."""
     import os
@@ -50,7 +50,7 @@ def test_an_unreadable_directory_behaves_like_no_marker(tmp_path):
         locked.chmod(0o700)
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_a_marker_file_that_cannot_be_read_keeps_the_old_backend_down(tmp_path):
     """A manifest that exists but cannot be read may be a migration stopped half-way: never raises, and
     nothing starts the old backend on a guess."""

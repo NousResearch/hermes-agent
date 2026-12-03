@@ -98,7 +98,7 @@ assert callable(sign_managed_python)
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.platforms("linux", "macos", "windows")
+@pytest.mark.platforms("posix", "windows")
 def test_runtime_staging_streams_uv_output_without_tomllib(tmp_path):
     """Bootstrap runs before PM selects its Python: Docker has 3.10 and
     historical Windows updaters have 3.11, without os.set_blocking for pipes.

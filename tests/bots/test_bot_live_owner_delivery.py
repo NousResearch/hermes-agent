@@ -270,7 +270,7 @@ def test_receipt_wait_polls_the_local_receipt_and_outlives_an_unreachable_owner(
     assert dials == []
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_mailbox_lock_refuses_a_dir_another_uid_owns_when_chmod_is_denied(tmp_path, monkeypatch):
     """On POSIX chmod fails only for a dir this uid doesn't own: that mailbox is refused, not used."""
     root = tmp_path / "runtime" / mailbox.DELIVERY_DIR_NAME

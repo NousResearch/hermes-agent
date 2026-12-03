@@ -88,7 +88,7 @@ def test_only_elevated_and_session_0_together_count(monkeypatch, capsys, session
     assert not _warnings(stderr) and ran == ["start"] and code == 0
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_off_windows_the_flag_is_present_and_false(monkeypatch, capsys):
     from hermes_platform.host import windows_session_id
 

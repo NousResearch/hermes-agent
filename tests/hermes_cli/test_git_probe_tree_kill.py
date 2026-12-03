@@ -23,7 +23,7 @@ from hermes_cli import _subprocess_compat
 from hermes_cli._subprocess_compat import bounded_git_probe, kill_process_tree
 from tests.waiting import wait_until
 
-pytestmark = pytest.mark.platforms("posix")  # POSIX process-group semantics
+pytestmark = pytest.mark.platforms("linux", "macos")  # POSIX process-group semantics
 
 
 def _write_forking_script(tmp_path, marker_name="child.pid"):

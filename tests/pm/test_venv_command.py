@@ -74,7 +74,7 @@ def test_unsealed_trees_run_the_venv_interpreter(tmp_path):
     assert venv_command(checkout, venv, ("-I", "-u")) == [str(venv_python(venv)), "-I", "-u"]
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_sealed_payload_runs_scripts_code_and_modules_without_the_redirector(tmp_path):
     venv = _venv(tmp_path)
     repo = _payload(tmp_path, sys.executable)

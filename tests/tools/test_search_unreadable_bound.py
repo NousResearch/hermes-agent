@@ -16,7 +16,7 @@ from terminal_backends.local import LocalEnvironment
 from tools.file_operations import ShellFileOperations
 
 pytestmark = [
-    pytest.mark.platforms("linux", "macos"),
+    pytest.mark.platforms("posix"),
     pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads mode-000 dirs"),
 ]
 

@@ -14,7 +14,7 @@ import pytest
 _SPACED = " spaced" if sys.platform == "win32" else " spaced "
 
 
-@pytest.mark.platforms("linux", "macos", "windows")
+@pytest.mark.platforms("posix", "windows")
 @pytest.mark.parametrize("suffix", ["", "-asdfasdf", "magic-test", _SPACED])
 def test_suffix_scopes_default_home_and_profiles(tmp_path, suffix):
     env = dict(os.environ)
@@ -59,7 +59,7 @@ print(json.dumps(result))
     ]))
 
 
-@pytest.mark.platforms("linux", "macos", "windows")
+@pytest.mark.platforms("posix", "windows")
 def test_startup_readers_use_the_suffixed_home(tmp_path, monkeypatch):
     from hermes_constants import get_process_hermes_home
     from hermes_cli.dashboard_procs import _hermes_home_dir

@@ -37,7 +37,7 @@ CELLS = (
 )
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_killed_app_swap_recovers_to_a_complete_bundle(tmp_path: Path) -> None:
     home = tmp_path / "home"
     home.mkdir()

@@ -131,7 +131,7 @@ def test_a_stop_path_module_that_no_longer_imports_is_reported_at_boot(monkeypat
     assert any("gateway.no_such_stop_path_module" in r.getMessage() for r in caplog.records)
 
 
-@pytest.mark.parametrize("stop", ["return", pytest.param("planned_sigterm", marks=pytest.mark.platforms("linux", "macos"))])
+@pytest.mark.parametrize("stop", ["return", pytest.param("planned_sigterm", marks=pytest.mark.platforms("posix"))])
 def test_a_stop_imports_no_repo_module_boot_did_not_load(tmp_path, stop):
     home = tmp_path / "home"
     home.mkdir()

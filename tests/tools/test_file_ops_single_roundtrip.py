@@ -17,7 +17,7 @@ import pytest
 from terminal_backends.local import LocalEnvironment
 from tools.file_operations import ExecuteResult, ShellFileOperations
 
-pytestmark = pytest.mark.platforms("posix")  # POSIX shell probes
+pytestmark = pytest.mark.platforms("linux", "macos")  # POSIX shell probes
 
 READ_PROBE_MARK = "__HERMES_RF_"
 

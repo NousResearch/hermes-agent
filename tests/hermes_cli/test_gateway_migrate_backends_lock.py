@@ -24,7 +24,7 @@ from hermes_cli import gateway_migrate_backends_apply as engine
 from tests.hermes_cli.backend_migration_race_host import MODULE, RaceHost
 from tests.waiting import wait_until
 
-pytestmark = pytest.mark.platforms("linux", "macos")  # the race host's detached runs use start_new_session
+pytestmark = pytest.mark.platforms("posix")  # the race host's detached runs use start_new_session
 
 _REPO = Path(__file__).resolve().parents[2]
 _MIGRATE = ["gateway", "migrate", "--backends"]

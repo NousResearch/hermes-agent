@@ -118,7 +118,7 @@ def test_an_unchanged_file_stays_one_parse_while_fresh_and_once_settled(coarse_c
     assert str(path) not in digest_opens
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 @pytest.mark.skipif(hasattr(os, 'geteuid') and os.geteuid() == 0, reason='root reads a mode-000 file')
 def test_a_fresh_config_turned_unreadable_keeps_the_last_good_settings(frozen_now, monkeypatch, tmp_path, caplog):
     """A fresh file that stats but cannot be read reaches each loader's read-error recovery: the

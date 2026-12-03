@@ -32,7 +32,7 @@ def _create(home: Path, user: Path, *argv, env=None):
                           cwd=ROOT, env=base, capture_output=True, text=True, timeout=240, check=False)
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_cli_creates_through_a_live_gateway_local_and_by_url(tmp_path, monkeypatch, capsys):
     with daemon(tmp_path) as (home, descriptor):
         user = tmp_path / "user"
@@ -127,7 +127,7 @@ def _create_on_profile(home: Path, user: Path, profile: str, *argv, env=None):
                           timeout=240, check=False)
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_a_terminal_on_a_served_profile_creates_from_that_profile(tmp_path):
     """The multiplexer serves ``work``; ``hermes -p work profile create`` reaches it, and the new
     profile copies work's keys and model (``--clone``: its SOUL.md), never the launch profile's."""
@@ -147,7 +147,7 @@ def test_a_terminal_on_a_served_profile_creates_from_that_profile(tmp_path):
         assert (home / "profiles" / "copy" / "SOUL.md").read_text() == "work's soul\n"
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_a_url_terminal_on_work_clones_the_gateways_work_not_its_launch_profile(tmp_path):
     """A URL's connection carries no profile-bound ticket: ``hermes -p work profile create --clone`` from
     another home names ``work``, and the multiplexed gateway clones ITS work (keys, SOUL.md)."""

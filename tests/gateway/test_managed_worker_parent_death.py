@@ -52,7 +52,7 @@ def _gone(pid, timeout):
     return False
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 @pytest.mark.live_system_guard_bypass  # cleanup may signal our own descendants after init adopted them
 def test_worker_and_its_descendants_die_when_the_owner_is_killed():
     env = {**os.environ, 'PYTHONPATH': str(ROOT)}

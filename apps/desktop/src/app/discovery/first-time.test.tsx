@@ -216,11 +216,13 @@ describe('the first-time splash in the shell', () => {
     const connections = placeRow('connections')
     // jsdom never reports :focus-visible, so say this focus arrived by keyboard.
     const native = Element.prototype.matches
-    const matches = vi
-      .spyOn(Element.prototype, 'matches')
-      .mockImplementation(function (this: Element, selector: string) {
-        return selector === ':focus-visible' ? this === connections : native.call(this, selector)
-      })
+
+    const matches = vi.spyOn(Element.prototype, 'matches').mockImplementation(function (
+      this: Element,
+      selector: string
+    ) {
+      return selector === ':focus-visible' ? this === connections : native.call(this, selector)
+    })
 
     fireEvent.focus(connections)
     expect(spotlight()?.dataset.dim).toBe('true')
@@ -247,6 +249,7 @@ describe('the first-time splash in the shell', () => {
     const chat = rail('chat')
     const capabilities = rail('capabilities')
     const agentGroup = window.document.querySelector<HTMLElement>('[data-slot="agent-group"]')!
+
     const box = (left: number) =>
       ({
         left,
@@ -259,26 +262,30 @@ describe('the first-time splash in the shell', () => {
         y: 100,
         toJSON: () => ({})
       }) as DOMRect
+
     chat.getBoundingClientRect = () => box(10)
     capabilities.getBoundingClientRect = () => box(10)
     agentGroup.getBoundingClientRect = () => box(200)
 
     // jsdom has no layout: show the rail and the sidebar as visible, and let the hit test pick a place.
     const nativeComputed = window.getComputedStyle.bind(window)
-    vi.stubGlobal('getComputedStyle', (element: Element) =>
-      new Proxy(nativeComputed(element), {
-        get(target, property) {
-          if (property === 'overflowX' || property === 'overflowY') {
-            return 'visible'
+    vi.stubGlobal(
+      'getComputedStyle',
+      (element: Element) =>
+        new Proxy(nativeComputed(element), {
+          get(target, property) {
+            if (property === 'overflowX' || property === 'overflowY') {
+              return 'visible'
+            }
+
+            const value = Reflect.get(target, property)
+
+            return typeof value === 'function' ? value.bind(target) : value
           }
-
-          const value = Reflect.get(target, property)
-
-          return typeof value === 'function' ? value.bind(target) : value
-        }
-      })
+        })
     )
     const nativeFromPoint = window.document.elementFromPoint
+
     const restoreFromPoint = () => {
       if (nativeFromPoint) {
         window.document.elementFromPoint = nativeFromPoint
@@ -286,6 +293,7 @@ describe('the first-time splash in the shell', () => {
         Reflect.deleteProperty(window.document, 'elementFromPoint')
       }
     }
+
     window.document.elementFromPoint = (x: number) => (x >= 200 ? agentGroup : chat)
 
     try {

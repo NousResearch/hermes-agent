@@ -32,9 +32,9 @@ function typeSizes() {
 
 /** The ink alpha a text role draws at, per mode block. */
 function inkAlphas(name: string) {
-  return [...color.matchAll(new RegExp(`${name}:\\s*color-mix\\(\\s*in srgb,\\s*var\\(--ui-base\\)\\s*(\\d+)%`, 'g'))].map(
-    match => Number(match[1])
-  )
+  return [
+    ...color.matchAll(new RegExp(`${name}:\\s*color-mix\\(\\s*in srgb,\\s*var\\(--ui-base\\)\\s*(\\d+)%`, 'g'))
+  ].map(match => Number(match[1]))
 }
 
 describe('the content system (LB-08)', () => {

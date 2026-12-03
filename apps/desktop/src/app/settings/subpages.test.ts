@@ -151,7 +151,8 @@ describe('settings subpage routing', () => {
 
   // The redesign has Spacing where classic has its session list density: one setting id, two rows.
   describe('the density setting in search', () => {
-    const target = () => settingSearchTargets(TRANSLATIONS.en).find(row => row.id === SETTING_IDS.appearance.sessionDensity)!
+    const target = () =>
+      settingSearchTargets(TRANSLATIONS.en).find(row => row.id === SETTING_IDS.appearance.sessionDensity)!
 
     afterEach(() => $shellChoice.set(null))
 
@@ -165,7 +166,9 @@ describe('settings subpage routing', () => {
       $shellChoice.set(false)
 
       expect(target().label).toBe(TRANSLATIONS.en.settings.appearance.sessionDensityTitle)
-      expect([target().label, target().description, ...target().keywords].join(' ').toLowerCase()).not.toContain('spacing')
+      expect([target().label, target().description, ...target().keywords].join(' ').toLowerCase()).not.toContain(
+        'spacing'
+      )
     })
   })
 

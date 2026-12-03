@@ -33,6 +33,7 @@ export interface CapabilityCount {
 export function useConnectorsCount(scope: ProfileScope, enabled = true): CapabilityCount {
   const list = useConnectorsListQuery(scope, enabled)
   const config = useHermesConfigRecord(scope ?? undefined, enabled)
+
   const retry = () => {
     void list.refetch()
     void config.refetch()
@@ -45,8 +46,10 @@ export function useConnectorsCount(scope: ProfileScope, enabled = true): Capabil
   if (!config.data || (!list.data && list.failureCount === 0)) {
     return { failed: false, retry }
   }
+
   const hosted =
     !list.data || list.data.available === false ? 0 : list.data.connectors.filter(row => row.connected).length
+
   const servers = Object.values(getServers(config.data)).filter(serverEnabled).length
 
   return { value: hosted + servers, failed: false, retry }

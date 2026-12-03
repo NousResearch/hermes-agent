@@ -423,6 +423,128 @@ describe('active running indicators (HADESK-284)', () => {
     }
   })
 
+  describe('the subagent popover stays while its row holds focus or the pointer', () => {
+    function mountDelegatedRow() {
+      const delegated = makeCwdSession('/www/app', {
+        connection_id: 'local',
+        id: 'hold-1',
+        profile: 'default',
+        title: 'Delegating chat'
+      })
+
+      $sessions.set([delegated])
+      publishSessionState('rt-hold-1', { ...createClientSessionState('hold-1'), busy: true })
+      $subagentsBySession.set({
+        'rt-hold-1': [
+          {
+            filesRead: [],
+            filesWritten: [],
+            goal: 'Audit contrast',
+            id: 'audit',
+            parentId: null,
+            startedAt: 1,
+            status: 'running',
+            stream: [],
+            taskCount: 1,
+            taskIndex: 0,
+            updatedAt: 2
+          }
+        ]
+      })
+
+      const { container } = render(
+        <MemoryRouter>
+          <StableNavigateProvider>
+            <RootTooltipProvider>
+              <SimplifiedSessionList
+                activeSessionId={null}
+                ambiguousIds={new Set()}
+                onArchiveSession={noop}
+                onBranchSession={noop}
+                onDeleteSession={noop}
+                onResumeSession={noop}
+                onUpdate={noop}
+                pinnedIds={new Set()}
+                sessions={[delegated]}
+              />
+              <PortalSubagentPopoverHost />
+            </RootTooltipProvider>
+          </StableNavigateProvider>
+        </MemoryRouter>
+      )
+
+      const row = container.querySelector<HTMLElement>('.portal-session-row')!
+
+      return { row, rowButton: within(row).getByRole('button', { name: 'Delegating chat, Working' }) }
+    }
+
+    it('keeps it open after the pointer passes over a focused row', () => {
+      vi.useFakeTimers()
+
+      try {
+        const { row, rowButton } = mountDelegatedRow()
+
+        act(() => rowButton.focus())
+        expect(screen.getByRole('tooltip')).toBeTruthy()
+
+        fireEvent.mouseEnter(row)
+        fireEvent.mouseLeave(row)
+        act(() => vi.advanceTimersByTime(400))
+        expect(screen.getByRole('tooltip')).toBeTruthy()
+
+        act(() => rowButton.blur())
+        act(() => vi.advanceTimersByTime(400))
+        expect(screen.queryByRole('tooltip')).toBeNull()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('keeps it open after focus leaves a hovered row', () => {
+      vi.useFakeTimers()
+
+      try {
+        const { row, rowButton } = mountDelegatedRow()
+
+        fireEvent.mouseEnter(row)
+        act(() => rowButton.focus())
+        expect(screen.getByRole('tooltip')).toBeTruthy()
+
+        act(() => rowButton.blur())
+        act(() => vi.advanceTimersByTime(400))
+        expect(screen.getByRole('tooltip')).toBeTruthy()
+
+        fireEvent.mouseLeave(row)
+        act(() => vi.advanceTimersByTime(400))
+        expect(screen.queryByRole('tooltip')).toBeNull()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('keeps it open after focus leaves while the pointer rests on the popover', () => {
+      vi.useFakeTimers()
+
+      try {
+        const { rowButton } = mountDelegatedRow()
+
+        act(() => rowButton.focus())
+        const popover = screen.getByRole('tooltip')
+        fireEvent.mouseEnter(popover)
+
+        act(() => rowButton.blur())
+        act(() => vi.advanceTimersByTime(400))
+        expect(screen.getByRole('tooltip')).toBeTruthy()
+
+        fireEvent.mouseLeave(popover)
+        act(() => vi.advanceTimersByTime(400))
+        expect(screen.queryByRole('tooltip')).toBeNull()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+  })
+
   it('plays the per-letter Type transition on live state changes and skips it under reduced motion', () => {
     const session = makeCwdSession('/www/app', {
       connection_id: 'local',

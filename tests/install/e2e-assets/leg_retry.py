@@ -227,13 +227,15 @@ class _Echo(threading.Thread):
         sink = sys.stdout.buffer
         with self._path.open("rb") as source:
             while True:
-                limit = None if self._end is None else self._end - source.tell()
-                chunk = source.read(1 << 16 if limit is None else min(1 << 16, limit))
+                # Sampled before the read: the phase's last write can land between an empty
+                # read and the check, and only a read after finish() is bounded by its end.
+                end = self._end if self._done.is_set() else None
+                chunk = source.read(1 << 16 if end is None else max(0, min(1 << 16, end - source.tell())))
                 if chunk:
                     sink.write(chunk)
                     sink.flush()
                     self._last = chunk[-1:]
-                elif self._done.is_set() and self._end is not None:
+                elif end is not None:
                     return
                 else:
                     self._done.wait(0.2)
@@ -294,7 +296,8 @@ def transient_signature(console: Path) -> str | None:
     definition = json.loads(_TRANSIENT_FAILURES.read_text(encoding="utf-8"))
     patterns = [re.compile(pattern, re.IGNORECASE) for pattern in definition["patterns"]]
     # Split as the JS side does: a progress meter's bare \r does not end a line.
-    lines = re.split(r"\r?\n", console.read_text(encoding="utf-8", errors="replace"))[-_JUDGED_LINES:]
+    # read_text's universal newlines would turn each bare \r into a line of its own.
+    lines = re.split(r"\r?\n", console.read_bytes().decode("utf-8", errors="replace"))[-_JUDGED_LINES:]
     hits = [line.strip() for line in lines
             if "retrying" not in line.lower() and any(pattern.search(line) for pattern in patterns)]
     # Signed asset URLs make the line long; the annotation needs only its start.

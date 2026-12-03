@@ -171,6 +171,13 @@ def test_only_a_fault_in_the_last_lines_that_was_not_retried_away_earns_a_retry(
     assert "not retried" in result.stdout
 
 
+def test_a_progress_meter_redrawn_with_bare_carriage_returns_stays_one_judged_line(tmp_path):
+    console = tmp_path / "console"
+    console.write_bytes(b"curl: (22) The requested URL returned error: 503\n"
+                        + b"".join(b"\r %3d%%" % (n % 100) for n in range(1000)) + b"\nE2E step failed\n")
+    assert _leg_retry_module().transient_signature(console) == "curl: (22) The requested URL returned error: 503"
+
+
 ASSETS = ROOT / "tests" / "install" / "e2e-assets"
 # ffmpeg and ffprobe stand-ins for record-start.sh / record-stop.sh: the shim records until it
 # reads the quit key on its live stdin, which record-start.sh feeds from its control FIFO.

@@ -18,12 +18,14 @@ from gateway.run_turn_runner import _resolution_failure_reply
 from hermes_cli.auth import AuthError, get_active_provider, resolve_provider
 
 FIX = ("Profile 'eve' has no model provider set. Provider selection is per profile: run "
-       "`hermes -p eve model` or set model.provider in ~/.hermes/profiles/eve/config.yaml.")
+       "`hermes -p eve model` or set model.provider in {home}/config.yaml.")
 
 
 @pytest.fixture
 def bare_profile_under_working_root(tmp_path, monkeypatch):
-    """Root: an active provider with a pooled key. Profile 'eve': nothing of its own."""
+    """Root: an active provider with a pooled key. Profile 'eve': nothing of its own.
+
+    Returns the expected fix sentence for this host's rendering of the profile home."""
     root = tmp_path / ".hermes"
     profile = root / "profiles" / "eve"
     profile.mkdir(parents=True)
@@ -32,22 +34,27 @@ def bare_profile_under_working_root(tmp_path, monkeypatch):
         "deepseek": [{"id": "r1", "label": "root", "auth_type": "api_key", "priority": 0,
                       "source": "manual", "access_token": "sk-root"}]}}))
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)  # Windows follows USERPROFILE, not HOME
     monkeypatch.setenv("HERMES_HOME", str(profile))
     monkeypatch.setattr("agent.bedrock_adapter.has_aws_credentials", lambda **_kw: False)
-    return profile
+    from hermes_constants import display_hermes_home
+    home = display_hermes_home()
+    assert "eve" in home and "profiles" in home  # the profile's own home, as the host renders it
+    return FIX.format(home=home)
 
 
 def test_resolver_error_names_the_profile_and_keeps_selection_profile_scoped(bare_profile_under_working_root):
+    fix = bare_profile_under_working_root
     assert get_active_provider() is None  # the root's selection is not inherited
 
     with pytest.raises(AuthError) as raised:
         resolve_provider("auto")
 
     assert raised.value.code == "no_provider_configured"
-    assert str(raised.value) == FIX
+    assert str(raised.value) == fix
     # The messaging reply carries the same fix instead of the generic "use /login" line.
     reply, _reason, retryable = _resolution_failure_reply(_wrapped(raised.value), Platform.TELEGRAM)
-    assert reply == f"⚠️ {FIX}"
+    assert reply == f"⚠️ {fix}"
     assert retryable is False
 
 
@@ -67,7 +74,7 @@ def test_cli_first_run_guard_names_the_profile(bare_profile_under_working_root, 
         main_mod._first_run_setup_guard(None)
 
     out = capsys.readouterr().out
-    assert FIX in out
+    assert bare_profile_under_working_root in out
     assert "isn't configured yet" not in out  # the root works; only this profile lacks a choice
 
 
@@ -83,4 +90,4 @@ def test_agent_init_error_for_tui_and_desktop_names_the_profile(bare_profile_und
                             _fallback_activated=False, _explicit_provider="")
     with pytest.raises(ProviderNotConfiguredError) as raised:
         _routed_client_kwargs(agent, None, 60)
-    assert str(raised.value) == FIX
+    assert str(raised.value) == bare_profile_under_working_root

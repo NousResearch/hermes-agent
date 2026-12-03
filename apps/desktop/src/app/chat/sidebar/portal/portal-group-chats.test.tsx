@@ -102,7 +102,7 @@ it('keeps the Agents header stand-in chat-plus distinct from the New agent "+" (
         <button aria-label="New agent" type="button">
           <Plus aria-hidden />
         </button>
-        <PortalNewGroupChatAction icon="chat-plus" />
+        <PortalNewGroupChatAction variant="chat-plus" />
       </div>
     </RootTooltipProvider>
   )

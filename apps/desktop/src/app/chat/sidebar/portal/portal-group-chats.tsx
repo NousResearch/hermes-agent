@@ -104,7 +104,7 @@ export function useGroupChatMatches(query: string): GroupChatMatches {
 }
 
 interface PortalNewGroupChatActionProps {
-  icon?: 'plus' | 'chat-plus'
+  variant?: 'plus' | 'chat-plus'
 }
 
 /** New group chat: the Group chats section's own action, and the stand-in the Agents header carries
@@ -113,7 +113,7 @@ interface PortalNewGroupChatActionProps {
  *  glyph so it stays distinct from the New agent "+" beside it (HADESK-277). The dialog unmounts as
  *  it closes, so nothing returns focus for it: a dismissal hands focus back to the button, while a
  *  created group chat takes it (create calls onClose, then onCreated). */
-export function PortalNewGroupChatAction({ icon = 'plus' }: PortalNewGroupChatActionProps = {}) {
+export function PortalNewGroupChatAction({ variant = 'plus' }: PortalNewGroupChatActionProps = {}) {
   const b = useBots()
   const roster = useStore($lastRoster)
   const [creating, setCreating] = useState(false)
@@ -146,7 +146,7 @@ export function PortalNewGroupChatAction({ icon = 'plus' }: PortalNewGroupChatAc
           size="icon-xs"
           variant="ghost"
         >
-          {icon === 'chat-plus' ? <MessageSquarePlus aria-hidden /> : <Plus aria-hidden />}
+          {variant === 'chat-plus' ? <MessageSquarePlus aria-hidden /> : <Plus aria-hidden />}
         </Button>
       </Tip>
       {creating && (

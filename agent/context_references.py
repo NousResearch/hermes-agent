@@ -207,13 +207,37 @@ def parse_context_references(message: str, *, plugins: bool = True) -> list[Cont
     return refs
 
 
+def compaction_headroom(agent) -> int | None:
+    """Tokens the live conversation can still take before automatic compaction fires, or None when
+    unknown (no agent, compression off, no measured usage yet)."""
+    compressor = getattr(agent, "context_compressor", None)
+    if compressor is None or not getattr(agent, "compression_enabled", True):
+        return None
+    threshold = getattr(compressor, "threshold_tokens", 0) or 0
+    used = getattr(compressor, "last_prompt_tokens", 0) or 0
+    if not isinstance(threshold, int) or not isinstance(used, int) or threshold <= 0 or used <= 0:
+        return None
+    return max(threshold - used, 0)
+
+
+def _inline_limit(context_length: int, context_headroom: int | None) -> int:
+    """Tokens one file may inline: half the window, or less when the conversation is closer than
+    that to its compaction threshold, since past that point the file compacts the turn carrying it.
+    The floor keeps small files inline when compaction is due anyway."""
+    half = max(1, int(context_length * 0.50))
+    if context_headroom is not None and context_headroom < half:
+        return max(context_headroom, int(context_length * 0.05), 1)
+    return half
+
+
 def preprocess_context_references(
     message: str, *, cwd: str | Path, context_length: int, url_fetcher: UrlFetcher = None,
-    allowed_root: str | Path | None = None,
+    allowed_root: str | Path | None = None, context_headroom: int | None = None,
 ) -> ContextReferenceResult:
     """Sync wrapper; safe both without a loop (CLI) and inside a running loop (gateway)."""
     coro = preprocess_context_references_async(
-        message, cwd=cwd, context_length=context_length, url_fetcher=url_fetcher, allowed_root=allowed_root
+        message, cwd=cwd, context_length=context_length, url_fetcher=url_fetcher, allowed_root=allowed_root,
+        context_headroom=context_headroom,
     )
     try:
         asyncio.get_running_loop()
@@ -229,8 +253,11 @@ def preprocess_context_references(
 
 async def preprocess_context_references_async(
     message: str, *, cwd: str | Path, context_length: int, url_fetcher: UrlFetcher = None,
-    allowed_root: str | Path | None = None, plugins: bool = True,
+    allowed_root: str | Path | None = None, plugins: bool = True, context_headroom: int | None = None,
 ) -> ContextReferenceResult:
+    """Expand the message's ``@`` references. ``context_headroom`` (``compaction_headroom``) lowers
+    the per-file inline limit below half the window when the live conversation is near its
+    compaction threshold: such a file becomes an on-disk pointer instead of forcing compaction."""
     refs = parse_context_references(message, plugins=plugins)
     if not refs:
         return ContextReferenceResult(message=message, original_message=message)
@@ -244,11 +271,15 @@ async def preprocess_context_references_async(
     # Expand concurrently (each ref is independent; several @url: refs would otherwise
     # serialize web_extract round-trips). gather preserves order, so warnings/blocks
     # are assembled in ref order; the token-budget check runs once afterwards.
+    # A file past ``file_limit`` becomes an on-disk pointer instead of its content. Near the
+    # compaction threshold that is tighter than half the window; refusing the whole message stays
+    # at half the window, so refs with no pointer form (@diff, @url:, …) are not newly refused.
+    file_limit = _inline_limit(context_length, context_headroom)
     hard_limit = max(1, int(context_length * 0.50))
     soft_limit = max(1, int(context_length * 0.25))
     tasks = (
         _expand_reference(ref, cwd_path, url_fetcher=url_fetcher, allowed_root=allowed_root_path,
-                          max_inline_tokens=hard_limit)
+                          max_inline_tokens=file_limit)
         for ref in refs[:_MAX_EXPANDED_REFERENCES]
     )
     expanded = await asyncio.gather(*tasks)

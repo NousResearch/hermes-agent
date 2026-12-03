@@ -818,3 +818,69 @@ async def test_refused_url_reference_explains_the_refusal(tmp_path: Path, monkey
     assert "private or internal network address" in result.warnings[0]
     assert "API key or token" in result.warnings[1]
     assert "no content extracted" not in result.message
+
+
+def test_headroom_below_half_the_window_keeps_a_file_on_disk(tmp_path: Path):
+    """Regression: the inline limit was always 50% of the window, so a file under that limit was
+    inlined even when it pushed the conversation past its compaction threshold."""
+    from agent.context_references import preprocess_context_references
+
+    (tmp_path / "big.log").write_text("MARKER\n" + "x" * 40_000, encoding="utf-8")  # ~10K tokens
+
+    unbounded = preprocess_context_references("see @file:big.log", cwd=tmp_path, context_length=100_000)
+    assert "MARKER" in unbounded.message
+
+    near_threshold = preprocess_context_references(
+        "see @file:big.log", cwd=tmp_path, context_length=100_000, context_headroom=8_000)
+    assert not near_threshold.blocked
+    assert "MARKER" not in near_threshold.message
+    assert "too large to inline safely" in near_threshold.message
+
+
+def test_headroom_floor_keeps_small_files_inline(tmp_path: Path):
+    """Past the threshold (headroom 0) a small file still inlines: compaction is due anyway, and
+    refusing a few KB would only cost the user a round-trip."""
+    from agent.context_references import preprocess_context_references
+
+    (tmp_path / "small.txt").write_text("MARKER " + "y" * 4_000, encoding="utf-8")  # ~1K tokens
+
+    result = preprocess_context_references(
+        "see @file:small.txt", cwd=tmp_path, context_length=100_000, context_headroom=0)
+    assert "MARKER" in result.message
+
+
+@pytest.mark.parametrize(
+    ("threshold", "used", "enabled", "expected"),
+    [
+        (100_000, 70_000, True, 30_000),
+        (100_000, 120_000, True, 0),
+        (100_000, 0, True, None),  # no measured usage yet
+        (100_000, -1, True, None),  # post-compaction sentinel
+        (100_000, 70_000, False, None),  # compression disabled
+    ],
+)
+def test_compaction_headroom_reads_the_live_compressor(threshold, used, enabled, expected):
+    from types import SimpleNamespace
+
+    from agent.context_references import compaction_headroom
+
+    agent = SimpleNamespace(
+        compression_enabled=enabled,
+        context_compressor=SimpleNamespace(threshold_tokens=threshold, last_prompt_tokens=used),
+    )
+    assert compaction_headroom(agent) == expected
+    assert compaction_headroom(None) is None
+
+
+def test_headroom_narrows_file_inlining_but_not_whole_message_refusal(tmp_path: Path):
+    """Headroom only turns an oversized FILE into a pointer. Refs with no pointer form (several small
+    files together, @diff, @url:) are still refused only past half the window, as before."""
+    from agent.context_references import preprocess_context_references
+
+    for name in ("a.txt", "b.txt", "c.txt"):
+        (tmp_path / name).write_text("y" * 16_000, encoding="utf-8")  # ~4K tokens each, under the 5K floor
+
+    result = preprocess_context_references(
+        "see @file:a.txt @file:b.txt @file:c.txt", cwd=tmp_path, context_length=100_000, context_headroom=0)
+    assert not result.blocked  # ~12K together: past the headroom, well under half the window
+    assert "too large to inline safely" not in result.message

@@ -96,7 +96,8 @@ async def test_at_reference_reaches_preprocessor_with_real_context_length(
 
     captured: dict = {}
 
-    async def _fake_preprocess(message, *, cwd, context_length, url_fetcher=None, allowed_root=None):
+    async def _fake_preprocess(message, *, cwd, context_length, url_fetcher=None, allowed_root=None,
+                               context_headroom=None):
         captured["message"] = message
         captured["cwd"] = cwd
         captured["context_length"] = context_length
@@ -214,3 +215,41 @@ async def test_oversized_file_reference_reaches_gateway_as_tool_readable_path(
     assert "too large to inline safely" in result
     assert "FULL-CONTENT-MARKER" not in result
     assert "context injection refused" not in result
+
+
+@pytest.mark.asyncio
+async def test_file_reference_that_would_cross_the_compaction_threshold_stays_on_disk(
+    tmp_path, monkeypatch
+):
+    """A file that fits in half the window but not in the room the live conversation has left before
+    compaction must not be inlined: inlining it compacts the very turn that carries it."""
+    runner = _make_runner()
+    source = _source()
+    _patch_runtime_resolution(monkeypatch)
+
+    class _Compressor:
+        threshold_tokens = 100_000
+        last_prompt_tokens = 80_000
+
+    class _Agent:
+        context_compressor = _Compressor()
+        compression_enabled = True
+
+    session_key = runner._session_key_for_source(source)
+    runner._agent_cache[session_key] = (_Agent(), None)
+
+    payload = tmp_path / "log.txt"
+    # ~40K tokens: under 50% of the 128K window, over the 20K left before compaction.
+    payload.write_text("FULL-CONTENT-MARKER\n" + ("x" * 160_000), encoding="utf-8")
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+
+    result = await runner._prepare_inbound_message_text(
+        event=MessageEvent(text=f"Inspect @file:{payload.name}", source=source),
+        source=source,
+        history=[],
+        session_key=session_key,
+    )
+
+    assert result is not None
+    assert "too large to inline safely" in result
+    assert "FULL-CONTENT-MARKER" not in result

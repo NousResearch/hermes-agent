@@ -12,7 +12,7 @@ import type { DesktopMarketplaceSearchItem } from '@/global'
 import { saveHermesConfig } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
-import { Check, Download, Loader2, Palette, Trash2 } from '@/lib/icons'
+import { AlertTriangle, Check, Download, Loader2, Palette, Trash2 } from '@/lib/icons'
 import { selectableCardClass } from '@/lib/selectable-card'
 import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
@@ -68,10 +68,13 @@ import {
 import { $userBubbleTransparency, setUserBubbleTransparency } from '@/store/user-bubble-transparency'
 import { $vibeHeartsEnabled, setVibeHeartsEnabled } from '@/store/vibe-hearts-enabled'
 import { $zoomPercent, setZoomPercent } from '@/store/zoom'
+import { $backendCustomCSS } from '@/themes/backend-sync'
 import { getBaseColors, useTheme } from '@/themes/context'
+import { auditDesktopTheme } from '@/themes/contrast'
 import { installVscodeThemeFromMarketplace } from '@/themes/install'
+import { BUILTIN_THEMES } from '@/themes/presets'
 import type { DesktopTheme } from '@/themes/types'
-import { $marketplaceInstalls, isUserTheme, removeUserTheme } from '@/themes/user-themes'
+import { $marketplaceInstalls, isUserTheme, removeUserTheme, resolveTheme } from '@/themes/user-themes'
 
 import { setHermesConfigCache, useHermesConfigRecord } from '../hooks/use-config-record'
 
@@ -449,8 +452,10 @@ function AppearanceThemeSettings({
   // The default-theme badge belongs to the redesign's theme picker (856:2641); classic never drew it.
   const redesign = usePortalShell()
   const { themeName, defaultThemeName, mode, resolvedMode, availableThemes, setTheme, setMode } = useTheme()
-  const defaultLabel = appearanceOverviewCopy(locale).default
+  const overviewCopy = appearanceOverviewCopy(locale)
+  const defaultLabel = overviewCopy.default
   const installs = useStore($marketplaceInstalls)
+  const backendCustomCss = useStore($backendCustomCSS)
   const profiles = useStore($profiles)
   const activeProfileKey = normalizeProfileKey(useStore($activeGatewayProfile))
   const a = t.settings.appearance
@@ -521,6 +526,20 @@ function AppearanceThemeSettings({
                 {filteredThemes.map(theme => {
                   const active = themeName === theme.name
                   const removable = isUserTheme(theme.name)
+                  const isBuiltIn = Boolean(BUILTIN_THEMES[theme.name])
+                  const userCssOverride = backendCustomCss[theme.name]
+                  const resolved = !isBuiltIn || userCssOverride ? resolveTheme(theme.name) : undefined
+
+                  const contrastReport = resolved
+                    ? auditDesktopTheme(userCssOverride ? { ...resolved, customCSS: userCssOverride } : resolved)
+                    : null
+
+                  const contrastWarning =
+                    contrastReport && !contrastReport.passing
+                      ? { label: overviewCopy.contrastLowBadge, tooltip: overviewCopy.contrastLowTooltip }
+                      : contrastReport?.hasUnverifiableCustomCss
+                        ? { label: overviewCopy.contrastCustomCssBadge, tooltip: overviewCopy.contrastCustomCssTooltip }
+                        : null
 
                   return (
                     <div className="group relative" key={theme.name}>
@@ -534,20 +553,26 @@ function AppearanceThemeSettings({
                       >
                         <ThemePreview mode={resolvedMode} name={theme.name} />
                         <div className="mt-3 px-1">
-                          {redesign ? (
-                            <div className="flex items-center gap-2">
-                              <span className="truncate text-[length:var(--conversation-text-font-size)] font-medium">
-                                {theme.label}
-                              </span>
-                              {theme.name === defaultThemeName && (
-                                <Badge className="ml-auto shrink-0">{defaultLabel}</Badge>
-                              )}
-                            </div>
-                          ) : (
-                            <div className="truncate text-[length:var(--conversation-text-font-size)] font-medium">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-[length:var(--conversation-text-font-size)] font-medium">
                               {theme.label}
-                            </div>
-                          )}
+                            </span>
+                            {contrastWarning && (
+                              <Badge
+                                aria-label={contrastWarning.tooltip}
+                                className="shrink-0"
+                                size="xs"
+                                title={contrastWarning.tooltip}
+                                variant="warn"
+                              >
+                                <AlertTriangle aria-hidden="true" />
+                                {contrastWarning.label}
+                              </Badge>
+                            )}
+                            {redesign && theme.name === defaultThemeName && (
+                              <Badge className="ml-auto shrink-0">{defaultLabel}</Badge>
+                            )}
+                          </div>
                           <div className="mt-0.5 line-clamp-2 text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
                             {theme.description}
                           </div>

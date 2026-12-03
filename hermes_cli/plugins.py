@@ -157,6 +157,12 @@ VALID_HOOKS: set[str] = {
     # in the owning profile. Kwargs: session_id, kind, prompt_id, execution_generation, then params
     # (force-redacted) or reason. gateway/session_prompt_hooks.py.
     "on_session_prompt", "on_session_prompt_settled",
+    # Embedder transforms; return a replacement dict (first dict wins) or None. Callbacks get copies.
+    # transform_persisted_row: once per session-db row at flush. Kwargs: agent, message, row, msg_idx.
+    # transform_mcp_servers: once per mcp_servers load, BEFORE the suspicious-server filter; may add,
+    #   drop or rewrite servers. Kwargs: servers. transform_mcp_child_env: once per stdio child spawn,
+    #   after the server's own env, before delegated-child scrubbing. Kwargs: server_name, env.
+    "transform_persisted_row", "transform_mcp_servers", "transform_mcp_child_env",
     # on_room_member_activity: a hosted Group Chat member's live runtime events (tool.started/completed,
     # request.opened, message.delta, reasoning.delta, turn.error, ...) stamped with room_id, thread_id,
     # member_id, turn_id, task_id, execution_generation. Observer, queued per consumer off the token

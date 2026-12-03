@@ -215,7 +215,9 @@ def test_logged_in_entitled_account_yields_a_state_for_every_feature(monkeypatch
     [
         ({"provider": "nous", "model": "krea-2-medium"}, "Krea"),
         ({"model": FAL_DEFAULT_MODEL}, "FAL"),
-        ({"provider": "nous", "model": "openai/gpt-image-2"}, "Nous Portal"),
+        ({"provider": "nous", "model": "openai/gpt-5.4-image-2"}, "Nous Portal"),
+        ({"provider": "nous", "model": "openai/gpt-image-2"}, "FAL"),  # same id as the FAL entry: FAL serves it
+        ({"provider": "nous", "model": "fal-ai/gpt-image-2"}, "FAL"),  # FAL's retired id for the same model
         ({"model": "openai/gpt-image-2"}, "FAL"),
         ({"use_gateway": True, "model": "openai/gpt-image-2"}, "FAL"),  # managed-model routing ignores legacy use_gateway
         ({"provider": "openai", "model": "gpt-image-2"}, None),

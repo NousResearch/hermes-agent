@@ -355,8 +355,12 @@ def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, An
             route = _route_one(provider, declared, i, task, config)
             _check_backend_effort(i, route, config)
             request = {name: task[name] for name in declared if task.get(name) is not None}
-            routes.append(replace(_route_to_task_route(route, parent_agent, cache, config, provider.name),
-                                  request=request))
+            task_route = _route_to_task_route(route, parent_agent, cache, config, provider.name)
+            if task_route.toolsets:
+                from agent.subagents.toolsets import route_cap_error
+                if cap_error := route_cap_error(parent_agent, task_route.toolsets):
+                    raise DelegationRouteError(f"Task {i}: {cap_error}")
+            routes.append(replace(task_route, request=request))
         except ValueError as exc:  # DelegationRouteError, the credential resolver's and the tier check's refusals
             routes.append(TaskRoute({}, {}, backend=provider.name, error=str(exc)))
     return routes, None

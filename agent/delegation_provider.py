@@ -32,7 +32,7 @@ Route vocabulary (:meth:`DelegationProvider.route_task` returns a dict with any 
   task's own goal and context still arrive as its first user turn.
 * ``toolsets`` - a list of toolset names that NARROWS the child's tools: core intersects it with
   the parent's toolsets, so a route can take tools away but never add one. A route whose list
-  leaves the child no parent toolset refuses the spawn. Parent MCP toolsets follow
+  leaves the child no tool (the parent lacks or disables them) refuses that task alone. Parent MCP toolsets follow
   ``delegation.inherit_mcp_toolsets`` like any narrowed child.
 
 A profile route ignores ``instructions`` and ``toolsets`` too: the profile's ``SOUL.md`` and

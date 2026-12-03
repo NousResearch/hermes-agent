@@ -84,8 +84,11 @@ def _rewrite(command: str, command_words, start: int, end: int, out: list[str]) 
     for body_start, body_end in [*((start + a, start + b) for a, b in bodies), (end, end)]:
         if not _rewrite_words(command, command_words, cursor, body_start, out):
             return False
-        out.append(command[body_start:body_end])
-        cursor = body_end
+        # The terminator line is part of the heredoc too: it is never a word of the command.
+        terminator_end = command.find("\n", body_end, end) if body_end < end else -1
+        terminator_end = end if terminator_end < 0 else terminator_end
+        out.append(command[body_start:terminator_end])
+        cursor = terminator_end
     return True
 
 

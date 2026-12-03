@@ -91,6 +91,14 @@ def perform_api_call(
     _use_streaming = _should_stream(agent)
 
     def _perform_api_call(next_api_kwargs):
+        # Opt-in shared-backend prefill lock (compression.adaptive.resource_manager): held until the
+        # first streamed token, or until the call returns when not streaming. A no-op slot otherwise.
+        from agent.adaptive_compression import acquire_prefill_slot
+
+        with acquire_prefill_slot(agent) as _prefill_slot:
+            return _perform_api_call_inner(next_api_kwargs, _prefill_slot)
+
+    def _perform_api_call_inner(next_api_kwargs, _prefill_slot):
         if agent.api_mode == "codex_responses":
             from agent.codex_responses_adapter import drops_replay_item_ids
 
@@ -99,8 +107,12 @@ def perform_api_call(
                 sanitize_harmony_tokens=agent._is_codex_backend(),
             )
         if _use_streaming:
+            def _on_first_delta():
+                _prefill_slot.release()
+                _stop_spinner()
+
             return agent._interruptible_streaming_api_call(
-                next_api_kwargs, on_first_delta=_stop_spinner
+                next_api_kwargs, on_first_delta=_on_first_delta
             )
         from agent import relay_llm
 

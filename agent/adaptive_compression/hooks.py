@@ -6,6 +6,10 @@
   sample and feed the controller.
 - :func:`adaptive_compression_due` / :func:`report_adaptive_compression` (post-tool gate): ask whether
   the existing compressor should run for performance reasons, then report what it did.
+- :func:`stable_prefix_hint` (post-tool gate, cache-aware only): how many leading messages the
+  compressor should keep byte-identical so the server can restore its prefix cache.
+- :func:`acquire_prefill_slot` (around the model call, resource manager only): the shared-backend
+  prefill lock; release it at the first streamed token.
 
 Telemetry is best-effort by contract: a failure here is logged at DEBUG and never reaches the turn.
 """
@@ -17,7 +21,9 @@ from typing import Any, Optional
 from urllib.parse import urlparse
 
 from agent.adaptive_compression.config import parse_adaptive_config
+from agent.adaptive_compression.cache_policy import stable_prefix_message_count
 from agent.adaptive_compression.controller import AdaptiveCompressionController
+from agent.adaptive_compression.resources import MANAGER, PrefillSlot
 from agent.adaptive_compression.telemetry import build_sample, provider_timings
 from agent.process_transport import is_local_server
 from hermes_constants import PARTIAL_STREAM_STUB_ID
@@ -72,6 +78,7 @@ def observe_inference_response(agent: Any, response: Any, *, api_start_time: Any
         usage = usage if isinstance(usage, dict) else {}
         controller.bind(route=(provider, model, backend), session_id=getattr(agent, "session_id", None),
                         compression_count=_compression_count(agent))
+        controller.session_budget = _session_budget(agent, controller, backend, usage.get("prompt_tokens"))
         sample = build_sample(
             provider=provider, model=model, backend=backend, prompt_tokens=usage.get("prompt_tokens"),
             output_tokens=usage.get("output_tokens"), cached_tokens=usage.get("cache_read_tokens"),
@@ -84,6 +91,65 @@ def observe_inference_response(agent: Any, response: Any, *, api_start_time: Any
         controller.observe(sample, is_local=is_local_server(base_url, provider), interrupted=interrupted)
     except Exception as exc:  # telemetry must never fail a turn
         logger.debug("adaptive compression telemetry skipped: %s", exc, exc_info=True)
+
+
+def _owner(agent: Any) -> str:
+    return f"{getattr(agent, 'session_id', None) or 'anon'}-{id(agent):x}"
+
+
+def _session_budget(agent: Any, controller: AdaptiveCompressionController, backend: str, prompt_tokens: Any
+                    ) -> Optional[int]:
+    """Heartbeat this session and return its current token budget (None when budgeting is off)."""
+    cfg = controller.config
+    if not cfg.resource_manager or not backend or not (cfg.global_token_budget or cfg.session_token_budget):
+        return None
+    tokens = int(prompt_tokens) if isinstance(prompt_tokens, (int, float)) and not isinstance(prompt_tokens, bool) else 0
+    MANAGER.heartbeat(backend, _owner(agent), tokens)
+    # The global budget is only split across sessions while the backend is contended (a request had to
+    # wait for the prefill lock recently); a session working alone may use all of it.
+    return MANAGER.session_budget(backend, _owner(agent), global_budget=cfg.global_token_budget,
+                                  session_budget=cfg.session_token_budget, idle_seconds=cfg.session_idle_seconds,
+                                  share=MANAGER.contended(backend))
+
+
+def acquire_prefill_slot(agent: Any) -> PrefillSlot:
+    """Take the shared-backend prefill lock when the resource manager is on (else a no-op slot)."""
+    controller = _controller(agent)
+    try:
+        if controller is None or not controller.config.resource_manager or not controller.config.prefill_lock:
+            return PrefillSlot(None, 0.0, False)
+        base_url = str(getattr(agent, "base_url", "") or "")
+        if not is_local_server(base_url, str(getattr(agent, "provider", "") or "")):
+            return PrefillSlot(None, 0.0, False)
+        backend = urlparse(base_url).netloc.lower()
+        return MANAGER.acquire_prefill(
+            backend, timeout=controller.config.prefill_lock_timeout_seconds,
+            interrupted=lambda: bool(getattr(agent, "_interrupt_requested", False)),
+        )
+    except Exception as exc:  # coordination must never fail a turn
+        logger.debug("adaptive compression prefill lock skipped: %s", exc, exc_info=True)
+        return PrefillSlot(None, 0.0, False)
+
+
+def stable_prefix_hint(agent: Any, messages: Any) -> int:
+    """Leading messages to keep byte-identical in an adaptive compaction (0 = compressor default)."""
+    controller = _controller(agent)
+    if controller is None or not controller.config.cache_aware or controller.config.stable_prefix_tokens <= 0:
+        return 0
+    try:
+        from agent.model_metadata import estimate_messages_tokens_rough
+
+        is_summary = getattr(getattr(agent, "context_compressor", None), "_is_context_summary_message", None)
+        count = stable_prefix_message_count(
+            messages or [], controller.config.stable_prefix_tokens, controller.config.cache_snapshot_interval,
+            estimate_messages_tokens_rough, stop_at=is_summary if callable(is_summary) else (lambda _m: False),
+        )
+        controller._emit("stable_prefix", logging.DEBUG, signal="cache", messages=count,
+                         target=controller.config.stable_prefix_tokens)
+        return count
+    except Exception as exc:
+        logger.debug("adaptive compression stable prefix skipped: %s", exc, exc_info=True)
+        return 0
 
 
 def adaptive_compression_due(agent: Any, context_tokens: int) -> bool:

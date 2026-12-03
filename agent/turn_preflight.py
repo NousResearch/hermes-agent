@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from agent.adaptive_compression import (
     ADAPTIVE_TRIGGER, adaptive_compression_due, describe_adaptive_request, report_adaptive_compression,
+    stable_prefix_hint,
 )
 from agent.context_compressor_summary import accepts_keyword_argument
 from agent.context_engine import automatic_compaction_status_message
@@ -328,9 +329,17 @@ def compress_after_tool_results(
         _post_tool_input = messages
         # Pass overhead-aware _real_tokens, not last_prompt_tokens (0 in the
         # no-usage fallback), so the overflow guard sees the true size.
-        messages, active_system_prompt = agent._compress_context(
-            messages, system_message, approx_tokens=_real_tokens, task_id=effective_task_id, trigger=_trigger,
-        )
+        # Cache-aware adaptive compaction keeps a snapshot-aligned head byte-identical (0 = default head).
+        _stable_head = stable_prefix_hint(agent, messages) if _trigger == ADAPTIVE_TRIGGER else 0
+        if _stable_head:
+            _compressor.stable_prefix_messages = _stable_head
+        try:
+            messages, active_system_prompt = agent._compress_context(
+                messages, system_message, approx_tokens=_real_tokens, task_id=effective_task_id, trigger=_trigger,
+            )
+        finally:
+            if _stable_head:
+                _compressor.stable_prefix_messages = 0
         if _trigger == ADAPTIVE_TRIGGER:
             report_adaptive_compression(agent, committed=messages is not _post_tool_input, tokens_before=_real_tokens)
         if messages is _post_tool_input and compression_skipped_due_to_lock(agent):

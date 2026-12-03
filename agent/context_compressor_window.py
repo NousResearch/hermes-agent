@@ -82,7 +82,13 @@ class CompactionWindowMixin:
         so early user turns don't fossilize across repeated compactions (#11996).
         """
         head = 1 if messages and messages[0].get("role") == "system" else 0
-        return head + self._effective_protect_first_n(messages)
+        protected = head + self._effective_protect_first_n(messages)
+        # Cache-aware adaptive compaction may ask for a longer, byte-identical head for one compaction
+        # (``stable_prefix_messages``, set and reset by the post-tool gate); it never shrinks the default.
+        stable = getattr(self, "stable_prefix_messages", 0)
+        if isinstance(stable, int) and not isinstance(stable, bool) and stable > protected:
+            return min(stable, len(messages))
+        return protected
 
     def _compress_window(self, messages: list[dict[str, Any]]) -> tuple[int, int]:
         """Return ``(compress_start, compress_end)`` for the summarizable middle."""

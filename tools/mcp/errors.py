@@ -109,13 +109,22 @@ _TOOL_CALL_STATUSES: contextvars.ContextVar[Optional[dict]] = contextvars.Contex
     "mcp_tool_call_statuses", default=None)
 
 
+_TRACKED_RPC_METHODS = frozenset({
+    "tools/call",
+    "resources/list",
+    "resources/read",
+    "prompts/list",
+    "prompts/get",
+})
+
+
 def _tools_call_id(request):
-    """JSON-RPC ``id`` of a buffered ``tools/call`` request, else None (GETs, other methods, batches)."""
+    """JSON-RPC ``id`` of a buffered MCP tool/resource/prompt request, else None."""
     try:
         body = json.loads(request.content)
     except (RuntimeError, TypeError, ValueError):  # RuntimeError: httpx RequestNotRead (streamed body)
         return None
-    rid = body.get("id") if isinstance(body, dict) and body.get("method") == "tools/call" else None
+    rid = body.get("id") if isinstance(body, dict) and body.get("method") in _TRACKED_RPC_METHODS else None
     return rid if isinstance(rid, (int, str)) else None
 
 

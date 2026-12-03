@@ -399,3 +399,48 @@ def test_classify_retry_safety_and_deprecated_timing_knob_warning(caplog, monkey
     assert any("connect_timeout" in m for m in msgs)
     assert any("keepalive_interval" in m for m in msgs)
     assert any("oauth.timeout" in m for m in msgs)
+
+
+def test_utility_handler_tracks_request_local_404_for_session_recovery(monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from tools.mcp import errors as mcp_errors
+    from tools.mcp import handlers as mcp_handlers
+
+    req = SimpleNamespace(content=json.dumps({"jsonrpc": "2.0", "id": 7, "method": "resources/list"}).encode())
+    assert mcp_errors._tools_call_id(req) == 7
+
+    calls = 0
+
+    async def _rpc(_session, _args, _server_name):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            statuses = mcp_errors._TOOL_CALL_STATUSES.get()
+            assert statuses is not None
+            statuses[7] = 404
+            err = RuntimeError("Not Found")
+            err.error = SimpleNamespace(code=-32601, message="Not Found")
+            raise err
+        return SimpleNamespace(resources=[])
+
+    fake_srv = SimpleNamespace(
+        name="res-srv",
+        session=object(),
+        _rpc_lock=asyncio.Lock(),
+    )
+    monkeypatch.setattr("tools.mcp.discovery._get_connected_server_for_call", lambda _name: fake_srv)
+    monkeypatch.setattr(mcp_handlers, "_check_call_admission", lambda _srv: None)
+    monkeypatch.setattr(mcp_handlers, "_lookup_reconnectable_server", lambda _name, **_kw: fake_srv)
+    monkeypatch.setattr(mcp_handlers._loop, "_signal_reconnect_and_wait", lambda *_a, **_kw: True)
+    monkeypatch.setattr(
+        mcp_handlers._loop,
+        "_run_on_mcp_loop",
+        lambda coro_fn, timeout=None: asyncio.run(coro_fn()),
+    )
+
+    handler = mcp_handlers._make_utility_handler(
+        "resources/list", "resources", _rpc, lambda _res, _s: {"resources": []}
+    )("res-srv", 10.0)
+    assert json.loads(handler({})) == {"resources": []}
+    assert calls == 2

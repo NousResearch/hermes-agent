@@ -319,19 +319,50 @@ async def test_connection_refresh_tools_drops_stale_result_after_generation_chan
 
 
 @pytest.mark.asyncio
-async def test_self_probe_oauth_suppression_does_not_leak_to_next_attempt():
+async def test_self_probe_oauth_suppression_persists_across_grace_retry_and_clears_on_explicit_reconnect(monkeypatch):
     from tools.mcp.client import MCPServerTask
-    from tools.mcp.oauth import _oauth_interactive_enabled
+    from tools.mcp import connection as conn_mod
+    from tools.mcp import discovery as disc_mod
+    from tools.mcp import config as cfg_mod
+    from tools.mcp.oauth import OAuthNonInteractiveError, _oauth_interactive_enabled
 
     task = MCPServerTask("oauth_srv")
-    seen: list[bool] = []
+    task._ever_connected = True
+    task._session_proven = True
+    outcomes = iter(["self-probe", "reconnect", "shutdown"])
+    seen_interactive: list[bool] = []
 
-    async def _fake_transport(_cfg):
-        seen.append(_oauth_interactive_enabled.get())
+    async def _fake_wait_reconnect(timeout=None):
+        return next(outcomes)
+
+    async def _fake_sleep(_s):
+        return None
+
+    async def _fake_install_scope():
+        return None
+
+    async def _fake_run_http(_cfg):
+        seen_interactive.append(_oauth_interactive_enabled.get())
+        if len(seen_interactive) == 1:
+            raise ConnectionError("network drop")
+        if len(seen_interactive) in (2, 3):
+            raise OAuthNonInteractiveError("needs login")
+        task._shutdown_event.set()
         return "shutdown"
 
-    task._suppress_next_oauth_interactive = True
-    await task._run_attempt({}, _fake_transport)
-    await task._run_attempt({}, _fake_transport)
+    monkeypatch.setattr(task, "_prepare_run", AsyncMock(return_value=True))
+    monkeypatch.setattr(task, "_run_http", _fake_run_http)
+    monkeypatch.setattr(task, "_wait_for_reconnect_or_shutdown", _fake_wait_reconnect)
+    monkeypatch.setattr(task, "_still_configured_enabled", lambda: True)
+    monkeypatch.setattr(task, "_header_auth_probe_gated", AsyncMock(return_value=False))
+    monkeypatch.setattr(conn_mod.asyncio, "sleep", _fake_sleep)
+    monkeypatch.setattr(disc_mod, "_install_owner_secret_scope", _fake_install_scope)
+    monkeypatch.setattr(cfg_mod, "_load_mcp_config", dict)
+    monkeypatch.setattr(cfg_mod, "_require_rendered_remote", lambda _n, c: c)
+    from tools.mcp import client as client_mod
+    monkeypatch.setattr(client_mod, "_MAX_RECONNECT_RETRIES", 0)
+    task._config = {"url": "https://example.test/mcp", "auth": "oauth"}
 
-    assert seen == [False, True]
+    await task.run(task._config)
+
+    assert seen_interactive == [True, False, False, True]

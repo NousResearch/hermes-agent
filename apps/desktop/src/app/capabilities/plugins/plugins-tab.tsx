@@ -656,7 +656,7 @@ export function PluginActions({
       try {
         const result = await updateAllAgentPlugins(requestGateway, scope)
 
-        if (!result) {
+        if (result.rows.length === 0) {
           notify({ kind: 'success', message: p.updateAllNone })
 
           return
@@ -678,6 +678,7 @@ export function PluginActions({
       <>
         {install && (
           <Button
+            aria-label={d.installModal.installFromGit}
             className="plugin-install-action h-9 shrink-0 whitespace-nowrap"
             onClick={() =>
               openPluginInstallRequest({

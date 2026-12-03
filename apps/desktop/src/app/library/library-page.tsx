@@ -17,7 +17,7 @@ import { ARTIFACT_FILTERS, type ArtifactFilter, type ArtifactRecord } from '../a
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 import { useRouteEnumParam } from '../hooks/use-route-enum-param'
-import { PageHeader, PageStickyBar, PageTabs } from '../redesign/page-header'
+import { PageHeader, PageHeaderSentinel, PageStickyBar, PageTabs, usePageStickyTitle } from '../redesign/page-header'
 
 import { chatOfItem, downloadItem, openFileItem, openItemChat } from './library-actions'
 import { ImageGrid, ItemTable, Pager } from './library-collections'
@@ -226,6 +226,9 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const [pages, setPages] = useState<Record<ArtifactFilter, number>>({ all: 1, image: 1, file: 1, link: 1 })
   const [preview, setPreview] = useState<null | string>(null)
   const [lightbox, setLightbox] = useState(false)
+  const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null)
+  const [sentinelNode, setSentinelNode] = useState<HTMLDivElement | null>(null)
+  const stickyPinned = usePageStickyTitle(scrollNode, sentinelNode)
   const searchRef = useRef<HTMLInputElement>(null)
   const enlargeRef = useRef<HTMLButtonElement>(null)
   // What opened the preview: its focus returns there when the preview closes.
@@ -378,7 +381,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 
   return (
     <section {...props} aria-label={t.simplifiedAgents.library} className="library-page" data-page-surface="">
-      <div className="library-stage page-stage" data-scrolls="">
+      <div className="library-stage page-stage" data-scrolls="" ref={setScrollNode}>
         {viewImage ? (
           <ImagePreview
             {...viewImage}
@@ -402,7 +405,9 @@ export function LibraryPage(props: ComponentProps<'section'>) {
         ) : (
           <>
             <PageHeader title={t.simplifiedAgents.library} />
+            <PageHeaderSentinel ref={setSentinelNode} />
             <PageStickyBar
+              showTitle={stickyPinned}
               tabs={
                 <PageTabs
                   label={t.simplifiedAgents.library}

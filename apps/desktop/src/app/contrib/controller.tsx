@@ -76,7 +76,7 @@ import { $chatItemsOpen, CHAT_ITEMS_PANE_ID, closeChatItems, openChatItems } fro
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { watchDeadSessionPrune } from '@/store/dead-session-prune'
 import { watchInbox } from '@/store/inbox'
-import { $interfaceMode, setModeContext, toggleSimpleMode } from '@/store/interface-mode'
+import { $interfaceMode, $showsAdvancedChrome, setModeContext, toggleSimpleMode } from '@/store/interface-mode'
 import {
   $fileBrowserOpen,
   $sidebarOpen,
@@ -461,8 +461,12 @@ registry.registerMany([
     action: 'view.toggleStatusbar',
     icon: PanelBottom,
     keywords: ['status bar', 'statusbar', 'bottom bar', 'hide', 'show', 'chrome'],
-    get: () => ($portalShell.get() ? $portalStatusBarOpen.get() : $statusbarVisible.get()),
-    set: enabled => ($portalShell.get() ? setPortalStatusBarOpen(enabled) : $statusbarVisible.set(enabled))
+    get: () =>
+      $portalShell.get() ? $showsAdvancedChrome.get() && $portalStatusBarOpen.get() : $statusbarVisible.get(),
+    set: enabled =>
+      $portalShell.get()
+        ? $showsAdvancedChrome.get() && setPortalStatusBarOpen(enabled)
+        : $statusbarVisible.set(enabled)
   }),
   paletteToggle({
     id: 'view.toggleProfileRail',

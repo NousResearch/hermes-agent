@@ -3,7 +3,6 @@ import type { ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { ChevronRight } from '@/lib/icons'
 import { cn } from '@/lib/utils'
-import { openGlobalSettingsMenu } from '@/store/global-nav'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { PAGE_INSET_X } from '../layout-constants'
@@ -16,6 +15,8 @@ interface OverlayBreadcrumbHeaderProps {
   /** A child's own sub-page (third nav level). */
   grandchild?: OverlayNavLink
   group: OverlayNavGroup
+  /** Optional click handler for the root breadcrumb (e.g. Settings opens the sidebar menu). */
+  onRootClick?: () => void
   rootLabel: string
   trailing?: ReactNode
 }
@@ -24,6 +25,7 @@ export function OverlayBreadcrumbHeader({
   child,
   grandchild,
   group,
+  onRootClick,
   rootLabel,
   trailing
 }: OverlayBreadcrumbHeaderProps) {
@@ -33,9 +35,13 @@ export function OverlayBreadcrumbHeader({
     return (
       <>
         <nav aria-label={rootLabel} className="portal-page-breadcrumb">
-          <button className="portal-page-breadcrumb-link" onClick={openGlobalSettingsMenu} type="button">
-            {rootLabel}
-          </button>
+          {onRootClick ? (
+            <button className="portal-page-breadcrumb-link" onClick={onRootClick} type="button">
+              {rootLabel}
+            </button>
+          ) : (
+            <span>{rootLabel}</span>
+          )}
           <span aria-hidden className="portal-page-breadcrumb-sep">
             /
           </span>
@@ -47,6 +53,16 @@ export function OverlayBreadcrumbHeader({
               <span aria-hidden className="portal-page-breadcrumb-sep">
                 /
               </span>
+              {grandchild && (
+                <>
+                  <button className="portal-page-breadcrumb-link" onClick={child.onSelect} type="button">
+                    {child.label}
+                  </button>
+                  <span aria-hidden className="portal-page-breadcrumb-sep">
+                    /
+                  </span>
+                </>
+              )}
             </>
           )}
         </nav>

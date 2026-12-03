@@ -1006,7 +1006,6 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-page-header-gap` | `1.5rem` | ″ |  |
 | `--portal-page-rhythm` | `2rem` | ″ |  |
 | `--portal-page-tab-height` | `2rem` | ″ | `(hover: none), (pointer: coarse)` on `html[data-hermes-desktop-host='browser'][data-shell='portal']`: `var(--portal-touch-target)`. |
-| `--portal-page-tab-inset` | `0.75rem` | ″ |  |
 | `--portal-panel-title-top` | `1.875rem` | ″ | A page's list panel (Agents, Routines) shares the chat sidebar's and the Settings column's header (Top 16292:15498, 16292:16360): its title 30px in and 30px down on a 36px line, its first control 122px under the panel's top, where New chat and the Settings rows start. |
 | `--portal-panel-title-inset` | `1.875rem` | ″ |  |
 | `--portal-panel-title-line` | `2.25rem` | ″ |  |

@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom'
 
 import { SearchField } from '@/components/ui/search-field'
 import { ResponsiveTabs } from '@/components/ui/tab-dropdown'
+import { isEditableTarget } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -281,17 +282,12 @@ export function PageSearchShell({
       if (event.key !== '/' || event.defaultPrevented || event.repeat || event.metaKey || event.ctrlKey || event.altKey) {
         return
       }
-
-      const target = event.target instanceof HTMLElement ? event.target : null
-
       if (
-        target?.isContentEditable ||
-        target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])') ||
-        document.querySelector('[role="menu"], [data-radix-popper-content-wrapper], [aria-modal="true"]') !== null
+        isEditableTarget(event.target) ||
+        document.querySelector('[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"], [aria-modal="true"]') !== null
       ) {
         return
       }
-
       const input = scrollNode.querySelector<HTMLInputElement>(
         '[data-slot="page-sticky-bar"] input[type="search"], [data-slot="page-sticky-bar"] [data-slot="search-field"] input'
       )

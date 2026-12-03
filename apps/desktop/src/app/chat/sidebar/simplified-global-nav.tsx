@@ -284,11 +284,18 @@ function useRoutinesAlert(): string | undefined {
 
 /** Manages global nav sidebar width CSS var sync, `[` keyboard toggle, and edge drag-resize/collapse. */
 function useGlobalNavResize() {
-  const collapsed = useStore($globalNavCollapsed)
+  const widthClass = useStore($widthClass)
+  const compact = widthClass === 'compact'
+  const storedCollapsed = useStore($globalNavCollapsed)
+  const collapsed = compact || storedCollapsed
   const dragWidth = useStore($globalNavDragWidth)
-  const effectiveWidth = useStore($globalNavEffectiveWidth)
+  const storedEffectiveWidth = useStore($globalNavEffectiveWidth)
+  const effectiveWidth = compact ? GLOBAL_NAV_COLLAPSED_WIDTH : storedEffectiveWidth
   const [dragging, setDragging] = useState(false)
   const dragRef = useRef<{ moved: boolean; startX: number; startWidth: number } | null>(null)
+  const cleanupDragRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => () => cleanupDragRef.current?.(), [])
 
   // Mirror live sidebar width onto :root so workspace frames, overlays, and status bar stay aligned.
   useLayoutEffect(() => {
@@ -302,37 +309,52 @@ function useGlobalNavResize() {
     }
   }, [collapsed, effectiveWidth])
 
-  // `[` toggles the global nav sidebar between collapsed (74px) and remembered expanded width (§4).
+  // `[` toggles the global nav sidebar between collapsed (80px) and remembered expanded width (§4).
+  // Capture phase runs ahead of chat type-to-focus in use-keybinds.ts so `[` works on Chat too.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== '[' || event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) {
+      if (
+        event.key !== '[' ||
+        event.repeat ||
+        event.isComposing ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.defaultPrevented
+      ) {
         return
       }
 
-      if (isEditableTarget(event.target)) {
+      if (dragRef.current || isEditableTarget(event.target)) {
         return
       }
 
-      if (document.querySelector('[role="menu"], [data-radix-popper-content-wrapper], [aria-modal="true"]') !== null) {
+      if (
+        document.querySelector('[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"], [aria-modal="true"]') !== null
+      ) {
         return
       }
 
       event.preventDefault()
+      event.stopPropagation()
       toggleGlobalNavCollapsed()
     }
 
-    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keydown', onKeyDown, true)
 
-    return () => window.removeEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [])
 
   const onResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) {
+    if (event.button !== 0 || compact) {
       return
     }
 
     event.preventDefault()
-    const startWidth = collapsed ? GLOBAL_NAV_COLLAPSED_WIDTH : $globalNavWidth.get()
+    cleanupDragRef.current?.()
+    const isRtl = getComputedStyle(document.documentElement).direction === 'rtl'
+    const startCollapsed = $globalNavCollapsed.get()
+    const startWidth = startCollapsed ? GLOBAL_NAV_COLLAPSED_WIDTH : $globalNavWidth.get()
     dragRef.current = { moved: false, startX: event.clientX, startWidth }
     setDragging(true)
     event.currentTarget.setPointerCapture?.(event.pointerId)
@@ -344,7 +366,8 @@ function useGlobalNavResize() {
         return
       }
 
-      const delta = moveEvent.clientX - drag.startX
+      const rawDelta = moveEvent.clientX - drag.startX
+      const delta = isRtl ? -rawDelta : rawDelta
 
       if (Math.abs(delta) > 3) {
         drag.moved = true
@@ -354,15 +377,25 @@ function useGlobalNavResize() {
       $globalNavDragWidth.set(raw)
     }
 
-    const onUp = () => {
-      const drag = dragRef.current
-      const finalWidth = $globalNavDragWidth.get()
+    const detach = () => {
       dragRef.current = null
+      cleanupDragRef.current = null
       setDragging(false)
       $globalNavDragWidth.set(null)
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
+      window.removeEventListener('pointercancel', onCancel)
+    }
+
+    const onCancel = () => {
+      detach()
+    }
+
+    const onUp = () => {
+      const drag = dragRef.current
+      const finalWidth = $globalNavDragWidth.get()
+      const wasCollapsed = $globalNavCollapsed.get()
+      detach()
 
       if (!drag?.moved) {
         toggleGlobalNavCollapsed()
@@ -374,7 +407,7 @@ function useGlobalNavResize() {
         return
       }
 
-      if (collapsed) {
+      if (wasCollapsed) {
         if (finalWidth > GLOBAL_NAV_EXPAND_SNAP_PX) {
           setGlobalNavCollapsed(false)
           setGlobalNavWidth(clampGlobalNavWidth(finalWidth))
@@ -386,9 +419,10 @@ function useGlobalNavResize() {
       }
     }
 
+    cleanupDragRef.current = detach
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', onUp)
+    window.addEventListener('pointercancel', onCancel)
   }
 
   const collapsingPreview = !collapsed && dragWidth !== null && dragWidth < GLOBAL_NAV_COLLAPSE_SNAP_PX

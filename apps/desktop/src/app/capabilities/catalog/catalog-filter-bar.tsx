@@ -148,6 +148,7 @@ export function CatalogFilterBar(props: CatalogFilterBarProps) {
             <PopoverTrigger asChild>
               <Button
                 aria-expanded={expanded}
+                aria-label={activeCount > 0 ? `${c.filters} · ${activeCount}` : c.filters}
                 className={activeCount > 0 ? 'catalog-filter-btn is-filtered' : 'catalog-filter-btn'}
                 data-active={activeCount > 0 || undefined}
                 size="sm"

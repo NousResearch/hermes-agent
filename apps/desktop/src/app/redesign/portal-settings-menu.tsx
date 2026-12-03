@@ -10,6 +10,7 @@ import { useI18n } from '@/i18n'
 import { DOCS_URL } from '@/lib/docs'
 import { openExternalLink } from '@/lib/external-link'
 import { cn } from '@/lib/utils'
+import { $activeConnectionId } from '@/store/connections'
 import { $globalNavCollapsed, $globalSettingsMenuOpen } from '@/store/global-nav'
 import { $activeGatewayProfile } from '@/store/profile'
 
@@ -37,6 +38,7 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
   const { pathname, search } = useLocation()
   const collapsed = useStore($globalNavCollapsed)
   const open = useStore($globalSettingsMenuOpen)
+  const activeConnectionId = useStore($activeConnectionId)
   const activeProfile = useStore($activeGatewayProfile)
   const [statusOpen, setStatusOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -44,13 +46,17 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
   const navCopy = redesignNavigationCopy(locale)
   const labels = redesignSettingsLabels(t, navCopy)
 
-  const currentTab = pathname === SETTINGS_ROUTE ? new URLSearchParams(search).get('tab') : null
+  const currentTab =
+    pathname === SETTINGS_ROUTE
+      ? (new URLSearchParams(search).get('tab') ?? REDESIGN_SETTINGS_SECTIONS[0])
+      : null
 
   useEffect(() => {
     $globalSettingsMenuOpen.set(false)
     setStatusOpen(false)
   }, [pathname, search])
 
+  useEffect(() => () => $globalSettingsMenuOpen.set(false), [])
   const setOpen = (next: boolean) => {
     $globalSettingsMenuOpen.set(next)
 
@@ -70,10 +76,10 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
 
     if (event.key === 'ArrowDown') {
       event.preventDefault()
-      items[(index + 1 + items.length) % items.length]?.focus()
+      items[(index + 1) % items.length]?.focus()
     } else if (event.key === 'ArrowUp') {
       event.preventDefault()
-      items[(index - 1 + items.length) % items.length]?.focus()
+      items[index <= 0 ? items.length - 1 : index - 1]?.focus()
     } else if (event.key === 'Home') {
       event.preventDefault()
       items[0]?.focus()
@@ -181,7 +187,7 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
               className="portal-settings-menu-item"
               onClick={() => {
                 setOpen(false)
-                void navigate(agentPageHref({ connectionId: 'local', profile: activeProfile || 'default' }))
+                void navigate(agentPageHref({ connectionId: activeConnectionId || 'local', profile: activeProfile || 'default' }))
               }}
               role="menuitem"
               type="button"
@@ -207,7 +213,7 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
               role="menuitem"
               type="button"
             >
-              <span className="truncate">Documentation</span>
+              <span className="truncate">{t.catalog.documentation}</span>
               <Codicon aria-hidden className="ms-auto size-3.5 opacity-60" name="link-external" />
             </button>
           </div>

@@ -106,6 +106,8 @@ function leave(event: Event) {
 
 /** Installs the shared arc once per document; the returned cleanup drops this caller's hold. */
 export function syncCatalogArcs() {
+  let released = false
+
   if (installs++ === 0) {
     document.addEventListener('pointerover', enter)
     document.addEventListener('pointerout', leave)
@@ -115,7 +117,18 @@ export function syncCatalogArcs() {
   }
 
   return () => {
+    if (released) {
+      return
+    }
+
+    released = true
+
     if (--installs === 0) {
+      for (const card of [...activeCards]) {
+        cancelNow(card)
+      }
+
+      scrollingUntil = 0
       document.removeEventListener('pointerover', enter)
       document.removeEventListener('pointerout', leave)
       document.removeEventListener('focusin', enter)

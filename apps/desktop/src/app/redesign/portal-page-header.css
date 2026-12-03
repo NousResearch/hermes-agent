@@ -184,7 +184,7 @@
 :where(:root[data-shell='portal']) .portal-page-tabs-indicator {
   position: absolute;
   inset-block-end: -1px;
-  inset-inline-start: 0;
+  left: 0;
   width: var(--tab-indicator-width, 0px);
   height: 2px;
   background-color: var(--portal-tab-underline-active);

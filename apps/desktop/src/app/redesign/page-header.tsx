@@ -278,6 +278,7 @@ export function PageTabs({ label, onChange, tabs, value, variant = 'underline' }
   const containerRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const tabWidthsRef = useRef<number[]>([])
+  const [widthsKey, setWidthsKey] = useState('')
   const [availableWidth, setAvailableWidth] = useState(0)
   const [moreOpen, setMoreOpen] = useState(false)
   const [indicator, setIndicator] = useState<{ left: number; width: number } | null>(null)
@@ -287,8 +288,8 @@ export function PageTabs({ label, onChange, tabs, value, variant = 'underline' }
       variant === 'underline'
         ? partitionVisibleTabs(tabs, value, tabWidthsRef.current, availableWidth)
         : { overflow: [] as PageTab[], visible: [...tabs] },
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- tabWidthsRef updates alongside availableWidth
-    [availableWidth, tabs, value, variant]
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- widthsKey invalidates whenever tabWidthsRef changes
+    [availableWidth, tabs, value, variant, widthsKey]
   )
 
   const measure = useCallback(() => {
@@ -303,10 +304,16 @@ export function PageTabs({ label, onChange, tabs, value, variant = 'underline' }
       const buttons = [...list.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
 
       if (buttons.length === tabs.length) {
-        tabWidthsRef.current = buttons.map(btn => btn.offsetWidth)
+        const measured = buttons.map(btn => btn.offsetWidth)
+        const nextKey = measured.join(',')
+        tabWidthsRef.current = measured
+        setWidthsKey(prev => (prev === nextKey ? prev : nextKey))
       }
 
-      const nextWidth = container.clientWidth
+      // Measure the parent sticky row's budget (not this content-sized flex child) so moving tabs
+      // into More cannot shrink container.clientWidth in a feedback loop or block widening recovery.
+      const host = container.parentElement
+      const nextWidth = host ? host.clientWidth : container.clientWidth
 
       if (nextWidth > 0 && nextWidth !== availableWidth) {
         setAvailableWidth(nextWidth)
@@ -331,18 +338,17 @@ export function PageTabs({ label, onChange, tabs, value, variant = 'underline' }
   }, [measure, tabs, value, visible.length])
 
   useEffect(() => {
-    const container = containerRef.current
+    const target = containerRef.current?.parentElement ?? containerRef.current
 
-    if (!container || typeof ResizeObserver === 'undefined') {
+    if (!target || typeof ResizeObserver === 'undefined') {
       return
     }
 
     const observer = new ResizeObserver(measure)
-    observer.observe(container)
+    observer.observe(target)
 
     return () => observer.disconnect()
   }, [measure])
-
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.metaKey || event.ctrlKey || event.altKey) {
       return

@@ -422,13 +422,13 @@ function shouldRenderPanelHeader(opts: {
   return opts.headerVisible || (opts.topEdge && !opts.verticalCollapse && !opts.portal)
 }
 
-
 /** Reserves trailing width for Windows/Linux native caption buttons on the top-right Portal bar. */
 function PortalWcoSpacer() {
   const width = useStore($connection)?.nativeOverlayWidth ?? 0
 
   return width > 0 ? <div aria-hidden="true" className="shrink-0" style={{ width }} /> : null
 }
+
 function ClassicTitlebarTrailing({
   headerVisible,
   tabsInTitlebar,
@@ -456,6 +456,7 @@ function ClassicTitlebarTrailing({
     </>
   )
 }
+
 function orderPinnedFirst(shown: string[], pinFirstPaneId?: string): string[] {
   return pinFirstPaneId && shown.includes(pinFirstPaneId)
     ? [pinFirstPaneId, ...shown.filter(id => id !== pinFirstPaneId)]
@@ -481,6 +482,7 @@ function tabPinnedFlag(pinned: boolean): true | undefined {
 function canShowNewTab(newTab: unknown, hideNewTab?: boolean): boolean {
   return Boolean(newTab) && !hideNewTab
 }
+
 function beginOrTapTabDrag(params: {
   chrome: ReturnType<typeof paneChrome>
   e: ReactPointerEvent<HTMLDivElement>
@@ -673,6 +675,7 @@ export function TreeGroup({
       paneFor,
       shown
     })
+
   const orderedShown = orderPinnedFirst(shown, pinFirstPaneId)
   // empty column, so the minimized form is a narrow vertical rail instead
   // (tabs reading top-to-bottom). In a column (stacked zones) the horizontal
@@ -686,7 +689,14 @@ export function TreeGroup({
   // chat bar) is the top of the chat column and exists even when the user hides the tab strip.
   const headerVisible =
     !isEmpty && !verticalCollapse && (Boolean(node.minimized) || conversationBar || stripVisible || Boolean(pageHeader))
-  const topHeaderHeight = computeTopHeaderHeight({ headerVisible, portal, tabStripHeight, tabsBelowControls, titlebarHeight })
+
+  const topHeaderHeight = computeTopHeaderHeight({
+    headerVisible,
+    portal,
+    tabStripHeight,
+    tabsBelowControls,
+    titlebarHeight
+  })
   const showNewTab = canShowNewTab(newTab, hideNewTab)
   // left both the new tab and the button that made it out of view.
   useActiveTabVisible(tabsRef, activeId, {

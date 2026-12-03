@@ -96,6 +96,7 @@ export function windowControlsRect(connection: ConnectionLike | null, viewportWi
   if (overlayWidth > 0) {
     return { x: viewportWidth - overlayWidth, y: 0, width: overlayWidth, height: CONTROLS_BAND_HEIGHT }
   }
+
   // macOS: traffic lights on the top-left. windowButtonPosition === null means
   // the platform has no left-side controls at all (Windows/Linux w/o overlay).
   const pos = connection?.windowButtonPosition

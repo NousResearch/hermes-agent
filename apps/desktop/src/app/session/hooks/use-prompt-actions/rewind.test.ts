@@ -446,6 +446,7 @@ describe('failed-turn-aware ordinal space', () => {
         errorSurface: { code: 'free_plan_limit', layer: 'provider', retryable: true }
       })
     ]
+
     const confirm = vi.fn(async () => false)
     const plan = await planConfirmedReload(messages, 'a1', confirm)
     expect(confirm).not.toHaveBeenCalled()

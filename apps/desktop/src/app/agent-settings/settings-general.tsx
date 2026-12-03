@@ -353,10 +353,12 @@ function normalizeAvatarPhoto(file: File, edge = 256): Promise<string> {
   const reader = new FileReader()
 
   reader.onerror = () => reject(reader.error ?? new Error('Could not read the photo.'))
+
   reader.onload = () => {
     const image = new Image()
 
     image.onerror = () => reject(new Error('Could not read the photo.'))
+
     image.onload = () => {
       try {
         const width = image.naturalWidth || image.width
@@ -372,16 +374,16 @@ function normalizeAvatarPhoto(file: File, edge = 256): Promise<string> {
         canvas.width = edge
         canvas.height = edge
         const side = Math.min(width, height)
-        canvas
-          .getContext('2d')!
-          .drawImage(image, (width - side) / 2, (height - side) / 2, side, side, 0, 0, edge, edge)
+        canvas.getContext('2d')!.drawImage(image, (width - side) / 2, (height - side) / 2, side, side, 0, 0, edge, edge)
         resolve(canvas.toDataURL('image/png'))
       } catch (error) {
         reject(error)
       }
     }
+
     image.src = typeof reader.result === 'string' ? reader.result : ''
   }
+
   reader.readAsDataURL(file)
 
   return promise
@@ -393,6 +395,7 @@ function PortalColorSwatches({ owner, label }: PortalAppearanceProps) {
   const storedAvatars = useStore($portalAgentAvatars)
   const colors = useStore($profileColors)
   const current = resolvePortalAgentAvatar(profile, storedAvatars, colors, undefined, connectionId).mask.id
+
   return (
     <div aria-label={label} className="agent-color-swatches" data-variant="portal" role="group">
       {PORTAL_AGENT_MASKS.map(mask => (

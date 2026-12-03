@@ -31,6 +31,8 @@ def managed(directory):
         source = data['identifier'].split(':')[0]
         if data.get('source') != source or source != source_id(data['plugin_id'], source.rsplit('.', 1)[-1]):
             raise ValueError('Invalid marker identity')
+        if data.get('local_edits', 'allow') not in ('allow', 'refuse'):
+            raise ValueError('Invalid local edit policy')
         return data if data['plugin_id'] in installed_plugins() else None
     except (OSError, ValueError, UnicodeError):
         return dict(message='Unreadable catalog marker. Repair this skill before editing.')
@@ -48,9 +50,11 @@ def refuse(*paths, name=None):
         resolved = directory.resolve()
         overlaps = any(resolved == target or resolved in target.parents or target in resolved.parents
                        for target in targets)
-        if (overlaps or (name and directory.name == Path(name).name)) and (record := managed(directory)):
-            raise CatalogError('ownership_conflict', record.get('message') or
-                'This skill is managed by an installed plugin. Use its reviewed catalog action.')
+        clash = bool(name and directory.name == Path(name).name)
+        if (overlaps or clash) and (record := managed(directory)):
+            if clash or record.get('message') or record.get('local_edits', 'allow') == 'refuse':
+                raise CatalogError('ownership_conflict', record.get('message') or
+                    'This skill refuses local writes under its provider policy. Use its catalog action.')
 
 
 def lock_path():

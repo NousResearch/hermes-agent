@@ -261,7 +261,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
             for i, name in enumerate(names):
                 existing = _smt._find_skill(name)
                 target = existing['path'] if existing else _smt._resolve_skill_dir(name, operations[i].get('category'))
-                provenance.refuse(target, name=name)
+                provenance.refuse(target, name=name if operations[i]['action'] == 'create' else None)
         except provenance.CatalogError as exc:
             return tool_error(str(exc), success=False)
         snap_root = Path(tempfile.mkdtemp(prefix="skill_batch_"))

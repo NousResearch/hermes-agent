@@ -479,11 +479,12 @@ def test_release_retries_commit_when_draft_remains_uncommitted(monkeypatch):
     assert sum(1 for r in api.requests if r["method"] == "POST" and r["url"].endswith("/commit")) == 2
 
 
+@pytest.mark.parametrize("landed", ["CommitStarted", "PendingPublication"])
 @pytest.mark.parametrize("failure", [
     {"status": 502, "body": {"message": "bad gateway"}},
     TimeoutError("timed out waiting for commit response"),
 ])
-def test_release_recovers_after_ambiguous_draft_commit_without_reposting(monkeypatch, failure):
+def test_release_recovers_after_ambiguous_draft_commit_without_reposting(monkeypatch, failure, landed):
     import time
 
     sleeps = []
@@ -496,7 +497,7 @@ def test_release_recovers_after_ambiguous_draft_commit_without_reposting(monkeyp
                 if self.status != "PendingCommit":
                     return {"status": 409, "body": {"code": "InvalidState"}}
                 self.commits += 1
-                self.status = "CommitStarted"
+                self.status = landed
                 if isinstance(failure, BaseException):
                     raise failure
                 return failure

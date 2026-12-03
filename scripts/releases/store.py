@@ -272,8 +272,15 @@ def _http_run(request: dict) -> dict:
         return result
 
 
-def _run_with_retry(request: dict, *, run, label: str) -> dict:
+def _run_with_retry(request: dict, *, run, label: str,
+                    recover: Callable[[], dict | None] | None = None) -> dict:
+    """Run ``request``, retrying transport errors and 429/5xx answers with capped backoff.
+
+    ``recover`` runs before each retry; a response it returns answers the request instead.
+    """
     for attempt in range(1, _MAX_ATTEMPTS + 1):
+        if attempt > 1 and recover is not None and (recovered := recover()) is not None:
+            return recovered
         try:
             response = run(request)
         except (OSError, http.client.HTTPException) as exc:
@@ -364,39 +371,6 @@ def _read_pending(product_id: str, *, call, run, session: _ReconcileSession | No
     return pending, submission
 
 
-def _commit_submission(path: str, *, initial_state: str, auth: dict, run, call) -> str | None:
-    request = {"method": "POST", "url": API_ROOT + f"{path}/commit", "headers": auth}
-    label = f"POST {path}/commit"
-    for attempt in range(1, _MAX_ATTEMPTS + 1):
-        try:
-            response = run(request)
-        except (OSError, http.client.HTTPException) as exc:
-            if isinstance(exc, urllib.error.HTTPError) or attempt == _MAX_ATTEMPTS:
-                raise
-            delay = _retry_delay(attempt, None)
-            print(f"Store API {label} failed ({type(exc).__name__}: {exc}); "
-                  f"retrying ({attempt}/{_MAX_ATTEMPTS - 1}) in {delay:.1f}s.", file=sys.stderr)
-            time.sleep(delay)
-        else:
-            status = response["status"]
-            if status == 409:
-                raise _Refused(f"{label}: {response['body']}")
-            if 200 <= status < 300:
-                return None
-            if status not in _RETRYABLE_STATUSES or attempt == _MAX_ATTEMPTS:
-                raise StoreError(f"{label} failed: {status} {response['body']}")
-            delay = _retry_delay(attempt, response)
-            print(f"Store API {label} returned {status}; "
-                  f"retrying ({attempt}/{_MAX_ATTEMPTS - 1}) in {delay:.1f}s.", file=sys.stderr)
-            time.sleep(delay)
-        # Re-posting a draft whose commit already landed gets 409 and would misreport it as held.
-        if initial_state == _DRAFT:
-            probed = call("GET", f"{path}/status").get("status")
-            if probed in _COMMITTED or probed in _ALREADY_LIVE or probed in _FAILED:
-                return probed
-    raise AssertionError("unreachable")  # pragma: no cover
-
-
 def release(*, product_id: str, store_file: str, tenant_id: str, client_id: str,
             client_secret: str, hold: bool = False, run=_http_run) -> str:
     """Commit this release's Store draft as ``Immediate`` so it goes live once certified.
@@ -409,11 +383,11 @@ def release(*, product_id: str, store_file: str, tenant_id: str, client_id: str,
     token = _token(tenant_id, client_id, client_secret, run)
     auth = {"Authorization": f"Bearer {token}"}
 
-    def call(method: str, path: str, body=None) -> dict:
+    def call(method: str, path: str, body=None, recover=None) -> dict:
         request = {"method": method, "url": API_ROOT + path, "headers": auth}
         if body is not None:
             request["body"] = body
-        response = _run_with_retry(request, run=run, label=f"{method} {path}")
+        response = _run_with_retry(request, run=run, label=f"{method} {path}", recover=recover)
         if response["status"] == 409 and method != "GET":
             raise _Refused(f"{method} {path}: {response['body']}")
         if not 200 <= response["status"] < 300:
@@ -453,9 +427,18 @@ def release(*, product_id: str, store_file: str, tenant_id: str, client_id: str,
     if session is not None:
         session.pending.pop(product_id, None)
         session.last_claim_tag = None
+
+    def commit_landed() -> dict | None:
+        # Re-posting a draft whose commit already landed gets 409 and would misreport it as held,
+        # so a draft that has left PendingCommit answers the commit instead of another POST.
+        probed = call("GET", f"{path}/status")
+        if probed.get("status") in _COMMITTED | _ALREADY_LIVE | _FAILED:
+            return {"status": 200, "body": probed}
+        return None
+
     try:
         call("PUT", path, submission)
-        probed_after = _commit_submission(path, initial_state=state, auth=auth, run=run, call=call)
+        call("POST", f"{path}/commit", recover=commit_landed if state == _DRAFT else None)
     except _Refused as refused:
         # Nothing new was committed, so the committed mode decides: only Manual needs Publish now.
         if current == "Immediate" and state in _COMMITTED:
@@ -467,7 +450,7 @@ def release(*, product_id: str, store_file: str, tenant_id: str, client_id: str,
         _notice(f"Store submission {pending} stays as it was: the submission API refused to switch "
                 f"it to {target} ({refused}). {publish_now}")
         return "held"
-    after = probed_after or call("GET", f"{path}/status").get("status")
+    after = call("GET", f"{path}/status").get("status")
     if after in _FAILED:
         raise StoreError(f"Store submission {pending} is {after} after commit")
     if hold:

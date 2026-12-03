@@ -141,6 +141,33 @@ export function patchLoadedSessionProjectId(
   if (changed) {
     $sessions.set(next)
   }
+
+  patchHydratedSessionProjectId(owner, sessionId, projectId)
+}
+
+/** Keep this owner's hydrated copies of the chat on the confirmed membership: a menu reading a chat
+ *  older than the `$sessions` window would otherwise find its source list's old row. */
+function patchHydratedSessionProjectId(owner: AgentSidebarOwner, sessionId: string, projectId: string | null): void {
+  const prefix = portalProjectCacheKey(owner, '')
+  const current = $portalProjectSessions.get()
+  const next = { ...current }
+  let changed = false
+
+  for (const [key, entry] of Object.entries(current)) {
+    if (!key.startsWith(prefix) || !entry.sessions?.some(row => sessionMatchesStoredId(row, sessionId))) {
+      continue
+    }
+
+    next[key] = {
+      ...entry,
+      sessions: entry.sessions.map(row => (sessionMatchesStoredId(row, sessionId) ? { ...row, project_id: projectId } : row))
+    }
+    changed = true
+  }
+
+  if (changed) {
+    $portalProjectSessions.set(next)
+  }
 }
 
 function ownerLoadedSessions(owner: AgentSidebarOwner): SessionInfo[] {

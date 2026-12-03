@@ -43,6 +43,7 @@ import {
   createPortalProjectSynced,
   deletePortalProjectSynced,
   moveSessionToPortalProjectSynced,
+  persistPortalSessionMembership,
   portalSessionRowFor,
   restorePortalSessionMembershipSynced
 } from '@/store/portal-projects-sync'
@@ -345,6 +346,15 @@ describe('the stored row a session menu acts on', () => {
     const found = portalSessionRowFor([row('research', 'p_other')], $portalProjectSessions.get(), owner, 's-1')
 
     expect(found?.project_id).toBe('p_backend')
+  })
+
+  it("reads a moved older chat's confirmed project, not its source list's old row", async () => {
+    setPortalProjectSessionsLoaded(owner, 'p_backend', [row('default', 'p_backend')], ['s-1'], 1)
+    setSessionProjectMembershipRemote.mockResolvedValue({ ok: true, project_id: 'p_two', revision: 2 })
+
+    await persistPortalSessionMembership(owner, 's-1', { project_id: 'p_two', state: 'assigned' })
+
+    expect(portalSessionRowFor([], $portalProjectSessions.get(), owner, 's-1')?.project_id).toBe('p_two')
   })
 
   it("prefers this owner's loaded row over its hydrated copy", () => {

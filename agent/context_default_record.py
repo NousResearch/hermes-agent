@@ -1,10 +1,12 @@
-"""Which context-window resolutions ended on a static default, recorded by the resolver itself.
+"""Which context-window resolutions ended on a static default, and what the known ones answered,
+recorded by the resolver itself.
 
 ``get_model_context_length`` has many sources (config, endpoint metadata, /models, provider catalogs,
 local probes, Bedrock's table and probe). Only the resolver knows whether its answer came from one of
 them or from a default (the generic 256K, Bedrock's 128K), so the "fallback" label reads this record
-instead of re-deriving the answer. Keyed by profile home: a multiplexed gateway resolves for several
-profiles in one process.
+instead of re-deriving the answer, and a reader with no agent (an idle session's status-bar meter)
+reads the last known answer instead of resolving again. Keyed by profile home: a multiplexed gateway
+resolves for several profiles in one process.
 """
 from __future__ import annotations
 
@@ -16,6 +18,7 @@ from typing import Callable, Optional
 # Set while a recorded resolution runs; the default branches flip it via mark_context_defaulted().
 _DEFAULTED: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("context_defaulted", default=None)
 _RECORDS: dict[tuple[str, str, str], int] = {}  # (profile home, model, base_url) -> the defaulted window
+_KNOWN: dict[tuple[str, str, str], int] = {}  # (profile home, model, base_url) -> the last window a source knew
 # The calling context's last resolution: its defaulted window, or None when a source knew it. A compressor reads this
 # right after its own lookup and keeps it, so a later lookup on the same route cannot relabel its window.
 _LAST_DEFAULTED: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar("last_context_defaulted", default=None)
@@ -55,8 +58,14 @@ def records_context_defaults(resolve: Callable[..., int]) -> Callable[..., int]:
             if len(_RECORDS) >= _MAX_RECORDS:
                 _RECORDS.clear()
             _RECORDS[key] = context_length
+            _KNOWN.pop(key, None)
         else:
             _RECORDS.pop(key, None)
+            # A caller's pin answers for its own route scoping, not for the model on this endpoint.
+            if not call.get("config_context_length"):
+                if len(_KNOWN) >= _MAX_RECORDS:
+                    _KNOWN.clear()
+                _KNOWN[key] = context_length
         return context_length
     return wrapper
 
@@ -69,3 +78,9 @@ def last_defaulted_context_length() -> Optional[int]:
 def was_context_defaulted(context_length, model, base_url="") -> bool:
     """True when the last resolution of ``model`` on ``base_url`` in this profile defaulted to ``context_length``."""
     return _RECORDS.get(_key(model, base_url)) == context_length
+
+
+def known_context_length(model, base_url="") -> Optional[int]:
+    """The window the last unpinned resolution of ``model`` on ``base_url`` in this profile got from a source,
+    or None when none ran in this process or it defaulted. Reads only the record: never resolves."""
+    return _KNOWN.get(_key(model, base_url))

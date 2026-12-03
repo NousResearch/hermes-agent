@@ -225,50 +225,35 @@ def _idle_gauge(payload: dict, window: int) -> dict:
 
 
 def _idle_window(authority, live) -> int:
-    """The window the session's next turn would get, from LOCAL knowledge only. The status bar reads this
-    on every open, so it never asks a provider (a cold resolver probes endpoints, and Bedrock's probe is a
-    model call), never reads a credential, and an unknown window is 0 (the token total), never a guess."""
+    """The window the session's next turn would get, without resolving it: the route's configured pin, else
+    the resolver's own answer for this model on this endpoint (its in-process record, then the window it
+    persisted). The status bar reads this on every open, so it never asks a provider (a cold resolver probes
+    endpoints, and Bedrock's probe is a model call), never reads a credential, and never re-derives the
+    resolver's order. An unknown window is 0 (the token total), never a guess."""
     from gateway.session_policy import policy_for_source
     try:
         policy = policy_for_source(authority.runner, live.source)
         if policy is None:
             return 0
-        config, model = policy.effective(authority, secrets=False)
-        return _local_context_length(config, str(model or ''), *_idle_route(config))
+        return _idle_lookup(*policy.effective(authority, secrets=False))
     except Exception:  # health: allow BLE001 -- an unreadable route leaves the read's token total
         return 0
 
 
-def _local_context_length(config: dict, model: str, provider: str, base_url: str) -> int:
-    """``get_model_context_length``'s answer from its offline steps only, in its order: the configured
-    pin for this route, ``model_overrides`` / ``custom_providers``, the endpoint-scoped table, the provider
-    profile's own bound, the window this machine persisted for the endpoint, OpenRouter's catalog as last
-    fetched (an OpenRouter or unknown provider), the offline models.dev catalog, the shipped table. 0 when none knows it (the resolver would probe, then guess 256K)."""
-    from agent import model_metadata as mm
-    from agent.models_dev import lookup_models_dev_context
+def _idle_lookup(config: dict, model) -> int:
+    """``_idle_window`` for the route *config* and *model* name."""
+    from agent.context_default_record import known_context_length
+    from agent.model_metadata import _skip_persistent_context_cache, get_cached_context_length
     from gateway.session_mutation_compress import _configured_context_length
     from hermes_cli.config import get_compatible_custom_providers
-    from providers import get_provider_profile
-    custom = get_compatible_custom_providers(config)
-    bare = mm._strip_provider_prefix(model) if model else ''
-    if not bare:
+    provider, base_url = _idle_route(config)
+    model = str(model or '')
+    if not model:
         return 0
-    effective = provider  # the resolver's step-5 provider: a generic route is named by its URL
-    if base_url and provider in {'', 'openrouter', 'custom'}:
-        effective = mm._infer_provider_from_url(base_url) or provider
-    steps = (
-        lambda: _configured_context_length(config, model, provider, base_url, custom),
-        lambda: mm._config_override_context_length(bare, base_url, provider, custom),
-        lambda: mm._endpoint_scoped_context_length(bare, base_url) if base_url else None,
-        lambda: (profile := get_provider_profile(provider)) and profile.get_model_context_length(bare),
-        lambda: (mm.get_cached_context_length(bare, base_url)
-                 if base_url and not mm._skip_persistent_context_cache(base_url, provider) else None),
-        lambda: ((mm._load_model_metadata_disk_cache().get(bare) or {}).get('context_length')
-                 if effective in {'openrouter', ''} else None),
-        lambda: lookup_models_dev_context(effective, bare) if effective else None,
-        lambda: (hit := mm._longest_key_match(mm.DEFAULT_CONTEXT_LENGTHS, bare.lower())) and hit[1],
-    )
-    return next((int(ctx) for step in steps if type(ctx := step()) is int and ctx > 0), 0)
+    pinned = _configured_context_length(config, model, provider, base_url, get_compatible_custom_providers(config))
+    persisted = (get_cached_context_length(model, base_url)
+                 if base_url and not _skip_persistent_context_cache(base_url, provider) else None)
+    return int(pinned or known_context_length(model, base_url) or persisted or 0)
 
 
 def _idle_route(config: dict) -> tuple[str, str]:

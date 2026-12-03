@@ -80,3 +80,53 @@ class TestMissingCacheRateDoesNotSinkTheEntry:
         )
         assert entry is not None
         assert entry.cache_read_cost_per_million == entry.input_cost_per_million
+
+
+class TestEstimateIsEstimated:
+    """The user-visible assertion: a session that reports cache reads must price."""
+
+    def test_venice_payload_yields_an_estimated_cost(self, monkeypatch):
+        import agent.usage_pricing as up
+
+        metadata = _parse_models_payload({"data": [VENICE_ENTRY]})
+        entry = up._pricing_entry_from_metadata(
+            metadata, "deepseek-v4-1-flash-1017-uncensored",
+            source_url="https://api.venice.ai/api/v1/models", pricing_version="test",
+        )
+        assert entry is not None
+        monkeypatch.setattr(up, "get_pricing_entry", lambda *a, **k: entry)
+        result = up.estimate_usage_cost(
+            "deepseek-v4-1-flash-1017-uncensored",
+            up.CanonicalUsage(input_tokens=1000, output_tokens=500, cache_read_tokens=200),
+            provider="custom", base_url="https://api.venice.ai/api/v1",
+        )
+        assert result.status == "estimated"
+        assert result.amount_usd is not None and result.amount_usd > 0
+
+
+class TestOtherPricingBranchesSurviveObjects:
+    """The Novita/DeepInfra branches also call float() directly; objects must not crash them."""
+
+    def test_novita_fields_with_currency_objects(self):
+        pricing = _extract_pricing({
+            "input_token_price_per_m": {"usd": 0.5},
+            "output_token_price_per_m": {"usd": 1.0},
+        })
+        assert abs(float(pricing["prompt"]) - 0.5 / 10_000 / 1_000_000) < 1e-18
+
+    def test_deepinfra_metadata_with_currency_objects(self):
+        pricing = _extract_pricing({
+            "metadata": {"pricing": {"input_tokens": {"usd": 1.0}, "output_tokens": {"usd": 2.0}}}
+        })
+        assert abs(float(pricing["prompt"]) - 1.0 / 1_000_000) < 1e-18
+
+    def test_novita_fields_with_lists_do_not_crash(self):
+        assert _extract_pricing({"input_token_price_per_m": ["a"], "output_token_price_per_m": [1]}) == {}
+
+
+class TestNumericStrings:
+    def test_usd_as_numeric_string_is_accepted(self):
+        assert abs(float(_extract_pricing({"input": {"usd": "0.33"}})["prompt"]) - 0.33 / 1_000_000) < 1e-15
+
+    def test_non_numeric_usd_string_is_skipped(self):
+        assert _extract_pricing({"input": {"usd": "n/a"}}) == {}

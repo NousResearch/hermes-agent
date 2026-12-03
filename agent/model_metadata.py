@@ -873,14 +873,32 @@ def _scalar_rate(value: Any) -> Any:
     """
     if isinstance(value, dict):
         usd = value.get("usd")
+        if isinstance(usd, str):
+            try:
+                usd = float(usd)
+            except ValueError:
+                return None
         return usd if isinstance(usd, (int, float)) and not isinstance(usd, bool) else None
     return value
 
 
 def _extract_pricing(payload: dict[str, Any]) -> dict[str, Any]:
     def _per_token(source: dict[str, Any], fields: dict[str, str], scale) -> dict[str, Any]:
-        # Provider $/MTok (or Novita's 1/10_000-$ per M) -> per-token strings, the same path usage_pricing uses for OpenRouter.
-        return {target: str(scale(float(source[key]))) for target, key in fields.items() if source.get(key) is not None}
+        # Provider $/MTok (or Novita's 1/10_000-$ per M) -> per-token strings, the same path
+        # usage_pricing uses for OpenRouter. Values go through _scalar_rate and an isinstance
+        # guard first: a currency object or a list under these keys used to raise out of
+        # float() and take the whole /models parse down with it, exactly like the alias scan.
+        out: dict[str, Any] = {}
+        for target, key in fields.items():
+            value = _scalar_rate(source.get(key))
+            if isinstance(value, str):
+                try:
+                    value = float(value)
+                except ValueError:
+                    continue
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                out[target] = str(scale(float(value)))
+        return out
     novita_fields = {"prompt": "input_token_price_per_m", "completion": "output_token_price_per_m"}
     if any(payload.get(k) is not None for k in novita_fields.values()):
         return _per_token(payload, novita_fields, lambda v: v / 10_000 / 1_000_000)

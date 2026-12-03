@@ -135,6 +135,34 @@ describe('local-only project moves on a project_id-capable backend', () => {
     expect(shownProject('s-1')).toBe(localProject.id)
   })
 
+  it('create-and-move Undo returns a chat to its local-only project when the backend created the project', async () => {
+    const { localProject } = seedProjects()
+    $sessions.set([{ id: 's-1', profile: 'default', project_id: null, started_at: 1 } as SessionInfo])
+    setSessionProjectMembershipRemote.mockResolvedValue({ ok: true, project_id: null, revision: 2 })
+    await moveSessionToPortalProjectSynced(owner, 's-1', localProject)
+
+    const record = { id: 'p_new', name: 'New' }
+    requestGatewayForAgent.mockImplementation(async (_connection: unknown, _profile: unknown, method: string) =>
+      method === 'projects.create'
+        ? { project: record }
+        : { projects: method === 'projects.list' ? [{ id: 'p_backend', name: 'Backend' }, record] : [] }
+    )
+    setSessionProjectMembershipRemote.mockResolvedValueOnce({ ok: true, project_id: 'p_new', revision: 3 })
+    const created = (await createPortalProjectSynced(owner, 'New', { moveSessionId: 's-1' }))!
+    expect(shownProject('s-1')).toBe('p_new')
+
+    deletePortalProjectSynced(owner, created.project, {
+      backendSupported: true,
+      previousProjectId: created.previousProjectId,
+      previousProjectPath: null,
+      previousStoredProjectId: null,
+      sessionId: 's-1'
+    })
+
+    await vi.waitFor(() => expect($portalOptimisticSessionProject.get()).toEqual({}))
+    expect(shownProject('s-1')).toBe(localProject.id)
+  })
+
   it('create-and-move Undo returns a chat to the local-only project it was moved out of', async () => {
     const { localProject } = seedProjects()
     $sessions.set([{ id: 's-1', profile: 'default', project_id: null, started_at: 1 } as SessionInfo])

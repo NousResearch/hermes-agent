@@ -514,7 +514,12 @@ export async function createPortalProjectSynced(
       const backendCapable = ownerSupportsProjectMembership(owner, ownerLoadedSessions(owner))
 
       if (options.moveSessionId && backendCapable) {
-        const result = upsertPortalProject(owner, mapped)
+        // The chat's filing before the move, for Undo (a local-only project rides on `auto`).
+        const previousProjectId = agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject[
+          options.moveSessionId
+        ]
+
+        const result = { ...upsertPortalProject(owner, mapped), previousProjectId }
         // Resolve (and so offer Undo) only once the assignment has landed: an Undo racing it on the
         // same revision could lose and leave the chat filed in the project Undo deleted. A refused
         // assignment is reported by the write itself.

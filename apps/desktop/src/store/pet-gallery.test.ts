@@ -1,7 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $petInfo, setPetInfo } from './pet'
-import { $petGallery, adoptPet, type GatewayRequest, loadPetGallery, resetPetGallery } from './pet-gallery'
+import {
+  $petGallery,
+  adoptPet,
+  type GatewayRequest,
+  loadPetGallery,
+  PET_SCALE_DEFAULT,
+  PET_SCALE_MIN,
+  PET_SCALE_STEP,
+  resetPetGallery
+} from './pet-gallery'
 
 function localGallery() {
   return {
@@ -206,5 +215,14 @@ describe('pet gallery pet.info sync', () => {
     const methods = requestMock.mock.calls.map(([method]) => method)
     expect(methods).toEqual(['pet.select', 'pet.info.meta'])
     expect($petInfo.get().spritesheetBase64).toBe('large-sprite-payload')
+  })
+})
+
+describe('pet scale slider', () => {
+  it('can land on the default scale', () => {
+    // A range input snaps to min + k * step, so the default must sit on that grid.
+    const steps = (PET_SCALE_DEFAULT - PET_SCALE_MIN) / PET_SCALE_STEP
+
+    expect(Math.abs(steps - Math.round(steps))).toBeLessThan(1e-9)
   })
 })

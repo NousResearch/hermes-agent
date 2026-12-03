@@ -1,0 +1,6 @@
+name: models-metadata
+version: "0.1.0"
+description: "Recognize the models-metadata grammar a /models response carries (describedby) and validate facts or listing documents against it leniently: unknown keys and out-of-enum values come back as warnings, never as exceptions. Registers the models_metadata tool; the grammar table ships beside the plugin."
+author: "jnorthrup"
+provides_tools:
+  - models_metadata

@@ -25,17 +25,35 @@ _SLOW_NOTE_S = 3.0
 
 def _path_commands(name: str = "hermes") -> list[Path]:
     """Every executable *name* on PATH in lookup order, deduplicated by resolved target."""
+    from hermes_platform.resolver import locate_all_commands
+
     seen: set[Path] = set()
     found: list[Path] = []
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
-        candidate = Path(entry or ".") / name
-        if not (candidate.is_file() and os.access(candidate, os.X_OK)):
-            continue
-        target = candidate.resolve()
+    for hit in locate_all_commands(name):
+        target = Path(hit).resolve()
         if target not in seen:
             seen.add(target)
-            found.append(candidate)
+            found.append(Path(hit))
     return found
+
+
+def _others_can_replace(command: Path) -> bool:
+    """True when someone other than this user or root owns, or may rewrite, the file or its directory.
+
+    Only the first command on PATH is what the user's shell runs; doctor runs a shadowed copy for its
+    version only when nobody else could have planted it.
+    """
+    uid, gid = os.getuid(), os.getgid()  # windows-footgun: ok — _check_path_installs returns on win32 first
+    target = command.resolve()
+    for path in (target, target.parent):
+        try:
+            st = path.stat()
+        except OSError:
+            return True
+        # Group write is the user's own when it is their primary group (the usual umask 002 default).
+        if st.st_uid not in (0, uid) or st.st_mode & 0o002 or (st.st_mode & 0o020 and st.st_gid != gid):
+            return True
+    return False
 
 
 def _describe(command: Path) -> tuple[str, Path | None, float]:
@@ -75,7 +93,10 @@ def _check_path_installs(should_fix: bool, f: Finding) -> None:
     if not commands:
         return check_warn("No hermes command on PATH")
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(commands))) as pool:
-        described = list(pool.map(_describe, commands))
+        runnable = [commands[0], *(c for c in commands[1:] if not _others_can_replace(c))]
+        ran = dict(zip(runnable, pool.map(_describe, runnable)))
+    not_run = ("(not run: another user may write this file or its folder)", None, 0.0)
+    described = [ran.get(c, not_run) for c in commands]
     ours = Path(PROJECT_ROOT).resolve()
     for index, (command, (label, install, seconds)) in enumerate(zip(commands, described)):
         where = f"→ {install}" if install else ""

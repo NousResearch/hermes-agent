@@ -26,15 +26,18 @@ import { $statusbarHiddenIds } from '@/store/statusbar-prefs'
 
 import { usePortalStatusBarCopy } from './portal-status-bar-copy'
 
-/** The classic statusbar's items that describe the chat being worked in, in the bar's order: where
- *  it runs first, then what the turn is doing, then what it may do unasked. */
+/** The classic statusbar's live readouts that belong on the redesign's bar, in bar order:
+ *  workspace first, then turn/cache/usage/resource readouts, then approval mode. */
 const CHAT_STATUS_IDS: readonly string[] = [
   'workspace-cwd',
   'running-timer',
   'context-usage',
   'cache-hit-rate',
+  'prompt-cache',
   'tokens-per-second',
   'session-timer',
+  'plan-usage',
+  'system-resources',
   'approval-mode'
 ]
 

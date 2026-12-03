@@ -47,6 +47,29 @@ describe('the redesign’s split of the statusbar', () => {
     ])
   })
 
+  it('includes Nous Portal plan-usage, prompt-cache, and system-resources on the bar in bar order', () => {
+    const withReadouts = [
+      ...BAR,
+      item('prompt-cache', { label: 'Cache live · 4m', toggleLabel: 'Prompt cache' }),
+      item('plan-usage', { label: 'Today 42%', toggleLabel: 'Plan usage' }),
+      item('system-resources', { label: 'GPU 34%', toggleLabel: 'System resources' })
+    ]
+
+    expect(ids(statusBarItems(withReadouts, PLUGINS))).toEqual([
+      'workspace-cwd',
+      'cache-hit-rate',
+      'prompt-cache',
+      'plan-usage',
+      'system-resources',
+      'approval-mode',
+      'some-plugin:item'
+    ])
+    expect(ids(systemStatusItems(withReadouts, PLUGINS, true))).toEqual(['agents', 'version-client'])
+    expect(ids(systemStatusItems(withReadouts, PLUGINS, false))).toEqual(
+      expect.arrayContaining(['prompt-cache', 'plan-usage', 'system-resources'])
+    )
+  })
+
   it('keeps a readout the user hid in classic off the bar', () => {
     expect(ids(statusBarItems(BAR, PLUGINS, ['cache-hit-rate', 'approval-mode']))).toEqual([
       'workspace-cwd',
@@ -57,7 +80,6 @@ describe('the redesign’s split of the statusbar', () => {
   it('keeps everything else in the System popover, minus what the chrome already carries', () => {
     expect(ids(systemStatusItems(BAR, PLUGINS, true))).toEqual(['agents', 'version-client'])
   })
-
   it('returns the bar’s items to the popover while it is collapsed', () => {
     expect(ids(systemStatusItems(BAR, PLUGINS, false))).toEqual([
       'workspace-cwd',

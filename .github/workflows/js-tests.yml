@@ -8,6 +8,10 @@ on:
         description: Commit to test and build. Empty keeps the triggering commit.
         type: string
         default: ''
+      upload_desktop_pack:
+        description: Upload the Linux packaged Desktop bundle for downstream e2e-desktop-core reuse.
+        type: boolean
+        default: false
 
 jobs:
   check:
@@ -136,6 +140,17 @@ jobs:
       # nothing.
       - name: Run all workspace checks
         run: just check-js-ci
+      - name: Archive packaged Desktop bundle for downstream E2E
+        if: inputs.upload_desktop_pack && runner.os == 'Linux'
+        run: tar -cf "${{ runner.temp }}/desktop-linux-pack.tar" -C apps/desktop dist release/linux-unpacked
+      - name: Upload packaged Desktop bundle
+        if: inputs.upload_desktop_pack && runner.os == 'Linux'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: desktop-linux-pack-${{ inputs.commit || github.sha }}
+          path: ${{ runner.temp }}/desktop-linux-pack.tar
+          retention-days: 1
+          overwrite: true
       - name: Check the checkout is clean
         # Last step of every job (tests/ci/test_clean_worktree_check.py): a test or CI step that
         # leaves an untracked or modified file in the checkout is reported here. Runs only when

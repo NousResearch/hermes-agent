@@ -77,8 +77,6 @@
     "check:lint": "pnpm run typecheck && pnpm run lint",
     "check": "pnpm run check:lint && pnpm run test:ui && pnpm run test:desktop:platforms && pnpm run test:desktop:all",
     "test:e2e": "pnpm run build && playwright test e2e/",
-    "test:e2e:visual": "pnpm run build && WLR_BACKENDS=headless WLR_NO_HARDWARE_CURSORS=1 cage -- pnpm exec playwright test e2e/ --reporter=list",
-    "test:e2e:update-snapshots": "pnpm run build && WLR_BACKENDS=headless WLR_NO_HARDWARE_CURSORS=1 cage -- pnpm exec playwright test e2e/ --reporter=list --update-snapshots",
     "repro:short-session-hang": "node scripts/run-short-session-hang-repro.mjs"
   },
   "dependencies": {

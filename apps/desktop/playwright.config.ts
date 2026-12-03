@@ -4,17 +4,8 @@ import './e2e/fix-electron-tracing'
 import { defineConfig, type ReporterDescription } from '@playwright/test'
 
 /**
- * Visual regression testing config.
- *
- * Screenshots are compared against baselines.  On `main`, baselines are
- * generated with `--update-snapshots` and cached.  On PRs, the cached
- * baselines are restored and screenshots are compared — but tests DON'T
- * fail on visual diffs (see `expectVisualSnapshot` in visual-snapshot.ts).
- * Instead, diffs are surfaced in the CI step summary and uploaded as
- * artifacts for human review.
- *
- * To update baselines after an intentional UI change:
- *   pnpm exec playwright test --update-snapshots
+ * Local Playwright config for ad-hoc Desktop E2E specs under `e2e/*.spec.ts`.
+ * CI runs the deterministic `e2e/core/` suite (`e2e/core/playwright.config.ts`).
  */
 const reporters: ReporterDescription[] = [
   ['list'],

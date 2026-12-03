@@ -41,8 +41,8 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
-# The deferred Desktop E2E: the only skip a strict run tolerates.
-DEFERRED_JOBS = ("e2e-desktop",)
+# Deferred jobs excluded from strict release mode (none currently).
+DEFERRED_JOBS: tuple[str, ...] = ()
 EXCLUDED_JOBS = frozenset(DEFERRED_JOBS)
 
 NEEDS_JSON_OUTPUT = "needs-json"

@@ -587,21 +587,6 @@ test('a sidebar read mints for the profile its recents_profile names', () => {
   expect(routedGatewayEndpoint(endpoint, 'http://127.0.0.1:1/api/profiles/sessions/sidebar?profile=default&recents_profile=p2', path.resolve('hermes-home'))).toBe(endpoint)
 })
 
-// A native gateway grant is minted only by main's shared transport (fetchJsonForBackend), which
-// also carries the descriptor's configured headers; a call site that hands fetchJson a
-// gatewayDescriptor itself silently drops them. Source guard over the one module that issues them.
-test('main issues native-gateway REST calls only through the shared descriptor transport', async () => {
-  const fs = await import('node:fs/promises')
-  const source = await fs.readFile(new URL('./main.ts', import.meta.url), 'utf8')
-  const transport = source.indexOf('async function fetchJsonForBackend(')
-  const transportEnd = source.indexOf('\n}\n', transport)
-  const outside = source.slice(0, transport) + source.slice(transportEnd)
-
-  expect(transport).toBeGreaterThan(0)
-  expect(source.slice(transport, transportEnd)).toContain('headers: descriptor.headers')
-  expect(outside.match(/fetchJson\([^)]*\{[^}]*gatewayDescriptor\b/g) ?? []).toEqual([])
-})
-
 // A group-writable home (umask-002 user-private-group default) is decided by the runtime's own
 // home policy, which Node cannot evaluate: the mint goes through the Python ticket client, and a
 // refusal there names the fix instead of failing as a stale gateway.

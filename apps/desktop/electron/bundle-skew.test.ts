@@ -300,7 +300,7 @@ describe('detectBundleSkew against a real git repo', () => {
     const { base, repoRoot } = makeScratchRepo()
     const git = scratchGit(repoRoot)
 
-    writeFiles(repoRoot, ['apps/desktop/AGENTS.md', 'apps/desktop/e2e/boot.spec.ts'])
+    writeFiles(repoRoot, ['apps/desktop/AGENTS.md', 'apps/desktop/e2e/core/boot-lifecycle.spec.ts'])
     git('add', '.')
     git('commit', '-q', '-m', 'docs and e2e only')
 

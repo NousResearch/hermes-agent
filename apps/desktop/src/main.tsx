@@ -48,6 +48,7 @@ import { installBrowserTabTitle } from './store/browser-tab-title'
 import { installShellAttribute } from './store/shell-variant'
 import { installSidebarSnapshotBoot } from './store/sidebar-snapshot'
 import { installVisitorAccess } from './store/visitor-access'
+import { isAuxiliaryWindow } from './store/windows'
 import { ThemeProvider } from './themes/context'
 
 installClipboardShim()
@@ -64,8 +65,12 @@ startUiPreferencesSync(window.hermesDesktop?.uiPreferences)
 installShellAttribute()
 // Paint the last sidebar page for this (machine, profile) as soon as the
 // window's descriptor lands, so a cold launch shows rows instead of a skeleton
-// while the first session list RPC is still in flight.
-installSidebarSnapshotBoot()
+// while the first session list RPC is still in flight. Auxiliary renderers
+// (session pop-outs, HUD, Browser) have no sidebar and their own boot flow;
+// hydrating a shared cache there would paint another window's rows.
+if (!isAuxiliaryWindow()) {
+  installSidebarSnapshotBoot()
+}
 // The redesign's boot installers (accent, density, artwork, scale, sheets, browser chrome) follow
 // the RESOLVED shell: `?shell=classic` AND a stored classic rollback both skip them on every
 // launch, so a broken redesign installer can never crash a classic boot. A session switched back

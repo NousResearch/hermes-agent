@@ -29,7 +29,7 @@ import { atom } from 'nanostores'
 import type { HermesConnection } from '@/global'
 import { readKey, writeKey } from '@/lib/storage'
 import { $sessionListProfileScope, ALL_PROFILES, normalizeProfileKey } from '@/store/profile'
-import { $connection, $sessions, setSessions } from '@/store/session'
+import { $connection, $sessions, setSessions, setSessionsLoading } from '@/store/session'
 import type { SessionInfo } from '@/types/hermes'
 
 export const SIDEBAR_SNAPSHOT_VERSION = 1
@@ -74,7 +74,7 @@ interface PaintedScope {
 }
 
 let painted: PaintedScope = { key: null, source: 'none' }
-let persistTimer: null | ReturnType<typeof setTimeout> = null
+let persistTimer: number | undefined
 let bootInstalled = false
 // The last resolved machine this window published. `$connection` goes null on
 // a reconnect blip, and cold boot has no descriptor yet; keeping the observed
@@ -138,16 +138,22 @@ function scopeFromKey(key: string): SnapshotScope {
 export function sidebarSnapshotScopeForProfile(
   profileScope: string,
   connection: HermesConnection | null = $connection.get()
-): string {
+): null | string {
   // A null descriptor is "not resolved yet", not "local": keying it as local
   // is how a remote window would hydrate (and later persist) the wrong
-  // machine's rows before its descriptor lands.
+  // machine's rows before its descriptor lands. Until this window has EVER
+  // observed a descriptor there is no machine coordinate to key under, so the
+  // cache is a no-op rather than a guessed local scope.
+  if (!connection && !connectionObserved) {
+    return null
+  }
+
   return sidebarSnapshotScopeKey(connection ? sidebarSnapshotMachineKey(connection) : observedMachine, profileScope)
 }
 
 /** Scope the sidebar is showing right now, for writes that happen outside a
  *  fetch (renames, optimistic removals). */
-export function currentSidebarSnapshotScope(): string {
+export function currentSidebarSnapshotScope(): null | string {
   return sidebarSnapshotScopeForProfile($sessionListProfileScope.get())
 }
 
@@ -166,6 +172,7 @@ const SNAPSHOT_ROW_FIELDS = [
   'cwd',
   'git_branch',
   'git_repo_root',
+  'project_id',
   'pinned',
   'unread',
   'archived',
@@ -209,18 +216,22 @@ function recency(row: SessionInfo): number {
   return Math.max(row.last_active || 0, row.started_at || 0)
 }
 
-/** Most-recent rows first, capped. Duplicate ids (one session re-listed under
- *  a lineage tip) keep the newest occurrence. */
+/** Most-recent rows first, capped. Duplicate rows (one session re-listed under
+ *  a lineage tip) keep the newest occurrence. Identity is composite: two
+ *  gateways (or profiles) can serve the same bare session id, and dropping one
+ *  of them would silently lose a machine's chat. */
 function boundedRows(rows: readonly SessionInfo[]): SessionInfo[] {
   const seen = new Set<string>()
   const unique: SessionInfo[] = []
+  const identity = (row: SessionInfo): string =>
+    JSON.stringify([row.connection_id?.trim() || 'local', normalizeProfileKey(row.profile), row.id])
 
   for (const row of [...rows].sort((a, b) => recency(b) - recency(a))) {
-    if (!row.id || seen.has(row.id)) {
+    if (!row.id || seen.has(identity(row))) {
       continue
     }
 
-    seen.add(row.id)
+    seen.add(identity(row))
     unique.push(row)
 
     if (unique.length >= SIDEBAR_SNAPSHOT_MAX_ROWS) {
@@ -276,7 +287,9 @@ function parseStoredRow(value: unknown): null | SessionInfo {
     _lineage_root_id: optionalString(row._lineage_root_id),
     _lineage_ids: stringList(row._lineage_ids),
     continuation_kind: row.continuation_kind === 'compression' ? 'compression' : undefined,
-    is_active: row.is_active === true,
+    // A restarted window has no live turn, so a cached "active" badge is
+    // always stale: never paint one until the live page says otherwise.
+    is_active: false,
     model: optionalString(row.model),
     input_tokens: number(row.input_tokens),
     output_tokens: number(row.output_tokens),
@@ -288,6 +301,15 @@ function parseStoredRow(value: unknown): null | SessionInfo {
     scheduler_owned: typeof row.scheduler_owned === 'boolean' ? row.scheduler_owned : undefined,
     cron_execution_id: optionalString(row.cron_execution_id),
     preview: null
+  }
+
+  // `project_id` is tri-state: `null` means "infer from the folder", `''` is
+  // explicitly detached, a string is an explicit project, and absence means an
+  // older backend without the column. Keep absence absent (never coerce it to
+  // null) so cached rows group exactly like the live page and the project
+  // backend-support probe is not falsely poisoned on cold launch.
+  if (Object.hasOwn(row, 'project_id') && (row.project_id === null || typeof row.project_id === 'string')) {
+    parsed.project_id = row.project_id
   }
 
   return parsed
@@ -469,11 +491,21 @@ export function hydrateSidebarSnapshot(scopeKey: string): number {
   return rows.length
 }
 
+/** True while `scopeKey`'s rows on screen came from the cache and no live page
+ *  has landed yet. Callers must treat that list as provisional: rows may be
+ *  stale, so it must not seed carry-forward/reconciliation survivors. */
+export function isSidebarSnapshotPainted(scopeKey: string): boolean {
+  return painted.source === 'snapshot' && painted.key === scopeKey
+}
+
 /** Follow the window's (machine, profile) coordinate. On a machine change the
- *  previous machine's snapshot — never live rows — is dropped before the new
- *  scope hydrates, so a cold launch on a remote gateway cannot paint this
- *  machine's cached chats. A same-machine profile/scope change keeps live rows
- *  (the agents view is a filter, not another backend). */
+ *  previous machine's cache is dropped before the new scope hydrates, so a
+ *  cold launch on a remote gateway cannot paint this machine's cached chats.
+ *  Rows are only removed once the target scope's snapshot can repaint them (or
+ *  they are this module's own unverified cache): wiping live rows with nothing
+ *  to paint flashes "No sessions" before the live refresh even starts. A
+ *  same-machine profile/scope change keeps live rows (the agents view is a
+ *  filter, not another backend). */
 export function ensureSidebarSnapshotForScope(scopeKey: string): void {
   if (painted.key === scopeKey && $sessions.get().length > 0) {
     return
@@ -482,8 +514,19 @@ export function ensureSidebarSnapshotForScope(scopeKey: string): void {
   const machineChanged = painted.key !== null && scopeFromKey(painted.key).machine !== scopeFromKey(scopeKey).machine
 
   if (machineChanged) {
-    if (painted.source !== 'none') {
+    // A pending persist belongs to the machine (and rows) being left.
+    cancelSnapshotPersist()
+    const cached = readSidebarSnapshot(scopeKey)
+    const hasCached = Boolean(cached && cached.length > 0)
+
+    if (hasCached || painted.source === 'snapshot' || $sessions.get().length === 0) {
       setSessions([])
+    }
+
+    if (!hasCached && $sessions.get().length === 0) {
+      // Nothing to paint and no live page yet: hold the skeleton instead of
+      // rendering "No sessions" for a machine we have not fetched yet.
+      setSessionsLoading(true)
     }
 
     painted = { key: null, source: 'none' }
@@ -494,6 +537,7 @@ export function ensureSidebarSnapshotForScope(scopeKey: string): void {
   } else if (painted.source !== 'none') {
     // Same scope emptied by a wipe (reconnect), or a snapshot for another
     // profile on the same machine: drop it before repainting from cache.
+    cancelSnapshotPersist()
     setSessions([])
     painted = { key: null, source: 'none' }
   }
@@ -507,6 +551,9 @@ export function ensureSidebarSnapshotForScope(scopeKey: string): void {
 /** Carry a missing reconciler result through to the current list rather than
  *  erasing the cache on a caller bug. */
 export function markSidebarSnapshotLive(scopeKey: string, rows: null | readonly SessionInfo[]): void {
+  // A debounce queued against the previous painted list must not overwrite the
+  // authoritative page this call is writing.
+  cancelSnapshotPersist()
   painted = { key: scopeKey, source: 'live' }
   $sidebarSnapshotRefreshing.set(false)
   saveSidebarSnapshot(scopeKey, rows ?? $sessions.get())
@@ -520,20 +567,56 @@ export function finishSidebarSnapshotRefresh(scopeKey: string): void {
   }
 }
 
-function scheduleSnapshotPersist(): void {
-  if (persistTimer !== null) {
-    clearTimeout(persistTimer)
+function cancelSnapshotPersist(): void {
+  clearTimeout(persistTimer)
+  persistTimer = undefined
+}
+
+/** Remove every cached sidebar page (and their index). Sign-out is the one
+ *  event that invalidates all of this window's (machine, profile) caches: the
+ *  next account's launch must not paint the previous account's chats. */
+export function clearAllSidebarSnapshots(): void {
+  cancelSnapshotPersist()
+  painted = { key: null, source: 'none' }
+  $sidebarSnapshotRefreshing.set(false)
+
+  const keys = new Set(readIndex().map(entry => entry.key))
+
+  // Also sweep keys the index lost (a crash between save and touchIndex, or an
+  // older build), so no orphaned page survives the sign-out.
+  try {
+    for (let index = 0; index < window.localStorage.length; index += 1) {
+      const key = window.localStorage.key(index)
+
+      if (key?.startsWith(`${SIDEBAR_SNAPSHOT_KEY_PREFIX}.`)) {
+        keys.add(key)
+      }
+    }
+  } catch {
+    // Storage unavailable: the indexed keys below are still best-effort.
   }
 
-  persistTimer = setTimeout(() => {
-    persistTimer = null
+  for (const key of keys) {
+    writeKey(key, null)
+  }
+}
+
+function scheduleSnapshotPersist(): void {
+  // Only a live page may be persisted: a snapshot is an older copy of the
+  // cache, and a wipe in progress must never rewrite the scope being left.
+  if (painted.source !== 'live') {
+    return
+  }
+
+  clearTimeout(persistTimer)
+
+  persistTimer = window.setTimeout(() => {
+    persistTimer = undefined
 
     const rows = $sessions.get()
 
-    // Empty lists are only authoritative when a live page says so (handled by
-    // markSidebarSnapshotLive). A wipe/switch in progress must not erase a
-    // valid cache for the scope being left.
-    if (rows.length === 0 || painted.key === null) {
+    // The scope (or provenance) may have moved during the debounce.
+    if (painted.source !== 'live' || rows.length === 0 || painted.key === null) {
       return
     }
 
@@ -562,7 +645,11 @@ export function installSidebarSnapshotBoot(): void {
   observeConnection()
 
   if (connectionObserved) {
-    hydrateSidebarSnapshot(currentSidebarSnapshotScope())
+    const scope = currentSidebarSnapshotScope()
+
+    if (scope) {
+      hydrateSidebarSnapshot(scope)
+    }
   }
 
   $connection.subscribe(() => {
@@ -571,12 +658,18 @@ export function installSidebarSnapshotBoot(): void {
     observeConnection()
 
     if (connectionObserved && (!hadConnection || $connection.get())) {
-      ensureSidebarSnapshotForScope(currentSidebarSnapshotScope())
+      const scope = currentSidebarSnapshotScope()
+
+      if (scope) {
+        ensureSidebarSnapshotForScope(scope)
+      }
     }
   })
   $sessionListProfileScope.subscribe(() => {
-    if (connectionObserved) {
-      ensureSidebarSnapshotForScope(currentSidebarSnapshotScope())
+    const scope = currentSidebarSnapshotScope()
+
+    if (connectionObserved && scope) {
+      ensureSidebarSnapshotForScope(scope)
     }
   })
   // Renames, optimistic removals and activity bumps mutate $sessions directly;
@@ -586,10 +679,7 @@ export function installSidebarSnapshotBoot(): void {
 
 /** Test-only: reset module bookkeeping without touching storage. */
 export function _resetSidebarSnapshotForTests(): void {
-  if (persistTimer !== null) {
-    clearTimeout(persistTimer)
-    persistTimer = null
-  }
+  cancelSnapshotPersist()
 
   painted = { key: null, source: 'none' }
   observedMachine = 'local'

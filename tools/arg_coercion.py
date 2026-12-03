@@ -74,7 +74,18 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
                     value, prop_schema, root_schema=parameters
                 )
             continue
-        if not expected and not _schema_allows_null(prop_schema):
+        if not expected:
+            # Bare union schema (anyOf/oneOf, no top-level "type"): a provider
+            # may stringify the value ("true" / '["DONE"]') and the typed
+            # repair below cannot see it. Try each branch in schema order
+            # instead of skipping (#163238: terminal notify).
+            coerced = _coerce_union_string(value, prop_schema, root_schema=parameters)
+            if coerced is not value:
+                args[key] = coerced
+                if isinstance(coerced, (list, tuple, dict)):
+                    args[key] = _normalize_json_strings_for_schema(
+                        coerced, prop_schema, root_schema=parameters
+                    )
             continue
         coerced = _coerce_value(value, expected, schema=prop_schema)
         if coerced is not value:
@@ -85,6 +96,35 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
                 )
 
     return args
+
+
+def _coerce_union_string(value: str, schema: dict, root_schema: Any = None):
+    """Coerce a string against a bare anyOf/oneOf schema; original on failure.
+
+    Tries each branch's type in schema order: boolean coercion for
+    "true"/"false", JSON parsing for array/object branches. A "null" string
+    becomes None when a branch permits null. Branches without a top-level
+    "type" (e.g. nested unions) are skipped. Returns the original string
+    when no branch repairs it, so genuinely invalid values still reach the
+    tool's own validation unchanged.
+    """
+    if _schema_allows_null(schema) and value.strip().lower() == "null":
+        return None
+    for union_key in ("anyOf", "oneOf"):
+        branches = schema.get(union_key)
+        if not isinstance(branches, list):
+            continue
+        for branch in branches:
+            if not isinstance(branch, dict):
+                continue
+            branch = resolve_local_schema_ref(branch, root_schema)
+            branch_type = branch.get("type")
+            if not branch_type:
+                continue
+            coerced = _coerce_value(value, branch_type, schema=branch)
+            if coerced is not value:
+                return coerced
+    return value
 
 
 def _schema_accepts_kind(

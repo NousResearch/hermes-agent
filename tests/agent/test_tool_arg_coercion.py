@@ -160,6 +160,104 @@ class TestCoerceToolArgs:
         assert isinstance(result["limit"], int)
 
 
+# ── Bare-union (anyOf/oneOf) string coercion (#163238) ───────────────────
+
+
+class TestCoerceUnion:
+    """Stringified values for bare anyOf/oneOf schemas are repaired branch by branch.
+
+    Regression for #163238: terminal `notify` is a bare anyOf (boolean | array
+    of string) with no top-level "type", so providers that stringify the value
+    ("true" / '["DONE"]') used to reach the handler as a string and fail its
+    validation. Plain-typed args (heartbeat) were never affected.
+    """
+
+    def _notify_schema(self):
+        return {
+            "name": "terminal",
+            "description": "test",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string"},
+                    "background": {"type": "boolean"},
+                    "notify": {
+                        "anyOf": [
+                            {"type": "boolean"},
+                            {"type": "array", "items": {"type": "string"}},
+                        ],
+                    },
+                    "heartbeat": {"type": "integer"},
+                },
+            },
+        }
+
+    def _coerce(self, schema, args):
+        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
+            return coerce_tool_args("terminal", dict(args))
+
+    def test_notify_true_string_becomes_bool(self):
+        result = self._coerce(self._notify_schema(), {"command": "sleep 3", "notify": "true"})
+        assert result["notify"] is True
+
+    def test_notify_false_string_becomes_bool(self):
+        result = self._coerce(self._notify_schema(), {"command": "sleep 3", "notify": "false"})
+        assert result["notify"] is False
+
+    def test_notify_json_array_string_becomes_list(self):
+        result = self._coerce(
+            self._notify_schema(), {"command": "sleep 3", "notify": '["DONE"]'}
+        )
+        assert result["notify"] == ["DONE"]
+
+    def test_notify_invalid_string_left_untouched(self):
+        result = self._coerce(self._notify_schema(), {"command": "sleep 3", "notify": "hello"})
+        assert result["notify"] == "hello"
+
+    def test_notify_native_values_pass_through(self):
+        result = self._coerce(self._notify_schema(), {"command": "sleep 3", "notify": True})
+        assert result["notify"] is True
+        result = self._coerce(
+            self._notify_schema(), {"command": "sleep 3", "notify": ["DONE"]}
+        )
+        assert result["notify"] == ["DONE"]
+
+    def test_oneof_integer_string_coerced(self):
+        schema = {
+            "name": "test_tool",
+            "description": "test",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "count": {"oneOf": [{"type": "integer"}, {"type": "boolean"}]},
+                },
+            },
+        }
+        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
+            assert coerce_tool_args("test_tool", {"count": "42"})["count"] == 42
+
+    def test_nullable_union_null_string_becomes_none(self):
+        schema = {
+            "name": "test_tool",
+            "description": "test",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "flag": {"anyOf": [{"type": "boolean"}, {"type": "null"}]},
+                },
+            },
+        }
+        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
+            assert coerce_tool_args("test_tool", {"flag": "null"})["flag"] is None
+
+    def test_real_terminal_schema(self):
+        """Against the actual terminal schema from the registry."""
+        args = {"command": "sleep 3", "background": True, "notify": "true"}
+        assert coerce_tool_args("terminal", args)["notify"] is True
+        args = {"command": "sleep 3", "background": True, "notify": '["DONE"]'}
+        assert coerce_tool_args("terminal", args)["notify"] == ["DONE"]
+
+
 # ── Schema-guided nested JSON-string normalization (cline/cline#11803) ─────
 
 

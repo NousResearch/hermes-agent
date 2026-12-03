@@ -34,7 +34,7 @@ def _turn_note(runner, *, internal=False, answered=True, api_mode="chat_completi
 def test_a_reaction_is_announced_until_the_model_answered_it_once(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr("gateway.run._load_gateway_config", lambda: {"display": {"message_reactions": True}})
-    monkeypatch.setattr("gateway.run_turn_prepare.build_session_context", lambda *_args: None)
+    monkeypatch.setattr("gateway.run_turn_prepare.build_session_context", lambda *_args, **_kwargs: None)
     runner = GatewayRunner.__new__(GatewayRunner)
     runner.config, runner.adapters = GatewayConfig(), {}
     runner.session_store = SessionStore(sessions_dir=tmp_path / "sessions", config=runner.config)

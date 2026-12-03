@@ -29,7 +29,7 @@ from gateway.config import HomeChannel, Platform, PlatformConfig, persist_home_c
 from gateway.platforms.base import BasePlatformAdapter, EphemeralReply, is_schedule_kind
 from gateway.platforms.base_exec_approval import code_fence
 from gateway.platforms.event import MessageEvent, TextReply
-from gateway.session import AsyncSessionStore, is_single_principal_session
+from gateway.session import AsyncSessionStore, is_single_principal_session, session_isolation_kwargs
 from gateway.session_detached import chat_running_key
 from gateway.session_transcript import TranscriptReadError
 from gateway.slash_access import policy_for_runner_source
@@ -1396,9 +1396,8 @@ class GatewaySlashCommandsMixin(
                 return EphemeralReply(t("gateway.yolo.admin_only"))
             # The bypass is keyed by session, not sender: in a chat several people share, every
             # member would inherit it.
-            if not is_single_principal_session(
-                    event.source, group_sessions_per_user=getattr(self.config, "group_sessions_per_user", True),
-                    thread_sessions_per_user=getattr(self.config, "thread_sessions_per_user", False)):
+            if not is_single_principal_session(event.source, **session_isolation_kwargs(
+                    self.config, event.source, getattr(self, "_served_profile_config", None))):
                 return EphemeralReply(t("gateway.yolo.shared_refused"))
         # Off the loop: the persist is a routing-store write (thread-safe, like AsyncSessionStore's calls).
         await asyncio.to_thread(toggle_session_yolo, session_key, enabled=enable, persist=persist)

@@ -340,3 +340,25 @@ async def test_yolo_checks_guard_the_direction_actually_written(monkeypatch):
     response = await runner._handle_yolo_command(event)
 
     assert "OFF" in response and real(key) is False
+
+
+@pytest.mark.asyncio
+async def test_yolo_refuses_a_group_another_profile_shares(monkeypatch):
+    """A served profile's own group_sessions_per_user: false makes its group one shared session, even when
+    the profile that started the gateway keeps groups per user."""
+    monkeypatch.setenv("HERMES_GATEWAY_SESSION", "1")
+    runner = _make_runner()
+    runner._primary_profile_name = "primary"
+    runner._profile_configs = {"beta": SimpleNamespace(group_sessions_per_user=False, platforms={
+        Platform.TELEGRAM: SimpleNamespace(extra={"group_allow_admin_from": ["admin-1"],
+                                                  "group_user_allowed_commands": ["yolo"]})})}
+    runner.config = SimpleNamespace(multiplex_profiles=True, group_sessions_per_user=True, platforms={})
+    event = _make_event("shared-chat", user_id="admin-1", chat_type="group")
+    event.source.profile = "beta"
+    key = runner._session_key_for_source(event.source)
+    assert not key.endswith(":admin-1")
+    try:
+        response = await runner._handle_yolo_command(event)
+        assert "shared" in response.lower() and is_session_yolo_enabled(key) is False
+    finally:
+        disable_session_yolo(key)

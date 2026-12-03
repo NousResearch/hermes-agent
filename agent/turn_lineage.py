@@ -8,10 +8,11 @@ treats that turn like the one that started it (``approval.gate``: no remote repo
 under ``approvals.single_query_mode: deny``).
 
 The marker only ever takes trust away. A command that strips it (``env -u``, ``unset``) still has
-an ancestor that exec'd with it, so the ancestor chain is read too, and a ``gateway run`` ancestor
-counts on its own (``exec`` replacing the stamped shell leaves the gateway as the parent). A process
-whose environment cannot be read is skipped, never counted as a person. A command that reparents
-itself to init before stripping the stamp is not seen.
+an ancestor that exec'd with it, so the ancestor chain is read too, and a gateway runtime ancestor
+(``gateway run``, or ``gateway restart``'s in-process fallback) counts on its own: ``exec`` replacing
+the stamped shell leaves the gateway as the parent. A process whose environment cannot be read is
+skipped, never counted as a person. A stripped command that outlives its shell (a trailing ``&``,
+``setsid``) reparents away from both and is not seen.
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from collections.abc import Iterator, Mapping
 import psutil
 
 from agent.delegation_context import DELEGATED_CHILD_ENV_MARKER
-from gateway.status import looks_like_gateway_command_line
+from gateway.status import looks_like_gateway_runtime_command_line
 
 TURN_LINEAGE_ENV = "HERMES_TURN_LINEAGE"
 # Set only on processes Hermes spawns for its own work: the terminal tool's commands, a delegate's
@@ -47,7 +48,7 @@ def _hermes_ancestors() -> Iterator[bool]:
         return
     for process in ancestors:
         try:
-            yield (looks_like_gateway_command_line(" ".join(process.cmdline()))
+            yield (looks_like_gateway_runtime_command_line(" ".join(process.cmdline()))
                    or _carries_marker(process.environ()))
         except psutil.Error:  # another user's or an exited process: nothing to read
             continue

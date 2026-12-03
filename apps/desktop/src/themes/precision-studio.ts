@@ -6,8 +6,10 @@
  * colour across Light, Dark Default, Dark Dimmed, and Dark High Contrast.
  *
  * Guardrails (enforced by clamping, never failing):
- * - Low-chroma studio neutrals (OKLCH C <= 0.012 on dark surfaces, <= 0.014 on light surfaces) so any
- *   saturated pick (#ff0000, #00ff00, #0000ff) yields a restrained, glare-free neutral tint.
+ * - Low-chroma studio neutrals (OKLCH C <= 0.024 on dark default/dimmed, <= 0.014 on dark HC,
+ *   <= 0.022 on light) so tinted picks (slate, warm stone, pine, indigo, plum) visibly colour
+ *   the app canvas, left sidebar, stage, and cards while extreme picks (#ff0000, #00ff00, #0000ff)
+ *   still yield a restrained, glare-free studio neutral tint.
  * - Strict monotonic surface elevation (`inset < canvas < sidebar < stage < card < elevated`).
  * - Dual-gate contrast verification: WCAG 2.2 AA (>= 4.5:1 text, >= 3.0:1 non-text/borders/brand fill)
  *   AND APCA-W3 0.0.98G-4g (|Lc| >= 85 primary, >= 60 secondary & brand ink, >= 42 tertiary, >= 30 disabled).
@@ -209,32 +211,32 @@ const DARK_LADDER_SPECS: Record<DarkVariant, LadderSpec> = {
   // Matches TOKENS.md Precision Studio Dark (`#0d0f13` → `#111318` → `#14171d` → `#171b22` → `#1d222b` → `#242a35`)
   default: {
     l: [0.162, 0.184, 0.206, 0.226, 0.254, 0.284, 0.316],
-    maxChroma: 0.011,
-    minTintedChroma: 0.006,
-    chromaScale: 0.14
+    maxChroma: 0.024,
+    minTintedChroma: 0.016,
+    chromaScale: 0.34
   },
   // Matches TOKENS.md Dark Dimmed (`#14171c` → `#1c2128` → `#22272e` → `#272d36` → `#2d333b`)
   dimmed: {
     l: [0.205, 0.232, 0.256, 0.278, 0.304, 0.332, 0.362],
-    maxChroma: 0.011,
-    minTintedChroma: 0.005,
-    chromaScale: 0.13
+    maxChroma: 0.024,
+    minTintedChroma: 0.016,
+    chromaScale: 0.34
   },
   // Matches TOKENS.md Dark High Contrast (`#050608` → `#0a0c10` → `#0f1217` → `#141820` → `#1c212c`)
   'high-contrast': {
     l: [0.095, 0.135, 0.172, 0.205, 0.244, 0.282, 0.322],
-    maxChroma: 0.0065,
-    minTintedChroma: 0.003,
-    chromaScale: 0.07
+    maxChroma: 0.014,
+    minTintedChroma: 0.009,
+    chromaScale: 0.2
   }
 }
 
 const LIGHT_LADDER_SPEC: LadderSpec = {
   // Crisp monotonic paper elevation: inset < canvas < sidebar < stage < card < elevated
   l: [0.916, 0.938, 0.958, 0.976, 0.99, 0.946, 1.0],
-  maxChroma: 0.012,
-  minTintedChroma: 0.004,
-  chromaScale: 0.11
+  maxChroma: 0.022,
+  minTintedChroma: 0.014,
+  chromaScale: 0.26
 }
 
 function extractNeutralTint(baseHex: string, spec: LadderSpec): { c: number; h: number } {
@@ -263,8 +265,8 @@ export function deriveSurfaceLadder(
   const spec = mode === 'dark' ? DARK_LADDER_SPECS[variant] : LIGHT_LADDER_SPEC
   const { c, h } = extractNeutralTint(baseHex, spec)
 
-  // Slight chroma taper on the deepest/brightest rungs preserves optical neutrality.
-  const rungMultipliers = mode === 'dark' ? [0.72, 0.82, 0.9, 0.96, 1.0, 1.0, 1.0] : [1.0, 0.95, 0.85, 0.65, 0.35, 0.9, 0]
+  // Keep tint clearly visible across canvas, left sidebar, stage, and cards while tapering only near pure white.
+  const rungMultipliers = mode === 'dark' ? [0.85, 0.92, 0.96, 1.0, 1.0, 1.0, 1.0] : [1.0, 0.95, 0.88, 0.72, 0.45, 0.9, 0.16]
 
   const buildRung = (index: number, lOverride?: number): string => {
     const l = lOverride ?? spec.l[index]
@@ -767,25 +769,39 @@ export function buildPrecisionStudioCustomCSS(palette: PrecisionDerivedPalette):
     `:root[data-shell='portal'][data-custom-skin]:not(.dark) {`,
     `  --portal-skin-window: ${surfaces.canvas};`,
     `  --portal-surface-canvas: ${surfaces.canvas};`,
-    `  --portal-surface-sidebar: ${surfaces.sidebar};`,
+    `  --ui-bg-chrome: ${surfaces.canvas};`,
+    `  --portal-sidebar-background: ${surfaces.sidebar};`,
+    `  --portal-sidebar-panel-background: ${surfaces.sidebar};`,
+    `  --portal-page-sidebar-background: ${surfaces.sidebar};`,
+    `  --ui-bg-sidebar: ${surfaces.sidebar};`,
+    `  --ui-sidebar-surface-background: ${surfaces.sidebar};`,
     `  --portal-surface-stage: ${surfaces.stage};`,
     `  --portal-surface-stage-veil: ${surfaces.stage};`,
-    `  --portal-surface-page: ${surfaces.stage};`,
+    `  --portal-surface-stage-veil-conversation: ${surfaces.stage};`,
+    `  --portal-page-background: ${surfaces.stage};`,
+    `  --ui-chat-surface-background: ${surfaces.stage};`,
+    `  --ui-editor-surface-background: ${surfaces.stage};`,
     `  --portal-surface-card: ${surfaces.card};`,
-    `  --portal-surface-settings-card: ${surfaces.card};`,
+    `  --portal-settings-card: ${surfaces.card};`,
     `  --portal-surface-collection: ${surfaces.card};`,
-    `  --portal-surface-composer: ${surfaces.card};`,
+    `  --portal-composer-fill: ${surfaces.card};`,
     `  --portal-surface-elevated: ${surfaces.elevated};`,
+    `  --ui-bg-elevated: ${surfaces.elevated};`,
+    `  --ui-bg-card: ${surfaces.card};`,
     `  --portal-surface-inset: ${surfaces.inset};`,
     `  --portal-surface-control: ${surfaces.control};`,
     `  --portal-surface-control-hover: ${controlHover};`,
     `  --portal-surface-control-pressed: ${controlPressed};`,
-    `  --portal-surface-control-selected: ${brand.selectionBg};`,
+    `  --portal-surface-chrome: ${surfaces.control};`,
+    `  --portal-surface-chrome-hover: ${controlHover};`,
+    `  --portal-surface-chrome-pressed: ${controlPressed};`,
+    `  --portal-status-chip-fill: ${surfaces.control};`,
+    `  --portal-surface-brand-selected: ${brand.selectionBg};`,
     `  --portal-surface-nav-active: ${activeNavBg};`,
     `  --portal-welcome-card: ${surfaces.card};`,
     `  --portal-choice-rim: ${surfaces.card};`,
     `  --portal-sidebar-hover: ${hoverRow};`,
-    `  --portal-sidebar-active: ${activeNavBg};`,
+    `  --portal-sidebar-row-selected: ${activeNavBg};`,
     `  --portal-sidebar-agent-fill: ${surfaces.card};`,
     `  --portal-sidebar-agent-fill-open: ${surfaces.control};`,
     `  --portal-sidebar-agent-rule: ${borders.hairline};`,
@@ -804,6 +820,7 @@ export function buildPrecisionStudioCustomCSS(palette: PrecisionDerivedPalette):
     `  --portal-surface-brand-tint: ${brand.selectionBg};`,
     `  --portal-stroke-hairline: ${borders.hairline};`,
     `  --portal-stroke-divider: ${borders.hairline};`,
+    `  --portal-stroke-edge: ${borders.edge};`,
     `  --portal-stroke-card: ${borders.edge};`,
     `  --portal-stroke-control: ${borders.control};`,
     `  --portal-stroke-field: ${borders.field};`,
@@ -817,6 +834,19 @@ export function buildPrecisionStudioCustomCSS(palette: PrecisionDerivedPalette):
     `  --ui-text-secondary: ${text.secondary};`,
     `  --ui-text-tertiary: ${text.tertiary};`,
     `  --ui-text-quaternary: ${text.disabled};`,
+    `}`,
+    `/* Precision Studio: replace the rainbow spectrum composer edge with a quiet studio hairline`,
+    `   at rest and a single-colour brand accent indicator on focus/drag; Portal stays untouched. */`,
+    `:root[data-shell='portal'][data-custom-skin] .portal-composer-edge {`,
+    `  height: 1px;`,
+    `  opacity: 0.72;`,
+    `  background: var(--portal-stroke-control);`,
+    `}`,
+    `:root[data-shell='portal'][data-custom-skin] [data-slot='composer-root']:focus-within .portal-composer-edge,`,
+    `:root[data-shell='portal'][data-custom-skin] [data-slot='composer-root'][data-drag-active] .portal-composer-edge {`,
+    `  height: 2px;`,
+    `  opacity: 1;`,
+    `  background: var(--portal-surface-brand);`,
     `}`
   ].join('\n')
 }

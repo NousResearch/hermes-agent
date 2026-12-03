@@ -677,17 +677,17 @@ accounts should use `stepfun` / `stepfun-cn`. Aliases: the single-id registry's 
 `stepfun-coding-plan` both pointed at the Step Plan endpoint, so both resolve to `stepfun-plan`;
 `stepfun-china` resolves to `stepfun-cn`.
 
-The default model everywhere is `step-5-preview`, StepFun's flagship for coding and agentic work:
+The default model everywhere is `step-5`, StepFun's flagship for coding and agentic work (`step-5-preview` remains selectable under its earlier id):
 1,024,000-token context, image and video input, tool calling, and reasoning effort
 (`low`/`medium`/`high`). `step-router-v1` is served only by the China endpoints.
 
 ```bash
 # StepFun standard chat, international
-hermes chat --provider stepfun --model step-5-preview
+hermes chat --provider stepfun --model step-5
 # Requires: STEPFUN_API_KEY in ~/.hermes/.env
 
 # StepFun Step Plan, China
-hermes chat --provider stepfun-plan-cn --model step-5-preview
+hermes chat --provider stepfun-plan-cn --model step-5
 # Requires: STEPFUN_CN_API_KEY in ~/.hermes/.env
 ```
 
@@ -695,7 +695,7 @@ Or set it permanently in `config.yaml`:
 ```yaml
 model:
   provider: "stepfun"        # or stepfun-cn / stepfun-plan / stepfun-plan-cn
-  default: "step-5-preview"
+  default: "step-5"
 ```
 
 **Upgrading.** A pre-split `stepfun` config is migrated automatically on upgrade to whichever of

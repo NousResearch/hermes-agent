@@ -448,17 +448,17 @@ Step Plan 的账号开放——仅充值(credit-only)的账号首次请求会返
 subscription`。这些 id 上 key 认证(以及 `GET /models`)照常成功,因此 `/models` 返回 200 并不代表能正常
 生成。仅充值账号应改用 `stepfun` / `stepfun-cn`。
 
-四个 id 的默认模型均为 `step-5-preview`——StepFun 面向编程与 Agent 任务的旗舰基模：
+四个 id 的默认模型均为 `step-5`——StepFun 面向编程与 Agent 任务的旗舰基模（`step-5-preview` 可继续按旧 id 选用）：
 1,024,000 token 上下文，支持图片与视频输入、工具调用，以及推理强度（`low`/`medium`/`high`）。
 `step-router-v1` 仅在国内接口提供。
 
 ```bash
 # StepFun 标准对话（国际）
-hermes chat --provider stepfun --model step-5-preview
+hermes chat --provider stepfun --model step-5
 # 需要：~/.hermes/.env 中的 STEPFUN_API_KEY
 
 # StepFun Step Plan（国内）
-hermes chat --provider stepfun-plan-cn --model step-5-preview
+hermes chat --provider stepfun-plan-cn --model step-5
 # 需要：~/.hermes/.env 中的 STEPFUN_CN_API_KEY
 ```
 
@@ -466,7 +466,7 @@ hermes chat --provider stepfun-plan-cn --model step-5-preview
 ```yaml
 model:
   provider: "stepfun"        # 或 stepfun-cn / stepfun-plan / stepfun-plan-cn
-  default: "step-5-preview"
+  default: "step-5"
 ```
 
 **升级说明.** 拆分前的 `stepfun` 配置会自动迁移到与其实际使用接口对应的 id；

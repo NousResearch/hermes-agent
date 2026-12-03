@@ -257,10 +257,10 @@ _PROVIDER_MODELS: dict[str, list[str]] = _CuratedCatalog({
         "kimi-k2-thinking", "kimi-k2-turbo-preview", "kimi-k2-0905-preview",
     ],
     # step-router-v1 is served only by the China Step Plan endpoint (live /models, 2026-09).
-    "stepfun": ["step-5-preview", "step-3.7-flash", "step-3.5-flash", "step-3.5-flash-2603"],
-    "stepfun-cn": ["step-5-preview", "step-3.7-flash", "step-3.5-flash", "step-3.5-flash-2603"],
-    "stepfun-plan": ["step-5-preview", "step-3.7-flash", "step-3.5-flash", "step-3.5-flash-2603"],
-    "stepfun-plan-cn": ["step-5-preview", "step-3.7-flash", "step-3.5-flash", "step-3.5-flash-2603",
+    "stepfun": ["step-5", "step-5-preview", "step-3.7-flash", "step-3.5-flash", "step-3.5-flash-2603"],
+    "stepfun-cn": ["step-5", "step-5-preview", "step-3.7-flash", "step-3.5-flash", "step-3.5-flash-2603"],
+    "stepfun-plan": ["step-5", "step-5-preview", "step-3.7-flash", "step-3.5-flash", "step-3.5-flash-2603"],
+    "stepfun-plan-cn": ["step-5", "step-5-preview", "step-3.7-flash", "step-3.5-flash", "step-3.5-flash-2603",
                         "step-router-v1"],
     "moonshot": [
         "kimi-k3", "kimi-k2.6", "kimi-k2.5", "kimi-k2-thinking", "kimi-k2-turbo-preview", "kimi-k2-0905-preview",

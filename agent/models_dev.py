@@ -691,6 +691,16 @@ _DEEPSEEK_FLASH_VISION: dict[str, Any] = {
     "family": "deepseek-flash",
 }
 
+_STEPFUN_STEP_5: dict[str, Any] = {
+    "limit": {"context": 1_024_000, "output": 65_536},
+    "modalities": {"input": ["text", "image", "video"], "output": ["text"]},
+    "tool_call": True,
+    "reasoning": True,
+    "structured_output": True,
+    "temperature": True,
+    "family": "step-5",
+}
+
 _STEPFUN_STEP_5_PREVIEW: dict[str, Any] = {
     "limit": {"context": 1_024_000, "output": 1_024_000},
     "modalities": {"input": ["text", "image", "video"], "output": ["text"]},
@@ -732,6 +742,10 @@ _BUILTIN_MODEL_METADATA: dict[tuple[str, str], dict[str, Any]] = {
     ("deepseek", "deepseek-v4-flash"): _DEEPSEEK_FLASH_VISION,
     ("deepseek", "deepseek-v4.1-flash"): _DEEPSEEK_FLASH_VISION,
     ("deepseek", "deepseek-v4-flash-vision-exp"): _DEEPSEEK_FLASH_VISION,
+    ("stepfun", "step-5"): _STEPFUN_STEP_5,
+    ("stepfun-ai", "step-5"): _STEPFUN_STEP_5,
+    ("stepfun-step-plan", "step-5"): _STEPFUN_STEP_5,
+    ("stepfun-ai-step-plan", "step-5"): _STEPFUN_STEP_5,
     ("stepfun", "step-5-preview"): _STEPFUN_STEP_5_PREVIEW,
     ("stepfun-ai", "step-5-preview"): _STEPFUN_STEP_5_PREVIEW,
     ("stepfun-step-plan", "step-5-preview"): _STEPFUN_STEP_5_PREVIEW,

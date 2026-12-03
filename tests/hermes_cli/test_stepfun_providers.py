@@ -101,15 +101,16 @@ class TestStepfunCatalogs:
             ):
                 ids = provider_model_ids(pid)
             assert ids[0] == "from-live-catalog", pid
-            assert "step-5-preview" in ids, pid  # curated floor survives a live response
+            assert "step-5" in ids, pid  # curated floor survives a live response
 
-    def test_default_model_is_step_5_preview_everywhere(self):
+    def test_default_model_is_step_5_everywhere(self):
         """First entry of _PROVIDER_MODELS is the non-interactive default, so order is contract."""
         from hermes_cli.models import _PROVIDER_MODELS, get_default_model_for_provider
 
         for pid, _u, _k, _b, _m in STEPFUN_IDS:
-            assert _PROVIDER_MODELS[pid][0] == "step-5-preview"
-            assert get_default_model_for_provider(pid) == "step-5-preview"
+            assert _PROVIDER_MODELS[pid][0] == "step-5"
+            assert get_default_model_for_provider(pid) == "step-5"
+            assert "step-5-preview" in _PROVIDER_MODELS[pid]  # earlier id stays selectable
 
     def test_router_is_china_plan_only(self):
         """Live /models: step-router-v1 is absent from both api.stepfun.ai catalogs."""
@@ -127,7 +128,7 @@ class TestStepfunCatalogs:
 
 
 class TestStepfunBuiltinMetadata:
-    def test_step_5_preview_described_on_every_id(self):
+    def test_step_5_described_on_every_id(self):
         """models.dev stops at the step-3.x family; without the builtin every id would fall back
         to _UNKNOWN_MODEL_BASE (200K context, 8192 output, no vision)."""
         from unittest.mock import patch
@@ -135,14 +136,17 @@ class TestStepfunBuiltinMetadata:
         from agent.models_dev import get_model_capabilities
 
         with patch("agent.models_dev.fetch_models_dev", return_value={}):
-            caps = {pid: get_model_capabilities(pid, "step-5-preview")
+            caps = {pid: get_model_capabilities(pid, "step-5")
                     for pid, _u, _k, _b, _m in STEPFUN_IDS}
+            preview = {pid: get_model_capabilities(pid, "step-5-preview")
+                       for pid, _u, _k, _b, _m in STEPFUN_IDS}
 
+        assert all(value is not None for value in preview.values()), "step-5-preview not described"
         for pid, value in caps.items():
             assert value is not None, pid
             assert value.context_window == 1_024_000, pid
             # An absent limit.output would clamp generations to the 8192 default.
-            assert value.max_output_tokens == 1_024_000, pid
+            assert value.max_output_tokens == 65_536, pid
             assert value.supports_vision is True, pid
             assert value.supports_tools is True, pid
             assert value.supports_reasoning is True, pid
@@ -165,4 +169,5 @@ class TestStepfunBuiltinMetadata:
     def test_family_context_fallback(self):
         from agent.model_metadata import DEFAULT_CONTEXT_LENGTHS
 
+        assert DEFAULT_CONTEXT_LENGTHS["step-5"] == 1_024_000
         assert DEFAULT_CONTEXT_LENGTHS["step-5-preview"] == 1_024_000

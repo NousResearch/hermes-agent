@@ -6,9 +6,12 @@ import os
 import shutil
 import subprocess
 import time
+from contextlib import contextmanager
 import pytest
 from pathlib import Path
+from types import SimpleNamespace
 
+import agent.checkpoints.manager as cm
 from agent.checkpoints.manager import (
     CheckpointManager,
     _init_store,
@@ -809,6 +812,164 @@ class TestDirFileCount:
 
         assert _dir_file_count(work_dir) == 6
         assert mgr.ensure_checkpoint(work_dir, "before_edit") is False
+
+
+class TestLargeDirGuardAndRefusalCache:
+    def test_dir_file_count_stops_at_deadline(self, work_dir, monkeypatch):
+        for idx in range(10):
+            (work_dir / f"module-{idx}.py").touch()
+        total_entries = len(list(work_dir.iterdir()))
+        visited = 0
+        scandir = os.scandir
+        timeout = getattr(cm, "_DIR_COUNT_TIMEOUT_S", 2.0)
+
+        @contextmanager
+        def counted_scandir(path):
+            def count_entries(entries):
+                nonlocal visited
+                for entry in entries:
+                    visited += 1
+                    yield entry
+
+            with scandir(path) as entries:
+                yield count_entries(entries)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(cm.os, "scandir", counted_scandir)
+            patch.setattr(cm.time, "monotonic", lambda: timeout + 1 if visited >= 3 else 0.0)
+            count = _dir_file_count(str(work_dir))
+
+        assert 3 <= visited < total_entries
+        assert count == cm._MAX_FILES + 1
+
+    def test_dir_file_count_continues_after_entry_stat_error(self, work_dir, monkeypatch):
+        scandir = os.scandir
+
+        def missing_is_dir(*, follow_symlinks):
+            raise FileNotFoundError("entry disappeared during the scan")
+
+        missing = SimpleNamespace(
+            name="missing.py", is_symlink=lambda: False, is_dir=missing_is_dir,
+        )
+
+        @contextmanager
+        def scandir_with_missing_entry(path):
+            with scandir(path) as entries:
+                yield iter((missing, *entries))
+
+        with monkeypatch.context() as patch:
+            patch.setattr(cm.os, "scandir", scandir_with_missing_entry)
+            assert _dir_file_count(str(work_dir)) == 2
+
+    def test_unchanged_checkpoint_refreshes_last_touch(self, mgr, work_dir, monkeypatch):
+        now = time.time()
+        monkeypatch.setattr(cm.time, "time", lambda: now)
+        path = str(work_dir)
+        assert mgr.ensure_checkpoint(path) is True
+        meta_path = _project_meta_path(_store_path(), _project_hash(path))
+        original = json.loads(meta_path.read_text(encoding="utf-8"))
+        assert original["last_touch"] == now
+
+        now += 60
+        mgr.new_turn()
+        assert mgr.ensure_checkpoint(path) is False
+        refreshed = json.loads(meta_path.read_text(encoding="utf-8"))
+        assert refreshed["last_touch"] == now
+        assert refreshed["created_at"] == original["created_at"]
+
+    @pytest.mark.parametrize("cached", [False, True], ids=["scan-timeout", "cached-refusal"])
+    def test_restore_preserves_pre_rollback_state_despite_size_guard(
+        self, mgr, work_dir, monkeypatch, cached,
+    ):
+        path = str(work_dir)
+        target = work_dir / "main.py"
+        original = target.read_text(encoding="utf-8")
+        assert mgr.ensure_checkpoint(path) is True
+        checkpoint = mgr.list_checkpoints(path)[0]["hash"]
+        target.write_text("before rollback\n", encoding="utf-8")
+
+        # The count sentinel is what a timed-out traversal returns to the size guard.
+        monkeypatch.setattr(cm, "_dir_file_count", lambda _: cm._MAX_FILES + 1)
+        if cached:
+            mgr.new_turn()
+            assert mgr.ensure_checkpoint(path) is False
+
+        assert mgr.restore(path, checkpoint)["success"]
+        assert target.read_text(encoding="utf-8") == original
+        snapshots = mgr.list_checkpoints(path)
+        assert len(snapshots) == 2
+        ok, saved, _ = _run_git(
+            ["show", f"{snapshots[0]['hash']}:main.py"], _store_path(), path,
+        )
+        assert ok
+        assert saved == "before rollback"
+
+    def test_refused_root_never_registers_or_owns_nested_writes(self, work_dir, monkeypatch):
+        monkeypatch.setattr(cm, "_MAX_FILES", 1)
+        project = work_dir / "nested"
+        target = project / "src" / "main.py"
+        target.parent.mkdir(parents=True)
+        target.touch()
+        (project / "pyproject.toml").touch()
+
+        mgr = CheckpointManager(enabled=True)
+        store = _store_path()
+        assert not store.exists()
+        assert mgr.ensure_checkpoint(str(work_dir)) is False
+        assert not _project_meta_path(store, _project_hash(str(work_dir))).exists()
+        assert not store.exists()
+        assert mgr.get_working_dir_for_path(str(target)) == str(project)
+
+    def test_resolution_ignores_stale_project_metadata_without_a_ref(self, fake_home):
+        work_dir = fake_home / "project"
+        target = work_dir / "nested" / "main.py"
+        target.parent.mkdir(parents=True)
+        target.write_text("pass\n", encoding="utf-8")
+        mgr = CheckpointManager(enabled=True)
+        assert mgr.ensure_checkpoint(str(work_dir)) is True
+
+        store = _store_path()
+        dir_hash = _project_hash(str(work_dir))
+        ref = _ref_name(dir_hash)
+        assert _run_git(["pack-refs", "--all"], store, str(work_dir))[0]
+        assert not (store / ref).exists()
+        assert mgr.get_working_dir_for_path(str(target)) == str(work_dir)
+
+        assert _run_git(["update-ref", "-d", ref], store, str(work_dir))[0]
+        assert _project_meta_path(store, dir_hash).is_file()
+        assert mgr.get_working_dir_for_path(str(target)) == str(target.parent)
+
+    def test_refusal_cache_survives_managers_and_expires_or_misses_on_replacement(
+        self, work_dir, monkeypatch,
+    ):
+        monkeypatch.setattr(cm, "_MAX_FILES", 1)
+        now = time.monotonic()
+        monkeypatch.setattr(cm.time, "monotonic", lambda: now)
+        walks = []
+
+        def count_files(path):
+            walks.append(path)
+            return _dir_file_count(path)
+
+        monkeypatch.setattr(cm, "_dir_file_count", count_files)
+        path = str(work_dir)
+        mgr1 = CheckpointManager(enabled=True)
+        assert mgr1.ensure_checkpoint(path) is False
+        assert walks == [path]
+
+        mgr2 = CheckpointManager(enabled=True)
+        assert mgr2.ensure_checkpoint(path) is False
+        assert walks == [path]
+
+        now += cm._LARGE_DIR_TTL_S + 1
+        assert CheckpointManager(enabled=True).ensure_checkpoint(path) is False
+        assert walks == [path, path]
+
+        work_dir.rename(work_dir.with_name("old-project"))
+        work_dir.mkdir()
+        (work_dir / "main.py").write_text("replacement\n", encoding="utf-8")
+        assert CheckpointManager(enabled=True).ensure_checkpoint(path) is True
+        assert walks == [path, path, path]
 
 
 class TestSnapshotScopeGuards:

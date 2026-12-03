@@ -1021,8 +1021,8 @@ Hermes is a personal agent with one owner. Sign-in only decides whether a browse
 
 To give several people Hermes, give each person their own:
 
-- **[Profile](../profiles.md)** — `hermes profile create <name>` on a shared host. Each profile has its own config, chats, memory, skills and dashboard sign-in. A profile is a separate agent, not a sandbox: profiles on one machine run as the same OS user.
-- **Instance** — a separate machine, VM, container or OS account running its own Hermes, when people must not reach each other's files or terminal.
+- **[Profile](../profiles.md)**, for people who trust each other on one host: `hermes profile create <name>` gives that person their own config, chats, memory and skills. The machine dashboard has one sign-in for every profile, and anyone signed in can switch between them. So serve each person's profile from its own dashboard with its own sign-in, `hermes -p <name> dashboard --isolated` (see [Managing multiple profiles](#managing-multiple-profiles)). Even then, a profile is a separate agent, not a sandbox: profiles under one OS user can read each other's files through the terminal and file tools.
+- **Instance**, when people must not reach each other's data: a separate OS user, container, VM or machine running its own Hermes with its own sign-in. This is the boundary SECURITY.md §2.2 names for keeping people's data apart.
 
 Which sign-in can admit more than one account:
 

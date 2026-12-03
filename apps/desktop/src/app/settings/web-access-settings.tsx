@@ -359,11 +359,12 @@ function WebAccessForm({ queryKey, readAt, status, w }: FormProps): ReactElement
 
 type MultiAccountProps = { status: WebAccessStatus; w: WebAccessTranslations }
 
-/** The served sign-in can let in more than one account, and every one of them acts as the owner. */
+/** The served sign-in can let in more than one account, and every one of them acts as the owner. It
+ *  follows what the gateway serves now, so a saved Stop a running chat held off keeps the warning. */
 function MultiAccountNotice({ status, w }: MultiAccountProps): ReactElement | null {
   const providers = status.gateway.multi_account_sign_in ?? []
 
-  if (phaseOf(status) !== 'serving' || providers.length === 0) {
+  if (status.gateway.state !== 'serving' || providers.length === 0) {
     return null
   }
 

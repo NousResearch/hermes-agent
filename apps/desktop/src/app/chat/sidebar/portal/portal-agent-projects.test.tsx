@@ -18,7 +18,9 @@ import {
   mergePortalProjectView,
   moveSessionToPortalProject,
   portalProjectCacheKey,
-  recordPortalBackendProjectSupport
+  recordPortalBackendProjectSupport,
+  setPortalProjectSessionsFailed,
+  setPortalProjectSessionsLoaded
 } from '@/store/portal-projects'
 import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
 import { stubMenuDomApis } from '@/test/jsdom'
@@ -281,6 +283,42 @@ describe('PortalAgentProjects (HADESK-230)', () => {
     $portalProjectExpanded.set({ p_cutover: true })
     requestGatewayForAgent.mockResolvedValueOnce({ project: null })
 
+    renderProjectList({})
+
+    await waitFor(() => {
+      expect(requestGatewayForAgent).toHaveBeenCalledWith(
+        'ham',
+        'default',
+        'projects.project_sessions',
+        { profile: 'default', project_id: 'p_cutover' },
+        15_000
+      )
+    })
+  })
+
+  it('fetches a collapsed project again on open after a sync found new members, also after a failed refresh', async () => {
+    const project = { id: 'p_cutover', name: 'hermes-gateway-cutover' }
+    mergeBackendPortalProjects(remoteOwner, [project])
+    // Fetched while open earlier, then a refresh failed; the project is collapsed now.
+    setPortalProjectSessionsLoaded(remoteOwner, 'p_cutover', [], [], 0)
+    setPortalProjectSessionsFailed(remoteOwner, 'p_cutover')
+    requestGatewayForAgent.mockImplementation((_connection: unknown, _profile: unknown, method: string) =>
+      Promise.resolve(
+        method === 'projects.list'
+          ? { projects: [project] }
+          : method === 'projects.tree'
+            ? {
+                projects: [
+                  { id: 'p_cutover', isAuto: false, isNoProject: false, sessionCount: 1, sessionIds: ['s-new'] }
+                ]
+              }
+            : { project: null }
+      )
+    )
+    await syncPortalAgentProjects(remoteOwner)
+    requestGatewayForAgent.mockClear()
+
+    $portalProjectExpanded.set({ p_cutover: true })
     renderProjectList({})
 
     await waitFor(() => {

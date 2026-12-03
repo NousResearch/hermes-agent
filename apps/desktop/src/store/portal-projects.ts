@@ -555,14 +555,15 @@ export function setPortalProjectSessionsLoaded(
 }
 
 /** Forget a project's fetched rows after its members changed while it was collapsed, so opening it
- *  fetches them again instead of showing the old list. */
+ *  fetches them again instead of showing the old list. The tree sync that found the change
+ *  succeeded, so an earlier failed refresh no longer blocks that fetch. */
 export function markPortalProjectSessionsStale(owner: AgentSidebarOwner, projectId: string): void {
   const key = portalProjectCacheKey(owner, projectId)
   const current = $portalProjectSessions.get()
   const entry = current[key]
 
   if (entry?.sessions) {
-    $portalProjectSessions.set({ ...current, [key]: { ...entry, sessions: null } })
+    $portalProjectSessions.set({ ...current, [key]: { ...entry, failed: false, sessions: null } })
   }
 }
 

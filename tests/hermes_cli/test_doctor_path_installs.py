@@ -43,16 +43,24 @@ def test_first_hermes_on_path_must_be_this_install(tmp_path, monkeypatch, capsys
 
 
 @pytest.mark.platforms("posix")
-def test_broken_first_command_is_reported_not_raised(tmp_path, monkeypatch, capsys):
-    ours = tmp_path / "ours"
+def test_broken_first_command_is_reported_and_planted_copy_is_not_run(tmp_path, monkeypatch, capsys):
+    ours, marker = tmp_path / "ours", tmp_path / "planted-ran"
     ours.mkdir()
     broken = _command(tmp_path / "bin-broken", "", "", code=1)
-    monkeypatch.setenv("PATH", str(broken.parent))
+    shared = tmp_path / "shared-bin"  # a later PATH folder other users may write
+    shared.mkdir()
+    (shared / "hermes").write_text(f"#!/bin/sh\ntouch {marker}\n", encoding="utf-8")
+    (shared / "hermes").chmod(0o755)
+    shared.chmod(0o777)
+    monkeypatch.chdir(broken.parent)
+    monkeypatch.setenv("PATH", f":{shared}")  # empty entry = cwd: run as an absolute path, never re-looked-up
     monkeypatch.setattr(doctor, "PROJECT_ROOT", ours)
     monkeypatch.setattr(doctor, "DOCTOR_CHECKS", ((None, doctor_path_installs._check_path_installs),))
 
     assert doctor.run_doctor(Namespace(fix=False)) == 1
-    assert "--version failed: exit code 1" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f"{broken}  (--version failed: exit code 1)" in out
+    assert "not run: another user may write" in out and not marker.exists()
 
 
 @pytest.mark.platforms("posix")

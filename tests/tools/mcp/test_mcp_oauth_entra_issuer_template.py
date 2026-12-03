@@ -47,7 +47,7 @@ def _asm_doc(issuer, **extra):
 
 
 def test_template_matches_only_the_two_entra_multi_tenant_endpoints():
-    from tools.mcp.auth.flows import DeviceOAuthMetadata
+    from tools.mcp.auth.device import DeviceOAuthMetadata
     from tools.mcp.oauth_provider import entra_issuer_template_matches
 
     def meta(issuer):

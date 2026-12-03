@@ -169,7 +169,7 @@ class TestHermesTokenStorage:
     def test_corrupt_tokens_returns_none(self, tmp_path, monkeypatch):
         import asyncio
         from mcp.shared.auth import OAuthMetadata
-        from tools.mcp.auth.flows import DeviceOAuthMetadata
+        from tools.mcp.auth.device import DeviceOAuthMetadata
 
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         storage = HermesTokenStorage("bad-server")

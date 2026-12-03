@@ -642,8 +642,6 @@ class PluginCapabilityDisclosure(Result):
     declared: list[str]
     hash: str
     descriptions: dict[str, str]
-    granted: list[str] | None = None
-    pending: list[str] | None = None
 
 
 class PluginsManageParams(ProfileParams):

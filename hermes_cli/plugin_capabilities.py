@@ -109,16 +109,6 @@ def validate_install_consent(manifest: Mapping[str, Any], sha: str, consent: Map
         raise PluginSourceMoved("The source or capability review changed. Re-open the install dialog to review it again.")
 
 
-def install_capability_status(plugin_id: str, manifest: Mapping[str, Any]) -> dict[str, Any]:
-    """The install result's declared/granted/pending split, absent for capability-less plugins."""
-    disclosure = capability_disclosure(manifest)
-    if not disclosure["declared"]:
-        return {}
-    granted = granted_capabilities(plugin_id)
-    return {"capabilities": {**disclosure, "granted": sorted(granted & set(disclosure["declared"])),
-                             "pending": sorted(set(disclosure["declared"]) - granted)}}
-
-
 def _known(capabilities: Iterable[str]) -> list[str]:
     """Deduplicated (order-preserving) subset of *capabilities* with a registry entry."""
     return [c for c in dict.fromkeys(capabilities) if c in VALID_CAPABILITY_IDS]

@@ -10,6 +10,7 @@ import {
   Fragment,
   type PropsWithChildren,
   type ReactNode,
+  type RefObject,
   useContext,
   useEffect,
   useMemo,
@@ -46,7 +47,7 @@ import { connectorCalls, mcpTargets } from '@/lib/connector-tools'
 import { PrettyLink, LinkifiedText as SharedLinkifiedText, urlSlugTitleLabel } from '@/lib/external-link'
 import { AlertCircle, CheckCircle2 } from '@/lib/icons'
 import { toolResultRecord } from '@/lib/tool-result-metadata'
-import { useEnterAnimation } from '@/lib/use-enter-animation'
+import { type EnterAnimationRef, useEnterAnimation } from '@/lib/use-enter-animation'
 import { cn } from '@/lib/utils'
 import { recordPreviewArtifact } from '@/store/preview-status'
 import { sessionCommandApprovalPending } from '@/store/prompts'
@@ -59,10 +60,12 @@ import {
   $hideCodeDiffs,
   $toolDisclosureOpen,
   $toolViewMode,
-  setToolDisclosureOpen
+  setToolDisclosureOpen,
+  type ToolViewMode
 } from '@/store/tool-view'
 
 import { isApprovalActivity, isCurrentTurnMessage } from './approval-activity'
+import { DrawerSummary, TOOL_DRAWER_HEIGHT_EASE, TOOL_DRAWER_HEIGHT_MS, ToolDrawerBody, useDrawerMotionInstant } from './drawer'
 import {
   buildToolView,
   clampForDisplay,
@@ -80,7 +83,8 @@ import {
   toolEntryDisclosureId,
   type ToolPart,
   type ToolStatus,
-  type ToolTitleAction
+  type ToolTitleAction,
+  type ToolView
 } from './fallback-model'
 import { isToolCallPart, summarizeToolRun } from './run-summary'
 import { ToolRunTicker } from './run-ticker'
@@ -383,6 +387,8 @@ function ToolEntry({ part }: ToolEntryProps) {
   const runDisclosureId = useContext(ToolRunDisclosureContext)
   const toolViewMode = useStore($toolViewMode)
   const hideCodeDiffs = useStore($hideCodeDiffs)
+  const instantMotion = useDrawerMotionInstant()
+  const toggleRef = useRef<HTMLButtonElement>(null)
 
   // `ToolFallback` rebuilds the `part` wrapper each render, defeating the memos
   // below and re-running buildToolView (full JSON.stringify of result) on every
@@ -628,6 +634,9 @@ function ToolEntry({ part }: ToolEntryProps) {
       <div className={cn(open && 'border-b border-(--ui-stroke-tertiary) px-2 py-1.5')}>
         <DisclosureRow
           action={dismissAction}
+          caretDurationMs={TOOL_DRAWER_HEIGHT_MS}
+          caretEase={TOOL_DRAWER_HEIGHT_EASE}
+          instantMotion={instantMotion}
           onToggle={
             hasExpandableContent
               ? () => {
@@ -641,6 +650,7 @@ function ToolEntry({ part }: ToolEntryProps) {
               : undefined
           }
           open={open}
+          toggleRef={toggleRef}
           trailing={trailing}
         >
           <span
@@ -672,117 +682,181 @@ function ToolEntry({ part }: ToolEntryProps) {
           </span>
         </DisclosureRow>
       </div>
-      {open && (
-        <div className="relative grid w-full min-w-0 max-w-full gap-1.5 overflow-hidden p-1.5">
-          {copyAction.text && (
-            <CopyButton
-              appearance="inline"
-              className="absolute right-4 top-1.5 z-10 h-5 gap-0 rounded-md px-1 opacity-5 transition-opacity group-hover/tool-block:opacity-100 hover:opacity-100 focus-visible:opacity-100"
-              iconClassName="size-3"
-              label={copyAction.label}
-              showLabel={false}
-              side="left"
-              stopPropagation
-              text={copyAction.text}
-            />
+      <ToolDrawerBody focusRef={toggleRef} open={open}>
+        <ToolEntryBody
+          copy={copy}
+          copyAction={copyAction}
+          detailSections={detailSections}
+          hasSearchHits={hasSearchHits}
+          isFileEdit={isFileEdit}
+          part={part}
+          renderDetailAsCode={renderDetailAsCode}
+          searchResultsLabel={searchResultsLabel}
+          showDetail={showDetail}
+          showInlineDiff={showInlineDiff}
+          showPayload={showPayload}
+          toolViewMode={toolViewMode}
+          view={view}
+        />
+      </ToolDrawerBody>
+    </div>
+  )
+}
+
+interface ToolDetailBodyProps {
+  detailSections: { body: string; summary: string }
+  renderDetailAsCode: boolean
+  view: ToolView
+}
+
+/** Error text, stdout/stderr split, or a normal detail block — one branch each. */
+function ToolDetailBody({ detailSections, renderDetailAsCode, view }: ToolDetailBodyProps) {
+  return (
+    view.status === 'error' ? (
+      detailSections.summary || detailSections.body ? (
+        <div className="max-w-full text-xs leading-relaxed text-destructive">
+          {detailSections.summary && (
+            <LinkifiedText className="block font-medium" text={detailSections.summary} />
           )}
-          {part.toolName === 'terminal' && toolViewMode !== 'technical' && (
-            <TerminalTranscript command={view.terminalCommand} exitCode={view.terminalExitCode} />
-          )}
-          {view.imageUrl && (
-            <div className="max-w-72 overflow-hidden rounded-[0.25rem] border border-(--ui-stroke-tertiary)">
-              <MarkdownImage alt={copy.outputAlt} src={view.imageUrl} />
-            </div>
-          )}
-          {hasSearchHits && view.searchHits && (
-            <div className="max-w-full text-xs leading-relaxed text-(--ui-text-secondary)">
-              {view.searchQuery && (
-                <p className="mb-1 flex min-w-0 gap-1.5 wrap-anywhere">
-                  <span className="shrink-0 font-medium text-(--ui-text-tertiary)">Search</span>
-                  <span>{view.searchQuery}</span>
-                </p>
+          {detailSections.body && (
+            <pre
+              className={cn(
+                'max-h-56 overflow-auto whitespace-pre-wrap wrap-anywhere font-mono text-[0.7rem] leading-[1.55] text-(--ui-text-secondary)',
+                detailSections.summary && 'mt-1.5'
               )}
-              {searchResultsLabel && <p className={TOOL_SECTION_LABEL_CLASS}>{searchResultsLabel}</p>}
-              <SearchResultsList hits={view.searchHits} />
-            </div>
+            >
+              {clampForDisplay(detailSections.body)}
+            </pre>
           )}
-          {showInlineDiff && (
-            <FileDiffPanel className="-mt-1.5" diff={view.inlineDiff} path={isFileEdit ? view.subtitle : undefined} />
-          )}
-          {showDetail &&
-            !showPayload &&
-            (view.status === 'error' ? (
-              detailSections.summary || detailSections.body ? (
-                <div className="max-w-full text-xs leading-relaxed text-destructive">
-                  {detailSections.summary && (
-                    <LinkifiedText className="block font-medium" text={detailSections.summary} />
-                  )}
-                  {detailSections.body && (
-                    <pre
-                      className={cn(
-                        'max-h-56 overflow-auto whitespace-pre-wrap wrap-anywhere font-mono text-[0.7rem] leading-[1.55] text-(--ui-text-secondary)',
-                        detailSections.summary && 'mt-1.5'
-                      )}
-                    >
-                      {clampForDisplay(detailSections.body)}
-                    </pre>
-                  )}
-                </div>
-              ) : null
-            ) : view.stdout || view.stderr ? (
-              // Stdout + stderr split: render both as labeled blocks. stderr
-              // is intentionally NOT painted destructive — many CLIs log
-              // informational output there.
-              <div className="max-w-full text-xs leading-relaxed text-(--ui-text-secondary)">
-                {view.detailLabel && <p className={TOOL_SECTION_LABEL_CLASS}>{view.detailLabel}</p>}
-                {view.stdout && (
-                  <div className="space-y-0.5">
-                    {view.stderr && <p className={TOOL_SECTION_LABEL_CLASS}>stdout</p>}
-                    <pre className={cn(TOOL_SECTION_PRE_CLASS, 'whitespace-pre-wrap wrap-anywhere')}>
-                      {view.rendersAnsi ? (
-                        <AnsiText text={clampForDisplay(view.stdout)} />
-                      ) : (
-                        clampForDisplay(view.stdout)
-                      )}
-                    </pre>
-                  </div>
-                )}
-                {view.stderr && (
-                  <div className={cn('space-y-0.5', view.stdout && 'mt-1.5')}>
-                    <p className={TOOL_SECTION_LABEL_CLASS}>stderr</p>
-                    <pre
-                      className={cn(
-                        TOOL_SECTION_PRE_CLASS,
-                        'whitespace-pre-wrap wrap-anywhere text-(--ui-text-tertiary)'
-                      )}
-                    >
-                      {view.rendersAnsi ? (
-                        <AnsiText text={clampForDisplay(view.stderr)} />
-                      ) : (
-                        clampForDisplay(view.stderr)
-                      )}
-                    </pre>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="max-w-full text-xs leading-relaxed text-(--ui-text-secondary)">
-                {view.detailLabel && <p className={TOOL_SECTION_LABEL_CLASS}>{view.detailLabel}</p>}
-                {renderDetailAsCode ? (
-                  <pre className={cn(TOOL_SECTION_PRE_CLASS, 'whitespace-pre-wrap wrap-anywhere')}>
-                    {view.rendersAnsi ? <AnsiText text={clampForDisplay(view.detail)} /> : clampForDisplay(view.detail)}
-                  </pre>
-                ) : (
-                  <CompactMarkdown
-                    className={cn(TOOL_SECTION_SURFACE_CLASS, 'wrap-anywhere')}
-                    text={clampForDisplay(view.detail)}
-                  />
-                )}
-              </div>
-            ))}
-          {showPayload && <ToolPayloadDisclosure args={part.args} result={part.result} />}
+        </div>
+      ) : null
+    ) : view.stdout || view.stderr ? (
+      // Stdout + stderr split: render both as labeled blocks. stderr
+      // is intentionally NOT painted destructive — many CLIs log
+      // informational output there.
+      <div className="max-w-full text-xs leading-relaxed text-(--ui-text-secondary)">
+        {view.detailLabel && <p className={TOOL_SECTION_LABEL_CLASS}>{view.detailLabel}</p>}
+        {view.stdout && (
+          <div className="space-y-0.5">
+            {view.stderr && <p className={TOOL_SECTION_LABEL_CLASS}>stdout</p>}
+            <pre className={cn(TOOL_SECTION_PRE_CLASS, 'whitespace-pre-wrap wrap-anywhere')}>
+              {view.rendersAnsi ? (
+                <AnsiText text={clampForDisplay(view.stdout)} />
+              ) : (
+                clampForDisplay(view.stdout)
+              )}
+            </pre>
+          </div>
+        )}
+        {view.stderr && (
+          <div className={cn('space-y-0.5', view.stdout && 'mt-1.5')}>
+            <p className={TOOL_SECTION_LABEL_CLASS}>stderr</p>
+            <pre
+              className={cn(
+                TOOL_SECTION_PRE_CLASS,
+                'whitespace-pre-wrap wrap-anywhere text-(--ui-text-tertiary)'
+              )}
+            >
+              {view.rendersAnsi ? (
+                <AnsiText text={clampForDisplay(view.stderr)} />
+              ) : (
+                clampForDisplay(view.stderr)
+              )}
+            </pre>
+          </div>
+        )}
+      </div>
+    ) : (
+      <div className="max-w-full text-xs leading-relaxed text-(--ui-text-secondary)">
+        {view.detailLabel && <p className={TOOL_SECTION_LABEL_CLASS}>{view.detailLabel}</p>}
+        {renderDetailAsCode ? (
+          <pre className={cn(TOOL_SECTION_PRE_CLASS, 'whitespace-pre-wrap wrap-anywhere')}>
+            {view.rendersAnsi ? <AnsiText text={clampForDisplay(view.detail)} /> : clampForDisplay(view.detail)}
+          </pre>
+        ) : (
+          <CompactMarkdown
+            className={cn(TOOL_SECTION_SURFACE_CLASS, 'wrap-anywhere')}
+            text={clampForDisplay(view.detail)}
+          />
+        )}
+      </div>
+    )
+  )
+}
+
+interface ToolEntryBodyProps {
+  copy: ToolStatusCopy
+  copyAction: { label: string; text: string }
+  detailSections: { body: string; summary: string }
+  hasSearchHits: boolean
+  isFileEdit: boolean
+  part: ToolPart
+  renderDetailAsCode: boolean
+  searchResultsLabel: string
+  showDetail: boolean
+  showInlineDiff: boolean
+  showPayload: boolean
+  toolViewMode: ToolViewMode
+  view: ToolView
+}
+
+/** The expanded body of one tool row: preview, diff, search hits, stdout/stderr, raw payload. */
+function ToolEntryBody({
+  copy,
+  copyAction,
+  detailSections,
+  hasSearchHits,
+  isFileEdit,
+  part,
+  renderDetailAsCode,
+  searchResultsLabel,
+  showDetail,
+  showInlineDiff,
+  showPayload,
+  toolViewMode,
+  view
+}: ToolEntryBodyProps) {
+  return (
+    <div className="relative grid w-full min-w-0 max-w-full gap-1.5 overflow-hidden p-1.5">
+      {copyAction.text && (
+        <CopyButton
+          appearance="inline"
+          className="absolute right-4 top-1.5 z-10 h-5 gap-0 rounded-md px-1 opacity-5 transition-opacity group-hover/tool-block:opacity-100 hover:opacity-100 focus-visible:opacity-100"
+          iconClassName="size-3"
+          label={copyAction.label}
+          showLabel={false}
+          side="left"
+          stopPropagation
+          text={copyAction.text}
+        />
+      )}
+      {part.toolName === 'terminal' && toolViewMode !== 'technical' && (
+        <TerminalTranscript command={view.terminalCommand} exitCode={view.terminalExitCode} />
+      )}
+      {view.imageUrl && (
+        <div className="max-w-72 overflow-hidden rounded-[0.25rem] border border-(--ui-stroke-tertiary)">
+          <MarkdownImage alt={copy.outputAlt} src={view.imageUrl} />
         </div>
       )}
+      {hasSearchHits && view.searchHits && (
+        <div className="max-w-full text-xs leading-relaxed text-(--ui-text-secondary)">
+          {view.searchQuery && (
+            <p className="mb-1 flex min-w-0 gap-1.5 wrap-anywhere">
+              <span className="shrink-0 font-medium text-(--ui-text-tertiary)">Search</span>
+              <span>{view.searchQuery}</span>
+            </p>
+          )}
+          {searchResultsLabel && <p className={TOOL_SECTION_LABEL_CLASS}>{searchResultsLabel}</p>}
+          <SearchResultsList hits={view.searchHits} />
+        </div>
+      )}
+      {showInlineDiff && (
+        <FileDiffPanel className="-mt-1.5" diff={view.inlineDiff} path={isFileEdit ? view.subtitle : undefined} />
+      )}
+      {showDetail && !showPayload && (
+        <ToolDetailBody detailSections={detailSections} renderDetailAsCode={renderDetailAsCode} view={view} />
+      )}
+      {showPayload && <ToolPayloadDisclosure args={part.args} result={part.result} />}
     </div>
   )
 }
@@ -875,19 +949,23 @@ export function splitRunItems(toolNames: readonly string[]): RunItem[] {
 function ToolRunHeader({
   completedAt,
   count,
+  instant,
   live,
   onToggle,
   open,
   startedAt,
-  summary
+  summary,
+  toggleRef
 }: {
   completedAt?: number
   count: number
+  instant: boolean
   live: boolean
   onToggle?: () => void
   open: boolean
   startedAt?: number
   summary: string
+  toggleRef?: RefObject<HTMLButtonElement | null>
 }) {
   const portal = usePortalShell()
 
@@ -900,13 +978,14 @@ function ToolRunHeader({
           data-slot="disclosure-row-toggle"
           disabled={!onToggle}
           onClick={onToggle}
+          ref={toggleRef}
           type="button"
         >
           <span aria-hidden className="tool-summary-icon">
             {live ? <GlyphSpinner /> : <Codicon name="check" size="1rem" />}
           </span>
           <FadeText className="tool-summary-title">
-            {live ? <span className="shimmer">{summary}</span> : summary}
+            <DrawerSummary instant={instant} live={live} text={summary} />
           </FadeText>
           <span className="tool-summary-count">{count} steps</span>
           <span className="tool-summary-duration">
@@ -918,6 +997,10 @@ function ToolRunHeader({
               className={cn('tool-summary-chevron', open && 'rotate-180')}
               name="chevron-down"
               size="1rem"
+              style={{
+                transitionDuration: instant ? '0ms' : `${TOOL_DRAWER_HEIGHT_MS}ms`,
+                transitionTimingFunction: instant ? 'linear' : TOOL_DRAWER_HEIGHT_EASE
+              }}
             />
           )}
         </button>
@@ -928,12 +1011,16 @@ function ToolRunHeader({
   return (
     <div data-conversation-scaffold="" data-tool-summary="">
       <ScaffoldRow
+        caretDurationMs={TOOL_DRAWER_HEIGHT_MS}
+        caretEase={TOOL_DRAWER_HEIGHT_EASE}
+        instantMotion={instant}
         onToggle={onToggle}
         open={open}
+        toggleRef={toggleRef}
         trailing={<TimelineTimestamp completedAt={completedAt} timestamp={startedAt} />}
       >
         <FadeText className={cn(SCAFFOLD_LABEL_CLASS, 'truncate')}>
-          {live ? <span className="shimmer">{summary}</span> : summary}
+          <DrawerSummary instant={instant} live={live} text={summary} />
         </FadeText>
       </ScaffoldRow>
     </div>
@@ -1118,7 +1205,7 @@ function ToolRunFrame({
   collapsed: boolean
   completedAt?: number
   count: number
-  enterRef: ReturnType<typeof useEnterAnimation>
+  enterRef: EnterAnimationRef
   expanded: boolean
   live: boolean
   onToggle: () => void
@@ -1128,6 +1215,9 @@ function ToolRunFrame({
   startedAt?: number
   summary: string
 }>) {
+  const instant = useDrawerMotionInstant()
+  const toggleRef = useRef<HTMLButtonElement>(null)
+
   return (
     <motion.div
       animate={{ height: collapsed ? 0 : 'auto' }}
@@ -1146,19 +1236,21 @@ function ToolRunFrame({
         <ToolRunHeader
           completedAt={completedAt}
           count={count}
+          instant={instant}
           live={live}
           onToggle={onToggle}
           open={expanded}
           startedAt={startedAt}
           summary={summary}
+          toggleRef={toggleRef}
         />
       )}
       {count > 1 && live && !expanded && <ToolRunTicker>{children}</ToolRunTicker>}
-      {expanded && (
+      <ToolDrawerBody focusRef={toggleRef} open={expanded}>
         <div className="grid min-w-0 max-w-full gap-(--tool-row-gap)" data-tool-steps="">
           {children}
         </div>
-      )}
+      </ToolDrawerBody>
     </motion.div>
   )
 }

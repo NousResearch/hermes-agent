@@ -233,6 +233,9 @@ export const PROVIDER_GROUPS: ProviderPrefix[] = [
 // backend schema only declares a string type.
 export const ENUM_OPTIONS: Record<string, string[]> = {
   'agent.image_input_mode': ['auto', 'native', 'text'],
+  'agent.pdf_input_mode': ['auto', 'native', 'text'],
+  'agent.audio_input_mode': ['auto', 'native', 'auxiliary'],
+  'agent.video_input_mode': ['auto', 'native', 'auxiliary'],
   'approvals.mode': ['manual', 'smart', 'off'],
   'code_execution.mode': ['project', 'strict'],
   'context.engine': ['compressor', 'default', 'custom'],
@@ -435,6 +438,9 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
   agent: {
     maxTurns: 'Max Agent Steps',
     imageInputMode: 'Image Attachments',
+    pdfInputMode: 'PDF Attachments',
+    audioInputMode: 'Audio Attachments',
+    videoInputMode: 'Video Attachments',
     apiMaxRetries: 'API Retries',
     serviceTier: 'Service Tier',
     toolUseEnforcement: 'Tool-Use Enforcement'
@@ -625,6 +631,12 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
   },
   agent: {
     imageInputMode: 'Controls how image attachments are sent to the model.',
+    pdfInputMode:
+      'Controls how PDF attachments are sent to the model (native skips text extraction when supported).',
+    audioInputMode:
+      'Controls how audio attachments are sent to the model (native sends audio directly when supported, skipping transcription).',
+    videoInputMode:
+      'Controls how video attachments are sent to the model (native sends video directly when supported, skipping auxiliary analysis).',
     maxTurns: 'Upper bound for tool-calling turns before Hermes stops a run.'
   },
   terminal: {
@@ -727,7 +739,15 @@ export const SECTIONS: DesktopConfigSection[] = [
     id: 'chat',
     label: 'Chat',
     icon: MessageCircle,
-    keys: ['display.personality', 'timezone', 'display.show_reasoning', 'agent.image_input_mode']
+    keys: [
+      'display.personality',
+      'timezone',
+      'display.show_reasoning',
+      'agent.image_input_mode',
+      'agent.pdf_input_mode',
+      'agent.audio_input_mode',
+      'agent.video_input_mode'
+    ]
   },
   {
     id: 'appearance',

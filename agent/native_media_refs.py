@@ -1,0 +1,417 @@
+"""Direct-to-model native audio, video, and PDF reference routing and materialization."""
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+from agent.auxiliary_client import _read_main_model, _read_main_provider
+from agent.context_references import (
+    _ensure_reference_path_allowed,
+    _resolve_path,
+    parse_context_references,
+)
+from agent.image_routing import (
+    decide_audio_input_mode,
+    decide_pdf_input_mode,
+    decide_video_input_mode,
+    supports_audio_in_user_turns,
+    supports_pdf_in_user_turns,
+    supports_video_in_user_turns,
+)
+from hermes_cli import config as _hermes_config
+from tools.media_io import (
+    MAX_NATIVE_MEDIA_RAW_BYTES,
+    NATIVE_AUDIO_EXT_MIME,
+    NATIVE_VIDEO_EXT_MIME,
+    is_valid_audio_bytes,
+    is_valid_pdf_bytes,
+    is_valid_video_bytes,
+    normalize_audio_mime,
+    peek_file_header_nofollow,
+    read_file_bounded_nofollow,
+)
+
+_MAX_STAGED_NATIVE_MEDIA = 32
+_MAX_NATIVE_ATTACHMENTS_PER_TURN = 8
+
+
+@dataclass(frozen=True)
+class _NativeMediaSpec:
+    supports_user_fn: Callable[..., bool]
+    decide_mode_fn: Callable[..., str]
+    validate_bytes: Callable[[bytes], bool]
+    build_part: Callable[[bytes, str, str], dict[str, Any]]
+    label: str
+    default_mime: str
+
+
+def _build_audio_part(raw: bytes, mime_type: str, filename: str) -> dict[str, Any]:
+    del filename
+    mime = normalize_audio_mime(mime_type) or "audio/mpeg"
+    return {
+        "type": "audio",
+        "mime_type": mime,
+        "data": base64.b64encode(raw).decode("ascii"),
+    }
+
+
+def _build_video_part(raw: bytes, mime_type: str, filename: str) -> dict[str, Any]:
+    del filename
+    mime = mime_type or "video/mp4"
+    encoded = base64.b64encode(raw).decode("ascii")
+    return {
+        "type": "video_url",
+        "video_url": {"url": f"data:{mime};base64,{encoded}"},
+    }
+
+
+def _build_document_part(raw: bytes, mime_type: str, filename: str) -> dict[str, Any]:
+    return {
+        "type": "document",
+        "mime_type": mime_type or "application/pdf",
+        "data": base64.b64encode(raw).decode("ascii"),
+        "filename": filename,
+    }
+
+
+NATIVE_MEDIA_SPECS: dict[str, _NativeMediaSpec] = {
+    "audio": _NativeMediaSpec(
+        supports_user_fn=supports_audio_in_user_turns,
+        decide_mode_fn=decide_audio_input_mode,
+        validate_bytes=is_valid_audio_bytes,
+        build_part=_build_audio_part,
+        label="audio",
+        default_mime="audio/mpeg",
+    ),
+    "video": _NativeMediaSpec(
+        supports_user_fn=supports_video_in_user_turns,
+        decide_mode_fn=decide_video_input_mode,
+        validate_bytes=is_valid_video_bytes,
+        build_part=_build_video_part,
+        label="video",
+        default_mime="video/mp4",
+    ),
+    "document": _NativeMediaSpec(
+        supports_user_fn=supports_pdf_in_user_turns,
+        decide_mode_fn=decide_pdf_input_mode,
+        validate_bytes=is_valid_pdf_bytes,
+        build_part=_build_document_part,
+        label="PDF",
+        default_mime="application/pdf",
+    ),
+}
+
+
+def classify_native_media_path(path: Path) -> tuple[str, str] | None:
+    """Return ``(kind, mime_type)`` for supported native user-turn media extensions, else ``None``."""
+    ext = path.suffix.lower()
+    if ext == ".pdf":
+        return ("document", "application/pdf")
+    if ext in NATIVE_AUDIO_EXT_MIME:
+        return ("audio", NATIVE_AUDIO_EXT_MIME[ext])
+    if ext in NATIVE_VIDEO_EXT_MIME:
+        return ("video", NATIVE_VIDEO_EXT_MIME[ext])
+    return None
+
+
+def build_native_media_part(
+    kind: str,
+    raw: bytes,
+    mime_type: str,
+    filename: str,
+) -> dict[str, Any] | None:
+    """Validate *raw* bytes via ``NATIVE_MEDIA_SPECS`` and build a native content part."""
+    spec = NATIVE_MEDIA_SPECS.get(kind)
+    if spec is None or not spec.validate_bytes(raw):
+        return None
+    return spec.build_part(raw, mime_type or spec.default_mime, filename)
+
+
+def native_user_media_flags(
+    provider: str,
+    model: str,
+    cfg: dict[str, Any],
+    *,
+    base_url: str = "",
+    api_mode: str = "",
+    requested_provider: str = "",
+) -> dict[str, bool]:
+    """Return per-kind native user-turn eligibility under *cfg* and model identity."""
+    flags = {kind: False for kind in NATIVE_MEDIA_SPECS}
+    if api_mode == "codex_app_server":
+        return flags
+    for kind, spec in NATIVE_MEDIA_SPECS.items():
+        if spec.supports_user_fn(provider, model, cfg, base_url=base_url, api_mode=api_mode):
+            flags[kind] = (
+                spec.decide_mode_fn(
+                    provider,
+                    model,
+                    cfg,
+                    requested_provider=requested_provider,
+                    allow_network=False,
+                    base_url=base_url,
+                )
+                == "native"
+            )
+    return flags
+
+
+def stage_native_media_candidate(session: dict, ref_path: str, stored_path: Path) -> None:
+    """Record a ``file.attach``-staged audio, video, or PDF file for potential native turn attachment."""
+    classified = classify_native_media_path(stored_path)
+    if classified is None or not ref_path:
+        return
+    kind, mime_type = classified
+    entry = {
+        "path": str(stored_path),
+        "filename": stored_path.name,
+        "kind": kind,
+        "mime_type": mime_type,
+    }
+    with session["history_lock"]:
+        staged = session.setdefault("staged_native_media", {})
+        staged[ref_path] = entry
+        while len(staged) > _MAX_STAGED_NATIVE_MEDIA:
+            staged.pop(next(iter(staged)))
+
+
+def _resolve_untracked_media_ref(ref_target: str, cwd: str | Path) -> dict[str, str] | None:
+    """Resolve a direct ``@file:<media>`` reference under the context-reference security boundary."""
+    classified = classify_native_media_path(Path(ref_target))
+    if classified is None:
+        return None
+    try:
+        cwd_path = Path(cwd).expanduser().resolve()
+        resolved = _resolve_path(cwd_path, ref_target, allowed_root=cwd_path)
+        _ensure_reference_path_allowed(resolved)
+    except (OSError, ValueError):
+        return None
+    if not resolved.is_file():
+        return None
+    kind, mime_type = classified
+    return {
+        "path": str(resolved),
+        "filename": resolved.name,
+        "kind": kind,
+        "mime_type": mime_type,
+    }
+
+
+def resolve_native_media_file_refs(
+    prompt: str,
+    cwd: str | Path,
+    flags: dict[str, bool],
+    *,
+    staged_entries: dict[str, dict[str, str]] | None = None,
+    max_attachments: int = _MAX_NATIVE_ATTACHMENTS_PER_TURN,
+) -> tuple[list[dict[str, str]], set[tuple[int, int]]]:
+    """Resolve eligible ``@file:`` audio/video/PDF refs in *prompt* without encoding bodies."""
+    if not isinstance(prompt, str) or "@file:" not in prompt or not any(flags.values()):
+        return [], set()
+
+    refs = [
+        ref for ref in parse_context_references(prompt, plugins=False)
+        if ref.kind == "file" and ref.line_start is None
+    ]
+    if not refs:
+        return [], set()
+
+    queued: list[dict[str, str]] = []
+    handled_spans: set[tuple[int, int]] = set()
+    seen_paths: set[str] = set()
+
+    for ref in refs:
+        if len(queued) >= max_attachments:
+            break
+        entry = (staged_entries.get(ref.target) if staged_entries else None) or _resolve_untracked_media_ref(
+            ref.target, cwd
+        )
+        if entry is None:
+            continue
+        kind = entry.get("kind", "")
+        spec = NATIVE_MEDIA_SPECS.get(kind)
+        if spec is None or not flags.get(kind, False):
+            continue
+        raw_path = entry.get("path", "")
+        if not raw_path:
+            continue
+        if raw_path in seen_paths:
+            handled_spans.add((ref.start, ref.end))
+            continue
+        head = peek_file_header_nofollow(
+            raw_path, max_file_bytes=MAX_NATIVE_MEDIA_RAW_BYTES, header_bytes=256
+        )
+        if head is None or not spec.validate_bytes(head):
+            continue
+        filename = entry.get("filename") or Path(raw_path).name
+        mime_type = entry.get("mime_type") or spec.default_mime
+        seen_paths.add(raw_path)
+        handled_spans.add((ref.start, ref.end))
+        queued.append({
+            "kind": kind,
+            "path": raw_path,
+            "mime_type": mime_type,
+            "filename": filename,
+        })
+
+    return queued, handled_spans
+
+
+def native_media_guidance_notes(queued_records: list[dict[str, str]]) -> list[str]:
+    """Build per-attachment guidance notes telling the model the media is already in context."""
+    notes: list[str] = []
+    for record in queued_records:
+        kind = str(record.get("kind") or "")
+        spec = NATIVE_MEDIA_SPECS.get(kind)
+        label = spec.label if spec is not None else (kind or "media")
+        filename = str(record.get("filename") or Path(str(record.get("path") or "")).name)
+        notes.append(
+            f"[Attached {label} natively: {filename} — already included directly in this message; "
+            "inspect it directly without calling media/file tools unless further processing is needed.]"
+        )
+    return notes
+
+
+def mask_handled_file_refs(prompt: str, handled_spans: set[tuple[int, int]]) -> str:
+    """Strip *handled_spans* so ``preprocess_context_references`` expands only remaining ``@`` refs."""
+    if not handled_spans:
+        return prompt
+    out = prompt
+    for start, end in sorted(handled_spans, reverse=True):
+        out = out[:start] + out[end:]
+    return out
+
+
+def merge_masked_context_expansion(original_prompt: str, masked_prompt: str, expanded_message: str) -> str:
+    """Reattach the suffix added by ``preprocess_context_references`` onto *original_prompt*."""
+    base = masked_prompt.strip()
+    if expanded_message == base:
+        return original_prompt
+    if base and expanded_message.startswith(base):
+        return f"{original_prompt}{expanded_message[len(base):]}".strip()
+    if expanded_message.startswith(masked_prompt):
+        return f"{original_prompt}{expanded_message[len(masked_prompt):]}".strip()
+    return f"{original_prompt}\n\n{expanded_message}".strip()
+
+
+def materialize_native_media_records(
+    records: list[dict[str, str]],
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """Build outbound ``audio``/``video_url``/``document`` parts from queued records."""
+    parts: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
+    for item in records:
+        raw_path = str(item.get("path") or "")
+        kind = str(item.get("kind") or "")
+        mime_type = str(item.get("mime_type") or "")
+        filename = str(item.get("filename") or Path(raw_path).name)
+        spec = NATIVE_MEDIA_SPECS.get(kind)
+        if not raw_path or spec is None:
+            skipped.append(item)
+            continue
+        raw = read_file_bounded_nofollow(raw_path, max_bytes=MAX_NATIVE_MEDIA_RAW_BYTES)
+        if raw is None:
+            skipped.append(item)
+            continue
+        part = build_native_media_part(kind, raw, mime_type or spec.default_mime, filename)
+        if part is None:
+            skipped.append(item)
+            continue
+        parts.append(part)
+    return parts, skipped
+
+
+def attach_native_media_parts(
+    run_message: Any,
+    parts: list[dict[str, Any]],
+    notes: list[str],
+) -> Any:
+    """Append native multimodal *parts* and guidance *notes* onto *run_message*."""
+    if not parts:
+        return run_message
+    note_block = "\n".join(notes).strip()
+    if isinstance(run_message, list):
+        updated = list(run_message)
+        if note_block:
+            for idx, item in enumerate(updated):
+                if isinstance(item, dict) and item.get("type") == "text":
+                    existing = str(item.get("text") or "").strip()
+                    updated[idx] = {**item, "text": f"{existing}\n\n{note_block}" if existing else note_block}
+                    note_block = ""
+                    break
+            if note_block:
+                updated.insert(0, {"type": "text", "text": note_block})
+        return [*updated, *parts]
+    base_text = str(run_message or "").strip()
+    combined = f"{base_text}\n\n{note_block}" if (base_text and note_block) else (base_text or note_block)
+    text_part = [{"type": "text", "text": combined}] if combined else []
+    return [*text_part, *parts]
+
+
+def _agent_native_flags(agent: Any) -> dict[str, bool]:
+    """Resolve native user-turn capability flags for *agent*."""
+    api_mode = getattr(agent, "api_mode", "") or ""
+    if api_mode == "codex_app_server":
+        return {kind: False for kind in NATIVE_MEDIA_SPECS}
+    try:
+        provider = getattr(agent, "provider", "") or _read_main_provider()
+        model = getattr(agent, "model", "") or _read_main_model()
+        base_url = getattr(agent, "base_url", "") or ""
+        requested_provider = getattr(agent, "requested_provider", "") or ""
+        cfg = _hermes_config.load_config()
+    except (AttributeError, ImportError, KeyError, OSError, RuntimeError, TypeError, ValueError):
+        return {kind: False for kind in NATIVE_MEDIA_SPECS}
+    return native_user_media_flags(
+        provider,
+        model,
+        cfg,
+        base_url=base_url,
+        api_mode=api_mode,
+        requested_provider=requested_provider,
+    )
+
+
+def collect_turn_native_media(
+    agent: Any,
+    session: dict,
+    prompt: Any,
+    cwd: str | Path,
+) -> tuple[list[dict[str, Any]], list[str], set[tuple[int, int]]]:
+    """Build native multimodal parts for ``@file:`` audio/video/PDF references in *prompt*."""
+    if not isinstance(prompt, str) or "@file:" not in prompt:
+        return [], [], set()
+
+    refs = [
+        ref for ref in parse_context_references(prompt, plugins=False)
+        if ref.kind == "file" and ref.line_start is None
+    ]
+    if not refs:
+        return [], [], set()
+
+    staged_hits: dict[str, dict[str, str]] = {}
+    with session["history_lock"]:
+        staged = session.get("staged_native_media")
+        if isinstance(staged, dict) and staged:
+            for ref in refs:
+                if ref.target in staged:
+                    staged_hits[ref.target] = staged.pop(ref.target)
+
+    flags = _agent_native_flags(agent)
+    if not any(flags.values()):
+        return [], [], set()
+
+    queued, handled_spans = resolve_native_media_file_refs(
+        prompt, cwd, flags, staged_entries=staged_hits,
+    )
+    if not queued:
+        return [], [], set()
+
+    parts, skipped = materialize_native_media_records(queued)
+    if not parts:
+        return [], [], set()
+    if skipped:
+        skipped_paths = {item.get("path") for item in skipped}
+        queued = [item for item in queued if item.get("path") not in skipped_paths]
+    return parts, native_media_guidance_notes(queued), handled_spans

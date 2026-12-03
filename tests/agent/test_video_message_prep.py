@@ -87,7 +87,7 @@ def test_video_token_estimation_compaction_bedrock_and_sanitization():
     from agent.bedrock_adapter import _convert_content_to_converse
     from agent.chat_completion_helpers import estimate_request_context_tokens
     from agent.context_compressor import _strip_historical_media
-    from agent.message_sanitization import _messages_carry_images, _strip_images_from_messages
+    from agent.message_sanitization import _messages_carry_images, _strip_all_media_from_messages
     from agent.model_metadata import estimate_messages_tokens_rough
     from agent.trace_upload import _tool_result_message
 
@@ -131,7 +131,7 @@ def test_video_token_estimation_compaction_bedrock_and_sanitization():
     assert all(huge_b64 not in str(b) for b in converse_blocks)
 
     # Corrupt-image stripping preserves healthy video; broad all-media strip removes video cleanly
-    from agent.message_sanitization import _strip_all_media_from_messages
+    from agent.message_sanitization import _strip_images_from_messages
 
     san_copy = [dict(video_msg, content=list(video_msg["content"]))]
     assert _messages_carry_images(san_copy) is True
@@ -250,6 +250,44 @@ def test_persistence_trajectory_and_trace_upload_never_leak_base64_video_or_scre
     assert trace_block == {"type": "text", "text": "[video omitted]"}
 
 
+def test_video_does_not_poison_image_ema_or_vision_rejection_and_preserves_captionless_turns():
+    from types import SimpleNamespace
+    from agent.image_token_cost import _LEARNED, calibrate_from_usage, count_images
+    from agent.message_sanitization import record_media_rejection, strip_images_for_rejecting_model
+
+    # 1. Video parts are excluded from count_images so video turns never poison image_token_costs.json EMA
+    vid_msgs = [
+        {"role": "user", "content": "hi"},
+        {"role": "user", "content": [{"type": "video_url", "video_url": {"url": "data:video/mp4;base64,AAAA"}}]},
+    ]
+    assert count_images(vid_msgs) == 0
+    _LEARNED.clear()
+    ag_ema = SimpleNamespace(
+        model="gemini-3-flash-ema-test",
+        base_url="https://generativelanguage.googleapis.com/v1beta",
+        _usage_anchor={"base_count": 1, "prompt_tokens": 500, "base_msg_ids": []},
+    )
+    with patch("agent.usage_anchor.anchored_context_tokens", return_value=520), patch("utils.atomic_json_write") as w:
+        assert calibrate_from_usage(ag_ema, vid_msgs, prompt_tokens=18_520) is None
+        assert not w.called
+
+    # 2. Explicit and generic video rejections mark "video" modality without poisoning _image_rejecting_models
+    ag1 = SimpleNamespace(provider="openai", model="gpt-5", _image_rejecting_models=set(), _rejected_media_modalities={})
+    assert record_media_rejection(ag1, "400: video is not supported by this model", vid_msgs) == "video"
+    assert ag1._image_rejecting_models == set()
+
+    ag2 = SimpleNamespace(provider="openai", model="gpt-5-b", _image_rejecting_models=set(), _rejected_media_modalities={})
+    assert record_media_rejection(ag2, "400: multimodal input is not supported", vid_msgs) == "video"
+    assert ag2._image_rejecting_models == set()
+
+    # 3. _strip_all_media_from_messages (via strip_images_for_rejecting_model) preserves captionless user turns with accurate labels
+    ag3 = SimpleNamespace(provider="openai", model="text-only", _image_rejecting_models={("openai", "text-only")}, _rejected_media_modalities={})
+    cap_doc = [{"role": "user", "content": [{"type": "document", "mime_type": "application/pdf", "data": "JVBERi0x"}]}]
+    assert strip_images_for_rejecting_model(ag3, cap_doc) is True
+    assert len(cap_doc) == 1 and cap_doc[0]["role"] == "user"
+    assert "document content removed" in cap_doc[0]["content"].lower()
+
+
 def test_video_hardening_no_base64_leaks_ema_isolation_and_rejection_isolation():
     """Verify Anthropic/Bedrock no-leak guards, EMA isolation, video rejection isolation, api_mode gating, and models_dev sparse overrides."""
     import base64
@@ -337,7 +375,6 @@ def test_video_hardening_no_base64_leaks_ema_isolation_and_rejection_isolation()
     merged = _merge_catalog_entry_with_override({}, {"supports_video": True})
     assert "modalities" not in merged
     assert merged["_modality_overrides"] == {"video": True}
-    from unittest.mock import patch
 
     overrides = {
         "custom-unknown-provider": {
@@ -355,3 +392,35 @@ def test_video_hardening_no_base64_leaks_ema_isolation_and_rejection_isolation()
     assert caps.supports_vision is None
     assert caps_false is not None
     assert caps_false.supports_vision is False
+
+
+def test_gemini_25_retains_user_turn_video_but_strips_tool_result_video():
+    from agent.image_routing import supports_video_in_tool_results, supports_video_in_user_turns
+
+    assert supports_video_in_user_turns("gemini", "gemini-2.5-flash", {}) is True
+    assert supports_video_in_tool_results("gemini", "gemini-2.5-flash", {}) is False
+    assert supports_video_in_user_turns("gemini", "gemini-2.5-flash", {}, api_mode="anthropic_messages") is False
+
+    g25 = _StubAgent("gemini", "gemini-2.5-flash")
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Watch this"},
+                {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,AAAA"}},
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "call_v1",
+            "content": [
+                {"type": "text", "text": "Tool video"},
+                {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,BBBB"}},
+            ],
+        },
+    ]
+    with patch("hermes_cli.config.load_config", return_value={}):
+        outbound = g25._prepare_messages_for_non_vision_model(messages)
+    assert outbound[0]["content"][1]["type"] == "video_url"
+    assert isinstance(outbound[1]["content"], str)
+    assert "Tool video" in outbound[1]["content"]

@@ -42,15 +42,13 @@ from agent.gemini_urls import normalize_youtube_url
 from hermes_constants import get_hermes_dir
 from tools import context as _tool_context
 from tools.debug_helpers import DebugSession
+from tools.media_io import is_valid_audio_bytes
 from tools.website_policy import check_website_access
 from tools.vision_tools_history_budget import (
     native_turn_duplicate as _native_turn_duplicate,
     record_embed as _record_embed,
-    release_embed as _release_embed,
     release_embed_key as _release_embed_key,
-    repeat_refusal as _repeat_refusal,
     reserve_embed as _reserve_embed,
-    resolve_repeat_cap as _resolve_repeat_cap,
     resolve_embed_target_bytes as _resolve_embed_target_bytes,
 )
 from tools.vision_tools_image_prep import (
@@ -558,7 +556,7 @@ def _supports_media_in_tool_results(provider: str, model: str) -> bool:
     if p in _GEMINI_PROVIDERS:
         return gemini_supports_multimodal_tool_responses(model)
     try:
-        from providers import get_provider_profile
+        from providers import get_provider_profile  # health: allow PLC0415 -- lazy routing lookup
         profile = get_provider_profile(p)
         return profile is not None and bool(profile.supports_vision)
     except Exception:
@@ -574,7 +572,7 @@ def _accepts_tool_result_images(provider: str, model: str, cfg: Optional[dict[st
         return False
     if _supports_media_in_tool_results(provider, model):
         return True
-    from agent.image_routing import _lookup_supports_vision
+    from agent.image_routing import _lookup_supports_vision  # health: allow PLC0415 -- lazy routing lookup
     return _lookup_supports_vision(provider, model, cfg) is True
 
 
@@ -584,15 +582,15 @@ def _native_tool_result_images(provider: str, model: str, cfg: Optional[dict[str
     (``agent.image_input_mode``, an explicit ``auxiliary.vision`` backend, the catalog) AND the
     route accepts images inside tool results. One predicate, so the lane never depends on which
     tool produced the image."""
-    from agent.image_routing import decide_image_input_mode
+    from agent.image_routing import decide_image_input_mode  # health: allow PLC0415 -- lazy routing lookup
     return decide_image_input_mode(provider, model, cfg) == "native" and _accepts_tool_result_images(provider, model, cfg)
 
 
 def _should_use_native_vision_fast_path() -> bool:
     """:func:`_native_tool_result_images` for the active main model; any failure → False."""
     try:
-        from agent.auxiliary_client import _read_main_provider, _read_main_model
-        from hermes_cli.config import load_config
+        from agent.auxiliary_client import _read_main_provider, _read_main_model  # health: allow PLC0415 -- lazy auxiliary_client import
+        from hermes_cli.config import load_config  # health: allow PLC0415 -- lazy config import
         return _native_tool_result_images(_read_main_provider(), _read_main_model(), load_config())
     except Exception as exc:
         logger.debug("Native vision fast-path check failed: %s", exc)
@@ -602,7 +600,7 @@ def _should_use_native_vision_fast_path() -> bool:
 def _native_tool_result_video(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> bool:
     """Gate for native video tool-result delivery: fail fast on non-video-capable routes before
     consulting catalog/config capability resolution."""
-    from agent.image_routing import decide_video_input_mode, supports_video_in_tool_results  # health: allow PLC0415 -- lazy import avoids cycle with agent.image_routing
+    from agent.image_routing import decide_video_input_mode, supports_video_in_tool_results  # health: allow PLC0415 -- lazy routing lookup
     return (
         supports_video_in_tool_results(provider, model, cfg)
         and decide_video_input_mode(provider, model, cfg) == "native"
@@ -612,11 +610,31 @@ def _native_tool_result_video(provider: str, model: str, cfg: Optional[dict[str,
 def _should_use_native_video_fast_path() -> bool:
     """:func:`_native_tool_result_video` for the active main model; lookup errors → False."""
     try:
-        from agent.auxiliary_client import _read_main_provider, _read_main_model  # health: allow PLC0415 -- lazy import avoids startup cost/cycle
-        from hermes_cli.config import load_config  # health: allow PLC0415 -- lazy import avoids startup cost/cycle
+        from agent.auxiliary_client import _read_main_provider, _read_main_model  # health: allow PLC0415 -- lazy auxiliary_client import
+        from hermes_cli.config import load_config  # health: allow PLC0415 -- lazy config import
         return _native_tool_result_video(_read_main_provider(), _read_main_model(), load_config())
     except (ImportError, KeyError, TypeError, ValueError, OSError, RuntimeError, AttributeError) as exc:
         logger.debug("Native video fast-path check failed: %s", exc)
+        return False
+
+
+def _native_tool_result_audio(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> bool:
+    """Gate for native audio tool-result delivery."""
+    from agent.image_routing import decide_audio_input_mode, supports_audio_in_tool_results  # health: allow PLC0415 -- lazy routing lookup
+    return (
+        supports_audio_in_tool_results(provider, model, cfg)
+        and decide_audio_input_mode(provider, model, cfg, allow_network=False) == "native"
+    )
+
+
+def _should_use_native_audio_fast_path() -> bool:
+    """:func:`_native_tool_result_audio` for the active main model; lookup errors → False."""
+    try:
+        from agent.auxiliary_client import _read_main_provider, _read_main_model  # health: allow PLC0415 -- lazy auxiliary_client import
+        from hermes_cli.config import load_config  # health: allow PLC0415 -- lazy config import
+        return _native_tool_result_audio(_read_main_provider(), _read_main_model(), load_config())
+    except (ImportError, KeyError, TypeError, ValueError, OSError, RuntimeError, AttributeError) as exc:
+        logger.debug("Native audio fast-path check failed: %s", exc)
         return False
 
 
@@ -673,7 +691,7 @@ async def _prepare_image(
     region keeps the full resolution budget. On error no temp file is left."""
     from tools.image_source import ImageResolutionError, ResolveContext, resolve_image_source
     from tools.context import host_feature_enabled
-    if not host_feature_enabled("media_processing"):
+    if not _tool_context.host_feature_enabled("media_processing"):
         # Hosted: decoding, conversion and the temp file would all happen on this host.
         raise _ImagePrepError("Image processing is not available to a hosted agent.")
     try:
@@ -732,19 +750,24 @@ async def _vision_analyze_native(
     or a JSON error string (the normal tool-result contract) on failure."""
     if not isinstance(image_url, str) or not image_url.strip():
         return tool_error("image_url is required", success=False)
+    if "\x00" in image_url:
+        return tool_error("Invalid image source: path contains null byte.", success=False)
+    stripped_url = image_url.strip()
+    if not stripped_url.lower().startswith(("http://", "https://", "data:")):
+        if nt_err := get_nt_namespace_error(_parse_file_uri(stripped_url), verb="Read"):
+            return tool_error(nt_err, success=False)
     already_native = _native_turn_duplicate(image_url, region)
     if already_native is not None:
         return already_native
     # A cap > 0 RESERVES the slot here (atomic check-and-count); released below if no embed happens.
-    refusal = _repeat_refusal(image_url)
+    refusal, reserved_key = _reserve_embed(image_url)
     if refusal is not None:
         return refusal
-    reserved = _resolve_repeat_cap() > 0
     prepared: Optional[_PreparedImage] = None
     embedded = False
     try:
         from tools.context import is_interrupted
-        if is_interrupted():
+        if _tool_context.is_interrupted():
             return tool_error("Interrupted", success=False)
         try:
             prepared = await _prepare_image(image_url, task_id, region, validate_decode=True)
@@ -769,7 +792,7 @@ async def _vision_analyze_native(
             if len(image_data_url) > _MAX_BASE64_BYTES:
                 return tool_error(_too_large_message(image_data_url), success=False)
         embedded = True
-        if not reserved:
+        if reserved_key is None:
             _record_embed(image_url)
         return _build_native_vision_tool_result(
             image_url=image_url, question=question, image_data_url=image_data_url,
@@ -779,8 +802,8 @@ async def _vision_analyze_native(
         logger.warning("Native vision fast path failed: %s", exc)
         return tool_error(f"Native vision failed: {exc}", success=False)
     finally:
-        if reserved and not embedded:
-            _release_embed(image_url)
+        if reserved_key is not None and not embedded:
+            _release_embed_key(reserved_key)
         # Only delete temp files we created — never user-provided paths.
         if prepared is not None:
             _unlink_quietly(prepared.path)
@@ -885,7 +908,7 @@ async def _run_analysis(
 
     try:
         from tools.context import is_interrupted
-        if is_interrupted():
+        if _tool_context.is_interrupted():
             return tool_error("Interrupted", success=False)
         logger.info("Analyzing %s: %s", kind, source[:60])
         logger.info("User prompt: %s", user_prompt[:100])
@@ -1087,6 +1110,18 @@ _VIDEO_MIME_TYPES = {
     ".mpeg": "video/mpeg",
     ".mpg": "video/mpeg",
 }
+_AUDIO_MIME_TYPES = {
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".opus": "audio/opus",
+    ".flac": "audio/flac",
+    ".aac": "audio/aac",
+    ".m4a": "audio/mp4",
+    ".aiff": "audio/aiff",
+    ".aif": "audio/aiff",
+}
 
 _MAX_VIDEO_BASE64_BYTES = 50 * 1024 * 1024  # 50 MB hard cap (one-shot aux path)
 _MAX_NATIVE_VIDEO_BASE64_BYTES = 20 * 1024 * 1024  # 20 MB cap for multi-turn history embeds
@@ -1125,8 +1160,22 @@ def _parse_file_uri(raw: str) -> str:
 
 
 def _validate_video_header_bytes(
-    head: bytes, size: int, *, strict_container: bool = False,
+    head: bytes, size: int, *, strict_container: bool = False, is_audio: bool = False,
 ) -> Optional[str]:
+    if is_audio:
+        if size == 0 or (strict_container and size < 4):
+            return f"Audio file is empty or truncated ({size} bytes)."
+        if head.lstrip()[:32].lower().startswith(_HTML_OR_TEXT_PREFIXES):
+            return (
+                "The audio source returned an HTML/text webpage rather than a direct audio file. "
+                "Provide a direct audio file URL (.mp3/.wav/.m4a/.ogg) or a local file path."
+            )
+        if strict_container and not is_valid_audio_bytes(head):
+            return (
+                "Audio file does not have a recognized audio container header "
+                "(expected MP3/WAV/OGG/OPUS/FLAC/AAC/M4A/AIFF). Refusing to embed corrupted or non-audio data."
+            )
+        return None
     if size == 0 or (strict_container and size < 12):
         return f"Video file is empty or truncated ({size} bytes)."
     if head.lstrip()[:32].lower().startswith(_HTML_OR_TEXT_PREFIXES):
@@ -1191,6 +1240,7 @@ def _read_and_encode_video_bounded(
     max_base64_bytes: int,
     strict_container: bool = False,
     check_file_safety: bool = True,
+    is_audio: bool = False,
 ) -> tuple[int, Optional[str], Optional[str]]:
     """TOCTOU-safe single-fd bounded read, magic-byte validation, and base64 data-URL encoding.
 
@@ -1199,16 +1249,17 @@ def _read_and_encode_video_bounded(
     regular-file + byte cap, reads at most ``max_raw_bytes + 1`` bytes, validates magic bytes on the
     in-memory buffer, and encodes from that same validated buffer. Returns ``(size_bytes, data_url_or_none, error_or_none)``.
     """
+    media_label = "Audio" if is_audio else "Video"
     raw_path_str = str(video_path)
     if "\x00" in raw_path_str:
-        return 0, None, "Invalid video source: path contains null byte."
+        return 0, None, f"Invalid {media_label.lower()} source: path contains null byte."
     if check_file_safety:
         if nt_err := get_nt_namespace_error(raw_path_str, verb="Read"):
             return 0, None, nt_err
     try:
         resolved = video_path.resolve(strict=True)
     except (OSError, RuntimeError, ValueError) as exc:
-        return 0, None, f"Could not resolve video file: {exc}"
+        return 0, None, f"Could not resolve {media_label.lower()} file: {exc}"
     if check_file_safety:
         try:
             raise_if_read_blocked(str(resolved))
@@ -1216,13 +1267,13 @@ def _read_and_encode_video_bounded(
             return 0, None, str(exc)
     fd, st, open_err = _open_regular_video_nofollow(resolved)
     if fd is None or st is None:
-        return 0, None, open_err or "Could not open video file."
+        return 0, None, open_err or f"Could not open {media_label.lower()} file."
     try:
         if st.st_size > max_raw_bytes:
             return st.st_size, None, (
-                f"Video too large for API: file is {st.st_size / (1024 * 1024):.1f} MB "
+                f"{media_label} too large for API: file is {st.st_size / (1024 * 1024):.1f} MB "
                 f"(base64 limit {max_base64_bytes / (1024 * 1024):.0f} MB). "
-                "Compress or trim the video and retry."
+                f"Compress or trim the {media_label.lower()} and retry."
             )
         chunks: list[bytes] = []
         total = 0
@@ -1236,25 +1287,27 @@ def _read_and_encode_video_bounded(
                 chunks.append(chunk)
                 total += len(chunk)
     except OSError as exc:
-        return 0, None, f"Could not read video file: {exc}"
+        return 0, None, f"Could not read {media_label.lower()} file: {exc}"
     finally:
         if fd >= 0:
             os.close(fd)
     if total > max_raw_bytes:
         return total, None, (
-            f"Video too large for API: file exceeds {max_raw_bytes / (1024 * 1024):.1f} MB "
+            f"{media_label} too large for API: file exceeds {max_raw_bytes / (1024 * 1024):.1f} MB "
             f"(base64 limit {max_base64_bytes / (1024 * 1024):.0f} MB). "
-            "Compress or trim the video and retry."
+            f"Compress or trim the {media_label.lower()} and retry."
         )
     raw = b"".join(chunks)
-    if err := _validate_video_header_bytes(raw[:512], len(raw), strict_container=strict_container):
+    if err := _validate_video_header_bytes(
+        raw[:512], len(raw), strict_container=strict_container, is_audio=is_audio
+    ):
         return len(raw), None, err
     data_url = f"data:{mime_type};base64,{base64.b64encode(raw).decode('ascii')}"
     if len(data_url) > max_base64_bytes:
         return len(raw), None, (
-            f"Video too large for API: base64 payload is {len(data_url) / (1024 * 1024):.1f} MB "
+            f"{media_label} too large for API: base64 payload is {len(data_url) / (1024 * 1024):.1f} MB "
             f"(limit {max_base64_bytes / (1024 * 1024):.0f} MB). "
-            "Compress or trim the video and retry."
+            f"Compress or trim the {media_label.lower()} and retry."
         )
     return len(raw), data_url, None
 
@@ -1264,8 +1317,33 @@ def _detect_video_mime_type(video_path: Path) -> Optional[str]:
     return _VIDEO_MIME_TYPES.get(video_path.suffix.lower())
 
 
+def _detect_audio_mime_type(audio_path: Path) -> Optional[str]:
+    """Audio MIME type from extension, or None if unsupported."""
+    return _AUDIO_MIME_TYPES.get(audio_path.suffix.lower())
+
+
+def _detect_video_or_audio_mime_type(media_path: Path) -> tuple[Optional[str], bool]:
+    """Return ``(mime, is_audio)`` from extension, or ``(None, False)`` if unsupported."""
+    suffix = media_path.suffix.lower()
+    if video_mime := _VIDEO_MIME_TYPES.get(suffix):
+        return video_mime, False
+    if audio_mime := _AUDIO_MIME_TYPES.get(suffix):
+        return audio_mime, True
+    return None, False
+
+
+def _is_audio_source_hint(source: str) -> bool:
+    """True when *source*'s path/URL suffix is in ``_AUDIO_MIME_TYPES``."""
+    raw = (source or "").strip()
+    if not raw:
+        return False
+    path_part = urlparse(raw).path if raw.lower().startswith(("http://", "https://")) else _parse_file_uri(raw)
+    return Path(path_part).suffix.lower() in _AUDIO_MIME_TYPES
+
+
 def _unsupported_video_format(suffix: str) -> str:
-    return f"Unsupported video format: '{suffix}'. Supported: {', '.join(sorted(_VIDEO_MIME_TYPES.keys()))}"
+    supported = ", ".join(sorted((*_VIDEO_MIME_TYPES.keys(), *_AUDIO_MIME_TYPES.keys())))
+    return f"Unsupported video format: '{suffix}'. Supported: {supported}"
 
 
 def _video_to_base64_data_url(video_path: Path, mime_type: Optional[str] = None) -> str:
@@ -1285,7 +1363,7 @@ async def _materialize_video(
         resolve_image_source,
     )
     from tools.context import host_feature_enabled
-    if not host_feature_enabled("media_processing"):
+    if not _tool_context.host_feature_enabled("media_processing"):
         raise ValueError("Video processing is not available to a hosted agent.")  # it would cache here
     video_url = (video_url or "").strip()
     if "\x00" in video_url:
@@ -1299,16 +1377,16 @@ async def _materialize_video(
     source = _parse_file_uri(video_url)
     path_like = bool(lowered) and not lowered.startswith(("http://", "https://", "data:"))
     if not _is_local_terminal_backend() and path_like:
-        logger.info("Reading video source via terminal backend")
-        logger.debug("Reading video source via terminal backend: %s", video_url)
+        logger.info("Reading video/audio source via terminal backend")
+        logger.debug("Reading video/audio source via terminal backend: %s", video_url)
         suffix = Path(source).suffix.lower()
-        if suffix not in _VIDEO_MIME_TYPES:
+        if suffix not in _VIDEO_MIME_TYPES and suffix not in _AUDIO_MIME_TYPES:
             raise ValueError(_unsupported_video_format(suffix))
         try:
             resolved = await resolve_image_source(
-                video_url, ResolveContext(task_id=task_id), permitted=("video",))
+                video_url, ResolveContext(task_id=task_id), permitted=("video", "audio"))
         except ImageResolutionError as exc:
-            raise ValueError(f"Could not read video from terminal backend: {exc}") from exc
+            raise ValueError(f"Could not read media from terminal backend: {exc}") from exc
         temp_dir = _secure_cache_dir("cache/video", "temp_video_files")
         path = temp_dir / f"terminal_video_{uuid.uuid4()}{suffix}"
         temp_paths.append(path)
@@ -1336,12 +1414,16 @@ async def _materialize_video(
         # destructive side effect on a path Hermes does not own.
         temp_dir = _secure_cache_dir("cache/video", "temp_video_files")
         url_suffix = Path(urlparse(video_url).path).suffix.lower()
-        dl_suffix = url_suffix if url_suffix in _VIDEO_MIME_TYPES else ".mp4"
+        dl_suffix = (
+            url_suffix
+            if (url_suffix in _VIDEO_MIME_TYPES or url_suffix in _AUDIO_MIME_TYPES)
+            else ".mp4"
+        )
         path = temp_dir / f"temp_video_{uuid.uuid4()}{dl_suffix}"
         temp_paths.append(path)
         # Video downloads retry every failure class (legacy behavior).
         await _download_media(
-            video_url, path, 3, media_label="Video", accept="video/*,*/*;q=0.8",
+            video_url, path, 3, media_label="Video", accept="video/*,audio/*,*/*;q=0.8",
             max_bytes=max_bytes, timeout=60.0, retry_all=True)
         return path
     raise ValueError("Invalid video source. Provide an HTTP/HTTPS URL or a valid local file path.")
@@ -1349,14 +1431,15 @@ async def _materialize_video(
 
 async def video_analyze_tool(
     video_url: str, user_prompt: str, model: str | None = None, task_id: Optional[str] = None) -> str:
-    """Analyze a video via multimodal LLM. Returns JSON {success, analysis}."""
+    """Analyze a video or audio file via multimodal LLM. Returns JSON {success, analysis}."""
     async def stage(prompt: str, debug_call_data: dict, temp_paths: list) -> tuple:
         temp_video_path = await _materialize_video(video_url, task_id, temp_paths)
-        detected_mime = _detect_video_mime_type(temp_video_path)
+        detected_mime, is_audio = _detect_video_or_audio_mime_type(temp_video_path)
         if not detected_mime:
             raise ValueError(_unsupported_video_format(temp_video_path.suffix))
+        media_label = "Audio" if is_audio else "Video"
         max_raw_bytes = ((_MAX_VIDEO_BASE64_BYTES - 64) * 3) // 4
-        video_size_bytes, video_data_url, err = await _run_encode_on_cpu_executor(
+        video_size_bytes, media_data_url, err = await _run_encode_on_cpu_executor(
             _read_and_encode_video_bounded,
             temp_video_path,
             detected_mime,
@@ -1364,17 +1447,21 @@ async def video_analyze_tool(
             max_base64_bytes=_MAX_VIDEO_BASE64_BYTES,
             strict_container=False,
             check_file_safety=temp_video_path not in temp_paths,
+            is_audio=is_audio,
         )
-        if err or not video_data_url:
-            raise ValueError(err or "Could not encode video file.")
-        video_size_mb = video_size_bytes / (1024 * 1024)
-        logger.info("Video ready (%.1f MB)", video_size_mb)
+        if err or not media_data_url:
+            raise ValueError(err or f"Could not encode {media_label.lower()} file.")
+        media_size_mb = video_size_bytes / (1024 * 1024)
+        logger.info("%s ready (%.1f MB)", media_label, media_size_mb)
         if video_size_bytes > _VIDEO_SIZE_WARN_BYTES:
-            logger.warning("Video is %.1f MB — may be slow or rejected", video_size_mb)
+            logger.warning("%s is %.1f MB — may be slow or rejected", media_label, media_size_mb)
         debug_call_data["video_size_bytes"] = video_size_bytes
-        messages = _media_messages(prompt, "video_url", video_data_url)
+        part_type = "audio_url" if is_audio else "video_url"
+        messages = _media_messages(prompt, part_type, media_data_url)
         call_kwargs = _aux_call_kwargs(messages, model, 180.0, min_timeout=180.0)
-        analysis = await _call_vision_llm(call_kwargs, "Empty video response, retrying once")
+        analysis = await _call_vision_llm(
+            call_kwargs, f"Empty {media_label.lower()} response, retrying once"
+        )
         return analysis, None
     return await _run_analysis("video", video_url, user_prompt, model, stage)
 
@@ -1382,22 +1469,23 @@ async def video_analyze_tool(
 VIDEO_ANALYZE_SCHEMA = {
     "name": "video_analyze",
     "description": (
-        "Analyze a video from a URL or local file path using a multimodal AI model. "
-        "Sends the video to a video-capable model (e.g. Gemini) for understanding. "
-        "Use this for video files — for images, use vision_analyze instead. "
-        "Supports mp4, webm, mov, avi, mkv, mpeg formats. "
-        "Note: large videos (>20 MB) may be slow; max ~50 MB."
+        "Analyze a video or audio file from a URL or local file path using a multimodal AI model. "
+        "Sends the video or audio directly to a multimodal model (e.g. Gemini) for understanding — "
+        "pass audio files directly without converting or wrapping them into video. "
+        "Use this for video and audio files — for images, use vision_analyze instead. "
+        "Supports video (mp4, webm, mov, avi, mkv, mpeg) and audio (mp3, wav, ogg, opus, flac, aac, m4a, aiff) formats. "
+        "Note: large files (>20 MB) may be slow; max ~50 MB."
     ),
     "parameters": {
         "type": "object",
         "properties": {
             "video_url": {
                 "type": "string",
-                "description": "Video URL (http/https) or local file path to analyze.",
+                "description": "Video or audio URL (http/https) or local file path to analyze.",
             },
             "question": {
                 "type": "string",
-                "description": "Your specific question about the video. The AI will describe what happens in the video and answer your question.",
+                "description": "Your specific question about the video or audio. The AI will describe/transcribe what happens and answer your question.",
             },
         },
         "required": ["video_url", "question"],
@@ -1449,10 +1537,43 @@ def _build_native_video_tool_result(
     }
 
 
+def _build_native_audio_tool_result(
+    audio_url: str,
+    question: str,
+    audio_payload_url: str,
+    *,
+    audio_size_bytes: int = 0,
+) -> dict[str, Any]:
+    """Multimodal tool-result envelope carrying inline audio for audio-capable main models."""
+    text_part = (
+        "Audio loaded into your context — you can listen to it natively now. "
+        "Use your built-in multimodal audio understanding to answer the user."
+    )
+    if isinstance(question, str) and question.strip():
+        text_part += f"\n\nQuestion: {question.strip()}"
+    summary = (
+        f"Audio attached natively for the main model ({audio_size_bytes / (1024 * 1024):.1f} MB). "
+        "Answer using built-in audio understanding."
+    )
+    return {
+        "_multimodal": True,
+        "content": [
+            {"type": "text", "text": text_part},
+            {"type": "audio_url", "audio_url": {"url": audio_payload_url}},
+        ],
+        "text_summary": summary,
+        "meta": {
+            "video_url": audio_url[:200],
+            "size_bytes": audio_size_bytes,
+            "native_audio": True,
+        },
+    }
+
+
 async def _video_analyze_native(
     video_url: str, question: str, task_id: Optional[str] = None,
 ) -> Any:
-    """Fast path for video-capable native Gemini main models: returns a ``_multimodal`` envelope dict."""
+    """Fast path for video/audio-capable native Gemini main models: returns a ``_multimodal`` envelope dict."""
     if not isinstance(video_url, str) or not video_url.strip():
         return tool_error("video_url is required", success=False)
     if "\x00" in video_url:
@@ -1461,7 +1582,8 @@ async def _video_analyze_native(
     if not stripped_url.lower().startswith(("http://", "https://", "data:")):
         if nt_err := get_nt_namespace_error(_parse_file_uri(stripped_url), verb="Read"):
             return tool_error(nt_err, success=False)
-    refusal, reserved_key = _reserve_embed(video_url, tool_name="video_analyze", media_label="video")
+    media_hint = "audio" if _is_audio_source_hint(video_url) else "video"
+    refusal, reserved_key = _reserve_embed(video_url, tool_name="video_analyze", media_label=media_hint)
     if refusal is not None:
         return refusal
     temp_paths: list[Path] = []
@@ -1485,10 +1607,11 @@ async def _video_analyze_native(
             return tool_error("Interrupted", success=False)
         max_raw_bytes = max(((_MAX_NATIVE_VIDEO_BASE64_BYTES - 64) * 3) // 4, 0)
         temp_video_path = await _materialize_video(video_url, task_id, temp_paths, max_bytes=max_raw_bytes)
-        detected_mime = _detect_video_mime_type(temp_video_path)
+        detected_mime, is_audio = _detect_video_or_audio_mime_type(temp_video_path)
         if not detected_mime:
             return tool_error(_unsupported_video_format(temp_video_path.suffix), success=False)
-        video_size_bytes, video_data_url, err = await _run_encode_on_cpu_executor(
+        media_label = "audio" if is_audio else "video"
+        video_size_bytes, media_data_url, err = await _run_encode_on_cpu_executor(
             _read_and_encode_video_bounded,
             temp_video_path,
             detected_mime,
@@ -1496,17 +1619,22 @@ async def _video_analyze_native(
             max_base64_bytes=_MAX_NATIVE_VIDEO_BASE64_BYTES,
             strict_container=True,
             check_file_safety=temp_video_path not in temp_paths,
+            is_audio=is_audio,
         )
-        if err or not video_data_url:
-            logger.warning("video_analyze: native video rejected (%s)", err)
-            return tool_error(err or "Native video encoding failed.", success=False)
-        video_size_mb = video_size_bytes / (1024 * 1024)
-        logger.info("video_analyze: native inline video ready (%.1f MB, %s)", video_size_mb, detected_mime)
+        if err or not media_data_url:
+            logger.warning("video_analyze: native %s rejected (%s)", media_label, err)
+            return tool_error(err or f"Native {media_label} encoding failed.", success=False)
+        media_size_mb = video_size_bytes / (1024 * 1024)
+        logger.info("video_analyze: native inline %s ready (%.1f MB, %s)", media_label, media_size_mb, detected_mime)
         embedded = True
         if reserved_key is None:
             _record_embed(video_url)
+        if is_audio:
+            return _build_native_audio_tool_result(
+                audio_url=video_url, question=question, audio_payload_url=media_data_url,
+                audio_size_bytes=video_size_bytes)
         return _build_native_video_tool_result(
-            video_url=video_url, question=question, video_payload_url=video_data_url,
+            video_url=video_url, question=question, video_payload_url=media_data_url,
             video_size_bytes=video_size_bytes)
     except (OSError, ValueError, PermissionError, httpx.HTTPError) as exc:
         logger.warning("Native video fast path failed: %s", exc)
@@ -1521,13 +1649,25 @@ async def _video_analyze_native(
 async def _handle_video_analyze(args: dict[str, Any], **kw: Any) -> Any:
     video_url, question = args.get("video_url", ""), args.get("question", "")
     task_id = kw.get("task_id")
-    if await asyncio.to_thread(_should_use_native_video_fast_path):
-        logger.info("video_analyze: native fast path")
+    is_audio = _is_audio_source_hint(video_url)
+    use_native = await asyncio.to_thread(
+        _should_use_native_audio_fast_path if is_audio else _should_use_native_video_fast_path
+    )
+    if use_native:
+        logger.info("video_analyze: native %s fast path", "audio" if is_audio else "video")
         return await _video_analyze_native(video_url, question, task_id=task_id)
-    full_prompt = (
-        "Fully describe and explain everything happening in this video, "
-        "including visual content, motion, audio cues, text overlays, and scene "
-        f"transitions. Then answer the following question:\n\n{question}")
+    if is_audio:
+        full_prompt = (
+            "Fully listen to and analyze this audio, including speech/transcription, "
+            "tone, music, sound effects, and timing. Then answer the following question:"
+            f"\n\n{question}"
+        )
+    else:
+        full_prompt = (
+            "Fully describe and explain everything happening in this video, "
+            "including visual content, motion, audio cues, text overlays, and scene "
+            f"transitions. Then answer the following question:\n\n{question}"
+        )
     model = _configured_aux_model(("video", "vision"), ("AUXILIARY_VIDEO_MODEL", "AUXILIARY_VISION_MODEL"))
     return await video_analyze_tool(video_url, full_prompt, model, task_id=task_id)
 

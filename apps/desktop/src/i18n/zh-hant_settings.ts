@@ -484,6 +484,9 @@ export const zhHantSettings = {
       agent: {
         maxTurns: '最大代理步數',
         imageInputMode: '圖片附件',
+        pdfInputMode: 'PDF 附件',
+        audioInputMode: '音訊附件',
+        videoInputMode: '影片附件',
         apiMaxRetries: 'API 重試次數',
         serviceTier: '服務層級',
         toolUseEnforcement: '工具使用強制'
@@ -660,6 +663,9 @@ export const zhHantSettings = {
       timezone: 'Hermes 需要本機時間上下文時使用。留空則使用系統時區。',
       agent: {
         imageInputMode: '控制圖片附件如何傳送給模型。',
+        pdfInputMode: '控制 PDF 附件如何傳送給模型（支援時原生模式會跳過文字擷取）。',
+        audioInputMode: '控制音訊附件如何傳送給模型（支援時原生模式會直接傳送音訊，跳過轉錄）。',
+        videoInputMode: '控制影片附件如何傳送給模型（支援時原生模式會直接傳送影片，跳過輔助分析）。',
         maxTurns: 'Hermes 停止一次執行前的工具呼叫輪次上限。'
       },
       terminal: {

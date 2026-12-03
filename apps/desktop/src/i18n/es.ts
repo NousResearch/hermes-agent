@@ -1197,6 +1197,9 @@ export const esOverrides = {
       agent: {
         maxTurns: 'Pasos máximos del agente',
         imageInputMode: 'Adjuntos de imagen',
+        pdfInputMode: 'Adjuntos PDF',
+        audioInputMode: 'Adjuntos de audio',
+        videoInputMode: 'Adjuntos de video',
         apiMaxRetries: 'Reintentos de API',
         serviceTier: 'Nivel de servicio',
         toolUseEnforcement: 'Aplicación de uso de herramientas'
@@ -1377,6 +1380,12 @@ export const esOverrides = {
       },
       agent: {
         imageInputMode: 'Controla cómo se envían los adjuntos de imagen al modelo.',
+        pdfInputMode:
+          'Controla cómo se envían los adjuntos PDF al modelo (el modo nativo omite la extracción de texto cuando es compatible).',
+        audioInputMode:
+          'Controla cómo se envían los adjuntos de audio al modelo (el modo nativo envía el audio directamente cuando es compatible y omite la transcripción).',
+        videoInputMode:
+          'Controla cómo se envían los adjuntos de video al modelo (el modo nativo envía el video directamente cuando es compatible y omite el análisis auxiliar).',
         maxTurns: 'Límite superior de turnos con llamadas a herramientas antes de que Hermes detenga una ejecución.'
       },
       terminal: {

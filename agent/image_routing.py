@@ -28,6 +28,7 @@ _VALID_MODES = frozenset({"auto", "native", "text"})
 _VALID_VIDEO_MODES = frozenset({"auto", "native", "auxiliary"})
 _VIDEO_MODE_ALIASES = {"text": "auxiliary"}
 _GEMINI_NATIVE_VIDEO_PROVIDERS = frozenset({"google", "gemini", "google-gemini", "google-ai-studio", "google-vertex-gemini", "solstice"})
+_ANTHROPIC_PDF_PROVIDERS = frozenset({"anthropic", "claude", "claude-oauth", "claude-code"})
 
 
 # Extensions extract_image_refs() auto-attaches. Documents/archives are excluded:
@@ -464,6 +465,60 @@ def _explicit_aux_video_override(cfg: Optional[dict[str, Any]]) -> bool:
     return _explicit_aux_vision_override(cfg)
 
 
+def _coerce_audio_mode(raw: Any) -> str:
+    """Normalize ``agent.audio_input_mode`` into ``auto`` | ``native`` | ``auxiliary`` (``text`` aliases ``auxiliary``)."""
+    mode = raw.strip().lower() if isinstance(raw, str) else ""
+    mode = _VIDEO_MODE_ALIASES.get(mode, mode)
+    return mode if mode in _VALID_VIDEO_MODES else "auto"
+
+
+def _coerce_pdf_mode(raw: Any) -> str:
+    """Normalize ``agent.pdf_input_mode`` into ``auto`` | ``native`` | ``text`` (``auxiliary`` aliases ``text``)."""
+    mode = raw.strip().lower() if isinstance(raw, str) else ""
+    if mode == "auxiliary":
+        mode = "text"
+    return mode if mode in ("auto", "native", "text") else "auto"
+
+
+def _lookup_modality_capability(
+    modality: str,
+    provider: str,
+    model: str,
+    cfg: Optional[dict[str, Any]] = None,
+    *,
+    override_key: str,
+    override_alias: str,
+    requested_provider: str = "",
+    allow_network: bool = True,
+) -> Optional[bool]:
+    """Return True/False when *modality* input capability is known, None if unknown."""
+    provider_clean = _clean_str(provider)
+    model_clean = _clean_str(model)
+    requested_clean = _clean_str(requested_provider)
+    if (
+        not requested_clean
+        and _runtime_main("provider").lower() == provider_clean.lower()
+        and _runtime_main("model") == model_clean
+    ):
+        requested_clean = _runtime_main("requested_provider")
+
+    override = _capability_override(
+        cfg, provider_clean, model_clean, key=override_key, alias=override_alias, requested_provider=requested_clean,
+    )
+    if override is not None:
+        return override
+    if not provider_clean or not model_clean:
+        return None
+
+    from agent.models_dev import get_model_capabilities
+    try:
+        caps = get_model_capabilities(provider_clean, model_clean, allow_network=allow_network, config=cfg)
+    except (ImportError, OSError, ValueError, TypeError, RuntimeError, AttributeError) as exc:
+        logger.debug("image_routing: %s caps lookup failed for %s:%s — %s", modality, provider_clean, model_clean, exc)
+        return None
+    return None if caps is None else caps.supports_modality(modality)
+
+
 def _supports_video_override(
     cfg: Optional[dict[str, Any]],
     provider: str,
@@ -484,32 +539,58 @@ def _lookup_supports_video(
     *,
     requested_provider: str = "",
     allow_network: bool = True,
+    base_url: str = "",
 ) -> Optional[bool]:
     """Return True/False when video input capability is known, None if unknown."""
-    provider_clean = _clean_str(provider)
-    model_clean = _clean_str(model)
-    requested_clean = _clean_str(requested_provider)
-    if (
-        not requested_clean
-        and _runtime_main("provider").lower() == provider_clean.lower()
-        and _runtime_main("model") == model_clean
+    verdict = _lookup_modality_capability(
+        "video", provider, model, cfg,
+        override_key="supports_video", override_alias="video",
+        requested_provider=requested_provider, allow_network=allow_network,
+    )
+    if verdict is None and _is_native_gemini_user_media_route(provider, model, cfg, base_url=base_url):
+        return True
+    return verdict
+
+
+def _lookup_supports_audio(
+    provider: str,
+    model: str,
+    cfg: Optional[dict[str, Any]] = None,
+    *,
+    requested_provider: str = "",
+    allow_network: bool = True,
+    base_url: str = "",
+) -> Optional[bool]:
+    """Return True/False when audio input capability is known, None if unknown."""
+    verdict = _lookup_modality_capability(
+        "audio", provider, model, cfg,
+        override_key="supports_audio", override_alias="audio",
+        requested_provider=requested_provider, allow_network=allow_network,
+    )
+    if verdict is None and _is_native_gemini_user_media_route(provider, model, cfg, base_url=base_url):
+        return True
+    return verdict
+
+
+def _lookup_supports_pdf(
+    provider: str,
+    model: str,
+    cfg: Optional[dict[str, Any]] = None,
+    *,
+    requested_provider: str = "",
+    allow_network: bool = True,
+    base_url: str = "",
+) -> Optional[bool]:
+    """Return True/False when native PDF input capability is known, None if unknown."""
+    verdict = _lookup_modality_capability(
+        "pdf", provider, model, cfg,
+        override_key="supports_pdf", override_alias="pdf",
+        requested_provider=requested_provider, allow_network=allow_network,
+    )
+    if verdict is None and (
+        _is_native_gemini_user_media_route(provider, model, cfg, base_url=base_url)
+        or _clean_str(provider).lower() == "anthropic"
     ):
-        requested_clean = _runtime_main("requested_provider")
-
-    override = _supports_video_override(cfg, provider_clean, model_clean, requested_provider=requested_clean)
-    if override is not None:
-        return override
-    if not provider_clean or not model_clean:
-        return None
-
-    from agent.models_dev import get_model_capabilities
-    try:
-        caps = get_model_capabilities(provider_clean, model_clean, allow_network=allow_network, config=cfg)
-    except (ImportError, OSError, ValueError, TypeError, RuntimeError, AttributeError) as exc:
-        logger.debug("image_routing: video caps lookup failed for %s:%s — %s", provider_clean, model_clean, exc)
-        return None
-    verdict = None if caps is None else caps.supports_video
-    if verdict is None and is_native_gemini_video_route(provider_clean, model_clean, cfg):
         return True
     return verdict
 
@@ -566,6 +647,8 @@ def is_native_gemini_video_route(
     from agent.gemini_urls import is_native_gemini_base_url
     if not gemini_supports_multimodal_tool_responses(m):
         return False
+    if p == "solstice":
+        return True
     resolved_url = _provider_base_url_for_video_route(cfg, p, base_url=base_url)
     if resolved_url:
         return is_native_gemini_base_url(resolved_url)
@@ -586,6 +669,128 @@ def supports_video_in_tool_results(
     return is_native_gemini_video_route(provider, model, cfg, base_url=base_url)
 
 
+def _is_native_gemini_user_media_route(
+    provider: str,
+    model: str,
+    cfg: Optional[dict[str, Any]] = None,
+    *,
+    base_url: str = "",
+) -> bool:
+    """True when the route speaks native Gemini REST/Interactions for user-turn media (including Gemini 2.5+)."""
+    p = _clean_str(provider).lower()
+    m = _clean_str(model)
+    if not p or not m:
+        return False
+    if p == "solstice":
+        return True
+    from agent.gemini_urls import is_native_gemini_base_url
+    resolved_url = _provider_base_url_for_video_route(cfg, p, base_url=base_url)
+    if resolved_url:
+        return is_native_gemini_base_url(resolved_url)
+    return p in _GEMINI_NATIVE_VIDEO_PROVIDERS
+
+
+def _is_native_anthropic_pdf_route(
+    provider: str,
+    model: str,
+    *,
+    base_url: str = "",
+    api_mode: str = "",
+) -> bool:
+    """True only for genuine Anthropic / AnthropicBedrock Messages routes (never MiniMax or arbitrary proxies)."""
+    if not _clean_str(model):
+        return False
+    p = _clean_str(provider).lower()
+    clean_url = _clean_str(base_url)
+    if p in _ANTHROPIC_PDF_PROVIDERS:
+        if api_mode and api_mode != "anthropic_messages":
+            return False
+        if clean_url:
+            from utils import base_url_host_matches
+            return base_url_host_matches(clean_url, "api.anthropic.com")
+        return True
+    if p == "bedrock" and api_mode == "anthropic_messages":
+        return True
+    if api_mode == "anthropic_messages" and clean_url:
+        from utils import base_url_host_matches
+        return base_url_host_matches(clean_url, "api.anthropic.com")
+    return False
+
+
+def supports_video_in_user_turns(
+    provider: str,
+    model: str,
+    cfg: Optional[dict[str, Any]] = None,
+    *,
+    base_url: str = "",
+    api_mode: str = "",
+) -> bool:
+    """Whether provider+model accepts native video inside user-turn messages."""
+    if api_mode in ("anthropic_messages", "bedrock_converse", "codex_responses"):
+        return False
+    return _is_native_gemini_user_media_route(provider, model, cfg, base_url=base_url)
+
+
+def supports_audio_in_user_turns(
+    provider: str,
+    model: str,
+    cfg: Optional[dict[str, Any]] = None,
+    *,
+    base_url: str = "",
+    api_mode: str = "",
+) -> bool:
+    """Whether provider+model accepts native audio inside user-turn messages."""
+    if api_mode in ("anthropic_messages", "bedrock_converse", "codex_responses"):
+        return False
+    return _is_native_gemini_user_media_route(provider, model, cfg, base_url=base_url)
+
+
+def supports_pdf_in_user_turns(
+    provider: str,
+    model: str,
+    cfg: Optional[dict[str, Any]] = None,
+    *,
+    base_url: str = "",
+    api_mode: str = "",
+) -> bool:
+    """Whether provider+model accepts native PDF documents inside user-turn messages."""
+    if api_mode in ("bedrock_converse", "codex_responses"):
+        return False
+    if _is_native_anthropic_pdf_route(provider, model, base_url=base_url, api_mode=api_mode):
+        return True
+    if api_mode == "anthropic_messages":
+        return False
+    return _is_native_gemini_user_media_route(provider, model, cfg, base_url=base_url)
+
+
+def supports_audio_in_tool_results(
+    provider: str,
+    model: str,
+    cfg: Optional[dict[str, Any]] = None,
+    *,
+    base_url: str = "",
+    api_mode: str = "",
+) -> bool:
+    """Whether provider+model accepts native audio inside tool-result messages."""
+    if api_mode in ("anthropic_messages", "bedrock_converse", "codex_responses"):
+        return False
+    return is_native_gemini_video_route(provider, model, cfg, base_url=base_url)
+
+
+def supports_pdf_in_tool_results(
+    provider: str,
+    model: str,
+    cfg: Optional[dict[str, Any]] = None,
+    *,
+    base_url: str = "",
+    api_mode: str = "",
+) -> bool:
+    """Whether provider+model accepts native PDF documents inside tool-result messages."""
+    if api_mode in ("anthropic_messages", "bedrock_converse", "codex_responses"):
+        return False
+    return is_native_gemini_video_route(provider, model, cfg, base_url=base_url)
+
+
 def decide_video_input_mode(
     provider: str,
     model: str,
@@ -593,15 +798,62 @@ def decide_video_input_mode(
     *,
     requested_provider: str = "",
     allow_network: bool = True,
+    base_url: str = "",
 ) -> str:
-    """Return ``"native"`` or ``"auxiliary"`` for video tool-result routing."""
+    """Return ``"native"`` or ``"auxiliary"`` for video input routing."""
     mode_cfg = _coerce_video_mode(_dict_or_empty(_dict_or_empty(cfg).get("agent")).get("video_input_mode"))
     if mode_cfg != "auto":
         return mode_cfg
     if _explicit_aux_video_override(cfg):
         return "auxiliary"
     extra = {"requested_provider": requested_provider} if requested_provider else {}
-    return "native" if _lookup_supports_video(provider, model, cfg, allow_network=allow_network, **extra) is True else "auxiliary"
+    return (
+        "native"
+        if _lookup_supports_video(provider, model, cfg, allow_network=allow_network, base_url=base_url, **extra) is True
+        else "auxiliary"
+    )
+
+
+def decide_audio_input_mode(
+    provider: str,
+    model: str,
+    cfg: Optional[dict[str, Any]],
+    *,
+    requested_provider: str = "",
+    allow_network: bool = True,
+    base_url: str = "",
+) -> str:
+    """Return ``"native"`` or ``"auxiliary"`` for audio input routing."""
+    mode_cfg = _coerce_audio_mode(_dict_or_empty(_dict_or_empty(cfg).get("agent")).get("audio_input_mode"))
+    if mode_cfg != "auto":
+        return mode_cfg
+    extra = {"requested_provider": requested_provider} if requested_provider else {}
+    return (
+        "native"
+        if _lookup_supports_audio(provider, model, cfg, allow_network=allow_network, base_url=base_url, **extra) is True
+        else "auxiliary"
+    )
+
+
+def decide_pdf_input_mode(
+    provider: str,
+    model: str,
+    cfg: Optional[dict[str, Any]],
+    *,
+    requested_provider: str = "",
+    allow_network: bool = True,
+    base_url: str = "",
+) -> str:
+    """Return ``"native"`` or ``"text"`` for PDF document routing."""
+    mode_cfg = _coerce_pdf_mode(_dict_or_empty(_dict_or_empty(cfg).get("agent")).get("pdf_input_mode"))
+    if mode_cfg != "auto":
+        return mode_cfg
+    extra = {"requested_provider": requested_provider} if requested_provider else {}
+    return (
+        "native"
+        if _lookup_supports_pdf(provider, model, cfg, allow_network=allow_network, base_url=base_url, **extra) is True
+        else "text"
+    )
 
 
 # Image size handling is REACTIVE: attach at full size and let
@@ -805,10 +1057,15 @@ def split_image_notes(text: str) -> tuple[str, list[str]]:
 
 __all__ = [
     "build_native_content_parts",
+    "decide_audio_input_mode",
     "decide_image_input_mode",
+    "decide_pdf_input_mode",
     "decide_video_input_mode",
     "extract_image_refs",
     "is_native_gemini_video_route",
     "split_image_notes",
+    "supports_audio_in_user_turns",
+    "supports_pdf_in_user_turns",
     "supports_video_in_tool_results",
+    "supports_video_in_user_turns",
 ]

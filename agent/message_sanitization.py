@@ -18,7 +18,13 @@ from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER, h
 from agent.message_metadata import DB_ROW_SNAPSHOT
 from agent.vision_message_prep import _provider_model_key
 from session_rules.turns import _tc_field, coalesce_tool_call_id
-from session_rules.turns import _IMAGE_PART_TYPES, _VIDEO_PART_TYPES
+from session_rules.turns import (
+    _ALL_MEDIA_PART_TYPES,
+    _AUDIO_PART_TYPES,
+    _DOCUMENT_PART_TYPES,
+    _IMAGE_PART_TYPES,
+    _VIDEO_PART_TYPES,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -366,7 +372,12 @@ def _removed_media_label(removed_types: set[str], fallback: str) -> str:
     if fallback != "auto":
         return fallback
     hits = [
-        name for name, mtypes in (("image", _IMAGE_PART_TYPES), ("video", _VIDEO_PART_TYPES))
+        name for name, mtypes in (
+            ("image", _IMAGE_PART_TYPES),
+            ("video", _VIDEO_PART_TYPES),
+            ("audio", _AUDIO_PART_TYPES),
+            ("document", _DOCUMENT_PART_TYPES),
+        )
         if removed_types & mtypes
     ]
     return hits[0] if len(hits) == 1 else "media"
@@ -374,12 +385,12 @@ def _removed_media_label(removed_types: set[str], fallback: str) -> str:
 
 def _strip_media_types_from_messages(
     messages: list,
-    media_types: set[str] | frozenset[str],
+    media_types: frozenset[str],
     *,
     label: str = "media",
     preserve_empty_user: bool = False,
 ) -> bool:
-    """Remove parts matching ``media_types`` from all messages in-place (send-path clone)."""
+    """Remove specified media content parts from all messages in-place."""
     from agent.context_compressor import _DB_PERSISTED_MARKER
     from session_rules.turns import drop_stale_api_content
 
@@ -417,18 +428,18 @@ def _strip_media_types_from_messages(
 def _strip_images_from_messages(messages: list) -> bool:
     """Remove image content parts from all messages in-place (corrupt-image or image-only strip).
 
-    Restricted to ``_IMAGE_PART_TYPES`` so corrupt-image retry preserves healthy video parts
-    in the same request. ``tool`` / ``tool_calls`` messages left empty get a placeholder, NOT
-    deleted (deleting orphans the paired ``tool_call_id`` → HTTP 400); other now-empty messages
-    are dropped.
+    Restricted to ``_IMAGE_PART_TYPES`` so corrupt-image retry preserves healthy audio, PDF,
+    and video parts in the same request. ``tool`` / ``tool_calls`` messages left empty get a
+    placeholder, NOT deleted (deleting orphans the paired ``tool_call_id`` → HTTP 400); other
+    now-empty messages are dropped.
     """
     return _strip_media_types_from_messages(messages, _IMAGE_PART_TYPES, label="image")
 
 
 def _strip_all_media_from_messages(messages: list) -> bool:
-    """Remove all media content parts (image, video) for a text-only rejecting model."""
+    """Remove all media content parts (image, video, audio, document) for a text-only rejecting model."""
     return _strip_media_types_from_messages(
-        messages, _IMAGE_PART_TYPES | _VIDEO_PART_TYPES, label="auto", preserve_empty_user=True,
+        messages, _ALL_MEDIA_PART_TYPES, label="auto", preserve_empty_user=True,
     )
 
 
@@ -494,19 +505,29 @@ _VIDEO_REJECTION_PHRASES = (
     "unknown variant `video_url`", "unknown variant `input_video`", "unknown variant `video`",
 )
 
+_AUDIO_REJECTION_PHRASES = (
+    "audio is not supported", "audio content is not supported", "audio input is not supported",
+    "does not support audio", "model does not support audio", "input_audio is not supported",
+    "unknown variant `input_audio`", "unknown variant input_audio", "unknown variant `audio`",
+)
+
+_DOCUMENT_REJECTION_PHRASES = (
+    "document is not supported", "documents are not supported", "document input is not supported",
+    "pdf is not supported", "pdf input is not supported", "does not support pdf",
+    "does not support document", "model does not support pdf", "model does not support document",
+    "unknown variant `document`", "unknown variant `file`", "unknown variant `input_file`",
+)
+
 
 def _rejected_modalities_map(agent: Any) -> dict[tuple[str, str], set[str]]:
     mod_map = getattr(agent, "_rejected_media_modalities", None)
     if not isinstance(mod_map, dict):
         mod_map = {}
-        try:
-            agent._rejected_media_modalities = mod_map
-        except (AttributeError, TypeError):
-            pass
+        agent._rejected_media_modalities = mod_map
     return mod_map
 
 
-def _parts_carry_media_types(parts: Any, media_types: set[str] | frozenset[str]) -> bool:
+def _parts_carry_media_types(parts: Any, media_types: frozenset[str]) -> bool:
     if not isinstance(parts, list):
         return False
     for p in parts:
@@ -520,7 +541,7 @@ def _parts_carry_media_types(parts: Any, media_types: set[str] | frozenset[str])
     return False
 
 
-def _messages_carry_media_types(messages: Any, media_types: set[str] | frozenset[str]) -> bool:
+def _messages_carry_media_types(messages: Any, media_types: frozenset[str]) -> bool:
     return isinstance(messages, list) and any(
         isinstance(m, dict)
         and (_parts_carry_media_types(m.get("content"), media_types) or _parts_carry_media_types(m.get("output"), media_types))
@@ -529,13 +550,13 @@ def _messages_carry_media_types(messages: Any, media_types: set[str] | frozenset
 
 
 def strip_images_for_rejecting_model(agent: Any, api_messages: Any) -> bool:
-    """Send-path media strip for a model that rejected image or video content (see turn_recovery).
+    """Send-path media strip for a model that rejected image or modality content (see turn_recovery).
 
     Runs on the per-call ``api_messages`` copy in Hermes's own message format, BEFORE the
     provider-specific conversion: the part types this stripper knows are that format's, and a
     converted payload (Bedrock Converse ``{"image": ...}`` blocks carry no ``type``) would slip
     past it. History is never touched. Keyed on each rejecting (provider, model), so a model
-    that accepts images gets them again, and video rejection never blinds vision.
+    that accepts images gets them again, and video/PDF/audio rejection never blinds vision.
     """
     if not isinstance(api_messages, list):
         return False
@@ -543,16 +564,24 @@ def strip_images_for_rejecting_model(agent: Any, api_messages: Any) -> bool:
     if key in (getattr(agent, "_image_rejecting_models", None) or ()):
         return _strip_all_media_from_messages(api_messages)
     mods = _rejected_modalities_map(agent).get(key)
-    if mods and "video" in mods:
-        return _strip_media_types_from_messages(
-            api_messages, _VIDEO_PART_TYPES, label="video", preserve_empty_user=True,
-        )
-    return False
+    if not mods:
+        return False
+    stripped = False
+    for name, mtypes in (
+        ("video", _VIDEO_PART_TYPES),
+        ("audio", _AUDIO_PART_TYPES),
+        ("document", _DOCUMENT_PART_TYPES),
+    ):
+        if name in mods:
+            stripped |= _strip_media_types_from_messages(
+                api_messages, mtypes, label=name, preserve_empty_user=True,
+            )
+    return stripped
 
 
 def _messages_carry_images(messages: Any) -> bool:
-    """True when any message holds an image or video part in Hermes's own message format."""
-    return _messages_carry_media_types(messages, _IMAGE_PART_TYPES | _VIDEO_PART_TYPES)
+    """True when any message holds a media part (image, video, audio, document) in Hermes's own message format."""
+    return _messages_carry_media_types(messages, _ALL_MEDIA_PART_TYPES)
 
 
 def _looks_like_image_content_rejection(error_body: str) -> bool:
@@ -567,6 +596,18 @@ def _looks_like_video_content_rejection(error_body: str) -> bool:
     return any(phrase in body for phrase in _VIDEO_REJECTION_PHRASES)
 
 
+def _looks_like_audio_content_rejection(error_body: str) -> bool:
+    """Return True when a provider error says audio input is unsupported."""
+    body = str(error_body or "").lower()
+    return any(phrase in body for phrase in _AUDIO_REJECTION_PHRASES)
+
+
+def _looks_like_document_content_rejection(error_body: str) -> bool:
+    """Return True when a provider error says PDF/document input is unsupported."""
+    body = str(error_body or "").lower()
+    return any(phrase in body for phrase in _DOCUMENT_REJECTION_PHRASES)
+
+
 def _looks_like_corrupt_image_rejection(error_body: str) -> bool:
     """Return True when the rejection is about a bad image payload, not the model's capability."""
     body = str(error_body or "").lower()
@@ -574,40 +615,49 @@ def _looks_like_corrupt_image_rejection(error_body: str) -> bool:
 
 
 def record_media_rejection(agent: Any, error_body: str, messages: Any) -> str | None:
-    """Record a model's media rejection per modality so video errors never poison vision.
+    """Record a model's media rejection per modality so video/PDF/audio errors never poison vision.
 
-    Returns the rejected modality label (``"video"`` or ``"image"``) or ``None``.
+    Returns the rejected modality label (``"video"``, ``"audio"``, ``"document"``, ``"image"``, etc.) or ``None``.
     """
     key = _provider_model_key(agent)
     mod_map = _rejected_modalities_map(agent)
     rejected_mods = mod_map.get(key, set())
-    if _looks_like_video_content_rejection(error_body) and "video" not in rejected_mods and _messages_carry_media_types(messages, _VIDEO_PART_TYPES):
-        mod_map.setdefault(key, set()).add("video")
-        return "video"
+    for name, detector, mtypes in (
+        ("video", _looks_like_video_content_rejection, _VIDEO_PART_TYPES),
+        ("audio", _looks_like_audio_content_rejection, _AUDIO_PART_TYPES),
+        ("document", _looks_like_document_content_rejection, _DOCUMENT_PART_TYPES),
+    ):
+        if detector(error_body) and name not in rejected_mods and _messages_carry_media_types(messages, mtypes):
+            mod_map.setdefault(key, set()).add(name)
+            return name
     if not _looks_like_image_content_rejection(error_body):
         return None
     body_low = str(error_body or "").lower()
     is_generic_only = not any(phrase in body_low for phrase in _EXPLICIT_IMAGE_REJECTION_PHRASES)
-    has_unrejected_video = "video" not in rejected_mods and _messages_carry_media_types(messages, _VIDEO_PART_TYPES)
-    if is_generic_only and has_unrejected_video:
-        mod_map.setdefault(key, set()).add("video")
-        return "video"
+    unrejected_non_image = [
+        name for name, mtypes in (
+            ("video", _VIDEO_PART_TYPES),
+            ("audio", _AUDIO_PART_TYPES),
+            ("document", _DOCUMENT_PART_TYPES),
+        )
+        if name not in rejected_mods and _messages_carry_media_types(messages, mtypes)
+    ]
+    if is_generic_only and unrejected_non_image:
+        mod_map.setdefault(key, set()).update(unrejected_non_image)
+        return "/".join(unrejected_non_image)
     if not _messages_carry_media_types(messages, _IMAGE_PART_TYPES):
-        if has_unrejected_video:
-            mod_map.setdefault(key, set()).add("video")
-            return "video"
+        if unrejected_non_image:
+            mod_map.setdefault(key, set()).update(unrejected_non_image)
+            return "/".join(unrejected_non_image)
         return None
     img_rejected = getattr(agent, "_image_rejecting_models", None)
     if not isinstance(img_rejected, set):
         img_rejected = set()
-        try:
-            agent._image_rejecting_models = img_rejected
-        except (AttributeError, TypeError):
-            return None
-    if key in img_rejected:
-        return None
-    img_rejected.add(key)
-    return "image"
+        agent._image_rejecting_models = img_rejected
+    if key not in img_rejected:
+        img_rejected.add(key)
+        return "image"
+    return None
 
 
 # Internal tool-call markup emitted in the agent's raw output stream. A closed block is replaced

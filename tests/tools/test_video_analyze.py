@@ -535,6 +535,52 @@ class TestNativeVideoFastPath:
                 assert ref2 is not None and key2 is None
                 assert "video_analyze refused: this video" in ref2
 
+    def test_nt_namespace_nul_and_read_blocked_video_guards(self, tmp_path):
+        """NT-namespace paths never reach Path.resolve(); NUL bytes return tool_error; blocked .env returns error tuple."""
+        import os
+        from pathlib import Path
+        from tools.vision_tools import (
+            _read_and_encode_video_bounded,
+            _video_analyze_native,
+            _vision_analyze_native,
+        )
+
+        resolved_calls: list[str] = []
+        orig_resolve = Path.resolve
+
+        def spy_resolve(self, *args, **kwargs):
+            resolved_calls.append(str(self))
+            return orig_resolve(self, *args, **kwargs)
+
+        nt_unc = r"\\?\UNC\attacker.example\share\clip.mp4"
+        with (
+            patch("tools.vision_tools_history_budget.resolve_repeat_cap", return_value=3),
+            patch.object(Path, "resolve", spy_resolve),
+        ):
+            r_vid = asyncio.run(_video_analyze_native(nt_unc, "describe"))
+            r_img = asyncio.run(_vision_analyze_native(nt_unc, "describe"))
+            r_nul = asyncio.run(_video_analyze_native("bad\x00path.mp4", "describe"))
+
+        assert not any("attacker.example" in p for p in resolved_calls)
+        assert json.loads(r_vid)["success"] is False
+        assert json.loads(r_img)["success"] is False
+        assert json.loads(r_nul)["success"] is False
+
+        env_file = tmp_path / ".env"
+        env_file.write_bytes(b"SECRET=123\n")
+        _sz, data_url, err = _read_and_encode_video_bounded(
+            env_file, "video/mp4", max_raw_bytes=1024, max_base64_bytes=2048
+        )
+        assert data_url is None and err and "Access denied" in err
+
+        if hasattr(os, "mkfifo"):
+            fifo = tmp_path / "pipe.mp4"
+            os.mkfifo(fifo)
+            _sz2, data_url2, err2 = _read_and_encode_video_bounded(
+                fifo, "video/mp4", max_raw_bytes=1024, max_base64_bytes=2048, check_file_safety=False
+            )
+            assert data_url2 is None and err2 and "regular file" in err2.lower()
+
 
 def test_native_video_security_nul_nt_namespace_fifo_and_windows_lstat(tmp_path, monkeypatch):
     """Verify NUL-byte, NT-namespace, POSIX FIFO (O_NONBLOCK), and Windows lstat nofollow hardening."""
@@ -570,3 +616,140 @@ def test_native_video_security_nul_nt_namespace_fifo_and_windows_lstat(tmp_path,
     monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
     fd, st, open_err = _open_regular_video_nofollow(link)
     assert fd is None and st is None and open_err is not None
+
+
+
+# ---------------------------------------------------------------------------
+# Audio support in video_analyze
+# ---------------------------------------------------------------------------
+
+
+class TestAudioAnalyzeSupport:
+    """Audio file support via video_analyze (native fast-path & aux fallback)."""
+
+    @pytest.mark.parametrize(
+        "filename, expected_mime",
+        [
+            ("clip.mp3", "audio/mpeg"),
+            ("clip.WAV", "audio/wav"),
+            ("clip.m4a", "audio/mp4"),
+            ("clip.ogg", "audio/ogg"),
+            ("clip.opus", "audio/opus"),
+            ("clip.flac", "audio/flac"),
+            ("clip.aac", "audio/aac"),
+            ("clip.aiff", "audio/aiff"),
+        ],
+    )
+    def test_detect_audio_mime_types(self, tmp_path, filename, expected_mime):
+        from tools.vision_tools import _detect_audio_mime_type, _detect_video_or_audio_mime_type
+
+        p = tmp_path / filename
+        p.write_bytes(b"\x00" * 8)
+        assert _detect_audio_mime_type(p) == expected_mime
+        assert _detect_video_or_audio_mime_type(p) == (expected_mime, True)
+
+    def test_native_audio_wav_and_mp3_fast_path(self, tmp_path):
+        from tools.vision_tools import _video_analyze_native
+
+        wav = tmp_path / "voice.wav"
+        wav.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 32)
+        res_wav = asyncio.run(_video_analyze_native(str(wav), "What did they say?"))
+        assert res_wav["_multimodal"] is True
+        assert res_wav["content"][1]["type"] == "audio_url"
+        assert res_wav["content"][1]["audio_url"]["url"].startswith("data:audio/wav;base64,")
+        assert res_wav["meta"]["native_audio"] is True
+
+        mp3 = tmp_path / "song.mp3"
+        mp3.write_bytes(b"ID3\x03\x00\x00\x00\x00\x00\x00" + b"\x00" * 32)
+        res_mp3 = asyncio.run(_video_analyze_native(str(mp3), "Transcribe this"))
+        assert res_mp3["_multimodal"] is True
+        assert res_mp3["content"][1]["type"] == "audio_url"
+        assert res_mp3["content"][1]["audio_url"]["url"].startswith("data:audio/mpeg;base64,")
+        assert res_mp3["meta"]["native_audio"] is True
+
+    def test_native_audio_rejects_spoofed_bytes(self, tmp_path):
+        from tools.vision_tools import _video_analyze_native
+
+        html_as_mp3 = tmp_path / "evil.mp3"
+        html_as_mp3.write_bytes(b"<html><body>not audio</body></html>")
+        res_html = json.loads(asyncio.run(_video_analyze_native(str(html_as_mp3), "listen")))
+        assert res_html["success"] is False
+
+        pdf_as_mp3 = tmp_path / "doc.mp3"
+        pdf_as_mp3.write_bytes(b"%PDF-1.7\n1 0 obj\n")
+        res_pdf = json.loads(asyncio.run(_video_analyze_native(str(pdf_as_mp3), "listen")))
+        assert res_pdf["success"] is False
+        assert "recognized audio container" in res_pdf["error"].lower()
+
+    def test_aux_video_analyze_tool_sends_audio_url_part(self, tmp_path):
+        mp3 = tmp_path / "note.mp3"
+        mp3.write_bytes(b"ID3\x03\x00\x00\x00\x00\x00\x00" + b"\x00" * 16)
+        captured_kwargs = {}
+
+        async def capture_llm(**kwargs):
+            captured_kwargs.update(kwargs)
+            mock_response = MagicMock()
+            mock_response.choices = [MagicMock()]
+            mock_response.choices[0].message.content = "Heard speech."
+            return mock_response
+
+        with patch("tools.vision_tools.async_call_llm", side_effect=capture_llm):
+            with patch("tools.vision_tools.extract_content_or_reasoning", return_value="Heard speech."):
+                raw = asyncio.run(video_analyze_tool(str(mp3), "Transcribe this"))
+
+        assert json.loads(raw)["success"] is True
+        part = captured_kwargs["messages"][0]["content"][1]
+        assert part["type"] == "audio_url"
+        assert part["audio_url"]["url"].startswith("data:audio/mpeg;base64,")
+
+    def test_handle_video_analyze_routes_audio_native_vs_aux(self, tmp_path):
+        mp3 = tmp_path / "memo.mp3"
+        mp3.write_bytes(b"ID3\x03\x00\x00\x00\x00\x00\x00" + b"\x00" * 16)
+
+        with patch("tools.vision_tools._should_use_native_audio_fast_path", return_value=True):
+            res_native = asyncio.run(_handle_video_analyze({"video_url": str(mp3), "question": "summarize"}))
+        assert res_native["_multimodal"] is True
+        assert res_native["meta"]["native_audio"] is True
+
+        with patch("tools.vision_tools._should_use_native_audio_fast_path", return_value=False):
+            with patch("tools.vision_tools.video_analyze_tool", new_callable=AsyncMock) as mock_aux:
+                mock_aux.return_value = json.dumps({"success": True, "analysis": "ok"})
+                asyncio.run(_handle_video_analyze({"video_url": str(mp3), "question": "summarize"}))
+                assert "listen to and analyze this audio" in mock_aux.call_args[0][1].lower()
+
+    def test_non_local_backend_reads_audio_via_image_source(self, tmp_path, monkeypatch):
+        remote_bytes = b"ID3\x03\x00\x00\x00\x00\x00\x00REMOTE-MP3"
+        remote_b64 = base64.b64encode(remote_bytes).decode("ascii")
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+
+        import tools.image_source as isrc
+        import tools.terminal_tool as tt
+
+        monkeypatch.setattr(tt, "ensure_task_env", lambda *a, **k: None)
+        monkeypatch.setattr(
+            isrc,
+            "_get_active_env",
+            lambda task_id: SimpleNamespace(
+                execute=lambda cmd, **kw: {"returncode": 0, "output": remote_b64}
+            ),
+        )
+        from tools.vision_tools import _video_analyze_native
+
+        res = asyncio.run(_video_analyze_native("/workspace/voice.mp3", "What is said?", task_id="t1"))
+        assert res["_multimodal"] is True
+        assert res["content"][1]["type"] == "audio_url"
+        assert res["content"][1]["audio_url"]["url"].startswith("data:audio/mpeg;base64,")
+
+    def test_schema_documents_audio_formats(self):
+        from tools.vision_tools import VIDEO_ANALYZE_SCHEMA
+
+        desc = VIDEO_ANALYZE_SCHEMA["description"].lower()
+        for ext in ("mp3", "wav", "m4a", "ogg", "flac"):
+            assert ext in desc
+
+    def test_solstice_gemini4_routes_video_and_audio_natively(self):
+        from agent.image_routing import decide_audio_input_mode, decide_video_input_mode
+
+        assert decide_video_input_mode("solstice", "gemini-4-hydrogen", {}, allow_network=False) == "native"
+        assert decide_audio_input_mode("solstice", "gemini-4-hydrogen", {}, allow_network=False) == "native"

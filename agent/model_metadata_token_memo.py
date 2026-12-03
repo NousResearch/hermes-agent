@@ -26,7 +26,7 @@ import time
 from collections import OrderedDict
 from typing import Any
 
-from session_rules.turns import _VIDEO_PART_TYPES
+from session_rules.turns import _AUDIO_PART_TYPES, _DOCUMENT_PART_TYPES, _VIDEO_PART_TYPES
 
 # fingerprint -> (pins, text tokens, image count). Order is recency: a hit moves its entry to the end, and an
 # OrderedDict evicts from the front in O(1) where a plain dict rescans its deleted slots on every eviction.
@@ -131,12 +131,16 @@ def forget_message_token_memo(messages: Any, *, keep: Any = None) -> int:
     return len(stale)
 
 
-def _video_b64_payload_len(part: dict[str, Any]) -> int:
-    """Character length of the base64 payload inside a video part, minus any data: prefix."""
-    candidates = [part.get("data")]
-    for key in ("video_url", "input_video", "video"):
+def _b64_payload_len(part: dict[str, Any]) -> int:
+    """Character length of the base64 payload inside a non-image media part, minus any data: prefix."""
+    candidates = [part.get("data"), part.get("file_data")]
+    for key, inner in (
+        ("input_audio", "data"), ("file", "file_data"), ("audio_url", "url"),
+        ("document_url", "url"), ("source", "data"), ("video_url", "url"),
+        ("input_video", "url"), ("video", "url"),
+    ):
         obj = part.get(key)
-        candidates.append(obj.get("url") if isinstance(obj, dict) else (obj if isinstance(obj, str) else None))
+        candidates.append(obj.get(inner) if isinstance(obj, dict) else (obj if isinstance(obj, str) else None))
     for val in candidates:
         if isinstance(val, str) and val:
             if val.startswith("data:"):
@@ -149,10 +153,10 @@ def _video_b64_payload_len(part: dict[str, Any]) -> int:
     return 0
 
 
-def estimate_video_media_tokens(msg: Any) -> int:
-    """Conservative non-EMA token estimate for native video parts.
+def estimate_non_image_media_tokens(msg: Any) -> int:
+    """Conservative non-EMA token estimate for native video, audio, and document parts.
 
-    Kept separate from ``_count_image_tokens`` so video token deltas never poison
+    Kept separate from ``_count_image_tokens`` so video/audio/PDF token deltas never poison
     ``image_token_costs.json`` EMA calibration.
     """
     if not isinstance(msg, dict):
@@ -173,7 +177,16 @@ def estimate_video_media_tokens(msg: Any) -> int:
     total = 0
     for parts in part_lists:
         for p in parts:
-            if isinstance(p, dict) and p.get("type") in _VIDEO_PART_TYPES:
-                raw_bytes = (_video_b64_payload_len(p) * 3) // 4
+            if not isinstance(p, dict):
+                continue
+            ptype = p.get("type")
+            if ptype in _VIDEO_PART_TYPES:
+                raw_bytes = (_b64_payload_len(p) * 3) // 4
                 total += min(32_000, max(1_500, raw_bytes // 512))
+            elif ptype in _AUDIO_PART_TYPES:
+                raw_bytes = (_b64_payload_len(p) * 3) // 4
+                total += min(32_000, max(1_000, raw_bytes // 1024))
+            elif ptype in _DOCUMENT_PART_TYPES:
+                raw_bytes = (_b64_payload_len(p) * 3) // 4
+                total += min(64_000, max(1_500, raw_bytes // 512))
     return total

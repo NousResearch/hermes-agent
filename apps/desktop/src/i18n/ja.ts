@@ -704,6 +704,9 @@ export const jaOverrides = {
       agent: {
         maxTurns: '最大エージェントステップ',
         imageInputMode: '画像添付',
+        pdfInputMode: 'PDF 添付',
+        audioInputMode: '音声添付',
+        videoInputMode: '動画添付',
         apiMaxRetries: 'API 再試行回数',
         serviceTier: 'サービス階層',
         toolUseEnforcement: 'ツール使用の強制'
@@ -870,6 +873,12 @@ export const jaOverrides = {
         'Hermes がローカル時刻のコンテキストを必要とするときに使用します。空欄ならシステムのタイムゾーンを使います。',
       agent: {
         imageInputMode: '画像添付をモデルへ送る方法を制御します。',
+        pdfInputMode:
+          'PDF 添付をモデルへ送る方法を制御します（ネイティブは対応時にテキスト抽出を省略します）。',
+        audioInputMode:
+          '音声添付をモデルへ送る方法を制御します（ネイティブは対応時に文字起こしを省略して音声を直接送信します）。',
+        videoInputMode:
+          '動画添付をモデルへ送る方法を制御します（ネイティブは対応時に補助解析を省略して動画を直接送信します）。',
         maxTurns: 'Hermes が 1 回の実行を停止するまでのツール呼び出しターン上限です。'
       },
       terminal: {

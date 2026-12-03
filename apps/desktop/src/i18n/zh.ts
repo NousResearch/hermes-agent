@@ -920,6 +920,9 @@ export const zhOverrides = {
       agent: {
         maxTurns: '最大智能体步数',
         imageInputMode: '图片附件',
+        pdfInputMode: 'PDF 附件',
+        audioInputMode: '音频附件',
+        videoInputMode: '视频附件',
         apiMaxRetries: 'API 重试次数',
         serviceTier: '服务等级',
         toolUseEnforcement: '工具调用强制'
@@ -1096,6 +1099,9 @@ export const zhOverrides = {
       timezone: '当 Hermes 需要本地时间上下文时使用。留空则使用系统时区。',
       agent: {
         imageInputMode: '控制图片附件如何发送给模型。',
+        pdfInputMode: '控制 PDF 附件如何发送给模型（支持时原生模式会跳过文本提取）。',
+        audioInputMode: '控制音频附件如何发送给模型（支持时原生模式会直接发送音频，跳过转录）。',
+        videoInputMode: '控制视频附件如何发送给模型（支持时原生模式会直接发送视频，跳过辅助分析）。',
         maxTurns: 'Hermes 停止一次运行前工具调用轮次的上限。'
       },
       terminal: {

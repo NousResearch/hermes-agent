@@ -1,0 +1,34 @@
+name: ronda
+title: ronda
+repo: https://github.com/antoinedc/ronda-hermes-plugin
+sha: 1374a217e794a9db0782640f9064cc6401632e9e
+version: "1.0.0"
+description: >-
+  Change an existing web app from a GitHub repository, with a live preview, then open a pull request.
+  ronda's hosted MCP server (remote streamable-http at https://mcp.useronda.com, OAuth 2.1 with PKCE and
+  dynamic client registration, so no keys in config) plus two skills. Portable Agent Plugins v1 package:
+  no code, no executables, no stored credentials, nothing runs on your computer.
+  Disclosure: the tools read, edit and run the connected repository's code in ronda's isolated sandbox
+  (project scripts such as build, lint, test and start), install packages there, and, only when you ask,
+  push a branch and open a pull request on your GitHub repository under your own GitHub connection;
+  ronda never merges or deploys. Every tool call goes to mcp.useronda.com: your requests, repository
+  file contents the tools read and sandbox command output are sent to and stored by ronda (sessions,
+  diffs, logs), and ronda records tool-call usage (tool name, outcome, duration) per its privacy policy
+  (https://useronda.com/privacy). The package does not mark its server untrusted, so Hermes does not
+  prompt before write-capable calls; the skills tell the agent to open a pull request only when you ask.
+  The tool set is served by the remote server at runtime and is not covered by the pinned sha.
+maintainer: ronda
+tier: community
+category: tools
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/antoinedc/ronda-hermes-plugin#readme
+readme: true
+platforms: []
+known_issues:
+  - "Sign-in: after installing, run `hermes mcp add ronda --url https://mcp.useronda.com --auth oauth` once (a plugin package cannot request OAuth itself), then do the first sign-in from the CLI, not a messaging gateway."
+  - "ronda's interactive cards are not shown in Hermes; every tool returns the same information as text."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

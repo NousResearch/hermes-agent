@@ -21,6 +21,7 @@
 import { THEME_PRESET_PALETTES } from '@hermes/shared'
 
 import { portalTheme } from './portal'
+import { precisionStudioTheme } from './precision-studio'
 import { skinToDesktopTheme } from './skin'
 import type { DesktopTheme, DesktopThemeTypography } from './types'
 
@@ -517,6 +518,7 @@ export const slateTheme: DesktopTheme = {
 
 export const BUILTIN_THEMES: Record<string, DesktopTheme> = {
   portal: portalTheme,
+  'precision-studio': precisionStudioTheme,
   nous: nousTheme,
   github: githubTheme,
   catppuccin: catppuccinTheme,

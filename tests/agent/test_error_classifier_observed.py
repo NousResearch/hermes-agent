@@ -62,6 +62,14 @@ OBSERVED = [
     ("router-no-workers", "custom", _status(openai.InternalServerError, 500, {"error": {
         "message": "No available workers (all circuits open or unhealthy)"}}),
      FailoverReason.server_error, True, False),
+    # Z.AI's 5-hour window names a naive UTC+8 reset instant (#103038): a reset, not depleted credits.
+    ("zai-429-will-reset-at", "zai", _status(openai.RateLimitError, 429, {"error": {"code": "1308", "message": (
+        "Usage limit reached for 5 hour. Your limit will reset at 2026-09-04 19:01:25")}}),
+     FailoverReason.rate_limit, True, True),
+    # Magpie-style gateway quota cooldown (oh-my-pi#20647): "rests until <ISO> (quota)".
+    ("gateway-429-rests-until", "custom", _status(openai.RateLimitError, 429, {"error": {
+        "message": "rests until 2026-11-29T05:30:00Z (quota)"}}),
+     FailoverReason.rate_limit, True, True),
 ]
 
 

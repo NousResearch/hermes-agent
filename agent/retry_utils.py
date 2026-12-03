@@ -78,11 +78,27 @@ _RESETS_IN_RE = re.compile(
 _RETRY_AFTER_SECONDS_RE = re.compile(r"retry\s+(?:after\s+)?(\d+(?:\.\d+)?)\s*(?:sec|secs|seconds|s\b)", re.IGNORECASE)
 # The plan usage-limit body field as it appears once stringified: ``'resets_in_seconds': 30995``.
 _RESETS_IN_SECONDS_FIELD_RE = re.compile(r"resets_in_seconds\W{1,4}(\d+(?:\.\d+)?)", re.IGNORECASE)
+# An absolute reset instant: "resets at 2026-11-29T05:30:00Z", "will reset at ...+08:00",
+# "rests until <ISO> (quota)" (Magpie-style gateways). Only a timestamp carrying its zone counts:
+# a naive one ("reset at 2026-09-04 19:01:25", Z.AI's UTC+8) has no reliable zone to anchor it.
+_RESETS_AT_ISO_RE = re.compile(
+    r"(?:resets?|rests?)\s+(?:at|until)\s+"
+    r"(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))", re.IGNORECASE,
+)
 
 
 def _quota_reset_seconds(m: re.Match[str]) -> float:
     value = float(m.group(1))
     return value / 1000.0 if m.group(2).lower() == "ms" else value
+
+
+def _resets_at_iso_seconds(m: re.Match[str]) -> Optional[float]:
+    text = m.group(1).upper().replace(" ", "T").replace("Z", "+00:00")
+    try:
+        when = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return max(0.0, (when - datetime.now(UTC)).total_seconds())
 
 
 def _resets_in_seconds(m: re.Match[str]) -> Optional[float]:
@@ -99,6 +115,7 @@ RETRY_DELAY_PATTERNS = (
     (_RETRY_AFTER_SECONDS_RE, lambda m: float(m.group(1))),
     (_RESETS_IN_SECONDS_FIELD_RE, lambda m: float(m.group(1))),
     (_RESETS_IN_RE, _resets_in_seconds),
+    (_RESETS_AT_ISO_RE, _resets_at_iso_seconds),
 )
 
 

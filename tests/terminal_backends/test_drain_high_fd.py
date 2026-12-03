@@ -48,7 +48,7 @@ def high_fds():
             os.close(fd)
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_command_output_survives_pipe_fd_above_fd_setsize(high_fds, tmp_path, monkeypatch):
     """Foreground ``terminal`` drain and the background-process reader both keep output,
     including when the selector itself cannot be created (EMFILE: epoll/kqueue need an fd)."""
@@ -80,14 +80,14 @@ def test_command_output_survives_pipe_fd_above_fd_setsize(high_fds, tmp_path, mo
                what=f"background output (got {session.output_buffer!r})")
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def _assert_idle_read_waits(bridge):
     started = time.monotonic()
     assert bridge.read(timeout=0.5) == b""
     assert time.monotonic() - started >= 0.3, "idle PTY read returned without waiting"
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_pty_bridge_reads_and_waits_above_fd_setsize(high_fds, monkeypatch):
     """The PTY bridge delivers output at a high fd and an idle read blocks for its timeout;
     when the selector cannot be created (EMFILE), the bridge either still waits (poll

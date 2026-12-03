@@ -41,7 +41,7 @@ def _page_path(url: str) -> Path:
     return Path(unquote(parts.path))
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_a_private_link_reaches_the_browser_in_a_page_only_the_user_can_read(private, capsys):
     private["monkeypatch"].setattr(cli_main, "_explicit_cli_profile", None)
     assert launcher.cmd_webapp(_args()) == 0
@@ -59,7 +59,7 @@ def test_a_private_link_reaches_the_browser_in_a_page_only_the_user_can_read(pri
     assert "If no browser opened, run `hermes webapp --no-open` for a link." in out
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 @pytest.mark.parametrize(("flag", "sticky", "command"), [
     ("work", None, "hermes -p work webapp --no-open"),
     ("default", "work", "hermes -p default webapp --no-open"),
@@ -74,7 +74,7 @@ def test_the_no_open_hint_keeps_the_profile_a_bare_rerun_would_not_pick(private,
     assert f"If no browser opened, run `{command}` for a link." in capsys.readouterr().out
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_a_folder_other_users_could_read_is_closed_before_the_page_is_written(private):
     folder = private["root"] / "webapp"
     folder.mkdir(mode=0o755)
@@ -84,7 +84,7 @@ def test_a_folder_other_users_could_read_is_closed_before_the_page_is_written(pr
     assert len(_pages(private)) == 1
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_a_relative_hermes_home_still_reaches_the_browser_in_a_page(private, monkeypatch, capsys):
     """``HERMES_HOME=./root`` is supported; the page's ``file:`` URI is built from its absolute path."""
     monkeypatch.chdir(private["tmp"])
@@ -96,7 +96,7 @@ def test_a_relative_hermes_home_still_reaches_the_browser_in_a_page(private, mon
     assert "ticket=" not in capsys.readouterr().out
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_pages_of_earlier_launches_are_removed(private):
     folder = private["root"] / "webapp"
     folder.mkdir(mode=0o700)

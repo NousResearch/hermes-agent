@@ -65,7 +65,7 @@ def _run(tmp_path: Path, rows: list[tuple], *, ref: int, timeout: int = 20):
     return result, out
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_waits_for_a_backend_outside_the_app_process_tree(tmp_path):
     rows = [
         (3884, "00:06", "/Users/runner/apps/Hermes Agent.app/Contents/MacOS/Hermes Agent", "", "", "no"),
@@ -79,7 +79,7 @@ def test_waits_for_a_backend_outside_the_app_process_tree(tmp_path):
     assert '"port":49512' in out.read_text()
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_a_payload_process_older_than_the_relaunch_does_not_count(tmp_path):
     rows = [
         (3884, "00:06", "/Users/runner/apps/Hermes Agent.app/Contents/MacOS/Hermes Agent", "", "", "no"),

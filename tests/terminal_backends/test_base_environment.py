@@ -83,7 +83,7 @@ exec "$@"
 """
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_prompted_sudo_password_authenticates_once_in_real_local_backend(tmp_path, monkeypatch):
     """One typed password is one authentication: a check before the command (``sudo -v``) runs
     in another shell, so the command could not reuse its timestamp and a PAM factor (U2F, Duo,

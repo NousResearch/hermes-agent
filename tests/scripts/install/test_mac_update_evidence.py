@@ -25,7 +25,7 @@ def _write(path: Path, text: str, mtime: float | None = None) -> Path:
     return path
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_collects_shipit_logs_new_crash_reports_and_installed_state(tmp_path):
     now = time.time()
     since = _write(tmp_path / "update-started", "", mtime=now - 600)

@@ -124,7 +124,7 @@ def test_pid_liveness_recognizes_current_process():
     assert er._pid_is_running(0) is False
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_pid_liveness_counts_a_zombie_as_dead():
     """A crashed stage lingering unreaped must not read as a live owner.
 
@@ -153,14 +153,14 @@ def test_pid_liveness_counts_a_zombie_as_dead():
     os.waitpid(pid, 0)  # reap so the test leaks no children
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_process_state_reports_a_letter_for_a_live_pid():
     state = er._process_state(os.getpid())
     assert state is not None and len(state) == 1, "a live pid must expose a state"
     assert not state.upper().startswith("Z"), "this process is not a zombie"
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_process_state_is_none_for_a_dead_pid():
     state = er._process_state(4294967294)
     assert state is None, "an unprobeable pid must degrade to None (unknown)"

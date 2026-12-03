@@ -348,7 +348,7 @@ def _needs_posix_shell(test):
     """Linux and macOS (the macOS lane imports this file through the marker), with bash, mkfifo, mktemp."""
     test = pytest.mark.skipif(not all(shutil.which(tool) for tool in _LIVE_TOOLS),
                               reason="needs bash with mkfifo and mktemp")(test)
-    return pytest.mark.platforms("posix")(test)
+    return pytest.mark.platforms("linux", "macos")(test)
 
 
 # Emulates sudo's password handling: ``-A`` asks $SUDO_ASKPASS, ``-S`` reads one stdin line, and

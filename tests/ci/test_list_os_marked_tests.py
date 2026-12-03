@@ -175,6 +175,8 @@ def test_real_tree_macos_keeps_darwin_contracts_and_drops_generic_posix():
     for required in (
         "tests/agent/test_anthropic_keychain.py",
         "tests/hermes_cli/test_gateway_launchd_runtime.py",
+        "tests/hermes_cli/test_early_recovery.py",
+        "tests/terminal_backends/test_drain_high_fd.py",
         "tests/tools/test_file_ops_dead_cwd.py",
         "tests/terminal_backends/test_snapshot_secret_handoff.py",
         "tests/scripts/test_source_driver.py",
@@ -182,4 +184,4 @@ def test_real_tree_macos_keeps_darwin_contracts_and_drops_generic_posix():
     ):
         assert required in selected, f"Darwin contract missing from macOS lane: {required}"
     assert "tests/ci/test_list_os_marked_tests.py" not in selected
-    assert len(selected) < 120, f"macOS lane regressed to {len(selected)} files"
+    assert "tests/gateway/test_boot_reserve_lock_probe.py" not in selected

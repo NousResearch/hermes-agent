@@ -676,6 +676,46 @@ def is_shared_multi_user_session(
     return not (thread_sessions_per_user if source.thread_id else group_sessions_per_user)
 
 
+def session_isolation_policy(source: SessionSource, config: Any) -> tuple[bool, bool]:
+    """Return effective group/thread isolation flags for a source.
+
+    Global gateway settings remain the fallback for every platform. Teams may override either
+    setting in ``platforms.teams.extra`` without changing Telegram or other platforms.
+    Invalid override values are ignored.
+    """
+    group = getattr(config, "group_sessions_per_user", True)
+    thread = getattr(config, "thread_sessions_per_user", False)
+    if getattr(source.platform, "value", source.platform) != "teams":
+        return bool(group), bool(thread)
+    # Teams group chats and channel threads are shared by default; explicit Teams extras may opt
+    # back into per-sender isolation without changing the global policy for other platforms.
+    group, thread = False, False
+    platforms = getattr(config, "platforms", {}) or {}
+    platform_config = platforms.get("teams")
+    if platform_config is None:
+        platform_config = next((value for key, value in platforms.items()
+                                if getattr(key, "value", key) == "teams"), None)
+    extra = getattr(platform_config, "extra", {}) if platform_config is not None else {}
+    if not isinstance(extra, dict):
+        return bool(group), bool(thread)
+
+    def override(key: str, current: bool) -> bool:
+        if key not in extra:
+            return current
+        value = extra[key]
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            token = value.strip().lower()
+            if token in {"1", "true", "yes", "on"}:
+                return True
+            if token in {"0", "false", "no", "off"}:
+                return False
+        return current
+
+    return override("group_sessions_per_user", bool(group)), override("thread_sessions_per_user", bool(thread))
+
+
 def label_shared_sender(
     source: SessionSource, text: str, *, group_sessions_per_user: bool = True,
     thread_sessions_per_user: bool = False,
@@ -695,6 +735,8 @@ def label_shared_sender(
     name = tag_safe_display_name(source.user_name)
     if source.platform == Platform.SLACK and source.user_id:
         name = f"{name} | Slack user <@{source.user_id}>"
+    elif getattr(source.platform, "value", source.platform) == "teams" and source.user_id:
+        name = f"{name} | Teams AAD ID <{source.user_id}>"
     return f"[{name}] {text}"
 
 
@@ -750,10 +792,8 @@ def build_session_key(
     else:
         # Threads are shared by default; per-user isolation only via thread_sessions_per_user or
         # outside a thread.
-        isolate_user = (
-            group_sessions_per_user and not (thread_id and not thread_sessions_per_user)
+        isolate_user = (thread_sessions_per_user if thread_id else group_sessions_per_user) \
             and not getattr(source, "shared_session", False)
-        )
     # Duck-typed sources may lack user_id_alt: read the participant only when it matters.
     participant_id = _canonical_participant(source) if (isolate_user or not is_dm) else None
 
@@ -1525,9 +1565,10 @@ def build_session_context(
 ) -> SessionContext:
     """Build a full session context (for system prompt injection)."""
     connected = config.get_connected_platforms()
+    group_sessions_per_user, thread_sessions_per_user = session_isolation_policy(source, config)
     shared = is_shared_multi_user_session(
-        source, group_sessions_per_user=getattr(config, "group_sessions_per_user", True),
-        thread_sessions_per_user=getattr(config, "thread_sessions_per_user", False),
+        source, group_sessions_per_user=group_sessions_per_user,
+        thread_sessions_per_user=thread_sessions_per_user,
     )
     actor = event if getattr(event, "user_id", None) is not None else source
     context = SessionContext(

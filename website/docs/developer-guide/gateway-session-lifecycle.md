@@ -634,6 +634,18 @@ conversation boundaries and shutdown.
 
 ## Appendix: Key Configuration
 
+Teams uses shared group-chat and channel-thread sessions by default, while Teams DMs remain
+per-person. Override either behavior without changing other platforms under the Teams platform
+extra block:
+
+```yaml
+platforms:
+  teams:
+    extra:
+      group_sessions_per_user: true   # isolate Teams group chats
+      thread_sessions_per_user: true  # isolate Teams channel threads
+```
+
 | Config Key | Type | Default | Description |
 |---|---|---|---|
 | `group_sessions_per_user` | `bool` | `true` | Isolate group/channel sessions per user |

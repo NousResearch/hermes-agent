@@ -238,14 +238,10 @@ test('transcript oracle holds across every transition', async () => {
     let sessionP2: OracleTarget = { sessionId: '', profile: 'p2', expectUserMarkers: [] }
 
     await test.step('non-default profile on the shared host backend: one socket per session', async () => {
-      await page
-        .getByRole('button', { name: 'Bots', exact: true })
-        .or(page.getByRole('tab', { name: 'Bots', exact: true }))
-        .first()
-        .click()
-      const row = page.locator('[data-slot="bots-roster"] [data-roster-key="local::p2"]')
-      await expect(row).toBeVisible({ timeout: 60_000 })
-      await row.click()
+      // The Portal shell replaced the classic Bots roster with its Agents list; p2 is an agent card.
+      const agent = page.locator('[data-slot="agent-group"][aria-label^="p2 · "]')
+      await expect(agent).toBeVisible({ timeout: 60_000 })
+      await agent.getByRole('button', { name: 'p2', exact: true }).click()
       // The tab is named by its title; its status dot carries the draft state.
       await expect(
         page.getByRole('tab', { exact: true, name: 'P2', selected: true }).getByLabel(/Draft/)

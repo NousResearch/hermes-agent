@@ -16,6 +16,8 @@ import * as path from 'node:path'
 
 import { expect, type Page, test } from '@playwright/test'
 
+import { CLASSIC_SHELL, seedUiPreferences } from '../ui-preferences-seed'
+
 import { coreAppEnv, createCoreSandbox, launchCoreApp, waitForInteractive, writeProviderHome } from './harness'
 import { startScriptedProvider } from './provider'
 import { startRemoteBackend } from './remote-helpers'
@@ -91,6 +93,9 @@ test("the condensed fleet menu lists the active gateway's default on both sides 
   seedProfiles(remoteBox.hermesHome, REMOTE_NAMED)
   const remote = await startRemoteBackend(remoteBox)
   writeConnectionsRegistry(clientBox.userDataDir, remote.url, remote.token)
+  // The condensed fleet rail and its dropdown are classic-shell chrome; the Portal shell renders
+  // machines and agents instead (no [data-slot="profile-rail"]).
+  seedUiPreferences(clientBox.hermesHome, CLASSIC_SHELL)
 
   const { app, page } = await launchCoreApp(coreAppEnv(clientBox))
 

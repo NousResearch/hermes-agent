@@ -1,7 +1,43 @@
-"""Model probes share chat's TLS policy, with scoped redirect credentials."""
+"""Model probes share chat's TLS policy, with scoped redirect credentials, and can be switched off.
+
+Inside :func:`offline` every resolver step marked :func:`offline_skip` is skipped rather than failed: no
+request, so no failure cooldown, negative memo or warning is recorded. A reader with no turn to pay for a
+probe (an idle session's status-bar meter) gets the resolver's answer from what is already known locally.
+"""
 from __future__ import annotations
 
+import contextvars
+import functools
 from contextlib import contextmanager
+
+_OFFLINE: contextvars.ContextVar[bool] = contextvars.ContextVar("model_metadata_offline", default=False)
+
+
+@contextmanager
+def offline():
+    """Resolve without the network for the duration of the block (this context only)."""
+    token = _OFFLINE.set(True)
+    try:
+        yield
+    finally:
+        _OFFLINE.reset(token)
+
+
+def is_offline() -> bool:
+    return _OFFLINE.get()
+
+
+def offline_skip(answer=None):
+    """Mark a resolver step that reaches the network: inside :func:`offline` it answers
+    ``answer(*args, **kwargs)`` (None when no *answer*) instead of running."""
+    def mark(step):
+        @functools.wraps(step)
+        def gated(*args, **kwargs):
+            if _OFFLINE.get():
+                return answer(*args, **kwargs) if answer is not None else None
+            return step(*args, **kwargs)
+        return gated
+    return mark
 
 # Wall-clock cap on one probe (headers + whole body), on top of the per-op httpx timeouts.
 TOTAL_DEADLINE_S = 15.0

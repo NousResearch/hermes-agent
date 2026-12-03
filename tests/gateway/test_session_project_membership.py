@@ -327,6 +327,39 @@ async def test_reupserting_a_branch_keeps_its_auto_membership(tmp_path, monkeypa
         store.close_all_db_handles()
 
 
+def test_import_keeps_the_membership_the_importing_profile_can_honour(tmp_path):
+    """An import keeps an explicit detach and a project id the importing profile's ``projects.db``
+    holds as an active project; an archived or another profile's id names no project here, so the row
+    imports as auto. Adoption from another profile (the second importer) goes through the same rule."""
+    from lineage_adoption import adopt_session_lineage
+    from persistence_assembly import open_persistence, profile_scope
+
+    home, other_home = tmp_path / "home", tmp_path / "other"
+    home.mkdir()
+    other_home.mkdir()
+    active = _create_project(home, "Bundles")
+    archived = _create_project(home, "Old", archived=True)
+    foreign = _create_project(other_home, "Foreign")
+    filed = {"assigned": active, "detached": "", "archived": archived, "foreign": foreign, "auto": None}
+
+    db = open_persistence(profile_scope(home=home))
+    other = open_persistence(profile_scope(home=other_home))
+    try:
+        result = db.maintenance.import_sessions(
+            [{"id": sid, "source": "gui", "project_id": value, "messages": []} for sid, value in filed.items()])
+        assert result.ok and result.imported == len(filed), result
+        assert {sid: db.sessions.get(sid).project_id for sid in filed} == {
+            "assigned": active, "detached": "", "archived": None, "foreign": None, "auto": None}
+
+        for sid in ("assigned", "detached"):
+            assert adopt_session_lineage(other, db, sid, retire_donor=False)["ok"]
+        assert other.sessions.get("detached").project_id == ""
+        assert other.sessions.get("assigned").project_id is None
+    finally:
+        db.close()
+        other.close()
+
+
 class TestHttpSessionProjectMembership:
     """Real FastAPI HTTP endpoints preserve ``""`` vs ``null``, honor ``model_fields_set``,
     and enforce active-project validation with HTTP 422."""

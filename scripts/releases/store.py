@@ -432,11 +432,15 @@ def release(*, product_id: str, store_file: str, tenant_id: str, client_id: str,
         session.pending.pop(product_id, None)
         session.last_claim_tag = None
 
+    landed: str | None = None
+
     def commit_landed() -> dict | None:
         # Re-posting a draft whose commit already landed gets 409 and would misreport it as held,
         # so a draft that has left PendingCommit answers the commit instead of another POST.
+        nonlocal landed
         probed = call("GET", f"{path}/status")
         if probed.get("status") in _COMMITTED | _ALREADY_LIVE | _FAILED:
+            landed = probed["status"]
             return {"status": 200, "body": probed}
         return None
 
@@ -454,7 +458,7 @@ def release(*, product_id: str, store_file: str, tenant_id: str, client_id: str,
         _notice(f"Store submission {pending} stays as it was: the submission API refused to switch "
                 f"it to {target} ({refused}). {publish_now}")
         return "held"
-    after = call("GET", f"{path}/status").get("status")
+    after = landed or call("GET", f"{path}/status").get("status")
     if after in _FAILED:
         raise StoreError(f"Store submission {pending} is {after} after commit")
     if hold:

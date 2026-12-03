@@ -240,6 +240,33 @@ def prune_missing_registrations(repo_root: str, *, dry_run: bool = False) -> lis
     return [f"pruned stale registration {r.path}" for r in stale]
 
 
+def reclaim_dependencies(repo_root: str, *, dry_run: bool = False) -> list[str]:
+    """Delete the reinstallable, git-ignored dependency directories of every tree under
+    ``.worktrees/`` that nothing is using. Unlike the sweep, age does not matter (none of it is
+    work) and no free space is needed, which is why an emergency reclaim starts here."""
+    from hermes_cli import worktree_ops as ops
+    from hermes_cli.worktree_archive import ArchiveError
+    from hermes_cli.worktree_retention import disposable_dirs
+    from hermes_cli.worktree_sweep import live_process_pids, pinned_now
+    actions: list[str] = []
+    for tree in sorted((Path(repo_root) / ".worktrees").glob("*/")):
+        path = str(tree)
+        if (tree.is_symlink() or _KANBAN_RE.match(tree.name) or pinned_now(path)
+                or ops._worktree_lock_is_live(repo_root, path) == "live" or live_process_pids([path]).get(path)):
+            continue
+        try:
+            dirs = disposable_dirs(tree)
+        except ArchiveError:  # git could not list its ignored files: leave the tree alone
+            continue
+        for rel in dirs:
+            if dry_run:
+                actions.append(f"would delete {tree.name}/{rel} ({_tree_size_mb(tree / rel) or 0} MB)")
+                continue
+            shutil.rmtree(tree / rel, ignore_errors=True)
+            actions.append(f"{'could not delete' if (tree / rel).exists() else 'deleted'} {tree.name}/{rel}")
+    return actions
+
+
 def audit_worktrees(repo_root: str, *, with_sizes: bool = True,
                     older_than_days: Optional[float] = None) -> list[TreeRecord]:
     """Classify every tree under ``.worktrees/`` without mutating anything.

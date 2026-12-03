@@ -77,7 +77,7 @@ describe('portal tool labels claim the free width', () => {
     // DisclosureRow inserts that container between the block wrapper and the
     // toggle. If it ever flattens, those rules stop matching without any
     // TypeScript error — so pin the shape the selectors rely on.
-    const { container } = render(createElement(DisclosureRow, { open: false }, 'Running 2 commands'))
+    const { container } = render(createElement(DisclosureRow, { open: false, children: 'Running 2 commands' }))
     const row = container.querySelector('[data-slot="disclosure-row"]')
 
     expect(row).not.toBeNull()

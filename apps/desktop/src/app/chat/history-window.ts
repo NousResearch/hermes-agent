@@ -3,13 +3,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { capabilityScoped, hermesApi, type ProfileScope, sessionReadOwnerPin } from '@/api/client'
 import {
   cachedTimelineIndex,
+  nextPromptRowId,
   previousPromptRowId,
   timelineIndexKey
 } from '@/components/assistant-ui/thread/timeline-index'
 import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
-import type { SessionMessagesResponse } from '@/types/hermes'
+import type { SessionMessage, SessionMessagesResponse } from '@/types/hermes'
 
-import { mergeOlderTranscriptPage } from './transcript-backfill'
+import { mergeNewerTranscriptPage, mergeOlderTranscriptPage } from './transcript-backfill'
 
 export const HISTORY_WINDOW_LIMIT = 120
 
@@ -27,6 +28,34 @@ interface HistoryPage {
   newerAvailable: boolean
   /** Display rows before this page's first row; how two pages prove they touch. */
   offset: number
+  /** Exclusive end display-row offset covered by this window (wire rows, not folded ChatMessages). */
+  endOffset: number
+  /** Greatest durable row id present in this window (detects multi-segment offset drift). */
+  lastRowId?: number
+}
+
+function historyRoute(storedId: string, scope: ProfileScope) {
+  // Owner connection pin (#125372): an around-read for a session owned by
+  // another registry connection must read THAT host, not the ambient one.
+  return {
+    ...capabilityScoped(scope),
+    ...(typeof scope === 'object' && scope?.connectionId === 'local' ? { connectionId: 'local' } : {}),
+    ...sessionReadOwnerPin(storedId, scope)
+  }
+}
+
+function maxRawRowId(messages: readonly SessionMessage[]): number | undefined {
+  let max: number | undefined
+
+  for (const message of messages) {
+    const id = message.row_id ?? (typeof message.id === 'number' ? message.id : undefined)
+
+    if (id !== undefined && (max === undefined || id > max)) {
+      max = id
+    }
+  }
+
+  return max
 }
 
 export async function fetchHistoryWindow(
@@ -37,14 +66,7 @@ export async function fetchHistoryWindow(
 ): Promise<HistoryPage> {
   signal.throwIfAborted()
 
-  // Owner connection pin (#125372): an around-read for a session owned by
-  // another registry connection must read THAT host, not the ambient one.
-  const route = {
-    ...capabilityScoped(scope),
-    ...(typeof scope === 'object' && scope?.connectionId === 'local' ? { connectionId: 'local' } : {}),
-    ...sessionReadOwnerPin(storedId, scope)
-  }
-
+  const route = historyRoute(storedId, scope)
   const query = new URLSearchParams({ row_id: String(rowId), limit: String(HISTORY_WINDOW_LIMIT) })
 
   if (route.profile) {
@@ -66,12 +88,138 @@ export async function fetchHistoryWindow(
     throw new Error('History response exceeds the bounded page size.')
   }
 
+  const offset = Math.max(0, Number(response.pagination.offset) || 0)
+  const returned = Math.max(response.messages.length, Number(response.pagination.returned) || 0)
+
   return {
     messages: toChatMessages(response.messages),
     olderAvailable: response.pagination.has_older === true,
     newerAvailable: response.pagination.has_newer === true,
-    offset: Math.max(0, Number(response.pagination.offset) || 0)
+    offset,
+    endOffset: offset + returned,
+    lastRowId: maxRawRowId(response.messages)
   }
+}
+
+async function fetchNewerHistoryPage(
+  storedId: string,
+  offset: number,
+  scope: ProfileScope,
+  signal: AbortSignal
+): Promise<{
+  messages: ChatMessage[]
+  rawReturned: number
+  lastRowId?: number
+  hasMore: boolean
+}> {
+  signal.throwIfAborted()
+
+  const route = historyRoute(storedId, scope)
+
+  const query = new URLSearchParams({
+    order: 'oldest',
+    offset: String(offset),
+    limit: String(HISTORY_WINDOW_LIMIT),
+    include_compacted: 'true'
+  })
+
+  if (route.profile) {
+    query.set('profile', route.profile)
+  }
+
+  const response = await hermesApi<SessionMessagesResponse>({
+    ...route,
+    method: 'GET',
+    path: `/api/sessions/${encodeURIComponent(storedId)}/messages?${query}`
+  })
+
+  signal.throwIfAborted()
+
+  if (!Array.isArray(response.messages) || response.messages.length > HISTORY_WINDOW_LIMIT) {
+    throw new Error('History response exceeds the bounded page size.')
+  }
+
+  const rawReturned = response.messages.length
+  const pageLimit = Number(response.pagination?.limit) || HISTORY_WINDOW_LIMIT
+
+  return {
+    messages: toChatMessages(response.messages),
+    rawReturned,
+    lastRowId: maxRawRowId(response.messages),
+    hasMore: rawReturned >= pageLimit
+  }
+}
+
+function mergeOlderHistoryPages(current: HistoryPage, next: HistoryPage): { contiguous: boolean; page: HistoryPage } {
+  // The around route reads forward from a prompt, so a turn longer than the
+  // page limit leaves rows between that page's end and this anchor. Never
+  // paint that as one continuous transcript: show the older page on its own
+  // instead, the way a rail jump to that mark would. Compare display-row
+  // offsets (next.endOffset), not coalesced ChatMessage counts: a 120-row
+  // tool-heavy page often folds into 1-4 ChatMessages.
+  const contiguous = next.endOffset >= current.offset
+
+  if (!contiguous) {
+    return { contiguous: false, page: next }
+  }
+
+  return {
+    contiguous: true,
+    page: {
+      ...next,
+      messages: mergeOlderTranscriptPage(current.messages, next.messages),
+      newerAvailable: current.newerAvailable,
+      endOffset: Math.max(current.endOffset, next.endOffset),
+      lastRowId: current.lastRowId ?? next.lastRowId
+    }
+  }
+}
+
+function mergeJumpedNewerHistoryPage(
+  current: HistoryPage,
+  jumped: HistoryPage
+): { changed: boolean; page: HistoryPage } {
+  if (jumped.offset > current.endOffset) {
+    return { changed: true, page: jumped }
+  }
+
+  const merged = mergeNewerTranscriptPage(current.messages, jumped.messages)
+
+  if (merged === current.messages) {
+    return { changed: false, page: { ...current, newerAvailable: jumped.newerAvailable } }
+  }
+
+  return {
+    changed: true,
+    page: {
+      ...current,
+      messages: merged,
+      newerAvailable: jumped.newerAvailable,
+      endOffset: Math.max(current.endOffset, jumped.endOffset),
+      lastRowId: jumped.lastRowId ?? current.lastRowId
+    }
+  }
+}
+
+async function resolveShiftedNewerPage(
+  storedId: string,
+  scope: ProfileScope,
+  current: HistoryPage,
+  signal: AbortSignal
+): Promise<{ changed: boolean; page: HistoryPage }> {
+  const lastPrompt = [...current.messages]
+    .reverse()
+    .find(message => message.role === 'user' && message.rowId !== undefined)?.rowId
+
+  const nextPrompt = await nextPromptRowId(storedId, scope, lastPrompt)
+
+  if (nextPrompt === null) {
+    return { changed: false, page: { ...current, newerAvailable: false } }
+  }
+
+  const jumped = await fetchHistoryWindow(storedId, nextPrompt, scope, signal)
+
+  return mergeJumpedNewerHistoryPage(current, jumped)
 }
 
 interface HistoryWindowOptions {
@@ -213,31 +361,23 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
         }
 
         const next = await fetchHistoryWindow(captured.storedId, rowId, captured.scope, controller.signal)
-        // The around route reads forward from a prompt, so a turn longer than the
-        // page limit leaves rows between that page's end and this anchor. Never
-        // paint that as one continuous transcript: show the older page on its
-        // own instead, the way a rail jump to that mark would.
-        const contiguous = next.offset + next.messages.length >= current.offset
-        const messages = contiguous ? mergeOlderTranscriptPage(current.messages, next.messages) : next.messages
+        const merged = mergeOlderHistoryPages(current, next)
 
         // A window replaced while this one was in flight owns the display page.
         if (
           controller.signal.aborted ||
-          messages === current.messages ||
+          merged.page.messages === current.messages ||
           latest.current.lifetime !== captured.lifetime ||
           latest.current.page !== current
         ) {
           return false
         }
 
-        if (contiguous) {
+        if (merged.contiguous) {
           beforePrepend?.()
         }
 
-        setSelection({
-          lifetime: captured.lifetime,
-          page: contiguous ? { ...next, messages, newerAvailable: current.newerAvailable } : next
-        })
+        setSelection({ lifetime: captured.lifetime, page: merged.page })
 
         return true
       } catch {
@@ -254,5 +394,86 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
     [cancel]
   )
 
-  return { page, revealRow, returnToLatest, revealOlder }
+  /**
+   * Append the next newer display page after this window's end offset so
+   * scrolling back down from a historical jump continues smoothly through
+   * remaining rows (including turns longer than 120 rows) instead of hitting a
+   * hard stop.
+   */
+  const revealNewer = useCallback(async (): Promise<boolean> => {
+    const captured = latest.current
+    const current = captured.page
+
+    if (!current?.newerAvailable || !captured.storedId || !captured.isCurrent()) {
+      return false
+    }
+
+    cancel()
+    const controller = new AbortController()
+    pending.current = controller
+
+    const isStale = () =>
+      controller.signal.aborted ||
+      latest.current.lifetime !== captured.lifetime ||
+      latest.current.page !== current ||
+      !captured.isCurrent()
+
+    try {
+      const next = await fetchNewerHistoryPage(captured.storedId, current.endOffset, captured.scope, controller.signal)
+
+      if (isStale()) {
+        return false
+      }
+
+      // Multi-segment rotated compression lineages include ancestor rows in
+      // `/messages?order=oldest`, which shifts its offset relative to `/around`.
+      // If the returned page does not advance past this window's last durable
+      // row, fall back to the next prompt mark on the shared timeline index.
+      const shiftedBehind =
+        current.lastRowId !== undefined &&
+        next.lastRowId !== undefined &&
+        next.lastRowId <= current.lastRowId
+
+      if (shiftedBehind) {
+        const resolved = await resolveShiftedNewerPage(captured.storedId, captured.scope, current, controller.signal)
+
+        if (isStale()) {
+          return false
+        }
+
+        setSelection({ lifetime: captured.lifetime, page: resolved.page })
+
+        return resolved.changed
+      }
+
+      if (next.rawReturned === 0) {
+        setSelection({ lifetime: captured.lifetime, page: { ...current, newerAvailable: false } })
+
+        return false
+      }
+
+      const merged = mergeNewerTranscriptPage(current.messages, next.messages)
+
+      setSelection({
+        lifetime: captured.lifetime,
+        page: {
+          ...current,
+          messages: merged,
+          newerAvailable: next.hasMore,
+          endOffset: current.endOffset + next.rawReturned,
+          lastRowId: next.lastRowId ?? current.lastRowId
+        }
+      })
+
+      return merged !== current.messages
+    } catch {
+      return false
+    } finally {
+      if (pending.current === controller) {
+        pending.current = null
+      }
+    }
+  }, [cancel])
+
+  return { page, revealRow, returnToLatest, revealOlder, revealNewer }
 }

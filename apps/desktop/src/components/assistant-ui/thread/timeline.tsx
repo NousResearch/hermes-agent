@@ -143,6 +143,7 @@ const ActiveThreadTimeline: FC = () => {
     pending.current?.abort()
     pending.current = null
     cancelAnimationFrame(jumpFrame.current)
+    delete ownViewport(root.current)?.dataset.timelineJumping
     setLoadingId(null)
   }, [])
 
@@ -166,6 +167,7 @@ const ActiveThreadTimeline: FC = () => {
 
       const controller = new AbortController()
       pending.current = controller
+      viewport.dataset.timelineJumping = 'true'
       setLoadingId(id)
       triggerHaptic('selection')
 
@@ -199,12 +201,16 @@ const ActiveThreadTimeline: FC = () => {
         })
 
         if (!revealed || controller.signal.aborted) {
+          delete viewport.dataset.timelineJumping
+
           return
         }
 
         const node = viewport.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(revealed)}"]`)
 
         if (!node) {
+          delete viewport.dataset.timelineJumping
+
           return
         }
 
@@ -229,6 +235,15 @@ const ActiveThreadTimeline: FC = () => {
 
           if (progress < 1) {
             jumpFrame.current = requestAnimationFrame(step)
+          } else {
+            // Keep the marker across one animation frame so the browser's async
+            // `scroll` event for the final scrollTop write still sees it and
+            // does not auto-page Show earlier on landing at scrollTop 0.
+            jumpFrame.current = requestAnimationFrame(() => {
+              if (!controller.signal.aborted) {
+                delete viewport.dataset.timelineJumping
+              }
+            })
           }
         }
 

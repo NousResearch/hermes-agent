@@ -661,26 +661,14 @@ function ToolEntry({ part }: ToolEntryProps) {
               title={view.title}
               titleAction={view.titleAction}
             />
-            {!isPending && view.countLabel && (
-              <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-meta">
-                {view.countLabel}
-              </span>
-            )}
+            {!isPending && view.countLabel && <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-meta">{view.countLabel}</span>}
             {showDiffStats && diffStats && (
               <span className="flex shrink-0 items-center gap-1 font-mono text-[0.625rem] tabular-nums">
-                {diffStats.added > 0 && (
-                  <span className="text-emerald-600 dark:text-emerald-400">+{diffStats.added}</span>
-                )}
-                {diffStats.removed > 0 && (
-                  <span className="text-rose-600 dark:text-rose-400">−{diffStats.removed}</span>
-                )}
+                {diffStats.added > 0 && <span className="text-emerald-600 dark:text-emerald-400">+{diffStats.added}</span>}
+                {diffStats.removed > 0 && <span className="text-rose-600 dark:text-rose-400">−{diffStats.removed}</span>}
               </span>
             )}
-            {!isFileEdit && !isPending && view.durationLabel && (
-              <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-duration">
-                {view.durationLabel}
-              </span>
-            )}
+            {!isFileEdit && !isPending && view.durationLabel && <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-duration">{view.durationLabel}</span>}
           </span>
         </DisclosureRow>
       </div>
@@ -1092,38 +1080,86 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
   // inserting all represented rows in the outgoing card's first exit frame.
   return (
     <ToolRunDisclosureContext.Provider value={disclosureId}>
-      <motion.div
-        animate={{ height: collapsed ? 0 : 'auto' }}
-        aria-hidden={collapsed || undefined}
-        className="grid min-w-0 max-w-full gap-(--tool-row-gap) overflow-hidden"
-        data-slot="tool-block"
-        data-tool-count={count}
-        data-tool-group=""
-        data-tool-group-open={expanded ? '' : undefined}
-        inert={collapsed}
-        initial={currentTurn && approvalActivity && messageRunning && !reduced ? { height: 0 } : false}
-        ref={enterRef}
-        transition={{ duration: reduced ? 0 : 0.22, ease: 'easeInOut' }}
+      <ToolRunFrame
+        collapsed={collapsed}
+        completedAt={completedAt}
+        count={count}
+        enterRef={enterRef}
+        expanded={expanded}
+        live={live}
+        onToggle={() => setToolDisclosureOpen(disclosureId, !expanded)}
+        reduced={Boolean(reduced)}
+        representedByApproval={Boolean(representedByApproval)}
+        shouldAnimateIn={Boolean(currentTurn && approvalActivity && messageRunning && !reduced)}
+        startedAt={startedAt}
+        summary={summary}
       >
-        {count > 1 && !representedByApproval && (
-          <ToolRunHeader
-            completedAt={completedAt}
-            count={count}
-            live={live}
-            onToggle={() => setToolDisclosureOpen(disclosureId, !expanded)}
-            open={expanded}
-            startedAt={startedAt}
-            summary={summary}
-          />
-        )}
-        {count > 1 && live && !expanded && <ToolRunTicker>{children}</ToolRunTicker>}
-        {expanded && (
-          <div className="grid min-w-0 max-w-full gap-(--tool-row-gap)" data-tool-steps="">
-            {children}
-          </div>
-        )}
-      </motion.div>
+        {children}
+      </ToolRunFrame>
     </ToolRunDisclosureContext.Provider>
+  )
+}
+
+function ToolRunFrame({
+  children,
+  collapsed,
+  completedAt,
+  count,
+  enterRef,
+  expanded,
+  live,
+  onToggle,
+  reduced,
+  representedByApproval,
+  shouldAnimateIn,
+  startedAt,
+  summary
+}: PropsWithChildren<{
+  collapsed: boolean
+  completedAt?: number
+  count: number
+  enterRef: ReturnType<typeof useEnterAnimation>
+  expanded: boolean
+  live: boolean
+  onToggle: () => void
+  reduced: boolean
+  representedByApproval: boolean
+  shouldAnimateIn: boolean
+  startedAt?: number
+  summary: string
+}>) {
+  return (
+    <motion.div
+      animate={{ height: collapsed ? 0 : 'auto' }}
+      aria-hidden={collapsed || undefined}
+      className="grid min-w-0 max-w-full gap-(--tool-row-gap) overflow-hidden"
+      data-slot="tool-block"
+      data-tool-count={count}
+      data-tool-group=""
+      data-tool-group-open={expanded ? '' : undefined}
+      inert={collapsed}
+      initial={shouldAnimateIn ? { height: 0 } : false}
+      ref={enterRef}
+      transition={{ duration: reduced ? 0 : 0.22, ease: 'easeInOut' }}
+    >
+      {count > 1 && !representedByApproval && (
+        <ToolRunHeader
+          completedAt={completedAt}
+          count={count}
+          live={live}
+          onToggle={onToggle}
+          open={expanded}
+          startedAt={startedAt}
+          summary={summary}
+        />
+      )}
+      {count > 1 && live && !expanded && <ToolRunTicker>{children}</ToolRunTicker>}
+      {expanded && (
+        <div className="grid min-w-0 max-w-full gap-(--tool-row-gap)" data-tool-steps="">
+          {children}
+        </div>
+      )}
+    </motion.div>
   )
 }
 

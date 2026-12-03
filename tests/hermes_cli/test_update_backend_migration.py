@@ -250,6 +250,37 @@ def test_a_move_that_did_not_start_is_tried_again_by_the_next_update(tmp_path, m
     assert _record(tmp_path)["outcome"] == "deferred"
 
 
+def _dashboard_only_restart(**overrides):
+    fields = dict(incomplete=True, restarted_services=["hermes-dashboard"], failed_or_stale_units=[],
+                  stopped_unmapped_pids=set(), unrestarted_units=[], left_running_units=(), pre=[], killed=set())
+    fields.update(overrides)
+    restart = SimpleNamespace(**fields)
+    restart.fleet_probe_signals = lambda: (restart.pre, restart.killed)
+    return restart
+
+
+@pytest.mark.parametrize("overrides, plan_runtimes, moves", [
+    ({}, [RuntimeRecord("dashboard", "default", 7, "systemd")], True),
+    ({"restarted_services": ["hermes-dashboard", "hermes-gateway"]}, [], False),
+    ({"pre": [42]}, [], False),
+    ({"pre": None}, [], False),
+    ({"killed": {9}}, [], False),
+    ({"failed_or_stale_units": ["hermes-dashboard"]}, [], False),
+    ({}, [RuntimeRecord("gateway", "default", 5, "systemd")], False),
+])
+def test_the_fleet_checks_dashboard_only_false_alarm_does_not_hold_the_move(tmp_path, monkeypatch, overrides,
+                                                                           plan_runtimes, moves):
+    """Ran on a guest: a host whose only service is a dashboard unit always ends the update with "Fleet version
+    check returned no rows even though gateway runtimes were expected" (the restarted dashboard unit counts as an
+    expected gateway row), and a gateway_restart follow-up. Only that exact shape is let through."""
+    import hermes_cli.update_receipt as receipt
+    monkeypatch.setattr(receipt, "read_latest_receipt", lambda: {"followups": [{"step": "gateway_restart"}]})
+    engine = Engine(monkeypatch, tmp_path)
+    mig.move_or_explain(tmp_path, NOTICE, _dashboard_only_restart(**overrides), update_complete=None,
+                        plan=UpdatePlan(runtimes=plan_runtimes))
+    assert bool(engine.applies) is moves
+
+
 def test_a_move_past_the_budget_is_left_running_and_recorded(tmp_path, monkeypatch, capsys):
     Engine(monkeypatch, tmp_path, final="running")
     _move(tmp_path)
@@ -333,7 +364,7 @@ def test_the_update_names_sibling_backends_it_saw(tmp_path, monkeypatch):
     seen = {}
     monkeypatch.setattr(mig, "move_or_explain", lambda home, notice, restart, **kw: seen.update(kw, notice=notice))
     update_backend_notice.print_old_backend_notice(plan, _restart(), update_complete=True)
-    assert seen == {"update_complete": True, "siblings": (("work", work),), "notice": None}
+    assert seen == {"update_complete": True, "siblings": (("work", work),), "notice": None, "plan": plan}
 
 
 @pytest.mark.parametrize("error", [RuntimeError("boom"), SystemExit(3)])
@@ -356,8 +387,9 @@ def test_the_tail_passes_the_update_outcome(monkeypatch):
     monkeypatch.setattr(update_backend_notice, "update_saw_old_backend", lambda plan, restart: True)
     monkeypatch.setattr(update_backend_notice, "old_backend_notice", lambda: NOTICE)
     monkeypatch.setattr(mig, "move_or_explain", lambda home, notice, restart, **kw: seen.update(kw, notice=notice))
-    update_backend_notice.print_old_backend_notice(UpdatePlan(), _restart(), update_complete=False)
-    assert seen == {"update_complete": False, "siblings": (), "notice": NOTICE}
+    plan = UpdatePlan()
+    update_backend_notice.print_old_backend_notice(plan, _restart(), update_complete=False)
+    assert seen == {"update_complete": False, "siblings": (), "notice": NOTICE, "plan": plan}
 
 
 def test_the_plan_json_is_found_after_other_output():

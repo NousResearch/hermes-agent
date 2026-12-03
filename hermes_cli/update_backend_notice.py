@@ -194,7 +194,8 @@ def print_old_backend_notice(plan, restart, *, timeout: float = _SCAN_TIMEOUT_SE
         from hermes_constants import get_hermes_home
         try:
             from hermes_cli.update_backend_migration import move_or_explain
-            move_or_explain(get_hermes_home(), notice, restart, update_complete=update_complete, siblings=siblings)
+            move_or_explain(get_hermes_home(), notice, restart, update_complete=update_complete, siblings=siblings,
+                            plan=plan)
         except (Exception, SystemExit) as exc:  # health: allow BLE001 -- a committed update never fails here
             logger.warning("Old backend move after update failed: %s", exc, exc_info=True)
             if notice:

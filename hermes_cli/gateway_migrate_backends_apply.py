@@ -53,7 +53,16 @@ _ENABLED = frozenset({"enabled", "enabled-runtime", "linked", "linked-runtime", 
 
 
 def rec_enabled(rec: dict) -> bool:
+    if rec.get("supervisor") == "scheduled-task":
+        return rec.get("unit_file_state") != "disabled"
     return rec.get("supervisor") != "systemd" or (rec.get("unit_file_state") or "") in _ENABLED
+
+
+#: Old backends a rollback starts again from their recorded command line and environment: a hand-started
+#: process, and a Windows Startup-folder entry (Explorer runs it only at sign-in).
+_RESPAWNED = frozenset({"manual", "startup-folder"})
+#: Old backends stopped by their recorded process identity (pid and start time), not through a unit.
+_BY_PID = _RESPAWNED | {"scheduled-task"}
 
 
 def env_writes(plan: BackendPlan) -> dict[str, str]:
@@ -219,7 +228,7 @@ def new_manifest(plan: BackendPlan, host) -> dict:
     backups = {"config": _backup(home, "config.yaml", "config.yaml.bak"), "env": _backup(home, ".env", "env.bak"),
                "launcher_env": None, "config_mode": _file_mode(home / "config.yaml"),
                "env_mode": _file_mode(home / ".env")}
-    if plan.rec.get("supervisor") == "manual":
+    if plan.rec.get("supervisor") in _RESPAWNED:
         # A hand-started backend is started again from its exact command line and environment: both may
         # carry credentials, so they are kept only in 0600 files (the manifest has the redacted argv).
         backups["launcher_argv"] = _write_private(home, "launcher-argv.json", json.dumps(list(plan.old_argv)))
@@ -415,7 +424,10 @@ def _apply_steps(run: Run, plan: BackendPlan, *, force_interrupt: bool) -> float
         host.write_old_unit_dropin(dropin)
     if rec.get("was_active"):
         _wait_port_free(host, m)
-    print("  ✓ old backend stopped" + (" and disabled (unit file kept)" if rec["supervisor"] != "manual" else ""))
+    print("  ✓ old backend stopped" + {"manual": "", "scheduled-task": f" and its task {rec.get('unit')} disabled",
+                                         "startup-folder": f" and its Startup-folder entry moved to "
+                                                           f"{Path(host.home) / BACKUP_DIR / 'startup'}"}.get(
+        rec["supervisor"], " and disabled (unit file kept)"))
     if dropin is not None:
         print(f"  ✓ started by hand it exits once and stays down: {dropin}")
     if force_interrupt:
@@ -447,7 +459,7 @@ def _changed_since_check(host, rec: dict) -> Optional[str]:
     read as the plan read them), else None. The stop acts on the unit or job by name, so a replacement process
     started meanwhile would be stopped unchecked. Unknown counts as changed."""
     # A read that raises fails the step like this answer does: the run rolls back before the stop.
-    if rec["supervisor"] == "manual":
+    if rec["supervisor"] in _BY_PID:
         now = (rec.get("pid"), rec.get("start_time")) if host.same_process(rec.get("pid"), rec.get("start_time")) \
             else (None, None)
     else:
@@ -595,7 +607,8 @@ def apply(host, plan: BackendPlan, *, detached: bool = False, force_interrupt: b
     gap = (f"old backend retired; {run.data['old_address']} no longer answers" if plan.keep_webapp
            else f"old address unavailable for {outage:.1f}s")
     print(f"\n✓ Migrated: the gateway's Webapp now serves {run.data['new_address']} ({gap}).")
-    print(_LAUNCHD_NOTE if run.data["gateway"].get("kind") == "launchd" else _linger_note(linger))
+    print({"launchd": _LAUNCHD_NOTE, "windows": _WINDOWS_NOTE}.get(run.data["gateway"].get("kind") or "")
+          or _linger_note(linger))
     from hermes_cli.gateway_migrate_backends_plan import hermes_command
     print("  Sign in again once in each browser/app (new cookies). Undo with: "
           f"{hermes_command(host.home, powershell=os.name == 'nt')} gateway migrate --backends --restore")
@@ -603,6 +616,7 @@ def apply(host, plan: BackendPlan, *, detached: bool = False, force_interrupt: b
 
 
 _LAUNCHD_NOTE = "  The gateway is a launchd agent of this user: like the old backend, it starts when you log in."
+_WINDOWS_NOTE = "  The gateway starts when you sign in to Windows, like the old backend did."
 
 
 def _linger_note(linger: Optional[bool]) -> str:
@@ -829,7 +843,7 @@ def _snapshot_problem(m: dict) -> Optional[str]:
     """Why a hand-started old backend cannot be started again as it ran (its recorded raw command line
     and environment, read back from their private files), else None. Never replaced by a guess: the
     caller's environment would lose the old backend's sign-in settings."""
-    if (m.get("old_backend") or {}).get("supervisor") != "manual":
+    if (m.get("old_backend") or {}).get("supervisor") not in _RESPAWNED:
         return None
     if (argv := _launcher_argv(m)) is None:
         return "the old backend's recorded command line is missing or unreadable"
@@ -1039,7 +1053,7 @@ def _undo_old_backend(run: Run, attempt, errors: list[str]) -> None:
     if _manually_recovered(host, m):
         _reconcile_manual_recovery(run, attempt)
         return
-    if rec["supervisor"] == "manual" and rec.get("was_active") and (why := _respawn_dies_here(host)) is not None:
+    if rec["supervisor"] in _RESPAWNED and rec.get("was_active") and (why := _respawn_dies_here(host)) is not None:
         errors.append(f"did not start the old backend again: {why}")
         print(f"  ✗ the old backend was not started again: {why}")
         return
@@ -1098,7 +1112,7 @@ def _phases(run: Run):
 def _start_old(host, run: Run) -> None:
     m = run.data
     rec = m["old_backend"]
-    if rec["supervisor"] == "manual":
+    if rec["supervisor"] in _RESPAWNED:
         again = m.get("old_backend_respawned") or {}
         if (host.same_process(rec.get("pid"), rec.get("start_time"))
                 or host.same_process(again.get("pid"), again.get("start_time"))):
@@ -1269,6 +1283,9 @@ def _manual_rollback_steps(m: dict, *, home: Optional[Path] = None) -> list[str]
                       if line]
         elif rec["supervisor"] == "launchd":
             steps.append(_launchd_manual_rollback_step(m, rec))
+        elif os.name == "nt" or rec["supervisor"] in ("scheduled-task", "startup-folder"):
+            from hermes_cli.gateway_migrate_backends_windows import rollback_steps
+            steps += rollback_steps({**m, "home": raw_home})
         else:  # its command line may carry a credential (env NAME=value, a token argument): never printed
             pid = f" (it was pid {rec['pid']})" if rec.get("pid") else ""
             steps.append(f"start the old backend again the way you started it before{pid}, so it serves "
@@ -1280,7 +1297,7 @@ def _manual_rollback_steps(m: dict, *, home: Optional[Path] = None) -> list[str]
 def _file_step(m: dict, home: str, key: str, name: str) -> str:
     """The manual step for one restored file: nothing destructive over a file a rollback put back or kept
     for its edits, and no copy of a backup that is gone."""
-    b, target = m["backups"], f"{home}/{name}"
+    b, target = m["backups"], (f"{home}\\{name}" if os.name == "nt" else f"{home}/{name}")
     backup, done = b.get(key), (m.get("files_put_back") or {}).get(name)
     if done == "restored":
         return f"{target} was restored from its backup (nothing to do for it)"
@@ -1295,6 +1312,8 @@ def _file_step(m: dict, home: str, key: str, name: str) -> str:
         source = backup or "nothing (it did not exist before the migration)"
         return (f"keep {target} as it is (it was edited after the migration wrote it): merge the lines you need "
                 f"from {source} into it by hand before you start the old backend")
+    if os.name == "nt":  # Command Prompt and PowerShell both run these; Windows has no file modes to put back
+        return f'del "{target}"' if not backup else f'copy /Y "{backup}" "{target}"'
     if not backup:
         return f"rm {target}"
     return f"cp {backup} {target}" + (f" && chmod {b.get('env_mode') or 0o600:o} {target}" if key == "env" else "")
@@ -1662,7 +1681,7 @@ def _owner_blockers(host, plan: BackendPlan, *, force_interrupt: bool = False) -
         plan.blockers.append(f"Another old backend also serves this home: {what}. Moving one would leave it "
                              f"running beside the gateway as a second session owner; stop and disable it "
                              f"first (or move it instead with --address), then run this again.")
-    if rec["supervisor"] == "manual" and rec.get("pid") and rec.get("start_time") is None:
+    if rec["supervisor"] in _BY_PID and rec.get("pid") and rec.get("start_time") is None:
         plan.blockers.append(f"The start time of the hand-started backend (pid {rec['pid']}) cannot be read, so "
                              f"this command cannot prove it would stop that process and no other. Stop it by "
                              f"hand, then run this again.")

@@ -428,10 +428,7 @@ function enqueueDeliveryStatus(args) {
 }
 
 // Process-wide, not per socket: a desynced session stays desynced across reconnects (#163178).
-const decryptHealth = createDecryptHealth();
-// The adapter has no /health poll while running, so a transition rides the next /messages poll in this
-// one-slot latest state, not in deliveryQueue: health is sent only on change and a receipt burst would evict it.
-let pendingDecryptHealth = null;
+const decryptHealth = createDecryptHealth({ onChange: reportDecryptHealth });
 
 function reportDecryptHealth(change) {
   const health = decryptHealth.snapshot();
@@ -441,7 +438,13 @@ function reportDecryptHealth(change) {
   } else {
     console.log('✅ WhatsApp decrypted an incoming message again; session healthy.');
   }
-  pendingDecryptHealth = { event: 'session_health', ...health, hint: health.state === 'failing' ? REPAIR_HINT : '' };
+}
+
+// The adapter has no /health poll while running, so every /messages response carries the current state:
+// a lost response or a batch the adapter abandoned is corrected by the next poll.
+function decryptHealthEvent() {
+  const health = decryptHealth.snapshot();
+  return { event: 'session_health', ...health, hint: health.state === 'failing' ? REPAIR_HINT : '' };
 }
 
 let sock = null;
@@ -490,6 +493,8 @@ async function startSocket() {
     browser: ['Hermes Agent', 'Chrome', '120.0'],
     syncFullHistory: false,
     markOnlineOnConnect: false,
+    // Successes are counted where libsignal decrypts, not from upserts (Baileys also upserts local notices).
+    makeSignalRepository: (...args) => decryptHealth.wrapRepository(DEFAULT_CONNECTION_CONFIG.makeSignalRepository(...args)),
     // Required for Baileys 7.x: without this, incoming messages that need
     // E2EE session re-establishment are silently dropped (msg.message === null)
     getMessage: async (key) => {
@@ -668,8 +673,7 @@ async function startSocket() {
     ].filter(Boolean)));
 
     for (const msg of messages) {
-      const decryptChange = decryptHealth.observe(msg);
-      if (decryptChange) reportDecryptHealth(decryptChange);
+      decryptHealth.observe(msg);
       if (!msg.message) continue;
 
       const chatId = msg.key.remoteJid;
@@ -992,8 +996,7 @@ app.use(express.json());
 // Poll for new messages (long-poll style)
 app.get('/messages', (req, res) => {
   const msgs = messageQueue.splice(0, messageQueue.length).concat(deliveryQueue.splice(0, deliveryQueue.length));
-  if (pendingDecryptHealth) msgs.push(pendingDecryptHealth);
-  pendingDecryptHealth = null;
+  msgs.push(decryptHealthEvent());
   res.json(msgs);
 });
 

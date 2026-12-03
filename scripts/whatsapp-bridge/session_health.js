@@ -8,6 +8,10 @@
  * message re-sent and decrypted), so the state only turns `failing` once `threshold` distinct
  * messages failed with a pairwise-session error and none decrypted since; one success clears it.
  *
+ * A success is a pairwise Signal decrypt the socket's repository completed (`wrapRepository`), never an
+ * upsert with a body: Baileys also upserts messages it builds locally (call notices, plaintext
+ * newsletter posts, group notifications), which prove nothing about the sessions.
+ *
  * Errors other than pairwise-session ones are not counted: a missing group sender key, a duplicate
  * delivery ("Key used already") or an unencrypted placeholder says nothing about this session.
  *
@@ -19,14 +23,14 @@
 import { proto } from '@whiskeysockets/baileys';
 
 const CIPHERTEXT = proto.WebMessageInfo.StubType.CIPHERTEXT;
-const PENDING = proto.WebMessageInfo.Status.PENDING;
 const SESSION_ERROR = /Bad MAC|No session record|No matching sessions|No open session/i;
 export const DECRYPT_FAILURE_THRESHOLD = 5;
 
 // Same wording as the adapter's not-paired preflight error.
 export const REPAIR_HINT = 'Re-pair from the dashboard or run `hermes whatsapp`.';
 
-export function createDecryptHealth({ threshold = DECRYPT_FAILURE_THRESHOLD, now = Date.now } = {}) {
+/** `onChange('failing' | 'recovered')` fires on each state change. */
+export function createDecryptHealth({ threshold = DECRYPT_FAILURE_THRESHOLD, now = Date.now, onChange = () => {} } = {}) {
   const recentFailedIds = new Set(); // insertion-ordered: the oldest id is evicted first
   let failedMessages = 0;
   let lastError = null;
@@ -43,31 +47,44 @@ export function createDecryptHealth({ threshold = DECRYPT_FAILURE_THRESHOLD, now
     lastSuccessAt,
   });
 
-  /** Feed one messages.upsert entry; returns 'failing' or 'recovered' on a state change, else null. */
+  /** Feed one messages.upsert entry: counts pairwise-session decrypt failures. */
   function observe(msg) {
-    if (msg?.messageStubType === CIPHERTEXT) {
-      const error = String(msg.messageStubParameters?.[0] || '');
-      if (!SESSION_ERROR.test(error)) return null;
-      lastError = error;
-      lastFailureAt = now();
-      const id = `${msg.key?.remoteJid || ''}/${msg.key?.id || ''}`;
-      if (recentFailedIds.has(id)) return null;
-      recentFailedIds.add(id);
-      if (recentFailedIds.size > threshold) recentFailedIds.delete(recentFailedIds.values().next().value);
-      failedMessages += 1;
-      if (failing || failedMessages < threshold) return null;
-      failing = true;
-      return 'failing';
-    }
-    // A message object that is not our own just-sent copy (PENDING) was decrypted from the wire.
-    if (!msg?.message || msg.status === PENDING) return null;
+    if (msg?.messageStubType !== CIPHERTEXT) return;
+    const error = String(msg.messageStubParameters?.[0] || '');
+    if (!SESSION_ERROR.test(error)) return;
+    lastError = error;
+    lastFailureAt = now();
+    const id = `${msg.key?.remoteJid || ''}/${msg.key?.id || ''}`;
+    if (recentFailedIds.has(id)) return;
+    recentFailedIds.add(id);
+    if (recentFailedIds.size > threshold) recentFailedIds.delete(recentFailedIds.values().next().value);
+    failedMessages += 1;
+    if (failing || failedMessages < threshold) return;
+    failing = true;
+    onChange('failing');
+  }
+
+  function decrypted() {
     lastSuccessAt = now();
     recentFailedIds.clear();
     failedMessages = 0;
-    if (!failing) return null;
+    if (!failing) return;
     failing = false;
-    return 'recovered';
+    onChange('recovered');
   }
 
-  return { observe, snapshot };
+  /** Wrap the socket's Signal repository (`makeSignalRepository`): each completed pairwise decrypt, the
+   * class the failures are counted in, is a success. A group sender-key decrypt is not: those keys keep
+   * working after the pairwise sessions broke. */
+  function wrapRepository(repository) {
+    const decrypt = repository.decryptMessage.bind(repository);
+    repository.decryptMessage = async args => {
+      const plaintext = await decrypt(args);
+      decrypted();
+      return plaintext;
+    };
+    return repository;
+  }
+
+  return { observe, snapshot, wrapRepository };
 }

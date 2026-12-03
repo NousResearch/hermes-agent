@@ -1,0 +1,33 @@
+name: openshell
+repo: https://github.com/NousResearch/hermes-nvidia
+sha: ffce66711098645350274d277f333adc47346fea
+subdir: openshell
+description: "Runs a named Hermes profile's backend inside an NVIDIA OpenShell sandbox, switched on and off per
+  profile from the Desktop's Sandbox page or with `hermes -p <profile> sandbox on`. While it is on, the profile's
+  chats, tools and terminal run in the sandbox, which reaches only the folders and websites you allowed; a refusal
+  during a chat raises a card to allow or deny it. Windows 11 24H2 or newer (Microsoft MXC process containers) and
+  Linux with Docker, x64 and arm64. Beta. Disclosure: it downloads and runs NVIDIA OpenShell 0.1.9 (GitHub
+  release), on Windows also Microsoft's wxc-exec (npm) and busybox-w32 (frippery.org), on Linux also two ghcr.io
+  images and Python wheels from PyPI, each pinned by checksum in the plugin; on Linux it also builds a local
+  Docker image on a pinned Debian base with Debian packages that are not pinned. A launcher per sandboxed profile
+  and one OpenShell gateway run as login services (Task Scheduler, systemd --user) until the sandbox is switched
+  off, and while it is on nothing on the host runs the profile. At switch-on it copies the profile's .env and
+  auth.json into its own folder in the Hermes home and hands the keys and sign-in tokens to the local OpenShell
+  gateway; the sandbox holds placeholders. It renews sign-ins on the host through Hermes's own code. It sends no
+  usage data of its own and switches OpenShell's telemetry off."
+title: NVIDIA OpenShell Sandbox
+maintainer: NousResearch
+tier: verified
+category: tools
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/NousResearch/hermes-nvidia/tree/main/openshell
+version: "0.1.0"
+platforms: [windows, linux]
+known_issues:
+  - "Beta: limits and open problems are listed in docs/known-issues.md of the plugin."
+  - "Windows: the sandbox can reach every service that listens on this computer's own addresses."
+capabilities:
+  provides_tools: []
+  provides_hooks: [transform_tool_result]
+  provides_middleware: []
+  requires_env: []

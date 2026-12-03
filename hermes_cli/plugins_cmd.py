@@ -1153,6 +1153,39 @@ def _action_idle_tasks(args):
     cmd_idle_tasks(args.name, pause=args.pause, resume=args.resume)
 
 
+def cmd_reload(*, as_json: bool = False) -> None:
+    """Force plugin re-discovery in the running gateway so code changes on disk go live now.
+
+    Same control-socket verb ``plugins enable/disable/update`` use. Live at once: tool handlers,
+    hooks and commands. Next session: tool schemas and prompt sections. MCP servers reconnect on
+    ``mcp reload``. Without a running gateway nothing answers and a later CLI/gateway start imports
+    the code anyway — that case is a hint, not an error; a gateway that answered and refused is.
+    """
+    import json
+    from hermes_cli.plugins_activation import reload_running_gateway
+
+    console = _console()
+    answer = reload_running_gateway()
+    if as_json:
+        print(json.dumps(answer, indent=2))
+        if answer is not None and not answer.get("reloaded"):
+            sys.exit(1)
+        return
+    if answer is None:
+        console.print("[yellow]No running gateway answered.[/yellow] Plugin code loads at the next "
+                      "CLI or gateway start; `hermes gateway status` shows whether one is running.")
+        return
+    if not answer.get("reloaded"):
+        _fail(console, f"[red]The gateway refused to reload plugins:[/red] "
+                       f"{answer.get('error') or 'no reason given'}")
+    names = answer.get("plugins") or []
+    rewired = answer.get("adapters_rewired")
+    tail = f", {rewired} adapter(s) re-wired" if rewired is not None else ""
+    console.print(f"[green]⟳[/green] Plugin registry reloaded ({len(names)} plugin(s){tail}).")
+    console.print("[dim]Live now: tool handlers, hooks, commands. Next session: tool schemas and "
+                  "prompt sections. MCP servers: `mcp reload`.[/dim]")
+
+
 # Tri-state flags: neither --x nor --no-x given == None == interactive prompt.
 _PLUGIN_ACTIONS = {
     "install": lambda args: cmd_install(
@@ -1182,6 +1215,7 @@ _PLUGIN_ACTIONS = {
         args.name,
         allow_tool_override=_tri_state_flag(args, "allow_tool_override", "no_allow_tool_override")),
     "disable": lambda args: cmd_disable(args.name),
+    "reload": lambda args: cmd_reload(as_json=getattr(args, "json", False)),
     "capabilities": lambda args: cmd_capabilities(getattr(args, "name", None)),
     "idle-tasks": _action_idle_tasks,
     "list": lambda args: cmd_list(args),

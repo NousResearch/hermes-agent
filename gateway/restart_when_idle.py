@@ -16,10 +16,12 @@ only means "warn and name what is still running". Only an explicit force (``paus
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import time
 
+from gateway.run_watchers_idle import any_buffered_input
 from hermes_constants import get_hermes_home
 
 logger = logging.getLogger("gateway.run")
@@ -27,6 +29,9 @@ logger = logging.getLogger("gateway.run")
 # How often the wait re-checks for idleness and refreshes the published ``active_work``.
 _POLL_S = 0.1
 _STATUS_EVERY_S = 30.0
+# Backoff after a failed Telegram transport barrier (the restart stays pending meanwhile).
+_BARRIER_RETRY_S = 5.0
+_BARRIER_RETRY_MAX_S = 60.0
 
 
 def delegation_units(now: float) -> list[dict]:
@@ -105,15 +110,13 @@ def _restart_ingress_adapters(runner) -> list:
 
 
 def _ingress_recovering(runner) -> bool:
-    # Reconnecting Telegram adapters can poll before being published in the adapter map.
-    # The runner retains those slots until connect hands off to the published adapter.
-    from gateway.config import Platform
+    # A connecting Telegram adapter polls before it is published in the adapter map. Only a
+    # connect in flight holds the restart: a platform queued for retry during an outage must not.
     from gateway.run_idle_exit import _profile_start_busy
 
-    primary = (getattr(runner, "_failed_platforms", None) or {}).get(Platform.TELEGRAM)
-    secondary = (getattr(runner, "_profile_failed_platforms", None) or {}).values()
-    return bool((primary and not primary.get("paused")) or
-                any(Platform.TELEGRAM in group for group in secondary) or _profile_start_busy(runner))
+    connecting = getattr(runner, "_adapters_connecting", None) or ()
+    return bool(any(getattr(type(adapter), "settle_inbound_for_restart", None) is not None
+                    for adapter in list(connecting)) or _profile_start_busy(runner))
 
 
 async def _run_in_adapter_scope(runner, profile, method):
@@ -145,10 +148,10 @@ async def _try_idle_cutover(runner) -> bool:
             settled.append((profile, adapter))
         # A reconnect may have replaced an adapter while the barrier awaited. And an update
         # flushed by the barrier can have started a reply, even before the runner counts it.
+        # The fresh verdict reads every adapter's buffers, not only the settled ones.
         if (getattr(runner, "_stop_task", None) is not None or _ingress_recovering(runner)
-                or adapters != _restart_ingress_adapters(runner) or not _idle(runner)):
-            return False
-        if _adapter_dispatch_busy(adapters):
+                or adapters != _restart_ingress_adapters(runner) or not _idle(runner)
+                or any_buffered_input(runner)):
             return False
         runner._draining = committed = True
         return True
@@ -252,12 +255,24 @@ def request_restart(runner, *, detached: bool, via_service: bool) -> bool:
                     logger.warning("Could not remove the failed /restart's notice", exc_info=True)
 
     async def _restart_when_idle() -> None:
+        failures = 0
         while await await_idle(runner):
             if getattr(runner, "_stop_task", None) is not None:
                 return
-            if await _try_idle_cutover(runner):
-                break
-            await asyncio.sleep(_POLL_S)
+            try:
+                if await _try_idle_cutover(runner):
+                    break
+                delay = _POLL_S
+            except Exception as exc:
+                # A failed transport barrier keeps the restart pending (and the gateway serving);
+                # it must neither force the exit nor drop the request.
+                failures += 1
+                delay = min(_BARRIER_RETRY_MAX_S, _BARRIER_RETRY_S * 2 ** (failures - 1))
+                logger.warning("Restart cutover barrier failed (%s); still serving, retrying in %.0fs",
+                               type(exc).__name__, delay)
+                logger.debug("Restart cutover barrier failure", exc_info=True)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(runner._restart_force_event.wait(), timeout=delay)
         else:
             runner._draining = True
             force_stop_budgets(runner)

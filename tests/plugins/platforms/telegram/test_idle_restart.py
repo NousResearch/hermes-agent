@@ -14,6 +14,7 @@ from telegram.request import BaseRequest
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway import restart_when_idle
 from gateway.restart_when_idle import request_service_restart
 from plugins.platforms.telegram.adapter import TelegramAdapter, _PollingLifecycleAbort
 from plugins.platforms.telegram.update_admission import TelegramApplication, build_update_processor
@@ -114,6 +115,18 @@ async def test_service_restart_settles_fetched_input(monkeypatch, outcome):
 
     runner.stop = AsyncMock(side_effect=stop_gateway)
     monkeypatch.setattr(adapter, "handle_message", admit)
+    barrier_failed = asyncio.Event()
+    real_cutover = restart_when_idle._try_idle_cutover
+
+    async def cutover(runner_):
+        try:
+            return await real_cutover(runner_)
+        except Exception:
+            barrier_failed.set()
+            raise
+
+    monkeypatch.setattr(restart_when_idle, "_try_idle_cutover", cutover)
+    monkeypatch.setattr(restart_when_idle, "_BARRIER_RETRY_S", 3600.0, raising=False)
     # Nonblocking handler models PTB dispatch whose queue slot can already be marked done.
     app.add_handler(TypeHandler(Update, consume, block=False))
     async with app:
@@ -142,16 +155,23 @@ async def test_service_restart_settles_fetched_input(monkeypatch, outcome):
                 runner.stop.assert_not_awaited()
                 assert not runner._draining and updater.running
                 reply_done.set()
-            await asyncio.wait_for(runner._restart_task, 5)
             if outcome == "stop-fails":
+                await asyncio.wait_for(barrier_failed.wait(), 3)
+                await asyncio.wait_for(finished.wait(), 3)
                 runner.stop.assert_not_awaited()
                 assert updater.running and not adapter._teardown_started
-                await asyncio.wait_for(finished.wait(), 3)
+                # The failed barrier neither exits nor drops the request: it stays pending to retry.
+                assert runner._restart_task_started and not runner._restart_task.done()
             else:
+                await asyncio.wait_for(runner._restart_task, 5)
                 runner.stop.assert_awaited_once_with(restart=True, detached_restart=False, service_restart=True)
                 assert not updater.running
             assert sorted(admitted) == ["album", "text"]
         finally:
+            restart_task = getattr(runner, "_restart_task", None)
+            if restart_task is not None:
+                restart_task.cancel()
+                await asyncio.gather(restart_task, return_exceptions=True)
             release_stop.set()
             allow_handler.set()
             reply_done.set()
@@ -163,3 +183,39 @@ async def test_service_restart_settles_fetched_input(monkeypatch, outcome):
                 if task is not None:
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_restart_waits_only_for_a_telegram_connect_in_flight(monkeypatch):
+    """A Telegram platform queued for reconnect during an outage does not hold a requested restart
+    forever; only a connect that is running (and may already be polling) does."""
+    monkeypatch.setattr("gateway.restart_when_idle.background_units", lambda runner: [])
+    connecting = TelegramAdapter(PlatformConfig(enabled=True, token="123456:synthetic"))
+    runner = SimpleNamespace(adapters={}, _restart_task_started=False, _draining=False,
+                             _awaitable_work_count=lambda: 0, _restart_after_turn_timeout=30,
+                             _describe_active_work=list, _serving_state=lambda: "running",
+                             _scale_to_zero_status=lambda *args: None,
+                             _failed_platforms={Platform.TELEGRAM: {"attempts": 3, "next_retry": float("inf")}},
+                             _profile_failed_platforms={"work": {Platform.TELEGRAM: object()}},
+                             _adapters_connecting={connecting})
+    runner.stop = AsyncMock()
+    held = asyncio.Event()
+    real_recovering = restart_when_idle._ingress_recovering
+
+    def recovering(runner_):
+        busy = real_recovering(runner_)
+        if busy:
+            held.set()
+        return busy
+
+    monkeypatch.setattr(restart_when_idle, "_ingress_recovering", recovering)
+    assert request_service_restart(runner)
+    try:
+        await asyncio.wait_for(held.wait(), 3)
+        runner.stop.assert_not_awaited()
+        runner._adapters_connecting.discard(connecting)
+        await asyncio.wait_for(runner._restart_task, 5)
+        runner.stop.assert_awaited_once_with(restart=True, detached_restart=False, service_restart=True)
+    finally:
+        runner._restart_task.cancel()
+        await asyncio.gather(runner._restart_task, return_exceptions=True)

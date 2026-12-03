@@ -29,6 +29,10 @@ export const $subagentPopoverTarget = atom<SubagentPopoverTarget | null>(null)
 
 let openTimer: number | null = null
 let hideTimer: number | null = null
+// The row under the pointer, directly or through its popover. It and keyboard focus inside the row
+// each hold the popover open: a hide waits until both have left (WCAG 1.4.13), and Escape dismisses
+// it regardless.
+let pointerAnchor: HTMLElement | null = null
 
 function clearTimers() {
   if (openTimer !== null) {
@@ -74,6 +78,15 @@ export function cancelSubagentPopoverHide() {
   }
 }
 
+/** Record the row the pointer is over (or the row whose popover it is over); null when it leaves. */
+export function noteSubagentPopoverPointer(anchorEl: HTMLElement | null) {
+  pointerAnchor = anchorEl
+}
+
+function heldOpen({ anchorEl }: SubagentPopoverTarget): boolean {
+  return pointerAnchor === anchorEl || anchorEl.contains(document.activeElement)
+}
+
 export function scheduleSubagentPopoverHide(immediate = false) {
   clearTimers()
 
@@ -85,7 +98,11 @@ export function scheduleSubagentPopoverHide(immediate = false) {
 
   hideTimer = window.setTimeout(() => {
     hideTimer = null
-    $subagentPopoverTarget.set(null)
+    const target = $subagentPopoverTarget.get()
+
+    if (target && !heldOpen(target)) {
+      $subagentPopoverTarget.set(null)
+    }
   }, HIDE_GRACE_MS)
 }
 
@@ -214,8 +231,14 @@ export function PortalSubagentPopoverHost() {
       data-positioned={coords ? 'true' : undefined}
       data-slot="subagent-popover"
       id={target.popoverId}
-      onMouseEnter={cancelSubagentPopoverHide}
-      onMouseLeave={() => scheduleSubagentPopoverHide()}
+      onMouseEnter={() => {
+        noteSubagentPopoverPointer(target.anchorEl)
+        cancelSubagentPopoverHide()
+      }}
+      onMouseLeave={() => {
+        noteSubagentPopoverPointer(null)
+        scheduleSubagentPopoverHide()
+      }}
       ref={popoverRef}
       role="tooltip"
       style={coords ? { left: `${coords.left}px`, top: `${coords.top}px` } : undefined}

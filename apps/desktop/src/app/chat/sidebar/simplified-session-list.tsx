@@ -46,6 +46,7 @@ import { buildRowStatusSegments, useTitleRevealMask } from './portal/portal-row-
 import {
   $subagentPopoverTarget,
   isSubagentPopoverEligible,
+  noteSubagentPopoverPointer,
   scheduleSubagentPopoverHide,
   scheduleSubagentPopoverOpen,
   subagentPopoverIdFor
@@ -424,12 +425,16 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
           }
         })
       }
-      onMouseEnter={() => {
-        if (popoverEligible && rowRef.current) {
-          scheduleSubagentPopoverOpen({ anchorEl: rowRef.current, popoverId, sessionId: row.id }, false)
+      onMouseEnter={event => {
+        noteSubagentPopoverPointer(event.currentTarget)
+
+        if (popoverEligible) {
+          scheduleSubagentPopoverOpen({ anchorEl: event.currentTarget, popoverId, sessionId: row.id }, false)
         }
       }}
-      onMouseLeave={() => {
+      onMouseLeave={event => {
+        noteSubagentPopoverPointer(null)
+
         if (popoverEligible) {
           scheduleSubagentPopoverHide()
         }
@@ -486,7 +491,7 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
         className="portal-session-open"
         onBlur={() => {
           if (popoverOpenHere) {
-            scheduleSubagentPopoverHide(true)
+            scheduleSubagentPopoverHide()
           }
         }}
         onFocus={() => {

@@ -9,8 +9,10 @@ import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-p
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import {
+  $portalAgentProjects,
   $portalProjectExpanded,
   $portalProjectSessions,
+  agentPortalProjectsFor,
   applyBackendProjectTreeCounts,
   type BackendProjectRecord,
   clearLegacyPortalSessionProjectEntries,
@@ -532,13 +534,21 @@ export function deletePortalProjectSynced(
 ): void {
   const backendCapable =
     restoreMove?.backendSupported ?? ownerSupportsProjectMembership(owner, ownerLoadedSessions(owner))
+
+  // A chat moved out of a local-only project returns to it: its backend membership was auto.
+  const previousProject = restoreMove?.previousProjectId
+    ? agentPortalProjectsFor($portalAgentProjects.get(), owner).projects.find(
+        candidate => candidate.id === restoreMove.previousProjectId
+      )
+    : undefined
+
   deletePortalProject(owner, project.id, backendCapable ? undefined : restoreMove)
   dropPortalProjectSessions(owner, project.id)
 
   if (restoreMove && backendCapable) {
     void restorePortalSessionMembershipSynced(owner, restoreMove.sessionId, {
       backendSupported: true,
-      fallbackProject: null,
+      fallbackProject: previousProject ?? null,
       storedProjectId: restoreMove.previousStoredProjectId
     })
   } else if (restoreMove?.previousProjectPath) {

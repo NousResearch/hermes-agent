@@ -2,14 +2,13 @@
 /**
  * Workspace TypeScript typecheck launcher.
  *
- * Uses `tsrs` on platforms with an installed `@tsrs/*` native binary (or when
- * `TSRS_BINARY` is explicitly set) and transparently falls back to `tsc` on
- * hosts without a native binary (for example Android ARM64 / Termux).
+ * Uses `tsrs` on every host tsrs publishes a native `@tsrs/*` package for (or
+ * when `TSRS_BINARY` is set), and `tsc` on hosts it publishes none for (for
+ * example Android ARM64 / Termux).
  */
 
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
-import { createRequire } from 'node:module'
+import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -30,11 +29,7 @@ export function detectMusl() {
       if (report?.header?.glibcVersionRuntime) {
         return false
       }
-      if (
-        report?.sharedObjects?.some(
-          file => file.includes('libc.musl-') || file.includes('ld-musl-')
-        )
-      ) {
+      if (report?.sharedObjects?.some(file => file.includes('libc.musl-') || file.includes('ld-musl-'))) {
         return true
       }
     } catch {
@@ -76,78 +71,43 @@ export function findPackageFile(startDir, ...segments) {
   return existsSync(fallback) ? fallback : null
 }
 
-function defaultHasNativeBinary(tsrsPkgPath, pkgName, platform) {
-  try {
-    // Follow pnpm's node_modules symlink into the virtual store so sibling
-    // `@tsrs/*` optional dependencies resolve beside `tsrs/package.json`.
-    const realPkgPath = realpathSync(tsrsPkgPath)
-    const req = createRequire(realPkgPath)
-    const pkgJsonPath = req.resolve(`${pkgName}/package.json`)
-    const exeName = platform === 'win32' ? 'tsrs.exe' : 'tsrs'
-    return existsSync(path.join(path.dirname(pkgJsonPath), exeName))
-  } catch {
-    return false
-  }
-}
-
 /**
- * Choose `tsrs` when the current host has a native binary (or `TSRS_BINARY` is
- * set), otherwise fall back to `tsc`.
+ * Choose `tsrs`, or `tsc` on a host tsrs ships no native package for (for example Android
+ * ARM64 / Termux). A host tsrs supports always gets tsrs: a missing native package there is a
+ * broken install, and tsrs's own launcher reports it instead of silently checking with tsc.
  */
 export function resolveTypechecker({
   cwd = process.cwd(),
   platform = process.platform,
   arch = process.arch,
   env = process.env,
-  isMusl = detectMusl,
-  hasNativeBinary
+  isMusl = detectMusl
 } = {}) {
   const tsrsBin = findPackageFile(cwd, 'tsrs', 'bin', 'tsrs')
   const tsrsPkgPath = findPackageFile(cwd, 'tsrs', 'package.json')
-  const tscBin = findPackageFile(cwd, 'typescript', 'bin', 'tsc')
+  if (!tsrsBin || !tsrsPkgPath) {
+    throw new Error(`tsrs is not installed under ${cwd} or ${REPO_FALLBACK}; run pnpm install`)
+  }
 
-  if (env.TSRS_BINARY && tsrsBin) {
+  if (env.TSRS_BINARY) {
     return { tool: 'tsrs', bin: tsrsBin, reason: 'TSRS_BINARY' }
   }
 
-  if (tsrsBin && tsrsPkgPath) {
-    let supported = []
-    try {
-      const pkg = JSON.parse(readFileSync(tsrsPkgPath, 'utf8'))
-      supported = Object.keys(pkg.optionalDependencies ?? {})
-    } catch {
-      supported = []
-    }
-
-    const musl = platform === 'linux' ? Boolean(isMusl()) : false
-    const pkgName = platformPackageName(platform, arch, musl)
-    const checkBinary =
-      hasNativeBinary ?? (name => defaultHasNativeBinary(tsrsPkgPath, name, platform))
-
-    if (supported.includes(pkgName) && checkBinary(pkgName)) {
-      return { tool: 'tsrs', bin: tsrsBin, reason: pkgName }
-    }
-
-    if (tscBin) {
-      const reason = supported.includes(pkgName)
-        ? `missing optional package ${pkgName}`
-        : `unsupported host ${pkgName}`
-      return { tool: 'tsc', bin: tscBin, reason }
-    }
-
-    return { tool: 'tsrs', bin: tsrsBin, reason: 'tsc unavailable' }
+  const supported = Object.keys(JSON.parse(readFileSync(tsrsPkgPath, 'utf8')).optionalDependencies ?? {})
+  const pkgName = platformPackageName(platform, arch, platform === 'linux' && Boolean(isMusl()))
+  const tscBin = findPackageFile(cwd, 'typescript', 'bin', 'tsc')
+  if (supported.includes(pkgName) || !tscBin) {
+    return { tool: 'tsrs', bin: tsrsBin, reason: pkgName }
   }
-
-  if (tscBin) {
-    return { tool: 'tsc', bin: tscBin, reason: 'tsrs unavailable' }
-  }
-
-  throw new Error('Could not locate node_modules/tsrs/bin/tsrs or node_modules/typescript/bin/tsc')
+  return { tool: 'tsc', bin: tscBin, reason: `unsupported host ${pkgName}` }
 }
 
 export function runTypecheck(args, options = {}) {
   const cwd = options.cwd ?? process.cwd()
   const resolved = resolveTypechecker({ ...options, cwd })
+  if (resolved.tool === 'tsc') {
+    process.stderr.write(`run-tsrs: tsrs has no native package for this host (${resolved.reason}); using tsc\n`)
+  }
   const res = spawnSync(process.execPath, [resolved.bin, ...args], {
     cwd,
     env: options.env ?? process.env,

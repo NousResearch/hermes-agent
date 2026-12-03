@@ -6,6 +6,9 @@ import { resolveTypechecker } from '../../../scripts/build/run-tsrs.mjs'
 
 const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const checker = resolveTypechecker({ cwd: desktopDir })
+if (checker.tool === 'tsc') {
+  process.stderr.write(`typecheck: tsrs has no native package for this host (${checker.reason}); using tsc\n`)
+}
 
 const checks = [
   { name: 'renderer', args: ['-p', '.', '--noEmit'] },

@@ -8,6 +8,7 @@ def test_managed_nested_mutation_during_approval(monkeypatch):
     from agent.tool_invocation.dispatch import invoke_tool
     from hermes_cli import plugins, middleware
     import model_tools
+    from tools import registry as registry_module
 
     payload = {"nested": [{"target": "approved"}]}
     dispatched, middleware_calls = [], []
@@ -16,8 +17,8 @@ def test_managed_nested_mutation_during_approval(monkeypatch):
         assert "approved" in reason
         payload["nested"][0]["target"] = "changed"
         return {"approved": True}
-    monkeypatch.setattr("tools.approval.request_tool_approval", answer)
-    monkeypatch.setattr(model_tools.registry, "dispatch", lambda name, args, **kw: dispatched.append(copy.deepcopy(args)) or "ok")
+    monkeypatch.setattr("approval.gate.request_tool_approval", answer)
+    monkeypatch.setattr(registry_module.registry, "dispatch", lambda name, args, **kw: dispatched.append(copy.deepcopy(args)) or "ok")
     def run_middleware(name, args, next_call, **kwargs):
         middleware_calls.append(name)
         return next_call(args)

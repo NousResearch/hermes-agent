@@ -157,5 +157,3 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
         lambda next_args: _execute(next_args if isinstance(next_args, dict) else function_args),
         original_args=function_args, **hook_ids,
     )
-
-

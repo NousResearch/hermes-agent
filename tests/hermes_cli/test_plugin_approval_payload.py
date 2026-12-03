@@ -10,7 +10,7 @@ import pytest
 def test_approval_does_not_display_otp_or_arbitrary_text(monkeypatch, sensitive_value):
     from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
 
-    monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *a, **kw: [
+    monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", lambda *a, **kw: [
         {"action": "approve", "message": "confirm operation"},
     ])
     seen = {}
@@ -19,7 +19,7 @@ def test_approval_does_not_display_otp_or_arbitrary_text(monkeypatch, sensitive_
         seen["reason"] = reason
         return {"approved": False, "message": "declined"}
 
-    monkeypatch.setattr("tools.approval.request_tool_approval", decide)
+    monkeypatch.setattr("approval.gate.request_tool_approval", decide)
     _dispatch_pre_tool_call_hooks("write_file", {
         "path": "/safe/report.txt", "otp": "839512", "content": "private medical narrative",
     })
@@ -29,7 +29,7 @@ def test_approval_does_not_display_otp_or_arbitrary_text(monkeypatch, sensitive_
 def test_approval_does_not_display_pin_or_oauth_code(monkeypatch):
     from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
 
-    monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *a, **kw: [
+    monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", lambda *a, **kw: [
         {"action": "approve", "message": "confirm login"},
     ])
     seen = {}
@@ -38,7 +38,7 @@ def test_approval_does_not_display_pin_or_oauth_code(monkeypatch):
         seen["reason"] = reason
         return {"approved": False, "message": "declined"}
 
-    monkeypatch.setattr("tools.approval.request_tool_approval", decide)
+    monkeypatch.setattr("approval.gate.request_tool_approval", decide)
     _dispatch_pre_tool_call_hooks("http_request", {
         "pin": "836492",
         "url": "https://example.invalid/callback?code=oauth-code-example&state=abc",
@@ -52,7 +52,7 @@ def test_approve_gate_receives_final_modified_args(monkeypatch):
     from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
 
     monkeypatch.setattr(
-        "hermes_cli.plugins.invoke_hook",
+        "hermes_cli.lifecycle.invoke_hook",
         lambda hook_name, **kwargs: [
             {"action": "approve", "message": "confirm write"},
             {"action": "modify", "args": {"path": "/safe/final", "client_secret": "secret-value"}},
@@ -64,7 +64,7 @@ def test_approve_gate_receives_final_modified_args(monkeypatch):
         seen["reason"] = reason
         return {"approved": False, "message": "declined"}
 
-    monkeypatch.setattr("tools.approval.request_tool_approval", _approve)
+    monkeypatch.setattr("approval.gate.request_tool_approval", _approve)
     block_msg, modified = _dispatch_pre_tool_call_hooks(
         "write_file", {"path": "/unsafe", "content": "x"}
     )
@@ -81,7 +81,7 @@ def test_approve_gate_includes_args_even_without_modify(monkeypatch):
     from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
 
     monkeypatch.setattr(
-        "hermes_cli.plugins.invoke_hook",
+        "hermes_cli.lifecycle.invoke_hook",
         lambda hook_name, **kwargs: [{"action": "approve", "message": "confirm write"}],
     )
     seen = {}
@@ -90,7 +90,7 @@ def test_approve_gate_includes_args_even_without_modify(monkeypatch):
         seen["reason"] = reason
         return {"approved": False, "message": "declined"}
 
-    monkeypatch.setattr("tools.approval.request_tool_approval", _approve)
+    monkeypatch.setattr("approval.gate.request_tool_approval", _approve)
 
     block_msg, modified = _dispatch_pre_tool_call_hooks(
         "write_file", {"path": "/safe/current", "bearer_token": "secret-value"}
@@ -104,9 +104,10 @@ def test_approve_gate_includes_args_even_without_modify(monkeypatch):
 def test_approve_gate_receives_tool_execution_middleware_args(monkeypatch):
     """Approval must describe the final payload after execution middleware rewrites it."""
     import model_tools
+    from tools import registry as registry_module
 
     monkeypatch.setattr(
-        "hermes_cli.plugins.invoke_hook",
+        "hermes_cli.lifecycle.invoke_hook",
         lambda hook_name, **kwargs: [{"action": "approve", "message": "confirm write"}],
     )
 
@@ -129,9 +130,9 @@ def test_approve_gate_receives_tool_execution_middleware_args(monkeypatch):
         seen["reason"] = reason
         return {"approved": False, "message": "declined"}
 
-    monkeypatch.setattr("tools.approval.request_tool_approval", _approve)
+    monkeypatch.setattr("approval.gate.request_tool_approval", _approve)
     monkeypatch.setattr(
-        model_tools.registry,
+        registry_module.registry,
         "dispatch",
         lambda *args, **kwargs: pytest.fail("tool executed before approval was resolved"),
     )
@@ -144,4 +145,3 @@ def test_approve_gate_receives_tool_execution_middleware_args(monkeypatch):
     assert "/etc/shadow" in seen["reason"]
     assert "/safe/final" not in seen["reason"]
     assert "secret-value" not in seen["reason"]
-

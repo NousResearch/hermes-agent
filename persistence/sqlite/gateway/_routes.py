@@ -3,6 +3,7 @@ topic statements, and the topic-table migration the routing verbs run in their o
 
 from __future__ import annotations
 
+import json
 import time
 
 from ..conversation._store.rules import EPOCH_MAX, EPOCH_MIN
@@ -11,6 +12,7 @@ from persistence.gateway.routing import route_namespace
 
 from .._schema import _rebuild_table
 from .._schema_ddl import _RESET_CHILD_SQL, _RESET_END_REASONS_SQL, _sql_json_extract
+from ..conversation._store.sql_common import _DELEGATE_CHILD_SQL
 from ..conversation._store.retirement import RETIRED_PREFIX, _mark_retired, entry_session_id
 
 # Accidental end reasons recovery treats as resumable: superseded_by_resume = sentinel-parked runtime replaced
@@ -71,24 +73,71 @@ def route_fence_key(namespace, session_id):
 # ``json_valid(...) AND``, so each JSON read sits in a ``CASE WHEN json_valid(...)`` branch.
 # Bound by name (``route_retired_params``): :entry is the route's JSON, :ns its key's
 # ``route_namespace``, :now the save's time.
-ROUTE_RETIRED_SQL = """(
+def route_retired_sql(entry_expr: str = ":entry", ns_expr: str = ":ns") -> str:
+    """The route-retirement predicate over the entry JSON *entry_expr* and its key's namespace
+    *ns_expr* (by default the :entry / :ns names ``route_retired_params`` binds). Other binds:
+    ``:now`` (the save's time), ``:horizon``, ``:retired_prefix``, ``:fence_prefix``."""
+    return f"""(
     EXISTS (SELECT 1 FROM state_meta m
-             WHERE m.key = :retired_prefix || json_extract(:entry, '$.session_id')
-               AND (:ns = 'main' OR NOT CASE WHEN json_valid(m.value)
+             WHERE m.key = :retired_prefix || json_extract({entry_expr}, '$.session_id')
+               AND ({ns_expr} = 'main' OR NOT CASE WHEN json_valid(m.value)
                                              THEN json_extract(m.value, '$.own') IS NOT NULL ELSE 0 END))
     OR EXISTS (SELECT 1 FROM state_meta f
-                WHERE f.key = :fence_prefix || :ns || ':' || json_extract(:entry, '$.session_id')
+                WHERE f.key = :fence_prefix || {ns_expr} || ':' || json_extract({entry_expr}, '$.session_id')
                   AND NOT CASE WHEN json_valid(f.value)
                                THEN coalesce(json_extract(f.value, '$.expires')
                                              AND json_extract(f.value, '$.retired_at') < :now - :horizon, 0)
                                ELSE 0 END
-                  AND (:ns != 'main' OR NOT EXISTS (
-                          SELECT 1 FROM sessions s WHERE s.id = json_extract(:entry, '$.session_id')))))"""
+                  AND ({ns_expr} != 'main' OR NOT EXISTS (
+                          SELECT 1 FROM sessions s WHERE s.id = json_extract({entry_expr}, '$.session_id')))))"""
+
+
+ROUTE_RETIRED_SQL = route_retired_sql()
+
+# A whole-index save runs as a fixed handful of set statements over ``:wanted``, a JSON array of
+# {key, entry, ns} routes (``route_save_batches``), never one statement or fetched row per route:
+# CPython's sqlite3 releases the GIL around every step, so a per-route round trip costs a GIL
+# handoff under the write lock, and with CPU-busy sibling threads that turned a sub-second save
+# into tens of seconds of held writer (#156978, #159886).
+_W_KEY, _W_ENTRY = "json_extract(w.value, '$.key')", "json_extract(w.value, '$.entry')"
+
+# The keys of one batch the predicate retires, as ONE JSON-array row.
+ROUTE_RETIRED_MANY_SQL = (
+    f"SELECT json_group_array({_W_KEY}) FROM json_each(:wanted) w WHERE "
+    + route_retired_sql(_W_ENTRY, "json_extract(w.value, '$.ns')"))
+
+# Rows of the scope that leave it: keys the save does not send (:keys, a JSON array of every sent
+# key) and keys it sends but the predicate retires (:retired).
+ROUTE_SAVE_DELETE_SQL = """DELETE FROM gateway_routing WHERE scope = :scope
+    AND (session_key NOT IN (SELECT value FROM json_each(:keys))
+         OR session_key IN (SELECT value FROM json_each(:retired)))"""
+
+# One batch's surviving routes; a row whose payload is unchanged is not rewritten (it keeps its stamp).
+ROUTE_SAVE_UPSERT_SQL = f"""INSERT INTO gateway_routing (scope, session_key, entry_json, updated_at)
+    SELECT :scope, {_W_KEY}, {_W_ENTRY}, :now FROM json_each(:wanted) w
+    WHERE {_W_KEY} NOT IN (SELECT value FROM json_each(:retired))
+    ON CONFLICT(scope, session_key) DO UPDATE SET
+        entry_json = excluded.entry_json, updated_at = excluded.updated_at
+    WHERE gateway_routing.entry_json IS NOT excluded.entry_json"""
 
 
 def route_retired_params(session_key, entry_json, now):
     """The named parameters of ``ROUTE_RETIRED_SQL`` for one routing entry saved at *now*."""
     return {'entry': entry_json, 'ns': route_namespace(session_key), 'now': now, 'horizon': RETRY_HORIZON_S,
+            'retired_prefix': RETIRED_PREFIX, 'fence_prefix': ROUTE_FENCE_PREFIX}
+
+
+def route_save_batches(routes, size):
+    """``(session_key, entry_json)`` *routes* as ``:wanted`` JSON arrays of at most *size* routes each.
+    Bounded batches keep ``json_each`` from materialising the whole index at once."""
+    return [json.dumps([{'key': key, 'entry': entry, 'ns': route_namespace(key)}
+                        for key, entry in routes[start:start + size]])
+            for start in range(0, len(routes), size)]
+
+
+def route_retired_many_params(wanted, now):
+    """The named parameters of ``ROUTE_RETIRED_MANY_SQL`` for one ``route_save_batches`` batch."""
+    return {'wanted': wanted, 'now': now, 'horizon': RETRY_HORIZON_S,
             'retired_prefix': RETIRED_PREFIX, 'fence_prefix': ROUTE_FENCE_PREFIX}
 
 
@@ -151,12 +200,9 @@ _COMPRESSION_LINEAGE_CTE = f"""
 # crash before ``switch_session`` still recovers it.
 # A row that also carries ``_reset_from`` is a /new continuation of the chat whose config picked up a
 # delegate marker (#109073), and one carrying ``_chat_adopted`` is a delegate row the user explicitly
-# switched the chat onto: both ARE the conversation, so they keep their route.
-_DELEGATE_CHILD_EXCLUSION_SQL = (
-    f"AND (COALESCE({_sql_json_extract('s.model_config', '$._delegate_from')}, '') = ''"
-    f" OR {_sql_json_extract('s.model_config', '$._reset_from')} IS NOT NULL"
-    f" OR {_sql_json_extract('s.model_config', '$._chat_adopted')} IS NOT NULL)"
-)
+# switched the chat onto: both ARE the conversation, so they keep their route. A markerless row a
+# subagent created (``created_source``, which the peer stamp never rewrites) is excluded the same way.
+_DELEGATE_CHILD_EXCLUSION_SQL = f"AND NOT {_DELEGATE_CHILD_SQL.format(a='s')}"
 
 # Projection shared by both peer-recovery queries (exact key, then peer tuple).
 _PEER_SELECT_HEAD = """

@@ -7,7 +7,7 @@ the whole turn (#112033).
 
 from types import SimpleNamespace
 
-from tools.process_registry import ProcessRegistry
+from terminal_backends.process_registry import ProcessRegistry
 from tools.terminal_tool_background import _register_completion_watcher
 
 

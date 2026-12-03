@@ -139,7 +139,7 @@ async def test_ordinary_run_uses_operator_toolsets_not_a_room_policy(adapter):
 def test_create_agent_without_room_dispatch_keeps_operator_toolsets(monkeypatch):
     """Even a stray policy kwarg is inert without a verified dispatch."""
     from gateway import run as gateway_run
-    from hermes_cli import tools_config
+    from tools import toolsets
 
     adapter = _make_adapter(api_key="sk-secret")
     monkeypatch.setattr(gateway_run, "_resolve_runtime_agent_kwargs", dict)
@@ -147,7 +147,7 @@ def test_create_agent_without_room_dispatch_keeps_operator_toolsets(monkeypatch)
     monkeypatch.setattr(gateway_run, "_load_gateway_config", dict)
     monkeypatch.setattr(gateway_run, "_current_max_iterations", lambda: 7)
     monkeypatch.setattr(
-        tools_config, "_get_platform_tools", lambda config, platform: {"web"}
+        toolsets, "_get_platform_tools", lambda config, platform: {"web"}
     )
     with patch("run_agent.AIAgent") as agent_cls:
         adapter._create_agent(room_execution_policy=_forged_policy())

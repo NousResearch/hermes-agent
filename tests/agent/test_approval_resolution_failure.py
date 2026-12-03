@@ -11,6 +11,7 @@ import pytest
 @pytest.mark.parametrize("fault", ["coercion", "resolution", "aggregation"])
 def test_resolution_failure_never_bypasses_approval(tmp_path, monkeypatch, route, approve, fault):
     import model_tools
+    from tools import registry as registry_module
     from agent import tool_executor
     from agent.tool_invocation.dispatch import invoke_tool
     from hermes_cli import plugins
@@ -59,7 +60,7 @@ def register(ctx):
     manager.discover_and_load()
     assert manager._plugins["fault_fixture"].enabled
     monkeypatch.setattr(plugins, "_delivery_manager", lambda: manager)
-    fixture = model_tools.registry.get_entry("fault_echo", scope=manager.scope_key).handler.__globals__
+    fixture = registry_module.registry.get_entry("fault_echo", scope=manager.scope_key).handler.__globals__
     executed, armed = fixture["EXECUTED"], fixture["ARMED"]
     fixture["REQUIRE_APPROVAL"] = approve
     fixture["MALFORMED"] = fault == "aggregation"

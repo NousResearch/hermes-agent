@@ -146,9 +146,10 @@ The server name must match an `mcp.json` entry. With `untrusted`, every tool
 call to that server that is not annotated `readOnlyHint: true` asks the user
 first (Once, Session or Always, per tool), and fails closed where nobody can answer (cron, unattended runs). The
 only other accepted value is `full`, the default, so a package can narrow
-access but never widen it. A `config.yaml` server with the same name replaces
-the package's entry, including its trust, but keeps the package's declared costs
-and spend limit (below) unless it sets its own. Other harnesses ignore this extension.
+access but never widen it. A `config.yaml` server with the same name (such as
+the entry `hermes mcp add` or an OAuth sign-in writes) replaces the package's
+command or URL but keeps its `untrusted` request and its declared costs and
+spend limit (below); only an explicit `trust: full` in that entry widens it. Other harnesses ignore this extension.
 `trust` can sit beside `app`, `requires` and `liveness` in the same server
 entry (see [Application declarations](./application-declarations.md)).
 
@@ -185,8 +186,7 @@ package fail to load with an error naming the key. These map to the native
 `tool_costs`, `spend_limit` and `cost_unit` keys (see
 [Tool costs and spend limits](../../user-guide/features/mcp.md#tool-costs-and-spend-limits)).
 Costs are facts about the server, so they survive a user's same-name
-`config.yaml` entry (the way a user widens trust) unless that entry sets the
-key itself; the user's `spend_limit` wins, including `0` to turn it off.
+`config.yaml` entry unless that entry sets the key itself; the user's `spend_limit` wins, including `0` to turn it off.
 
 A long-running server can also declare a Hermes-specific tool-call `timeout`
 (in seconds) in `plugin.json`, without changing other servers' defaults:
@@ -390,7 +390,75 @@ The same refactor moved a few turn helpers into `session_rules.turns` and folded
 | `hermes_state_common.TITLE_SOURCE_DERIVED`, `TITLE_SOURCE_LLM` | the values stored in `sessions.title_source` |
 | `hermes_state_wal` (the whole module, e.g. `apply_wal_with_fallback`) | `sqlite_support` |
 
-They follow the `hermes_state` window: supported through v0.26 and removed no earlier than v0.27.0. No other moved name is carried. A plugin should import from `session_rules.turns` and `sqlite_support` now.
+They follow the `hermes_state` window: supported through v0.26 and removed no earlier than v0.27.0. A plugin should import from `session_rules.turns` and `sqlite_support` now.
+
+#### Moved modules kept for pinned catalog plugins
+
+Some internal modules moved to the package that owns their work. Pinned catalog plugins import them by their old module name, so each old name below stays importable and gives the same module object as the new one:
+
+| Old module | Module now |
+|---|---|
+| `tools.ansi_strip` | `utils.text` |
+| `tools.approval_detection` | `approval.detection.patterns` |
+| `tools.approval_floors` | `approval.floors` |
+| `tools.approval_prompt` | `approval.prompt` |
+| `tools.approval_smart` | `approval.smart` |
+| `tools.async_delegation` | `agent.subagents.background` |
+| `tools.bot_desktop` and its submodules | `bots.desktop` |
+| `tools.bot_live_delivery` | `bots.live_delivery` |
+| `tools.browser_session_cdp` | `browser.session_cdp` |
+| `tools.browser_session_lifecycle` | `browser.session_lifecycle` |
+| `tools.delegate_tool` | `agent.subagents.spawn` |
+| `tools.delegate_tool_config` | `agent.subagents.config` |
+| `tools.delegate_tool_registry` | `agent.subagents.registry` |
+| `tools.delegation_live_log` | `agent.subagents.live_log` |
+| `tools.credential_files` | `terminal_backends.credential_files` |
+| `tools.env_passthrough` | `terminal_backends.env_passthrough` |
+| `tools.environments.base_output` | `terminal_backends.environment_output` |
+| `tools.environments.file_sync` | `terminal_backends.file_sync` |
+| `tools.environments.local` | `terminal_backends.local` |
+| `tools.environments.local_env_policy` | `terminal_backends.local_env_policy` |
+| `tools.environments.path_utils` | `terminal_backends.path_utils` |
+| `tools.environments.remote_common` | `terminal_backends.remote_common` |
+| `tools.file_tools_paths` | `terminal_backends.workspace_paths` |
+| `tools.hook_output_spill` | `agent.hook_output_spill` |
+| `tools.interrupt` | `tools.context` |
+| `tools.mcp_oauth_manager` | `tools.mcp.oauth_manager` |
+| `tools.mcp_tool` | `tools.mcp.client` |
+| `tools.mcp_tool_common` | `tools.mcp.common` |
+| `tools.mcp_tool_config` | `tools.mcp.config` |
+| `tools.mcp_tool_handlers` | `tools.mcp.handlers` |
+| `tools.mcp_tool_schema` | `tools.mcp.schema` |
+| `tools.mcp_tool_scope` | `tools.mcp.scope` |
+| `tools.path_security` | `utils.path_safety` |
+| `tools.process_registry` | `terminal_backends.process_registry` |
+| `tools.process_registry_awaiting` | `agent.completion_notices.awaiting` |
+| `tools.send_message_targets` | `gateway.outbound.targets` |
+| `tools.send_message_tool` | `gateway.outbound.send` |
+| `tools.terminal_scope` | `terminal_backends.terminal_scope` |
+| `tools.terminal_tool_lifecycle` | `terminal_backends.lifecycle` |
+| `tools.thread_context` | `tools.context` |
+| `tools.threat_patterns` | `approval.threat_patterns` |
+| `tools.tool_search` | `tools.deferral` |
+| `tools.tool_search_validation` | `tools.deferral` |
+| `tools.transcription_cloud` | `speech.transcription.cloud` |
+| `tools.transcription_tools` | `speech.transcription.transcriber` |
+| `tools.tts_text_normalize` | `speech.synthesis.text_normalize` |
+| `tools.tts_tool_providers` | `speech.synthesis.providers` |
+| `tools.voice_live` | `speech.voice.live` |
+| `tools.voice_mode` | `speech.voice.mode` |
+| `tools.voice_mode_transcript` | `speech.voice_mode_transcript` |
+| `toolsets` | `tools.toolsets` |
+
+Some names moved out of a module that stays. Pinned catalog plugins import them from the old module, so it still gives them:
+
+| Name | Old module | Module now |
+|---|---|---|
+| `_platform_default_toolset` | `hermes_cli.tools_config` | `tools.toolsets` |
+| `get_tool_definitions` | `model_tools` | `tools.schemas` |
+| `handle_function_call` | `model_tools` | `tools.calls` |
+
+These modules are internal under both names: neither is on the published plugin API, and a name inside one can change in any release. The old module and name spellings follow the same window: supported through v0.26 and removed no earlier than v0.27.0. No other moved name is carried.
 
 #### Core PRs that break a pinned catalog plugin
 
@@ -470,7 +538,7 @@ This tells Hermes: "I'm a plugin called calculator, I provide tools and hooks." 
 
 List every tool your `register()` registers in `provides_tools`. The field does **not** decide whether a user-installed plugin's tools load: once the plugin is enabled, everything `register()` registers is available, declared or not. What it does drive:
 
-- **`hermes plugins validate`**: the "declared tools" check fails when the registered tools don't match the list, which blocks catalog admission.
+- **`hermes plugins validate`**: the "declared tools" check fails when the registered tools don't match the list, which blocks catalog admission. The "built-in tool collisions" check fails a declared or registered name core already ships, with one exception: a `kind: platform` plugin named after a platform core still bundles may declare that platform's own tools (the extras in its `hermes-<platform>` toolset, never the shared core tools) as long as it does not register them on that core. That lets one manifest serve a core that ships the platform (the plugin stands down) and the core that drops it.
 - **Catalog listing**: the "N tools" chips and tool-name search in the catalog and the dashboard/Desktop Plugins page.
 - **Dashboard auth hint**: only declared tools' availability checks are used to show "needs auth" and the `hermes auth <name>` command.
 - **Bundled `kind: platform` plugins only**: the field is the switch that loads `tools.py` in CLI/TUI sessions while the adapter stays deferred. See [Outbound client tools](../adding-platform-adapters.md#outbound-client-tools-provides_tools).
@@ -641,6 +709,21 @@ oauth:
     authorize_params: {access_type: offline, prompt: consent}  # Google issues a refresh token only with these
 ```
 
+Two optional fields cover authorization servers that are stricter than Google:
+
+- `redirect_port` (1024–65535) and `redirect_path` (default `/callback`) pin the
+  loopback redirect to `http://127.0.0.1:<port><path>`, for an IdP that only
+  accepts a redirect URI registered verbatim in the app's settings (Linear,
+  QuickBooks). Leave `redirect_port` out and the OS picks a free port per sign-in.
+- `redirect_host: localhost` writes `http://localhost:<port><path>` into the
+  redirect URI instead of `127.0.0.1`, for an IdP that refuses IP addresses in
+  redirect URIs (QuickBooks). The listener still binds `127.0.0.1` only.
+  QuickBooks accepts a `localhost` redirect for development (sandbox) keys only;
+  its production keys need a public HTTPS redirect, which a loopback sign-in can't provide.
+- `scope_separator: ","` joins the scopes with commas instead of spaces, for an
+  IdP whose authorize endpoint wants `scope=read,write` (Linear). Granted scopes
+  are read back whichever separator the IdP answers with.
+
 The user signs in once from a terminal with `hermes auth add gemini-voice:google`
 (the plugin's key, a colon, the entry's `id`). That is the same PKCE login the
 model-provider helper runs: a loopback redirect on `127.0.0.1`, with an SSH
@@ -723,13 +806,13 @@ this Hermes understands still loads with a warning.
 | `python_dependencies` | list of str | Declared Python requirements (e.g. `"requests>=2.0,<3"`). Installation requests consent; enabling admits the candidate through PM with the existing core, extras, and enabled-plugin union. Successful preparation publishes the environment and configuration transactionally; failure preserves the previous selection and enabled set. Declining leaves the installed plugin disabled. Pin upper bounds. |
 | `python_runtime` | str | `external` — the plugin manages its own interpreter/venv (sidecar pattern); Hermes installs nothing and leaves any `pyproject.toml` alone. |
 | `config_schema` | mapping | JSON-schema-ish description of keys under `plugins.entries.<id>.settings`: `api_url: {type: str, default: "", description: "...", required: false}`. Validated at load; mismatches log actionable warnings naming the key and expected type — never load failures. Types: `str`, `int`, `float`, `bool`, `list`, `dict` (plus JSON-schema aliases) and `secret`. Also drives the settings form in the Desktop Plugins tab — see [Settings form in the Desktop](#settings-form-in-the-desktop). |
-| `config_keys` | list | Dotted paths in Hermes' own config sections that your code reads (e.g. `memory.retaindb`). Each path covers itself and everything below it, so `hermes config get/set` recognizes those keys instead of warning "not a recognized config key", but only while the plugin is active (enabled, or the selected `memory.provider`). A path must be at least two segments deep, and paths Hermes already defines are ignored, so a declaration never hides a typo elsewhere in the section. Settings for your plugin alone belong in `config_schema`; use this only for a core section your plugin reads. Portable `plugin.json` packages put it under `extensions."com.nousresearch.hermes".config_keys`. |
+| `config_keys` | list | Dotted paths in Hermes' own config sections that your code reads (e.g. `memory.mem0`). Each path covers itself and everything below it, so `hermes config get/set` recognizes those keys instead of warning "not a recognized config key", but only while the plugin is active (enabled, or the selected `memory.provider`). A path must be at least two segments deep, and paths Hermes already defines are ignored, so a declaration never hides a typo elsewhere in the section. Settings for your plugin alone belong in `config_schema`; use this only for a core section your plugin reads. Portable `plugin.json` packages put it under `extensions."com.nousresearch.hermes".config_keys`. |
 | `license` | str | SPDX-style license id (e.g. `MIT`). |
 | `homepage` | str | Project URL. |
 | `tags` | list of str | Free-form discovery tags (e.g. `[gateway, telegram]`). |
 | `provides_locales` | list | Language pack declaration: ids (`- pl`) or `{id, endonym, rtl}` mappings whose `locales/<id>[.tui\|.desktop].yaml` the loader registers automatically — see [Ship a language pack](#ship-a-language-pack). |
 | `requires_auth` | list of str | Providers whose sign-in the plugin uses through Hermes (today: `openai-codex`). Required by `credentialed_provider_request`; shown at install and in `hermes plugins show`. See [Use the user's Codex sign-in](#use-the-users-codex-sign-in-core-made-requests). |
-| `oauth` | list of mappings | OAuth clients the plugin uses through Hermes: `id`, `authorize_url`, `token_url`, `scopes`, `client_id_env`, optional `client_secret_env`, `hosts`, optional `authorize_params`. Signed in with `hermes auth add <plugin>:<id>`, used through `credentialed_provider_request`. See [Use your own OAuth client](#use-your-own-oauth-client-google-and-other-apis). |
+| `oauth` | list of mappings | OAuth clients the plugin uses through Hermes: `id`, `authorize_url`, `token_url`, `scopes`, `client_id_env`, optional `client_secret_env`, `hosts`, optional `authorize_params`, `scope_separator`, `redirect_port`, `redirect_path`, `redirect_host`. Signed in with `hermes auth add <plugin>:<id>`, used through `credentialed_provider_request`. See [Use your own OAuth client](#use-your-own-oauth-client-google-and-other-apis). |
 
 ```yaml
 # plugin.yaml — manifest v2 example
@@ -1038,7 +1121,7 @@ def register(ctx):
 
 **What `register()` does:**
 - Called exactly once at startup
-- `ctx.register_tool()` puts your tool in the registry — the model sees it immediately
+- `ctx.register_tool()` puts your tool in the registry — the model sees it immediately. A plugin toolset is on for every platform until the user saves a choice in `hermes tools`; pass `default_platforms=("feishu",)` for a tool that only works on some platforms, so its toolset defaults on there and off elsewhere (a user who enables it elsewhere keeps it). The default is per toolset: it is scoped only when every tool in it sets `default_platforms` (to their union); one tool without it keeps the toolset on everywhere
 - `ctx.register_hook()` subscribes to lifecycle events
 - `ctx.register_cli_command()` registers a CLI subcommand (e.g. `hermes my-plugin <subcommand>`)
 - `ctx.register_command()` registers an in-session slash command (e.g. `/myplugin <args>` inside CLI / gateway chat) — see [Register slash commands](#register-slash-commands) below
@@ -1097,6 +1180,26 @@ Windows-safe namespace. Malformed existing state is reported and preserved.
 Config and state have different owners: settings are user-visible behavior in
 `config.yaml`, while state is plugin-owned runtime data under
 `<HERMES_HOME>/plugin-data/`. Neither API exposes another plugin's namespace.
+
+### Process-local expiry deadlines
+
+Use `hermes_time.deadline_clock()` for temporary token and cache lifetimes that
+must expire while the computer is asleep. It advances through system suspend
+on Linux, macOS and Windows. Where no supported native clock is available, it
+uses Python's monotonic clock. For example:
+
+```python
+from hermes_time import deadline_clock
+
+expires_at = deadline_clock() + ttl_seconds
+# On later cache reads:
+expired = deadline_clock() >= expires_at
+```
+
+Create and check each deadline with this same clock. Its epoch is unspecified:
+do not persist these values in `ctx.state` or compare them with `time.time()`
+or `time.monotonic()`. Existing execution-duration and watchdog clocks keep
+their own semantics.
 
 ### Settings form in the Desktop
 
@@ -1455,6 +1558,23 @@ def wait_before_retry(response, fallback=5.0):
     time.sleep(fallback if seconds is None else seconds)
 ```
 
+### Price a main-endpoint call with the key Hermes uses
+
+Hermes prices a model on a custom OpenAI-compatible endpoint from that endpoint's `/models` list,
+and a keyed endpoint (LiteLLM, vLLM with `--api-key`) answers that list only with its key. A plugin
+that prices a call itself, such as an observability exporter, gets the same key Hermes' own pricing
+sends from `agent.aux_accounting.main_endpoint_pricing_key(base_url)`. It returns the key only when
+`base_url` is the configured main endpoint (`model.base_url`), so a saved key never goes to another
+host. It returns `None` when a credential source (`key_cmd`) owns that endpoint or when config cannot
+be read, so price without a key then. Call it per request: it reads the served profile's config.
+
+```python
+from agent.aux_accounting import main_endpoint_pricing_key
+
+def pricing_key(base_url):
+    return main_endpoint_pricing_key(base_url) or ""
+```
+
 ### Send the Hermes User-Agent header
 
 `hermes_cli.version_info.hermes_user_agent(product)` returns `<product>/<Hermes version>`, for
@@ -1467,6 +1587,27 @@ from hermes_cli.version_info import hermes_user_agent
 
 def request_headers(api_key):
     return {"Authorization": f"Bearer {api_key}", "User-Agent": hermes_user_agent("Hermes-Agent")}
+```
+
+### Call xAI with the credentials Hermes resolves
+
+`hermes_cli.auth_xai.resolve_xai_http_credentials()` returns `{"provider", "api_key", "base_url"}` for
+a direct xAI HTTP call: the signed-in xAI OAuth account first, then `XAI_API_KEY`, read through the
+profile's secret scope. `base_url` honours `HERMES_XAI_BASE_URL` / `XAI_BASE_URL` when set; send the
+bearer only to that URL. Pass `prefer_api_key=True` for an
+endpoint billed by API key, and `force_refresh=True, api_key_hint=<rejected bearer>` after a 401 so
+the account that issued the bearer is refreshed. It can lock the auth store and refresh a token over
+the network, so `is_available()` uses `has_xai_credentials()` instead: a check of the key and the
+stored tokens that does no I/O beyond reading `auth.json`.
+
+```python
+from hermes_cli.auth_xai import has_xai_credentials, resolve_xai_http_credentials
+
+def is_available():
+    return has_xai_credentials()
+
+def bearer():
+    return resolve_xai_http_credentials().get("api_key", "")
 ```
 
 ### Ship a language pack
@@ -1807,13 +1948,13 @@ Every name in `hermes_cli.plugins.VALID_HOOKS` has at least one core fire site. 
 | `on_session_delete` | `session_retention.py` `emit_session_deleted` |
 | `on_session_open` | `gateway/session_open.py` `_Open._deliver` |
 | `on_skill_lifecycle` | `tools/skill_usage.py` `_emit_skill_lifecycle` |
-| `subagent_start` | `tools/delegate_tool.py` `_build_child_agent` |
-| `subagent_stop` | `tools/delegate_tool_results.py` `_fire_subagent_stop_hooks` |
+| `subagent_start` | `agent/subagents/spawn.py` `_build_child_agent` |
+| `subagent_stop` | `agent/subagents/results.py` `_fire_subagent_stop_hooks` |
 | `pre_gateway_dispatch` | `gateway/run_inbound_hooks.py` `GatewayInboundHooksMixin._hm_pre_gateway_dispatch_hook`; webhook and relay ingress: `gateway/platforms/webhook_ingress.py` `_admit_once` |
 | `post_gateway_admission` | `gateway/run_inbound_consumer.py` `run_post_admission_hook`; `gateway/platforms/webhook_ingress.py` `_admit_once` |
 | `agent_loop_stopped` | `gateway/run_agent_cache.py` `GatewayAgentCacheMixin._interrupt_and_clear_session`; `tui_gateway/session_lifecycle.py` `_interrupt_session_turn` |
-| `pre_approval_request` / `post_approval_response` | `tools/approval_context.py` `_fire_approval_hook`, called from `tools/approval.py`, `tools/approval_prompt.py`, `tools/approval_gateway_wait.py`, `tools/approval_smart.py` and `tools/file_tools_write_guards.py` |
-| `on_human_input_request` / `on_human_input_resolved` | `tools/human_input_hooks.py` `human_input_request` |
+| `pre_approval_request` / `post_approval_response` | `approval/context.py` `_fire_approval_hook`, called from `approval/gate.py`, `approval/prompt.py`, `approval/gateway_wait.py`, `approval/smart.py` and `tools/file_tools_write_guards.py` |
+| `on_human_input_request` / `on_human_input_resolved` | `approval/human_input_hooks.py` `human_input_request` |
 | `on_session_prompt` / `on_session_prompt_settled` | `gateway/session_prompt_hooks.py`, called from `gateway/session_authority.py` `SessionAuthority.register_approval` / `register_clarify`, `gateway/session_pending_controls.py` (a prompt leaving `PendingControls.pending`) and `gateway/session_server_requests.py` `_ask` |
 | `on_room_member_activity` | `tui_gateway/hosted_room_member_activity.py` `emit_room_member_activity` |
 | `pre_transcription` | `tools/transcription_command.py` `_apply_pre_transcription_hook` |
@@ -2071,13 +2212,14 @@ def register(ctx):
 
 After registration, users can type `/mystatus` in any session. The command appears in autocomplete, `/help` output, and the Telegram bot menu.
 
-**Signature:** `ctx.register_command(name: str, handler: Callable, description: str = "", args_hint: str = "")`
+**Signature:** `ctx.register_command(name: str, handler: Callable, description: str = "", args_hint: str = "", argument_mode: str | None = None, busy_policy: str | None = None)`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `name` | `str` | Command name without the leading slash (e.g. `"lcm"`, `"mystatus"`) |
 | `handler` | `Callable[[str], str \| None]` | Called with the raw argument string, plus any calling-session keywords it declares (see below). May also be `async`. |
 | `description` | `str` | Shown in `/help`, autocomplete, and Telegram bot menu |
+| `busy_policy` | `str \| None` | `"dispatch"` runs the command while the session's turn is still running, as built-in `/btw` does. By default the classic CLI holds a plugin command until the turn ends and a messaging chat treats it like a follow-up message. The TUI and Desktop already run every plugin command at once. A handler that opts in must return promptly and leave the running turn alone (start a [session fork](../plugin-llm-access.md#from-a-slash-command), post a status). On the classic CLI and messaging chats a `quick_commands` entry of the same name owns the name mid-turn as it does between turns, and waits for the turn. |
 
 **Key differences from `register_cli_command()`:**
 
@@ -2098,6 +2240,7 @@ After registration, users can type `/mystatus` in any session. The command appea
 | `session_key` | The routing key of the calling chat. |
 | `platform` | Where the command came from: `telegram`, `discord`, …, `local` (CLI/Desktop sessions owned by the gateway), `cli`, `tui`, `desktop`. |
 | `source` | The adapter-derived `gateway.session.SessionSource` (`user_id`, `chat_id`, `chat_type`, `thread_id`, …) when the gateway dispatched the command, else `None`. |
+| `side_question_token` | A lease on the calling session's live agent for [`ctx.side_question` / `ctx.fork_session`](../plugin-llm-access.md#from-a-slash-command), or `None` (no live agent yet, no consented plugin loaded). Only a handler that **names** it gets one (`**kwargs` alone does not), because issuing it captures the whole conversation. |
 
 Every surface passes them: messaging platforms, the classic CLI, the TUI and Desktop. Sync handlers run in the gateway executor and async handlers are awaited, as before.
 
@@ -2141,6 +2284,8 @@ A sync slash-command handler can ask the user who ran it to pick one option with
 | Telegram, Discord, Slack | A card with one button per choice (plus "Other") |
 | Other messaging platforms | A numbered list; the user replies with the number or the label |
 | Classic CLI, Ink TUI, Desktop | The clarify picker |
+
+A command running while the agent works (`busy_policy="dispatch"`) can ask while the agent's own `clarify` question is open. The classic CLI shows them one at a time, and each answer goes back to the one that asked it: the command's `clarify` request carries the `ask_owner` token its `slash.exec` sent, as `owner`.
 
 A choice is a string (the label and the value) or a dict `{"value", "label", "description"}`; the description is shown after the label. A typed value or label, in any case, also picks that choice. `ask_choice` returns `None` when the user cancels, types something that is not a choice, or lets the clarify timeout (`agent.clarify_timeout`) pass. It also returns `None` when nothing can ask: a hook, a cron job, an async handler (blocking would stall the event loop that delivers the answer). The handler then falls back to its text usage:
 
@@ -2383,6 +2528,17 @@ def register(ctx):
     ctx.register_hook("pre_tool_call", guard)
 ```
 
+### Read the root Hermes home's config
+
+Some settings describe the machine rather than a profile, such as a host's public callback URL or its identity with a managed service. Keep them in the root `config.yaml` and read them with `hermes_cli.config_effective.load_root_config()`. It returns the root home's merged config (defaults included) whatever profile the caller runs in, a multiplexed `/p/<profile>/` request or a process launched with `-p <name>` included. `${VAR}` references resolve against the root's own `.env`, not the calling profile's, and external secret sources are not run. A managed worker only has its session's frozen config: a session in the root home gets that, and a worker serving a named profile raises `RootConfigUnavailable` rather than return the profile's config as the root's.
+
+```python
+from hermes_cli.config import cfg_get
+from hermes_cli.config_effective import load_root_config
+
+callback_url = cfg_get(load_root_config(), "myplugin", "callback_url", default="")
+```
+
 ### Schedule a job once and read where cron delivers it
 
 `cron.plugin_api` is for plugin code that works with cron jobs directly, including code with no `ctx` (a dashboard route, a standalone process). Both functions call the code cron itself runs.
@@ -2511,7 +2667,6 @@ def register(ctx):
 | `slack` | `slack_bolt.AsyncApp` | `app.event()` / `app.action()` / `app.command()` |
 | `matrix` | Matrix client | event callbacks |
 | `teams` | Teams `App` | `on_message` / `on_card_action` decorators |
-| `dingtalk` | `DingTalkStreamClient` | `register_callback_handler` for other stream topics |
 | `feishu` | lark_oapi client | API calls; event routing |
 | `line`, `api_server`, `msgraph_webhook` | aiohttp `web.Application` | `router.add_get/post` — custom routes (wired before the router freezes) |
 | everything else (whatsapp, signal, irc, email, sms, ntfy, wecom, weixin, bluebubbles, yuanbao, ...) | `None` | connect-time hook; work through the `adapter` handle |
@@ -2587,6 +2742,16 @@ re-discovery. Every one of those paths runs a **real forced rescan** (`discover_
 Install surfaces report exactly this split: `hermes plugins install/enable` prints it after nudging the running
 gateway (`reload-plugins` control-socket verb), `plugins.manage install/toggle/update` returns `activation` +
 `gateway_reloaded` (`restart_required` is true only when no gateway answered).
+
+A CLI install also asks the running dashboard / Desktop backend to load the plugin for the requested
+profile. This activation POST accepts the backend's existing process credential even when dashboard
+login is required. That credential does not authorize other gated endpoints. Browser requests still
+use dashboard login, and activation still validates the plugin name and profile home.
+
+If the backend activation request fails, the activation result includes `backend_error` and the CLI
+reports the failure separately. A successful gateway reload does not mean that the dashboard / Desktop
+backend loaded the plugin. `backend_error` alone does not change `restart_required`; missing backend
+dependencies still do.
 
 :::tip
 This guide covers **general plugins** (tools, hooks, slash commands, CLI commands). The sections below sketch the authoring pattern for each specialized plugin type; each links to its full guide for field reference and examples.

@@ -8,7 +8,7 @@ def test_nested_payload_preview_masks_values_and_unsafe_url_parts(monkeypatch):
 
     monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *a, **kw: [{"action": "approve"}])
     seen = []
-    monkeypatch.setattr("tools.approval.request_tool_approval", lambda name, reason, **kw: seen.append(reason) or {"approved": False})
+    monkeypatch.setattr("approval.gate.request_tool_approval", lambda name, reason, **kw: seen.append(reason) or {"approved": False})
     _dispatch_pre_tool_call_hooks("write_file", {
         "path": "/safe/report.txt", "action": "write", "otp": 839512,
         "nested": [{"text": "private narrative", "misc": "unlabelled credential", "otp": "743912", "password": {"target": "sensitivevalue"}}],

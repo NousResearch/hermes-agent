@@ -281,17 +281,41 @@ def _owned_base_hits(base: dict[str, FileMeasure],
     return owned
 
 
+_FROM_IMPORT = re.compile(r"^from\s+[\w.]+\s+import\b\s*")
+
+
+def _import_without_source(code: str) -> str:
+    """A ``from`` import with its module left out: the same names imported from the module that now
+    defines them are the same import, so a line that only follows a name to its new module is unchanged."""
+    return _FROM_IMPORT.sub("from * import ", code)
+
+
 def module_renames(moves: dict[str, str]) -> Callable[[str], str]:
     """Head code with every moved module named as it was: a line a move only renamed is unchanged."""
     if not moves:
-        return lambda code: code
-    old_of: dict[str, str] = {}
+        return _import_without_source
+    first: dict[str, str] = {}
     for old, new in moves.items():
-        old_of.setdefault(new, old)
-        old_of.setdefault(new.replace(".", "/"), old.replace(".", "/"))
+        first.setdefault(new, old)
+    # Modules folded into one file read as its first old name, on both sides: the other old names too.
+    dotted = first | {old: first[new] for old, new in moves.items() if first[new] != old}
+    old_of = dotted | {name.replace(".", "/"): spelled.replace(".", "/") for name, spelled in dotted.items()}
     names = re.compile(r"(?<![\w./])(" + "|".join(map(re.escape, sorted(old_of, key=len, reverse=True)))
                        + r")(?!\w)")
-    return lambda code: names.sub(lambda m: old_of[m.group(1)], code)
+    # ``from pkg import module`` names a moved module in two pieces, which the pattern above cannot see.
+    # The local name is dropped on both sides: a move may add ``as`` to keep it, and it is the same import.
+    split_of = {tuple(name.rpartition(".")[::2]): spelled.rpartition(".")[::2]
+                for name, spelled in dotted.items() if "." in name and "." in spelled}
+    moved = set(split_of.values())
+    split = re.compile(r"\bfrom\s+([\w.]+)\s+import\s+(\(?\s*)(\w+)(?:\s+as\s+\w+)?(?!\w)")
+
+    def as_base(code: str) -> str:
+        def whole(m: re.Match[str]) -> str:
+            pair = (m.group(1), m.group(3))
+            old = split_of.get(pair, pair if pair in moved else None)
+            return m.group(0) if old is None else f"from {old[0]} import {m.group(2)}{old[1]}"
+        return _import_without_source(names.sub(lambda m: old_of[m.group(1)], split.sub(whole, code)))
+    return as_base
 
 
 def _spelled_as_base(fm: FileMeasure, renamed: Callable[[str], str]) -> FileMeasure:
@@ -442,9 +466,8 @@ def _spend_departures(head: dict[str, FileMeasure], splits: dict[str, Split],
 def compare(base: dict[str, FileMeasure], head: dict[str, FileMeasure],
             changes: list[Change], moves: dict[str, str] | None = None) -> list[Finding]:
     renamed = module_renames(moves or {})
-    if moves:
-        head = {path: _spelled_as_base(fm, renamed) for path, fm in head.items()}
-        base = {path: _spelled_as_base(fm, renamed) for path, fm in base.items()}
+    head = {path: _spelled_as_base(fm, renamed) for path, fm in head.items()}
+    base = {path: _spelled_as_base(fm, renamed) for path, fm in base.items()}
     base_of = {c.new: c.old for c in changes if c.new}
     head_of = {c.old: c.new for c in changes if c.old}
     matcher = _Matcher(base, head, base_of, head_of)

@@ -3,14 +3,14 @@
 
 def test_payload_approval_refuses_permanent_choice_without_persisting(monkeypatch):
     from hermes_cli import plugins
-    from tools import approval, approval_context
+    from approval import gate as approval, context as approval_context
 
     monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
     monkeypatch.setattr(approval, "_yolo_active", lambda: False)
     monkeypatch.setattr(approval, "get_current_session_key", lambda: "binding-permanent")
     monkeypatch.setattr(approval, "_presence", lambda callback: (callback, True, False, False))
     monkeypatch.setattr(approval, "_present_with_selected_transport", lambda **kw: None)
-    monkeypatch.setattr(plugins, "invoke_hook", lambda *a, **kw: [{"action": "approve"}])
+    monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", lambda *a, **kw: [{"action": "approve"}])
     prompts = []
     monkeypatch.setattr(approval, "prompt_dangerous_approval", lambda *a, **kw: prompts.append(kw) or "always")
     monkeypatch.setattr(approval, "save_permanent_allowlist", lambda *_: __import__("pytest").fail("persisted"))
@@ -27,9 +27,9 @@ def test_payload_approval_key_is_not_an_offline_guessable_hash(monkeypatch):
     import json
     from hermes_cli import plugins
 
-    monkeypatch.setattr(plugins, "invoke_hook", lambda *a, **kw: [{"action": "approve", "rule_key": "fixture"}])
+    monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", lambda *a, **kw: [{"action": "approve", "rule_key": "fixture"}])
     keys = []
-    monkeypatch.setattr("tools.approval.request_tool_approval", lambda *a, **kw: keys.append(kw["rule_key"]) or {"approved": False})
+    monkeypatch.setattr("approval.gate.request_tool_approval", lambda *a, **kw: keys.append(kw["rule_key"]) or {"approved": False})
     args = {"pin": "1234"}
     plugins._dispatch_pre_tool_call_hooks("example", args)
     binding = json.dumps(["example", "fixture", args], ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -38,13 +38,13 @@ def test_payload_approval_key_is_not_an_offline_guessable_hash(monkeypatch):
 
 def test_payload_gate_ignores_old_permanent_grant(monkeypatch):
     from hermes_cli import plugins
-    from tools import approval, approval_context
+    from approval import gate as approval, context as approval_context
 
     monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
     monkeypatch.setattr(approval, "_yolo_active", lambda: False)
     monkeypatch.setattr(approval, "get_current_session_key", lambda: "old-permanent")
     monkeypatch.setattr(approval, "_sync_permanent_from_disk", lambda *args: None)
-    monkeypatch.setattr(plugins, "invoke_hook", lambda *a, **kw: [{"action": "approve"}])
+    monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", lambda *a, **kw: [{"action": "approve"}])
     captured = []
     real = approval.request_tool_approval
     monkeypatch.setattr(approval, "request_tool_approval", lambda *a, **kw: captured.append(kw["rule_key"]) or {"approved": False})
@@ -63,7 +63,7 @@ def test_payload_gate_ignores_old_permanent_grant(monkeypatch):
 
 def test_old_session_rule_does_not_authorize_different_payload(monkeypatch):
     from hermes_cli import plugins
-    from tools import approval, approval_context
+    from approval import gate as approval, context as approval_context
 
     monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
     monkeypatch.setattr(approval, "_yolo_active", lambda: False)
@@ -83,14 +83,14 @@ def test_old_session_rule_does_not_authorize_different_payload(monkeypatch):
 
 def test_session_grant_reuses_exact_payload_only_including_secrets(monkeypatch):
     from hermes_cli import plugins
-    from tools import approval, approval_context
+    from approval import gate as approval, context as approval_context
 
     monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
     monkeypatch.setattr(approval, "_yolo_active", lambda: False)
     monkeypatch.setattr(approval, "get_current_session_key", lambda: "binding-test")
     monkeypatch.setattr(approval, "_sync_permanent_from_disk", lambda *args: None)
     monkeypatch.setattr(approval, "_presence", lambda callback: (callback, True, False, False))
-    monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *a, **k: [
+    monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", lambda *a, **k: [
         {"action": "approve", "message": "confirm write", "rule_key": "fixture"}
     ])
     prompts = []
@@ -120,11 +120,12 @@ def test_managed_session_grant_covers_only_executed_payload(tmp_path, monkeypatc
     import json
     from types import SimpleNamespace
     import model_tools
+    from tools import registry as registry_module
     from agent import tool_executor
     from agent.tool_invocation.dispatch import invoke_tool
     from hermes_cli import plugins
     from hermes_constants import get_hermes_home
-    from tools import approval, approval_context
+    from approval import gate as approval, context as approval_context
 
     home = get_hermes_home()
     directory = home / "plugins" / "binding_fixture"
@@ -156,7 +157,7 @@ def register(ctx):
     manager.discover_and_load()
     assert manager._plugins["binding_fixture"].enabled
     monkeypatch.setattr(plugins, "_delivery_manager", lambda: manager)
-    executed = model_tools.registry.get_entry("binding_echo", scope=manager.scope_key).handler.__globals__["EXECUTED"]
+    executed = registry_module.registry.get_entry("binding_echo", scope=manager.scope_key).handler.__globals__["EXECUTED"]
     monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
     monkeypatch.setattr(approval, "_yolo_active", lambda: False)
     monkeypatch.setattr(approval, "get_current_session_key", lambda: "binding-e2e")

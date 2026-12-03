@@ -2,6 +2,7 @@
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -86,6 +87,25 @@ def test_release_reuses_whole_ci_and_docker_before_publication():
         assert {"tag", "claim-tag", "claim-object"} <= set(call["with"])
     for gated in ("candidate-manifest", "publish-canary", "acceptance", "publish-bundles", "publication", "complete"):
         assert set(diagnostic_calls).isdisjoint(ancestors(jobs, gated)), gated
+    # Diagnostic Linux updater feed publication is strictly one-way downstream of
+    # publish-canary and both single-arch diagnostic Linux calls, and never gates any release job.
+    linux_pub = jobs["publish-linux-updater"]
+    assert set(direct_needs(jobs, "publish-linux-updater")) == {
+        "admit", "candidates-linux-x64", "candidates-linux-arm64", "publish-canary",
+    }
+    assert linux_pub.get("continue-on-error") == "true"
+    for gated in ("candidate-manifest", "publish-canary", "acceptance", "publish-bundles",
+                  "publication", "complete", "track-canary-red"):
+        assert "publish-linux-updater" not in ancestors(jobs, gated), gated
+    # Cross-run Linux stable smoke evidence recorder is likewise strictly one-way and non-gating.
+    linux_ev = jobs["stage-linux-evidence"]
+    assert set(direct_needs(jobs, "stage-linux-evidence")) == {
+        "admit", "candidates-linux-x64", "candidates-linux-arm64",
+    }
+    assert linux_ev.get("continue-on-error") == "true"
+    for gated in ("candidate-manifest", "publish-canary", "acceptance", "publish-bundles",
+                  "publication", "complete", "track-canary-red"):
+        assert "stage-linux-evidence" not in ancestors(jobs, gated), gated
     # B4: each install arm starts from its own receipt, and the manifest is
     # written after every candidate call (so after every smoke).
     for name in ("transitions", "macos-packaged"):
@@ -189,6 +209,55 @@ def test_a_canary_runs_every_stable_job_with_every_lane_and_differs_only_in_publ
     assert claim_run_title("commit.20261021T064100Z-v1.2.3") == "Commit release commit.20261021T064100Z-v1.2.3"
 
 
+def test_diagnostic_linux_updater_feed_runs_only_after_canary_publication():
+    """publish-linux-updater runs only after publish-canary succeeds on a canary run; never on stable rehearsals or commit builds."""
+    jobs = workflow("stable-release.yml")["jobs"]
+    pub = jobs["publish-linux-updater"]
+    canary_needs = {
+        "admit": {"result": "success", "outputs": {"policy": "canary"}},
+        "candidates-linux-x64": {"result": "success"},
+        "candidates-linux-arm64": {"result": "success"},
+        "publish-canary": {"result": "success"},
+    }
+    assert gate(pub["if"], {}, canary_needs)
+    # Must never run on stable (including green rehearsals) or commit builds.
+    for policy in ("stable", "commit"):
+        assert not gate(pub["if"], {}, {**canary_needs, "admit": {"result": "success", "outputs": {"policy": policy}}}), policy
+    # Must never run if publish-canary did not succeed or if the run was cancelled.
+    for state in ("failure", "skipped", "cancelled"):
+        assert not gate(pub["if"], {}, {**canary_needs, "publish-canary": {"result": state}}), state
+    assert not gate(pub["if"], {}, canary_needs, cancelled=True)
+    # Must invoke scripts.releases.linux through ruamel-provisioned python_packages (bootstrap Python lacks ruamel).
+    run_steps = [step.get("run", "") for step in pub["steps"]]
+    assert any("scripts.ci.python_packages ruamel.yaml==" in cmd and "-m scripts.releases.linux publish" in cmd for cmd in run_steps)
+    for key in ("LINUX_X64_STAGED", "LINUX_X64_SMOKE_PASSED", "LINUX_ARM64_STAGED", "LINUX_ARM64_SMOKE_PASSED", "PUBLISH_CANARY_RESULT"):
+        assert key in pub["env"], key
+
+
+def test_stage_linux_evidence_runs_only_for_stable_when_both_arches_pass_smoke():
+    """stage-linux-evidence runs only on stable claims where both Linux arches staged and passed smoke; never on canary, commit, or partial/failed smokes."""
+    jobs = workflow("stable-release.yml")["jobs"]
+    ev = jobs["stage-linux-evidence"]
+    both_passed = {
+        "admit": {"result": "success", "outputs": {"policy": "stable"}},
+        "candidates-linux-x64": {"result": "success", "outputs": {"linux-x64-staged": "true", "linux-x64-smoke-passed": "true"}},
+        "candidates-linux-arm64": {"result": "success", "outputs": {"linux-arm64-staged": "true", "linux-arm64-smoke-passed": "true"}},
+    }
+    assert gate(ev["if"], {}, both_passed)
+    for policy in ("canary", "commit"):
+        assert not gate(ev["if"], {}, {**both_passed, "admit": {"result": "success", "outputs": {"policy": policy}}}), policy
+    # Default stable without --with linux (candidates skipped -> empty outputs) or either arch failing smoke must skip.
+    for broken in (
+        {"candidates-linux-x64": {"result": "skipped", "outputs": {}}},
+        {"candidates-linux-x64": {"result": "success", "outputs": {"linux-x64-staged": "true", "linux-x64-smoke-passed": "false"}}},
+        {"candidates-linux-arm64": {"result": "success", "outputs": {"linux-arm64-staged": "false", "linux-arm64-smoke-passed": "true"}}},
+    ):
+        assert not gate(ev["if"], {}, {**both_passed, **broken}), broken
+    assert not gate(ev["if"], {}, both_passed, cancelled=True)
+    run_steps = [step.get("run", "") for step in ev["steps"]]
+    assert any("scripts.ci.python_packages ruamel.yaml==" in cmd and "-m scripts.releases.linux record-evidence" in cmd for cmd in run_steps)
+
+
 def test_canary_publication_follows_its_claims_green_policy_and_never_touches_stable():
     jobs = workflow("stable-release.yml")["jobs"]
     canary = lane_set.jobs_to_run(lane_set.CANARY, "canary")
@@ -282,9 +351,18 @@ def test_lane_inputs_reach_the_workflows_they_configure():
     for name in ("acceptance", "publication", "complete"):
         gate_step = next(step for step in jobs[name]["steps"]
                          if "scripts.releases.stable gate" in step.get("run", ""))
-        assert gate_step["env"] == {"RELEASE_NEEDS": "${{ toJSON(needs) }}",
-                                    "LANES": "${{ needs.admit.outputs.lanes }}",
-                                    "POLICY": "${{ needs.admit.outputs.policy }}"}
+        lanes = {"RELEASE_NEEDS": "${{ toJSON(needs) }}",
+                 "LANES": "${{ needs.admit.outputs.lanes }}",
+                 "POLICY": "${{ needs.admit.outputs.policy }}"}
+        # acceptance and complete also name the claim so a stable gate can read its waivers
+        # (scripts/releases/waiver.py); publication reads none.
+        waivers = {"GH_TOKEN": "${{ github.token }}",
+                   "RELEASE_CLAIM_TAG": "${{ needs.admit.outputs.claim-tag }}",
+                   "RELEASE_COMMIT": "${{ needs.admit.outputs.commit }}"}
+        expected = lanes if name == "publication" else {**lanes, **waivers}
+        assert gate_step["env"] == expected, name
+        if name != "publication":  # the gate lists the run's jobs when a waiver is recorded
+            assert jobs[name]["permissions"].get("actions") == "read", name
         gated = gate_step["run"].split(" gate ", 1)[1].split()
         assert set(gated) <= set(direct_needs(jobs, name)), name
 
@@ -539,9 +617,10 @@ def test_docker_recovery_refuses_to_replace_a_divergent_version_tag(tmp_path):
     marker = tmp_path / "create-called"
     bindir = tmp_path / "bin"
     bindir.mkdir()
-    docker = bindir / "docker"
-    docker.write_text(
-        "#!/usr/bin/env python3\n"
+    # The fake runs under this interpreter: a ``python3`` shebang finds no interpreter (or the
+    # Store stub) on Windows. Paths reach bash in POSIX form; it eats backslashes.
+    fake = bindir / "docker.py"
+    fake.write_text(
         "import json, os, pathlib, sys\n"
         "if 'create' in sys.argv:\n"
         "    pathlib.Path(os.environ['CREATE_MARKER']).write_text('called')\n"
@@ -549,11 +628,16 @@ def test_docker_recovery_refuses_to_replace_a_divergent_version_tag(tmp_path):
         "print(json.dumps({'manifests': [{'digest': 'sha256:' + 'c' * 64}]}))\n",
         encoding="utf-8",
     )
+    docker = bindir / "docker"
+    docker.write_text(f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "{fake.as_posix()}" "$@"\n',
+                      encoding="utf-8", newline="\n")
     docker.chmod(0o755)
     result = subprocess.run(
         ["bash", "-e", "-o", "pipefail", "-c",
-         step["run"].replace("/tmp/digests", str(digest_dir))], cwd=tmp_path,
-        env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}",
+         # Relative to cwd: the step's ``cd /tmp/digests`` is unquoted, so an absolute temp path
+         # with a space (a Windows profile like C:/Users/Jane Doe) would split.
+         step["run"].replace("/tmp/digests", "digests")], cwd=tmp_path,
+        env={**os.environ, "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
              "IMAGE_NAME": "owner/repo", "RELEASE_TAG": "0.21.5",
              "CREATE_MARKER": str(marker)},
         capture_output=True, text=True, encoding="utf-8",
@@ -658,3 +742,28 @@ def test_sandbox_image_ignores_canary_completions_of_stable_release():
         },
     }
     assert not gate(build_if, {}, {}, github=canary_run)
+
+
+def test_only_test_jobs_that_nothing_but_the_gates_consumes_are_waivable():
+    """``release.py waive`` excuses a red only where no build, staging or publication job needs it."""
+    from scripts.releases import waiver
+
+    jobs = workflow("stable-release.yml")["jobs"]
+    gates = {name for name, job in jobs.items() if job.get("name") in waiver.GATES}
+    assert len(gates) == len(waiver.GATES)
+    for job_id, shown in waiver.WAIVABLE.items():
+        # GitHub prefixes a caller's jobs with its name, or its id when it has none.
+        assert jobs[job_id].get("name", job_id) == shown.name, job_id
+        assert lane_set.JOB_LANES[job_id] & lane_set._TEST_LANES, job_id
+        dependents = {name for name in jobs if job_id in direct_needs(jobs, name)}
+        assert dependents <= gates | {"track-canary-red"}, (job_id, dependents - gates)
+
+
+
+def test_every_release_gate_step_has_the_yaml_reader_a_waiver_needs():
+    """A gate reads waivers against the workflow graph (YAML); the release interpreter is bare."""
+    steps = [step.get("run", "") for job in workflow("stable-release.yml")["jobs"].values()
+             for step in job.get("steps", [])]
+    gates = [run for run in steps if "-m scripts.releases.stable gate" in run]
+    assert len(gates) >= 3
+    assert all("scripts.ci.python_packages ruamel.yaml==" in run for run in gates), gates

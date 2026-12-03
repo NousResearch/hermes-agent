@@ -13,6 +13,7 @@ import pytest
 def test_approval_handoff_preserves_single_execution(tmp_path, monkeypatch, path, allowed):
     from hermes_cli import plugins
     import model_tools
+    from tools import registry as registry_module
     from agent import inline_tool_executors, tool_executor
     from agent.tool_invocation.dispatch import invoke_tool
     from hermes_constants import get_hermes_home
@@ -64,7 +65,7 @@ def register(ctx):
     manager.discover_and_load()
     assert manager._plugins["approval_fixture"].enabled
     monkeypatch.setattr(plugins, "_delivery_manager", lambda: manager)
-    handler = model_tools.registry.get_entry("approval_echo", scope=manager.scope_key).handler
+    handler = registry_module.registry.get_entry("approval_echo", scope=manager.scope_key).handler
     fixture = handler.__globals__
     approved = []
 
@@ -72,7 +73,7 @@ def register(ctx):
         approved.append(json.loads(reason.split("(secrets redacted): ", 1)[1]))
         return {"approved": allowed, "message": "fixture declined"}
 
-    monkeypatch.setattr("tools.approval.request_tool_approval", gate)
+    monkeypatch.setattr("approval.gate.request_tool_approval", gate)
     agent = SimpleNamespace(
         session_id="", valid_tool_names={"approval_echo"},
         _current_turn_id="fixture-turn", _memory_manager=None,

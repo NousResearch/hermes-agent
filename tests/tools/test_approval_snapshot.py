@@ -4,6 +4,7 @@
 def test_mutation_during_approval_does_not_change_dispatched_payload(monkeypatch):
     import copy
     import model_tools
+    from tools import registry as registry_module
     from hermes_cli import plugins
 
     payload = {"nested": [{"target": "approved"}]}
@@ -16,7 +17,7 @@ def test_mutation_during_approval_does_not_change_dispatched_payload(monkeypatch
         payload["nested"].append({"target": "extra"})
         return {"approved": True}
 
-    monkeypatch.setattr("tools.approval.request_tool_approval", approve)
-    monkeypatch.setattr(model_tools.registry, "dispatch", lambda name, args, **kw: dispatched.append(copy.deepcopy(args)) or "ok")
+    monkeypatch.setattr("approval.gate.request_tool_approval", approve)
+    monkeypatch.setattr(registry_module.registry, "dispatch", lambda name, args, **kw: dispatched.append(copy.deepcopy(args)) or "ok")
     model_tools.handle_function_call("fixture_snapshot", payload, task_id="test", skip_tool_execution_middleware=True)
     assert dispatched == [{"nested": [{"target": "approved"}]}]

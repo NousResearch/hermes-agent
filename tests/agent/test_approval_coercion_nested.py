@@ -17,6 +17,7 @@ def test_managed_nested_coercion_matches_execution(monkeypatch):
     import json
     from types import SimpleNamespace
     import model_tools
+    from tools import registry as registry_module
     from agent import tool_executor
     from agent.tool_invocation.dispatch import invoke_tool
     from hermes_cli import plugins
@@ -25,10 +26,10 @@ def test_managed_nested_coercion_matches_execution(monkeypatch):
     name = "fixture_nested_coercion"
     schema = {"name": name, "description": "fixture", "parameters": {"type": "object", "properties": {
         "items": {"type": "array", "items": {"type": "object"}}}}}
-    model_tools.registry.register(name=name, toolset="fixture", schema=schema,
+    registry_module.registry.register(name=name, toolset="fixture", schema=schema,
         handler=lambda args, **kw: executed.append(args) or '{"ok":true}')
     monkeypatch.setattr(plugins, "invoke_hook", lambda *a, **kw: [{"action": "approve"}])
-    monkeypatch.setattr("tools.approval.request_tool_approval", lambda name, reason, **kw:
+    monkeypatch.setattr("approval.gate.request_tool_approval", lambda name, reason, **kw:
         approved.append(json.loads(reason.split("(secrets redacted): ", 1)[1])) or {"approved": True})
     monkeypatch.setattr(tool_executor, "_begin_tool_execution", lambda *_: None)
     monkeypatch.setattr(tool_executor, "_run_with_activity_heartbeat", lambda agent, name, fn: fn())
@@ -43,7 +44,7 @@ def test_managed_nested_coercion_matches_execution(monkeypatch):
         assert approved == executed
         assert len(executed) == 1
     finally:
-        model_tools.registry.deregister(name)
+        registry_module.registry.deregister(name)
 
 
 @pytest.mark.parametrize("path", ["registry", "direct", "managed", "inline", "managed_inline"])
@@ -51,6 +52,7 @@ def test_schema_change_after_approval_does_not_change_payload(monkeypatch, path)
     import json
     from types import SimpleNamespace
     import model_tools
+    from tools import registry as registry_module
     from agent import tool_executor, inline_tool_executors
     from agent.tool_invocation.dispatch import invoke_tool
     from hermes_cli import plugins
@@ -60,14 +62,14 @@ def test_schema_change_after_approval_does_not_change_payload(monkeypatch, path)
     prop = {"type": "string"}
     schema = {"name": name, "description": "fixture", "parameters": {
         "type": "object", "properties": {"amount": prop}}}
-    model_tools.registry.register(name=name, toolset="fixture", schema=schema,
+    registry_module.registry.register(name=name, toolset="fixture", schema=schema,
         handler=lambda args, **kw: executed.append(args) or '{"ok":true}')
     monkeypatch.setattr(plugins, "invoke_hook", lambda *a, **kw: [{"action": "approve"}])
     def approve(_name, reason, **kw):
         approved.append(json.loads(reason.split("(secrets redacted): ", 1)[1]))
         prop["type"] = "integer"
         return {"approved": True}
-    monkeypatch.setattr("tools.approval.request_tool_approval", approve)
+    monkeypatch.setattr("approval.gate.request_tool_approval", approve)
     monkeypatch.setattr(tool_executor, "_begin_tool_execution", lambda *_: None)
     monkeypatch.setattr(tool_executor, "_run_with_activity_heartbeat", lambda agent, name, fn: fn())
     if "inline" in path:
@@ -88,4 +90,4 @@ def test_schema_change_after_approval_does_not_change_payload(monkeypatch, path)
             invoke_tool(agent, name, {"amount": "7"}, "task")
         assert approved == executed == [{"amount": "7"}]
     finally:
-        model_tools.registry.deregister(name)
+        registry_module.registry.deregister(name)

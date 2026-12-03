@@ -22,6 +22,45 @@ const flush = () => vi.runAllTimersAsync()
 const histograms = () => calls.filter(([method]) => method === 'shared_metrics.desktop_long_frames').map(([, params]) => params)
 let visibility: DocumentVisibilityState
 
+interface StoredDay {
+  actions?: Record<string, number>
+  day: string
+  frames?: Record<string, number>
+  visibleMs?: number
+}
+
+const storedKeys = () =>
+  Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index)!)
+
+const scopeBase = () =>
+  storedKeys().find(key => key.startsWith(`${DESKTOP_METRICS_STATE_KEY}:`) && key.includes(':frames:'))
+    ?.split(':frames:')[0]
+
+/** The per-day aggregate record today's counters are written to. */
+const storedDay = (day: string): StoredDay | null => {
+  const base = scopeBase()
+
+  return base ? JSON.parse(localStorage.getItem(`${base}:frames:day:${day}`) ?? 'null') : null
+}
+
+/** Models a pre-journal aggregate record: frames/visible time with no journal copy yet. */
+function patchStoredDay(day: string, change: (record: StoredDay) => void) {
+  const base = scopeBase()
+  const record = storedDay(day)
+
+  if (base && record) {
+    change(record)
+    localStorage.setItem(`${base}:frames:day:${day}`, JSON.stringify(record))
+  }
+}
+
+const pendingDayCount = () =>
+  storedKeys().filter(key => {
+    const at = key.indexOf(':frames:day:')
+
+    return at >= 0 && key.slice(at + ':frames:day:'.length) < new Date(Date.now()).toISOString().slice(0, 10)
+  }).length
+
 beforeEach(() => {
   immediateMetricsLocks()
   vi.useFakeTimers()
@@ -203,15 +242,10 @@ describe('visible time ownership', () => {
   it('migrates a persisted pre-journal histogram without losing or replaying its counts', async () => {
     await setMetricsGate(captureDesktopMetricsGate, 'on')
 
-    const key = Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index)!).find(candidate =>
-      candidate.startsWith(`${DESKTOP_METRICS_STATE_KEY}:`) &&
-      !candidate.slice(DESKTOP_METRICS_STATE_KEY.length + 1).includes(':'))!
-
-    const legacy = JSON.parse(localStorage.getItem(key)!)
-
-    legacy.today.frames = { '100ms_to_250ms': 7 }
-    legacy.today.visibleMs = 3 * MINUTE
-    localStorage.setItem(key, JSON.stringify(legacy))
+    patchStoredDay('2026-09-27', day => {
+      day.frames = { '100ms_to_250ms': 7 }
+      day.visibleMs = 3 * MINUTE
+    })
     vi.setSystemTime(NOON + DAY)
     tickDesktopMetrics()
     await flush()
@@ -235,21 +269,16 @@ describe('visible time ownership', () => {
     recordLongFrames([70])
     await flush()
 
-    const key = Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index)!).find(candidate =>
-      candidate.startsWith(`${DESKTOP_METRICS_STATE_KEY}:`) &&
-      !candidate.slice(DESKTOP_METRICS_STATE_KEY.length + 1).includes(':'))!
-
-    const legacy = JSON.parse(localStorage.getItem(key)!)
-
-    legacy.today.frames = { '100ms_to_250ms': 7 }
-    legacy.today.visibleMs = 3 * MINUTE
-    localStorage.setItem(key, JSON.stringify(legacy))
+    patchStoredDay('2026-09-27', day => {
+      day.frames = { '100ms_to_250ms': 7 }
+      day.visibleMs = 3 * MINUTE
+    })
     const storage = pageStorage()
     const setItem = storage.setItem
     let blockAdoption = true
 
     vi.spyOn(storage, 'setItem').mockImplementation(function (this: Storage, name: string, value: string) {
-      if (blockAdoption && name.startsWith(`${key}:frames:legacy-`)) {
+      if (blockAdoption && name.includes(':frames:legacy-')) {
         throw new DOMException('full', 'QuotaExceededError')
       }
 
@@ -259,7 +288,7 @@ describe('visible time ownership', () => {
     tickDesktopMetrics()
     await flush()
     expect(histograms()).toEqual([])
-    expect(JSON.parse(localStorage.getItem(key)!).pending[0].frames).toEqual({ '100ms_to_250ms': 7 })
+    expect(storedDay('2026-09-27')?.frames).toEqual({ '100ms_to_250ms': 7 })
 
     blockAdoption = false
     tickDesktopMetrics()
@@ -270,12 +299,12 @@ describe('visible time ownership', () => {
       day: '2026-09-27', visible_ms: 3 * MINUTE,
       frames: [{ bucket: '50ms_to_100ms', count: 1 }, { bucket: '100ms_to_250ms', count: 7 }]
     }])
-    expect(JSON.parse(localStorage.getItem(key)!).pending).toHaveLength(1)
+    expect(pendingDayCount()).toBe(1)
     acceptDaily = true
     tickDesktopMetrics()
     await flush()
     expect(histograms()).toHaveLength(1)
-    expect(JSON.parse(localStorage.getItem(key)!).pending).toEqual([])
+    expect(pendingDayCount()).toBe(0)
   })
 
   it('does not freeze a day with unadopted legacy frames when an older receipt arrives after midnight', async () => {
@@ -302,21 +331,16 @@ describe('visible time ownership', () => {
     recordLongFrames([70])
     await flush()
 
-    const key = Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index)!).find(candidate =>
-      candidate.startsWith(`${DESKTOP_METRICS_STATE_KEY}:`) &&
-      !candidate.slice(DESKTOP_METRICS_STATE_KEY.length + 1).includes(':'))!
-
-    const legacy = JSON.parse(localStorage.getItem(key)!)
-
-    legacy.today.frames = { '100ms_to_250ms': 7 }
-    legacy.today.visibleMs = 3 * MINUTE
-    localStorage.setItem(key, JSON.stringify(legacy))
+    patchStoredDay('2026-09-28', day => {
+      day.frames = { '100ms_to_250ms': 7 }
+      day.visibleMs = 3 * MINUTE
+    })
     const storage = pageStorage()
     const setItem = storage.setItem
     let blockAdoption = true
 
     vi.spyOn(storage, 'setItem').mockImplementation(function (this: Storage, name: string, value: string) {
-      if (blockAdoption && name.startsWith(`${key}:frames:legacy-`)) {
+      if (blockAdoption && name.includes(':frames:legacy-')) {
         throw new DOMException('full', 'QuotaExceededError')
       }
 
@@ -387,15 +411,10 @@ describe('visible time ownership', () => {
   it('retains the legacy payload when its renderer dies before queued adoption can acquire ownership', async () => {
     await setMetricsGate(captureDesktopMetricsGate, 'on')
 
-    const key = Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index)!).find(candidate =>
-      candidate.startsWith(`${DESKTOP_METRICS_STATE_KEY}:`) &&
-      !candidate.slice(DESKTOP_METRICS_STATE_KEY.length + 1).includes(':'))!
-
-    const legacy = JSON.parse(localStorage.getItem(key)!)
-
-    legacy.today.frames = { '100ms_to_250ms': 7 }
-    legacy.today.visibleMs = 3 * MINUTE
-    localStorage.setItem(key, JSON.stringify(legacy))
+    patchStoredDay('2026-09-27', day => {
+      day.frames = { '100ms_to_250ms': 7 }
+      day.visibleMs = 3 * MINUTE
+    })
     // This renderer dies while waiting: none of its queued callbacks can ever execute.
     const abandoned = Promise.withResolvers<void>()
 
@@ -551,9 +570,7 @@ describe('visible time ownership', () => {
     recordAction('composer.send', 'click')
     await flush()
 
-    const key = Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index)!).find(candidate =>
-      candidate.startsWith(`${DESKTOP_METRICS_STATE_KEY}:`) &&
-      !candidate.slice(DESKTOP_METRICS_STATE_KEY.length + 1).includes(':'))!
+    const dayKey = `${scopeBase()}:frames:day:2026-09-27`
 
     vi.resetModules()
     const peer = await import('./desktop-metrics')
@@ -566,7 +583,7 @@ describe('visible time ownership', () => {
     try {
       peer.bindDesktopMetrics(requester('new-alpha'), '|alpha')
       vi.spyOn(storage, 'setItem').mockImplementation(function (this: Storage, target, value) {
-        if (!interrupted && target === key && JSON.parse(value).today?.actions?.['composer.send|click'] === 2) {
+        if (!interrupted && target === dayKey && JSON.parse(value).actions?.['composer.send|click'] === 2) {
           interrupted = true
           // Another renderer runs at the old writer's publication boundary. The shared test
           // coordinator queues nested phases while owned, but executes them immediately if idle.
@@ -577,6 +594,7 @@ describe('visible time ownership', () => {
         setItem.call(this, target, value)
       })
       recordAction('composer.send', 'click')
+      await flush()
       expect(interrupted).toBe(true)
       await migration
       await expect(recreated).resolves.toBe(true)

@@ -1,0 +1,33 @@
+# Submitted: https://github.com/NousResearch/hermes-agent/pull/159051
+# SHA bump 0.1.0 -> 0.2.0 (DeepSeek + per-service selection).
+# El sha fija el commit publicado; cualquier cambio de código requiere un SHA nuevo.
+name: hermes-quota-live
+repo: https://github.com/fgvilches/hermes-quota-live
+sha: "e71ce9322c42c0c954cc86f69c19052aefd21de1"
+subdir: ""
+title: "Hermes Quota Live"
+description: "Real provider quota (DeepSeek, OpenCode Go, OpenRouter, Copilot, Z.ai) inside the Hermes desktop app, showing only the services you have. Disclosure — with the provider keys you configured (DEEPSEEK_API_KEY, OPENCODE_GO_API_KEY, OPENROUTER_API_KEY, GH_TOKEN/GITHUB_TOKEN, GLM_API_KEY) it calls each vendor's own quota or balance endpoint to read your quota: DeepSeek (api.deepseek.com/user/balance), OpenCode Go (opencode.ai), OpenRouter (openrouter.ai), GitHub's internal copilot_internal/user endpoint (api.github.com) and Z.ai/BigModel; this happens every 30 seconds while the panel or status chip is shown, only for providers with a credential that you have not switched off in the panel's settings. It also reads token usage, session titles and working directories from Hermes' state.db (read-only); with HERMES_QUOTA_OQG=1 it additionally polls a local opencode-quota-gui on 127.0.0.1:4144. The only thing it writes is ~/.hermes/quota-live-prefs.json in the active profile, holding which providers you chose to show; no data is sent anywhere else."
+maintainer: "Felipe González"
+tier: community
+category: desktop
+requires_hermes: ">=0.23.0"
+version: "0.2.0"
+docs_url: ""
+image: https://raw.githubusercontent.com/fgvilches/hermes-quota-live/e71ce9322c42c0c954cc86f69c19052aefd21de1/docs/screenshots/panel-cuota.png
+screenshots:
+  - https://raw.githubusercontent.com/fgvilches/hermes-quota-live/e71ce9322c42c0c954cc86f69c19052aefd21de1/docs/screenshots/panel-cuota.png
+  - https://raw.githubusercontent.com/fgvilches/hermes-quota-live/e71ce9322c42c0c954cc86f69c19052aefd21de1/docs/screenshots/vista-usado.png
+readme: true
+platforms: []
+onboarding: false
+default: false
+known_issues:
+  - "Z.ai shows no card when the API key has no coding plan; the card is hidden instead of inventing a quota."
+  - "DeepSeek only exposes an account balance (USD/CNY), so its card shows the amount with no percentage."
+  - "The Copilot card reads GitHub's internal copilot_internal/user endpoint with the user's own token, like the official VS Code extension does."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  # All provider keys are optional_env in plugin.yaml; no install prompts.
+  requires_env: []

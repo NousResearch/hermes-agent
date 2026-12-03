@@ -56,8 +56,13 @@ _GIT_PUSH = rf'{_GIT}push\b'
 # Every alternative starts on a different character (or lookaround), so a failed match scans a
 # run once instead of re-splitting it exponentially (`>&>&>&...`, `'a' 'a' 'a' ...`). The scan
 # stops at a nested push, whose own search covers the rest, so `git push git push ...` is linear.
+# That nested push is read without the tail of words ending in `git`: a tail start inside the push's
+# own arguments (`git push x.git --force -o y.git ... push`) is no push git would run, and stopping
+# there would hide the force flag after it. The last such word of any tail start is itself a plain
+# start before its `push`, so the scan still stops within the same run and stays linear.
+_GIT_PUSH_STOP = rf'\bgit(?>{_GIT_OPTION})*\s+push\b'
 _GIT_PUSH_ARGS = (r'''(?:(?>'[^']*'|"(?:[^"\\]|\\[\s\S])*")|'(?![^']*')|"(?![^"]*")'''
-                  r'''|\\[\s\S]|(?!''' + _GIT_PUSH + r''')[^;&|\n'"\\]|(?<=[<>])&|(?<![<>])&(?=>)|(?<=>)\|)*''')
+                  r'''|\\[\s\S]|(?!''' + _GIT_PUSH_STOP + r''')[^;&|\n'"\\]|(?<=[<>])&|(?<![<>])&(?=>)|(?<=>)\|)*''')
 
 
 def _join_escaped_word_chars(command: str) -> str:

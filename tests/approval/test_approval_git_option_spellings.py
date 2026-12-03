@@ -55,6 +55,14 @@ def test_the_unattended_push_rule_reads_past_a_git_dir():
     assert detect_remote_writes(f"git --git-dir={REPO}/.git push origin feature-x") == []
 
 
+def test_a_push_argument_ending_in_git_does_not_hide_a_later_force_flag():
+    """A word like `x.git` inside a push's arguments is no new git command: the force rules read on."""
+    for command in ("git --work-tree=/w/git push x.git --force -o x.git --force main-fix --mirror push",
+                    "git push /w/git --force -o /a/git --force feat push",
+                    "git push a=git https://h/r.git a=git --git-dir=/r/.git -f --git-dir=/r/.git push"):
+        assert detect_dangerous_command(command)[0], command
+
+
 def test_options_ending_in_git_are_read_in_linear_time():
     """Each inner `git` word starts its own search; every search must stop within a few words."""
     units = ["-C a/git ", "-c git ", f"--git-dir={REPO}/.git ", "--opt a/.git -q ", "-C a/git -c a -c a "]
@@ -63,4 +71,7 @@ def test_options_ending_in_git_are_read_in_linear_time():
         run = unit * (3900 // len(unit))
         assert not detect_dangerous_command(f"git {run}log")[0], unit
         assert detect_remote_writes(f"git {run}log") == [], unit
+    for unit in ("/a/git -o /b/git push ", "x.git -o y.git -q push "):
+        run = unit * (3900 // len(unit))
+        assert not detect_dangerous_command(f"git push {run}feature")[0], unit
     assert time.monotonic() - start < 3

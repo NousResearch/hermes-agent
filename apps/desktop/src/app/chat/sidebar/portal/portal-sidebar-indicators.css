@@ -224,7 +224,6 @@
   font-family: var(--portal-sidebar-meta-font);
   font-size: var(--portal-sidebar-caption);
   font-variant-numeric: tabular-nums;
-  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-ui);
   line-height: var(--portal-sidebar-label-line);
 }

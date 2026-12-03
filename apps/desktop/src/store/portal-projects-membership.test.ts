@@ -570,6 +570,20 @@ describe('an older chat moved outside the loaded window', () => {
     ])
   })
 
+  it('keeps the machine the carried row had when a later list tags it', async () => {
+    await moveOlder('s-tagged', 'detached')
+    requestGatewayForAgent.mockImplementation(async (...args: [unknown, unknown, string]) =>
+      listBackendProject([{ ...older('s-tagged'), project_id: 'p_backend' }])(...args)
+    )
+    // The same local owner, fetched under its explicit 'local' connection id, tags the rows it lists.
+    await fetchPortalProjectSessions({ connectionId: 'local', profile: 'default' }, 'p_backend', { force: true })
+
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get())).toEqual([
+      expect.objectContaining({ id: 's-tagged', project_id: 'p_backend' })
+    ])
+    expect(sidebarPortalCarriedRows($portalCarriedSessions.get(), 'remote-b')).toEqual([])
+  })
+
   it('keeps its move over a project list requested before the move', async () => {
     seedProjects()
     setPortalProjectSessionsLoaded(owner, 'p_backend', [older('s-early')], ['s-early'], 1)

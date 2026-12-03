@@ -124,7 +124,8 @@ export function reconcilePortalCarriedSessions(
 
     if (listed) {
       next ??= { ...current }
-      next[key] = { ...entry, row: listed }
+      // The same owner can be listed under null or 'local'; keep the machine the row was carried with.
+      next[key] = { ...entry, row: { ...listed, connection_id: entry.row.connection_id } }
     }
   }
 

@@ -267,6 +267,33 @@ def test_unrepairable_json_rejection_restates_the_native_shape():
     assert err is not None and "Re-send 'arguments' as a JSON object" in err
 
 
+def test_normalize_refuses_a_repair_with_a_repeated_key_in_a_nested_argument_object():
+    """The duplicate-key guard is document-wide: a repeated key inside a nested argument
+    object is refused exactly like the entry-level merge, at both parse sites and at any
+    depth, because json.loads would otherwise keep only the last value silently. The
+    boundary cuts both ways — a nested dropped comma between DISTINCT keys still repairs."""
+    nested_dup = '[{"name": "read_file", "arguments": {"paths": {"k": 1 "k": 1}}}]'
+    entries, err = normalize_tool_call_entries({"calls": nested_dup})
+    assert entries == []
+    assert err is not None and "tool_call 'calls' is not valid JSON (unrepairable)" in err
+    assert "Re-send 'calls' as a native JSON array" in err
+    # Genuine dropped comma in one entry + strictly-valid repeated key nested in ANOTHER:
+    # refused as a whole; the unambiguous half of the repair does not rescue the document.
+    mixed = ('[{"name": "read_file", "arguments": {"a": 1 "b": 1}},'
+             '{"name": "read_file", "arguments": {"c": {"z": 1,"z": 2}}}]')
+    entries, err = normalize_tool_call_entries({"calls": mixed})
+    assert entries == [] and err is not None and "not valid JSON (unrepairable)" in err
+    # Per-entry arguments string: same nested shape, same refusal.
+    entries, err = normalize_tool_call_entries(
+        {"calls": [{"name": "t", "arguments": '{"o": {"k": 1 "k": 1}}'}]})
+    assert entries == []
+    assert err is not None and "calls[0].arguments is not valid JSON" in err
+    # Contrast: a nested dropped comma between distinct keys is a real repair.
+    entries, err = normalize_tool_call_entries(
+        {"calls": '[{"name": "t", "arguments": {"k": 1 "j": 2}}]'})
+    assert entries == [{"name": "t", "arguments": {"k": 1, "j": 2}}] and err is None
+
+
 # ---------------------------------------------------------------------------
 # dispatch_tool_search: remote merge
 # ---------------------------------------------------------------------------

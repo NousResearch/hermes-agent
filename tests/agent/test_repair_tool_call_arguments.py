@@ -81,6 +81,31 @@ class TestRepairToolCallArguments:
                         '"arguments": {"y": 2},}]')
         assert parse_repaired_json(trailing_dup) is None
 
+    def test_duplicate_key_guard_is_document_wide(self):
+        # The hook sees every object in the repaired text, at any depth: a repeated key
+        # inside a nested argument object is as ambiguous as a repeated entry-level member
+        # (which value did the model mean? plain json.loads would keep the last silently),
+        # so the repair is refused there too, not only when the merged members sit at the
+        # entry level. Same on the native path, which falls back to its usual unrepairable
+        # handling.
+        nested_dup = '[{"name": "x", "arguments": {"k": 1 "k": 1}}]'
+        assert _insert_missing_commas(nested_dup) == nested_dup  # refused: text returned untouched
+        assert parse_repaired_json(nested_dup) is None
+        assert parse_repaired_json('[{"name": "x", "arguments": {"o": {"k": 1 "k": 2}}}]') is None
+        assert _repair_tool_call_arguments('{"o": {"k": 1 "k": 1}}', "t") == "{}"
+        # Refusal is per document: a genuine, unambiguous dropped comma in one entry does
+        # not rescue a strictly-valid repeated key nested in ANOTHER entry. A repair is
+        # accepted only if no key repeats anywhere in the repaired text.
+        mixed = ('[{"name": "x", "arguments": {"k": 1 "j": 1}},'
+                 '{"name": "y", "arguments": {"o": {"z": 1,"z": 2}}}]')
+        assert parse_repaired_json(mixed) is None
+        # The other side of the boundary: a nested dropped comma between DISTINCT keys
+        # is a real repair on both paths.
+        assert parse_repaired_json('[{"name": "x", "arguments": {"k": 1 "j": 2}}]') == [
+            {"name": "x", "arguments": {"k": 1, "j": 2}}]
+        assert json.loads(_repair_tool_call_arguments('{"o": {"k": 1 "j": 2}}', "t")) == {
+            "o": {"k": 1, "j": 2}}
+
     def test_trailing_comma_in_array(self):
         result = _repair_tool_call_arguments('{"a": [1, 2,]}', "t")
         parsed = json.loads(result)

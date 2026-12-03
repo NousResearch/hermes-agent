@@ -53,8 +53,6 @@ beforeEach(() => {
     if (path === '/api/skills/hub/review') { return reviewResponse }
 
     if (path === '/api/skills/hub/confirm') { return confirmResponse }
-
-    if (path.startsWith('/api/skills/hub/operation')) { return { ...completed, settlement: 'settled' } }
     throw new Error(`Unexpected request ${path}`)
   })
   window.hermesDesktop = { api } as unknown as typeof window.hermesDesktop
@@ -75,6 +73,29 @@ async function teamCard() {
 
     return card!
   })
+}
+
+async function confirmInstall() {
+  fireEvent.click(within(await teamCard()).getByRole('button', { name: 'Install Example skill' }))
+  fireEvent.click(await screen.findByRole('checkbox'))
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm install' }))
+}
+
+const requests = (route: string) => api.mock.calls.filter(([request]) => request.path.split('?')[0] === `/api/skills/hub/${route}`)
+
+const expectNoStatusReads = () => expect(api.mock.calls.some(([request]) => request.path.includes('/operation'))).toBe(false)
+
+// A pending or unknown outcome resumes only through a fresh provider review the user confirms
+// again; the provider binds that review to its own pending operation. No status read, no replay.
+async function resumeThroughReview(token = 'fixture_token_resumed') {
+  reviewResponse = { ...review, review_token: token }
+  confirmResponse = completed
+  fireEvent.click(await screen.findByRole('button', { name: 'Recover original operation' }))
+  const confirm = await screen.findByRole<HTMLButtonElement>('button', { name: 'Confirm install' })
+  expect(confirm.disabled).toBe(true)
+  fireEvent.click(screen.getByRole('checkbox'))
+  fireEvent.click(confirm)
+  await screen.findByText('installed', { selector: '[role="status"]' })
 }
 
 it.each(['never-used', 'previously-used-disabled', 'flag-off', 'signed-out', 'failed-registration'])('stock fixture: %s has identical rows/actions/requests', async () => {
@@ -306,7 +327,7 @@ it.each(['block', 'unavailable'])('never confirms %s policy even if a malformed 
 })
 
 it.each(['installed', 'removed', 'unmanaged_local', 'pending', 'unavailable'] as const)('shows %s management state without local delete or name-based merging', async managedState => {
-  const managed = { name: 'Example skill', description: 'Managed bytes', category: 'uncategorized', enabled: true, provenance: 'provider', provider: { ...search.results[0].provider, managed_state: managedState, actions: ['update', 'uninstall'] }, identifier, target_relative_path: 'team/example', installed_version: '1', latest_version: '2', managed_state: managedState, installation_revision: 'r1', actions: ['update', 'uninstall'], settlement: 'settled' } as SkillInfo
+  const managed = { name: 'Example skill', description: 'Managed bytes', category: 'uncategorized', enabled: true, provenance: 'provider', provider: { ...search.results[0].provider, managed_state: managedState, actions: ['update', 'uninstall'] }, identifier, target_relative_path: 'team/example', installed_version: '1', latest_version: '2', managed_state: managedState, installation_revision: 'r1', actions: ['update', 'uninstall'] } as SkillInfo
   setup([managed, { name: 'Example skill', description: 'Hub bytes', category: 'uncategorized', provenance: 'hub', enabled: true }])
   const rows = await screen.findAllByRole('article')
   await waitFor(() => expect(screen.getAllByRole('article').length).toBeGreaterThanOrEqual(2))
@@ -346,33 +367,23 @@ it.each(['sign_in_required', 'unavailable', 'hidden'] as const)('source %s never
   expect(api.mock.calls.some(([request]) => request.path.includes('/search'))).toBe(false)
 })
 
-it('recovers a lost confirm response with the original token and no second review', async () => {
+it('resumes a lost confirm response through a fresh provider review, never replaying its token', async () => {
   confirmResponse = { ok: false, error: { code: 'outcome_unknown', message: 'Response lost' } }
   setup()
-  fireEvent.click(within(await teamCard()).getByRole('button', { name: 'Install Example skill' }))
-  fireEvent.click(await screen.findByRole('checkbox'))
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm install' }))
-  await screen.findByRole('button', { name: 'Recover original operation' })
-  fireEvent.click(screen.getAllByRole('button', { name: 'Close' })[0])
-  fireEvent.click(within(await teamCard()).getByRole('button', { name: 'Install Example skill' }))
-  const recover = await screen.findByRole('button', { name: 'Recover original operation' })
-  confirmResponse = completed
-  fireEvent.click(recover)
-  await screen.findByText('installed', { selector: '[role="status"]' })
-  const confirms = api.mock.calls.filter(([request]) => request.path === '/api/skills/hub/confirm')
+  await confirmInstall()
+  await resumeThroughReview()
+  const confirms = requests('confirm')
   expect(confirms).toHaveLength(2)
-  expect(confirms[0][0]).toEqual(confirms[1][0])
-  expect(api.mock.calls.filter(([request]) => request.path === '/api/skills/hub/review')).toHaveLength(1)
+  expect(confirms[1][0]).toMatchObject({ ...profile, body: { identifier, action: 'install', review_token: 'fixture_token_resumed', acknowledgements: ['network-access'] } })
+  expect(requests('review')).toHaveLength(2)
+  expectNoStatusReads()
 })
 
-it.each(['remount', 'profile', 'connectionId'] as const)('recovers the exact confirmation after %s without a fresh review', async transition => {
+it.each(['remount', 'profile', 'connectionId'] as const)('after %s, an unknown outcome is reviewed again instead of replaying its confirmation', async transition => {
   confirmResponse = { ok: false, error: { code: 'outcome_unknown', message: 'Response lost' } }
   const view = setup()
-  fireEvent.click(within(await teamCard()).getByRole('button', { name: 'Install Example skill' }))
-  fireEvent.click(await screen.findByRole('checkbox'))
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm install' }))
+  await confirmInstall()
   await screen.findByRole('button', { name: 'Recover original operation' })
-  const originalConfirm = api.mock.calls.find(([request]) => request.path.endsWith('/confirm'))![0]
 
   if (transition === 'remount') { view.unmount(); setup() }
   else {
@@ -384,37 +395,26 @@ it.each(['remount', 'profile', 'connectionId'] as const)('recovers the exact con
   }
 
   fireEvent.click(within(await teamCard()).getByRole('button', { name: 'Install Example skill' }))
-  const recover = await screen.findByRole('button', { name: 'Recover original operation' })
-  confirmResponse = completed
-  fireEvent.click(recover)
-  await screen.findByText('installed', { selector: '[role="status"]' })
-  expect(api.mock.calls.filter(([request]) => request.path.endsWith('/review'))).toHaveLength(1)
-  const confirms = api.mock.calls.filter(([request]) => request.path.endsWith('/confirm'))
-  expect(confirms).toHaveLength(2)
-  expect(confirms[1][0]).toEqual(originalConfirm)
+  await screen.findByRole('button', { name: 'Confirm install' })
+  expect(requests('review')).toHaveLength(2)
+  expect(requests('review')[1][0]).toMatchObject(profile)
+  expect(requests('confirm')).toHaveLength(1)
+  expectNoStatusReads()
 })
 
-it.each(['pending', 'unknown'] as const)('remount resumes the same %s operation id through read-only recovery', async state => {
-  confirmResponse = { ...completed, state, outcome: null, settlement: 'reconciling' }
-  let settled = false
-  const original = api.getMockImplementation()!
-  api.mockImplementation((request: { path: string }) => request.path.includes('/operation') ? Promise.resolve(settled ? { ...completed, settlement: 'settled' } : confirmResponse) : original(request))
-  const view = setup()
-  fireEvent.click(within(await teamCard()).getByRole('button', { name: 'Install Example skill' }))
-  fireEvent.click(await screen.findByRole('checkbox'))
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm install' }))
-  await screen.findByText('Finalizing local status…')
-  view.unmount()
-  queryClient.removeQueries({ queryKey: ['skill-provider-operation'] })
-  settled = true
+it.each(['pending', 'unknown'] as const)('keeps a %s outcome visible without status polling and resumes it only through review', async state => {
+  confirmResponse = { ...completed, state, outcome: null }
   setup()
-  fireEvent.click(within(await teamCard()).getByRole('button', { name: 'Install Example skill' }))
-  await screen.findByText('installed', { selector: '[role="status"]' })
-  const polls = api.mock.calls.filter(([request]) => request.path.includes('/operation'))
-  expect(polls.length).toBeGreaterThanOrEqual(2)
-  expect(polls.every(([request]) => new URL(request.path, 'http://fixture').searchParams.get('operation_id') === completed.operation_id)).toBe(true)
-  expect(api.mock.calls.filter(([request]) => request.path.endsWith('/review'))).toHaveLength(1)
-  expect(api.mock.calls.filter(([request]) => request.path.endsWith('/confirm'))).toHaveLength(1)
+  await confirmInstall()
+  const dialog = await screen.findByRole('dialog', { name: 'Review install' })
+  await within(dialog).findByText(state === 'pending' ? 'Operation pending' : 'Outcome unknown', { selector: '[role="status"]' })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
+  expect(within(dialog).queryByRole('button', { name: 'Confirm install' })).toBeNull()
+  expectNoStatusReads()
+  await resumeThroughReview()
+  expect(requests('review')).toHaveLength(2)
+  expect(requests('confirm')).toHaveLength(2)
+  expectNoStatusReads()
 })
 
 it('keeps a confirmation that settles after unmount bound to its original profile', async () => {
@@ -422,28 +422,27 @@ it('keeps a confirmation that settles after unmount bound to its original profil
   const original = api.getMockImplementation()!
   api.mockImplementation((request: { path: string }) => request.path.endsWith('/confirm') ? new Promise(done => { resolve = done }) : original(request))
   const view = setup()
-  fireEvent.click(within(await teamCard()).getByRole('button', { name: 'Install Example skill' }))
-  fireEvent.click(await screen.findByRole('checkbox'))
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm install' }))
+  await confirmInstall()
   await waitFor(() => expect(resolve).toBeTruthy())
   view.unmount()
-  await act(async () => resolve({ ...completed, state: 'unknown', outcome: null, settlement: 'reconciling' }))
+  await act(async () => resolve({ ...completed, state: 'unknown', outcome: null }))
+  expect(Object.entries($providerActions.get()).filter(([, value]) => value)).toEqual([[expect.stringContaining('alice'), expect.objectContaining({ busy: false, operation: expect.objectContaining({ state: 'unknown' }) })]])
   setup()
   fireEvent.click(within(await teamCard()).getByRole('button', { name: 'Install Example skill' }))
-  await screen.findByText('installed', { selector: '[role="status"]' })
-  expect(api.mock.calls.filter(([request]) => request.path.endsWith('/review'))).toHaveLength(1)
-  expect(api.mock.calls.filter(([request]) => request.path.endsWith('/confirm'))).toHaveLength(1)
-  expect(api.mock.calls.find(([request]) => request.path.includes('/operation'))?.[0]).toMatchObject(profile)
+  await screen.findByRole('button', { name: 'Confirm install' })
+  expect(requests('review')).toHaveLength(2)
+  expect(requests('confirm')).toHaveLength(1)
+  expect(requests('confirm')[0][0]).toMatchObject(profile)
+  expectNoStatusReads()
 })
 
-it('shows a terminal outcome while finalizing and performs read-only status recovery', async () => {
-  confirmResponse = { ...completed, settlement: 'reconciling' }
+it('shows a terminal outcome at once without reading operation status', async () => {
   setup()
-  fireEvent.click(within(await teamCard()).getByRole('button', { name: 'Install Example skill' }))
-  fireEvent.click(await screen.findByRole('checkbox'))
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm install' }))
-  await waitFor(() => expect(api.mock.calls.some(([request]) => request.path.startsWith('/api/skills/hub/operation'))).toBe(true))
-  expect(api.mock.calls.filter(([request]) => request.path === '/api/skills/hub/confirm')).toHaveLength(1)
+  await confirmInstall()
+  await screen.findByText('installed', { selector: '[role="status"]' })
+  expect(screen.queryByRole('button', { name: 'Recover original operation' })).toBeNull()
+  expect(requests('confirm')).toHaveLength(1)
+  expectNoStatusReads()
 })
 
 it.each([
@@ -542,29 +541,29 @@ it('never accepts another item operation as the confirmation result', async () =
   expect(screen.getByRole('button', { name: 'Recover original operation' })).toBeTruthy()
 })
 
-it('never settles a pending operation from another operation id', async () => {
-  confirmResponse = { ...completed, state: 'pending', outcome: null, settlement: 'reconciling' }
-  const original = api.getMockImplementation()!
-  api.mockImplementation((request: { path: string }) => request.path.includes('/operation') ? Promise.resolve({ ...completed, operation_id: 'another_operation', settlement: 'settled' }) : original(request))
+it('never accepts a resumed confirmation for another item', async () => {
+  confirmResponse = { ...completed, state: 'pending', outcome: null }
   setup()
-  fireEvent.click(within(await teamCard()).getByRole('button', { name: 'Install Example skill' }))
+  await confirmInstall()
+  reviewResponse = { ...review, review_token: 'fixture_token_resumed' }
+  fireEvent.click(await screen.findByRole('button', { name: 'Recover original operation' }))
   fireEvent.click(await screen.findByRole('checkbox'))
+  confirmResponse = { ...completed, identifier: 'other:item' }
   fireEvent.click(screen.getByRole('button', { name: 'Confirm install' }))
   await screen.findByText('invalid_response')
   expect(screen.queryByText('installed', { selector: '[role="status"]' })).toBeNull()
 })
 
-it('leaves a prior operation recoverable after closing and reopening its card', async () => {
-  confirmResponse = { ok: false, error: { code: 'outcome_unknown', message: 'Lost response' } }
+it('reopening a closed unknown outcome asks the provider for a fresh review', async () => {
+  confirmResponse = { ok: false, error: { code: 'outcome_unknown', message: 'Response lost' } }
   setup()
-  fireEvent.click(within(await teamCard()).getByRole('button', { name: 'Install Example skill' }))
-  fireEvent.click(await screen.findByRole('checkbox'))
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm install' }))
+  await confirmInstall()
   await screen.findByRole('button', { name: 'Recover original operation' })
   fireEvent.click(screen.getAllByRole('button', { name: 'Close' })[0])
   fireEvent.click(within(await teamCard()).getByRole('button', { name: 'Install Example skill' }))
-  await screen.findByRole('button', { name: 'Recover original operation' })
-  expect(api.mock.calls.filter(([request]) => request.path === '/api/skills/hub/review')).toHaveLength(1)
+  await screen.findByRole('button', { name: 'Confirm install' })
+  expect(requests('review')).toHaveLength(2)
+  expect(requests('confirm')).toHaveLength(1)
 })
 
 it('keeps local deletion unavailable while descriptor bootstrap is still pending', async () => {
@@ -679,15 +678,15 @@ it('shows an empty ready library without a failure alert', async () => {
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
-it('reads pending operations without a second confirmation', async () => {
-  confirmResponse = { ...completed, state: 'pending', outcome: null, settlement: 'reconciling' }
+it('keeps a pending confirmation on screen without reading operation status', async () => {
+  confirmResponse = { ...completed, state: 'pending', outcome: null, message: 'Waiting for the provider.' }
   setup()
-  fireEvent.click(within(await teamCard()).getByRole('button', { name: 'Install Example skill' }))
-  fireEvent.click(await screen.findByRole('checkbox'))
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm install' }))
-  await screen.findByText('installed', { selector: '[role="status"]' })
-  expect(api.mock.calls.filter(([request]) => request.path === '/api/skills/hub/confirm')).toHaveLength(1)
-  expect(api.mock.calls.find(([request]) => request.path.startsWith('/api/skills/hub/operation'))?.[0]).toMatchObject(profile)
+  await confirmInstall()
+  await screen.findByText('Waiting for the provider.')
+  expect(screen.getByRole('button', { name: 'Recover original operation' })).toBeTruthy()
+  expect(requests('confirm')).toHaveLength(1)
+  expect(requests('confirm')[0][0]).toMatchObject(profile)
+  expectNoStatusReads()
 })
 
 it.each(['connectionId', 'profile'] as const)('drops a pending review on %s switch', async field => {
@@ -934,20 +933,17 @@ it('retry refreshes an unavailable source published by the official response', a
   expect(api.mock.calls.some(([request]) => request.path.endsWith('/sources'))).toBe(false)
 })
 
-it('lost response stays recoverable across source disappearance and re-registration', async () => {
-  confirmResponse = { ok: false, error: { code: 'outcome_unknown', message: 'Lost response' } }
+it('lost response stays resumable across source disappearance and re-registration', async () => {
+  confirmResponse = { ok: false, error: { code: 'outcome_unknown', message: 'Response lost' } }
   setup()
-  fireEvent.click(within(await teamCard()).getByRole('button', { name: 'Install Example skill' }))
-  fireEvent.click(await screen.findByRole('checkbox'))
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm install' }))
+  await confirmInstall()
   await screen.findByRole('button', { name: 'Recover original operation' })
   await act(async () => { queryClient.setQueryData(['official-skills', 'local::alice'], stock) })
   await act(async () => { queryClient.setQueryData(['official-skills', 'local::alice'], official) })
-  confirmResponse = completed
-  fireEvent.click(screen.getByRole('button', { name: 'Recover original operation' }))
-  await screen.findByText('installed', { selector: '[role="status"]' })
-  const confirms = api.mock.calls.filter(([request]) => request.path.endsWith('/confirm'))
-  expect(confirms[0][0]).toEqual(confirms[1][0])
+  await resumeThroughReview()
+  const confirms = requests('confirm')
+  expect(confirms).toHaveLength(2)
+  expect(confirms[1][0].body.review_token).toBe('fixture_token_resumed')
 })
 
 it('no-provider hub profile preserves the original local action and request payloads', async () => {
@@ -966,16 +962,11 @@ it('no-provider hub profile preserves the original local action and request payl
   expect(api.mock.calls.map(([request]) => request.path).sort()).toEqual(['/api/skills/hub/official', '/api/skills/hub/sources', '/api/skills/hub/updates'])
 })
 
-it('closing a pending operation then reviewing another item does not use the prior status', async () => {
+it('closing a pending operation then reviewing another item never shows the prior outcome', async () => {
   confirmResponse = { ...completed, state: 'pending', outcome: null }
-  let resolveStatus!: (value: unknown) => void
-  const original = api.getMockImplementation()!
-  api.mockImplementation((request: { path: string }) => request.path.includes('/operation?') ? new Promise(done => { resolveStatus = done }) : original(request))
   setup()
-  fireEvent.click(within(await teamCard()).getByRole('button', { name: 'Install Example skill' }))
-  fireEvent.click(await screen.findByRole('checkbox'))
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm install' }))
-  await waitFor(() => expect(resolveStatus).toBeTruthy())
+  await confirmInstall()
+  await screen.findByRole('button', { name: 'Recover original operation' })
   fireEvent.click(screen.getAllByRole('button', { name: 'Close' })[0])
   fireEvent.click(screen.getByRole('button', { name: 'Load more Team skills' }))
   const second = await screen.findByRole('button', { name: pageTwo.results[0].name })
@@ -983,16 +974,16 @@ it('closing a pending operation then reviewing another item does not use the pri
   reviewResponse = { ...review, identifier: pageTwo.results[0].identifier }
   fireEvent.click(within(secondCard).getByRole('button', { name: `Install ${pageTwo.results[0].name}` }))
   await screen.findByRole('button', { name: 'Confirm install' })
-  await act(async () => resolveStatus(completed))
   expect(screen.queryByRole('alert')).toBeNull()
-  expect(screen.getByRole('button', { name: 'Confirm install' })).toBeTruthy()
+  expect(screen.queryByText('Operation pending')).toBeNull()
+  expectNoStatusReads()
 })
 
 // The provider `installed` row is a bounded local read: `latest_version` is null and the
 // generic `update` offer is present. Only the `/hub/updates` check rows know whether a
 // newer version exists, so they decide the update offer and the Update badge.
 function managedAtLatest(): SkillInfo {
-  return { name: 'Example skill', description: 'Managed', category: 'uncategorized', enabled: true, provenance: 'provider', provider: { ...search.results[0].provider, managed_state: 'installed', actions: ['update', 'uninstall'] }, identifier, target_relative_path: 'example-skill', installed_version: '1', latest_version: null, managed_state: 'installed', installation_revision: 'r1', actions: ['update', 'uninstall'], settlement: 'settled' } as SkillInfo
+  return { name: 'Example skill', description: 'Managed', category: 'uncategorized', enabled: true, provenance: 'provider', provider: { ...search.results[0].provider, managed_state: 'installed', actions: ['update', 'uninstall'] }, identifier, target_relative_path: 'example-skill', installed_version: '1', latest_version: null, managed_state: 'installed', installation_revision: 'r1', actions: ['update', 'uninstall'] } as SkillInfo
 }
 
 async function checkRequested() {

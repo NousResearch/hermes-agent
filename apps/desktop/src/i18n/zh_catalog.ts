@@ -76,7 +76,6 @@ export const zhCatalog = {
     changed: '此审查已过期。请关闭并重新请求审查。',
     unknown: '结果尚未知晓。请先恢复原始确认，再开始其他操作。',
     recover: '恢复原始操作',
-    finalizing: '正在确定本地状态…',
     setup: '仅为设置指引。确认不会执行这些说明。',
     more: (source: string) => `加载更多${source}`,
     preview: '技能预览',

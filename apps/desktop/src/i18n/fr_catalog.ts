@@ -15,7 +15,6 @@ export const frCatalog = {
     changed: 'Cette vérification n’est plus à jour. Fermez-la et demandez une nouvelle vérification.',
     unknown: 'Le résultat n’est pas encore connu. Récupérez la confirmation d’origine avant de lancer une autre action.',
     recover: 'Récupérer l’opération d’origine',
-    finalizing: 'Finalisation de l’état local…',
     setup: 'Instructions de configuration uniquement. La confirmation n’exécute pas ces instructions.',
     more: (source: string) => `Charger plus : ${source}`,
     preview: 'Aperçu de la compétence',

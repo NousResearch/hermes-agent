@@ -15,7 +15,6 @@ export const deCatalog = {
     changed: 'Diese Prüfung ist nicht mehr aktuell. Schließen Sie sie und fordern Sie eine neue Prüfung an.',
     unknown: 'Das Ergebnis ist noch nicht bekannt. Stellen Sie die ursprüngliche Bestätigung wieder her, bevor Sie eine weitere Aktion starten.',
     recover: 'Ursprünglichen Vorgang wiederherstellen',
-    finalizing: 'Lokaler Status wird abgeschlossen…',
     setup: 'Nur Einrichtungshinweise. Die Bestätigung führt diese Anweisungen nicht aus.',
     more: (source: string) => `Mehr laden: ${source}`,
     preview: 'Skill-Vorschau',

@@ -13,10 +13,9 @@ export interface ProviderAction {
   error?: string
 }
 
-// Window-lifetime recovery authority, never discovery data or disk-persisted tokens.
-// The identifier includes the provider's owner-qualified source id.
+// Window-lifetime action state, never discovery data or disk-persisted tokens: a confirm in
+// flight outlives its view and stays bound to its captured scope. The identifier includes the
+// provider's owner-qualified source id.
 export const $providerActions = map<Record<string, ProviderAction | undefined>>({})
 
 export const providerActionKey = (scope: string, identifier: string) => JSON.stringify([scope, identifier])
-
-export const needsProviderRecovery = (state: ProviderAction) => Boolean(state.busy || state.uncertain || state.operation?.state === 'pending' || state.operation?.state === 'unknown' || state.operation?.settlement === 'reconciling')

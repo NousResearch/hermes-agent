@@ -78,7 +78,6 @@ export const jaCatalog = {
     changed: 'この確認内容は最新ではありません。閉じてから新しい確認を要求してください。',
     unknown: '結果はまだ不明です。別の操作を始める前に、元の確定を復旧してください。',
     recover: '元の操作を復旧',
-    finalizing: 'ローカルの状態を確定中…',
     setup: 'セットアップの案内のみです。確定してもこれらの手順は実行されません。',
     more: (source: string) => `${source}をさらに読み込む`,
     preview: 'スキルのプレビュー',

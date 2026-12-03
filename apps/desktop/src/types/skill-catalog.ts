@@ -72,7 +72,6 @@ export interface CatalogOperation {
   managed_state: ManagedState
   message: string
   installation_revision: string | null
-  settlement?: 'settled' | 'reconciling'
 }
 
 export interface CatalogManagedInstallation {
@@ -83,7 +82,6 @@ export interface CatalogManagedInstallation {
   managed_state: ManagedState
   installation_revision: string | null
   actions: CatalogAction[]
-  settlement?: 'settled' | 'reconciling'
 }
 
 export interface CatalogPreview {

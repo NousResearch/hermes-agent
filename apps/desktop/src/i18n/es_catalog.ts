@@ -15,7 +15,6 @@ export const esCatalog = {
     changed: 'Esta revisión ya no está vigente. Ciérrala y solicita una nueva revisión.',
     unknown: 'Aún no se conoce el resultado. Recupera la confirmación original antes de iniciar otra acción.',
     recover: 'Recuperar la operación original',
-    finalizing: 'Finalizando el estado local…',
     setup: 'Solo indicaciones de configuración. Confirmar no ejecuta estas instrucciones.',
     more: (source: string) => `Cargar más de ${source}`,
     preview: 'Vista previa de la skill',

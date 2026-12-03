@@ -574,11 +574,10 @@ for (const route of ROUTES) {
   })
 }
 
-test('provider review, confirm and operation keep secondary profiles on the scoped host backend', () => {
+test('provider review and confirm keep secondary profiles on the scoped host backend', () => {
   for (const [method, path] of [
     ['POST', '/api/skills/hub/review'],
-    ['POST', '/api/skills/hub/confirm'],
-    ['GET', '/api/skills/hub/operation?identifier=owner%3Askill&operation_id=op-1']
+    ['POST', '/api/skills/hub/confirm']
   ]) {
     const opts = { primaryProfile: 'default', globalRemote: false, requestMethod: method, requestPath: path }
     assert.deepEqual(resolveProfileBackendRoute('research', opts), { backend: 'primary', descriptorProfile: 'research', scopePath: true })

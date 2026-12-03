@@ -17,7 +17,7 @@ export function ProviderActions({ entry, onAction, disabled }: { entry: CatalogE
 
   return <span className="inline-flex flex-wrap gap-2">{actions.map(action => <Button
     aria-label={action === 'install' ? `${t.catalog.install} ${entry.name}` : c.review(c.actions[action])}
-    disabled={disabled || entry.management?.settlement === 'reconciling'} key={action} onClick={() => onAction(entry, action)} size="xs" variant="secondary"
+    disabled={disabled} key={action} onClick={() => onAction(entry, action)} size="xs" variant="secondary"
   >{action === 'install' ? t.catalog.install : c.review(c.actions[action])}</Button>)}</span>
 }
 
@@ -46,7 +46,6 @@ export function ProviderDetail({ entry, profile }: { entry: CatalogEntry; profil
   return <section className="space-y-3">
     <p>{c.status[entry.management?.managed_state ?? entry.provider!.managed_state]}</p>
     {entry.management && <p>{c.managed}</p>}
-    {entry.management?.settlement === 'reconciling' && <p role="status">{c.finalizing}</p>}
     {query.isPending && <p role="status">{t.skills.loading}</p>}
     {query.error && <><p role="alert">{query.error.message}</p><Button onClick={() => void query.refetch()} size="sm" variant="secondary">{t.catalog.retry}</Button></>}
     {query.data && <><h4>{c.preview}</h4><pre className="whitespace-pre-wrap break-words text-xs text-(--ui-text-secondary)">{query.data.skill_md}</pre></>}

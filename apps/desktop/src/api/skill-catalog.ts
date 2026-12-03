@@ -61,6 +61,3 @@ export function confirmProvider(profile: ProfileScope, review: CatalogReview, ac
   return catalogRequest<CatalogOperation>(profile, 'confirm', { identifier: review.identifier, action: review.action, review_token: review.review_token, acknowledgements })
 }
 
-export function readProviderOperation(profile: ProfileScope, identifier: string, operationId: string) {
-  return catalogRequest<CatalogOperation>(profile, `operation?${new URLSearchParams({ identifier, operation_id: operationId })}`)
-}

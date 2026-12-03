@@ -94,7 +94,6 @@ export interface CatalogTranslations {
     changed: string
     unknown: string
     recover: string
-    finalizing: string
     setup: string
     more: (source: string) => string
     preview: string

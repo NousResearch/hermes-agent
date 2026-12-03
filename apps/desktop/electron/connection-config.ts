@@ -737,7 +737,6 @@ const LOCAL_PRIMARY_SCOPED_ROUTES = new Set([
   'GET /api/skills/hub/preview',
   'POST /api/skills/hub/review',
   'POST /api/skills/hub/confirm',
-  'GET /api/skills/hub/operation',
   'GET /api/skills/hub/scan',
   'GET /api/skills/hub/search',
   'GET /api/skills/hub/sources',

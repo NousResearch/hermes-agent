@@ -99,7 +99,6 @@ export const zhHantOverrides = {
       changed: '此審查已過期。請關閉並重新要求審查。',
       unknown: '結果尚未知曉。請先復原原始確認，再開始其他操作。',
       recover: '復原原始操作',
-      finalizing: '正在確定本機狀態…',
       setup: '僅為設定指引。確認不會執行這些說明。',
       more: (source: string) => `載入更多${source}`,
       preview: '技能預覽',

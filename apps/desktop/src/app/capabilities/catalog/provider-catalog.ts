@@ -2,8 +2,9 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { useEffect } from 'react'
 
 import { type ProfileScope, profileScopeKey } from '@/api/client'
-import { searchProvider } from '@/api/skill-catalog'
+import { type ProviderSearchPage, searchProvider } from '@/api/skill-catalog'
 import { getSkillHubUpdates } from '@/api/skills'
+import { memoArgs } from '@/lib/memo-args'
 import { queryClient } from '@/lib/query-client'
 import { HUB_SOURCES_KEY } from '@/store/hub-actions'
 import type { CatalogSource } from '@/types/skill-catalog'
@@ -37,8 +38,8 @@ export function useProviderUpdates(profile: ProfileScope, flags: { hasHubSkills:
  * Discovery data (search pages, previews) lives only while its source is live. When a
  * source's lifecycle ends (disable, owner replacement, loss of readiness) its pages and
  * previews are dropped, so a reappearance fetches a new first page before any entry,
- * cursor or action is shown as current. Exact-token operation recovery is not discovery
- * data; `useProviderAction` keeps it separately and nothing here touches it.
+ * cursor or action is shown as current. An in-flight confirmation is not discovery data;
+ * `useProviderAction` keeps it separately and nothing here touches it.
  */
 export function retireSourceCaches(scope: string, live: string[]) {
   queryClient.removeQueries({
@@ -50,6 +51,14 @@ export function retireSourceCaches(scope: string, live: string[]) {
     predicate: query => !live.some(id => String(query.queryKey[2]).startsWith(`${id}:`))
   })
 }
+
+// React Query hands out the same `pages` array until a page changes. Parse once per array so the
+// installed feed, keyed by these entries' identities, is not rebuilt on every render.
+const providerEntries = memoArgs((pages: ProviderSearchPage[][] | undefined) =>
+  parseCatalog('skills', (pages ?? []).flat().flatMap(page => page.results).map(row => ({
+    ...row, author: row.provider?.author, version: row.provider?.version, installIdentifier: row.identifier
+  })))
+)
 
 /** Provider pages have their own scoped cache; public discovery never waits on them. */
 export function useProviderCatalog(sources: CatalogSource[], profile: ProfileScope, query: string) {
@@ -79,10 +88,7 @@ export function useProviderCatalog(sources: CatalogSource[], profile: ProfileSco
   })
 
   const pages = result.data?.pages.flat() ?? []
-
-  const entries = parseCatalog('skills', pages.flatMap(page => page.results).map(row => ({
-    ...row, author: row.provider?.author, version: row.provider?.version, installIdentifier: row.identifier
-  })))
+  const entries = providerEntries(result.data?.pages)
 
   const failures = pages.flatMap(page => [
     ...(page.provider_errors ?? []).map(error => error.message),

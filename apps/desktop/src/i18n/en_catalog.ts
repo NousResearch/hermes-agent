@@ -96,7 +96,6 @@ export const enCatalog: CatalogTranslations = {
     changed: 'This review is no longer current. Close it and request a new review.',
     unknown: 'The outcome is not yet known. Recover the original confirmation before starting another action.',
     recover: 'Recover original operation',
-    finalizing: 'Finalizing local status…',
     setup: 'Setup guidance only. Confirming does not run these instructions.',
     more: (source: string) => `Load more ${source}`,
     preview: 'Skill preview',

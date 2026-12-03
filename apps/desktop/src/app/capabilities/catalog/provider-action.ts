@@ -1,12 +1,11 @@
 import { useStore } from '@nanostores/react'
-import { useQuery } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 
 import { capabilityScoped, type ProfileScope, profileScopeKey } from '@/api/client'
-import { confirmProvider, readProviderOperation, reviewProvider } from '@/api/skill-catalog'
+import { confirmProvider, reviewProvider } from '@/api/skill-catalog'
 import { queryClient } from '@/lib/query-client'
 import { invalidateSlashCompletions } from '@/lib/slash-completion-cache'
-import { $providerActions, needsProviderRecovery, type ProviderAction, providerActionKey } from '@/store/provider-actions'
+import { $providerActions, type ProviderAction, providerActionKey } from '@/store/provider-actions'
 import type { CatalogAction, CatalogOperation } from '@/types/skill-catalog'
 
 import type { CatalogEntry } from './catalog-data'
@@ -39,40 +38,30 @@ export function useProviderAction(profile: ProfileScope) {
     refresh()
   }
 
-  const operation = useQuery({
-    queryKey: ['skill-provider-operation', scope, state?.identifier, state?.operation?.operation_id],
-    queryFn: () => readProviderOperation(pin, state!.identifier, state!.operation!.operation_id),
-    enabled: Boolean(state?.operation && (state.operation.state === 'pending' || state.operation.state === 'unknown' || state.operation.settlement === 'reconciling')),
-    refetchInterval: query => query.state.data && (query.state.data.state === 'completed' || query.state.data.state === 'failed') && query.state.data.settlement !== 'reconciling' ? false : 3000,
-    retry: false
-  })
-
-  useEffect(() => {
-    if (operation.data && state) { acceptOperation(state, operation.data) }
-    // Only new server data settles an operation; render state is not authority.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [operation.data])
-
-  const begin = async (entry: CatalogEntry, action: CatalogAction) => {
+  // Every action, including resuming a pending or unknown outcome, starts from a fresh provider
+  // review: the provider binds that review to its own pending operation. Nothing replays a token.
+  const review = async (target: string, action: CatalogAction, version?: string | null) => {
     if (state?.busy) { return }
-    const previous = $providerActions.get()[providerActionKey(scope, entry.identifier)]
-    select(entry.identifier)
+    const previous = $providerActions.get()[providerActionKey(scope, target)]
+    select(target)
 
-    if (previous && needsProviderRecovery(previous)) { return }
+    if (previous?.busy) { return }
 
-    save({ identifier: entry.identifier, action, busy: true })
+    save({ identifier: target, action, busy: true })
 
     try {
-      const version = action === 'update' ? entry.management?.latest_version : entry.version
-      const review = await reviewProvider(pin, entry.identifier, action, version || undefined)
+      const next = await reviewProvider(pin, target, action, version || undefined)
 
-      if (review.identifier !== entry.identifier || review.action !== action) { throw new Error('invalid_response') }
+      if (next.identifier !== target || next.action !== action) { throw new Error('invalid_response') }
 
-      save({ identifier: entry.identifier, action, busy: false, review })
+      save({ identifier: target, action, busy: false, review: next })
     } catch (error) {
-      save({ identifier: entry.identifier, action, busy: false, error: String(error) })
+      save({ identifier: target, action, busy: false, error: String(error) })
     }
   }
+
+  const begin = (entry: CatalogEntry, action: CatalogAction) =>
+    review(entry.identifier, action, action === 'update' ? entry.management?.latest_version : entry.version)
 
   const confirm = async (acknowledgements: string[]) => {
     const snapshot = identifier ? $providerActions.get()[providerActionKey(scope, identifier)] : undefined
@@ -91,8 +80,26 @@ export function useProviderAction(profile: ProfileScope) {
       const message = String(error)
       const needsReview = /review_changed|review_expired|ownership_conflict|policy_denied|permission_denied|consent_required/.test(message)
       save({ ...confirming, busy: false, review: needsReview ? undefined : snapshot.review, uncertain: !needsReview, error: message })
+
+      // An unknown outcome may still have changed files: show the inventory as it now is.
+      if (!needsReview) { refresh() }
     }
   }
 
-  return { state, begin, confirm, operationError: operation.error, retryStatus: () => void operation.refetch(), close: () => { if (!state?.busy) { select(null) } } }
+  const resume = async () => {
+    if (!state || state.busy) { return }
+    refresh()
+    await review(state.identifier, state.action, state.review?.version)
+  }
+
+  // Only an in-flight confirm outlives its dialog; reopening any settled or uncertain state
+  // reviews afresh, so nothing else needs to be kept.
+  const close = () => {
+    if (state?.busy) { return }
+
+    if (state) { $providerActions.setKey(providerActionKey(scope, state.identifier), undefined) }
+    select(null)
+  }
+
+  return { state, begin, confirm, resume, close }
 }

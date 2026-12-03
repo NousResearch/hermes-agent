@@ -1,8 +1,8 @@
 name: hermes-mesh
 title: Hermes Mesh
 repo: https://github.com/MeshChiefOfficial/hermes-mesh
-sha: "d1f6584813cb6d7572dfebf3d13dc100d6fffeb6"
-version: "1.8.0"
+sha: "8515f688f62e625eaeb92ccff6eec18ebdfdfbae"
+version: "1.8.2"
 description: |
   Mobile and web companion host for Hermes Agent with per-project chats, stylized
   character bot avatars (plus custom image upload) & subtle thread backgrounds,

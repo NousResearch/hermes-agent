@@ -996,7 +996,7 @@ class TestListingGroups:
     @staticmethod
     def _search_description(tool_search_config):
         from pathlib import Path
-        from tools.tool_search import assemble_tool_defs
+        from tools.deferral import assemble_tool_defs
         Path(os.environ["HERMES_HOME"], "config.yaml").write_text(
             f"tools:\n  tool_search:\n{tool_search_config}", encoding="utf-8")
         defs = (TestListingGroups._defs("mcp-big", 40) + TestListingGroups._defs("mcp-small", 2)

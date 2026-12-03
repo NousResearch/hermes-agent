@@ -185,14 +185,18 @@ def test_sweep_reclaims_terminal_kanban_worktree(repo, tmp_path, monkeypatch):
     hermes_home = tmp_path / "hermes-home"
     hermes_home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(hermes_home))
+    monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
     import sqlite3
 
     db = hermes_home / "kanban.db"
     conn = sqlite3.connect(db)
+    conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, status TEXT NOT NULL)")
     conn.execute("INSERT INTO tasks (id, status) VALUES (?, ?)", ("t_d0ae001", "done"))
     conn.execute("INSERT INTO tasks (id, status) VALUES (?, ?)", ("t_a1b2c3d", "running"))
     conn.commit()
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     conn.close()
 
     from hermes_cli import worktree_gc

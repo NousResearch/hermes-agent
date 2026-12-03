@@ -38,15 +38,22 @@ _KANBAN_TERMINAL_STATUSES = frozenset({"done", "archived", "failed", "cancelled"
 
 
 def _kanban_board_db_paths() -> list[Path]:
-    """Existing kanban board DB files (default + named boards), best-effort."""
-    try:
-        from hermes_constants import get_hermes_home
+    """Existing kanban board DB files (default + named boards), best-effort.
 
-        home = get_hermes_home()
+    Discovery goes through the kanban module's shared-root helpers so it
+    honours ``HERMES_KANBAN_HOME`` / ``HERMES_KANBAN_DB`` the same way the rest
+    of kanban does (not the profile-scoped ``get_hermes_home()``).
+    """
+    try:
+        from hermes_cli import kanban_db
+
+        home = kanban_db.kanban_home()
+        root = kanban_db.boards_root()
+        default_db = kanban_db.kanban_db_path("default")
     except Exception:
         return []
-    candidates = [home / "kanban.db"]
-    root = home / "kanban" / "boards"
+
+    candidates = [default_db, home / "kanban.db"]
     try:
         if root.is_dir():
             for child in root.iterdir():
@@ -54,6 +61,18 @@ def _kanban_board_db_paths() -> list[Path]:
                     candidates.append(child / "kanban.db")
     except OSError:
         pass
+
+    # Honour an explicit HERMES_KANBAN_DB pin even when it points somewhere
+    # outside the shared root (the dispatcher injects it into workers).
+    try:
+        import os
+
+        pinned = os.environ.get("HERMES_KANBAN_DB", "").strip()
+        if pinned:
+            candidates.append(Path(pinned).expanduser())
+    except Exception:
+        pass
+
     found: list[Path] = []
     seen: set[Path] = set()
     for path in candidates:
@@ -87,7 +106,7 @@ def kanban_worktree_eligibility(name: str) -> tuple[bool, str]:
     saw_any = False
     for db_path in db_paths:
         try:
-            uri = db_path.resolve().as_uri() + "?mode=ro&immutable=1"
+            uri = db_path.resolve().as_uri() + "?mode=ro"
         except Exception:
             return False, "kanban task tree (board DB path unreadable; fail-safe keep)"
         conn = None
@@ -522,9 +541,16 @@ def worktrees_summary(repo_root: str, *, size_below_count: Optional[int] = None)
     if not worktrees_dir.exists():
         return 0, None
     try:
-        count = sum(1 for e in worktrees_dir.iterdir() if e.is_dir())
+        entries = [e for e in worktrees_dir.iterdir() if e.is_dir()]
     except Exception:
         return 0, None
+    count = 0
+    for entry in entries:
+        if _KANBAN_RE.match(entry.name):
+            eligible, _reason = kanban_worktree_eligibility(entry.name)
+            if not eligible:
+                continue
+        count += 1
     if size_below_count is not None and count >= size_below_count:
         return count, None
     return count, _tree_size_mb(worktrees_dir, timeout=20)

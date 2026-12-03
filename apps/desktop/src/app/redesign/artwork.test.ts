@@ -194,7 +194,7 @@ describe('installArtworkAttributes', () => {
     expect(localStorage.getItem(ARTWORK_KEY)).toBeNull()
   })
 
-  it('turns the artwork off and back on: on again, the launches rotate as before any choice', () => {
+  it('turns the artwork off and back on: on again, the launches rotate and survive reload', async () => {
     dispose = installArtworkAttributes(root)
     const launchPick = root.dataset.artworkDark
 
@@ -204,9 +204,20 @@ describe('installArtworkAttributes', () => {
 
     setArtworkShown(true)
     expect(root.dataset.artworkDark).toBe(launchPick)
-    expect(localStorage.getItem(ARTWORK_CHOICE_KEY)).toBeNull()
-  })
+    expect(localStorage.getItem(ARTWORK_CHOICE_KEY)).toBe('rotate')
 
+    // Simulate reload: rotating preference must survive instead of snapping back to 'none'.
+    vi.resetModules()
+    const fresh = await import('./artwork')
+    const { $shellChoice: freshShell } = await import('@/store/shell-variant')
+    freshShell.set(true)
+    const disposeFresh = fresh.installArtworkAttributes(root)
+
+    expect(fresh.$artworkChoice.get()).toBe('rotate')
+    expect(root.dataset.artworkDark).not.toBe('none')
+    disposeFresh()
+    freshShell.set(null)
+  })
   // What a build without the "none" choice does with one stored by a build that has it (a revert,
   // or an older client reading the synced preference): any value it does not know is no choice.
   it('reads a stored choice it does not know as no background', async () => {

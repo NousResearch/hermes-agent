@@ -134,6 +134,23 @@ def _log_drain_failure(task):
 
 
 @contextlib.asynccontextmanager
+async def thread_owned_rlock(lock, *, poll_s=0.005):
+    """Acquire a ``threading.RLock`` without blocking the asyncio owner loop.
+
+    The loop thread must remain the RLock owner because code inside the critical section calls
+    re-entrant stream helpers.  A blocking acquire would freeze every control-plane task, so retry
+    the non-blocking acquire after a short async yield.  Cancellation while waiting owns nothing;
+    cancellation inside the section still releases on the same loop thread.
+    """
+    while not lock.acquire(blocking=False):
+        await asyncio.sleep(poll_s)
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+@contextlib.asynccontextmanager
 async def keyed_turn(table, key, *, queued=None):
     """One FIFO turn per *key*: ``table[key]`` is ``[asyncio.Lock(), holder + waiters]``, created on
     first use and deleted when the last one leaves. asyncio's Lock is FIFO and a cancelled waiter gives
@@ -392,7 +409,7 @@ class SessionAuthority:
         self.authorize(actor, ref, 'session:read')
         live = self.sessions[ref.session_id]
         from gateway.session_queued_controls import pending_rows
-        with live.event_stream.lock:
+        async with thread_owned_rlock(live.event_stream.lock):
             handle = self._handle(ref)  # before the viewer joins: a delete committed meanwhile is not_found
             subscription = next((key for key, member in live.subscribers.items()
                                  if member == actor), None) or uuid.uuid4().hex

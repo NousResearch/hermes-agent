@@ -9,8 +9,8 @@ from hermes_cli import update_cmd_fleet_checkout as chk
 
 
 def _identity(monkeypatch, sha, source):
-    import hermes_cli.build_info as bi
-    monkeypatch.setattr(bi, "get_code_identity", lambda refresh=False: {"sha": sha, "short_sha": sha[:8], "source": source})
+    import hermes_cli.version_info as vi
+    monkeypatch.setattr(vi, "get_code_identity", lambda refresh=False: {"sha": sha, "short_sha": sha[:8], "source": source})
 
 
 def test_build_stamped_image_contains_exactly_its_stamp(monkeypatch):

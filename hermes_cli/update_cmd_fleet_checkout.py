@@ -22,12 +22,10 @@ def checkout_contains(sha: str) -> bool:
     Fail-closed on purpose: an unknown ancestry is not evidence that the fleet serves the update.
 
     A Docker/Cloud image has no ``.git``; its identity is the baked build stamp
-    (``build_info.get_code_identity`` → ``source == "build-file"``). There is no history to walk, so
-    "contained" collapses to "equal to the stamp" — without this the probe was always False on an
-    image and the pending-restart catch-up printed "every gateway serves the checkout" and "still
-    off the checkout code" in the same breath.
+    (``version_info.get_code_identity`` → ``source == "build-file"``). There is no history to walk, so
+    "contained" collapses to "equal to the stamp".
     """
-    from hermes_cli.build_info import get_code_identity
+    from hermes_cli.version_info import get_code_identity
     from hermes_cli.update_cmd import _m
     identity = get_code_identity() or {}
     if identity.get("source") == "build-file":

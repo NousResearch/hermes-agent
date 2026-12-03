@@ -51,7 +51,7 @@ class Text:
     prompt_tokens: int = 100
     completion_tokens: int = 20
     cached_tokens: int = 0
-    finish_reason: str = "stop"
+    finish_reason: str | None = "stop"
 
 
 @dataclass

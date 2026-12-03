@@ -5,10 +5,10 @@ import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect, useRef } from 'react'
 
 import { LanguageSwitcher } from '@/components/language-switcher'
-import { SegmentedControl } from '@/components/ui/segmented-control'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
-import { $chatTextScale, setChatTextScale } from '@/store/chat-text-scale'
+import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
 import { $spentTipCount, $tipsEnabled, resetTips, setTipsEnabled } from '@/store/tips'
 import { $toursEnabled, setToursEnabled } from '@/store/tours'
 import { useTheme } from '@/themes/context'
@@ -83,18 +83,24 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
             <RedesignedInterfaceToggle />
             <ListRow
               action={
-                <SegmentedControl
-                  onChange={value => {
+                <Select
+                  onValueChange={value => {
                     triggerHaptic('selection')
                     setChatTextScale(Number(value))
                   }}
-                  options={[
-                    { id: '100', label: copy.small },
-                    { id: '110', label: copy.default },
-                    { id: '125', label: copy.large }
-                  ]}
                   value={String(chatTextScale)}
-                />
+                >
+                  <SelectTrigger aria-label={copy.size}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {CHAT_TEXT_SCALE_PRESETS.map(value => (
+                      <SelectItem key={value} value={String(value)}>
+                        {value}%
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               }
               description={copy.sizeDescription}
               id={settingElementId(ids.chatTextScale)}

@@ -1,7 +1,9 @@
 import { useStore } from '@nanostores/react'
-import { useEffect } from 'react'
+import { useEffect, useId } from 'react'
 import { useLocation } from 'react-router'
 
+import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
+import { useContributions } from '@/contrib/react/use-contributions'
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
 
 import { $openSheet, $shellSheet, closeOpenSheet, type OpenSheet } from './shell-sheet'
@@ -14,11 +16,30 @@ const SHEET_SURFACE: Record<OpenSheet, string> = {
   sessions: '[data-narrow-overlay]'
 }
 
+/** Stable pane bodies are siblings of the overlay chrome, not descendants: native guests must
+ *  never be reparented. Include only the body currently placed in this sheet. */
+function sheetContentRoots(surface: HTMLElement): HTMLElement[] {
+  const paneId = surface.dataset.narrowOverlay
+
+  const bodies = paneId
+    ? [...document.querySelectorAll<HTMLElement>('[data-pane-host][data-pane-overlay]')].filter(
+        body => body.dataset.paneHost === paneId && !body.closest('[hidden],[inert]')
+      )
+    : []
+
+  return [surface, ...bodies]
+}
+
 /** Where focus lands in a sheet: its selected row, else the sheet itself (not its first button,
  *  whose tooltip would open on focus and take the first Esc). */
 function sheetFocusTarget(sheet: OpenSheet): HTMLElement | null {
   const surface = document.querySelector<HTMLElement>(SHEET_SURFACE[sheet])
-  const current = surface?.querySelector<HTMLElement>('[aria-current="page"]')
+
+  const current =
+    surface &&
+    sheetContentRoots(surface)
+      .map(root => root.querySelector<HTMLElement>('[aria-current="page"]'))
+      .find(Boolean)
 
   if (current || !surface) {
     return current ?? null
@@ -38,8 +59,55 @@ function visibleFocusables(container: HTMLElement): HTMLElement[] {
   )
 }
 
+/** Yield to an active modal that has hidden this sheet, or portals named by its expanded
+ *  triggers (recursively). Merely focusing something across the scrim is not ownership. */
+function inNestedFocusScope(active: HTMLElement | null, roots: HTMLElement[]): boolean {
+  if (!active) {
+    return false
+  }
+
+  if (
+    active.closest('[role="dialog"][data-state="open"]') &&
+    !active.closest('[aria-hidden="true"]') &&
+    roots.every(root => root.closest('[data-aria-hidden="true"]'))
+  ) {
+    return true
+  }
+
+  const visited = new Set(roots)
+  const pending = [...roots]
+
+  for (const root of pending) {
+    for (const trigger of root.querySelectorAll<HTMLElement>('[aria-expanded="true"][aria-controls]')) {
+      for (const id of trigger.getAttribute('aria-controls')!.split(/\s+/)) {
+        const content = document.getElementById(id)
+
+        if (!content || visited.has(content) || content.closest('[hidden],[inert]')) {
+          continue
+        }
+
+        if (content.contains(active)) {
+          return true
+        }
+
+        visited.add(content)
+        pending.push(content)
+      }
+    }
+  }
+
+  return false
+}
+
 function trapSheetTabKey(event: KeyboardEvent, surface: HTMLElement) {
-  const focusables = visibleFocusables(surface)
+  const roots = sheetContentRoots(surface)
+  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
+
+  if (inNestedFocusScope(active, roots)) {
+    return
+  }
+
+  const focusables = roots.flatMap(visibleFocusables)
 
   if (focusables.length === 0) {
     event.preventDefault()
@@ -48,18 +116,26 @@ function trapSheetTabKey(event: KeyboardEvent, surface: HTMLElement) {
     return
   }
 
-  const first = focusables[0]
-  const last = focusables[focusables.length - 1]
-  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  const activeRoot = roots.find(root => active && root.contains(active))
+  const index = active ? focusables.indexOf(active) : -1
 
-  if (event.shiftKey) {
-    if (!active || active === first || !surface.contains(active)) {
+  if (index < 0) {
+    if (!activeRoot || active === surface) {
       event.preventDefault()
-      last.focus()
+      focusables[event.shiftKey ? focusables.length - 1 : 0].focus()
     }
-  } else if (!active || active === last || !surface.contains(active)) {
+
+    return
+  }
+
+  const nextIndex = index + (event.shiftKey ? -1 : 1)
+  const next = focusables[(nextIndex + focusables.length) % focusables.length]
+
+  // Chrome and a stable guest body need not be adjacent in DOM order. Bridge their
+  // logical boundary explicitly, without ever moving a connected native guest.
+  if (nextIndex < 0 || nextIndex >= focusables.length || !activeRoot?.contains(next)) {
     event.preventDefault()
-    first.focus()
+    next.focus()
   }
 }
 
@@ -70,6 +146,7 @@ function restoreAttr(el: HTMLElement, name: string, prev: string | null) {
     el.setAttribute(name, prev)
   }
 }
+
 /** Behaviour every redesign sheet shares (DESIGN.md › Responsive), mounted once by the redesigned
  *  shell: choosing a destination (any navigation) closes the sheet; focus moves into a sheet when it
  *  opens and returns to what opened it when it closes; Esc closes the band's own sheets (the pane
@@ -79,6 +156,9 @@ export function ShellSheetController() {
   const { pathname, search } = useLocation()
   const sheet = useStore($openSheet)
   const shellSheet = useStore($shellSheet)
+  const overlayPaneIds = useStore($narrowOverlayPaneIds)
+  const panes = useContributions('panes')
+  const ownershipId = useId()
   const route = `${pathname}${search}`
 
   // Any navigation is a pick (mounting with nothing open is a no-op).
@@ -105,25 +185,46 @@ export function ShellSheetController() {
   }, [sheet])
 
   useEffect(() => {
-    if (!shellSheet) {
+    if (!sheet) {
       return
     }
 
-    const release = pushEscapeLayer(ESCAPE_PRIORITY.sheet)
-    const surface = document.querySelector<HTMLElement>(SHEET_SURFACE[shellSheet])
+    // Pane overlays own their Escape layer, but every redesign sheet is modal.
+    const release = shellSheet ? pushEscapeLayer(ESCAPE_PRIORITY.sheet) : undefined
+    const surface = document.querySelector<HTMLElement>(SHEET_SURFACE[sheet])
     const prevRole = surface?.getAttribute('role') ?? null
     const prevModal = surface?.getAttribute('aria-modal') ?? null
+    const prevLabel = surface?.getAttribute('aria-label') ?? null
+    const prevOwns = surface?.getAttribute('aria-owns') ?? null
+    const bodies = surface ? sheetContentRoots(surface).slice(1) : []
+    const bodyIds = bodies.map(body => body.getAttribute('id'))
 
     if (surface) {
       surface.setAttribute('role', 'dialog')
       surface.setAttribute('aria-modal', 'true')
+
+      // aria-owns joins the stable body to its modal in the accessibility tree only.
+      // Its connected DOM host (and any native guest) must remain where it was mounted.
+      if (bodies.length > 0) {
+        bodies.forEach((body, index) => {
+          if (!body.id) {
+            body.id = `${ownershipId}-body-${index}`
+          }
+        })
+        surface.setAttribute('aria-owns', [prevOwns, ...bodies.map(body => body.id)].filter(Boolean).join(' '))
+      }
+
+      if (surface.dataset.narrowOverlay && !prevLabel && !surface.hasAttribute('aria-labelledby')) {
+        const pane = panes.find(pane => pane.id === surface.dataset.narrowOverlay)
+        surface.setAttribute('aria-label', typeof pane?.title === 'string' ? pane.title : surface.dataset.narrowOverlay)
+      }
     }
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented && isTopEscapeLayer(ESCAPE_PRIORITY.sheet)) {
+      if (shellSheet && event.key === 'Escape' && !event.defaultPrevented && isTopEscapeLayer(ESCAPE_PRIORITY.sheet)) {
         event.preventDefault()
         closeOpenSheet()
-      } else if (event.key === 'Tab' && surface) {
+      } else if (event.key === 'Tab' && !event.defaultPrevented && surface) {
         trapSheetTabKey(event, surface)
       }
     }
@@ -132,14 +233,19 @@ export function ShellSheetController() {
 
     return () => {
       window.removeEventListener('keydown', onKeyDown)
-      release()
+      release?.()
 
       if (surface) {
         restoreAttr(surface, 'role', prevRole)
         restoreAttr(surface, 'aria-modal', prevModal)
+        restoreAttr(surface, 'aria-label', prevLabel)
+        restoreAttr(surface, 'aria-owns', prevOwns)
       }
+
+      bodies.forEach((body, index) => restoreAttr(body, 'id', bodyIds[index]))
     }
-  }, [shellSheet])
+  }, [sheet, shellSheet, overlayPaneIds, panes, ownershipId])
+
   return null
 }
 

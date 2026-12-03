@@ -211,7 +211,7 @@ export function MakeItYours() {
                   return (
                     <label className="discovery-artwork" data-artwork="none" key={NO_ARTWORK}>
                       <input
-                        aria-label="No background"
+                        aria-label={copy.artwork.noBackground}
                         checked={noArtworkSelected}
                         className="sr-only"
                         name={`${group}-artwork`}
@@ -228,7 +228,7 @@ export function MakeItYours() {
                         </span>
                       )}
                       <span aria-hidden className="discovery-artwork-none-label">
-                        No background
+                        {copy.artwork.noBackground}
                       </span>
                     </label>
                   )

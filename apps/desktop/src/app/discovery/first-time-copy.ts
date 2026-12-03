@@ -31,7 +31,7 @@ export interface FirstTimeCopy {
       back: string
       color: string
       colors: Record<PortalAccent, string>
-      artwork: { title: string; selected: string; names: Record<Artwork, string> }
+      artwork: { title: string; selected: string; noBackground: string; names: Record<Artwork, string> }
     }
     ready: string
     footnote: string
@@ -177,6 +177,7 @@ const en: FirstTimeCopy = {
       artwork: {
         title: 'Make it beautiful',
         selected: 'Selected',
+        noBackground: 'No background',
         names: {
           ascend: 'Ascend',
           cathedral: 'Cathedral',
@@ -334,6 +335,7 @@ const fr: FirstTimeCopy = {
       artwork: {
         title: 'Rendez-le beau',
         selected: 'Choisi',
+        noBackground: 'Sans arrière-plan',
         names: {
           ascend: 'Ascend',
           cathedral: 'Cathedral',
@@ -491,6 +493,7 @@ const de: FirstTimeCopy = {
       artwork: {
         title: 'Mach es schön',
         selected: 'Ausgewählt',
+        noBackground: 'Kein Hintergrund',
         names: {
           ascend: 'Ascend',
           cathedral: 'Cathedral',
@@ -649,6 +652,7 @@ const es: FirstTimeCopy = {
       artwork: {
         title: 'Hazlo bonito',
         selected: 'Elegida',
+        noBackground: 'Sin fondo',
         names: {
           ascend: 'Ascend',
           cathedral: 'Cathedral',
@@ -806,6 +810,7 @@ const ja: FirstTimeCopy = {
       artwork: {
         title: '美しく彩る',
         selected: '選択中',
+        noBackground: '背景なし',
         names: {
           ascend: 'Ascend',
           cathedral: 'Cathedral',
@@ -963,6 +968,7 @@ const zh: FirstTimeCopy = {
       artwork: {
         title: '让它更美',
         selected: '已选',
+        noBackground: '无背景',
         names: {
           ascend: 'Ascend',
           cathedral: 'Cathedral',
@@ -1120,6 +1126,7 @@ const zhHant: FirstTimeCopy = {
       artwork: {
         title: '讓它更美',
         selected: '已選',
+        noBackground: '無背景',
         names: {
           ascend: 'Ascend',
           cathedral: 'Cathedral',
@@ -1277,6 +1284,7 @@ const ru: FirstTimeCopy = {
       artwork: {
         title: 'Сделайте красиво',
         selected: 'Выбрано',
+        noBackground: 'Без фона',
         names: {
           ascend: 'Ascend',
           cathedral: 'Cathedral',
@@ -1434,6 +1442,7 @@ const ar: FirstTimeCopy = {
       artwork: {
         title: 'اجعله جميلًا',
         selected: 'محدد',
+        noBackground: 'بدون خلفية',
         names: {
           ascend: 'Ascend',
           cathedral: 'Cathedral',

@@ -107,6 +107,11 @@ export function PortalTabOverflowChip({
         align="end"
         className="portal-tab-overflow-menu"
         onKeyDown={event => {
+          // Focused buttons own their native keyboard activation, not list selection.
+          if ((event.target as HTMLElement).closest('button')) {
+            return
+          }
+
           if (event.key === 'ArrowDown') {
             event.preventDefault()
             setHighlight(prev => (filtered.length ? (prev + 1) % filtered.length : 0))
@@ -128,7 +133,11 @@ export function PortalTabOverflowChip({
             <input
               aria-label={`Search ${tabs.length} tabs`}
               onChange={event => setQuery(event.target.value)}
-              onKeyDown={event => event.stopPropagation()}
+              onKeyDown={event => {
+                if (!['ArrowDown', 'ArrowUp', 'Enter', 'Escape'].includes(event.key)) {
+                  event.stopPropagation()
+                }
+              }}
               placeholder={`Search ${tabs.length} tabs`}
               ref={inputRef}
               type="text"

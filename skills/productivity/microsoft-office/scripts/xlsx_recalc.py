@@ -26,11 +26,71 @@ from __future__ import annotations
 
 import argparse
 import json
+import ntpath
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+
+def _resolve_soffice_path(soffice, *, is_windows=None):
+    """Prefer sibling soffice.com over soffice.exe on Windows.
+
+    soffice.exe is a GUI-subsystem wrapper that returns immediately;
+    soffice.com is the console wrapper that waits for conversion to finish.
+    """
+    if not soffice:
+        return soffice
+    if is_windows is None:
+        is_windows = sys.platform == "win32"
+    if is_windows and soffice.lower().endswith(".exe"):
+        com_path = soffice[:-4] + ".com"
+        if os.path.isfile(com_path):
+            return com_path
+    return soffice
+
+
+def _build_soffice_cmd(soffice, profile_dir, out_dir, src):
+    """Build headless LibreOffice recalculation command with an isolated profile."""
+    return [
+        soffice,
+        "--headless",
+        "--norestore",
+        f"-env:UserInstallation={Path(profile_dir).resolve().as_uri()}",
+        "--calc",
+        "--convert-to",
+        "xlsx:Calc MS Excel 2007 XML",
+        "--outdir",
+        out_dir,
+        str(src),
+    ]
+
+
+def _build_soffice_env(soffice, tmp_dir, base_env=None, *, is_windows=None, pathsep=None):
+    """Build subprocess environment for headless LibreOffice recalculation.
+
+    On Windows, inherit base_env (SystemRoot, TEMP, APPDATA, etc.) so
+    LibreOffice can initialize, and prepend the soffice directory with
+    ``os.pathsep`` (';'). On POSIX, keep a minimal environment with HOME
+    isolated to ``tmp_dir``.
+    """
+    if is_windows is None:
+        is_windows = sys.platform == "win32"
+    if pathsep is None:
+        pathsep = os.pathsep
+    if is_windows:
+        env = dict(os.environ if base_env is None else base_env)
+        soffice_dir = ntpath.dirname(soffice)
+        existing_path = env.get("PATH", "")
+        env["PATH"] = f"{soffice_dir}{pathsep}{existing_path}" if existing_path else soffice_dir
+        env["HOME"] = tmp_dir
+        return env
+    return {
+        "HOME": tmp_dir,
+        "PATH": f"{Path(soffice).parent.as_posix()}{pathsep}/usr/bin{pathsep}/bin",
+    }
 
 
 def count_cached(path):
@@ -65,7 +125,7 @@ def main(argv=None):
               file=sys.stderr)
         return 1
 
-    soffice = shutil.which("soffice")
+    soffice = _resolve_soffice_path(shutil.which("soffice"))
     if not soffice:
         print(json.dumps({
             "ok": True, "recalculated": False,
@@ -77,14 +137,14 @@ def main(argv=None):
         }, ensure_ascii=False))
         return 0
 
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        profile_dir = Path(tmp) / "lo_profile"
+        profile_dir.mkdir(exist_ok=True)
         proc = subprocess.run(
-            [soffice, "--headless", "--calc", "--convert-to", "xlsx:Calc "
-             "MS Excel 2007 XML", "--outdir", tmp, str(src)],
-            capture_output=True, text=True, encoding="utf-8",
+            _build_soffice_cmd(soffice, profile_dir, tmp, src),
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=args.timeout,
-            env={"HOME": tmp, "PATH": Path(soffice).parent.as_posix()
-                 + ":/usr/bin:/bin"}, check=False)
+            env=_build_soffice_env(soffice, tmp), check=False)
         produced = Path(tmp) / (src.stem + ".xlsx")
         if proc.returncode != 0 or not produced.exists():
             print(json.dumps({"ok": False,

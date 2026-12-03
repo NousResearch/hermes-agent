@@ -588,3 +588,100 @@ def test_recalc_reports_json_both_ways(tmp_path):
     formulas = json.loads(run("xlsx_read.py", out, "--formulas").stdout)
     entry = formulas["formulas"][0]
     assert entry["formula"] == "=SUM(A1:A2)" and entry["cached"] == 5
+
+
+def _load_xlsx_recalc():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "xlsx_recalc", SCRIPTS / "xlsx_recalc.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_recalc_windows_helpers_and_profile_isolation(tmp_path):
+    mod = _load_xlsx_recalc()
+    exe = tmp_path / "soffice.exe"
+    exe.write_bytes(b"")
+    assert mod._resolve_soffice_path(str(exe), is_windows=True) == str(exe)
+
+    com = tmp_path / "soffice.com"
+    com.write_bytes(b"")
+    assert mod._resolve_soffice_path(str(exe), is_windows=True) == str(com)
+    assert mod._resolve_soffice_path(str(exe), is_windows=False) == str(exe)
+
+    profile = tmp_path / "lo_profile"
+    profile.mkdir()
+    cmd = mod._build_soffice_cmd(str(com), profile, str(tmp_path), tmp_path / "book.xlsx")
+    assert cmd[0] == str(com)
+    assert "--headless" in cmd
+    assert "--norestore" in cmd
+    assert f"-env:UserInstallation={profile.resolve().as_uri()}" in cmd
+
+    win_env = mod._build_soffice_env(
+        r"C:\Program Files\LibreOffice\program\soffice.com",
+        r"C:\Temp\lo_tmp",
+        base_env={
+            "SystemRoot": r"C:\Windows",
+            "TEMP": r"C:\Temp",
+            "APPDATA": r"C:\AppData\Roaming",
+            "PATH": r"C:\Windows\System32",
+        },
+        is_windows=True,
+        pathsep=";",
+    )
+    assert win_env["SystemRoot"] == r"C:\Windows"
+    assert win_env["TEMP"] == r"C:\Temp"
+    assert win_env["APPDATA"] == r"C:\AppData\Roaming"
+    assert win_env["HOME"] == r"C:\Temp\lo_tmp"
+    assert win_env["PATH"] == (
+        r"C:\Program Files\LibreOffice\program;C:\Windows\System32"
+    )
+
+    posix_env = mod._build_soffice_env(
+        "/opt/libreoffice/program/soffice",
+        "/tmp/lo_tmp",
+        base_env={"UNRELATED_SECRET": "do-not-leak", "PATH": "/usr/local/bin"},
+        is_windows=False,
+        pathsep=":",
+    )
+    assert posix_env == {
+        "HOME": "/tmp/lo_tmp",
+        "PATH": "/opt/libreoffice/program:/usr/bin:/bin",
+    }
+
+
+def test_recalc_handles_non_utf8_stderr_without_crashing(tmp_path, monkeypatch, capsys):
+    mod = _load_xlsx_recalc()
+    book = tmp_path / "book.xlsx"
+    Workbook().save(book)
+
+    real_run = subprocess.run
+    seen_cmds = []
+
+    def run_non_utf8_stderr(cmd, **kwargs):
+        seen_cmds.append(cmd)
+        # Forward the exact encoding/errors kwargs xlsx_recalc passes to a real subprocess
+        # that emits non-UTF-8 CP1252 bytes on stderr.
+        return real_run(
+            [
+                sys.executable,
+                "-c",
+                "import sys; sys.stderr.buffer.write(b'errore: \\xe8\\xe0\\n'); sys.exit(1)",
+            ],
+            **{k: v for k, v in kwargs.items() if k != "env"},
+        )
+
+    monkeypatch.setattr(mod.shutil, "which", lambda _name: "/fake/soffice")
+    monkeypatch.setattr(mod.subprocess, "run", run_non_utf8_stderr)
+
+    rc = mod.main([str(book)])
+    assert rc == 1
+    captured = capsys.readouterr()
+    payload = json.loads(captured.err)
+    assert payload["ok"] is False
+    assert payload["error"] == "soffice conversion failed"
+    assert "errore:" in payload["stderr"]
+    assert "\ufffd" in payload["stderr"]
+    assert "--norestore" in seen_cmds[0]
+    assert any(a.startswith("-env:UserInstallation=file://") for a in seen_cmds[0])

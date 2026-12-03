@@ -1,4 +1,4 @@
-import { cleanup, render } from '@testing-library/react'
+import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { clearTypeTransitions, PortalTypeLabel, type TypeLabelSegment } from './portal-type-label'
@@ -48,5 +48,42 @@ describe('the Type transition offset', () => {
     const { container } = render(label(DONE))
 
     expect(offsetOf(container)).toBe('-300ms')
+  })
+})
+
+describe('the transition record', () => {
+  const flushUnmounts = () => act(async () => {})
+
+  it('forgets a slot once no label shows it', async () => {
+    const first = render(label(WORKING))
+    first.unmount()
+    await flushUnmounts()
+
+    // The chat comes back with other words: nothing on screen changed, so nothing plays.
+    const { container } = render(label(DONE))
+
+    expect(container.querySelector('.portal-type-slot.is-transitioning')).toBeNull()
+  })
+
+  it('keeps it while a live row swaps the wrapper around its label in one commit', async () => {
+    const { container, rerender } = render(<span>{label(WORKING)}</span>)
+
+    rerender(<time>{label(DONE)}</time>)
+    await flushUnmounts()
+    clock += 100
+    rerender(<time>{label(DONE)}</time>)
+
+    expect(offsetOf(container)).toBe('-0ms')
+  })
+
+  it('keeps it while another label still shows the slot', async () => {
+    const other = render(label(WORKING))
+    const { container, rerender } = render(label(WORKING))
+
+    other.unmount()
+    await flushUnmounts()
+    rerender(label(DONE))
+
+    expect(offsetOf(container)).toBe('-0ms')
   })
 })

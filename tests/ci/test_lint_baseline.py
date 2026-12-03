@@ -55,7 +55,7 @@ def _make_fake_tools(tmp_path: Path) -> tuple[str, str]:
         "    if not p.is_file(): continue\n"
         "    for i, line in enumerate(p.read_text(encoding='utf-8-sig').splitlines(), 1):\n"
         "        if 'PLANTED_RUFF' in line:\n"
-        "            out.append({'code': 'F841', 'filename': str(p.resolve()), 'location': {'row': i}, 'message': 'unused planted var'})\n"
+        "            out.append({'code': 'F841', 'filename': str(p.resolve()), 'location': {'row': i}, 'message': line.split('=')[0].strip()})\n"
         "print(json.dumps(out))\n",
         encoding="utf-8",
     )
@@ -73,7 +73,7 @@ def _make_fake_tools(tmp_path: Path) -> tuple[str, str]:
         "    if not p.is_file(): continue\n"
         "    for i, line in enumerate(p.read_text(encoding='utf-8-sig').splitlines(), 1):\n"
         "        if 'PLANTED_TY' in line:\n"
-        "            out.append({'check_name': 'invalid-assignment', 'location': {'path': p.as_posix(), 'positions': {'begin': {'line': i}}}, 'description': 'type mismatch planted'})\n"
+        "            out.append({'check_name': 'invalid-assignment', 'location': {'path': p.as_posix(), 'positions': {'begin': {'line': i}}}, 'description': line.split('=')[0].strip()})\n"
         "print(json.dumps(out))\n",
         encoding="utf-8",
     )
@@ -140,13 +140,41 @@ def test_cached_baseline_diff_ignores_preexisting_and_flags_planted_errors(tmp_p
     assert "F841" in summary and "invalid-assignment" in summary
 
 
-def test_sparse_fallback_on_cache_miss_catches_planted_errors_without_worktree(tmp_path):
-    repo, base_sha = _init_repo(tmp_path)
+def test_sparse_fallback_on_cache_miss_subtracts_preexisting_and_catches_new(tmp_path):
+    repo, _ = _init_repo(tmp_path)
+    # Seed a pre-existing warning inside the same file the PR will modify.
+    (repo / "pkg/mod.py").write_text(
+        "OLD_WARN = 1  # PLANTED_RUFF PLANTED_TY\ndef ok() -> int:\n    return 1\n",
+        encoding="utf-8",
+    )
+    _git(repo, "commit", "-q", "-am", "base with preexisting in mod.py")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+
     ruff_bin, ty_bin = _make_fake_tools(tmp_path)
     empty_cache = tmp_path / "empty-baseline"
-    (repo / "pkg/mod.py").write_text("def bad() -> int:\n    a = 1  # PLANTED_RUFF\n    b: int = 'x'  # PLANTED_TY\n    return 0\n", encoding="utf-8")
-    _git(repo, "commit", "-q", "-am", "planted")
 
+    # Modifying pkg/mod.py without adding new warnings subtracts OLD_WARN as unchanged (exit 0).
+    (repo / "pkg/mod.py").write_text(
+        "OLD_WARN = 1  # PLANTED_RUFF PLANTED_TY\ndef ok() -> int:\n    return 2\n",
+        encoding="utf-8",
+    )
+    _git(repo, "commit", "-q", "-am", "clean edit keeping preexisting")
+    out_clean = tmp_path / "out-miss-clean"
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "diff", "--base-sha", base_sha, "--baseline-dir", str(empty_cache),
+        "--out-dir", str(out_clean), "--fail-on-new",
+    ]) == 0
+    clean_summary = (out_clean / "summary.md").read_text(encoding="utf-8-sig")
+    assert "**Unchanged:** 1 pre-existing issues carried over." in clean_summary
+
+    # Adding new ruff + ty errors fails red under --fail-on-new.
+    (repo / "pkg/mod.py").write_text(
+        "OLD_WARN = 1  # PLANTED_RUFF PLANTED_TY\n"
+        "def bad() -> int:\n    a = 1  # PLANTED_RUFF\n    b: int = 'x'  # PLANTED_TY\n    return 0\n",
+        encoding="utf-8",
+    )
+    _git(repo, "commit", "-q", "-am", "planted")
     out_miss = tmp_path / "out-miss"
     rc = lint_baseline.main([
         "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
@@ -157,11 +185,10 @@ def test_sparse_fallback_on_cache_miss_catches_planted_errors_without_worktree(t
     summary = (out_miss / "summary.md").read_text(encoding="utf-8-sig")
     assert "sparse touched-files fallback" in summary
     assert "F841" in summary and "invalid-assignment" in summary
-    # Checkout stays clean (no leftover worktree or temp files).
     assert _git(repo, "status", "--short") == ""
 
 
-def test_baseline_key_invalidates_on_sha_ty_or_ruff_config_change(tmp_path):
+def test_baseline_key_and_generate_rejects_failed_checker(tmp_path):
     repo, base_sha = _init_repo(tmp_path)
     k1 = lint_baseline.compute_key(repo, base_sha, "0.0.89")["key"]
     k_ty = lint_baseline.compute_key(repo, base_sha, "0.0.90")["key"]
@@ -169,3 +196,21 @@ def test_baseline_key_invalidates_on_sha_ty_or_ruff_config_change(tmp_path):
     (repo / "ruff.toml").write_text((repo / "ruff.toml").read_text(encoding="utf-8-sig") + "\n# tweak\n", encoding="utf-8")
     k_cfg = lint_baseline.compute_key(repo, base_sha, "0.0.89")["key"]
     assert k1 != k_cfg
+
+    # A failing checker aborts baseline generation instead of caching an empty baseline.
+    bad_bin = tmp_path / "fail.py"
+    bad_bin.write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(2)\n", encoding="utf-8")
+    bad_bin.chmod(0o755)
+    bad_tool = str(bad_bin)
+    if sys.platform == "win32":
+        bad_cmd = tmp_path / "fail.cmd"
+        bad_cmd.write_text(f'@"{sys.executable}" "{bad_bin}" %*\r\n', encoding="utf-8")
+        bad_tool = str(bad_cmd)
+    out_dir = tmp_path / "failed-baseline"
+    import pytest
+    with pytest.raises(RuntimeError, match="failed"):
+        lint_baseline.main([
+            "--repo", str(repo), "--ruff-bin", bad_tool, "--ty-bin", bad_tool,
+            "generate", "--out-dir", str(out_dir), "--ty-version", "0.0.89",
+        ])
+    assert not (out_dir / "meta.json").exists()

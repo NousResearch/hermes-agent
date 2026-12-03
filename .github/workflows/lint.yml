@@ -49,11 +49,10 @@ jobs:
         uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
           ref: ${{ inputs.commit }}
-          # Blobless shallow checkout: depth-2 provides the PR merge commit and both
-          # parents (HEAD^1 = target branch tip, HEAD^2 = PR head) without fetching
-          # historical blobs; changed base blobs are fetched on demand.
-          fetch-depth: 2
-          filter: blob:none
+          # useblacksmith/checkout mounts a local NVMe git mirror: fetch-depth: 0 copies refs
+          # locally (~5s), whereas shallow or blob:none fetches disable alternate ref discovery
+          # and force a ~79s server-side pack recomputation.
+          fetch-depth: 0
 
       - uses: ./.github/actions/setup-pm
         id: setup

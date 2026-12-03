@@ -15,7 +15,6 @@ import argparse
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -70,6 +69,20 @@ def _config_hash(repo: Path) -> str:
     return h.hexdigest()[:12]
 
 
+def _config_hash_at(repo: Path, rev: str) -> str:
+    h = hashlib.sha256()
+    proc_ruff = _git(repo, "show", f"{rev}:ruff.toml", check=False)
+    if proc_ruff.returncode == 0:
+        h.update(b"ruff.toml\0")
+        h.update(proc_ruff.stdout.encode("utf-8"))
+        h.update(b"\0")
+    proc_pyp = _git(repo, "show", f"{rev}:pyproject.toml", check=False)
+    if proc_pyp.returncode == 0 and "[tool.ty" in proc_pyp.stdout:
+        h.update(b"pyproject.toml\0")
+        h.update(proc_pyp.stdout.encode("utf-8"))
+    return h.hexdigest()[:12]
+
+
 def _detect_ty_version(ty_cmd: list[str]) -> str:
     proc = subprocess.run(
         [*ty_cmd, "--version"],
@@ -107,13 +120,17 @@ def _atomic_write_text(path: Path, content: str) -> None:
     tmp.replace(path)
 
 
-def _normalize_ruff_json(raw: str, scan_root: Path) -> str:
+def _normalize_ruff_json(raw: str, scan_root: Path, *, strict: bool = False) -> str:
     """Rewrite ruff's absolute ``filename`` paths to POSIX paths relative to ``scan_root``."""
     try:
         entries = json.loads(raw or "[]")
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as exc:
+        if strict:
+            raise RuntimeError(f"ruff emitted invalid JSON: {exc}") from exc
         return "[]"
     if not isinstance(entries, list):
+        if strict:
+            raise RuntimeError("ruff JSON output was not a list")
         return "[]"
     root_resolved = scan_root.resolve()
     for entry in entries:
@@ -130,7 +147,7 @@ def _normalize_ruff_json(raw: str, scan_root: Path) -> str:
     return json.dumps(entries)
 
 
-def _run_ruff(cwd: Path, files: list[str] | None, ruff_bin: str) -> str:
+def _run_ruff(cwd: Path, files: list[str] | None, ruff_bin: str, *, strict: bool = False) -> str:
     cmd = [ruff_bin, "check", "--output-format", "json", "--exit-zero"]
     if files is not None:
         if not files:
@@ -147,10 +164,21 @@ def _run_ruff(cwd: Path, files: list[str] | None, ruff_bin: str) -> str:
         timeout=300,
         check=False,
     )
-    return _normalize_ruff_json(proc.stdout, cwd)
+    if strict and proc.returncode != 0:
+        raise RuntimeError(f"ruff failed (exit {proc.returncode}): {proc.stderr.strip()[:400]}")
+    if strict and not proc.stdout.strip():
+        raise RuntimeError(f"ruff emitted empty stdout: {proc.stderr.strip()[:400]}")
+    return _normalize_ruff_json(proc.stdout, cwd, strict=strict)
 
 
-def _run_ty(cwd: Path, files: list[str] | None, ty_bin: str, *, extra_search_path: Path | None = None) -> str:
+def _run_ty(
+    cwd: Path,
+    files: list[str] | None,
+    ty_bin: str,
+    *,
+    extra_search_path: Path | None = None,
+    strict: bool = False,
+) -> str:
     cmd = [ty_bin, "check", "--output-format", "gitlab", "--exit-zero"]
     if extra_search_path is not None:
         cmd.extend(["--extra-search-path", str(extra_search_path)])
@@ -169,11 +197,21 @@ def _run_ty(cwd: Path, files: list[str] | None, ty_bin: str, *, extra_search_pat
         timeout=300,
         check=False,
     )
+    if strict and proc.returncode != 0:
+        raise RuntimeError(f"ty failed (exit {proc.returncode}): {proc.stderr.strip()[:400]}")
     raw = proc.stdout.strip()
+    if strict and not raw:
+        raise RuntimeError(f"ty emitted empty stdout: {proc.stderr.strip()[:400]}")
     try:
         data = json.loads(raw or "[]")
-        return json.dumps(data if isinstance(data, list) else [])
-    except json.JSONDecodeError:
+        if not isinstance(data, list):
+            if strict:
+                raise RuntimeError("ty JSON output was not a list")
+            return "[]"
+        return json.dumps(data)
+    except json.JSONDecodeError as exc:
+        if strict:
+            raise RuntimeError(f"ty emitted invalid JSON: {exc}") from exc
         return "[]"
 
 
@@ -184,10 +222,11 @@ def _run_pair_parallel(
     ty_bin: str,
     *,
     extra_search_path: Path | None = None,
+    strict: bool = False,
 ) -> tuple[str, str]:
     with ThreadPoolExecutor(max_workers=2) as pool:
-        f_ruff = pool.submit(_run_ruff, cwd, files, ruff_bin)
-        f_ty = pool.submit(_run_ty, cwd, files, ty_bin, extra_search_path=extra_search_path)
+        f_ruff = pool.submit(_run_ruff, cwd, files, ruff_bin, strict=strict)
+        f_ty = pool.submit(_run_ty, cwd, files, ty_bin, extra_search_path=extra_search_path, strict=strict)
         return f_ruff.result(), f_ty.result()
 
 
@@ -280,7 +319,7 @@ def cmd_generate(args: argparse.Namespace) -> int:
     sha = _resolve_sha(repo, "HEAD")
     ty_ver = args.ty_version or _detect_ty_version([args.ty_bin])
     info = compute_key(repo, sha, ty_ver)
-    ruff_json, ty_json = _run_pair_parallel(repo, None, args.ruff_bin, args.ty_bin)
+    ruff_json, ty_json = _run_pair_parallel(repo, None, args.ruff_bin, args.ty_bin, strict=True)
     out_dir = args.out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     _atomic_write_text(out_dir / "ruff.json", ruff_json)
@@ -293,6 +332,54 @@ def cmd_generate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _collect_diff_reports(
+    repo: Path,
+    base_sha: str,
+    head_sha: str,
+    baseline_dir: Path | None,
+    ruff_bin: str,
+    ty_bin: str,
+) -> tuple[str, str, str, str, str]:
+    """Return ``(head_ruff, head_ty, base_ruff, base_ty, note)`` via cache hit, config full diff, or sparse fallback."""
+    if base_sha == head_sha:
+        return "[]", "[]", "[]", "[]", f"Base SHA equals HEAD ({head_sha[:12]}); skipped scan."
+    cfg_hash = _config_hash(repo)
+    if _baseline_matches(baseline_dir, base_sha, cfg_hash):
+        assert baseline_dir is not None
+        head_ruff, head_ty = _run_pair_parallel(repo, None, ruff_bin, ty_bin)
+        base_ruff = (baseline_dir / "ruff.json").read_text(encoding="utf-8-sig")
+        base_ty = (baseline_dir / "ty.json").read_text(encoding="utf-8-sig")
+        return head_ruff, head_ty, base_ruff, base_ty, f"Comparison mode: cached main baseline ({base_sha[:12]})."
+    # Config changes affect untouched files too, so fall back to a full comparison.
+    if _config_hash_at(repo, base_sha) != cfg_hash:
+        with tempfile.TemporaryDirectory(prefix="hermes-lint-base-full-") as tmp:
+            wt = Path(tmp) / "base"
+            _git(repo, "worktree", "add", "--detach", str(wt), base_sha)
+            try:
+                head_ruff, head_ty = _run_pair_parallel(repo, None, ruff_bin, ty_bin)
+                base_ruff, base_ty = _run_pair_parallel(wt, None, ruff_bin, ty_bin)
+            finally:
+                _git(repo, "worktree", "remove", "--force", str(wt), check=False)
+        return head_ruff, head_ty, base_ruff, base_ty, f"Comparison mode: full diff (lint config changed vs {base_sha[:12]})."
+    base_py, head_py = _changed_python_files(repo, base_sha, "HEAD")
+    if not base_py and not head_py:
+        return "[]", "[]", "[]", "[]", f"Comparison mode: sparse fallback (0 Python files changed vs {base_sha[:12]})."
+    with tempfile.TemporaryDirectory(prefix="hermes-lint-base-sparse-") as tmp:
+        sparse_root = Path(tmp)
+        present_base = _materialize_sparse_base(repo, base_sha, base_py, sparse_root)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            f_hr = pool.submit(_run_ruff, repo, head_py, ruff_bin)
+            f_ht = pool.submit(_run_ty, repo, head_py, ty_bin)
+            f_br = pool.submit(_run_ruff, sparse_root, present_base, ruff_bin)
+            f_bt = pool.submit(_run_ty, sparse_root, present_base, ty_bin, extra_search_path=repo)
+            head_ruff, head_ty, base_ruff, base_ty = f_hr.result(), f_ht.result(), f_br.result(), f_bt.result()
+    note = (
+        f"Comparison mode: sparse touched-files fallback "
+        f"(baseline cache miss for {base_sha[:12]}; {len(head_py)} head / {len(base_py)} base files)."
+    )
+    return head_ruff, head_ty, base_ruff, base_ty, note
+
+
 def cmd_diff(args: argparse.Namespace) -> int:
     repo = args.repo.resolve()
     base_sha = _resolve_sha(repo, args.base_sha)
@@ -302,48 +389,14 @@ def cmd_diff(args: argparse.Namespace) -> int:
     base_dir = out_dir / "base"
     head_dir.mkdir(parents=True, exist_ok=True)
     base_dir.mkdir(parents=True, exist_ok=True)
-    cfg_hash = _config_hash(repo)
 
-    if base_sha == head_sha:
-        _atomic_write_text(head_dir / "ruff.json", "[]")
-        _atomic_write_text(head_dir / "ty.json", "[]")
-        _atomic_write_text(base_dir / "ruff.json", "[]")
-        _atomic_write_text(base_dir / "ty.json", "[]")
-        note = f"Base SHA equals HEAD ({head_sha[:12]}); skipped scan."
-    elif _baseline_matches(args.baseline_dir, base_sha, cfg_hash):
-        head_ruff, head_ty = _run_pair_parallel(repo, None, args.ruff_bin, args.ty_bin)
-        _atomic_write_text(head_dir / "ruff.json", head_ruff)
-        _atomic_write_text(head_dir / "ty.json", head_ty)
-        shutil.copy2(args.baseline_dir / "ruff.json", base_dir / "ruff.json")
-        shutil.copy2(args.baseline_dir / "ty.json", base_dir / "ty.json")
-        note = f"Comparison mode: cached main baseline ({base_sha[:12]})."
-    else:
-        base_py, head_py = _changed_python_files(repo, base_sha, "HEAD")
-        if not base_py and not head_py:
-            _atomic_write_text(head_dir / "ruff.json", "[]")
-            _atomic_write_text(head_dir / "ty.json", "[]")
-            _atomic_write_text(base_dir / "ruff.json", "[]")
-            _atomic_write_text(base_dir / "ty.json", "[]")
-            note = f"Comparison mode: sparse fallback (0 Python files changed vs {base_sha[:12]})."
-        else:
-            with tempfile.TemporaryDirectory(prefix="hermes-lint-base-sparse-") as tmp:
-                sparse_root = Path(tmp)
-                present_base = _materialize_sparse_base(repo, base_sha, base_py, sparse_root)
-                with ThreadPoolExecutor(max_workers=4) as pool:
-                    f_hr = pool.submit(_run_ruff, repo, head_py, args.ruff_bin)
-                    f_ht = pool.submit(_run_ty, repo, head_py, args.ty_bin)
-                    f_br = pool.submit(_run_ruff, sparse_root, present_base, args.ruff_bin)
-                    f_bt = pool.submit(
-                        _run_ty, sparse_root, present_base, args.ty_bin, extra_search_path=repo
-                    )
-                    _atomic_write_text(head_dir / "ruff.json", f_hr.result())
-                    _atomic_write_text(head_dir / "ty.json", f_ht.result())
-                    _atomic_write_text(base_dir / "ruff.json", f_br.result())
-                    _atomic_write_text(base_dir / "ty.json", f_bt.result())
-            note = (
-                f"Comparison mode: sparse touched-files fallback "
-                f"(baseline cache miss for {base_sha[:12]}; {len(head_py)} head / {len(base_py)} base files)."
-            )
+    head_ruff, head_ty, base_ruff, base_ty, note = _collect_diff_reports(
+        repo, base_sha, head_sha, args.baseline_dir, args.ruff_bin, args.ty_bin
+    )
+    _atomic_write_text(head_dir / "ruff.json", head_ruff)
+    _atomic_write_text(head_dir / "ty.json", head_ty)
+    _atomic_write_text(base_dir / "ruff.json", base_ruff)
+    _atomic_write_text(base_dir / "ty.json", base_ty)
 
     summary_path = out_dir / "summary.md"
     diff_cmd = [

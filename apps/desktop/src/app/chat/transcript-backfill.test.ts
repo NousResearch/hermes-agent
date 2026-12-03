@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { ChatMessage } from '@/lib/chat-messages'
+import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
+import { coalesceToolOnlyAssistants, createToolMergeCache } from '@/lib/chat-runtime'
 import { $transcriptTailBySessionId, recordTranscriptTail, transcriptTailState } from '@/store/transcript-tail'
 
 import {
@@ -249,6 +250,59 @@ describe('mergeNewerTranscriptPage', () => {
 
     expect(mergeNewerTranscriptPage(existing, [chat('prompt', 10), duplicateFold])).toBe(existing)
     expect(mergeNewerTranscriptPage([], [chat('a', 1)])).toEqual([])
+  })
+
+  it('gives a tool result that opens the newer page to the call that closed the held one', () => {
+    const call = (id: number, callId: string) => ({
+      id,
+      role: 'assistant' as const,
+      content: id === 11 ? 'Checking.' : '',
+      timestamp: id,
+      tool_calls: [{ id: callId, function: { name: 'terminal', arguments: `{"command":"run ${callId}"}` } }]
+    })
+
+    const result = (id: number, callId: string) => ({
+      id,
+      role: 'tool' as const,
+      tool_call_id: callId,
+      tool_name: 'terminal',
+      content: `output of ${callId}`,
+      timestamp: id
+    })
+
+    // The page limit falls between the second call and its result.
+    const held = [
+      { id: 10, role: 'user' as const, content: 'check', timestamp: 10 },
+      call(11, 'tc-1'),
+      result(12, 'tc-1')
+    ]
+
+    const newer = [
+      call(13, 'tc-2'),
+      result(14, 'tc-2'),
+      { id: 15, role: 'user' as const, content: 'next', timestamp: 15 }
+    ]
+
+    const boundary = held.length + 1
+    const rows = [...held, ...newer]
+
+    const rendered = (messages: ChatMessage[]) =>
+      coalesceToolOnlyAssistants(messages, createToolMergeCache()).flatMap(message =>
+        message.parts.flatMap(part =>
+          part.type === 'tool-call'
+            ? [{ id: part.toolCallId, result: part.result, unpaired: part.unpairedStoredToolResult }]
+            : []
+        )
+      )
+
+    const paged = mergeNewerTranscriptPage(
+      toChatMessages(rows.slice(0, boundary)),
+      toChatMessages(rows.slice(boundary))
+    )
+
+    // Paging across the boundary renders the calls exactly as one page would.
+    expect(rendered(paged)).toEqual(rendered(toChatMessages(rows)))
+    expect(rendered(paged).map(call => call.result)).toEqual(['output of tc-1', 'output of tc-2'])
   })
 })
 

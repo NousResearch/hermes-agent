@@ -1574,3 +1574,127 @@ def test_index_desc_limit_sets_the_skill_manage_description_budget(tmp_path, mon
     created = json.loads(skill_manage(action="create", name="market-data", content=content))
     assert created["success"] is True, created
     assert "max 160 chars" in schema_desc()
+
+
+# =============================================================================
+# file_path validation must run before the approval gate
+# =============================================================================
+
+
+class TestValidateFilePathAbsolute:
+    """An absolute path can never name a location inside a skill directory."""
+
+    def test_absolute_path_is_rejected(self):
+        error = _validate_file_path("/etc/passwd")
+        assert error is not None
+        assert "Absolute paths are not allowed" in error
+        # The message must point at the tool that can write there, instead of
+        # reading as "use references/ instead" and inviting a doomed retry.
+        assert "terminal tool" in error
+
+    def test_absolute_path_under_an_allowed_name_is_still_rejected(self):
+        # 'references' as the first component would satisfy the subdirectory
+        # rule if the leading slash were ignored.
+        error = _validate_file_path("/references/guide.md")
+        assert error is not None
+        assert "Absolute paths are not allowed" in error
+
+    def test_relative_path_under_an_allowed_subdir_still_passes(self):
+        assert _validate_file_path("references/guide.md") is None
+
+    def test_skill_md_at_the_root_still_passes(self):
+        assert _validate_file_path("SKILL.md") is None
+
+
+class TestWriteFileValidatedBeforeGate:
+    """The gate stages a write and answers success:true.
+
+    A file_path the write could never honour must be refused on the call that
+    made it, not staged into pending/skills under a "staged for review"
+    success and rejected later, out of band.
+    """
+
+    def _staging_gate(self):
+        from approval import write_approval as wa
+        return patch.object(
+            wa, "evaluate_gate",
+            return_value=wa.GateDecision(stage=True, message="staged for review"),
+        )
+
+    def test_absolute_path_is_rejected_and_never_staged(self):
+        from approval import write_approval as wa
+        with self._staging_gate(), patch.object(
+            wa, "stage_write", return_value={"id": "test-pending-1"}
+        ) as mock_stage:
+            result = json.loads(skill_manage(
+                action="write_file",
+                name="some-skill",
+                file_path="/tmp/notes.txt",
+                file_content="hello",
+            ))
+        assert result["success"] is False
+        assert "Absolute paths are not allowed" in result["error"]
+        assert not result.get("staged")
+        mock_stage.assert_not_called()
+
+    def test_traversal_path_is_rejected_and_never_staged(self):
+        from approval import write_approval as wa
+        with self._staging_gate(), patch.object(
+            wa, "stage_write", return_value={"id": "test-pending-1"}
+        ) as mock_stage:
+            result = json.loads(skill_manage(
+                action="write_file",
+                name="some-skill",
+                file_path="references/../../../etc/passwd",
+                file_content="hello",
+            ))
+        assert result["success"] is False
+        assert not result.get("staged")
+        mock_stage.assert_not_called()
+
+    def test_valid_relative_path_still_reaches_the_gate(self):
+        from approval import write_approval as wa
+        with self._staging_gate(), patch.object(
+            wa, "stage_write", return_value={"id": "test-pending-1"}
+        ) as mock_stage:
+            result = json.loads(skill_manage(
+                action="write_file",
+                name="some-skill",
+                file_path="references/guide.md",
+                file_content="ok",
+            ))
+        assert result["success"] is True
+        assert result["staged"] is True
+        mock_stage.assert_called_once()
+
+    def test_batch_shape_is_rejected_and_never_staged(self):
+        # The advertised call shape: the whole batch is staged as ONE pending write,
+        # so an impossible path in any op must stop it before the gate.
+        from approval import write_approval as wa
+        with self._staging_gate(), patch.object(
+            wa, "stage_write", return_value={"id": "test-pending-1"}
+        ) as mock_stage:
+            result = json.loads(skill_manage(action="", name="", operations=[
+                {"action": "write_file", "name": "some-skill",
+                 "file_path": "references/guide.md", "file_content": "ok"},
+                {"action": "write_file", "name": "some-skill",
+                 "file_path": "/tmp/notes.txt", "file_content": "hello"},
+            ]))
+        assert result["success"] is False
+        assert "operations[1]" in result["error"]
+        assert "Absolute paths are not allowed" in result["error"]
+        assert not result.get("staged")
+        mock_stage.assert_not_called()
+
+    def test_batch_shape_with_valid_paths_still_reaches_the_gate(self):
+        from approval import write_approval as wa
+        with self._staging_gate(), patch.object(
+            wa, "stage_write", return_value={"id": "test-pending-1"}
+        ) as mock_stage:
+            result = json.loads(skill_manage(action="", name="", operations=[
+                {"action": "write_file", "name": "some-skill",
+                 "file_path": "references/guide.md", "file_content": "ok"},
+            ]))
+        assert result["success"] is True
+        assert result["staged"] is True
+        mock_stage.assert_called_once()

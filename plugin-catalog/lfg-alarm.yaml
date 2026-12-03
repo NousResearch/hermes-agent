@@ -14,7 +14,7 @@ description: >-
   Tools make, change and delete alarms and can ring every phone on an alarm the user made. The tool
   list comes from LFG Alarm's server at run time, so the pinned commit doesn't cover it. Hermes
   stores and refreshes the OAuth tokens. OAuth must be enabled with
-  `hermes mcp add lfg-alarm --url https://mcp.lfg.gm --auth oauth --connect-timeout 300`; the bundled
+  `hermes mcp add lfg-alarm --url https://mcp.lfg.gm --auth oauth`; the bundled
   mcp.json alone yields 401. That command replaces the package's server entry and its trust setting,
   so the README's next step sets it again:
   `hermes config set mcp_servers.lfg-alarm.trust untrusted`.

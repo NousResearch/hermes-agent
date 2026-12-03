@@ -37,7 +37,11 @@ def reload_env(monkeypatch):
 
     monkeypatch.setattr(_mcp_lifecycle, "shutdown_mcp_servers",
                         lambda *, scope=None: calls.__setitem__("shutdown", calls["shutdown"] + 1))
-    monkeypatch.setattr(_mcp_discovery, "discover_mcp_tools", lambda: calls.__setitem__("discover", calls["discover"] + 1))
+    monkeypatch.setattr(
+        _mcp_discovery,
+        "reconcile_mcp_servers_with_config",
+        lambda: calls.__setitem__("discover", calls["discover"] + 1) or {"removed": [], "added": [], "pending": []},
+    )
     monkeypatch.setattr(srv, "_compute_mcp_rev", lambda: rev_box["rev"])
 
     saved = (srv._mcp_reload_gen, srv._mcp_reload_loaded_rev, srv._mcp_reload_loaded_scope)
@@ -76,7 +80,7 @@ def test_failed_reload_is_an_error_and_no_generation_advance(reload_env, monkeyp
     def _boom():
         raise RuntimeError("flapping server")
 
-    monkeypatch.setattr(_mcp_discovery, "discover_mcp_tools", _boom)
+    monkeypatch.setattr(_mcp_discovery, "reconcile_mcp_servers_with_config", _boom)
 
     envelope = _reload(rev="rev-b")
 
@@ -150,7 +154,7 @@ def _run_leader_follower(reload_env, monkeypatch, follower_rev):
             leader_in_discovery.set()
             assert release_leader.wait(timeout=10)
 
-    monkeypatch.setattr(_mcp_discovery, "discover_mcp_tools", _slow_discover)
+    monkeypatch.setattr(_mcp_discovery, "reconcile_mcp_servers_with_config", _slow_discover)
 
     results: dict = {}
 

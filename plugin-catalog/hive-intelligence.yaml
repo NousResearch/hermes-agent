@@ -11,7 +11,7 @@ version: "1.20.2"
 readme: true
 platforms: []
 known_issues:
-  - "Sign in once after installing: hermes mcp add hive --url https://mcp.hiveintelligence.xyz/mcp --auth oauth --connect-timeout 300"
+  - "Sign in once after installing: hermes mcp add hive --url https://mcp.hiveintelligence.xyz/mcp --auth oauth"
 capabilities:
   provides_tools: []
   provides_hooks: []

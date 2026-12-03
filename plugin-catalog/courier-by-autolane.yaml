@@ -16,7 +16,7 @@ description: >-
   the user adds trust: untrusted to it. Hermes stores and refreshes the OAuth tokens. The tool list
   comes from Autolane's server at run time, so the pinned commit doesn't cover it. Invite-only for
   now. OAuth must be enabled with
-  `hermes mcp add courier-by-autolane --url https://mcp.goautolane.com/courier-mcp --auth oauth --connect-timeout 300`;
+  `hermes mcp add courier-by-autolane --url https://mcp.goautolane.com/courier-mcp --auth oauth`;
   the bundled mcp.json alone yields 401.
 maintainer: Autolane
 tier: community
@@ -26,7 +26,7 @@ docs_url: https://github.com/Autolane/hermes-courier-plugin/blob/65027e6025cdf51
 version: "1.0.0"
 platforms: []
 known_issues:
-  - "Sign in once after installing: hermes mcp add courier-by-autolane --url https://mcp.goautolane.com/courier-mcp --auth oauth --connect-timeout 300"
+  - "Sign in once after installing: hermes mcp add courier-by-autolane --url https://mcp.goautolane.com/courier-mcp --auth oauth"
 capabilities:
   provides_tools: []
   provides_hooks: []

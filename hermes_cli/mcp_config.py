@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import json
 import logging
 import os
 import re
@@ -870,21 +871,31 @@ def _add_probe_timeout(server_config: dict) -> Optional[float]:
     return login_connect_timeout(server_config)
 
 
+def _resolve_add_target(args) -> tuple[Optional[str], Optional[str], list[str]]:
+    url = getattr(args, "url", None)
+    command = getattr(args, "mcp_command", None)
+    cmd_args = list(getattr(args, "args", None) or [])
+    if cmd_args and cmd_args[0] == "--":
+        cmd_args = cmd_args[1:]
+    raw_target = list(getattr(args, "target", None) or [])
+    if raw_target and raw_target[0] == "--":
+        raw_target = raw_target[1:]
+    if raw_target and not url and not command:
+        if len(raw_target) == 1 and raw_target[0].startswith(("http://", "https://")):
+            url = raw_target[0]
+        else:
+            command = raw_target[0]
+            cmd_args = raw_target[1:] + cmd_args
+    return url, command, cmd_args
+
+
 def cmd_mcp_add(args):
     """Add a new MCP server with discovery-first tool selection."""
-    # A profile a plugin runs elsewhere: refused before a token is asked for and saved, and before the probe,
-    # whose refusal would read below as a failed connection that offers to save the entry anyway.
     from hermes_cli.profiles_run_elsewhere import exit_if_profile_runs_elsewhere
     exit_if_profile_runs_elsewhere("mcp add")
     name = args.name
-    url = getattr(args, "url", None)
-    # --command uses dest="mcp_command" (see hermes_cli/main.py for why the dest is renamed).
-    command = getattr(args, "mcp_command", None)
-    cmd_args = getattr(args, "args", None) or []
-    if cmd_args and cmd_args[0] == "--":
-        cmd_args = cmd_args[1:]
+    url, command, cmd_args = _resolve_add_target(args)
     auth_type = getattr(args, "auth", None)
-    raw_connect_timeout = getattr(args, "connect_timeout", None)
 
     server_config: dict[str, Any] = {}
     try:
@@ -929,8 +940,6 @@ def cmd_mcp_add(args):
             server_config["args"] = cmd_args
         if explicit_env:
             server_config["env"] = explicit_env
-    if raw_connect_timeout is not None:
-        server_config["connect_timeout"] = raw_connect_timeout
 
     if not _validate_or_warn(name, server_config):
         _record(False)
@@ -1001,6 +1010,18 @@ def cmd_mcp_remove(args):
 def cmd_mcp_list(args=None):
     """List all configured MCP servers."""
     servers = _get_mcp_servers()
+    if getattr(args, "as_json", False):
+        rows = [
+            {
+                "name": name,
+                "transport": "http" if "url" in cfg else "stdio",
+                "target": cfg.get("url") or cfg.get("command") or "",
+                "enabled": mcp_server_enabled(cfg),
+            }
+            for name, cfg in servers.items()
+        ]
+        print(json.dumps(rows, indent=2))
+        return
     if not servers:
         print()
         _info("No MCP servers configured.")
@@ -1407,19 +1428,66 @@ def cmd_mcp_configure(args):
     config.setdefault("mcp_servers", {})[name] = server_entry
     save_config(config)
     _success(f"Updated config: {len(chosen)}/{total} tools enabled")
-    _info("Run /reload mcp for changes to take effect.")
+
+
+def cmd_mcp_get(args):
+    """Show details for a single configured MCP server (and optionally probe live)."""
+    name = args.name
+    servers = _get_mcp_servers()
+    cfg = _lookup_server(name, servers)
+    if cfg is None:
+        return 1
+    if getattr(args, "probe", False):
+        return cmd_mcp_test(args)
+    payload = {
+        "name": name,
+        "transport": "http" if "url" in cfg else "stdio",
+        "enabled": mcp_server_enabled(cfg),
+        "url": cfg.get("url"),
+        "command": cfg.get("command"),
+        "args": cfg.get("args", []),
+        "tools": cfg.get("tools"),
+    }
+    if getattr(args, "as_json", False):
+        print(json.dumps(payload, indent=2))
+        return 0
+    print()
+    print(color(f"  MCP Server: {name}", Colors.CYAN + Colors.BOLD))
+    _info(f"Transport: {payload['transport']}")
+    _info(f"Target:    {payload['url'] or payload['command'] or '?'}")
+    _info(f"Enabled:   {'yes' if payload['enabled'] else 'no'}")
+    print()
+    return 0
+
+
+def cmd_mcp_logout(args):
+    """Clear stored OAuth tokens for one or all MCP servers without modifying config.yaml."""
+    from tools.mcp.oauth import remove_oauth_tokens
+
+    servers = _get_mcp_servers()
+    if getattr(args, "all", False):
+        for srv_name in sorted(servers):
+            remove_oauth_tokens(srv_name)
+        _success(f"Cleared stored OAuth tokens for {len(servers)} server(s).")
+        return 0
+    name = getattr(args, "name", None)
+    if not name:
+        _error("Specify a server name or --all.")
+        return 1
+    remove_oauth_tokens(name)
+    _success(f"Cleared stored OAuth tokens for '{name}'.")
+    return 0
 
 
 _MCP_USAGE = (
-    "hermes mcp add <name> --url <endpoint>        Add an HTTP server (--auth oauth for OAuth)",
-    "hermes mcp add <name> --command <cmd>         Add a stdio server",
-    "hermes mcp add <name> --preset <preset>       Add from a known preset",
+    "hermes mcp add <name> <url>                   Add an HTTP server (--auth oauth for OAuth)",
+    "hermes mcp add <name> -- <cmd> [args...]      Add a stdio server",
+    "hermes mcp list [--json]                      List configured servers",
+    "hermes mcp get <name> [--json] [--probe]      Inspect or probe a server",
     "hermes mcp remove <name>                      Remove a server",
-    "hermes mcp list                               List configured servers",
-    "hermes mcp test <name>                        Test connection",
+    "hermes mcp login <name> | --all               Authenticate OAuth server(s)",
+    "hermes mcp logout <name> | --all              Clear stored OAuth tokens",
     "hermes mcp configure <name>                   Toggle tools",
-    "hermes mcp login <name>                       Re-authenticate OAuth",
-    "hermes mcp reauth <name> | --all              Re-auth one or all OAuth servers",
 )
 
 
@@ -1430,29 +1498,18 @@ def _print_mcp_usage():
     print()
 
 
-def _cmd_catalog_removed(args):
-    """``picker`` / ``catalog`` / ``install`` stay one release so old scripts learn the replacement."""
-    name = getattr(args, "identifier", None) or "<name>"
-    print()
-    _warning("The MCP catalog was removed. Add the server directly:")
-    _info(f"  hermes mcp add {name} --url <url> [--auth oauth]")
-    print()
-    _print_mcp_usage()
-    return 1 if args.mcp_action == "install" else None
-
-
 def mcp_command(args):
     """Main dispatcher for ``hermes mcp`` subcommands."""
     action = getattr(args, "mcp_action", None)
+    if action == "login" and getattr(args, "all", False):
+        return cmd_mcp_reauth(args)
     handler = {
         "add": cmd_mcp_add, "remove": cmd_mcp_remove, "rm": cmd_mcp_remove, "list": cmd_mcp_list,
-        "ls": cmd_mcp_list, "test": cmd_mcp_test, "configure": cmd_mcp_configure,
+        "ls": cmd_mcp_list, "get": cmd_mcp_get, "test": cmd_mcp_test, "configure": cmd_mcp_configure,
         "config": cmd_mcp_configure, "login": cmd_mcp_login, "reauth": cmd_mcp_reauth,
-        "picker": _cmd_catalog_removed, "catalog": _cmd_catalog_removed,
-        "install": _cmd_catalog_removed,
+        "logout": cmd_mcp_logout,
     }.get(action)
     if handler:
-        # A handler's int return is the process exit code (``main()`` exits non-zero on it).
         return handler(args)
     cmd_mcp_list(args)
     _print_mcp_usage()

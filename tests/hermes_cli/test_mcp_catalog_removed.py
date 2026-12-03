@@ -28,16 +28,14 @@ def _run_cli(argv: list[str]):
     return args.func(args)
 
 
-@pytest.mark.parametrize(("argv", "rc", "hint"), [
-    (["install", "deepwiki"], 1, "hermes mcp add deepwiki --url <url>"),
-    (["catalog"], None, "hermes mcp add <name> --url <url>"),
-    (["picker"], None, "hermes mcp add <name> --url <url>"),
+@pytest.mark.parametrize("argv", [
+    ["install", "deepwiki"],
+    ["catalog"],
+    ["picker"],
 ])
-def test_catalog_cli_commands_print_the_mcp_add_equivalent(no_catalog, capsys, argv, rc, hint):
-    assert _run_cli(argv) == rc
-    out = capsys.readouterr().out
-    assert "MCP catalog was removed" in out
-    assert hint in out
+def test_catalog_cli_commands_are_removed(no_catalog, argv):
+    with pytest.raises(SystemExit):
+        _run_cli(argv)
 
 
 def test_bare_mcp_lists_configured_servers_and_usage(no_catalog, capsys):
@@ -50,7 +48,7 @@ def test_bare_mcp_lists_configured_servers_and_usage(no_catalog, capsys):
     assert _run_cli([]) is None
     out = capsys.readouterr().out
     assert "linear" in out
-    assert "hermes mcp add <name> --url <endpoint>" in out
+    assert "hermes mcp add <name> <url>" in out
     assert "catalog" not in out
 
 

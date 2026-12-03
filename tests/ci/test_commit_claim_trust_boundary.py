@@ -639,11 +639,11 @@ def test_commit_policy_runs_bundles_and_smoke_only_and_never_touches_release_or_
     assert evaluate(stable_wf["concurrency"]["group"], {"tag": "v0.33.0"}, {}) == "stable-release"
 
     pub_wf = _workflow("stable-release-publication.yml")
-    commit_wf_run = {"event_name": "workflow_run", "repository": "NousResearch/hermes-agent",
+    commit_wf_run = {"event_name": "workflow_run", "repository": "unitalkai/unitalk-desktop",
                      "event": {"workflow_run": {
                          "conclusion": "success",
                          "display_title": f"Commit release {COMMIT_TAG}",
-                         "head_repository": {"full_name": "NousResearch/hermes-agent"},
+                         "head_repository": {"full_name": "unitalkai/unitalk-desktop"},
                      }}}
     assert not gate(pub_wf["jobs"]["reconcile"]["if"], {}, {}, github=commit_wf_run)
     sandbox_wf = _workflow("sandbox-image.yml")
@@ -653,6 +653,13 @@ def test_commit_policy_runs_bundles_and_smoke_only_and_never_touches_release_or_
         **commit_wf_run["event"]["workflow_run"], "display_title": "Stable release rc.1-v0.33.0",
     }}}
     assert gate(sandbox_wf["jobs"]["build"]["if"], {}, {}, github=stable_wf_run)
+    foreign_wf_run = {**stable_wf_run, "event": {"workflow_run": {
+        **stable_wf_run["event"]["workflow_run"],
+        "head_repository": {"full_name": "other/fork"},
+    }}}
+    assert not gate(sandbox_wf["jobs"]["build"]["if"], {}, {}, github=foreign_wf_run)
+    assert not gate(sandbox_wf["jobs"]["build"]["if"], {}, {},
+                    github={**stable_wf_run, "repository": "other/fork"})
 
     # Desktop store submission never runs on commit claims, and post-build receipt tag step is retired.
     desktop = _workflow("desktop-bundled-release.yml")["jobs"]

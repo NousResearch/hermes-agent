@@ -74,14 +74,59 @@ def _dir_tree_signature(root, sig, depth=_SIGNATURE_MAX_DEPTH) -> None:
             _dir_tree_signature(os.path.join(root, name), sig, depth - 1)
 
 
+# Per-pass memo of a root's directory-tree signature. A gateway signs every scope a session has
+# published commands for (up to _MAX_WATCHED_SCOPES of them) on one poll, and scopes of the same
+# profile share that profile's skills root: the same tree was walked once per scope. Measured on
+# the live dashboard, 32 watched scopes resolved to 1 unique root and the walk was repeated 27x
+# over — 0.76s of stat work per 2.0s poll, so the watcher never finished a pass in time and the
+# loop never slept.
+#
+# The memo is per-pass on purpose: it must not outlive the pass that opened it, or a change
+# between passes would be invisible. It also makes the pass CONSISTENT — every scope in one pass
+# sees the same snapshot of a shared root, where before they could straddle a change.
+_ROOT_SIG_MEMO: contextvars.ContextVar[Optional[dict[str, tuple]]] = contextvars.ContextVar(
+    "skills_root_sig_memo", default=None)
+
+
+@contextmanager
+def root_signature_memo():
+    """Memoize each root's directory-tree signature for the duration of one pass.
+
+    Wraps the scope loop of ``agent.skill_commands.published_scopes_signature``: scopes that
+    reference the same root reuse that root's walk instead of repeating it. Yields the memo dict
+    (empty on entry, dropped on exit) so a caller can inspect it.
+    """
+    token = _ROOT_SIG_MEMO.set({})
+    try:
+        yield _ROOT_SIG_MEMO.get()
+    finally:
+        _ROOT_SIG_MEMO.reset(token)
+
+
 def _skills_scan_signature(dirs_to_scan, disabled) -> tuple:
     """Stat-based change signature over every directory the catalog walks; platform is read via
-    ``agent.skill_utils.sys`` so test patches are honored."""
+    ``agent.skill_utils.sys`` so test patches are honored.
+
+    Inside a :func:`root_signature_memo` block each root's tree is walked ONCE and the result is
+    reused for every scope that references it (see the memo for why). Outside one, every root is
+    walked per call, exactly as before.
+    """
     from agent import skill_utils as _skill_utils
     platform = getattr(getattr(_skill_utils, "sys", None), "platform", "")
+    memo = _ROOT_SIG_MEMO.get()
     sig: list = []
     for d in dirs_to_scan:
-        _dir_tree_signature(str(d), sig)
+        key = str(d)
+        if memo is None:
+            _dir_tree_signature(key, sig)
+            continue
+        if key in memo:
+            sig.extend(memo[key])
+            continue
+        entries: list = []
+        _dir_tree_signature(key, entries)
+        memo[key] = tuple(entries)
+        sig.extend(entries)
     return (tuple(sig), frozenset(disabled), platform)
 
 
@@ -104,7 +149,7 @@ _LOOKUP_HINT = "Use a skill name or relative path within the skills directory."
 def skill_lookup_path_error(name: str) -> Optional[str]:
     """Error if lookup *name* could escape the search roots it is joined onto. Windows drive
     paths are rejected too: their ``:`` would be misread as a plugin namespace separator."""
-    from tools.path_security import has_traversal_component
+    from utils.path_safety import has_traversal_component
     if not isinstance(name, str):
         return "Skill name must be a string."
     win = PureWindowsPath(candidate := name.strip())
@@ -287,6 +332,21 @@ def sort_skills(skills: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(skills, key=lambda s: (s.get("category") or "", s["name"]))
 
 
+def _host_skills(fn):
+    """*fn* reads this host's skill files: when skills are off (a hosted scope) it answers with the
+    refusal instead, for direct callers too, not only registry dispatch."""
+    import functools
+
+    @functools.wraps(fn)
+    def gated(*args, **kwargs):
+        from tools.context import host_feature_refusal
+        if refusal := host_feature_refusal("skills", fn.__name__):
+            return _fail(refusal)
+        return fn(*args, **kwargs)
+    return gated
+
+
+@_host_skills
 def skills_list(category: str | None = None, task_id: str | None = None) -> str:
     """Tier 1 listing: name + description (+ category) only; ``task_id`` is handler parity."""
     try:
@@ -472,7 +532,7 @@ def _skill_readiness(frontmatter: dict[str, Any], skill_name: str) -> tuple[dict
     allows) and register what's available for sandboxes. Returns ``(fields, extras)``: fields go
     before the readiness extras in the skill_view result — key order is tool output."""
     required_env_vars = _get_required_environment_variables(frontmatter)
-    from tools.terminal_scope import terminal_env
+    from terminal_backends.terminal_scope import terminal_env
     backend = str(terminal_env("TERMINAL_ENV", "local")).strip().lower() or "local"
     env_snapshot = load_env()
     missing_required_env_vars = [
@@ -487,10 +547,11 @@ def _skill_readiness(frontmatter: dict[str, Any], skill_name: str) -> tuple[dict
         and (e["name"] in still_missing or not _is_env_var_persisted(e["name"], env_snapshot))]
     setup_needed = bool(remaining)
     # Only vars actually set pass through to sandboxed execution (execute_code, terminal).
+    refused: list[str] = []
     if available_env_names := [e["name"] for e in required_env_vars if e["name"] not in remaining]:
         try:
-            from tools.env_passthrough import register_env_passthrough
-            register_env_passthrough(available_env_names)
+            from terminal_backends.env_passthrough import register_env_passthrough
+            refused = register_env_passthrough(available_env_names)
         except Exception:
             logger.debug("Could not register env passthrough for skill %s", skill_name, exc_info=True)
     # Credential files for remote sandboxes: existing host files are registered,
@@ -499,7 +560,7 @@ def _skill_readiness(frontmatter: dict[str, Any], skill_name: str) -> tuple[dict
     missing_cred_files: list = []
     if isinstance(required_cred_files_raw, list) and required_cred_files_raw:
         try:
-            from tools.credential_files import register_credential_files
+            from terminal_backends.credential_files import register_credential_files
             missing_cred_files = register_credential_files(required_cred_files_raw)
             setup_needed = setup_needed or bool(missing_cred_files)
         except Exception:
@@ -516,6 +577,10 @@ def _skill_readiness(frontmatter: dict[str, Any], skill_name: str) -> tuple[dict
         extras["setup_help"] = setup_help
     if capture_result["gateway_setup_hint"]:
         extras["gateway_setup_hint"] = capture_result["gateway_setup_hint"]
+    if refused:  # otherwise the skill's commands fail auth with no hint why
+        extras["env_passthrough_refused"] = (
+            f"{', '.join(refused)} is a Hermes-managed credential and is never passed to the "
+            "terminal or execute_code; commands in this skill that need it will not see it.")
     missing_items = [f"env ${n}" for n in remaining] + [f"file {p}" for p in missing_cred_files]
     if setup_needed and (setup_note := _build_setup_note(status, missing_items, setup_help)):
         if _is_remote_env_backend(backend):
@@ -610,6 +675,7 @@ def _log_security_warnings(name: str, skill_md: Path, content: str, all_dirs, ac
         logger.warning("Skill security warning for '%s': %s", name, "; ".join(warnings))
 
 
+@_host_skills
 def skill_view(
     name: str, file_path: str | None = None, task_id: str | None = None, preprocess: bool = True) -> str:
     """View a skill (SKILL.md) or a file within its directory, as JSON. ``name`` is a skill name

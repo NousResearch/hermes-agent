@@ -54,6 +54,11 @@ _QUEUE_VERBS: dict[str, tuple[str, bool]] = {
 }
 
 
+# ``/statusbar <sub> [args]`` -> the handler that owns what the status bar shows for <sub>.
+_STATUSBAR_SUBCOMMANDS: dict[str, str] = {
+    "battery": "_handle_battery_command", "indicator": "_handle_indicator_command"}
+
+
 def _print_decision_message(decision: dict) -> bool:
     """Print a manager decision's ``message`` (if any) via _cprint; True when one was printed."""
     from cli import _cprint
@@ -142,15 +147,17 @@ class CLILoopsMixin:
 
     def _cmd_title(self, cmd_original: str):
         from cli import _cprint
-        from hermes_state import format_session_db_unavailable
+        from storage_user_copy import format_session_db_unavailable
         parts = cmd_original.split(maxsplit=1)
+        # The title lives on the conversation's live segment (its compression tip).
+        title_id = self._title_session_id()
         if len(parts) == 1:
             # No argument: show current title and session ID.
             if not self._session_db:
                 _cprint(f"  {format_session_db_unavailable(details=True)}")
                 return
             _cprint(f"  {t('cli.title.session_id', session_id=self.session_id)}")
-            session = self._session_db.get_session(self.session_id)
+            session = self._session_db.get_session(title_id)
             if session and session.get("title"):
                 _cprint(f"  {t('cli.title.current', title=session['title'])}")
             elif self._pending_title:
@@ -169,16 +176,16 @@ class CLILoopsMixin:
         # long) prints that one reason and stops — never a second, contradictory
         # "empty after cleanup" error (SC-05).
         try:
-            from hermes_state import SessionDB
-            new_title = SessionDB.sanitize_title(raw_title)
+            from persistence.conversation.sessions import sanitize_title
+            new_title = sanitize_title(raw_title)
         except ValueError as e:
             _cprint(f"  {e}")
             return True
         if not new_title:
             _cprint(f"  {t('cli.title.empty_after_cleanup')}")
-        elif self._session_db.get_session(self.session_id):
+        elif self._session_db.get_session(title_id):
             try:
-                if self._session_db.set_session_title(self.session_id, new_title):
+                if self._session_db.set_session_title(title_id, new_title):
                     self._status_bar_title_checked_at = 0.0
                     _cprint(f"  {t('cli.title.set', title=new_title)}")
                 else:
@@ -243,20 +250,24 @@ class CLILoopsMixin:
             else t("cli.undo.removes_last_turns", count=_undo_n))
         if self._confirm_destructive_slash("undo", _undo_desc, cmd_original=cmd_original) is None:
             return True  # confirmation cancelled — command handled, keep REPL alive
+        before = list(self.conversation_history)
         turns_undone = self.undo_last(_undo_n)
         if turns_undone:  # None when nothing was rewound
             self._record_model_friction("undo", turns_undone)
+            from hermes_cli.cli_undo_hint import print_undo_rollback_hint
+            print_undo_rollback_hint(self, before, turns_undone)
 
     def _cmd_skills(self, cmd_original: str):
         with self._busy_command(self._slow_command_status(cmd_original)):
             self._handle_skills_command(cmd_original)
 
-    def _cmd_egress(self, cmd_original: str):
-        from hermes_cli.slash_exec import CommandContext, execute_command
-        text = execute_command("egress", CommandContext(surface="cli")).text
-        self._console_print(text, highlight=False, markup=False)
-
     def _cmd_statusbar(self, cmd_original: str):
+        # ``/statusbar battery|indicator [args]`` are what /battery and /indicator do.
+        parts = cmd_original.split(None, 2)
+        sub = parts[1].lower() if len(parts) > 1 else ""
+        if sub in _STATUSBAR_SUBCOMMANDS:
+            rest = parts[2] if len(parts) > 2 else ""
+            return getattr(self, _STATUSBAR_SUBCOMMANDS[sub])(f"/{sub} {rest}".strip())
         self._status_bar_visible = not self._status_bar_visible
         self._console_print(
             f"  {t('cli.display.status_bar_visible') if self._status_bar_visible else t('cli.display.status_bar_hidden')}")
@@ -270,9 +281,8 @@ class CLILoopsMixin:
         _print_version_info(check_updates=True)
 
     def _cmd_reload(self, cmd_original: str):
-        from hermes_cli.config import reload_env
-        count = reload_env()
-        print(f"  {t('cli.reload.env_reloaded', count=count)}")
+        from hermes_cli.cli_reload_command import run_reload_command
+        run_reload_command(self, cmd_original)
 
     def _cmd_reload_skills(self, cmd_original: str):
         with self._busy_command(self._slow_command_status(cmd_original)):
@@ -280,6 +290,13 @@ class CLILoopsMixin:
 
     def _cmd_plugins(self, cmd_original: str):
         from hermes_constants import display_hermes_home
+        parts = cmd_original.split()[1:]
+        if parts and parts[0] in ("update", "auto-update"):
+            from hermes_cli.plugins_auto_update import plugins_slash_action
+            with self._busy_command(self._slow_command_status(cmd_original)):
+                for line in plugins_slash_action(parts):
+                    print(line)
+            return
         try:
             # Discover from disk (bundled + user) like `hermes plugins list`, so
             # installed-but-not-enabled plugins show up; the plugin manager only knows

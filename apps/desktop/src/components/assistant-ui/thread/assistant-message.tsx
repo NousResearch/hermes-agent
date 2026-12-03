@@ -43,10 +43,12 @@ import { isApprovalActivity, isCurrentTurnMessage } from '@/components/assistant
 import { TooltipIconButton } from '@/components/assistant-ui/tooltip-icon-button'
 import { formatElapsed } from '@/components/chat/activity-timer'
 import { PreviewAttachment } from '@/components/chat/preview-attachment'
+import { FreePlanLimitCard } from '@/components/free-tier/plan-limit'
 import { ActionsMenu, renderActionItem } from '@/components/ui/actions-menu'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { CopyButton } from '@/components/ui/copy-button'
+import { SquareAlertIcon } from '@/components/ui/square-alert'
 import { useI18n } from '@/i18n'
 import type { Translations } from '@/i18n/types'
 import {
@@ -88,8 +90,9 @@ import { DESKTOP_BUTTON_ACTIONS, recordAction } from '@/store/desktop-metrics'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
 import { notifyError } from '@/store/notifications'
 import { startManualProviderOAuth } from '@/store/onboarding'
+import { useReplyAwaitingContinuation } from '@/store/paused-replies'
 import { $activeGatewayProfile, normalizeProfileKey, requestFreshSession } from '@/store/profile'
-import { sessionApprovalRequest } from '@/store/prompts'
+import { sessionCommandApprovalPending } from '@/store/prompts'
 import { requestSendDiagnostics } from '@/store/send-diagnostics'
 import { $connection, $currentModel, setModelPickerOpen } from '@/store/session'
 import { sessionTileDelegate } from '@/store/session-states'
@@ -184,13 +187,13 @@ export const AssistantMessage: FC<AssistantMessageProps> = props => {
 /** The compact stand-in a settled inter-agent reply collapses to (Grok-bots
  *  parity — the transcript shows the event; the text is one click away). */
 const InterAgentCollapsedNotice: FC<{ sender: string }> = ({ sender }) => (
-  <div className="flex max-w-[min(86%,44rem)] flex-col gap-0.5 self-center px-2 py-0.5 text-[0.6875rem] leading-5 text-muted-foreground/60">
+  <div className="flex max-w-[min(86%,44rem)] flex-col gap-0.5 self-center px-2 py-0.5 text-xs leading-5 text-muted-foreground">
     <span className="flex items-center justify-center gap-1.5">
-      <Codicon className="shrink-0 text-muted-foreground/55" name="arrow-small-right" size="0.8125rem" />
+      <Codicon className="shrink-0 text-muted-foreground" name="arrow-small-right" size="0.8125rem" />
       <span className="wrap-anywhere">Replied to {sender}</span>
     </span>
     <details className="self-center">
-      <summary className="cursor-pointer select-none text-center text-muted-foreground/45 hover:text-muted-foreground/70">
+      <summary className="cursor-pointer select-none text-center text-muted-foreground hover:text-foreground">
         show reply
       </summary>
       <div className="mt-1 max-w-[36rem] rounded-lg border border-(--ui-stroke-tertiary) px-3 py-2 text-left text-[0.75rem] leading-5 text-foreground/85">
@@ -246,7 +249,8 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
   // preview block, or this root.
   const hasVisibleText = useAuiState(s => contentHasVisibleText(s.message.content))
   const sessionId = useStore(useSessionView().$runtimeId)
-  const approval = useStore(useMemo(() => sessionApprovalRequest(sessionId), [sessionId]))
+  // A folder or site card never collapses the turn's terminal rows.
+  const approval = useStore(useMemo(() => sessionCommandApprovalPending(sessionId), [sessionId]))
 
   const activityOnly = useAuiState(
     state =>
@@ -363,22 +367,37 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
 
 const StoppedNotice: FC = () => {
   const { t } = useI18n()
+  const view = useSessionView()
+  // The chat's newest reply was stopped only to be continued (store/paused-replies.ts): it goes on by itself.
+  const paused = useReplyAwaitingContinuation(useStore(view.$storedId), useStore(view.$runtimeId))
 
-  const stopped = useAuiState(
-    s => s.message.status?.type !== 'running' && s.message.metadata?.custom?.interrupted === true
-  )
+  const mark = useAuiState(s => {
+    if (s.message.status?.type === 'running') {
+      return null
+    }
 
-  if (!stopped) {
+    if (paused && s.thread.messages.findLast(message => message.role === 'assistant')?.id === s.message.id) {
+      return 'continuing'
+    }
+
+    return s.message.metadata?.custom?.interrupted === true ? 'stopped' : null
+  })
+
+  if (!mark) {
     return null
   }
 
   return (
     <div
-      className="flex items-center gap-1 px-(--message-text-indent) pt-1 text-[0.72rem] text-(--ui-text-tertiary)"
-      data-slot="aui_assistant-message-stopped"
+      className="flex items-center gap-1 px-(--message-text-indent) pt-1 text-xs text-(--ui-text-tertiary)"
+      data-slot={mark === 'stopped' ? 'aui_assistant-message-stopped' : 'aui_assistant-message-continuing'}
     >
-      <Codicon className="size-3" name="debug-stop" />
-      {t.assistant.thread.responseStopped}
+      {mark === 'stopped' ? (
+        <Codicon className="size-3" name="debug-stop" />
+      ) : (
+        <Loader2Icon aria-hidden className="size-3 animate-spin motion-reduce:animate-none" />
+      )}
+      {mark === 'stopped' ? t.assistant.thread.responseStopped : t.assistant.thread.responseContinuing}
     </div>
   )
 }
@@ -891,23 +910,6 @@ const ScheduledRetryAction: FC<{ className: string; resetsAt: number }> = ({ cla
   )
 }
 
-// One error card (Error System Overhaul): title, body, a collapsed dark details
-// block that owns the diagnostics (copy / logs / send), then exactly ONE primary
-// button plus at most one text link. Which actions appear comes from one table
-// (lib/error-surface.ts errorCardActions).
-// "square-alert" from the Figma error-card frame (node 426:944), drawn from its six
-// rects so it inherits the severity colour.
-const SquareAlertIcon: FC<{ className?: string }> = ({ className }) => (
-  <svg aria-hidden className={className} fill="currentColor" height="20" viewBox="0 0 20 20" width="20">
-    <rect height="1.667" width="13.333" x="3.333" y="1.667" />
-    <rect height="1.667" width="13.333" x="3.333" y="16.667" />
-    <rect height="13.333" width="1.667" x="16.667" y="3.333" />
-    <rect height="13.333" width="1.667" x="1.667" y="3.333" />
-    <rect height="6.667" width="1.667" x="9.167" y="5" />
-    <rect height="1.667" width="1.667" x="9.167" y="13.333" />
-  </svg>
-)
-
 // One error card (Error System Overhaul, Figma "Error handling" frame): icon + title +
 // body, then one row with the single action on the left and the details toggle on the
 // right. The details open into a dark block with the raw error and the diagnostics as
@@ -950,9 +952,18 @@ async function openProfileDir(
 }
 
 const ErrorCard: FC<{ onDismiss?: () => void }> = ({ onDismiss }) => {
+  const surface = useErrorSurface()
+
+  return surface?.code === 'free_plan_limit' ? (
+    <FreePlanLimitCard surface={surface} />
+  ) : (
+    <TurnErrorCard onDismiss={onDismiss} surface={surface} />
+  )
+}
+
+const TurnErrorCard: FC<{ onDismiss?: () => void; surface?: ErrorSurface }> = ({ onDismiss, surface }) => {
   const { t } = useI18n()
   const copy = t.assistant.thread
-  const surface = useErrorSurface()
   const errorText = useErrorText()
   const [detailsOpen, setDetailsOpen] = useState(false)
   const detailsId = useId()
@@ -1391,7 +1402,7 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
     <div className="relative flex w-full shrink-0 items-center justify-end gap-1.5">
       {durationS !== undefined && (
         <span
-          className="mr-auto select-none px-0.5 text-[0.6875rem] leading-5 tabular-nums text-muted-foreground"
+          className="mr-auto select-none px-0.5 text-xs leading-5 tabular-nums text-muted-foreground"
           data-slot="aui_turn-duration"
           title={t.assistant.thread.turnDuration(formatElapsed(durationS))}
         >

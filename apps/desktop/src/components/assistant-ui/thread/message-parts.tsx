@@ -37,6 +37,7 @@ import { useEnterAnimation } from '@/lib/use-enter-animation'
 import { cn } from '@/lib/utils'
 import { onboardingChatStore } from '@/store/onboarding-session'
 import { $reasoningCollapsedByDefault, $showReasoning } from '@/store/reasoning-disclosure'
+import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { useForcedTextDirection } from '@/store/text-direction'
 import { $showToolActivity } from '@/store/tool-activity'
 
@@ -69,7 +70,13 @@ const ImageGenerateTool: FC<TimelineToolCallProps> = props => {
 const DelegateToolPart: FC<TimelineToolCallProps> = props => {
   // A call that failed outright dispatched nothing — there are no children to
   // list, only an error. The generic row extracts and expands it properly.
-  if (props.isError || settledWithoutResult(props)) {
+  //
+  // The gateway carries that failure inside `result` (a rejected batch answers
+  // `{"error": ...}`, never the top-level error that sets isError), so the body
+  // has to be read too. Without it a rejected batch still listed one row per
+  // goal it was handed — rows a sibling retry's live children then matched by
+  // goal text, so the same subagents painted twice.
+  if (toolCallFailed(props) || settledWithoutResult(props)) {
     return <ToolFallback {...props} />
   }
 
@@ -227,10 +234,11 @@ const ThinkingDisclosure: FC<{
   timerKey: string
 }> = ({ children, completedAt, messageRunning = false, pending = false, timestamp, timerKey }) => {
   const { t } = useI18n()
+  const setupGuide = useStore($setupGuideOnboarding)
   const sessionId = useStore(useSessionView().$runtimeId)
   const onboardingChat = useStore(useMemo(() => onboardingChatStore(sessionId), [sessionId]))
-  // The first-run chat rests reasoning collapsed: its cards and short replies carry the run.
-  const reasoningCollapsedByDefault = useStore($reasoningCollapsedByDefault) || onboardingChat
+  // Classic setup rests reasoning collapsed; redesigned chat follows the user's preference.
+  const reasoningCollapsedByDefault = useStore($reasoningCollapsedByDefault) || (!setupGuide && onboardingChat)
   // `null` = no explicit user toggle yet. Live reasoning remains visible by
   // default, unless the user opts into the low-jitter collapsed presentation.
   const [userOpen, setUserOpen] = useState<boolean | null>(null)

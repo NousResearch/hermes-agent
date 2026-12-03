@@ -1,9 +1,9 @@
+import type { SubscriptionStateResponse } from '@hermes/shared/gateway-types'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { getOverlayState, resetOverlayState } from '../app/overlayStore.js'
 import { subscriptionCommands } from '../app/slash/commands/subscription.js'
 import { findSlashCommand } from '../app/slash/registry.js'
-import type { SubscriptionStateResponse } from '../gatewayTypes.js'
 
 vi.mock('../lib/openExternalUrl.js', () => ({
   openExternalUrl: vi.fn(() => true)
@@ -90,7 +90,9 @@ describe('/subscription slash command', () => {
     expect(getOverlayState().subscription).toBeNull()
   })
 
-  it('/upgrade alias resolves to the same command', () => {
-    expect(findSlashCommand('upgrade')).toBe(subscriptionCommand)
+  it('its retired names are in no slash table: /billing upgrade is the only way in', () => {
+    expect(findSlashCommand('upgrade')).toBeUndefined()
+    expect(findSlashCommand('subscription')).toBeUndefined()
+    expect(findSlashCommand('billing')).toBeDefined()
   })
 })

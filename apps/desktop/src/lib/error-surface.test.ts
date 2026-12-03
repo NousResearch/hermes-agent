@@ -26,6 +26,24 @@ describe('parseErrorSurface', () => {
     })
   })
 
+  it('keeps the org-pinned plan link and reset only as provided by the gateway', () => {
+    const payload = {
+      layer: 'provider',
+      code: 'free_plan_limit',
+      org_id: 'org1',
+      resets_at: 1900000000,
+      billing_url: 'https://portal.nousresearch.com/manage-subscription?org_id=org1'
+    }
+
+    expect(parseErrorSurface(payload)).toMatchObject({
+      orgId: 'org1',
+      billingUrl: payload.billing_url,
+      resetsAt: 1900000000
+    })
+    expect(parseErrorSurface({ ...payload, code: 'rate_limit' })?.billingUrl).toBeUndefined()
+    expect(parseErrorSurface({ ...payload, billing_url: 'file:///secret' })?.billingUrl).toBeUndefined()
+  })
+
   it('accepts every documented layer', () => {
     for (const layer of ['provider', 'endpoint', 'streaming', 'auth', 'billing', 'gateway', 'runtime', 'disk']) {
       expect(parseErrorSurface({ layer, code: 'x', retryable: false })?.layer).toBe(layer)
@@ -242,7 +260,7 @@ describe('managed local model server down', () => {
 
 describe('usage-window refusal', () => {
   it('shows the stop-line sentence, not the out-of-credits copy', () => {
-    const message = "You've hit your daily limit · resets 15:56 · turn on Keep going in /topup"
+    const message = "You've hit your daily limit · resets 15:56 · turn on Keep going in /billing topup"
     const surface = parseErrorSurface({ code: 'usage_window', layer: 'billing', message, retryable: false })!
     const { body, title } = errorCardText(en.assistant.thread, surface)
     expect(title).toBe(en.assistant.thread.errorCodes.usage_window.title)

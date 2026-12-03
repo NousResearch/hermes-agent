@@ -262,7 +262,7 @@ def test_v1_auth_rejection_is_not_overwritten_by_root_spa_html(route, monkeypatc
     else:
         body = CustomEndpointUpdate(id="", name="myapi", base_url="http://127.0.0.1:12168/v1", api_key="", model="")
         data = asyncio.run(mod.validate_custom_endpoint(body))
-        assert "rejected the API key" in data["message"]
+        assert "none was sent" in data["message"]
     assert data["ok"] is False and data["reachable"] is True
     assert "text/html" not in data["message"]
 

@@ -126,6 +126,34 @@ class TestListCommand:
 # ---------------------------------------------------------------------------
 
 class TestAddCommand:
+    def test_add_custom_endpoint_keeps_key_as_env_pointer(self, isolated_home, monkeypatch):
+        """#136290: the custom-endpoint picker writes ``model.api_key: ${NAME}``; the fallback
+        entry must resolve to that key, and the secret must never land in config.yaml."""
+        _write_config(isolated_home, {"model": {"provider": "anthropic", "default": "claude-sonnet-4-6"}})
+        secret = "sk-fallback-endpoint-secret-42"
+        (isolated_home / ".hermes" / ".env").write_text(f"HERMES_CUSTOM_LAB_API_KEY={secret}\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_CUSTOM_LAB_API_KEY", secret)
+
+        def fake_picker(args=None):
+            config_path = isolated_home / ".hermes" / "config.yaml"
+            raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            raw["model"] = {"provider": "custom", "default": "lab-model", "base_url": "http://127.0.0.1:9/v1",
+                            "api_key": "${HERMES_CUSTOM_LAB_API_KEY}"}
+            config_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+
+        with patch("hermes_cli.main.select_provider_and_model", side_effect=fake_picker), \
+                patch("hermes_cli.main._require_tty"):
+            from hermes_cli.fallback_cmd import cmd_fallback_add
+            cmd_fallback_add(types.SimpleNamespace())
+
+        from hermes_cli.config import load_config
+        from hermes_cli.fallback_config import get_fallback_chain, resolve_entry_api_key
+        config_text = (isolated_home / ".hermes" / "config.yaml").read_text(encoding="utf-8")
+        assert secret not in config_text
+        [entry] = _read_config(isolated_home)["fallback_providers"]
+        assert entry["key_env"] == "HERMES_CUSTOM_LAB_API_KEY" and "api_key" not in entry
+        assert resolve_entry_api_key(get_fallback_chain(load_config())[0]) == secret
+
     def test_add_appends_new_entry(self, isolated_home):
         _write_config(isolated_home, {
             "model": {"provider": "anthropic", "default": "claude-sonnet-4-6"},

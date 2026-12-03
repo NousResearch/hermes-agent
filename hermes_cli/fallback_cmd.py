@@ -155,7 +155,7 @@ def cmd_fallback_list(args) -> None:
 def cmd_fallback_add(args) -> None:
     """Launch the same picker as `hermes model`, then append the selection to the chain."""
     from hermes_cli.main import _require_tty, select_provider_and_model
-    from hermes_cli.config import load_config, save_config
+    from hermes_cli.config import load_config, read_raw_config, save_config
     _require_tty("fallback add")
 
     # Snapshot BEFORE the picker runs; both route stores must be restored on every exit path.
@@ -166,9 +166,9 @@ def cmd_fallback_add(args) -> None:
 
     try:
         select_provider_and_model(args=args)
-        after_cfg = load_config()
-        model_after = after_cfg.get("model")
-        new_entry = _extract_fallback_from_model_cfg(model_after)
+        # Raw, not ``load_config()``: that expands ``api_key: ${NAME}`` to the secret, which would
+        # then be written into ``fallback_providers`` in plain text instead of as ``key_env: NAME``.
+        new_entry = _extract_fallback_from_model_cfg(read_raw_config().get("model"))
     except BaseException as picker_error:
         try:
             _restore_primary_route(model_before, active_provider_before)

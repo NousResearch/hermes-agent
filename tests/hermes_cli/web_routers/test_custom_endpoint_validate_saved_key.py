@@ -115,7 +115,7 @@ def test_custom_endpoint_validate_reuses_saved_key_when_omitted(_web_client, mon
         },
     ).json()
     assert res_other_origin["ok"] is False
-    assert "rejected the API key" in res_other_origin["message"]
+    assert "for a different address, so it was not sent" in res_other_origin["message"]
     assert "Authorization" not in captured_calls[0][2]
 
     # Explicit api_key="" forces a keyless probe even when id is present.
@@ -131,7 +131,7 @@ def test_custom_endpoint_validate_reuses_saved_key_when_omitted(_web_client, mon
         },
     ).json()
     assert res_explicit_blank["ok"] is False
-    assert "rejected the API key" in res_explicit_blank["message"]
+    assert "none was sent" in res_explicit_blank["message"]
     assert "Authorization" not in captured_calls[0][2]
 
     # Hand-written providers.<id> using ``api:`` + ``api_key:`` works identically.
@@ -228,3 +228,20 @@ def test_custom_endpoint_validate_respects_profile_scope(_web_client, monkeypatc
     ).json()
     assert res["ok"] is True
     assert captured_calls[0][2]["Authorization"] == "Bearer worker-profile-secret"
+
+
+def test_custom_endpoint_validate_names_a_rejected_saved_key(_web_client, monkeypatch):
+    """A 401 on the saved key says so, and a blank-key Save leaves that key on file (#108785)."""
+    from hermes_cli.config import get_env_value
+
+    payload = {"id": "rot", "name": "Rot", "base_url": "http://127.0.0.1:12168/v1", "model": "gemini-3.8-flash"}
+    _web_client.post("/api/providers/custom-endpoints", json={**payload, "api_key": "old-saved-secret"})
+    _web_client.post("/api/providers/custom-endpoints", json=payload)  # Save again, key field blank
+    [row] = [e for e in _web_client.get("/api/providers/custom-endpoints").json()["endpoints"] if e["id"] == "rot"]
+    assert row["has_api_key"] and get_env_value(row["api_key_preview"][2:-1]) == "old-saved-secret"
+
+    captured_calls = _install_fake_httpx(monkeypatch, expected_token="rotated-upstream-secret")
+    res = _web_client.post("/api/providers/custom-endpoints/validate", json=payload).json()
+    assert res["ok"] is False
+    assert res["message"] == "The endpoint rejected the API key saved for this endpoint."
+    assert captured_calls[0][2]["Authorization"] == "Bearer old-saved-secret"

@@ -28,57 +28,25 @@ import { computed } from 'nanostores'
 import { stableArray, stableRecord } from '@/lib/stable-array'
 
 import { $backgroundRunningSessionIds } from './composer-status'
-import { $liveWorkRoster, noteEventFed, rosterLiveIds, rosterSaysIdle } from './live-work-roster'
 import { $pausedQueueSessionIds } from './owner-queue-reconcile'
 import { $cronSessions, $messagingSessions, $sessions, $unreadFinishedSessionIds, lineageAliases } from './session'
-import {
-  $attentionSessionIds,
-  $draftSessionIds,
-  $sessionStates,
-  $stalledSessionIds,
-  $workingSessionIds
-} from './session-states'
+import { $attentionSessionIds, $draftSessionIds, $stalledSessionIds, $workingSessionIds } from './session-states'
+import { $sessionSubagentSummaryById } from './session-subagent-summary'
 import { $unreadWriteGuard, UNREAD_WRITE_GUARD_MS } from './session-unread-remote'
-import { $subagentsBySession, activeSubagentCount } from './subagents'
 
 // Sessions parked in async delegation: the parent turn has ended (busy=false —
 // delegate_task(background=true) returns its handle the moment the children
 // are spawned) while those subagents keep working for minutes. Without this
 // input the sidebar row dropped to a plain idle dot mid-delegation, reading as
-// "done" while work was still running in child sessions. Same runtime→stored
-// bridge and fresh-chat fallback as $backgroundRunningSessionIds:
-// $subagentsBySession is keyed by runtime id, surfaces key on stored ids, and
-// lineageAliases covers whichever tip of the conversation a surface holds.
+// "done" while work was still running in child sessions. A conversation is
+// delegating exactly when its subagent summary counts active work: the summary
+// owns the runtime→stored bridge, the lineage aliases, and which of the event
+// feed and the live-work roster speaks for a row, so this set and the counts the
+// sidebar shows can never disagree.
 let delegatingIds: readonly string[] = []
 export const $delegatingSessionIds = computed(
-  [$subagentsBySession, $sessionStates, $sessions, $liveWorkRoster],
-  (bySession, states, sessions, roster) => {
-    const ids = new Set<string>()
-    const eventFedAt = new Map<string, number>()
-
-    for (const [runtimeId, items] of Object.entries(bySession)) {
-      if (items.length === 0) {
-        continue
-      }
-
-      const aliases = lineageAliases(states[runtimeId]?.storedSessionId ?? runtimeId, sessions)
-      const heardAt = Math.max(...items.map(item => item.updatedAt || 0))
-      noteEventFed(eventFedAt, aliases, heardAt)
-
-      if (activeSubagentCount(items) > 0 && !rosterSaysIdle(roster, 'subagents', aliases, heardAt)) {
-        for (const alias of aliases) {
-          ids.add(alias)
-        }
-      }
-    }
-
-    // Rows no current event feed speaks for (off screen, every row after a reload).
-    for (const alias of rosterLiveIds(roster, 'subagents', eventFedAt, sessions)) {
-      ids.add(alias)
-    }
-
-    return (delegatingIds = stableArray(delegatingIds, [...ids]))
-  }
+  $sessionSubagentSummaryById,
+  summaries => (delegatingIds = stableArray(delegatingIds, Object.keys(summaries)))
 )
 
 export type SessionDotState =

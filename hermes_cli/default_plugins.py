@@ -34,7 +34,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -595,17 +595,52 @@ def _is_settled_for(root: Path, entries: list) -> bool:
     return saved_hash is not None and saved_id == _identity() and saved_hash == _defaults_hash(entries)
 
 
-def _fast_settled_hit(root: Path, allowed_homes: list[Path]) -> bool:
+def _profile_catalog_proof(allowed_homes: list[Path]) -> Optional[Path]:
+    from hermes_constants import get_hermes_home
+
+    home = get_hermes_home()
+    return _state(home, "catalog-proof") if home in allowed_homes else None
+
+
+def _profile_catalog_sig() -> Optional[str]:
+    from hermes_cli.plugin_catalog import live_cache_signature
+
+    return live_cache_signature(verify_readable=True)
+
+
+def _read_profile_catalog_proof(path: Path) -> Optional[dict]:
+    with suppress(OSError, ValueError):  # optional accelerator; an unreadable proof is a miss
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else None
+    return None
+
+
+def _write_profile_catalog_proof(path: Path, settled: dict, live_sig: str) -> None:
+    from utils import atomic_write_text
+
+    with suppress(OSError):  # a read-only profile must keep the previous slow-path behavior
+        atomic_write_text(path, json.dumps({"settled": settled, "live_cache_sig": live_sig}),
+                          tmp_prefix=f"{path.name}.tmp-")
+
+
+def _fast_settled_hit(root: Path, allowed_homes: list[Path], *, check_profile_catalog: bool = False) -> bool:
     """True when the settled marker proves the install identity, fresh live catalog cache, and every
     allowed home's recorded defaults are unchanged — avoiding parsing all in-tree catalog YAML files."""
     if default_entries is not _UNPATCHED_DEFAULT_ENTRIES:
         return False
     rec = _read_settled_record(_state(root, "settled"))
-    if rec["defaults_hash"] is None or rec["live_cache_sig"] is None or rec["defaults"] is None:
+    if rec["defaults_hash"] is None or rec["defaults"] is None:
         return False
     live_sig = _live_cache_signature()
-    if live_sig is None or live_sig != rec["live_cache_sig"] or rec["identity"] != _identity():
+    if live_sig is None or rec["identity"] != _identity():
         return False
+    if live_sig != rec["live_cache_sig"]:
+        proof = _profile_catalog_proof(allowed_homes) if check_profile_catalog else None
+        if proof is None:
+            return False
+        profile_sig = _profile_catalog_sig()
+        if profile_sig is None or _read_profile_catalog_proof(proof) != {"settled": rec, "live_cache_sig": profile_sig}:
+            return False
     expected = rec["defaults"]
     return not expected or all(all(name in _recorded(home) for name in expected) for home in allowed_homes)
 
@@ -725,16 +760,26 @@ def step_install_default_plugins() -> dict:
         root = Path(dependency_home_root())
         allowed_homes = [home for home, policy in policies.items() if policy == "allowed"]
         if all(policy != "unreadable" for policy in policies.values()):
-            if _fast_settled_hit(root, allowed_homes):
+            if _fast_settled_hit(root, allowed_homes, check_profile_catalog=True):
                 return {"ok": True}
-            saved_id, saved_hash = _read_settled(_state(root, "settled"))
-            if saved_hash is not None and saved_id == _identity():
+            settled = _read_settled_record(_state(root, "settled"))
+            saved_hash = settled["defaults_hash"]
+            if saved_hash is not None and settled["identity"] == _identity():
+                proof = _profile_catalog_proof(allowed_homes) if default_entries is _UNPATCHED_DEFAULT_ENTRIES else None
+                profile_sig = _profile_catalog_sig() if proof is not None else None
                 cached_entries = _cached_default_entries()
                 if (
                     cached_entries is not None
                     and saved_hash == _defaults_hash(cached_entries)
                     and _all_recorded(allowed_homes, cached_entries)
                 ):
+                    # Save only what this profile just proved, never replace the install-wide marker.
+                    if (
+                        proof is not None and profile_sig is not None
+                        and sorted(entry.name for entry in cached_entries) == settled["defaults"]
+                        and profile_sig == _profile_catalog_sig()
+                    ):
+                        _write_profile_catalog_proof(proof, settled, profile_sig)
                     return {"ok": True}
         return {"ok": True, "spawned": spawn_install(), "owed": True}
     except (OSError, ValueError) as exc:  # unreadable profiles dir, failed spawn: still owed, retried next boot

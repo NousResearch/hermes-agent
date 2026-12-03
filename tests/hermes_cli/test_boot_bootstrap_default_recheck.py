@@ -197,3 +197,149 @@ def test_settled_marker_fallback_spawns_for_unrecorded_home(install, tmp_path, m
     res = default_plugins.step_install_default_plugins()
     assert res == {"ok": True, "spawned": True, "owed": True}
     assert len(spawned) == 1
+
+
+@pytest.fixture
+def warm_profile_catalogs(install, tmp_path, monkeypatch):
+    root = tmp_path / ".hermes"
+    a, b = (root / "profiles" / name for name in ("a", "b"))
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    monkeypatch.delenv("HERMES_CONFIG_BACKEND", raising=False)
+    monkeypatch.setattr(default_plugins, "_identity", lambda: "aaaa1111")
+    calls = []
+    read_catalog = pc.load_catalog_cached
+
+    def count_read():
+        calls.append(pc._live_cache_path())
+        return read_catalog()
+
+    monkeypatch.setattr(pc, "load_catalog_cached", count_read)
+    monkeypatch.setattr(pc, "fetch_live_catalog", lambda **_k: pytest.fail("warm CLI boot must not touch network"))
+    monkeypatch.setattr(default_plugins, "_popen_detached", lambda *_a: pytest.fail("must not start a real installer"))
+
+    for i, profile in enumerate((a, b)):
+        (profile / "cache").mkdir(parents=True)
+        (profile / "config.yaml").write_text("{}\n", encoding="utf-8")
+        cache = profile / "cache" / "plugin-catalog.json"
+        cache.write_text(
+            json.dumps({"entries": [{
+                "name": "example", "repo": "https://example.invalid/catalog",
+                "sha": "a" * 40, "tier": "community",
+            }]}),
+            encoding="utf-8",
+        )
+        now = time.time() - 60 * i
+        os.utime(cache, (now, now))
+
+    marker = root / "cache" / "default-plugins.settled"
+    monkeypatch.setenv("HERMES_HOME", str(a))
+    assert pm.plugins_state.dependency_homes() == [root, a, b]
+    default_plugins._write_settled(
+        marker, "aaaa1111", default_plugins._defaults_hash([]),
+        default_names=[], live_cache_sig=pc.live_cache_signature(),
+    )
+    assert pc.live_cache_signature() is not None
+    return a, b, marker, calls
+
+
+def test_warm_cli_only_parses_each_profiles_unchanged_catalog_once(warm_profile_catalogs, monkeypatch):
+    a, b, marker, calls = warm_profile_catalogs
+    original = marker.read_bytes()
+    for profile in (a, b, a, b, a, b):
+        monkeypatch.setenv("HERMES_HOME", str(profile))
+        assert default_plugins.step_install_default_plugins() == {"ok": True}
+
+    assert calls == [b / "cache" / "plugin-catalog.json"]
+    assert marker.read_bytes() == original, "startup must not replace the shared installer record"
+
+
+@pytest.mark.parametrize("change", ["missing", "expired", "unreadable"])
+def test_profile_proof_never_skips_an_unusable_catalog(warm_profile_catalogs, monkeypatch, change):
+    _, b, _, calls = warm_profile_catalogs
+    monkeypatch.setenv("HERMES_HOME", str(b))
+    assert default_plugins.step_install_default_plugins() == {"ok": True}
+    assert len(calls) == 1
+    cache = b / "cache" / "plugin-catalog.json"
+
+    if change == "missing":
+        cache.unlink()
+    elif change == "expired":
+        expired = time.time() - pc.LIVE_CATALOG_TTL_SECONDS - 60
+        os.utime(cache, (expired, expired))
+    else:
+        real_open = Path.open
+
+        def open_with_unreadable_cache(path, *args, **kwargs):
+            if path == cache:
+                raise PermissionError("catalog is not readable")
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", open_with_unreadable_cache)
+
+    monkeypatch.setattr(default_plugins, "spawn_install", lambda: True)
+    assert default_plugins.step_install_default_plugins() == {"ok": True, "spawned": True, "owed": True}
+    assert len(calls) == 2
+
+
+def test_profile_proof_is_tied_to_shared_record_and_file_replacement(warm_profile_catalogs, monkeypatch):
+    _, b, marker, calls = warm_profile_catalogs
+    monkeypatch.setenv("HERMES_HOME", str(b))
+    assert default_plugins.step_install_default_plugins() == {"ok": True}
+
+    # The next installer pass still settled the same defaults but rewrote the shared evidence.
+    record = json.loads(marker.read_text(encoding="utf-8"))
+    record["live_cache_sig"] = "new-source:1"
+    marker.write_text(json.dumps(record), encoding="utf-8")
+    assert default_plugins.step_install_default_plugins() == {"ok": True}
+    assert len(calls) == 2
+
+    # Even a replacement with the same size and mtime has not been verified by this profile.
+    cache = b / "cache" / "plugin-catalog.json"
+    original = cache.stat()
+    replacement = cache.with_suffix(".new")
+    replacement.write_text(cache.read_text(encoding="utf-8").replace("example", "another"), encoding="utf-8")
+    os.utime(replacement, ns=(original.st_atime_ns, original.st_mtime_ns))
+    replacement.replace(cache)
+    assert cache.stat().st_size == original.st_size
+    assert default_plugins.step_install_default_plugins() == {"ok": True}
+    assert len(calls) == 3
+
+    marker.unlink()
+    monkeypatch.setattr(default_plugins, "spawn_install", lambda: True)
+    assert default_plugins.step_install_default_plugins() == {"ok": True, "spawned": True, "owed": True}
+
+
+def test_profile_proof_ignores_catalog_changed_during_verification(warm_profile_catalogs, monkeypatch):
+    _, b, _, calls = warm_profile_catalogs
+    monkeypatch.setenv("HERMES_HOME", str(b))
+    read_catalog = pc.load_catalog_cached
+
+    def replace_after_read():
+        entries = read_catalog()
+        cache = b / "cache" / "plugin-catalog.json"
+        cache.write_text("{}\n", encoding="utf-8")
+        return entries
+
+    monkeypatch.setattr(pc, "load_catalog_cached", replace_after_read)
+    assert default_plugins.step_install_default_plugins() == {"ok": True}
+    assert len(calls) == 1
+
+    monkeypatch.setattr(pc, "load_catalog_cached", read_catalog)
+    monkeypatch.setattr(default_plugins, "spawn_install", lambda: True)
+    assert default_plugins.step_install_default_plugins() == {"ok": True, "spawned": True, "owed": True}
+    assert len(calls) == 2
+
+
+def test_profile_proof_write_failure_keeps_successful_slow_path(warm_profile_catalogs, monkeypatch):
+    import utils
+
+    _, b, _, calls = warm_profile_catalogs
+    monkeypatch.setenv("HERMES_HOME", str(b))
+
+    def refuse_write(*args, **kwargs):
+        raise PermissionError("read-only profile cache")
+
+    monkeypatch.setattr(utils, "atomic_write_text", refuse_write)
+    for _ in range(2):
+        assert default_plugins.step_install_default_plugins() == {"ok": True}
+    assert len(calls) == 2

@@ -20,7 +20,9 @@ import copy
 import dataclasses
 import json
 import logging
+import os
 import re
+import stat
 import threading
 import time
 from dataclasses import dataclass, field
@@ -618,15 +620,22 @@ def entries_from_live_payload(data: Any) -> Optional[list[PluginCatalogEntry]]:
             for e in entries]
 
 
-def live_cache_signature() -> Optional[str]:
-    """Fast freshness + file-stat signature of ``cache/plugin-catalog.json`` when present and within TTL."""
+def live_cache_signature(*, verify_readable: bool = False) -> Optional[str]:
+    """Fast cache identity within TTL; a learned proof also requires a readable local file."""
     cache = _live_cache_path()
     try:
         st = cache.stat()
+        if verify_readable:
+            if not stat.S_ISREG(st.st_mode):
+                return None
+            with cache.open("rb") as file:
+                st = os.fstat(file.fileno())
     except OSError:
         return None
     if time.time() - st.st_mtime >= LIVE_CATALOG_TTL_SECONDS:
         return None
+    if verify_readable:
+        return f"{st.st_mtime_ns}:{st.st_size}:{st.st_ctime_ns}:{st.st_dev}:{st.st_ino}"
     return f"{st.st_mtime_ns}:{st.st_size}"
 
 

@@ -37,20 +37,31 @@ import subprocess
 import urllib.parse
 from typing import Iterator, Mapping, Optional
 
-from hermes_cli._subprocess_compat import bounded_probe_run, noninteractive_git_env, windows_hide_flags
+from hermes_cli._subprocess_compat import noninteractive_git_env, windows_hide_flags
+from hermes_platform.resolver.git import resolve_usable_git
 
 logger = logging.getLogger(__name__)
 
 _GITHUB_HOSTS = {"github.com", "gist.github.com"}
 
 
+_UNSAFE_CREDENTIAL_CHARS = ("\r", "\n", "\x00")
+_RAW_UNSAFE_CREDENTIAL_CHARS = (*_UNSAFE_CREDENTIAL_CHARS, "\t")
+
+
 def _https_origin(url: str) -> Optional[str]:
-    parsed = urllib.parse.urlsplit(url)
+    if any(ch in url for ch in _RAW_UNSAFE_CREDENTIAL_CHARS):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        return None
     if parsed.scheme != "https" or not parsed.hostname:
         return None
     host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
-    if parsed.port is not None:
-        host = f"{host}:{parsed.port}"
+    if port is not None:
+        host = f"{host}:{port}"
     return f"https://{host}"
 
 
@@ -86,61 +97,53 @@ def _github_token() -> Optional[str]:
     return _env_github_token() or _gh_cli_token()
 
 
-_SELECTED_HELPER_KEY = "credential.helperselector.selected"
-_PICKED_NO_HELPER = "<no helper>"  # the value helper-selector stores for its "no helper" choice
+class _RepositoryScopedAuth(tuple):
+    """``(username, password)`` a helper returned for a repository-scoped lookup
+    (``credential.useHttpPath``): :func:`with_git_auth` binds its header to that repository."""
 
 
-def _is_helper_selector(helper: str) -> bool:
-    name = re.split(r"[\\/]", helper.strip().strip('"'))[-1].lower()
-    return name.removesuffix(".exe") in {"helper-selector", "git-credential-helper-selector"}
+def _extraheader_urls(origin: str, url: str, auth: tuple[str, str]) -> list[str]:
+    """The ``http.<url>`` keys *auth* is sent under: the whole origin for a host credential (git
+    matches config URLs by path prefix), else the repository path and its ``.git`` form only."""
+    lookup = _credential_lookup_url(url)
+    path = urllib.parse.urlsplit(lookup[1]).path.rstrip("/").removesuffix(".git") if lookup else ""
+    if not isinstance(auth, _RepositoryScopedAuth) or not path:
+        return [f"{origin}/"]
+    return [f"{origin}{path}", f"{origin}{path}.git"]
 
 
-def _credential_helpers(git: str, env: Mapping[str, str]) -> Optional[tuple[list[tuple[str, str]], str]]:
-    """``(helpers, picked)``: every ``credential[.<url>].helper`` entry as ``(key, value)`` in the
-    order git reads them, and the helper last picked in helper-selector (``""`` when none). None
-    when git config could not be read."""
-    probe = bounded_probe_run(
-        [git, "config", "--null", "--get-regexp", r"^credential\.((.+\.)?helper|helperselector\.selected)$"],
-        timeout=5, env=env)
-    if probe is None or probe.returncode not in (0, 1):  # 1 = no such entries
+def _credential_lookup_url(url: str) -> Optional[tuple[str, str]]:
+    """Return ``(origin, sanitized_url)`` for ``git credential fill``, or ``None``.
+
+    Preserves the HTTPS origin, optional encoded username, and encoded path while stripping any
+    embedded password, query string, or fragment. Rejects literal CR/LF/NUL/TAB and
+    percent-encoded CR/LF/NUL bytes in retained URL components that could inject extra attributes
+    into git's line-oriented credential protocol.
+    """
+    origin = _https_origin(url)
+    if origin is None:
         return None
-    helpers, picked = [], ""
-    for record in filter(None, probe.stdout.split("\0")):
-        key, _, value = record.partition("\n")
-        if key == _SELECTED_HELPER_KEY:
-            picked = "" if value == _PICKED_NO_HELPER else value
-        else:
-            helpers.append((key, value))
-    return helpers, picked
-
-
-def _helper_selector_bypass_args(git: str, env: Mapping[str, str]) -> Optional[list[str]]:
-    """``-c`` args that take Git for Windows' ``helper-selector`` out of the user's helper list
-    (empty when it is not configured; None when git config could not be read).
-
-    PortableGit (the git Hermes ships on Windows) configures it system-wide, and it opens a picker
-    window on every call: ``credential.helperselector.selected`` only pre-ticks a choice. It is
-    swapped for the helper picked in it, or dropped when none was picked. Every other entry,
-    URL-scoped ones and empty reset markers included, is replayed in git's own order after a
-    leading reset; ``-c`` is read after every config file and ``GIT_CONFIG_COUNT`` entry."""
-    config = _credential_helpers(git, env)
-    if config is None:
+    parsed = urllib.parse.urlsplit(url)
+    userinfo, sep, _hostport = parsed.netloc.rpartition("@")
+    raw_user = userinfo.partition(":")[0] if sep else ""
+    if "@" in raw_user:
         return None
-    helpers, picked = config
-    if not any(_is_helper_selector(value) for _key, value in helpers):
-        return []
-    replay = ["credential.helper="]
-    for key, value in helpers:
-        if not _is_helper_selector(value):
-            replay.append(f"{key}={value}")
-        elif picked:
-            replay.append(f"{key}={picked}")
-    return [arg for entry in replay for arg in ("-c", entry)]
+    host_part = origin.removeprefix("https://")
+    for component in (raw_user, host_part, parsed.path):
+        decoded = urllib.parse.unquote(component)
+        if any(ch in decoded for ch in _UNSAFE_CREDENTIAL_CHARS):
+            return None
+    authority = f"{raw_user}@{host_part}" if raw_user else host_part
+    return origin, f"https://{authority}{parsed.path}"
 
 
-def _credential_fill(origin: str) -> Optional[tuple[str, str]]:
+def _credential_fill(url: str) -> Optional[tuple[str, str]]:
     """``(username, password)`` from the user's own git credential helpers, never prompting."""
-    git = shutil.which("git")
+    lookup = _credential_lookup_url(url)
+    if lookup is None:
+        return None
+    origin, lookup_url = lookup
+    git = resolve_usable_git()
     if not git:
         return None
     env = dict(os.environ)
@@ -149,43 +152,41 @@ def _credential_fill(origin: str) -> Optional[tuple[str, str]]:
     # A GUI askpass (VS Code, ssh-askpass) would block on a dialog nobody sees.
     env.pop("GIT_ASKPASS", None)
     env.pop("SSH_ASKPASS", None)
-    # Unreadable config: skipping beats running a helper list that may still hold the picker.
-    bypass = _helper_selector_bypass_args(git, env)
-    if bypass is None:
-        logger.debug("git config unreadable; skipping the credential helper lookup for %s", origin)
-        return None
-    parsed = urllib.parse.urlsplit(origin)
-    request = f"protocol=https\nhost={parsed.netloc}\n\n"
-    # bounded_probe_run tree-kills a helper that never answers (#140981).
-    result = bounded_probe_run([git, "-c", "core.askPass=", *bypass, "credential", "fill"],
-                               timeout=15, env=env, input=request)
-    if result is None:
-        logger.warning("git credential helper for %s did not answer within 15s (or git could not start); "
-                       "skipping the stored-credential lookup", origin)
+    request = f"url={lookup_url}\n\n"
+    try:
+        result = subprocess.run(
+            [git, "-c", "core.askPass=", "credential", "fill"], input=request, capture_output=True,
+            text=True, encoding="utf-8", errors="replace", timeout=15, env=env,
+            creationflags=windows_hide_flags(), check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.debug("git credential fill failed for %s: %s", origin, exc)
         return None
     if result.returncode != 0:
         return None
     fields = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
-    if fields.get("password"):
-        return fields.get("username", ""), fields["password"]
-    return None
+    if not fields.get("password"):
+        return None
+    auth = (fields.get("username", ""), fields["password"])
+    # git echoes ``path=`` only when ``credential.useHttpPath`` scoped the lookup to the repository.
+    return _RepositoryScopedAuth(auth) if fields.get("path") else auth
 
 
 def iter_git_basic_auth(url: str) -> Iterator[tuple[str, tuple[str, str]]]:
-    """``(source, (username, password))`` for every credential the user owns for *url*'s host,
+    """``(source, (username, password))`` for every credential the user owns for *url*,
     in precedence order and without duplicates. The remote decides which one works: an expired
     ``GITHUB_TOKEN`` left in ``.env`` must not shadow a live ``gh auth login`` (#115257)."""
-    origin = _https_origin(url)
-    if origin is None:
+    lookup = _credential_lookup_url(url)
+    if lookup is None:
         return
+    origin, _lookup_url = lookup
     seen: set[tuple[str, str]] = set()
     sources = []
     if urllib.parse.urlsplit(origin).hostname in _GITHUB_HOSTS:
         sources += [("GITHUB_TOKEN/GH_TOKEN", lambda: _token_pair(_env_github_token())),
                     ("gh auth token", lambda: _token_pair(_gh_cli_token()))]
-    sources.append(("git credential helper", lambda: _credential_fill(origin)))
-    for source, lookup in sources:
-        auth = lookup()
+    sources.append(("git credential helper", lambda: _credential_fill(url)))
+    for source, lookup_fn in sources:
+        auth = lookup_fn()
         if auth is not None and auth not in seen:
             seen.add(auth)
             yield source, auth
@@ -203,9 +204,9 @@ def resolve_git_basic_auth(url: str) -> Optional[tuple[str, str]]:
 def with_git_auth(env: Mapping[str, str], url: str,
                   auth: Optional[tuple[str, str]] = None) -> dict[str, str]:
     """Copy of *env* (a :func:`noninteractive_git_env` result) that authenticates HTTPS requests to
-    *url*'s origin via a ``GIT_CONFIG_*`` ``http.<origin>/.extraheader`` entry when a credential is
-    available (*auth*, else the first stored one); unchanged otherwise. The header lives only in
-    this process environment."""
+    *url*'s origin (its repository, for a repository-scoped helper credential) via ``GIT_CONFIG_*``
+    ``http.<url>.extraheader`` entries when a credential is available (*auth*, else the first
+    stored one); unchanged otherwise. The header lives only in this process environment."""
     env = dict(env)
     origin = _https_origin(url)
     if origin is None:
@@ -216,9 +217,11 @@ def with_git_auth(env: Mapping[str, str], url: str,
         return env
     encoded = base64.b64encode(f"{auth[0]}:{auth[1]}".encode()).decode()
     idx = int(env.get("GIT_CONFIG_COUNT", "0") or 0)
-    env[f"GIT_CONFIG_KEY_{idx}"] = f"http.{origin}/.extraheader"
-    env[f"GIT_CONFIG_VALUE_{idx}"] = f"Authorization: basic {encoded}"
-    env["GIT_CONFIG_COUNT"] = str(idx + 1)
+    for scope in _extraheader_urls(origin, url, auth):
+        env[f"GIT_CONFIG_KEY_{idx}"] = f"http.{scope}.extraheader"
+        env[f"GIT_CONFIG_VALUE_{idx}"] = f"Authorization: basic {encoded}"
+        idx += 1
+    env["GIT_CONFIG_COUNT"] = str(idx)
     return env
 
 

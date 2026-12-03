@@ -75,6 +75,18 @@ def test_rate_limited_turn_completes_with_rate_limit_and_reset_time():
         {k: v for k, v in complete.items() if k not in ('content', 'admission_id', 'outcome')})
 
 
+def test_free_plan_limit_keeps_the_same_org_and_reset_on_both_worker_paths():
+    from agent.managed_worker import accept_result, result_frame
+
+    plan = {'org_id': 'org1', 'billing_url': 'https://portal.nousresearch.com/manage-subscription?org_id=org1'}
+    refusal = {**_RATE_LIMITED, 'free_plan_limit': plan}
+    managed, _ = accept_result(result_frame({'final_response': '', 'failed': True, **refusal}))
+    for complete in (_complete(*_authority_turn(Platform.LOCAL, refusal)), _complete('', {'result': managed})):
+        surface = complete['error_surface']
+        assert surface['code'] == 'free_plan_limit' and surface['resets_at'] == _RATE_LIMITED['failure_resets_at']
+        assert surface['billing_url'] == plan['billing_url'] and surface['org_id'] == 'org1'
+
+
 def test_usage_window_refusal_completes_with_the_window_card():
     limit = {'limit': 'weekly', 'suggestions': [{'model': 'nous/free-model', 'label': 'Free model'}]}
     refusal = {'failure_reason': 'billing', 'failure_retryable': False, 'error': 'HTTP 402',
@@ -133,3 +145,43 @@ def test_a_managed_worker_auth_failure_offers_the_agents_key_action(tmp_path, mo
 def test_a_successful_turn_completes_without_a_surface():
     complete = _complete('done', {'result': {'final_response': 'done', 'messages': []}, 'usage': {}})
     assert complete['status'] == 'complete' and 'error_surface' not in complete
+
+
+_FALLBACK_SIGNED_OUT = {'failure_reason': 'auth', 'failure_retryable': False, 'error': 'HTTP 401: Not logged in',
+                        'primary_auth_failure': {'provider': 'nous', 'error': 'No access token found for Nous Portal login.',
+                                                 'relogin': 'hermes portal'}}
+_DIRECTSDK = {'provider': 'claude-subscription-directsdk-experimental', 'model': 'claude-opus-5-5'}
+
+
+@pytest.mark.parametrize('reason', ['auth', 'auth_permanent'])
+def test_a_turn_whose_primary_login_lapsed_offers_the_primary_sign_in(reason):
+    """The primary fell back at route time and the fallback failed too: the card's Sign in action is the primary's."""
+    failure = {**_FALLBACK_SIGNED_OUT, 'failure_reason': reason}
+    surface = _complete(*_authority_turn(Platform.LOCAL, failure, identity=_DIRECTSDK))['error_surface']
+    assert (surface['layer'], surface['auth_kind'], surface['provider']) == ('auth', 'oauth', 'nous')
+    assert surface['provider_label'] == 'Nous Portal'
+
+
+def test_a_messaging_turn_whose_primary_login_lapsed_also_names_the_primary():
+    surface = _complete(*_authority_turn(Platform.TELEGRAM, _FALLBACK_SIGNED_OUT, identity=_DIRECTSDK))['error_surface']
+    assert (surface['provider'], surface['auth_kind']) == ('nous', 'oauth')
+
+
+def test_a_turn_without_a_lapsed_primary_keeps_its_own_provider_on_the_card():
+    failure = {k: v for k, v in _FALLBACK_SIGNED_OUT.items() if k != 'primary_auth_failure'}
+    surface = _complete(*_authority_turn(Platform.LOCAL, failure, identity=_DIRECTSDK))['error_surface']
+    assert surface['provider'] == _DIRECTSDK['provider']
+
+
+@pytest.mark.parametrize('reason', ['rate_limit', 'context_overflow', 'billing'])
+def test_a_fallback_failing_for_its_own_reason_keeps_its_card(reason):
+    """A rate limit, an oversized request or an empty account on the fallback is not fixed by signing the primary
+    in: the fallback keeps its own card."""
+    failure = {**_FALLBACK_SIGNED_OUT, 'failure_reason': reason, 'failure_retryable': reason == 'rate_limit',
+               'failure_resets_at': 1900000000.0, 'error': 'HTTP 429'}
+    surface = _complete(*_authority_turn(Platform.LOCAL, failure, identity=_DIRECTSDK))['error_surface']
+    assert surface['provider'] == _DIRECTSDK['provider']
+    assert surface['code'] == reason
+    if reason == 'rate_limit':
+        assert (surface['retryable'], surface['resets_at']) == (True, 1900000000.0)
+

@@ -63,6 +63,14 @@ MagicMock/
 # symlink node_modules to the main checkout; the dir-only pattern let one
 # slip into a commit and break `npm ci` on CI with ENOTDIR).
 node_modules
+# pnpm-lock.yaml is the workspaces' only lock: an npm run anywhere in the tree must not add
+# another (npm 11's `npm shrinkwrap` is not refused). The standalone npm projects keep theirs;
+# a new standalone npm project must add its own `!` line here, or git silently skips its lock.
+**/package-lock.json
+**/npm-shrinkwrap.json
+!/website/package-lock.json
+!/scripts/whatsapp-bridge/package-lock.json
+!/plugins/platforms/photon/sidecar/package-lock.json
 browser-use/
 agent-browser/
 # Private keys
@@ -109,6 +117,8 @@ apps/desktop/electron/**/*.d.ts
 # e.g. hermes-bots): plugin.js IS the source, not tsc output. No .tsx
 # sibling exists, so the stale-shadow hazard above cannot apply.
 !apps/desktop/src/plugins/*/plugin.js
+# ...and plain-ESM plugin fixtures (the contract probe), source for the same reason.
+!apps/desktop/src/contrib/__fixtures__/*/plugin.js
 !apps/desktop/src/global.d.ts
 !apps/desktop/src/vite-env.d.ts
 
@@ -128,7 +138,7 @@ apps/desktop/.staging-*/
 *.tsbuildinfo
 
 # Web UI assets — synced from @nous-research/ui at build time via
-# `npm run sync-assets` (see web/package.json).
+# `pnpm run sync-assets` (see web/package.json).
 web/public/fonts/
 web/public/ds-assets/
 
@@ -232,6 +242,9 @@ docs/superpowers/*
 /hooks/
 /cache/
 /checkpoints/
+# Subfolders only: sandbox workspaces live in sandboxes/<backend>/..., and a rule on
+# the whole folder would hide a new source file placed in it.
+/sandboxes/*/
 /pending_messages/
 /plugin-data/
 /kanban/
@@ -309,12 +322,11 @@ apps/desktop/demo/
 # Spelling variants are listed because a single `infographic/` pattern was
 # sidestepped by an `infograficos/` directory (#70552). .gitignore is only
 # the first line of defence and cannot stop `git add -f` at all — the
-# infographic-check CI job is what actually enforces this.
+# infographic step of the repo-guards CI job is what actually enforces this.
 infographic/
 infographics/
 infograficos/
 infografico/
-native/fts5_cjk/*.so
 # Runtime marker written by hermes update when a lazy dependency refresh is
 # interrupted; consumed by launch-time recovery. Never commit it (was tracked
 # by accident via 3a69e34702, removed in the #72002 salvage).

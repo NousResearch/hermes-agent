@@ -144,7 +144,16 @@ export function ModelPill({
   ) : (
     <>
       {currentModel.trim() ? (
-        <span className="truncate">{pillLabel ?? formatModelPillLabel(currentModel, { fastMode, serviceTier })}</span>
+        <span className="truncate">
+          {pillLabel ??
+            formatModelPillLabel(currentModel, {
+              fastMode,
+              requireCapabilities: !runtimeId,
+              serviceTier,
+              supportsFast: model.supportsFast,
+              supportsUltrafast: model.supportsUltrafast
+            })}
+        </span>
       ) : (
         <GlyphSpinner className="opacity-50" spinner="braille" />
       )}
@@ -181,6 +190,7 @@ export function ModelPill({
         <Button
           aria-label={copy.openModelPicker}
           className={pillClass}
+          data-testid="model-pill"
           data-tour={tourMarker}
           disabled={disabled}
           onClick={() => setModelPickerOpen(true)}
@@ -211,6 +221,7 @@ export function ModelPill({
           <Button
             aria-label={title}
             className={pillClass}
+            data-testid="model-pill"
             data-tour={tourMarker}
             disabled={disabled}
             type="button"

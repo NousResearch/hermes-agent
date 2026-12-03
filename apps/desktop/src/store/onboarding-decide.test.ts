@@ -23,6 +23,9 @@ async function freshStores() {
     import('./session')
   ])
 
+  const { $shellChoice } = await import('./shell-variant')
+  $shellChoice.set(false)
+
   // SAFETY: factsSource reads only `mode`; a local connection skips the machine comparison.
   session.$connection.set({ mode: 'local' } as never)
 
@@ -110,5 +113,24 @@ describe('the launch due check', () => {
     await decided
 
     expect(backend.calls).toEqual(['onboarding.state'])
+  })
+
+  it('resets a skipped decision before a local check runs, and keeps a real local decision latched', async () => {
+    const { presence, run } = await freshStores()
+    const backend = slowBackend()
+
+    presence.markOnboardingDecided()
+    expect(presence.$onboardingDecided.get()).toBe(true)
+
+    run.resetPendingOnboardingDecision()
+    expect(presence.$onboardingDecided.get()).toBe(false)
+
+    const decided = run.decideOnboarding(backend.request, resume, { ensureProfile })
+    backend.answer({ eligible: false, run: false })
+    await decided
+
+    expect(presence.$onboardingDecided.get()).toBe(true)
+    run.resetPendingOnboardingDecision()
+    expect(presence.$onboardingDecided.get()).toBe(true)
   })
 })

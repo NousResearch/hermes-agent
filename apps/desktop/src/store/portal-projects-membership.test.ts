@@ -36,11 +36,13 @@ import {
   portalOptimisticKey,
   type PortalProject,
   recordPortalBackendProjectSupport,
-  resolvePortalProjectForSession
+  resolvePortalProjectForSession,
+  setPortalProjectSessionsLoaded
 } from '@/store/portal-projects'
 import {
   deletePortalProjectSynced,
   moveSessionToPortalProjectSynced,
+  portalSessionRowFor,
   restorePortalSessionMembershipSynced
 } from '@/store/portal-projects-sync'
 import { $sessions } from '@/store/session'
@@ -328,4 +330,27 @@ it.each([
 
   expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject['s-1']).toBe(second.id)
   expect(shownProject('s-1')).toBe(second.id)
+})
+
+describe('the stored row a session menu acts on', () => {
+  const research = { connectionId: null, profile: 'research' }
+
+  const row = (profile: string, projectId: string) =>
+    ({ id: 's-1', profile, project_id: projectId, started_at: 1 }) as SessionInfo
+
+  it("skips another profile's loaded row with the same id and reads this owner's hydrated row", () => {
+    setPortalProjectSessionsLoaded(owner, 'p_backend', [row('default', 'p_backend')], ['s-1'], 1)
+
+    const found = portalSessionRowFor([row('research', 'p_other')], $portalProjectSessions.get(), owner, 's-1')
+
+    expect(found?.project_id).toBe('p_backend')
+  })
+
+  it("prefers this owner's loaded row over its hydrated copy", () => {
+    setPortalProjectSessionsLoaded(research, 'p_backend', [row('research', 'p_stale')], ['s-1'], 1)
+
+    const live = [row('default', 'p_other'), row('research', 'p_live')]
+
+    expect(portalSessionRowFor(live, $portalProjectSessions.get(), research, 's-1')?.project_id).toBe('p_live')
+  })
 })

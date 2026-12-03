@@ -155,7 +155,8 @@ export function portalSessionRowFor(
   owner: AgentSidebarOwner,
   sessionId: string
 ): SessionInfo | undefined {
-  const live = liveRows.find(row => sessionMatchesStoredId(row, sessionId))
+  // `$sessions` holds every profile's and machine's rows, and the same id can exist in more than one.
+  const live = liveRows.find(row => sessionRowMatchesPortalOwner(row, owner) && sessionMatchesStoredId(row, sessionId))
 
   if (live) {
     return live

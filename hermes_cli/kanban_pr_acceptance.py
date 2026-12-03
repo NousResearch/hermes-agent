@@ -117,7 +117,9 @@ def _gh_env(profile_home: str | None) -> dict[str, str] | None:
         # HOME/XDG_CONFIG_HOME are still the launch process's: without a login of its own the
         # child would fall through to ~/.config/gh/hosts.yml — the ambient login. Pin gh's config
         # to a profile-owned dir so it fails "not logged in" (exit 4 -> auth) instead.
-        env["GH_CONFIG_DIR"] = str(Path(profile_home) / "gh")
+        # Routed profiles keep their gh login under <profile_home>/home/.config/gh (matching the
+        # subprocess HOME contract in apply_subprocess_home_env), not <profile_home>/gh.
+        env["GH_CONFIG_DIR"] = str(Path(profile_home) / "home" / ".config" / "gh")
     return env
 
 

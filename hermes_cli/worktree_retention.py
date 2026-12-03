@@ -96,6 +96,15 @@ def _ignored_entries(wt: Path, env) -> list[str]:
         return [e[3:] for e in out.split("\0") if e.startswith("!! ")]
 
 
+def disposable_dirs(wt_path) -> list[str]:
+    """Git-ignored dependency stores and caches of *wt_path* (the ``_OPAQUE_DIRS`` names), relative
+    to the tree: what a reinstall or the next run rebuilds. Never a symlink (a ``.worktreeinclude``
+    link): deleting through it would empty the main checkout. Raises ``ArchiveError`` when git fails."""
+    wt = Path(wt_path)
+    dirs = [rel.rstrip("/") for rel in _ignored_entries(wt, _env(wt)) if rel.endswith("/")]
+    return [rel for rel in dirs if rel.rsplit("/", 1)[-1] in _OPAQUE_DIRS and not (wt / rel).is_symlink()]
+
+
 def scan_tree(wt_path) -> _Scan:
     """Embedded repositories of *wt_path*, ignored or not. Read-only.
 

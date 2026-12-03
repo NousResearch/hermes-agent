@@ -58,6 +58,16 @@ def configured_nofile_soft_limit(config: Mapping[str, Any] | None = None) -> int
     return _runtime_int(config, "nofile_soft_limit", DEFAULT_NOFILE_SOFT_LIMIT)
 
 
+def configured_disk_reserve_mb() -> int:
+    """``runtime.disk_reserve_mb`` (0 = keep no reserve), read from the ROOT profile's config: the
+    profiles under one root share the one reserve file (``storage_space``)."""
+    from hermes_cli.config_effective import load_user_config_effective
+    from hermes_constants import get_default_hermes_root
+
+    config = load_user_config_effective(get_default_hermes_root() / "config.yaml")
+    return _runtime_int(config, "disk_reserve_mb", DEFAULT_CONFIG["runtime"]["disk_reserve_mb"]) or 0
+
+
 def apply_nofile_soft_limit(config: Mapping[str, Any] | None = None) -> bool:
     """Best-effort raise of this process's ``RLIMIT_NOFILE`` soft limit; ``True`` iff changed.
 

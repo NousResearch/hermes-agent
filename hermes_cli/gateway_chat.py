@@ -417,7 +417,11 @@ def launch_from_args(args) -> int:
     except (GatewayClientError, OSError, TimeoutError, WebSocketException) as exc:
         # WebSocket errors can embed credential URLs/remote bodies.
         message = str(exc) if isinstance(exc, GatewayClientError) else "Gateway connection/read failed; no local fallback"
-        return failed(message, 2 if isinstance(exc, GatewayClientError) and ("Unsupported" in message or "unsupported" in message) else 1)
+        code = 2 if isinstance(exc, GatewayClientError) and ("Unsupported" in message or "unsupported" in message) else 1
+        from storage_user_copy import disk_full_notice, out_of_space  # failure path: keep chat startup's imports lean
+        if code == 1 and out_of_space(exc):  # a gateway that cannot start or store a session says neither why
+            message = disk_full_notice("Hermes could not start this chat.")
+        return failed(message, code)
     except KeyboardInterrupt:
         print("Detached; accepted work continues at the gateway.", file=sys.stderr)
         if emitter is not None:

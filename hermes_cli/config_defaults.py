@@ -37,8 +37,8 @@ DEFAULT_CONFIG = {
         "wal_autocheckpoint": None,
         "journal_size_limit": None,
     },
-    # Server-process fd soft limit (clamped to the hard limit) + glibc arena cap; 0/false/null = off.
-    "runtime": {"nofile_soft_limit": 4096, "malloc_arena_max": 4},
+    # Server-process fd soft limit (clamped to the hard limit), glibc arena cap, MB held back for a full disk; 0 = off.
+    "runtime": {"nofile_soft_limit": 4096, "malloc_arena_max": 4, "disk_reserve_mb": 16},
     # Global active chat session cap across CLI, TUI/dashboard, and messaging. None/0 = unbounded.
     "max_concurrent_sessions": None,
     # Soft LRU cap on in-memory TUI/desktop/dashboard sessions. Above it the gateway evicts the

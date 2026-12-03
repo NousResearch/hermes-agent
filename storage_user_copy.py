@@ -11,8 +11,10 @@ import threading
 from dataclasses import dataclass
 from typing import Optional
 
+from hermes_constants import display_hermes_home, get_hermes_home, profile_cli_selector
 from sqlite_support import _WAL_INCOMPAT_MARKERS
 from storage_errors import classify_persistence_error, is_disk_full_error
+from storage_space import no_space_at
 
 STORAGE_RECOVERY_DOCS_URL = "https://hermes-agent.nousresearch.com/docs/user-guide/session-storage-recovery"
 
@@ -27,7 +29,7 @@ class StorageFailure:
 
 _DOCTOR = "Run `hermes {profile_arg}doctor --fix` to diagnose and repair."
 
-# cause -> (code, gloss, action). "disk" is split by is_disk_full_error at lookup time.
+# cause -> (code, gloss, action). "disk" and "unknown" are split by out_of_space at lookup time.
 _STORAGE_FAILURES: dict[str, tuple[str, str, str]] = {
     "locked": (
         "storage_locked",
@@ -115,14 +117,31 @@ def error_type_name(exc: BaseException) -> str:
     return type(exc).__name__
 
 
+RESERVE_RELEASED = "Hermes deleted its emergency reserve so it can keep working for now."
+
+
+def out_of_space(error=None) -> bool:
+    """The failure is a full disk: *error* says so (its type, errno or text, or the ``cause`` a gateway
+    reply carries in ``data``), or the Hermes home refuses a new file for lack of space right now."""
+    data = getattr(error, "data", None)
+    return ((isinstance(data, dict) and data.get("cause") == "disk_full") or is_disk_full_error(error)
+            or no_space_at(get_hermes_home()))
+
+
+def disk_full_notice(consequence: str, *, path=None) -> str:
+    """The sentence a command prints when the disk is full. *path* is the file a failed write named."""
+    return (f"The disk holding {path or display_hermes_home()} is full. {consequence} Free some disk space: "
+            f"`hermes {profile_cli_selector()}worktree prune --emergency` reclaims what old Hermes worktrees hold.")
+
+
 def describe_storage_failure(exc_or_str) -> StorageFailure:
     """Plain-language description of a persistence failure (never raises)."""
-    cause = classify_persistence_error(exc_or_str)
-    key = "disk_full" if cause == "disk" and is_disk_full_error(exc_or_str) else cause
+    key = cause = classify_persistence_error(exc_or_str)
+    # A cold open on a full disk is "disk I/O error" (disk) or "unable to open database file" (unknown).
+    if cause in ("disk", "unknown") and out_of_space(exc_or_str):
+        cause, key = "disk", "disk_full"
     code, gloss, action = _STORAGE_FAILURES.get(key, _STORAGE_FAILURES["unknown"])
     # Pin the copy-pasteable command to the failing profile — see profile_cli_selector.
-    from hermes_constants import profile_cli_selector
-
     return StorageFailure(
         cause=cause, code=code, gloss=gloss, action=action.replace("{profile_arg}", profile_cli_selector())
     )
@@ -173,8 +192,6 @@ def format_session_db_unavailable(
     (NFS/SMB/FUSE/ZFS) cannot host SQLite's write-ahead log: when the raw cause carries one of
     those markers the message names the network-drive suspicion, because ``hermes doctor --fix``
     cannot repair a mount — only moving the file can."""
-    from hermes_constants import profile_cli_selector
-
     profile_arg = profile_cli_selector()
     cause = get_last_init_error()
     if not cause:
@@ -184,7 +201,8 @@ def format_session_db_unavailable(
         )
     failure = describe_storage_failure(cause)
     gloss, action, hint = failure.gloss, failure.action, ""
-    if any(m in cause.lower() for m in _WAL_INCOMPAT_MARKERS):
+    # A full disk fails the same open with the same text as a network mount; the write probe told them apart.
+    if failure.code != "disk_full" and any(m in cause.lower() for m in _WAL_INCOMPAT_MARKERS):
         if failure.cause == "unknown":
             gloss, action = _NETWORK_DRIVE_GLOSS, _NETWORK_DRIVE_ACTION.replace("{profile_arg}", profile_arg)
         else:

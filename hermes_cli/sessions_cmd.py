@@ -1526,8 +1526,12 @@ def cmd_sessions(args, sessions_parser=None):
         # A reader cannot create the store; a reader on a fresh profile reports empty rather than failing.
         if observational and not path.exists():
             return _print_empty_store(action, args)
-        print("Could not open your session history database. "
-              "Run: hermes sessions repair to fix it (a backup is made first).")
+        from storage_user_copy import disk_full_notice, out_of_space
+        if out_of_space(e):  # repair needs room too, and nothing is damaged
+            print(disk_full_notice("Your session history cannot be opened until there is room."))
+        else:
+            print("Could not open your session history database. "
+                  "Run: hermes sessions repair to fix it (a backup is made first).")
         print(f"Details: {e}")
         return 1
     try:

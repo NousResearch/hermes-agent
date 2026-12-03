@@ -129,6 +129,30 @@ MCP servers, builds) keep glibc's default. An explicit `MALLOC_ARENA_MAX` (or
 before launch or set in the profile's `.env`. Set the value to `0`, `false`, or `null` to keep
 glibc's default. Other platforms ignore it.
 
+### Emergency disk reserve
+
+A completely full disk stops Hermes from saving a session, writing a log line or even starting,
+which also stops it from running the commands that would free space. To stay recoverable, the
+gateway keeps a small file of real data, `.disk_reserve`, in the Hermes root directory:
+
+```yaml
+runtime:
+  disk_reserve_mb: 16
+```
+
+When a command starts, a session write fails or the gateway's housekeeping runs and finds the
+disk full, Hermes deletes that file, says so, and carries on in the room it gave back. That is
+enough to start, record what happened and clean up, not to keep working: free space soon.
+`hermes worktree prune --emergency` reclaims what Hermes itself is holding (see
+[Git Worktrees](./git-worktrees.md#emergency-reclaim-on-a-full-disk)).
+
+The reserve is written only while at least 16 times its size is free, so it never causes the
+shortage and is not recreated until space has really been freed. There is one per Hermes root,
+shared by every profile, so the value is read from the root profile's `config.yaml`. Set `0`,
+`false`, or `null` to keep none. On filesystems with snapshots (APFS local Time Machine
+snapshots, btrfs, ZFS), deleting a file a snapshot still references frees nothing, so the
+reserve cannot help there.
+
 ## Database Settings
 
 The `database:` section controls how Hermes opens its SQLite state database

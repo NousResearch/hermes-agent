@@ -3,7 +3,7 @@
 manifest_version: 1
 
 name: dream
-description: Hand phone calls and web tasks to Dream's human secretaries, then get a receipt.
+description: "Make calls that actually get through: real humans make your phone calls and do web tasks."
 source: https://usedream.ai/connect
 
 # Dream ships a remote MCP server with native OAuth 2.1 + Dynamic Client

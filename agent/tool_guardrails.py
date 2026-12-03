@@ -54,8 +54,10 @@ IDENTICAL_RESULT_STUB_MIN_CHARS = 512
 _RESULT_STUB_ARGS_PREVIEW_CHARS = 120
 
 # Tools whose "failure" is normal work output (red test run, empty grep, page timeout).
-# same_tool_failure (DIFFERENT commands) never halts these; only an exact-args replay with
-# no intervening change, or an identical-result streak, can.
+# same_tool_failure (DIFFERENT commands) halts these only at twice the limit (#163199):
+# a diagnostic sweep stays warn-only, but an unbounded streak with zero intervening
+# progress still halts. An exact-args replay with no intervening change, or an
+# identical-result streak, can still stop them sooner.
 FAILURE_TOLERANT_TOOL_NAMES = frozenset({
     "terminal", "execute_code", "process_manage", "process", "browser_navigate", "web_extract",
 })
@@ -454,7 +456,14 @@ class ToolCallGuardrailController:
             self._no_progress.pop(signature, None)
             # same_tool_failure counts DISTINCT args on one tool, so identical repeats (and a model
             # following the steer's "different arguments" advice) never end the turn; for
-            # failure-tolerant tools a run of distinct red commands is diagnosis — warn, never halt.
+            # failure-tolerant tools a run of distinct red commands is diagnosis — warn until twice
+            # the limit, then halt (#163199: an unbounded streak with zero intervening progress
+            # burns the whole iteration budget).
+            _halt_after = (
+                self.config.same_tool_failure_halt_after * 2
+                if tool_name in FAILURE_TOLERANT_TOOL_NAMES
+                else self.config.same_tool_failure_halt_after
+            )
             if (
                 # Hard-stop widening (#89069 / #100849 bundle): the per-turn no-progress BLOCK above only
                 # covers tools in idempotent_tools, so a model replaying the same successful
@@ -463,8 +472,7 @@ class ToolCallGuardrailController:
                 # the same idempotent_no_progress threshold. Pollers stay exempt (an unchanged poll is
                 # progress).
                 self.config.hard_stop_enabled
-                and tool_name not in FAILURE_TOLERANT_TOOL_NAMES
-                and same_count >= self.config.same_tool_failure_halt_after
+                and same_count >= _halt_after
             ):
                 return self._decide("halt", "same_tool_failure_halt", tool_name, same_count, signature)
             if warnings and not throttled and exact_count >= self.config.exact_failure_warn_after:

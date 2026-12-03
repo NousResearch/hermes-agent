@@ -171,6 +171,7 @@ it('falls back to another machine’s display name, then the profile name', () =
   } as unknown as NonNullable<typeof $fleetRoster.value>)
 
   const { result } = renderHook(() => useSimplifiedAgents([]))
+
   const labels = result.current.agents
     .filter(agent => agent.connectionId === 'remote-1')
     .map(agent => [agent.profile, agent.label])

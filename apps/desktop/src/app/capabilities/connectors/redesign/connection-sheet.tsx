@@ -120,11 +120,13 @@ export function ConnectionSheet({
   const hostedConnected = hostedWay?.connected === true
   const localInstalled = local?.installed === true
   const localMode = !hostedConnected && localInstalled
+
   const tools = useConnectorTools(
     profile,
     hostedWay === null || localMode ? null : card.slug,
     hosted.listSlugs.has(card.slug)
   )
+
   const localTools = useLocalTools(controller, card, localMode)
   const connected = hostedConnected || localInstalled
   const waiting = !hostedConnected && (hostedWay?.state === 'connecting' || (operation !== null && !operation.settled))
@@ -271,6 +273,7 @@ export function ConnectionSheet({
 
   const reconnect = () => onReconnect(accounts.length === 1 ? accounts[0] : undefined)
   const toolsEditable = canEditSheetTools(localMode, agentControls, card, hostedConnected, hosted)
+
   const menu = connected ? (
     <HeaderMenu
       disabled={busy}

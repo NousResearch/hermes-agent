@@ -40,6 +40,7 @@ const LOGS_BOTTOM_THRESHOLD = 48
 
 export function LogsPane() {
   const visible = usePaneVisible()
+
   const { data, error } = useQuery({
     queryKey: ['contrib-logs-tail'],
     queryFn: () => getLogs({ lines: 300 }),

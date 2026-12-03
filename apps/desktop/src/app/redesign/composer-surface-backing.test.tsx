@@ -33,6 +33,7 @@ it('keeps the normal shell across real light, dark and custom skins, with classi
       <Surface />
     </ThemeProvider>
   )
+
   const edge = () => view.container.querySelector('.portal-composer-edge')
 
   for (const skin of ['nous', 'portal', customName]) {

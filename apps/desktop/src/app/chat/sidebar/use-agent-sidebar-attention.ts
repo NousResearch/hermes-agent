@@ -227,7 +227,9 @@ function collectRuntimeAttention(sources: SessionAttentionSources, claim: ClaimA
     const attention = runtimeAttention(signals[id], dot, Boolean(approvals[id]), inputs.has(id), inputs.get(id))
 
     if (attention) {
-      const session = rows.find(row => sessionAgentKey(row, connectionId) === key && sessionMatchesStoredId(row, storedId))
+      const session = rows.find(
+        row => sessionAgentKey(row, connectionId) === key && sessionMatchesStoredId(row, storedId)
+      )
       claim(key, { ...attention, session })
     }
   }

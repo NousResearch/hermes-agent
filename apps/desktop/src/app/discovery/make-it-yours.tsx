@@ -8,7 +8,14 @@ import { $portalAccent, pickPortalAccent, PORTAL_ACCENTS } from '@/store/portal-
 import { $portalDensity, PORTAL_DENSITIES, setPortalDensity } from '@/store/portal-density'
 import { useTheme } from '@/themes/context'
 
-import { $artworkChoice, $paintedArtwork, artworksFor, chooseArtwork, NO_ARTWORK, setArtworkShown } from '../redesign/artwork'
+import {
+  $artworkChoice,
+  $paintedArtwork,
+  artworksFor,
+  chooseArtwork,
+  NO_ARTWORK,
+  setArtworkShown
+} from '../redesign/artwork'
 import { appearanceAdvancedCopy } from '../settings/appearance-advanced-copy'
 
 import { useFirstTimeCopy } from './first-time-copy'
@@ -24,10 +31,12 @@ export function MakeItYours() {
   const { locale, t } = useI18n()
   const copy = useFirstTimeCopy().splash.theme
   const [spacingTitle] = appearanceAdvancedCopy(locale).density
+
   const spacingLabels = {
     comfortable: t.settings.appearance.sessionDensityComfortable,
     compact: t.settings.appearance.sessionDensityCompact
   }
+
   const { renderedMode, setMode } = useTheme()
   const accent = useStore($portalAccent)
   const density = useStore($portalDensity)

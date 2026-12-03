@@ -15,9 +15,7 @@ export function useCollapsedLiveState(
   open: boolean,
   sessions: readonly { id: string }[]
 ): { state: LiveSessionDotState | null; workingAttr: 'true' | undefined } {
-  const state = useStoreSelector($sessionDotStateById, states =>
-    open ? null : dominantLiveDotState(sessions, states)
-  )
+  const state = useStoreSelector($sessionDotStateById, states => (open ? null : dominantLiveDotState(sessions, states)))
 
   return { state, workingAttr: state ? 'true' : undefined }
 }
@@ -75,5 +73,7 @@ export function PortalRowMark({ state, slot, color, className }: PortalRowMarkPr
 }
 
 export function PortalCollapsedLiveMark({ state }: { state: LiveSessionDotState | null }) {
-  return state ? <PortalRowMark className="portal-collapsed-live-mark" slot="collapsed-live-status" state={state} /> : null
+  return state ? (
+    <PortalRowMark className="portal-collapsed-live-mark" slot="collapsed-live-status" state={state} />
+  ) : null
 }

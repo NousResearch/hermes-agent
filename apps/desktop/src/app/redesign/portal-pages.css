@@ -451,6 +451,14 @@
   }
 }
 
+/* Compact drops the rail, so an overlay column starts at the window edge. The lights stay put
+   (titlebar.ts PORTAL_BAND_LEAD_MAC_COMPACT, 90px). Without this the page title runs under them. */
+@media (max-width: 639.98px) {
+  :root[data-shell='portal'] [data-page-surface] [data-slot='overlay-main'] {
+    padding-inline-start: max(5.625rem, var(--portal-band-start, 5.625rem));
+  }
+}
+
 @media (max-width: 1023.98px) and (max-height: 30rem) {
   :root[data-shell='portal'] [data-page-surface] .page-sidebar-panel {
     padding-top: calc(var(--titlebar-band-height) + var(--portal-space-compact));

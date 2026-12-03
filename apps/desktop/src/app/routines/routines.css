@@ -171,15 +171,15 @@
   white-space: nowrap;
 }
 
-/* The name and its status chip on the H1 line: a long name wraps, the chip rides its last line. The
-   shared header keeps an H1 to one clipped line (portal-page-header.css); a routine's name is the
-   person's own sentence, so here it wraps instead. The header shares the stage column with the
-   cards below (the stage owns the inline padding). */
+/* The name and its status chip on the H1 line. The shared header keeps an H1 to one clipped line
+   (portal-page-header.css); a routine's name is the person's own sentence, so here it wraps. The
+   chip stays on the first line: centering it on a wrapped title painted ON through the second
+   line. `anywhere` also broke Thai mid-cluster; break-word still splits a token that cannot fit. */
 .routines-detail-header .portal-page-header-title > h1 {
   display: flex;
   min-width: 0;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   column-gap: 0.75rem;
   row-gap: 0.25rem;
   overflow: visible;
@@ -188,7 +188,8 @@
 
 .routines-title {
   min-width: 0;
-  overflow-wrap: anywhere;
+  flex: 1 1 12rem;
+  overflow-wrap: break-word;
 }
 
 .routines-detail .portal-page-header-actions {

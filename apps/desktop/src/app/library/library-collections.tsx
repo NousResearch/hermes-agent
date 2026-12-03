@@ -132,8 +132,10 @@ interface ItemTableProps {
   onOpenChat: (item: ArtifactRecord) => void
 }
 
-/** 1163:18155: type tag, name, location (path or URL), then the chat and its date. The name opens
- *  the item (a link through the app's link rules, a file with `onOpen`); the chat cell its chat. */
+/** 1163:18155: type tag, name, location (path or URL), then the chat and its date. The name
+ *  opens the item (a link through the app's link rules, a file with `onOpen`). A link's
+ *  URL column is the same link — the name underlines, and the URL has to open too. The
+ *  chat cell opens its chat. */
 export function ItemTable({ chats, filter, items, onOpen, onOpenChat }: ItemTableProps) {
   const copy = useLibraryCopy()
 
@@ -172,7 +174,13 @@ export function ItemTable({ chats, filter, items, onOpen, onOpenChat }: ItemTabl
                 <td className="library-col-location">
                   <div className="flex min-w-0 items-center gap-1.5">
                     <span className="min-w-0 flex-1 truncate">
-                      {link ? <span className="library-url">{hostPathLabel(item.value)}</span> : <PathText path={item.value} />}
+                      {link ? (
+                        <ExternalLink className="library-url" href={item.href} showExternalIcon={false} title={item.value}>
+                          {hostPathLabel(item.value)}
+                        </ExternalLink>
+                      ) : (
+                        <PathText path={item.value} />
+                      )}
                     </span>
                     <CopyButton
                       appearance="icon"

@@ -576,17 +576,27 @@ const LocationCell = memo(function LocationCell({ artifact }: { artifact: Artifa
   const value = isLink ? hostPathLabel(artifact.value) : artifact.value
   const copyLabel = isLink ? t.artifacts.copyUrl : t.artifacts.copyPath
 
+  const valueClass =
+    'min-w-0 flex-1 truncate text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)'
+
   return (
     <div className="group/location flex min-w-0 items-center gap-1.5">
       <Tip label={artifact.value}>
-        <div
-          className={cn(
-            'min-w-0 flex-1 truncate text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)',
-            isLink ? 'font-normal' : 'font-mono'
-          )}
-        >
-          {value}
-        </div>
+        {isLink ? (
+          <ExternalLink
+            className={cn(
+              valueClass,
+              'font-normal no-underline underline-offset-4 decoration-current/20 hover:text-foreground hover:underline'
+            )}
+            href={artifact.href}
+            showExternalIcon={false}
+            title={artifact.value}
+          >
+            {value}
+          </ExternalLink>
+        ) : (
+          <div className={cn(valueClass, 'font-mono')}>{value}</div>
+        )}
       </Tip>
       <CopyButton
         appearance="icon"

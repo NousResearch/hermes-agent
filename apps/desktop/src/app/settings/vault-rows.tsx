@@ -61,24 +61,25 @@ export function VaultCredentialRow({ item, sources, onDelete }: VaultCredentialR
         )
       }
       description={
-        // identifier · origin · date, separated so the row scans as three facts; the origin is
-        // omitted when the label already IS the host (save-on-page items are labelled by host).
-        <span className="flex flex-wrap items-center gap-x-2">
-          {item.identifier && <span className="truncate">{v.identifierShown(item.identifier)}</span>}
-          {item.origin && item.origin.replace(/^https?:\/\//, '') !== item.label && (
-            <>
-              {item.identifier && (
-                <span aria-hidden className="text-(--ui-text-tertiary)">
-                  ·
-                </span>
-              )}
-              <span className="truncate">{item.origin}</span>
-            </>
-          )}
-          <span aria-hidden className="text-(--ui-text-tertiary)">
-            ·
+        // The date is its own trailing column. Inline after a variable-length
+        // identifier and origin, "Added …" started at a different x on every row.
+        <span className="flex w-full min-w-0 items-baseline gap-x-3">
+          <span className="flex min-w-0 items-center gap-x-2">
+            {item.identifier && <span className="truncate">{v.identifierShown(item.identifier)}</span>}
+            {item.origin && item.origin.replace(/^https?:\/\//, '') !== item.label && (
+              <>
+                {item.identifier && (
+                  <span aria-hidden className="text-(--ui-text-tertiary)">
+                    ·
+                  </span>
+                )}
+                <span className="truncate">{item.origin}</span>
+              </>
+            )}
           </span>
-          <span>{createdOn}</span>
+          <span className="ms-auto shrink-0 whitespace-nowrap" data-slot="vault-added">
+            {createdOn}
+          </span>
         </span>
       }
       key={item.id}

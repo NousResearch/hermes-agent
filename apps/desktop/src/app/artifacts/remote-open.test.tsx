@@ -107,7 +107,11 @@ it.each([false, true])(
     )
 
     if (!enabled) {
-      expect(screen.getByRole('link').getAttribute('href')).toBe('https://example.com/report.txt')
+      const links = screen.getAllByRole('link')
+      expect(links.map(link => link.getAttribute('href'))).toEqual([
+        'https://example.com/report.txt',
+        'https://example.com/report.txt'
+      ])
     }
 
     expect(openExternal).not.toHaveBeenCalled()
@@ -119,3 +123,30 @@ it.each([false, true])(
     })
   }
 )
+
+it('opens a Library URL from the URL column, not only from the underlined name', async () => {
+  $shellChoice.set(true)
+  getSessionMessages.mockResolvedValue({
+    messages: [
+      {
+        role: 'assistant',
+        timestamp: 1000,
+        content: 'https://example.com/report.txt'
+      }
+    ],
+    session_id: 'artifact-session'
+  })
+
+  render(
+    <MemoryRouter initialEntries={['/?tab=link']}>
+      <ArtifactsView />
+    </MemoryRouter>
+  )
+
+  const links = await screen.findAllByRole('link')
+  expect(links.map(link => link.getAttribute('href'))).toEqual([
+    'https://example.com/report.txt',
+    'https://example.com/report.txt'
+  ])
+  expect(links[1].textContent).toContain('example.com/report.txt')
+})

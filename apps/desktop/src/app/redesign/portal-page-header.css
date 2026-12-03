@@ -316,6 +316,9 @@
   z-index: 10;
   display: block;
   min-height: 3.25rem;
+  /* The wrap query in page-search-shell.css keys on this bar's own width, not the viewport:
+     a desktop window with the sidebar open is still "not wide" in the column. */
+  container: page-sticky / inline-size;
   border-bottom: 1px solid var(--portal-stroke-divider);
   background: transparent;
   transition:
@@ -330,7 +333,9 @@
 }
 
 /* Once the page header scrolls out of view, the bar turns opaque so scrolling content terminates
-   cleanly beneath its bottom hairline. */
+   cleanly beneath its bottom hairline. A bar without a segmented track (Connections, Library,
+   Capabilities) is opaque the whole time: a transparent bar let the cards show through the controls. */
+:where(:root[data-shell='portal']) .portal-page-sticky-bar:not(:has(.portal-page-tabs[data-variant='segmented'])),
 :where(:root[data-shell='portal']) .portal-page-sticky-bar[data-title-visible] {
   border-bottom-color: var(--portal-stroke-divider);
   background: var(--portal-surface-stage);

@@ -119,8 +119,10 @@ def test_soft_interrupt_with_tool_reason_is_attributed_to_the_system():
             patch.object(te, "_resolve_sequential_tool_timeout", return_value=0.05),
             patch.object(te, "_emit_terminal_post_tool_call"),
         ):
+            # A background spawn declares no deadline floor, so the patched 0.05 s deadline is the one
+            # that fires; a foreground call raises it to terminal's own command timeout + grace (60-180 s).
             te._run_sequential_tool_execution_middleware(
-                agent, function_name="terminal", function_args={}, effective_task_id="t",
+                agent, function_name="terminal", function_args={"background": True}, effective_task_id="t",
                 tool_call_id="c1", execute=lambda *_a, **_k: None)
         assert agent._interrupt_requested is True
         assert interrupt_issuer(agent) == "terminal_batch_timeout"

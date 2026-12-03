@@ -1130,7 +1130,6 @@ def _finish_dashboard_install(placed: tuple, *, entry, warnings: list, step, ena
     # Deps first, then load: the plugin activates in this process (TUI/Desktop server subscribers see it)
     # and in the running gateway; ``activation`` says what is live now vs next session (#87770).
     from hermes_cli.plugins_activation import activate_plugin_now
-    from hermes_cli.plugin_capabilities import install_capability_status
     if enable:
         step(InstallPhase.loading_tools)
     activated = activate_plugin_now(installed_name) if enable else {
@@ -1141,6 +1140,5 @@ def _finish_dashboard_install(placed: tuple, *, entry, warnings: list, step, ena
         "missing_env": [s["name"] for s in _pc()._missing_env_specs(installed_manifest)],
         "after_install_path": str(ap) if ap.exists() else None, "enabled": enable, **activated,
         "known_issues": list(entry.known_issues) if entry else [],
-        **install_capability_status(installed_name, installed_manifest),
         **({"kept_disabled": True} if kept_disabled else {}),
     }

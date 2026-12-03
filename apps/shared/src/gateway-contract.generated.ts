@@ -4873,8 +4873,6 @@ export interface PluginCapabilityDisclosure {
   declared: string[]
   hash: string
   descriptions: Record<string, string>
-  granted?: string[] | null
-  pending?: string[] | null
 }
 /** One security-scan finding (``hermes_cli.plugins_install_scan``) on a plugin tree the scan blocked. */
 export interface PluginScanFinding {

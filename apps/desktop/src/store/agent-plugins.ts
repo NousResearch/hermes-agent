@@ -340,8 +340,6 @@ export interface PluginCapabilityDisclosure {
   declared: string[]
   hash: string
   descriptions: Record<string, string>
-  granted?: string[]
-  pending?: string[]
 }
 
 export interface PluginCapabilityConsent {
@@ -350,7 +348,6 @@ export interface PluginCapabilityConsent {
 }
 
 export interface AgentPluginInstallResult {
-  capabilities?: PluginCapabilityDisclosure
   ok: boolean
   /** The client stopped waiting; the backend may still finish the install. */
   timedOut?: boolean
@@ -394,7 +391,6 @@ const NO_LIVE: AgentPluginLiveNow = { mcpServers: [], skills: [] }
 const PLUGIN_INSTALL_REQUEST_TIMEOUT_MS = 120_000
 
 interface InstallReply {
-  capabilities?: PluginCapabilityDisclosure
   ok?: boolean
   plugin_name?: string
   warnings?: string[]
@@ -488,7 +484,6 @@ export async function installAgentPlugin(
     return {
       ok: true,
       pluginName: result.plugin_name,
-      capabilities: result.capabilities,
       warnings: result.warnings,
       missingEnv: result.missing_env,
       enabled: result.enabled,

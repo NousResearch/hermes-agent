@@ -30190,36 +30190,6 @@
             },
             "title": "Descriptions",
             "type": "object"
-          },
-          "granted": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Granted"
-          },
-          "pending": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Pending"
           }
         },
         "required": [

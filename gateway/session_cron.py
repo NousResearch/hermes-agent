@@ -108,6 +108,7 @@ def _create(authority, actor, params):
     from persistence.authority.bindings import local_session_id
     from gateway.session_local_recovery import restore_local_session
     from gateway.session_policy import build_policy, bind_launch_key
+    from agent.runtime_cwd import resolve_agent_cwd
     from gateway.run import _load_gateway_config
     from cron.scheduler import _load_cron_job_config
     from gateway.config import Platform
@@ -137,6 +138,13 @@ def _create(authority, actor, params):
     launch = {'source': 'cli', 'request_id': request_id, 'toolsets': []}
     if job.get('workdir'):
         launch['cwd'] = job['workdir']
+    else:
+        # Resolve a fallback cwd when the cron job omits workdir — a relative or absent
+        # cwd fails gateway validation on Windows (Docker terminal backends in particular
+        # reject ``.``). Use the agent's own configured cwd (the session-pinned launch dir)
+        # as a safe absolute default. An explicit relative workdir still goes through
+        # normal validation and is rejected there.
+        launch['cwd'] = str(resolve_agent_cwd().absolute())
     policy = build_policy(launch, config, private_secrets=private)
     policy = replace(policy, source='cron', platform='cron', model=_load_cron_job_config(job, jid, job.get('name') or jid).model,
                      request_json=json.dumps({'cron_job': job, 'extra_prompt': extra, 'request_id': request_id}))

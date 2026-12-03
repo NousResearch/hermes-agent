@@ -109,18 +109,8 @@ function createHoverSubmenus() {
     closeTimer = 0
   }
 
-  const close = () => {
-    cancelOpen()
-
-    if (current) {
-      current(false)
-      current = null
-    }
-  }
-
   return {
     cancelOpen,
-    close,
     dispose: () => {
       cancelOpen()
       keep()
@@ -259,26 +249,7 @@ function DropdownMenuContent({
   const container = usePopoverPortalContainer(portalContainer)
   const [hoverSubmenus] = React.useState(createHoverSubmenus)
 
-  React.useEffect(() => {
-    const handleScrollOrWheel = (event: Event) => {
-      const target = event.target as HTMLElement | null
-
-      if (target?.closest?.('[data-slot="dropdown-menu-sub-content"]')) {
-        return
-      }
-
-      hoverSubmenus.close()
-    }
-
-    window.addEventListener('scroll', handleScrollOrWheel, true)
-    window.addEventListener('wheel', handleScrollOrWheel, { capture: true, passive: true })
-
-    return () => {
-      window.removeEventListener('scroll', handleScrollOrWheel, true)
-      window.removeEventListener('wheel', handleScrollOrWheel, true)
-      hoverSubmenus.dispose()
-    }
-  }, [hoverSubmenus])
+  React.useEffect(() => hoverSubmenus.dispose, [hoverSubmenus])
 
   return (
     <DropdownMenuPrimitive.Portal container={container}>
@@ -472,13 +443,40 @@ function DropdownMenuSubTrigger({
   hideChevron = false,
   children,
   ...props
-}: React.ComponentProps<typeof DropdownMenuPrimitive.SubTrigger> & {
+}: Omit<React.ComponentProps<typeof DropdownMenuPrimitive.SubTrigger>, 'ref'> & {
   inset?: boolean
   /** Suppress the trailing caret — for triggers that own their right-side affordance. */
   hideChevron?: boolean
 }) {
   const sub = React.useContext(SubOpenContext)
   const hoverSubmenus = React.useContext(HoverSubmenusContext)
+  const triggerRef = React.useRef<HTMLDivElement>(null)
+  const subOpen = sub?.open ?? false
+  const setSubOpen = sub?.setOpen
+
+  // The submenu tracks its trigger every frame (see SubContent), so when the
+  // parent list scrolls it would ride the row up and float detached over the
+  // window once the row leaves the list (#158986). Close it on any scroll that
+  // moves this trigger; scrolls inside the portaled submenu or other menus
+  // never contain the trigger, so they leave it alone.
+  React.useEffect(() => {
+    const trigger = triggerRef.current
+
+    if (!subOpen || !setSubOpen || !trigger) {
+      return
+    }
+
+    const closeOnAncestorScroll = (event: Event) => {
+      if (event.target instanceof Node && event.target.contains(trigger)) {
+        setSubOpen(false)
+      }
+    }
+
+    const doc = trigger.ownerDocument
+    doc.addEventListener('scroll', closeOnAncestorScroll, true)
+
+    return () => doc.removeEventListener('scroll', closeOnAncestorScroll, true)
+  }, [subOpen, setSubOpen])
 
   const hoverProps = useSearchSafeHover(props, {
     enter: () => sub && hoverSubmenus?.enterSub(sub.setOpen, sub.open),
@@ -496,6 +494,7 @@ function DropdownMenuSubTrigger({
       data-slot="dropdown-menu-sub-trigger"
       {...props}
       {...hoverProps}
+      ref={triggerRef}
     >
       {children}
       {!hideChevron && <Codicon className="ml-auto text-(--ui-text-tertiary)" name="chevron-right" size="1rem" />}
@@ -545,7 +544,6 @@ function DropdownMenuSubContent({
         // the submenu never gets clipped.
         collisionPadding={collisionPadding}
         data-slot="dropdown-menu-sub-content"
-        hideWhenDetached
         onPointerMove={event => {
           // The pointer made it into the submenu: cancel a pending hover close.
           hoverSubmenus?.keep()

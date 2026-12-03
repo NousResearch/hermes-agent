@@ -46,12 +46,13 @@ from hermes_constants import LAUNCH_ONLY_ENV_KEYS, get_hermes_home, is_launch_on
 from utils import atomic_replace, fast_safe_load, file_cache_version, file_signature, mkstemp_beside
 from hermes_cli.config_set_scalars import _SCALAR_WORDS, _coerce_float, _coerce_int, _quoted_bool
 from hermes_cli.config_issues import ConfigIssue, _issue
+from hermes_cli.config_env_refs import _env_ref_lookup, one_override_scope_per_read
 from hermes_cli.config_credential_values import (
-    _check_non_ascii_credential, refuse_redacted_config_credentials, refuse_redacted_env_value)
+    _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials)
 from hermes_cli.config_backend import (
     ConfigWriteError, config_cache_version, config_destination, config_exists, config_version,
-    get_config_backend, probe_config_readable, read_config_doc, supports_file_tooling,
-    write_config_document)
+    get_config_backend, probe_config_readable, read_config_doc, refuse_ignored_write,
+    supports_file_tooling, user_config_ignored, write_config_document)
 from hermes_cli.config_read_errors import (
     _CONFIG_PARSE_FAILURES, _FIX_PERMS, _FIX_YAML, FailedConfigRead, _backups_dir_display,
     _refuse_failed_read, _refuse_overwrite, _warn_config_parse_failure, _yaml_error_details,
@@ -194,15 +195,7 @@ _EXTRA_ENV_KEYS = frozenset({
     "SLACK_HOME_CHANNEL", "SLACK_HOME_CHANNEL_NAME",
     "SIGNAL_ACCOUNT", "SIGNAL_HTTP_URL", "SIGNAL_ALLOWED_USERS", "SIGNAL_GROUP_ALLOWED_USERS",
     "SIGNAL_HOME_CHANNEL", "SIGNAL_HOME_CHANNEL_NAME", "SMS_HOME_CHANNEL", "SMS_HOME_CHANNEL_NAME",
-    "DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET", "DINGTALK_HOME_CHANNEL", "DINGTALK_HOME_CHANNEL_NAME",
-    "FEISHU_APP_ID", "FEISHU_APP_SECRET", "FEISHU_ENCRYPT_KEY", "FEISHU_VERIFICATION_TOKEN",
-    "FEISHU_HOME_CHANNEL", "FEISHU_HOME_CHANNEL_NAME",
-    "WECOM_BOT_ID", "WECOM_SECRET", "WECOM_CALLBACK_CORP_ID", "WECOM_CALLBACK_CORP_SECRET",
-    "WECOM_CALLBACK_AGENT_ID", "WECOM_CALLBACK_TOKEN", "WECOM_CALLBACK_ENCODING_AES_KEY",
-    "WECOM_CALLBACK_HOST", "WECOM_CALLBACK_PORT", "WECOM_HOME_CHANNEL", "WECOM_HOME_CHANNEL_NAME",
-    "WEIXIN_ACCOUNT_ID", "WEIXIN_TOKEN", "WEIXIN_BASE_URL", "WEIXIN_CDN_BASE_URL",
-    "WEIXIN_HOME_CHANNEL", "WEIXIN_HOME_CHANNEL_NAME", "WEIXIN_DM_POLICY", "WEIXIN_GROUP_POLICY",
-    "WEIXIN_ALLOWED_USERS", "WEIXIN_GROUP_ALLOWED_USERS", "WEIXIN_ALLOW_ALL_USERS",
+    "DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET",
     "BLUEBUBBLES_SERVER_URL", "BLUEBUBBLES_PASSWORD", "BLUEBUBBLES_HOME_CHANNEL", "BLUEBUBBLES_HOME_CHANNEL_NAME",
     "QQ_APP_ID", "QQ_CLIENT_SECRET", "QQBOT_HOME_CHANNEL", "QQBOT_HOME_CHANNEL_NAME",
     "QQ_HOME_CHANNEL", "QQ_HOME_CHANNEL_NAME",  # legacy aliases (pre-rename, still read for back-compat)
@@ -218,7 +211,7 @@ _EXTRA_ENV_KEYS = frozenset({
     "MATTERMOST_HOME_CHANNEL", "MATTERMOST_HOME_CHANNEL_NAME", "MATTERMOST_REPLY_MODE",
     "MATRIX_PASSWORD", "MATRIX_ENCRYPTION", "MATRIX_DEVICE_ID", "MATRIX_HOME_ROOM",
     "MATRIX_REQUIRE_MENTION", "MATRIX_FREE_RESPONSE_ROOMS", "MATRIX_AUTO_THREAD", "MATRIX_DM_AUTO_THREAD",
-    "MATRIX_RECOVERY_KEY",
+    "MATRIX_RECOVERY_KEY", "BRV_API_KEY", "RETAINDB_API_KEY", "RETAINDB_BASE_URL",  # BRV/RETAINDB: Labs memory, /reload
     # ACP (Agent Client Protocol) keys — profile-isolable so profiles can use different backends.
     "HERMES_ACP_AUTH_METHOD", "HERMES_ACP_AUTO_APPROVE"}) | _left_core_profile_env()  # moved providers' env
 
@@ -443,7 +436,7 @@ def require_parseable_user_config(*, ignore_user_config: bool = False) -> None:
     the file; a one-shot run has no such chance, and defaults there could silently pick a hosted
     provider and spend against ``.env`` credentials. Missing/empty files stay valid first-run
     states; ``--ignore-user-config`` / HERMES_IGNORE_USER_CONFIG=1 remain authoritative."""
-    if ignore_user_config or os.environ.get("HERMES_IGNORE_USER_CONFIG") == "1":
+    if ignore_user_config or user_config_ignored():
         return
 
     config_path = get_config_path()
@@ -1178,6 +1171,9 @@ def _ask_yes_no(prompt: str) -> bool:
 def migrate_config(interactive: bool = True, quiet: bool = False) -> dict[str, Any]:
     """Migrate config to latest version, prompting for new required fields."""
     results = {"env_added": [], "config_added": [], "warnings": []}
+    if user_config_ignored():
+        results["warnings"].append("config.yaml is ignored (--ignore-user-config): not migrated")
+        return results
 
     stamp_missing_config()  # a missing config.yaml reads as current below: stamp its legacy browser settings
     # Validate before any side effect: sanitize_env_file() rewrites .env, never for refused (malformed) YAML.
@@ -1336,20 +1332,6 @@ def _offer_skill_config_vars(missing_skill_config: list[dict[str, Any]], results
     _persist_migration(config)
 
 
-def _merge_partial_save(raw: dict, override: dict) -> dict:
-    """Merge *override* over *raw* for partial ``save_config`` writes.
-    Omitted top-level sections are preserved; shared dict sections deep-merge so one nested key
-    can change without dropping siblings on disk. Key REMOVALS are not supported here —
-    migrations go through ``_persist_migration`` with a full ``read_raw_config()`` dict."""
-    result = copy.deepcopy(override)
-    for key, value in raw.items():
-        if key not in result:
-            result[key] = copy.deepcopy(value)
-        elif isinstance(result.get(key), dict) and isinstance(value, dict):
-            result[key] = _deep_merge(value, result[key])
-    return result
-
-
 def _deep_merge(base: dict, override: dict) -> dict:
     """Recursively merge *override* into *base*: dict-over-dict recurses (so overriding one leaf
     keeps sibling defaults), and ``None`` over a dict section is ignored.
@@ -1383,25 +1365,6 @@ def _strip_dotted_keys(cfg: dict, dotted_keys: set) -> tuple[dict, set]:
 
 
 _ENV_REF_RE = re.compile(r"\${([^}]+)}")
-
-
-def _env_ref_lookup(name: str) -> Optional[str]:
-    """Resolve the env var behind a ``${VAR}`` / ``${env:VAR}`` ref — plain ``os.environ`` outside
-    a profile secret scope (legacy behavior for the default profile).
-
-    Inside a scope (a multiplexed gateway turn, a secondary profile's config load, a cron job) the read goes
-    through ``agent.secret_scope.get_secret`` so the ref resolves against *that* profile's ``.env``: under
-    multiplexing a miss is a miss, never another profile's ``os.environ`` value (#84079 — every profile
-    "had" the default profile's ``${MATRIX_ACCESS_TOKEN}`` and fanned out). Same policy as
-    ``gateway.config._getenv`` and ``get_env_value``.
-    """
-    try:
-        from agent.secret_scope import current_secret_scope, get_secret as _get_secret
-    except Exception:
-        return os.environ.get(name)
-    if current_secret_scope() is None:
-        return os.environ.get(name)
-    return _get_secret(name)
 
 
 def _env_expand_match(m: re.Match) -> str:
@@ -1759,6 +1722,13 @@ def read_raw_config_readonly() -> dict[str, Any]:
     return _read_raw_config_impl(want_deepcopy=False)
 
 
+def require_writable_config(config_path: Path) -> dict[str, Any]:
+    """:func:`require_readable_config_before_write` for a caller about to touch other files first:
+    it also refuses when ``--ignore-user-config`` will refuse the config write."""
+    refuse_ignored_write()
+    return require_readable_config_before_write(config_path)
+
+
 def require_readable_config_before_write(config_path: Optional[Path] = None) -> dict[str, Any]:
     """Refuse to replace an existing config.yaml that cannot be read or parsed; return the mapping.
     Guards two collapse-to-empty failure modes that would let a read-then-write caller silently
@@ -1963,7 +1933,7 @@ def apply_terminal_config_to_env(
     matching env values; merged defaults only backfill missing env vars."""
     target = os.environ if env is None else env
 
-    raw_terminal_cfg = read_raw_config().get("terminal")
+    raw_terminal_cfg = None if user_config_ignored() else read_raw_config().get("terminal")
     file_has_terminal_config = isinstance(raw_terminal_cfg, dict)
     raw_terminal_cfg = raw_terminal_cfg if file_has_terminal_config else {}
     should_override = file_has_terminal_config if override is None else override
@@ -2004,12 +1974,13 @@ def apply_terminal_config_to_env(
     return target
 
 
-def _load_config_cache_sig(config_path: Path) -> tuple[Optional[tuple[Any, ...]], Optional[tuple[Any, ...]]]:
+def _load_config_cache_sig(config_path: Path, *, ignore_user: bool = False) -> tuple[Optional[tuple[Any, ...]], Optional[tuple[Any, ...]]]:
     """Return ``(user_sig, cache_sig)`` for ``_LOAD_CONFIG_CACHE`` (racy-clean guarded, see ``config_cache_version``).
     The managed config file's signature is folded in (zeros = none) so editing it invalidates
-    the merged result. ``cache_sig`` is None only when neither file exists (nothing to cache on)."""
+    the merged result. ``cache_sig`` is None only when neither file exists (nothing to cache on),
+    except for *ignore_user* (the ``--ignore-user-config`` defaults view), signed by the managed file alone."""
     try:
-        user_sig: Optional[tuple[Any, ...]] = config_cache_version(config_path)
+        user_sig: Optional[tuple[Any, ...]] = None if ignore_user else config_cache_version(config_path)
     except FileNotFoundError:
         user_sig = None
     managed_dir = managed_scope.get_managed_dir()
@@ -2017,6 +1988,8 @@ def _load_config_cache_sig(config_path: Path) -> tuple[Optional[tuple[Any, ...]]
         managed_sig = file_cache_version(managed_dir / "config.yaml") if managed_dir else (0, 0, 0, 0, "")  # config-reader: ok — managed overlay
     except OSError:
         managed_sig = (0, 0, 0, 0, "")
+    if ignore_user:
+        return None, (0, 0, 0, 0, "", *managed_sig)
     if user_sig is None and managed_sig == (0, 0, 0, 0, ""):
         return None, None
     return user_sig, (*(user_sig or (0, 0, 0, 0, "")), *managed_sig)
@@ -2108,10 +2081,12 @@ def _load_config_cache_hit(path_key: str, cache_sig: Any) -> Optional[dict[str, 
     return None
 
 
+@one_override_scope_per_read
 def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
     snapshot = _worker_config_snapshot()
     if snapshot is not None:
         return _deep_merge(copy.deepcopy(DEFAULT_CONFIG), snapshot)
+    ignored = user_config_ignored()
 
     # Lock-free fast path for cache hits — same publication contract as `_read_raw_config_impl`
     # above (whole-tuple replace, `_CONFIG_LOCK` only serializes rebuilds and writers). A hit costs
@@ -2119,9 +2094,9 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
     # gateway that stalls every inbound message's hook path. A lost race falls through to the lock.
     try:
         config_path = get_config_path()
-        path_key = str(config_path)
+        path_key = f"{config_path}\0ignored" if ignored else str(config_path)
         if path_key in _LOAD_CONFIG_CACHE:
-            _, fast_sig = _load_config_cache_sig(config_path)
+            _, fast_sig = _load_config_cache_sig(config_path, ignore_user=ignored)
             hit = _load_config_cache_hit(path_key, fast_sig)
             if hit is not None:
                 return copy.deepcopy(hit) if want_deepcopy else hit
@@ -2133,9 +2108,9 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
     with _CONFIG_LOCK:
         ensure_hermes_home()
         config_path = get_config_path()
-        path_key = str(config_path)
+        path_key = f"{config_path}\0ignored" if ignored else str(config_path)
 
-        user_sig, cache_sig = _load_config_cache_sig(config_path)
+        user_sig, cache_sig = _load_config_cache_sig(config_path, ignore_user=ignored)
 
         hit = _load_config_cache_hit(path_key, cache_sig)
         if hit is not None:
@@ -2382,8 +2357,7 @@ def sanitize_env_file() -> int:
 
 
 def _read_env_lines(env_path: Path) -> list:
-    """Read ``.env`` lines, normalized. Explicit UTF-8 (Windows defaults to cp1252) with BOM
-    tolerance (Notepad adds one)."""
+    """Read ``.env`` lines, normalized: explicit UTF-8 (not Windows' cp1252), a BOM (Notepad's) tolerated."""
     with open(env_path, encoding="utf-8-sig", errors="replace") as f:
         return _sanitize_env_lines(f.readlines())
 
@@ -2417,8 +2391,7 @@ def _env_write_lock(env_path: Path):
     under this lock takes other locks, and the only nesting direction that exists
     (credential_lifecycle takes ``_auth_store_lock`` around its own auth-store
     writes, NOT around ``save_env_value``) keeps a single ordering — no cycle.
-    On a filesystem without flock the helper degrades to a depth-only guard
-    (same behavior as auth's locks), never to a crash.
+    Without flock it degrades to a depth-only guard (as auth's locks do), never to a crash.
     """
     from hermes_cli.auth import _file_lock
 
@@ -2431,10 +2404,9 @@ def _env_write_lock(env_path: Path):
         yield
 
 
-def _write_env_lines(env_path: Path, lines: list, *, preserve_mode: bool) -> None:
-    """Atomically replace ``.env`` (tmp file + fsync + rename).
-    ``preserve_mode`` keeps the original file mode (e.g. 0640 for Docker volume mounts) instead of
-    letting ``_secure_file`` tighten to 0600; a new file is always secured."""
+def _write_env_lines(env_path: Path, lines: list, *, preserve_mode: bool, newline: Optional[str] = None) -> None:
+    """Atomically replace ``.env`` (tmp + fsync + rename); ``newline=""`` keeps the lines' own endings. ``preserve_mode``
+    keeps the file's mode (0640 for Docker mounts) over ``_secure_file``'s 0600; a new file is always secured."""
     original_mode = None
     try:
         original_mode = stat.S_IMODE(env_path.stat().st_mode) if preserve_mode else None
@@ -2442,7 +2414,7 @@ def _write_env_lines(env_path: Path, lines: list, *, preserve_mode: bool) -> Non
         pass
     fd, tmp_path = mkstemp_beside(env_path, suffix=".tmp", prefix=".env_")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as f:
             f.writelines(lines)
             f.flush()
             os.fsync(f.fileno())
@@ -2496,14 +2468,11 @@ def _env_line_defines_key(line: str, key: str, *, is_windows: Optional[bool] = N
 
 
 def _publish_env_value(key: str, value: Optional[str]) -> None:
-    """Publish a just-persisted ``.env`` change to the live process.
+    """Publish a just-persisted ``.env`` change to the live process (and hand the key to ``.env``).
     Under a multiplexed gateway a routed profile's write must not land in the SHARED
     ``os.environ`` where every profile sees it; the installed scope mapping is updated instead so
     same-turn reads see the change. All other callers keep the legacy ``os.environ`` publish.
-
-    ``save_env_value`` / ``remove_env_value`` already target the right file (``get_env_path()`` honors the
-    profile-home override), but the in-process mirror historically went straight to ``os.environ``. See
-    #77490, #88441.
+    The file write already honors the profile-home override; this mirror must too (#77490, #88441).
     """
     try:
         from agent.secret_scope import current_secret_scope, serves_routed_profile
@@ -2516,6 +2485,8 @@ def _publish_env_value(key: str, value: Optional[str]) -> None:
     # routed profile's value never reaches the shared process env.
     targets = [scope] if isinstance(scope, dict) else []
     if not routed and not is_launch_only_env_key(key) and (scope is None or isinstance(scope, dict)):
+        from hermes_cli.env_loader import disown_launch_value
+        disown_launch_value(key)  # .env owns it now, so /reload drops it once the line goes (#69738)
         targets.append(os.environ)
     for target in targets:
         if value is None:
@@ -2560,18 +2531,15 @@ def _managed_source(filename: str):
     return (managed_dir / filename) if managed_dir else "the managed scope"
 
 
-def save_env_value(key: str, value: str):
-    """Save or update a value in ~/.hermes/.env (also matching ``export KEY=`` lines, so a save
-    never appends a second line that a later delete would resurrect)."""
+def save_env_value(key: str, value: str, env_path: Optional[Path] = None):
+    """Save or update a value in ~/.hermes/.env, or the private copy *env_path* (also matching ``export
+    KEY=`` lines, so a save never appends a second line that a later delete would resurrect)."""
     if _env_write_blocked(key, "set"):
         return
     validate_env_var_name_for_write(key)
-    value = value.replace("\n", "").replace("\r", "")
-    refuse_redacted_env_value(key, value)
-    value = _check_non_ascii_credential(key, value)
+    value = normalize_env_value_for_write(key, value)
     ensure_hermes_home()
-    env_path = get_env_path()
-
+    env_path = Path(env_path) if env_path is not None else get_env_path()
     with _env_write_lock(env_path):
         lines = _read_env_lines(env_path) if env_path.exists() else []
         serialized_value = _quote_env_value(value)
@@ -2609,12 +2577,15 @@ def remove_env_value(key: str) -> bool:
         _publish_env_value(key, None)
         return False
 
-    with _env_write_lock(env_path):
-        lines = _read_env_lines(env_path)
-        new_lines = [line for line in lines if not _env_line_defines_key(line, key)]
-        found = len(new_lines) < len(lines)
-        if found:
-            _write_env_lines(env_path, new_lines, preserve_mode=True)
+    from hermes_cli.env_loader import remove_whole_dotenv_assignments
+    with _env_write_lock(env_path):  # a quoted value over several lines: whole assignments, as dotenv reads them
+        found = remove_whole_dotenv_assignments(env_path, key, _write_env_lines)
+        if found is None:
+            lines = _read_env_lines(env_path)
+            new_lines = [line for line in lines if not _env_line_defines_key(line, key)]
+            found = len(new_lines) < len(lines)
+            if found:
+                _write_env_lines(env_path, new_lines, preserve_mode=True)
     _publish_env_value(key, None)
     invalidate_env_cache()
     return found
@@ -2656,18 +2627,19 @@ def save_env_value_secure(key: str, value: str) -> dict[str, Any]:
 
 
 def reload_env() -> int:
-    """Re-read ~/.hermes/.env into os.environ; returns count of vars changed. Removes deleted vars only when
-    known to Hermes (OPTIONAL_ENV_VARS and _EXTRA_ENV_KEYS), and none while the .env exists but is unreadable."""
-    from hermes_cli.env_loader import dotenv_unreadable
+    """Re-read .env into os.environ (returns the change count); drop a removed var Hermes knows, unless unreadable."""
+    from hermes_cli.config_env_routing import loaded_plugin_env
+    from hermes_cli.env_loader import disown_launch_value, dotenv_unreadable, launch_supplied
     env_vars = load_env()
     count = 0
-    for key, value in env_vars.items():
-        if not is_launch_only_env_key(key) and os.environ.get(key) != value:  # launch-only: never from .env (#135200)
-            os.environ[key] = value
+    for key in (k for k in env_vars if not is_launch_only_env_key(k)):  # launch-only: never from .env (#135200)
+        disown_launch_value(key)  # .env names it, even at the launch value: deleting the line drops it
+        if os.environ.get(key) != env_vars[key]:
+            os.environ[key] = env_vars[key]
             count += 1
-    known = set() if dotenv_unreadable(get_env_path()) else set(OPTIONAL_ENV_VARS) | _EXTRA_ENV_KEYS
-    for key in known - set(env_vars):
-        if os.environ.pop(key, None) is not None:
+    known = set() if dotenv_unreadable(get_env_path()) else set(OPTIONAL_ENV_VARS) | _EXTRA_ENV_KEYS | loaded_plugin_env()
+    for key in known - set(env_vars):  # launch-only and launch-supplied (docker -e, #69738): not .env's to drop
+        if not is_launch_only_env_key(key) and not launch_supplied(key) and os.environ.pop(key, None) is not None:
             count += 1
     return count
 
@@ -2796,8 +2768,8 @@ _OPEN_DICT_TOP_LEVEL_KEYS = frozenset({
 _SCHEMA_DEFINED_DICT_KEYS = frozenset({
     # Platform configs — PlatformConfig dataclass + dynamic extras
     "discord", "telegram", "slack", "whatsapp", "signal", "mattermost",
-    "matrix", "feishu", "wecom", "weixin", "bluebubbles", "qqbot",
-    "email", "sms", "dingtalk",
+    "matrix", "bluebubbles",
+    "email", "sms",
     # MCP server template / dynamic auth dicts
     "sessions", "checkpoints",
     # Plugin enable/disable lists + per-plugin entries; absent from DEFAULT_CONFIG.
@@ -3237,7 +3209,7 @@ def set_config_value(key: str, value: str, force: bool = False):
         _set_nested(user_config, key, value)
     except ValueError as e:
         _exit_invalid(f"✗ {e}")
-    from tools.mcp_tool_common import drop_legacy_disabled_for_key
+    from tools.mcp.common import drop_legacy_disabled_for_key
     for _note in _dropped_shadow_notes(user_config, key, legacy_key, drop_legacy_disabled_for_key):
         print(_note)
     # api_base -> base_url alias at set-time too (mirrors _normalize_root_model_keys).
@@ -3423,11 +3395,11 @@ def _cmd_config_get(args):
 
 
 def _cmd_config_set(args):
-    key = getattr(args, 'key', None)
-    value = getattr(args, 'value', None)
+    key, value = getattr(args, 'key', None), getattr(args, 'value', None)
     if not key or value is None:
         _usage_exit(*_USAGE_SET)
-    _run_write_command(set_config_value, key, value, bool(getattr(args, 'force', False)))
+    from hermes_cli.gateway_platform_live import set_config_value_live  # a running gateway applies it now
+    _run_write_command(set_config_value_live, key, value, bool(getattr(args, 'force', False)))
 
 
 def _cmd_config_unset(args):
@@ -3727,12 +3699,9 @@ def platform_manifest_secret_scan(home: Optional[Path] = None) -> tuple[frozense
 
 
 def _inject_platform_plugin_env_vars() -> frozenset[str] | None:
-    """Populate OPTIONAL_ENV_VARS from platform plugin manifests (bundled AND user-installed) so
-    Teams / IRC / Google Chat and third-party platforms are configurable in the ``hermes config`` /
-    Desktop Gateway form without the core knowing they exist. Failures are swallowed so a
-    malformed plugin.yaml can't break CLI import. Returns the bundled manifests' secret names, or
-    None when a bundled manifest could not be read (the policy then re-reads strictly).
-    """
+    """Populate OPTIONAL_ENV_VARS from platform plugin manifests (bundled AND user-installed at import)
+    so plugin platforms are configurable without the core knowing them; a malformed plugin.yaml never
+    breaks CLI import. Returns the bundled secret names, or None when a bundled manifest was unreadable."""
     bundled: list | None = []
     try:
         bundled = list(_platform_plugin_manifests(source="bundled", strict=True))
@@ -3744,18 +3713,20 @@ def _inject_platform_plugin_env_vars() -> frozenset[str] | None:
             manifests += list(_platform_plugin_manifests(source=source))
         except Exception:
             pass
+    OPTIONAL_ENV_VARS.update({k: v for k, v in _manifest_env_info(manifests).items() if k not in OPTIONAL_ENV_VARS})
+    return _manifest_secret_envs(bundled, _STATIC_CORE_ENV_NAMES) if bundled is not None else None
+
+
+def _manifest_env_info(manifests) -> dict[str, dict[str, Any]]:
+    """``OPTIONAL_ENV_VARS``-shaped entries for the env vars *manifests* declare (first one wins)."""
+    info: dict[str, dict[str, Any]] = {}
     for dir_name, manifest in manifests:
         label = manifest.get("label") or manifest.get("name") or dir_name
         for name, is_secret, meta in _platform_manifest_env_entries(manifest):
-            if name in OPTIONAL_ENV_VARS:
-                continue  # hardcoded entry wins (back-compat)
-            OPTIONAL_ENV_VARS[name] = {
-                "description": meta.get("description") or f"{label} configuration",
-                "prompt": meta.get("prompt") or name,
-                "url": meta.get("url") or None,
-                "password": is_secret,
-                "category": meta.get("category") or "messaging"}
-    return _manifest_secret_envs(bundled, _STATIC_CORE_ENV_NAMES) if bundled is not None else None
+            info.setdefault(name, {"description": meta.get("description") or f"{label} configuration",
+                                   "prompt": meta.get("prompt") or name, "url": meta.get("url") or None,
+                                   "password": is_secret, "category": meta.get("category") or "messaging"})
+    return info
 
 
 # Names declared in core, before any platform manifest is read. A manifest never reclassifies

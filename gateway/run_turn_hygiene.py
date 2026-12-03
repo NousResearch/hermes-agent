@@ -91,6 +91,24 @@ class GatewayTurnHygieneMixin:
             "hygiene_failure_cooldown_seconds", hs.failure_cooldown_seconds, float, allow_zero=True,
         )
 
+    def _hygiene_default_settings(self):
+        return self._HygieneSettings(
+            model="anthropic/claude-sonnet-4.6", threshold_pct=0.85, compression_enabled=True,
+            hard_msg_limit=5000, timeout_seconds=30.0, total_ceiling_seconds=600.0,
+            max_turn_hold_seconds=10.0, failure_cooldown_seconds=300.0, config_context_length=None,
+            provider=None, base_url=None, api_key=None, data={},
+        )
+
+    def _hygiene_turn_hold_budget(self) -> float:
+        """``compression.hygiene_max_turn_hold_seconds`` alone: the knob read without the model and
+        credential resolution the full hygiene settings pay for."""
+        from gateway.run import _load_gateway_config
+        hs = self._hygiene_default_settings()
+        data = _load_gateway_config()
+        if isinstance(data, dict):
+            self._hmwa_hygiene_read_config(hs, data)
+        return hs.max_turn_hold_seconds
+
     async def _hmwa_hygiene_settings(self, source, session_key):
         """Resolve model/provider/context-length + hygiene knobs (fail-soft: errors keep defaults).
 
@@ -98,12 +116,7 @@ class GatewayTurnHygieneMixin:
         for sessions that grew between turns. ``max_turn_hold_seconds`` bounds the TURN wait
         (compressor keeps running detached, commit fenced); kept below transport idle-timeouts."""
         from gateway.run import _load_gateway_config
-        hs = self._HygieneSettings(
-            model="anthropic/claude-sonnet-4.6", threshold_pct=0.85, compression_enabled=True,
-            hard_msg_limit=5000, timeout_seconds=30.0, total_ceiling_seconds=600.0,
-            max_turn_hold_seconds=10.0, failure_cooldown_seconds=300.0, config_context_length=None,
-            provider=None, base_url=None, api_key=None, data={},
-        )
+        hs = self._hygiene_default_settings()
         try:
             hs.data = _load_gateway_config()
             if hs.data:
@@ -663,6 +676,7 @@ class GatewayTurnHygieneMixin:
         """Build the detached hygiene ``AIAgent`` with the live session's system prompt. Returns
         ``(agent, storage interface handle)``."""
         from gateway.run import _GATEWAY_HYGIENE_PLATFORM, _seed_hygiene_system_prompt
+        from agent.prompt_caching import refresh_auto_cache_ttl
         from run_agent import AIAgent
         try:
             _hyg_record = await self.persistence.aio.sessions.get(session_entry.session_id)
@@ -693,6 +707,7 @@ class GatewayTurnHygieneMixin:
         # restore-identity field, so it no longer forces the next live turn to rebuild; the seed's
         # retain flag is what keeps the reduced-toolset build out of the session row (#122822).
         _hyg_agent.platform = _GATEWAY_HYGIENE_PLATFORM
+        refresh_auto_cache_ttl(_hyg_agent)
         return _hyg_agent, _hyg_session_db
 
     async def _hmwa_hygiene_detached_attempt(

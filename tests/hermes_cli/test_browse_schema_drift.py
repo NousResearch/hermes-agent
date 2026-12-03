@@ -22,6 +22,7 @@ from tests.fixtures.storage_holder import (
     browse_budgets,
     browse_integrity_scan,
     forget_slow_scans,
+    omit_session_list_revision,
     raw_holder,
     schema_version,
 )
@@ -40,6 +41,7 @@ def _pre_merge_store(path, *, version=31):
         seed_messages(store, "kept", {"role": "user", "content": "history survives"})
     with closing(sqlite3.connect(path)) as conn:
         conn.execute("DROP TRIGGER IF EXISTS sessions_runtime_ledger_delete_guard")
+        omit_session_list_revision(conn)
         for table in reversed(_ADDED_TABLES):
             conn.execute(f"DROP TABLE {table}")
         conn.execute("DROP INDEX IF EXISTS idx_sessions_local_created_started")
@@ -81,11 +83,18 @@ def test_unowned_lagging_store_browses_after_one_reconcile(tmp_path):
     assert path.read_bytes() == before
 
 
-def test_owned_lagging_store_is_not_written_and_names_the_remedy(tmp_path):
+@pytest.mark.parametrize("broken_fts", [False, True])
+def test_owned_lagging_store_is_not_written_and_names_the_remedy(tmp_path, broken_fts):
     from gateway.runtime_ownership import ProfileOwnership
 
     home = _profile_home(tmp_path)
     path = _pre_merge_store(home / "state.db")
+    if broken_fts:
+        if "messages_fts_config" not in _tables(path):
+            pytest.skip("store has no FTS5 index")
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute("DROP TABLE messages_fts_config")
+            conn.commit()
     before = path.read_bytes()
     owner = ProfileOwnership()  # what a running gateway holds on its profile
     owner.reserve([home])
@@ -208,6 +217,7 @@ def _drop_session_column(path, column):
     with closing(sqlite3.connect(path)) as conn:
         # SQLite refuses DROP COLUMN while an index references it; a pre-column store has neither.
         conn.execute("DROP INDEX IF EXISTS idx_sessions_effective_activity")
+        omit_session_list_revision(conn)
         conn.execute(f"ALTER TABLE sessions DROP COLUMN {column}")
         conn.commit()
 
@@ -280,6 +290,7 @@ def _lagging_store_with_history(home, rows=400):
     with closing(sqlite3.connect(path)) as conn:
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         conn.execute("DROP INDEX IF EXISTS idx_sessions_effective_activity")
+        omit_session_list_revision(conn)
         conn.execute("ALTER TABLE sessions DROP COLUMN last_read_at")
         conn.commit()
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")

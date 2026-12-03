@@ -1,0 +1,20 @@
+name: api-architect
+repo: https://github.com/monyinet/api-architect
+sha: "6c115c889028e89335a37a1d717d42662fe0ea98"
+description: "Compile API specs into first-class Hermes tools. Takes any OpenAPI 3 / Swagger 2 / Postman v2.1 spec by URL, compiles endpoints + params with per-endpoint provenance into a schema-checked manifest, and serves four tools: architect_learn (fetch + compile), architect_commit (human-approved draft→active review; a commit can replace an active manifest), architect_list (manifests persist across sessions) and api_call (schema-checked execution — invalid params fail locally, never as server 400s, so the model self-corrects). Cuts HTML deep-scraping by design: no spec, no invented endpoints. Disclosure — fetches the spec URLs you give it and calls the API hosts you approved at commit; private and loopback addresses are refused unless you enable allow_private_hosts. Credentials come only from the plugin's own secret settings and are sent only to the host you set for that slot. Non-GET calls and commits ask for your approval each time and are refused in cron jobs; GET calls run without a prompt, and answering \"always\" to a non-GET prompt approves every later non-GET call to that host."
+maintainer: monyinet
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+version: "0.1.0"
+image: "https://raw.githubusercontent.com/monyinet/api-architect/6c115c889028e89335a37a1d717d42662fe0ea98/assets/hero.png"
+capabilities:
+  provides_tools:
+  - architect_learn
+  - architect_commit
+  - architect_list
+  - api_call
+  provides_hooks:
+  - pre_tool_call
+  provides_middleware: []
+  requires_env: []

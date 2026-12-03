@@ -19,7 +19,6 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from hermes_cli.web_deps import late
-from hermes_cli.config import cfg_get
 from hermes_cli.isolated_scope import scope_to_launch_profile
 from hermes_cli.web_server_cron import (
     _create_cron_job_sync, _cron_optional_text, _cron_string_list, _keep_zero_tool_allowlist, _mutate_cron_for_profile, _normalize_dashboard_cron_script, _raise_if_cron_registration_error, _run_cron_dashboard_io, _validate_dashboard_cron_context_from, _validate_dashboard_cron_effective_job, _validate_dashboard_cron_security,
@@ -43,7 +42,6 @@ _forward_cron_fire_to_gateway = late("_forward_cron_fire_to_gateway", "hermes_cl
 _gateway_intentionally_stopped = late("_gateway_intentionally_stopped", "hermes_cli.web_server_cron")
 _notify_cron_provider_for_profile = late("_notify_cron_provider_for_profile", "hermes_cli.web_server_cron")
 _call_cron_for_profile = late("_call_cron_for_profile", "hermes_cli.web_server_cron")
-load_config = late("load_config", "hermes_cli.config")
 _cron_profile_dicts = late("_cron_profile_dicts", "hermes_cli.web_server_cron")
 _cron_profile_home = late("_cron_profile_home", "hermes_cli.web_server_cron")
 _open_session_db_for_profile = late("_open_session_db_for_profile", "hermes_cli.web_server_sessions")
@@ -720,7 +718,11 @@ def _update_cron_job_sync(job_id: str, body: CronJobUpdate, profile: Optional[st
 
 
 def _pause_cron_job_sync(job_id: str, profile: Optional[str] = None):
-    return _found(_mutate_cron_for_profile(_job_profile(job_id, profile), "pause_job", job_id))
+    try:
+        return _found(_mutate_cron_for_profile(_job_profile(job_id, profile), "pause_job", job_id))
+    except ValueError as exc:
+        # A finished job has nothing to pause: the job's state refuses it, not a server fault.
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 def _resume_cron_job_sync(job_id: str, profile: Optional[str] = None):
@@ -858,22 +860,19 @@ async def cron_fire_webhook(request: Request):
     Gated by the NAS-minted JWT (path is in ``PUBLIC_API_PATHS``), not the
     dashboard cookie. Execution belongs to the GATEWAY process (it owns the live
     platform adapters relay-fronted and E2EE targets need), so the fire is
-    forwarded to the gateway api_server's own ``/api/cron/fire`` on loopback
-    and its response passed through (the gateway re-verifies the JWT). Gateway
-    unreachable -> 503 so NAS retries; deliberately NO local-execution fallback.
+    handed to the gateway's ``cron-fire`` control-socket verb (never the API
+    server channel) and its answer passed through (the gateway re-verifies the
+    JWT). Gateway unreachable -> 503 so NAS retries; deliberately NO
+    local-execution fallback.
     """
-    from plugins.cron_providers.chronos.verify import get_fire_verifier
+    from plugins.cron_providers.chronos.verify import fire_verification_settings, get_fire_verifier
 
     auth = request.headers.get("Authorization", "")
     token = auth[7:].strip() if auth.startswith("Bearer ") else ""
 
-    cfg = await asyncio.to_thread(load_config)
-    claims = get_fire_verifier()(
-        token=token,
-        expected_audience=cfg_get(cfg, "cron", "chronos", "expected_audience", default=""),
-        jwks_or_key=cfg_get(cfg, "cron", "chronos", "nas_jwks_url", default="") or None,
-        issuer=cfg_get(cfg, "cron", "chronos", "portal_url", default="") or None,
-    )
+    # Same root-config settings the gateway re-verifies with; never a profile's config.
+    settings = await asyncio.to_thread(fire_verification_settings)
+    claims = get_fire_verifier()(token=token, **settings)
     if claims is None:
         return JSONResponse({"error": "invalid fire token"}, status_code=401)
 
@@ -890,7 +889,9 @@ async def cron_fire_webhook(request: Request):
     if not profile:  # job is gone (cancelled / completed): 200 so NAS does not retry
         return JSONResponse({"status": "gone", "job_id": job_id}, status_code=200)
 
-    forwarded = await _forward_cron_fire_to_gateway(profile, job_id, auth)
+    # The slot NAS armed this fire for: the gateway refuses a redelivery of a slot a run already took.
+    fire_at = body.get("fire_at") if isinstance(body.get("fire_at"), str) else None
+    forwarded = await _forward_cron_fire_to_gateway(profile, job_id, auth, **({"fire_at": fire_at} if fire_at else {}))
     if forwarded is None:
         # Stamp the miss on the job record (last_fire_error) so the dead hop is
         # visible in `cronjob list` / the dashboard. Best-effort: visibility
@@ -901,10 +902,9 @@ async def cron_fire_webhook(request: Request):
                 profile,
                 "note_fire_forward_failure",
                 job_id,
-                "scheduled fire could not be forwarded to the gateway "
-                "api_server (127.0.0.1 loopback unreachable); the gateway "
-                "process may be down or its api_server adapter not bound "
-                "(missing API_SERVER_KEY)",
+                "scheduled fire could not be handed to the gateway (its "
+                "control socket did not answer); the gateway process may be "
+                "down, restarting or still starting",
             )
         except Exception:
             _log.debug("could not stamp last_fire_error for %s", job_id, exc_info=True)
@@ -946,7 +946,7 @@ def _blueprint_catalog_sync(profile: Optional[str]) -> list:
     """Built-in + ``profile``'s plugin blueprints, with the ``deliver`` slot's options rewritten
     from that profile's configured gateway platforms. Plugin discovery can import plugin code, so
     this runs off the event loop, inside the profile scope that picks the plugin manager."""
-    from cron.blueprint_catalog import blueprint_catalog_entry, list_blueprints
+    from cron.blueprint_catalog import blueprint_catalog_entry, blueprint_prefill, list_blueprints
 
     with _config_profile_scope(profile):  # an unknown ?profile= raises the scope's 404
         catalog = list_blueprints()
@@ -962,6 +962,7 @@ def _blueprint_catalog_sync(profile: Optional[str]) -> list:
     entries = []
     for r in catalog:
         entry = blueprint_catalog_entry(r)
+        entry["prefill"] = blueprint_prefill(r)
         if deliver_options:
             for f in entry.get("fields", []):
                 if f.get("name") == "deliver":

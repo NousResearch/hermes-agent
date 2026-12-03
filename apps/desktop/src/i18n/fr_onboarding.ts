@@ -79,12 +79,14 @@ export const frOnboarding: TranslationOverrides['onboarding'] = {
   signInWith: provider => `Se connecter avec ${provider}`,
   openedBrowser: provider => `Nous avons ouvert ${provider} dans votre navigateur.`,
   authorizeThere: 'Autorisez Hermes là-bas.',
-  copyAuthCode: "Copiez le code d'autorisation et collez-le ci-dessous.",
-  pasteAuthCode: "Coller le code d'autorisation",
+  copyAuthCode: "Si le navigateur ne revient pas ici automatiquement, copiez le code d'autorisation ou l'URL de rappel complète depuis la barre d'adresse du navigateur et collez-la ci-dessous.",
+  pasteAuthCode: "Coller le code d'autorisation ou l'URL de rappel",
   reopenAuthPage: "Rouvrir la page d'autorisation",
   waitingAuthorize: 'En attente de votre autorisation...',
   externalPending: provider =>
     `${provider} se connecte via sa propre CLI. Exécutez cette commande dans un terminal, puis revenez et choisissez « Je me suis connecté » :`,
+  qwenOAuthDiscontinued:
+    'La connexion OAuth de Qwen a été abandonnée. Exécutez cette commande dans un terminal, choisissez un fournisseur Qwen avec clé API, puis revenez et choisissez « Je me suis connecté » :',
   signedIn: 'Je me suis connecté',
   deviceCodeOpened: provider => `Nous avons ouvert ${provider} dans votre navigateur. Entrez ce code là-bas :`,
   reopenVerification: 'Rouvrir la page de vérification',

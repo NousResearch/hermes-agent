@@ -2,6 +2,8 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import threading
+import time
 
 import pytest
 
@@ -76,6 +78,35 @@ def test_ticket_atomic_single_use_profile_purpose_expiry_and_capacity(monkeypatc
         store.mint(profile_id='a', subject='uid:1', purpose='interactive')
     with pytest.raises(PermissionError):
         store.mint(profile_id='a', subject='uid:1', purpose='interactive')
+
+
+def test_slow_entropy_does_not_block_existing_ticket_redemption(monkeypatch):
+    from gateway.runtime_bootstrap import TicketStore
+
+    store = TicketStore('boot', frozenset({'a'}))
+    existing = store.mint(profile_id='a', subject='uid:1', purpose='native-http')
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_entropy(_size):
+        entered.set()
+        assert release.wait(2)
+        return 'new-ticket'
+
+    monkeypatch.setattr('gateway.runtime_bootstrap.secrets.token_urlsafe', slow_entropy)
+    worker = threading.Thread(
+        target=lambda: store.mint(profile_id='a', subject='uid:2', purpose='native-http'),
+        daemon=True,
+    )
+    worker.start()
+    assert entered.wait(1)
+    started = time.monotonic()
+    grant = store.redeem(existing, profile_id='a', purpose='native-http')
+    assert time.monotonic() - started < 0.2
+    assert grant['subject'] == 'uid:1'
+    release.set()
+    worker.join(1)
+    assert not worker.is_alive()
 
 
 @pytest.mark.platforms("linux")

@@ -22,6 +22,7 @@ from __future__ import annotations
 import concurrent.futures
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -251,12 +252,16 @@ class TestF4CooldownClearOrdering:
 
 
 class TestF6ExecutorSaturation:
-    def test_saturated_pool_fails_fast_and_never_runs_stale_job(self):
+    def test_saturated_pool_fails_fast_and_never_runs_stale_job(self, monkeypatch):
         """4 blocked summaries + 5th submission fails fast; recovery does not
         run the refused job."""
         _drain_admission_slots()
         release = threading.Event()
         started = threading.Barrier(5, timeout=10)  # 4 workers + main
+        # Pin the compression module's monotonic clock until all 4 workers reach the barrier so a
+        # slow worker start under CI load cannot trip the 0.1s ceiling before entering blocked_worker.
+        clock = [1000.0]
+        monkeypatch.setattr(cc, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=time.sleep))
 
         def blocked_worker(fence: CompressionCommitFence):
             started.wait()
@@ -281,9 +286,11 @@ class TestF6ExecutorSaturation:
                 t.start()
                 hosts.append(t)
             started.wait()  # all 4 workers occupy the pool
+            clock[0] += 1.0  # expire the 0.1s ceiling once all 4 workers are wedged
             for t in hosts:
                 t.join(timeout=5)  # hosts time out; workers stay wedged
                 assert not t.is_alive()
+            monkeypatch.undo()
 
             # All 4 slots still admitted (workers blocked).
             with cc._compress_admission_lock:

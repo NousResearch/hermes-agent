@@ -41,11 +41,14 @@ WantedBy=default.target
 """
 
 
-# Not compared: main's passive update-check cache. ``hermes serve`` imports ``tui_gateway.server``, whose
-# import starts ``hermes_cli.banner.prefetch_update_check()`` on a daemon thread; that thread writes
-# ``<home>/source-checks/<install id>.json`` once its git/GitHub lookup returns, which can be after the
-# snapshot. The old backend writes it on its own startup, dry run or not, so it says nothing about the dry run.
-_NOT_COMPARED = (Path("hermes-home", "source-checks"),)
+# Not compared: main's passive update-check cache (written asynchronously on serve startup) and
+# SQLite WAL sidecars for ``shared-state.db`` (created and unlinked by the live serve process while
+# reading the shared store; ``shared-state.db`` itself remains strictly compared).
+_NOT_COMPARED = (
+    Path("hermes-home", "source-checks"),
+    Path("hermes-home", "shared-state.db-wal"),
+    Path("hermes-home", "shared-state.db-shm"),
+)
 
 
 def _snapshot(root: Path) -> dict:

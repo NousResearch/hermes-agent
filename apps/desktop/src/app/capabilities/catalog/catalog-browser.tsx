@@ -1,8 +1,9 @@
 import { useStore } from '@nanostores/react'
-import { memo, type ReactNode, useDeferredValue, useEffect, useRef, useState } from 'react'
+import { memo, type ReactNode, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
 import { agentCapabilityHref } from '@/app/agent-settings/settings-routes'
+import { useDebounced } from '@/app/hooks/use-debounced'
 import { settingsOwnerElsewhere, useSettingsOwner } from '@/app/settings/profile-scope'
 import { PageLoader } from '@/components/page-loader'
 import { Button } from '@/components/ui/button'
@@ -735,7 +736,11 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     Boolean(installedOnly)
   )
 
-  const deferredQuery = useDeferredValue((query ?? '').trim().toLowerCase())
+  // Debounce first so a typing burst schedules one filter pass over the feed, not one per key.
+  // Clearing skips the wait: it only widens results, and a deep link clears it while selecting its target.
+  const normalizedQuery = (query ?? '').trim().toLowerCase()
+  const settledQuery = useDebounced(normalizedQuery, 300)
+  const deferredQuery = useDeferredValue(normalizedQuery ? settledQuery : '')
   const [selectedId, setSelectedId] = useState<string | null>(selectedEntryId ?? null)
   const [detailOpen, setDetailOpen] = useState(false)
   const [limit, setLimit] = useState(PAGE_SIZE)
@@ -774,6 +779,12 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   const { entries, visible, updateCount } = catalogRows(data ?? NO_ROWS, installed, matchInstalled, isSuperseded)
 
   const filtered = catalogResults(visible, facets, deferredQuery, isInstalled, kind, sort)
+
+  // The compiler folds these into the same memo block as the search header, so `query` alone
+  // would re-run them over the whole feed on each keystroke. Keyed on the feed, they stay off that path.
+  const categories = useMemo(() => catalogCategories(visible), [visible])
+  const sources = useMemo(() => catalogSources(visible, kind), [visible, kind])
+  const tags = useMemo(() => catalogTags(visible, facets.tags, TAG_LIMIT), [visible, facets.tags])
 
   const discover = isDiscoverView(facets, deferredQuery, kind, sort)
   const pageOrder = filtered
@@ -909,7 +920,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
             />
             <CatalogFilterBar
               actions={actions}
-              categories={catalogCategories(visible)}
+              categories={categories}
               facets={facets}
               kind={kind}
               onCategory={filters.toggleCategory}
@@ -920,8 +931,8 @@ export const CatalogBrowser = memo(function CatalogBrowser({
               onUpdates={filters.toggleUpdates}
               resultCount={filtered.length}
               sortControl={sortControl}
-              sources={catalogSources(visible, kind)}
-              tags={catalogTags(visible, facets.tags, TAG_LIMIT)}
+              sources={sources}
+              tags={tags}
               updateCount={updateCount}
             />
           </PageStickyControls>

@@ -355,6 +355,88 @@ def test_notifier_redelivers_same_kind_on_dispatch_cycle(tmp_path, monkeypatch):
     assert "stopped unexpectedly" in adapter.sent[1]["text"].lower()
 
 
+# ---------------------------------------------------------------------------
+# ``ping.timed_out`` / ``ping.crashed`` promise "it will be retried
+# automatically". That is only true while the breaker still has budget: when the
+# attempt itself spends the last one, the dispatcher blocks the card and emits
+# ``gave_up`` on top of the timeout/crash event in the same tick, so both are
+# unpublished when the notifier claims and arrive as one batch (#84087).
+# ---------------------------------------------------------------------------
+
+
+def _sub_with_events(tmp_path, monkeypatch, db_name, events):
+    """Fresh board, one telegram subscription, then the given ``(kind, payload)`` events."""
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / db_name))
+    kb.init_db()
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="breaker notice", assignee="worker")
+        kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat-1")
+        for kind, payload in events:
+            kb._append_event(conn, tid, kind=kind, payload=payload)
+    finally:
+        conn.close()
+    return tid
+
+
+def _ping_texts(adapter):
+    return [sent["text"] for sent in adapter.sent]
+
+
+def test_timed_out_that_spends_the_last_retry_pings_only_the_block(tmp_path, monkeypatch):
+    """Timeout + breaker trip on the same attempt: one ping, and it is not a retry promise."""
+    error = "elapsed 3600s > limit 1800s"
+    _sub_with_events(tmp_path, monkeypatch, "timed-out-block.db", [
+        ("timed_out", {"limit_seconds": 1800, "elapsed_seconds": 3600}),
+        ("gave_up", {"failures": 2, "error": error, "trigger_outcome": "timed_out"}),
+    ])
+
+    adapter = RecordingAdapter()
+    asyncio.run(_run_one_notifier_tick(monkeypatch, _make_runner(adapter)))
+
+    texts = _ping_texts(adapter)
+    assert len(texts) == 1, f"expected one actionable ping, got {texts}"
+    assert "retried automatically" not in texts[0], (
+        "the card was blocked by this very attempt; promising an automatic retry "
+        f"contradicts the block notice (got {texts[0]!r})"
+    )
+    assert "blocked" in texts[0].lower()
+    # The timeout reason still reaches the owner: ``gave_up``'s ``{last}`` is the
+    # same error text the suppressed ``timed_out`` event carried.
+    assert error in texts[0]
+
+
+def test_crashed_that_spends_the_last_retry_pings_only_the_block(tmp_path, monkeypatch):
+    """Same contract for the crash path (worker died, breaker tripped)."""
+    error = "pid 4242 exited with code 1"
+    _sub_with_events(tmp_path, monkeypatch, "crashed-block.db", [
+        ("crashed", {"pid": 4242, "exit_kind": "nonzero_exit", "exit_code": 1}),
+        ("gave_up", {"failures": 2, "error": error, "trigger_outcome": "crashed"}),
+    ])
+
+    adapter = RecordingAdapter()
+    asyncio.run(_run_one_notifier_tick(monkeypatch, _make_runner(adapter)))
+
+    texts = _ping_texts(adapter)
+    assert len(texts) == 1, f"expected one actionable ping, got {texts}"
+    assert "retried automatically" not in texts[0], texts[0]
+    assert error in texts[0]
+
+
+def test_timeout_with_retry_budget_left_keeps_the_retry_promise(tmp_path, monkeypatch):
+    """No ``gave_up`` in the batch ⇒ the retry really is automatic; say so."""
+    _sub_with_events(tmp_path, monkeypatch, "timed-out-retry.db", [
+        ("timed_out", {"limit_seconds": 1800, "elapsed_seconds": 3600}),
+    ])
+
+    adapter = RecordingAdapter()
+    asyncio.run(_run_one_notifier_tick(monkeypatch, _make_runner(adapter)))
+
+    texts = _ping_texts(adapter)
+    assert len(texts) == 1, f"expected one ping, got {texts}"
+    assert "retried automatically" in texts[0], texts[0]
+
+
 def test_notifier_subscription_survives_done_reopen_until_archive(
     tmp_path, monkeypatch,
 ):

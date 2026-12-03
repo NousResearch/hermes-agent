@@ -2,6 +2,7 @@
 boot is torn down instead of self-probing for the life of the process."""
 
 import asyncio
+from unittest.mock import Mock
 
 import pytest
 
@@ -17,8 +18,9 @@ def test_reconcile_tears_down_server_dropped_from_config(monkeypatch, tmp_path):
 
     configured = {"linear": {"url": "https://mcp.example.test/mcp", "auth": "oauth"}}
     monkeypatch.setattr(_config, "_load_mcp_config", lambda: dict(configured))
-    discovered: list = []
-    monkeypatch.setattr(disc, "discover_mcp_tools", lambda *a, **k: discovered.append(1) or [])
+    monkeypatch.setattr(mcp_tool, "_ensure_mcp_sdk", lambda: True)
+    discovered = Mock(return_value=[])
+    monkeypatch.setattr(disc, "discover_mcp_tools", discovered)
 
     _loop._ensure_mcp_loop()
     srv = MCPServerTask("linear")
@@ -32,7 +34,8 @@ def test_reconcile_tears_down_server_dropped_from_config(monkeypatch, tmp_path):
         mcp_tool._server_scope_keys["linear"] = None
     try:
         assert disc.reconcile_mcp_servers_with_config() == {"removed": [], "added": [], "pending": []}
-        assert "linear" in mcp_tool._servers and not discovered
+        assert "linear" in mcp_tool._servers
+        discovered.assert_not_called()
 
         configured.clear()  # user deletes the entry
         assert disc.reconcile_mcp_servers_with_config()["removed"] == ["linear"]
@@ -41,7 +44,19 @@ def test_reconcile_tears_down_server_dropped_from_config(monkeypatch, tmp_path):
 
         configured["notion"] = {"url": "https://mcp.notion.test/mcp"}
         assert disc.reconcile_mcp_servers_with_config()["added"] == ["notion"]
-        assert discovered, "a newly configured server must go through discovery"
+        discovered.assert_called_once()
+        assert disc.mcp_servers_ready() == []
+
+        def register_notion():
+            with mcp_tool._lock:
+                monkeypatch.setitem(mcp_tool._servers, "notion", object())
+                monkeypatch.setitem(mcp_tool._server_scope_keys, "notion", None)
+            return []
+
+        discovered.side_effect = register_notion
+        assert disc.reconcile_mcp_servers_with_config()["added"] == ["notion"]
+        assert discovered.call_count == 2
+        assert disc.mcp_servers_ready() == ["notion"]
     finally:
         with mcp_tool._lock:
             mcp_tool._servers.pop("linear", None)
@@ -101,23 +116,28 @@ def test_reconcile_retries_failed_first_connect_only_after_cooldown(monkeypatch,
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(_config, "_load_mcp_config", lambda: {"ghost": {"url": "https://x/mcp"}})
-    discovered: list = []
-    monkeypatch.setattr(disc, "discover_mcp_tools", lambda *a, **k: discovered.append(1) or [])
+    monkeypatch.setattr(mcp_tool, "_ensure_mcp_sdk", lambda: True)
+
+    def start_connecting():
+        with mcp_tool._lock:
+            mcp_tool._server_connecting.add("ghost")
+        return []
+
+    discovered = Mock(side_effect=start_connecting)
+    monkeypatch.setattr(disc, "discover_mcp_tools", discovered)
     try:
         disc._note_connect_failure("ghost", RuntimeError("connection refused"))
-        assert disc.reconcile_mcp_servers_with_config()["added"] == [] and not discovered, \
-            "inside the cooldown nothing is attempted"
+        assert disc.reconcile_mcp_servers_with_config()["added"] == []
+        discovered.assert_not_called()
         with mcp_tool._lock:
             mcp_tool._server_connect_retry_after.clear()
         assert disc.reconcile_mcp_servers_with_config()["added"] == ["ghost"]
-        assert discovered == [1], "cooldown lapsed: the never-connected server goes through discovery"
+        discovered.assert_called_once()
 
         def _timeout(*a, **k):
             raise TimeoutError("discovery bound")
 
         monkeypatch.setattr(_loop, "_run_on_mcp_loop", _timeout)
-        with mcp_tool._lock:
-            mcp_tool._server_connecting.add("ghost")
         with pytest.raises(TimeoutError):
             disc._run_discovery_pass({"ghost": {"url": "https://x/mcp"}})
         assert disc._connect_cooldown_active("ghost"), "a timed-out pass stamps the cooldown"
@@ -157,3 +177,49 @@ def test_reconcile_counts_adopted_shared_connection_as_live(monkeypatch, tmp_pat
             mcp_tool._servers.pop(("A", "x"), None)
             mcp_tool._server_scope_keys.pop(("A", "x"), None)
             mcp_tool._server_tool_scopes.pop(("A", "x"), None)
+
+
+def test_reconcile_does_not_report_added_when_sdk_unavailable(monkeypatch, tmp_path):
+    """Reconcile waits for the SDK instead of re-announcing a server each tick (#161742)."""
+    from tools.mcp import client as mcp_tool
+    from tools.mcp import config as _config
+    from tools.mcp import discovery as disc
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    configured = {"remote": {"url": "https://mcp.example.test/mcp", "lazy": True}}
+    monkeypatch.setattr(_config, "_load_mcp_config", lambda: configured)
+    monkeypatch.setattr(mcp_tool, "_mcp_registry_scope", lambda: None)
+    for name in ("_servers", "_server_scope_keys", "_server_tool_scopes",
+                 "_lazy_server_configs", "_server_connect_errors", "_server_connect_retry_after"):
+        monkeypatch.setattr(mcp_tool, name, {})
+    monkeypatch.setattr(mcp_tool, "_server_connecting", set())
+
+    sdk_available = False
+    monkeypatch.setattr(mcp_tool, "_ensure_mcp_sdk", lambda: sdk_available)
+
+    discover = Mock(return_value=[])
+    monkeypatch.setattr(disc, "discover_mcp_tools", discover)
+
+    added_while_missing = [
+        disc.reconcile_mcp_servers_with_config()["added"] for _ in range(3)
+    ]
+    assert added_while_missing == [[], [], []]
+    discover.assert_not_called()
+
+    sdk_available = True
+    assert disc.reconcile_mcp_servers_with_config()["added"] == ["remote"]
+    discover.assert_called_once()
+    assert disc.mcp_servers_ready() == []
+
+    def register_remote():
+        with mcp_tool._lock:
+            mcp_tool._lazy_server_configs["remote"] = configured["remote"]
+        return []
+
+    discover.side_effect = register_remote
+    assert disc.reconcile_mcp_servers_with_config()["added"] == ["remote"]
+    assert discover.call_count == 2
+    assert disc.mcp_servers_ready() == ["remote"]
+
+    assert disc.reconcile_mcp_servers_with_config()["added"] == []
+    assert discover.call_count == 2

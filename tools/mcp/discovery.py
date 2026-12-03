@@ -682,7 +682,8 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
     scope (one multiplexed profile's config prunes only its own connections). A lazily registered
     (schema-cache) server loses its cached tools; one still mid-connect cannot be torn down yet and
     is reported under ``"pending"`` so the caller retries. Returns
-    ``{"removed": [...], "added": [...], "pending": [...]}``; a no-op when nothing changed."""
+    ``{"removed": [...], "added": [...], "pending": [...]}``. The ``added`` list contains
+    the candidates for which discovery was attempted, regardless of registration success."""
     with _owner_secret_scope():
         servers = _config._load_mcp_config()
     wanted = {name for name, cfg in servers.items() if mcp_server_enabled(cfg)}
@@ -699,9 +700,11 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
         _lifecycle.shutdown_mcp_servers(scope=scope, names=set(stale))
     for key in lazy:
         _forget_lazy_server(key)
-    added = _awaiting_connect(wanted, scope)
-    if added:
+    candidates = _awaiting_connect(wanted, scope)
+    added = []
+    if candidates and _core._ensure_mcp_sdk():
         discover_mcp_tools()
+        added = candidates
     return {"removed": stale + sorted(_key_name(k) for k in lazy), "added": added,
             "pending": sorted(connecting - wanted)}
 

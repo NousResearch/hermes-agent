@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import sys
 import threading
 import types
 
@@ -338,3 +339,28 @@ def test_attribute_error_raised_while_importing_is_retried(cold_probe):
     broken["on"] = False
     assert mcp_tool._ensure_mcp_sdk() is True
     assert mcp_tool._MCP_HTTP_AVAILABLE is True
+
+
+def test_reprobes_sdk_when_missing_at_startup_and_available_later(monkeypatch):
+    """A gateway that started without the SDK can use it after installation (#161742)."""
+    # Execute module initialization in isolation so the already-imported client and
+    # its probe state remain untouched for the concurrency tests.
+    spec = importlib.util.spec_from_file_location("tools.mcp._startup_probe_test", mcp_tool.__file__)
+    client = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, client)
+
+    with monkeypatch.context() as missing:
+        # A None entry makes find_spec return None and blocks importing the package,
+        # even though the test interpreter already has the SDK.
+        missing.setitem(sys.modules, "mcp", None)
+        assert importlib.util.find_spec("mcp") is None
+        spec.loader.exec_module(client)
+        assert client._ensure_mcp_sdk() is False
+        assert client.ClientSession is None
+
+    # Removing the mask simulates the SDK becoming visible in the same process.
+    assert client._ensure_mcp_sdk() is True
+    assert client.ClientSession is importlib.import_module("mcp").ClientSession
+    assert client._MCP_HTTP_AVAILABLE is True
+    transport = importlib.import_module("mcp.client.streamable_http")
+    assert client.streamable_http_client is transport.streamable_http_client

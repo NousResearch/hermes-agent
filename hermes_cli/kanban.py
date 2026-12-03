@@ -704,6 +704,28 @@ def _cmd_diagnostics(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_preflight(args: argparse.Namespace) -> int:
+    """Judge every profile's provider configuration the way a dispatch would, and exit non-zero on a
+    fault. The same check refuses a card before its worker exists; this surface answers "is the fleet
+    dispatchable at all", which nothing did while 55 cards blocked on one profile's ``.env``."""
+    from hermes_cli.kanban_worker_preflight import fleet_preflight
+
+    report = fleet_preflight([p for p in (getattr(args, "profiles", None) or [])] or None)
+    payload = {
+        "ok": report.ok,
+        "checked": list(report.checked),
+        "faults": [{"profile": f.profile, "home": f.home, "message": f.message} for f in report.faults],
+    }
+    if getattr(args, "json", False):
+        _print_json(payload, ascii=True)
+        return 0 if report.ok else 1
+    for fault in report.faults:
+        print(f"FAIL {fault.profile}: {fault.message}", file=sys.stderr)
+    verdict = "ok" if report.ok else f"{len(report.faults)} profile(s) would refuse a dispatch"
+    print(f"provider preflight: {verdict} ({len(report.checked)} profile(s) checked)")
+    return 0 if report.ok else 1
+
+
 def _cmd_link(args: argparse.Namespace) -> int:
     # A worker linking its own running card (dependency-block handoff) proves
     # ownership with its run id; linking a foreign task never needs one.
@@ -1344,6 +1366,7 @@ _HANDLERS = {
     "assign": _cmd_assign, "set-model": _cmd_set_model,
     "reclaim": _cmd_reclaim, "reassign": _cmd_reassign,
     "diagnostics": _cmd_diagnostics, "diag": _cmd_diagnostics,
+    "preflight": _cmd_preflight,
     "link": _cmd_link, "unlink": _cmd_unlink, "claim": _cmd_claim,
     "comment": _cmd_comment, "attach": _cmd_attach,
     "attachments": _cmd_attachments, "attach-rm": _cmd_attach_rm,

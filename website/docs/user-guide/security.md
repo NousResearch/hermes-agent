@@ -266,6 +266,13 @@ session, or a turn a Kanban wake, a background process or a delegation result st
 - `gh api` writes: `-X`/`--method` POST, PUT, PATCH or DELETE, field flags (`-f`/`-F`/`--input`) on a REST endpoint, and GraphQL mutations
 - `git push` to `main` or `master` (including `HEAD:main`, `+main`, `:main` and `--delete main`), `git push --all` and `--mirror`, past any git global options (`git --git-dir=<repo>/.git push origin main`)
 
+A `-q` run counts as yours only when no Hermes turn is an ancestor of it. A `hermes chat -q` that a
+Hermes turn launched (from its terminal tool, a background process, `execute_code` or a delegate) and
+every [Kanban](./features/kanban.md) worker is that turn's request, not yours: under
+`single_query_mode: deny` it refuses the writes above too, so a woken turn cannot get a merge through
+by running `hermes chat -q "merge PR 5"`. The terminal tool stamps each command it runs, and the `-q`
+also checks the commands above it, so unsetting the stamp in the command does not make it yours.
+
 A push to any other branch still runs, so cron jobs and woken turns keep pushing their work branches.
 To let an unattended job do one of these, add its rule key (shown in the refusal, e.g.
 `git push to main/master (default branch)`) to `command_allowlist`, or set the context's mode to `approve`.

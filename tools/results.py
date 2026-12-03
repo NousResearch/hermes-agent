@@ -922,7 +922,20 @@ def _write_to_sandbox(content: str, remote_path: str, env) -> bool:
     from tools.code_execution_rpc import _private_dirs_cmd
     cmd = (f"{_private_dirs_cmd(storage_dir)} "
            f"&& cat > {shlex.quote(remote_path)}")
-    if env.execute(cmd, timeout=30, stdin_data=content).get("returncode", 1) != 0:
+    try:
+        write = env.execute(cmd, timeout=30, stdin_data=content)
+    except Exception as exc:
+        logger.warning("Sandbox write failed for %s — env.execute() raised %s: %s",
+                       remote_path, type(exc).__name__, exc)
+        return False
+    if write.get("returncode", 1) != 0:
+        # The exit code alone says nothing about why; without the output the log line reads
+        # the same for a quota error, a bad path and a dead transport.
+        output = str(write.get("output", "") or "")
+        if len(output) > 500:
+            output = output[:500] + "... [truncated]"
+        logger.warning("Sandbox write failed for %s — exit code %s, output: %s",
+                       remote_path, write.get("returncode"), output)
         return False
 
     expected = len(content.encode("utf-8", errors="replace"))
@@ -951,8 +964,13 @@ def _write_to_sandbox(content: str, remote_path: str, env) -> bool:
 def _build_persisted_message(preview: str, has_more: bool, original_size: int,
                              file_path: str) -> str:
     """Build the <persisted-output> replacement block."""
-    size_kb = original_size / 1024
-    size_str = f"{size_kb / 1024:.1f} MB" if size_kb >= 1024 else f"{size_kb:.1f} KB"
+    if original_size >= 1024 * 1024:
+        size_str = f"{original_size / 1024 / 1024:.1f} MB"
+    elif original_size >= 1024:
+        size_str = f"{original_size / 1024:.1f} KB"
+    else:
+        # "0.0 KB" for a 16-byte result told the reader nothing about its size.
+        size_str = f"{original_size} bytes"
     return (
         f"{PERSISTED_OUTPUT_TAG}\n"
         f"This tool result was too large ({original_size:,} characters, {size_str}).\n"

@@ -14,7 +14,7 @@ description: >-
   No tool changes data in Runa or in those apps; Runa logs each call's metadata. The tool list comes
   from Runa's server at run time, so the pinned commit doesn't cover it. Hermes stores and refreshes
   the OAuth tokens. OAuth must be enabled with
-  `hermes mcp add runa --url https://mcp.joinruna.com/mcp --auth oauth --connect-timeout 300`;
+  `hermes mcp add runa --url https://mcp.joinruna.com/mcp --auth oauth`;
   the bundled mcp.json alone yields 401.
 maintainer: Runa-Labs-Inc
 tier: community

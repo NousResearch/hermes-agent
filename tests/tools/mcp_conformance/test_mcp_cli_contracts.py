@@ -1,0 +1,71 @@
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+
+from hermes_cli.mcp_config import mcp_command
+from hermes_cli.subcommands.mcp import build_mcp_parser
+from tools.mcp.oauth import HermesTokenStorage
+
+
+def _parse(argv: list[str]) -> argparse.Namespace:
+    root = argparse.ArgumentParser(prog="hermes")
+    sub = root.add_subparsers(dest="command")
+    build_mcp_parser(sub, cmd_mcp=mcp_command)
+    return root.parse_args(["mcp", *argv])
+
+
+def test_cli_rejects_removed_connect_timeout_and_catalog_verbs():
+    with pytest.raises(SystemExit):
+        _parse(["add", "linear", "--url", "https://mcp.linear.app/mcp", "--connect-timeout", "300"])
+    for removed in ("picker", "catalog", "install"):
+        with pytest.raises(SystemExit):
+            _parse([removed])
+
+
+def test_cli_list_get_json_and_logout_preserve_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
+    from mcp.shared.auth import OAuthToken
+
+    home = tmp_path / "cli_home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    cfg = home / "config.yaml"
+    cfg.write_text(
+        "mcp_servers:\n"
+        "  linear:\n"
+        "    url: https://mcp.linear.app/mcp\n"
+        "    auth: oauth\n"
+    )
+
+    storage = HermesTokenStorage("linear", hermes_home=home)
+    asyncio.run(storage.set_tokens(OAuthToken(access_token="tok-1", token_type="Bearer")))
+    assert (home / "mcp-tokens" / "linear.json").exists()
+
+    mcp_command(_parse(["list", "--json"]))
+    rows = json.loads(capsys.readouterr().out)
+    assert rows == [{"name": "linear", "transport": "http", "target": "https://mcp.linear.app/mcp", "enabled": True}]
+
+    rc = mcp_command(_parse(["get", "linear", "--json"]))
+    assert rc == 0
+    detail = json.loads(capsys.readouterr().out)
+    assert detail["name"] == "linear"
+    assert detail["url"] == "https://mcp.linear.app/mcp"
+
+    rc_out = mcp_command(_parse(["logout", "linear"]))
+    assert rc_out == 0
+    assert not (home / "mcp-tokens" / "linear.json").exists()
+    assert "https://mcp.linear.app/mcp" in cfg.read_text()
+
+
+def test_cli_add_accepts_positional_url_and_dashdash_stdio():
+    url_ns = _parse(["add", "linear", "https://mcp.linear.app/mcp"])
+    assert url_ns.name == "linear"
+    assert url_ns.target == ["https://mcp.linear.app/mcp"]
+
+    stdio_ns = _parse(["add", "myfs", "--", "npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"])
+    assert stdio_ns.name == "myfs"
+    assert stdio_ns.target == ["npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"]

@@ -100,7 +100,7 @@ class MCPManager:
         hermes_home: Path,
         *,
         credentials: CredentialStore | None = None,
-        default_auto_mode: str = "legacy",
+        default_auto_mode: str = "auto",
     ) -> None:
         self.home = Path(hermes_home).resolve()
         self.credentials: CredentialStore = credentials or FileCredentialStore(self.home)
@@ -386,7 +386,7 @@ _MANAGERS_LOCK = threading.Lock()
 _MANAGERS: dict[str, MCPManager] = {}
 
 
-def get_manager(hermes_home: Path | None = None, *, default_auto_mode: str = "legacy") -> MCPManager:
+def get_manager(hermes_home: Path | None = None, *, default_auto_mode: str = "auto") -> MCPManager:
     home = Path(hermes_home).resolve() if hermes_home is not None else get_hermes_home().resolve()
     key = str(home) if hermes_home is not None else hermes_home_key()
     with _MANAGERS_LOCK:

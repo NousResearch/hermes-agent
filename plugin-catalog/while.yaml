@@ -23,7 +23,7 @@ description: >-
   commit doesn't cover it. The repository's README also documents an optional install script
   (curl | sh) for other agents, and examples/ holds sample projects; the plugin runs neither. The
   bundled mcp.json works without an account; for the MCP tools of an account, enable OAuth with
-  `hermes mcp add while --url https://app.while.sh/mcp --auth oauth --connect-timeout 300`, then add
+  `hermes mcp add while --url https://app.while.sh/mcp --auth oauth`, then add
   `trust: untrusted` to the `mcp_servers.while` entry in `config.yaml`; the package itself declares the
   server untrusted in plugin.json.
 maintainer: Nextmap
@@ -34,7 +34,7 @@ docs_url: https://while.sh/en/docs/get-started/connect-your-agent/
 version: "1.0.0"
 platforms: []
 known_issues:
-  - "Sign in once after installing: hermes mcp add while --url https://app.while.sh/mcp --auth oauth --connect-timeout 300, then add trust: untrusted to the mcp_servers.while entry in config.yaml"
+  - "Sign in once after installing: hermes mcp add while --url https://app.while.sh/mcp --auth oauth, then add trust: untrusted to the mcp_servers.while entry in config.yaml"
 capabilities:
   provides_tools: []
   provides_hooks: []

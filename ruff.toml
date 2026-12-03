@@ -33,6 +33,22 @@ exclude = [
     ".venv",
     ".vscode",
     "__pypackages__",
+    # Build products of the image, not repository content: the Dockerfile stages uv's
+    # cache seed (uv-cache/), PM's runtime (pm-runtime/) and the per-tool payloads
+    # (tools/python-*, tools/node-*, ...) into the tree. Each ships its own `.gitignore`
+    # holding `*`, which ruff only honours inside a git checkout — the image has no .git,
+    # so a tree-wide `ruff check .` lints hundreds of MB of vendored wheels: `scripts/check`
+    # cannot pass and the real source is buried under thousands of foreign hits.
+    # Only the glob form excludes a whole tree; a bare directory name does not.
+    "uv-cache/**",
+    "pm-runtime/**",
+    "tools/python-*/**",
+    "tools/node-*/**",
+    "tools/npm-*/**",
+    "tools/uv-*/**",
+    "tools/ffmpeg-*/**",
+    "tools/ripgrep-*/**",
+    "tools/chromium-*/**",
   ]
 
 # Allow fix for all enabled rules (when `--fix`) is provided.

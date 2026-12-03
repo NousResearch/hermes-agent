@@ -186,7 +186,11 @@ def _jobs(names: list[str], base: str | None, head: str | None,
             argv += ["--head", head] if head else []
             jobs[name] = _Job(argv, root, env)
         elif name == "ruff":
-            jobs[name] = _Job([*resolve_ruff(root), "check", "."], root, env)
+            argv = [*resolve_ruff(root), "check", "."]
+            cache_dir = _ruff_cache_dir(root)
+            if cache_dir is not None:
+                argv += ["--cache-dir", cache_dir]
+            jobs[name] = _Job(argv, root, env)
         else:
             # The ratchet reads both sides from git. It runs from `root` like every other job, so
             # in a snapshot its engine, rules and policy files (profile_scope_patterns.json, the
@@ -196,6 +200,25 @@ def _jobs(names: list[str], base: str | None, head: str | None,
             health += ["--head", head] if head else []
             jobs[name] = _Job(health, root, env)
     return jobs
+
+
+def _ruff_cache_dir(root: Path) -> str | None:
+    """``--cache-dir`` for a tree whose own cache cannot be created, else ``None``.
+
+    In the Docker image ``/opt/hermes`` is root-owned while the process runs as the hermes
+    UID, so ruff's default cache (``<root>/.ruff_cache``) is refused with "Failed to
+    initialize cache ... Permission denied" and the run fails on the file system instead of
+    on the code. A checkout keeps ruff's own repo-local cache, which stays warm between runs.
+    """
+    if os.access(root, os.W_OK):
+        return None
+    base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    try:
+        cache = base / "hermes-ruff-cache"
+        cache.mkdir(parents=True, exist_ok=True)
+        return str(cache)
+    except OSError:
+        return tempfile.mkdtemp(prefix="hermes-ruff-cache-")
 
 
 def _run_jobs(jobs: dict[str, _Job]) -> dict[str, tuple[int, str]]:

@@ -118,6 +118,7 @@ export function ConnectionsView({
     () => (toolsCardKey === null ? null : (cards.find(card => cardKey(card) === toolsCardKey) ?? null)),
     [cards, toolsCardKey]
   )
+
   const inSubview = activeCategory !== null || toolsCard !== null
   const wantsDisconnect = openCard !== null && disconnectKey !== null && disconnectKey === cardKey(openCard)
 

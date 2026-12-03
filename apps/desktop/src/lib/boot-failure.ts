@@ -150,8 +150,8 @@ export function showBootFailure(
 
   const buttonChrome = (filled: boolean) => ({
     font: '500 0.875rem/1.25rem system-ui, sans-serif',
-    color: filled ? palette?.accentForeground ?? 'inherit' : 'inherit',
-    background: filled ? palette?.accent ?? 'transparent' : 'transparent',
+    color: filled ? (palette?.accentForeground ?? 'inherit') : 'inherit',
+    background: filled ? (palette?.accent ?? 'transparent') : 'transparent',
     border: filled && palette ? 'none' : '1px solid currentColor',
     borderRadius: '2.5px',
     padding: '8px 20px',
@@ -187,6 +187,7 @@ export function showBootFailure(
     })
     actions.append(classicButton)
   }
+
   const alert = document.createElement('div')
   alert.setAttribute('role', 'alert')
   alert.append(heading, message)

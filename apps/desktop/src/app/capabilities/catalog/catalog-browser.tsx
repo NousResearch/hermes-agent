@@ -195,9 +195,11 @@ const catalogResults = memoArgs(
 const memoCatalogById = memoArgs((visible: CatalogEntry[]) => new Map(visible.map(entry => [entry.id, entry])))
 const memoCatalogCategories = memoArgs((visible: CatalogEntry[]) => catalogCategories(visible))
 const memoCatalogSources = memoArgs((visible: CatalogEntry[], kind: CatalogKind) => catalogSources(visible, kind))
+
 const memoCatalogTags = memoArgs((visible: CatalogEntry[], selected: string[], limit: number) =>
   catalogTags(visible, selected, limit)
 )
+
 function CatalogEntryInstall({
   entry,
   installed,
@@ -600,22 +602,22 @@ function AgentCatalog({
   return (
     <div className="agent-capability-list">
       {installedOnly ? null : (
-      <AgentCapabilityBanner
-        action={
-          <Button asChild variant="outline">
-            <Link to={browse}>{banner.browse}</Link>
-          </Button>
-        }
-        // The count line is held while the feed loads, so the sections below never move down.
-        description={
-          libraryCount ? (
-            banner.bannerBody(libraryCount.toLocaleString(locale))
-          ) : pending ? (
-            <Skeleton className="agent-capability-skeleton-line" />
-          ) : undefined
-        }
-        title={banner.bannerTitle}
-      />
+        <AgentCapabilityBanner
+          action={
+            <Button asChild variant="outline">
+              <Link to={browse}>{banner.browse}</Link>
+            </Button>
+          }
+          // The count line is held while the feed loads, so the sections below never move down.
+          description={
+            libraryCount ? (
+              banner.bannerBody(libraryCount.toLocaleString(locale))
+            ) : pending ? (
+              <Skeleton className="agent-capability-skeleton-line" />
+            ) : undefined
+          }
+          title={banner.bannerTitle}
+        />
       )}
       <CapabilitySearch
         actions={
@@ -814,6 +816,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   }, [])
 
   const loadMore = useCallback(() => setLimit(value => value + PAGE_SIZE), [])
+
   // Installed entries get the owner's switch + ⋯ menu; the rest get a one-way +.
   // Hero cards and the detail have room to spell it out: "+ Install".
   const entryAction = useCallback(
@@ -860,6 +863,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     ),
     [entryAction, filters.chooseCategory, filters.toggleTag, openEntry, searchFor]
   )
+
   const details = selected ? (
     <CatalogDetail
       action={entryAction(selected, true)}

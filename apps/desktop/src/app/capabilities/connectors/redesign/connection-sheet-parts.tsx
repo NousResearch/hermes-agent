@@ -54,8 +54,10 @@ const NO_DISABLED_TOOLS: readonly string[] = []
 
 const CARD = 'conn-card'
 
-const CARD_TITLE = 'conn-sheet-section-title text-[length:var(--portal-type-section-size)] font-medium text-(--portal-text-primary)'
+const CARD_TITLE =
+  'conn-sheet-section-title text-[length:var(--portal-type-section-size)] font-medium text-(--portal-text-primary)'
 const CARD_BODY = 'mt-1 text-[length:var(--portal-type-ui-size)] text-(--portal-text-tertiary)'
+
 const PRIMARY_BUTTON =
   'conn-primary w-full bg-(--portal-surface-brand) text-(--portal-text-on-brand) hover:bg-(--portal-surface-brand-hover)'
 
@@ -89,10 +91,7 @@ export function facetFromMcpAnnotations(annotations?: McpToolAnnotations): ToolF
   return 'unclassified'
 }
 
-export function canReauthenticateLocal(
-  server: McpServerEntry | undefined,
-  local: ConnectorWayLocal | null
-): boolean {
+export function canReauthenticateLocal(server: McpServerEntry | undefined, local: ConnectorWayLocal | null): boolean {
   if (canReauthenticate(server)) {
     return true
   }
@@ -128,6 +127,7 @@ export function useLocalTools(
   const probe = controller.probes[name]
   const entry = controller.servers[name]
   const pluginToolsFilter = card.ways.local?.toolsFilter
+
   const effectiveEntry = useMemo(
     () => entry ?? (pluginToolsFilter ? { tools: pluginToolsFilter } : undefined),
     [entry, pluginToolsFilter]
@@ -140,6 +140,7 @@ export function useLocalTools(
   }, [controller, enabled, name, probe])
 
   const discovered = useMemo(() => okProbe(probe)?.tools.map(tool => tool.name) ?? [], [probe])
+
   const inputs = useMemo<ToolInput[]>(
     () =>
       (okProbe(probe)?.tools ?? []).map(tool => ({
@@ -153,11 +154,14 @@ export function useLocalTools(
       })),
     [probe]
   )
+
   const savedDisabled = useMemo(
     () => discovered.filter(tool => effectiveEntry !== undefined && !isToolEnabled(effectiveEntry, tool)),
     [discovered, effectiveEntry]
   )
+
   const rows = useMemo(() => toolRows(inputs, new Set(savedDisabled)), [inputs, savedDisabled])
+
   const onSave = useCallback(
     async (disabled: string[]) =>
       (await controller.setServerTools(name, disabled, discovered, pluginToolsFilter)) ? 'saved' : 'failed',
@@ -571,11 +575,7 @@ function RemoveAccountCard({
   const { t } = useI18n()
 
   return (
-    <section
-      aria-label={copy.sheet.removeAccountTitle(alias)}
-      className="conn-inline-danger"
-      role="alertdialog"
-    >
+    <section aria-label={copy.sheet.removeAccountTitle(alias)} className="conn-inline-danger" role="alertdialog">
       <h3 className={CARD_TITLE}>{copy.sheet.removeAccountTitle(alias)}</h3>
       <p className={CARD_BODY}>{copy.sheet.removeAccountBody(appName)}</p>
       <div className="conn-sheet-actions mt-3">
@@ -1031,6 +1031,7 @@ export function AccountSection({
   const copy = useConnectionsCopy()
   const ctaKind = cardCtaKind(card)
   const noSignIn = taxonomyAppForCard(card)?.noSignIn === true || ctaKind === 'add'
+
   const localCard =
     local && (localInstalled || card.ways.hosted === null) ? (
       <LocalServerCard
@@ -1101,7 +1102,6 @@ export interface ToolPermissionsCardProps {
   tools: ConnectorToolsView
 }
 
-
 export function ToolPermissionsCard({
   card,
   connected,
@@ -1124,17 +1124,12 @@ export function ToolPermissionsCard({
       return localTools.rows
     }
 
-    return editable
-      ? connectorToolRows(policy, card.slug, tools.tools)
-      : toolRows(tools.tools, new Set(disabledTools))
+    return editable ? connectorToolRows(policy, card.slug, tools.tools) : toolRows(tools.tools, new Set(disabledTools))
   }, [card.slug, disabledTools, editable, localTools, policy, tools.tools])
 
   const onBySlug = useMemo(() => new Map(rows.map(row => [row.slug, row.on])), [rows])
 
-  const summary = useMemo(
-    () => facetSummary(rows, slug => onBySlug.get(slug) === true),
-    [onBySlug, rows]
-  )
+  const summary = useMemo(() => facetSummary(rows, slug => onBySlug.get(slug) === true), [onBySlug, rows])
 
   const loadingLocal = localTools?.status === 'loading'
   const knownLocalCount = card.ways.local?.fact?.count ?? 0
@@ -1147,6 +1142,7 @@ export function ToolPermissionsCard({
     const targets = new Set(
       rows.filter(row => row.facet === facet && row.lockedBy === null && !row.deprecated).map(row => row.slug)
     )
+
     const disabled = new Set(
       rows.filter(row => row.lockedBy === null && !row.deprecated && !row.on).map(row => row.slug)
     )

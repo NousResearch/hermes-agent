@@ -145,8 +145,19 @@ it('hides store-bound tools through their stores, so a later Show brings them ba
   $layoutTree.set(DEFAULT_TREE)
   const $files = atom(true)
   const $terminal = atom(true)
-  bindPaneVisibility('files', $files, () => $files.set(false), () => $files.set(true))
-  bindToolPaneCollapse('terminal', $terminal, () => $terminal.set(false), () => $terminal.set(true), atom(false))
+  bindPaneVisibility(
+    'files',
+    $files,
+    () => $files.set(false),
+    () => $files.set(true)
+  )
+  bindToolPaneCollapse(
+    'terminal',
+    $terminal,
+    () => $terminal.set(false),
+    () => $terminal.set(true),
+    atom(false)
+  )
   prepareDeveloperToolPanel('terminal')
   revealTreePane('terminal')
 
@@ -180,7 +191,10 @@ it('keeps one panel when it is closed and reopened with a Browser tab in it', ()
 
   prepareDeveloperToolPanel('files')
   const panel = findGroupOfPane($layoutTree.get()!, 'files')!
-  moveTreePane(browser, { groupId: $layoutTree.get() ? findGroupOfPane($layoutTree.get()!, 'workspace')!.id : '', pos: 'right' })
+  moveTreePane(browser, {
+    groupId: $layoutTree.get() ? findGroupOfPane($layoutTree.get()!, 'workspace')!.id : '',
+    pos: 'right'
+  })
   prepareDeveloperToolPanel(browser)
   expect(findGroupOfPane($layoutTree.get()!, browser)?.id).toBe(panel.id)
 
@@ -238,6 +252,7 @@ it('never takes a zone of Browser tabs for the panel', () => {
 it('opens Overview from the panel toggle in Simple mode, without surfacing Files or writing a preference', () => {
   $shellChoice.set(true)
   setInterfaceMode('simple')
+
   const stop = registry.register({
     id: 'portal-overview',
     area: 'panes',
@@ -264,12 +279,14 @@ it('opens Overview from the panel toggle in Simple mode, without surfacing Files
 
 it('defaults to Overview when no Browser is open in Advanced mode', () => {
   $shellChoice.set(true)
+
   const stop = registry.register({
     id: 'portal-overview',
     area: 'panes',
     data: { placement: 'right', uncloseable: true },
     render: () => null
   })
+
   $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), group(['portal-overview', 'files'])]))
   setTreePaneHidden('portal-overview', true)
   setTreePaneHidden('files', true)

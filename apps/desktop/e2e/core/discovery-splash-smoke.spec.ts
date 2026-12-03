@@ -8,9 +8,11 @@
 
 import * as http from 'node:http'
 
-import { type Browser, chromium, expect, test } from '@playwright/test'
+import { type Browser, chromium, type ElectronApplication, expect, test } from '@playwright/test'
 
 import { type DismissibleDiscoverySplash, waitForChatReady } from '../../../../tests-js/scripts/desktop-chat-smoke'
+
+import { waitForInteractive } from './harness'
 
 const COMPOSER_STYLE = `
   body { margin: 0; }
@@ -254,5 +256,64 @@ test.describe('waitForChatReady discovery-splash contract', () => {
         await relaunchRegressed.close()
       }
     )
+  })
+})
+
+test.describe('waitForInteractive after discovery settles', () => {
+  // Only the window-visibility poll reaches the Electron app; the page carries everything else.
+  const visibleApp = { evaluate: async () => true } as unknown as ElectronApplication
+  const SETTLED = JSON.stringify({ firstTimeSplash: 'seen', renameSplash: 'not_applicable' })
+
+  const PAGE = `<!doctype html><html data-shell="portal"><head><style>
+    body { margin: 0; }
+    [data-slot="composer-root"] { position: relative; width: 400px; height: 60px; }
+    [data-slot="composer-root"] [contenteditable="true"] { display: block; width: 400px; height: 60px; }
+    #cover { position: absolute; inset: 0; background: #111; }
+  </style></head><body>
+    <div id="chat"><form data-slot="composer-root"><div contenteditable="true"></div></form></div>
+  </body></html>`
+
+  test('reports ready once chat is reachable', async () => {
+    await withHtmlPage(PAGE, async (url, browser) => {
+      const page = await browser.newPage()
+      await page.goto(url)
+      await page.evaluate(ledger => localStorage.setItem('hermes.desktop.guidance.v1', ledger), SETTLED)
+
+      await expect(waitForInteractive(visibleApp, page, 10_000)).resolves.toBeUndefined()
+    })
+  })
+
+  test('keeps waiting while a covered route leaves chat inert', async () => {
+    await withHtmlPage(PAGE, async (url, browser) => {
+      const page = await browser.newPage()
+      await page.goto(url)
+      await page.evaluate(ledger => {
+        localStorage.setItem('hermes.desktop.guidance.v1', ledger)
+        const chat = document.getElementById('chat')!
+        chat.setAttribute('data-route-covered', 'true')
+        chat.setAttribute('inert', '')
+        const cover = document.createElement('div')
+        cover.id = 'cover'
+        document.querySelector('[data-slot="composer-root"]')!.appendChild(cover)
+      }, SETTLED)
+
+      await expect(waitForInteractive(visibleApp, page, 3_000)).rejects.toThrow(/app never became interactive/)
+    })
+  })
+
+  test('keeps waiting while something outside chat sits on the composer', async () => {
+    await withHtmlPage(PAGE, async (url, browser) => {
+      const page = await browser.newPage()
+      await page.goto(url)
+      await page.evaluate(ledger => {
+        localStorage.setItem('hermes.desktop.guidance.v1', ledger)
+        const cover = document.createElement('div')
+        cover.id = 'cover'
+        cover.style.cssText = 'position: absolute; left: 0; top: 0; width: 400px; height: 60px;'
+        document.body.appendChild(cover)
+      }, SETTLED)
+
+      await expect(waitForInteractive(visibleApp, page, 3_000)).rejects.toThrow(/app never became interactive/)
+    })
   })
 })

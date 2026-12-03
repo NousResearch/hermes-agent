@@ -607,30 +607,9 @@ export async function waitForInteractive(
   try {
     await settleDiscoverySplash(page, deadline, { discoverySplash: options.discoverySplash ?? 'forbid' })
     await expect(composer(page)).toBeVisible({ timeout: remainingMs() })
+    // Discovery is settleDiscoverySplash's alone; a splash that mounts later covers chat (inert), which this catches.
     await page.waitForFunction(
       () => {
-        if (document.querySelector('[data-slot="discovery-splash-layer"]')) {
-          return false
-        }
-
-        if (document.documentElement.dataset.shell === 'portal') {
-          try {
-            const raw = window.localStorage.getItem('hermes.desktop.guidance.v1')
-            const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : null
-
-            const settled =
-              Boolean(parsed) &&
-              ['seen', 'not_applicable'].includes(String(parsed?.firstTimeSplash ?? '')) &&
-              ['seen', 'not_applicable'].includes(String(parsed?.renameSplash ?? ''))
-
-            if (!settled) {
-              return false
-            }
-          } catch {
-            return false
-          }
-        }
-
         const root = document.querySelector('[data-slot="composer-root"]')
         const editor = root?.querySelector<HTMLElement>('[contenteditable="true"]')
 

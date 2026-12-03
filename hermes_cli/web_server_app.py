@@ -164,11 +164,13 @@ async def standalone_lifespan(app: "FastAPI"):
     # HERMES_SERVE_SESSIONS=gateway: /api/ws sockets are piped to the gateway (off by default).
     from hermes_cli.web_server_session_relay import start_session_relay
 
-    start_session_relay(app)
+    session_relay = start_session_relay(app)
 
     try:
         yield
     finally:
+        if session_relay is not None:
+            await session_relay.stop()  # releases the gateway; one it auto-started idle-exits on its own
         try:
             tui_gateway.server.clear_tui_message_injector()
         except Exception:

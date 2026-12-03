@@ -4,7 +4,8 @@ A standalone backend (no composed session authority, not a Desktop-owned backend
 in its own process, beside the gateway that owns the same home. With the switch on, the socket the
 upgrade gate accepted is relayed instead to that gateway's ticketed ``/api/ws``: the gateway admits and
 runs every turn, and nothing is dispatched here. There is no fallback to a local turn: a gateway that
-cannot be reached refuses the socket with a named reason, in the log and on ``/api/status``.
+cannot be reached refuses the socket with a named reason: in the log and the close frame, and on
+``/api/status`` for the launch home only (a named profile's refusal is not shown on status).
 
 Switch: env ``HERMES_SERVE_SESSIONS`` (``gateway`` | ``legacy``) wins when non-empty, else config
 ``dashboard.sessions`` (a runtime-read key, ``config_runtime_keys``; unset = ``legacy``). ``legacy`` keeps the
@@ -17,6 +18,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +31,7 @@ CLOSE_GATEWAY_UNAVAILABLE = 4513
 #: The gateway socket ended without a close frame (1006) or with a code a server may not send.
 CLOSE_GATEWAY_LOST = 4514
 _UNSENDABLE = frozenset({1005, 1006, 1015})
+_KEEPER_MAX_DELAY = 30.0
 
 
 def sessions_mode() -> str:
@@ -66,6 +69,7 @@ def start_session_relay(app: Any) -> SessionRelay | None:
         return None
     from hermes_constants import get_hermes_home
     relay = app.state.session_relay = SessionRelay(Path(get_hermes_home()))
+    relay.start()
     return relay
 
 
@@ -94,13 +98,47 @@ def _reason_text(text: str) -> str:
     return text.encode("utf-8")[:120].decode("utf-8", "ignore")
 
 
+def attach_only_reason(home: Path | None = None) -> str | None:
+    """Why no gateway may be started here for ``home`` (default: the launch home), only attached to:
+
+    - ``windows_service_session``: an elevated session-0 process (an administrator's OpenSSH login, a
+      service, a boot task) would start the gateway in session 0, and the user's own desktop windows
+      are then refused with ``gateway_other_session`` (``gateway_runtime_attach.windows_service_session``);
+    - ``managed_install``: ``home`` or the root it belongs to is a NixOS/Home Manager install, which runs
+      the gateway as its own unit (``hermes-agent``) that ``ensure`` does not know; a gateway started here
+      would hold the lock against that unit when it comes back. Read from the dialed home, not the launch
+      home: a profile-launched serve may dial the managed root.
+    """
+    from hermes_cli.gateway_runtime_attach import windows_service_session
+    if windows_service_session():
+        return "windows_service_session"
+    from hermes_constants import get_default_hermes_root, get_managed_system
+    homes: list[Path | None] = [None]
+    if home is not None:
+        homes = [Path(home)]
+        with contextlib.suppress(Exception):  # health: allow BLE001 -- an unresolvable root reads only the home itself
+            homes.append(Path(get_default_hermes_root(home=home)))
+    if any(get_managed_system(candidate) in {"nixos", "home-manager"} for candidate in homes):
+        return "managed_install"
+    return None
+
+
 def _resolve_gateway(home: Path):
-    """Ensure the gateway serving ``home`` (start it if absent, as a client's own start: it ends itself
-    once idle); the verdict as ``GatewayDiscovery``."""
-    from hermes_cli.gateway_runtime import ensure_gateway_runtime, gateway_profile_home, run_elsewhere_verdict
+    """The gateway serving ``home``: ensured (started if absent, as a client's own start: it ends
+    itself once idle), or only discovered where a start here would be wrong (``attach_only_reason``)."""
+    from hermes_cli.gateway_runtime import (GatewayDiscovery, attachable, discover_gateway_endpoint,
+                                           ensure_gateway_runtime, gateway_profile_home, run_elsewhere_verdict)
     if (refused := run_elsewhere_verdict(home)) is not None:  # as given: resolving may lead out of the root
         return refused
-    return ensure_gateway_runtime(gateway_profile_home(home), idle_exit=True)
+    owner_home = gateway_profile_home(home)
+    if (why := attach_only_reason(owner_home)) is None:
+        return ensure_gateway_runtime(owner_home, idle_exit=True)
+    found = discover_gateway_endpoint(owner_home, timeout=5.0)
+    if attachable(found):
+        return found
+    return GatewayDiscovery(found.state, reason_code=f"attach_only_{why}",
+                            detail=f"no running gateway ({found.reason_code or found.state}); start it on this "
+                                   "host the usual way, this process never starts one here")
 
 
 async def dial_gateway(home: Path, subject: str | None):
@@ -136,10 +174,68 @@ async def dial_gateway(home: Path, subject: str | None):
 
 
 class SessionRelay:
-    """One per standalone process: the per-socket pipes to the gateway."""
+    """One per standalone process: the gateway keeper and the per-socket pipes."""
 
     def __init__(self, home: Path):
         self.home = home
+        self._state: dict[str, Any] = {"mode": GATEWAY, "state": "starting", "reason": None, "detail": None,
+                                       "since": time.time()}
+        self._keeper: asyncio.Task | None = None
+
+    def snapshot(self) -> dict[str, Any]:
+        """For ``/api/status``: bounded codes only; the detail (paths, remedies) stays in the log."""
+        return {key: value for key, value in self._state.items() if key != "detail"}
+
+    def _note(self, reason: str | None, detail: str | None = None) -> None:
+        state = "ready" if reason is None else "unavailable"
+        if (state, reason) != (self._state["state"], self._state["reason"]):
+            if reason is None:
+                _log.info("session relay: gateway reachable for %s", self.home)
+            else:
+                _log.warning("session relay: gateway unavailable for %s: %s%s", self.home, reason,
+                             f" ({detail})" if detail else "")
+            self._state.update(state=state, reason=reason, detail=detail and str(detail)[:500], since=time.time())
+
+    def start(self) -> None:
+        self._keeper = asyncio.create_task(self._keep_gateway(), name="session-relay-keeper")
+
+    async def stop(self) -> None:
+        if self._keeper is not None:
+            self._keeper.cancel()
+            await asyncio.gather(self._keeper, return_exceptions=True)
+
+    async def _keep_gateway(self) -> None:
+        """Ensure the launch home's gateway at startup, then hold one ticketed socket to it while this
+        process runs. The gateway counts a live ticketed socket as an attached client
+        (``gateway/run_idle_exit.py``), so one it auto-started never idle-exits under a running serve,
+        whatever its window; once this process ends it exits on its own. Redials after a drop."""
+        from websockets.exceptions import ConnectionClosed
+        delay = 1.0
+        while True:
+            try:
+                gateway = await dial_gateway(self.home, None)
+            except GatewayUnavailable as exc:
+                self._note(exc.reason, exc.detail)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, _KEEPER_MAX_DELAY)
+                continue
+            except Exception as exc:  # health: allow BLE001 -- the keeper outlives any one failed attempt
+                _log.warning("session relay: keeper dial failed", exc_info=True)
+                self._note("keeper_error", type(exc).__name__)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, _KEEPER_MAX_DELAY)
+                continue
+            delay = 1.0
+            self._note(None)
+            try:
+                with contextlib.suppress(ConnectionClosed):
+                    async for _frame in gateway:  # drained, so the gateway never sees a stalled peer
+                        pass
+            finally:
+                with contextlib.suppress(Exception):
+                    await asyncio.shield(gateway.close())
+            _log.info("session relay: gateway socket closed (code=%s); redialing", gateway.close_code)
+            await asyncio.sleep(1.0)
 
     def _home_for(self, ws: Any) -> Path:
         profile = (ws.query_params.get("profile") or "").strip()
@@ -160,10 +256,15 @@ class SessionRelay:
         try:
             gateway = await dial_gateway(self._home_for(ws), ticket_subject(identity))
         except GatewayUnavailable as exc:
-            _log.warning("session relay: gateway unavailable for profile=%s: %s",
-                         ws.query_params.get("profile") or "current", exc)
+            if ws.query_params.get("profile"):
+                _log.warning("session relay: refused profile=%s: %s", ws.query_params.get("profile"), exc)
+            else:
+                self._note(exc.reason, exc.detail)
             await ws.close(code=CLOSE_GATEWAY_UNAVAILABLE, reason=_reason_text(f"gateway_unavailable: {exc.reason}"))
             return
+        if not ws.query_params.get("profile"):
+            self._note(None)
+
         try:
             await self._pipe(ws, gateway)
         finally:

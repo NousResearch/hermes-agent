@@ -508,6 +508,9 @@ def test_release_recovers_after_ambiguous_draft_commit_without_reposting(monkeyp
     assert api.commits == 1
     assert sum(1 for r in api.requests if r["method"] == "POST" and r["url"].endswith("/commit")) == 1
     assert sleeps == [1.0]
+    # Only an ambiguous attempt is probed: a status endpoint outage must not block the first POST.
+    commit_and_status = [r["url"].rsplit("/", 1)[1] for r in api.requests if r["url"].endswith(("/commit", "/status"))]
+    assert commit_and_status[0] == "commit"
 
 
 def test_release_rechecks_a_draft_whose_retried_commit_is_refused(monkeypatch):

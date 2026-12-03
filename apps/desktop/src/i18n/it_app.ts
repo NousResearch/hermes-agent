@@ -127,12 +127,9 @@ export const itApp = {
     },
     card: {
       kindManaged: 'Gestito',
-      kindCatalog: 'MCP · Catalogo',
       kindCustom: 'MCP · Personalizzato',
       kindPlugin: (plugin: string) => `MCP · Plugin ${plugin}`,
       inCatalog: 'Nel catalogo di Hermes',
-      hostedTwin: 'Versione gestita disponibile',
-      alsoLocal: 'Si esegue anche su questo dispositivo',
       open: (name: string) => `Apri ${name}`,
       turnServerOn: (name: string) => `Attiva ${name}`,
       turnServerOff: (name: string) => `Disattiva ${name}`,
@@ -162,7 +159,6 @@ export const itApp = {
       verb: {
         authenticate: 'Autentica',
         connect: 'Connetti',
-        install: 'Installa',
         openLogs: 'Apri i log',
         reconnect: 'Connetti di nuovo',
         stopWaiting: 'Smetti di attendere',
@@ -241,11 +237,6 @@ export const itApp = {
       removeServerTitle: (name: string) => `Rimuovere ${name}?`,
       removeServerBody: 'La voce viene rimossa da mcp.json su questo computer. Non viene eliminato altro.',
       appSwitch: (name: string) => `Hermes può usare ${name}`,
-      waysTitle: (name: string) => `Dove viene eseguito ${name}`,
-      wayNotConnected: (name: string) => `Non è ancora connesso. Accedi a ${name} dal tuo browser.`,
-      wayHosted: 'Gestito',
-      bothOn: (name: string) => `Entrambi sono attivati, quindi Hermes vede ogni strumento di ${name} due volte.`,
-      turnOffLocal: 'Disattiva il server locale',
       providedByPlugin: (plugin: string) => `Fornito dal plugin ${plugin}`,
       openPlugins: 'Apri la scheda Plugin',
       nousLine: 'Le app di Nous seguono il tuo account, non il profilo.',
@@ -263,7 +254,6 @@ export const itApp = {
     },
     tools: {
       title: 'Strumenti',
-      notInstalledBody: 'Installalo su questo dispositivo per vedere gli strumenti che include.',
       summaryTitle: (name: string) => `Cosa può fare Hermes con ${name}`,
       summaryPreviewTitle: (name: string) => `Cosa potrebbe fare Hermes con ${name} quando lo connetti`,
       summaryCount: (count: number) => `${count} strument${count === 1 ? 'o' : 'i'}`,
@@ -703,14 +693,6 @@ export const itApp = {
       backgroundFailedTitle: 'Attività in background non riuscita',
       creditsTitle: 'Crediti'
     }
-  },
-  billingBlock: {
-    titleNous: 'Senza crediti Nous',
-    titleProvider: provider => `Senza crediti: ${provider}`,
-    fallbackMessage: 'Il tuo account ha esaurito i crediti. Aggiungi crediti per continuare.',
-    openBilling: 'Apri la fatturazione',
-    addCredits: 'Aggiungi crediti',
-    dismiss: 'Ignora'
   },
   sendDiagnostics: {
     title: 'Invia la diagnostica a Nous',
@@ -1745,6 +1727,9 @@ export const itApp = {
     availableBodyNoChangelog:
       'Una versione più recente è pronta. Le note di versione non sono disponibili per questo tipo di installazione.',
     updateNow: 'Aggiorna ora',
+    restartToUpdate: 'Riavvia per aggiornare',
+    updateStagedReady: 'Aggiornamento pronto: riavvia per applicarlo',
+    updatePreparingBackground: 'Preparazione dell’aggiornamento in background…',
     maybeLater: 'Forse più tardi',
     moreChanges: count => `+ ${count} ${count === 1 ? 'modifica inclusa' : 'modifiche incluse'}.`,
     copyFullLog: 'Copia il log completo delle modifiche',

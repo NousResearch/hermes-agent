@@ -77,9 +77,14 @@ Sources for the commands and fields above:
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+import contextlib
+from contextvars import ContextVar
+import copy
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+import hashlib
 import http.client
 import json
 import math
@@ -289,7 +294,37 @@ def _run_with_retry(request: dict, *, run, label: str) -> dict:
     raise AssertionError("unreachable")  # pragma: no cover
 
 
+@dataclass
+class _ReconcileSession:
+    tokens: dict[tuple[str, str, bytes], tuple[Callable[[dict], dict], str]] = field(default_factory=dict)
+    pending: dict[str, tuple[Callable[[dict], dict], str | None, dict | None]] = field(default_factory=dict)
+    last_claim_tag: str | None = None
+
+    def pending_claim_tag(self) -> str | None:
+        return self.last_claim_tag
+
+
+_ACTIVE_SESSION: ContextVar[_ReconcileSession | None] = ContextVar("_store_reconcile_session", default=None)
+
+
+@contextlib.contextmanager
+def reconcile_session() -> Iterator[_ReconcileSession]:
+    """Share OAuth tokens and pending-submission reads across one reconcile pass."""
+    session = _ReconcileSession()
+    token = _ACTIVE_SESSION.set(session)
+    try:
+        yield session
+    finally:
+        _ACTIVE_SESSION.reset(token)
+
+
 def _token(tenant_id: str, client_id: str, client_secret: str, run) -> str:
+    session = _ACTIVE_SESSION.get()
+    token_key = (tenant_id, client_id, hashlib.sha256(client_secret.encode("utf-8")).digest())
+    if session is not None:
+        cached = session.tokens.get(token_key)
+        if cached is not None and cached[0] is run:
+            return cached[1]
     response = _run_with_retry(
         {"method": "POST", "url": TOKEN_URL.format(tenant=tenant_id),
          "form": {
@@ -303,11 +338,30 @@ def _token(tenant_id: str, client_id: str, client_secret: str, run) -> str:
     )
     if response["status"] != 200 or "access_token" not in response["body"]:
         raise StoreError(f"token request failed: {response['status']}")
-    return response["body"]["access_token"]
+    access_token = response["body"]["access_token"]
+    if session is not None:
+        session.tokens[token_key] = (run, access_token)
+    return access_token
 
 
 class _Refused(StoreError):
     """The submission API answered 409: it will not change this submission now."""
+
+
+def _read_pending(product_id: str, *, call, run, session: _ReconcileSession | None) -> tuple[str | None, dict | None]:
+    cached = session.pending.get(product_id) if session is not None else None
+    if cached is not None and cached[0] is run:
+        pending, submission = cached[1], copy.deepcopy(cached[2])
+    else:
+        app = call("GET", f"/applications/{product_id}")
+        pending = (app.get("pendingApplicationSubmission") or {}).get("id")
+        submission = call("GET", f"/applications/{product_id}/submissions/{pending}") if pending else None
+        if session is not None:
+            session.pending[product_id] = (run, pending, copy.deepcopy(submission))
+    if session is not None:
+        owner = _notes(submission).get("claimTag") if isinstance(submission, dict) else None
+        session.last_claim_tag = owner if isinstance(owner, str) and owner else None
+    return pending, submission
 
 
 def _commit_submission(path: str, *, initial_state: str, auth: dict, run, call) -> str | None:
@@ -366,13 +420,12 @@ def release(*, product_id: str, store_file: str, tenant_id: str, client_id: str,
             raise StoreError(f"{method} {path} failed: {response['status']} {response['body']}")
         return response["body"]
 
-    app = call("GET", f"/applications/{product_id}")
-    pending = (app.get("pendingApplicationSubmission") or {}).get("id")
-    if not pending:
+    session = _ACTIVE_SESSION.get()
+    pending, submission = _read_pending(product_id, call=call, run=run, session=session)
+    if not pending or submission is None:
         _notice(f"No Store submission is pending for {product_id}; check the release's stable-store job.")
         return "no-submission"
     path = f"/applications/{product_id}/submissions/{pending}"
-    submission = call("GET", path)
     state = submission.get(_key(submission, "status") or "status")
     packages = submission.get(_key(submission, "applicationPackages") or "applicationPackages") or []
     bound = any(package.get("fileName") == store_file and package.get("fileStatus") != "PendingDelete"
@@ -397,6 +450,9 @@ def release(*, product_id: str, store_file: str, tenant_id: str, client_id: str,
             return "held"
         return "already-immediate"
     submission[mode_key] = target
+    if session is not None:
+        session.pending.pop(product_id, None)
+        session.last_claim_tag = None
     try:
         call("PUT", path, submission)
         probed_after = _commit_submission(path, initial_state=state, auth=auth, run=run, call=call)

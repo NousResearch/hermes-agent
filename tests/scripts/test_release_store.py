@@ -155,7 +155,7 @@ class _Api:
     """Stands in for the Partner Center submission REST API, with state."""
 
     def __init__(self, status="Release", files=(STORE_FILE,), pending="1152921504621243540",
-                 commit_status=200, refuse_committed=False):
+                 commit_status=200, refuse_committed=False, claim_tag=None):
         self.requests = []
         self.status = status
         self.files = list(files)
@@ -164,6 +164,7 @@ class _Api:
         # Microsoft does not document whether update accepts a committed submission;
         # both answers are modelled.
         self.refuse_committed = refuse_committed
+        self.claim_tag = claim_tag
         self.mode = "Manual"
         self.commits = 0
 
@@ -181,9 +182,13 @@ class _Api:
                 app["pendingApplicationSubmission"] = {"id": self.pending}
             return {"status": 200, "body": app}
         if method == "GET" and url.endswith(submission):
-            return {"status": 200, "body": {
+            body = {
                 "id": self.pending, "status": self.status, "targetPublishMode": self.mode,
-                "applicationPackages": [{"fileName": f, "fileStatus": "Uploaded"} for f in self.files]}}
+                "applicationPackages": [{"fileName": f, "fileStatus": "Uploaded"} for f in self.files],
+            }
+            if self.claim_tag is not None:
+                body["notesForCertification"] = json.dumps({"claimTag": self.claim_tag})
+            return {"status": 200, "body": body}
         if method == "GET" and url.endswith(f"{submission}/status"):
             return {"status": 200, "body": {"status": self.status}}
         if method == "PUT" and url.endswith(submission):
@@ -641,3 +646,30 @@ def test_http_run_parses_http_date_retry_after_and_clamps_past_dates(monkeypatch
 
     assert _run_with_header(past)["retry_after"] == 0.0
     assert _run_with_header(future)["retry_after"] == 30.0
+
+
+def test_reconcile_session_reuses_reads_invalidates_after_write_and_isolates_runners():
+    from scripts.releases.store import reconcile_session
+
+    api_a = _Api(status="PendingCommit", files=[STORE_FILE], claim_tag="rc.1-v0.21.5")
+    api_b = _Api(status="PendingCommit", files=["Store-HermesBundled-2026.7000.1.0-win.msixbundle"],
+                 claim_tag="rc.1-v0.21.6")
+
+    with reconcile_session() as session:
+        assert _release(api_a, store_file="Store-HermesBundled-2026.7000.1.0-win.msixbundle") == "superseded"
+        assert session.pending_claim_tag() == "rc.1-v0.21.5"
+        assert _release(api_a, store_file="Store-HermesBundled-2026.6999.1.0-win.msixbundle") == "superseded"
+        assert sum(1 for r in api_a.requests if r["url"].endswith("/token")) == 1
+        assert sum(1 for r in api_a.requests if r["method"] == "GET" and r["url"].endswith("/applications/9NTEST")) == 1
+
+        assert _release(api_a, store_file=STORE_FILE) == "immediate"
+        assert api_a.commits == 1
+        assert session.pending_claim_tag() is None
+        assert _release(api_a, store_file=STORE_FILE) == "already-immediate"
+        assert api_a.commits == 1
+        assert sum(1 for r in api_a.requests if r["method"] == "GET" and r["url"].endswith("/applications/9NTEST")) == 2
+
+        assert _release(api_b, store_file="Store-HermesBundled-2026.6999.1.0-win.msixbundle") == "superseded"
+        assert session.pending_claim_tag() == "rc.1-v0.21.6"
+        assert sum(1 for r in api_b.requests if r["url"].endswith("/token")) == 1
+        assert sum(1 for r in api_b.requests if r["method"] == "GET" and r["url"].endswith("/applications/9NTEST")) == 1

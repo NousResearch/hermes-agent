@@ -8,7 +8,7 @@
  */
 
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -78,7 +78,10 @@ export function findPackageFile(startDir, ...segments) {
 
 function defaultHasNativeBinary(tsrsPkgPath, pkgName, platform) {
   try {
-    const req = createRequire(tsrsPkgPath)
+    // Follow pnpm's node_modules symlink into the virtual store so sibling
+    // `@tsrs/*` optional dependencies resolve beside `tsrs/package.json`.
+    const realPkgPath = realpathSync(tsrsPkgPath)
+    const req = createRequire(realPkgPath)
     const pkgJsonPath = req.resolve(`${pkgName}/package.json`)
     const exeName = platform === 'win32' ? 'tsrs.exe' : 'tsrs'
     return existsSync(path.join(path.dirname(pkgJsonPath), exeName))

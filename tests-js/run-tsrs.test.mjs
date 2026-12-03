@@ -26,6 +26,19 @@ afterEach(() => {
 })
 
 describe('run-tsrs.mjs typechecker selection', () => {
+  test('resolves the real installed @tsrs/* native binary through pnpm symlinks on supported hosts', () => {
+    const supportedHost =
+      (process.platform === 'linux' || process.platform === 'darwin' || process.platform === 'win32') &&
+      (process.arch === 'x64' || process.arch === 'arm64')
+    if (!supportedHost) {
+      return
+    }
+    const resolved = resolveTypechecker({ cwd: REPO_ROOT, env: {} })
+    expect(resolved.tool).toBe('tsrs')
+    expect(resolved.reason).toMatch(/^@tsrs\//)
+    expect(resolved.bin.replaceAll('\\', '/')).toMatch(/node_modules\/tsrs\/bin\/tsrs$/)
+  })
+
   test('selects tsrs on supported hosts when the native binary is installed', () => {
     const resolved = resolveTypechecker({
       cwd: REPO_ROOT,

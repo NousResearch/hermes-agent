@@ -61,7 +61,7 @@ def offer_process_completion(agent: Any, carried: Any, synth_text: str) -> async
 
     def already_read() -> bool:
         # The agent read every output with process(wait/log) this turn: showing it again is noise.
-        import tools.process_registry as process_registry_module
+        import terminal_backends.process_registry as process_registry_module
         return all(process_registry_module.process_registry.is_completion_consumed(sid) for sid in session_ids)
 
     offer(agent, carried, synth_text, marker=PROCESS_RESULT_MARKER, already_read=already_read)
@@ -132,7 +132,7 @@ async def _settle_carried_completions_unguarded(mixin: Any, agent: Any, *, final
 
 
 async def _settle_carried_completion(mixin: Any, carried: CarriedCompletion, operation: str) -> None:
-    from tools.process_registry import process_registry as _pr
+    from terminal_backends.process_registry import process_registry as _pr
     if carried.waiter is not None:  # a process completion: its waiting delivery call settles it
         if not carried.waiter.done():
             carried.waiter.set_result(operation == "complete")

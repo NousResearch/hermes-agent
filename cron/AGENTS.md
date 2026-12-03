@@ -106,7 +106,10 @@ Hardening invariants — each guards a real failure; don't weaken without answer
   payload, and only then drops the marker: a source-update relaunch (`-I`, no `PYTHONPATH`) or a
   post-restore re-exec must replay the whole worker, never land after the ack with the payload
   gone and no dependency boot.
-- Cron sessions pass `skip_memory=True`; memory providers intentionally do not run during cron.
+- Cron sessions load the profile's SOUL.md identity and memory like any agent
+  (`load_soul_identity=True, skip_memory=False`). A job with `profile_context: false` leaves
+  out SOUL.md, memory (built-in and provider), context files, background review and
+  `session_search` (`agent/profile_context.py`).
 - Cron execution has its own session. Eligible continuable deliveries may mirror or seed the
   reply-facing conversation: origin, origin-less home fallback, user-written bare-platform home,
   or opted-in explicit targets. `all` expansions do not gain home mirror eligibility. Mirrored

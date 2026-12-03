@@ -136,7 +136,7 @@ def _in_process_agent(authority, policy, monkeypatch, chat_id):
                              chat_type='dm', thread_id=None)
     turn._ctx = SimpleNamespace(source=source, user_config={}, enabled_toolsets=[], disabled_toolsets=None,
                                 session_id=chat_id, session_key='k', AIAgent=lambda **kw: SimpleNamespace(**kw))
-    return turn._build_fresh_agent({'model': 'm', 'runtime': {}}, 'local', None, 1, None, {}, False)
+    return turn._build_fresh_agent({'model': 'm', 'runtime': {}}, 'local', None, 1, None, {}, False, True)
 
 
 def test_an_open_sessions_prefill_survives_cache_pressure_and_file_edits(tmp_path, monkeypatch):

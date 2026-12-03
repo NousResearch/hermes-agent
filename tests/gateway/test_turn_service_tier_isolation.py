@@ -70,7 +70,7 @@ def test_overlapping_turns_each_build_their_agent_with_their_own_service_tier(tm
                 assert release.wait(10)
             if reused:  # the rewire (_wire_turn_agent_callbacks) sets the tier on a cached agent
                 return _ReusedAgent(lambda tier: built.update({chat_id: {'service_tier': tier}})), True
-            turn._build_fresh_agent(route, platform_key, ephemeral, max_iterations, reasoning, pr, False)
+            turn._build_fresh_agent(route, platform_key, ephemeral, max_iterations, reasoning, pr, False, True)
             raise _Built
         turn._resolve_turn_agent = resolve
         return turn

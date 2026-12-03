@@ -542,6 +542,7 @@ from cron.cancellation import (CancelRequest, _CancelEventLike, _CombinedCancelE
                                clear_cancel, finish_lost_execution,
                                run_job_unless_cancelled as _run_job_unless_cancelled)
 from cron.scheduler_turn_verdict import CRON_FAILURE_MARKER, _cron_failure_marker_error, refused_turn_error
+from cron.scheduler_agent_context import cron_agent_context_kwargs
 
 # Response marker that suppresses delivery (output is still saved locally for audit).
 SILENT_MARKER = "[SILENT]"
@@ -2394,13 +2395,8 @@ def _construct_cron_agent(AIAgent, job: dict, _cfg: dict, setup: _CronAgentSetup
         provider_sort=pr.get("sort"),
         openrouter_min_coding_score=(_cfg.get("openrouter") or {}).get("min_coding_score"),
         enabled_toolsets=_resolve_cron_enabled_toolsets(job, _cfg),
-        disabled_toolsets=_resolve_cron_disabled_toolsets(_cfg),
         quiet_mode=True,
-        # Project context files only with a configured workdir; SOUL.md always.
-        skip_context_files=not bool(workdir),
-        load_soul_identity=True,
-        skip_memory=False,
-        skip_background_review=True,  # Cron has no human-in-the-loop need for skill/memory review forks (~30K tok/event)
+        **cron_agent_context_kwargs(job, _resolve_cron_disabled_toolsets(_cfg), workdir),
         platform="cron",
         session_id=session_id,
         session_db=session_db, persistence=persistence,

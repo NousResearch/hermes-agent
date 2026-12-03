@@ -109,6 +109,11 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
             "medium, high, xhigh, max, or ultra. Overrides agent.reasoning_effort "
             "and agent.reasoning_overrides for this job; unsupported levels are "
             "clamped by the provider at request time. Omit to follow config.")
+    cron_create.add_argument("--no-profile-context", dest="profile_context", action="store_const",
+        const=False, default=None,
+        help="Run the job without the profile's SOUL.md, memory and context files: only its own "
+            "prompt, script, skills and tools. For jobs whose behaviour must be reproducible "
+            "from the text they ship with.")
     cron_create.add_argument("--interpreter",
         help="Absolute or ~ path to a Python in your own venv (e.g. ~/venvs/report/bin/python) "
             "for a .py --script / --monitor-script, so it can import packages Hermes does not "
@@ -190,6 +195,11 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
         help="Pin this job's reasoning (thinking) effort: none, minimal, low, "
             "medium, high, xhigh, max, or ultra. Pass empty string to clear "
             "the pin and follow config resolution.")
+    _profile_context = cron_edit.add_mutually_exclusive_group()
+    _profile_context.add_argument("--profile-context", dest="profile_context", action="store_const",
+        const=True, default=None, help="Run the job inside the profile's SOUL.md, memory and context files.")
+    _profile_context.add_argument("--no-profile-context", dest="profile_context", action="store_const",
+        const=False, help="Run the job without the profile's SOUL.md, memory and context files.")
     cron_edit.add_argument("--interpreter",
         help="Absolute or ~ path to a Python for a .py script / monitor script. "
             "Pass empty string to clear (back to Hermes' Python).")

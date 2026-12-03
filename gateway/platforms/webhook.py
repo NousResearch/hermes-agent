@@ -49,6 +49,7 @@ from gateway.platforms.webhook_mcp_events import (
 from gateway.response_filters import is_autonomous_silence_response
 from gateway.webhook_targets import is_dispatchable_target, is_known_platform as _is_known_platform
 from persistence import AuthorityRefusal
+from agent.profile_context import PROFILE_CONTEXT_KEY, read_profile_context, wants_profile_context
 
 logger = logging.getLogger(__name__)
 
@@ -266,6 +267,10 @@ class WebhookAdapter(BasePlatformAdapter):
                              f"Refusing to start to prevent accidental exposure.")
         if pin_error := _signature_pin_error(name, route):
             raise ValueError(pin_error)
+        try:
+            read_profile_context(route.get(PROFILE_CONTEXT_KEY))
+        except ValueError as exc:
+            raise ValueError(f"[webhook] Route '{name}': {exc}") from None
         if route.get("deliver_only"):
             deliver = route.get("deliver", "log")
             if not deliver or deliver == "log":
@@ -396,20 +401,30 @@ class WebhookAdapter(BasePlatformAdapter):
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         return {"name": chat_id, "type": "webhook"}
 
-    def toolsets_for_source(self, source) -> Optional[list[str]]:
-        """Per-route ``toolsets`` override (config.yaml or a manual key in webhook_subscriptions.json —
-        deliberately NOT settable via `hermes webhook subscribe`, so an agent-created subscription
-        cannot self-grant tools). Keyed on ``user_id`` (exactly ``webhook:{route}`` as authenticated), not
-        ``chat_id``, whose caller-supplied delivery id and ``:``-bearing route names make any split ambiguous
-        (GHSA-2fmg-cjqm-hhrj)."""
+    def _route_config_for_source(self, source) -> Optional[dict]:
+        """The route a webhook session was started by. Keyed on ``user_id`` (exactly ``webhook:{route}``
+        as authenticated), not ``chat_id``, whose caller-supplied delivery id and ``:``-bearing route
+        names make any split ambiguous (GHSA-2fmg-cjqm-hhrj)."""
         user_id = str(getattr(source, "user_id", "") or "")
         if not user_id.startswith("webhook:"):
             return None
         route_config = self._routes.get(user_id[len("webhook:"):])
-        toolsets = route_config.get("toolsets") if isinstance(route_config, dict) else None
+        return route_config if isinstance(route_config, dict) else None
+
+    def toolsets_for_source(self, source) -> Optional[list[str]]:
+        """Per-route ``toolsets`` override (config.yaml or a manual key in webhook_subscriptions.json —
+        deliberately NOT settable via `hermes webhook subscribe`, so an agent-created subscription
+        cannot self-grant tools)."""
+        route_config = self._route_config_for_source(source)
+        toolsets = route_config.get("toolsets") if route_config is not None else None
         if not isinstance(toolsets, list):
             return None
         return [str(t).strip() for t in toolsets if str(t).strip()]
+
+    def profile_context_for_source(self, source) -> bool:
+        """Per-route ``profile_context``: false runs the route's sessions without the profile's
+        SOUL.md, memory and context files (agent/profile_context.py)."""
+        return wants_profile_context(self._route_config_for_source(source))
 
     # --- HTTP handlers ---
 

@@ -88,6 +88,9 @@ class _Adapter:
     async def stop_typing(self, *_args, **_kwargs):
         return None
 
+    def profile_context_for_source(self, _source):
+        return True
+
 
 def _runner(session_store):
     runner = object.__new__(gateway_run.GatewayRunner)

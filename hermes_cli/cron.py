@@ -783,7 +783,7 @@ _JOB_ARG_FIELDS = (("name", "name"), ("deliver", "deliver"), ("failure_deliver",
                    ("continuity", "continuity"), ("reasoning_effort", "reasoning_effort"),
                    ("interpreter", "interpreter"), ("timezone", "timezone"),
                    ("grace_minutes", "grace_minutes"), ("catch_up", "catch_up"),
-                   ("wrap_response", "wrap_response"))
+                   ("wrap_response", "wrap_response"), ("profile_context", "profile_context"))
 
 
 def _job_api_kwargs(args) -> dict[str, Any]:
@@ -807,6 +807,8 @@ def _print_job_details(job_data: dict[str, Any]) -> None:
     for key, template in _JOB_DETAIL_LINES:
         if job_data.get(key):
             print(template.format(job_data[key]))
+    if job_data.get("profile_context") is False:
+        print("  Profile context: off (no SOUL.md, memory or context files)")
 
 
 def cron_create(args):

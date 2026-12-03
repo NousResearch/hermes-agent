@@ -25,6 +25,7 @@ from gateway.platforms.base_media_flags import pad_inline_flags
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
 from gateway.platforms.session_model import _SessionModelSettingsMixin
+from gateway.platforms.base_source_settings import _SourceSettingsMixin
 from utils import normalize_proxy_url, unlink_files_older_than
 from agent.file_safety import is_project_env_basename
 from agent.i18n import t
@@ -1769,7 +1770,7 @@ _strip_media_directives = _strip_media_tag_directives
 
 
 
-class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
+class BasePlatformAdapter(_SessionModelSettingsMixin, _SourceSettingsMixin, ABC):
     """Base class for platform adapters: connect/auth, receive, send, handle media."""
 
     # ``format_message`` renders ``` fences as real code blocks (tool-progress then sends a bare
@@ -4622,11 +4623,6 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         """Get information about a chat/channel; dict with at least ``name``
         and ``type`` ("dm", "group", "channel")."""
-
-    def toolsets_for_source(self, source: SessionSource) -> Optional[list[str]]:
-        """Per-source toolset override REPLACING ``platform_toolsets.<platform>``, or None
-        (default); validated via ``_get_platform_tools`` (webhook adapter pins per-route)."""
-        return None
 
     def format_message(self, content: str) -> str:
         """Format a message for this platform (override for e.g. Telegram

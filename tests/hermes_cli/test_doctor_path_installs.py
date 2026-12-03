@@ -53,3 +53,17 @@ def test_broken_first_command_is_reported_not_raised(tmp_path, monkeypatch, caps
 
     assert doctor.run_doctor(Namespace(fix=False)) == 1
     assert "--version failed: exit code 1" in capsys.readouterr().out
+
+
+@pytest.mark.platforms("posix")
+def test_first_command_slower_than_desktop_probe_is_an_issue(tmp_path, monkeypatch, capsys):
+    ours = tmp_path / "ours"
+    ours.mkdir()
+    mine = _command(tmp_path / "bin-ours", ours)
+    monkeypatch.setenv("PATH", str(mine.parent))
+    monkeypatch.setattr(doctor, "PROJECT_ROOT", ours)
+    monkeypatch.setattr(doctor, "DOCTOR_CHECKS", ((None, doctor_path_installs._check_path_installs),))
+    monkeypatch.setattr(doctor_path_installs, "_DESKTOP_PROBE_TIMEOUT_S", 0.0)  # every answer is "too slow"
+
+    assert doctor.run_doctor(Namespace(fix=False)) == 1
+    assert "Hermes Desktop waits 0 s" in capsys.readouterr().out

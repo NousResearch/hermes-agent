@@ -74,6 +74,22 @@ export interface GatewayEndpoint {
   control_home?: string | null
   /** Commit the owner booted from; null when it cannot name one (see `client_code_sha`). */
   code_sha?: string | null
+  /** Set by Desktop, never by the gateway: `ssh` marks an endpoint another host advertised, whose
+   *  `profile_id`, control socket and `api_origin` are that host's. Absent: this machine's gateway. */
+  transport?: 'ssh'
+}
+
+/** Whether `endpoint` is this machine's gateway. Only such an endpoint may reach a local-only action:
+ *  its control socket, its profile homes on this disk, its owner restart, its loopback origin. */
+export function isLocalGatewayEndpoint(endpoint: GatewayEndpoint | null | undefined): endpoint is GatewayEndpoint {
+  return Boolean(endpoint) && endpoint!.transport === undefined
+}
+
+/** Throws unless `endpoint` is this machine's gateway (`isLocalGatewayEndpoint`). */
+export function assertLocalGatewayAction(endpoint: GatewayEndpoint, action: string): void {
+  if (!isLocalGatewayEndpoint(endpoint)) {
+    throw new Error(`Refused ${action}: the gateway endpoint is not on this machine`)
+  }
 }
 
 /** Requests a restart of a ready owner whose code differs from this client's. Resolves as soon as the
@@ -85,6 +101,7 @@ export type StaleGatewayRestart = (endpoint: GatewayEndpoint, stale: { gateway: 
 /** The profile whose `hermes --profile P gateway restart` replaces the process behind `endpoint`:
  *  the multiplexer root (`default`) for a served secondary, else the endpoint's own profile home. */
 export function gatewayOwnerProfile(endpoint: GatewayEndpoint): string {
+  assertLocalGatewayAction(endpoint, 'a local gateway owner restart')
   const home = endpoint.control_home || endpoint.profile_id
 
   return path.basename(path.dirname(home)) === 'profiles' ? path.basename(home) : 'default'
@@ -102,6 +119,20 @@ export async function runGatewayOwnerRestart(
   const result = await run([...args, '--detach'])
 
   return result.code === 2 && /unrecognized arguments:.*--detach/.test(result.stderr) ? run(args) : result
+}
+
+/** The Models page's "Restart Hermes" for the descriptor `connection` resolved to: restarts the owner
+ *  only when it is this machine's gateway. Returns whether a restart ran. */
+export async function restartLocalGatewayBehind(
+  connection: { gatewayEndpoint?: GatewayEndpoint } | null | undefined,
+  restart: (ownerProfile: string) => Promise<void>
+): Promise<boolean> {
+  const endpoint = connection?.gatewayEndpoint
+
+  if (!isLocalGatewayEndpoint(endpoint)) {return false}
+  await restart(gatewayOwnerProfile(endpoint))
+
+  return true
 }
 
 /** One restart per (owner process, stale gateway, client) per Desktop process. An owner a restart cannot move
@@ -449,6 +480,7 @@ function scopedProfileOf(url: URL, method?: string): null | string {
  *  daemon, ticket minted for the sibling profile's home (`profiles/<name>` under the launch root).
  *  The gateway refuses a ticket whose profile it does not serve, so a bad name fails closed. */
 export function routedGatewayEndpoint(endpoint: GatewayEndpoint, urlOrProfile: string, _launchHome: string, method?: string): GatewayEndpoint {
+  assertLocalGatewayAction(endpoint, 'local profile routing')
   const profile = (/^[a-z]+:\/\//.test(urlOrProfile) ? scopedProfileOf(new URL(urlOrProfile), method) : urlOrProfile)?.trim()
 
   if (!profile || profile === 'current') {return endpoint}
@@ -470,6 +502,7 @@ export function routedGatewayEndpoint(endpoint: GatewayEndpoint, urlOrProfile: s
  *  `profiles/<name>` at that directory's resolved home, so a symlinked or junction-linked named
  *  profile mints for its target; the gateway still refuses a home it does not serve. */
 export async function routedTicketEndpoint(endpoint: GatewayEndpoint, urlOrProfile: string, launchHome: string, method?: string): Promise<GatewayEndpoint> {
+  assertLocalGatewayAction(endpoint, 'local profile resolution')
   const routed = routedGatewayEndpoint(endpoint, urlOrProfile, launchHome, method)
 
   // The endpoint's own home and the root it was routed from are advertised: they keep their checks.
@@ -515,6 +548,8 @@ export function nativeGrantRoute(url: string, body?: unknown, method?: string): 
 }
 
 export async function nativeGatewayHttpHeaders(descriptor: { gatewayEndpoint: GatewayEndpoint; baseUrl: string }, url: string, launchHome = descriptor.gatewayEndpoint.profile_id, method = 'GET', body?: unknown) {
+  assertLocalGatewayAction(descriptor.gatewayEndpoint, 'local native HTTP headers')
+
   if (new URL(url).origin !== descriptor.gatewayEndpoint.api_origin || descriptor.baseUrl !== descriptor.gatewayEndpoint.api_origin) {
     throw new Error('Native gateway HTTP origin mismatch')
   }
@@ -624,6 +659,8 @@ export function ticketScope(purpose: GatewayTicketPurpose): { scope?: 'host' } {
 }
 
 export async function mintLocalGatewayTicket(endpoint: GatewayEndpoint, purpose: GatewayTicketPurpose = 'interactive'): Promise<string> {
+  assertLocalGatewayAction(endpoint, 'a local control-socket ticket')
+
   if (process.platform === 'win32') {
     if (!pythonTicketClient) {throw new Error('Gateway ticket client is not configured')}
 

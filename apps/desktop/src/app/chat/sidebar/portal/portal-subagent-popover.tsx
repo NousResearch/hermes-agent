@@ -7,6 +7,7 @@ import { useI18n } from '@/i18n'
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
 import { OVERLAY_SURFACE } from '@/lib/keybinds/combo'
 import { useStoreSelector } from '@/lib/use-session-slice'
+import { $findInPage } from '@/store/find-in-page'
 import { $interfaceMode } from '@/store/interface-mode'
 import { $sessionDotStateById } from '@/store/session-dot-state'
 import { $sessionSubagentSummaryById, EMPTY_SUBAGENT_SUMMARY } from '@/store/session-subagent-summary'
@@ -154,7 +155,9 @@ export function PortalSubagentPopoverHost() {
   // Escape belongs to the open popover (desktop AGENTS.md: one cancel gesture does one thing). It claims
   // the key on the window's capture phase, ahead of the composer's own Esc (stop the turn) and every
   // window-level cancel, and registers its layer so the global dispatcher yields too. A dialog or menu
-  // holding focus keeps its own Escape, and a drag in flight still outranks the popover.
+  // holding focus keeps its own Escape, and a drag in flight still outranks the popover. So does an open
+  // Find in Page bar: its window listener ignores `defaultPrevented`, so when it registered after this
+  // one (opened under a resting pointer) a single press would close both.
   useEffect(() => {
     if (!eligible) {
       return
@@ -166,6 +169,7 @@ export function PortalSubagentPopoverHost() {
       if (
         event.key !== 'Escape' ||
         event.defaultPrevented ||
+        $findInPage.get().active ||
         !isTopEscapeLayer(ESCAPE_PRIORITY.subagentPopover) ||
         (event.target instanceof Element && event.target.closest(OVERLAY_SURFACE))
       ) {

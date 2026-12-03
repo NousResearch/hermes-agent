@@ -40,6 +40,7 @@ import {
   setPortalProjectSessionsLoaded
 } from '@/store/portal-projects'
 import {
+  createPortalProjectSynced,
   deletePortalProjectSynced,
   moveSessionToPortalProjectSynced,
   portalSessionRowFor,
@@ -353,4 +354,40 @@ describe('the stored row a session menu acts on', () => {
 
     expect(portalSessionRowFor(live, $portalProjectSessions.get(), research, 's-1')?.project_id).toBe('p_live')
   })
+})
+
+// The dialog offers Undo once creation resolves; an Undo sent before the assignment lands races it
+// on the same revision and can lose, leaving the chat filed in the project Undo deleted.
+it('create-and-move resolves only once the assignment has landed', async () => {
+  recordPortalBackendProjectSupport(owner, true)
+  $sessions.set([{ id: 's-1', profile: 'default', project_id: null, started_at: 1 } as SessionInfo])
+  const created = { id: 'p_new', name: 'New' }
+  requestGatewayForAgent.mockImplementation(async (_connection: unknown, _profile: unknown, method: string) =>
+    method === 'projects.create' ? { project: created } : { projects: method === 'projects.list' ? [created] : [] }
+  )
+
+  let land: (value: unknown) => void = () => {}
+  setSessionProjectMembershipRemote.mockImplementation(
+    () =>
+      new Promise(resolve => {
+        land = resolve
+      })
+  )
+
+  let resolved = false
+
+  const creating = createPortalProjectSynced(owner, 'New', { moveSessionId: 's-1' }).then(result => {
+    resolved = true
+
+    return result
+  })
+
+  await vi.waitFor(() => expect(setSessionProjectMembershipRemote).toHaveBeenCalledTimes(1))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(resolved).toBe(false)
+
+  land({ ok: true, project_id: 'p_new', revision: 2 })
+
+  expect((await creating)?.project.id).toBe('p_new')
+  expect(shownProject('s-1')).toBe('p_new')
 })

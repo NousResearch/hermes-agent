@@ -488,7 +488,10 @@ export async function createPortalProjectSynced(
 
       if (options.moveSessionId && backendCapable) {
         const result = upsertPortalProject(owner, mapped)
-        void persistPortalSessionMembership(owner, options.moveSessionId, {
+        // Resolve (and so offer Undo) only once the assignment has landed: an Undo racing it on the
+        // same revision could lose and leave the chat filed in the project Undo deleted. A refused
+        // assignment is reported by the write itself.
+        await persistPortalSessionMembership(owner, options.moveSessionId, {
           project_id: mapped.id,
           state: 'assigned'
         })

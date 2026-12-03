@@ -48,10 +48,10 @@ class _Word:
         self.plain = True
         self.value = ""  # the first few characters of the unquoted text
 
-    def text(self, command_words) -> str:
+    def text(self, command_words, redirect_target: bool) -> str:
         """The word as written, or without its quotes when it is an option or (per the walker
-        *command_words*, asked only here) a command word."""
-        if self.quotes and self.plain and (
+        *command_words*, asked only here) a command word; a redirection target is a file name."""
+        if self.quotes and self.plain and not redirect_target and (
                 self.value.startswith("-")
                 or (any(key in command_words() for key in self.keys)
                     and not _ASSIGNMENT_RE.match(self.value) and self.value not in _RESERVED_WORDS)):
@@ -61,14 +61,29 @@ class _Word:
 
 
 def _rewrite(command: str, command_words, start: int, end: int, out: list[str]) -> bool:
-    """Append ``command[start:end]`` to *out* with command and option words unquoted; False when the
-    span ends inside a quote (the shell rejects it, so no word is trusted)."""
+    """Append the script ``command[start:end]`` to *out* with its command and option words unquoted
+    and its heredoc bodies as written; False when its words cannot be told apart (an unparsable or
+    unterminated heredoc, or a quote left open: the shell rejects those)."""
+    bodies = heredoc_body_spans(command[start:end])
+    if bodies is None:
+        return False
+    cursor = start
+    for body_start, body_end in [*((start + a, start + b) for a, b in bodies), (end, end)]:
+        if not _rewrite_words(command, command_words, cursor, body_start, out):
+            return False
+        out.append(command[body_start:body_end])
+        cursor = body_end
+    return True
+
+
+def _rewrite_words(command: str, command_words, start: int, end: int, out: list[str]) -> bool:
+    """:func:`_rewrite` for a stretch with no heredoc body in it."""
     word: _Word | None = None
     redirect_target, closed = False, True
-    for kind, i, j, quote in _scan_shell(command, start, end, subst="q", comments=True):
+    for kind, i, j, quote in _scan_shell(command, start, end, subst="uq", comments=True):
         if kind == "char" and quote is None and command[i] in _WORD_BREAKS:
             if word is not None:
-                out.append(word.text(frozenset if redirect_target else command_words))
+                out.append(word.text(command_words, redirect_target))
                 word, redirect_target = None, False
             redirect_target = redirect_target or command[i] in "<>"
             out.append(command[i])
@@ -85,10 +100,11 @@ def _rewrite(command: str, command_words, start: int, end: int, out: list[str]) 
             word.quotes.append(len(word.pieces))
             word.pieces.append(command[i])
             continue
-        if kind == "subst" and j is not None:  # inside double quotes: executable, its own words
+        if kind == "subst" and j is not None:  # `$(...)` or a backtick span: a script of its own
             body = i + (2 if command.startswith("$(", i) else 1)
             word.pieces.append(command[i:body])
-            _rewrite(command, command_words, body, j - 1, word.pieces)
+            if not _rewrite(command, command_words, body, j - 1, word.pieces):
+                return False
             word.pieces.append(command[j - 1:j])
             word.plain = False
             continue
@@ -99,7 +115,7 @@ def _rewrite(command: str, command_words, start: int, end: int, out: list[str]) 
         if len(word.value) < 64 and not (kind == "esc" and char == "\n"):
             word.value += char
     if word is not None:
-        out.append(word.text(frozenset if redirect_target else command_words))
+        out.append(word.text(command_words, redirect_target))
     return closed
 
 
@@ -113,9 +129,9 @@ def unquoted_word_variant(command: str, command_word_spans, normalize, mark_star
     bodies = heredoc_body_spans(command)
     if bodies is None:
         return ""
-    # Body text is not words of the command: blank it (line count kept) so its quotes cannot desync the
-    # scan, then expand `$'..'` words the body hid from the caller's expansion. Main's variants still read
-    # every body.
+    # Body text is not words of the command: blank it (line count and terminator lines kept) so its quotes
+    # cannot desync the walker, then expand `$'..'` words the body hid from the caller's expansion. Bodies
+    # nested in a substitution are found again when it is rewritten. Main's variants still read every body.
     blanked = list(command)
     for body_start, body_end in bodies:
         blanked[body_start:body_end] = [ch if ch == "\n" else " " for ch in command[body_start:body_end]]

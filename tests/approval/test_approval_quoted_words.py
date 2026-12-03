@@ -44,6 +44,9 @@ class TestQuotedOptionAndCommandWords:
             (f"find {T} -path '{'x/' * 150}' -prune -o '-exec' rm {{}} +",
              f"find {T} -path '{'x/' * 150}' -prune -o -exec rm {{}} +"),
             ("'git' reset '--hard'", "git reset --hard"),
+            # A backtick or unquoted `$(...)` body is a script of its own.
+            ("echo `kill -9 '-1'`", "echo `kill -9 -1`"),
+            (f"echo $(rm '-rf' {T})", f"echo $(rm -rf {T})"),
             # Words after a quoted-delimiter heredoc body are still the command's words.
             (f"cat <<'EOF' > {T}/n.md\nit's data\nEOF\nrm '-rf' {T}", f"cat <<'EOF' > {T}/n.md\nit's data\nEOF\nrm -rf {T}"),
         ],
@@ -74,6 +77,10 @@ class TestQuotedOptionAndCommandWords:
             # Heredoc bodies and redirect targets are not the command's words.
             "cat <<'EOF'\nkill -9 '-1'\nEOF",
             "echo done > '-1'",
+            f"find {T} > '-exec' rm",
+            # A heredoc inside a substitution, and an unquoted body whose `x\\` line continues onto `EOF`.
+            "echo \"$(cat <<'EOF'\nkill -9 '-1'\nEOF\n)\"",
+            "cat <<EOF\nx\\\nEOF\nkill -9 '-1'\nEOF",
         ],
     )
     def test_quoted_data_keeps_its_quotes(self, cmd):
@@ -142,12 +149,13 @@ _BASES = [
     f"flock -x {T}/lock -c 'rm -rf {T}/build'", f"printf '%s' '--hard' > {T}/x",
     f"echo '* item -rf' >> {T}/list.md", 'gh issue create --title "rm -rf in docs" --body "see -1"',
     f"echo '`rm -rf {T}`' >> {T}/doc.md", 'echo "Run `git reset --hard` to discard"',
+    "echo `kill -9 -1`", f"ls `echo -la` {T}", f"find {T} > -exec rm", f"echo $(git reset --hard) > {T}/log",
 ]
 # Reserved words keep command position; quoted, one is a program name instead, so it is no command word.
 _KEYWORDS = {"if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in", "!"}
 _WRAPPERS = {"sudo", "env", "nohup", "nice", "command", "exec", "timeout"}
 _LITERAL = re.compile(r"[A-Za-z0-9_./:@%+=,-]+")
-_WORD = re.compile(r"[^\s;&|()<>'\"]+")
+_WORD = re.compile(r"[^\s;&|()<>'\"`]+")
 _STYLES = ("'{}'", '"{}"', "$'{}'")
 
 
@@ -166,6 +174,7 @@ def _words(base: str, *, all_quoted: bool = False) -> list[tuple[int, int, bool]
     out: list[tuple[int, int, bool]] = []
     quote, command_position, after_redirect, wrapped, i = None, True, False, False, 0
     delimiter: str | None = None
+    backtick = False
     while i < len(base):
         ch = base[i]
         if quote or ch in "'\"":
@@ -182,7 +191,11 @@ def _words(base: str, *, all_quoted: bool = False) -> list[tuple[int, int, bool]
             i, delimiter = (close.end() if close else len(base)), None
             command_position, wrapped = True, False
             continue
-        if ch in ";&|(\n`" or base.startswith("$(", i) or (ch == "{" and base[i + 1:i + 2] == " "):
+        if ch == "`":  # opening a backtick starts a command; closing one ends the word it sat in
+            command_position, wrapped, backtick = not backtick, False, not backtick
+            i += 1
+            continue
+        if ch in ";&|(\n" or base.startswith("$(", i) or (ch == "{" and base[i + 1:i + 2] == " "):
             command_position, wrapped = True, False
             after_redirect = after_redirect and ch == "&"
             i += 2 if base.startswith("$(", i) else 1

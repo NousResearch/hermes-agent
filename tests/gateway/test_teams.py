@@ -1027,6 +1027,43 @@ def _install_fake_aiohttp(monkeypatch, session):
 
 class TestTeamsStandaloneSend:
 
+    def test_explicit_mention_syntax_builds_native_entity_and_plain_at_name_does_not(self):
+        aad_id = "11111111-2222-3333-4444-555555555555"
+        payload = _teams_mod._teams_message_payload(
+            f"Hi [[teams-mention:{aad_id}|周祖昊]]!"
+        )
+        assert payload == {
+            "text": "Hi <at>周祖昊</at>!",
+            "entities": [{
+                "type": "mention",
+                "mentioned": {"id": aad_id, "name": "周祖昊"},
+                "text": "<at>周祖昊</at>",
+            }],
+        }
+        assert _teams_mod._teams_message_payload("Hi @周祖昊!") == {"text": "Hi @周祖昊!"}
+        assert _teams_mod._teams_message_payload(
+            "[[teams-mention:not-an-aad-id|周祖昊]]"
+        ) == {"text": "[[teams-mention:not-an-aad-id|周祖昊]]"}
+
+    @pytest.mark.asyncio
+    async def test_live_send_uses_activity_entities_for_native_mention(self, monkeypatch):
+        adapter = TeamsAdapter(PlatformConfig(enabled=True, extra={}))
+        adapter._app = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id="live-mention")))
+        message_activity_input = MagicMock()
+        monkeypatch.setattr(sys.modules["microsoft_teams.api"], "MessageActivityInput", message_activity_input)
+        aad_id = "11111111-2222-3333-4444-555555555555"
+
+        result = await adapter.send("19:abc@thread.skype", f"Hi [[teams-mention:{aad_id}|周祖昊]]!", reply_to="42")
+
+        assert result.success is True
+        activity = adapter._app.send.call_args.args[1]
+        message_activity_input.assert_called_once_with(
+            text="Hi <at>周祖昊</at>!", text_format="markdown",
+            entities=[{"type": "mention", "mentioned": {"id": aad_id, "name": "周祖昊"},
+                       "text": "<at>周祖昊</at>"}], reply_to_id="42")
+        assert activity is message_activity_input.return_value
+        assert adapter._app.send.call_args.args[0] == "19:abc@thread.skype"
+
     @pytest.mark.asyncio
     async def test_standalone_send_acquires_token_and_posts_activity(self, monkeypatch):
         monkeypatch.setenv("TEAMS_CLIENT_ID", "client-id")
@@ -1061,6 +1098,31 @@ class TestTeamsStandaloneSend:
         assert activity_kwargs["headers"]["Authorization"] == "Bearer the-token"
         assert activity_kwargs["json"]["text"] == "hello cron"
         assert activity_kwargs["json"]["type"] == "message"
+        assert "entities" not in activity_kwargs["json"]
+
+    @pytest.mark.asyncio
+    async def test_standalone_send_posts_explicit_native_mention_entity(self, monkeypatch):
+        monkeypatch.setenv("TEAMS_CLIENT_ID", "client-id")
+        monkeypatch.setenv("TEAMS_CLIENT_SECRET", "secret")
+        monkeypatch.setenv("TEAMS_TENANT_ID", "tenant")
+        session = _FakeAiohttpSession([
+            _FakeAiohttpResponse(200, {"access_token": "the-token"}),
+            _FakeAiohttpResponse(200, {"id": "msg-mention"}),
+        ])
+        _install_fake_aiohttp(monkeypatch, session)
+        aad_id = "11111111-2222-3333-4444-555555555555"
+
+        result = await _teams_mod._standalone_send(
+            PlatformConfig(enabled=True, extra={}), "19:abc@thread.skype",
+            f"Hi [[teams-mention:{aad_id}|周祖昊]]!",
+        )
+
+        assert result == {"success": True, "message_id": "msg-mention"}
+        assert session.calls[1][1]["json"] == {
+            "type": "message", "textFormat": "markdown", "text": "Hi <at>周祖昊</at>!",
+            "entities": [{"type": "mention", "mentioned": {"id": aad_id, "name": "周祖昊"},
+                          "text": "<at>周祖昊</at>"}],
+        }
 
 
     @pytest.mark.asyncio

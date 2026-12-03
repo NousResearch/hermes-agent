@@ -11,7 +11,9 @@ docs_url: https://github.com/abundantbeing/cadence
 version: "1.2.0"
 image: https://raw.githubusercontent.com/abundantbeing/cadence/35ff6a7bdccee1319b61b881cd17771425080e3d/assets/catalog-cover.jpg
 screenshots:
-  - https://raw.githubusercontent.com/abundantbeing/cadence/2e7920ce066696b37544cde10ada39ef0323fda1/assets/cadence-preview.png
+  - https://raw.githubusercontent.com/abundantbeing/cadence/e472ecbbd7a1a853617c9c8c457fe348496b9ba7/assets/wrapped-slides.jpg
+  - https://raw.githubusercontent.com/abundantbeing/cadence/89ea91b7beb5402443b8f7503f402e06f30780e9/assets/wrapped-cards.jpg
+  - https://raw.githubusercontent.com/abundantbeing/cadence/0446fbc8341606ef2088efe23b885c30447ce2c5/assets/cadence-preview.png
 readme: true
 platforms: []
 capabilities:

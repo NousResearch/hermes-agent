@@ -1342,12 +1342,15 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             try:
                 async with self._bridge_req("get", "messages", 30) as resp:
                     if resp.status == 200:
-                        for msg_data in await resp.json():
+                        batch = await resp.json()
+                        # Every poll carries the current decrypt health: apply it before any handler can raise.
+                        for health in [m for m in batch if m.get("event") == "session_health"]:
+                            self._apply_session_health(health)
+                        for msg_data in batch:
+                            if msg_data.get("event") == "session_health":
+                                continue
                             if msg_data.get("event") == "delivery_status":
                                 self._log_delivery_status(msg_data)
-                                continue
-                            if msg_data.get("event") == "session_health":
-                                self._apply_session_health(msg_data)
                                 continue
                             # A group voice note may wait on gate-time STT: run it off this poll loop, FIFO per chat.
                             chat, work = str(msg_data.get("chatId") or ""), chat_ordered_work(self)
@@ -1397,7 +1400,8 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
 
     def _apply_session_health(self, health: Any) -> None:
         """Track the bridge's decrypt health (#163178): a socket that is open but cannot decrypt
-        inbound reads as degraded with the re-pair hint, not connected; the next decrypt clears it."""
+        inbound reads as degraded with the re-pair hint, not connected; the next decrypt clears it.
+        Level-triggered: every poll repeats the state, so a repeat is a no-op."""
         if not isinstance(health, dict) or health.get("state") not in {"failing", "ok"}:
             return
         was_desynced = self.send_path_degraded
@@ -1407,11 +1411,15 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 logger.info("[%s] WhatsApp bridge decrypts incoming messages again.", self.name)
                 self._mark_connected()
             return
-        self._session_desync_message = (
+        message = (
             f"WhatsApp is connected but cannot decrypt incoming messages ({health.get('failedMessages')} failed, "
             f"last: {health.get('lastError') or 'unknown'}); the paired session is out of sync. "
             "Re-pair from the dashboard or run `hermes whatsapp`.")
-        logger.error("[%s] %s", self.name, self._session_desync_message)
+        if message == getattr(self, "_session_desync_message", None):
+            return  # the same state repeated by the next poll
+        self._session_desync_message = message
+        if not was_desynced:
+            logger.error("[%s] %s", self.name, message)
         if self._running:
             self._mark_degraded()
 

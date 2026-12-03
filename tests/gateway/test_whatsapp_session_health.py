@@ -1,7 +1,7 @@
 """#163178: a bridge whose Signal sessions stopped decrypting must not keep the platform reading "connected".
 
-The bridge queues a ``session_health`` event on the /messages poll when decrypt failures pile up with no
-successful decrypt (``scripts/whatsapp-bridge/session_health.js``). The adapter publishes that as a degraded
+Every /messages poll carries the bridge's current ``session_health`` state, which turns ``failing`` when
+decrypt failures pile up with no successful decrypt (``scripts/whatsapp-bridge/session_health.js``). The adapter publishes that as a degraded
 platform with the re-pair hint, never dispatches it as a message, and returns to connected on recovery.
 """
 
@@ -61,6 +61,28 @@ async def test_decrypt_failure_event_degrades_the_platform_until_a_decrypt_succe
     assert recovered["state"] == "connected"
     assert recovered["error_code"] is None and recovered["error_message"] is None
     adapter._build_message_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_health_in_a_poll_applies_even_when_an_earlier_message_handler_raises(tmp_path, monkeypatch, caplog):
+    from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+    adapter = WhatsAppAdapter(PlatformConfig(enabled=True, extra={}))
+    adapter._http_session = object()
+    adapter._build_message_event = AsyncMock(side_effect=RuntimeError("handler bug"))
+    adapter._mark_connected()
+
+    failing = {"event": "session_health", "state": "failing", "failedMessages": 5, "threshold": 5, "lastError": "Bad MAC"}
+    inbound = {"messageId": "M1", "chatId": "15550002222@s.whatsapp.net", "body": "hi"}
+    degraded = await _poll_once(adapter, [inbound, failing])
+    adapter._build_message_event.assert_awaited_once()
+    assert degraded["state"] == "retrying" and degraded["error_code"] == "whatsapp_session_desync"
+
+    # The bridge repeats the state on every poll; a repeat neither clears it nor logs the error again.
+    caplog.clear()
+    assert (await _poll_once(adapter, [failing]))["state"] == "retrying"
+    assert not [r for r in caplog.records if "cannot decrypt" in r.getMessage()]
 
 
 @pytest.mark.asyncio

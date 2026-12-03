@@ -3958,6 +3958,9 @@ plan_usage:
   then_wait: "在此之前仅可使用免费模型"
   then_wait_large: "在此之前大型模型已暂停"
 shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "配置文件 '{profile}' 未设置模型提供方。提供方按配置文件分别选择：运行 `hermes -p {profile} model`，或在 {config_path} 中设置 model.provider。"
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ 已撤销回合中更改的文件：{files}。运行 /rollback 列出检查点并恢复其中一个。"

@@ -349,7 +349,8 @@ def unlink_files_older_than(directory: str | Path, pattern: str, max_age_seconds
     with suppress(OSError):
         for path in Path(directory).glob(pattern):
             with suppress(OSError):
-                if path.is_file() and path.stat().st_mtime < cutoff:
+                info = path.stat()
+                if stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff:
                     path.unlink()
                     removed += 1
     return removed

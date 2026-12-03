@@ -388,11 +388,6 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     tui_server_mod = sys.modules.get("tui_gateway.server")
     if tui_server_mod is not None and hasattr(tui_server_mod, "_served_profile_homes"):
         monkeypatch.setattr(tui_server_mod, "_served_profile_homes", set())
-    # The developer's own process tree (a test run a Hermes terminal command started) is host state
-    # like the env vars above: a test reads Hermes turn lineage only from the env it sets.
-    from agent import turn_lineage
-
-    monkeypatch.setattr(turn_lineage, "_hermes_ancestors", lambda: iter(()))
     # A classic CLI's gateway-session toolset reader is process-global too (``_ensure_gateway_session``).
     toolsets_mod = sys.modules.get("tools.toolsets")
     if toolsets_mod is not None and hasattr(toolsets_mod, "_gateway_plugin_toolsets"):

@@ -6,7 +6,6 @@ The terminal tool stamps every command it runs; the `-q` CLI it starts tells the
 `-q` sends no flag and still merges and pushes as before.
 """
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -73,30 +72,15 @@ async def test_a_chat_q_a_hermes_turn_ran_cannot_push_main_but_a_persons_own_can
         store.close_all_db_handles()
 
 
-@pytest.mark.platforms('posix')  # `env -u` and a bash parent
-def test_a_terminal_commands_descendants_stay_hermes_launched_after_stripping_the_marker():
-    """The stamp rides every terminal command; a child that strips it still has the stamped shell above it."""
+@pytest.mark.platforms('posix')  # a bash parent
+def test_only_the_processs_own_env_decides_never_an_ancestor():
+    """A terminal command's `-q` is Hermes-launched; a process without the stamp is a person's own,
+    even when a Hermes-stamped process is its parent (a person's shell in a Hermes-started tmux)."""
     from terminal_backends.local import _make_run_env
     probe = 'from agent.turn_lineage import launched_by_hermes_turn; print(launched_by_hermes_turn())'
-    command = f'env -u HERMES_TURN_LINEAGE {sys.executable} -c "{probe}"; true'
+    command = (f'{sys.executable} -c "{probe}"; '
+               f'env -u HERMES_TURN_LINEAGE -u HERMES_DELEGATED_CHILD_CONTEXT -u HERMES_KANBAN_TASK '
+               f'{sys.executable} -c "{probe}"')
     out = subprocess.run(['bash', '-c', command], env=_make_run_env({}), capture_output=True, text=True,
                          check=False, timeout=60, cwd=Path(__file__).resolve().parents[2])
-    assert out.stdout.strip() == 'True', out.stderr
-
-
-@pytest.mark.platforms('posix')  # `exec` replacing the shell
-@pytest.mark.spawns_gateway_lookalike  # a `gateway run` argv that only runs the probe, awaited below
-def test_a_chat_q_that_replaces_the_stamped_shell_still_sees_the_gateway_above_it(tmp_path):
-    """`exec env -u ...` leaves no stamped shell, but the process that spawned it, a gateway, is still there."""
-    root = Path(__file__).resolve().parents[2]
-    probe = 'from agent.turn_lineage import launched_by_hermes_turn; print(launched_by_hermes_turn())'
-    # A `gateway run` process (argv only: it never starts a gateway) runs the stamped shell as a
-    # terminal command would; the shell then execs the stripped child.
-    gateway = tmp_path / 'hermes'
-    gateway.write_text('import subprocess, sys\n'
-                       'from terminal_backends.local import _make_run_env\n'
-                       f'command = "exec env -u HERMES_TURN_LINEAGE {sys.executable} -c \\"{probe}\\""\n'
-                       'sys.exit(subprocess.run(["bash", "-c", command], env=_make_run_env({})).returncode)\n')
-    out = subprocess.run([sys.executable, str(gateway), 'gateway', 'run'], capture_output=True, text=True,
-                         check=False, timeout=60, cwd=root, env={**os.environ, 'PYTHONPATH': str(root)})
-    assert out.stdout.strip() == 'True', out.stderr
+    assert out.stdout.split() == ['True', 'False'], out.stderr

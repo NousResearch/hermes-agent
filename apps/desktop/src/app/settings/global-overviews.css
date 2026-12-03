@@ -87,8 +87,6 @@
 .global-settings-section {
   display: grid;
   gap: 0.75rem;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 16rem;
 }
 
 .global-settings-section-head {

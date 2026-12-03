@@ -65,6 +65,9 @@ class MessagingPlatformUpdate(BaseModel):
     # Explicit body profile beats the switcher's query param (same as other scoped writes).
     profile: Optional[str] = None
 
+class MessagingCatalogInstall(BaseModel):
+    profile: Optional[str] = None
+
 class TelegramOnboardingStart(BaseModel):
     bot_name: Optional[str] = None
 
@@ -379,6 +382,11 @@ class MCPServersReplace(BaseModel):
 
 class MCPEnabledToggle(BaseModel):
     enabled: bool
+    profile: Optional[str] = None
+
+class MCPServerToolsUpdate(BaseModel):
+    include: Optional[list[str]] = None
+    exclude: Optional[list[str]] = None
     profile: Optional[str] = None
 
 class MCPCatalogInstall(BaseModel):

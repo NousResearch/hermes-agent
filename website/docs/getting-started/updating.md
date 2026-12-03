@@ -16,6 +16,7 @@ Choose the update method for the installation that is running:
 | Windows sideload MSIX | The desktop Update control and Windows App Installer. |
 | Microsoft Store package | Microsoft Store updates. |
 | macOS bundled app | The desktop Update control, through `electron-updater`. |
+| Linux bundled AppImage | The desktop Update control, through `electron-updater` (`AppImageUpdater`). |
 | Docker image | Pull the chosen image and recreate the container with the same data mount. |
 | Nix | Update the flake/profile and rebuild. |
 | Termux APT | `pkg update`, then `pkg upgrade hermes-agent`. |
@@ -68,21 +69,83 @@ is baked into the package (see below).
 
 ### Bundled desktop updates
 
-On Windows, the sideload app checks the registered App Installer source. Apply
-downloads the `.appinstaller` descriptor before stopping app-owned backends,
-opens that local file, and quits for Windows to replace the package.
-A detached waiter attempts automatic relaunch after the package version changes.
-A waiter-registration failure produces a manual-reopen warning.
+Packaged desktop bundles require **macOS 13 Ventura or later on Apple Silicon
+(`arm64`)** (`Hermes Agent.app`), **Windows 11 22H2 or later (`10.0.22621.0`)**,
+x64 or ARM64 (both Microsoft Store and `.appinstaller` MSIX), or **Linux**
+AppImage on **Ubuntu 22.04 / Debian 12 (`glibc 2.35+`)** for `x86_64` (CUDA/ROCm
+local inference engines need `glibc 2.38+`) or **Ubuntu 24.04 / Debian 13
+(`glibc 2.39+`)** for `arm64`. Intel Macs, macOS 12 or earlier, and older/musl
+Linux systems use the CLI / source installer (`install.sh`); Windows 10 and
+Windows 11 earlier than 22H2 use `install.ps1` or
+[WSL2](../user-guide/windows-wsl-quickstart.md).
 
-On macOS, apply downloads the ZIP update and waits for Squirrel.Mac to accept
-the signed app before stopping backends. Only that apply flow requests install
-and relaunch. An ordinary quit does not install a pending download.
-Download or verification failures leave backends running.
+On Windows, the sideload app checks the registered App Installer source. Apply
+downloads the `.appinstaller` descriptor and stages the MSIX package before
+stopping app-owned backends, then hands off to Windows to register and relaunch
+the updated version. A detached waiter attempts automatic relaunch after the
+package version changes. A waiter-registration failure produces a manual-reopen
+warning.
+
+#### Background update pre-staging
+
+On Linux AppImage, macOS Squirrel/Zip, and Windows `.appinstaller` MSIX
+installs, Hermes pre-downloads and pre-stages available updates in the
+background by default while the app stays interactive, never restarting on its
+own. Once staging finishes, the update button switches from **Update now** to
+**Restart to update**. Microsoft Store installs and source checkouts do not use
+background pre-staging.
+
+To opt out (deferring download and staging until you click **Update now**),
+turn off **Settings → About → Prepare updates in the background**, or set
+`"backgroundPrestage": false` in `updates.json` inside the Desktop app's
+Electron `userData` folder (the setting defaults to `true` when omitted).
+
+On macOS, apply downloads the signed ZIP update and waits for Squirrel.Mac to
+accept the signed app before stopping backends. Only that apply
+flow requests install and relaunch. An ordinary quit does not install a pending
+download. Download or verification failures leave backends running.
+
+On Linux, AppImage builds check their channel feed (`releases/linux/<channel>/<channel>-linux{,-arm64}.yml`)
+through `electron-updater` (`AppImageUpdater`). Apply first checks that the
+AppImage's folder is writable; if it is not, Apply stops and asks you to download
+the new AppImage and replace the file yourself. Otherwise it downloads the update
+(a differential download against the AppImage's embedded blockmap when the feed
+entry lists its `blockMapSize`, else, or if that fails, the full image), stops app-owned
+backends, moves the new AppImage into the same folder, and relaunches into the
+new version (which, when it runs from its FUSE mount, unpacks its `agent-payload`
+into a new `$XDG_DATA_HOME/hermes/bundles/<version>-<commit>-<build time>/`
+directory and updates CLI links). A versioned file name such as
+`HermesBundled-<version>-linux-x86_64.AppImage` gives way to the new version's
+file name, and the old file is removed once the new one is in place; a file name
+without a version number is kept.
+An ordinary quit does not install a pending download, and local builds without a
+baked feed URL are replaced externally.
 
 Store packages use the Store instead of either sideload feed. A broken or
 unavailable update check must not be interpreted as "already up to date."
 The application and its bundled base runtime update together; user data stays
 outside the package. See [Desktop installation](../user-guide/desktop.md#install).
+
+**Download sizes and update timing:** bundled updates split into network
+download time (which depends on your connection) and local verification/swap
+time. The sizes below are approximate and change between releases:
+
+- **macOS:** a fresh DMG install is ~948 MB, and choosing **Update** in the
+  app downloads the signed update ZIP (~983 MB in full). After the ZIP finishes
+  downloading, Squirrel.Mac unpack, code-signature verification, and bundle
+  swap take roughly **50 seconds** on Apple Silicon (measured on an M4 Mac)
+  before the app relaunches.
+- **Windows:** full per-architecture MSIX packages are ~1.89 GB (ARM64) to
+  ~2.86 GB (x64). Windows App Installer and the Microsoft Store download only
+  your host architecture and apply differential block updates between releases,
+  so incremental downloads are typically smaller than a fresh install, followed
+  by local package deployment.
+- **Linux (AppImage):** full AppImages are ~1.88 GiB (`x86_64`) and ~1.72 GiB
+  (`arm64`). In-app updates download only the changed blocks, using HTTP range
+  requests against the AppImage's embedded blockmap, when the feed entry lists
+  its `blockMapSize`; otherwise, or if that download fails, they fetch the full
+  image. Either is followed by the new build's payload copy under `$XDG_DATA_HOME/hermes/bundles/`
+  on its first FUSE-mounted launch.
 
 Stable and canary desktop bundles are separate applications. Installing canary
 does not replace stable, including on Windows with MSIX. Each application keeps
@@ -141,7 +204,7 @@ On Linux and macOS, `hermes update` stops every gateway running from this instal
 - The update prints one line naming what it paused (`⏸ Paused for the update: hermes-gateway.service`) and one when it is back (`▶ Restarted paused gateway(s): …`).
 - systemd units and launchd agents are stopped and started through systemd/launchd, so the service manager cannot restart them on old code mid-update. A gateway you started by hand (`hermes gateway run`) is drained and then started again in the background from the same command line and Hermes home; its output goes to `logs/gateway-update-resume.log` in that home instead of your terminal.
 - `/update` from chat survives the pause: when the update runs inside the gateway's own systemd unit, it first moves itself into a scope of its own. A prompt asked while the gateways are paused takes its default immediately, because no gateway can relay it.
-- The paused set is recorded in the Hermes home before the first stop. If the update is killed, the next `hermes` command (or `hermes update`) starts exactly those gateways again. A failed update that never changed the checkout restarts them on the old code. If the dependency sync fails after the checkout moved, they restart once a launch has synced the dependencies.
+- The paused set is recorded in the Hermes home before the first stop. If the update is killed, the next `hermes` command (or `hermes update`) starts exactly those gateways again. A failed update that never changed the checkout restarts them on the old code. If the dependency sync fails after the checkout moved, they restart on the new code with the previous dependencies (the ones a `hermes` command runs on while its sync keeps failing), and the update says so before restarting them. They stay on those dependencies until they restart, even after a later `hermes update` finishes the sync: run `hermes update` again, then `hermes gateway restart`.
 - A gateway the updater cannot stop through its supervisor (an s6 or custom systemd unit, `--external-supervisor`, a launchd job that started this update) is left running and refreshed after the update, as before.
 - `--no-gateway-restart` stops nothing; you manage the gateways.
 - `hermes update --force` (Linux and macOS) skips the wait for in-flight work. Each gateway is stopped at once and prints one `⏹ <gateway>: stopped by --force, interrupting N unit(s): …` line naming the chat turns, cron jobs and background delegations it was running. Those are interrupted (background delegations as resumable) and its tool and background processes are stopped; a gateway still alive about 12 seconds later is killed, and the background processes it recorded are stopped for it (`⏹ <gateway>: also stopped N background process(es) it left behind`). The update then runs and the gateways start again on the new code as usual. If a stop still has not finished after the kill (a systemd stop job still running, or a process that survives SIGKILL), the update stops before changing the checkout and names the unit or PID to check; nothing is started behind that stop, and the next `hermes` command restarts the stopped gateways once it has finished.
@@ -636,8 +699,24 @@ The default removal can preserve configuration and user data. `--full` also
 removes data. `--data` removes user data without deleting package-owned code.
 These modes are destructive; make a backup first.
 
+Every mode checks `HERMES_HOME` before it removes anything, and exits non-zero
+with the reason (nothing removed) when the directory is a filesystem root, your
+home folder or a folder above it, inside the installation directory, not a
+directory at all, or holds no Hermes state: a `config.yaml` Hermes wrote (or one
+with only keys Hermes reads; a project's own `config.yaml` does not count), a
+`state.db` database, an `auth.json` credential store, or the installer's
+`hermes-agent` checkout. `--data` leaves a small
+`.hermes-data-removed` file behind so a later `--full` or default uninstall still
+recognises the home it cleaned. `--full` also refuses a `HERMES_HOME`
+that is itself a symlink; point `HERMES_HOME` at the real directory instead. A
+full uninstall from the default profile keeps `profiles/` unless you agree to
+remove the named profiles, and `--yes --full` never removes them. If the home
+cannot be fully removed, the uninstall exits non-zero and says what is left.
+
 For MSIX/Store, use Windows Settings → Apps → Installed apps. For macOS,
-quit Hermes and move its app bundle to Trash. Docker, Nix, and Termux use the
+quit Hermes and move the app for your channel to Trash: `Hermes Agent.app`
+(stable), `Hermes Agent Canary.app` (canary), or `Hermes.app` for a
+source-built desktop. Docker, Nix, and Termux use the
 same manager that installed them. Their package files are not removed by the
 source uninstaller. Data deletion is separate from package removal.
 

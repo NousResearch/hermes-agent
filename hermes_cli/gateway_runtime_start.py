@@ -49,7 +49,7 @@ DAEMON_STRIPPED_ENV = (
 
 def strip_supervisor_markers(env: dict) -> dict:
     """Drop :data:`SUPERVISOR_MARKER_ENV` from a detached gateway's env, in place; returns *env*."""
-    from tools.environments.local_env_policy import GATEWAY_PROFILE_PIN_ENV, carry_gateway_profile_pin
+    from terminal_backends.local_env_policy import GATEWAY_PROFILE_PIN_ENV, carry_gateway_profile_pin
     carry_gateway_profile_pin(env)  # the supervisor markers go; the gateway keeps its profile pin
     if env.get("INVOCATION_ID"):
         # A `gateway run` under INVOCATION_ID skips the sticky active_profile (_under_gateway_supervisor):
@@ -66,6 +66,33 @@ def strip_supervisor_markers(env: dict) -> dict:
 CLIENT_ELEVATED_REMEDY = (
     "Hermes is running as administrator, and a gateway it started would run as administrator too, "
     "which locks every normal Hermes window out of it. Start Hermes from a normal (non-administrator) window")
+
+
+def _daemon_python(root: Path, home: Path) -> str:
+    """The interpreter an auto-started daemon of *home* runs on.
+
+    PM's committed Python tool when this install has a dependency environment for it to load --
+    never the invoking client's interpreter: a client shim on pre-PM Python must not decide the
+    daemon's ABI (its dependency generation, linked SQLite and logging all follow this
+    interpreter). get_python_path() falls back to sys.executable when the store records no Python.
+
+    The client's own interpreter in the two cases where the bare store Python would exit with
+    nothing to import. A launcher that named an install state (HERMES_INSTALL_STATE_DIR, inherited
+    by the child) chose this interpreter itself: under it bootstrap selects no recorded
+    environment. And an install with nothing committed under the daemon's home has no environment
+    to select: a checkout that runs on its own environment, on a computer whose tool store records
+    a Python.
+    """
+    from hermes_cli.gateway import get_python_path
+    from pm.environments import committed_venv_under, named_install_state_dir
+    if named_install_state_dir() is not None:
+        return sys.executable
+    try:
+        if committed_venv_under(root, home) is None:
+            return sys.executable
+    except (OSError, RuntimeError):
+        pass  # a record that cannot be read: the daemon's own start reports it with its remedy
+    return get_python_path()
 
 
 def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: bool = False,
@@ -90,12 +117,12 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
     # _apply_profile_override follows the sticky active_profile and boots the wrong
     # profile's daemon. A <root>/profiles/<name> home is already trusted as-is.
     selector = [] if home.parent.name == "profiles" else ["--profile", "default"]
-    command = [sys.executable, "-m", "hermes_cli.main", *selector, "gateway", "run", "--quiet",
+    command = [_daemon_python(root, home), "-m", "hermes_cli.main", *selector, "gateway", "run", "--quiet",
                *(["--idle-exit"] if idle_exit else []), *(["--force"] if force else [])]
     # The target profile's own secrets, never the launching client's: a `hermes -p work` client's
     # dotenv would otherwise become the default daemon's frozen launch env (host_gateway_child_env).
-    from tools.environments.local import served_profile_child_env
-    env = served_profile_child_env(base=dict(os.environ), target_home=home, inherit_credentials=True)
+    from terminal_backends.local import gateway_child_env
+    env = gateway_child_env(home, base=dict(os.environ))
     if sys.platform == "win32":
         from hermes_cli.gateway_windows import windowless_gateway_restart_spec
         command, _, overlay = windowless_gateway_restart_spec(command)
@@ -108,7 +135,7 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
     # name. Launch-only approval/context/config flags ride the launching session's frozen
     # policy, not the shared daemon or every later session.
     from gateway.session_context import _VAR_MAP  # the launching turn's session identity, too
-    from tools.environments.local_env_policy import carry_gateway_profile_pin
+    from terminal_backends.local_env_policy import carry_gateway_profile_pin
     carry_gateway_profile_pin(env)  # the supervisor markers go; the daemon's tools keep their pin
     for key in (*DAEMON_STRIPPED_ENV, *_VAR_MAP):
         env.pop(key, None)

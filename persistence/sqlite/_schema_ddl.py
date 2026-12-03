@@ -5,6 +5,7 @@ import re
 import sqlite3
 from typing import Sequence
 
+from persistence.housekeeping.maintenance import SESSION_PROJECTION_FIELDS
 from persistence.sqlite._state.keys import CRON_PRINCIPAL_ID
 
 # Pre-split logger identity so log filtering/capture is unchanged.
@@ -28,6 +29,17 @@ def _sql_json_extract(expression: str, path: str) -> str:
         f"THEN {expression} ELSE json_object() END)"
     )
     return f"json_extract({safe_json}, {_sql_literal(path)})"
+
+
+def _non_continuation_child_sql(child: str = "", parent: str = "?") -> str:
+    """``  AND ...`` clauses rejecting children that are NOT compression continuations of *parent*
+    (branch/delegate/reset forks, tool sessions).  Markers are bound to the parent id: continuations
+    inherit ``model_config`` verbatim, so a marker naming another row is inherited, not a fork.
+    ``child`` is the column prefix (``""``, ``"c."``); single owner so prune and compression agree."""
+    return "".join(
+        f"  AND COALESCE({_sql_json_extract(f'{child}model_config', f'$.{marker}')}, '') != {parent}\n"
+        for marker in ("_branched_from", "_delegate_from", "_reset_from")
+    ) + f"  AND COALESCE({child}source, '') != 'tool'\n"
 
 # ── Session lineage predicates ({a} = sessions alias) ───────────────────────
 
@@ -71,7 +83,8 @@ def _ephemeral_child_sql(alias: str = "s") -> str:
 # executescript(SCHEMA_SQL) + _reconcile_columns() every writable open already runs (additive,
 # idempotent). The bump only records that the declared shape changed; a new table or column needs no bump.
 # v33: data-only — re-tag delegate subagent rows that lost ``_delegate_from`` (see _run_data_migrations).
-SCHEMA_VERSION = 33
+# v34: data-only — adopt markerless subagent rows a user asked to hand off (same place).
+SCHEMA_VERSION = 34
 
 # FTS storage-layout version, tracked INDEPENDENTLY of SCHEMA_VERSION in the
 # state_meta key ``fts_storage_version``. The main schema version advances
@@ -113,7 +126,20 @@ _FTS_OLD_INDEXED_CONTENT_SQL = _fts_indexed_content_sql("old")
 _FTS_TRIGGERS = ("messages_fts_insert", "messages_fts_delete", "messages_fts_update",
                  "messages_fts_trigram_insert", "messages_fts_trigram_delete", "messages_fts_trigram_update")
 
-SCHEMA_SQL = """
+POLICY_PREFIX = 'gateway.local_policy.v1:'
+LOCAL_LINEAGE_LEN_EXPR = (
+    f"(CASE WHEN key GLOB '{POLICY_PREFIX}*' AND json_valid(value) "
+    "THEN json_array_length(value, '$.lineage') END)"
+)
+LOCAL_POLICY_GLOB_LITERAL = f"'{POLICY_PREFIX}*'"
+
+
+def local_policy_target_expr(value_col: str = 'value') -> str:
+    """Routed target of a local-policy receipt; idx_state_meta_local_policy_target is built from it."""
+    return f"(CASE WHEN json_valid({value_col}) THEN json_extract({value_col}, '$.entry.session_id') END)"
+
+
+SCHEMA_SQL = f"""
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER NOT NULL
 );
@@ -280,7 +306,7 @@ CREATE INDEX IF NOT EXISTS session_admissions_pending
 -- index, so it beats the UNIQUE autoindex's bare principal_id prefix even without ANALYZE stats.
 -- The WHERE is built from CRON_PRINCIPAL_ID, the literal the run queries inline, so they cannot drift.
 CREATE INDEX IF NOT EXISTS idx_session_admissions_cron_request
-    ON session_admissions(principal_id, request_id, target_session_id) WHERE principal_id = '""" + CRON_PRINCIPAL_ID + """';
+    ON session_admissions(principal_id, request_id, target_session_id) WHERE principal_id = '{CRON_PRINCIPAL_ID}';
 CREATE TABLE IF NOT EXISTS worker_executions (
     execution_id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE RESTRICT,
@@ -442,12 +468,55 @@ CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id, id);
 CREATE INDEX IF NOT EXISTS idx_messages_assistant_calls_by_session
     ON messages(session_id)
     WHERE role = 'assistant' AND tool_calls IS NOT NULL;
+-- Local-lineage lookup (persistence.sqlite.conversation._store.local.local_lineage_index)
+-- runs on every session-list / count read, including cold StoreHolder opens (/api/status,
+-- dashboard self-test) and post-write cache misses. Without this index it reads and
+-- JSON-parses every gateway.local_policy.v1:* row (each carries a full config snapshot,
+-- tens of KB) to find the handful with a lineage; on a large store that is tens to hundreds
+-- of MB per call.
+CREATE INDEX IF NOT EXISTS idx_state_meta_local_lineage ON state_meta({LOCAL_LINEAGE_LEN_EXPR});
+-- Local-policy target lookups (live_listing_facts, session_current_segments,
+-- retire_local_receipts, and the boot scan local_receipt_ids). Each gateway.local_policy.v1:* receipt embeds a
+-- tens-of-KB config/skills snapshot; this partial index carries the key and the routed target,
+-- so those lookups never read the receipt blob or JSON-parse it.
+CREATE INDEX IF NOT EXISTS idx_state_meta_local_policy_target
+    ON state_meta(key, {local_policy_target_expr()})
+    WHERE key GLOB {LOCAL_POLICY_GLOB_LITERAL};
 CREATE INDEX IF NOT EXISTS idx_compression_locks_expires ON compression_locks(expires_at);
 CREATE INDEX IF NOT EXISTS idx_session_turn_leases_expires ON session_turn_leases(expires_at);
 CREATE INDEX IF NOT EXISTS idx_session_model_usage_session ON session_model_usage(session_id);
 CREATE INDEX IF NOT EXISTS idx_session_model_usage_model ON session_model_usage(model);
 CREATE INDEX IF NOT EXISTS idx_async_delegations_delivery
     ON async_delegations(delivery_state, completed_at);
+"""
+
+SESSIONS_LIST_REVISION_KEY = "sessions_list_revision"
+SESSIONS_LIST_REVISION_TRIGGERS = (
+    "sessions_list_revision_insert", "sessions_list_revision_delete", "sessions_list_revision_update",
+)
+_LIST_REVISION_BUMP = (
+    f"    INSERT INTO state_meta(key, value) VALUES ('{SESSIONS_LIST_REVISION_KEY}', 1)\n"
+    "    ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1;\n"
+)
+_LIST_REVISION_FIELDS = ", ".join(SESSION_PROJECTION_FIELDS)
+_LIST_REVISION_CHANGES = "\n  OR ".join(f"old.{field} IS NOT new.{field}" for field in SESSION_PROJECTION_FIELDS)
+SESSIONS_LIST_REVISION_SQL = f"""
+DROP TRIGGER IF EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[0]};
+CREATE TRIGGER IF NOT EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[0]}
+AFTER INSERT ON sessions
+BEGIN
+{_LIST_REVISION_BUMP}END;
+DROP TRIGGER IF EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[1]};
+CREATE TRIGGER IF NOT EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[1]}
+AFTER DELETE ON sessions
+BEGIN
+{_LIST_REVISION_BUMP}END;
+DROP TRIGGER IF EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[2]};
+CREATE TRIGGER IF NOT EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[2]}
+AFTER UPDATE OF {_LIST_REVISION_FIELDS} ON sessions
+WHEN {_LIST_REVISION_CHANGES}
+BEGIN
+{_LIST_REVISION_BUMP}END;
 """
 
 # Indexes on later-added columns must run AFTER _reconcile_columns(), or executescript fails on legacy DBs.
@@ -597,6 +666,17 @@ CREATE INDEX IF NOT EXISTS idx_sessions_effective_activity
 CREATE INDEX IF NOT EXISTS idx_sessions_local_created_started
     ON sessions(created_source, started_at DESC)
     WHERE source = 'local';
+-- The Inbox listing key (cron/inbox.py): the newest LIVE sessions carrying the marker. A JSON marker
+-- has no column to index, so the index sorts on started_at and makes the marker the partial
+-- predicate: the planner walks only the keyed rows instead of scanning sessions, and a compressed root
+-- (end_reason='compression') drops out here as well as in the query. The predicate expression must
+-- stay byte-identical to _sql_json_extract('model_config', '$.cron_inbox') in
+-- recent_model_config_key_ids, or SQLite cannot use the index. model_config and end_reason are
+-- reconciled onto legacy DBs, so this index lives here rather than in SCHEMA_SQL.
+CREATE INDEX IF NOT EXISTS idx_sessions_model_config_key_live
+    ON sessions(started_at DESC)
+    WHERE json_extract((CASE WHEN json_valid(model_config) THEN model_config ELSE json_object() END), '$.cron_inbox') IS NOT NULL
+      AND COALESCE(end_reason, '') != 'compression';
 """
 
 

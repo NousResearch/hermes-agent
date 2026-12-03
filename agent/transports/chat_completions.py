@@ -9,17 +9,16 @@ import json
 import re
 import string
 from typing import Any
-from urllib.parse import urlparse
 
 from agent.reasoning_effort import (
-    GEMINI4_THINKING_LEVELS, KIMI_K3_EFFORTS, KIMI_K3_OVERRIDES, chat_endpoint_efforts, clamp_effort,
+    KIMI_K3_EFFORTS, KIMI_K3_OVERRIDES, chat_endpoint_efforts, clamp_effort,
     clamp_reasoning_config, kimi_supported_efforts, requested_effort, tokenhub_effort,
 )
 from agent.message_metadata import DATA_USE, MESSAGE_UID, data_use_requirement
 from agent.message_sanitization import normalize_finish_reason as _normalize_finish_reason
 from session_rules.turns import coalesce_tool_call_id
 from agent.moonshot_schema import is_moonshot_model, sanitize_moonshot_tools
-from agent.prompt_builder import DEVELOPER_ROLE_MODELS
+from agent.request_compat import resolve_request_compat
 from agent.transports.base import ProviderTransport
 from agent.transports.types import NormalizedResponse, ToolCall, Usage
 
@@ -27,7 +26,7 @@ from agent.transports.types import NormalizedResponse, ToolCall, Usage
 # declarations); aliased on the wire, mapped back in normalize_response.
 # xAI's chat-completions API reserves the function name ``tool_search`` for its own server-side tool and
 # rejects any request declaring a client function with that name (HTTP 400 "The function name tool_search is
-# reserved for the tool_search tool", #95003). The Tool Search bridge (tools/tool_search.py) assembles its
+# reserved for the tool_search tool", #95003). The Tool Search bridge (tools/deferral.py) assembles its
 # client-side discovery tool under the same literal name for every provider, so Grok providers are unusable
 # whenever the bridge is active. Mirror the web_search treatment in transports/codex.py
 # (_rename_client_web_search_for_xai): alias the wire declaration and map the alias back in
@@ -45,7 +44,6 @@ _STRIP_MSG_KEYS = (
     MESSAGE_UID, DATA_USE,
 )
 RESPONSES_TOOL_CALL_FIELDS = frozenset({"call_id", "response_item_id", "_codex_output_index"})
-_HIGH_EFFORTS = {"high", "xhigh", "max", "ultra"}
 
 
 def _rename_tool_search_bridge_for_xai(tools: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, str]]:
@@ -169,75 +167,15 @@ def _reasoning_config_for_model(model: str, reasoning_config: dict | None, base_
     return clamp_reasoning_config(reasoning_config, chat_endpoint_efforts(model, base_url))
 
 
-def _build_gemini_thinking_config(model: str, reasoning_config: dict | None) -> dict | None:
-    """Translate Hermes/OpenRouter-style reasoning config to Gemini thinkingConfig."""
-    from agent.gemini_native_adapter import gemini_uses_thinking_level
-
-    if not isinstance(reasoning_config, dict):
-        return None
-    normalized_model = (model or "").strip().lower().removeprefix("google/")
-    # Gemini-only; Gemma/PaLM on the same provider 400 on the field even as ``{"includeThoughts": False}``.
-    # ``thinking_config`` is a Gemini-only request parameter. The same ``gemini`` provider also serves Gemma
-    # (and historically PaLM/Bard); those reject the field with HTTP 400 "Unknown name 'thinking_config':
-    # Cannot find field" — including the polite ``{"includeThoughts": False}`` form. Omit the field entirely
-    # on non-Gemini models. (#17426)
-    if not normalized_model.startswith("gemini"):
-        return None
-    effort = str(reasoning_config.get("effort", "medium") or "medium").strip().lower()
-    if normalized_model.startswith("gemini-4"):
-        # Gemini 4 always thinks: a disable request gets the floor level with thoughts hidden.
-        disabled = reasoning_config.get("enabled") is False or effort == "none"
-        level = "low" if disabled else clamp_effort(effort, GEMINI4_THINKING_LEVELS)
-        return {"includeThoughts": not disabled, "thinkingLevel": level if level in GEMINI4_THINKING_LEVELS else "medium"}
-    if reasoning_config.get("enabled") is False or effort == "none":
-        # ``includeThoughts: False`` only omits thought parts from the returned
-        # response; the model may still reason internally and bill thought
-        # tokens against maxOutputTokens, starving small budgets (title
-        # generation's 64 tokens). Bound thinking as low as each family allows:
-        # Gemini 2.5 documents ``thinkingBudget: 0`` as the off switch, while
-        # Gemini 3+ deprecated that field in favour of the ``thinkingLevel``
-        # string enum (which has no "none"), so use its lowest universally
-        # supported level — "low" (3.6's "minimal" is not accepted by 3.7+ /
-        # 3.1 Pro). ``_thinking_requests_output_headroom`` keeps the small
-        # budget intact for this hidden-thoughts path. (#91927)
-        config: dict[str, Any] = {"includeThoughts": False}
-        if normalized_model.startswith("gemini-2.5-"):
-            config["thinkingBudget"] = 0
-        elif gemini_uses_thinking_level(normalized_model):
-            config["thinkingLevel"] = "low"
-        return config
-    thinking_config: dict[str, Any] = {"includeThoughts": True}
-    # Gemini 2.5 takes thinkingBudget; don't guess one from coarse effort levels.
-    if normalized_model.startswith("gemini-2.5-"):
-        return thinking_config
-    if effort not in {"minimal", "low", "medium", "high", "xhigh", "max", "ultra"}:
-        effort = "medium"
-    # Gemini 3 Pro is strict (low/high); every other thinking-level model (3.x Flash, Gemini 4 Argon)
-    # documents low/medium/high, and "minimal" is not universal (Argon 400s on it). Clamp Hermes' wider
-    # effort set to what each family accepts so we never forward an undocumented level verbatim.
-    if gemini_uses_thinking_level(normalized_model):
-        if "pro" in normalized_model:
-            thinking_config["thinkingLevel"] = "high" if effort in _HIGH_EFFORTS else "low"
-        else:
-            thinking_config["thinkingLevel"] = (
-                "low" if effort in {"minimal", "low"} else "high" if effort in _HIGH_EFFORTS else "medium"
-            )
-    return thinking_config
-
-
-def _snake_case_gemini_thinking_config(config: dict | None) -> dict | None:
-    """Convert Gemini thinking config keys to the OpenAI-compat field names."""
-    if not isinstance(config, dict) or not config:
-        return None
-    translated: dict[str, Any] = {}
-    include, level, budget = config.get("includeThoughts"), config.get("thinkingLevel"), config.get("thinkingBudget")
-    if isinstance(include, bool):
-        translated["include_thoughts"] = include
-    if isinstance(level, str) and level.strip():
-        translated["thinking_level"] = level.strip().lower()
-    if isinstance(budget, (int, float)):
-        translated["thinking_budget"] = int(budget)
-    return translated or None
+from agent.gemini_model_family import (
+    build_gemini_thinking_config as _build_gemini_thinking_config,
+    effective_gemini_max_output_tokens,
+    snake_case_gemini_thinking_config as _snake_case_gemini_thinking_config,
+)
+from agent.gemini_urls import (
+    is_gemini_openai_compat_base_url as _is_gemini_openai_compat_base_url,
+    is_native_gemini_base_url,
+)
 
 
 def _raise_gemini_thinking_max_tokens(model: str, reasoning_config: dict | None, requested: Any) -> Any:
@@ -245,25 +183,7 @@ def _raise_gemini_thinking_max_tokens(model: str, reasoning_config: dict | None,
     thinking_config = _build_gemini_thinking_config(model, reasoning_config)
     if not thinking_config:
         return requested
-    from agent.gemini_native_adapter import _effective_gemini_max_output_tokens
-
-    return _effective_gemini_max_output_tokens(requested, thinking_config)
-
-
-def _is_gemini_openai_compat_base_url(base_url: Any) -> bool:
-    normalized = str(base_url or "").strip().rstrip("/").lower()
-    return bool(normalized) and "generativelanguage.googleapis.com" in normalized and normalized.endswith("/openai")
-
-
-def _is_openai_api_base_url(base_url: Any) -> bool:
-    """True only for the exact api.openai.com host (implies ``prompt_cache_key`` support).
-
-    Not a substring match: Azure / strict compat endpoints stay opt-in via ``supports_prompt_cache_key``.
-    """
-    try:
-        return (urlparse(str(base_url or "").strip()).hostname or "").lower() == "api.openai.com"
-    except Exception:
-        return False
+    return effective_gemini_max_output_tokens(requested, thinking_config)
 
 
 _GEMINI_SIGNATURE_HOSTS = ("generativelanguage.googleapis.com", "aiplatform.googleapis.com")
@@ -365,25 +285,23 @@ def _pareto_score(raw: Any) -> float | None:
     return score if score is not None and 0.0 <= score <= 1.0 else None
 
 
-def _swap_developer_role(sanitized: list, model_lower: str) -> list:
-    """GPT-5/Codex models take a ``developer`` role instead of ``system``."""
+def _swap_developer_role(sanitized: list, system_role: str) -> list:
     if (
         sanitized and isinstance(sanitized[0], dict) and sanitized[0].get("role") == "system"
-        and any(p in model_lower for p in DEVELOPER_ROLE_MODELS)
+        and system_role == "developer"
     ):
         return [{**sanitized[0], "role": "developer"}, *sanitized[1:]]
     return sanitized
 
 
-def _apply_max_tokens(api_kwargs: dict, model: str, reasoning_config: Any, params: dict, profile_max: Any = None) -> None:
+def _apply_max_tokens(api_kwargs: dict, model: str, reasoning_config: Any, params: dict, compat, profile_max: Any = None) -> None:
     """Preserve internal task/recovery budgets and provider protocol exceptions."""
     max_tokens_fn = params.get("max_tokens_param_fn")
-    for candidate in (params.get("ephemeral_max_output_tokens"), params.get("max_tokens")):
-        if candidate is not None and max_tokens_fn:
-            api_kwargs.update(max_tokens_fn(_raise_gemini_thinking_max_tokens(model, reasoning_config, candidate)))
+    for candidate in (params.get("ephemeral_max_output_tokens"), params.get("max_tokens"), profile_max or None):
+        if candidate is not None and (compat.max_tokens_param or max_tokens_fn):
+            value = _raise_gemini_thinking_max_tokens(model, reasoning_config, candidate)
+            api_kwargs.update({compat.max_tokens_param: value} if compat.max_tokens_param else max_tokens_fn(value))
             return
-    if profile_max and max_tokens_fn:
-        api_kwargs.update(max_tokens_fn(_raise_gemini_thinking_max_tokens(model, reasoning_config, profile_max)))
 
 
 
@@ -410,12 +328,14 @@ def _base_kwargs(model: str, sanitized: list, tools: Any, params: dict, profile:
     return api_kwargs
 
 
-def _finish_kwargs(api_kwargs: dict[str, Any], sanitized: list, params: dict, *, supports_prompt_cache_key: bool) -> dict[str, Any]:
+def _finish_kwargs(api_kwargs: dict[str, Any], sanitized: list, params: dict, compat) -> dict[str, Any]:
     """Tail shared by both build paths: content-addressed prompt_cache_key, then return."""
     _add_prompt_cache_key(
-        api_kwargs, messages=sanitized, tools=api_kwargs.get("tools"), supports_prompt_cache_key=supports_prompt_cache_key,
+        api_kwargs, messages=sanitized, tools=api_kwargs.get("tools"), supports_prompt_cache_key=compat.prompt_cache_key,
         session_id=params.get("session_id"), cache_scope_id=params.get("cache_scope_id"),
     )
+    for name in compat.unsupported_params:
+        api_kwargs.pop(name, None)
     return api_kwargs
 
 
@@ -573,6 +493,10 @@ class ChatCompletionsTransport(ProviderTransport):
         path below (is_kimi, is_openrouter, ...) is only reached for unregistered providers.
         """
         _profile = params.get("provider_profile")
+        compat = params.get("request_compat") or resolve_request_compat(
+            model=model, provider=params.get("provider_name") or "", base_url=params.get("base_url") or "",
+            profile=_profile, supports_prompt_cache_key=params.get("supports_prompt_cache_key", False),
+            role_model=params.get("model_lower") if _profile is None else None)
         # Read before convert_messages strips the key; only a profile that asks for it consumes it.
         params["data_use"] = data_use_requirement(messages)
         sanitized = self.convert_messages(
@@ -580,15 +504,15 @@ class ChatCompletionsTransport(ProviderTransport):
             provider=params.get("provider_name"),
         )
         if _profile:
-            return self._build_kwargs_from_profile(_profile, model, sanitized, tools, params)
+            return self._build_kwargs_from_profile(_profile, model, sanitized, tools, params, compat)
 
-        sanitized = _swap_developer_role(sanitized, params.get("model_lower", (model or "").lower()))
+        sanitized = _swap_developer_role(sanitized, compat.system_role)
         api_kwargs = _base_kwargs(model, sanitized, tools, params)
 
         is_kimi = params.get("is_kimi", False)
         supports_reasoning = params.get("supports_reasoning", False)
         reasoning_config = _reasoning_config_for_model(model, params.get("reasoning_config"), params.get("base_url"))
-        _apply_max_tokens(api_kwargs, model, reasoning_config, params)
+        _apply_max_tokens(api_kwargs, model, reasoning_config, params, compat)
 
         # Kimi / TokenHub by host (agents with no registered profile): top-level reasoning_effort (unless thinking disabled).
         thinking_off = isinstance(reasoning_config, dict) and reasoning_config.get("enabled") is False
@@ -645,19 +569,16 @@ class ChatCompletionsTransport(ProviderTransport):
             api_kwargs["extra_body"] = extra_body
         if params.get("request_overrides"):
             api_kwargs.update(params["request_overrides"])
-        return _finish_kwargs(
-            api_kwargs, sanitized, params,
-            supports_prompt_cache_key=bool(params.get("supports_prompt_cache_key")) or _is_openai_api_base_url(base_url),
-        )
+        return _finish_kwargs(api_kwargs, sanitized, params, compat)
 
-    def _build_kwargs_from_profile(self, profile, model, sanitized, tools, params):
+    def _build_kwargs_from_profile(self, profile, model, sanitized, tools, params, compat):
         """Build API kwargs from a ProviderProfile — every quirk comes from the profile object."""
-        sanitized = _swap_developer_role(profile.prepare_messages(sanitized), (model or "").lower())
+        sanitized = _swap_developer_role(profile.prepare_messages(sanitized), compat.system_role)
         api_kwargs = _base_kwargs(model, sanitized, tools, params, profile=profile)
 
         reasoning_config = _reasoning_config_for_model(model, params.get("reasoning_config"), params.get("base_url"))
         # Profiles fronting several backends override get_max_tokens() per model.
-        _apply_max_tokens(api_kwargs, model, reasoning_config, params, profile_max=profile.get_max_tokens(model))
+        _apply_max_tokens(api_kwargs, model, reasoning_config, params, compat, profile_max=profile.get_max_tokens(model))
 
         # LM Studio's probed allowed_options ride only when present, so plugin hooks written
         # against the older keyword set (no ``**context``) keep working.
@@ -690,18 +611,11 @@ class ChatCompletionsTransport(ProviderTransport):
             # Native Gemini speaks Google's REST schema: OpenAI-style extra_body
             # keys (tags, reasoning, provider, ...) are unknown fields -> HTTP 400.
             # The native client reads only thinking_config and the long-decode budget.
-            try:
-                from agent.gemini_native_adapter import is_native_gemini_base_url
-                _native_gemini = is_native_gemini_base_url(params.get("base_url"))
-            except Exception:
-                _native_gemini = False
-            if _native_gemini:
+            if is_native_gemini_base_url(params.get("base_url")):
                 extra_body = {k: v for k, v in extra_body.items() if k in ("thinking_config", "thinkingConfig", "max_output_tokens")}
             if extra_body:
                 api_kwargs["extra_body"] = extra_body
-        return _finish_kwargs(
-            api_kwargs, sanitized, params, supports_prompt_cache_key=bool(getattr(profile, "supports_prompt_cache_key", False)),
-        )
+        return _finish_kwargs(api_kwargs, sanitized, params, compat)
 
     def normalize_response(self, response: Any, **kwargs) -> NormalizedResponse:
         """Normalize an OpenAI ChatCompletion.

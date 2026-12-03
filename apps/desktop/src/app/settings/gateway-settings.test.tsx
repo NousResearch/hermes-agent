@@ -12,10 +12,11 @@ import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 import { GatewaySettings } from './gateway-settings'
 import { SETTING_IDS, settingElementId } from './settings-manifest'
 
-const { registry, activeId, selectConnection } = vi.hoisted(() => ({
+const { registry, activeId, selectConnection, portalShell } = vi.hoisted(() => ({
   registry: { value: null as any },
   activeId: { value: 'saved-b' },
-  selectConnection: vi.fn().mockResolvedValue(undefined)
+  selectConnection: vi.fn().mockResolvedValue(undefined),
+  portalShell: { value: false }
 }))
 
 vi.mock('@nanostores/react', () => ({ useStore: (store: any) => store.value }))
@@ -28,7 +29,11 @@ vi.mock('@/store/connections', () => ({
 }))
 vi.mock('./connections-registry', async importOriginal => ({
   ...(await importOriginal<any>()),
-  ConnectionsRegistrySection: () => null
+  ConnectionsRegistrySection: () => <div data-testid="connections-registry" />
+}))
+vi.mock('@/store/shell-variant', async importOriginal => ({
+  ...(await importOriginal<any>()),
+  usePortalShell: () => portalShell.value
 }))
 
 // Radix Select calls scrollIntoView / pointer-capture APIs jsdom lacks.
@@ -62,6 +67,7 @@ const localConnection = {
 
 beforeEach(() => {
   registry.value = null
+  portalShell.value = false
   selectConnection.mockReset().mockResolvedValue(undefined)
   getConnectionConfig.mockResolvedValue(localConnection)
   saveConnectionConfig.mockResolvedValue(localConnection)
@@ -835,5 +841,29 @@ describe('GatewaySettings', () => {
     render(<GatewaySettings />)
 
     expect(await screen.findByText('Status: active')).toBeTruthy()
+  })
+
+  describe('redesigned shell', () => {
+    beforeEach(() => {
+      portalShell.value = true
+    })
+
+    // The saved connections and their Advanced disclosure are sibling sections; only the
+    // overview grid puts the page's section gap between them.
+    it('lays the saved connections out as overview sections on the Machines page', async () => {
+      render(<GatewaySettings />)
+
+      const registrySection = await screen.findByTestId('connections-registry')
+
+      expect(registrySection.parentElement?.classList.contains('global-settings-overview')).toBe(true)
+    })
+
+    it('lays the saved connections out as overview sections on the Devices page', () => {
+      render(<GatewaySettings subpage="devices" />)
+
+      const registrySection = screen.getByTestId('connections-registry')
+
+      expect(registrySection.parentElement?.classList.contains('global-settings-overview')).toBe(true)
+    })
   })
 })

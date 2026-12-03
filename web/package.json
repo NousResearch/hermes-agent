@@ -13,7 +13,7 @@
     "lint:fix": "eslint . --fix",
     "fix": "pnpm run lint:fix",
     "preview": "vite preview",
-    "typecheck": "tsc -b . --noEmit",
+    "typecheck": "tsrs -b . --noEmit",
     "test": "vitest run",
     "check": "pnpm run typecheck && pnpm run test && pnpm run lint"
   },

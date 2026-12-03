@@ -37,6 +37,7 @@
     "eslint-plugin-unused-imports": "4.4.1",
     "globals": "17.13.0",
     "lefthook": "2.2.1",
+    "tsrs": "7.1.0-beta.tsrs2",
     "typescript": "6.0.3",
     "typescript-eslint": "8.71.1"
   },

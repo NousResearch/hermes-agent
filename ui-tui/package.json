@@ -14,7 +14,7 @@
     "i18n:keys:check": "tsx scripts/i18n-keys.ts --check",
     "build:ink": "pnpm --dir packages/hermes-ink run build",
     "visual": "node scripts/visual/run.mjs",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsrs --noEmit -p tsconfig.json",
     "lint": "eslint src/ packages/",
     "lint:fix": "eslint src/ packages/ --fix",
     "fmt": "prettier --write 'src/**/*.{ts,tsx}' 'packages/**/*.{ts,tsx}'",

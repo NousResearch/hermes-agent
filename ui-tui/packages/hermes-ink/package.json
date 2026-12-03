@@ -9,7 +9,7 @@
   "scripts": {
     "build": "esbuild src/entry-exports.ts --bundle --platform=node --format=esm --packages=external --outdir=dist",
     "check": "pnpm run typecheck",
-    "typecheck": "tsc -b . --noEmit",
+    "typecheck": "tsrs -p . --noEmit",
     "lint": "echo 'ok!'",
     "fix": "echo 'nothing to fix'"
   },

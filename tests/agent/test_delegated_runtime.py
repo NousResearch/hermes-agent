@@ -255,6 +255,63 @@ class TestRegistry:
         closer.join()
         assert errors == []
 
+    def test_competing_concurrent_runtime_and_transport_registration(self):
+        from agent import transports as transports_mod
+        from agent.transports import register_transport
+
+        class _DummyTransport:
+            pass
+
+        for i in range(40):
+            mode = f"competing_mode_{i}"
+            spec = DelegatedRuntimeSpec(api_mode=mode, run_turn=_dummy_turn)
+            barrier = threading.Barrier(2)
+            outcomes: list[tuple[str, bool]] = []
+            outcomes_lock = threading.Lock()
+            errors: list[Exception] = []
+
+            def _reg_delegated(s=spec):
+                try:
+                    barrier.wait(timeout=5)
+                    register_delegated_runtime(s)
+                    with outcomes_lock:
+                        outcomes.append(("delegated", True))
+                except ValueError:
+                    with outcomes_lock:
+                        outcomes.append(("delegated", False))
+                except Exception as exc:  # pragma: no cover
+                    errors.append(exc)
+
+            def _reg_transport(m=f"  {mode.upper()}  "):
+                try:
+                    barrier.wait(timeout=5)
+                    register_transport(m, _DummyTransport)
+                    with outcomes_lock:
+                        outcomes.append(("transport", True))
+                except ValueError:
+                    with outcomes_lock:
+                        outcomes.append(("transport", False))
+                except Exception as exc:  # pragma: no cover
+                    errors.append(exc)
+
+            t1 = threading.Thread(target=_reg_delegated)
+            t2 = threading.Thread(target=_reg_transport)
+            t1.start()
+            t2.start()
+            t1.join(timeout=5)
+            t2.join(timeout=5)
+
+            try:
+                assert errors == []
+                winners = [kind for kind, ok in outcomes if ok]
+                assert len(winners) == 1, f"expected single winner, got {outcomes}"
+                in_delegated = is_delegated_runtime(mode)
+                in_transport = mode in transports_mod.registered_api_modes()
+                assert in_delegated != in_transport
+            finally:
+                unregister_delegated_runtime(mode, expected=spec)
+                transports_mod._REGISTRY.pop(mode, None)
+
 
 # ---------------------------------------------------------------------------
 # 2. API-mode resolution & checkpoint refusal
@@ -668,6 +725,62 @@ class TestTraitsAndLifecycle:
         bare = SimpleNamespace(_custom_session=object())
         close_delegated_runtime_sessions(bare)
         assert "custom" in closed and bare._custom_session is None
+
+    def test_codex_teardown_is_unified_and_idempotent(self, monkeypatch):
+        from agent import codex_runtime
+        from run_agent import AIAgent
+
+        calls: list[str] = []
+        orig_close = codex_runtime._close_codex_session
+
+        def _spy_close(target):
+            calls.append("codex_runtime")
+            orig_close(target)
+
+        monkeypatch.setattr(codex_runtime, "_close_codex_session", _spy_close)
+        monkeypatch.setattr("run_agent.cleanup_vm", lambda _task_id: None)
+        monkeypatch.setattr("run_agent.cleanup_browser", lambda _task_id: None)
+
+        class _Session:
+            def __init__(self, *, fail: bool = False):
+                self.closed = 0
+                self._fail = fail
+
+            def close(self):
+                self.closed += 1
+                if self._fail:
+                    raise RuntimeError("boom")
+
+        agent = AIAgent.__new__(AIAgent)
+        agent.api_mode = "codex_app_server"
+        agent.session_id = "test-codex-teardown"
+        agent._active_task_id = "test-codex-teardown"
+        agent._process_owner_task_ids = set()
+        agent.client = None
+        agent._active_children_lock = threading.Lock()
+        agent._active_children = set()
+        agent._end_session_on_close = False
+        agent._session_messages = []
+
+        s1 = _Session()
+        agent._codex_session = s1
+        agent.release_clients()
+        assert s1.closed == 1
+        assert agent._codex_session is None
+        assert calls == ["codex_runtime"]
+
+        # Calling close() again is idempotent.
+        agent.close()
+        assert s1.closed == 1
+        assert calls == ["codex_runtime", "codex_runtime"]
+
+        # Raising close() still clears _codex_session via close_delegated_runtime_sessions on bare objects.
+        s2 = _Session(fail=True)
+        bare = SimpleNamespace(_codex_session=s2)
+        close_delegated_runtime_sessions(bare)
+        assert s2.closed == 1
+        assert bare._codex_session is None
+        assert calls == ["codex_runtime", "codex_runtime", "codex_runtime"]
 
 
 # ---------------------------------------------------------------------------

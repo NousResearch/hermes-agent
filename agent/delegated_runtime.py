@@ -138,14 +138,12 @@ def register_delegated_runtime(
         raise ValueError(f"Built-in delegated runtime {mode!r} cannot be registered or replaced")
     if mode in _CORE_NON_DELEGATED_API_MODES:
         raise ValueError(f"Core API mode {mode!r} cannot be registered as a delegated runtime")
-    from agent.transports import registered_api_modes
+    from agent.transports import _ensure_discovered, _has_transport_locked
 
-    transport_modes = {
-        m.strip().lower() for m in registered_api_modes() if isinstance(m, str) and m.strip()
-    }
-    if mode in transport_modes:
-        raise ValueError(f"API mode {mode!r} is already registered as a transport")
+    _ensure_discovered()
     with _LOCK:
+        if _has_transport_locked(mode):
+            raise ValueError(f"API mode {mode!r} is already registered as a transport")
         existing = _REGISTRY.get(mode)
         if existing is not None and not replace:
             raise ValueError(f"Delegated runtime {mode!r} is already registered")
@@ -273,12 +271,14 @@ def _activate_codex_app_server_delegated_fallback(
 
 
 def _close_codex_app_server_session(agent: Any) -> None:
-    """Close and detach ``agent._codex_session`` (attribute cleared before close
-    so a raising close never leaves a stale session attached)."""
-    codex_session = getattr(agent, "_codex_session", None)
-    if codex_session is not None:
-        agent._codex_session = None
-        codex_session.close()
+    """Close and detach ``agent._codex_session`` via the unified Codex teardown helper."""
+    method = getattr(agent, "_close_codex_session", None)
+    if callable(method):
+        method()
+        return
+    from agent.codex_runtime import _close_codex_session
+
+    _close_codex_session(agent)
 
 
 _CODEX_APP_SERVER_SPEC = DelegatedRuntimeSpec(

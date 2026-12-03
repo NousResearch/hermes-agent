@@ -1057,12 +1057,11 @@ class AIAgent(
         close_delegated_runtime_sessions(self)
 
     def _close_codex_session(self) -> None:
-        """Close the Codex app-server session (else the child keeps running); the attribute is cleared BEFORE
-        close() so a concurrent reader can't grab a half-closed session."""
-        codex_session = getattr(self, "_codex_session", None)
-        if codex_session is not None:
-            self._codex_session = None
-            codex_session.close()
+        """Close the Codex app-server session (else the child keeps running) via the unified
+        teardown helper so session and transport cleanup stay idempotent across all paths."""
+        from agent.codex_runtime import _close_codex_session
+
+        _close_codex_session(self)
 
     @staticmethod
     def _trim_process_memory() -> None:

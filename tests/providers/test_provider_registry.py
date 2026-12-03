@@ -9,6 +9,8 @@ def isolate_provider_registry():
     registry = providers._REGISTRY.copy()
     aliases = providers._ALIASES.copy()
     sources = providers._SOURCES.copy()
+    bundled = providers._BUNDLED.copy()
+    owned_aliases = {k: set(v) for k, v in providers._OWNED_MIRROR_ALIASES.items()}
     provider_list_cache = (
         None
         if providers._PROVIDER_LIST_CACHE is None
@@ -18,14 +20,19 @@ def isolate_provider_registry():
 
     yield
 
-    providers._REGISTRY.clear()
-    providers._REGISTRY.update(registry)
-    providers._ALIASES.clear()
-    providers._ALIASES.update(aliases)
-    providers._SOURCES.clear()
-    providers._SOURCES.update(sources)
-    providers._PROVIDER_LIST_CACHE = provider_list_cache
-    providers._discovered = discovered
+    with providers._REGISTRY_LOCK:
+        providers._REGISTRY.clear()
+        providers._REGISTRY.update(registry)
+        providers._ALIASES.clear()
+        providers._ALIASES.update(aliases)
+        providers._SOURCES.clear()
+        providers._SOURCES.update(sources)
+        providers._BUNDLED.clear()
+        providers._BUNDLED.update(bundled)
+        providers._OWNED_MIRROR_ALIASES.clear()
+        providers._OWNED_MIRROR_ALIASES.update(owned_aliases)
+        providers._PROVIDER_LIST_CACHE = provider_list_cache
+        providers._discovered = discovered
 
 
 def _profile(name: str, *aliases: str) -> ProviderProfile:
@@ -231,3 +238,340 @@ def test_unregister_provider_cleans_auth_registry_mirror_and_protects_builtins()
         dict.pop(auth.PROVIDER_REGISTRY, profile_name, None)
         dict.pop(auth.PROVIDER_REGISTRY, alias_name, None)
         auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(profile_name)
+
+
+def test_unregister_provider_cleans_historical_aliases_without_touching_other_providers():
+    from hermes_cli import auth, auth_plugin_providers
+
+    _reset_registry()
+    name = "test-hist-alias"
+    other_name = "test-other-provider"
+    old_alias = "test-hist-old"
+    new_alias = "test-hist-new"
+    shared_stolen_alias = "test-hist-stolen"
+
+    v1 = ProviderProfile(
+        name=name,
+        aliases=(old_alias, shared_stolen_alias),
+        display_name="Hist V1",
+        auth_type="oauth_external",
+        base_url="https://v1.example.invalid/v1",
+    )
+    v2 = ProviderProfile(
+        name=name,
+        aliases=(new_alias,),
+        display_name="Hist V2",
+        auth_type="oauth_external",
+        base_url="https://v2.example.invalid/v1",
+    )
+    other = ProviderProfile(
+        name=other_name,
+        aliases=(shared_stolen_alias,),
+        display_name="Other Provider",
+        auth_type="oauth_external",
+        base_url="https://other.example.invalid/v1",
+    )
+
+    try:
+        providers.register_provider(v1)
+        auth_plugin_providers.sync_plugin_provider_registry()
+        assert dict.get(auth.PROVIDER_REGISTRY, old_alias) is not None
+        assert dict.get(auth.PROVIDER_REGISTRY, shared_stolen_alias).id == name
+
+        # Replace with a changed alias set and let another provider claim shared_stolen_alias.
+        providers.register_provider(v2)
+        providers.register_provider(other)
+        auth_plugin_providers.sync_plugin_provider_registry()
+        other_row = dict.get(auth.PROVIDER_REGISTRY, other_name)
+        assert other_row is not None
+        auth.PROVIDER_REGISTRY[shared_stolen_alias] = other_row
+
+        assert providers.unregister_provider(name, expected=v2) is True
+        assert name not in auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS
+        assert dict.get(auth.PROVIDER_REGISTRY, name) is None
+        assert dict.get(auth.PROVIDER_REGISTRY, old_alias) is None
+        assert dict.get(auth.PROVIDER_REGISTRY, new_alias) is None
+        assert providers.get_provider_profile(old_alias) is None
+        assert providers.get_provider_profile(new_alias) is None
+        # Other provider's row and its claimed alias must remain intact.
+        assert dict.get(auth.PROVIDER_REGISTRY, other_name) is other_row
+        assert dict.get(auth.PROVIDER_REGISTRY, shared_stolen_alias) is other_row
+    finally:
+        for key in (name, other_name, old_alias, new_alias, shared_stolen_alias):
+            dict.pop(auth.PROVIDER_REGISTRY, key, None)
+        auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(name)
+        auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(other_name)
+
+
+def test_unregister_provider_refuses_bundled_and_restores_bundled_fallback():
+    from hermes_cli import auth, auth_plugin_providers
+
+    # Ensure real bundled providers are discovered.
+    bundled_actual = providers.get_provider_profile("actual")
+    assert bundled_actual is not None
+    assert providers.bundled_profile("actual") is bundled_actual
+
+    # Refuses removal of the live bundled profile.
+    gen_before = providers.registry_generation()
+    assert providers.unregister_provider("actual") is False
+    assert providers.unregister_provider("actual", expected=bundled_actual) is False
+    assert providers.registry_generation() == gen_before
+    assert providers.get_provider_profile("actual") is bundled_actual
+
+    # Overriding a bundled provider and then unregistering restores the bundled fallback.
+    override_alias = "actual-test-override-alias"
+    override = ProviderProfile(
+        name="actual",
+        aliases=(override_alias,),
+        display_name="Actual Override",
+        auth_type=bundled_actual.auth_type,
+        base_url="https://override.example.invalid/v1",
+    )
+    try:
+        providers.register_provider(override)
+        assert providers.get_provider_profile("actual") is override
+        assert providers.get_provider_profile(override_alias) is override
+
+        assert providers.unregister_provider("actual", expected=override) is True
+        assert providers.get_provider_profile("actual") is bundled_actual
+        assert providers.provider_source("actual") == "bundled"
+        assert providers.get_provider_profile(override_alias) is None
+        assert dict.get(auth.PROVIDER_REGISTRY, override_alias) is None
+
+        # Restored bundled profile still cannot be unregistered.
+        assert providers.unregister_provider("actual") is False
+        assert providers.get_provider_profile("actual") is bundled_actual
+    finally:
+        dict.pop(auth.PROVIDER_REGISTRY, override_alias, None)
+        if providers.get_provider_profile("actual") is override:
+            providers.unregister_provider("actual", expected=override)
+
+
+def test_unregister_provider_preserves_cross_home_isolation(tmp_path, monkeypatch):
+    from hermes_cli import auth, auth_plugin_providers
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    _reset_registry()
+    slug = "cross-home-prov"
+    home_a = tmp_path / "home_a"
+    home_b = tmp_path / "home_b"
+    home_a.mkdir()
+    home_b.mkdir()
+    monkeypatch.setattr(providers, "_HOME_LAYERS", {})
+    monkeypatch.setattr(providers, "_scan_home_layer", lambda *_: None)
+
+    p_a = ProviderProfile(
+        name=slug,
+        aliases=("ch-alias-a",),
+        display_name="Home A Prov",
+        auth_type="oauth_external",
+        base_url="https://a.example.invalid/v1",
+    )
+    p_b = ProviderProfile(
+        name=slug,
+        aliases=("ch-alias-b",),
+        display_name="Home B Prov",
+        auth_type="oauth_external",
+        base_url="https://b.example.invalid/v1",
+    )
+
+    try:
+        tok_a = set_hermes_home_override(home_a)
+        try:
+            layer_a, _, _ = providers._bound_home_layer()
+            t_reg = providers._REGISTRATION_TARGET.set(layer_a)
+            try:
+                providers.register_provider(p_a)
+            finally:
+                providers._REGISTRATION_TARGET.reset(t_reg)
+            auth_plugin_providers.sync_plugin_provider_registry()
+        finally:
+            reset_hermes_home_override(tok_a)
+
+        tok_b = set_hermes_home_override(home_b)
+        try:
+            layer_b, _, _ = providers._bound_home_layer()
+            t_reg = providers._REGISTRATION_TARGET.set(layer_b)
+            try:
+                providers.register_provider(p_b)
+            finally:
+                providers._REGISTRATION_TARGET.reset(t_reg)
+            auth_plugin_providers.sync_plugin_provider_registry()
+        finally:
+            reset_hermes_home_override(tok_b)
+
+        # Unregistering from Home A must keep Home B's registration and auth mirror intact.
+        t_reg = providers._REGISTRATION_TARGET.set(layer_a)
+        try:
+            assert providers.unregister_provider(slug, expected=p_a) is True
+        finally:
+            providers._REGISTRATION_TARGET.reset(t_reg)
+
+        tok_a = set_hermes_home_override(home_a)
+        try:
+            assert providers.get_provider_profile(slug) is None
+            assert slug not in auth.PROVIDER_REGISTRY
+        finally:
+            reset_hermes_home_override(tok_a)
+
+        tok_b = set_hermes_home_override(home_b)
+        try:
+            assert providers.get_provider_profile(slug) is p_b
+            assert slug in auth.PROVIDER_REGISTRY
+            assert dict.get(auth.PROVIDER_REGISTRY, "ch-alias-a") is None
+        finally:
+            reset_hermes_home_override(tok_b)
+
+        # Once Home B also unregisters, the mirrored row is removed completely.
+        t_reg = providers._REGISTRATION_TARGET.set(layer_b)
+        try:
+            assert providers.unregister_provider(slug, expected=p_b) is True
+        finally:
+            providers._REGISTRATION_TARGET.reset(t_reg)
+        assert slug not in auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS
+        assert dict.get(auth.PROVIDER_REGISTRY, slug) is None
+    finally:
+        for k in (slug, "ch-alias-a", "ch-alias-b"):
+            dict.pop(auth.PROVIDER_REGISTRY, k, None)
+        auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(slug)
+
+
+def test_unregister_and_register_same_name_race_is_identity_safe():
+    import threading
+
+    _reset_registry()
+    name = "race-prov"
+
+    for i in range(40):
+        old = _profile(name, f"old-{i}")
+        new = _profile(name, f"new-{i}")
+        providers.register_provider(old)
+
+        barrier = threading.Barrier(2)
+        results: list[bool] = []
+        errors: list[Exception] = []
+
+        def _unregister(expected_prof=old):
+            try:
+                barrier.wait(timeout=5)
+                results.append(providers.unregister_provider(name, expected=expected_prof))
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+
+        def _replace(replacement_prof=new):
+            try:
+                barrier.wait(timeout=5)
+                providers.register_provider(replacement_prof)
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+
+        t1 = threading.Thread(target=_unregister)
+        t2 = threading.Thread(target=_replace)
+        t1.start()
+        t2.start()
+        t1.join(timeout=5)
+        t2.join(timeout=5)
+
+        assert errors == []
+        assert len(results) == 1
+        # Regardless of ordering, *new* must ALWAYS remain registered and never be deleted
+        # by unregister_provider(expected=old).
+        assert providers.get_provider_profile(name) is new
+        assert providers.list_providers() == [new]
+        assert providers.unregister_provider(name, expected=new) is True
+
+    # Same-name race inside a _HomeLayer.
+    layer = providers._HomeLayer()
+    for i in range(40):
+        old = _profile(name, f"hl-old-{i}")
+        new = _profile(name, f"hl-new-{i}")
+        tok = providers._REGISTRATION_TARGET.set(layer)
+        try:
+            providers.register_provider(old)
+        finally:
+            providers._REGISTRATION_TARGET.reset(tok)
+
+        barrier = threading.Barrier(2)
+        errors: list[Exception] = []
+
+        def _hl_unregister(expected_prof=old):
+            t = providers._REGISTRATION_TARGET.set(layer)
+            try:
+                barrier.wait(timeout=5)
+                providers.unregister_provider(name, expected=expected_prof)
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+            finally:
+                providers._REGISTRATION_TARGET.reset(t)
+
+        def _hl_replace(replacement_prof=new):
+            t = providers._REGISTRATION_TARGET.set(layer)
+            try:
+                barrier.wait(timeout=5)
+                providers.register_provider(replacement_prof)
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+            finally:
+                providers._REGISTRATION_TARGET.reset(t)
+
+        t1 = threading.Thread(target=_hl_unregister)
+        t2 = threading.Thread(target=_hl_replace)
+        t1.start()
+        t2.start()
+        t1.join(timeout=5)
+        t2.join(timeout=5)
+
+        assert errors == []
+        assert layer.registry.get(name) is new
+        tok = providers._REGISTRATION_TARGET.set(layer)
+        try:
+            assert providers.unregister_provider(name, expected=new) is True
+        finally:
+            providers._REGISTRATION_TARGET.reset(tok)
+
+
+def test_stale_auth_mirror_cleanup_does_not_wipe_concurrent_replacement():
+    from hermes_cli import auth, auth_plugin_providers
+
+    _reset_registry()
+    name = "test-gen-mirror"
+    v1 = ProviderProfile(
+        name=name,
+        aliases=("gm-old",),
+        display_name="GM V1",
+        auth_type="oauth_external",
+        base_url="https://v1.example.invalid/v1",
+    )
+    v2 = ProviderProfile(
+        name=name,
+        aliases=("gm-new",),
+        display_name="GM V2",
+        auth_type="oauth_external",
+        base_url="https://v2.example.invalid/v1",
+    )
+    try:
+        providers.register_provider(v1)
+        auth_plugin_providers.sync_plugin_provider_registry()
+        stale_gen = providers.registry_generation()
+
+        # Simulate a concurrent replacement completing before stale unregister cleanup runs.
+        providers.register_provider(v2)
+        auth_plugin_providers.sync_plugin_provider_registry()
+
+        providers._reconcile_auth_registry_after_unregister(
+            name,
+            removed_aliases=("gm-old",),
+            restored_bundled=None,
+            expected_gen=stale_gen,
+        )
+
+        # Live replacement must stay mirrored; only the stale alias not claimed by v2 is pruned.
+        assert name in auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS
+        assert dict.get(auth.PROVIDER_REGISTRY, name) is not None
+        assert dict.get(auth.PROVIDER_REGISTRY, "gm-old") is None
+        assert providers.get_provider_profile(name) is v2
+    finally:
+        providers.unregister_provider(name, expected=v2)
+        for k in (name, "gm-old", "gm-new"):
+            dict.pop(auth.PROVIDER_REGISTRY, k, None)
+        auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(name)

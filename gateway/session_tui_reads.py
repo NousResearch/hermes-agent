@@ -183,7 +183,13 @@ async def context_breakdown(connection, ref, params) -> dict:
                 payload['context_files'] = context_file_sources_for_agent(agent)
             live.context_breakdown = (key, payload)
             return dict(payload)
-    return await asyncio.to_thread(build)
+
+    def gauge(payload):
+        # Outside the cache: the window follows the profile's config, which no cache key covers.
+        with owner_scope(authority):
+            return {**payload, **_idle_gauge(payload, _idle_window(authority, live))}
+    payload = await asyncio.to_thread(build)
+    return await asyncio.to_thread(gauge, payload) if agent is None else payload
 
 
 def _stored_breakdown(row, conversation, usage, *, tip, store) -> dict:
@@ -197,36 +203,66 @@ def _stored_breakdown(row, conversation, usage, *, tip, store) -> dict:
     # No prompt until an agent first built one: nothing to measure yet, the contract's pre-build shape.
     if prompt := (row.system_prompt if row is not None else None):
         breakdown = stored_context_breakdown(prompt, pinned_tool_defs(row.tool_pin), conversation)
-    gauge = {'context_max': int(usage.get('context_max') or 0), 'context_percent': int(usage.get('context_percent') or 0),
-             'context_used': int(usage.get('context_used') or 0),
-             'context_estimated': bool(usage.get('context_estimated', False)),
-             'context_source': str(usage.get('context_source') or 'provider_usage')}
-    # Stored usage keeps cumulative counters, never the window, so an idle session's meter had no capacity
-    # to draw against and fell back to a bare token total until a turn rebuilt the agent. The window is the
-    # one the session's model resolves to; occupancy is this estimate until the next reply measures it.
-    if not gauge['context_max'] and breakdown['estimated_total'] and (window := _stored_window(row)):
-        used = min(breakdown['estimated_total'], window)
-        gauge = {'context_max': window, 'context_percent': max(0, min(100, round(used / window * 100))),
-                 'context_used': used, 'context_estimated': True, 'context_source': 'local_estimate'}
-    return {**breakdown, **gauge, 'model': str(usage.get('model') or ''),
+    return {**breakdown, 'context_max': int(usage.get('context_max') or 0),
+            'context_percent': int(usage.get('context_percent') or 0), 'context_used': int(usage.get('context_used') or 0),
+            'context_estimated': bool(usage.get('context_estimated', False)),
+            'context_source': str(usage.get('context_source') or 'provider_usage'), 'model': str(usage.get('model') or ''),
             'prompt_cache': stored_cache_window(row.prompt_cache_clock if row is not None else None, session_id=tip,
                                                 generation=current_generation(store.usage, tip),
                                                 saved_route=_saved_route(row))}
 
 
-def _stored_window(row) -> int:
-    """The context window *row*'s model resolves to, as messaging ``/context`` resolves it for a session no
-    agent holds (``_resolve_gateway_model_context``): a saved endpoint (a session ``/model`` switch) is
-    looked up there. 0 for a row with no model, or when resolution fails (the meter stays a token total)."""
-    provider, base_url, model = _saved_route(row)
-    if not model:
-        return 0
-    from gateway.run import _resolve_gateway_model_context
-    route = {'provider': provider, 'base_url': base_url} if base_url else None
+def _idle_gauge(payload: dict, window: int) -> dict:
+    """The meter fields for a session no agent holds. Stored usage keeps cumulative counters, never the
+    window, so the meter had no capacity to draw against and showed a bare token total until a turn rebuilt
+    the agent. With a locally known *window* it draws the breakdown's estimate against it."""
+    used = int(payload.get('estimated_total') or 0)
+    if payload.get('context_max') or not used or not window:
+        return {}
+    used = min(used, window)
+    return {'context_max': window, 'context_percent': max(0, min(100, round(used / window * 100))),
+            'context_used': used, 'context_estimated': True, 'context_source': 'local_estimate'}
+
+
+def _idle_window(authority, live) -> int:
+    """The window the session's next turn would get, from LOCAL knowledge only: the route's configured
+    pin, then what this machine already learned or ships (``advertised_context_length``, the offline
+    models.dev catalog). The status bar reads this on every open, so it never asks a provider (a cold
+    resolver probes endpoints, and Bedrock's probe is a model call), never reads a credential, and an
+    unknown window is 0 (the token total), never a guessed fallback."""
+    from agent.context_pin import advertised_context_length
+    from agent.models_dev import lookup_models_dev_context
+    from gateway.session_mutation_compress import _configured_context_length
+    from gateway.session_policy import policy_for_source
+    from hermes_cli.config import get_compatible_custom_providers
     try:
-        return max(0, int(_resolve_gateway_model_context(model, route).context_length or 0))
-    except Exception:  # health: allow BLE001 -- a metadata lookup failure leaves the read's token total
+        policy = policy_for_source(authority.runner, live.source)
+        if policy is None:
+            return 0
+        config, model = policy.effective(authority, secrets=False)
+        model_cfg = config.get('model') if isinstance(config.get('model'), dict) else {}
+        provider = str(model_cfg.get('provider') or '')
+        base_url = str(model_cfg.get('base_url') or '') or _provider_url(provider, config)
+        custom = get_compatible_custom_providers(config)
+        return int(_configured_context_length(config, model, provider, base_url, custom)
+                   or advertised_context_length(model, base_url)
+                   or (lookup_models_dev_context(provider, model) if provider else None) or 0)
+    except Exception:  # health: allow BLE001 -- an unreadable route leaves the read's token total
         return 0
+
+
+def _provider_url(provider: str, config: dict) -> str:
+    """The endpoint *provider* routes to, from config and the provider registry (no credential read): a
+    session switched to a named endpoint persists only the provider name."""
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.runtime_provider_custom import _entry_url, _get_named_custom_provider
+    if not provider:
+        return ''
+    entry = _get_named_custom_provider(provider, config=config, resolve_credentials=False)
+    if entry:
+        return str(_entry_url(entry) or '').rstrip('/')
+    registered = PROVIDER_REGISTRY.get(provider.strip().lower())
+    return str(getattr(registered, 'inference_base_url', '') or '').rstrip('/')
 
 
 def _saved_route(row) -> tuple:

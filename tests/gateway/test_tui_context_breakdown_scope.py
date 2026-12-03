@@ -1,5 +1,6 @@
 """``session.context_breakdown`` (Desktop context popover) and TUI ``/context`` measure the compression
 tip's model history, and the popover's categories survive a session with no resident agent."""
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -63,10 +64,11 @@ async def test_agentless_breakdown_refreshes_when_the_stored_prompt_or_tools_cha
     assert 'tool_definitions' in {c['id'] for c in tooled['categories']}, tooled
 
 
-async def _agentless_session(owner, request_id, pin):
+async def _agentless_session(owner, request_id, pin, **create):
     from gateway.session_tui_reads import _stored_id
 
-    sid = (await owner.call('session.create', request_id=request_id, source='tui', cwd=str(owner.workdir)))['session_id']
+    sid = (await owner.call('session.create', request_id=request_id, source='tui', cwd=str(owner.workdir),
+                            **create))['session_id']
     stored = _stored_id(owner.authority, SimpleNamespace(session_id=sid))
     owner.authority.persistence.sessions.update_system_prompt(stored, 'You are Hermes. ' * 50)
     owner.authority.persistence.sessions.update_tool_pin(stored, pin)
@@ -135,18 +137,79 @@ async def test_context_breakdown_measures_only_the_compression_tips_model_histor
     assert '\n'.join(render_context_breakdown_lines(expected, grid=False)) in await reads._exec(owner, sid, 'context')
 
 
-@pytest.mark.asyncio
-async def test_agentless_breakdown_draws_the_meter_against_the_models_window(owner):
-    """Stored usage has no window, so an idle session's status-bar meter showed a bare token total until a
-    turn rebuilt the agent. The window is the one the session's model resolves to, and occupancy is the
-    estimate, labelled as one."""
-    (owner.home / 'config.yaml').write_text('model: {default: fake-model, provider: custom, '
-                                            'base_url: "http://127.0.0.1:9/v1", context_length: 200000}\n')
-    sid, stored = await _agentless_session(owner, 'window', {'version': 'v', 'tools': []})
-    owner.authority.persistence.sessions.update_model(stored, 'fake-model', 'custom', base_url='http://127.0.0.1:9/v1')
 
-    payload = await owner.call('session.context_breakdown', session_id=sid)
-    assert payload['context_max'] == 200000, payload
-    assert payload['context_used'] == payload['estimated_total'] > 0, payload
-    assert payload['context_percent'] == round(payload['estimated_total'] / 200000 * 100), payload
-    assert payload['context_estimated'] is True and payload['context_source'] == 'local_estimate', payload
+class _CountingEndpoint:
+    """A loopback endpoint that counts every request: an idle meter read must reach none."""
+
+    def __enter__(self):
+        import http.server
+        import threading
+        hits = self.hits = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append(self.path)
+                self.send_response(404)
+                self.end_headers()
+            do_POST = do_GET
+
+            def log_message(self, *args):
+                pass
+        self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f'http://127.0.0.1:{self.server.server_address[1]}/v1'
+        return self
+
+    def __exit__(self, *exc):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.mark.asyncio
+async def test_an_idle_meter_draws_against_a_locally_known_window_and_asks_no_provider(owner):
+    """Stored usage has no window, so an idle session's status-bar meter showed a bare token total until a
+    turn rebuilt the agent. The window comes from what is known locally (here the configured pin), follows a
+    profile edit on the next read, and an unknown one keeps the token total: no read probes the endpoint."""
+    with _CountingEndpoint() as endpoint:
+        def profile(model, pin=''):
+            (owner.home / 'config.yaml').write_text(
+                f'model: {{default: {model}, provider: custom, base_url: "{endpoint.url}"{pin}}}\n')
+        profile('fake-model', ', context_length: 200000')
+        sid, _ = await _agentless_session(owner, 'idle', {'version': 'v', 'tools': []}, follow_profile_config=True)
+        endpoint.hits.clear()  # creating a session may probe; only the meter reads are under test
+        pinned = await owner.call('session.context_breakdown', session_id=sid)
+        profile('fake-model', ', context_length: 64000')
+        edited = await owner.call('session.context_breakdown', session_id=sid)
+        profile('unlisted-model-x')
+        unknown = await owner.call('session.context_breakdown', session_id=sid)
+
+    assert pinned['context_max'] == 200000, pinned
+    assert pinned['context_used'] == pinned['estimated_total'] > 0, pinned
+    assert pinned['context_estimated'] is True and pinned['context_source'] == 'local_estimate', pinned
+    assert edited['context_max'] == 64000, edited
+    assert unknown['context_max'] == 0 and unknown['estimated_total'] > 0, unknown
+    assert endpoint.hits == [], endpoint.hits
+
+
+@pytest.mark.asyncio
+async def test_an_idle_meter_reads_the_window_of_the_endpoint_the_session_switched_to(owner):
+    """A Desktop model pick persists only the provider name on the row; the window is the picked
+    endpoint's (its configured per-model context_length), not the profile default's."""
+    from gateway.run_turn_prepare import GatewayTurnPrepareMixin
+    from tests.fixtures.storage_read import session_row
+    runner = owner.authority.runner
+    runner._peek_session_state = lambda key: None
+    runner._evict_cached_agent = lambda *args, **kwargs: None
+    runner._resolve_session_agent_runtime = (
+        lambda **kwargs: GatewayTurnPrepareMixin._resolve_session_agent_runtime(runner, **kwargs))
+    with _CountingEndpoint() as default, _CountingEndpoint() as alternate:
+        (owner.home / 'config.yaml').write_text(json.dumps({
+            'model': {'default': 'fake-model', 'provider': 'custom', 'base_url': default.url, 'context_length': 200000},
+            'providers': {'alt': {'base_url': alternate.url, 'models': {'fake-model': {'context_length': 8192}}}}}))
+        sid, _ = await _agentless_session(owner, 'switch', {'version': 'v', 'tools': []})
+        snap = session_row(owner.authority.persistence, sid)
+        await owner.call('session.mutate', session_id=sid, request_id='pick', operation='model',
+                         payload={'model': 'fake-model', 'provider': 'alt'},
+                         expected_revision=snap['runtime_revision'], expected_generation=snap['runtime_generation'])
+        payload = await owner.call('session.context_breakdown', session_id=sid)
+    assert payload['context_max'] == 8192, payload

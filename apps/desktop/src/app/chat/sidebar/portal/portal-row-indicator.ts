@@ -74,11 +74,15 @@ interface PendingReveal {
  *  when the trailing status label shrinks (HADESK-284 § 2). */
 export function useTitleRevealMask() {
   const titleRef = useRef<HTMLSpanElement | null>(null)
+  // The title's width as of the row's last commit. The label calls `onTransitionStart` from a layout
+  // effect of the commit that already laid out its new, shorter text, so the title has widened by then;
+  // the width to reveal from is this record, taken before the label changed.
+  const committedWidthRef = useRef(0)
   const [pending, setPending] = useState<PendingReveal | null>(null)
   const [reveal, setReveal] = useState<RevealState | null>(null)
 
   const onTransitionStart = useCallback((revealAtMs: number) => {
-    const prevWidth = titleRef.current?.clientWidth ?? 0
+    const prevWidth = committedWidthRef.current
 
     if (prevWidth > 0 && !reducedMotionActive()) {
       setPending(cur => ({ delayMs: revealAtMs, prevWidth, seq: (cur?.seq ?? 0) + 1 }))
@@ -102,6 +106,12 @@ export function useTitleRevealMask() {
       setReveal({ delayMs: pending.delayMs, fromPx: pending.prevWidth + 32, toPx: nextWidth })
     }
   }, [pending])
+
+  // Runs after the label's layout effects (children first), so a transition starting in this commit has
+  // already read the previous commit's width.
+  useLayoutEffect(() => {
+    committedWidthRef.current = titleRef.current?.clientWidth ?? 0
+  })
 
   useEffect(() => {
     if (!reveal) {

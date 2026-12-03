@@ -575,4 +575,48 @@ describe('active running indicators (HADESK-284)', () => {
       document.documentElement.removeAttribute('data-renderer-animations-paused')
     }
   })
+
+  it('reveals the title from the width it had before the status label shrank', () => {
+    const session = makeCwdSession('/www/app', {
+      connection_id: 'local',
+      id: 'reveal-1',
+      profile: 'default',
+      title: 'A long chat title the status label used to cover'
+    })
+
+    $sessions.set([session])
+    publishSessionState('rt-reveal-1', { ...createClientSessionState('reveal-1'), busy: true })
+
+    // jsdom has no layout, so model the row's: the title takes what the in-flow label leaves (the
+    // erasing old label is absolutely positioned), 8px a letter out of 300, and its text overflows.
+    const titleWidth = (title: Element) => {
+      const meta = title.closest('.portal-session-row')?.querySelector('[data-slot="session-meta"]')
+
+      return 300 - 8 * (meta?.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.length ?? 0)
+    }
+
+    const isTitle = (el: Element) => el.getAttribute('data-slot') === 'session-title'
+
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (this: Element) {
+      return isTitle(this) ? titleWidth(this) : 0
+    })
+    vi.spyOn(Element.prototype, 'scrollWidth', 'get').mockImplementation(function (this: Element) {
+      return isTitle(this) ? 1000 : 0
+    })
+
+    try {
+      const { container } = mount([session])
+      const title = container.querySelector<HTMLElement>('[data-slot="session-title"]')!
+      expect(title.classList.contains('portal-title-reveal')).toBe(false)
+
+      act(() => publishSessionState('rt-reveal-1', { ...createClientSessionState('reveal-1'), busy: false }))
+
+      expect(container.querySelector('.portal-type-slot.is-transitioning')).not.toBeNull()
+      expect(title.classList.contains('portal-title-reveal')).toBe(true)
+      // The mask starts where "Working" used to end, 32px of soft edge past it.
+      expect(title.style.getPropertyValue('--rv-from')).toBe(`${300 - 8 * 'Working'.length + 32}px`)
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
 })

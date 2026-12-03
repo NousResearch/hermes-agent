@@ -40,7 +40,8 @@ class Options(DelegationProvider):
             if o["name"] == task.get("option"):
                 return {"base_url": o["base_url"], "api_key": "k-" + o["name"], "model": o["model"],
                         "reasoning_effort": o.get("reasoning_effort"), "label": o["name"],
-                        "fallback_providers": o.get("fallback_providers")}
+                        "fallback_providers": o.get("fallback_providers"),
+                        **{k: o[k] for k in ("instructions", "toolsets") if k in o}}
         return dict(config)
 
 def register(ctx):
@@ -511,3 +512,43 @@ def test_an_unavailable_replacement_default_falls_back_to_the_bundled_strategy(m
         if current is not None:
             _registry.restore_registration("default", current, previous)
 
+
+
+def test_route_instructions_and_toolset_cap_reach_the_child_and_never_widen(tmp_path, monkeypatch, recorded):
+    """A route's standing instructions ride to the child build, and its toolset cap only narrows the parent's
+    tools: a capped toolset the parent lacks is never granted (Muse Code-style custom agents)."""
+    scout = {"name": "scout", "description": "read-only recon", "base_url": "http://127.0.0.1:9/v1", "model": "m",
+             "instructions": "Never edit files. Report path:line anchors.", "toolsets": ["file", "browser"]}
+    _, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options",
+                                               "backends": {"probe-options": {"options": [scout]}}})
+    try:
+        from agent.subagents.spawn import delegate_task
+        from agent.subagents.toolsets import _resolve_child_toolsets
+        parent = _parent()
+        parent.enabled_toolsets = ["file", "terminal"]
+        json.loads(delegate_task(tasks=[{"goal": "map the upload retry path", "option": "scout"}], parent_agent=parent))
+        (kwargs,) = recorded
+        assert kwargs["route_instructions"] == "Never edit files. Report path:line anchors."
+        assert kwargs["toolsets"] is None
+        enabled, _ = _resolve_child_toolsets(parent, kwargs["route_toolsets"], "leaf")
+        assert "file" in enabled and "terminal" not in enabled and "browser" not in enabled
+    finally:
+        manager.unload()
+
+
+def test_malformed_route_toolset_cap_refuses_that_task_only(tmp_path, monkeypatch, recorded):
+    """Dropping a malformed cap would run the child with every parent tool: the task is refused, siblings run."""
+    bad = {"name": "bad", "description": "broken cap", "base_url": "http://127.0.0.1:9/v1", "model": "m",
+           "toolsets": "file"}
+    _, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options",
+                                               "backends": {"probe-options": {"options": [bad, OPTIONS[0]]}}})
+    try:
+        from agent.subagents.spawn import delegate_task
+        out = json.loads(delegate_task(tasks=[{"goal": "map the upload retry path", "option": "bad"},
+                                              {"goal": "summarize the quick thing", "option": "fast"}],
+                                       parent_agent=_parent()))
+        by_index = {r["task_index"]: r for r in out["results"]}
+        assert by_index[0]["status"] == "error" and "toolsets" in by_index[0]["error"]
+        assert by_index[1]["status"] == "completed" and len(recorded) == 1
+    finally:
+        manager.unload()

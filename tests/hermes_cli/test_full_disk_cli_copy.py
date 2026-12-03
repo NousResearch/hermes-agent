@@ -1,8 +1,6 @@
 """CLI failures on a full disk name the disk: not the model connection, not a traceback."""
 
 import errno
-import shutil
-from collections import namedtuple
 
 import pytest
 
@@ -10,7 +8,7 @@ import storage_space
 import storage_user_copy
 from hermes_cli.cli_chat_error_copy import agent_init_failure_message
 from hermes_cli.disk_full import survives_full_disk
-from hermes_cli.gateway_client import GatewayRPCError, GatewayUnavailableError
+from hermes_cli.gateway_client import DISCONNECTED, GatewayClientError, GatewayRPCError, GatewayUnavailableError
 
 
 def test_a_session_the_gateway_could_not_store_for_lack_of_space_is_not_a_model_connection_failure():
@@ -29,6 +27,14 @@ def test_a_gateway_that_could_not_start_on_a_full_disk_is_explained_by_the_disk(
     assert "runtime_start_failed" in agent_init_failure_message(unavailable)
     monkeypatch.setattr(storage_user_copy, "no_space_at", lambda _home: True)
     assert "is full" in agent_init_failure_message(unavailable)
+
+
+def test_a_connection_lost_on_a_full_disk_is_not_reported_as_a_message_that_was_not_sent(monkeypatch):
+    """The gateway may have accepted the turn; only its own storage refusal lets the full home explain it."""
+    monkeypatch.setattr(storage_user_copy, "no_space_at", lambda _home: True)
+    assert not storage_user_copy.says_disk_full(GatewayClientError(DISCONNECTED))
+    assert storage_user_copy.says_disk_full(
+        GatewayRPCError("storage_unavailable", 5001, {"reason": "storage_unavailable"}))
 
 
 def _raising(error):
@@ -57,8 +63,6 @@ def test_a_command_starting_on_a_full_disk_gives_back_the_reserve_and_says_so_on
     root.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(root))
     storage_space.ensure_reserve(1)
-    usage = namedtuple("usage", "total used free")
-    monkeypatch.setattr(shutil, "disk_usage", lambda _path: usage(100 << 20, 99 << 20, 1 << 20))
     monkeypatch.setattr(storage_space, "no_space_at", lambda _root: True)
     seen = []
     command = survives_full_disk(lambda: seen.append((root / ".disk_reserve").exists()))

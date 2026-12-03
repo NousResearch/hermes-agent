@@ -14,7 +14,7 @@ from gateway.session_llm_oneshot import DeferredReply
 from gateway.session_persistence import authority_persistence
 from hermes_constants import profile_name_for_home
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, PersistenceError
-from storage_user_copy import out_of_space
+from storage_errors import is_disk_full_error
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 def _storage_failure_data(exc: BaseException | None) -> dict:
     """The ``error.data`` for a store failure. The reason stays ``storage_unavailable`` (clients retry on
     it); a full disk adds ``cause`` so the client can say so instead of blaming the model connection."""
-    return {'reason': 'storage_unavailable'} | ({'cause': 'disk_full'} if out_of_space(exc) else {})
+    return {'reason': 'storage_unavailable'} | ({'cause': 'disk_full'} if is_disk_full_error(exc) else {})
 
 
 # A refusal names the check that fired: the client prints ``field``/``detail`` beside the reason

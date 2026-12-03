@@ -120,12 +120,20 @@ def error_type_name(exc: BaseException) -> str:
 RESERVE_RELEASED = "Hermes deleted its emergency reserve so it can keep working for now."
 
 
-def out_of_space(error=None) -> bool:
-    """The failure is a full disk: *error* says so (its type, errno or text, or the ``cause`` a gateway
-    reply carries in ``data``), or the Hermes home refuses a new file for lack of space right now."""
+def says_disk_full(error) -> bool:
+    """*error* reports a full disk: its type, errno or text, the ``cause`` in a gateway reply's ``data``,
+    or a gateway's storage refusal while this home refuses writes. Never the home alone: a connection
+    lost on a full disk is still a turn whose outcome is unknown."""
     data = getattr(error, "data", None)
-    return ((isinstance(data, dict) and data.get("cause") == "disk_full") or is_disk_full_error(error)
-            or no_space_at(get_hermes_home()))
+    data = data if isinstance(data, dict) else {}
+    return (data.get("cause") == "disk_full" or is_disk_full_error(error)
+            or (data.get("reason") == "storage_unavailable" and no_space_at(get_hermes_home())))
+
+
+def out_of_space(error=None) -> bool:
+    """``says_disk_full``, or the Hermes home refuses a new file for lack of space right now. For a
+    failure that is known to have sent or stored nothing."""
+    return says_disk_full(error) or no_space_at(get_hermes_home())
 
 
 def disk_full_notice(consequence: str, *, path=None) -> str:

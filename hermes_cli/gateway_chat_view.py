@@ -688,9 +688,9 @@ class GatewayChatView:
                         self._program_resume.keep()
                         return 0
                     except GatewayClientError as exc:
-                        from storage_user_copy import disk_full_notice, out_of_space
+                        from storage_user_copy import disk_full_notice, says_disk_full
                         lost = "Your message was not sent."
-                        print(f"Error: {disk_full_notice(lost) if out_of_space(exc) else exc}", file=sys.stderr)
+                        print(f"Error: {disk_full_notice(lost) if says_disk_full(exc) else exc}", file=sys.stderr)
                 raise self.failure
         finally:
             renderer.cancel()

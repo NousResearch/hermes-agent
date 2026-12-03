@@ -22,22 +22,19 @@ NO_SPACE_ERRNOS = (errno.ENOSPC, errno.EDQUOT)  # a per-user quota is the same c
 # Arm only while this many times the reserve is free: arming must never be what fills the disk, and a
 # reserve released on a full disk stays released until space has really been freed.
 _ARM_HEADROOM = 16
-# Reported free space below which startup runs the write probe. The figure is a gate, not the verdict:
-# a full APFS volume reports megabytes free while refusing every new file.
-_SUSPECT_FREE_BYTES = 64 << 20
 
 
 def no_space_at(directory: str | os.PathLike) -> bool:
     """True when *directory*'s filesystem refuses a new file for lack of space.
 
-    Neither the free-space figure (above) nor the error a caller holds can answer this: a SQLite open
-    that cannot build its shared-memory file says ``disk I/O error`` or ``unable to open database
-    file``, never ``disk full``. A missing or read-only directory answers False: a different failure
-    with a different fix."""
+    Neither the free-space figure nor the error a caller holds can answer this: a full APFS volume
+    reports megabytes free, a user over quota sees the whole disk's free space, and a SQLite open that
+    cannot build its shared-memory file says ``disk I/O error`` or ``unable to open database file``,
+    never ``disk full``. A missing or read-only directory answers False: a different failure with a
+    different fix. No fsync: the block (and the quota) is reserved by the write, so that is what fails."""
     try:
         with tempfile.NamedTemporaryFile(prefix=".space-probe-", dir=directory, buffering=0) as probe:
             probe.write(b"\0" * 4096)  # ext4 hands out an empty inode on a full disk; a data block is the test
-            os.fsync(probe.fileno())
     except OSError as exc:
         return exc.errno in NO_SPACE_ERRNOS
     return False
@@ -57,10 +54,9 @@ def release_reserve() -> bool:
 
 
 def release_reserve_if_full() -> bool:
-    """Release the reserve when the disk under it is full. On a healthy disk this is two syscalls."""
+    """Release the reserve when the disk under it, or the user's quota on it, is full."""
     path = _reserve()
-    suspect = path.exists() and shutil.disk_usage(path.parent).free < _SUSPECT_FREE_BYTES
-    return suspect and no_space_at(path.parent) and release_reserve()
+    return path.exists() and no_space_at(path.parent) and release_reserve()
 
 
 def ensure_reserve(megabytes: int) -> None:

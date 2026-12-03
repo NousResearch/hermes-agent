@@ -46,14 +46,18 @@ def housekeeping_media_caches() -> None:
 def tend_reserve() -> None:
     """Every tick: keep the emergency disk reserve (``storage_space``) at its configured size, or, on a
     disk that has filled, give it back so a gateway whose writes already fail has room to log why."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
     from hermes_cli.resource_limits import configured_disk_reserve_mb
     from storage_space import ensure_reserve, release_reserve_if_full
     from storage_user_copy import RESERVE_RELEASED, disk_full_notice
 
     if release_reserve_if_full():
         logger.warning("%s", disk_full_notice(RESERVE_RELEASED))
-    else:
+        return
+    try:
         ensure_reserve(configured_disk_reserve_mb())
+    except ConfigBackendUnavailable:  # a SystemExit, which would end the housekeeping loop: keep the reserve as it is
+        logger.debug("Disk reserve: config backend unavailable")
 
 
 def maybe_post_auto_prune_prompt(runner, loop) -> None:

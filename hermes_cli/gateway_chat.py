@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 import uuid
 
-from hermes_cli.gateway_client import RESUME_KEY_MISMATCH, GatewayClientError, connect_gateway
+from hermes_cli.gateway_client import RESUME_KEY_MISMATCH, GatewayClientError, GatewayUnavailableError, connect_gateway
 from hermes_cli.gateway_connection import RESUME_REFUSALS
 
 logger = logging.getLogger(__name__)
@@ -418,8 +418,9 @@ def launch_from_args(args) -> int:
         # WebSocket errors can embed credential URLs/remote bodies.
         message = str(exc) if isinstance(exc, GatewayClientError) else "Gateway connection/read failed; no local fallback"
         code = 2 if isinstance(exc, GatewayClientError) and ("Unsupported" in message or "unsupported" in message) else 1
-        from storage_user_copy import disk_full_notice, out_of_space  # failure path: keep chat startup's imports lean
-        if code == 1 and out_of_space(exc):  # a gateway that cannot start or store a session says neither why
+        from storage_user_copy import disk_full_notice, out_of_space, says_disk_full  # failure path only
+        # A gateway that cannot start or store a session says neither why; one that went away mid-turn is not this.
+        if code == 1 and (out_of_space if isinstance(exc, GatewayUnavailableError) else says_disk_full)(exc):
             message = disk_full_notice("Hermes could not start this chat.")
         return failed(message, code)
     except KeyboardInterrupt:

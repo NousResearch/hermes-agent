@@ -408,11 +408,12 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         return enabled, disabled
 
 
-    def _mcp_reload_refresh_cached_agents(self, multiplex: bool, profile) -> None:
+    def _mcp_reload_refresh_cached_agents(self, multiplex: bool, profile, *, notice: str | None = None) -> None:
         """Refresh cached agents so existing sessions see new MCP tools on their next turn without
         a history-destroying ``/new``. Each agent keeps its build-time toolset selection EXACTLY: a
         session built with restricted enabled_toolsets (e.g. ["safe"]) must NOT silently gain tools."""
         try:
+            from agent.plugin_live_notes import queue_plugin_notice
             from agent.tool_snapshot import refresh_agent_mcp_tools
             _cache = getattr(self, "_agent_cache", None)
             _cache_lock = getattr(self, "_agent_cache_lock", None)
@@ -427,6 +428,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     _agent = _entry[0] if isinstance(_entry, tuple) else _entry
                     if _agent is not None:
                         refresh_agent_mcp_tools(_agent, quiet_mode=True)
+                        if notice:
+                            queue_plugin_notice(_agent, "mcp:reconcile", notice)
         except Exception as _exc:
             logger.debug("Failed to update cached agent tools after MCP reload: %s", _exc)
 
@@ -488,9 +491,6 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             if failed:  # a configured server that did not connect is named, never passed over as success
                 lines.append(t("gateway.reload_mcp.failed", error=f"did not connect: {', '.join(failed)}"))
 
-            self._mcp_reload_refresh_cached_agents(multiplex, event.source.profile)
-
-            # Append a note at the END of the history (preserves the prompt-cache prefix).
             from tools.mcp.schema import format_mcp_reconcile_notice
             notice = format_mcp_reconcile_notice(
                 added=list(changes[1][2]),
@@ -498,12 +498,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 restarted=list(changes[0][2]),
                 tool_count=len(new_tools),
             )
-            with suppress(Exception):
-                from agent.plugin_live_notes import queue_plugin_notice
-                session_entry = await self.async_session_store.get_or_create_session(event.source)
-                live_agent = self._get_live_agent_for_session(session_entry.session_id) if hasattr(self, "_get_live_agent_for_session") else None
-                if live_agent is not None:
-                    queue_plugin_notice(live_agent, "mcp:reconcile", notice)
+            self._mcp_reload_refresh_cached_agents(multiplex, event.source.profile, notice=notice)
 
             return "\n".join(lines)
 

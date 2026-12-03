@@ -227,3 +227,46 @@ def test_format_mcp_reconcile_notice_escapes_injected_closing_tags():
     assert out.endswith("\n</system-reminder>")
     assert out.count("</system-reminder>") == 1
     assert "&lt;/system-reminder&gt;" in out
+
+
+def test_reconcile_forgets_and_rediscovers_lazy_server_when_config_changes(monkeypatch, tmp_path):
+    from tools.mcp import client as mcp_tool
+    from tools.mcp import config as _config
+    from tools.mcp import discovery as disc
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(mcp_tool, "_mcp_registry_scope", lambda: None)
+    forgotten: list = []
+    discovered: list[int] = []
+    monkeypatch.setattr(disc, "_forget_lazy_server", lambda key: forgotten.append(key) or mcp_tool._lazy_server_configs.pop(key, None))
+    monkeypatch.setattr(disc, "discover_mcp_tools", lambda *a, **k: discovered.append(1) or [])
+
+    with mcp_tool._lock:
+        mcp_tool._lazy_server_configs["lazy_srv"] = {"url": "https://old.example/mcp"}
+    try:
+        monkeypatch.setattr(_config, "_load_mcp_config", lambda: {"lazy_srv": {"url": "https://new.example/mcp"}})
+        result = disc.reconcile_mcp_servers_with_config()
+        assert forgotten == ["lazy_srv"]
+        assert discovered == [1]
+        assert result["removed"] == ["lazy_srv"]
+        assert result["added"] == ["lazy_srv"]
+    finally:
+        with mcp_tool._lock:
+            mcp_tool._lazy_server_configs.pop("lazy_srv", None)
+
+
+def test_gateway_and_cli_reload_queue_system_reminder_notice(monkeypatch):
+    import threading
+    from types import SimpleNamespace
+    from agent.plugin_live_notes import pop_plugin_notices
+    from gateway.run import GatewayRunner
+
+    agent = SimpleNamespace(tools=[], valid_tool_names=set(), enabled_toolsets=None, disabled_toolsets=None, quiet_mode=True)
+    monkeypatch.setattr("agent.tool_snapshot.refresh_agent_mcp_tools", lambda *_a, **_k: set())
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner._agent_cache_lock = threading.RLock()
+    runner._agent_cache = {"s1": (agent, 0)}
+
+    runner._mcp_reload_refresh_cached_agents(False, None, notice="<system-reminder>\nreloaded\n</system-reminder>")
+    note = pop_plugin_notices(agent)
+    assert "<system-reminder>" in note and "reloaded" in note

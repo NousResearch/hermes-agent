@@ -1113,7 +1113,7 @@ class CLIInfoMixin:
             notice = format_mcp_reconcile_notice(
                 added=list(diff.get("Added") or ()),
                 removed=list(diff.get("Removed") or ()),
-                restarted=list(diff.get("Updated") or ()),
+                restarted=list(diff.get("Reconnected") or ()),
                 tool_count=len(new_tools),
             )
             if self.agent is not None:

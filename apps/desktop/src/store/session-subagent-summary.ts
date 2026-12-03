@@ -1,13 +1,26 @@
 import { computed } from 'nanostores'
 
-import { $liveWorkRoster, noteEventFed, rosterLiveEntries, rosterSaysIdle } from './live-work-roster'
+import {
+  $liveWorkRoster,
+  $liveWorkRosterRoutes,
+  noteEventFed,
+  rosterLiveEntries,
+  rosterSaysIdle
+} from './live-work-roster'
 import { $sessions, lineageAliases } from './session'
 import { $sessionStates } from './session-states'
-import { $subagentsBySession, activeSubagentCount, type SubagentProgress } from './subagents'
+import { $subagentsBySession, activeSubagentCount, type SubagentProgress, type SubagentStatus } from './subagents'
+
+export interface SubagentPopoverTask {
+  goal: string
+  id: string
+  startedAt: number
+  status: SubagentStatus
+}
 
 export interface SessionSubagentSummary {
   activeCount: number
-  tasks: readonly SubagentProgress[]
+  tasks: readonly SubagentPopoverTask[]
 }
 
 export const EMPTY_SUBAGENT_SUMMARY: SessionSubagentSummary = Object.freeze({
@@ -32,7 +45,7 @@ function selectPopoverTasks(items: readonly SubagentProgress[]): SubagentProgres
   return scoped.sort((a, b) => a.startedAt - b.startedAt || a.taskIndex - b.taskIndex || a.id.localeCompare(b.id))
 }
 
-function sameTasks(a: readonly SubagentProgress[], b: readonly SubagentProgress[]): boolean {
+function sameTasks(a: readonly SubagentPopoverTask[], b: readonly SubagentPopoverTask[]): boolean {
   if (a.length !== b.length) {
     return false
   }
@@ -86,8 +99,8 @@ function stabilizeSummaries(
 let cachedSummaries: Readonly<Record<string, SessionSubagentSummary>> = {}
 
 export const $sessionSubagentSummaryById = computed(
-  [$subagentsBySession, $sessionStates, $sessions, $liveWorkRoster],
-  (bySession, states, sessions, roster) => {
+  [$subagentsBySession, $sessionStates, $sessions, $liveWorkRoster, $liveWorkRosterRoutes],
+  (bySession, states, sessions, roster, routes) => {
     const next: Record<string, SessionSubagentSummary> = {}
     const eventFedAt = new Map<string, number>()
 
@@ -107,9 +120,12 @@ export const $sessionSubagentSummaryById = computed(
       }
     }
 
-    // Rows no current event feed speaks for (off screen, every row after a reload) count what the roster read.
-    for (const { aliases, count } of rosterLiveEntries(roster, 'subagents', eventFedAt, sessions)) {
-      claimAliases(next, aliases, { activeCount: count, tasks: [] })
+    // Rows no current event feed speaks for (off screen, every row after a reload) count and list what the roster read.
+    for (const { aliases, count, tasks } of rosterLiveEntries(roster, 'subagents', eventFedAt, sessions, routes)) {
+      const sorted =
+        tasks.length > 1 ? [...tasks].sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id)) : tasks
+
+      claimAliases(next, aliases, { activeCount: count, tasks: sorted })
     }
 
     return (cachedSummaries = stabilizeSummaries(cachedSummaries, next))

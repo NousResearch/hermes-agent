@@ -6,7 +6,7 @@ import { type TodoItem, type TodoStatus, todoTree } from '@/lib/todos'
 
 import { $gateway } from './gateway'
 import { $goalsBySession, type GoalStatus } from './goals'
-import { $liveWorkRoster, noteEventFed, rosterLiveIds, rosterSaysIdle } from './live-work-roster'
+import { $liveWorkRoster, $liveWorkRosterRoutes, noteEventFed, rosterLiveIds, rosterSaysIdle } from './live-work-roster'
 import { dispatchNativeNotification } from './native-notifications'
 import { notifyError } from './notifications'
 import {
@@ -72,8 +72,8 @@ const backgroundWrittenAt = new WeakMap<readonly ComposerStatusItem[], number>()
 // reference when unchanged so rows reading this don't re-render per token.
 let backgroundRunningIds: readonly string[] = []
 export const $backgroundRunningSessionIds = computed(
-  [$backgroundStatusBySession, $sessionStates, $sessions, $liveWorkRoster],
-  (bg, states, sessions, roster) => {
+  [$backgroundStatusBySession, $sessionStates, $sessions, $liveWorkRoster, $liveWorkRosterRoutes],
+  (bg, states, sessions, roster, routes) => {
     const ids = new Set<string>()
     const eventFedAt = new Map<string, number>()
 
@@ -96,7 +96,7 @@ export const $backgroundRunningSessionIds = computed(
     }
 
     // Rows no current event feed speaks for (off screen, every row after a reload).
-    for (const alias of rosterLiveIds(roster, 'background', eventFedAt, sessions)) {
+    for (const alias of rosterLiveIds(roster, 'background', eventFedAt, sessions, routes)) {
       ids.add(alias)
     }
 

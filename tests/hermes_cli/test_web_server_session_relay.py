@@ -418,8 +418,8 @@ class TestRouteHook:
         calls = []
 
         class Relay:
-            async def relay(self, ws, identity, subprotocol):
-                calls.append((identity, subprotocol))
+            async def relay(self, ws, identity, subprotocol, local=None):
+                calls.append((identity, subprotocol, local is not None))
                 await ws.accept()
                 await ws.close(code=4999)
 
@@ -429,7 +429,7 @@ class TestRouteHook:
             with pytest.raises(WebSocketDisconnect) as closed:
                 ws.receive_text()
         assert closed.value.code == 4999
-        assert calls == [(None, None)]
+        assert calls == [(None, None, True)]
 
     def test_without_a_relay_main_dispatcher_answers(self, app, monkeypatch):
         monkeypatch.setattr(app.state, "session_relay", None, raising=False)
@@ -507,3 +507,97 @@ class TestOldShapes:
 def test_dashboard_sessions_is_a_known_config_key():
     from hermes_cli.config import _validate_config_key
     assert _validate_config_key("dashboard.sessions") == (True, None)
+
+
+class TestAttachOnlyHostsKeepChatting:
+    """An attach-only host (Windows service session, managed install) with no gateway running: the old
+    process is the only session owner, so the socket keeps main's in-process path. Anything else refuses."""
+
+    @staticmethod
+    def _client(relay, calls):
+        app = FastAPI()
+
+        @app.websocket("/api/ws")
+        async def ws_route(ws: WebSocket) -> None:
+            async def local():
+                calls.append("local")
+                await ws.accept()
+                await ws.send_text("in-process")
+                await ws.close(code=1000)
+
+            await relay.relay(ws, None, None, local=local)
+
+        return TestClient(app)
+
+    @pytest.fixture
+    def host(self, monkeypatch):
+        from hermes_cli import gateway_runtime
+        verdict = {}
+        monkeypatch.setattr(relay_mod, "_SETTLE_S", 0.0)
+        monkeypatch.setattr(relay_mod, "attach_only_reason", lambda home=None: "windows_service_session")
+        monkeypatch.setattr(gateway_runtime, "run_elsewhere_verdict", lambda home: None)
+        monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime",
+                            lambda *a, **k: pytest.fail("an attach-only host started a gateway"))
+        monkeypatch.setattr(gateway_runtime, "discover_gateway_endpoint", lambda home, timeout: verdict["found"])
+        return verdict
+
+    def test_no_gateway_running_takes_the_in_process_path_and_says_so(self, host, tmp_path):
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        host["found"] = GatewayDiscovery("absent")
+        relay, calls = relay_mod.SessionRelay(tmp_path), []
+        with self._client(relay, calls).websocket_connect("/api/ws") as ws:
+            assert ws.receive_text() == "in-process"
+        assert calls == ["local"]
+        snap = relay.snapshot()
+        assert snap["state"] == "local" and snap["reason"] == "gateway_absent:attach_only_windows_service_session"
+        assert snap["local_sockets"] == 1
+
+    @pytest.mark.parametrize("found", [
+        dict(state="inaccessible", reason_code="gateway_other_session"),  # a gateway runs but refuses this session
+        dict(state="starting"),
+    ])
+    def test_a_gateway_present_but_unusable_is_refused(self, host, tmp_path, found):
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        host["found"] = GatewayDiscovery(**found)
+        relay, calls = relay_mod.SessionRelay(tmp_path), []
+        with self._client(relay, calls).websocket_connect("/api/ws") as ws:
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_text()
+        assert calls == [] and closed.value.code == relay_mod.CLOSE_GATEWAY_UNAVAILABLE
+
+    def test_an_unknown_profile_is_still_refused(self, host, tmp_path, monkeypatch):
+        from fastapi import HTTPException
+
+        from hermes_cli import web_server_profiles
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        host["found"] = GatewayDiscovery("absent")
+
+        def resolve(name):
+            raise HTTPException(status_code=404, detail="nope")
+
+        monkeypatch.setattr(web_server_profiles, "_resolve_profile_dir", resolve)
+        calls = []
+        with self._client(relay_mod.SessionRelay(tmp_path), calls).websocket_connect("/api/ws?profile=x") as ws:
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_text()
+        assert calls == [] and "profile_unknown" in closed.value.reason
+
+    def test_a_normal_host_never_takes_the_local_path(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(relay_mod, "attach_only_reason", lambda home=None: None)
+
+        async def dial(home, subject):
+            raise relay_mod.GatewayUnavailable("gateway_inaccessible:runtime_start_failed")
+
+        monkeypatch.setattr(relay_mod, "dial_gateway", dial)
+        calls = []
+        with self._client(relay_mod.SessionRelay(tmp_path), calls).websocket_connect("/api/ws") as ws:
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_text()
+        assert calls == [] and closed.value.code == relay_mod.CLOSE_GATEWAY_UNAVAILABLE
+
+    def test_local_owner_is_only_absent_plus_an_attach_only_rule(self):
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        assert relay_mod._local_owner(GatewayDiscovery("absent", reason_code="attach_only_managed_install"))
+        assert not relay_mod._local_owner(GatewayDiscovery("absent"))
+        assert not relay_mod._local_owner(GatewayDiscovery("inaccessible", reason_code="attach_only_managed_install"))
+        assert not relay_mod._local_owner(GatewayDiscovery("absent", reason_code="profile_runs_elsewhere"))

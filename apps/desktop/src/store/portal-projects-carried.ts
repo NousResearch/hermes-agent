@@ -84,6 +84,34 @@ export function visiblePortalCarriedRows(carried: Readonly<Record<string, Carrie
     .map(entry => entry.row)
 }
 
+/** Follow a renamed profile: its carried chats move to the new agent under the new profile name, or
+ *  they would bring back an agent for the old one. */
+export function rekeyPortalCarriedSessions(from: AgentSidebarOwner, to: AgentSidebarOwner): void {
+  const fromAgent = agentSidebarKey(from)
+  const current = $portalCarriedSessions.get()
+  const next: Record<string, CarriedPortalSession> = {}
+  let changed = false
+
+  for (const [key, entry] of Object.entries(current)) {
+    if (entry.agent !== fromAgent) {
+      next[key] = entry
+
+      continue
+    }
+
+    changed = true
+    next[carriedKey(to, key.slice(fromAgent.length + 1))] = {
+      ...entry,
+      agent: agentSidebarKey(to),
+      row: { ...entry.row, profile: to.profile }
+    }
+  }
+
+  if (changed) {
+    $portalCarriedSessions.set(next)
+  }
+}
+
 /** Drop a deleted profile's carried chats, so they bring back no agent for it. */
 export function dropPortalCarriedSessions(owner: AgentSidebarOwner): void {
   const agent = agentSidebarKey(owner)

@@ -51,6 +51,7 @@ import { registryConnectionKind } from './connection-registry-state'
 import { dropDesktopMetricsForProfile, migrateDesktopMetricsForProfile, recordDislike } from './desktop-metrics'
 import { dialedGatewayModeFor } from './gateway'
 import { dropPortalAgentProjects, rekeyPortalAgentProjects } from './portal-projects'
+import { rekeyPortalCarriedSessions } from './portal-projects-carried'
 import {
   adoptPendingRuntimeTabs,
   dropPreviewTabsForProfile,
@@ -2797,6 +2798,7 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
     agentSidebarKey({ connectionId: null, profile: from }),
     agentSidebarKey({ connectionId: null, profile: to })
   )
+  rekeyPortalCarriedSessions({ connectionId: null, profile: from }, { connectionId: null, profile: to })
   migrateQueuedLaunchPicksForProfile(from, to)
 }
 

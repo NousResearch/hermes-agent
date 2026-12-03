@@ -54,6 +54,7 @@ import {
   renamePortalProject,
   resolvePortalProjectForSession
 } from '@/store/portal-projects'
+import { $portalCarriedSessions, carryPortalSession, visiblePortalCarriedRows } from '@/store/portal-projects-carried'
 import {
   addPortalProjectFolderSynced,
   createPortalProjectSynced,
@@ -65,11 +66,13 @@ import {
 } from '@/store/portal-projects-sync'
 import { $sessions } from '@/store/session'
 import { dropTilesForProfile, migrateTilesForProfile } from '@/store/session-states'
+import { makeSessionInfo } from '@/test/session-info'
 const owner = { connectionId: null, profile: 'default' }
 
 beforeEach(() => {
   window.localStorage.clear()
   $portalAgentProjects.set({})
+  $portalCarriedSessions.set({})
   $portalProjectExpanded.set({})
   $portalProjectSessions.set({})
   $portalProjectBackendSupport.set({})
@@ -135,8 +138,15 @@ describe('portal-projects store', () => {
     const research = { connectionId: null, profile: 'research' }
     const renamed = { connectionId: null, profile: 'renamed' }
     const project = createPortalProject(research, 'Research notes', 's1')!.project
+    const older = makeSessionInfo({ id: 's-older', profile: 'research', title: 'Older moved chat' })
+    carryPortalSession(research, 's-older', project.id, { hydrated: older, loaded: false })
 
     await migrateTilesForProfile('research', 'renamed')
+
+    // An older chat carried after a move goes with the profile, under its new name.
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get())).toEqual([
+      expect.objectContaining({ id: 's-older', profile: 'renamed', project_id: project.id })
+    ])
 
     expect(agentPortalProjectsFor($portalAgentProjects.get(), research).projects).toEqual([])
     expect(agentPortalProjectsFor($portalAgentProjects.get(), renamed).projects.map(p => p.name)).toEqual([
@@ -149,6 +159,7 @@ describe('portal-projects store', () => {
 
     expect($portalAgentProjects.get()).toEqual({})
     expect($portalProjectExpanded.get()).toEqual({})
+    expect($portalCarriedSessions.get()).toEqual({})
   })
 
   it('arms from an existing chat without prematurely disarming and files the newly created session', () => {

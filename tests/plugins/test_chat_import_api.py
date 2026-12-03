@@ -4,6 +4,7 @@ import asyncio
 import importlib.util
 import io
 import json
+import os
 import sqlite3
 import sys
 import threading
@@ -205,13 +206,16 @@ def test_preview_rejects_bad_uploads(client, files, detail):
     assert response.json()["detail"] == detail
 
 
-def test_preview_rejects_uploads_over_the_limit(client, plugin, monkeypatch):
-    monkeypatch.setattr(plugin.archive, "MAX_UPLOAD_BYTES", 10)
+def test_preview_accepts_exports_carrying_large_media(client):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as export:
+        export.writestr("conversations.json", json.dumps(CLAUDE_EXPORT))
+        export.writestr("media/video.mp4", os.urandom(30 * 1024 * 1024), compress_type=zipfile.ZIP_STORED)
 
-    response = client.post(
-        f"{PREFIX}/preview", files=[("file", ("x.zip", _zip({"conversations.json": CLAUDE_EXPORT}), "application/zip"))])
+    response = client.post(f"{PREFIX}/preview", files=[("file", ("export.zip", buffer.getvalue(), "application/zip"))])
 
-    assert response.status_code == 413
+    assert response.status_code == 200
+    assert [c["id"] for c in response.json()["conversations"]] == ["conv-1", "conv-2"]
 
 
 def test_job_fails_when_the_database_cannot_open(client, plugin, monkeypatch):

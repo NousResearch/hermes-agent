@@ -8,7 +8,7 @@ import threading
 import uuid
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from fastapi import APIRouter, File, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
@@ -68,16 +68,18 @@ def _open_db() -> Any:
     return SessionDB()
 
 
-async def _read_upload(upload: UploadFile) -> bytes:
-    data = await upload.read(archive.MAX_UPLOAD_BYTES + 1)
-    if len(data) > archive.MAX_UPLOAD_BYTES:
-        raise ImportFailure(413, "Export file is larger than 25 MB", tracing.STEP_UPLOAD_READ)
-    return data
+def _fingerprint(source: BinaryIO) -> str:
+    digest = hashlib.sha256()
+    source.seek(0)
+    for block in iter(lambda: source.read(1024 * 1024), b""):
+        digest.update(block)
+    source.seek(0)
+    return digest.hexdigest()
 
 
-def _analyze(data: bytes) -> tuple[Any, list[Any]]:
+def _analyze(source: BinaryIO) -> tuple[Any, list[Any]]:
     try:
-        return archive.analyze_zip(data, parsers.detect_parser)
+        return archive.analyze_zip(source, parsers.detect_parser)
     except ValueError as exc:
         raise ImportFailure(400, str(exc), tracing.STEP_ARCHIVE_READ) from None
 
@@ -118,15 +120,17 @@ def _remember(provider_id: str, provider_name: str, conversations: list[Any], up
 @router.post("/preview")
 async def preview(file: UploadFile = File(...)) -> dict[str, Any]:
     name = (file.filename or "").lower()
-    data = await _read_upload(file)
 
     if name.endswith(".json"):
-        raise _data_file_required(data)
+        raise _data_file_required(await file.read())
     if not name.endswith(".zip") and file.content_type not in ZIP_CONTENT_TYPES:
         raise ImportFailure(400, UNSUPPORTED_FILE, tracing.STEP_UPLOAD_READ)
 
-    parser, conversations = _analyze(data)
-    return _remember(parser.provider_id, parser.provider_name, conversations, hashlib.sha256(data).hexdigest())
+    # No size cap: exports carry the user's media (a Grok export is easily 100+ MB) and only the
+    # conversation files are unpacked. Starlette spools the upload to disk, so read it from there.
+    upload_id = _fingerprint(file.file)
+    parser, conversations = _analyze(file.file)
+    return _remember(parser.provider_id, parser.provider_name, conversations, upload_id)
 
 
 def _log_failed_conversations(job: dict[str, Any], failed: dict[str, str]) -> None:

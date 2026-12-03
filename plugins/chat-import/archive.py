@@ -1,16 +1,14 @@
 from __future__ import annotations
 
-import io
 import zipfile
-from typing import Any
+from typing import Any, BinaryIO
 
-MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_MEMBER_BYTES = 512 * 1024 * 1024
 
 
-def analyze_zip(data: bytes, detect_parser: Any) -> tuple[Any, list[Any]]:
+def analyze_zip(source: BinaryIO, detect_parser: Any) -> tuple[Any, list[Any]]:
     try:
-        archive = zipfile.ZipFile(io.BytesIO(data))
+        archive = zipfile.ZipFile(source)
     except zipfile.BadZipFile:
         raise ValueError("Please select a ZIP export archive or a Claude JSON manifest file.") from None
 

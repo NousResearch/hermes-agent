@@ -256,17 +256,17 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 
 ### Remote repository writes with nobody present
 
-Attended sessions merge, publish and push with no prompt, as a person at the keyboard asked for it. With
-nobody present to approve (a cron job, a `hermes chat -q` run, an unattended platform, or a turn a Kanban
-wake, a background process or a delegation result started, whose `cron_mode`/`single_query_mode`/`unattended_mode`
-is `deny`), Hermes refuses these instead:
+A turn a person asked for merges, publishes and pushes with no prompt: an attended session, or your own
+`hermes chat -q`. A turn Hermes started by itself (a cron job, a webhook/API or other unattended platform
+session, or a turn a Kanban wake, a background process or a delegation result started), when its
+`cron_mode`/`unattended_mode` is `deny`, refuses these instead:
 
 - `gh pr merge`
 - `gh release create` / `gh release delete`
 - `gh api` writes: `-X`/`--method` POST, PUT, PATCH or DELETE, field flags (`-f`/`-F`/`--input`) on a REST endpoint, and GraphQL mutations
 - `git push` to `main` or `master` (including `HEAD:main`, `+main`, `:main` and `--delete main`), `git push --all` and `--mirror`
 
-A push to any other branch still runs, so Kanban workers and cron jobs keep pushing their work branches.
+A push to any other branch still runs, so cron jobs and woken turns keep pushing their work branches.
 To let an unattended job do one of these, add its rule key (shown in the refusal, e.g.
 `git push to main/master (default branch)`) to `command_allowlist`, or set the context's mode to `approve`.
 

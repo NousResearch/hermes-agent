@@ -1,10 +1,10 @@
 """Remote repository writes that only a person may approve when nobody is present (#60056).
 
-Attended sessions run these with no prompt, as before: a user at the keyboard asked for the push
-or the merge. The approval gate checks them only in an unattended context (cron, ``-q``, unattended
-platforms, Kanban wake turns) whose ``approvals.<ctx>_mode`` is ``deny``, so an agent nobody is
-watching cannot merge a PR, publish a release, write through the GitHub API or push to the default
-branch on its own. A feature-branch push stays allowed: Kanban workers and cron jobs push their
+A turn a person asked for runs these with no prompt, as before: an attended session, or their own
+``hermes chat -q``. The approval gate checks them only in a context whose turn Hermes started by itself
+(cron, unattended platforms, Kanban / process / delegation wake turns) and whose
+``approvals.<ctx>_mode`` is ``deny``, so an agent nobody asked cannot merge a PR, publish a release,
+write through the GitHub API or push to the default branch on its own. A feature-branch push stays allowed: Kanban workers and cron jobs push their
 branches as normal work. Each description is the approval key ``command_allowlist`` accepts.
 """
 

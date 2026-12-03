@@ -226,6 +226,12 @@ export function closePortalCreateProjectDialog(): void {
   $portalCreateProjectDialog.set(null)
 }
 
+/** The projects the sidebar lists: `projects.list` also returns archived rows, which the store keeps
+ *  (flagged `archived`) so membership resolution treats them as inactive rather than deleted. */
+export function activePortalProjects(projects: readonly PortalProject[]): PortalProject[] {
+  return projects.filter(project => !project.archived)
+}
+
 export function agentPortalProjectsFor(
   all: Record<string, AgentPortalProjects>,
   owner: AgentSidebarOwner

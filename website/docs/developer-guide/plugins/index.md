@@ -684,6 +684,62 @@ returns an `AccountUsageSnapshot` (plan, session/weekly windows with
 **Sign-out** belongs to Hermes, not to a plugin: point users at
 `hermes auth logout openai-codex` instead of deleting credential files.
 
+### Read provider metadata
+
+Use `hermes_cli.auth.configured_credential_slot_counts()` for route IDs
+and exact counts of persisted credential slots. This is the effective
+inventory: the active profile's pool first, then the read-only global-root
+fallback for routes the profile lacks (profile wins). Routes with a stored
+providers-section state but no pool entries count one slot. Custom route IDs
+are included; empty pools and empty states are omitted. This does not expose
+credentials, account labels or identities. Counts reflect persisted slots
+and do not establish entitlement, sign-in health or distinct accounts. An
+unreadable, corrupt, or malformed relevant store raises an error rather than
+certify an incomplete inventory. No store is created, migrated, or updated.
+A missing route is unknown, not zero: entries seeded from environment
+variables are not covered, so never read absence as "unconfigured".
+
+Use `agent.account_usage.supports_account_usage(provider)` to check whether
+an exact provider ID has a usage handler, without making a usage request.
+A positive result describes the handler, independent of account credentials
+or an eventual usage response.
+
+Use `hermes_cli.models_pricing.supports_native_pricing(provider)` to check
+coverage without fetching, and
+`hermes_cli.models_pricing.get_native_model_pricing(provider)` to read
+the active profile's cached provider-native price metadata. Pass
+`model_ids=[...]` to project only the exact model IDs needed. A plugin that
+discloses provider metadata requests may pass `cached_only=False` to allow
+Hermes to populate its cache from the provider. Hermes owns the credentials
+and request path.
+
+Each native row carries the provider's effective rates in USD per token.
+When the provider separately publishes its list rates, the row includes an
+`original` block with that basis. Both carry `prompt` and `completion`, plus
+`input_cache_read` and `input_cache_write` wherever the source supplies them.
+Missing cache fields remain unknown. An explicit zero is a published rate.
+For an accounting report that compares reference list value with a
+provider's discounted rates, use each basis independently. For a caller that
+needs a single resolved billing price, including the included-subscription
+case, use Hermes' usage pricing lookup when available. This inventory
+returns only provider-native evidence and does not synthesise prices for
+included routes, absent models or providers without a native source.
+
+```python
+from agent.account_usage import supports_account_usage
+from hermes_cli.auth import configured_credential_slot_counts
+from hermes_cli.models_pricing import get_native_model_pricing, supports_native_pricing
+
+
+def describe_route(provider):
+    slots = configured_credential_slot_counts().get(provider, 0)
+    if not slots:
+        return None  # no persisted slots evidenced for this route
+    prices = get_native_model_pricing(provider) if supports_native_pricing(provider) else {}
+    return {"slots": slots, "models_priced": sorted(prices),
+            "usage_supported": supports_account_usage(provider)}
+```
+
 ### Use your own OAuth client (Google and other APIs)
 
 A plugin that calls a third-party API with the user's own OAuth client (a

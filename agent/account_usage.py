@@ -648,6 +648,18 @@ _READ_ONLY_USAGE_FETCHERS: dict[str, Callable[[Optional[str], Optional[str]], Op
 PLUGIN_USAGE_HOOK_DEADLINE_S = 10.0
 
 
+def supports_account_usage(provider: str) -> bool:
+    """Whether the exact provider ID has an account usage handler. No usage read is started."""
+    from providers import get_provider_profile
+    from providers.base import ProviderProfile
+
+    slug = str(provider or "").strip().lower()
+    if slug in _USAGE_FETCHERS:
+        return True
+    profile = get_provider_profile(slug)
+    return profile is not None and type(profile).fetch_account_usage is not ProviderProfile.fetch_account_usage
+
+
 def _call_plugin_usage_hook(profile, base_url: Optional[str], api_key: Optional[str]) -> Optional[AccountUsageSnapshot]:
     """Run the profile hook under the shared deadline. Exceptions, and a hook past the deadline
     (``TimeoutError``), re-raise in the caller so ``fetch_account_usage`` fails open, names the

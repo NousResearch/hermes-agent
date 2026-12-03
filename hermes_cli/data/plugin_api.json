@@ -99,6 +99,14 @@
       ]
     },
     {
+      "source": "plugins/index.md § Read provider metadata",
+      "entries": [
+        "hermes_cli.auth:configured_credential_slot_counts",
+        "hermes_cli.models_pricing:get_native_model_pricing",
+        "hermes_cli.models_pricing:supports_native_pricing"
+      ]
+    },
+    {
       "source": "developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements",
       "entries": [
         "persistence",

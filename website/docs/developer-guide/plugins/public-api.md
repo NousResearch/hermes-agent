@@ -104,6 +104,9 @@ with a name allows that one name only.
 | `tools.browser_supervisor_capture` | whole module | developer-guide / plugins docs |
 | `tools.computer_use.backend` | whole module | developer-guide / plugins docs |
 | `tools.registry` | whole module | developer-guide / plugins docs |
+| `hermes_cli.auth` | `configured_credential_slot_counts` | plugins/index.md § Read provider metadata |
+| `hermes_cli.models_pricing` | `get_native_model_pricing` | plugins/index.md § Read provider metadata |
+| `hermes_cli.models_pricing` | `supports_native_pricing` | plugins/index.md § Read provider metadata |
 | `persistence` | whole module | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
 | `persistence.conversation.messages` | whole module | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
 | `persistence.conversation.search` | whole module | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |

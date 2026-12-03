@@ -72,7 +72,9 @@ async def _commit(authority, ref, entry, operation):
     except AuthorityRefusal as exc:
         if exc.reason == 'session_busy':
             return None
-        return {'session_id': ref.session_id, 'operation': operation, 'status': 'refused', 'reason': exc.reason}
+        # A post-commit default-save failure carries a sanitized partial-apply explanation.
+        return {'session_id': ref.session_id, 'operation': operation, 'status': 'refused', 'reason': exc.reason,
+                **({'note': exc.detail} if exc.detail else {})}
     except Exception:
         # Resolving the pick failed (provider auth, catalog, resolver crash). This runs before the
         # claim, so letting it escape would kill or wedge the drain on the same pick forever.
@@ -138,7 +140,7 @@ async def apply_deferred_pick(authority, ref, live):
         return
     await asyncio.to_thread(store.runtime.forget_deferred_pick, ref.session_id, stored=raw)
     if result.get('status') == 'refused':
-        logger.warning('Deferred model pick on %s not applied: %s', ref.session_id, result.get('reason'))
+        logger.warning('Deferred model pick on %s refused: %s', ref.session_id, result.get('reason'))
         # Named for the viewers that showed "applies from your next message": the target that was
         # refused, and the committed model they must show again.
         current = await asyncio.to_thread(store.sessions.get, ref.session_id)

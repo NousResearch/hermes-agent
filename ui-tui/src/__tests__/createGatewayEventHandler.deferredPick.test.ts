@@ -32,6 +32,19 @@ describe('a model pick made during a turn that did not apply at the boundary', (
     expect(getUiState().info?.model).toBe('frozen')
   })
 
+  it('reports a committed session with an unsaved profile default without calling the pick unapplied', () => {
+    patchUiState({ info: { model: 'original', provider: 'old' } as any, sid: 'sess-1' })
+    const sys = vi.fn()
+    const note = 'The session model changed, but saving the profile default failed. Fix the configuration write error, then issue /model <model> --global again.'
+
+    createGatewayEventHandler(ctx(sys))({ payload: { model: 'picked', note, operation: 'model', provider: 'custom',
+      reason: 'storage_unavailable', session_id: 'sess-1', status: 'refused', target_model: 'picked' },
+    session_id: 'sess-1', type: 'session.updated' } as any)
+
+    expect(sys).toHaveBeenCalledExactlyOnceWith(note)
+    expect(getUiState().info).toMatchObject({ model: 'picked', provider: 'custom' })
+  })
+
   it.each([undefined, 'global'] as const)('a guarded pick re-sends with its scope (%s) and owner token', async scope => {
     patchUiState({ info: { model: 'frozen' } as any, sid: 'sess-1' })
     const context = ctx()

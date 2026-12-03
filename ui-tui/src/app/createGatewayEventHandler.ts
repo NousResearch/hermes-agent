@@ -603,9 +603,9 @@ function applyUsageTick(payload: Extract<AnyGatewayEvent, { type: 'session.usage
   }
 }
 
-/** A model pick made during a turn resolves at the next turn boundary. The owner announces a pick
- *  that did not apply on `session.updated`: a refusal is named and the committed model shown again;
- *  a guarded target asks with the same dialog as `/model`. Applied picks arrive as session.info. */
+/** A model pick made during a turn resolves at the next turn boundary. On `session.updated`,
+ *  the owner names a refusal or a partial apply (session changed, profile default unsaved) and
+ *  supplies the committed model; a guarded target asks as `/model` does. Applied picks arrive as session.info. */
 function applyDeferredPickOutcome(
   update: Record<string, unknown> | undefined,
   sid: null | string | undefined,
@@ -623,7 +623,9 @@ function applyDeferredPickOutcome(
       patchUiState({ info: { ...info, model: update.model, ...(typeof update.provider === 'string' ? { provider: update.provider } : {}) } })
     }
 
-    sys(t('slashCmd.session.model.deferredRefused', String(update.target_model ?? ''), String(update.reason ?? 'refused')))
+    sys(typeof update.note === 'string'
+      ? update.note
+      : t('slashCmd.session.model.deferredRefused', String(update.target_model ?? ''), String(update.reason ?? 'refused')))
 
     return
   }

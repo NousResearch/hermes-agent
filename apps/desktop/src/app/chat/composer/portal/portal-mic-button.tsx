@@ -1,7 +1,7 @@
 import { Button } from '@/components/ui/button'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { iconSize, Loader2, Mic, Square } from '@/lib/icons'
+import { iconSize, Mic, Square } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { recordAction } from '@/store/desktop-metrics'
 
@@ -21,9 +21,10 @@ interface PortalMicButtonProps {
 export function PortalMicButton({ disabled, onDictate, status }: PortalMicButtonProps) {
   const { t } = useI18n()
   const c = t.composer
+  // The MICROPHONE decides: a clip that is still decoding does not hold the button, so the next
+  // take can start immediately. Transcribing progress stays in the dictation strip.
   const recording = status === 'recording'
-  const busy = status === 'transcribing'
-  const label = recording ? c.stopDictation : busy ? c.transcribingDictation : c.dictate
+  const label = recording ? c.stopDictation : c.dictate
 
   return (
     <Tip
@@ -36,7 +37,7 @@ export function PortalMicButton({ disabled, onDictate, status }: PortalMicButton
         aria-label={label}
         aria-pressed={recording}
         className={cn(GHOST_ICON_BTN, 'portal-composer-mic', recording && ACTIVE_ICON_BTN)}
-        disabled={disabled || busy}
+        disabled={disabled}
         onClick={() => {
           recordAction('composer.dictate', 'click')
           onDictate()
@@ -45,13 +46,7 @@ export function PortalMicButton({ disabled, onDictate, status }: PortalMicButton
         type="button"
         variant="ghost"
       >
-        {recording ? (
-          <Square className={cn('fill-current', iconSize.xs)} />
-        ) : busy ? (
-          <Loader2 className={cn('animate-spin', iconSize.sm)} />
-        ) : (
-          <Mic className={iconSize.sm} />
-        )}
+        {recording ? <Square className={cn('fill-current', iconSize.xs)} /> : <Mic className={iconSize.sm} />}
       </Button>
     </Tip>
   )

@@ -3979,7 +3979,6 @@ export const esOverrides = {
     endConversation: 'Terminar conversación de voz',
     endShort: 'Terminar',
     stopDictation: 'Detener dictado',
-    transcribingDictation: 'Transcribiendo dictado',
     voiceControls: 'Voz',
     sessionControls: 'Controles de sesión',
     voiceEngine: 'Motor del chat de voz',

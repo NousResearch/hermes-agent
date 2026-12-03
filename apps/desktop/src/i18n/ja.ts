@@ -2551,7 +2551,6 @@ export const jaOverrides = {
     endConversation: '音声会話を終了',
     endShort: '終了',
     stopDictation: '口述を停止',
-    transcribingDictation: '口述を文字起こし中',
     voiceControls: '音声',
     sessionControls: 'セッション設定',
     voiceDictation: '音声口述',

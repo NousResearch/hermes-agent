@@ -3994,7 +3994,6 @@ export const frOverrides = {
     endConversation: 'Terminer la conversation vocale',
     endShort: 'Terminer',
     stopDictation: 'Arrêter la dictée',
-    transcribingDictation: 'Transcription de la dictée',
     voiceControls: 'Voix',
     sessionControls: 'Contrôles de session',
     voiceEngine: 'Moteur de conversation vocale',

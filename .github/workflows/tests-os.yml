@@ -138,6 +138,25 @@ jobs:
         shell: cmd
         run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\ci\warm_powershell_module_cache.ps1
 
+      - name: Restore per-file duration cache
+        # Same mechanism as tests.yml's duration cache, in separate per-lane entries
+        # (``os-`` prefix, below). run_tests_parallel.py submits files
+        # longest-first only when test_durations.json exists; without it they start in
+        # path order, so the slowest Windows files (tests/scripts/desktop_update,
+        # tests/scripts/install) start last and run alone for the job's final 30-50 s.
+        # It also arms the per-file timeout scaler (_effective_file_timeout), which only
+        # ever raises a file's bound. Exact key never matches (run_id differs);
+        # restore-keys picks the newest main save for this marker and architecture.
+        # The ``os-`` prefix keeps tests.yml's ``test-durations-`` restore-key from
+        # matching these entries and this one from matching tests.yml's. PRs read, only
+        # main writes; no cache means today's path order.
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: test_durations.json
+          key: os-test-durations-never-exact
+          restore-keys: |
+            os-test-durations-${{ matrix.marker }}-${{ runner.arch }}-
+
       - name: Run ${{ matrix.marker }} tests
         # scripts/run_tests.sh — the canonical runner, same as every other
         # lane: per-file subprocess isolation (run_tests_parallel.py). It
@@ -221,6 +240,15 @@ jobs:
           OPENROUTER_API_KEY: ''
           OPENAI_API_KEY: ''
           NOUS_API_KEY: ''
+
+      - name: Save per-file duration cache (main only)
+        # As in tests.yml: the runner writes only green first-attempt durations, and a
+        # red test step skips this, so a hang on main cannot ratchet its own bound.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && hashFiles('test_durations.json') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: test_durations.json
+          key: os-test-durations-${{ matrix.marker }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Check the checkout is clean
         # Last step of every job (tests/ci/test_clean_worktree_check.py): a test or CI step that

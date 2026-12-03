@@ -862,6 +862,21 @@ def _normalize_token_rates(pricing: dict[str, Any], unit: Any) -> dict[str, Any]
     return pricing
 
 
+def _scalar_rate(value: Any) -> Any:
+    """Unwrap a currency-object rate (``{"usd": 0.33}``) to its USD scalar.
+
+    Gateways publish one rate per currency this way; the alias scan needs a
+    number and hashes it for the ``not in {None, ""}`` test, so a dict both
+    fails that test and defeats comparison. Only a dict with a numeric ``usd``
+    is unwrapped — any other non-scalar still falls through to "pricing
+    unavailable" rather than inventing a price from an unknown shape.
+    """
+    if isinstance(value, dict):
+        usd = value.get("usd")
+        return usd if isinstance(usd, (int, float)) and not isinstance(usd, bool) else None
+    return value
+
+
 def _extract_pricing(payload: dict[str, Any]) -> dict[str, Any]:
     def _per_token(source: dict[str, Any], fields: dict[str, str], scale) -> dict[str, Any]:
         # Provider $/MTok (or Novita's 1/10_000-$ per M) -> per-token strings, the same path usage_pricing uses for OpenRouter.
@@ -879,16 +894,17 @@ def _extract_pricing(payload: dict[str, Any]) -> dict[str, Any]:
         "prompt": ("prompt", "input", "input_cost_per_token", "prompt_token_cost"),
         "completion": ("completion", "output", "output_cost_per_token", "completion_token_cost"),
         "request": ("request", "request_cost"),
-        "cache_read": ("cache_read", "cached_prompt", "input_cache_read", "cache_read_cost_per_token"),
-        "cache_write": ("cache_write", "cache_creation", "input_cache_write", "cache_write_cost_per_token"),
+        "cache_read": ("cache_read", "cached_prompt", "input_cache_read", "cache_input", "cache_read_cost_per_token"),
+        "cache_write": ("cache_write", "cache_creation", "input_cache_write", "cache_write_input", "cache_write_cost_per_token"),
         "cache_write_1h": ("cache_write_1h", "input_cache_write_1h"),}
     for mapping in _iter_nested_dicts(payload):
         normalized = {str(key).lower(): value for key, value in mapping.items()}
         pricing: dict[str, Any] = {}
         for target, aliases in alias_map.items():
             for alias in aliases:
-                if alias in normalized and normalized[alias] not in {None, ""}:
-                    pricing[target] = normalized[alias]
+                value = _scalar_rate(normalized.get(alias))
+                if isinstance(value, (int, float, str)) and not isinstance(value, bool) and value != "":
+                    pricing[target] = value
                     break
         if pricing:
             return _normalize_token_rates(pricing, normalized.get("unit"))

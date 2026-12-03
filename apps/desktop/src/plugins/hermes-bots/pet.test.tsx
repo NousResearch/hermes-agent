@@ -29,19 +29,39 @@ const { hostMock, UnboundedCache, useQueryMock } = vi.hoisted(() => ({
 }))
 
 vi.mock('@hermes/plugin-sdk', () => ({
+  AgentOrbPicker: () => null,
   Button: (props: React.ComponentProps<'button'>) => <button {...props} />,
   cn: (...parts: unknown[]) => parts.filter(Boolean).join(' '),
+  ColorSwatches: () => null,
+  formatOrbShape: (index: number) => `orb:${index}`,
   GlyphSpinner: () => <span />,
   host: hostMock,
   Input: (props: React.ComponentProps<'input'>) => <input {...props} />,
   LruCache: UnboundedCache,
   RowButton: (props: React.ComponentProps<'button'>) => <button {...props} />,
-  useQuery: useQueryMock
+  SegmentedControl: ({ onChange, options }: {
+    onChange: (id: string) => void
+    options: { id: string; label: string }[]
+  }) => options.map(({ id, label }) => <button key={id} onClick={() => onChange(id)}>{label}</button>),
+  usePortalShell: () => true,
+  useQuery: useQueryMock,
+  useValue: (store: { get: () => unknown }) => store.get()
 }))
+
+vi.mock('./avatar', () => ({ AVATAR_PICKER_SHAPES: [], avatarColor: () => '#000', BotFace: () => null }))
+vi.mock('./avatar-image', () => ({ $imagenAvailable: { get: () => false } }))
 
 vi.mock('./i18n', () => ({
   useBots: () => ({
-    avatar: { petLoadFailed: 'Could not load that pet.', pickPet: 'Pick a pet', removeBackToShape: 'Remove' }
+    avatar: {
+      petLoadFailed: 'Could not load that pet.',
+      pickPet: 'Pick a pet',
+      removeBackToShape: 'Remove',
+      tabBot: 'Style',
+      tabGenerate: 'Generate',
+      tabPet: 'Pet',
+      upload: 'Upload'
+    }
   })
 }))
 
@@ -83,6 +103,16 @@ afterEach(() => {
 })
 
 describe('the pet gallery', () => {
+  it('lets the agent avatar picker select a pet as the profile image', async () => {
+    const { AvatarPicker } = await import('./avatar-picker')
+    const onImage = vi.fn()
+    const view = render(<AvatarPicker color={null} image={null} onColor={vi.fn()} onImage={onImage} onShape={vi.fn()} shape="circle" />)
+
+    fireEvent.click(view.getByRole('button', { name: 'Pet' }))
+    fireEvent.click(view.getByRole('button', { name: 'Axolotl' }))
+    await waitFor(() => expect(onImage).toHaveBeenCalledWith(ICON))
+  })
+
   it('keeps selection while scrolling for more and resets the search window', async () => {
     useQueryMock.mockReturnValue({
       data: {

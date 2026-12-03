@@ -30,11 +30,14 @@ import {
   probeImagen
 } from './avatar-image'
 import { useBots } from './i18n'
+import { PetTab } from './pet'
 
 const AgentOrb = typeof sdk !== 'undefined' && 'AgentOrb' in sdk ? sdk.AgentOrb : undefined
 const AgentOrbPicker = typeof sdk !== 'undefined' && 'AgentOrbPicker' in sdk ? sdk.AgentOrbPicker : undefined
+
 const defaultAvatarIndexFor =
   typeof sdk !== 'undefined' && 'defaultAvatarIndexFor' in sdk ? sdk.defaultAvatarIndexFor : undefined
+
 const formatOrbShape = typeof sdk !== 'undefined' && 'formatOrbShape' in sdk ? sdk.formatOrbShape : undefined
 const parseOrbShape = typeof sdk !== 'undefined' && 'parseOrbShape' in sdk ? sdk.parseOrbShape : undefined
 const usePortalShell = typeof sdk !== 'undefined' && 'usePortalShell' in sdk ? sdk.usePortalShell : undefined
@@ -141,7 +144,7 @@ interface AvatarPickerProps {
   shape: string
 }
 
-/** Streamlined Style / Upload / Generate avatar picker with legible 14px typography. */
+/** Avatar picker shared by profile creation and editing. */
 export function AvatarPicker({ shape, color, image, onShape, onColor, onImage, generateSeed }: AvatarPickerProps) {
   const b = useBots()
   const pickerName = generateSeed?.name || 'agent'
@@ -214,7 +217,8 @@ export function AvatarPicker({ shape, color, image, onShape, onColor, onImage, g
         options={[
           { id: 'bot', label: b.avatar.tabBot },
           { id: 'upload', label: b.avatar.upload },
-          { id: 'generate', label: b.avatar.tabGenerate }
+          { id: 'generate', label: b.avatar.tabGenerate },
+          { id: 'pet', label: b.avatar.tabPet }
         ]}
         value={tab}
       />
@@ -235,6 +239,7 @@ export function AvatarPicker({ shape, color, image, onShape, onColor, onImage, g
           shape={shape}
         />
       ) : null}
+      {tab === 'pet' ? <PetTab image={image} onImage={onImage} /> : null}
       {tab === 'generate' ? (
         imagen ? (
           <div className="grid w-full gap-2.5">

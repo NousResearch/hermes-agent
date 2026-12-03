@@ -682,6 +682,23 @@ describe('active running indicators (HADESK-284)', () => {
       expect(screen.queryByRole('tooltip')).toBeNull()
     })
 
+    it("keeps the shown row's details when the hovered row's work ends before its own appear", () => {
+      vi.useFakeTimers()
+
+      try {
+        const { rowOf } = mountDelegatedRows(['hold-a', 'hold-b'])
+
+        act(() => rowOf('hold-a').rowButton.focus())
+        fireEvent.mouseEnter(rowOf('hold-b').row)
+        act(() => $subagentsBySession.set({ ...$subagentsBySession.get(), 'rt-hold-b': [] }))
+        act(() => vi.advanceTimersByTime(400))
+
+        expect(screen.getByRole('tooltip').textContent).toContain('Audit hold-a')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it("opens the hovered row's details though the shown row's work ends before they appear", () => {
       vi.useFakeTimers()
 

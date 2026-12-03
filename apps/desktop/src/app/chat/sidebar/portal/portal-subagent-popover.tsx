@@ -68,10 +68,19 @@ export function scheduleSubagentPopoverOpen(target: SubagentPopoverTarget, immed
   openTimer = window.setTimeout(() => {
     openTimer = null
 
-    if (target.anchorEl.isConnected && heldOpen(target)) {
+    // The row may have stopped qualifying during the delay: replacing a shown row's details with
+    // ones the host then refuses would leave neither.
+    if (target.anchorEl.isConnected && heldOpen(target) && eligibleNow(target.sessionId)) {
       $subagentPopoverTarget.set(target)
     }
   }, HOVER_OPEN_DELAY_MS)
+}
+
+function eligibleNow(sessionId: string): boolean {
+  return isSubagentPopoverEligible(
+    $sessionDotStateById.get()[sessionId] ?? 'idle',
+    $sessionSubagentSummaryById.get()[sessionId]?.activeCount ?? 0
+  )
 }
 
 export function cancelSubagentPopoverHide() {

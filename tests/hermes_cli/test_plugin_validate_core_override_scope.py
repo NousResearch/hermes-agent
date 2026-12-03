@@ -170,6 +170,53 @@ CASES = {
         "def hook(x: setattr(run_agent, 'hook', print)):\n"
         "    pass\n"
     ), {}, ["setattr(run_agent, ...) (__init__.py:2)"]),
+    "colliding_sibling_with_sys_path_and_sys_modules_pop": ((
+        "import sys\n"
+        "from pathlib import Path\n"
+        "def load():\n"
+        "    sys.path.insert(0, str(Path(__file__).parent))\n"
+        "    for _name in ('providers',):\n"
+        "        sys.modules.pop(_name, None)\n"
+    ), {"providers.py": "class ProviderProfile:\n    pass\n"}, [
+        "sys.path.insert(...) (__init__.py:4)",
+        "sys.modules.pop(...) (__init__.py:6)",
+    ]),
+    "colliding_sibling_with_sys_path_slice_and_append": ((
+        "import sys\n"
+        "sys.path[:] = ['/x'] + sys.path\n"
+        "sys.path.append('/y')\n"
+    ), {"providers.py": "X = 1\n"}, [
+        "sys.path[...] (__init__.py:2)",
+        "sys.path.append(...) (__init__.py:3)",
+    ]),
+    "sys_modules_literal_write_on_colliding_local": ((
+        "import sys\n"
+        "sys.modules['providers'] = object()\n"
+    ), {"providers.py": "X = 1\n"}, [
+        "sys.modules['providers'] (__init__.py:2)",
+    ]),
+    "sys_modules_clear_always_flagged": ((
+        "import sys\n"
+        "sys.modules.clear()\n"
+    ), {}, [
+        "sys.modules.clear() (__init__.py:2)",
+    ]),
+    "sys_modules_pop_literal_core_without_local_file": ((
+        "import sys\n"
+        "sys.modules.pop('providers', None)\n"
+    ), {}, [
+        "sys.modules.pop('providers', ...) (__init__.py:2)",
+    ]),
+    "colliding_sibling_with_relative_import_stays_clean": ((
+        "from .providers import helper\n"
+        "def register(ctx):\n"
+        "    helper()\n"
+    ), {"providers.py": "def helper():\n    return 1\n"}, []),
+    "non_colliding_sys_path_append_stays_clean": ((
+        "import sys\n"
+        "sys.path.append('/tmp/checkout')\n"
+        "from .helper import run\n"
+    ), {"helper.py": "def run():\n    return 1\n"}, []),
 }
 
 

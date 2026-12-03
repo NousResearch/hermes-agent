@@ -867,3 +867,30 @@ def test_only_a_positive_catalog_cache_write_price_buys_markers(cache_write, mar
     with patch("providers.get_provider_profile", return_value=profile), \
             patch("agent.model_metadata.fetch_endpoint_model_metadata", return_value=rows):
         assert catalog_cache_markers("nous", "https://n.example/v1", "m") is markers
+
+
+def test_route_ttl_ceiling_survives_transient_sys_modules_providers_shadow(monkeypatch):
+    """Issue #163504: once prompt_caching has loaded core ``providers``, a transient plugin swap
+    of ``sys.modules['providers']`` to a module lacking ``get_provider_profile`` must not raise
+    ``ImportError`` on concurrent calls."""
+    import sys
+    import types
+    import providers as core_providers
+    from agent.prompt_caching import route_ttl_ceiling
+
+    # Warm once against real core providers.
+    assert route_ttl_ceiling("nous", "") == "1h"
+
+    fake_plugin_providers = types.ModuleType("providers")
+    fake_plugin_providers.ProviderProfile = object
+
+    monkeypatch.setitem(sys.modules, "providers", fake_plugin_providers)
+    assert route_ttl_ceiling("nous", "") == "1h"
+
+    monkeypatch.delitem(sys.modules, "providers", raising=False)
+    assert route_ttl_ceiling("nous", "") == "1h"
+
+    # Existing patch("providers.get_provider_profile") seams remain functional once restored.
+    monkeypatch.setitem(sys.modules, "providers", core_providers)
+    with patch("providers.get_provider_profile", return_value=SimpleNamespace(prompt_cache_max_ttl="5m")):
+        assert route_ttl_ceiling("nous", "") == "5m"

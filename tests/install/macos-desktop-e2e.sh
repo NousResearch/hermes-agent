@@ -90,6 +90,13 @@ export HOME_SANDBOX="$WORK_ROOT/home"
 step() { printf '\n=== %s ===\n' "$*"; }
 ok()   { printf '  OK %s\n' "$*"; }
 fail() {
+  # An in-app update's build error is only in the handoff log: print its end so the
+  # failure is readable here and judged by leg_retry, as windows-e2e.ps1 does.
+  if [ -f "${HERMES_HOME:-/nonexistent}/logs/desktop-update-handoff.log" ]; then
+    printf '::group::desktop-update-handoff.log (last 150 lines)\n' >&2
+    tail -n 150 "$HERMES_HOME/logs/desktop-update-handoff.log" >&2
+    printf '::endgroup::\n' >&2
+  fi
   printf 'E2E ASSERTION FAILED: %s\n' "$*" >&2
   # The checked update hands this exact line to the known-failure classifier.
   [ -z "${FAILURE_FILE:-}" ] || printf 'E2E ASSERTION FAILED: %s\n' "$*" > "$FAILURE_FILE"

@@ -1214,9 +1214,10 @@ function Invoke-GuiUpdateDesktopRoute([string]$TargetSha) {
         $owedBuild = $null
         while ((Get-Date) -lt $deadline) {
             if (Test-Path -LiteralPath $resultPath) { break }
-            # A receipt that owes the desktop build ends the wait well before the 35-min bound.
-            # The relaunched app retries the build (the whole tail plus its boot, ~4 min on a
-            # healthy runner), so it gets 10 minutes to heal before the leg is called red.
+            # A receipt that owes the desktop build caps the wait at 10 more minutes instead of
+            # the 35-min bound: where the relaunched app retries the build while holding the
+            # marker (~4 min on a healthy runner), that is room to heal. The script path writes
+            # its result before it relaunches, so it still goes straight to verification.
             if (-not $owedBuild) {
                 $owedBuild = Get-OwedUpdateBuild $waitStartUtc
                 if ($owedBuild) {

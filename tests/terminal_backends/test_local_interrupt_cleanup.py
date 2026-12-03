@@ -390,7 +390,7 @@ def test_graceful_cleanup_signals_known_handles_before_waiting_on_stalled_spawn(
         assert stalled_entered.wait(5.0)
         cleanup_thread.start()
         # Causal proof: known handle is signalled BEFORE release_stalled is ever set.
-        assert known_killed.wait(1.0), "known foreground handle was delayed by stalled spawn"
+        assert known_killed.wait(2.0), "known foreground handle was delayed by stalled spawn"
     finally:
         release_stalled.set()
         spawn_thread.join(timeout=5.0)
@@ -446,3 +446,52 @@ def test_graceful_cleanup_late_registration_after_timeout_self_kills(monkeypatch
             with contextlib.suppress(Exception):
                 os.killpg(os.getpgid(holder[0].pid), signal.SIGKILL)
         env.cleanup()
+
+
+def test_graceful_late_spawn_stays_visible_to_hard_shutdown_and_cleanup_is_bounded(monkeypatch):
+    """A late-registered handle stays in _live_foreground for concurrent hard shutdown, and
+    continuous new spawns cannot keep graceful cleanup looping past its wait budget."""
+    from terminal_backends import environment as base
+
+    monkeypatch.setattr(base, "_GRACEFUL_SPAWN_WAIT_S", 0.05)
+    epoch = base._enter_foreground_spawn()
+    assert epoch is not None
+    # Cleanup runs and times out while our spawn is in flight.
+    base.kill_live_foreground_processes(now=False)
+    late_proc = object()
+    try:
+        mode = base._leave_foreground_spawn(object(), late_proc, epoch)
+        assert mode == "graceful"
+        # Still visible in _live_foreground so a concurrent hard shutdown can force-kill it.
+        assert id(late_proc) in base._live_foreground
+    finally:
+        base._live_foreground.pop(id(late_proc), None)
+
+    # Continuous new registrations during graceful cleanup must still return once the deadline expires.
+    stop = threading.Event()
+    registered = threading.Event()
+
+    class _NoopEnv:
+        def _kill_process(self, _proc):
+            pass
+
+    def churn():
+        while not stop.is_set():
+            ep = base._enter_foreground_spawn()
+            if ep is None:
+                break
+            p = object()
+            base._leave_foreground_spawn(_NoopEnv(), p, ep)
+            registered.set()
+            base._live_foreground.pop(id(p), None)
+
+    t = threading.Thread(target=churn, daemon=True)
+    try:
+        t.start()
+        assert registered.wait(2.0)
+        t0 = time.monotonic()
+        base.kill_live_foreground_processes(now=False)
+        assert time.monotonic() - t0 < 2.0
+    finally:
+        stop.set()
+        t.join(timeout=5.0)

@@ -106,28 +106,20 @@ def _enter_foreground_spawn() -> int | None:
 
 
 def _leave_foreground_spawn(env: "BaseEnvironment", spawned, entered_epoch: int) -> str:
-    """Publish ``spawned`` (None: spawn failed); return kill mode ('force', 'graceful', or '').
-
-    While an overlapping graceful cleanup is still draining (``_cleanup_waiters > 0``), it owns
-    killing newly registered handles before returning. Once it times out and returns, any spawn
-    that started before its epoch owns killing its own late-registered handle so it cannot escape.
-    """
+    """Publish ``spawned`` (None: failed); return kill mode ('force', 'graceful', or '')."""
     global _spawns_in_flight
     with _live_foreground_cond:
         _spawns_in_flight -= 1
+        if spawned is not None:
+            # Always register before returning either kill mode so a concurrent hard shutdown
+            # can still find and force-kill the child while graceful TERM is in progress.
+            _live_foreground[id(spawned)] = (env, spawned)
+        _live_foreground_cond.notify_all()
         if spawned is None:
-            _live_foreground_cond.notify_all()
             return ""
         if _exit_fenced:
-            _live_foreground[id(spawned)] = (env, spawned)
-            _live_foreground_cond.notify_all()
             return "force"
-        if _cleanup_epoch > entered_epoch and _cleanup_waiters == 0:
-            _live_foreground_cond.notify_all()
-            return "graceful"
-        _live_foreground[id(spawned)] = (env, spawned)
-        _live_foreground_cond.notify_all()
-        return ""
+        return "graceful" if _cleanup_epoch > entered_epoch and _cleanup_waiters == 0 else ""
 
 
 def _quiet_kill(kill: Callable, proc) -> None:
@@ -137,52 +129,38 @@ def _quiet_kill(kill: Callable, proc) -> None:
         logger.debug("exit-time kill of a foreground command failed", exc_info=True)
 
 
-def _drain_pending_locked(killed: dict[int, object], deadline: float) -> list[tuple[int, tuple["BaseEnvironment", ProcessHandle]]]:
-    """Caller holds ``_live_foreground_cond``; return unseen live handles or wait until one arrives / budget expires."""
-    pending = [(k, v) for k, v in _live_foreground.items() if k not in killed]
-    if pending:
-        return pending
-    remaining = deadline - time.monotonic()
-    if _spawns_in_flight == 0 or remaining <= 0:
-        return []
-    _live_foreground_cond.wait(remaining)
-    return [(k, v) for k, v in _live_foreground.items() if k not in killed]
+def _drain_live_foreground(
+    killed: dict[int, object],
+    signal_fn: Callable[[list[tuple[int, tuple["BaseEnvironment", ProcessHandle]]]], None],
+    deadline: float,
+    *,
+    hard: bool,
+) -> None:
+    """Drain newly registered foreground handles until spawns clear or ``deadline`` expires."""
+    while (remaining := deadline - time.monotonic()) > 0:
+        if not (_live_foreground_cond.acquire(timeout=remaining) if hard else _live_foreground_cond.acquire()):
+            return
+        try:
+            pending = [(k, v) for k, v in _live_foreground.items() if k not in killed]
+            if not pending:
+                if _spawns_in_flight == 0 or (remaining := deadline - time.monotonic()) <= 0:
+                    return
+                _live_foreground_cond.wait(remaining)
+                pending = [(k, v) for k, v in _live_foreground.items() if k not in killed]
+        finally:
+            _live_foreground_cond.release()
+        if pending:
+            signal_fn(pending)
 
 
-def _kill_live_graceful() -> int:
-    global _cleanup_epoch, _cleanup_waiters
-    killed: dict[int, object] = {}
-    with _live_foreground_cond:
-        _cleanup_epoch += 1
-        _cleanup_waiters += 1
-        live = list(_live_foreground.items())
-    try:
-        for key, (env, proc) in live:
-            killed[key] = proc
-            _quiet_kill(env._kill_process, proc)
-        deadline = time.monotonic() + _GRACEFUL_SPAWN_WAIT_S
-        while True:
-            with _live_foreground_cond:
-                pending = _drain_pending_locked(killed, deadline)
-                if not pending and (_spawns_in_flight == 0 or time.monotonic() >= deadline):
-                    break
-            for key, (env, proc) in pending:
-                killed[key] = proc
-                _quiet_kill(env._kill_process, proc)
-    finally:
-        with _live_foreground_cond:
-            tail = [(k, v) for k, v in _live_foreground.items() if k not in killed]
-            _cleanup_waiters -= 1
-        for key, (env, proc) in tail:
-            killed[key] = proc
-            _quiet_kill(env._kill_process, proc)
-    return len(killed)
+def kill_live_foreground_processes(*, now: bool = False) -> int:
+    """Kill every in-flight foreground command's process tree; returns how many were signalled.
 
-
-def _kill_live_hard() -> int:
-    global _exit_fenced, _cleanup_epoch
-    deadline = time.monotonic() + _HARD_KILL_BUDGET_S
-    _exit_fenced = True
+    Already-known handles are signalled first so a stalled spawn cannot delay killing live
+    children; cleanup then drains late arrivals within its budget, and spawns finishing after
+    graceful cleanup returns self-kill via epoch ownership. ``now=True`` (before ``os._exit``)
+    raises the exit fence and runs SDK cancels on daemon threads under ``_HARD_KILL_BUDGET_S``."""
+    global _exit_fenced, _cleanup_epoch, _cleanup_waiters
     killed: dict[int, object] = {}
     remote: list[threading.Thread] = []
 
@@ -191,13 +169,30 @@ def _kill_live_hard() -> int:
             if key in killed:
                 continue
             killed[key] = proc
-            if isinstance(proc, subprocess.Popen):  # killpg/kill: never blocks
+            if not now:
+                _quiet_kill(env._kill_process, proc)
+            elif isinstance(proc, subprocess.Popen):  # killpg/kill: never blocks
                 _quiet_kill(env._force_kill_process, proc)
             else:
-                t = threading.Thread(target=_quiet_kill, args=(env._force_kill_process, proc), daemon=True)
-                t.start()
-                remote.append(t)
+                remote.append(threading.Thread(target=_quiet_kill, args=(env._force_kill_process, proc), daemon=True))
+                remote[-1].start()
 
+    if not now:
+        with _live_foreground_cond:
+            _cleanup_epoch += 1
+            _cleanup_waiters += 1
+            live = list(_live_foreground.items())
+        try:
+            _signal(live)
+            _drain_live_foreground(killed, _signal, time.monotonic() + _GRACEFUL_SPAWN_WAIT_S, hard=False)
+        finally:
+            with _live_foreground_cond:
+                tail = [(k, v) for k, v in _live_foreground.items() if k not in killed]
+                _cleanup_waiters -= 1
+            _signal(tail)
+        return len(killed)
+    deadline = time.monotonic() + _HARD_KILL_BUDGET_S
+    _exit_fenced = True
     if _live_foreground_cond.acquire(timeout=_HARD_KILL_BUDGET_S):
         try:
             _cleanup_epoch += 1
@@ -205,38 +200,12 @@ def _kill_live_hard() -> int:
         finally:
             _live_foreground_cond.release()
         _signal(live)
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not _live_foreground_cond.acquire(timeout=remaining):
-                break
-            try:
-                pending = _drain_pending_locked(killed, deadline)
-                done = not pending and (_spawns_in_flight == 0 or time.monotonic() >= deadline)
-            finally:
-                _live_foreground_cond.release()
-            if pending:
-                _signal(pending)
-            elif done:
-                break
+        _drain_live_foreground(killed, _signal, deadline, hard=True)
     else:  # the holder is stuck under our signal: a lock-free copy beats hanging the exit
         _signal(list(_live_foreground.items()))
     for t in remote:
         t.join(max(0.0, deadline - time.monotonic()))
     return len(killed)
-
-
-def kill_live_foreground_processes(*, now: bool = False) -> int:
-    """Kill every in-flight foreground command's process tree; returns how many were signalled.
-
-    Already-known handles are signalled immediately so a stalled spawn cannot delay killing live
-    children; cleanup then waits within its budget for in-flight spawns to publish and kills any
-    late arrivals, while spawns finishing past the budget self-kill via epoch ownership.
-
-    ``now=True`` is for a caller about to ``os._exit``: the graceful kill TERMs, waits and only then
-    KILLs, so a SIGTERM-ignoring command outlives a hard exit that lands inside that window. It also
-    raises the exit fence and never blocks past ``_HARD_KILL_BUDGET_S``: SDK cancels (Modal,
-    Daytona, Vercel) run on daemon threads under that one deadline."""
-    return _kill_live_hard() if now else _kill_live_graceful()
 
 
 class FileFetchError(RuntimeError):
@@ -913,16 +882,16 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             finally:
                 kill_mode = _leave_foreground_spawn(self, spawned, entered_epoch)
             proc_holder.append(spawned)
-            if kill_mode == "force":  # the hard-exit kill may have stopped waiting for us before we registered
-                self._force_kill_process(spawned)
-            elif kill_mode == "graceful":  # graceful cleanup already timed out; self-kill so child cannot escape
-                self._kill_process(spawned)
-            # The fallback line leads the stream; pulled out before capture so truncation can't cut it.
-            output = _new_output_collector(
-                spawned, bounded_capture, control_marker=self._cwd_fallback_marker if allow_cwd_fallback else "",
-                trailing_markers=(self._pipe_marker, self._cwd_marker), watch=_SUDO_WATCH)
-            output_holder.append(output)
             try:
+                if kill_mode == "force":  # the hard-exit kill may have stopped waiting for us before we registered
+                    self._force_kill_process(spawned)
+                elif kill_mode == "graceful":  # graceful cleanup already timed out; self-kill so child cannot escape
+                    self._kill_process(spawned)
+                # The fallback line leads the stream; pulled out before capture so truncation can't cut it.
+                output = _new_output_collector(
+                    spawned, bounded_capture, control_marker=self._cwd_fallback_marker if allow_cwd_fallback else "",
+                    trailing_markers=(self._pipe_marker, self._cwd_marker), watch=_SUDO_WATCH)
+                output_holder.append(output)
                 return self._wait_for_process(
                     spawned, timeout=effective_timeout, bounded_capture=bounded_capture,
                     watch_interrupt_tid=parent_tid, output=output,

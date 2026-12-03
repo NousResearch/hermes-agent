@@ -17,7 +17,7 @@ import time
 from unittest.mock import MagicMock
 
 import pytest
-from tools.mcp import loop as _mcp_loop
+from tools.mcp import runtime as _mcp_loop
 
 
 # ---------------------------------------------------------------------------
@@ -251,7 +251,7 @@ def test_session_expired_retry_waits_for_new_session(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
     from tools.mcp import client as mcp_tool
-    from tools.mcp import loop as _mcp_loop
+    from tools.mcp import runtime as _mcp_loop
     from tools.mcp.handlers import _make_tool_handler
 
     _mcp_loop._ensure_mcp_loop()

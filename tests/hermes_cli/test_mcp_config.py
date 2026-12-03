@@ -18,7 +18,7 @@ def _set_interactive_stdin(monkeypatch, *, is_tty: bool = True) -> None:
 
     mock_stdin = MagicMock()
     mock_stdin.isatty.return_value = is_tty
-    monkeypatch.setattr("tools.mcp.oauth.sys.stdin", mock_stdin)
+    monkeypatch.setattr("tools.mcp.auth.callback.sys.stdin", mock_stdin)
 
 
 # ---------------------------------------------------------------------------
@@ -326,8 +326,8 @@ class TestMcpTest:
         import asyncio
         from hermes_cli import mcp_config
         from tools.mcp import discovery as _mcp_discovery
-        from tools.mcp import lifecycle as _mcp_lifecycle
-        from tools.mcp import loop as _mcp_loop
+        from tools.mcp import runtime as _mcp_lifecycle
+        from tools.mcp import runtime as _mcp_loop
 
         captured = {}
 
@@ -378,7 +378,7 @@ class TestEnvVarInterpolation:
 
 
     def test_env_ref_name_strips_prefix(self):
-        from tools.mcp.common import _env_ref_name
+        from tools.mcp.state import _env_ref_name
 
         assert _env_ref_name("env:API_KEY") == "API_KEY"
         assert _env_ref_name("API_KEY") == "API_KEY"

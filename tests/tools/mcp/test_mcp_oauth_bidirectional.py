@@ -56,7 +56,7 @@ async def test_hermes_provider_forwards_401_triggers_refresh(tmp_path, monkeypat
     from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
     from pydantic import AnyUrl
 
-    from tools.mcp.oauth import HermesTokenStorage
+    from tools.mcp.auth import HermesTokenStorage
     from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
 
     assert _HERMES_PROVIDER_CLS is not None
@@ -141,7 +141,7 @@ async def test_long_lived_resource_request_does_not_block_concurrent_post(
     from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
     from pydantic import AnyUrl
 
-    from tools.mcp.oauth import HermesTokenStorage
+    from tools.mcp.auth import HermesTokenStorage
     from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
 
     assert _HERMES_PROVIDER_CLS is not None
@@ -259,7 +259,7 @@ async def test_fabricated_dcr_registration_rejected_before_network(tmp_path, mon
     from mcp.shared.auth import OAuthClientMetadata
     from pydantic import AnyUrl
 
-    from tools.mcp.oauth import HermesTokenStorage
+    from tools.mcp.auth import HermesTokenStorage
     from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
 
     assert _HERMES_PROVIDER_CLS is not None, "SDK OAuth types must be available"
@@ -364,7 +364,7 @@ async def test_advertised_registration_endpoint_passes_through(tmp_path, monkeyp
     from mcp.shared.auth import OAuthClientMetadata
     from pydantic import AnyUrl
 
-    from tools.mcp.oauth import HermesTokenStorage
+    from tools.mcp.auth import HermesTokenStorage
     from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
 
     assert _HERMES_PROVIDER_CLS is not None, "SDK OAuth types must be available"
@@ -459,7 +459,7 @@ async def test_guard_ignores_non_fabricated_post_paths(tmp_path, monkeypatch):
     from mcp.shared.auth import OAuthClientMetadata, OAuthMetadata
     from pydantic import AnyUrl
 
-    from tools.mcp.oauth import HermesTokenStorage
+    from tools.mcp.auth import HermesTokenStorage
     from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
 
     assert _HERMES_PROVIDER_CLS is not None, "SDK OAuth types must be available"

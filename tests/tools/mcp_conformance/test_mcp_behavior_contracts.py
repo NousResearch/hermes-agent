@@ -20,8 +20,8 @@ from tools.mcp.discovery import (
     reconcile_mcp_servers_with_config,
     register_mcp_servers,
 )
-from tools.mcp.lifecycle import shutdown_mcp_servers
-from tools.mcp.oauth import (
+from tools.mcp.runtime import shutdown_mcp_servers
+from tools.mcp.auth import (
     HermesTokenStorage,
     RefreshFenceTimeout,
     acquire_refresh_fence,

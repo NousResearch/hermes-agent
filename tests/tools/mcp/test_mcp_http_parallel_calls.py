@@ -85,7 +85,7 @@ class _HttpPair:
 @pytest.fixture
 def connected(request):
     from tools.mcp import client as core
-    from tools.mcp.lifecycle import shutdown_mcp_servers
+    from tools.mcp.runtime import shutdown_mcp_servers
     from tools.registry import registry
 
     transport = getattr(request, "param", "http")
@@ -105,7 +105,7 @@ def connected(request):
         from tools.mcp.discovery import discover_mcp_tools
         names = discover_mcp_tools()
         assert "mcp__parallel_probe__probe" in names, names
-        from tools.mcp.scope import _resolve_server_key
+        from tools.mcp.state import _resolve_server_key
         return core._servers[_resolve_server_key("parallel-probe")], lambda args: registry.dispatch("mcp__parallel_probe__probe", args)
 
     yield http, connect
@@ -190,7 +190,7 @@ def test_legacy_sse_remains_serial(connected):
 def test_adopted_connection_uses_callers_parallel_policy(connected, tmp_path, monkeypatch, owner_parallel):
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
     from tools.mcp import client as core
-    from tools.mcp.scope import _resolve_server_key
+    from tools.mcp.state import _resolve_server_key
 
     http, connect = connected
     monkeypatch.setattr("agent.secret_scope._MULTIPLEX_ACTIVE", True)
@@ -278,7 +278,7 @@ def test_serial_elicitation_keeps_each_callers_context_and_callback(connected, m
 @pytest.mark.parametrize("event", ["reconnect", "shutdown"])
 def test_lifecycle_settles_all_overlapping_http_calls(connected, event):
     from tools.mcp import client as core
-    from tools.mcp.loop import _run_on_mcp_loop
+    from tools.mcp.runtime import _run_on_mcp_loop
 
     http, connect = connected
     server, handler = connect()
@@ -398,7 +398,7 @@ server.run("stdio")
 
 def test_opted_in_stdio_keeps_the_single_stream_serial(tmp_path):
     from tools.mcp.discovery import discover_mcp_tools
-    from tools.mcp.lifecycle import shutdown_mcp_servers
+    from tools.mcp.runtime import shutdown_mcp_servers
     from tools.registry import registry
 
     script = tmp_path / "serial_probe.py"

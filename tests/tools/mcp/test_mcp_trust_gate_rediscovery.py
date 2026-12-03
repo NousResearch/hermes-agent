@@ -67,7 +67,7 @@ def isolated_state():
     token = set_current_session_key("chat-a")
     with patch.dict(mcp_tool._servers, {}, clear=True), \
          patch.dict(mcp_tool._lazy_server_configs, {}, clear=True), \
-         patch("tools.mcp.loop._run_on_mcp_loop", side_effect=_run_on_loop), \
+         patch("tools.mcp.runtime._run_on_mcp_loop", side_effect=_run_on_loop), \
          patch.object(handlers, "_mcp_loop_running", return_value=True), \
          patch.dict(mcp_tool._server_error_counts, {}, clear=True), \
          patch.dict(mcp_tool._server_trust_levels, {}, clear=True), \

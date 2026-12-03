@@ -17,7 +17,7 @@ from tools.mcp import costs as mcp_costs
 from tools.mcp import handlers
 from tools.mcp import registration
 from tools.mcp.client import MCPServerTask
-from tools.mcp.oauth import HermesTokenStorage
+from tools.mcp.auth import HermesTokenStorage
 
 
 def _run_on_loop(coro_or_factory, timeout=30):
@@ -46,7 +46,7 @@ def isolated_mcp_state():
          patch.dict(mcp_costs._spent, {}, clear=True), \
          patch.dict(mcp_costs._ask_locks, {}, clear=True), \
          patch.object(mcp_costs, "_unscoped_moved_to", None), \
-         patch("tools.mcp.loop._run_on_mcp_loop", side_effect=_run_on_loop):
+         patch("tools.mcp.runtime._run_on_mcp_loop", side_effect=_run_on_loop):
         yield
     reset_current_session_key(token)
 
@@ -324,7 +324,7 @@ async def test_self_probe_oauth_suppression_persists_across_grace_retry_and_clea
     from tools.mcp import connection as conn_mod
     from tools.mcp import discovery as disc_mod
     from tools.mcp import config as cfg_mod
-    from tools.mcp.oauth import OAuthNonInteractiveError, _oauth_interactive_enabled
+    from tools.mcp.auth import OAuthNonInteractiveError, _oauth_interactive_enabled
 
     task = MCPServerTask("oauth_srv")
     task._ever_connected = True

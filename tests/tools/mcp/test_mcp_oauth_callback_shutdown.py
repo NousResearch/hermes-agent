@@ -15,7 +15,7 @@ import pytest
 
 pytest.importorskip("mcp.client.auth.oauth2", reason="MCP SDK 1.26.0+ required")
 
-from tools.mcp import oauth
+from tools.mcp.auth import callback as oauth
 
 
 def _free_port() -> int:

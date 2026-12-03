@@ -333,7 +333,7 @@ async def reload_mcp(connection, ref, params):
         raise AuthorityRefusal('permission_denied')
     if params.get('confirm') is not True:
         return {'status': 'confirm_required', 'message': 'Reloading MCP refreshes every chat of this profile.'}
-    from tools.mcp.oauth import suppress_interactive_oauth
+    from tools.mcp.auth import suppress_interactive_oauth
     from tools.mcp import discovery
 
     def reconcile():

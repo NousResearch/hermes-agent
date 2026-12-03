@@ -1466,7 +1466,7 @@ def cmd_mcp_get(args):
             payload["probe"] = {"ok": True, "tools": [{"name": t, "description": d} for t, d in tools]}
         except Exception as exc:
             logger.debug("MCP probe failed for '%s'", name, exc_info=True)
-            payload["probe"] = {"ok": False, "error": str(exc) or type(exc).__name__}
+            payload["probe"] = {"ok": False, "error": _probe_failure_reason(exc)}
             rc = 1
     if as_json:
         print(json.dumps(payload, indent=2))
@@ -1482,8 +1482,10 @@ def cmd_mcp_get(args):
 
 def cmd_mcp_logout(args):
     """Clear stored OAuth tokens for one or all MCP servers without modifying config.yaml."""
+    from hermes_cli.profiles_run_elsewhere import exit_if_profile_runs_elsewhere
     from tools.mcp.oauth import remove_oauth_tokens
 
+    exit_if_profile_runs_elsewhere("mcp logout")
     servers, _plugins = server_configs_with_sources(_get_mcp_servers())
     if getattr(args, "all", False):
         for srv_name in sorted(servers):

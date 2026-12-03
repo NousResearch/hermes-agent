@@ -115,6 +115,8 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
     added = _discovery._awaiting_connect(wanted, scope)
     if added:
         _discovery.discover_mcp_tools()
+    elif teardown:
+        _lifecycle._reregister_orphaned_adopters()
     return {
         "removed": teardown + sorted(_key_name(k) for k in lazy),
         "added": added,

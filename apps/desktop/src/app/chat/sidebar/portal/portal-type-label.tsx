@@ -1,4 +1,4 @@
-import { type CSSProperties, useEffect, useState } from 'react'
+import { type CSSProperties, useEffect, useLayoutEffect, useState } from 'react'
 
 import { cn } from '@/lib/utils'
 
@@ -197,7 +197,9 @@ export function PortalTypeLabel({
   const remaining = active!.duration > 0 ? active!.duration - elapsed : 0
   const transitioning = remaining > 0
 
-  useEffect(() => {
+  // A layout effect, so it runs before the row's own layout effects record the title's new width: the
+  // row reveals from the width the title had before this label changed.
+  useLayoutEffect(() => {
     if (startedNew && active && active.duration > 0) {
       onTransitionStart?.(active.revealAt)
     }

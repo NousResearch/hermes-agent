@@ -2,8 +2,10 @@ import { spawn } from 'node:child_process'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { resolveTypechecker } from '../../../scripts/build/run-tsrs.mjs'
+
 const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const tsrsBin = resolve(desktopDir, '../../node_modules/tsrs/bin/tsrs')
+const checker = resolveTypechecker({ cwd: desktopDir })
 
 const checks = [
   { name: 'renderer', args: ['-p', '.', '--noEmit'] },
@@ -30,7 +32,7 @@ const checks = [
 
 function runCheck({ name, args }) {
   return new Promise(resolveResult => {
-    const child = spawn(process.execPath, [tsrsBin, ...args], {
+    const child = spawn(process.execPath, [checker.bin, ...args], {
       cwd: desktopDir,
       stdio: ['ignore', 'pipe', 'pipe']
     })
@@ -38,7 +40,7 @@ function runCheck({ name, args }) {
     child.stdout.on('data', chunk => chunks.push(chunk))
     child.stderr.on('data', chunk => chunks.push(chunk))
     child.on('error', err => {
-      resolveResult({ name, code: 1, output: `failed to spawn tsrs: ${err.message}\n` })
+      resolveResult({ name, code: 1, output: `failed to spawn ${checker.tool}: ${err.message}\n` })
     })
     child.on('close', code => {
       resolveResult({ name, code: code ?? 1, output: Buffer.concat(chunks).toString('utf8') })

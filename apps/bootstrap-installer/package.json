@@ -15,7 +15,7 @@
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
     "tauri:build:debug": "tauri build --debug",
-    "typecheck": "tsrs -p . --noEmit",
+    "typecheck": "node ../../scripts/build/run-tsrs.mjs -p . --noEmit",
     "check": "pnpm run typecheck && pnpm run lint",
     "lint": "eslint src/",
     "lint:fix": "eslint src/ --fix",

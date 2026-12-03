@@ -44,7 +44,7 @@
     "lint": "eslint src/",
     "lint:fix": "eslint src/ --fix",
     "fix": "pnpm run lint:fix",
-    "typecheck": "tsrs -p . --noEmit && tsrs -p tsconfig.node.json --noEmit",
+    "typecheck": "node ../../scripts/build/run-tsrs.mjs -p . --noEmit && node ../../scripts/build/run-tsrs.mjs -p tsconfig.node.json --noEmit",
     "check": "pnpm run typecheck && pnpm run test && pnpm run lint",
     "test": "vitest run"
   },

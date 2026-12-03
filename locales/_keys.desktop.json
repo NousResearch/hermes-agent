@@ -674,7 +674,6 @@
     "catalog.provider.changed",
     "catalog.provider.confirm",
     "catalog.provider.empty",
-    "catalog.provider.finalizing",
     "catalog.provider.incomplete",
     "catalog.provider.loading",
     "catalog.provider.managed",

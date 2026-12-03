@@ -1692,10 +1692,49 @@ still disables both stages.
 
 On a `custom` main provider (llama.cpp, Ollama, vLLM, LM Studio and other self-hosted
 OpenAI-compatible servers) the title model call is sent **after** the turn's reply has
-arrived, not concurrently with it, unless `auxiliary.title_generation` is pinned to another
-provider or `base_url`. A single-slot local server that receives the `json_schema` title
+arrived by default. A single-slot local server that receives the `json_schema` title
 request while decoding the reply can otherwise answer the reply with `{"title": ...}`,
 which is then stored and replayed as the assistant's turn.
+
+An endpoint whose operator guarantees **independent per-request decoding state**, including
+structured-output grammars, can opt in to concurrent title generation:
+
+```yaml
+providers:
+  local-gateway:
+    base_url: http://127.0.0.1:8080/v1
+    capabilities:
+      concurrent_requests: true
+```
+
+This is an endpoint capability, not a force-bypass switch or a request-count limit. Multiple
+connections alone do not prove it safe. Only literal YAML `true` authorizes concurrency;
+missing values, quoted strings and configuration read failures retain the deferred title call.
+Any matching provider's `false`, or any model's `concurrent_requests: false` on that endpoint,
+vetoes the opt-in regardless of entry order. A model-level `true` alone does not authorize it.
+
+Matching uses the router's endpoint spelling: host case, default ports and a trailing path
+slash normalize, but path case and query parameters remain distinct. Local-provider root URLs
+follow the auxiliary router's `/v1` rule; arbitrary custom root URLs are not equated with `/v1`.
+Use the `providers:` format: legacy-list migration currently drops provider capabilities
+(tracked in #126468). The scheduling check reads configuration without resolving keys or running `key_cmd`.
+
+A dedicated title provider can keep turn-start timing even when the main server is single-slot:
+
+```yaml
+providers:
+  titles:
+    base_url: http://127.0.0.1:8081/v1
+    default_model: your-title-model
+auxiliary:
+  title_generation:
+    provider: custom:titles
+```
+
+Use the actual title server's URL and model. With the provider unset or set to `auto`, a bare
+`base_url` without a key leaves the title request on the auto route, which normally follows the
+main endpoint. A title URL that depends on resolving a `key_env` is deferred when the scheduler
+cannot establish the destination from configuration alone.
 
 In Hermes Desktop, a plain-text paste over 3,000 characters becomes a generated `.txt`
 attachment. The first ~1,000 characters of that paste are handed to the title stages as a

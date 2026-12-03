@@ -16,10 +16,19 @@ import unicodedata
 import weakref
 from contextlib import suppress
 from typing import Any, Callable, Optional
+from urllib.parse import urlparse
 
-from agent.auxiliary_client import call_llm
+from agent.auxiliary_client import _EXPLICIT_PROVIDER_BRANCHES, _LOCAL_SERVER_ALIASES, _normalize_aux_provider, call_llm
+from agent.auxiliary_openai_url import _to_openai_base_url
+from agent.auxiliary_task_config import _get_auxiliary_task_config
 from agent.context_compressor import LEGACY_SUMMARY_PREFIX
 from agent.delegation_context import is_dispatcher_owned_worker_context
+from hermes_cli.config_backend import ConfigBackendUnavailable
+from hermes_cli.config_providers import _normalize_custom_provider_entry, providers_dict_to_custom_providers
+from hermes_cli.config_read_errors import FailedConfigRead
+from hermes_cli.providers import custom_provider_aliases, get_provider
+from hermes_cli.route_identity import normalize_route_base_url
+from hermes_cli.runtime_provider_custom import _get_named_custom_provider
 from session_rules.turns import flatten_message_text
 
 logger = logging.getLogger(__name__)
@@ -213,22 +222,77 @@ def title_upgrade_must_wait_for_turn(main_runtime: Optional[dict]) -> bool:
     title grammar/completion into the main turn: the user's reply arrives as ``{"title": ...}``, is
     persisted as a genuine assistant row and replayed, and the model adopts the format (#117296).
     Running the title call after the turn settles keeps the two requests off the wire at once.
-    Hosted providers multiplex requests independently and keep the turn-start timing.
+    Hosted providers multiplex requests independently and keep the turn-start timing. A shared
+    endpoint may opt in via ``capabilities.concurrent_requests`` only when no declaration vetoes it.
     """
     provider = str((main_runtime or {}).get("provider") or "").strip().lower()
     if not _is_self_hosted_provider(provider):
         return False
     try:
-        cfg = _title_config()
-        pinned_provider = str(cfg.get("provider") or "").strip().lower()
-        main_base_url = str((main_runtime or {}).get("base_url") or "").strip().rstrip("/")
-        if pinned_provider not in ("", "auto") and not _title_pin_may_share_endpoint(
-                pinned_provider, provider, main_base_url):
+        from hermes_cli.config import load_config_readonly
+        config = load_config_readonly()
+        if isinstance(config, FailedConfigRead):
+            error = config.read_error
+            logger.debug("Cannot read title concurrency configuration; retaining the single-slot guard",
+                         exc_info=(type(error), error, error.__traceback__))
+            return True
+        main_base_url = _title_endpoint_identity((main_runtime or {}).get("base_url"), provider)
+        title_base_url = _title_request_endpoint(config, provider, main_base_url)
+        if title_base_url is None:  # A known hosted pin retains its existing timing.
             return False
-    except Exception:
+        if not main_base_url or not title_base_url:
+            return True
+        if title_base_url != main_base_url:
+            return False
+        return not _endpoint_declares_concurrent_requests(main_base_url, config)
+    except (Exception, ConfigBackendUnavailable):
+        logger.debug("Cannot determine title endpoint concurrency; retaining the single-slot guard", exc_info=True)
         return True
-    pinned_base_url = str(cfg.get("base_url") or "").strip().rstrip("/")
-    return not pinned_base_url or pinned_base_url == main_base_url
+
+
+def _title_endpoint_identity(base_url: Any, provider: str = "") -> str:
+    """Compare the auxiliary router's wire URL without folding case-sensitive paths or queries."""
+    raw = str(base_url or "").strip()
+    # The auxiliary converter strips a final slash even inside a query; do not infer its safety.
+    if "?" in raw and raw.endswith("/"):
+        return ""
+    base = _to_openai_base_url(raw)
+    if not base or any(char.isspace() for char in base):
+        return ""
+    parsed = urlparse(base)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        return ""
+    # Accessing port rejects malformed authorities instead of accepting an opt-in for a bad URL.
+    _ = parsed.port
+    if provider in _LOCAL_SERVER_ALIASES and not parsed.path.strip("/"):
+        if parsed.query or parsed.fragment or "?" in base:
+            return ""
+        base = base.rstrip("/") + "/v1"
+    return normalize_route_base_url(base)
+
+
+def _endpoint_declares_concurrent_requests(base_url: str, config: dict) -> bool:
+    """Endpoint-wide opt-in: any matching provider or model false keeps the single-slot guard."""
+    if not base_url:
+        return False
+    entries = providers_dict_to_custom_providers(config.get("providers"))
+    # The runtime's deduplicated view can hide a contradictory legacy declaration.
+    # Capability admission must see both formats before applying the false veto.
+    for raw_entry in (config.get("custom_providers") or []):
+        entry = _normalize_custom_provider_entry(raw_entry)
+        if entry is not None:
+            entries.append(entry)
+    declarations = []
+    for entry in entries:
+        if _title_endpoint_identity(entry.get("base_url")) != base_url:
+            continue
+        declarations.append((entry.get("capabilities") or {}).get("concurrent_requests"))
+        # Auto routing may select a small model: veto all same-endpoint model declarations,
+        # not only the main model, so its endpoint opt-in cannot bypass a single-slot model.
+        for model in (entry.get("models") or {}).values():
+            if isinstance(model, dict) and model.get("concurrent_requests") is False:
+                return False
+    return any(value is True for value in declarations) and not any(value is False for value in declarations)
 
 
 def _is_self_hosted_provider(provider: str) -> bool:
@@ -241,24 +305,48 @@ def _is_self_hosted_provider(provider: str) -> bool:
     return provider in ("custom", "lmstudio", "local") or provider.startswith("custom:")
 
 
-def _title_pin_may_share_endpoint(pinned_provider: str, main_provider: str, main_base_url: str) -> bool:
-    """A title pin that can land on the turn's own self-hosted server (only its ``base_url`` can prove otherwise).
+def _title_request_endpoint(config: dict, main_provider: str, main_base_url: str) -> Optional[str]:
+    """Read-only route identity: None is a hosted pin; empty means uncertain and must defer.
 
-    Hosted pins (``openrouter``…) multiplex and never share the slot. A pin to ``custom``/``lmstudio``/``local``/any
-    ``custom:<name>`` is assumed to share until the caller compares ``base_url``, and a bare ``<name>`` /
-    display-name pin is the same endpoint when it aliases the main ``custom:<name>`` route
-    (``hermes_cli.providers.custom_provider_aliases`` — the resolver's own identity set) or resolves to a
-    configured custom entry serving ``main_base_url`` (a keyed ``providers:`` entry's display name does not
-    alias its ``custom:<key>`` id).
+    Mirror the task router's URL admission without resolving secrets: auto drops a URL without a
+    key, URL+key selects custom, and main/named pins keep an explicit URL. Named defaults use the
+    runtime's credential-free selector; capabilities still inspect ALL entries for false vetoes.
     """
-    from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
-    from hermes_cli.providers import custom_provider_aliases, resolve_custom_provider
+    cfg = _get_auxiliary_task_config("title_generation")
+    pinned_provider = str(cfg.get("provider") or "auto").strip().lower() or "auto"
+    base_url = str(cfg.get("base_url") or "").strip()
+    key_env = cfg.get("key_env") or cfg.get("api_key_env")
+    if base_url and str(cfg.get("api_key") or "").strip():
+        if pinned_provider not in _LOCAL_SERVER_ALIASES:
+            pinned_provider = "custom"
+    elif base_url and key_env:
+        # A scoped secret can change whether the router keeps the URL and provider.
+        return ""
+    if pinned_provider == "auto":
+        return main_base_url
+    if pinned_provider in ("moa", "openai"):
+        # These aliases can resolve through an aggregator or a credential-scoped URL.
+        return ""
+    return _pinned_title_endpoint(config, pinned_provider, base_url, main_provider, main_base_url)
+
+
+def _pinned_title_endpoint(config: dict, pinned_provider: str, base_url: str,
+                           main_provider: str, main_base_url: str) -> Optional[str]:
+    normalized = _normalize_aux_provider(pinned_provider)
+    entry = None
+    if normalized not in _EXPLICIT_PROVIDER_BRANCHES or pinned_provider.removeprefix("custom:") in _LOCAL_SERVER_ALIASES:
+        entry = _get_named_custom_provider(pinned_provider, config=config, resolve_credentials=False)
+        if entry is None and normalized != pinned_provider:
+            entry = _get_named_custom_provider(normalized, config=config, resolve_credentials=False)
+    if entry:
+        return _title_endpoint_identity(base_url or entry.get("base_url"))
+    if normalized == "custom":
+        return _title_endpoint_identity(base_url, pinned_provider) if base_url else main_base_url
     if _is_self_hosted_provider(pinned_provider):
-        return True
+        return _title_endpoint_identity(base_url) if base_url and not pinned_provider.startswith("custom:") else ""
     if custom_provider_aliases(pinned_provider) & custom_provider_aliases(main_provider):
-        return True
-    pdef = resolve_custom_provider(pinned_provider, get_compatible_custom_providers(load_config_readonly()))
-    return bool(pdef and main_base_url and pdef.base_url.strip().rstrip("/") == main_base_url)
+        return _title_endpoint_identity(base_url) if base_url else main_base_url
+    return None if not base_url and get_provider(normalized, allow_network=False) else ""
 
 
 def start_title_upgrade(upgrade: Optional[threading.Thread]) -> None:

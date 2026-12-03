@@ -561,7 +561,7 @@ class TestMaybeAutoTitle:
             ({"provider": "lmstudio", "base_url": "http://127.0.0.1:1234/v1"}, {}, True),
             ({"provider": "custom", "base_url": "http://127.0.0.1:8080/v1"}, {"base_url": "http://127.0.0.1:8080/v1/"}, True),
             ({"provider": "custom", "base_url": "http://127.0.0.1:8080/v1"}, {"provider": "openrouter"}, False),
-            ({"provider": "custom", "base_url": "http://127.0.0.1:8080/v1"}, {"base_url": "http://10.0.0.2:8080/v1"}, False),
+            ({"provider": "custom", "base_url": "http://127.0.0.1:8080/v1"}, {"provider": "custom", "base_url": "http://10.0.0.2:8080/v1"}, False),
             ({"provider": "openrouter", "base_url": "https://openrouter.ai/api/v1"}, {}, False),
         ],
     )
@@ -574,7 +574,8 @@ class TestMaybeAutoTitle:
         db = MagicMock()
         db.get_session_title.return_value = None
         started = threading.Event()
-        with patch.object(tg, "_title_config", return_value=title_cfg), \
+        config = {"auxiliary": {"title_generation": title_cfg}}
+        with patch("hermes_cli.config.load_config_readonly", return_value=config), \
                 patch.object(tg, "auto_title_session", side_effect=lambda *a, **k: started.set()):
             upgrade = maybe_auto_title(db, "sess-1", "hello", [{"role": "user", "content": "hello"}], main_runtime=main_runtime)
             assert isinstance(upgrade, threading.Thread)
@@ -613,9 +614,15 @@ class TestMaybeAutoTitle:
         from agent import title_generator as tg
 
         main_runtime = {"provider": main_provider, "base_url": "http://127.0.0.1:8080/v1"}
-        keyed = {"providers": {"gptoss": {"name": "GPTOSS Local", "base_url": "http://127.0.0.1:8080/v1"}}}
-        with patch.object(tg, "_title_config", return_value=title_cfg), \
-                patch("hermes_cli.config.load_config_readonly", return_value=keyed):
+        keyed = {
+            "providers": {
+                "gptoss": {"name": "GPTOSS Local", "base_url": "http://127.0.0.1:8080/v1"},
+                "gptoss-local": {"base_url": "http://127.0.0.1:8080/v1"},
+                "other": {"base_url": "http://10.0.0.2:8080/v1"},
+            },
+            "auxiliary": {"title_generation": title_cfg},
+        }
+        with patch("hermes_cli.config.load_config_readonly", return_value=keyed):
             assert tg.title_upgrade_must_wait_for_turn(main_runtime) is deferred
 
     def test_kanban_worker_is_named_after_its_card_without_the_llm_thread(self, tmp_path, monkeypatch):

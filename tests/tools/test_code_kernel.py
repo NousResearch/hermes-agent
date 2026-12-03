@@ -16,6 +16,7 @@ Mode is sourced from ``code_execution.mode`` in config.yaml only;
 tests patch ``_load_config`` directly, mirroring test_code_execution_modes.
 """
 
+import io
 import json
 import os
 import subprocess
@@ -40,7 +41,7 @@ def _force_local_terminal(monkeypatch):
 
 
 from tools.code_execution_tool import execute_code
-from tools.code_kernel import _KERNELS, shutdown_all_kernels
+from tools.code_kernel import RUNNER_CELL_SOURCE, _KERNELS, shutdown_all_kernels
 
 
 @contextmanager
@@ -65,15 +66,52 @@ def _run(code, **kwargs):
     return json.loads(execute_code(code, task_id="kernel-test", **kwargs))
 
 
+def test_fz_error_hint_skips_unreadable_handle():
+    class FzErrorSystem(Exception):
+        pass
+
+    class OpenDocument:
+        name = "locked.pdf"
+        is_closed = False
+
+        def close(self):
+            self.is_closed = True
+
+    class UnreadableHandle:
+        @property
+        def name(self):
+            raise BaseException("failed to inspect handle")
+
+    # Load the same cell code as the generated runners without starting a kernel.
+    runner = {"io": io, "os": os, "sys": sys}
+    exec(RUNNER_CELL_SOURCE, runner)
+    document = OpenDocument()
+    runner["GLOBALS"].update(unreadable=UnreadableHandle(), document=document)
+    error = FzErrorSystem("Permission denied")
+    hint = runner["_windows_open_file_hint"](error)
+    assert "'document'" in hint and "locked.pdf" in hint
+    document.close()
+    assert runner["_windows_open_file_hint"](error) == ""
+
+
 @pytest.mark.platforms("windows")
 def test_windows_locked_file_names_the_open_kernel_handle(tmp_path):
     target = tmp_path / "locked.pdf"
     target.write_bytes(b"test")
     with _kernel_config():
+        setup = _run(textwrap.dedent("""\
+            class UnreadableHandle:
+                @property
+                def name(self):
+                    raise BaseException("failed to inspect handle")
+            unreadable = UnreadableHandle()
+        """))
+        assert setup["status"] == "success", setup
         assert _run(f"fh = open({str(target)!r}, 'rb')")["status"] == "success"
         locked = _run(f"import os; os.remove({str(target)!r})")
         assert locked["status"] == "error", locked
         assert "WinError 32" in locked["error"], locked
+        assert "failed to inspect handle" not in locked["error"], locked
         assert "fh" in locked["error"] and "locked.pdf" in locked["error"], locked
         assert "reset=true" in locked["error"], locked
         assert _run("fh.close()")["status"] == "success"

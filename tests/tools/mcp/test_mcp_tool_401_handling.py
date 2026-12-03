@@ -32,7 +32,7 @@ def test_call_tool_handler_returns_needs_reauth_on_unrecoverable_401(monkeypatch
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
     from tools.mcp.handlers import _make_tool_handler
-    from tools.mcp.oauth_manager import get_manager, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import get_manager, reset_manager_for_tests
     from mcp.client.auth import OAuthFlowError
 
     reset_manager_for_tests()
@@ -165,7 +165,7 @@ def test_folded_tools_call_401_asks_only_its_own_call_for_sign_in(monkeypatch, t
     from tools.mcp.common import _core
     from tools.mcp.errors import _make_http_rejection_recorder
     from tools.mcp.handlers import _make_tool_handler
-    from tools.mcp.oauth_manager import get_manager, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import get_manager, reset_manager_for_tests
 
     reset_manager_for_tests()
     httpx = _core.sdk_httpx()
@@ -212,7 +212,7 @@ def test_tools_call_401_recovered_by_the_oauth_flow_is_not_retried_as_auth_failu
     from mcp.types import INTERNAL_ERROR
     from tools.mcp.common import _core
     from tools.mcp.handlers import _make_tool_handler
-    from tools.mcp.oauth_manager import get_manager, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import get_manager, reset_manager_for_tests
 
     reset_manager_for_tests()
     httpx = _core.sdk_httpx()

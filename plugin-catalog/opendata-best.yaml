@@ -1,0 +1,19 @@
+name: opendata-best
+title: OpenData Best
+repo: https://github.com/kaneliu120/opendata-best-mcp
+sha: 5253996656f067d12d33e47f7b6402e4660cae11
+subdir: plugins/opendata-best
+version: "1.0.0"
+description: "Live structured data from 114 public websites through OpenData Best's MCP server (Streamable HTTP at https://ai.opendata.best/mcp, OAuth sign-in, no keys in config): product search and prices, hotels and flights, job postings, property listings, food delivery menus, events, app stores and local business places, one row per entity. Bundles one skill with the search, describe and run workflow, cost rules and the full source list. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: hosted-only connector with no local code; every tool call goes to ai.opendata.best, which runs the collection and returns rows, and sign-in goes to shop.opendata.best. Catalog tools are free; run_extraction and get_job_results are billed per delivered row from the user's prepaid wallet (default US$0.005 per row, at most 20 rows per call, failed or empty runs free). The package marks the server untrusted and declares both billable tools' costs with a US$1 spend limit per chat, so Hermes asks before each billable call and refuses them in unattended runs. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: OpenData Best
+tier: community
+category: web
+docs_url: https://github.com/kaneliu120/opendata-best-mcp/tree/main/plugins/opendata-best
+requires_hermes: ">=0.23.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

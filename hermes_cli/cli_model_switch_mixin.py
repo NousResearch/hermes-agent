@@ -30,6 +30,26 @@ _RUNTIME_FIELDS = (
     "model", "provider", "requested_provider", "_explicit_api_key", "_explicit_base_url",
     "api_key", "base_url", "api_mode", "reasoning_config")
 
+_SWITCH_INIT_FIELDS = (
+    "_reasoning_user_set", "_model_is_default", "acp_command", "acp_args", "_credential_pool", "_provider_source",
+    "_credentials_rate_limited", "_credentials_terminal", "_active_agent_route_signature")
+
+
+def _rollback_model_switch(cli, snapshot, previous_agent) -> None:
+    """Restore the route and discard only a stand-in created by this failed switch."""
+    if previous_agent is None and cli.agent is not None:
+        import cli as cli_module
+        from hermes_cli.gateway_tools import bind_session
+        discarded = cli.agent
+        _retire_agent(cli)
+        if cli_module._active_agent_ref is discarded:
+            cli_module._active_agent_ref = None
+        connection = getattr(getattr(cli, "_session_db", None), "connection", None)
+        if connection is not None:
+            bind_session(cli, connection)
+    for key, value in snapshot.items():
+        setattr(cli, key, value)
+
 
 def _runtime_fields(cli) -> dict:
     return {key: getattr(cli, key, None) for key in _RUNTIME_FIELDS}
@@ -52,23 +72,27 @@ def _resolve_cli_reasoning(cli) -> None:
 def stored_session_route(session_meta, *, current_model, current_provider):
     """The route a resumed session should run on, or ``None`` when the stored one is absent or
     already current. Returns ``(model, provider, base_url, api_mode, provider_changed)``; the
-    canonical row reader is ``SessionDB.session_gateway_runtime`` (``model_config.gateway_runtime``,
+    canonical row reader is ``gateway_runtime`` (``model_config.gateway_runtime``,
     else the TUI's top-level keys). Bare ``custom`` is healed because the CLI resolve path
     hard-fails on it (the TUI gateway keeps it when a base_url exists)."""
-    stored_model = str((session_meta or {}).get("model") or "").strip()
+    from persistence.conversation.sessions import parse_model_config
+    from persistence.gateway.routing import resume_route
+    stored_model, runtime = resume_route(parse_model_config(session_meta.get("model_config")),
+                                         model=session_meta.get("model"),
+                                         billing_provider=str(session_meta.get("billing_provider") or ""),
+                                         billing_base_url=str(session_meta.get("billing_base_url") or ""))
     if not stored_model:
         return None
-    from hermes_state import SessionDB as _SessionDB
-    runtime = _SessionDB.session_gateway_runtime(session_meta)
-    base_url = runtime.get("base_url") or None
-    api_mode = runtime.get("api_mode") or None
-    stored_provider = runtime.get("provider") or None
+    base_url = runtime.base_url or None
+    api_mode = runtime.api_mode or None
+    stored_provider = runtime.provider or None
     provider = _heal_bare_custom_provider(stored_provider, base_url=base_url, model=stored_model)
     if provider != stored_provider:
         # A healed entry resolves its own current endpoint. A route that didn't heal is gone with its
         # endpoint and wire, which must not ride on the ambient provider.
         base_url = None
-        if provider is None:
+        if provider is None or not stored_provider:
+            # An empty provider's saved wire came from turns that went to the wrong provider (#132648).
             api_mode = None
     provider_changed = bool(provider) and provider != current_provider
     if stored_model == current_model and not provider_changed:
@@ -90,12 +114,23 @@ def stored_session_route(session_meta, *, current_model, current_provider):
     return stored_model, provider, base_url, api_mode, provider_changed
 
 
+def _main_slot_serves(model) -> bool:
+    """An empty provider means the row ran on the profile's route; it is lost only once that route
+    targets another model (#132648)."""
+    from hermes_cli.runtime_provider import _get_model_config
+    return str(_get_model_config().get("default") or "").strip() == str(model or "").strip()
+
+
 def _heal_bare_custom_provider(provider, *, base_url, model):
-    """Bare ``custom`` is a billing class, not a routable identity: persisting/restoring it makes a
-    later resume hard-fail once the config default leaves the custom endpoint. Recover the durable
-    ``custom:<name>`` menu key from the endpoint, else drop the provider (None)."""
-    if str(provider or "").strip().lower() != "custom":
+    """Bare ``custom`` is a billing class, not a routable identity, and an empty provider names none
+    (#132648): recover the durable ``custom:<name>`` menu key from the endpoint or model, else None."""
+    if str(provider or "").strip().lower() not in ("", "custom"):
         return provider
+    if not str(provider or "").strip():
+        if _main_slot_serves(model):
+            return None
+        from hermes_cli.runtime_provider_custom import empty_provider_identity
+        return empty_provider_identity(base_url, model)
     try:
         # Heal bare "custom" persisted by older builds / gateway turns: it's the resolved billing class, not
         # a routable identity. (Stricter than the TUI gateway's recovery, which keeps bare "custom" when a
@@ -169,9 +204,10 @@ def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_cont
             raise
         ctx = None
     if ctx:
-        from agent.context_pin import context_pin_suffix
-        _cprint(f"    {t('gateway.model.context_label', tokens=f'{ctx:,}')}"
-                f"{context_pin_suffix(ctx, getattr(agent, '_config_context_length', None) if agent else None)}")
+        from agent.context_pin import context_window_suffix
+        _cprint(f"    {t('gateway.model.context_label', tokens=f'{ctx:,}')}" + context_window_suffix(
+            ctx, getattr(agent, '_config_context_length', None) if agent else None, model=result.new_model,
+            provider=result.target_provider, base_url=result.base_url or cli.base_url or ""))
     if mi:
         if mi.max_output:
             _cprint(f"    {t('gateway.model.max_output_label', tokens=f'{mi.max_output:,}')}")
@@ -183,8 +219,6 @@ def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_cont
         _cprint(f"    {t('gateway.model.prompt_caching_enabled')}")
     if result.warning_message:
         _cprint(f"    ⚠ {result.warning_message}")
-    if getattr(result, "usage_notice", ""):
-        _cprint(f"    ⚠ {result.usage_notice}")
 
 
 def _switch_model_from(
@@ -234,7 +268,7 @@ def _one_turn_selection_context(cli):
     except Exception:
         logger.debug("one-turn selection context unavailable", exc_info=True)
         return None
-    tokens = persisted_anchor_tokens(db, sid, messages)
+    tokens = persisted_anchor_tokens(db, sid, messages, persistence=getattr(db, "persistence", None))
     if not tokens:
         return None
     return SelectionContext(context_tokens=tokens, current_model=getattr(cli, "model", None) or None)
@@ -261,6 +295,18 @@ _MODEL_USAGE_ROWS = (
     ("/model --provider <slug>", "cli.model.usage_switch_provider"),
     ("/model --refresh", "cli.model.usage_refresh"))
 _MODEL_USAGE_COL = 36
+
+
+def _configured_default_route() -> tuple[str, str]:
+    """``(model, provider)`` config.yaml names NOW (``/model reset``'s target). A fresh read, not the
+    startup snapshot: the dashboard or another surface may have changed the default since launch."""
+    from hermes_cli.config import load_config_readonly
+    model_cfg = (load_config_readonly() or {}).get("model")
+    if not isinstance(model_cfg, dict):
+        return (model_cfg.strip() if isinstance(model_cfg, str) else ""), ""
+    provider = str(model_cfg.get("provider") or "").strip()
+    return (str(model_cfg.get("default") or model_cfg.get("model") or "").strip(),
+            "" if provider.lower() == "auto" else provider)
 
 
 def _picker_reasoning_rows() -> list[tuple[str, str]]:
@@ -326,6 +372,10 @@ def _commit_model_switch(
     typed path additionally records the one-turn restore snapshot. ``reasoning_effort`` (from
     ``--reasoning`` or the picker's effort step) is applied after the swap."""
     from cli import HermesCLI, _cprint
+    from hermes_cli.config_backend import ConfigIgnoredError, user_config_ignored
+    if persist_global and user_config_ignored():  # the switch holds for this session only
+        _cprint(f"    {ConfigIgnoredError()}")
+        persist_global = False
     old_model, old_provider = cli.model, getattr(cli, "provider", None)
     # A second ``--once`` before the turn restores to the route before the first one.
     snapshot = (getattr(cli, "_pending_one_turn_model_restore", None)
@@ -535,7 +585,7 @@ class CLIModelSwitchMixin:
             "api_mode": result.api_mode or None}
         try:
             db.update_session_model(sid, result.new_model)
-            db.patch_session_model_config(sid, {"gateway_runtime": route, **route})
+            db.patch_session_model_config(sid, {"gateway_runtime": {**route, "model": result.new_model or None}, **route})
         except Exception:
             logger.debug("Failed to persist model switch to session DB", exc_info=True)
 
@@ -798,13 +848,14 @@ class CLIModelSwitchMixin:
         rolled back. Returns False after printing the failure (a failed switch is a no-op).
         """
         from cli import _cprint
-        if self.agent is None and getattr(self, "_gateway_session_open", False) and not self._init_agent():
-            # Before the first turn: the stand-in built for that turn reads the gateway session's model,
-            # so the switch must commit on the session now; _init_agent printed why it could not.
-            self._confirmed_switch_warning = None
-            return False
-        _cli_snapshot = _runtime_fields(self)
+        # Resolve the selected route, not the exhausted launch provider (#154391).
+        previous_agent = self.agent
+        cold_init = previous_agent is None and getattr(self, "_gateway_session_open", False)
+        snapshot = {**_runtime_fields(self),
+                    **{key: getattr(self, key, None) for key in _SWITCH_INIT_FIELDS}}
         self.model = result.new_model
+        # An explicit pick: _normalize_model_for_provider must not swap it for the catalog head.
+        self._model_is_default = False
         self.provider = result.target_provider
         self.requested_provider = result.target_provider
         # Always overwrite explicit overrides so stale credentials from the previous provider
@@ -817,10 +868,16 @@ class CLIModelSwitchMixin:
             self.base_url = result.base_url
         if result.api_mode:
             self.api_mode = result.api_mode
-        _resolve_cli_reasoning(self)
-
-        if self.agent is not None:
-            try:
+        try:
+            _resolve_cli_reasoning(self)
+            if cold_init:
+                # An explicit pick must not initialize a different fallback and then commit this pick.
+                if not self._init_agent(allow_fallback=False):
+                    _rollback_model_switch(self, snapshot, previous_agent)
+                    return False
+                if (self.model, self.requested_provider) != (result.new_model, result.target_provider):
+                    raise ValueError("Selected model route changed during initialization")
+            if self.agent is not None:
                 fields = dict(
                     new_model=result.new_model, new_provider=result.target_provider,
                     api_key=result.api_key, base_url=result.base_url, api_mode=result.api_mode,
@@ -830,27 +887,20 @@ class CLIModelSwitchMixin:
                     fields.update(once=True, alias=getattr(result, "resolved_via_alias", "") or "")
                 if self.agent.switch_model(**fields) is False:
                     # Declined at the gateway owner's guard prompt: nothing was committed.
-                    for _k, _v in _cli_snapshot.items():
-                        setattr(self, _k, _v)
+                    _rollback_model_switch(self, snapshot, previous_agent)
                     _cprint(f"  {t('cli.model.switch_cancelled')}")
                     return False
-            except Exception as exc:
-                # The agent rolled itself back to the old working model/client. Roll the CLI's own staged
-                # fields back too and abort the rest of the commit (note + success print) so a failed switch
-                # is a no-op rather than a dead session (#50163).
-                # Agent rolled itself back; roll the CLI back too and abort so a failed switch is a no-op
-                # rather than a dead session (#50163).
-                for _k, _v in _cli_snapshot.items():
-                    setattr(self, _k, _v)
-                if str(exc) == "launch_credentials_unavailable":
-                    # No model switch can fix a chat whose launch key changed; say what does.
-                    from hermes_cli.cli_chat_error_copy import refusal_text
-                    _cprint(f"  {refusal_text(exc)}")
-                    return False
-                _cprint(f"  {t('cli.model.switch_failed', model=result.new_model, error=exc, old_model=old_model)}")
+        except Exception as exc:
+            _rollback_model_switch(self, snapshot, previous_agent)
+            if str(exc) == "launch_credentials_unavailable":
+                # No model switch can fix a chat whose launch key changed; say what does.
+                from hermes_cli.cli_chat_error_copy import refusal_text
+                _cprint(f"  {refusal_text(exc)}")
                 return False
-            finally:
-                self._confirmed_switch_warning = None  # this switch's confirmation only
+            _cprint(f"  {t('cli.model.switch_failed', model=result.new_model, error=exc, old_model=old_model)}")
+            return False
+        finally:
+            self._confirmed_switch_warning = None
         return True
 
     def _apply_model_switch_result(
@@ -965,20 +1015,36 @@ class CLIModelSwitchMixin:
           /model <name> --provider <provider> — switch provider + model
           /model <name> --reasoning <level>   — switch and set reasoning effort in one step
           /model --provider <provider>        — switch to provider, auto-detect model
+          /model reset                        — back to config.yaml's model (keeps history)
 
         Switches are session-scoped unless ``model.persist_switch_by_default`` or ``--global``.
         """
         from cli import _cprint
+        from hermes_cli.codex_runtime_switch import runtime_flag_args
         from hermes_cli.model_switch import parse_model_switch_args, resolve_persist_behavior
 
         parts = cmd_original.split(None, 1)  # split off '/model'
+        if (runtime_args := runtime_flag_args(parts[1] if len(parts) > 1 else "")) is not None:
+            return self._handle_codex_runtime(f"/model {runtime_args}".strip())
         request = parse_model_switch_args(parts[1].strip() if len(parts) > 1 else "")
         if request.errors:
             # CLI decoration: "  ✗ " prefix over the canonical error copy.
             _cprint(f"  ✗ {request.error_messages()[0]}")
             return
+        target, explicit_provider = request.target, request.explicit_provider
+        if request.is_reset:
+            # Session-scoped switch back to config.yaml's model; drops an armed --once restore,
+            # which would otherwise re-plant the model being reset away from after the next turn.
+            target, explicit_provider = _configured_default_route()
+            if not target:
+                _cprint(f"  ✗ {t('cli.model.reset_no_default')}")
+                return
+            if target == self.model and explicit_provider in ("", self.provider):
+                self._pending_one_turn_model_restore = None
+                _cprint(f"  {t('cli.model.reset_none', model=target)}")
+                return
         one_turn = request.is_once
-        persist_global = resolve_persist_behavior(
+        persist_global = not request.is_reset and resolve_persist_behavior(
             request.is_global, request.is_session, is_once=one_turn,
             explicit_provider=request.explicit_provider)
 
@@ -1007,8 +1073,7 @@ class CLIModelSwitchMixin:
             return _show_model_picker(self, ctx, request.force_refresh)
 
         result = _switch_model_from(
-            self, request.target, is_global=persist_global,
-            explicit_provider=request.explicit_provider,
+            self, target, is_global=persist_global, explicit_provider=explicit_provider,
             user_providers=user_provs, custom_providers=custom_provs)
         if not result.success:
             _cprint(f"  ✗ {result.error_message}")
@@ -1037,13 +1102,13 @@ class CLIModelSwitchMixin:
             self._one_turn_selection_context = None
 
     def _handle_codex_runtime(self, cmd_original: str) -> None:
-        """Handle /codex-runtime — toggle the codex app-server runtime opt-in.
+        """Handle /model --runtime — toggle the codex app-server runtime opt-in.
 
         Usage:
-            /codex-runtime                       — show current state
-            /codex-runtime auto                  — Hermes default (chat_completions)
-            /codex-runtime codex_app_server      — hand turns to codex subprocess
-            /codex-runtime on / off              — synonyms for the above
+            /model --runtime                     — show current state
+            /model --runtime auto                — Hermes default (chat_completions)
+            /model --runtime codex_app_server    — hand turns to codex subprocess
+            /model --runtime on / off            — synonyms for the above
         """
         from cli import _cprint
         from hermes_cli import codex_runtime_switch as crs

@@ -11,8 +11,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import traceback
 from typing import Any, Callable, Dict, Optional
 
+from agent.redaction.cdp_path import redact_cdp_url
 from tools.registry import registry, tool_error
 
 logger = logging.getLogger(__name__)
@@ -126,7 +128,7 @@ def _run_async(coro):
 
 def _resolve_cdp_endpoint() -> str:
     """Normalized CDP WebSocket URL via ``browser_session_cdp.get_cdp_override``, or ""."""
-    from tools.browser_session_cdp import get_cdp_override
+    from browser.session_cdp import get_cdp_override
     return (get_cdp_override() or "").strip()
 
 
@@ -185,7 +187,7 @@ def _current_page_private_url(endpoint: str, target_id: Optional[str]) -> Option
     try:
         infos = _run_async(_cdp_call(endpoint, "Target.getTargets", {}, None, 5.0)).get("targetInfos") or []
     except (TimeoutError, RuntimeError, OSError, ValueError, WebSocketException) as exc:
-        logger.debug("browser_cdp: page-URL probe failed: %s", exc)
+        logger.debug("browser_cdp: page-URL probe failed: %s", redact_cdp_url(exc))
         return _PAGE_URL_UNVERIFIED
     acted = next((t for t in infos if t.get("targetId") == target_id), None) if target_id else None
     url = str((acted or {}).get("url") or "")
@@ -197,21 +199,37 @@ def _current_page_private_url(endpoint: str, target_id: Optional[str]) -> Option
     return next((u for u in page_urls if u and not u.startswith(_ORIGINLESS_PAGE_PREFIXES) and url_blocked(u)), None)
 
 
+# Input.* only types text or dispatches key/mouse events; a URL in its text is never fetched by the call.
 _TEXT_INPUT_METHOD_PREFIX = "Input."
+# Nor are these methods' URL params: blocklist / interception match patterns (wildcard hosts, often
+# naming the very hosts being blocked), dialog answer text, cookie scope URLs.
+_CDP_NON_FETCHING_METHODS = frozenset({
+    "Network.setBlockedURLs", "Network.setRequestInterception", "Fetch.enable",
+    "Page.handleJavaScriptDialog",
+    "Network.setCookie", "Network.setCookies", "Network.deleteCookies", "Storage.setCookies",
+})
 
 
 def _param_url_literals(value: Any, key: str = "") -> list[str]:
-    """Every URL a CDP call's params name: each ``url`` value whole, plus the ``http(s)://`` literals in
-    every string at any depth (``Network.loadNetworkResource``, ``Runtime.callFunctionOn`` bodies,
-    ``Page.addScriptToEvaluateOnNewDocument`` sources, injected HTML)."""
+    """Every URL a CDP call's params name: each ``url`` value whole, plus the ``http(s)://`` and
+    protocol-relative ``//host`` literals in every string at any depth (``Network.loadNetworkResource``,
+    ``Runtime.callFunctionOn`` bodies, ``Page.addScriptToEvaluateOnNewDocument`` sources, injected HTML)."""
     from tools.browser_url_policy import url_literals
     if isinstance(value, str):
-        return ([value.strip()] if key == "url" and value.strip() else []) + url_literals(value)
+        return ([value.strip()] if key == "url" and value.strip() else []) + url_literals(value, protocol_relative=True)
     if isinstance(value, dict):
         return [u for k, v in value.items() for u in _param_url_literals(v, str(k))]
     if isinstance(value, (list, tuple)):
         return [u for v in value for u in _param_url_literals(v, key)]
     return []
+
+
+def _fetched_param_urls(method: str, params: dict[str, Any]) -> list[str]:
+    """The distinct URLs a call's params could make the browser fetch (none for text input or the
+    non-fetching methods above)."""
+    if method.startswith(_TEXT_INPUT_METHOD_PREFIX) or method in _CDP_NON_FETCHING_METHODS:
+        return []
+    return list(dict.fromkeys(_param_url_literals(params)))
 
 
 def _browser_cdp_private_guard(*, method: str, params: dict[str, Any], endpoint: str = "",
@@ -221,8 +239,7 @@ def _browser_cdp_private_guard(*, method: str, params: dict[str, Any], endpoint:
     Raw CDP shares the cloud/private-network boundary of ``browser_exec``'s URL policy and must not become
     its bypass, so a page whose URL cannot be verified as public refuses page-reading methods.
     """
-    from tools.browser_url_policy import eval_ssrf_guard_active, url_blocked
-    from tools.url_safety import is_always_blocked_url
+    from tools.browser_url_policy import eval_ssrf_guard_active, literal_targets_metadata, url_blocked
     guard_active = eval_ssrf_guard_active()
     guard = _METHOD_PARAM_GUARDS.get(method)
     if guard_active and guard is not None:
@@ -230,11 +247,10 @@ def _browser_cdp_private_guard(*, method: str, params: dict[str, Any], endpoint:
         literal = probe(params or {}, url_blocked)
         if literal:
             return _blocked(template.format(literal), method)
-    # The cloud-metadata floor is unconditional for every method, as in browser_exec's _url_policy_error
-    # (#16234): with the private guard on or off, sidecar and local Chromium included.
-    # Input.* only types text or dispatches key/mouse events; a URL in its text is never fetched by the call.
-    literals = [] if method.startswith(_TEXT_INPUT_METHOD_PREFIX) else _param_url_literals(params or {})
-    metadata = next((u for u in literals if is_always_blocked_url(u)), None)
+    # The cloud-metadata floor applies with the private guard on or off, sidecar and local Chromium included,
+    # as in browser_exec's _url_policy_error (#16234), to every URL the call could fetch.
+    literals = _fetched_param_urls(method, params or {})
+    metadata = next((u for u in literals if literal_targets_metadata(u)), None)
     if metadata:
         return _blocked(f"Blocked: CDP {method} targets a cloud metadata endpoint ({metadata}).", method)
     if not guard_active:
@@ -299,11 +315,17 @@ async def _cdp_call(ws_url: str, method: str, params: dict[str, Any], target_id:
         return msg.get("result", {})
 
 
+def _redact_cdp_method_result(method: str, result: Any) -> Any:
+    """Redact a CDP result with ``method``'s binary-path exemptions; every success return goes through here."""
+    return _redact_cdp_output(result, always_paths=_CDP_ALWAYS_BINARY_PATHS.get(method, ()),
+                              flagged_paths=_CDP_FLAGGED_BINARY_PATHS.get(method, ()))
+
+
 def _browser_cdp_via_supervisor(task_id: str, frame_id: str, method: str, params: Optional[dict[str, Any]],
                                 timeout: float) -> str:
     """Route a CDP call through the live supervisor session for an OOPIF frame."""
     try:
-        from tools.browser_supervisor import SUPERVISOR_REGISTRY  # type: ignore[import-not-found]
+        from browser.supervisor import SUPERVISOR_REGISTRY  # type: ignore[import-not-found]
     except Exception as exc:  # pragma: no cover — defensive
         return tool_error(f"CDP supervisor is not available: {exc}. frame_id routing requires a running "
                           "supervisor attached via /browser connect or an active Browserbase session.")
@@ -343,10 +365,10 @@ def _browser_cdp_via_supervisor(task_id: str, frame_id: str, method: str, params
             return tool_error("CDP call via supervisor failed: loop unavailable", cdp_docs=CDP_DOCS_URL)
         result_msg = fut.result(timeout=timeout + 2)
     except Exception as exc:
-        return tool_error(f"CDP call via supervisor failed: {type(exc).__name__}: {exc}", cdp_docs=CDP_DOCS_URL)
+        return tool_error(f"CDP call via supervisor failed: {type(exc).__name__}: {redact_cdp_url(exc)}", cdp_docs=CDP_DOCS_URL)
 
     return json.dumps({"success": True, "method": method, "frame_id": frame_id, "session_id": child_sid,
-                       "result": result_msg.get("result", {})}, ensure_ascii=False)
+                       "result": _redact_cdp_method_result(method, result_msg.get("result", {}))}, ensure_ascii=False)
 
 
 def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id: Optional[str] = None,
@@ -377,7 +399,7 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
         return tool_error("No CDP endpoint is available. Run '/browser connect' to attach to a running Chrome, "
                           "Brave, Chromium, or Edge browser, or set 'browser.cdp_url' in config.yaml.", cdp_docs=CDP_DOCS_URL)
     if not endpoint.startswith(("ws://", "wss://")):
-        return tool_error(f"CDP endpoint is not a WebSocket URL: {endpoint!r}. Expected ws://... or wss://... — "
+        return tool_error(f"CDP endpoint is not a WebSocket URL: {redact_cdp_url(endpoint)!r}. Expected ws://... or wss://... — "
                           "the /browser connect resolver should have rewritten this. Check that a Chromium-family "
                           "browser is actually listening on the debug port.")
     call_params: dict[str, Any] = params or {}
@@ -396,19 +418,21 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
     try:
         result = _run_async(_cdp_call(endpoint, method, call_params, target_id, safe_timeout))
     except TimeoutError as exc:
-        return tool_error(f"CDP call timed out after {safe_timeout}s: {exc}", method=method)
+        return tool_error(f"CDP call timed out after {safe_timeout}s: {redact_cdp_url(exc)}", method=method)
     except RuntimeError as exc:
-        return tool_error(str(exc), method=method)
+        return tool_error(redact_cdp_url(exc), method=method)
     except WebSocketException as exc:
-        return tool_error(f"WebSocket error talking to CDP at {endpoint}: {exc}. The browser may have "
+        # The endpoint can carry a gateway token in its path (#158758): every echo goes through redact_cdp_url.
+        return tool_error(f"WebSocket error talking to CDP at {redact_cdp_url(endpoint)}: {redact_cdp_url(exc)}. The browser may have "
                           "disconnected — try '/browser connect' again.", method=method)
-    except Exception as exc:  # pragma: no cover — unexpected
-        logger.exception("browser_cdp unexpected error")
-        return tool_error(f"Unexpected error: {type(exc).__name__}: {exc}", method=method)
+    except Exception as exc:  # health: allow BLE001 -- traceback logged below, redacted; exc_info would leak CDP path tokens
+        # The log formatter does not mask CDP path tokens, so the traceback is redacted here
+        # instead of handing the raw exception to exc_info.
+        logger.error("browser_cdp unexpected error:\n%s",
+                     redact_cdp_url("".join(traceback.format_exception(exc))).rstrip())
+        return tool_error(f"Unexpected error: {type(exc).__name__}: {redact_cdp_url(exc)}", method=method)
 
-    payload: dict[str, Any] = {"success": True, "method": method, "result": _redact_cdp_output(
-        result, always_paths=_CDP_ALWAYS_BINARY_PATHS.get(method, ()),
-        flagged_paths=_CDP_FLAGGED_BINARY_PATHS.get(method, ()))}
+    payload: dict[str, Any] = {"success": True, "method": method, "result": _redact_cdp_method_result(method, result)}
     if target_id:
         payload["target_id"] = target_id
     return json.dumps(payload, ensure_ascii=False)
@@ -465,7 +489,7 @@ BROWSER_CDP_SCHEMA: dict[str, Any] = {
                 "Browserbase where fresh per-call CDP connections can't keep up with signed URL rotation. For "
                 "same-origin iframes, use parent contentWindow/contentDocument from Runtime.evaluate at the "
                 "top-level page instead.")},
-            "timeout": {"type": "number", "default": 30, "description": "Timeout in seconds (default 30, max 300)."},
+            "timeout": {"type": "number", "default": 30, "description": "Timeout in seconds.", "maximum": 300},
         },
         "required": ["method"],
     },
@@ -477,7 +501,7 @@ def _browser_cdp_check() -> bool:
     ``cdp_url`` isn't surfaced) and the browser surface exists (browser-harness importable). Raw (no-I/O)
     gate: check_fns run at every startup, and resolving the endpoint over HTTP here would block launch on
     a stale endpoint."""
-    from tools.browser_session_cdp import get_cdp_override_raw
+    from browser.session_cdp import get_cdp_override_raw
     from tools.browser_use_cli import browser_exec_available
     return bool(browser_exec_available() and get_cdp_override_raw())
 

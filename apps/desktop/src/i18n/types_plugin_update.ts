@@ -30,3 +30,22 @@ export interface PluginUpdateTranslations {
   updateScanBlocked: (name: string) => string
   updatedGit: (name: string) => string
 }
+
+/** Copy for the Plugins tab's "Update all" action and its auto-update switch (`plugins.auto_apply`). */
+export interface PluginUpdateAllTranslations {
+  updateAll: string
+  updatingAll: string
+  updateAllTip: string
+  updateAllDone: (updated: number, review: number, failed: number) => string
+  updateAllNone: string
+  updateAllFailed: string
+  checkForUpdates: string
+  checkingForUpdates: string
+  updatesAvailable: (count: number) => string
+  checkFailed: string
+  /** The backend predates `plugins.manage check`. */
+  checkUnsupported: string
+  autoUpdate: string
+  autoUpdateTip: (hours: number) => string
+  autoUpdateFailed: string
+}

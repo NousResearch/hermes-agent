@@ -27,7 +27,7 @@ from rich.markup import escape as _escape
 from rich.panel import Panel
 
 from hermes_constants import display_hermes_home
-from hermes_state_ids import new_session_id as mint_session_id
+from session_rules.session_ids import new_session_id as mint_session_id
 from agent.i18n import t
 from agent.message_metadata import message_identity
 from agent.turn_context import extract_api_content_sidecar
@@ -41,6 +41,7 @@ from hermes_cli.browser_connect import (
     DEFAULT_BROWSER_CDP_URL, discover_local_cdp_url, find_free_debug_port, is_browser_debug_ready,
     launch_chrome_debug, local_port_in_use, manual_chrome_debug_command)
 from hermes_cli.cli_browser_gateway import _normalize_cdp_url
+from hermes_cli.cli_commands_handoff import CLIHandoffMixin, _db_unavailable_line
 
 
 # Output helpers. Slash-command text is user-visible: every literal below is load-bearing.
@@ -184,11 +185,6 @@ def _without_session_meta(messages) -> list:
     return [m for m in (messages or []) if m.get("role") != "session_meta"]
 
 
-def _db_unavailable_line() -> str:
-    from hermes_state import format_session_db_unavailable
-    return f"  {format_session_db_unavailable(details=True)}"
-
-
 def _print_side_result_panel(cli, *, header_lines, body, title_suffix, empty_note, console=None) -> None:
     """Print a worker-thread result (/bg, /btw, /login) into the scrollback: accent rules around
     ``header_lines``, then ``body`` in a skinned Rich panel (or ``empty_note``).
@@ -233,16 +229,16 @@ def _refresh_tui_before_print(cli) -> None:
 def _print_lightpanda_engine_status() -> None:
     """``/browser status`` line(s) about ``browser.engine: lightpanda`` — silent unless set;
     says whether it is in use or which higher-precedence setting shadows it."""
-    if not _probe("tools.browser_lightpanda", "using_lightpanda_engine", False):
+    if not _probe("browser.lightpanda", "using_lightpanda_engine", False):
         return
-    used, reason = _probe("tools.browser_lightpanda", "lightpanda_engine_status", (None, None))
+    used, reason = _probe("browser.lightpanda", "lightpanda_engine_status", (None, None))
     if reason is None:
         return
     if not used:
         return print(f"   {_t('browser.engine_not_in_use', reason=reason)}")
     print(f"   {_t('browser.engine_lightpanda', reason=reason)}")
     try:
-        from tools.browser_lightpanda import LIGHTPANDA_INSTALL_HINT, find_lightpanda_binary
+        from browser.lightpanda import LIGHTPANDA_INSTALL_HINT, find_lightpanda_binary
         lightpanda_bin = find_lightpanda_binary()
     except Exception:
         return
@@ -290,7 +286,7 @@ def _browser_connect(cli, cdp_url: str) -> None:
         return
     cdp_url, port = normalized
     # Clear any existing browser sessions so the next tool call uses the new backend
-    _probe("tools.browser_session_lifecycle", "cleanup_all_browsers", None)
+    _probe("browser.session_lifecycle", "cleanup_all_browsers", None)
     print()
     # Already serving CDP? For the default-local URL probe both loopbacks: a squatter
     # on 127.0.0.1:<port> (e.g. an IDE debugger) can push the browser to bind [::1] only.
@@ -309,7 +305,7 @@ def _browser_connect(cli, cdp_url: str) -> None:
         return _say_block(_t("browser.not_connected"))
     os.environ["BROWSER_CDP_URL"] = found
     # Eagerly start the CDP supervisor so pending_dialogs + frame_tree show up in the next snapshot.
-    _probe("tools.browser_session_cdp", "ensure_cdp_supervisor", None, "default")
+    _probe("browser.session_cdp", "ensure_cdp_supervisor", None, "default")
     _say_block(_t("browser.connected"), f"   {_t('browser.endpoint', url=found)}")
     # Tell the model the CDP browser was made available on purpose.
     if hasattr(cli, '_pending_input'):
@@ -330,8 +326,8 @@ def _browser_disconnect(cli) -> None:
         return _say_block(_t("browser.already_default"))
     os.environ.pop("BROWSER_CDP_URL", None)
     with suppress(Exception):
-        from tools.browser_session_lifecycle import cleanup_all_browsers
-        from tools.browser_session_cdp import stop_cdp_supervisor
+        from browser.session_lifecycle import cleanup_all_browsers
+        from browser.session_cdp import stop_cdp_supervisor
         stop_cdp_supervisor("default")
         cleanup_all_browsers()
     _say_block(_t("browser.disconnected"), f"   {_t('browser.reverted')}")
@@ -369,12 +365,12 @@ def _browser_status() -> None:
         except Exception:
             print(f"   {_t('browser.status_unreachable')}")
     else:
-        provider = _probe("tools.browser_session_cloud", "get_cloud_provider", None)
+        provider = _probe("browser.session_cloud", "get_cloud_provider", None)
         if provider is not None:
             print(_t("browser.status_cloud", provider=provider.display_name))
             _print_lightpanda_engine_status()
         else:
-            engine = _probe("tools.browser_session_cloud", "get_browser_engine", "auto")
+            engine = _probe("browser.session_cloud", "get_browser_engine", "auto")
             _pr(*_local_engine_lines(engine))
             if engine == "lightpanda":
                 _print_lightpanda_engine_status()
@@ -390,7 +386,7 @@ _BROWSER_SUBCOMMANDS = {
 }
 
 
-class CLICommandsMixin(CLICommandsSessionToolsMixin):
+class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
     """Mixin holding the interactive-CLI slash-command handlers."""
 
     # ---- /rollback ------------------------------------------------------------------------
@@ -406,7 +402,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
     def _handle_rollback_command(self, command: str):
         """Handle /rollback [diff] <N> [<file>|--all] — list, diff, or restore checkpoints.
         A restore also undoes the last chat turn; ``--all`` overwrites user hand-edits too."""
-        from tools.checkpoint_manager import format_checkpoint_list
+        from agent.checkpoints.manager import format_checkpoint_list
         from hermes_cli.gateway_side import connection_for
         if (connection := connection_for(self)) is not None:
             # Checkpoints are taken by the gateway's tools: list/diff/restore are the owner's.
@@ -474,6 +470,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
                 print(f"\n{diff}")
 
     def _rollback_restore(self, mgr, cwd, target_hash: str, file_path, restore_all: bool) -> None:
+        taken = self._checkpoint_taken_at(cwd, target_hash)
         result = mgr.restore(cwd, target_hash, file_path=file_path,
                              safe=not restore_all and not file_path)
         if not result["success"]:
@@ -483,10 +480,8 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
               else f"  {_t('rollback.restored_all', **restored)}")
         _rollback_kept(result)
         print(f"  {_t('rollback.snapshot_saved')}")
-        # Also undo the last conversation turn so the agent's context matches the restored files.
-        if self.conversation_history:
-            self.undo_last(prefill=False)
-            print(f"  {_t('rollback.chat_turn_undone')}")
+        # Also undo the last chat turn so the agent's context matches the files (not one /undo kept).
+        self._rollback_chat_turn(taken)
 
     # ---- /diff ----------------------------------------------------------------------------
     def _handle_diff_command(self, command: str):
@@ -506,7 +501,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
         cwd = os.getenv("TERMINAL_CWD", os.getcwd())
         if mode == "session":
             return self._print_session_diff(cwd, stat_only)
-        from tools.working_diff import collect_working_diff
+        from hermes_cli.working_diff import collect_working_diff
         result = collect_working_diff(cwd, mode=mode, paths=paths or None)
         if not result.get("success"):
             return print(f"  {result.get('error') or _t('shared.could_not_generate_diff')}")
@@ -644,159 +639,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
                     print(f"  {_t('import.wrapper_created', path=wrapper_path)}")
         print(f"  {_t('import.use_it', name=imported)}")
 
-    # ---- /handoff -------------------------------------------------------------------------
-
-    _HANDOFF_PENDING_TIMEOUT = 60.0
-    _HANDOFF_RUNNING_TIMEOUT = 900.0  # full synthetic agent turn + delivery
-    _HANDOFF_HEARTBEAT_EVERY = 30.0
-
-    @staticmethod
-    def _handoff_keep(*lines: str) -> bool:
-        """Print ``lines`` and keep the CLI session (the True verdict of /handoff)."""
-        _cp(*lines)
-        return True
-
-    def _handle_handoff_command(self, cmd_original: str) -> bool:
-        """Handle ``/handoff <platform>`` — transfer this CLI session to a gateway platform.
-
-        Validate target → prepare session row → mark pending → block-poll (see ``_handoff_wait``).
-        Returns False only on ``completed`` (caller exits like /quit); True keeps the session."""
-        platform_name = _command_arg(cmd_original).lower()
-        if not platform_name:
-            return self._handoff_keep(
-                f"  {_t('handoff.usage')}", f"  {_t('handoff.usage_detail_1')}",
-                f"  {_t('handoff.usage_detail_2')}")
-        home = self._handoff_validate_target(platform_name)
-        if home is None:
-            return True
-        session_title = self._handoff_prepare_session()
-        if session_title is None:
-            return True
-        if not self._session_db.request_handoff(self.session_id, platform_name):
-            return self._handoff_keep(f"  {_t('handoff.already_in_flight')}")
-        _cp(f"  {_t('handoff.queued', title=session_title, platform=platform_name, home=home.name)}",
-            f"  {_t('handoff.waiting')}")
-        return self._handoff_wait(platform_name, session_title)
-
-    def _handoff_validate_target(self, platform_name: str):
-        """Resolve the destination home channel via the live gateway config; None (after printing
-        the reason) when the platform is unknown, disabled, or has no home channel."""
-        try:
-            from gateway.config import load_gateway_config, Platform
-        except Exception as exc:  # pragma: no cover — gateway pkg always shipped
-            return _cp(f"  {_t('handoff.config_load_failed', error=exc)}")
-        try:
-            platform = Platform(platform_name)
-        except (ValueError, KeyError):
-            return _cp(f"  {_t('handoff.unknown_platform', platform=platform_name)}")
-        try:
-            gw_config = load_gateway_config()
-        except Exception as exc:
-            return _cp(f"  {_t('handoff.config_load_failed', error=exc)}")
-        pcfg = gw_config.platforms.get(platform)
-        if not pcfg or not pcfg.enabled:
-            # Relay aliasing: a relay-fronted gateway has only a RELAY block yet /handoff discord
-            # is deliverable. UX pre-check only — the gateway watcher re-checks before dispatch.
-            relay_fronts = False
-            with suppress(Exception):
-                from gateway.relay import relay_platform_identities
-                relay_cfg = gw_config.platforms.get(Platform.RELAY)
-                if relay_cfg and relay_cfg.enabled:
-                    relay_fronts = platform_name in {p for p, _ in relay_platform_identities()}
-            if not relay_fronts:
-                return _cp(f"  {_t('handoff.platform_not_enabled', platform=platform_name)}")
-        home = gw_config.get_home_channel(platform)
-        if not home or not home.chat_id:
-            return _cp(f"  {_t('handoff.no_home_channel', platform=platform_name)}",
-                       f"  {_t('handoff.set_home_hint')}")
-        return home
-
-    def _handoff_prepare_session(self):
-        """Refuse mid-turn, make sure a SessionDB handle + session row exist, and return the
-        display title (None after printing why the handoff cannot start)."""
-        # An in-flight agent run would race the gateway's switch_session and the synthetic turn.
-        if getattr(self, "_agent_running", False):
-            return _cp(f"  {_t('shared.agent_busy', command='/handoff')}")
-        if not self._session_db:
-            with suppress(Exception):
-                from hermes_state_registry import acquire
-                self._session_db = acquire()
-        if not self._session_db:
-            return _cp(_db_unavailable_line())
-        # Ensure the session row exists (an empty session has flushed nothing yet): the gateway
-        # needs a row to switch_session onto; set_session_title's INSERT OR IGNORE creates it.
-        try:
-            if not self._session_db.get_session(self.session_id):
-                self._session_db.set_session_title(self.session_id, f"handoff-{self.session_id[:8]}")
-        except Exception as exc:
-            return _cp(f"  {_t('handoff.session_row_failed', error=exc)}")
-        session_title = ""
-        with suppress(Exception):
-            session_title = (self._session_db.get_session(self.session_id) or {}).get("title") or ""
-        return session_title or self.session_id[:8]
-
-    def _handoff_wait(self, platform_name: str, session_title: str) -> bool:
-        """Two-phase 0.5s poll. PENDING (unclaimed): 60s, then CAS-fail the row so the user can
-        retry (a claim racing this instant wins). RUNNING (claimed): the gateway replays the
-        transcript via a synthetic turn (routinely >60s) — wait 15 min with heartbeats and on
-        timeout do NOT touch the row; failing it here was the split-brain bug."""
-        pending_deadline = time.time() + self._HANDOFF_PENDING_TIMEOUT
-        running_deadline = None
-        next_heartbeat = None
-        last_state = "pending"
-        while True:
-            try:
-                state_row = self._session_db.get_handoff_state(self.session_id)
-            except Exception:
-                state_row = None
-            current = (state_row or {}).get("state") or "pending"
-            if current != last_state:
-                if current == "running":
-                    _cp(f"  {_t('handoff.picked_up')}")
-                    running_deadline = time.time() + self._HANDOFF_RUNNING_TIMEOUT
-                    next_heartbeat = time.time() + self._HANDOFF_HEARTBEAT_EVERY
-                last_state = current
-            if current == "completed":
-                _cp("", f"  {_t('handoff.complete', platform=platform_name)}",
-                    f"  {_t('handoff.resume_hint', title=session_title)}", "")
-                # _run_cleanup must NOT finalize the row on exit: the gateway owns it now, and an
-                # end_reason set under it would drop the handoff leg from session history/search.
-                # See #88234.
-                from cli import _handed_off_session_ids
-                _handed_off_session_ids.add(self.session_id)
-                self._should_exit = True  # same exit semantics as /quit
-                return False
-            if current == "failed":
-                err = (state_row or {}).get("error") or _t("handoff.unknown_error")
-                return self._handoff_keep(
-                    f"  {_t('handoff.failed', error=err)}", f"  {_t('handoff.session_intact_retry')}")
-            now = time.time()
-            if current == "pending":
-                if now >= pending_deadline:
-                    break
-            else:  # running
-                if next_heartbeat is not None and now >= next_heartbeat:
-                    _cp(f"  {_t('handoff.still_transferring')}")
-                    next_heartbeat = now + self._HANDOFF_HEARTBEAT_EVERY
-                if running_deadline is not None and now >= running_deadline:
-                    # Do NOT fail the row: the gateway owns it (split-brain bug otherwise).
-                    return self._handoff_keep(
-                        f"  {_t('handoff.taking_long')}",
-                        f"  {_t('handoff.check_platform', platform=platform_name)}",
-                        f"  {_t('handoff.no_longer_waiting')}", f"  {_t('handoff.retry_when_settled')}")
-            time.sleep(0.5)
-        try:  # pending timed out: CAS-clear so the user can retry
-            self._session_db.fail_handoff(
-                self.session_id, "timed out waiting for gateway", only_states=("pending",))
-        except TypeError:
-            # Older SessionDB without only_states (mixed installs): legacy unconditional fail.
-            with suppress(Exception):
-                self._session_db.fail_handoff(self.session_id, "timed out waiting for gateway")
-        except Exception:
-            pass
-        return self._handoff_keep(f"  {_t('handoff.timed_out')}", f"  {_t('handoff.session_intact')}")
-
-    # ---- /resume, /sessions, /branch ------------------------------------------------------
+    # ---- /resume, /branch ------------------------------------------------------
     def _handle_resume_command(self, cmd_original: str) -> None:
         """Handle /resume <session_id_or_title> — switch to a previous session mid-conversation."""
         if getattr(self, "_agent_running", False):
@@ -866,8 +709,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
             _cp(f"  {_t('resume.resumed_empty', session_id=target_id, title=title_part)}")
         # Same contract as startup --resume: retarget the tool cwd, restore the persisted YOLO
         # bypass (approval session key changed) and the model/provider (else config default).
-        # Retarget the process + tool cwd to where the session was started, so a mid-chat /resume (and
-        # /sessions <id>, which delegates here) lands in the same directory as a startup `hermes
+        # Retarget the process + tool cwd to where the session was started, so a mid-chat /resume lands in the same directory as a startup `hermes
         # -c`/`--resume`. The startup resume paths already call this; without it, the terminal/code-exec
         # tools and relative-path resolution keep operating in the wrong repo. Idempotent and a no-op when
         # the session recorded no cwd. See #38562.
@@ -902,17 +744,6 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
             session_meta = self._session_db.get_session(target_id) or session_meta
         return target_id, session_meta
 
-    def _handle_sessions_command(self, cmd_original: str) -> None:
-        """Handle /sessions [list|<id_or_title>] — bare/``list`` prints the recent-sessions table;
-        an explicit target delegates to /resume so both spellings behave identically."""
-        arg = _command_arg(cmd_original)
-        if arg and arg.lower() not in {"list", "ls", "browse"}:
-            self._handle_resume_command(f"/resume {arg}")
-        elif not self._session_db:
-            _cp(_db_unavailable_line())
-        elif not self._show_recent_sessions(reason="sessions"):
-            _cp(f"  {_t('sessions.none_yet')}")
-
     def _handle_branch_command(self, cmd_original: str) -> None:
         """Handle /branch [name] — fork the current session into a new independent copy of the
         full history so a different approach can be explored without losing the original."""
@@ -930,7 +761,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
         from gateway.slash_commands_branch_thread import parse_branch_args
         _, branch_name = parse_branch_args(_command_arg(cmd_original))
         now = datetime.now()
-        from tools.approval_yolo import transfer_session_yolo, with_session_yolo
+        from approval.yolo import transfer_session_yolo, with_session_yolo
         # Create the child BEFORE ending the parent: a failed create_session or gateway branch (or its /yolo
         # carry) must leave the session the user is still on open, not ended "branched" with no branch (#11030).
         # The stable ``_branched_from`` marker keeps the branch visible in /resume + /sessions even after the
@@ -940,7 +771,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
         try:
             new_session_id = self._new_session_id(now, branch_of=self.session_id)  # the gateway's branch child
             branch_title = branch_name or self._session_db.get_next_title_in_lineage(
-                self._session_db.get_session_title(self.session_id) or "branch")
+                self._session_db.get_session_title(self._title_session_id()) or "branch")
             parent_session_id = self.session_id
             parent_prompt = getattr(self.agent, "_cached_system_prompt", None)
             if not isinstance(parent_prompt, str) or not parent_prompt:
@@ -1109,7 +940,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
                 f"  \"{_ellipsize(personality_prompt, 60)}\"")
 
     def _handle_pet_command(self, cmd: str):
-        """Handle /pet [toggle|list|scale <n>|off|<slug>] — the petdex mascot. Writes
+        """Handle /pet [toggle|list|scale <n>|off|hatch <description>|<slug>] — the petdex mascot. Writes
         ``display.pet.*`` to config; pet surfaces pick it up on their next poll."""
         from agent.pet import store
         from agent.pet.manifest import ManifestError
@@ -1132,6 +963,8 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
         elif low == "off":
             _set_enabled(False)
             print(_t("pet.put_away"))
+        elif low.split(None, 1)[0] == "hatch":
+            return self._handle_hatch_command(f"/hatch {arg[len('hatch'):].strip()}".strip())
         else:
             print(_t("pet.fetching", name=arg))
             try:
@@ -1151,8 +984,6 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
         from hermes_cli.pets import _set_active
         concept = _command_arg(cmd)
         if not concept:
-            # prompt_toolkit owns stdin on this daemon thread — raw input() never renders and eats
-            # keystrokes; prefer the thread-aware helper (None when prompting isn't safe).
             # Bare /hatch is dispatched from the process_loop daemon thread while prompt_toolkit owns stdin
             # — a raw input() here types into a prompt that never renders and swallows the next keystrokes
             # (same class as #23185; found in the Aug 2026 full-surface CLI QA sweep: bare /hatch left the
@@ -1262,7 +1093,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
         review_words = {"pending", "approve", "apply", "reject", "deny", "drop", "diff", "approval", "mode"}
         if args and args[0].lower() in review_words:
             from hermes_cli.write_approval_commands import handle_pending_subcommand
-            from tools import write_approval as wa
+            from approval import write_approval as wa
             out = handle_pending_subcommand(
                 wa.SKILLS, args, set_mode_fn=lambda enabled: self._save_write_approval("skills", enabled),
             )
@@ -1274,7 +1105,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
     def _handle_memory_command(self, cmd: str):
         """Handle /memory slash command — pending review + approval-gate toggle."""
         from hermes_cli.write_approval_commands import handle_pending_subcommand
-        from tools import write_approval as wa
+        from approval import write_approval as wa
         args = cmd.strip().split()[1:]
         store = getattr(self.agent, "_memory_store", None) if getattr(self, "agent", None) else None
         if store is None:
@@ -1293,7 +1124,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
 
     def _save_write_approval(self, subsystem: str, enabled: bool):
         """Persist <subsystem>.write_approval to config (for /memory|/skills approval)."""
-        _save(f"{subsystem}.write_approval", bool(enabled))
+        return _save(f"{subsystem}.write_approval", bool(enabled))
 
     # ---- prompt-queueing handlers: /learn, /plan, /init -----------------------------------
     def _queue_prompt_turn(self, msg: str, command: str, ack: str = "") -> None:
@@ -1362,6 +1193,8 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
 
         def produce():
             from agent.vault_backends.unlock import set_code_prompt_callback, set_save_login_prompt_callback, set_unlock_prompt_callback
+            from gateway.session_context import declare_stateless_channel
+            declare_stateless_channel()  # nothing drains a bg_* session's completions later: delegations join (#140569)
             set_sudo_password_callback(self._sudo_password_callback)
             set_approval_callback(self._approval_callback)
             set_unlock_prompt_callback(self._vault_unlock_callback)
@@ -1377,7 +1210,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
                                                    "max_tokens")}, enabled_toolsets=self.enabled_toolsets,
                     quiet_mode=True, verbose_logging=False, session_id=task_id, platform="cli",
                     side_agent=True,
-                    session_db=self._session_db, reasoning_config=self.reasoning_config,
+                    session_db=self._session_db, persistence=getattr(self._session_db, "persistence", None), reasoning_config=self.reasoning_config,
                     service_tier=self.service_tier,
                     request_overrides=turn_route.get("request_overrides"),
                     **{kw: getattr(self, attr) for kw, attr in _BG_PROVIDER_KWARGS.items()})
@@ -1402,10 +1235,8 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
                         response = _gt("model.error_prefix", error=result["error"])
                     return response
                 finally:
-                    # One agent per /bg task in a long-lived CLI process: close()
-                    # is the owner boundary (memory shutdown, tool subprocesses,
-                    # httpx clients); an unclosed side agent leaks all of them
-                    # until the CLI exits (#50197).
+                    # One agent per /bg task in a long-lived CLI: close() is the owner boundary (memory,
+                    # tool subprocesses, httpx clients); unclosed, they leak until the CLI exits (#50197).
                     with suppress(Exception):
                         bg_agent.close()
             finally:
@@ -1596,7 +1427,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
             return gateway_browser(self, connection, word, rest.strip())
         handler(self, rest.strip())
 
-    # ---- /heartbeat, /refine, /review -----------------------------------------------------
+    # ---- /refine, /review -----------------------------------------------------
     def _session_manager(self, getter, label: str):
         """The session-scoped manager from ``getter()``, or None after the standard dim
         "<label> unavailable (no active session)." line."""
@@ -1604,60 +1435,6 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
         if mgr is None:
             _cp(_dim_line(_t("shared.unavailable_no_session", label=label)))
         return mgr
-
-    def _handle_heartbeat_command(self, cmd: str) -> None:
-        """Dispatch /heartbeat: set / status / pause / resume / clear. ``/heartbeat every 10m <prompt>``
-        sets the session's one recurring instruction, injected as a normal user turn when due.
-        Session-scoped and in-process — use `hermes cron` for durable schedules."""
-        from hermes_cli.heartbeat import format_interval
-        arg = _command_arg(cmd)
-        lower = arg.lower()
-        mgr = self._session_manager(self._get_heartbeat_manager, _t("heartbeat.label"))
-        if mgr is None:
-            return
-        if not arg or lower == "status":
-            _cp(f"  {mgr.status_line()}")
-        elif lower == "pause":
-            state = mgr.pause()
-            _cp(f"  {_t('heartbeat.paused', prompt=state.prompt)}" if state
-                else _dim_line(_t("heartbeat.none_set")))
-        elif lower == "resume":
-            state = mgr.resume()
-            if state is None:
-                _cp(_dim_line(_t("heartbeat.none_to_resume")))
-            else:
-                self._start_heartbeat_watchdog()
-                _cp(f"  {_t('heartbeat.resumed', interval=format_interval(state.interval_seconds), prompt=state.prompt)}")
-        elif lower in {"clear", "stop", "off"}:
-            _cp(f"  {_t('heartbeat.cleared')}" if mgr.clear() else _dim_line(_t("heartbeat.none_set")))
-        else:
-            self._heartbeat_set(mgr, arg)
-
-    def _heartbeat_set(self, mgr, arg: str) -> None:
-        """Set: ``/heartbeat every 10m <prompt>`` (also accepts ``10m <prompt>``)."""
-        from hermes_cli.heartbeat import parse_interval, format_interval
-        tokens = arg.split(None, 2)
-        interval = None
-        prompt = ""
-        if tokens and tokens[0].lower() == "every" and len(tokens) >= 2:
-            interval = parse_interval(f"every {tokens[1]}")
-            prompt = tokens[2] if len(tokens) > 2 else ""
-        elif tokens:
-            interval = parse_interval(tokens[0])
-            prompt = arg[len(tokens[0]):].strip() if interval and interval > 0 else ""
-        if interval is None:
-            return _cp(f"  {_t('heartbeat.usage')}", _dim_line(_t("heartbeat.usage_also")))
-        if interval < 0:
-            from hermes_cli.heartbeat import MIN_INTERVAL_SECONDS
-            return _cp(f"  {_t('heartbeat.interval_too_small', min_seconds=MIN_INTERVAL_SECONDS)}")
-        if not prompt.strip():
-            return _cp(f"  {_t('heartbeat.prompt_required')}")
-        state = _attempt(_t("heartbeat.invalid_label"), ValueError, mgr.set, prompt, interval)
-        if state is _FAILED:
-            return
-        self._start_heartbeat_watchdog()
-        _cp(f"  {_t('heartbeat.set', interval=format_interval(state.interval_seconds), prompt=state.prompt)}",
-            _dim_line(_t("heartbeat.set_note")))
 
     def _handle_refine_command(self, cmd: str) -> None:
         """Dispatch /refine — run the memory/skill review fork on demand (same machinery as the
@@ -1729,12 +1506,12 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
     def _handle_loop_command(self, cmd: str) -> None:
         """Dispatch /loop — recurring in-session wakeups: ``/loop [interval] <prompt> [--times N]
         [--until <cond>]`` starts one; ``status | pause | resume | stop`` control it."""
-        arg = _command_arg(cmd)
-        mgr = self._session_manager(self._get_loop_manager, _t("loop.label"))
-        if mgr is None:
+        if (mgr := self._session_manager(self._get_loop_manager, _t("loop.label"))) is None:
             return
         from hermes_cli.loops import dispatch_loop_command
-        result = dispatch_loop_command(mgr, arg)
+        result = dispatch_loop_command(mgr, _command_arg(cmd), heartbeat=self._get_heartbeat_manager())
+        if result.get("heartbeat") == "resume":  # /loop resume woke the session's /heartbeat
+            self._start_heartbeat_watchdog()
         for line in (result.get("output") or "").splitlines():
             _cp(f"  {line}")
         if result.get("created"):
@@ -1743,43 +1520,6 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
                 if _goal_blocks_loop_tick(mgr):
                     _cp(_dim_line(_t("loop.goal_defers_note")))
 
-    def _handle_subgoal_command(self, cmd: str) -> None:
-        """Dispatch /subgoal: bare → show, ``<text>`` → append, ``remove <n>`` (1-based), ``clear``.
-        Subgoals join the judge + continuation prompts at the next turn boundary (no kick)."""
-        parts = (cmd or "").strip().split(None, 2)
-        arg = " ".join(parts[1:]).strip() if len(parts) > 1 else ""
-        mgr = self._session_manager(self._get_goal_manager, _t("goal.label"))
-        if mgr is None:
-            return
-        if not mgr.has_goal():
-            return _cp(_dim_line(_t("subgoal.no_goal")))
-        if not arg:  # list current subgoals
-            _cp(f"  {mgr.status_line()}")
-            return _cp(f"  {mgr.render_subgoals()}")
-        tokens = arg.split(None, 1)
-        verb = tokens[0].lower()
-        rest = tokens[1].strip() if len(tokens) > 1 else ""
-        if verb == "remove":
-            if not rest:
-                return _cp(f"  {_t('subgoal.usage_remove')}")
-            try:
-                idx = int(rest.split()[0])
-            except ValueError:
-                return _cp(f"  {_t('subgoal.remove_needs_int')}")
-            removed = _attempt("/subgoal remove", (IndexError, RuntimeError), mgr.remove_subgoal, idx)
-            if removed is not _FAILED:
-                _cp(f"  {_t('subgoal.removed', index=idx, text=removed)}")
-        elif verb == "clear":
-            prev = _attempt("/subgoal clear", RuntimeError, mgr.clear_subgoals)
-            if prev is not _FAILED:
-                _cp("  " + _tn("subgoal.cleared", prev) if prev else _dim_line(_t("subgoal.none_to_clear")))
-        else:  # append the whole arg as a new subgoal
-            text = _attempt("/subgoal", (ValueError, RuntimeError), mgr.add_subgoal, arg)
-            if text is not _FAILED:
-                idx = len(mgr.state.subgoals) if mgr.state else 0
-                _cp(f"  {_t('subgoal.added', index=idx, text=text)}")
-
-    # ---- /skin, /prompt -------------------------------------------------------------------
     def _handle_skin_command(self, cmd: str):
         """Handle /skin [name] — show or change the display skin."""
         from cli import _ACCENT
@@ -2013,8 +1753,11 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
             setattr(self, attr, value)
             if attr == "show_reasoning" and self.agent:
                 self.agent.reasoning_callback = self._current_reasoning_callback()
-            _save("display.platforms.cli.show_reasoning" if attr == "show_reasoning" else f"display.{attr}", value)  # T7
-            _cp(_accent_line(_t("reasoning.display_saved", headline=_t(f"reasoning.{headline_key}"))))
+            headline = _t(f"reasoning.{headline_key}")
+            if _save("display.platforms.cli.show_reasoning" if attr == "show_reasoning" else f"display.{attr}", value):  # T7
+                _cp(_accent_line(_t("reasoning.display_saved", headline=headline)))
+            else:
+                _cp(_dim_line(f"  {headline}"))
             if note_key:
                 _cp(_dim_line(f"  {_t(f'reasoning.{note_key}')}"))
             if attr == "reasoning_full" and value and not self.show_reasoning:
@@ -2096,16 +1839,9 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
 
     # ---- /debug, /update, /voice, /wake ---------------------------------------------------
     def _handle_debug_command(self, cmd_original: str = ""):
-        """Handle /debug [nous|local] — upload debug report + logs and print share URLs.
-        Default: public paste service; ``nous``: Nous-internal (staff-only); ``local``: render to
-        stdout, no upload. ``local`` wins if both are given (never touches the network)."""
-        from hermes_cli.debug import run_debug_share
-        from types import SimpleNamespace
-        words = {w.lower() for w in cmd_original.split()[1:]}
-        local = "local" in words
-        # Typing /debug is the upload consent (yes=True); input() would hang in prompt_toolkit anyway.
-        run_debug_share(SimpleNamespace(
-            lines=200, expire=7, local=local, nous="nous" in words and not local, yes=True))
+        """Handle /debug [upload|nous upload|local] (see ``hermes_cli.debug.run_debug_slash``)."""
+        from hermes_cli.debug import run_debug_slash
+        run_debug_slash(cmd_original)
 
     def _handle_update_command(self) -> bool:
         """Handle /update — exit the session and relaunch as ``hermes update``. Returns True when
@@ -2158,7 +1894,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
 
     def _persist_wake_word_enabled(self, enabled: bool):
         """Save ``wake_word.enabled`` so the /wake toggle sticks for future sessions."""
-        persisted = _probe("tools.wake_word", "load_wake_word_config", None)
+        persisted = _probe("speech.wake_word.listener", "load_wake_word_config", None)
         if isinstance(persisted, dict) and bool(persisted.get("enabled")) == enabled:
             return  # already persisted — don't rewrite config or re-announce
         if _save("wake_word.enabled", enabled):

@@ -17,8 +17,8 @@ from urllib.parse import urlsplit
 
 from utils import safe_json_loads
 from agent.i18n import t
-from agent.redact import redact_sensitive_text
-from agent.tool_result_classification import (
+from agent.redact import redact_sensitive_text, sanitize_command_for_display
+from tools.results import (
     shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal)
 
 logger = logging.getLogger(__name__)
@@ -325,11 +325,14 @@ def _read_file_line_label(args: dict) -> str:
 
 
 def redact_tool_args_for_display(tool_name: str, args: dict | None) -> dict | None:
-    """Return a copy of tool args safe for logs/progress UI (masks ``browser_type`` secrets)."""
+    """Return a copy of tool args safe for logs/progress UI (masks typed browser secrets)."""
     if not isinstance(args, dict):
         return args
     if tool_name == "browser_type" and isinstance(args.get("text"), str):
         return {**args, "text": redact_sensitive_text(args["text"], force=True)}
+    if tool_name == "browser_exec" and isinstance(args.get("code"), str):
+        from agent.redact_browser_input import mask_typed_browser_text
+        return {**args, "code": redact_sensitive_text(mask_typed_browser_text(args["code"]), force=True)}
     return args
 
 
@@ -406,7 +409,9 @@ def _preview_todo_list(args: dict, _max_len: int) -> str:
 def _preview_shell(key: str):
     def _build(args: dict, max_len: int) -> str | None:
         command = args.get(key)
-        return None if command is None else _tail_trunc(summarize_shell_command(str(command)), max_len) or None
+        # Sanitize before summarizing: the spinner sits under the approval prompt and must not hide what it does.
+        return None if command is None else _tail_trunc(
+            summarize_shell_command(sanitize_command_for_display(str(command))), max_len) or None
     return _build
 
 
@@ -676,7 +681,7 @@ def _resolve_local_edit_paths(tool_name: str, function_args: dict | None, task_i
         return _resolve_skill_manage_paths(function_args)
     path = function_args.get("path") if tool_name in {"write_file", "patch"} else None
     if path and task_id is not None:
-        from tools.file_tools_paths import _resolve_path_for_task, _terminal_env_type_for_task
+        from terminal_backends.workspace_paths import _resolve_path_for_task, _terminal_env_type_for_task
 
         # A remote target may happen to exist on this host too. Never persist a
         # preview of that unrelated file; patch can still supply its own diff.
@@ -1032,7 +1037,7 @@ def _detect_tool_failure(tool_name: str, result: Any) -> tuple[bool, str]:
     data = result if isinstance(result, dict) else safe_json_loads(result)
     # A harness REFUSAL of a redundant call (repeated identical read/search) is not a
     # failed call. This is the ``failed`` the executor hands the loop guardrail, so
-    # counting it would escalate refusals into ``repeated_exact_failure_block``.
+    # counting it would escalate refusals into ``repeated_exact_failure_steer``.
     if is_guardrail_refusal(data):
         return False, ""
 

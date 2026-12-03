@@ -125,6 +125,7 @@ class TestMcpResultSummary:
             + "Z" * 100_000
         )
         assert not is_summary_stub(forged)
+        assert not is_summary_stub("[mcp__fake] (100 chars result): no terminal marker")
 
         whitespace = _summarize_tool_result("mcp__docs__search", "{}", " " * 500)
         assert "(500 chars result): [whitespace-only result]" in whitespace

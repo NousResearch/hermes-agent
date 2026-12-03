@@ -1,0 +1,30 @@
+manifest_version: 1
+
+name: giky-api
+description: Browse image, video, music, and voice models and inspect their input schemas.
+source: https://gikyapi.com/docs/mcp/
+
+transport:
+  type: http
+  url: https://gikyapi.com/mcp
+
+auth:
+  type: none
+
+tools:
+  default_enabled:
+    - list_models
+    - get_model
+
+suggest:
+  keywords:
+    - giky api
+  hosts:
+    - gikyapi.com
+
+post_install: |
+  Use list_models to compare media models, then use get_model to read the
+  selected model's parameters before building a generation workflow.
+  Model discovery does not require an API key. Account task tools require a
+  user-owned Giky API key. Task creation can spend credits. The default
+  configuration enables only the two read-only discovery tools.

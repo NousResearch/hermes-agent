@@ -81,7 +81,9 @@ def _redact_mcp_env(env: dict[str, Any]) -> dict[str, str]:
     return out
 
 
-def _mcp_server_summary(name: str, cfg: dict[str, Any], plugin: str | None = None) -> dict[str, Any]:
+def _mcp_server_summary(
+    name: str, cfg: dict[str, Any], plugin: str | None = None, *, description: str | None = None
+) -> dict[str, Any]:
     from tools.mcp.common import mcp_server_enabled
 
     transport = "http" if cfg.get("url") else ("stdio" if cfg.get("command") else "unknown")
@@ -89,7 +91,7 @@ def _mcp_server_summary(name: str, cfg: dict[str, Any], plugin: str | None = Non
     headers = cfg.get("headers") or {}
     if not auth and isinstance(headers, dict) and any(str(key).lower() == "authorization" for key in headers):
         auth = "header"
-    return {
+    out: dict[str, Any] = {
         "name": name,
         "transport": transport,
         "url": cfg.get("url"),
@@ -103,6 +105,9 @@ def _mcp_server_summary(name: str, cfg: dict[str, Any], plugin: str | None = Non
         "source": "plugin" if plugin is not None else "config",
         "plugin": plugin,
     }
+    if description:
+        out["description"] = description
+    return out
 
 
 _mcp_oauth_flows: "dict[str, DashboardOAuthFlow]" = {}
@@ -153,7 +158,8 @@ def _run_dashboard_mcp_oauth(flow, cfg: dict) -> None:
                             "The server responded, but no OAuth token was obtained — "
                             "this provider may require a manually-registered OAuth client."
                         )
-                    _save_mcp_server(flow.server_name, cfg)
+                    if getattr(flow, "persist_config", True):
+                        _save_mcp_server(flow.server_name, cfg)
                     flow.tools = [{"name": t, "description": d} for t, d in tools]
                     flow.mark_approved()
                     if flow.reconnect_live:

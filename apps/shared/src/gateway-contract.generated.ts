@@ -4481,6 +4481,7 @@ export interface McpServerSummary {
   tools?: unknown | null
   source: McpServerSource
   plugin?: string | null
+  description?: string | null
 }
 export type McpServerSource = 'config' | 'plugin'
 export interface McpServersStatusResult {
@@ -4525,9 +4526,10 @@ export interface McpServersSetApiKeyResult {
   env_var: string
   server: McpServerSummary
 }
-export interface McpServerNameParams {
+export interface McpServersTestParams {
   profile?: string | null
   name: string
+  refresh?: boolean
 }
 /** ``ok: false`` carries ``error``; ``prompts`` / ``resources`` are only counted on success. */
 export interface McpServersTestResult {
@@ -4542,6 +4544,18 @@ export interface McpServersTestResult {
 export interface McpProbeTool {
   name: string
   description: string
+  schema_chars?: number | null
+  annotations?: McpToolAnnotations | null
+}
+export interface McpToolAnnotations {
+  readOnlyHint?: boolean | null
+  destructiveHint?: boolean | null
+  idempotentHint?: boolean | null
+  openWorldHint?: boolean | null
+}
+export interface McpServerNameParams {
+  profile?: string | null
+  name: string
 }
 export interface McpServersRemoveResult {
   ok: boolean
@@ -6710,8 +6724,8 @@ export interface RpcMethods {
   'mcp.servers.set_api_key': { params: McpServersSetApiKeyParams; result: McpServersSetApiKeyResult }
   /** Cached runtime state per configured server; never connects, probes, or starts auth. */
   'mcp.servers.status': { params: ProfileParams; result: McpServersStatusResult }
-  /** Connect, list tools, disconnect — an OAuth server with no token on disk is reported as not ok. */
-  'mcp.servers.test': { params: McpServerNameParams; result: McpServersTestResult }
+  /** Return live server tools when connected (unless refresh=true), else probe; OAuth without token is not ok. */
+  'mcp.servers.test': { params: McpServersTestParams; result: McpServersTestResult }
   /** Set/clear one author's emoji reaction on a message; returns the row's full reaction list. */
   'message.react': { params: MessageReactParams; result: MessageReactResult }
   /** Remove every credential (env keys and OAuth state) for a provider. */

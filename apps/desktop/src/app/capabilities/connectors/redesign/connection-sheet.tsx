@@ -12,7 +12,6 @@ import { notify, readableError } from '@/store/notifications'
 import type { McpServersController } from '../../mcp/use-mcp-servers'
 import { $accountOperations, accountOperationFor } from '../data/account-operations'
 import { accountName, memberRevision } from '../data/join'
-import { invalidatePluginProbe } from '../data/keys'
 import type { WriteOutcome } from '../data/mutations'
 import { type HostedConnectorsView, useConnectorTools } from '../data/queries'
 import { localServerName } from '../derive'
@@ -23,6 +22,7 @@ import type { AccountRow, ConnectorCardModel } from '../types'
 import {
   AccountSection,
   AvailabilitySection,
+  canReauthenticateLocal,
   DisconnectModal,
   HeaderMenu,
   SheetBanner,
@@ -38,12 +38,11 @@ const NO_ACCOUNTS: readonly AccountRow[] = []
 function canEditSheetTools(
   localMode: boolean,
   agentControls: boolean,
-  card: ConnectorCardModel,
   hostedConnected: boolean,
   hosted: HostedConnectorsView
 ): boolean {
   if (localMode) {
-    return agentControls && card.plugin === undefined
+    return agentControls
   }
 
   return hostedConnected && agentControls && !hosted.rulesFailed && memberRevision(hosted.policy) !== undefined
@@ -65,6 +64,7 @@ export interface ConnectionSheetProps {
   onDisconnectDismiss?: () => void
   onGiveUp: (opId: string) => void
   onInstall: (env: Record<string, string>) => void
+  onOpenPlugins?: (plugin: string) => void
   onOpenToolsPage: (card: ConnectorCardModel) => void
   onReconnect: (account?: AccountRow) => void
   onRemoveAccount: (account: AccountRow) => Promise<WriteOutcome>
@@ -92,6 +92,7 @@ export function ConnectionSheet({
   onDisconnectDismiss,
   onGiveUp,
   onInstall,
+  onOpenPlugins,
   onOpenToolsPage,
   onReconnect,
   onRemoveAccount,
@@ -253,6 +254,7 @@ export function ConnectionSheet({
     onClose()
   }
 
+  const serverName = localServerName(card)
   const refreshTools = () => {
     if (hostedConnected) {
       tools.refresh()
@@ -260,22 +262,29 @@ export function ConnectionSheet({
       return
     }
 
-    const name = localServerName(card)
-
-    if (card.plugin) {
-      invalidatePluginProbe(profile, name)
-    }
-
-    void controller.runProbe(name)
+    void controller.runProbe(serverName, { refresh: true })
   }
 
-  const reconnect = () => onReconnect(accounts.length === 1 ? accounts[0] : undefined)
-  const toolsEditable = canEditSheetTools(localMode, agentControls, card, hostedConnected, hosted)
+  const canReconnectLocal = localMode && canReauthenticateLocal(controller.servers[serverName], local)
+  const reconnect = () => {
+    if (hostedConnected) {
+      onReconnect(accounts.length === 1 ? accounts[0] : undefined)
+
+      return
+    }
+
+    void controller.authenticate(serverName)
+  }
+  const toolsEditable = canEditSheetTools(localMode, agentControls, hostedConnected, hosted)
+  const plugin = card.plugin
+  const openPlugins = plugin && onOpenPlugins ? () => onOpenPlugins(plugin) : undefined
   const menu = connected ? (
     <HeaderMenu
+      canReconnect={canReconnectLocal}
       disabled={busy}
       kind={hostedConnected ? 'hosted' : 'local'}
       onDisconnect={() => setDisconnectOpen(true)}
+      onOpenPlugins={openPlugins}
       onReconnect={reconnect}
       onRefreshTools={refreshTools}
       onRemoveLocal={card.plugin === undefined ? onRemoveLocalServer : undefined}
@@ -332,13 +341,14 @@ export function ConnectionSheet({
                 hostedConnected={hostedConnected}
                 installFields={installFields}
                 installing={installing}
-                key={card.slug}
+                key={`account-${card.slug}`}
                 local={local}
                 localInstalled={localInstalled}
                 onAdd={connect}
-                onAuthenticate={() => void controller.authenticate(localServerName(card))}
+                onAuthenticate={() => void controller.authenticate(serverName)}
                 onGiveUp={onGiveUp}
                 onInstall={onInstall}
+                onOpenPlugins={onOpenPlugins}
                 onRemove={account => void removeAccount(account)}
                 onRename={onRenameAccount}
                 onRenamed={alias => setBanner({ kind: 'success', text: copy.toast.renamed(alias) })}
@@ -353,7 +363,7 @@ export function ConnectionSheet({
                 connected={connected}
                 disabledTools={hostedWay?.disabledTools}
                 editable={toolsEditable}
-                key={card.slug}
+                key={`tools-${card.slug}`}
                 localTools={localMode ? localTools : undefined}
                 onError={message => setBanner({ kind: 'error', text: message })}
                 onOpen={() => onOpenToolsPage(card)}

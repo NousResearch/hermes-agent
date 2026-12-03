@@ -13,14 +13,15 @@ import {
   $portalAgentProjects,
   $portalCreateProjectDialog,
   $portalProjectBackendSupport,
+  $portalProjectSessions,
   agentPortalProjectsFor,
   closePortalCreateProjectDialog,
   ownerSupportsProjectMembership,
   PORTAL_PROJECT_NAME_MAX
 } from '@/store/portal-projects'
-import { createPortalProjectSynced, deletePortalProjectSynced } from '@/store/portal-projects-sync'
+import { createPortalProjectSynced, deletePortalProjectSynced, portalSessionRowFor } from '@/store/portal-projects-sync'
 import { pickProjectFolder } from '@/store/projects'
-import { $sessions, sessionMatchesStoredId } from '@/store/session'
+import { $sessions } from '@/store/session'
 
 import { usePortalProjectsCopy } from './portal-projects-copy'
 /**
@@ -101,7 +102,7 @@ export function PortalCreateProjectDialog() {
       ? currentEntry.projects.find(project => project.id === currentEntry.sessionProject[sessionId])
       : undefined
     const priorSession = sessionId
-      ? $sessions.get().find(row => sessionMatchesStoredId(row, sessionId))
+      ? portalSessionRowFor($sessions.get(), $portalProjectSessions.get(), owner, sessionId)
       : undefined
     const backendSupported = ownerSupportsProjectMembership(
       owner,

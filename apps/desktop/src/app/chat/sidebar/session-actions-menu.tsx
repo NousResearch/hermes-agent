@@ -39,13 +39,18 @@ import {
   $portalAgentProjects,
   $portalOptimisticSessionProject,
   $portalProjectBackendSupport,
+  $portalProjectSessions,
   agentPortalProjectsFor,
   openPortalCreateProjectDialog,
   ownerSupportsProjectMembership,
   portalOptimisticKey,
   resolvePortalProjectForSession
 } from '@/store/portal-projects'
-import { moveSessionToPortalProjectSynced, restorePortalSessionMembershipSynced } from '@/store/portal-projects-sync'
+import {
+  moveSessionToPortalProjectSynced,
+  portalSessionRowFor,
+  restorePortalSessionMembershipSynced
+} from '@/store/portal-projects-sync'
 import {
   $projectTree,
   applyRenamedSessionTitle,
@@ -307,11 +312,13 @@ function PortalMoveToProjectItems({
   const allProjects = useStore($portalAgentProjects)
   const backendSupport = useStore($portalProjectBackendSupport)
   const optimisticMap = useStore($portalOptimisticSessionProject)
-  const session = useStore($sessions).find(row => sessionMatchesStoredId(row, sessionId))
+  const liveRows = useStore($sessions)
+  const hydratedRows = useStore($portalProjectSessions)
   const owner = {
     connectionId: ownerRoute?.connectionId ?? null,
     profile: ownerRoute?.targetProfile || ownerRoute?.profile || profile || 'default'
   }
+  const session = portalSessionRowFor(liveRows, hydratedRows, owner, sessionId)
   const agentLabel = owner.profile
   const entry = agentPortalProjectsFor(allProjects, owner)
   const backendSupportsProjectId = ownerSupportsProjectMembership(owner, session ? [session] : undefined, backendSupport)

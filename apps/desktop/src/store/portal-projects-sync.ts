@@ -27,6 +27,7 @@ import {
   patchPortalProject,
   PORTAL_PROJECT_NAME_MAX,
   type PortalProject,
+  type PortalProjectBackendSessions,
   portalProjectCacheKey,
   projectInfoToPortalProject,
   recordPortalBackendProjectSupport,
@@ -127,6 +128,35 @@ export function patchLoadedSessionProjectId(
 
 function ownerLoadedSessions(owner: AgentSidebarOwner): SessionInfo[] {
   return $sessions.get().filter(row => sessionRowMatchesPortalOwner(row, owner))
+}
+
+/** The stored row a session menu acts on: `$sessions` first, then this owner's hydrated project
+ *  lists, which reach chats older than the `$sessions` window (their `project_id` drives Undo). */
+export function portalSessionRowFor(
+  liveRows: readonly SessionInfo[],
+  hydrated: Readonly<Record<string, PortalProjectBackendSessions>>,
+  owner: AgentSidebarOwner,
+  sessionId: string
+): SessionInfo | undefined {
+  const live = liveRows.find(row => sessionMatchesStoredId(row, sessionId))
+
+  if (live) {
+    return live
+  }
+
+  const prefix = portalProjectCacheKey(owner, '')
+
+  for (const [key, entry] of Object.entries(hydrated)) {
+    const row = key.startsWith(prefix)
+      ? entry.sessions?.find(item => item.id === sessionId || sessionMatchesStoredId(item, sessionId))
+      : undefined
+
+    if (row) {
+      return row
+    }
+  }
+
+  return undefined
 }
 
 function membershipToStoredValue(membership: ProjectMembershipEdit): string | null {

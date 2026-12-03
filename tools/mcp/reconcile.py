@@ -13,15 +13,20 @@ from tools.mcp.scope import _key_name, _key_scope
 logger = logging.getLogger("tools.mcp.client")
 
 
-def _apply_view_policy_update(name: str, key: Any, srv: Any, new_cfg: dict[str, Any], scope: Any) -> None:
+def _commit_view_policy_update(name: str, key: Any, srv: Any, new_cfg: dict[str, Any], scope: Any) -> bool:
     from tools.registry import registry  # health: allow PLC0415 -- avoid registry<->mcp import cycle
 
-    old_registered = set(getattr(srv, "_registered_tool_names", ()))
-    srv._config = new_cfg
-    srv.tool_timeout = _resolve_tool_timeout(new_cfg)
     if getattr(srv, "_tools", None) is None or getattr(srv, "session", None) is None:
-        return
-    new_registered = _registration._register_server_tools(name, srv, new_cfg)
+        return False
+    old_registered = set(getattr(srv, "_registered_tool_names", ()))
+    old_timeout = getattr(srv, "tool_timeout", None)
+    srv.tool_timeout = _resolve_tool_timeout(new_cfg)
+    try:
+        new_registered = _registration._register_server_tools(name, srv, new_cfg)
+    except Exception:
+        if old_timeout is not None:
+            srv.tool_timeout = old_timeout
+        raise
     dropped = old_registered - set(new_registered)
     with _core._lock:
         shared_scopes = set(_core._server_tool_scopes.get(key, ()))
@@ -33,7 +38,22 @@ def _apply_view_policy_update(name: str, key: Any, srv: Any, new_cfg: dict[str, 
     srv._registered_tool_names = (
         sorted(old_registered | set(new_registered)) if shared_elsewhere else new_registered
     )
+    srv._config = new_cfg
     logger.info("MCP server '%s': hot-applied updated tool/policy config without reconnecting", name)
+    return True
+
+
+def _apply_view_policy_update(name: str, key: Any, srv: Any, new_cfg: dict[str, Any], scope: Any) -> bool:
+    from tools.mcp import loop as _loop  # health: allow PLC0415 -- avoid loop<->reconcile cycle
+
+    refresh_lock = getattr(srv, "_refresh_lock", None)
+    if refresh_lock is not None and _loop._running_loop() is not None:
+        async def _serialized() -> bool:
+            async with refresh_lock:
+                return _commit_view_policy_update(name, key, srv, new_cfg, scope)
+
+        return bool(_loop._run_on_mcp_loop(_serialized, timeout=15.0))
+    return _commit_view_policy_update(name, key, srv, new_cfg, scope)
 
 
 def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
@@ -76,12 +96,18 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
         and isinstance(live_cfg, dict)
         and view_policy_digest(live_cfg) != view_policy_digest(servers[name])
     )
+    policy_needs_teardown: list[str] = []
     for name in policy_changed:
         key, srv = live_by_name[name]
-        _apply_view_policy_update(name, key, srv, servers[name], scope)
-    teardown = sorted(set(stale) | set(changed))
+        try:
+            if not _apply_view_policy_update(name, key, srv, servers[name], scope):
+                policy_needs_teardown.append(name)
+        except Exception:
+            logger.warning("MCP server '%s': hot policy update failed; restarting server", name, exc_info=True)
+            policy_needs_teardown.append(name)
+    teardown = sorted(set(stale) | set(changed) | set(policy_needs_teardown))
     if teardown:
-        logger.info("MCP server(s) %s removed, disabled, or transport changed; disconnecting", ", ".join(teardown))
+        logger.info("MCP server(s) %s removed, disabled, or config changed; disconnecting", ", ".join(teardown))
         _lifecycle.shutdown_mcp_servers(scope=scope, names=set(teardown))
     for key in lazy:
         _discovery._forget_lazy_server(key)

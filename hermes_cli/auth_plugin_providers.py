@@ -221,6 +221,10 @@ def register_plugin_provider(pp: Any) -> None:
 
     Registering is what lets an out-of-tree provider pass ``resolve_provider()``'s known-provider
     gate ("Unknown provider"); OAuth-shaped plugins carry their own login via ``auth_handler``.
+
+    Validates under ``_AUTH_MIRROR_LOCK`` + ``providers._REGISTRY_LOCK`` that *pp* is still the
+    current registered profile for its provider, refusing stale, unregistered, or replaced calls
+    so retired rows or aliases can never be republished in an unregister/re-register gap.
     """
     from hermes_cli.auth import BUILTIN_PROVIDER_IDS, PROVIDER_REGISTRY
     import providers
@@ -232,7 +236,7 @@ def register_plugin_provider(pp: Any) -> None:
         with providers._REGISTRY_LOCK:
             layer = providers._bound_home_layer_no_refresh()
             is_current, _is_home, _source = providers._auth_mirror_profile_state_locked(
-                pp, expected_gen=None, layer=layer, require_registered=False
+                pp, expected_gen=None, layer=layer, require_registered=True
             )
             if not is_current:
                 return

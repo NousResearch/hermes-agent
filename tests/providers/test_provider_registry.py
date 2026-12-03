@@ -756,3 +756,107 @@ def test_direct_mirror_aliases_stale_race_cannot_resurrect_retired_alias(monkeyp
         for k in (name, old_alias, new_alias):
             dict.pop(auth.PROVIDER_REGISTRY, k, None)
         auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(name)
+
+
+def test_direct_register_plugin_provider_gap_race_cannot_poison_replacement(monkeypatch):
+    """A paused register_plugin_provider(old) resuming in the unregister/re-register gap must refuse publication."""
+    import threading
+    from hermes_cli import auth, auth_plugin_providers
+
+    _reset_registry()
+    name = "test-rpp-gap-race"
+    old_alias = "rpp-gap-retired"
+    new_alias = "rpp-gap-current"
+    old = ProviderProfile(
+        name=name,
+        aliases=(old_alias,),
+        display_name="RPP Old",
+        auth_type="oauth_external",
+        base_url="https://old.example.invalid/v1",
+    )
+    new = ProviderProfile(
+        name=name,
+        aliases=(new_alias,),
+        display_name="RPP New",
+        auth_type="oauth_external",
+        base_url="https://new.example.invalid/v1",
+    )
+    unregistered = ProviderProfile(
+        name="test-rpp-never-registered",
+        aliases=("rpp-never-alias",),
+        display_name="RPP Never",
+        auth_type="oauth_external",
+        base_url="https://never.example.invalid/v1",
+    )
+
+    paused = threading.Event()
+    resume = threading.Event()
+    real_lock_fn = auth_plugin_providers._auth_mirror_lock
+    worker_ident: list[int] = []
+    errors: list[Exception] = []
+
+    def _pausing_lock_fn():
+        if worker_ident and threading.get_ident() == worker_ident[0]:
+            paused.set()
+            assert resume.wait(timeout=5.0)
+        return real_lock_fn()
+
+    try:
+        providers.register_provider(old)
+        auth_plugin_providers.sync_plugin_provider_registry()
+        assert auth_plugin_providers.registry_lookup(old_alias).inference_base_url == old.base_url
+
+        monkeypatch.setattr(auth_plugin_providers, "_auth_mirror_lock", _pausing_lock_fn)
+
+        def _stale_publisher():
+            worker_ident.append(threading.get_ident())
+            try:
+                auth_plugin_providers.register_plugin_provider(old)
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+
+        worker = threading.Thread(target=_stale_publisher)
+        worker.start()
+        assert paused.wait(timeout=5.0)
+
+        # Complete unregister_provider(old) BEFORE resuming the stale register_plugin_provider(old) call.
+        assert providers.unregister_provider(name, expected=old) is True
+        assert auth_plugin_providers.registry_lookup(old_alias) is None
+
+        # Resume stale publisher during the unregistered gap: must NOT insert raw rows or aliases.
+        resume.set()
+        worker.join(timeout=5.0)
+        assert not worker.is_alive()
+        assert errors == []
+        assert dict.get(auth.PROVIDER_REGISTRY, name) is None
+        assert dict.get(auth.PROVIDER_REGISTRY, old_alias) is None
+        assert name not in auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS
+
+        # Register the replacement profile *new* and verify it is not poisoned by the stale call.
+        providers.register_provider(new)
+        assert providers.get_provider_profile(name) is new
+        assert providers.get_provider_profile(old_alias) is None
+        canonical_row = auth_plugin_providers.registry_lookup(name)
+        new_alias_row = auth_plugin_providers.registry_lookup(new_alias)
+        assert canonical_row is not None and canonical_row.inference_base_url == new.base_url
+        assert new_alias_row is not None and new_alias_row.inference_base_url == new.base_url
+        assert auth_plugin_providers.registry_lookup(old_alias) is None
+
+        # Unregistered standalone profile is also refused, while live registered profile still publishes.
+        auth_plugin_providers.register_plugin_provider(unregistered)
+        assert dict.get(auth.PROVIDER_REGISTRY, unregistered.name) is None
+        assert dict.get(auth.PROVIDER_REGISTRY, "rpp-never-alias") is None
+
+        dict.pop(auth.PROVIDER_REGISTRY, name, None)
+        dict.pop(auth.PROVIDER_REGISTRY, new_alias, None)
+        auth_plugin_providers.register_plugin_provider(new)
+        assert auth.PROVIDER_REGISTRY[name].inference_base_url == new.base_url
+        assert auth.PROVIDER_REGISTRY[new_alias].inference_base_url == new.base_url
+    finally:
+        resume.set()
+        providers.unregister_provider(name, expected=new)
+        providers.unregister_provider(name, expected=old)
+        for k in (name, old_alias, new_alias, unregistered.name, "rpp-never-alias"):
+            dict.pop(auth.PROVIDER_REGISTRY, k, None)
+        auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(name)
+        auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(unregistered.name)

@@ -41,12 +41,18 @@ _PUSH_DRY_RUN = r'(?!' + _ARGS + r'(?<!\s-o)(?<!--push-option)\s(?:--dry-run|-n)
 # or `--repo`'s value). `git push main feature-x` pushes feature-x to a remote named main.
 _WORD = r"""(?:[^\s;&|<>()'"#]|'[^']*'|"(?:[^"\\]|\\.)*")++"""
 _VALUE_OPT = r'(?:-o|--push-option|--repo|--receive-pack|--exec)'
-_PUSH_ARG = r'\s++(?:' + _VALUE_OPT + r'\s++' + _WORD + r'|(?!' + _VALUE_OPT + r'\s)' + _WORD + ')'
-_PUSH_OPTION = r'\s++(?:' + _VALUE_OPT + r'\s++' + _WORD + r'|(?!' + _VALUE_OPT + r'\s)(?=-)' + _WORD + ')'
+# A redirection is not an argument: the shell drops it, so `git push origin 2>/dev/null main` pushes main.
+# A word never starts with a redirection's fd number (`2>x` reads one way only, so the scan stays linear).
+_REDIRECT = r'\s*+[0-9]*+(?:&>>?|>>?&?|<<?)\s*+' + _WORD
+_ARG_WORD = r'(?![0-9]*+[<>])' + _WORD
+_PUSH_ARG = (r'(?:' + _REDIRECT + r'|\s++(?:' + _VALUE_OPT + r'\s++' + _WORD + r'|(?!' + _VALUE_OPT + r'\s)'
+             + _ARG_WORD + '))')
+_PUSH_OPTION = (r'(?:' + _REDIRECT + r'|\s++(?:' + _VALUE_OPT + r'\s++' + _WORD + r'|(?!' + _VALUE_OPT
+                + r'\s)(?=-)' + _ARG_WORD + '))')
 # Up to the repository: the options before the first plain word (possessive: one way to read them),
 # then that word; or any arguments up to `--repo`'s value, after which every plain word is a refspec.
 # Either way one lazy run follows, so the scan stays linear in the command's length.
-_PUSH_TO_REPO = (r'(?:(?:' + _PUSH_OPTION + r')*+\s++(?!-)' + _WORD
+_PUSH_TO_REPO = (r'(?:(?:' + _PUSH_OPTION + r')*+\s++(?!-)' + _ARG_WORD
                  + r'|(?:' + _PUSH_ARG + r')*?\s++--repo(?:=|\s++)' + _WORD + ')')
 # A refspec whose destination is main/master: `main`, `HEAD:main`, `+main`, `:main` (delete),
 # `refs/heads/master`. `feature-main` and `main-fix` are other branches.

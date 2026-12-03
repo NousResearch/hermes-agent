@@ -27,7 +27,8 @@ REMOTE_WRITES = [
     "gh api repos/o/r/issues -f title=graphql", "git push origin main # --dry-run", "git push -o -n origin main",
     "git push origin main -o 'ci --dry-run'", "gh api repos/o/r/issues -f title=x # -X GET",
     "git push origin HEAD:main>/dev/null", "git push origin main 2>&1", "git push --repo=origin main",
-    "git push -o ci.skip origin main",
+    "git push -o ci.skip origin main", "git push origin 2>/dev/null main", "git push 2>&1 origin main",
+    "git push origin>/dev/null main",
 ]
 NOT_REMOTE_WRITES = [
     "gh pr view 60", "gh pr list --search merge", "gh release list", "gh api repos/o/r/pulls",
@@ -183,3 +184,10 @@ def test_a_persons_own_single_query_run_merges_and_pushes_as_before(monkeypatch)
         assert check_all_command_guards(command, "local")["approved"] is True, command
     # Its dangerous-command handling is unchanged: still the single_query_mode deny.
     assert check_all_command_guards("rm -rf /tmp/some-dir", "local")["approved"] is False
+
+
+def test_a_long_run_of_redirections_reads_in_one_pass():
+    """Each `2>x` has one reading: an ambiguous grammar would take exponential time on this."""
+    from approval.detection.remote_vcs import detect_remote_writes
+    assert detect_remote_writes("git push " + "2>x " * 200 + "origin feature-x") == []
+    assert detect_remote_writes("git push " + "2>x " * 200 + "origin main")

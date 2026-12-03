@@ -5,7 +5,6 @@ import json
 import logging
 import time
 from dataclasses import dataclass
-from enum import Enum
 from typing import Any, Iterable, Optional
 
 import psutil
@@ -34,16 +33,6 @@ from tools.mcp.schema import mcp_prefixed_tool_name
 logger = logging.getLogger("tools.mcp.client")
 
 _KEEPALIVE_RPC_TIMEOUT = 30.0
-
-
-class ConnectionState(str, Enum):
-    CONNECTING = "connecting"
-    CONNECTED_UNPROVEN = "connected_unproven"
-    CONNECTED_PROVEN = "connected_proven"
-    RECYCLING = "recycling"
-    RECONNECTING = "reconnecting"
-    PARKED = "parked"
-    STOPPED = "stopped"
 
 
 @dataclass
@@ -80,7 +69,6 @@ class MCPConnectionLifecycle:
     def _mark_lifecycle_started(self) -> None:
         self._lifecycle_started_at = self._last_tool_call_at = time.monotonic()
         self._recycled_reason = None
-        self._state = ConnectionState.CONNECTED_UNPROVEN
         self._advance_generation()
 
     def _stdio_recycle_deadlines(self):
@@ -101,7 +89,6 @@ class MCPConnectionLifecycle:
 
     def _mark_stdio_recycled(self, reason: str) -> None:
         self._recycled_reason = reason
-        self._state = ConnectionState.RECYCLING
         self._advance_generation()
         self.session = None
 
@@ -249,7 +236,7 @@ class MCPConnectionLifecycle:
         if self._session_proven:
             return
         self._session_proven = True
-        self._state = ConnectionState.CONNECTED_PROVEN
+        self._oauth_suppressed_for_revival = False
         self._reconnect_retries = 0
         self._park_reason = None
         self._parked_probe_failures = 0
@@ -391,11 +378,10 @@ class MCPConnectionLifecycle:
         finally:
             await self._cancel_waiters(*waiters)
         if self._shutdown_event.is_set():
-            self._state = ConnectionState.STOPPED
             self._advance_generation()
             self._fail_inflight_calls("shutdown")
             return "shutdown"
-        self._state = ConnectionState.RECONNECTING
+        self._oauth_suppressed_for_revival = False
         self._advance_generation()
         self._fail_inflight_calls("reconnect")
         self._reconnect_event.clear()
@@ -424,7 +410,6 @@ class MCPConnectionLifecycle:
 
     async def _park(self, revival_reason: str, quiet: bool = False) -> bool:
         self._was_parked = True
-        self._state = ConnectionState.PARKED
         self._park_reason = revival_reason
         self._park_quiet = quiet
         self._advance_generation()
@@ -436,7 +421,6 @@ class MCPConnectionLifecycle:
                 timeout=None if quiet else self._next_park_probe_timeout()
             )
             if outcome == "shutdown":
-                self._state = ConnectionState.STOPPED
                 return True
             if outcome == "self-probe" and not self._still_configured_enabled():
                 (logger.debug if paused else logger.info)(
@@ -452,7 +436,7 @@ class MCPConnectionLifecycle:
                     self.name,
                 )
                 continue
-            self._suppress_next_oauth_interactive = outcome == "self-probe"
+            self._oauth_suppressed_for_revival = outcome == "self-probe"
             self._parked_probe_failures += 1
             self._park_quiet = False
             logger.debug(
@@ -481,7 +465,6 @@ class MCPConnectionLifecycle:
 
     async def _prepare_run(self, config: dict) -> bool:
         self._config = config
-        self._state = ConnectionState.CONNECTING
         self.tool_timeout = _resolve_tool_timeout(config)
         self._auth_type = (config.get("auth") or "").lower().strip()
         self._single_instance = bool(config.get("single_instance"))
@@ -559,8 +542,7 @@ class MCPConnectionLifecycle:
         return fresh
 
     async def _run_attempt(self, config: dict, run_transport) -> str:
-        if getattr(self, "_suppress_next_oauth_interactive", False):
-            self._suppress_next_oauth_interactive = False
+        if getattr(self, "_oauth_suppressed_for_revival", False):
             with contextvar_set(_oauth_interactive_enabled, False):
                 return await run_transport(config)
         return await run_transport(config)
@@ -589,7 +571,6 @@ class MCPConnectionLifecycle:
                 if not await self._on_clean_return(lifecycle_reason, budget):
                     break
             except asyncio.CancelledError:
-                self._state = ConnectionState.STOPPED
                 self._advance_generation()
                 self.session = None
                 raise
@@ -603,7 +584,6 @@ class MCPConnectionLifecycle:
 
     async def _on_clean_return(self, lifecycle_reason: str, budget: _RetryBudget) -> bool:
         if self._shutdown_event.is_set():
-            self._state = ConnectionState.STOPPED
             return False
         if lifecycle_reason == "recycle":
             logger.info(
@@ -847,7 +827,6 @@ class MCPConnectionLifecycle:
             raise self._error
 
     async def shutdown(self):
-        self._state = ConnectionState.STOPPED
         self._advance_generation()
         self._shutdown_event.set()
         self._reconnect_event.set()

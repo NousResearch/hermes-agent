@@ -26,7 +26,7 @@ from tools.mcp.common import _DEFAULT_TOOL_TIMEOUT, mcp_field
 from tools.mcp.config import _npx_cached_bin, _packaged_npx_entry
 from tools.mcp.sampling import ElicitationHandler, SamplingHandler
 from tools.mcp.transport import MCPServerTransportMixin
-from tools.mcp.connection import ConnectionState, MCPConnectionLifecycle
+from tools.mcp.connection import MCPConnectionLifecycle
 
 
 # Wall-clock bound on the fail-open OSV malware preflight before a stdio spawn; just ABOVE
@@ -396,9 +396,8 @@ async def _paginate_full_list(list_method, items_attr: str, server_name: str,
 class MCPServerTask(MCPConnectionLifecycle, MCPServerTransportMixin):
     def __init__(self, name: str):
         self.name = name
-        self._state: ConnectionState = ConnectionState.CONNECTING
         self._generation: int = 0
-        self._suppress_next_oauth_interactive: bool = False
+        self._oauth_suppressed_for_revival: bool = False
         self.session: Optional[Any] = None
         self.tool_timeout: float = _DEFAULT_TOOL_TIMEOUT
         self._task: Optional[asyncio.Task] = None

@@ -1,9 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { useState } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import { StableNavigateProvider } from '@/app/stable-navigate'
+import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -467,58 +469,91 @@ describe('active running indicators (HADESK-284)', () => {
   })
 
   describe('the subagent popover stays while its row holds focus or the pointer', () => {
-    function mountDelegatedRow() {
-      const delegated = makeCwdSession('/www/app', {
-        connection_id: 'local',
-        id: 'hold-1',
-        profile: 'default',
-        title: 'Delegating chat'
-      })
+    const delegatedTask = (id: string) => ({
+      filesRead: [],
+      filesWritten: [],
+      goal: `Audit ${id}`,
+      id: `audit-${id}`,
+      parentId: null,
+      startedAt: 1,
+      status: 'running' as const,
+      stream: [],
+      taskCount: 1,
+      taskIndex: 0,
+      updatedAt: 2
+    })
 
-      $sessions.set([delegated])
-      publishSessionState('rt-hold-1', { ...createClientSessionState('hold-1'), busy: true })
-      $subagentsBySession.set({
-        'rt-hold-1': [
-          {
-            filesRead: [],
-            filesWritten: [],
-            goal: 'Audit contrast',
-            id: 'audit',
-            parentId: null,
-            startedAt: 1,
-            status: 'running',
-            stream: [],
-            taskCount: 1,
-            taskIndex: 0,
-            updatedAt: 2
-          }
-        ]
-      })
+    /** Delegating rows beside the popover host. The list can drop rows (as a collapsing group does)
+     *  and the host's pane can be covered, each without re-rendering the other. */
+    function mountDelegatedRows(ids: readonly string[]) {
+      const sessions = ids.map(id =>
+        makeCwdSession('/www/app', { connection_id: 'local', id, profile: 'default', title: `Chat ${id}` })
+      )
+
+      $sessions.set(sessions)
+
+      for (const id of ids) {
+        publishSessionState(`rt-${id}`, { ...createClientSessionState(id), busy: true })
+      }
+
+      $subagentsBySession.set(Object.fromEntries(ids.map(id => [`rt-${id}`, [delegatedTask(id)]])))
+
+      const controls = { setHostVisible: (_: boolean) => {}, setShownIds: (_: readonly string[]) => {} }
+
+      function List() {
+        const [shownIds, setShownIds] = useState(ids)
+        controls.setShownIds = setShownIds
+
+        return (
+          <SimplifiedSessionList
+            activeSessionId={null}
+            ambiguousIds={new Set()}
+            onArchiveSession={noop}
+            onBranchSession={noop}
+            onDeleteSession={noop}
+            onResumeSession={noop}
+            onUpdate={noop}
+            pinnedIds={new Set()}
+            sessions={sessions.filter(session => shownIds.includes(session.id))}
+          />
+        )
+      }
+
+      function Host() {
+        const [visible, setVisible] = useState(true)
+        controls.setHostVisible = setVisible
+
+        return (
+          <PaneVisibleContext.Provider value={visible}>
+            <PortalSubagentPopoverHost />
+          </PaneVisibleContext.Provider>
+        )
+      }
 
       const { container } = render(
         <MemoryRouter>
           <StableNavigateProvider>
             <RootTooltipProvider>
-              <SimplifiedSessionList
-                activeSessionId={null}
-                ambiguousIds={new Set()}
-                onArchiveSession={noop}
-                onBranchSession={noop}
-                onDeleteSession={noop}
-                onResumeSession={noop}
-                onUpdate={noop}
-                pinnedIds={new Set()}
-                sessions={[delegated]}
-              />
-              <PortalSubagentPopoverHost />
+              <List />
+              <Host />
             </RootTooltipProvider>
           </StableNavigateProvider>
         </MemoryRouter>
       )
 
-      const row = container.querySelector<HTMLElement>('.portal-session-row')!
+      const rowOf = (id: string) => {
+        const row = [...container.querySelectorAll<HTMLElement>('.portal-session-row')].find(el =>
+          el.textContent?.includes(`Chat ${id}`)
+        )!
 
-      return { row, rowButton: within(row).getByRole('button', { name: 'Delegating chat, Working' }) }
+        return { row, rowButton: within(row).getByRole('button', { name: `Chat ${id}, Working` }) }
+      }
+
+      return { controls, rowOf }
+    }
+
+    function mountDelegatedRow() {
+      return mountDelegatedRows(['hold-1']).rowOf('hold-1')
     }
 
     it('keeps it open after the pointer passes over a focused row', () => {
@@ -582,6 +617,59 @@ describe('active running indicators (HADESK-284)', () => {
         fireEvent.mouseLeave(popover)
         act(() => vi.advanceTimersByTime(400))
         expect(screen.queryByRole('tooltip')).toBeNull()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it("opens the hovered row's details though focus leaves another row before they appear", () => {
+      vi.useFakeTimers()
+
+      try {
+        const { rowOf } = mountDelegatedRows(['hold-a', 'hold-b'])
+
+        act(() => rowOf('hold-a').rowButton.focus())
+        expect(screen.getByRole('tooltip').textContent).toContain('Audit hold-a')
+
+        fireEvent.mouseEnter(rowOf('hold-b').row)
+        act(() => rowOf('hold-a').rowButton.blur())
+        act(() => vi.advanceTimersByTime(400))
+
+        expect(screen.getByRole('tooltip').textContent).toContain('Audit hold-b')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('opens nothing for a row the pointer only passed over', () => {
+      vi.useFakeTimers()
+
+      try {
+        const { row } = mountDelegatedRow()
+
+        fireEvent.mouseEnter(row)
+        act(() => vi.advanceTimersByTime(100))
+        fireEvent.mouseLeave(row)
+        act(() => vi.advanceTimersByTime(400))
+
+        expect(screen.queryByRole('tooltip')).toBeNull()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it("opens the hovered row's details though the shown row's work ends before they appear", () => {
+      vi.useFakeTimers()
+
+      try {
+        const { rowOf } = mountDelegatedRows(['hold-a', 'hold-b'])
+
+        act(() => rowOf('hold-a').rowButton.focus())
+        fireEvent.mouseEnter(rowOf('hold-b').row)
+        act(() => $subagentsBySession.set({ ...$subagentsBySession.get(), 'rt-hold-a': [] }))
+        act(() => vi.advanceTimersByTime(400))
+
+        expect(screen.getByRole('tooltip').textContent).toContain('Audit hold-b')
       } finally {
         vi.useRealTimers()
       }

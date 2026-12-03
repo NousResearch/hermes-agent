@@ -90,7 +90,7 @@ describe('Precision Studio surface ladder & contrast guardrails', () => {
           )
         }
 
-        const chromaCap = mode === 'dark' ? (variant === 'high-contrast' ? 0.009 : 0.0125) : 0.015
+        const chromaCap = mode === 'dark' ? (variant === 'high-contrast' ? 0.016 : 0.026) : 0.024
 
         for (const [name, hex] of Object.entries(ladder)) {
           const lch = hexToOklch(hex)
@@ -271,7 +271,36 @@ describe('Base colour & dark variant persistence and sync', () => {
     )
 
     expect(css).toContain(":root[data-shell='portal'][data-custom-skin]")
+    expect(css).toContain('--portal-surface-canvas:')
+    expect(css).toContain('--portal-sidebar-background:')
+    expect(css).toContain('--portal-sidebar-panel-background:')
+    expect(css).toContain('--portal-page-sidebar-background:')
     expect(css).toContain('--portal-surface-stage:')
+    expect(css).toContain('--portal-surface-stage-veil-conversation:')
+    expect(css).toContain('--portal-page-background:')
+    expect(css).toContain('--portal-settings-card:')
+    expect(css).toContain('--portal-composer-fill:')
     expect(css).toContain('--portal-focus-ring-knockout:')
+    expect(css).toContain('.portal-composer-edge')
+    expect(css).not.toContain('--portal-spectrum-red')
+  })
+
+  it('visibly tints canvas, left sidebar, stage, and cards differently across Graphite, Pine, and Warm Stone', () => {
+    const graphite = derivePrecisionPalette('#161618', PORTAL_ACCENT_HEX.blue, 'dark', 'default')
+    const pine = derivePrecisionPalette('#131b17', PORTAL_ACCENT_HEX.blue, 'dark', 'default')
+    const warmStone = derivePrecisionPalette('#1d1a17', PORTAL_ACCENT_HEX.blue, 'dark', 'default')
+
+    for (const key of ['canvas', 'sidebar', 'stage', 'card'] as const) {
+      expect(pine.surfaces[key], `pine vs graphite ${key}`).not.toBe(graphite.surfaces[key])
+      expect(warmStone.surfaces[key], `warm-stone vs graphite ${key}`).not.toBe(graphite.surfaces[key])
+      expect(pine.surfaces[key], `pine vs warm-stone ${key}`).not.toBe(warmStone.surfaces[key])
+    }
+
+    // Graphite stays achromatic; Pine and Warm Stone carry distinct low-chroma hues on canvas + sidebar.
+    expect(hexToOklch(graphite.surfaces.canvas)!.c).toBeLessThan(0.002)
+    expect(hexToOklch(pine.surfaces.canvas)!.c).toBeGreaterThanOrEqual(0.012)
+    expect(hexToOklch(pine.surfaces.sidebar)!.c).toBeGreaterThanOrEqual(0.012)
+    expect(hexToOklch(warmStone.surfaces.canvas)!.c).toBeGreaterThanOrEqual(0.012)
+    expect(hexToOklch(warmStone.surfaces.sidebar)!.c).toBeGreaterThanOrEqual(0.012)
   })
 })

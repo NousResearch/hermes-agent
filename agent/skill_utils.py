@@ -50,11 +50,15 @@ def is_excluded_skill_path(path, *, root: Optional[Path] = None) -> bool:
         except ValueError:
             parts = PurePath(str(path)).parts
     else:
-        parts = PurePath(str(path)).parts
-        # Absolute paths include the hidden Hermes home directory; only inspect
-        # components below a conventional skills root when one is present.
-        if "skills" in parts:
-            parts = parts[parts.index("skills") + 1:]
+        full = PurePath(str(path)).parts
+        # Absolute paths include the hidden home directory; only components below
+        # the nearest skills root are categories. Without a skills component the
+        # path may be an external skills dir under a hidden ancestor, so only the
+        # denylist applies there.
+        if "skills" in full:
+            parts = full[max(i for i, part in enumerate(full) if part == "skills") + 1:]
+        else:
+            return any(part in EXCLUDED_SKILL_DIRS for part in full) or is_skill_support_path(path, root=root)
     return any(is_excluded_skill_dir(part) for part in parts[:-1]) or is_skill_support_path(path, root=root)
 
 

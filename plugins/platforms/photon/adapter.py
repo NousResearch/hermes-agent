@@ -1519,7 +1519,7 @@ class PhotonAdapter(BasePlatformAdapter):
         # @spectrum-ts/imessage-local rejects poll content when it is sent.
         if self._imessage_mode == "local":
             return await super().send_clarify(chat_id, question, choices, clarify_id, session_key, metadata)
-        from tools.clarify_gateway import mark_awaiting_text
+        from approval.clarify_gateway import mark_awaiting_text
         mark_awaiting_text(clarify_id)
         result = await self._sidecar_send_poll(chat_id, question, list(choices))
         if not result.success:

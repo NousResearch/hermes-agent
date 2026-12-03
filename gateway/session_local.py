@@ -325,7 +325,7 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     elif any(params.get(name) is True for name in BYPASS_FIELDS):
         policy = _bypass_policy(params, private_secrets=private_secrets, client_local=client_local)
     else:
-        from gateway.session_local_route import resolve_launch_route
+        from gateway.session_local_route import entry_default_model, resolve_launch_route
         raw_model, sent = params.get('model'), params
         with profile_env_scope():  # an alias's ``key_env`` / ``${VAR}`` key reads the same .env
             config = load_profile_config()
@@ -345,8 +345,10 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
         marks = {LOCAL_DESKTOP_CHAT: True} if desktop_local and policy.source == 'gui' else {}
         if policy.model is None:
             from hermes_cli.anon_auth import GUEST_MODEL
-            policy = replace(policy, model=_resolve_gateway_model(policy.config()) or None)
-            if policy.model == GUEST_MODEL:
+            # Owner-filled like the profile default, so the client's request (and its exact retry) stays as sent.
+            entry_model = entry_default_model(params, config)
+            policy = replace(policy, model=entry_model or _resolve_gateway_model(policy.config()) or None)
+            if not entry_model and policy.model == GUEST_MODEL:
                 # Follows its profile, so the provider the user connects later replaces the trial model.
                 marks[FOLLOW_ADOPTED] = True
         if marks:
@@ -384,6 +386,11 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
             if key is None or not hmac.compare_digest(key, params.get('api_key') or ''):
                 raise AuthorityRefusal('admission_conflict')
         return restore_local_session(authority, sid)
+    if params.get('project_id'):
+        from hermes_cli.projects_db import is_active_project_id
+        if not is_active_project_id(store.scope.profile_dir, params['project_id']):
+            raise AuthorityRefusal('invalid_project', field='project_id',
+                                   detail=f"unknown or archived project: {params['project_id']}")
     from gateway.session_policy import launch_skills
     if launch_skills(params) and skills_prompt is None:
         # `-s` is rendered off-loop by the RPC handler (render_launch_skills); a caller that
@@ -630,7 +637,7 @@ def _classic_cli_fields(authority, ref, live, agent, policy):
         row = store.sessions.get(stored_id)
     yolo = bool(policy is not None and getattr(policy, 'yolo', False))
     with contextlib.suppress(Exception):
-        from tools.approval import is_session_yolo_enabled
+        from approval.gate import is_session_yolo_enabled
         yolo = yolo or is_session_yolo_enabled(live.route)
     api_mode = getattr(agent, 'api_mode', None) if agent is not None else None
     if api_mode is None and policy is not None:

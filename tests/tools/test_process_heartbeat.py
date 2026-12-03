@@ -11,8 +11,8 @@ import time
 
 import pytest
 
-import tools.process_registry as pr
-from tools.process_registry import ProcessRegistry
+import terminal_backends.process_registry as pr
+from terminal_backends.process_registry import ProcessRegistry
 
 
 def _drain(q: queue.Queue) -> list:

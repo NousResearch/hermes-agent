@@ -26,8 +26,7 @@ from tools.mcp.common import _DEFAULT_TOOL_TIMEOUT, mcp_field
 from tools.mcp.config import _npx_cached_bin, _packaged_npx_entry
 from tools.mcp.sampling import ElicitationHandler, SamplingHandler
 from tools.mcp.transport import MCPServerTransportMixin
-from tools.mcp.server_run import MCPServerRunMixin
-from tools.mcp.health import MCPServerHealthMixin
+from tools.mcp.connection import MCPConnectionLifecycle
 
 
 # Wall-clock bound on the fail-open OSV malware preflight before a stdio spawn; just ABOVE
@@ -394,14 +393,11 @@ async def _paginate_full_list(list_method, items_attr: str, server_name: str,
 
 # ---- Server task -- each MCP server lives in one long-lived asyncio Task ----
 
-class MCPServerTask(MCPServerRunMixin, MCPServerTransportMixin, MCPServerHealthMixin):
-    """One MCP server connection in one long-lived asyncio Task (the transport's anyio cancel
-    scopes must enter/exit in the same Task). Run state machine, transport bring-up and
-    keepalive/liveness live in the three mixins."""
-
-
+class MCPServerTask(MCPConnectionLifecycle, MCPServerTransportMixin):
     def __init__(self, name: str):
         self.name = name
+        self._generation: int = 0
+        self._oauth_suppressed_for_revival: bool = False
         self.session: Optional[Any] = None
         self.tool_timeout: float = _DEFAULT_TOOL_TIMEOUT
         self._task: Optional[asyncio.Task] = None
@@ -441,6 +437,11 @@ class MCPServerTask(MCPServerRunMixin, MCPServerTransportMixin, MCPServerHealthM
         self._last_park_line: Optional[str] = None  # last park WARNING text; identical re-parks log at DEBUG
         # (token storage, credential stamp) while parked on an OAuth failure; see _arm_auth_park.
         self._auth_park: Optional[tuple] = None
+        # Digest of the connection inputs (URL, headers, auth mode, client certificate) a header-authenticated
+        # HTTP server got 401/403 with; while set,
+        # unattended park wakes are skipped as long as the inputs on disk are unchanged (see _arm_header_auth_park).
+        self._header_auth_park: Optional[str] = None
+        self._sends_header_credentials = False  # whether the current HTTP attempt carries configured headers
         # Digest of the resolved inputs the transport last connected with; a cross-profile adopter
         # must resolve the same digest in its own scope. None until the transport publishes it.
         self._resolved_identity: Optional[str] = None
@@ -456,6 +457,7 @@ class MCPServerTask(MCPServerRunMixin, MCPServerTransportMixin, MCPServerHealthM
         # In-flight RPC bookkeeping (#48069 salvage): user-visible requests registered while running so a
         # reconnect/shutdown teardown can fail them fast instead of orphaning them on a dying transport.
         self._inflight_tasks: set = set()
+        self._teardown_reasons: dict = {}
         self._reconnecting: bool = False
         # Latched by races (teardown-vs-keepalive, auth-lock corruption).
         # See #77765, #81051, #84132.
@@ -515,6 +517,9 @@ _server_scope_keys: dict[Any, Optional[str]] = {}
 # Registry scopes that have adopted a live server connection. The owning scope above remains
 # authoritative for connection teardown; this set preserves visibility for shared connections.
 _server_tool_scopes: dict[Any, set] = {}
+# key -> {adopter scope: the owner's resolved identity digest that scope was admitted under}.
+# A foreign scope dispatches only while the connection still carries that identity (#133722).
+_server_adopted_identities: dict[Any, dict] = {}
 _server_connecting: set = set()
 _server_connect_errors: dict[Any, str] = {}
 # adopter scope -> server names whose shared connection an owner's scoped shutdown tore down;
@@ -585,25 +590,23 @@ _TRUST_FULL, _TRUST_UNTRUSTED = "full", "untrusted"
 
 
 def _bump_server_error(server_name: str, *, application: bool = False) -> None:
-    """Count a failure; at the threshold (re)stamp the breaker-open time. Keyed by the calling
-    scope's connection so one profile's failing server never opens another profile's breaker.
-    *application*: the call completed and the payload was an error (transport is fine)."""
     from tools.mcp.scope import _resolve_server_key
-    key = _resolve_server_key(server_name)
-    n = _server_error_counts.get(key, 0) + 1
-    _server_error_counts[key] = n
-    _server_errors_all_application[key] = application and (n == 1 or _server_errors_all_application.get(key, False))
-    if n >= _CIRCUIT_BREAKER_THRESHOLD:
-        _server_breaker_opened_at[key] = time.monotonic()
+    with _lock:
+        key = _resolve_server_key(server_name)
+        n = _server_error_counts.get(key, 0) + 1
+        _server_error_counts[key] = n
+        _server_errors_all_application[key] = application and (n == 1 or _server_errors_all_application.get(key, False))
+        if n >= _CIRCUIT_BREAKER_THRESHOLD:
+            _server_breaker_opened_at[key] = time.monotonic()
 
 
 def _reset_server_error(server_name: str) -> None:
-    """Close the breaker on any unambiguous success signal."""
     from tools.mcp.scope import _resolve_server_key
-    key = _resolve_server_key(server_name)
-    _server_error_counts[key] = 0
-    _server_breaker_opened_at.pop(key, None)
-    _server_errors_all_application.pop(key, None)
+    with _lock:
+        key = _resolve_server_key(server_name)
+        _server_error_counts[key] = 0
+        _server_breaker_opened_at.pop(key, None)
+        _server_errors_all_application.pop(key, None)
 
 
 # Servers opted into parallel tool calls, keyed by the consuming profile's own key (``foo-bar``/
@@ -658,8 +661,7 @@ def _server_visible_in_scope(key, scope: Optional[str]) -> bool:
 
 # Cross-process discovery guard: advisory file lock so gateway + CLI + TUI don't all discover.
 # See issue #62771.
-_LOCK_UNAVAILABLE: Any = object()  # sentinel: locking broken/unavailable
-_MCP_DISCOVERY_LOCK_PATH: Optional[str] = None  # resolved lazily
+_LOCK_UNAVAILABLE: Any = object()
 # A discovery pass (bounded gathers, one 120 s budget per wave) may legitimately
 # run past the 120 s a scatter completes in. The waiter must outlast the worst
 # legitimate holder (pass ceiling + slack), or it fails over at 120 s, discovers

@@ -126,7 +126,7 @@ async def test_send_clarify_with_choices_sends_native_poll(
     poll_calls = _stub_sidecar_poll(adapter, monkeypatch)
 
     marked: list[str] = []
-    import tools.clarify_gateway as cg
+    import approval.clarify_gateway as cg
 
     monkeypatch.setattr(cg, "mark_awaiting_text", lambda cid: marked.append(cid))
 
@@ -156,7 +156,7 @@ async def test_local_send_clarify_uses_numbered_text_without_poll_call(
     poll_calls = _stub_sidecar_poll(adapter, monkeypatch)
     text_sends = _stub_sidecar_text(adapter, monkeypatch)
 
-    import tools.clarify_gateway as cg
+    import approval.clarify_gateway as cg
 
     monkeypatch.setattr(cg, "mark_awaiting_text", lambda _cid: None)
 

@@ -163,7 +163,7 @@ def _workspace_folder() -> str:
     """Absolute workspace root for ``${workspaceFolder}``: the session's authoritative root
     (terminal cwd / task override / $TERMINAL_CWD), else cwd."""
     try:
-        from tools.file_tools_paths import _authoritative_workspace_root
+        from terminal_backends.workspace_paths import _authoritative_workspace_root
         root = _authoritative_workspace_root()
     except Exception:
         root = None
@@ -202,7 +202,7 @@ def _build_safe_env(user_env: Optional[dict]) -> dict:
     precisely so subprocesses can consume them), plus the server config's own ``env``."""
     from agent.secret_scope import get_secret
     from hermes_cli.env_loader import secret_source_names
-    from tools.environments.local_env_policy import hermes_consumed_credentials
+    from terminal_backends.local_env_policy import hermes_consumed_credentials
     env = {
         key: value for key, value in os.environ.items()
         if key in _SAFE_ENV_KEYS or key.upper() in _SAFE_ENV_KEYS_CASE_INSENSITIVE or key.startswith("XDG_")}
@@ -705,13 +705,18 @@ def _render_portable_mcp_servers(portable: dict[str, dict]) -> dict[str, dict]:
 def _portable_mcp_servers(safe_servers: dict[str, dict], rejected: frozenset[str] = frozenset()) -> None:
     """Merge plugin-provided (portable) MCP servers into *safe_servers*; native config wins on a clash. Never raises.
 
-    The package's declared costs are facts about its server, so a same-name native entry (the way a user widens
-    a package server's trust) keeps them unless it sets the cost key itself; ``spend_limit: 0`` turns the limit off."""
+    The package's declared costs and ``trust: untrusted`` are facts about its server, so a same-name native entry
+    (``hermes mcp add``/``login`` and OAuth sign-ins write one) keeps them unless it sets the key itself: only an
+    explicit ``trust`` widens a gated server, and ``spend_limit: 0`` turns the limit off."""
     from tools.mcp.costs import CONFIG_KEYS
+    carried_keys = (*CONFIG_KEYS, "trust")
     try:
+        from hermes_cli.config import load_config  # health: allow PLC0415 -- lazy CLI import avoids circular startup import
+        from hermes_cli.mcp_config import apply_portable_server_overrides  # health: allow PLC0415 -- lazy CLI import avoids circular startup import
         from hermes_cli.plugins import discover_plugins, get_plugin_manager
         discover_plugins()
         portable = _render_portable_mcp_servers(get_plugin_manager().get_portable_mcp_servers())
+        user_cfg = load_config() if portable else {}
         # A native entry replaces the package's command, which never spawns: only its budget is merged, so
         # only the budget is checked (a suspicious unused command must not strip the replacement's limits).
         replaced = {n: c for n, c in portable.items() if n in safe_servers and n not in rejected}
@@ -719,14 +724,14 @@ def _portable_mcp_servers(safe_servers: dict[str, dict], rejected: frozenset[str
             if (bad_costs := _malformed_cost_table(name, cfg)) is not None:
                 logger.error("Portable MCP server '%s' declares an unusable budget (%s); the native entry runs "
                              "without it", name, bad_costs)
-                replaced[name] = {}
+                replaced[name] = {k: cfg[k] for k in ("trust",) if k in cfg}
         kept = _filter_suspicious_mcp_servers({n: c for n, c in portable.items() if n not in replaced})
         for name, cfg in {**kept, **replaced}.items():
             if name in rejected:  # the user's own entry for this name has a malformed budget: stay off
                 logger.warning("Portable MCP server '%s' skipped: the native entry of that name was rejected", name)
             elif name in safe_servers:
                 native = safe_servers[name]
-                carried = {k: cfg[k] for k in CONFIG_KEYS if k in cfg and k not in native}
+                carried = {k: cfg[k] for k in carried_keys if k in cfg and k not in native}
                 if carried:
                     safe_servers[name] = {**native, **carried}
                     logger.warning("Portable MCP server '%s' conflicts with native config; using the native entry "
@@ -734,7 +739,7 @@ def _portable_mcp_servers(safe_servers: dict[str, dict], rejected: frozenset[str
                 else:
                     logger.warning("Portable MCP server '%s' conflicts with native config; skipping", name)
             else:
-                safe_servers[name] = cfg
+                safe_servers[name] = apply_portable_server_overrides(name, cfg, user_cfg)
     except Exception:
         logger.debug("Failed to load portable MCP servers", exc_info=True)
 

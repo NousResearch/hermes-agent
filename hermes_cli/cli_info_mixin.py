@@ -181,7 +181,7 @@ class CLIInfoMixin:
 
                 def _refresh_banner_snapshot() -> None:
                     try:
-                        from model_tools import get_toolset_for_tool
+                        from tools.schemas import get_toolset_for_tool
                         tools = get_tool_definitions(
                             enabled_toolsets=self.enabled_toolsets,
                             disabled_toolsets=self.disabled_toolsets, quiet_mode=True)
@@ -196,7 +196,7 @@ class CLIInfoMixin:
                 ).start()
             else:
                 # Cold path: compute live, then persist the snapshot for the next launch.
-                from model_tools import get_toolset_for_tool
+                from tools.schemas import get_toolset_for_tool
                 tools = get_tool_definitions(enabled_toolsets=self.enabled_toolsets,
                                              disabled_toolsets=self.disabled_toolsets, quiet_mode=True)
                 availability = compute_toolset_availability(self.enabled_toolsets)
@@ -429,7 +429,7 @@ class CLIInfoMixin:
             tools, get_toolset_for_tool = remote
         else:
             from cli import get_tool_definitions
-            from model_tools import get_toolset_for_tool
+            from tools.schemas import get_toolset_for_tool
             # Pre-assembly list: /tools is a discovery surface, so it must show the full catalog
             # including tools deferred behind the tool_search bridge (users verify MCP installs here).
             tools = get_tool_definitions(enabled_toolsets=self.enabled_toolsets,
@@ -1060,7 +1060,7 @@ class CLIInfoMixin:
         try:
             from tools.mcp.lifecycle import shutdown_mcp_servers
             from tools.mcp.discovery import discover_mcp_tools
-            from tools.mcp_tool_agent import reprobe_tool_availability
+            from agent.tool_snapshot import reprobe_tool_availability
             from tools.mcp.client import _servers, _lock
             with _lock:
                 old_servers = set(_servers.keys())
@@ -1092,7 +1092,7 @@ class CLIInfoMixin:
             # gateway reload / late-binding paths (name-diff, thread-safe, additive-preserving so
             # memory-provider and context-engine tools survive the rebuild).
             if self.agent is not None:
-                from tools.mcp_tool_agent import refresh_agent_mcp_tools
+                from agent.tool_snapshot import refresh_agent_mcp_tools
                 # Pick up servers ENABLED in config this session: enabled_toolsets was resolved at
                 # startup, so merge now-connected names in (unless `all`/`*` is pinned) so a
                 # freshly-added server isn't filtered out. Mirrors startup (see __init__).
@@ -1108,23 +1108,16 @@ class CLIInfoMixin:
                 if enabled_override is not None:
                     self.enabled_toolsets = enabled_override
 
-            # Tell the model tools changed — appended at the END so the prefix cache survives.
-            change_parts = [
-                f"{label} servers: {', '.join(sorted(names))}" for label, names in diff.items() if names
-            ]
-            tool_summary = f"{len(new_tools)} MCP tool(s) now available" if new_tools else "No MCP tools available"
-            change_detail = ". ".join(change_parts) + ". " if change_parts else ""
-            self.conversation_history.append({
-                "role": "user",
-                "content": f"[IMPORTANT: MCP servers have been reloaded. {change_detail}{tool_summary}. The tool list for this conversation has been updated accordingly.]",
-            })
-
-            # Persist now so the session log reflects the refreshed tools list (best-effort).
+            from agent.plugin_live_notes import queue_plugin_notice
+            from tools.mcp.schema import format_mcp_reconcile_notice
+            notice = format_mcp_reconcile_notice(
+                added=list(diff.get("Added") or ()),
+                removed=list(diff.get("Removed") or ()),
+                restarted=list(diff.get("Reconnected") or ()),
+                tool_count=len(new_tools),
+            )
             if self.agent is not None:
-                try:
-                    self.agent._persist_session(self.conversation_history, self.conversation_history)
-                except Exception:
-                    pass
+                queue_plugin_notice(self.agent, "mcp:reconcile", notice)
 
             print(f"  {t('cli.reload_mcp.agent_updated', count=str(len(self.agent.tools if self.agent else [])))}")
         except Exception as e:

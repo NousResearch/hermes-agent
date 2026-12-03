@@ -627,6 +627,8 @@ gateway:
   yolo:
     disabled: "⚠️ Режим YOLO для цього сеансу **ВИМКНЕНО** — небезпечні команди потребуватимуть схвалення."
     enabled: "⚡ Режим YOLO для цього сеансу **УВІМКНЕНО** — усі команди схвалюються автоматично. Використовуйте з обережністю."
+    admin_only: "Увімкнути режим YOLO можуть лише адміністратори шлюзу."
+    shared_refused: "Режим YOLO не можна увімкнути в спільному чаті чи гілці — його успадкують інші учасники. Використовуйте особисті повідомлення."
   shared:
     fallback_model_suffix: " — резерв для `{primary}`"
     session_db_unavailable: "База даних сеансів недоступна."
@@ -895,6 +897,8 @@ gateway:
     db_fts_corrupt: "⚠️ База даних сеансів повідомила про пошкодження, обмежене пошуковим індексом (FTS5); таблиці повідомлень не пошкоджено. Повідомлення можуть не зберігатися, доки його не полагоджено: виконайте `hermes {profile_arg}doctor --fix`, потім перезапустіть шлюз. Не запускайте інструменти відновлення й не відновлюйте резервну копію, якщо `hermes {profile_arg}doctor` не підтвердить пошкодження."
     db_then_restart: "{action} Потім `hermes {profile_arg}gateway restart`."
     db_unavailable: "⚠️ База даних сеансів недоступна — повідомлення можуть не зберігатися, а /resume буде порожнім. Причина: {cause}. {action}"
+  nous_grant:
+    expiring: "⚠️ Вхід цього шлюзу в Nous Portal спливає {when} (приблизно через {days} дн.). Після цього моделі Nous та інструменти Tool Gateway тут перестануть працювати. Щоб поновити вхід, надішли мені /login в особистому повідомленні або виконай `hermes auth add nous --type oauth` на хості."
   cron_store:
     unwritable: "⚠️ Сховище cron {store} недоступне для запису ({error}) з {since}. Заплановані завдання пропускаються, доки запис знову не стане можливим. Виправлення: {fix}."
     recovered: "✅ Сховище cron {store} знову доступне для запису; пропущено запусків: {skipped}, кожне завдання буде виконано один раз."
@@ -2365,7 +2369,7 @@ cli:
   secret:
     bell_sudo: "пароль sudo"
     sudo_timeout: "⏱ Час вийшов — продовжуємо без sudo"
-    sudo_received: "✓ Пароль отримано (кешовано на сеанс)"
+    sudo_received: "✓ Пароль отримано (зберігається в пам'яті, передається sudo у цьому сеансі, а не моделі; вивід команди й надалі передається моделі)"
     sudo_skipped: "⏭ Пропущено"
     bell_unlock: "розблокувати {name}"
     stays_locked: "⏭ {name} залишається заблокованим"
@@ -2448,6 +2452,9 @@ cli:
     invalid_count: "(._.) Недійсне число {value} — використовуйте /undo або /undo N."
     removes_last_exchange: "Це видаляє з історії останній обмін репліками (ваше повідомлення та відповідь асистента)."
     removes_last_turns: "Це видаляє з історії останні {count} ходів користувача."
+  viewer_turn:
+    continued_on: "── продовжено в {surface} ──"
+    continued_elsewhere: "── продовжено в іншому місці ──"
   resume:
     tool_calls_one: "[{count} виклик інструмента: {names}]"
     tool_calls_other: "[{count} викликів інструментів: {names}]"
@@ -3730,9 +3737,9 @@ tips:
   t181: "Camofox (Firefox із захистом від виявлення) тепер плагін: hermes plugins install camofox."
   t182: "browser_exec виконує кілька кроків у браузері за один виклик Python — перехід, вилучення й кліки разом."
   t183: "browser.dialog_policy визначає обробку нативних діалогів сторінки: must_respond (агент відповідає через browser_dialog), auto_dismiss або auto_accept."
-  t184: "hermes mcp відкриває інтерактивний вибір схвалених Nous MCP-серверів, які можна встановити одним натисканням."
-  t185: "hermes mcp catalog показує список схвалених Nous MCP-серверів, що постачаються з репозиторієм."
-  t186: "hermes mcp install <name> встановлює запис із каталогу, запитує облікові дані та дозволяє вибрати, які з його інструментів увімкнути."
+  t184: "hermes mcp add <name> --url <url> --auth oauth підключає віддалений MCP-сервер і виконує вхід через OAuth."
+  t185: "hermes mcp configure <name> відкриває список, де можна вибрати, які інструменти сервера бачить агент."
+  t186: "hermes mcp test <name> підключається до налаштованого MCP-сервера й показує його інструменти, швидка перевірка після додавання."
   t187: "MCP-сервери налаштовуються в config.yaml — підтримуються транспорти stdio та HTTP."
   t188: "Фільтрація інструментів для кожного сервера: tools.include дозволяє, а tools.exclude забороняє конкретні інструменти."
   t189: "MCP-сервери автоматично створюють набори інструментів під час роботи — hermes tools може перемикати їх для кожної платформи."
@@ -3937,10 +3944,10 @@ tips:
     p10: "Постав нагадування або заплануй повторюване завдання"
     p11: "Введіть /, щоб переглянути команди, або Ctrl+P для палітри"
 
-# Window plans (Nous subscription with included usage): picker words, limit lines, Large-model notice.
+# Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
 plan_usage:
   level_free: "Безкоштовно"
-  level_top_tier: "Велика"
+  basis_line: "1× = ціна {model}"
   resets_in: "скидання через {duration}"
   resets_soon: "скоро скидання"
   limit_reached: "Досягнуто {name} · {resets}"
@@ -3952,12 +3959,10 @@ plan_usage:
   then_credits_large: "великі моделі тепер використовують ваші кредити (оплата за використання)"
   then_wait: "до скидання лише безкоштовні моделі"
   then_wait_large: "великі моделі призупинено до скидання"
-  large_notice: "Велика модель: витрачає більше ліміту плану на повідомлення."
-  large_notice_credits: "Велика модель: витрачає більше кредитів на повідомлення (оплата за використання)."
-  large_notice_limit: "Велика модель: досягнуто {name} ({resets})."
-  large_notice_limit_stops: "Велика модель: досягнуто {name} ({resets}), до скидання вона не запуститься."
-  large_notice_percent: "Велика модель: витрачає більше ліміту плану на повідомлення. Місячний ліміт великих моделей: використано {percent}."
 shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "Для профілю '{profile}' не задано провайдера моделі. Провайдер обирається для кожного профілю окремо: виконайте `hermes -p {profile} model` або задайте model.provider у {config_path}."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Файли, змінені у скасованих ходах: {files}. Виконайте /rollback, щоб переглянути контрольні точки й відновити одну."

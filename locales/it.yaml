@@ -627,6 +627,8 @@ gateway:
   yolo:
     disabled: "⚠️ Modalità YOLO **OFF** per questa sessione — i comandi pericolosi richiederanno approvazione."
     enabled: "⚡ Modalità YOLO **ON** per questa sessione — tutti i comandi auto-approvati. Usa con cautela."
+    admin_only: "Solo gli amministratori del gateway possono attivare la modalità YOLO."
+    shared_refused: "La modalità YOLO non può essere attivata in una chat o in un thread condiviso: gli altri membri la erediterebbero. Usa un messaggio diretto."
   shared:
     fallback_model_suffix: " — fallback per `{primary}`"
     session_db_unavailable: "Database delle sessioni non disponibile."
@@ -895,6 +897,8 @@ gateway:
     db_fts_corrupt: "⚠️ Il database delle sessioni ha segnalato un errore di corruzione limitato all'indice di ricerca (FTS5); le tabelle dei messaggi non sono danneggiate. I messaggi potrebbero non essere salvati finché non viene riparato: esegui `hermes {profile_arg}doctor --fix`, poi riavvia il gateway. Non eseguire strumenti di ripristino né ripristinare un backup a meno che `hermes {profile_arg}doctor` non confermi il danno."
     db_then_restart: "{action} Poi `hermes {profile_arg}gateway restart`."
     db_unavailable: "⚠️ Database delle sessioni non disponibile — i messaggi potrebbero non essere salvati e /resume sarà vuoto. Causa: {cause}. {action}"
+  nous_grant:
+    expiring: "⚠️ L'accesso a Nous Portal di questo gateway scade il {when} (tra circa {days} giorno/i). Dopo, i modelli Nous e gli strumenti di Tool Gateway smetteranno di funzionare qui. Per rinnovarlo, inviami /login in un messaggio diretto oppure esegui `hermes auth add nous --type oauth` sull'host."
   cron_store:
     unwritable: "⚠️ L'archivio cron {store} non è scrivibile ({error}) dal {since}. I job pianificati vengono saltati finché non accetta di nuovo scritture. Soluzione: {fix}."
     recovered: "✅ L'archivio cron {store} è di nuovo scrivibile; {skipped} esecuzione/i saltata/e, ogni job viene recuperato una volta."
@@ -2365,7 +2369,7 @@ cli:
   secret:
     bell_sudo: "password sudo"
     sudo_timeout: "⏱ Timeout — si continua senza sudo"
-    sudo_received: "✓ Password ricevuta (in cache per la sessione)"
+    sudo_received: "✓ Password ricevuta (tenuta in memoria, passata a sudo per questa sessione, non al modello; l'output del comando va comunque al modello)"
     sudo_skipped: "⏭ Saltato"
     bell_unlock: "sblocca {name}"
     stays_locked: "⏭ {name} resta bloccato"
@@ -2448,6 +2452,9 @@ cli:
     invalid_count: "(._.) Numero {value} non valido — usa /undo o /undo N."
     removes_last_exchange: "Questa operazione rimuove dalla cronologia l'ultimo scambio utente/assistente."
     removes_last_turns: "Questa operazione rimuove dalla cronologia gli ultimi {count} turni dell'utente."
+  viewer_turn:
+    continued_on: "── continuato su {surface} ──"
+    continued_elsewhere: "── continuato altrove ──"
   resume:
     tool_calls_one: "[{count} chiamata a strumento: {names}]"
     tool_calls_other: "[{count} chiamate a strumenti: {names}]"
@@ -3730,9 +3737,9 @@ tips:
   t181: "Camofox (Firefox anti-rilevamento) ora è un plugin: hermes plugins install camofox."
   t182: "browser_exec esegue più passaggi del browser in una sola chiamata Python: naviga, estrai e clicca insieme."
   t183: "browser.dialog_policy stabilisce come gestire le finestre di dialogo native delle pagine: must_respond (l'agente risponde con browser_dialog), auto_dismiss o auto_accept."
-  t184: "hermes mcp apre un selettore interattivo di MCP approvati da Nous che puoi installare con un solo tasto."
-  t185: "hermes mcp catalog elenca i server MCP approvati da Nous inclusi nel repository."
-  t186: "hermes mcp install <name> installa una voce del catalogo, chiede le credenziali e ti lascia scegliere quali dei suoi strumenti abilitare."
+  t184: "hermes mcp add <name> --url <url> --auth oauth collega un server MCP remoto ed esegue l'accesso con OAuth."
+  t185: "hermes mcp configure <name> apre una checklist per scegliere quali strumenti di un server vede l'agente."
+  t186: "hermes mcp test <name> si connette a un server MCP configurato e ne elenca gli strumenti: un controllo rapido dopo averlo aggiunto."
   t187: "I server MCP si configurano in config.yaml: sono supportati sia il trasporto stdio sia quello HTTP."
   t188: "Filtro degli strumenti per server: tools.include mette in whitelist e tools.exclude mette in blacklist strumenti specifici."
   t189: "I server MCP generano automaticamente toolset a runtime: hermes tools può attivarli o disattivarli per piattaforma."
@@ -3937,10 +3944,10 @@ tips:
     p10: "Imposta un promemoria o pianifica un'attività ricorrente"
     p11: "Digita / per sfogliare i comandi, o Ctrl+P per la palette comandi"
 
-# Window plans (Nous subscription with included usage): picker words, limit lines, Large-model notice.
+# Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
 plan_usage:
   level_free: "Gratis"
-  level_top_tier: "Grande"
+  basis_line: "1× = prezzo di {model}"
   resets_in: "si azzera tra {duration}"
   resets_soon: "si azzera a breve"
   limit_reached: "Limite {name} raggiunto · {resets}"
@@ -3952,12 +3959,10 @@ plan_usage:
   then_credits_large: "i modelli grandi ora usano i tuoi crediti (a consumo)"
   then_wait: "solo modelli gratuiti fino ad allora"
   then_wait_large: "modelli grandi in pausa fino ad allora"
-  large_notice: "Modello grande: usa più utilizzo del tuo piano per messaggio."
-  large_notice_credits: "Modello grande: usa più crediti per messaggio (a consumo)."
-  large_notice_limit: "Modello grande: hai raggiunto il limite {name} ({resets})."
-  large_notice_limit_stops: "Modello grande: hai raggiunto il limite {name} ({resets}), quindi non funzionerà fino ad allora."
-  large_notice_percent: "Modello grande: usa più utilizzo del tuo piano per messaggio. Limite mensile dei modelli grandi: {percent} usato."
 shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "Il profilo '{profile}' non ha un provider di modelli impostato. Il provider si sceglie per profilo: esegui `hermes -p {profile} model` oppure imposta model.provider in {config_path}."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ File modificati nei turni annullati: {files}. Esegui /rollback per elencare i checkpoint e ripristinarne uno."

@@ -43,7 +43,7 @@ def repo(tmp_path, monkeypatch):
 @pytest.fixture
 def bound_session_key():
     """The parent conversation's session key, as the gateway/CLI/TUI turn binds it (children inherit it)."""
-    from tools.approval_context import reset_current_session_key, set_current_session_key
+    from approval.context import reset_current_session_key, set_current_session_key
     token = set_current_session_key("parent-sess")
     yield
     reset_current_session_key(token)

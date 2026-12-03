@@ -72,8 +72,8 @@ def build_browser_env() -> dict:
     (Chrome's SingletonSocket overflows the AF_UNIX path cap under a deep scratch dir)."""
     from agent.proxy_bypass import add_loopback_no_proxy
     from hermes_constants import socket_safe_tmpdir
-    from tools.bot_desktop.runtime import desktop_env
-    from tools.environments.local import served_profile_child_env
+    from bots.desktop.runtime import desktop_env
+    from terminal_backends.local import served_profile_child_env
     env = add_loopback_no_proxy(desktop_env(served_profile_child_env(inherit_credentials=False)))
     env["TMPDIR"] = socket_safe_tmpdir()
     return env
@@ -87,7 +87,7 @@ def shares_bot_desktop_browser(session_info: dict[str, Any]) -> bool:
     human lease with the screen already gone still fences (computer_use does the same)."""
     if not (session_info.get("features") or {}).get("local"):
         return False
-    from tools.bot_desktop import lease as _bd_lease, runtime as _bd_runtime
+    from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
     return bool(_bd_runtime.published_env().get("DISPLAY")) or _bd_lease.human_holds()
 
 
@@ -96,7 +96,7 @@ def human_holds_shared_browser(session_info: dict[str, Any]) -> bool:
     janitor treats that as activity (reaping it mid-login kills the human's session, #110064)."""
     if not shares_bot_desktop_browser(session_info):
         return False
-    from tools.bot_desktop import lease as _bd_lease
+    from bots.desktop import lease as _bd_lease
     return _bd_lease.human_holds()
 
 
@@ -108,7 +108,7 @@ def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]]) -
     """
     if not shares_bot_desktop_browser(session_info):
         return fn()
-    from tools.bot_desktop import lease as _bd_lease
+    from bots.desktop import lease as _bd_lease
     try:
         admitted = _bd_lease.assert_agent_may_act()
     except _bd_lease.HumanHasControl as e:
@@ -126,7 +126,7 @@ def ensure_screen_for_headed_chromium() -> None:
     profile gets its screen first. Headless browsing and Lightpanda never bring one up."""
     from browser.session_cloud import is_headed_mode
     if is_headed_mode():
-        from tools.bot_desktop.runtime import ensure_started_for_tool
+        from bots.desktop.runtime import ensure_started_for_tool
         ensure_started_for_tool()
 
 
@@ -171,7 +171,7 @@ def _bot_desktop_target() -> Optional[tuple[str, dict[str, Any]]]:
     """``(launcher key, launch kwargs)`` for the shared Bot Desktop profile while its host screen is up: the
     agent's Chromium and the dock's Browser icon are THE SAME browser (binary + user-data-dir), and a dock
     instance a human already started is attached, never relaunched."""
-    from tools.bot_desktop import runtime as _bd_runtime
+    from bots.desktop import runtime as _bd_runtime
     if not _bd_runtime.published_env().get("DISPLAY"):
         return None
     from browser import desktop_profile as _bd_browser
@@ -194,7 +194,7 @@ def _launch_target(cache_key: str) -> tuple[str, dict[str, Any], bool]:
 
 
 def _create_chromium_session(cache_key: str) -> dict[str, Any]:
-    from tools.bot_desktop import placement, runtime
+    from bots.desktop import placement, runtime
     try:
         # Policy first: a refused placement raises, a terminal placement starts its sandbox screen; neither
         # ever falls back to a host browser.

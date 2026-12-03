@@ -627,6 +627,8 @@ gateway:
   yolo:
     disabled: "⚠️ وضع YOLO **مُعطّل** لهذه الجلسة — ستتطلّب الأوامر الخطيرة موافقة."
     enabled: "⚡ وضع YOLO **مُفعّل** لهذه الجلسة — كل الأوامر مُوافق عليها تلقائيًا. استخدمه بحذر."
+    admin_only: "يمكن لمسؤولي البوابة فقط تشغيل وضع YOLO."
+    shared_refused: "لا يمكن تشغيل وضع YOLO في محادثة أو سلسلة مشتركة — سيرثه الأعضاء الآخرون. استخدم رسالة مباشرة."
   shared:
     fallback_model_suffix: " — بديل عن `{primary}`"
     session_db_unavailable: "قاعدة بيانات الجلسات غير متاحة."
@@ -895,6 +897,8 @@ gateway:
     db_fts_corrupt: "⚠️ أفادت قاعدة بيانات الجلسات بخطأ تلف محصور في فهرس البحث (FTS5)؛ جداول الرسائل غير متضررة. قد لا تُحفظ الرسائل حتى إصلاحه: شغّل `hermes {profile_arg}doctor --fix` ثم أعد تشغيل البوّابة. لا تشغّل أدوات الاستعادة ولا تستعد نسخة احتياطية إلا إذا أكّد `hermes {profile_arg}doctor` وجود تلف."
     db_then_restart: "{action} ثم `hermes {profile_arg}gateway restart`."
     db_unavailable: "⚠️ قاعدة بيانات الجلسات غير متاحة — قد لا تُحفظ الرسائل وسيكون /resume فارغًا. السبب: {cause}. {action}"
+  nous_grant:
+    expiring: "⚠️ ينتهي تسجيل دخول هذه البوابة إلى Nous Portal في {when} (بعد نحو {days} يوم). بعد ذلك تتوقف نماذج Nous وأدوات Tool Gateway عن العمل هنا. لتجديده، أرسل /login إليّ في رسالة مباشرة، أو شغّل `hermes auth add nous --type oauth` على المضيف."
   cron_store:
     unwritable: "⚠️ مخزن cron ‏{store} غير قابل للكتابة ({error}) منذ {since}. يتم تخطي المهام المجدولة حتى يقبل الكتابة مجددًا. الحل: {fix}."
     recovered: "✅ مخزن cron ‏{store} قابل للكتابة مجددًا؛ {skipped} تشغيل/تشغيلات متخطاة، وستُعوَّض كل مهمة مرة واحدة."
@@ -2365,7 +2369,7 @@ cli:
   secret:
     bell_sudo: "كلمة مرور sudo"
     sudo_timeout: "⏱ انتهت المهلة — جارٍ المتابعة دون sudo"
-    sudo_received: "✓ تم استلام كلمة المرور (محفوظة مؤقتًا للجلسة)"
+    sudo_received: "✓ تم استلام كلمة المرور (محفوظة في الذاكرة، تُمرَّر إلى sudo في هذه الجلسة، لا إلى النموذج؛ ولا يزال ناتج الأمر يصل إلى النموذج)"
     sudo_skipped: "⏭ تم التخطّي"
     bell_unlock: "فتح قفل {name}"
     stays_locked: "⏭ يبقى {name} مقفلًا"
@@ -2448,6 +2452,9 @@ cli:
     invalid_count: "(._.) عدد غير صالح {value} — استخدم /undo أو /undo N."
     removes_last_exchange: "سيزيل هذا آخر تبادل بين المستخدم والمساعد من السجل."
     removes_last_turns: "سيزيل هذا آخر {count} أدوار للمستخدم من السجل."
+  viewer_turn:
+    continued_on: "── تابع على {surface} ──"
+    continued_elsewhere: "── تابع في مكان آخر ──"
   resume:
     tool_calls_one: "[{count} استدعاء أداة: {names}]"
     tool_calls_other: "[{count} استدعاءات أدوات: {names}]"
@@ -3730,9 +3737,9 @@ tips:
   t181: "أصبح Camofox (Firefox مضاد للكشف) إضافة الآن: hermes plugins install camofox."
   t182: "يشغّل browser_exec عدة خطوات متصفح في استدعاء Python واحد — التنقل والاستخراج والنقر معًا."
   t183: "يحدد browser.dialog_policy طريقة التعامل مع مربعات الحوار الأصلية في الصفحة: must_respond (يرد الوكيل عبر browser_dialog) أو auto_dismiss أو auto_accept."
-  t184: "يفتح hermes mcp منتقيًا تفاعليًا لخوادم MCP المعتمدة من Nous يمكنك تثبيتها بضغطة مفتاح واحدة."
-  t185: "يعرض hermes mcp catalog خوادم MCP المعتمدة من Nous والمرفقة مع المستودع."
-  t186: "يثبّت hermes mcp install <name> مدخلًا من الفهرس، ويطلب بيانات الاعتماد، ويتيح لك اختيار الأدوات المفعّلة منه."
+  t184: "يربط hermes mcp add <name> --url <url> --auth oauth خادم MCP بعيدًا ويسجّل دخولك عبر OAuth."
+  t185: "يفتح hermes mcp configure <name> قائمة تحقق لتختار أي أدوات الخادم يراها الوكيل."
+  t186: "يتصل hermes mcp test <name> بخادم MCP مُعدّ ويعرض أدواته, فحص سريع بعد إضافة خادم."
   t187: "تُضبط خوادم MCP في config.yaml — مع دعم وسيلتي النقل stdio وHTTP."
   t188: "تصفية الأدوات لكل خادم: tools.include يسمح بأدوات محددة، وtools.exclude يحظرها."
   t189: "تولّد خوادم MCP مجموعات أدوات تلقائيًا وقت التشغيل — ويمكن لـ hermes tools تبديلها لكل منصة."
@@ -3937,10 +3944,10 @@ tips:
     p10: "اضبط تذكيرًا أو جدولة مهمة متكررة"
     p11: "اكتب / لاستعراض الأوامر، أو Ctrl+P للوحة الأوامر"
 
-# Window plans (Nous subscription with included usage): picker words, limit lines, Large-model notice.
+# Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
 plan_usage:
   level_free: "مجاني"
-  level_top_tier: "كبير"
+  basis_line: "1× = سعر {model}"
   resets_in: "يُعاد التعيين خلال {duration}"
   resets_soon: "يُعاد التعيين قريبًا"
   limit_reached: "تم بلوغ الحد {name} · {resets}"
@@ -3952,12 +3959,10 @@ plan_usage:
   then_credits_large: "النماذج الكبيرة تستخدم رصيدك الآن (الدفع حسب الاستخدام)"
   then_wait: "النماذج المجانية فقط حتى ذلك الحين"
   then_wait_large: "النماذج الكبيرة متوقفة مؤقتًا حتى ذلك الحين"
-  large_notice: "نموذج كبير: يستهلك المزيد من استخدام خطتك لكل رسالة."
-  large_notice_credits: "نموذج كبير: يستهلك المزيد من الرصيد لكل رسالة (الدفع حسب الاستخدام)."
-  large_notice_limit: "نموذج كبير: تم بلوغ حدك {name} ({resets})."
-  large_notice_limit_stops: "نموذج كبير: تم بلوغ حدك {name} ({resets})، لذا لن يعمل حتى ذلك الحين."
-  large_notice_percent: "نموذج كبير: يستهلك المزيد من استخدام خطتك لكل رسالة. الحد الشهري للنماذج الكبيرة: {percent} مستخدم."
 shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "لم يُضبط مزوّد نموذج للملف الشخصي '{profile}'. اختيار المزوّد يتم لكل ملف شخصي على حدة: شغّل `hermes -p {profile} model` أو اضبط model.provider في {config_path}."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ الملفات التي تغيّرت في الأدوار التي تم التراجع عنها: {files}. شغّل /rollback لعرض نقاط الحفظ واستعادة إحداها."

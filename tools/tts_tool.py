@@ -336,7 +336,7 @@ def _resolve_output_base(
     on protected credential/system locations. Default ``<audio cache>/tts_<timestamp>.<ext>``: the
     command format, ``.ogg`` for native-Opus providers on Opus platforms, else ``.mp3``."""
     if output_path:
-        from tools.path_security import has_traversal_component, has_unsafe_path_chars
+        from utils.path_safety import has_traversal_component, has_unsafe_path_chars
         if has_unsafe_path_chars(output_path):
             return None, _error_json(
                 "output_path contains control characters or line separators; "

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Callable, List, Optional
 from utils import is_truthy_value
 from tools.mcp.common import _MISSING, _exc_str, _safe_numeric, _sanitize_error, exact_mcp_identifier, mcp_field, _core
 from tools.mcp.schema import _normalize_mcp_input_schema, strip_schema_annotations
-from tools.ansi_strip import strip_tool_metadata_text, strip_unicode_tags, strip_unicode_tags_deep
+from utils.text import strip_tool_metadata_text, strip_unicode_tags, strip_unicode_tags_deep
 
 
 logger = logging.getLogger("tools.mcp.client")
@@ -352,8 +352,8 @@ class ElicitationHandler:
         """Collect the answer on the agent's own surface: the form through the turn's clarify callback
         when one is bound and a user can answer, else the yes/no approval prompt (headless sessions
         decline there) with the consent content that answer can honestly fill."""
-        from tools import approval_context as _ctx
-        from tools.approval_prompt import request_elicitation_consent
+        from approval import context as _ctx
+        from approval.prompt import request_elicitation_consent
         from tools.mcp.elicitation_form import FormOutcome, ask_form, current_form_asker
 
         asker = current_form_asker()

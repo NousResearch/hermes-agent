@@ -36,7 +36,7 @@ async def _make_flow(tmp_path, monkeypatch, *, registered=True):
     from pydantic import AnyUrl
 
     from tools.mcp.oauth import HermesTokenStorage
-    from tools.mcp.oauth_manager import _HERMES_PROVIDER_CLS, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
 
     assert _HERMES_PROVIDER_CLS is not None
 

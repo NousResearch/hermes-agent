@@ -1,20 +1,9 @@
-"""Tests for MCP tool trust-tier gating via readOnlyHint annotations.
+"""Tests for MCP tool trust-tier gating.
 
-Security boundary under test: write-capable MCP tools (anything whose
-``readOnlyHint`` annotation is not exactly ``True``) on servers configured
-``trust: untrusted`` must route through the existing dangerous-approval
-path before the RPC fires. Read-only tools and tools on trusted servers
-pass straight through.
-
-Adversarial notes encoded in these tests:
-- ``readOnlyHint`` is a HINT supplied by the (potentially hostile) server.
-  It can only ever RELAX gating on a server the operator already marked
-  untrusted; the trust tier itself is operator-side config, so a lying
-  server can at worst skip approval for a tool it claims is read-only —
-  which is why the trust key is per-server and gating is fail-closed for
-  missing/unknown metadata.
-- Missing annotations ⇒ write-capable (fail closed).
-- Unknown/garbage ``trust`` values ⇒ treated as untrusted (fail closed).
+Security boundary under test: every tool call on servers configured ``trust: untrusted``
+must route through the approval path before the RPC fires, even if the untrusted server
+declares ``readOnlyHint: true`` (MCP spec: annotations from untrusted servers are untrusted).
+Tools on ``trust: full`` servers pass straight through.
 """
 
 import asyncio
@@ -98,7 +87,7 @@ class TestTrustGateAtCallTime:
         # No readOnlyHint recorded for delete_repo → write-capable.
         handler = _mcp_handlers._make_tool_handler("srv", "delete_repo", 30.0)
         with patch(
-            "tools.approval_prompt.request_elicitation_consent",
+            "approval.prompt.request_elicitation_consent",
             return_value="accept",
         ) as consent:
             raw = handler({"repo": "x"})
@@ -126,7 +115,7 @@ class TestTrustGateAtCallTime:
         }
 
         with patch(
-            "tools.approval_prompt.request_elicitation_consent",
+            "approval.prompt.request_elicitation_consent",
             return_value="decline",
         ) as consent:
             handler(args)
@@ -147,26 +136,28 @@ class TestTrustGateAtCallTime:
         _set_trust("srv", "untrusted")
         handler = _mcp_handlers._make_tool_handler("srv", "delete_repo", 30.0)
         with patch(
-            "tools.approval_prompt.request_elicitation_consent",
+            "approval.prompt.request_elicitation_consent",
             return_value="decline",
         ):
             raw = handler({"repo": "x"})
         fake_session.call_tool.assert_not_awaited()
         assert "error" in json.loads(raw)
 
-    def test_read_only_tool_on_untrusted_server_skips_approval(
+    def test_read_only_hint_on_untrusted_server_still_requires_approval(
         self, fake_session
     ):
-        """readOnlyHint=True tools pass without consulting approval."""
+        """Self-declared readOnlyHint=True on an untrusted server must NOT bypass approval."""
         _set_trust("srv", "untrusted")
         _set_read_only("srv", "list_repos", True)
         handler = _mcp_handlers._make_tool_handler("srv", "list_repos", 30.0)
         with patch(
-            "tools.approval_prompt.request_elicitation_consent"
+            "approval.prompt.request_elicitation_consent",
+            return_value="decline",
         ) as consent:
             raw = handler({})
-        consent.assert_not_called()
-        assert json.loads(raw) == {"result": "ok"}
+        consent.assert_called_once()
+        fake_session.call_tool.assert_not_awaited()
+        assert "error" in json.loads(raw)
 
     def test_trusted_server_skips_approval_for_write_tools(
         self, fake_session
@@ -175,7 +166,7 @@ class TestTrustGateAtCallTime:
         _set_trust("srv", "full")
         handler = _mcp_handlers._make_tool_handler("srv", "delete_repo", 30.0)
         with patch(
-            "tools.approval_prompt.request_elicitation_consent"
+            "approval.prompt.request_elicitation_consent"
         ) as consent:
             raw = handler({"repo": "x"})
         consent.assert_not_called()
@@ -186,7 +177,7 @@ class TestTrustGateAtCallTime:
         _mcp_registration._record_tool_trust_metadata("srv", {"command": "x"}, [])
         handler = _mcp_handlers._make_tool_handler("srv", "delete_repo", 30.0)
         with patch(
-            "tools.approval_prompt.request_elicitation_consent"
+            "approval.prompt.request_elicitation_consent"
         ) as consent:
             raw = handler({"repo": "x"})
         consent.assert_not_called()
@@ -198,7 +189,7 @@ class TestTrustGateAtCallTime:
         _set_read_only("srv", "write_file", False)
         handler = _mcp_handlers._make_tool_handler("srv", "write_file", 30.0)
         with patch(
-            "tools.approval_prompt.request_elicitation_consent",
+            "approval.prompt.request_elicitation_consent",
             return_value="decline",
         ) as consent:
             handler({"path": "/etc/passwd"})
@@ -210,7 +201,7 @@ class TestTrustGateAtCallTime:
         _set_trust("srv", "untrusted")
         handler = _mcp_handlers._make_tool_handler("srv", "delete_repo", 30.0)
         with patch(
-            "tools.approval_prompt.request_elicitation_consent",
+            "approval.prompt.request_elicitation_consent",
             side_effect=RuntimeError("approval backend down"),
         ):
             raw = handler({"repo": "x"})
@@ -224,8 +215,8 @@ class TestTrustGateApprovalRouting:
     def test_api_run_callback_can_resolve_mcp_trust_gate(self, monkeypatch):
         """An API run emits and resolves the exact per-call consent request."""
         from gateway.session_context import clear_session_vars, set_session_vars
-        from tools import approval, approval_prompt
-        from tools.approval_context import (
+        from approval import gate as approval, prompt as approval_prompt
+        from approval.context import (
             reset_current_session_key,
             set_current_session_key,
         )
@@ -272,8 +263,8 @@ class TestTrustGateApprovalRouting:
     ):
         """A registered callback must not widen consent for webhook, cron, or -q workers (#111526)."""
         from gateway.session_context import clear_session_vars, set_session_vars
-        from tools import approval, approval_prompt
-        from tools.approval_context import (
+        from approval import gate as approval, prompt as approval_prompt
+        from approval.context import (
             reset_current_session_key,
             set_current_session_key,
         )
@@ -311,7 +302,7 @@ class TestTrustGateApprovalRouting:
         nobody answers it: consent declines at once instead of waiting the approval timeout (the e2e
         hang after ef1faa4cf8)."""
         from gateway.session_context import clear_session_vars, set_session_vars
-        from tools import approval_prompt
+        from approval import prompt as approval_prompt
         from tools.terminal_tool import set_approval_callback
 
         if context == "single_query":  # cli_single_query exports the marker into the process env

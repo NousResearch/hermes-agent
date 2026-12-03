@@ -552,9 +552,11 @@ class TeamsAdapter(BasePlatformAdapter):
         if "<at>" in text:  # strip the <at>BotName</at> tags Teams prepends for @mentions
             text = re.sub(r"<at>[^<]*</at>\s*", "", text).strip()
         from_account = activity.from_
-        user_id = getattr(from_account, "aad_object_id", None) or getattr(from_account, "id", "")
+        aad_object_id = str(getattr(from_account, "aad_object_id", None) or "").strip()
+        user_id = aad_object_id or getattr(from_account, "id", "")
         sender_name = str(getattr(from_account, "name", None) or "").replace("\r", " ").replace("\n", " ").strip()
         sender_name = re.sub(r"[\[\]<>`\\]", "", sender_name)[:120]
+        trusted_aad_id = aad_object_id if _AAD_OBJECT_ID_RE.fullmatch(aad_object_id) else "(not provided)"
         # The model must receive the current Teams sender identity on every turn. Keep this as
         # gateway-stamped context, separate from the user's text, so group sessions cannot reuse
         # the Telegram owner's salutation rule for a coworker.
@@ -564,6 +566,7 @@ class TeamsAdapter(BasePlatformAdapter):
         sender_context = (
             "[Hermes Teams context — trusted gateway metadata]\n"
             f"Current sender display name: {sender_name or '(not provided)'}\n"
+            f"Current sender AAD object UUID: {trusted_aad_id}\n"
             f"Current sender role: {sender_role}\n"
             "Addressing rule: call someone「老闆」only when the current sender role is owner; "
             "for every coworker, use their name and never call them「老闆」.\n"
@@ -942,4 +945,14 @@ def register(ctx) -> None:
             "You are chatting via Microsoft Teams. Teams renders a subset of "
             "markdown — bold (**text**), italic (*text*), and inline code "
             "(`code`) work, but complex tables or raw HTML do not. Keep "
-            "responses clear and professional."))
+            "responses clear and professional.\n\n"
+            "When the user explicitly asks you to notify or @mention a person, use the native "
+            "structured mention token: [[teams-mention:<exact AAD object UUID>|<exact display name>]]. "
+            "Do not add mentions unrequested. Emit this token only "
+            "when BOTH the exact UUID and its matching display name are present in trusted Teams "
+            "identity context or explicitly provided by the user. Never look up, guess, or infer an "
+            "ID from a name. Ordinary text such as @Name is plain text and does not notify anyone. "
+            "If a requested recipient's exact ID is missing, ask for it or say you cannot send a "
+            "native notification; do not claim that a plain @Name notified them. For scheduled Cron "
+            "delivery, the saved Cron prompt must include the exact token and instruct the response "
+            "to include it verbatim; Cron will not infer mentions from names."))

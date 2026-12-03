@@ -1,11 +1,21 @@
+import contextlib
+import io
 import json
 import pytest
 import os
 import queue
+import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
+
+from hermes_cli.observability import shared_metrics_process
+from terminal_backends import environment as base
+from terminal_backends.local import LocalEnvironment
+from tests.waiting import wait_until
+from tui_gateway import compute_host
 
 
 def _stdout_queue(proc: subprocess.Popen) -> queue.Queue[dict]:
@@ -66,3 +76,42 @@ def test_compute_host_line_json_hello_and_shutdown():
     finally:
         if proc.poll() is None:
             proc.kill()
+
+
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.mark.platforms("linux")
+def test_close_kills_a_sigterm_ignoring_command_inside_the_flush_reserve(monkeypatch, tmp_path):
+    """Every close() caller exits next and shutdown() withholds only ``_FLUSH_RESERVE_SECS`` for
+    close: a SIGTERM-ignoring command must die without its TERM grace eating the metrics flush."""
+    flushed_at: list[float] = []
+    monkeypatch.setattr(shared_metrics_process, "flush_before_hard_exit",
+                        lambda: flushed_at.append(time.monotonic()) or True)
+    env = LocalEnvironment(cwd=str(tmp_path))
+    marker = 'trap "" TERM; sleep 3541'
+    t = threading.Thread(target=lambda: env.execute(marker, timeout=600), daemon=True)
+    t.start()
+
+    def registered():
+        with base._live_foreground_cond:
+            return [p for _, p in base._live_foreground.values() if marker in " ".join(map(str, p.args))]
+
+    pgid = os.getpgid(wait_until(registered, timeout=20.0, what="the command registering")[0].pid)
+    host = compute_host.ComputeHost(stdout=io.StringIO(), heartbeat_secs=0)
+    try:
+        t0 = time.monotonic()
+        host.close()
+        assert flushed_at and flushed_at[0] - t0 < compute_host._FLUSH_RESERVE_SECS, (
+            f"metrics flush started {flushed_at[0] - t0:.2f}s into close()")
+        wait_until(lambda: not _group_alive(pgid), timeout=5.0, what="the SIGTERM-ignoring command dying")
+    finally:
+        with contextlib.suppress(OSError):
+            os.killpg(pgid, signal.SIGKILL)
+        t.join(15.0)
+        env.cleanup()

@@ -2,7 +2,7 @@ name: agentearth
 title: AgentEarth
 repo: https://github.com/agentearth-ai/agentearth-integrations
 subdir: hermes/plugin
-sha: "6281356575ea73cf5b6ad086f66eed24fb980ad4"
+sha: "06340653a2d1f54aa69e897cfa3ce41cb02c3b01"
 version: "1.0.0"
 description: >-
   The all-in-one toolkit with 2700+ tools. AI image & video generation, e-commerce product selection analytics, social media content & sentiment, and financial data (including stocks) — one registration unlocks everything, at prices significantly discounted from official channels. Currently covered:

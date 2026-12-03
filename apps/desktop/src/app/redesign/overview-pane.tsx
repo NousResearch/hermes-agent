@@ -14,6 +14,7 @@ import { routinePaused, routineTitle } from '@/app/routines/routine-model'
 import { useAgentLabel } from '@/app/routines/routine-parts'
 import { useAgentRoutines } from '@/app/routines/routines-by-agent'
 import { refOf, selectRoutine } from '@/app/routines/routines-store'
+import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { PixelIcon } from '@/components/ui/pixel-icon'
 import { Switch } from '@/components/ui/switch'
@@ -22,6 +23,7 @@ import { type CronJob, pauseCronJob, resumeCronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { localPreviewTarget } from '@/lib/local-preview'
 import type { PixelIconName } from '@/lib/pixel-icon-registry'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { artifactPreviewTarget, type ArtifactRecord } from '@/store/artifacts'
 import { $clarifyRequests } from '@/store/clarify'
 import { getCronJobsSnapshotScope } from '@/store/cron'
@@ -162,58 +164,49 @@ function hasBackgroundWork(dot: string | undefined, delegating: readonly string[
   return dot === 'background' || dot === 'delegating' || ids.some(id => id !== null && delegating.includes(id))
 }
 
-function buildOverviewStatusInputs(params: {
-  delegating: readonly string[]
-  dot: string | undefined
-  focusedId: null | string
-  hasTool: boolean
-  needsInput: boolean
-  reachable: boolean
-  runtimeId: null | string
-  state: ReturnType<typeof resolveSessionState>
-}) {
-  const { delegating, dot, focusedId, hasTool, needsInput, reachable, runtimeId, state } = params
-  const background = hasBackgroundWork(dot, delegating, [focusedId, runtimeId])
-  const stalled = dot === 'stalled'
-  const needs = needsInput || dot === 'needs-input' || Boolean(state?.needsInput)
-  const busy = Boolean(state && (state.busy || state.awaitingResponse || state.turnLive) && !state.needsInput)
-  const acting = busy && Boolean(state?.sawAssistantPayload || hasTool)
-  const idleLane = !needs && !stalled && !background
-  const working = idleLane && (acting || (dot === 'working' && !busy))
-  const thinking = idleLane && !working && (busy || dot === 'working')
-
-  return { background, needsInput: needs, reachable, stalled, thinking, working }
-}
-
 function useAgentStatus(
   connectionId: null | string | undefined,
   runtimeId: null | string,
   focusedId: null | string,
   needsInput: boolean
 ) {
-  const gateway = useStore($gatewayState)
-  const roster = useStore($fleetRoster)
-  const states = useStore($sessionStates)
-  const dots = useStore($sessionDotStateById)
-  const toolProgress = useStore($toolProgress)
-  const delegating = useStore($delegatingSessionIds)
-  const state = resolveSessionState(states, runtimeId, focusedId)
-  const dot = (focusedId && dots[focusedId]) || (runtimeId && dots[runtimeId]) || undefined
-  const toolOwner = runtimeId ?? focusedId
-  const hasTool = Boolean(toolOwner && Object.keys(toolProgress).some(key => key.startsWith(`${toolOwner}\u0000`)))
+  const gatewayOpen = useStoreSelector($gatewayState, state => state === 'open')
+  const reachable = useStoreSelector($fleetRoster, roster => reachesAgent(roster, connectionId))
+  const stateNeedsInput = useStoreSelector($sessionStates, states => Boolean(resolveSessionState(states, runtimeId, focusedId)?.needsInput))
+  const stateBusy = useStoreSelector($sessionStates, states => {
+    const state = resolveSessionState(states, runtimeId, focusedId)
 
-  return useDebouncedOverviewStatus(
-    buildOverviewStatusInputs({
-      delegating,
-      dot,
-      focusedId,
-      hasTool,
-      needsInput,
-      reachable: gateway === 'open' && reachesAgent(roster, connectionId),
-      runtimeId,
-      state
-    })
+    return Boolean(state && (state.busy || state.awaitingResponse || state.turnLive) && !state.needsInput)
+  })
+  const stateSawPayload = useStoreSelector($sessionStates, states =>
+    Boolean(resolveSessionState(states, runtimeId, focusedId)?.sawAssistantPayload)
   )
+  const dot = useStoreSelector(
+    $sessionDotStateById,
+    dots => (focusedId && dots[focusedId]) || (runtimeId && dots[runtimeId]) || undefined
+  )
+  const toolOwner = runtimeId ?? focusedId
+  const hasTool = useStoreSelector($toolProgress, progress =>
+    Boolean(toolOwner && Object.keys(progress).some(key => key.startsWith(`${toolOwner}\u0000`)))
+  )
+  const background = useStoreSelector($delegatingSessionIds, delegating =>
+    hasBackgroundWork(dot, delegating, [focusedId, runtimeId])
+  )
+  const stalled = dot === 'stalled'
+  const needs = needsInput || dot === 'needs-input' || stateNeedsInput
+  const acting = stateBusy && (stateSawPayload || hasTool)
+  const idleLane = !needs && !stalled && !background
+  const working = idleLane && (acting || (dot === 'working' && !stateBusy))
+  const thinking = idleLane && !working && (stateBusy || dot === 'working')
+
+  return useDebouncedOverviewStatus({
+    background,
+    needsInput: needs,
+    reachable: gatewayOpen && reachable,
+    stalled,
+    thinking,
+    working
+  })
 }
 
 function focusReviewTarget() {
@@ -281,6 +274,14 @@ function useRoutineToggle(connectionId: null | string | undefined, profile: null
 /** The side panel's Overview pane (Figma M0/M1/M5/M6): the current chat's agent, anything that
  *  needs the user, its routines with live enable switches, and the files it made. */
 export function OverviewPane() {
+  if (!usePaneVisible()) {
+    return null
+  }
+
+  return <OverviewPaneContent />
+}
+
+function OverviewPaneContent() {
   const { t } = useI18n()
   const copy = useChatItemsCopy()
   const navigate = useNavigate()
@@ -343,7 +344,7 @@ export function OverviewPane() {
               className="portal-overview-orb-tile"
               connectionId={owner.connectionId}
               profile={profile}
-              size={72}
+              size={88}
             />
           </span>
           <h2 className="portal-overview-name">{name}</h2>
@@ -381,7 +382,7 @@ export function OverviewPane() {
               </span>
             </button>
           </h3>
-          <div className={routines.length === 0 ? 'portal-overview-rows' : 'portal-overview-card'}>
+          <div className="portal-overview-card">
             {routines.length === 0 ? (
               <p className="portal-overview-empty">No routines yet</p>
             ) : (
@@ -429,7 +430,7 @@ export function OverviewPane() {
               <span className="portal-overview-section-title">{copy.pane}</span>
             )}
           </h3>
-          <div className={itemRows.length === 0 ? 'portal-overview-rows' : 'portal-overview-card'}>
+          <div className="portal-overview-card">
             {itemRows.length === 0 ? (
               <p className="portal-overview-empty">Files from this chat show up here</p>
             ) : (

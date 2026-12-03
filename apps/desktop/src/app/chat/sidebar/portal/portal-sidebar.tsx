@@ -1,4 +1,5 @@
 import './portal-sidebar.css'
+import './portal-sidebar-indicators.css'
 
 import { useStore } from '@nanostores/react'
 import { type ComponentProps, type KeyboardEvent, type ReactNode, useEffect, useState } from 'react'
@@ -68,6 +69,8 @@ import { PortalPinnedEmpty } from './portal-pinned-empty'
 import { PortalSectionHeader } from './portal-section-header'
 import { filterPortalSessions, sortPortalSessions } from './portal-session-filter'
 import { PortalSidebarHead, PortalSidebarSearchField, usePortalSidebarSearch } from './portal-sidebar-head'
+import { PortalSidebarLiveRegion } from './portal-sidebar-live-region'
+import { PortalSubagentPopoverHost } from './portal-subagent-popover'
 import { UsageStatsCard } from './usage-stats-card'
 
 const ROW_STEP: Record<string, (index: number, count: number) => number> = {
@@ -805,6 +808,8 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       <WorktreeDialog />
       <CreateAccountCard />
       <UsageStatsCard />
+      <PortalSidebarLiveRegion sessions={all} />
+      <PortalSubagentPopoverHost />
     </Sidebar>
   )
 }

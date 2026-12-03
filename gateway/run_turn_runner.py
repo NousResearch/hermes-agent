@@ -198,6 +198,12 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         # provider kept in a session pin): pick another model, no key or sign-in can fix it (#151085).
         # Checked down the chain: the gateway's channel resolver wraps it in a RuntimeError.
         return f"⚠️ {exc}", "invalid_provider", False
+    no_provider = next((link for link in _cause_chain(exc)
+                        if isinstance(link, AuthError) and link.code == "no_provider_configured"), None)
+    if no_provider is not None:
+        # Nothing is selected, so the generic "use /login" reply misleads a named profile whose login
+        # is shared but whose provider choice is its own: the resolver's sentence names the fix (#88609).
+        return f"⚠️ {no_provider}", auth_permanent, False
     if isinstance(exc, AuthorityRefusal) and exc.reason == 'launch_credentials_unavailable':
         # The session's launch key is gone (a restart revoked a CLI --api-key, a route key changed):
         # the shared refusal copy names /new, never a resend.

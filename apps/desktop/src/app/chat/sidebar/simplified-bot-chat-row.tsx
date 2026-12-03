@@ -27,9 +27,21 @@ export function useBotModeLoaded(): boolean {
   return useStoreSelector($pluginRecords, records => records[BOT_MODE_ID]?.status === 'loaded')
 }
 
+function botChatAriaProps(ariaLabel: string | undefined, nameId: string, subtitleId: string, hasSubtitle: boolean) {
+  if (ariaLabel) {
+    return { 'aria-label': ariaLabel }
+  }
+
+  return {
+    'aria-describedby': hasSubtitle ? subtitleId : undefined,
+    'aria-labelledby': nameId
+  }
+}
+
 interface SimplifiedBotChatRowProps {
   agent: SimplifiedAgent
   appearance?: 'card' | 'hidden'
+  ariaLabel?: string
   summary?: ReactNode
   /** The card's second line when the roster has no description for the agent. */
   fallbackSummary?: ReactNode
@@ -39,6 +51,7 @@ interface SimplifiedBotChatRowProps {
 export function SimplifiedBotChatRow({
   agent,
   appearance = 'card',
+  ariaLabel,
   summary,
   fallbackSummary,
   onOpen
@@ -80,11 +93,9 @@ export function SimplifiedBotChatRow({
   return (
     <Tip label={appearance === 'hidden' ? `${agent.label} · ${agent.gateway}` : undefined}>
       <RowButton
+        {...botChatAriaProps(ariaLabel, nameId, subtitleId, Boolean(subtitle))}
         aria-busy={loading || undefined}
         aria-current={selected ? 'page' : undefined}
-        // The name alone labels the row; its second line is a description.
-        aria-describedby={subtitle ? subtitleId : undefined}
-        aria-labelledby={nameId}
         className="portal-agent-chat"
         data-appearance={appearance}
         disabled={loading}

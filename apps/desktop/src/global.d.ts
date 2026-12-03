@@ -1191,6 +1191,7 @@ export interface HermesConnection {
   remoteIdentity?: string
   remoteKind?: 'cloud' | 'ssh' | 'url'
   remoteHermesVersion?: string
+  nativeChrome?: { start: number; top: number; end: number }
   nativeOverlayWidth: number
   source?: 'env' | 'local' | 'settings'
   token: string
@@ -1240,6 +1241,7 @@ export interface HermesWindowState {
   isMaximized?: boolean
   isMinimized?: boolean
   isVisible?: boolean
+  nativeChrome?: { start: number; top: number; end: number }
   nativeOverlayWidth: number
   windowButtonPosition: { x: number; y: number } | null
 }

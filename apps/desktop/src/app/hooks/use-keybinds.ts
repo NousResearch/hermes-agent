@@ -44,7 +44,7 @@ import {
   openFindBar
 } from '@/store/find-in-page'
 import { toggleHud } from '@/store/hud'
-import { toggleSimpleMode } from '@/store/interface-mode'
+import { $showsAdvancedChrome, toggleSimpleMode } from '@/store/interface-mode'
 import { $capture, $comboIndex, captureStep, endCapture, setBinding } from '@/store/keybinds'
 import {
   cycleSidebarGrouping,
@@ -108,6 +108,7 @@ import {
 } from '../chat/composer/focus'
 import { handleComposerFocusChord } from '../chat/composer/focus-chord'
 import { handleWindowPaste } from '../chat/composer/paste-to-focus'
+import { handleSubagentPopoverScrollKey } from '../chat/sidebar/portal/portal-subagent-popover'
 import { openSession } from '../open-session'
 import {
   $workspaceIsPage,
@@ -129,8 +130,25 @@ function keybindYieldsToActiveLayer(event: KeyboardEvent, combo: string): boolea
   }
 
   // An in-flight drag owns Escape (HADESK-169): yield so dnd-kit / drag-session cancels the drag
-  // without also aborting a running turn (`composer.cancel`).
-  return event.key === 'Escape' && !isTopEscapeLayer(ESCAPE_PRIORITY.drag - 1)
+  // without also aborting a running turn (`composer.cancel`). The open subagent popover owns it the
+  // same way, so its dismissal never also answers a pending approval.
+  return event.key === 'Escape' && !isTopEscapeLayer(ESCAPE_PRIORITY.subagentPopover - 1)
+}
+
+function handlePreComboKey(event: KeyboardEvent): boolean {
+  if (switcherActive()) {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      closeSwitcher()
+
+      return true
+    }
+
+    return false
+  }
+
+  return handleSubagentPopoverScrollKey(event)
 }
 
 export interface KeybindRuntimeDeps {
@@ -389,7 +407,10 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'view.toggleRightSidebar': () =>
       toggleDeveloperToolPanel() || (layoutHasRightSide() ? toggleRightSide() : toggleTerminalPane()),
     'view.toggleReview': toggleReview,
-    'view.toggleStatusbar': () => ($portalShell.get() ? togglePortalStatusBarOpen() : toggleStatusbarVisible()),
+    'view.toggleStatusbar': () =>
+      $portalShell.get()
+        ? $showsAdvancedChrome.get() && togglePortalStatusBarOpen()
+        : toggleStatusbarVisible(),
     'view.toggleProfileRail': toggleProfileRailVisible,
     'view.toggleSimpleMode': toggleSimpleMode,
     'view.toggleTabStrip': () => void toggleTargetZoneTabStrip(),
@@ -561,11 +582,9 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
 
       // While the session switcher is up, Esc abandons it (stay put) before any
       // combo dispatch — ⌃Tab keeps stepping through the existing handler.
-      if (switcherActive() && event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        closeSwitcher()
-
+      // Otherwise an open, focused, overflowing subagent popover owns bare
+      // PageUp/PageDown even when an event arrives without a physical code.
+      if (handlePreComboKey(event)) {
         return
       }
 

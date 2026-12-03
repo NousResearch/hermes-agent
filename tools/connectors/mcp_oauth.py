@@ -115,8 +115,9 @@ def _commit(server_name: str, cfg: dict, on_commit: Optional[Callable[[], None]]
     with _COMMIT_GUARD:
         if flow is not None and getattr(flow, "cancelled", False):
             raise AttemptCanceled("canceled")
-        if not _save_mcp_server(server_name, cfg):
-            raise RuntimeError(f"'{server_name}' was rejected: suspicious command/args configuration")
+        if getattr(flow, "persist_config", True):
+            if not _save_mcp_server(server_name, cfg):
+                raise RuntimeError(f"'{server_name}' was rejected: suspicious command/args configuration")
         if on_commit is not None:
             on_commit()
         if flow is not None:

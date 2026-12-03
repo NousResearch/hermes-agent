@@ -41,6 +41,7 @@ class DashboardOAuthFlow:
     hermes_home: str
     redirect_uri: str
     reconnect_live: bool = False
+    persist_config: bool = True
     created_at: float = field(default_factory=time.time)
     status: str = "starting"
     authorization_url: str | None = None

@@ -518,8 +518,9 @@
   display: flex;
   gap: 0.5rem;
   overflow-x: auto;
+  /* HADESK-299: reserve 4px on all sides so the 2px active ring is never clipped top or bottom. */
+  padding: 0.25rem;
 }
-
 .library-filmstrip button {
   flex-shrink: 0;
   border-radius: var(--portal-radius-floating);

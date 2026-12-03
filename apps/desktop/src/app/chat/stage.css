@@ -4,7 +4,7 @@
    the card's own inset. Both resolve 100cqw against this container, so they
    measure the same box even though one lives in the scroller and the other
    overlays it. */
-:root[data-shell='portal'] [data-chat-surface] {
+:root[data-shell='portal'] :is([data-chat-surface], [data-room-surface]) {
   --portal-conversation-width: var(--portal-column-conversation);
   --portal-conversation-inset: var(--portal-composer-inset);
   --portal-conversation-gutter: var(--portal-column-conversation-gutter);

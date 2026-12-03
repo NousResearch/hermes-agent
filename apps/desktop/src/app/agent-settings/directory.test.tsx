@@ -69,7 +69,7 @@ function Route() {
   )
 }
 
-it('lands a normal window on an agent page instead of a directory', () => {
+it('lands on the full-page Agents directory instead of auto-redirecting (HADESK-265)', () => {
   narrow = false
   render(
     <MemoryRouter>
@@ -78,7 +78,10 @@ it('lands a normal window on an agent page instead of a directory', () => {
     </MemoryRouter>,
     { wrapper: withQueries }
   )
-  expect(screen.getByLabelText('route').textContent).toBe('/settings?agentProfile=research&connection=alpha')
+  expect(screen.getByLabelText('route').textContent).toBe('/')
+  expect(screen.getByRole('button', { name: 'Research · Studio' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Research · Studio' }))
+  expect(screen.getByLabelText('route').textContent).toBe('/settings?agentProfile=research&connection=beta')
 })
 
 it('lists agents in a narrow window and opens the chosen gateway/profile identity', () => {
@@ -241,7 +244,12 @@ it.each(['local', null] as const)(
       </MemoryRouter>,
       { wrapper: withQueries }
     )
-    expect(screen.getByLabelText('route').textContent).toBe('/settings?agentProfile=analyst&connection=local')
+    expect(screen.getByLabelText('route').textContent).toBe('/')
+    expect(
+      within(screen.getByRole('button', { name: 'analyst · This device' })).getByText(
+        new RegExp(`^${en.profiles.defaultBadge} · `)
+      )
+    ).toBeTruthy()
   }
 )
 

@@ -3,10 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesGateway } from '@/hermes'
 import type * as GatewayStore from '@/store/gateway'
-import { $liveWorkRoster } from '@/store/live-work-roster'
+import { $liveWorkRoster, $liveWorkRosterRoutes } from '@/store/live-work-roster'
 import type * as SessionStore from '@/store/session'
+import { $delegatingSessionIds } from '@/store/session-dot-state'
 import type * as RequestRouter from '@/store/session-request-router'
 import type * as SessionStates from '@/store/session-states'
+import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 
 import { useLiveWorkRoster } from './use-live-work-roster'
 
@@ -52,7 +54,7 @@ vi.mock('@/store/session-request-router', async importOriginal => ({
 }))
 
 const { $gateway } = await import('@/store/gateway')
-const { $gatewayState } = await import('@/store/session')
+const { $gatewayState, $sessions } = await import('@/store/session')
 const { $primaryGatewayRoute } = await import('@/store/gateway-primary-route')
 
 const ownerOf = (call: unknown[]) => JSON.stringify(call[0] ?? 'ambient')
@@ -74,6 +76,8 @@ beforeEach(() => {
   $gateway.set({ request: vi.fn() } as unknown as HermesGateway)
   $gatewayState.set('open')
   $liveWorkRoster.set({})
+  $liveWorkRosterRoutes.set({})
+  $sessions.set([])
 })
 
 afterEach(() => {
@@ -81,6 +85,8 @@ afterEach(() => {
   vi.useRealTimers()
   $gateway.set(null)
   $liveWorkRoster.set({})
+  $liveWorkRosterRoutes.set({})
+  $sessions.set([])
 })
 
 function withRows(owners: Record<string, unknown>) {
@@ -261,5 +267,75 @@ describe('useLiveWorkRoster', () => {
 
     expect(callsFor('ambient')).toBe(2)
     expect($liveWorkRoster.get()['primary:default']?.sessions['new-host-row']?.subagents).toBe(1)
+  })
+
+  it('drops a former owner label and count immediately when row ownership changes between polls without an extra RPC', async () => {
+    withRows({ keepB: 'botB', s: 'botB' })
+    h.open.add('::botB')
+    h.open.add('::botA')
+    h.request.mockImplementation(async (owner: unknown) =>
+      owner === 'botB'
+        ? {
+            sessions: [
+              {
+                background: 0,
+                session_id: 's',
+                subagents: 1,
+                tasks: [{ goal: 'Bot B secret task', started_at: 10, status: 'running', subagent_id: 'b1' }]
+              }
+            ]
+          }
+        : { sessions: [] }
+    )
+
+    renderHook(() => useLiveWorkRoster())
+    await tick(0)
+
+    expect($sessionSubagentSummaryById.get().s?.tasks.map(t => t.goal)).toEqual(['Bot B secret task'])
+    expect($delegatingSessionIds.get()).toContain('s')
+    const callsBefore = h.request.mock.calls.length
+
+    // Reassign row `s` from botB to botA between polls (keep botB connected for keepB).
+    act(() => {
+      h.owners.set('s', 'botA')
+      $sessions.set([{ id: 's', profile: 'botA' } as never])
+    })
+
+    // Immediate invalidation: no timer advance, no window focus, no extra RPC fired.
+    expect(h.request.mock.calls.length).toBe(callsBefore)
+    expect($sessionSubagentSummaryById.get().s).toBeUndefined()
+    expect($delegatingSessionIds.get()).not.toContain('s')
+  })
+
+  it('never displays source B tasks on source A row when B replies first and A stays pending', async () => {
+    withRows({ shared: 'botA', otherB: 'botB' })
+    h.open.add('::botA')
+    h.open.add('::botB')
+    h.request.mockImplementation((owner: unknown) => {
+      if (owner === 'botA') {
+        return new Promise(() => undefined)
+      }
+
+      if (owner === 'botB') {
+        return Promise.resolve({
+          sessions: [
+            {
+              background: 0,
+              session_id: 'shared',
+              subagents: 1,
+              tasks: [{ goal: 'Bot B colliding task', started_at: 10, status: 'running', subagent_id: 'b1' }]
+            }
+          ]
+        })
+      }
+
+      return Promise.resolve({ sessions: [] })
+    })
+
+    renderHook(() => useLiveWorkRoster())
+    await tick(0)
+
+    expect($sessionSubagentSummaryById.get().shared).toBeUndefined()
+    expect($delegatingSessionIds.get()).not.toContain('shared')
   })
 })

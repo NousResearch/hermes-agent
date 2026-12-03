@@ -5,6 +5,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
  * outside this set render unvirtualized for one paint so layout/scroll-anchor
  * sees their real height and records contain-intrinsic-size:auto before they
  * ever skip off-screen (eliminating multi-thousand-px placeholder jumps).
+ *
+ * The two frames count from the commit that first mounts rows outside the
+ * baseline, not from the capture: the backfill grows the budget in a
+ * transition, which streaming flushes can hold off for longer than two frames.
  */
 export function usePrependMeasurementKeys(
   sessionKey: string | null | undefined,
@@ -21,7 +25,7 @@ export function usePrependMeasurementKeys(
   }
 
   useEffect(() => {
-    if (!baselineKeys) {
+    if (!baselineKeys || visibleRowKeysRef.current.every(key => baselineKeys.has(key))) {
       return
     }
 

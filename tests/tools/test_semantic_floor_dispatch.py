@@ -67,7 +67,7 @@ def test_floor_error_refuses_a_side_effecting_call(fake_tools, monkeypatch):
 
 
 def test_floor_error_lets_a_read_only_call_through(fake_tools, monkeypatch):
-    import agent.tool_result_classification as classification
+    import tools.results as classification
     import tools.approval_semantic_floors as floors
 
     monkeypatch.setattr(floors, "semantic_floor_hit", _boom)

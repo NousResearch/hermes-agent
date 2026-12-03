@@ -14,7 +14,7 @@ import socket
 
 import pytest
 
-from tools import url_safety as us
+from utils import url_safety as us
 
 
 @pytest.fixture(autouse=True)

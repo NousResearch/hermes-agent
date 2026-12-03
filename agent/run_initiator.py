@@ -64,7 +64,7 @@ def _with_session_id(init: RunInitiator) -> RunInitiator:
     if init.id:
         return init
     try:
-        from tools.approval_context import get_current_session_key
+        from approval.context import get_current_session_key
         ident = get_current_session_key()
     except Exception:
         ident = ""
@@ -87,7 +87,7 @@ def resolve_run_initiator() -> RunInitiator:
     if context is None:
         return RunInitiator(kind="person")
     try:
-        from tools.approval_context import get_current_session_key
+        from approval.context import get_current_session_key
         ident = get_current_session_key()
     except Exception:
         ident = ""

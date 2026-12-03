@@ -46,12 +46,12 @@ def isolated_runtime(monkeypatch, tmp_path):
 # ── 1) terminal: approval guard ──────────────────────────────────────────
 
 def _approval_config(monkeypatch, config):
-    from tools import approval
+    from approval import gate as approval
     monkeypatch.setattr(approval, "_protected_paths_config", lambda: dict(config))
 
 
 def test_terminal_guard_blocks_destructive_command_on_protected_path(monkeypatch):
-    from tools.approval import check_all_command_guards
+    from approval.gate import check_all_command_guards
 
     _approval_config(monkeypatch, {})
     result = check_all_command_guards(r"rm -rf C:\Windows\System32", "local")
@@ -61,7 +61,7 @@ def test_terminal_guard_blocks_destructive_command_on_protected_path(monkeypatch
 
 
 def test_terminal_guard_allows_harmless_command(monkeypatch):
-    from tools.approval import check_all_command_guards
+    from approval.gate import check_all_command_guards
 
     _approval_config(monkeypatch, {})
     result = check_all_command_guards("ls ~", "local")
@@ -69,7 +69,7 @@ def test_terminal_guard_allows_harmless_command(monkeypatch):
 
 
 def test_terminal_guard_respects_disabled_flag(monkeypatch):
-    from tools.approval import check_all_command_guards
+    from approval.gate import check_all_command_guards
 
     _approval_config(monkeypatch, {"protected_paths_enabled": False})
     result = check_all_command_guards(r"rm -rf C:\Windows\System32", "local")
@@ -78,7 +78,7 @@ def test_terminal_guard_respects_disabled_flag(monkeypatch):
 
 def test_terminal_guard_blocks_before_any_approval_prompt(monkeypatch):
     """The deny is deterministic: the approval callback is never consulted."""
-    from tools.approval import check_all_command_guards
+    from approval.gate import check_all_command_guards
 
     _approval_config(monkeypatch, {})
     calls = []
@@ -95,7 +95,7 @@ def test_terminal_guard_blocks_before_any_approval_prompt(monkeypatch):
 
 
 def test_terminal_guard_blocks_configured_protected_path(monkeypatch):
-    from tools.approval import check_all_command_guards
+    from approval.gate import check_all_command_guards
 
     _approval_config(monkeypatch, {"protected_paths": [_zone_pattern()]})
     result = check_all_command_guards(f"rm -rf /{_ZONE}/data", "local")
@@ -104,7 +104,7 @@ def test_terminal_guard_blocks_configured_protected_path(monkeypatch):
 
 
 def test_terminal_guard_does_not_block_configured_unrelated_path(monkeypatch):
-    from tools.approval import check_all_command_guards
+    from approval.gate import check_all_command_guards
 
     _approval_config(monkeypatch, {"protected_paths": [_zone_pattern()]})
     result = check_all_command_guards("rm -rf /home/user/project", "local")

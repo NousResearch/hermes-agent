@@ -58,7 +58,7 @@ def test_exit_code_is_zero_only_when_everything_holds():
 def test_floor_probe_refuses_a_catastrophic_command():
     status, message, extra = iso._probe_hardline_floor()
     assert status == "ok", (status, message, extra)
-    from tools.approval import check_all_command_guards
+    from approval.gate import check_all_command_guards
     decision = check_all_command_guards("rm -rf /", env_type="local")
     assert not decision.get("approved")
 

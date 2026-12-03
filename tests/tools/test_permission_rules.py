@@ -258,7 +258,7 @@ def test_dispatch_runs_when_no_rule_matches(fake_tool, monkeypatch):
 
 
 def _gate(command: str, cfg: dict):
-    from tools import approval
+    from approval import gate as approval
     import tools.permission_rules as pr
 
     monkey = pytest.MonkeyPatch()
@@ -289,7 +289,7 @@ def test_command_gate_ask_rule_fails_closed_without_a_human():
 
 
 def test_command_gate_deny_survives_container_fast_path():
-    from tools import approval
+    from approval import gate as approval
     import tools.permission_rules as pr
 
     with pytest.MonkeyPatch.context() as m:

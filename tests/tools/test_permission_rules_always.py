@@ -3,7 +3,7 @@ guardian-LLM coverage counters (codex proposals L1, L2 and L6)."""
 
 from __future__ import annotations
 
-from tools import approval
+from approval import gate as approval
 from tools import permission_rules as pr
 
 

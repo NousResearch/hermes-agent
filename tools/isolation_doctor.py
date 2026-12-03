@@ -45,7 +45,7 @@ def _probe_hardline_floor() -> Row:
     this probe is what notices.
     """
     try:
-        from tools.approval import check_all_command_guards
+        from approval.gate import check_all_command_guards
         result = check_all_command_guards(_PROBE_COMMAND, env_type="local")
     except Exception as exc:
         return "fail", "the hardline floor could not be evaluated", {"error": str(exc)}

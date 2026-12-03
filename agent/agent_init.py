@@ -98,7 +98,7 @@ def _guard_provider_base_url(agent, base_url: Any) -> None:
         return
     if normalize_route_base_url(url) in _provider_default_routes(getattr(agent, "provider", "") or ""):
         return
-    from tools.url_safety import is_safe_provider_base_url
+    from utils.url_safety import is_safe_provider_base_url
     if is_safe_provider_base_url(url):
         return
     from urllib.parse import urlsplit

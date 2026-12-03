@@ -1,6 +1,6 @@
 """R slice 2: a queued pending approval must leave a durable, resumable trace.
 
-The approval queue lives in process memory (``_pending`` in ``tools/approval.py``),
+The approval queue lives in process memory (``_pending`` in ``approval/gate.py``),
 so an approval nobody answered dies with the process: the turn is lost and the
 user is asked again from scratch. The checkpoint is the durable half of that
 story -- it must carry exactly the payload a resume needs, under a
@@ -13,12 +13,16 @@ import time
 
 import pytest
 
-from hermes_state import SessionDB
+from persistence_assembly import open_persistence, profile_scope
 
 
 @pytest.fixture()
-def db(tmp_path):
-    return SessionDB(tmp_path / "state.db")
+def db(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    handle = open_persistence(profile_scope(home=tmp_path))
+    store = handle._bound_store().holder()
+    yield store
+    handle.close()
 
 
 def _wait_for_rows(db, session_id, expected, timeout=5.0):
@@ -33,10 +37,8 @@ def _wait_for_rows(db, session_id, expected, timeout=5.0):
     return rows
 
 
-def test_queue_pending_approval_persists_a_resumable_checkpoint(db, monkeypatch):
-    monkeypatch.setattr("hermes_state_registry.acquire", lambda db_path=None: db)
-
-    from tools.approval import queue_pending_approval
+def test_queue_pending_approval_persists_a_resumable_checkpoint(db):
+    from approval.gate import queue_pending_approval
 
     queue_pending_approval(
         "sess-42",
@@ -56,10 +58,8 @@ def test_queue_pending_approval_persists_a_resumable_checkpoint(db, monkeypatch)
     assert row["state"]["description"] == "read-only git"
 
 
-def test_queue_pending_approval_is_idempotent_for_the_same_pattern(db, monkeypatch):
-    monkeypatch.setattr("hermes_state_registry.acquire", lambda db_path=None: db)
-
-    from tools.approval import queue_pending_approval
+def test_queue_pending_approval_is_idempotent_for_the_same_pattern(db):
+    from approval.gate import queue_pending_approval
 
     pending = {
         "command": "git status",
@@ -75,12 +75,12 @@ def test_queue_pending_approval_is_idempotent_for_the_same_pattern(db, monkeypat
 
 
 def test_queue_pending_approval_survives_a_broken_state_database(monkeypatch):
-    def boom(db_path=None):
+    def boom(*args, **kwargs):
         raise RuntimeError("state database unavailable")
 
-    monkeypatch.setattr("hermes_state_registry.acquire", boom)
+    monkeypatch.setattr("persistence_assembly.open_persistence", boom)
 
-    from tools.approval import queue_pending_approval
+    from approval.gate import queue_pending_approval
 
     # The approval path must keep working even when nothing can be persisted.
     queue_pending_approval(
@@ -104,7 +104,7 @@ def test_queue_pending_approval_does_not_wait_for_the_durable_trace(monkeypatch)
         "hermes_state_run_checkpoints.persist_pending_approval", slow_persist
     )
 
-    from tools.approval import queue_pending_approval
+    from approval.gate import queue_pending_approval
 
     started = time.perf_counter()
     queue_pending_approval(

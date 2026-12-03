@@ -89,7 +89,7 @@ def _patch_store(monkeypatch, tmp_path):
 
 
 def test_gate_hook_scoped_to_exact_command(tmp_path, monkeypatch):
-    from tools import approval
+    from approval import gate as approval
 
     _patch_store(monkeypatch, tmp_path)
     assert approval._command_matches_scoped_grant("rm -rf ./build") is False
@@ -99,7 +99,7 @@ def test_gate_hook_scoped_to_exact_command(tmp_path, monkeypatch):
 
 
 def test_gate_hook_store_error_fails_closed(tmp_path, monkeypatch):
-    from tools import approval
+    from approval import gate as approval
 
     def boom(home=None):
         raise RuntimeError("disk gone")
@@ -111,7 +111,7 @@ def test_gate_hook_store_error_fails_closed(tmp_path, monkeypatch):
 def test_floor_deny_dominates_scoped_grant(tmp_path, monkeypatch):
     """Precedence (goose: Deny dominates, RequireApproval never resurrects a Deny):
     a hardline floor block still wins over a live scoped grant."""
-    from tools import approval
+    from approval import gate as approval
 
     _patch_store(monkeypatch, tmp_path)
     ag.grant("terminal", {"command": "rm -rf /"}, ttl_seconds=3600, home=tmp_path)
@@ -121,7 +121,7 @@ def test_floor_deny_dominates_scoped_grant(tmp_path, monkeypatch):
 
 
 def test_scoped_grant_result_shape(tmp_path, monkeypatch):
-    from tools import approval
+    from approval import gate as approval
 
     _patch_store(monkeypatch, tmp_path)
     ag.grant("terminal", {"command": "rm -rf ./build"}, ttl_seconds=3600, home=tmp_path)

@@ -80,12 +80,12 @@ def test_message_mentions_escape_hatches():
 # ── wiring: terminal (approval floor) ────────────────────────────────────
 
 def _approval_config(monkeypatch, config):
-    from tools import approval
+    from approval import gate as approval
     monkeypatch.setattr(approval, "_protected_paths_config", lambda: dict(config))
 
 
 def test_terminal_dry_run_reports_instead_of_running(monkeypatch):
-    from tools.approval import check_all_command_guards
+    from approval.gate import check_all_command_guards
 
     monkeypatch.delenv(ENV, raising=False)
     _approval_config(monkeypatch, {"dry_run_destructive": True})
@@ -95,7 +95,7 @@ def test_terminal_dry_run_reports_instead_of_running(monkeypatch):
 
 
 def test_terminal_dry_run_env_enable(monkeypatch):
-    from tools import approval
+    from approval import gate as approval
 
     monkeypatch.setenv(ENV, "1")
     _approval_config(monkeypatch, {})
@@ -103,7 +103,7 @@ def test_terminal_dry_run_env_enable(monkeypatch):
 
 
 def test_terminal_dry_run_off_by_default(monkeypatch):
-    from tools.approval import check_all_command_guards
+    from approval.gate import check_all_command_guards
 
     monkeypatch.delenv(ENV, raising=False)
     _approval_config(monkeypatch, {})
@@ -112,7 +112,7 @@ def test_terminal_dry_run_off_by_default(monkeypatch):
 
 
 def test_terminal_dry_run_force_prefix_bypasses(monkeypatch):
-    from tools import approval
+    from approval import gate as approval
 
     monkeypatch.delenv(ENV, raising=False)
     _approval_config(monkeypatch, {"dry_run_destructive": True})
@@ -121,7 +121,7 @@ def test_terminal_dry_run_force_prefix_bypasses(monkeypatch):
 
 
 def test_terminal_dry_run_never_consults_approval_callback(monkeypatch):
-    from tools.approval import check_all_command_guards
+    from approval.gate import check_all_command_guards
 
     monkeypatch.delenv(ENV, raising=False)
     _approval_config(monkeypatch, {"dry_run_destructive": True})

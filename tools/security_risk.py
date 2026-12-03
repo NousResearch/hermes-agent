@@ -125,7 +125,7 @@ def classify_tool_call(tool_name: str, args: dict) -> tuple[SecurityRisk, list[s
         command = next((a[k] for k in _COMMAND_ARG_KEYS if isinstance(a.get(k), str)), None)
         if command is None:
             return SecurityRisk.LOW
-        from tools.approval_detection import detect_dangerous_command, detect_hardline_command
+        from approval.detection.patterns import detect_dangerous_command, detect_hardline_command
         from tools.shell_ast_audit import scan_shell_command
 
         if detect_hardline_command(command)[0]:

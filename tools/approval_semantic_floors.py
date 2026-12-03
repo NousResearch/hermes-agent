@@ -26,7 +26,7 @@ import json
 import re
 from typing import Any, Optional
 
-from agent.tool_result_classification import tool_may_have_side_effect
+from tools.results import tool_may_have_side_effect
 
 # --- credentials (verbatim port of the OpenBot pattern; Python-re compatible) ---
 _CREDENTIAL_WORDS = (

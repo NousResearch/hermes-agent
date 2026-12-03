@@ -108,7 +108,7 @@ _CONTEXT_CONFIG_KEYS = {
 def _detect_unattended_context() -> Optional[str]:
     """Which unattended context the current turn runs in, if any (same detectors the
     approval gate uses)."""
-    from tools.approval_context import (
+    from approval.context import (
         _is_cron_approval_context,
         _is_single_query_approval_context,
         _is_unattended_platform_approval_context,

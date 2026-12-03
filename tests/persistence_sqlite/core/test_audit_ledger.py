@@ -135,7 +135,7 @@ class TestRunInitiator:
     def test_resolve_fills_id_from_session_key(self, monkeypatch):
         from agent.run_initiator import (RunInitiator, bind_run_initiator,
                                          resolve_run_initiator, unbind_run_initiator)
-        monkeypatch.setattr("tools.approval_context.get_current_session_key",
+        monkeypatch.setattr("approval.context.get_current_session_key",
                             lambda: "agent:main:local:test")
         token = bind_run_initiator(RunInitiator(kind="single_query", root_kind="single_query"))
         try:

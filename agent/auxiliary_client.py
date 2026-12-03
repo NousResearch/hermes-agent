@@ -7642,24 +7642,22 @@ def _ladder_credential_rungs(
     return None, first_err
 
 
-def _next_fallback_after_quarantine(
-    task: Optional[str], resolved_provider: str, is_auto: bool, route: _LadderRoute,
-    failed_model: Optional[str], failure_scope: Any, *, task_chain_only: bool = False, skip_lanes=(),
+def _next_provider_fallback(
+    route: _LadderRoute, is_auto: bool, reason: str, failed_model: Optional[str], failure_scope: Any, *,
+    task_chain_only: bool = False, skip_lanes=(),
 ) -> tuple[Optional[Any], Optional[str], str]:
-    """Next candidate after a fallback entry was quarantined mid-request (dead credential or a
-    capacity error): remaining configured entries (task chain, then main chain on auto) before the
-    discovery chain, past this walk's ``skip_lanes``. ``task_chain_only`` (explicit-provider auth error)
-    stops at the task chain — the user never opted that task into discovery or the main model."""
-    walk = dict(reason="fallback candidate unavailable", failed_base_url=route.base_info,
-                failure_scope=failure_scope, skip_lanes=skip_lanes)
-    fb = _try_configured_fallback_chain(task, resolved_provider or "auto", failed_model=failed_model, **walk)
-    if task_chain_only:
-        return fb
-    if fb[0] is None and is_auto:
-        fb = _try_main_fallback_chain(task, resolved_provider or "auto", failed_model=failed_model, **walk)
-    if fb[0] is None:
-        fb = _try_payment_fallback(resolved_provider, task, main_runtime=route.main_runtime, **walk)
-    return fb
+    """Apply the same routing policy on every hop, skipping candidates already tried."""
+    provider, task = route.resolved_provider or "auto", route.task
+    scope = dict(reason=reason, failed_base_url=route.base_info, failure_scope=failure_scope)
+    candidate = _try_configured_fallback_chain(task, provider, failed_model=failed_model, skip_lanes=skip_lanes, **scope)
+    if candidate[0] is not None or task_chain_only:
+        return candidate
+    if not is_auto:
+        return _try_main_agent_model_fallback(provider, task, failed_model=failed_model, **scope)
+    candidate = _try_main_fallback_chain(task, provider, failed_model=failed_model, skip_lanes=skip_lanes, **scope)
+    if candidate[0] is not None:
+        return candidate
+    return _try_payment_fallback(provider, task, main_runtime=route.main_runtime, skip_lanes=skip_lanes, **scope)
 
 
 def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, *, rung_spent: bool = False):
@@ -7709,21 +7707,6 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
         if reason == "payment error" and _custom_health_base_url(resolved_provider, route.base_info)
         else None
     )
-    fb_client, fb_model, fb_label = _try_configured_fallback_chain(
-        task, resolved_provider or "auto", reason=reason, failed_model=_chain_failed_model,
-        failed_base_url=route.base_info, failure_scope=_chain_failure_scope)
-    if fb_client is None and is_auto:
-        fb_client, fb_model, fb_label = _try_main_fallback_chain(
-            task, resolved_provider or "auto", reason=reason, failed_model=_chain_failed_model,
-            failed_base_url=route.base_info, failure_scope=_chain_failure_scope)
-        if fb_client is None:
-            fb_client, fb_model, fb_label = _try_payment_fallback(
-                resolved_provider, task, reason=reason, failed_base_url=route.base_info,
-                failure_scope=_chain_failure_scope, main_runtime=route.main_runtime)
-    elif fb_client is None and not explicit_auth_with_task_chain:
-        fb_client, fb_model, fb_label = _try_main_agent_model_fallback(
-            resolved_provider, task, reason=reason, failed_model=_chain_failed_model,
-            failed_base_url=route.base_info, failure_scope=_chain_failure_scope)
     # Ordered walk: a candidate that returns None was quarantined (dead credential or a capacity error such as
     # a quota 429), so re-walking the CONFIGURED chains first lands on the next entry, then discovery where the
     # selection policy allows it (#106367). The selectors pass over tried lanes, so an entry whose refresh moved
@@ -7731,7 +7714,13 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
     # Candidates overwrite route_info; on exhaustion the PRIMARY error is raised, so restore its route.
     tried_lanes: set = set()
     primary_route = dict(route.route_info) if route.route_info is not None else None
-    while fb_client is not None:
+    while True:
+        fb_client, fb_model, fb_label = _next_provider_fallback(
+            route, is_auto, "fallback candidate unavailable" if tried_lanes else reason,
+            _chain_failed_model, _chain_failure_scope, task_chain_only=explicit_auth_with_task_chain,
+            skip_lanes=tried_lanes)
+        if fb_client is None:
+            break
         lane = _fallback_lane(fb_client, fb_model, fb_label)
         if lane in tried_lanes:
             break
@@ -7743,9 +7732,6 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
                 route.route_info.update(failed_model=route.final_model or "", failure=f"{reason}: {first_err}",
                                         fallback_label=fb_label)
             return fb_resp
-        fb_client, fb_model, fb_label = _next_fallback_after_quarantine(
-            task, resolved_provider, is_auto, route, _chain_failed_model, _chain_failure_scope,
-            task_chain_only=explicit_auth_with_task_chain, skip_lanes=tried_lanes)
     # All fallback layers exhausted: one user-visible warning (#26882), then the caller re-raises.
     logger.warning("Auxiliary %s%s: %s on %s and all fallbacks exhausted "
                    "(fallback_chain + main agent model). Raising the primary error.",

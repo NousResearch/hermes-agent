@@ -383,7 +383,7 @@ def _(rid, params: dict) -> dict:
     target_scope_key = hermes_home_key(refresh_home)
 
     def _refresh_session_agent() -> None:
-        _refresh_live_sessions(refresh_home, preserve_prefix=True)
+        _refresh_live_sessions(refresh_home)
 
     def _do_full_reload() -> None:
         global _mcp_reload_gen, _mcp_reload_loaded_rev, _mcp_reload_loaded_scope

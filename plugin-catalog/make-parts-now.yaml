@@ -16,5 +16,5 @@ capabilities:
   provides_middleware: []
   requires_env: []
 known_issues:
-- "Order status needs a signed-in Make Parts Now account, which the plugin's server doesn't have; it answers with a link to makepartsnow.com/orders. To ask Hermes about orders, add a signed-in server once: hermes mcp add makepartsnow-orders --url \"https://makepartsnow.com/mcp/assistant/signin?client=hermes\" --auth oauth"
+- "Order status needs a signed-in Make Parts Now account, which the plugin's server doesn't have; it answers with a link to makepartsnow.com/orders. To ask Hermes about orders, add a signed-in server once: hermes mcp add makepartsnow-orders --url \"https://makepartsnow.com/mcp/assistant/signin?client=hermes\" --auth oauth --connect-timeout 300"
 requires_hermes: ">=0.20.0"

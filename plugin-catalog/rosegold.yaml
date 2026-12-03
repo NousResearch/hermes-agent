@@ -10,7 +10,7 @@ version: "1.0.1"
 image: https://raw.githubusercontent.com/rosegold-app/hermes-plugin/40fcf0d169d83b263bd142c75e2d1c2856ad1fc1/assets/banner.png
 platforms: []
 known_issues:
-  - "Sign in once after installing, because a portable plugin can't declare an OAuth MCP server: hermes mcp add rosegold --url https://rosegold.app/mcp/v1 --auth oauth"
+  - "Sign in once after installing, because a portable plugin can't declare an OAuth MCP server: hermes mcp add rosegold --url https://rosegold.app/mcp/v1 --auth oauth --connect-timeout 300"
 capabilities:
   provides_tools: []
   provides_hooks: []

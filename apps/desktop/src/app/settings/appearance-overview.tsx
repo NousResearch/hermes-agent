@@ -71,7 +71,7 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
             <h3>{t.settings.appearance.themeTitle}</h3>
             <span>{forHost(pages.savedHere)}</span>
           </div>
-          <MakeItYours />
+          <MakeItYours showStudioControls />
         </section>
 
         <section aria-label={copy.reading} className="global-settings-section">

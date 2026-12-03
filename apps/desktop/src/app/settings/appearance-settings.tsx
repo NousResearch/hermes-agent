@@ -4,6 +4,7 @@ import { type ReactNode, useContext, useEffect, useState } from 'react'
 
 import { useDebounced } from '@/app/hooks/use-debounced'
 import { LanguageSwitcher } from '@/components/language-switcher'
+import { AccentSwatch } from '@/components/ui/accent-swatch'
 import { Badge } from '@/components/ui/badge'
 import { SearchField } from '@/components/ui/search-field'
 import { SegmentedControl } from '@/components/ui/segmented-control'
@@ -70,6 +71,13 @@ import { $vibeHeartsEnabled, setVibeHeartsEnabled } from '@/store/vibe-hearts-en
 import { $zoomPercent, setZoomPercent } from '@/store/zoom'
 import { getBaseColors, useTheme } from '@/themes/context'
 import { installVscodeThemeFromMarketplace } from '@/themes/install'
+import {
+  BASE_COLOR_SWATCHES,
+  CUSTOM_BASE_COLOR_PREFIX,
+  DARK_VARIANTS,
+  DEFAULT_BASE_COLOR_ID,
+  PRECISION_STUDIO_THEME_NAME
+} from '@/themes/precision-studio'
 import type { DesktopTheme } from '@/themes/types'
 import { $marketplaceInstalls, isUserTheme, removeUserTheme } from '@/themes/user-themes'
 
@@ -90,6 +98,7 @@ import {
 } from './interface-mode-settings'
 import { MinimizeToTraySetting } from './minimize-to-tray-setting'
 import { PetSettings } from './pet-settings'
+import { precisionStudioCopy } from './precision-studio-copy'
 import { ListRow, RowFootnoteAction, SectionHeading, SettingsContent, ToggleRow } from './primitives'
 import { NATIVE_CONTROL_OFFERED, SETTING_IDS, settingElementId } from './settings-manifest'
 import { SimplifiedAgentFeedback } from './simplified-agent-feedback'
@@ -448,7 +457,28 @@ function AppearanceThemeSettings({
   const { t, locale } = useI18n()
   // The default-theme badge belongs to the redesign's theme picker (856:2641); classic never drew it.
   const redesign = usePortalShell()
-  const { themeName, defaultThemeName, mode, resolvedMode, availableThemes, setTheme, setMode } = useTheme()
+
+  const {
+    baseColor,
+    darkVariant,
+    defaultThemeName,
+    mode,
+    renderedMode,
+    resolvedMode,
+    availableThemes,
+    setBaseColor,
+    setDarkVariant,
+    setTheme,
+    setMode,
+    themeName
+  } = useTheme()
+
+  const isPrecisionStudio =
+    themeName === PRECISION_STUDIO_THEME_NAME || themeName.startsWith(`${PRECISION_STUDIO_THEME_NAME}-accent-`)
+
+  const studioCopy = precisionStudioCopy(locale)
+  const activeBaseId = baseColor.id ?? DEFAULT_BASE_COLOR_ID
+  const isCustomBase = Boolean(baseColor.id?.startsWith(CUSTOM_BASE_COLOR_PREFIX))
   const defaultLabel = appearanceOverviewCopy(locale).default
   const installs = useStore($marketplaceInstalls)
   const profiles = useStore($profiles)
@@ -582,6 +612,55 @@ function AppearanceThemeSettings({
             <p className="mt-3 text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
               {a.themeProfileNote(activeProfileName)}
             </p>
+          )}
+          {isPrecisionStudio && !redesign && (
+            <div className="mt-4 flex flex-col gap-3 border-t border-(--ui-border) pt-4">
+              {renderedMode === 'dark' && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[length:var(--conversation-text-font-size)] font-medium">
+                    {studioCopy.darkContrastLabel}
+                  </span>
+                  <SegmentedControl
+                    onChange={variant => {
+                      triggerHaptic('crisp')
+                      setDarkVariant(variant)
+                    }}
+                    options={DARK_VARIANTS.map(id => ({ id, label: studioCopy.variants[id] }))}
+                    value={darkVariant}
+                  />
+                </div>
+              )}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-[length:var(--conversation-text-font-size)] font-medium">
+                    {studioCopy.baseColorLabel}
+                  </div>
+                  <div className="text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
+                    {studioCopy.baseColorDesc}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2" role="group">
+                  {BASE_COLOR_SWATCHES.map(swatch => (
+                    <AccentSwatch
+                      active={activeBaseId === swatch.id}
+                      hex={renderedMode === 'dark' ? swatch.previewDark : swatch.previewLight}
+                      key={swatch.id}
+                      name={studioCopy.swatches[swatch.id] ?? swatch.id}
+                      onPick={() => {
+                        triggerHaptic('crisp')
+                        setBaseColor(swatch.id)
+                      }}
+                    />
+                  ))}
+                  <AccentSwatch
+                    active={isCustomBase}
+                    hex={baseColor.hex}
+                    name={studioCopy.customBaseColor}
+                    onColorChange={hex => setBaseColor(hex)}
+                  />
+                </div>
+              </div>
+            </div>
           )}
         </>
       }
@@ -1348,6 +1427,7 @@ export function AppearanceAdvancedSettings() {
   const [query, setQuery] = useState('')
 
   useEffect(() => resetTranslucencyPeek, [])
+
   return (
     <div className="appearance-advanced-groups">
       <AdvancedGroup title={copy.groups.text}>

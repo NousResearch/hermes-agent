@@ -621,6 +621,56 @@
   color: var(--portal-text-on-brand);
 }
 
+:root[data-shell='portal'] .discovery-base-color-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+:root[data-shell='portal'] .discovery-base-swatch-custom {
+  position: relative;
+}
+
+:root[data-shell='portal'] .discovery-base-color-input {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+:root[data-shell='portal'] .discovery-base-swatch-custom-well {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal'] .discovery-base-swatch-custom[data-custom-active] .discovery-theme-swatch {
+  box-shadow:
+    inset 0 0 0 4px var(--portal-choice-rim),
+    0 0 0 2px var(--portal-text-tertiary);
+}
+
+:root[data-shell='portal'] .discovery-base-reset {
+  padding: 0.25rem 0.625rem;
+  border: 1px solid var(--portal-stroke-control);
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-surface-control);
+  color: var(--portal-text-secondary);
+  cursor: pointer;
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-medium);
+}
+
+:root[data-shell='portal'] .discovery-base-reset:hover {
+  background: var(--portal-surface-control-hover);
+  color: var(--portal-text-primary);
+}
+
 /* ── Make it beautiful: the artworks (18695:18095) ── */
 
 :root[data-shell='portal'] .discovery-artworks {

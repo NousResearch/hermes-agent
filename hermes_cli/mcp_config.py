@@ -1011,11 +1011,15 @@ def cmd_mcp_list(args=None):
     """List all configured MCP servers."""
     servers = _get_mcp_servers()
     if getattr(args, "as_json", False):
+        from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- keep CLI startup lean
         rows = [
             {
                 "name": name,
                 "transport": "http" if "url" in cfg else "stdio",
-                "target": cfg.get("url") or cfg.get("command") or "",
+                "target": (
+                    redact_sensitive_text(str(cfg["url"]), force=True, redact_url_credentials=True)
+                    if "url" in cfg else str(cfg.get("command") or "")
+                ),
                 "enabled": mcp_server_enabled(cfg),
             }
             for name, cfg in servers.items()
@@ -1442,13 +1446,17 @@ def cmd_mcp_get(args):
     as_json = getattr(args, "as_json", False)
     if probe and not as_json:
         return cmd_mcp_test(args)
+    from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- keep CLI startup lean
+    raw_url = cfg.get("url")
+    safe_url = redact_sensitive_text(str(raw_url), force=True, redact_url_credentials=True) if raw_url else None
+    safe_args = [redact_sensitive_text(str(arg), force=True) for arg in (cfg.get("args") or [])]
     payload = {
         "name": name,
         "transport": "http" if "url" in cfg else "stdio",
         "enabled": mcp_server_enabled(cfg),
-        "url": cfg.get("url"),
+        "url": safe_url,
         "command": cfg.get("command"),
-        "args": cfg.get("args", []),
+        "args": safe_args,
         "tools": cfg.get("tools"),
     }
     rc = 0
@@ -1476,7 +1484,7 @@ def cmd_mcp_logout(args):
     """Clear stored OAuth tokens for one or all MCP servers without modifying config.yaml."""
     from tools.mcp.oauth import remove_oauth_tokens
 
-    servers = _get_mcp_servers()
+    servers, _plugins = server_configs_with_sources(_get_mcp_servers())
     if getattr(args, "all", False):
         for srv_name in sorted(servers):
             remove_oauth_tokens(srv_name)

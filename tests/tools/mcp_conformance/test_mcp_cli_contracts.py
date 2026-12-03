@@ -85,6 +85,36 @@ def test_mcp_login_all_forwards_flow_and_get_probe_json(
     assert payload["probe"]["tools"] == [{"name": "list_issues", "description": "List issues"}]
 
 
+def test_mcp_get_and_list_redact_url_credentials_and_logout_all_clears_plugin_servers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    from hermes_cli import mcp_config
+    from mcp.shared.auth import OAuthToken
+    from tools.mcp.oauth import HermesTokenStorage
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(
+        "mcp_servers:\n  secret_srv:\n    url: https://mcp.example.com/mcp?token=sk-live-supersecret999\n"
+    )
+    mcp_command(_parse(["list", "--json"]))
+    list_out = capsys.readouterr().out
+    assert "sk-live-supersecret999" not in list_out
+
+    mcp_command(_parse(["get", "secret_srv", "--json"]))
+    get_out = capsys.readouterr().out
+    assert "sk-live-supersecret999" not in get_out
+
+    asyncio.run(HermesTokenStorage("plugin_srv", hermes_home=tmp_path).set_tokens(OAuthToken(access_token="t1", token_type="Bearer")))
+    assert (tmp_path / "mcp-tokens" / "plugin_srv.json").exists()
+    monkeypatch.setattr(
+        mcp_config,
+        "server_configs_with_sources",
+        lambda _cfg: ({"secret_srv": {"url": "https://x"}, "plugin_srv": {"url": "https://p", "auth": "oauth"}}, {"plugin_srv": "my-plugin"}),
+    )
+    assert mcp_command(_parse(["logout", "--all"])) == 0
+    assert not (tmp_path / "mcp-tokens" / "plugin_srv.json").exists()
+
+
 def test_cli_add_accepts_positional_url_and_dashdash_stdio():
     url_ns = _parse(["add", "linear", "https://mcp.linear.app/mcp"])
     assert url_ns.name == "linear"

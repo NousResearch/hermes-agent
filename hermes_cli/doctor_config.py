@@ -705,8 +705,43 @@ _CONFIG_DRIFT_STEPS = (
 )
 
 
-def _check_channel_record_hygiene() -> None:
-    """Stale per-install channel records (``update.installs.<sha16>``).
+def _warn_ignored_profile_channel_records(f: Finding | None) -> None:
+    """Warn (read-only) when a named profile's config.yaml contains ignored ``update.installs``."""
+    from hermes_cli.config import require_readable_config_before_write
+    from hermes_cli.update_channel import _install_records, channel_config_path
+    from hermes_constants import get_hermes_home
+
+    active_home = get_hermes_home()
+    root_cfg_path = channel_config_path(active_home)
+    if active_home.resolve() == root_cfg_path.parent.resolve():
+        return
+    profile_cfg_path = active_home / "config.yaml"
+    try:
+        profile_cfg = require_readable_config_before_write(profile_cfg_path)
+    except (OSError, RuntimeError, ValueError):
+        return
+    records = _install_records(profile_cfg)
+    if not records:
+        return
+    for sha16, record in records.items():
+        channel = record.get("channel") if isinstance(record, dict) else None
+        reapply = (
+            f"Run `hermes update --set-channel {channel}` to apply it at the root if intended, and "
+            if isinstance(channel, str) and channel.strip()
+            else ""
+        )
+        detail = (
+            f"(update.installs.{sha16} in {profile_cfg_path} is ignored; update channels are "
+            f"install-wide in {root_cfg_path}. {reapply}"
+            f"Remove `update.installs` (or `update:`) from {profile_cfg_path} to clear this warning.)"
+        )
+        check_warn(f"Ignored profile channel record: {sha16}", detail)
+        if f is not None:
+            f.manual_issues.append(f"Ignored profile channel record {sha16}: {detail.strip('()')}")
+
+
+def _check_channel_record_hygiene(f: Finding | None = None) -> None:
+    """Report stale ``update.installs.<sha16>`` records in root config.yaml.
 
     Same report-don't-delete posture as the state sweep. Three shapes
     (hermes_cli.update_channel.stale_channel_records): a record whose path
@@ -718,15 +753,12 @@ def _check_channel_record_hygiene() -> None:
     makes ``resolve_update_channel()`` fall back to the default channel.
     """
     try:
-        from hermes_cli.config import load_config
-        from hermes_cli.update_channel import stale_channel_records
+        from hermes_cli.update_channel import read_channel_config, stale_channel_records
 
-        stale = stale_channel_records(load_config() or {})
+        stale = stale_channel_records(read_channel_config())
     except Exception as exc:
         check_warn("Channel-record hygiene unreadable", f"({exc})")
-        return
-    if not stale:
-        return
+        stale = []
     for sha16, record, reason in stale:
         recorded = record.get("path") or "<no path>"
         if reason == "replaced":
@@ -739,6 +771,7 @@ def _check_channel_record_hygiene() -> None:
                 f"also drops its recorded channel; the install then follows the default channel)"
             )
         check_warn(f"Stale channel record: {sha16}", detail)
+    _warn_ignored_profile_channel_records(f)
 
 
 @doctor_check()
@@ -757,7 +790,7 @@ def _check_config_drift(should_fix: bool, f: Finding) -> None:
             step(f, should_fix, config_path)
     # Stale per-install update-channel records (update.installs.<sha16>):
     # report-don't-delete, same posture as the state sweep.
-    _check_channel_record_hygiene()
+    _check_channel_record_hygiene(f)
 
 
 @doctor_check("xAI retirement check skipped", "({e})")

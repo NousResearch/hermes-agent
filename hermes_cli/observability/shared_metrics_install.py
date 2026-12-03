@@ -209,6 +209,12 @@ def install_hosting() -> str:
     return value if value in contract.HOSTINGS else "self_hosted"
 
 
+def _root_release_channel() -> str:
+    from hermes_cli.update_channel import read_channel_config
+
+    return release_channel(read_channel_config())
+
+
 def install_v4_snapshot_fields(config: dict[str, Any]) -> dict[str, str]:
     """The version-lag, channel and hardware dimensions of the daily snapshot."""
     fields = {
@@ -216,7 +222,7 @@ def install_v4_snapshot_fields(config: dict[str, Any]) -> dict[str, str]:
         "gpu_class": _safe(gpu_class, "unknown"),
         "local_model_provider_used": _safe(lambda: local_model_provider_used(config), "no"),
         "ram_bucket": _safe(ram_bucket, "unknown"),
-        "release_channel": _safe(lambda: release_channel(config), "unknown"),
+        "release_channel": _safe(_root_release_channel, "unknown"),
         "version_age_bucket": _safe(version_age_bucket, "unknown"),
     }
     allowed = contract._INSTALL_V4_SNAPSHOT_DIMENSIONS

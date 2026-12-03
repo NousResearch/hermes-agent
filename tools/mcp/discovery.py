@@ -687,15 +687,28 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
         servers = _config._load_mcp_config()
     wanted = {name for name, cfg in servers.items() if mcp_server_enabled(cfg)}
     scope = _core._mcp_registry_scope()
+    from tools.mcp.schema import transport_identity_digest, view_policy_digest  # health: allow PLC0415 -- avoid discovery<->schema cycle
     with _core._lock:
         owned = [key for key, owner in _core._server_scope_keys.items() if owner == scope]
         live_by_name = {_key_name(key): _core._servers[key] for key in owned if key in _core._servers}
         connecting = {_key_name(key) for key in owned if key in _core._server_connecting}
-        lazy = {key for key in _core._lazy_server_configs
-                if _key_scope(key) == scope and _key_name(key) not in wanted}
+        lazy_in_scope = {
+            key: cfg for key, cfg in _core._lazy_server_configs.items()
+            if _key_scope(key) == scope
+        }
+    lazy = {
+        key for key, saved_cfg in lazy_in_scope.items()
+        if (name := _key_name(key)) not in wanted
+        or (
+            isinstance(saved_cfg, dict)
+            and (
+                transport_identity_digest(saved_cfg) != transport_identity_digest(servers[name])
+                or view_policy_digest(saved_cfg) != view_policy_digest(servers[name])
+            )
+        )
+    }
     live = set(live_by_name)
     stale = sorted(live - wanted)
-    from tools.mcp.schema import transport_identity_digest, view_policy_digest  # health: allow PLC0415 -- avoid discovery<->schema cycle
     changed = sorted(
         name for name in (live & wanted)
         if (live_cfg := getattr(live_by_name[name], "_config", None))

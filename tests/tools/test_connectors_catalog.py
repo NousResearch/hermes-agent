@@ -27,9 +27,9 @@ from tests.waiting import wait_until
 
 @pytest.fixture(autouse=True)
 def _clean_live():
-    live.reset_for_tests()
+    live._open.clear()
     yield
-    live.reset_for_tests()
+    live._open.clear()
 
 
 def _entry(name, *, platforms=(), requires_env=()):
@@ -123,7 +123,7 @@ def test_only_a_desktop_session_carries_the_tool():
 
 
 def _desktop_child_toolsets():
-    from tools.delegate_tool_toolsets import _resolve_child_toolsets
+    from agent.subagents.toolsets import _resolve_child_toolsets
     parent = SimpleNamespace(enabled_toolsets=["catalog", "web"], disabled_toolsets=None)
     return _resolve_child_toolsets(parent, None, "leaf")
 

@@ -5,7 +5,7 @@ heartbeats so "agent never sees the interrupt" reports can be diagnosed from age
 import threading
 import time
 
-from tools.interrupt import is_interrupted
+from tools.context import is_interrupted
 
 _FMT = {
     "ENTER": "timeout=%ss activity_cb=%s initial_interrupt=%s",

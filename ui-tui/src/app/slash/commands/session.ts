@@ -18,13 +18,21 @@ import { t } from '../../../i18n/runtime.js'
 import { formatVoiceRecordKey, parseVoiceRecordKey } from '../../../lib/platform.js'
 import type { PanelSection } from '../../../types.js'
 import { applyConfiguredTuiTheme } from '../../createGatewayEventHandler.js'
-import { DEFAULT_INDICATOR_STYLE, INDICATOR_STYLES, type IndicatorStyle } from '../../interfaces.js'
 import { patchOverlayState } from '../../overlayStore.js'
 import { getUiState, patchUiState } from '../../uiStore.js'
 import { canonicalReasoning, canonicalUsage } from '../canonicalSessionCommands.js'
 import { runCanonicalSessionControl } from '../canonicalSessionControls.js'
 import type { SlashCommand, SlashRunCtx } from '../types.js'
 import { usageTotalsSections } from '../usagePanel.js'
+
+import { densityCommand, detailsCommand, focusCommand } from './display.js'
+
+// `/verbose <mode> [args]`: the other "how much detail do I see" controls, run by their own handlers.
+const VERBOSE_DETAIL_MODES: Record<string, SlashCommand> = {
+  density: densityCommand,
+  details: detailsCommand,
+  focus: focusCommand
+}
 
 const TUI_SESSION_MODEL_RE = new RegExp(`(?:^|\\s)${TUI_SESSION_MODEL_FLAG}(?:\\s|$)`)
 const REASONING_SESSION_FLAGS = new Set(['--session'])
@@ -154,7 +162,7 @@ export const sessionCommands: SlashCommand[] = [
   {
     help: 'change or show model',
     name: 'model',
-    run: (arg, ctx) => {
+    run: (arg, ctx, cmd) => {
       // No busy guard here (unlike session switching). A model change is a
       // session-scoped config.set: idle it switches immediately; mid-turn the
       // gateway QUEUES it and applies it at the next turn start (returning
@@ -162,6 +170,14 @@ export const sessionCommands: SlashCommand[] = [
       // interrupting the stream or waiting on the swap.
       if (!arg.trim()) {
         return patchOverlayState({ modelPicker: true })
+      }
+
+      // `/model --runtime [auto|codex_app_server]`: the backend's /model handler runs it.
+      if (/^--runtime(\s|$)/i.test(arg.trim())) {
+        return void ctx.gateway.gw
+          .request<SlashExecResponse>('slash.exec', { command: cmd.slice(1), session_id: ctx.sid })
+          .then(ctx.guarded<SlashExecResponse>(r => ctx.transcript.sys(r.output || '(no output)')))
+          .catch(ctx.guardedErr)
       }
 
       if (arg.trim() === '--refresh') {
@@ -220,9 +236,8 @@ export const sessionCommands: SlashCommand[] = [
   },
 
   {
-    aliases: ['switch', 'session', 'resume'],
     help: 'browse, switch, or resume sessions',
-    name: 'sessions',
+    name: 'resume',
     run: (arg, ctx) => {
       const trimmed = arg.trim()
 
@@ -233,7 +248,7 @@ export const sessionCommands: SlashCommand[] = [
         return ctx.session.newLiveSession()
       }
 
-      // `/resume <id|title>` (and `/sessions <id>`) load a cold session and
+      // `/resume <id|title>` loads a cold session and
       // CLOSE the current one, so guard it while a turn is in-flight to avoid
       // corrupting streaming/busy state. Bare opens the overlay to browse.
       if (trimmed) {
@@ -522,7 +537,9 @@ export const sessionCommands: SlashCommand[] = [
   },
 
   {
+    forwardsBare: true,
     help: 'toggle / adopt / resize an animated pet',
+    localArgs: ['list'],
     name: 'pet',
     usage: '/pet [toggle | list | scale <n> | <slug>]',
     run: (arg, ctx, cmd) => {
@@ -567,7 +584,7 @@ export const sessionCommands: SlashCommand[] = [
         return ctx.transcript.sys(t('slashCmd.session.theme.usage'))
       }
 
-      // Apply only after the write is confirmed (mirrors /indicator): a
+      // Apply only after the write is confirmed (mirrors /statusbar indicator): a
       // failed config.set must not leave the session showing a theme that
       // reverts on restart. A few ms later than an optimistic flip, but the
       // env/theme state and config.yaml never disagree.
@@ -608,43 +625,6 @@ export const sessionCommands: SlashCommand[] = [
             r => r.value && ctx.transcript.sys(t('slashCmd.session.skin.switched', r.value))
           )
         )
-    }
-  },
-
-  {
-    help: 'pick the busy indicator: kaomoji (default), emoji, unicode (braille), or ascii',
-    name: 'indicator',
-    usage: `/indicator [${INDICATOR_STYLES.join('|')}]`,
-    run: (arg, ctx) => {
-      const value = arg.trim().toLowerCase()
-
-      if (!value) {
-        return ctx.gateway
-          .rpc<ConfigGetValueResponse>('config.get', { key: 'indicator' })
-          .then(
-            ctx.guarded<ConfigGetValueResponse>(r =>
-              ctx.transcript.sys(t('slashCmd.session.indicator.current', r.value || DEFAULT_INDICATOR_STYLE))
-            )
-          )
-      }
-
-      if (!(INDICATOR_STYLES as readonly string[]).includes(value)) {
-        return ctx.transcript.sys(t('slashCmd.session.indicator.usage', INDICATOR_STYLES.join('|')))
-      }
-
-      ctx.gateway.rpc<ConfigSetResponse>('config.set', { key: 'indicator', value }).then(
-        ctx.guarded<ConfigSetResponse>(r => {
-          if (!r.value) {
-            return
-          }
-
-          // Hot-swap the running TUI immediately so the next render
-          // uses the new style without waiting for the 5s mtime poll
-          // to re-apply config.full.
-          patchUiState({ indicatorStyle: value as IndicatorStyle })
-          ctx.transcript.sys(t('slashCmd.session.indicator.switched', r.value))
-        })
-      )
     }
   },
 
@@ -806,9 +786,19 @@ export const sessionCommands: SlashCommand[] = [
   },
 
   {
-    help: 'cycle verbose tool-output mode (updates live agent)',
+    help: 'cycle tool-output mode, or set it [off|new|all|verbose]; also focus|details|density [args]',
     name: 'verbose',
     run: (arg, ctx) => {
+      const [word = '', ...rest] = arg.trim().split(/\s+/)
+      const mode = word.toLowerCase()
+
+      if (Object.hasOwn(VERBOSE_DETAIL_MODES, mode)) {
+        const detailMode = VERBOSE_DETAIL_MODES[mode]
+        const modeArg = rest.join(' ')
+
+        return detailMode.run(modeArg, ctx, `/${detailMode.name}${modeArg ? ` ${modeArg}` : ''}`)
+      }
+
       ctx.gateway
         .rpc<ConfigSetResponse>('config.set', { key: 'verbose', session_id: ctx.sid, value: arg || 'cycle' })
         .then(
@@ -902,19 +892,22 @@ export const sessionCommands: SlashCommand[] = [
           }
         }
 
+        // The /billing topup CTA belongs to a Nous route only (an older backend sends no flag).
+        const cta = () => r?.nous_route !== false && sys(t('slashCmd.session.usage.cta'))
+
         if (!r?.calls) {
           if (!showedBalance) {
             sys(t('slashCmd.session.usage.noCalls'))
           }
 
-          sys(t('slashCmd.session.usage.cta'))
+          cta()
 
           return
         }
 
         ctx.transcript.panel(t('slashCmd.session.usage.usageTitle'), usageTotalsSections(r))
 
-        sys(t('slashCmd.session.usage.cta'))
+        cta()
       })
     }
   }

@@ -79,7 +79,7 @@ def test_remote_entries_run_request_hook_and_execution_policies(monkeypatch, blo
 
 def test_stop_during_a_connector_batch_leaves_unstarted_entries_unsent(monkeypatch):
     import model_tools
-    from tools.interrupt import set_interrupt
+    from tools.context import set_interrupt
     from tools.registry import invalidate_check_fn_cache
     from tools.connectors.gateway import bridge, config
 

@@ -11,7 +11,7 @@ import pytest
 
 from tools import approval as mod
 from tools import approval_context
-from tools.interrupt import set_interrupt
+from tools.context import set_interrupt
 
 SESSION_KEY = "test-cancelled-attribution"
 

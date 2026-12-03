@@ -25,15 +25,14 @@ def _clear_approval_state():
     mod._gateway_notify_cbs.clear()
     mod._session_approved.clear()
     mod._permanent_approved.clear()
-    mod._pending.clear()
 
 
 class TestApprovalInterrupt:
     SESSION_KEY = "interrupt-test-session"
 
     def setup_method(self):
-        from tools.interrupt import set_interrupt
-        from tools import interrupt as _interrupt_mod
+        from tools.context import set_interrupt
+        from tools import context as _interrupt_mod
 
         _clear_approval_state()
         # Wipe ALL per-thread interrupt bits — thread idents are recycled by
@@ -52,8 +51,8 @@ class TestApprovalInterrupt:
         os.environ["HERMES_SESSION_KEY"] = self.SESSION_KEY
 
     def teardown_method(self):
-        from tools.interrupt import set_interrupt
-        from tools import interrupt as _interrupt_mod
+        from tools.context import set_interrupt
+        from tools import context as _interrupt_mod
 
         with _interrupt_mod._lock:
             _interrupt_mod._interrupted_threads.clear()
@@ -70,7 +69,7 @@ class TestApprovalInterrupt:
         well before the (here, intentionally long) approval timeout."""
         from tools import approval as mod
         from tools import approval_context
-        from tools.interrupt import set_interrupt
+        from tools.context import set_interrupt
 
         # Force a long timeout so a *passing* test can only happen via the
         # interrupt path, never by the deadline elapsing.
@@ -129,7 +128,7 @@ class TestApprovalInterrupt:
         session's approval wait — interrupts are thread-scoped."""
         from tools import approval as mod
         from tools import approval_context
-        from tools.interrupt import set_interrupt
+        from tools.context import set_interrupt
 
         # Short timeout so the test finishes fast via the deadline, proving the
         # foreign interrupt did not short-circuit the wait.

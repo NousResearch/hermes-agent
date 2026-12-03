@@ -106,7 +106,7 @@ def _caller_receives_completion(session) -> bool:
     from gateway.session_context import get_session_env
     from tools.environments.sandbox_scope import producer_fields
     from tools.process_registry import ProcessRegistry
-    from tools.process_registry_notifications import should_surface_notification
+    from agent.completion_notices.rendering import should_surface_notification
     caller_key = get_session_env("HERMES_SESSION_KEY", "")
     evt = {"type": "completion", "session_id": session.id, "session_key": session.session_key,
            "task_id": session.task_id, "owner_task_id": session.owner_task_id,

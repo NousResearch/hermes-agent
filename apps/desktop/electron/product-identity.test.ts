@@ -1,8 +1,8 @@
 // product-identity.cjs is the single derivation of the desktop product
 // identity; electron/product-identity.ts re-exports it. These tests hold
 // the identity contract: the TS accessor resolves to the .cjs object, and
-// the two variants disagree on every OS-visible marker (side-by-side
-// installs must not collide).
+// the light variant is isolated while the Unitalk bundled and full variants
+// retain their existing shared desktop identity.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -88,7 +88,7 @@ test('baked runtime identity never evaluates ambient build selectors', async ():
 
 test('nonstable runtime pins userData before the app name can change', async (): Promise<void> => {
   const stable: ProductIdentity = await identityForVariant('bundled')
-  process.env.HERMES_PAYLOAD_TAG = 'v0.28.0+canary.20260818T000000Z'
+  process.env.HERMES_PAYLOAD_TAG = 'canary.20260818T000000Z-v0.28.0'
   const canary: ProductIdentity = await identityForVariant('bundled')
   const runtime: { applyDesktopIdentity: typeof applyDesktopIdentity } = await import('./product-identity')
   const root: string = fs.mkdtempSync(path.join(os.tmpdir(), 'identity-userdata-'))
@@ -118,9 +118,9 @@ test('nonstable runtime pins userData before the app name can change', async ():
 })
 
 test.each([
-  [undefined, 'Hermes', 'hermes', 'latest', 'canary'],
-  ['bundled', 'Hermes Agent', 'hermes', 'latest', 'canary'],
-  ['light', 'Hermes Light', 'hermes-light', 'light', 'light-canary']
+  [undefined, 'Unitalk', 'unitalk', 'latest', 'canary'],
+  ['bundled', 'Unitalk', 'unitalk', 'latest', 'canary'],
+  ['light', 'Unitalk Light', 'unitalk-light', 'light', 'light-canary']
 ] as const)(
   '%s separates stable, canary and independent commits',
   async (
@@ -138,7 +138,7 @@ test.each([
     const identities: ProductIdentity[] = [stable]
 
     for (const [tag, commit, expectedCli, expectedChannel] of [
-      ['v1.2.3+canary.20260818T000000Z', '', `${cli}-canary`, canaryChannel],
+      ['canary.20260818T000000Z-v1.2.3', '', `${cli}-canary`, canaryChannel],
       ['', 'abcdef1234567890abcdef1234567890abcdef12', `${cli}-abcdef1`, null],
       ['', '1234567890abcdef1234567890abcdef12345678', `${cli}-1234567`, null]
     ] as const) {
@@ -181,21 +181,22 @@ test.each([
   }
 )
 
-test('light and bundled retain distinct OS markers from the full client', async (): Promise<void> => {
+test('light retains distinct OS markers from the full client', async (): Promise<void> => {
   const full: ProductIdentity = await identityForVariant(undefined)
+  const light: ProductIdentity = await identityForVariant('light')
 
-  for (const variant of ['bundled', 'light']) {
-    const other: ProductIdentity = await identityForVariant(variant)
-
-    for (const field of ['displayName', 'appId', 'appNamePascal'] as const) {
-      assert.notEqual(other[field], full[field])
-    }
-
-    if (variant === 'light') {
-      assert.notEqual(other.msixAppIdWithOrg, full.msixAppIdWithOrg)
-      assert.notEqual(other.channel, full.channel)
-    }
+  for (const field of ['displayName', 'appId', 'appNamePascal', 'msixAppIdWithOrg', 'channel'] as const) {
+    assert.notEqual(light[field], full[field])
   }
+})
+
+test('bundled retains the full Unitalk desktop name and data identity', async (): Promise<void> => {
+  const full: ProductIdentity = await identityForVariant(undefined)
+  const bundled: ProductIdentity = await identityForVariant('bundled')
+
+  assert.equal(bundled.displayName, full.displayName)
+  assert.equal(bundled.appNamePascal, full.appNamePascal)
+  assert.notEqual(bundled.appId, full.appId)
 })
 
 test('packaging isolates boot metadata and executable names without renaming release artifacts', async (): Promise<void> => {
@@ -216,7 +217,7 @@ test('packaging isolates boot metadata and executable names without renaming rel
   assert.equal(load().msix.customManifestPath, 'build/msix-manifest.xml')
 
   for (const build of ['canary', 'abcdef1234567890abcdef1234567890abcdef12']) {
-    process.env.HERMES_PAYLOAD_TAG = build === 'canary' ? 'v0.28.0+canary.20260818T000000Z' : ''
+    process.env.HERMES_PAYLOAD_TAG = build === 'canary' ? 'canary.20260818T000000Z-v0.28.0' : ''
     process.env.HERMES_BUILD_COMMIT = build === 'canary' ? '' : build
     const identity: ProductIdentity = await identityForVariant('bundled')
     const config: PackagingConfiguration = load()
@@ -279,12 +280,19 @@ test('store inherits the bundled app identity (shared userData) but swaps the MS
   assert.equal(store.channel, null)
 })
 
-test('nonstable builds cannot claim the official Store package', async (): Promise<void> => {
-  process.env.HERMES_PAYLOAD_TAG = 'v0.28.0+canary.20260818T000000Z'
-  await assert.rejects(identityForVariant('store'), /Store.*stable/)
+test('commit builds cannot claim the official Store package; a canary builds one it never submits', async (): Promise<void> => {
+  process.env.HERMES_PAYLOAD_TAG = 'canary.20260818T000000Z-v0.28.0'
+  const canary: ProductIdentity = await identityForVariant('store')
+  // The canary runs every stable lane, so it packages the Store bundle too; it keeps its
+  // canary app name so the staged package can never pass for a stable one.
+  assert.equal(canary.store, true)
+  assert.equal(canary.channel, null)
+  assert.match(canary.displayName, /Canary$/)
+  assert.equal(canary.storeMsix?.identityName, 'NousResearchInc.HermesAgentCanary')
+  assert.notEqual(canary.storeMsix?.identityName, 'NousResearchInc.HermesAgent')
   delete process.env.HERMES_PAYLOAD_TAG
   process.env.HERMES_BUILD_COMMIT = 'abcdef1234567890abcdef1234567890abcdef12'
-  await assert.rejects(identityForVariant('store'), /Store.*stable/)
+  await assert.rejects(identityForVariant('store'), /Store.*release tags/)
 })
 
 test('store carries the Partner Center MSIX identity and no other variant does', async (): Promise<void> => {

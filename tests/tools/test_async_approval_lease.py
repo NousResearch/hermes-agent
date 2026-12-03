@@ -2,7 +2,8 @@
 import threading
 import pytest
 
-from tools import approval, async_delegation as ad
+from agent.subagents import background as ad
+from tools import approval
 from tools.approval_context import set_current_session_key, reset_current_session_key
 
 

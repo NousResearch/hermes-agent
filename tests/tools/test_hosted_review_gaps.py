@@ -18,8 +18,8 @@ provider = _conformance_provider
 
 
 def test_hosted_terminal_never_reads_a_named_script_on_the_host(provider, monkeypatch, tmp_path):
-    import tools.process_registry as processes
-    monkeypatch.setattr(processes, "_is_supervised_gateway_process", lambda: True)
+    from gateway import systemd_scope
+    monkeypatch.setattr(systemd_scope, "_is_supervised_gateway_process", lambda: True)
     host_dir = tmp_path / "host-workspace"  # apart from the test's HERMES_HOME
     host_dir.mkdir()
     script = host_dir / "deploy.sh"
@@ -55,7 +55,7 @@ def test_hosted_agents_sharing_a_task_id_keep_their_own_file_bookkeeping(provide
 
 def test_hosted_scope_is_offered_only_its_allowlist(provider):
     from model_tools import get_tool_definitions
-    from tools.hosted_tool_policy import HOSTED_TOOL_ALLOWLIST
+    from tools.context import HOSTED_TOOL_ALLOWLIST
 
     local = {t["function"]["name"] for t in get_tool_definitions(quiet_mode=True)}  # fills the memo first
     with bind_state(A):

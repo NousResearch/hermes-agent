@@ -26,7 +26,7 @@ def dispatch_connector_batch(calls, ids, *, user_task, enabled_tools,
     from dataclasses import replace
 
     from model_tools import handle_function_call, suppress_post_tool_call_hook
-    from tools.interrupt import is_interrupted
+    from tools.context import is_interrupted
 
     if len(calls) > MAX_CALLS_PER_DISPATCH:
         return tool_error(f"too many calls: {len(calls)} > max {MAX_CALLS_PER_DISPATCH}. "

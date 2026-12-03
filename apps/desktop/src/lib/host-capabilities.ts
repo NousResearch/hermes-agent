@@ -25,6 +25,8 @@ export const HOST_CAPABILITIES = Object.freeze({
   browserContextMenu: 'browser',
   /** Shortcuts whose native chord the browser takes first (new tab, close tab) default to another chord. */
   browserShortcutDefaults: 'browser',
+  /** Hermes Cloud sign-in runs here (a portal window); the Webapp signs in from Settings ▸ Providers. */
+  cloudPortalLogin: 'native',
   /** Writes go through Electron's clipboard IPC before `navigator.clipboard`. */
   clipboardIpc: 'native',
   /** Gateway connection management (switch, connect, recover) lives on this host. */
@@ -61,7 +63,7 @@ export const HOST_CAPABILITIES = Object.freeze({
   tabStartupProfile: 'browser',
   /** A tap outside a revealed narrow overlay closes it. */
   tapOutsideDismiss: 'browser',
-  /** Controls and the titlebar grow to touch size (44px). */
+  /** Composer controls and the titlebar grow to a touch-sized target. */
   touchSizedControls: 'browser',
   /** A session token may ride a URL (plugin socket, file download link). */
   urlTokenAuth: 'native',

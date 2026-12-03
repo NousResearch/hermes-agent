@@ -136,7 +136,7 @@ THRESHOLD = 10_000
 # Each tool result is large enough that the assembled request crosses
 # THRESHOLD every iteration (estimator is ~chars/4), forcing one pre-API
 # compaction per iteration — but stays below the 100K-char per-result
-# persistence threshold (tools/budget_config.py) so it reaches the context
+# persistence threshold (tools/results.py) so it reaches the context
 # untruncated.
 BIG_TOOL_RESULT = "x" * 60_000
 

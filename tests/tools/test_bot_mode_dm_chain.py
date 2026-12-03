@@ -7,8 +7,9 @@ import pytest
 
 from agent import bot_chain
 from gateway.bot_loop_guard import BotLoopGuardSettings
-from tools import bot_mode_dm, bot_relay
+from tools import bot_relay
 from tools.bot_mode_probe import NO_REPLY_MARKER
+from tools.message_agent_tool import message_agent_tool
 
 # _fresh_probe_cache is the autouse probe-cache reset; importing it applies it here too.
 from tests.tools.test_bot_mode_dm import _FakeAgent, _canonical_target, _capture_spawn, _fresh_probe_cache, _managed_home
@@ -72,8 +73,8 @@ def test_several_sends_in_one_bot_turn_hit_the_cap(tmp_path, monkeypatch):
     agent = _FakeAgent(home)
     _bot_turn(agent, "bot:researcher", hops=1)
 
-    first = json.loads(bot_mode_dm.message_agent_tool("scribe", "one", agent=agent))
-    second = json.loads(bot_mode_dm.message_agent_tool("qa", "two", agent=agent))
+    first = json.loads(message_agent_tool("scribe", "one", agent=agent))
+    second = json.loads(message_agent_tool("qa", "two", agent=agent))
     assert not first.get("error") and "max_hops" in second["error"]
 
 
@@ -86,9 +87,9 @@ def test_an_offline_relay_target_can_be_retried_after_it_reconnects(tmp_path, mo
     agent = _FakeAgent(home)
     _bot_turn(agent, "bot:researcher")
 
-    offline = json.loads(bot_mode_dm.message_agent_tool("hermes@mini", "ping", agent=agent))
+    offline = json.loads(message_agent_tool("hermes@mini", "ping", agent=agent))
     bot_relay.write_remote_roster(home, [{**row, "online": True}])
-    retry = json.loads(bot_mode_dm.message_agent_tool("hermes@mini", "ping", agent=agent))
+    retry = json.loads(message_agent_tool("hermes@mini", "ping", agent=agent))
 
     assert offline["reason"] == "runtime_offline"
     assert retry["status"] == "queued", retry
@@ -104,7 +105,7 @@ def test_a_relay_reply_carries_the_no_reply_marker_and_the_receiver_honours_it(t
     agent = _FakeAgent(home)
     _bot_turn(agent, "bot:mini/default")  # mini's default messaged us through the relay
 
-    ack = json.loads(bot_mode_dm.message_agent_tool("hermes@mini", "42", agent=agent))
+    ack = json.loads(message_agent_tool("hermes@mini", "42", agent=agent))
     (envelope,) = bot_relay.claim_pending_envelopes(home)
     assert ack["expects_reply"] is False and calls == []  # notify-only: no waiter
     assert f"{NO_REPLY_MARKER} 42" in envelope["message"]
@@ -127,5 +128,5 @@ def test_a_disabled_guard_leaves_message_agent_as_main_has_it(tmp_path, monkeypa
     _bot_turn(agent, "bot:researcher", hops=5)
 
     for _ in range(3):
-        assert not json.loads(bot_mode_dm.message_agent_tool("scribe", "same", agent=agent)).get("error")
+        assert not json.loads(message_agent_tool("scribe", "same", agent=agent)).get("error")
     assert len(authority.calls) == 3 and NO_REPLY_MARKER not in authority.calls[0][1]["message"]

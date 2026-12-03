@@ -64,6 +64,32 @@ async def test_api_admission_committed_after_its_session_retired_runs_with_its_o
 
 
 @pytest.mark.asyncio
+async def test_receipt_answers_when_the_session_retires_during_its_admission_read(api, owner):
+    """The conversation retires on the loop while ``receipt`` awaits its off-loop admission read
+    (its drain's idle exit in the field): the caller still gets the stored row's receipt."""
+    from gateway.session_contract import SessionActor, SessionRef
+    from gateway.session_retirement import retire_idle
+    _answer(owner, [])
+    admitted = admit_api_turn(api, session_id='conv', user_message='one', conversation_history=[])
+    await asyncio.wait_for(observe_api_turn(admitted), 10)
+    await async_wait_until(lambda: 'conv' not in owner.sessions, timeout=10, what='the idle API session to retire')
+    ref, loop, retired = SessionRef(owner.profile_id, 'conv'), asyncio.get_running_loop(), []
+    read = owner.persistence.admissions.get
+
+    def read_then_retire(**kwargs):
+        # Queued before the read's own completion, so it runs on the loop before receipt resumes.
+        loop.call_soon_threadsafe(lambda: retired.append(
+            retire_idle(owner, 'conv', owner.sessions['conv'], owner.physical_target(ref))))
+        return read(**kwargs)
+
+    owner.persistence.admissions.get = read_then_retire
+    actor = SessionActor('api', owner.profile_id, frozenset({'session:submit', 'session:control'}), 'api-run:r')
+    receipt = await owner.receipt(actor, ref, admitted[2]['admission_id'])
+    assert retired == [True]
+    assert (receipt.admission_id, receipt.status) == (admitted[2]['admission_id'], 'terminal')
+
+
+@pytest.mark.asyncio
 async def test_api_session_with_a_viewer_or_queued_input_stays(api, owner):
     """Retirement sheds only what nobody uses: a session a viewer subscribes to stays after idle."""
     replies = []

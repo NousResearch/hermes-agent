@@ -5,6 +5,7 @@ import threading
 from contextlib import suppress
 from typing import Any
 
+from gateway.systemd_scope import _is_supervised_gateway_process, _stop_systemd_unit
 from hermes_cli.process_identity import own_process_groups, release_process_groups, spawn_owned
 
 
@@ -31,7 +32,7 @@ class ProcessOwnershipMixin:
         managed worker, a per-turn interpreter whose jobs the next turn's worker adopts with their
         output log (worker_output_log); and Windows, where the layer-3 job object covers ownership."""
         from agent.runtime_session_store import is_worker_process
-        from tools.process_registry import _IS_WINDOWS, _is_supervised_gateway_process
+        from tools.process_registry import _IS_WINDOWS  # health: allow PLC0415 -- tools.process_registry imports this module at its top
 
         return not (_IS_WINDOWS or persist_on_release or self._jobs_outlive_host
                     or is_worker_process() or _is_supervised_gateway_process())
@@ -81,7 +82,6 @@ class ProcessOwnershipMixin:
     def _reap_untracked(self, session: Any, proc: subprocess.Popen) -> None:
         """Post-Popen setup failed: kill the orphaned subprocess (and any setsid
         descendants) so nothing leaks untracked."""
-        from tools.process_registry import _stop_systemd_unit
 
         with suppress(Exception):
             if session.systemd_unit:

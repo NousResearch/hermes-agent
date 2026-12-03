@@ -845,15 +845,15 @@
   }
 }
 
-/* Touch surfaces need a real finger-sized control lane. Keep desktop's
-   compact 24/26px rhythm, but promote the same composer actions to the 44px
-   minimum recommended for coarse pointers without adding a second
-   mobile-only component. The touch layout is the browser-hosted Desktop's;
-   native Desktop keeps its compact rhythm on a coarse pointer too. */
+/* Touch surfaces need a stable control lane. Keep desktop's compact 24/26px
+   glyph rhythm, but give the same composer actions a slightly larger 32px
+   target on coarse pointers — enough to hit comfortably without the 44px
+   boxes dominating a narrow composer. The touch layout is the browser-hosted
+   Desktop's; native Desktop keeps its compact rhythm on a coarse pointer too. */
 @media (hover: none), (pointer: coarse) {
   html[data-hermes-desktop-host='browser'] {
-    --composer-control-size: 2.75rem;
-    --composer-control-primary-size: 2.75rem;
+    --composer-control-size: 2rem;
+    --composer-control-primary-size: 2.25rem;
     --composer-voice-menu-size: var(--composer-control-size);
   }
 
@@ -1494,11 +1494,12 @@ button,
 }
 
 [data-slot='aui_user-message-root'] [data-slot='aui_user-touch-edit'],
-[data-slot='aui_user-message-root'] [data-slot='aui_user-touch-expand'] {
+[data-slot='aui_user-message-root'] [data-slot='aui_user-touch-expand'],
+[data-slot='aui_user-message-root'] [data-slot='aui_user-touch-actions'] button {
   -webkit-user-select: none;
   user-select: none;
-  min-width: 44px;
-  min-height: 44px;
+  min-width: 1.75rem;
+  min-height: 1.75rem;
 }
 
 img,
@@ -3973,6 +3974,40 @@ html[data-hud-window] [data-slot='popover-content'] {
 
 [data-hud-shell] [data-slot='composer-bounds'] *::-webkit-scrollbar {
   display: none;
+}
+
+/* On the Webapp, UI scale lives as CSS zoom on <html>. Floating UI skips
+   getScale() when a fixed popper's offsetParent is window (direct child of
+   body), double-scaling coordinates, available sizes, anchor widths and arrows
+   (#148414, #150502, #150729). Portaling into a full-viewport containing-block
+   host gives Floating UI an element offsetParent whose getScale() matches the
+   active CSS zoom, so every Radix primitive scales natively. */
+[data-browser-portal-host] {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  contain: layout;
+}
+
+/* Above mobile Sheet / find-bar z-50 layers, below --z-modal-backdrop (120). */
+[data-browser-portal-host='menu'] {
+  z-index: 60;
+}
+
+[data-browser-portal-host='select'] {
+  z-index: var(--z-modal-popover);
+}
+
+[data-browser-portal-host='tooltip'] {
+  z-index: var(--z-over-modal);
+}
+
+/* Non-modal popovers do not set inline pointer-events: auto; restore it on
+   interactive popper wrappers unless a modal layer has locked body pointer
+   events, while leaving tooltips pass-through. */
+body:not([style*='pointer-events: none']) > [data-browser-portal-host='menu'] > *,
+body:not([style*='pointer-events: none']) > [data-browser-portal-host='select'] > * {
+  pointer-events: auto;
 }
 
 /* CSS zoom scales viewport units too; browser shells must fit their parent. */

@@ -167,7 +167,7 @@ def test_a_command_yielded_to_background_keeps_its_group_until_the_job_ends(monk
     import threading
 
     from tools.environments.local import LocalEnvironment
-    from tools.interrupt import request_yield
+    from tools.context import request_yield
     from tools.process_registry import ProcessRegistry
 
     calls = _record_calls(monkeypatch)

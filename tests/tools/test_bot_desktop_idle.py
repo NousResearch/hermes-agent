@@ -13,6 +13,7 @@ import time
 import pytest
 
 from tools.bot_desktop import lease, runtime
+from tests.bot_desktop_lease import reset_lease
 
 
 def _running(monkeypatch, tmp_path):
@@ -72,7 +73,7 @@ def test_the_idle_stop_hands_back_only_the_abandoned_human_lease(tmp_path, monke
     """The lapse stops the screen, but a lease that still names the human fences the agent out of the next
     one ("a human has control"), so the next use never brings the screen back. Only the generation judged
     abandoned is released: a takeover made while the screen was being stopped is kept."""
-    lease._reset_for_tests()
+    reset_lease()
     sd, _ = _running(monkeypatch, tmp_path)
     path = lease._path(None)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -221,7 +222,7 @@ def test_an_idle_check_that_waited_on_the_lock_never_stops_the_replacement_scree
 
 def _spawn(monkeypatch, tmp_path) -> dict[str, str]:
     """Runs ``_spawn_and_wait`` up to the launcher's Popen (a launcher that exits at once); the env it got."""
-    from tools.bot_desktop import browser
+    from browser import desktop_profile as browser
 
     monkeypatch.setattr(runtime, "state_dir", lambda: tmp_path)
     monkeypatch.setattr(runtime, "_ALLOC_LOCK", tmp_path / "alloc.lock")

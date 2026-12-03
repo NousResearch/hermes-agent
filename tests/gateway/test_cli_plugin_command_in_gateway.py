@@ -77,8 +77,8 @@ def _plugin_home(tmp_path, source):
     user.mkdir()
     plugin = home / 'plugins' / 'probe-cmd'
     plugin.mkdir(parents=True)
-    (plugin / 'plugin.yaml').write_text("name: probe-cmd\nversion: '1.0'\n")
-    (plugin / '__init__.py').write_text(source)
+    (plugin / 'plugin.yaml').write_text("name: probe-cmd\nversion: '1.0'\n", encoding='utf-8')
+    (plugin / '__init__.py').write_text(source, encoding='utf-8')
     peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
     peer.requests = []
     peer.blocked, peer.release = threading.Event(), threading.Event()
@@ -146,6 +146,12 @@ class _Wire:
 
     def call_until(self, method, _wake, **params):
         return self.call(method, **params)
+
+    def owned_requests(self, owner):  # the command's own asks (none here)
+        return queue.Queue()
+
+    def drop_owned_requests(self, owner):
+        pass
 
     def close(self):
         self._run(self.ws.close())
@@ -269,7 +275,7 @@ def test_a_redial_to_a_restarted_gateway_and_slash_new_reread_the_plugin_command
                 a.wait(timeout=20)
             wait_until(lambda: conn.closed, timeout=20, what='the CLI connection to see gateway A hang up')
             gone = typed('/alpha')
-            (home / 'plugins' / 'probe-cmd' / '__init__.py').write_text(_LIFE.replace('NAME', 'beta'))
+            (home / 'plugins' / 'probe-cmd' / '__init__.py').write_text(_LIFE.replace('NAME', 'beta'), encoding='utf-8')
             skills.clear()
             with daemon(root, home, env, barrier=False) as (b, _desc):
                 on_b = typed('/beta')
@@ -329,7 +335,7 @@ def test_a_command_a_plugin_reload_removed_is_dispatched_again(tmp_path, monkeyp
     work.mkdir()
     with _plugin_home(tmp_path, _RELOADED.replace('TWIN', _TWIN)) as (root, home, env):
         (home / 'skills' / 'pptwin').mkdir(parents=True)
-        (home / 'skills' / 'pptwin' / 'SKILL.md').write_text('---\nname: pptwin\ndescription: Twin skill\n---\nSay SKILL_TWIN.\n')
+        (home / 'skills' / 'pptwin' / 'SKILL.md').write_text('---\nname: pptwin\ndescription: Twin skill\n---\nSay SKILL_TWIN.\n', encoding='utf-8')
         with daemon(root, home, env, barrier=True, fixture='plugin_mcp_daemon.py') as (proc, desc):
             wire = _Wire(home, desc)
             try:
@@ -346,11 +352,11 @@ def test_a_command_a_plugin_reload_removed_is_dispatched_again(tmp_path, monkeyp
                 capsys.readouterr()
                 before = typed('/pidprobe'), typed('/pptwin')
                 if unload == 'disable':
-                    config = json.loads((home / 'config.yaml').read_text())
+                    config = json.loads((home / 'config.yaml').read_text(encoding='utf-8-sig'))
                     config['plugins'].update(enabled=[], disabled=['probe-cmd'])
-                    (home / 'config.yaml').write_text(json.dumps(config))
+                    (home / 'config.yaml').write_text(json.dumps(config), encoding='utf-8')
                 else:
-                    (home / 'plugins' / 'probe-cmd' / '__init__.py').write_text(_RELOADED.replace('TWIN', 'pass'))
+                    (home / 'plugins' / 'probe-cmd' / '__init__.py').write_text(_RELOADED.replace('TWIN', 'pass'), encoding='utf-8')
                 answer = reload_gateway_plugins(home)
                 order = ('/pidprobe', '/pptwin', '/pidprobe') if unload == 'disable' else ('/pptwin', '/pidprobe', '/pptwin')
                 after = [typed(text) for text in order]
@@ -399,7 +405,7 @@ def test_a_plugin_whose_register_fails_leaves_its_name_to_a_same_named_skill(tmp
     work.mkdir()
     with _plugin_home(tmp_path, _BROKEN) as (root, home, env):
         (home / 'skills' / 'pptwin').mkdir(parents=True)
-        (home / 'skills' / 'pptwin' / 'SKILL.md').write_text('---\nname: pptwin\ndescription: Twin skill\n---\nSay SKILL_TWIN.\n')
+        (home / 'skills' / 'pptwin' / 'SKILL.md').write_text('---\nname: pptwin\ndescription: Twin skill\n---\nSay SKILL_TWIN.\n', encoding='utf-8')
         with daemon(root, home, env, barrier=True, fixture='plugin_mcp_daemon.py') as (proc, desc):
             wire = _Wire(home, desc)
             try:
@@ -447,7 +453,7 @@ def _typed_in_thread(c, text):
 
 
 def _release(gate, note):
-    with open(gate, 'w') as pipe:  # blocks until the handler opened its end
+    with open(gate, 'w', encoding='utf-8') as pipe:  # blocks until the handler opened its end
         pipe.write(note)
 
 

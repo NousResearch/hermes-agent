@@ -377,6 +377,32 @@ def test_prune_reaps_process_living_in_idle_entry_and_spares_live_tree(tmp_path)
                 proc.wait(timeout=10)
 
 
+@pytest.mark.platforms("posix")  # Windows cannot delete a directory a process works in
+def test_prune_spares_a_deleted_cwd_inside_a_live_entry_and_reaps_one_whose_entry_is_gone(tmp_path):
+    """A deleted cwd is an orphan only when its whole entry is gone. A live entry's job may
+    delete its own working dir (a concurrent pytest run's tmp_path under the shared runner
+    root); TERMing it from another run's prune made that job's tracked exit a false -1."""
+    scratch = get_scratch_dir(tmp_path, prune=False)
+    live_sub, gone_sub = scratch / "live-lane" / "wt", scratch / "gone-lane" / "wt"
+    for path in (live_sub, gone_sub):
+        path.mkdir(parents=True)
+    (scratch / "live-lane" / "log").write_text("still writing", encoding="utf-8")
+    sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
+    spared = subprocess.Popen(sleeper, cwd=str(live_sub), stdin=subprocess.DEVNULL)
+    orphan = subprocess.Popen(sleeper, cwd=str(gone_sub), stdin=subprocess.DEVNULL)
+    shutil.rmtree(live_sub)
+    shutil.rmtree(gone_sub.parent)
+    try:
+        assert prune_scratch_dir(scratch) == 0
+        assert orphan.wait(timeout=10) is not None
+        assert spared.poll() is None
+    finally:
+        for proc in (spared, orphan):
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=10)
+
+
 def test_prune_records_removals_and_kills_in_scratch_prune_log(tmp_path: Path) -> None:
     """Every removed entry and every signalled process leaves a line in
     ``<home>/logs/scratch-prune.log``: the prune's own handler writes it, so the boot-time

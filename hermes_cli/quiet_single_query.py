@@ -206,7 +206,7 @@ def continue_quiet_notify_completions(
     budget handshake below).
     """
     from tools.process_registry import process_registry
-    from tools.async_delegation import claim_event_delivery, complete_event_delivery
+    from agent.subagents.background import claim_event_delivery, complete_event_delivery
 
     last: Any = None
     key = session_id or ""

@@ -1,6 +1,6 @@
 """Dispatch-owned approval transport; never extends a completed turn's stream lifetime.
 
-A background child takes a lease at dispatch (``tools.async_delegation``). Its prompts go through the
+A background child takes a lease at dispatch (``agent.subagents.background``). Its prompts go through the
 ``background_notify`` the gateway turn runner published for the chat
 (``gateway/run_turn_runner_approval_transport.py``), before and after the parent turn ends, so ending
 the parent never withdraws or strands them (#133514). A surface that publishes none keeps main's

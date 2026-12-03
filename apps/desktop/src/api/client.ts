@@ -61,6 +61,10 @@ const CANONICAL_PROMPT_EVENTS: Record<string, 'approval' | 'clarify'> = {
 // Socket states in which a prompt's answer cannot leave this window (dropped, failed, redialing).
 const SOCKET_DOWN: ReadonlySet<ConnectionState> = new Set(['closed', 'connecting', 'error'])
 
+// Methods the owner admits only on a socket subscribed to the session (it refuses the rest with
+// permission_denied): resume the session on THIS socket first. The attach verbs and /btw, /bg
+// gate on the same subscription as prompt.submit (gateway/session_ancillary.py, session_images.py,
+// session_tui_side.py).
 const ATTACH_REQUIRED = new Set([
   'prompt.submit',
   'approval.respond',
@@ -73,7 +77,9 @@ const ATTACH_REQUIRED = new Set([
   'prompt.steer_queued',
   'prompt.replace_queued',
   'file.attach',
-  'image.attach_bytes'
+  'image.attach_bytes',
+  'prompt.btw',
+  'prompt.background'
 ])
 
 // A branch is a CAS mutation on the PARENT: an un-attached parent (right-click on a sidebar row

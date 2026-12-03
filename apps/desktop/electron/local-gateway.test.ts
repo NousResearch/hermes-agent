@@ -649,6 +649,30 @@ test('shared descriptor transport forwards configured headers and gatewayDescrip
   )
 })
 
+// A token-auth remote (the #112072 primary shape) keeps its access-proxy headers and session token,
+// and never gets a native gateway grant minted for a host that is not the local gateway.
+test('shared descriptor transport sends a remote token descriptor with its headers and no gateway grant', async () => {
+  const headers = { 'CF-Access-Client-Id': 'id-2' }
+  const fetchJson = vi.fn(async (_url: string, _token?: null | string, _opts?: Record<string, unknown>) => ({ ok: true }))
+
+  const fetchForBackend = createBackendJsonFetcher({
+    ensureNativeAccessToken: vi.fn(async () => null),
+    fetchJson,
+    fetchJsonViaOauthSession: vi.fn(async () => ({}))
+  })
+
+  await fetchForBackend({ authMode: 'token', baseUrl: 'https://box.example.test', headers, token: 'tok-2' }, '/api/profiles/sessions?profile=all', {
+    method: 'GET',
+    timeoutMs: 5_000
+  })
+
+  expect(fetchJson).toHaveBeenCalledExactlyOnceWith(
+    'https://box.example.test/api/profiles/sessions?profile=all',
+    'tok-2',
+    expect.objectContaining({ gatewayDescriptor: undefined, headers })
+  )
+})
+
 // A group-writable home (umask-002 user-private-group default) is decided by the runtime's own
 // home policy, which Node cannot evaluate: the mint goes through the Python ticket client, and a
 // refusal there names the fix instead of failing as a stale gateway.

@@ -354,14 +354,15 @@ def test_unitalk_chats_are_read_from_production_convex(client, plugin, monkeypat
     response = client.post(f"{PREFIX}/unitalk/preview", json={"token": "convex-jwt"})
 
     assert response.status_code == 200
-    assert urls == ["https://actions-prod.unitalk.ai"]
+    assert urls == ["https://api-prod.unitalk.ai"]
 
 
 @pytest.mark.parametrize(
     ("response", "status_code"),
     [
         (httpx.Response(500, json={"status": "error", "errorMessage": "Uncaught Error: Not authenticated"}), 401),
-        (httpx.Response(401, json={}), 401),
+        (httpx.Response(401, json={"code": "InvalidAuthHeader", "message": "Token expired"}), 401),
+        (httpx.Response(200, json={"status": "error", "errorMessage": "[Request ID: 1] Server Error"}), 502),
         (httpx.Response(500, json={"status": "error", "errorMessage": "boom"}), 502),
         (httpx.Response(200, text="not json"), 502),
         (httpx.Response(200, json={"status": "success", "value": {"threads": []}}), 502),

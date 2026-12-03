@@ -16,8 +16,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from agent.memory_provider import spawn_context_thread
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
-# Fixed on purpose, like the knowledge-base plugin: every instance reads chats from Unitalk prod.
-CONVEX_URL = "https://actions-prod.unitalk.ai"
+# Fixed on purpose: every instance reads chats from Unitalk prod. This is the client-API domain
+# (/api/query); actions-prod.unitalk.ai only serves HTTP actions.
+CONVEX_URL = "https://api-prod.unitalk.ai"
 MAX_KEPT_UPLOADS = 5
 MAX_LOGGED_IDS = 20
 ZIP_CONTENT_TYPES = ("application/zip", "application/x-zip-compressed")

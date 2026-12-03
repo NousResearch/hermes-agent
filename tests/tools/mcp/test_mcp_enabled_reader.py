@@ -114,7 +114,7 @@ def test_v46_turns_off_exactly_what_the_reader_reads_as_off(case, tmp_path, monk
     """v46 runs on every pass (stamp-independent) because it resolves `disabled` as the reader
     does; a value the two parse differently (a float) would flip a server on a re-run."""
     import hermes_yaml as yaml
-    from hermes_cli.config_migrations import run_migrations
+    from tests.migration_helpers import run_migrations
 
     config_path = tmp_path / "config.yaml"
     config_path.write_text(yaml.safe_dump({

@@ -70,6 +70,29 @@ def test_migrate_config_noop_when_current(monkeypatch):
     assert result == {"ok": True, "skipped": "up-to-date"}
 
 
+def test_migrate_config_keeps_a_save_that_landed_during_the_pass(tmp_path, monkeypatch):
+    """A pass that declined to write leaves another writer's file: no backup is restored over it."""
+    import hermes_cli.config as cfg
+    import hermes_cli.config_migrations as mig
+
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("_config_version: 40\n", encoding="utf-8")
+    env_path = tmp_path / ".env"
+    floor = getattr(mig, "SUPPORT_FLOOR_VERSION", 12)
+    monkeypatch.setattr(cfg, "check_config_version", lambda: (max(40, floor), 99))
+    monkeypatch.setattr(cfg, "get_config_path", lambda: config_path)
+    monkeypatch.setattr(cfg, "get_env_path", lambda: env_path)
+    edited = "_config_version: 40\ncustom_setting: saved meanwhile\n"
+
+    def declined_migrate(**_kw):
+        config_path.write_text(edited, encoding="utf-8")
+        return {"not_written": "config.yaml changed while it was being migrated"}
+
+    monkeypatch.setattr(cfg, "migrate_config", declined_migrate)
+    assert step_migrate_config() == {"ok": True, "skipped": "not-written"}
+    assert config_path.read_text(encoding="utf-8") == edited
+
+
 def test_migrate_config_restores_backup_when_version_does_not_advance(
     tmp_path, monkeypatch
 ):

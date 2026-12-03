@@ -107,6 +107,11 @@ def step_migrate_config() -> dict:
         raise
     post_ver, _ = check_config_version()
     failed = results.get("failed_step")
+    if results.get("not_written"):
+        # The file is what another writer left (or could not be read): restoring would undo it.
+        _drop_unchanged_backups(backups)
+        logger.warning("config migration not written: %s", results["not_written"])
+        return {"ok": True, "skipped": "not-written"}
     if post_ver < latest_ver and failed is None:
         restored = _restore_backups(backups)
         raise RuntimeError(

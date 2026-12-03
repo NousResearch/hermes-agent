@@ -103,6 +103,10 @@ def main() -> int:
         print(f"[config-migrate] WARNING: migration stopped at v{failed}; kept {current_ver} -> {post_ver}",
               file=sys.stderr)
         return 0
+    if results.get("not_written"):
+        # The file is what another writer left (or could not be read): restoring would undo it.
+        print(f"[config-migrate] WARNING: {results['not_written']}; the next start migrates it", file=sys.stderr)
+        return 0
     if post_ver < latest_ver:
         restored = _restore_backups(backups)
         restored_text = ", ".join(str(path) for path in restored) if restored else "none"

@@ -221,6 +221,33 @@ def test_docker_config_migrate_restores_backups_when_version_does_not_advance(
     assert env_path.read_text(encoding="utf-8") == original_env
 
 
+def test_docker_config_migrate_keeps_a_save_that_landed_during_the_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass that declined to write leaves another writer's file: no backup is restored over it."""
+    module = _load_script_module()
+    config_path = tmp_path / "config.yaml"
+    env_path = tmp_path / ".env"
+    config_path.write_text(yaml.safe_dump({"_config_version": 40}), encoding="utf-8")
+    env_path.write_text("TELEGRAM_BOT_TOKEN=test-token\n", encoding="utf-8")
+    edited = yaml.safe_dump({"_config_version": 40, "custom_setting": "saved meanwhile"})
+
+    monkeypatch.setattr(
+        module, "read_config_version_stamp",
+        lambda *, raise_on_parse_error=False: (40, DEFAULT_CONFIG["_config_version"]))
+    monkeypatch.setattr(module, "check_config_version", lambda: (40, DEFAULT_CONFIG["_config_version"]))
+    monkeypatch.setattr(module, "get_config_path", lambda: config_path)
+    monkeypatch.setattr(module, "get_env_path", lambda: env_path)
+
+    def _declined_migrate(*, interactive: bool, quiet: bool):
+        config_path.write_text(edited, encoding="utf-8")
+        return {"not_written": "config.yaml changed while it was being migrated"}
+
+    monkeypatch.setattr(module, "migrate_config", _declined_migrate)
+    assert module.main() == 0
+    assert config_path.read_text(encoding="utf-8") == edited
+
+
 def test_docker_config_migrate_second_boot_preserves_env_byte_for_byte(tmp_path: Path) -> None:
     """Regression for #51579: booting ``gateway run`` twice (i.e. a host
     reboot under ``--restart unless-stopped``) must not strip or rewrite

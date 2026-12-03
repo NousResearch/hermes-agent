@@ -64,6 +64,7 @@ import { useComposerImageRequests } from './hooks/use-composer-image-requests'
 import { useComposerMetrics } from './hooks/use-composer-metrics'
 import { useComposerPlaceholder } from './hooks/use-composer-placeholder'
 import { useComposerPopout } from './hooks/use-composer-popout'
+import { useComposerEditorFlush } from './hooks/use-composer-editor-flush'
 import { useComposerQueue } from './hooks/use-composer-queue'
 import { useComposerScreenshot } from './hooks/use-composer-screenshot'
 import { useComposerSubmit } from './hooks/use-composer-submit'
@@ -262,6 +263,7 @@ export function ChatBar({
   // engine writes it — an explicit shared handle, not a back-reference.
   const queueEditRef = useRef<QueueEditState | null>(null)
   const composingRef = useRef(false) // true during IME composition (CJK input)
+  const editorRevisionRef = useRef(0)
   // The blur-close timer must not outlive the composer: an unmounted editor's
   // deferred closeTrigger() would setState after teardown (vitest reported it as
   // an unhandled "window is not defined" from paste-url-is-text.test.tsx).
@@ -366,6 +368,7 @@ export function ChatBar({
     backendSwitching: backendTransition !== null,
     busy,
     composingRef,
+    editorRevisionRef,
     onCancel,
     onSteer,
     onSubmit,
@@ -480,49 +483,10 @@ export function ChatBar({
     triggerLoading
   } = useComposerTrigger({ at, draftRef, editorRef, emoji, recordUndoPoint, requestMainFocus, setComposerText, slash })
 
-  // Pull the live contentEditable text into draftRef + the AUI composer state
-  // (which drives `hasComposerPayload` → the send button). Shared by the input
-  // and compositionend paths so committed IME text reaches state through either.
-  // A pending coalesced flush (rAF id). `composerPlainText` serializes the whole
-  // editor (O(n)), so running it on every event during a burst — holding a key,
-  // or holding Cmd+V into a growing editor — is O(n²) across the burst. The
-  // contentEditable DOM is the source of truth (submit + the compositionend /
-  // keydown paths re-read it synchronously), so collapsing the input/paste
-  // flushes to one per paint is lossless.
-  const flushRafRef = useRef<number | undefined>(undefined)
-
-  const flushEditorToDraft = (editor: HTMLDivElement, typing = false) => {
-    if (flushRafRef.current !== undefined) {
-      window.cancelAnimationFrame(flushRafRef.current)
-      flushRafRef.current = undefined
-    }
-
-    syncDraftFromEditor(typing, editor)
-
-    window.setTimeout(refreshTrigger, 0)
-  }
-
-  // Coalesce the high-frequency input/paste flushes to one per frame. Immediate
-  // paths (compositionend, Enter/keydown, submit) keep calling
-  // flushEditorToDraft directly, which cancels any pending coalesced run first.
-  const scheduleFlushEditorToDraft = (editor: HTMLDivElement) => {
-    if (flushRafRef.current !== undefined) {
-      return
-    }
-
-    flushRafRef.current = window.requestAnimationFrame(() => {
-      flushRafRef.current = undefined
-      flushEditorToDraft(editor, true)
-    })
-  }
-
-  useEffect(
-    () => () => {
-      if (flushRafRef.current !== undefined) {
-        window.cancelAnimationFrame(flushRafRef.current)
-      }
-    },
-    []
+  const { flushEditorToDraft, scheduleFlushEditorToDraft } = useComposerEditorFlush(
+    syncDraftFromEditor,
+    refreshTrigger,
+    editorRevisionRef
   )
 
   const handleEditorInput = (event: FormEvent<HTMLDivElement>) => {
@@ -1187,6 +1151,9 @@ export function ChatBar({
         }}
         onCompositionEnd={event => {
           composingRef.current = false
+          if (event.data) {
+            editorRevisionRef.current += 1
+          }
 
           // The input events fired *during* composition were skipped (they
           // carried uncommitted preedit text), and Chromium does NOT reliably

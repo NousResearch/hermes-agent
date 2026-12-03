@@ -91,6 +91,7 @@ interface UseComposerQueueArgs {
   busy: boolean
   clearDraft: () => void
   composingRef?: RefObject<boolean>
+  editorRevisionRef?: RefObject<number>
   draftRef: RefObject<string>
   editorRef?: RefObject<HTMLDivElement | null>
   focusInput: () => void
@@ -129,6 +130,7 @@ export function useComposerQueue({
   busy,
   clearDraft,
   composingRef,
+  editorRevisionRef,
   draftRef,
   editorRef,
   focusInput,
@@ -459,6 +461,7 @@ export function useComposerQueue({
     // of a continuation not yet admitted. The local queue holds it until the
     // continuation has completed.
     if (!replyPaused && serverOwnsComposerQueue(sessionId ?? activeQueueSessionKey)) {
+      const submittedRevision = editorRevisionRef?.current
       return Promise.resolve(
         onSubmit(frozen.frozenTransport ?? frozen.text, {
           attachments: cloneAttachments(attachments),
@@ -478,6 +481,7 @@ export function useComposerQueue({
           // edit and that flush, so only clear the draft that is still in the editor.
           if (
             currentQueueKeyRef.current === activeQueueSessionKey &&
+            editorRevisionRef?.current === submittedRevision &&
             draftRef.current === text &&
             !composingRef?.current &&
             (!editorRef?.current || sanitizeComposerInput(composerPlainText(editorRef.current)) === text)
@@ -510,7 +514,7 @@ export function useComposerQueue({
     triggerHaptic('selection')
 
     return true
-  }, [activeQueueSessionKey, attachments, clearDraft, composingRef, draftRef, editorRef, scope.attachments, onSubmit, replyPaused, sessionId, t])
+  }, [activeQueueSessionKey, attachments, clearDraft, composingRef, draftRef, editorRef, editorRevisionRef, scope.attachments, onSubmit, replyPaused, sessionId, t])
 
   // All queue drain paths share one lock + send-then-remove sequence.
   // `pickEntry` lets each caller choose head, by-id, or skip-edited, from the

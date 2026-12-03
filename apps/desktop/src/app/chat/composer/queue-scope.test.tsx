@@ -79,11 +79,14 @@ it('a new chat does not show the queue of the session just left (#139190)', asyn
 })
 
 it.each([
-  ['new input', 'second message', false, true, 'second message'],
-  ['active composition', 'first message', true, true, 'first message'],
-  ['unchanged draft', 'first message', false, true, ''],
-  ['rejected queue', 'first message', false, false, 'first message']
-] as const)('settles a server queue receipt with %s', async (_case, nextText, composing, accepted, expected) => {
+  ['new input', ['second message'], undefined, true, 'second message'],
+  ['active composition', [], 'active', true, 'first message'],
+  ['composition commits the same text', [], 'committed', true, 'first message'],
+  ['cancelled composition', [], 'cancelled', true, ''],
+  ['retyped identical draft', ['', 'first message'], undefined, true, 'first message'],
+  ['unchanged draft', [], undefined, true, ''],
+  ['rejected queue', [], undefined, false, 'first message']
+] as const)('settles a server queue receipt with %s', async (_case, edits, composition, accepted, expected) => {
   const previousConnection = $connection.get()
   $connection.set({ mode: 'local', wsUrl: 'ws://localhost/api/ws?native_dial=unminted' } as HermesConnection)
 
@@ -101,12 +104,15 @@ it.each([
     })
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith('first message', expect.objectContaining({ fromQueue: true }))
 
-    if (composing) {
+    if (composition) {
       fireEvent.compositionStart(editor)
+      if (composition !== 'active') {
+        fireEvent.compositionEnd(editor, { data: composition === 'committed' ? 'first message' : '' })
+      }
     }
 
-    if (nextText !== 'first message') {
-      editor.textContent = nextText
+    for (const text of edits) {
+      editor.textContent = text
       fireEvent.input(editor)
     }
 

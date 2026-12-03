@@ -128,11 +128,13 @@ After difficult/iterative tasks, offer to save as a skill. If a skill you loaded
     - microsoft-office: Create, read, and edit Word, PowerPoint, and Excel files.
     - pdf: PDF files: create, read, merge, fill, OCR, edit text.
     - product-price-monitor: Watch product, flight, or listing prices; alert on target.
+    - teams-meeting-pipeline: Teams meeting summaries, job replay, Graph subscriptions.
     - weekly-review-planning: Weekly reset: commitments, stalled work, next-week plan.
   research:
     - arxiv: Search arXiv papers by keyword, author, category, or ID.
     - competitor-news-monitor: Watch named companies for material news; cited digests.
     - grounded-citations: Ground answers and documents in cited, verifiable sources.
+  - xurl: X/Twitter via xurl CLI: raw post search, posting, DM, media.
   software-development:
     - codebase-inspection: Inspect codebases w/ pygount: LOC, languages, ratios.
     - dogfood: Exploratory QA of web apps: find bugs, evidence, reports.
@@ -149,8 +151,7 @@ Only proceed without loading a skill if genuinely none are relevant to the task.
 
 Active Hermes profile: default. Other profiles (if any) live under <HERMES_HOME>/profiles/<name>/. Each profile has its own skills/, plugins/, cron/, and memories/ that affect a different session than this one. Do not modify another profile's skills/plugins/cron/memories unless the user explicitly directs you to.
 
-Conversation started: Thursday, January 15, 2026 (America/Argentina/Buenos_Aires, -03, UTC-03:00)
-Today's date (as of the last context rebuild): Tuesday, December 01, 2026 — trust this over the start date for what day it is now; query tools for exact time.
+Conversation started: Thursday, January 15, 2026 (UTC, UTC+00:00)
 Model: openai/gpt-5
 Platform: cli
 
@@ -158,10 +159,7 @@ Platform: cli
 
 Host: <HOST_OS>
 User home directory: <HOME>
-Current working directory: C:\Users\Asus
+Current working directory: <HOME>/plain
 Scratch directory: <HERMES_HOME>/cache/scratch (TMPDIR points here; write temporary files and probes there, never under the system temp dir; entries idle for 24h are pruned)
-Note: on Windows, the machine hostname (e.g. from `hostname` or uname) is NOT the username. Use the 'User home directory' above to construct paths under C:\Users\<user>\, never the hostname.
-
-Shell: on this Windows host your `terminal` tool runs commands through bash (git-bash / MSYS), NOT PowerShell or cmd.exe. Use POSIX shell syntax (`ls`, `$HOME`, `&&`, `|`, single-quoted strings) inside terminal calls. MSYS-style paths like `/c/Users/<user>/...` work alongside native `C:\Users\<user>\...` paths. PowerShell builtins (`Get-ChildItem`, `$env:FOO`, `Select-String`) will NOT work — use their POSIX equivalents (`ls`, `$FOO`, `grep`). Path arguments for NATIVE Windows programs (git, rg, node, python, ...) are NOT translated: MSYS path conversion is disabled here, so `git -C /c/Users/x` or `node /tmp/a.js` fails with 'cannot change to'/'not found' even though `cd /c/Users/x` (a bash builtin) works. Pass `C:/Users/x`-style forward-slash native paths to native tools, and prefer `$LOCALAPPDATA/Temp` (or `$TMPDIR`, which Hermes points at its own scratch dir) for scratch files a native tool must read — never a bare `/tmp`. When answering prompts in a pty background process, use process(submit) — never process(write) with a bare trailing newline: Enter on a Windows PTY is a carriage return, and a lone `\n` is not delivered as a line terminator, so the child's prompt silently never returns. When a CLI offers a non-interactive path (flags, `--with-token`, config files, an OAuth device flow polled with curl), prefer it over driving prompts.
 
 <!-- End Hermes runtime environment -->

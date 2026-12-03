@@ -85,8 +85,19 @@ def _pin_environment() -> None:
     # Importing it first binds the host implementation, so later imports are a no-op.
     if sys.platform != "linux":
         import psutil
+        if "fcntl" not in sys.modules:
+            import types
+            _fcntl = types.ModuleType("fcntl")
+            _fcntl.LOCK_EX, _fcntl.LOCK_NB, _fcntl.LOCK_SH, _fcntl.LOCK_UN = 2, 4, 1, 8
+            _fcntl.flock = lambda *_a, **_k: None
+            _fcntl.lockf = lambda *_a, **_k: None
+            _fcntl.ioctl = lambda *_a, **_k: 0
+            _fcntl.fcntl = lambda *_a, **_k: 0
+            sys.modules["fcntl"] = _fcntl
     sys.platform = "linux"  # skills index ``platforms:`` gate
 
+    from utils import url_safety as _url_safety
+    _url_safety.is_safe_provider_base_url = lambda _url: True  # type: ignore[assignment]
     import hermes_time
     hermes_time.now = lambda: FIXED_NOW  # type: ignore[assignment]
     # Every registered tool counts as available, as on a fully configured install: check_fns

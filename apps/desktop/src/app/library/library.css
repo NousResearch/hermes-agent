@@ -216,9 +216,10 @@
 }
 
 .library-col-tag {
-  /* 44px — Figma 1163:18156's tag cell. At 56px the extra 12px came out of the last
-     track, so the "Added" date line sat left of its own column and header. */
-  width: 2.75rem;
+  /* 64px: the 12px of cell padding leaves 52px for the pill, and a five-letter tag
+     like IMAGE (Mona Sans 12px + caption tracking, 4px inline padding) is 50.3px,
+     so no tag spills into the name track. */
+  width: 4rem;
 }
 
 .library-col-name {
@@ -231,7 +232,7 @@
 
 .library-tag {
   display: inline-block;
-  padding: 0.1875rem 0.3125rem;
+  padding: 0.1875rem 0.25rem;
   border-radius: var(--portal-radius-control);
   background: var(--portal-surface-control-pressed);
   color: var(--portal-text-secondary);

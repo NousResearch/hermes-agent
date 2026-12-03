@@ -201,20 +201,52 @@ function mergeJumpedNewerHistoryPage(
   }
 }
 
+/**
+ * Replace the held window from `promptRowId` on with a page read from that same
+ * prompt. The fresh read hydrates the whole turn at once, so a turn the page
+ * limit cut keeps its folds and tool results instead of gaining a second copy.
+ */
+function spliceFromPrompt(current: HistoryPage, reread: HistoryPage, promptRowId: number): HistoryPage {
+  const at = current.messages.findIndex(message => message.role === 'user' && message.rowId === promptRowId)
+
+  return {
+    ...current,
+    messages: [...current.messages.slice(0, at), ...reread.messages],
+    newerAvailable: reread.newerAvailable,
+    endOffset: reread.endOffset,
+    lastRowId: reread.lastRowId ?? current.lastRowId
+  }
+}
+
+/**
+ * The forward offset read landed behind this window (a rotated lineage counts
+ * its ancestors' rows; `/around` counts the resolved session's). Continue on
+ * `/around`'s own rows instead: first from the window's last prompt, whose turn
+ * the 120-row page usually cut, then from the next prompt mark once that turn
+ * alone fills a page. A lookup the index could not finish is not EOF.
+ */
 async function resolveShiftedNewerPage(
   storedId: string,
   scope: ProfileScope,
   current: HistoryPage,
   signal: AbortSignal
 ): Promise<{ changed: boolean; page: HistoryPage }> {
-  const lastPrompt = [...current.messages]
-    .reverse()
-    .find(message => message.role === 'user' && message.rowId !== undefined)?.rowId
+  const lastPrompt = current.messages.findLast(message => message.role === 'user' && message.rowId !== undefined)?.rowId
+
+  if (lastPrompt !== undefined) {
+    const reread = await fetchHistoryWindow(storedId, lastPrompt, scope, signal)
+
+    if (reread.endOffset > current.endOffset) {
+      return { changed: true, page: spliceFromPrompt(current, reread, lastPrompt) }
+    }
+  }
 
   const nextPrompt = await nextPromptRowId(storedId, scope, lastPrompt)
 
   if (nextPrompt === null) {
-    return { changed: false, page: { ...current, newerAvailable: false } }
+    const complete = cachedTimelineIndex(timelineIndexKey(storedId, scope))?.complete === true
+
+    return { changed: false, page: complete ? { ...current, newerAvailable: false } : current }
   }
 
   const jumped = await fetchHistoryWindow(storedId, nextPrompt, scope, signal)
@@ -428,7 +460,7 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
       // Multi-segment rotated compression lineages include ancestor rows in
       // `/messages?order=oldest`, which shifts its offset relative to `/around`.
       // If the returned page does not advance past this window's last durable
-      // row, fall back to the next prompt mark on the shared timeline index.
+      // row, continue on /around's own rows (resolveShiftedNewerPage).
       const shiftedBehind =
         current.lastRowId !== undefined &&
         next.lastRowId !== undefined &&

@@ -172,3 +172,19 @@ it.each([
   expect(gwRequest).not.toHaveBeenCalledWith('session.workspace.move', expect.anything())
   expect(setSessionProjectMembershipRemote).not.toHaveBeenCalled()
 })
+
+it("patches only the moved chat's row, not a same-id copy in another profile", async () => {
+  recordPortalBackendProjectSupport(owner, true)
+  $projectTree.set([{ id: 'p_app', isAuto: false, label: 'App', path: '/work/app', repos: [], sessionCount: 0 }])
+  $sessions.set([
+    { cwd: '/work/old', id: 's-1', profile: 'default', project_id: null, started_at: 1 },
+    { cwd: '/research/old', id: 's-1', profile: 'research', project_id: 'p_research', started_at: 1 }
+  ] as never)
+  gwRequest.mockResolvedValue({ branch: 'main', cwd: '/work/app', git_repo_root: '/work/app' })
+  setSessionProjectMembershipRemote.mockResolvedValue({ ok: true, project_id: 'p_app', revision: 2 })
+
+  await moveSessionToProject('s-1', 'p_app', 'default')
+
+  expect($sessions.get()[0]).toMatchObject({ cwd: '/work/app', project_id: 'p_app' })
+  expect($sessions.get()[1]).toMatchObject({ cwd: '/research/old', project_id: 'p_research' })
+})

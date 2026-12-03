@@ -846,7 +846,8 @@ export async function moveSessionToProject(
   const { activeProfile, connectionId, gateway } = await openGatewayForCurrentOwner()
   const ownerProfile = (profile || activeProfile || 'default').trim() || 'default'
   const owner = { connectionId, profile: ownerProfile }
-  const ownerRows = $sessions.get().filter(s => (s.profile || 'default').toLowerCase() === ownerProfile.toLowerCase())
+  const isOwnerRow = (s: SessionInfo) => (s.profile || 'default').toLowerCase() === ownerProfile.toLowerCase()
+  const ownerRows = $sessions.get().filter(isOwnerRow)
   const backendCapable = ownerSupportsProjectMembership(owner, ownerRows)
 
   // The shared owner refuses a move while a turn runs (its frozen policy would change under it).
@@ -862,14 +863,15 @@ export async function moveSessionToProject(
 
   const moved = res.cwd || cwd
   const patchSessionRow = (extra?: { project_id?: string | null }) => {
-    // After a switch, `$sessions` lists another machine's rows; a same-id copy there is not this chat.
+    // After a switch, `$sessions` lists another machine's rows; a same-id copy there, or in another
+    // profile on this machine, is not this chat.
     if (activeGatewayConnectionId() !== owner.connectionId) {
       return
     }
 
     setSessions(prev =>
       prev.map(s =>
-        sessionMatchesStoredId(s, sessionId)
+        isOwnerRow(s) && sessionMatchesStoredId(s, sessionId)
           ? {
               ...s,
               cwd: moved,

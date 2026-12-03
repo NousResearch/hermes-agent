@@ -2,12 +2,12 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 355
+   "undecided": 356
   },
   "rpc": {
    "authority": 117,
    "keep-host-wide": 1,
-   "undecided": 179
+   "undecided": 180
   },
   "websocket": {
    "undecided": 10
@@ -361,6 +361,7 @@
   {"current_path": "hermes_cli.web_routers.status:update_learning_node", "decision": "undecided", "handler": "PUT /api/learning/node", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.mcp:replace_mcp_servers", "decision": "undecided", "handler": "PUT /api/mcp/servers", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.mcp:set_mcp_server_enabled", "decision": "undecided", "handler": "PUT /api/mcp/servers/{name}/enabled", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.mcp:set_mcp_server_tools", "decision": "undecided", "handler": "PUT /api/mcp/servers/{name}/tools", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:set_memory_provider", "decision": "undecided", "handler": "PUT /api/memory/provider", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.memory_providers:update_memory_provider_config", "decision": "undecided", "handler": "PUT /api/memory/providers/{name}/config", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.messaging:update_messaging_platform", "decision": "undecided", "handler": "PUT /api/messaging/platforms/{platform_id}", "kind": "http", "ref": ""},
@@ -511,6 +512,7 @@
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "mcp.servers.oauth.start", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "mcp.servers.remove", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "mcp.servers.set_api_key", "kind": "rpc", "ref": "D3"},
+  {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "mcp.servers.set_tools", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "mcp.servers.status", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "mcp.servers.test", "kind": "rpc", "ref": "D3"},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "message.react", "kind": "rpc", "ref": ""},

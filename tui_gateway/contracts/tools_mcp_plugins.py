@@ -395,6 +395,7 @@ class McpServerSummary(Result):
     tools: JsonValue | None = None
     source: McpServerSource
     plugin: str | None = None
+    description: str | None = None
 
 
 class McpServersListResult(Result):
@@ -477,9 +478,22 @@ method("mcp.servers.set_api_key", params=McpServersSetApiKeyParams, result=McpSe
        doc="Store a credential in the profile's .env and reference it from the server config (header or env).")
 
 
+class McpToolAnnotations(Result):
+    readOnlyHint: bool | None = None
+    destructiveHint: bool | None = None
+    idempotentHint: bool | None = None
+    openWorldHint: bool | None = None
+
+
 class McpProbeTool(Result):
     name: str
     description: str
+    schema_chars: int | None = None
+    annotations: McpToolAnnotations | None = None
+
+
+class McpServersTestParams(McpServerNameParams):
+    refresh: bool = False
 
 
 class McpServersTestResult(Result):
@@ -494,8 +508,28 @@ class McpServersTestResult(Result):
     oauth_tokens_present: bool | None = None
 
 
-method("mcp.servers.test", params=McpServerNameParams, result=McpServersTestResult,
-       doc="Connect, list tools, disconnect — an OAuth server with no token on disk is reported as not ok.")
+method("mcp.servers.test", params=McpServersTestParams, result=McpServersTestResult,
+       doc="Return live server tools when connected (unless refresh=true), else probe; OAuth without token is not ok.")
+
+
+class McpToolsFilter(Result):
+    include: list[str] | None = None
+    exclude: list[str] | None = None
+
+
+class McpServersSetToolsParams(McpServerNameParams):
+    include: list[str] | None = None
+    exclude: list[str] | None = None
+
+
+class McpServersSetToolsResult(Result):
+    ok: bool
+    name: str
+    tools: McpToolsFilter | None = None
+
+
+method("mcp.servers.set_tools", params=McpServersSetToolsParams, result=McpServersSetToolsResult,
+       doc="Persist per-server include/exclude tool filters for both config and plugin MCP servers.")
 
 
 class McpServersRemoveResult(Result):

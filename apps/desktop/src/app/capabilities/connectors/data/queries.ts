@@ -1,4 +1,5 @@
 import type { ConnectorAccountRow, ConnectorToolsResult } from '@hermes/shared'
+import { useStore } from '@nanostores/react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo } from 'react'
 
@@ -9,6 +10,7 @@ import { isMissingRpcMethod, isOutOfSyncRpcParams } from '@/lib/gateway-rpc'
 import { queryClient } from '@/lib/query-client'
 import { $freeTierTurnCompleted, noteFreeTierAppConnected } from '@/store/free-tier-sign-in'
 import { notifyError } from '@/store/notifications'
+import { $gatewayState } from '@/store/session'
 
 import { hostedPhase } from '../derive'
 import { toolReadStatus } from '../derive-tools'
@@ -202,8 +204,10 @@ export function useHostedConnectors(scope: ProfileScope): HostedConnectorsView {
 
 const NO_PLUGIN_SERVERS: LocalServerInput[] = []
 
-export function usePluginServers(scope: ProfileScope): LocalServerInput[] {
+export function usePluginServers(scope: ProfileScope, enabled = true): LocalServerInput[] {
+  const gatewayState = useStore($gatewayState)
   const plugins = useQuery({
+    enabled: enabled && gatewayState === 'open',
     gcTime: CONNECTOR_GC_TIME,
     queryFn: async () => {
       const [list, runtime] = await Promise.all([listMcpServers(scope), mcpServerStatus(scope)])

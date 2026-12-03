@@ -711,9 +711,15 @@ def _portable_mcp_servers(safe_servers: dict[str, dict], rejected: frozenset[str
     from tools.mcp.costs import CONFIG_KEYS
     carried_keys = (*CONFIG_KEYS, "trust")
     try:
+        from hermes_cli.config import load_config  # health: allow PLC0415 -- lazy CLI import avoids circular startup import
         from hermes_cli.plugins import discover_plugins, get_plugin_manager
+        from hermes_cli.plugins_state import get_plugin_mcp_tools_override  # health: allow PLC0415 -- lazy CLI import avoids circular startup import
         discover_plugins()
-        portable = _render_portable_mcp_servers(get_plugin_manager().get_portable_mcp_servers())
+        manager = get_plugin_manager()
+        portable = _render_portable_mcp_servers(manager.get_portable_mcp_servers())
+        owners_fn = getattr(manager, "get_portable_mcp_server_plugins", None)
+        owners = owners_fn() if callable(owners_fn) else {}
+        user_cfg = load_config() if owners else {}
         # A native entry replaces the package's command, which never spawns: only its budget is merged, so
         # only the budget is checked (a suspicious unused command must not strip the replacement's limits).
         replaced = {n: c for n, c in portable.items() if n in safe_servers and n not in rejected}
@@ -736,7 +742,11 @@ def _portable_mcp_servers(safe_servers: dict[str, dict], rejected: frozenset[str
                 else:
                     logger.warning("Portable MCP server '%s' conflicts with native config; skipping", name)
             else:
-                safe_servers[name] = cfg
+                entry = dict(cfg)
+                plugin_id = owners.get(name)
+                if plugin_id and (tools_override := get_plugin_mcp_tools_override(user_cfg, plugin_id, name)):
+                    entry["tools"] = tools_override
+                safe_servers[name] = entry
     except Exception:
         logger.debug("Failed to load portable MCP servers", exc_info=True)
 

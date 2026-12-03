@@ -6,19 +6,20 @@ helpers) is read through ``_core`` so ``mock.patch("tools.mcp.client.X")`` keeps
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
-from tools.mcp.common import _core, _parse_boolish, mcp_server_enabled
+from typing import Any, Dict, List, Optional, Set, Tuple
+from tools.mcp.common import _core, _parse_boolish, mcp_field, mcp_server_enabled
 from tools.mcp import config as _config
 from tools.mcp import errors as _errors
 from tools.mcp import lifecycle as _lifecycle
 from tools.mcp import loop as _loop
 from tools.mcp import registration as _registration
-from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
+from tools.mcp.schema import MCP_TOOL_NAME_PREFIX, _convert_mcp_schema
 from tools.mcp.scope import _key_name, _key_scope, _key_visible_in_scope, _resolve_server_key, _server_key
 
 logger = logging.getLogger("tools.mcp.client")
@@ -966,6 +967,66 @@ def has_registered_mcp_tools() -> bool:
     refresh hook stays idle for zero-tool servers."""
     with _core._lock:
         return bool(_core._mcp_tool_server_names)
+
+
+def extract_tool_annotations(mcp_tool: Any) -> dict[str, bool] | None:
+    """Return explicit boolean MCP ToolAnnotations in camelCase wire shape, or None if absent."""
+    annotations = getattr(mcp_tool, "annotations", None)
+    if annotations is None:
+        return None
+    fields = (
+        ("readOnlyHint", "read_only_hint"),
+        ("destructiveHint", "destructive_hint"),
+        ("idempotentHint", "idempotent_hint"),
+        ("openWorldHint", "open_world_hint"),
+    )
+    out: dict[str, bool] = {}
+    for camel, snake in fields:
+        if isinstance(annotations, dict):
+            raw = annotations.get(camel, annotations.get(snake))
+        else:
+            raw = mcp_field(annotations, snake, camel)
+        if isinstance(raw, bool):
+            out[camel] = raw
+    return out or None
+
+
+def format_mcp_tool_rows(server_name: str, tools: list[Any]) -> list[dict[str, Any]]:
+    """Format SDK/cached MCP Tool objects into probe-response rows with schema_chars and annotations."""
+    rows: list[dict[str, Any]] = []
+    for t in tools:
+        tool_name = getattr(t, "name", None)
+        if not tool_name:
+            continue
+        desc = getattr(t, "description", "") or ""
+        if len(desc) > 80:
+            desc = desc[:77] + "..."
+        row: dict[str, Any] = {"name": tool_name, "description": desc}
+        try:
+            row["schema_chars"] = len(json.dumps(_convert_mcp_schema(server_name, t), separators=(",", ":"), default=str))
+        except (TypeError, ValueError, KeyError, AttributeError):
+            logger.debug("MCP server '%s': could not measure schema_chars for tool '%s'", server_name, tool_name, exc_info=True)
+        if (annotations := extract_tool_annotations(t)) is not None:
+            row["annotations"] = annotations
+        rows.append(row)
+    return rows
+
+
+def get_live_mcp_server_tools(name: str, *, include_runtime: bool = True) -> dict[str, Any] | None:
+    """Return cached tools from a live connected MCP server in the current profile scope, or None."""
+    if not include_runtime:
+        return None
+    current_scope = _core._mcp_registry_scope()
+    with _core._lock:
+        server = next(
+            (s for k, s in _core._servers.items()
+             if _key_name(k) == name and _core._server_visible_in_scope(k, current_scope)),
+            None,
+        )
+        if server is None or getattr(server, "session", None) is None:
+            return None
+        tools = list(getattr(server, "_tools", None) or ())
+    return {"tools": format_mcp_tool_rows(name, tools), "prompts": 0, "resources": 0}
 
 
 def get_registered_mcp_server_names() -> set:

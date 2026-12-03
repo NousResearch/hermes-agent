@@ -3,7 +3,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
-import type { HermesGateway, ProfileScope } from '@/hermes'
+import { pluginSettingsRouteHref } from '@/contrib/settings-pages'
+import { type HermesGateway, type ProfileScope, profileScopeKey } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { $freeTierStatus } from '@/store/free-tier'
 import { $freeTierSignIn, $openAppWindows } from '@/store/free-tier-sign-in'
@@ -74,7 +75,8 @@ export function ConnectorsTab({
   const agentCopy = useAgentCapabilityCopy()
 
   const hosted = useHostedConnectors(profile)
-  const mcp = useMcpServers({ gateway, profile })
+  const pluginServers = usePluginServers(profile)
+  const mcp = useMcpServers({ gateway, pluginServers, profile })
   const abandoned = useStore($abandonedConnects)
   const freeTier = useStore($freeTierStatus)
 
@@ -110,7 +112,6 @@ export function ConnectorsTab({
   const bundled = useMemo(() => joinBundledEntries(mcp.availableCatalog), [mcp.availableCatalog])
 
   const lastKnownServers = useMemo(() => seedLocalServers(profile), [profile])
-  const pluginServers = usePluginServers(profile)
 
   const servers = useMemo(
     () => [...(mcp.configLoading ? lastKnownServers : local), ...pluginServers],
@@ -243,6 +244,14 @@ export function ConnectorsTab({
     return { ok: true }
   }
 
+  const openPluginSettings = useCallback(
+    (plugin: string) => {
+      const scopedProfile = profile ? profileScopeKey(profile).split(':').pop() ?? null : null
+      navigate(pluginSettingsRouteHref({ agent: plugin }, scopedProfile))
+    },
+    [navigate, profile]
+  )
+
   return (
     <div
       className={
@@ -300,6 +309,7 @@ export function ConnectorsTab({
           onGiveUp={opId => void write(connector.giveUp(opId))}
           onInstall={(card, env) => void startInstall(card, env)}
           onOpenCard={card => setOpenKey(cardKey(card))}
+          onOpenPlugins={openPluginSettings}
           onPrefetch={card => prefetchConnectorTools(profile, card)}
           onReconnect={(card, account) => void startConnect(card, true, account)}
           onRemoveAccount={(_, account) => remover.disconnect(account.connection_id)}

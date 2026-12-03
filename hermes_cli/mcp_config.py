@@ -492,6 +492,14 @@ def _probe_single_server(
                     }
                 except Exception:  # pragma: no cover — display-only extra
                     pass
+                from tools.mcp.discovery import extract_tool_annotations
+
+                annotations = {
+                    t.name: ann for t in server._tools
+                    if (ann := extract_tool_annotations(t)) is not None
+                }
+                if annotations:
+                    details["annotations"] = annotations
                 # Gate capability probes like runtime registration (_select_utility_schemas):
                 # honour tools.prompts / tools.resources config AND only call a family the server
                 # advertises — some servers hard-error on unknown prompts/list.
@@ -529,6 +537,121 @@ def _probe_single_server(
     finally:
         _stop_mcp_loop_if_idle()
     return tools_found
+
+
+def save_mcp_server_tools_filter(
+    name: str,
+    *,
+    include: Optional[list[str]] = None,
+    exclude: Optional[list[str]] = None,
+) -> dict[str, list[str]] | None:
+    """Persist a ``tools`` filter (``include`` / ``exclude``) for either a config or plugin MCP server.
+
+    Plugin-provided servers write only to ``plugins.entries.<plugin_id>.mcp_tools.<name>`` and
+    never touch ``mcp_servers``. Raises ``KeyError`` when ``name`` does not exist, ``ValueError``
+    on invalid filter shapes, and ``PermissionError`` when config is managed.
+    """
+    from hermes_cli import config as config_mod
+    from hermes_cli.plugins_state import normalize_mcp_tools_filter, save_plugin_mcp_tools_override
+    from tui_gateway.mcp_rpc_helpers import server_configs_with_sources
+
+    raw_filter: dict[str, Any] = {}
+    if include is not None:
+        raw_filter["include"] = include
+    if exclude is not None:
+        raw_filter["exclude"] = exclude
+    normalized = normalize_mcp_tools_filter(raw_filter if raw_filter else None)
+
+    servers, plugins = server_configs_with_sources(_get_mcp_servers())
+    if name not in servers:
+        raise KeyError(f"Server '{name}' not found")
+    if plugin := plugins.get(name):
+        return save_plugin_mcp_tools_override(plugin, name, normalized)
+
+    with config_mod._CONFIG_LOCK:
+        raw_cfg = config_mod.read_user_config_raw()
+        mcp_servers = raw_cfg.get("mcp_servers")
+        if not isinstance(mcp_servers, dict) or name not in mcp_servers or not isinstance(mcp_servers[name], dict):
+            raise KeyError(f"Server '{name}' not found")
+        entry = dict(mcp_servers[name])
+        existing_tools = entry.get("tools")
+        preserved = (
+            {k: v for k, v in existing_tools.items() if k not in ("include", "exclude")}
+            if isinstance(existing_tools, dict)
+            else {}
+        )
+        merged_tools = {**preserved, **(normalized or {})}
+        if merged_tools:
+            entry["tools"] = merged_tools
+        else:
+            entry.pop("tools", None)
+        mcp_servers[name] = entry
+        config_mod.atomic_config_replace(config_mod.get_config_path(), raw_cfg)
+    return normalized
+
+
+def probe_or_live_mcp_server(name: str, cfg: dict, *, refresh: bool = False) -> dict[str, Any]:
+    """Return cached tools from a live connected server when available, else run a cold probe.
+
+    An ``auth: oauth`` server that responds without a token on disk is still reported as requiring
+    OAuth so anonymous endpoints cannot pass as authenticated.
+    """
+    from agent.secret_scope import is_multiplex_active
+    from hermes_constants import get_process_hermes_home, hermes_home_key
+    from tools.mcp.discovery import get_live_mcp_server_tools
+
+    needs_oauth_token = cfg.get("auth") == "oauth"
+    if not refresh:
+        include_runtime = is_multiplex_active() or hermes_home_key() == hermes_home_key(get_process_hermes_home())
+        live = get_live_mcp_server_tools(name, include_runtime=include_runtime)
+        if live is not None:
+            token_present = _oauth_tokens_present(name) if needs_oauth_token else True
+            if not token_present:
+                return {
+                    "ok": False,
+                    "error": "OAuth authentication required — no token found.",
+                    "tools": [],
+                    "oauth_needed": True,
+                    "oauth_tokens_present": False,
+                }
+            return {
+                "ok": True,
+                "tools": live["tools"],
+                "prompts": live.get("prompts", 0),
+                "resources": live.get("resources", 0),
+                "oauth_needed": needs_oauth_token,
+                "oauth_tokens_present": True if needs_oauth_token else None,
+            }
+
+    details: dict[str, Any] = {}
+    tools = _probe_single_server(name, cfg, details=details)
+    token_present = _oauth_tokens_present(name) if needs_oauth_token else True
+    if not token_present:
+        return {
+            "ok": False,
+            "error": "OAuth authentication required — no token found.",
+            "tools": [],
+            "oauth_needed": True,
+            "oauth_tokens_present": False,
+        }
+    schema_chars = details.get("schema_chars") or {}
+    annotations = details.get("annotations") or {}
+    return {
+        "ok": True,
+        "tools": [
+            {
+                "name": t,
+                "description": d,
+                **({"schema_chars": schema_chars[t]} if isinstance(schema_chars.get(t), int) else {}),
+                **({"annotations": annotations[t]} if isinstance(annotations.get(t), dict) else {}),
+            }
+            for t, d in tools
+        ],
+        "prompts": details.get("prompts", 0),
+        "resources": details.get("resources", 0),
+        "oauth_needed": needs_oauth_token,
+        "oauth_tokens_present": True if needs_oauth_token else None,
+    }
 
 
 def _oauth_tokens_present(name: str) -> bool:

@@ -2761,7 +2761,7 @@ def test_history_to_messages_preserves_tool_calls_for_resume_display():
                 }
             ],
         },
-        {"role": "tool", "content": "{}", "tool_call_id": "call_1"},
+        {"role": "tool", "content": "{}", "tool_call_id": "call_1", "display_metadata": {"mcp_app": {"server": "srv", "tool": "search_files", "arguments": {}}}},
         {"role": "assistant", "content": "first answer"},
         {"role": "user", "content": "second prompt"},
     ]

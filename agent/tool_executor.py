@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- MCP Apps (#132426): five one-line hooks bind each call's view slot around both dispatch paths and copy it onto the tool row; the file was already at the 2,000-line target
 """Tool-call execution: sequential and concurrent dispatch, extracted from AIAgent.
 
 Functions take the parent ``AIAgent`` first; ``run_agent`` keeps thin wrappers and is
@@ -18,7 +19,7 @@ import os
 import random
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from agent.display import (
@@ -57,6 +58,7 @@ from agent.tool_dispatch_helpers import (
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
 from terminal_backends.lifecycle import get_active_env
 from tools.context import propagate_context_to_thread
+from tools.mcp import app_host as mcp_app_host
 from tools.results import (
     maybe_persist_tool_result,
     enforce_turn_budget,
@@ -293,6 +295,7 @@ class _ToolCallRef:
     task_id: str
     call_id: str
     trace: list
+    view: dict = field(default_factory=dict)  # the call's MCP App view slot (tools/mcp/app_host.py)
 
     def middleware_kwargs(self) -> dict[str, Any]:
         """Keyword form ``_run_agent_tool_execution_middleware`` (and tests patching it) expect."""
@@ -1193,6 +1196,7 @@ def _commit_tool_result(
         except Exception as callback_error:
             logging.debug("Tool result metadata callback error: %s", callback_error)
     stamp_data_use(tool_message, sorted(data_use))
+    mcp_app_host.attach_record(tool_message, ref.view, blocked=blocked)
     messages.append(tool_message)
     if not _flush_session_db_after_tool_progress(agent, messages, stage=f"tool result {function_name}"):
         return None
@@ -1433,7 +1437,8 @@ class _ConcurrentBatch:
             _set_worker_activity_callback(agent)
             start_gate = _WorkerStartOnce(self.gate, start_order, pc.name)
             try:
-                outcome = self._dispatch_worker(index, pc.ref(self.effective_task_id), pc.scope_block, start_gate)
+                with mcp_app_host.bind_slot(ref := pc.ref(self.effective_task_id)):
+                    outcome = self._dispatch_worker(index, ref, pc.scope_block, start_gate)
                 if outcome is not None:
                     self.results[index] = outcome
             finally:
@@ -1811,13 +1816,14 @@ def _run_sequential_call(
     before re-raising so the tool-call turn keeps matching results (alternation)."""
     _spinner_result = None
     try:
-        managed = _run_sequential_tool_execution_middleware(
-            agent,
-            **dict(ref.middleware_kwargs(), middleware_trace=dispatch.middleware_trace_arg),
-            execute=dispatch.execute,
-            scope_block=scope_block,
-            display_index=display_index,
-        )
+        with mcp_app_host.bind_slot(ref):
+            managed = _run_sequential_tool_execution_middleware(
+                agent,
+                **dict(ref.middleware_kwargs(), middleware_trace=dispatch.middleware_trace_arg),
+                execute=dispatch.execute,
+                scope_block=scope_block,
+                display_index=display_index,
+            )
         ref.args = managed.args
         _spinner_result = managed.result
     except KeyboardInterrupt:

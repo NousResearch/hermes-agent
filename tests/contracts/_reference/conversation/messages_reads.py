@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from typing import Any, Iterator, Optional, Sequence
 
@@ -30,7 +31,7 @@ from persistence.conversation.messages import (
     TranscriptView,
     Watermark,
 )
-from persistence.core.identity import MessageId, SessionId
+from persistence.core.identity import JsonValue, MessageId, SessionId
 
 from .._authority import authority_state
 from . import _turn_policy as policy
@@ -209,6 +210,17 @@ class MessageReadsMixin(MessageBase):
                 content = _todo_content(rows, index, max_chars)
                 if content is not None:
                     return content
+        return None
+
+    def tool_call(self, session_id: SessionId, tool_call_id: str) -> Optional[dict[str, JsonValue]]:
+        scope = self._backend.scope
+        if not session_id or not tool_call_id:
+            return None
+        for sid in reversed(resume_lineage(self._backend, scope, str(session_id))):
+            for _sid, row in reversed(self._pairs(scope, [sid])):
+                m = row.message
+                if row.visibility is not RowVisibility.REWOUND and m.role == "tool" and m.tool_call_id == tool_call_id:
+                    return copy.deepcopy(dict(m.display_metadata or {}))
         return None
 
     def _timeline_slots(self, scope: ProfileScope, session_id: SessionId) -> list[tuple[int, _StoredRow, str]]:

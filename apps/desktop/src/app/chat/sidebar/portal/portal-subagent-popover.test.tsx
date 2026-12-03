@@ -4,9 +4,12 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { type KeybindRuntimeDeps, useKeybinds } from '@/app/hooks/use-keybinds'
+import { FindBar } from '@/components/find-bar'
+import { I18nProvider } from '@/i18n'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { ESCAPE_PRIORITY, pushEscapeLayer } from '@/lib/escape-layers'
 import { releaseApprovalKey } from '@/lib/keybinds/approval-keys'
+import { $findInPage, closeFindBar, openFindBar } from '@/store/find-in-page'
 import { $sessions } from '@/store/session'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { $subagentsBySession, type SubagentProgress, type SubagentStatus } from '@/store/subagents'
@@ -94,6 +97,7 @@ afterEach(() => {
   cleanup()
   window.removeEventListener('keydown', windowEscape)
   windowEscape.mockReset()
+  closeFindBar()
   closeSubagentPopover()
   releaseApprovalKey()
   clearAllSessionStates()
@@ -156,6 +160,29 @@ describe('Escape over the open subagent popover', () => {
     } finally {
       releaseDrag()
     }
+  })
+
+  it('leaves the key to Find in Page opened over it', () => {
+    mountOpenPopover()
+
+    // Opened while the popover is up (the pointer never left the row): the bar's window listener
+    // registers after the popover's.
+    act(() => openFindBar())
+    render(
+      <MemoryRouter>
+        <I18nProvider configClient={null} initialLocale="en">
+          <FindBar />
+        </I18nProvider>
+      </MemoryRouter>
+    )
+    expect(screen.getByRole('search')).toBeTruthy()
+
+    escapeOn(screen.getByTestId('row'))
+    expect($findInPage.get().active).toBe(false)
+    expect(screen.getByRole('tooltip')).toBeTruthy()
+
+    escapeOn(screen.getByTestId('row'))
+    expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
   it('is not taken by the global dispatcher to answer a pending approval', () => {

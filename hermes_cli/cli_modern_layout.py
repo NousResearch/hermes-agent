@@ -101,7 +101,12 @@ def _take_gap() -> str:
 def user_echo_markup(text: str, accent_hex: str, ts_suffix: str = "") -> str:
     """Rich markup for a submitted single-line user message: ``❯ text``."""
     from rich.markup import escape
-    return f"[bold {accent_hex}]{escape(prompt_glyph())}[/] [bold]{escape(text)}[/]{ts_suffix}"
+    try:
+        from hermes_cli.skin_engine import get_active_skin
+        user_color = get_active_skin().get_color("ui_user_echo", "#4EEBD4")
+    except Exception:
+        user_color = "#4EEBD4"
+    return f"[bold {accent_hex}]{escape(prompt_glyph())}[/] [bold {user_color}]{escape(text)}[/]{ts_suffix}"
 
 
 def answer_label(timestamp: str = "") -> str:

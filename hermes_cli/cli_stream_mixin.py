@@ -250,7 +250,12 @@ class CLIStreamMixin:
             from hermes_cli.cli_modern_layout import user_echo_markup
             ChatConsole().print(user_echo_markup(text, _accent_hex()), soft_wrap=True)
         else:
-            ChatConsole().print(f"[bold {_accent_hex()}]●[/] [bold]{_escape(text)}[/]")
+            try:
+                from hermes_cli.skin_engine import get_active_skin
+                _uc = get_active_skin().get_color("ui_user_echo", "#4EEBD4")
+            except Exception:
+                _uc = "#4EEBD4"
+            ChatConsole().print(f"[bold {_accent_hex()}]●[/] [bold {_uc}]{_escape(text)}[/]")
         if modern:
             from hermes_cli.cli_modern_layout import closing_separator
             _cprint(closing_separator(True))

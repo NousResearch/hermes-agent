@@ -346,10 +346,6 @@ function restoreDescriptors(target: object, descriptors: Map<string, SavedDescri
   }
 }
 
-export function hasCapturedBaselineDomState(): boolean {
-  return getWorkerBaseline().captured
-}
-
 export function captureBaselineDomState(): void {
   const baseline = getWorkerBaseline()
 

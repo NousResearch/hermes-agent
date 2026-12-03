@@ -178,7 +178,16 @@ class _CuratedCatalog(dict):
 _OPENAI_CHAT_MODELS = [
     "gpt-5.4", "gpt-5.4-mini", "gpt-5-mini", "gpt-5.3-codex", "gpt-5.2-codex", "gpt-4.1", "gpt-4o", "gpt-4o-mini",
 ]
-_MINIMAX_MODELS = ["MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.5", "MiniMax-M2.1", "MiniMax-M2"]
+# Curated fallback for MiniMax -- the models that actually serve inference today.
+# The live /v1/models catalog also advertises retired ids (MiniMax-M2, MiniMax-M2.1,
+# MiniMax-M2.1-highspeed); the inference endpoint rejects them with
+# "no longer available" (2069), so they are deliberately NOT listed here.
+# Verified working against api.minimaxi.com/anthropic/v1/messages, 2026-11.
+_MINIMAX_MODELS = [
+    "MiniMax-M3.1-Flash", "MiniMax-M3",
+    "MiniMax-M2.7", "MiniMax-M2.7-highspeed",
+    "MiniMax-M2.5", "MiniMax-M2.5-highspeed",
+]
 _TENCENT_MODELS = ["hy4-preview", "hy3", "hy3-preview"]
 # Alibaba DashScope Coding platform (coding-intl): Qwen + third-party (GLM, Kimi, MiniMax, DeepSeek).
 # Classic DashScope keys should override DASHSCOPE_BASE_URL to

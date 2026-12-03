@@ -1,7 +1,10 @@
 """Tests for MiniMax model validation via static catalog (issues #12611, #12460, #12399, #12547).
 
-MiniMax and MiniMax-CN providers don't expose /v1/models, so validate_requested_model()
-must validate against the static catalog instead of probing the live API.
+MiniMax and MiniMax-CN validate against the static catalog. The catalog used to be the only
+source of truth because the profiles probed /anthropic/models (a 404) for their catalog; the
+profiles now point at /v1/models, but the curated catalog remains the validation reference --
+it holds only models that actually serve inference, while MiniMax's live listing still
+advertises retired ids the inference endpoint rejects.
 """
 
 from unittest.mock import patch
@@ -53,17 +56,52 @@ class TestMiniMaxModelValidation:
     # Test 2: A near-match model on minimax-cn triggers a suggestion (not auto-correct)
     # -------------------------------------------------------------------------
     def test_near_match_minimax_cn_suggests_similar(self):
-        # "MiniMax-M2.7-highspeed" is somewhat similar to "MiniMax-M2.7" (ratio ~0.71)
-        # but below the 0.9 auto-correct cutoff. It should be accepted with a
-        # recognized=False and a similar-models suggestion (ratio > 0.5).
+        # "MiniMax-M2.7-highspeed" used to be only a near-match (it was missing from the
+        # curated catalog). It IS a real, shippable model now, so it validates as recognized.
+        # The near-match path is exercised with a genuinely unknown id below.
         result = validate_requested_model("MiniMax-M2.7-highspeed", "minimax-cn")
         assert result["accepted"] is True
         assert result["persist"] is True
-        assert result["recognized"] is False
-        # Should NOT auto-correct (ratio 0.71 < 0.9)
+        assert result["recognized"] is True
         assert "corrected_model" not in result
-        # But should suggest similar models (ratio 0.71 > 0.5)
-        assert "MiniMax-M2.7" in result["message"]
+
+    def test_unknown_but_similar_minimax_cn_suggests_similar(self):
+        # A close-but-absent id ("MiniMax-M2.7-highspeeed") is accepted without recognition
+        # and offered the real "MiniMax-M2.7-highspeed" as a suggestion -- not auto-corrected.
+        result = validate_requested_model("MiniMax-M2.7-highspeeed", "minimax-cn")
+        assert result["accepted"] is True
+        assert result["persist"] is True
+        assert result["recognized"] is False
+        # Should NOT auto-correct (ratio below the 0.9 cutoff)
+        assert "corrected_model" not in result
+        # But should suggest the real model (ratio above 0.5)
+        assert "MiniMax-M2.7-highspeed" in result["message"]
+
+    # -------------------------------------------------------------------------
+    # Test 2b: The models that were missing from the old catalog are recognized
+    # -------------------------------------------------------------------------
+    @pytest.mark.parametrize(
+        "model",
+        ["MiniMax-M3.1-Flash", "MiniMax-M2.7-highspeed", "MiniMax-M2.5-highspeed"],
+    )
+    def test_previously_missing_models_are_recognized(self, model):
+        result = validate_requested_model(model, "minimax-cn")
+        assert result["accepted"] is True
+        assert result["recognized"] is True
+        assert result["message"] is None
+
+    # -------------------------------------------------------------------------
+    # Test 2c: Retired models are not in the catalog, so they are flagged as unknown
+    # -------------------------------------------------------------------------
+    @pytest.mark.parametrize(
+        "model",
+        ["MiniMax-M2", "MiniMax-M2.1", "MiniMax-M2.1-highspeed"],
+    )
+    def test_retired_models_are_not_recognized(self, model):
+        """MiniMax's live listing still advertises these; the inference endpoint 404s them."""
+        result = validate_requested_model(model, "minimax-cn")
+        assert result["accepted"] is True
+        assert result["recognized"] is False
 
     # -------------------------------------------------------------------------
     # Test 3: A completely unknown model is accepted (not rejected) with a warning

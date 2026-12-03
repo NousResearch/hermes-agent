@@ -632,13 +632,26 @@ class ProviderProfile:
             caller_base.rstrip("/") != (self.base_url or "").rstrip("/")
         )
         if custom_base:
-            url = caller_base.rstrip("/") + "/models"
+            url = caller_base.rstrip("/")
+            # A user-configured Anthropic-wire proxy is an SDK root too: the SDK posts to
+            # ``{base}/v1/messages``, so its catalog is ``{base}/v1/models``. ``{base}/models``
+            # 404s there the same way it does on the vendor's own Anthropic-wire base.
+            if self.api_mode == "anthropic_messages" and not url.endswith("/v1"):
+                url += "/v1"
+            url += "/models"
         else:
             url = (self.models_url or "").strip()
             if not url:
                 if not effective_base:
                     return None
-                url = effective_base.rstrip("/") + "/models"
+                url = effective_base.rstrip("/")
+                # Anthropic-wire bases (``.../anthropic``) are SDK roots: the SDK posts to
+                # ``{base}/v1/messages``, so the catalog is ``{base}/v1/models``. The generic
+                # ``{base}/models`` probe 404s there and silently disables live discovery
+                # (MiniMax, #152406) -- every new MiniMax release stayed invisible.
+                if self.api_mode == "anthropic_messages" and not url.endswith("/v1"):
+                    url += "/v1"
+                url += "/models"
 
         import json
         import urllib.request

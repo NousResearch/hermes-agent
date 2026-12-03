@@ -1525,13 +1525,8 @@ _PROVIDER_CATALOG_FETCHERS: dict[str, Any] = {
     "azure-foundry": _azure_foundry_catalog}
 
 
-# ``-free`` slugs the relay still LISTS but no longer serves: the Go-only twin (``ox-alpha-free``)
-# and the promo it delisted without removing from ``/models`` (``deepseek-v4-flash-free``). The
-# live-first keyed Zen/Go pickers filter through this so a stale live listing can never route
-# into a 400/403 (#111749).
-_OPENCODE_FREE_EXCLUDED_MODELS = frozenset(
-    {"ox-alpha-free", "deepseek-v4-flash-free", "x-preview-f-free"}
-)
+# Providers whose live listing still advertises ids they no longer serve filter the FINAL rows
+# against that set -- see ``hermes_cli/models_delisted.py``.
 
 
 def _catalog_fetcher(normalized: str):
@@ -1605,17 +1600,17 @@ def merge_profile_catalog(normalized: str, profile, live: Optional[list[str]]) -
         else:
             primary, secondary = (live, curated) if normalized in _LIVE_FIRST_PICKER_PROVIDERS else (curated, live)
             rows = _merge_unique(primary, secondary, key=_model_dedup_key)
-    return _drop_delisted_opencode_models(normalized, rows)
+    return _drop_delisted_models(normalized, rows)
 
 
-def _drop_delisted_opencode_models(normalized: str, rows: Optional[list[str]]) -> Optional[list[str]]:
+def _drop_delisted_models(normalized: str, rows: Optional[list[str]]) -> Optional[list[str]]:
     """The relay still LISTS delisted ids it no longer serves, and the curated floor (merged back in
     as the secondary half, or served alone when there is no key) carries retired ids too. Filter the
-    FINAL rows for the live-first Zen/Go pickers so no path can offer a slug that 401s (#111749,
-    #115496)."""
-    if rows and normalized in _LIVE_FIRST_PICKER_PROVIDERS:
-        return type(rows)(m for m in rows if str(m).lower() not in _OPENCODE_FREE_EXCLUDED_MODELS)
-    return rows
+    FINAL rows so no path can offer a slug that 401s (#111749, #115496) or that the vendor has
+    retired (MiniMax's 2069 "no longer available")."""
+    from hermes_cli.models_delisted import drop_delisted_models
+
+    return drop_delisted_models(normalized, rows, _LIVE_FIRST_PICKER_PROVIDERS)
 
 
 def _chat_catalog_rows(models):
@@ -1712,9 +1707,9 @@ def _static_catalog(normalized: str, fetcher: Any) -> list[str]:
     # source is serving its authoritative catalog.
     curated_static = (CuratedFallbackModels if fetcher is not None else list)(static_catalog(normalized))
     if normalized not in _MODELS_DEV_PREFERRED:
-        return _chat_catalog_rows(_drop_delisted_opencode_models(normalized, curated_static))
+        return _chat_catalog_rows(_drop_delisted_models(normalized, curated_static))
     # models.dev keeps listing retired Zen ids too: filter after the merge, not before.
-    merged = _drop_delisted_opencode_models(normalized, _merge_with_models_dev(normalized, curated_static))
+    merged = _drop_delisted_models(normalized, _merge_with_models_dev(normalized, curated_static))
     return _chat_catalog_rows(_xai_finalize_catalog(merged) if normalized in {"xai", "xai-oauth"} else merged)
 
 

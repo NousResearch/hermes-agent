@@ -85,11 +85,13 @@ class FakeClock:
         return self.monotonic_now
 
     def advance(self, delta: float | timedelta) -> None:
-        """Advance monotonic time (and frozen wall time when active) atomically."""
+        """Advance monotonic time (and frozen wall time by elapsed seconds across DST) atomically."""
         seconds = delta.total_seconds() if isinstance(delta, timedelta) else float(delta)
         self.monotonic_now += seconds
         if self.wall_now is not None:
-            self.wall_now = self.wall_now + timedelta(seconds=seconds)
+            tz = self.wall_now.tzinfo
+            advanced_utc = self.wall_now.astimezone(UTC) + timedelta(seconds=seconds)
+            self.wall_now = advanced_utc.astimezone(tz) if tz is not None else advanced_utc.replace(tzinfo=None)
 
     def install(self, *modules: ModuleType, sleep_advances: bool = True) -> ModuleClock:
         """Swap ``module.time`` for each module without touching the global ``time`` module."""

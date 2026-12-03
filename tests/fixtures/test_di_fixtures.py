@@ -69,3 +69,16 @@ def test_fake_clock_freezes_hermes_time_and_keeps_asyncio_real(fake_clock, herme
         return asyncio.get_running_loop().time()
 
     assert asyncio.run(_check_loop_clock()) != cron_jobs.time.monotonic()
+
+
+def test_fake_clock_advance_moves_elapsed_seconds_across_zoneinfo_dst_fold(fake_clock, hermes_home):
+    from zoneinfo import ZoneInfo
+    import hermes_time
+
+    ny = ZoneInfo("America/New_York")
+    hermes_home.set_timezone("America/New_York", via_env=True)
+    fake_clock.freeze(datetime(2026, 11, 1, 1, 30, tzinfo=ny, fold=0))
+    assert hermes_time.now().isoformat() == "2026-11-01T01:30:00-04:00"
+
+    fake_clock.advance(3600)
+    assert hermes_time.now().isoformat() == "2026-11-01T01:30:00-05:00"

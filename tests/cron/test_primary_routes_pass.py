@@ -317,6 +317,37 @@ def test_non_mapping_managed_layer_is_not_shared_across_the_pass(root, tmp_path,
         assert _routes_for(sat) == ["managed-a"]
 
 
+def test_unreadable_managed_dir_is_not_shared_across_the_pass(root, tmp_path, monkeypatch):
+    # Path.is_dir() answers False when the stat fails; that must not read as "no managed scope".
+    from pathlib import Path
+
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "config.yaml").write_text(yaml.safe_dump({"gateway": {"profile_routes": [
+        {"name": "managed-a", "platform": "telegram", "chat_id": "-1007", "profile": "sat-a"}]}}),
+        encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    managed_scope.invalidate_managed_cache()
+    broken = {"on": True}
+    real_dir, real_stat = managed_scope.get_managed_dir, Path.stat
+
+    def stat(self, *a, **kw):
+        if broken["on"] and self == managed:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_stat(self, *a, **kw)
+
+    monkeypatch.setattr(managed_scope, "get_managed_dir", lambda: None if broken["on"] else real_dir())
+    monkeypatch.setattr(Path, "stat", stat)
+    with pytest.raises(PermissionError):
+        managed_scope.load_managed_config(strict=True)
+    assert managed_scope.load_managed_config() == {}
+    sat = root / "profiles" / "sat-a"
+    with preflight.primary_routes_pass():
+        assert _routes_for(sat) == ["sat-a-0", "sat-a-1"]
+        broken["on"] = False
+        assert _routes_for(sat) == ["managed-a"]
+
+
 def test_readable_managed_layer_is_read_once_per_pass(root, tmp_path, monkeypatch):
     managed = tmp_path / "managed"
     managed.mkdir()

@@ -59,6 +59,18 @@ def get_managed_dir() -> Optional[Path]:
     return p if p.is_dir() else None
 
 
+def _raise_if_managed_dir_unreadable() -> None:
+    """For strict loads that found no scope: ``Path.is_dir`` also says False when the stat fails,
+    which must not read as "no managed scope"."""
+    override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
+    if not override and _under_pytest():
+        return
+    try:
+        (Path(override) if override else _DEFAULT_MANAGED_DIR).stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return
+
+
 def invalidate_managed_cache() -> None:
     """Drop cached managed config/env. For tests and post-edit reloads."""
     with _CACHE_LOCK:
@@ -106,6 +118,8 @@ def _cached_read(path: Path, cache: dict[str, tuple], parse, *, strict: bool = F
 def _load_managed_file(name: str, cache: dict[str, tuple], parse, *, strict: bool = False) -> dict:
     managed_dir = get_managed_dir()
     if managed_dir is None:
+        if strict:
+            _raise_if_managed_dir_unreadable()
         return {}
     parsed = _cached_read(managed_dir / name, cache, parse, strict=strict)
     if isinstance(parsed, dict):

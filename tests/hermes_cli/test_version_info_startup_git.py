@@ -60,7 +60,7 @@ def _run_logging_git(tmp_path: Path, code: str) -> tuple[dict, list[str]]:
     return json.loads(out.stdout.strip().splitlines()[-1]), calls
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 @pytest.mark.parametrize("isolation", ["in_process", "host"])
 def test_provider_headers_run_no_git_until_read_and_stay_a_dict_for_overrides(tmp_path, isolation):
     # User overrides of a bundled profile, found by real discovery once installed: one inherits its
@@ -116,7 +116,7 @@ def test_provider_headers_run_no_git_until_read_and_stay_a_dict_for_overrides(tm
     }
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_startup_checkout_sha_read_is_one_rev_parse(tmp_path):
     code = (
         "import json\n"

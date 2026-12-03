@@ -10,7 +10,7 @@ import textwrap
 import pytest
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 @pytest.mark.parametrize("blocked", ["stderr", "status", "logging", "foreground"])
 def test_liveness_watchdog_exits_past_blocked_side_effects(tmp_path, blocked):
     child = textwrap.dedent(

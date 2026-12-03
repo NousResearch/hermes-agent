@@ -22,7 +22,7 @@ from hermes_cli.gateway_migrate_backends_host import SystemHost
 from tests.hermes_cli.test_gateway_migrate_backends_apply import FakeHost, _args
 from tests.waiting import wait_until
 
-pytestmark = pytest.mark.platforms("linux", "macos")
+pytestmark = pytest.mark.platforms("posix")
 
 _REPO = Path(__file__).resolve().parents[3]
 _BACKEND = ("import sys, pathlib; from tests.waiting import wait_until; from tui_gateway import turn_marker\n"

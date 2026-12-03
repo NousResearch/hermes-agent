@@ -18,7 +18,7 @@ from gateway.runtime_bootstrap import TicketStore
 from hermes_cli.gateway_client import private_control_query
 from hermes_cli.gateway_runtime import discover_gateway_endpoint, ensure_gateway_runtime
 
-pytestmark = pytest.mark.platforms("linux", "macos")
+pytestmark = pytest.mark.platforms("posix")
 
 
 def _descriptor(*homes: Path, instance="instance-a", state="ready", **extra) -> dict:

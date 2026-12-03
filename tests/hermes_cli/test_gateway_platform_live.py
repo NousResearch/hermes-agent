@@ -76,7 +76,7 @@ def live_socket(tmp_path, monkeypatch):
     bind.unlink(missing_ok=True)
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 @pytest.mark.parametrize("key", ["model", "terminal.backend", "OPENROUTER_API_KEY"])
 def test_a_key_that_cannot_change_a_platform_never_waits_on_the_gateway(live_socket, key):
     started = time.monotonic()
@@ -85,7 +85,7 @@ def test_a_key_that_cannot_change_a_platform_never_waits_on_the_gateway(live_soc
     assert live_socket["connections"] == 0
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_a_platform_key_asks_the_gateway_and_says_what_is_still_connecting(live_socket):
     live_socket["reply"] = {"applied": True, "pending": True, "starting": ["telegram"], "restarting": [],
                             "stopping": []}

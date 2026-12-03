@@ -369,7 +369,7 @@ except HTTPException as exc:
 '''
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_concurrent_browses_from_processes_all_succeed(tmp_path):
     import os
     import subprocess
@@ -407,7 +407,7 @@ def _hold(home, seconds, purpose=""):
     return proc
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_stuck_maintenance_holder_gets_busy_retry_not_a_gateway_remedy(tmp_path):
     """P2-1: when the holder is not a gateway and the store is still behind after the busy budget,
     the refusal says busy/retry and never tells the user to restart a gateway that is not running."""
@@ -430,7 +430,7 @@ def test_stuck_maintenance_holder_gets_busy_retry_not_a_gateway_remedy(tmp_path)
     assert _file_state(path) == before
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_gateway_boot_reserve_waits_out_a_browse_reconcile(tmp_path):
     """P3-1: a gateway booting while a browse reconcile holds gateway.lock waits for it (bounded)
     instead of exiting as though another gateway owned the profile. A real owner still refuses."""
@@ -481,7 +481,7 @@ time.sleep(float(sys.argv[2]))
 '''
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_gateway_boot_waits_while_the_holder_has_not_published_its_record(tmp_path):
     """R2-1: reserve() takes the flock before it writes the purpose record. A boot that loses the
     flock in that window must retry (bounded), not abort as though a gateway owned the profile."""
@@ -579,7 +579,7 @@ except HTTPException as exc:
 '''
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 @pytest.mark.parametrize("phase", ["ddl"])
 def test_slow_browse_reconcile_gives_up_inside_its_budget_and_boot_waits_it_out(tmp_path, phase):
     """R2-2: the busy timeout bounds lock contention, not SQL execution. A slow DDL must be
@@ -740,7 +740,7 @@ except HTTPException as exc:
 '''
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_gateway_boot_never_waits_on_a_slow_integrity_scan(tmp_path):
     """alt-glitch C1: a browse scanning a large lagging store must not hold gateway.lock. A gateway
     booting mid-scan takes the lock at once; the browse then sees the owner and writes nothing."""
@@ -819,7 +819,7 @@ def test_slow_integrity_scan_is_bounded_and_not_repeated_on_every_poll(tmp_path,
     assert _file_state(path) == before
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_unopenable_lock_on_lagging_store_is_a_named_503(tmp_path):
     """pastels m1: a gateway.lock this user cannot open (left by a root-run gateway, #42685) raised
     PermissionError(foreign_stale_lock) straight out of the browse open: an unhandled 500 on
@@ -846,7 +846,7 @@ def test_unopenable_lock_on_lagging_store_is_a_named_503(tmp_path):
     assert _file_state(path) == before
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_boot_refuses_at_once_when_another_home_has_a_real_owner(tmp_path):
     """pastels m2: a multiplexer boot reserving profile A (owned by a standalone gateway) and profile B
     (mid-browse) must refuse at once on A, not wait out B's browse first. Homes the boot did take
@@ -960,7 +960,7 @@ time.sleep(60)
 '''
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 @pytest.mark.spawns_gateway_lookalike
 def test_owned_refusal_names_the_owning_multiplexers_restart(tmp_path):
     """alt-glitch W2: when the default multiplexer owns a named profile's lock, `hermes -p NAME gateway
@@ -987,7 +987,7 @@ def test_owned_refusal_names_the_owning_multiplexers_restart(tmp_path):
     assert "-p scribe gateway restart" not in detail
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_read_only_lagging_store_gets_a_permissions_message(tmp_path):
     """alt-glitch S5: a read-only state.db got the generic "restart the gateway" text. A `readonly
     database` error from the catch-up names the permission problem and the path; history untouched."""

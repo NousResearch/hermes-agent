@@ -77,35 +77,33 @@ def test_finds_decorator_and_pytestmark_forms(tmp_path, platform):
     assert not any(p.endswith("test_bare_identifier.py") for p in listed)
 
 
-def test_negated_spec_lists_for_that_lane(tmp_path):
-    """``platforms("not macos")`` lists the file for the macOS lane import.
-
-    The script only decides which files are IMPORTED; the per-test host
-    skips remain authoritative. A negated-spec file may still contain other
-    tests, so it must be imported on the macOS lane — under-selecting is
-    the failure mode this tool exists to prevent.
-    """
+def test_negated_spec_excludes_the_named_lane(tmp_path):
+    """``platforms("not macos")`` skips the macOS lane instead of falsely importing it."""
     _write(
         tmp_path,
         "test_negated.py",
         'import pytest\n\n\n@pytest.mark.platforms("not macos")\ndef test_x():\n    pass\n',
     )
 
-    result = _run("macos", str(tmp_path))
+    mac = _run("macos", str(tmp_path))
+    assert mac.returncode != 0
+    assert not any(p.endswith("test_negated.py") for p in mac.stdout.split())
 
-    assert result.returncode == 0, result.stderr
-    listed = result.stdout.split()
-    assert any(p.endswith("test_negated.py") for p in listed)
+    for other in ("linux", "windows"):
+        res = _run(other, str(tmp_path))
+        assert res.returncode == 0, res.stderr
+        assert any(p.endswith("test_negated.py") for p in res.stdout.split())
 
 
 @pytest.mark.parametrize("spec,lanes", [
-    ("posix", {"linux", "macos"}), ("any", {"linux", "macos", "windows"}),
-    ("not linux", {"linux", "macos", "windows"}),  # admits the others; named lane keeps its import
+    ("posix", {"linux"}),
+    ("any", {"linux", "windows"}),
+    ("not linux", {"macos", "windows"}),
+    ("not macos", {"linux", "windows"}),
     ("macos", {"macos"}),
 ])
 def test_specs_resolve_to_every_lane_they_admit(tmp_path, spec, lanes):
-    """The selector resolves specs like the conftest gate: ``platforms("posix")``
-    files must reach the macOS lane, not just files spelling out ``"macos"``."""
+    """Generic ``posix``/``any`` specs run on Linux; macOS selects explicit ``macos`` or non-Linux specs."""
     _write(
         tmp_path,
         "test_gated.py",
@@ -168,3 +166,20 @@ def test_real_tree_selects_files_for_every_platform():
         result = _run(platform)
         assert result.returncode == 0, (platform, result.stderr)
         assert result.stdout.split(), f"{platform} selected nothing in the real tree"
+
+
+def test_real_tree_macos_keeps_darwin_contracts_and_drops_generic_posix():
+    result = _run("macos")
+    assert result.returncode == 0, result.stderr
+    selected = set(result.stdout.split())
+    for required in (
+        "tests/agent/test_anthropic_keychain.py",
+        "tests/hermes_cli/test_gateway_launchd_runtime.py",
+        "tests/tools/test_file_ops_dead_cwd.py",
+        "tests/terminal_backends/test_snapshot_secret_handoff.py",
+        "tests/scripts/test_source_driver.py",
+        "tests/scripts/test_tool_store_pins.py",
+    ):
+        assert required in selected, f"Darwin contract missing from macOS lane: {required}"
+    assert "tests/ci/test_list_os_marked_tests.py" not in selected
+    assert len(selected) < 120, f"macOS lane regressed to {len(selected)} files"

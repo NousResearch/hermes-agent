@@ -84,7 +84,7 @@ BREAKAGES = {
 }
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 @pytest.mark.parametrize("breakage", sorted(BREAKAGES))
 def test_store_running_from_which_would_write_to_it_is_not_shared(tmp_path, breakage):
     store = tmp_path / "tools"
@@ -162,7 +162,7 @@ def _store_at_other_pins(store: Path) -> Path:
     return store
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 @pytest.mark.parametrize("named_by", ["HERMES_RUNTIME_DIR", "HERMES_HOME"])
 def test_faked_home_run_naming_the_account_store_never_provisions_other_pins_into_it(tmp_path, named_by):
     """A lane that passes the account's store explicitly, or inherits the agent shell's HERMES_HOME,
@@ -186,7 +186,7 @@ def _naming(named_by: str, store: Path) -> dict:
     return {"HERMES_RUNTIME_DIR": str(store)} if named_by == "HERMES_RUNTIME_DIR" else {"HERMES_HOME": str(store.parent)}
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 @pytest.mark.parametrize("alias", [".hermes", ".hermes/tools"])
 def test_faked_home_whose_own_store_aliases_the_account_store_is_refused(tmp_path, alias):
     """The faked home's store is where a run naming the account's store is sent instead; when that
@@ -204,7 +204,7 @@ def test_faked_home_whose_own_store_aliases_the_account_store_is_refused(tmp_pat
     assert _snapshot(store) == before
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 @pytest.mark.parametrize("named_by", ["HERMES_RUNTIME_DIR", "HERMES_HOME"])
 def test_suffixed_account_store_is_protected_like_the_default_one(tmp_path, named_by):
     """HERMES_DATA_DIR_SUFFIX selects the account's ~/.hermes<suffix> home (hermes_constants), so
@@ -217,7 +217,7 @@ def test_suffixed_account_store_is_protected_like_the_default_one(tmp_path, name
     assert provisioned == (home / ".hermes-isolated" / "tools").resolve()
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_store_that_cannot_be_checked_without_a_bootstrap_python_is_refused(tmp_path):
     """With no interpreter to ask pm which store an inherited HERMES_HOME selects, the run must not
     fall through to setup, which would fetch its own Python and provision that store."""
@@ -231,7 +231,7 @@ def test_store_that_cannot_be_checked_without_a_bootstrap_python_is_refused(tmp_
     assert _snapshot(store) == before
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_explicit_runtime_dir_is_checked_without_a_bootstrap_python(tmp_path):
     """pm takes HERMES_RUNTIME_DIR verbatim, so naming the account's store that way is recognised
     without an interpreter, and the run provisions the faked home's store instead of refusing."""
@@ -241,7 +241,7 @@ def test_explicit_runtime_dir_is_checked_without_a_bootstrap_python(tmp_path):
     assert provisioned == (home / ".hermes" / "tools").resolve(), run.stdout + run.stderr
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 @pytest.mark.parametrize("bootstrap", [True, False])
 def test_runtime_dir_naming_the_account_store_through_a_missing_component_is_recognised(tmp_path, bootstrap):
     """pm resolves HERMES_RUNTIME_DIR with Path.resolve(), which collapses ``missing/..`` without
@@ -255,7 +255,7 @@ def test_runtime_dir_naming_the_account_store_through_a_missing_component_is_rec
     assert _snapshot(store) == before
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_suffix_leading_the_faked_homes_store_back_to_the_account_store_is_refused(tmp_path):
     """HERMES_DATA_DIR_SUFFIX is appended literally (hermes_constants), so ``/../..`` through the faked
     home's missing ``.hermes`` reaches the account's store once pm resolves it."""
@@ -270,7 +270,7 @@ def test_suffix_leading_the_faked_homes_store_back_to_the_account_store_is_refus
     assert _snapshot(store) == before
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_run_that_never_reaches_setup_is_not_refused_for_want_of_a_bootstrap_python(tmp_path):
     """An explicit HERMES_PYTHON with pytest skips setup, so nothing is provisioned and there is no
     store to keep the run off."""
@@ -283,7 +283,7 @@ def test_run_that_never_reaches_setup_is_not_refused_for_want_of_a_bootstrap_pyt
     assert "using HERMES_PYTHON" in run.stdout, run.stdout + run.stderr
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_store_pm_cannot_resolve_is_refused_with_pms_reason(tmp_path):
     """A bootstrap Python whose pm fails to resolve the store (here: a payload manifest whose store
     escapes its root) refuses the run with pm's reason, not as a missing interpreter."""
@@ -297,7 +297,7 @@ def test_store_pm_cannot_resolve_is_refused_with_pms_reason(tmp_path):
     assert "no bootstrap Python" not in run.stderr
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 @pytest.mark.parametrize("link_target", ["missing/..", "sub/.."])
 def test_runtime_dir_through_a_link_into_the_account_store_is_recognised(tmp_path, link_target):
     """Path.resolve() follows a symlink before taking the ``..`` after it, also when the link's own
@@ -330,7 +330,7 @@ def _bsd_readlink(bin_dir: Path) -> None:
         encoding="utf-8")
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 @pytest.mark.parametrize("readlink", ["host", "bsd"])
 def test_link_target_ending_in_a_newline_is_followed_as_named(tmp_path, readlink):
     """A link target is a name, trailing newline included: ``fakehome/x\\n`` (a link to the account's
@@ -350,7 +350,7 @@ def test_link_target_ending_in_a_newline_is_followed_as_named(tmp_path, readlink
     assert _snapshot(store) == before
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 @pytest.mark.parametrize("ends_in", ["account", "fallback"])
 def test_resolved_store_preserves_its_final_newline(tmp_path, ends_in):
     """A store whose resolved path ends in a newline is that directory, not its newline-less sibling:
@@ -373,7 +373,7 @@ def test_resolved_store_preserves_its_final_newline(tmp_path, ends_in):
     assert _snapshot(store) == before
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_bootstrap_uv_is_not_staged_into_the_account_store_the_faked_home_links_to(tmp_path):
     """setup-hermes.sh stages its bootstrap uv into ``$HOME/.hermes/tools`` before pm runs. With the
     faked home's ``.hermes`` linked to the account's and a separate HERMES_HOME choosing pm's store,
@@ -392,7 +392,7 @@ def test_bootstrap_uv_is_not_staged_into_the_account_store_the_faked_home_links_
     assert _snapshot(store) == before
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 @pytest.mark.parametrize("named_by", ["HERMES_RUNTIME_DIR", "HERMES_HOME"])
 def test_relative_store_is_read_from_the_checkout_like_setup_reads_it(tmp_path, named_by):
     """setup-hermes.sh changes to the checkout before pm reads the environment, so a relative value
@@ -409,7 +409,7 @@ def test_relative_store_is_read_from_the_checkout_like_setup_reads_it(tmp_path, 
     assert _snapshot(store) == before
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_runtime_dir_through_a_link_loop_is_refused(tmp_path):
     """A link chain the kernel gives up on names no store the runner can compare, so the run stops
     before setup instead of guessing."""
@@ -426,7 +426,7 @@ def test_runtime_dir_through_a_link_loop_is_refused(tmp_path):
     assert _snapshot(store) == before
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_runtime_dir_through_a_link_readlink_cannot_read_is_refused(tmp_path):
     """A readlink that fails (one without ``-n``, or a link gone between the check and the read)
     must refuse the run, not drop the link and resolve from its parent directory."""

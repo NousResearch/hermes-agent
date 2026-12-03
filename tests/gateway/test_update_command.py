@@ -674,7 +674,7 @@ class TestUpdateCommandInstallMethodRefusal:
 class TestDetachedUpdateExitCodePublication:
     """The detached wrapper never exposes an empty ``.update_exit_code`` to the 2 s watcher poll."""
 
-    @pytest.mark.platforms("linux", "macos")
+    @pytest.mark.platforms("posix")
     @pytest.mark.live_system_guard_bypass  # runs the wrapper around `sh -c 'exit 3'`, never hermes
     def test_bash_wrapper_never_exposes_an_empty_exit_code(self, tmp_path, monkeypatch):
         import subprocess

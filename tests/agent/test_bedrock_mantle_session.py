@@ -57,7 +57,7 @@ def _signing_client(monkeypatch, region="us-east-1"):
     return lambda: client.post(f"https://bedrock-mantle.{region}.api.aws/openai/v1/responses", content=b"{}"), signed
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 class TestMantleSigV4SessionReuse:
     """The Mantle SigV4 signer keeps one boto3 Session like the cached Converse client (#129720)."""
 

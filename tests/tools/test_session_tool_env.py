@@ -112,7 +112,7 @@ def test_execute_code_scrubs_after_merging_the_sessions_toolchain(daemon_env, tm
     assert not set(REFUSED) & set(env)
 
 
-@pytest.mark.platforms('linux', 'macos')
+@pytest.mark.platforms("posix")
 @pytest.mark.usefixtures('child_env')  # yields tmp_path: an isolated environment for the real kernel
 def test_execute_code_runs_each_sessions_own_interpreter(tmp_path):
     """Project mode picks the interpreter from the session's toolchain: each client's venv, and for a

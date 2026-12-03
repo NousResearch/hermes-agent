@@ -282,7 +282,7 @@ def test_a_foreign_host_interpreter_bound_after_the_gate_keeps_its_claim(board, 
     row = board.state("t_remote")
     assert (row["status"], row["current_run_id"]) == ("running", run)
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_a_timed_out_managed_run_is_booked_timed_out_not_left_for_the_crash_sweep(board):
     """Killing a managed run's worker takes its bound interpreter down with it, and the owner
     settles the admission ``unknown``. The under-lock re-check must not read that pause, which
@@ -316,7 +316,7 @@ def test_a_timed_out_managed_run_is_booked_timed_out_not_left_for_the_crash_swee
             child.wait()
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_an_exited_unreaped_owner_no_longer_holds_the_slot(board):
     """A zombie keeps its birth until reaped, but it has exited: it cannot be executing anything."""
     child = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)

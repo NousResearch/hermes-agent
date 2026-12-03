@@ -15,7 +15,7 @@ import pytest
 ASSETS = Path(__file__).resolve().parents[1] / "install/e2e-assets"
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_shell_selects_the_installed_command_not_the_phase_or_path(tmp_path):
     root = tmp_path / "installed source"
     legacy = root / "venv/bin/hermes"
@@ -47,7 +47,7 @@ if source_hermes "$INSTALL_DIR"; then exit 92; fi
     assert result.stdout.splitlines() == ["published:literal argument", "legacy"]
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_installer_marker_is_the_only_dirty_state_a_driver_accepts(tmp_path):
     root = tmp_path / "installed source"
     root.mkdir()
@@ -100,7 +100,7 @@ def _init_case_collision_repo(root: Path, *, ignore_case: bool = True, autocrlf:
     return git
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_accept_installer_marker_tolerates_only_head_case_collisions(tmp_path):
     root = tmp_path / "installed source"
     git = _init_case_collision_repo(root, ignore_case=True)
@@ -142,7 +142,7 @@ def test_accept_installer_marker_tolerates_only_head_case_collisions(tmp_path):
     assert accept().returncode != 0
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 def test_accept_installer_marker_tolerates_a_sibling_checked_out_with_crlf(tmp_path):
     # Installers through v2026.9.24 cloned under Git for Windows' core.autocrlf=true.
     root = tmp_path / "installed source"
@@ -159,7 +159,7 @@ def test_accept_installer_marker_tolerates_a_sibling_checked_out_with_crlf(tmp_p
     assert accepted.returncode == 0, accepted.stderr
 
 
-@pytest.mark.platforms("windows", "posix")
+@pytest.mark.platforms("windows", "linux", "macos")
 def test_powershell_clears_installer_churn_while_tolerating_only_head_case_collisions(tmp_path):
     path = os.pathsep.join(p for p in os.get_exec_path() if ".hermes" not in Path(p).parts)
     pwsh = shutil.which("pwsh", path=path) or shutil.which("powershell", path=path)
@@ -229,7 +229,7 @@ Write-Output 'churn verified'
     assert result.stdout.strip().splitlines()[-1] == "churn verified"
 
 
-@pytest.mark.platforms("windows", "posix")
+@pytest.mark.platforms("windows", "linux", "macos")
 def test_powershell_selects_exact_exe_or_cmd_and_legacy_fallback(tmp_path):
     # These are file-selection rules, not Windows execution emulation. Run
     # them in real PowerShell on any host that supplies it (native CI included).
@@ -316,7 +316,7 @@ def test_observer_judges_only_the_live_app_not_rollback_copies_beside_it(tmp_pat
         driver["verify_products"](tmp_path / "source", "present")
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux", "macos")
 @pytest.mark.parametrize("fault,error", [
     ("uv-lock", "dependency generation is not current"),
     ("no-desktop", "dependency generation is not current"),

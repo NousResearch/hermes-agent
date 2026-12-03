@@ -124,7 +124,7 @@ def test_the_driven_tab_wins_across_every_saved_origin_of_the_item(supervisor):
     assert cdp.attached == ["T-own"]
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_harness_current_target_reads_the_daemons_attached_tab():
     """The daemon socket the harness binds for ``env`` answers ``current_tab`` with its targetId."""
     from hermes_constants import socket_safe_tmpdir
@@ -155,7 +155,7 @@ def test_harness_current_target_reads_the_daemons_attached_tab():
         shutil.rmtree(runtime, ignore_errors=True)
 
 
-@pytest.mark.platforms("linux", "macos")  # the fake CLI is a shell script
+@pytest.mark.platforms("posix")  # the fake CLI is a shell script
 def test_browser_exec_records_its_daemons_tab_on_the_vault_supervisor(tmp_path, monkeypatch):
     import stat
 
@@ -190,7 +190,7 @@ def test_browser_exec_records_its_daemons_tab_on_the_vault_supervisor(tmp_path, 
     assert recorded == ["T-own"]
 
 
-@pytest.mark.platforms("linux", "macos")  # the fake CLI is a shell script
+@pytest.mark.platforms("posix")  # the fake CLI is a shell script
 def test_a_call_the_bot_desktop_fence_refuses_leaves_the_driven_tab_alone(tmp_path, monkeypatch):
     import stat
 

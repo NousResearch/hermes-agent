@@ -19,7 +19,7 @@ from terminal_backends.environment import shell_state_scope
 from terminal_backends.local import LocalEnvironment
 from tests.waiting import wait_until
 
-pytestmark = pytest.mark.platforms("posix")
+pytestmark = pytest.mark.platforms("linux", "macos")
 
 
 def _snapshot_text(env: LocalEnvironment) -> str:

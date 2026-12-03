@@ -57,7 +57,7 @@ def _serve(home, tickets):
     return stop
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_attach_prints_the_url_and_a_single_use_profile_ticket(home):
     tickets = TicketStore("owner", frozenset({str(home)}))
     stop = _serve(home, tickets)
@@ -94,7 +94,7 @@ def test_attach_without_an_owner_reports_the_bootstrap_verdict(home):
     assert "ticket" not in result and "url" not in result
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_a_ready_owner_that_refuses_the_ticket_is_one_bounded_verdict(home):
     """No ticket store: the owner answers identify (ready) but refuses session-ticket. A client that
     retries on this reply needs one JSON line, exit 7 and no credential, never a traceback."""

@@ -24,7 +24,7 @@ class _WedgedHandle(subprocess.Popen):
         return super().wait(timeout)
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_close_completes_when_the_post_kill_wait_times_out():
     process = _WedgedHandle([sys.executable, '-c', 'import signal, time\n'
                              'signal.signal(signal.SIGTERM, signal.SIG_IGN)\nprint(1, flush=True)\ntime.sleep(120)'],

@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-pytestmark = [pytest.mark.platforms("linux", "macos"),
+pytestmark = [pytest.mark.platforms("posix"),
               pytest.mark.skipif(hasattr(os, 'geteuid') and os.geteuid() == 0, reason="root reads mode 000")]
 
 

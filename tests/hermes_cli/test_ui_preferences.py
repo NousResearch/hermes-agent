@@ -58,7 +58,7 @@ def test_the_seed_import_only_adds_keys_and_never_creates_an_empty_store(tmp_pat
     assert json.loads(path.read_text())["values"] == second["values"]
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_an_unreadable_or_corrupt_store_is_never_merged_over(tmp_path):
     """Only a missing file is no store. An unreadable one refuses the write (the client retries)
     and stays intact; a corrupt one is kept aside and replaced by a NEW generation, which every

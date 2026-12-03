@@ -23,7 +23,7 @@ def _detached(env_home, marker):
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 @pytest.mark.live_system_guard_bypass  # signals only the two children this test spawned
 def test_session_teardown_terminates_daemons_under_the_session_basetemp_only(tmp_path):
     basetemp, elsewhere = tmp_path / "basetemp", tmp_path / "elsewhere"

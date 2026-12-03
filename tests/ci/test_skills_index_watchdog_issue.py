@@ -46,7 +46,7 @@ def _run(tmp_path: Path, watchdog: str, issues: list[dict], *, list_fails: bool 
     return run.stdout, [json.loads(line) for line in calls.read_text().splitlines()]
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_no_open_issue_opens_one_with_the_watchdog_prefix(tmp_path):
     stdout, calls = _run(tmp_path, "skills-index", [])
     assert stdout == "Opening new watchdog issue\n"
@@ -61,7 +61,7 @@ def test_no_open_issue_opens_one_with_the_watchdog_prefix(tmp_path):
     assert all(c["token"] == "ghs_secret" and "ghs_secret" not in c["argv"] for c in calls)
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_open_issue_with_the_prefix_gets_a_comment(tmp_path):
     issues = [{"number": 7, "title": "Re: [plugin-catalog-cors-watchdog] mentioned mid-title"},
               {"number": 9, "title": "[plugin-catalog-cors-watchdog] Desktop cannot read the plugin catalog (blocked)"}]
@@ -73,7 +73,7 @@ def test_open_issue_with_the_prefix_gets_a_comment(tmp_path):
     assert argv[6].endswith("Z: `degraded` — github: 0 < 30")
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_failed_listing_files_a_new_issue(tmp_path):
     stdout, calls = _run(tmp_path, "plugin-catalog-cors", [], list_fails=True)
     assert stdout == "Opening new watchdog issue\n"

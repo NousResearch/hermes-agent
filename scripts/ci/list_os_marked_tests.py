@@ -19,13 +19,19 @@ extras); the failure mode to care about is UNDER-selecting, which is why
 the workflow fails the job when zero tests end up selected.
 
 A file matches when a quoted spec inside a ``mark.platforms(...)`` call
-COVERS the platform, resolved the way the conftest gate resolves it:
-``"posix"`` covers linux and macOS, ``"any"`` covers every lane, and a
-negated spec (``"not macos"``) lists on every lane since it admits all the
-others (and the named one keeps its import, harmlessly). Matching the
-literal word only would drop every ``platforms("posix")`` file from the
-macOS lane. The match is anchored inside the string literal so bare
-identifiers (a variable named ``windows``) don't produce false positives.
+selects the lane, resolved the way the conftest gate resolves it:
+
+- ``linux`` and ``windows`` select every spec whose host set includes that
+  lane (``"posix"`` covers linux; ``"any"`` covers linux and windows;
+  ``"not X"`` covers every lane except ``X``).
+- ``macos`` selects specs that either cannot run on Linux (``"macos"``,
+  ``"not linux"``) or opt into Darwin explicitly by naming ``"macos"`` (e.g.
+  ``platforms("linux", "macos")`` for APFS, ``/private/var``, bash 3.2, or
+  Darwin cwd semantics). Generic ``platforms("posix")`` and ``platforms("any")``
+  files already run on the Linux suite and are not re-run on macOS.
+
+The match is anchored inside the string literal so bare identifiers (a variable
+named ``windows``) don't produce false positives.
 
 Usage:
     python scripts/ci/list_os_marked_tests.py macos [tests_root]
@@ -77,11 +83,16 @@ def spec_hosts(spec: str) -> frozenset[str]:
     return _SPEC_HOSTS["any"] - hosts if spec.startswith("not ") else hosts
 
 
+def _spec_selects_lane(spec: str, platform: str) -> bool:
+    hosts = spec_hosts(spec)
+    if platform not in hosts:
+        return False
+    return platform != "macos" or "linux" not in hosts
+
+
 def file_gates_on(text: str, platform: str) -> bool:
-    """True when some spec covers *platform* — or is negated (see module docstring)."""
-    return any(
-        platform in spec_hosts(spec) or spec.startswith("not ") for spec in gated_specs(text)
-    )
+    """True when some spec in *text* selects *platform*'s CI lane."""
+    return any(_spec_selects_lane(spec, platform) for spec in gated_specs(text))
 
 
 def find_marked_files(platform: str, root: Path) -> list[Path]:

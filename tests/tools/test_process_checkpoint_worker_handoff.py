@@ -14,7 +14,7 @@ import psutil
 import pytest
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_owner_checkpoint_write_keeps_a_live_worker_handoff(tmp_path, monkeypatch):
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
     from terminal_backends import process_registry as pr

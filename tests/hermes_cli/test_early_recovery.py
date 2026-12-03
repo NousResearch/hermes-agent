@@ -153,7 +153,7 @@ def test_pid_liveness_counts_a_zombie_as_dead():
     os.waitpid(pid, 0)  # reap so the test leaks no children
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_process_state_reports_a_letter_for_a_live_pid():
     state = er._process_state(os.getpid())
     assert state is not None and len(state) == 1, "a live pid must expose a state"

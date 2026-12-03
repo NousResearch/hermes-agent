@@ -101,7 +101,7 @@ def test_a_mode_is_required(home):
     assert run.returncode == 2 and run.stdout == ""
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_serve_answers_each_request_line_with_one_single_use_http_ticket(home):
     tickets = TicketStore("owner", frozenset({str(home)}))
     stop = _serve(home, tickets)
@@ -132,7 +132,7 @@ def test_serve_answers_each_request_line_with_one_single_use_http_ticket(home):
         assert not [p for p in home.rglob("*") if p.is_file() and reply["ticket"] in p.read_text(errors="ignore")]
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 @pytest.mark.parametrize("line, request_id, code", [
     ("not json", None, "invalid_request"),
     ("", None, "invalid_request"),
@@ -160,7 +160,7 @@ def test_a_malformed_line_gets_an_error_reply_and_the_channel_stays_open(home, l
     assert "Traceback" not in done["stderr"]
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 @pytest.mark.parametrize("line", [
     # Under the length limit; too deep for the JSON decoder on interpreters with a low nesting limit.
     "[" * 20_000 + "0" + "]" * 20_000,
@@ -185,7 +185,7 @@ def test_a_deeply_nested_or_oversized_line_gets_one_error_reply_and_the_channel_
     assert "Traceback" not in done["stderr"]
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 @pytest.mark.parametrize("carriage_return", ["", "\r"], ids=["lf", "crlf"])
 def test_a_request_line_of_exactly_the_length_limit_is_still_answered(home, carriage_return):
     """The limit counts the line, not its terminator: LF and CRLF lines have the same boundary."""
@@ -206,7 +206,7 @@ def test_a_request_line_of_exactly_the_length_limit_is_still_answered(home, carr
         stop()
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_a_gateway_that_refuses_the_ticket_is_an_error_reply_not_a_crash(home):
     """No ticket store: the owner answers identify (ready) but refuses session-ticket."""
     stop = _serve(home, None)
@@ -243,7 +243,7 @@ def _named(home, name):
     return profile
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_a_request_can_name_another_profile_the_gateway_serves(home):
     beta = _named(home, "beta")
     tickets = TicketStore("owner", frozenset({str(home), str(beta)}))
@@ -261,7 +261,7 @@ def test_a_request_can_name_another_profile_the_gateway_serves(home):
         stop()
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 @pytest.mark.parametrize("purpose, capability", [
     ("native-profile-create", "profiles:create"), ("native-profile-registry", "profiles:registry")])
 def test_serve_mints_the_profile_management_purposes_for_the_named_profile(home, purpose, capability):
@@ -283,7 +283,7 @@ def test_serve_mints_the_profile_management_purposes_for_the_named_profile(home,
         stop()
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 @pytest.mark.parametrize("profile, code", [
     ("ghost", "unknown_profile"),          # a valid name with no profile behind it
     ("unserved", "profile_not_served"),    # exists on disk; this gateway does not serve it
@@ -310,7 +310,7 @@ def test_a_profile_the_gateway_cannot_ticket_is_an_error_reply_and_the_channel_s
     assert "Traceback" not in done["stderr"]
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_serve_mints_the_host_scoped_interactive_ticket_for_the_websocket(home):
     beta = _named(home, "beta")
     tickets = TicketStore("owner", frozenset({str(home), str(beta)}))
@@ -335,7 +335,7 @@ def test_serve_mints_the_host_scoped_interactive_ticket_for_the_websocket(home):
     assert reply["ticket"] not in done["stderr"]
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 @pytest.mark.parametrize("profile", ["beta", "default", None, "no-such", 7])
 def test_an_interactive_request_that_names_a_profile_is_refused(home, profile):
     beta = _named(home, "beta")
@@ -374,7 +374,7 @@ def _owner(home, served, tickets=None):
         loop.call_soon_threadsafe(loop.stop)
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_a_served_profiles_refused_ticket_is_not_reported_as_an_unserved_profile(home):
     """The owner lists beta as served but mints nothing (no ticket store)."""
     beta = _named(home, "beta")
@@ -388,7 +388,7 @@ def _entry(home):
     return {"home": str(home), "profile_id": str(home)}
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 @pytest.mark.parametrize("change", [
     lambda home: {"served_profiles": {}},
     lambda home: {"served_profiles": None},

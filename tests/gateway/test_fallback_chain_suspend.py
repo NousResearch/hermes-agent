@@ -16,7 +16,7 @@ def _refresh_chain(agent, config_path, monkeypatch):
     GatewayRunner._apply_fallback_chain_to_agent(agent, GatewayRunner._refresh_fallback_model(runner))
 
 
-@pytest.mark.platforms("linux", "macos")
+@pytest.mark.platforms("posix")
 def test_fallback_config_refresh_respects_cooldown_until_its_real_deadline(monkeypatch):
     from agent.error_classifier import FailoverReason
     from hermes_cli.config import atomic_config_write, get_config_path

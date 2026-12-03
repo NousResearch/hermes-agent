@@ -64,6 +64,13 @@ async def _gateway(tmp_path, instance, extra):
                 gateway_id='fixture-gateway', upgrade_secret='fixture-secret', reconnect=False)
             adapter = RelayAdapter(PlatformConfig(enabled=True, extra=extra), descriptor, transport)
             adapter.gateway_runner = runner
+            keep_typing = adapter._keep_typing
+
+            async def _keep_typing(chat_id, metadata=None, stop_event=None):  # named so _typing_refreshes sees it
+                # The real refresh loop at 0.2 s instead of 2 s: every test waits for two refreshes.
+                await keep_typing(chat_id, interval=0.2, metadata=metadata, stop_event=stop_event)
+
+            adapter._keep_typing = _keep_typing
             runner.adapters[Platform.RELAY] = adapter
             runner._wire_adapter_handlers(adapter)
             try:

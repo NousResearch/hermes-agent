@@ -276,7 +276,9 @@ def _run_with_retry(request: dict, *, run, label: str,
                     recover: Callable[[], dict | None] | None = None) -> dict:
     """Run ``request``, retrying transport errors and 429/5xx answers with capped backoff.
 
-    ``recover`` runs before each retry; a response it returns answers the request instead.
+    ``recover`` checks whether an earlier attempt took effect after all. It runs before each
+    retry and on a retry's final error answer, since an attempt can land late and turn the
+    retry into a 409. A response it returns answers the request instead.
     """
     for attempt in range(1, _MAX_ATTEMPTS + 1):
         if attempt > 1 and recover is not None and (recovered := recover()) is not None:
@@ -293,6 +295,8 @@ def _run_with_retry(request: dict, *, run, label: str,
             continue
         status = response["status"]
         if status not in _RETRYABLE_STATUSES or attempt == _MAX_ATTEMPTS:
+            if attempt > 1 and recover is not None and not 200 <= status < 300:
+                return recover() or response
             return response
         delay = _retry_delay(attempt, response)
         print(f"Store API {label} returned {status}; "

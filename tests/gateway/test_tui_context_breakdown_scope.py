@@ -322,6 +322,22 @@ def test_an_idle_read_reaches_no_credential_or_cloud_api_and_keeps_a_measured_re
         'deepseek': {'deepseek-chat': {'context_window': 64000}}}}))
     assert _idle_lookup(frozen, 'deepseek-chat') == 8192
 
+    # The endpoint the last call ran on holds until the configured one names another host.
+    from types import SimpleNamespace
+    from agent.model_metadata import save_context_length
+    save_context_length('m-x', 'https://old.example/v1', 8192)
+    save_context_length('m-x', 'https://new.example/v1', 32768)
+    ran = SimpleNamespace(model_config={'_context_route': {
+        'model': 'm-x', 'provider': 'custom', 'base_url': 'https://old.example/v1'}})
+    route = {'model': {'default': 'm-x', 'provider': 'custom', 'base_url': 'https://old.example/v1'}}
+    assert _idle_lookup(route, 'm-x', ran) == 8192
+    assert _idle_lookup({'model': {**route['model'], 'base_url': 'https://new.example/v1'}}, 'm-x', ran) == 32768
+    # A provider-confirmed Bedrock window persisted on disk still answers offline.
+    from agent.model_metadata import save_provider_context_length
+    save_provider_context_length(arn, 'https://bedrock-runtime.us-east-1.amazonaws.com', 300_000, provider='bedrock')
+    assert _idle_lookup(routes[1][0], arn) == 300_000
+    assert calls == []
+
     messages = [{'role': 'user', 'content': 'hello'}]
     anchor = capture_usage_anchor(40_000, 0, messages)
     used, source = anchored_reading(messages, anchor)

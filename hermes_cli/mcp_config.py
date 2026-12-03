@@ -637,6 +637,56 @@ def _add_probe_timeout(server_config: dict) -> Optional[float]:
     return login_connect_timeout(server_config)
 
 
+# `hermes mcp add` options; typed after `--args`, REMAINDER swallows these too.
+_MCP_ADD_FLAGS = ("--url", "--command", "--auth", "--preset", "--connect-timeout", "--env")
+
+
+def _trailing_env_in_args(cmd_args: list[str]) -> bool:
+    """True when a ``--env KEY=VALUE`` was swallowed by greedy ``--args``.
+
+    ``--args`` uses ``nargs=REMAINDER`` so a ``--env`` typed *after* it is
+    captured into the child argv instead of populating the server's env
+    (issue #68944).  A container runtime's own ``--env`` (e.g. ``docker run
+    --env FOO=bar <image>``) is legitimate, so key on the specific footgun
+    shape: the last ``--env`` followed by ``KEY=VALUE`` tokens, then either
+    nothing or another ``hermes mcp add`` option (``... --connect-timeout 90``).
+    For ``docker`` the image name trails the env pair, so it stays quiet.
+    """
+    if "--env" not in cmd_args:
+        return False
+    i = len(cmd_args) - cmd_args[::-1].index("--env")
+    if i == len(cmd_args) or "=" not in cmd_args[i]:
+        return False
+    while i < len(cmd_args) and "=" in cmd_args[i]:
+        i += 1
+    return i == len(cmd_args) or cmd_args[i].split("=", 1)[0] in _MCP_ADD_FLAGS
+
+
+def _warn_if_env_swallowed_by_args(cmd_args: list[str]) -> None:
+    # Footgun guard: `--env` typed after `--args` is eaten by REMAINDER and
+    # never reaches the env: block (issue #68944).  `--args` is documented as
+    # "must be the last option", so surface it instead of misfiling it
+    # silently.  Fires even when a correct `--env` precedes `--args`:
+    # appending a second one at the end of the line loses it just the same.
+    #
+    # The wording states only what is observably true — where the token went —
+    # and leaves the intent to the user.  The shape is genuinely ambiguous: a
+    # child command that legitimately ends in `--env KEY=VALUE` is
+    # indistinguishable from the footgun, so asserting the user "meant" a
+    # Hermes env var would be wrong in that case.  Nothing is rewritten
+    # either way; this is a diagnostic, not a correction.
+    if _trailing_env_in_args(cmd_args):
+        _warning(
+            "'--env' after '--args' is passed through to the command, "
+            "not set as a Hermes environment variable."
+        )
+        _info(
+            "If the command takes its own --env, this is fine. If you meant "
+            "to set the server's environment, put --env before --args: "
+            "hermes mcp add NAME --command CMD --env KEY=VALUE --args ..."
+        )
+
+
 def cmd_mcp_add(args):
     """Add a new MCP server with discovery-first tool selection."""
     # A profile a plugin runs elsewhere: refused before a token is asked for and saved, and before the probe,
@@ -652,6 +702,8 @@ def cmd_mcp_add(args):
         cmd_args = cmd_args[1:]
     auth_type = getattr(args, "auth", None)
     raw_connect_timeout = getattr(args, "connect_timeout", None)
+
+    _warn_if_env_swallowed_by_args(cmd_args)
 
     server_config: dict[str, Any] = {}
     try:

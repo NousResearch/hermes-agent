@@ -141,6 +141,7 @@ def test_update_reads_the_launch_homes_exported_token_for_the_relogin_notice(tmp
     monkeypatch.setenv("HERMES_HOME", str(launch))
     monkeypatch.setenv("GH_TOKEN", "gho_exported")
     monkeypatch.setattr(ps, "dependency_homes", lambda: [launch, other])
+    monkeypatch.setattr("pm.install.lazy_installs_allowed", lambda: True)
     monkeypatch.setattr(lcm_migrate, "_home_consent", lambda home: True)
 
     def install_into(home, **kw):

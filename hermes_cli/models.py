@@ -1548,13 +1548,9 @@ def _catalog_fetcher(normalized: str):
 
 
 def _profile_live_catalog(normalized: str) -> Optional[list[str]]:
-    """Generic live fetch for any provider registered in providers/ with ``auth_type="api_key"``.
-
-    Live results are merged with the curated list so models the live endpoint omits still appear:
-    curated-first by default so the newest curated models lead when the live API lags;
-    ``_LIVE_FIRST_PICKER_PROVIDERS`` (OpenCode Zen/Go, authoritative live API) live-first so stale
-    curated entries stop polluting the top. Plugin providers without a static entry use the
-    profile's ``fallback_models`` as the curated list (Fireworks lists an image model first).
+    """Generic profile catalog: curated-first by default, live-first for providers declaring it.
+    OpenCode Zen/Go use the authenticated live list alone so disabled models cannot reappear.
+    Profiles without static entries use ``fallback_models`` as their curated list.
     """
     from providers import get_provider_profile
 
@@ -1595,9 +1591,12 @@ def probe_profile_catalog(normalized: str, profile, api_key: Optional[str], base
 def merge_profile_catalog(normalized: str, profile, live: Optional[list[str]]) -> Optional[list[str]]:
     """Combine a profile's live catalog with its curated list the way the ``/model`` picker does, so
     first-time setup (``model_setup_flows._api_key_provider_model_list``) offers the same rows the
-    picker will later show. Empty live → ``fallback_models`` (None when the profile has none)."""
+    picker will later show. OpenCode's non-empty live list is account-authoritative; empty live
+    → ``fallback_models`` (None when the profile has none)."""
     if not live:
         rows = CuratedFallbackModels(profile.fallback_models) if profile.fallback_models else None
+    elif normalized in {"opencode-zen", "opencode-go"}:
+        rows = live
     else:
         curated = list(static_catalog(normalized)) or list(profile.fallback_models or ())
         if not curated:
@@ -1609,10 +1608,8 @@ def merge_profile_catalog(normalized: str, profile, live: Optional[list[str]]) -
 
 
 def _drop_delisted_opencode_models(normalized: str, rows: Optional[list[str]]) -> Optional[list[str]]:
-    """The relay still LISTS delisted ids it no longer serves, and the curated floor (merged back in
-    as the secondary half, or served alone when there is no key) carries retired ids too. Filter the
-    FINAL rows for the live-first Zen/Go pickers so no path can offer a slug that 401s (#111749,
-    #115496)."""
+    """Filter retired ids from both live responses and the offline curated floor, so the picker
+    cannot offer a slug that 401s (#111749, #115496)."""
     if rows and normalized in _LIVE_FIRST_PICKER_PROVIDERS:
         return type(rows)(m for m in rows if str(m).lower() not in _OPENCODE_FREE_EXCLUDED_MODELS)
     return rows

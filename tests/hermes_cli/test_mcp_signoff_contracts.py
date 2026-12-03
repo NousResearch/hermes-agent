@@ -137,7 +137,16 @@ def test_plugin_mcp_tools_override_persists_under_plugins_mcp_tools_and_merges(t
     _remove_user_plugin(home / "plugins", "meshy-dupe", conflict_dir)
     assert _read_yaml(home / "config.yaml")["plugins"]["mcp_tools"]["meshy"] == {"exclude": ["delete_model"]}
 
-    # Uninstalling the actual owner clears its plugins.mcp_tools entry automatically.
+    # Uninstalling the actual owner (even after disabling it first) clears its plugins.mcp_tools entry.
+    from hermes_cli import plugins as plugins_mod
+
+    cfg_path = home / "config.yaml"
+    cfg_now = _read_yaml(cfg_path)
+    cfg_now.setdefault("plugins", {})["enabled"] = []
+    cfg_path.write_text(yaml.safe_dump(cfg_now), encoding="utf-8")
+    plugins_mod._plugin_managers_by_home.clear()
+    plugins_mod._plugin_manager = None
+
     _remove_user_plugin(home / "plugins", "meshy", home / "plugins" / "meshy")
     assert "meshy" not in ((_read_yaml(home / "config.yaml").get("plugins") or {}).get("mcp_tools") or {})
 

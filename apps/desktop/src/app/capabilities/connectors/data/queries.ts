@@ -1,7 +1,6 @@
 import type { ConnectorAccountRow, ConnectorToolsResult } from '@hermes/shared'
-import { useStore } from '@nanostores/react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
 
 import { GATEWAY_NOT_CONNECTED_MESSAGE } from '@/api/client'
 import type { ProfileScope } from '@/hermes'
@@ -205,7 +204,6 @@ export function useHostedConnectors(scope: ProfileScope): HostedConnectorsView {
 const NO_PLUGIN_SERVERS: LocalServerInput[] = []
 
 export function usePluginServers(scope: ProfileScope, enabled = true): LocalServerInput[] {
-  const gatewayState = useStore($gatewayState)
   const plugins = useQuery({
     enabled,
     gcTime: CONNECTOR_GC_TIME,
@@ -221,16 +219,19 @@ export function usePluginServers(scope: ProfileScope, enabled = true): LocalServ
     staleTime: PLUGIN_SERVERS_STALE_TIME
   })
 
-  const prevGatewayState = useRef(gatewayState)
-
   useEffect(() => {
-    const wasOpen = prevGatewayState.current === 'open'
-
-    prevGatewayState.current = gatewayState
-    if (enabled && !wasOpen && gatewayState === 'open' && plugins.isError) {
-      void plugins.refetch()
+    if (!enabled) {
+      return
     }
-  }, [enabled, gatewayState, plugins])
+
+    const queryKey = pluginServersQueryKey(scope)
+
+    return $gatewayState.listen((next, prev) => {
+      if (prev !== 'open' && next === 'open' && queryClient.getQueryState(queryKey)?.status === 'error') {
+        void queryClient.invalidateQueries({ queryKey })
+      }
+    })
+  }, [enabled, scope])
 
   return plugins.data ?? NO_PLUGIN_SERVERS
 }

@@ -245,18 +245,22 @@ export function ConnectorsTab({
   }
 
   const { pathname, search } = useLocation()
+
   const openPluginSettings = useCallback(
     (plugin: string) => {
       const params = new URLSearchParams(search)
       params.set('tab', 'plugins')
       params.set('plugin', plugin)
       const { connectionId, profile: explicitProfile } = capabilityScoped(profile)
+
       if (explicitProfile) {
         params.set('agentProfile', explicitProfile)
       }
+
       if (connectionId) {
         params.set('connection', connectionId)
       }
+
       const targetPath = pathname === '/connections' ? '/capabilities' : pathname
       navigate({ pathname: targetPath, search: `?${params.toString()}` })
     },

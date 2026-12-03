@@ -41,6 +41,7 @@ export function useConnectorsCount(scope: ProfileScope, enabled = true): Capabil
   const list = useConnectorsListQuery(scope, enabled)
   const config = useHermesConfigRecord(scope ?? undefined, enabled)
   const pluginServers = usePluginServers(scope, enabled)
+
   const retry = () => {
     void list.refetch()
     void config.refetch()
@@ -62,16 +63,20 @@ export function useConnectorsCount(scope: ProfileScope, enabled = true): Capabil
           enabled: row.enabled !== false,
           slug: row.connector || `hosted-${index}`
         }))
+
   const hostedSlugs = new Set(hosted.map(row => row.slug))
+
   const catalogEntries =
     queryClient.getQueryData<McpCatalogResponse>([...MCP_CATALOG_KEY, profileScopeKey(scope ?? undefined)])?.entries ??
     []
+
   const rawServers = getServers(config.data)
   const localStatus: Record<string, 'ok' | 'off'> = {}
 
   for (const [name, entry] of Object.entries(rawServers)) {
     localStatus[name] = serverEnabled(entry) ? 'ok' : 'off'
   }
+
   const configServers: LocalServerInput[] = joinLocalServers({
     catalog: catalogEntries,
     servers: rawServers,
@@ -79,6 +84,7 @@ export function useConnectorsCount(scope: ProfileScope, enabled = true): Capabil
   }).map(server =>
     server.connectorSlug || !hostedSlugs.has(server.name) ? server : { ...server, connectorSlug: server.name }
   )
+
   const cards = deriveCards({ hosted, local: [...configServers, ...pluginServers] })
 
   return { value: cards.filter(isConnectedCard).length, failed: false, retry }

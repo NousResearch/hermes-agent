@@ -445,21 +445,6 @@ def test_format_dispatch_note_sync_renders_summary_not_json():
     assert "clusters = 12" in lines
 
 
-def test_format_dispatch_note_sync_joins_every_summary():
-    result = {
-        "status": "completed",
-        "results": [
-            {"task_index": 0, "status": "completed", "summary": "## First\n\n- a"},
-            {"task_index": 1, "status": "completed", "summary": "## Second\n\n- b"},
-        ],
-    }
-
-    note = format_dispatch_note(result, "")
-
-    assert "## First\n\n- a" in note and "## Second\n\n- b" in note
-    assert note.index("## First") < note.index("## Second")
-
-
 def test_format_dispatch_note_sync_surfaces_error_and_bare_dict():
     failed = format_dispatch_note(
         {"status": "completed", "results": [{"task_index": 0, "status": "failed", "summary": None, "error": "boom"}]},

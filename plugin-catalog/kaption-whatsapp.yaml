@@ -16,7 +16,7 @@ description: >-
   names) enters the session and reaches the user's model provider. The package marks the server untrusted, so
   Hermes asks before every write-capable tool and refuses them in unattended runs. The tool list comes from the
   server at run time and is not covered by the pinned sha. OAuth must be enabled with
-  `hermes mcp add kaption --url https://mcp.kaptionai.com/mcp --auth oauth --connect-timeout 300`;
+  `hermes mcp add kaption --url https://mcp.kaptionai.com/mcp --auth oauth`;
   the bundled mcp.json alone yields 401. Follow it with `hermes config set mcp_servers.kaption.trust untrusted`:
   hermes mcp add writes the user's own server entry with no trust key (full trust), and this restores the
   approval gate for sends, schedules and settings changes from the user's WhatsApp number.

@@ -14,7 +14,7 @@ description: >-
   save_list and save_plan tools create and update the user's tasks, lists and plans. The tool list
   comes from Taskaid's server at run time, so the pinned commit doesn't cover it. The bundled
   mcp.json alone gets 401; sign in with
-  `hermes mcp add taskaid --url https://taskaid.ai/mcp --auth oauth --connect-timeout 300`.
+  `hermes mcp add taskaid --url https://taskaid.ai/mcp --auth oauth`.
 maintainer: Satria Technologies Private Limited
 tier: community
 category: tools
@@ -23,7 +23,7 @@ docs_url: https://taskaid.ai/integrations/hermes
 version: "0.1.0"
 platforms: []
 known_issues:
-  - "Sign in once after installing: hermes mcp add taskaid --url https://taskaid.ai/mcp --auth oauth --connect-timeout 300"
+  - "Sign in once after installing: hermes mcp add taskaid --url https://taskaid.ai/mcp --auth oauth"
 capabilities:
   provides_tools: []
   provides_hooks: []

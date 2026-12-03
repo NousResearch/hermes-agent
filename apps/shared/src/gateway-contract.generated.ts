@@ -2585,7 +2585,7 @@ export interface SubagentRosterTask {
   subagent_id: string
   goal: string
   status: SubagentStatus
-  started_at?: number | null
+  started_at: number
 }
 export interface SubagentIdParams {
   session_id: string

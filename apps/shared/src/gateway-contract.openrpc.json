@@ -46139,22 +46139,15 @@
             "$ref": "#/components/schemas/SubagentStatus"
           },
           "started_at": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Started At"
+            "title": "Started At",
+            "type": "number"
           }
         },
         "required": [
           "subagent_id",
           "goal",
-          "status"
+          "status",
+          "started_at"
         ],
         "title": "SubagentRosterTask",
         "type": "object"

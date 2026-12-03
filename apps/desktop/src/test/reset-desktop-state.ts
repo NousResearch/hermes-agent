@@ -54,7 +54,7 @@ const WINDOW_RESET_KEYS = [
   'visualViewport'
 ] as const
 
-const DOCUMENT_RESET_KEYS = ['activeElement', 'hidden', 'visibilityState'] as const
+const DOCUMENT_RESET_KEYS = ['activeElement', 'hasFocus', 'hidden', 'visibilityState'] as const
 
 const NAVIGATOR_RESET_KEYS = [
   'clipboard',
@@ -346,6 +346,10 @@ function restoreDescriptors(target: object, descriptors: Map<string, SavedDescri
   }
 }
 
+export function hasCapturedBaselineDomState(): boolean {
+  return getWorkerBaseline().captured
+}
+
 export function captureBaselineDomState(): void {
   const baseline = getWorkerBaseline()
 
@@ -559,6 +563,17 @@ export function resetDesktopFileState(): void {
       window.getSelection?.()?.removeAllRanges()
     } catch {
       // Ignore partial getSelection doubles.
+    }
+
+    // Clear jsdom's internal document focus flag left by earlier tests that focused inputs.
+    try {
+      const focusSink = document.createElement('button')
+      document.body.appendChild(focusSink)
+      focusSink.focus()
+      focusSink.blur()
+      focusSink.remove()
+    } catch {
+      // Ignore partial DOM doubles.
     }
 
     clearStorageSafely(window.localStorage)

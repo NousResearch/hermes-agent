@@ -3427,7 +3427,7 @@ describe('usePromptActions file attachment sync', () => {
     // allowed workspace").
     $connection.set({ mode: 'remote' } as never)
     Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
+      configurable: true, writable: true,
       value: { readFileDataUrl: vi.fn(async () => 'data:text/plain;base64,aGVsbG8=') }
     })
 
@@ -3475,7 +3475,7 @@ describe('usePromptActions file attachment sync', () => {
     $currentCwd.set('/root')
     const readFileDataUrl = vi.fn(async () => 'data:text/plain;base64,aGVsbG8=')
     Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
+      configurable: true, writable: true,
       value: { readFileDataUrl }
     })
 
@@ -3536,7 +3536,7 @@ describe('usePromptActions file attachment sync', () => {
     const thumbnailUrl = 'data:image/jpeg;base64,dGh1bWJuYWls'
 
     Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
+      configurable: true, writable: true,
       value: { readFileDataUrl: vi.fn(async () => 'data:image/jpeg;base64,aGVsbG8=') }
     })
 
@@ -3605,7 +3605,7 @@ describe('usePromptActions file attachment sync', () => {
     })
 
     Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
+      configurable: true, writable: true,
       value: { readFileDataUrl: vi.fn(async () => 'data:image/jpeg;base64,aGVsbG8=') }
     })
 
@@ -3697,7 +3697,7 @@ describe('usePromptActions file attachment sync', () => {
     const original = fileAttachment()
 
     Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
+      configurable: true, writable: true,
       value: { readFileDataUrl: vi.fn(async () => 'data:text/plain;base64,aGVsbG8=') }
     })
 
@@ -3732,7 +3732,7 @@ describe('usePromptActions file attachment sync', () => {
     $terminalBackend.set('docker')
     const readFileDataUrl = vi.fn(async () => 'data:text/plain;base64,aGVsbG8=')
     Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
+      configurable: true, writable: true,
       value: { readFileDataUrl }
     })
 
@@ -3787,7 +3787,7 @@ describe('usePromptActions file attachment sync', () => {
     $connection.set({ mode: 'remote' } as never)
     const readFileDataUrl = vi.fn(async () => 'data:application/pdf;base64,JVBERi0=')
     Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
+      configurable: true, writable: true,
       value: { readFileDataUrl }
     })
 
@@ -3826,7 +3826,7 @@ describe('usePromptActions file attachment sync', () => {
     $currentCwd.set('C:\\Users\\alice\\project')
     const readFileDataUrl = vi.fn(async () => 'data:text/plain;base64,c2hvdWxkLW5vdC1iZS1yZWFk')
     Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
+      configurable: true, writable: true,
       value: { readFileDataUrl }
     })
 
@@ -3891,7 +3891,7 @@ describe('usePromptActions eager-upload races', () => {
     // and reuse its gateway-side ref.
     $connection.set({ mode: 'remote' } as never)
     Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
+      configurable: true, writable: true,
       value: { readFileDataUrl: vi.fn(async () => 'data:application/pdf;base64,JVBERi0=') }
     })
 
@@ -4437,7 +4437,7 @@ describe('usePromptActions new-chat first-send delivery (#63078)', () => {
 
     $connection.set({ mode: 'remote' } as never)
     Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
+      configurable: true, writable: true,
       value: { readFileDataUrl: vi.fn(async () => 'data:text/plain;base64,aGVsbG8=') }
     })
 
@@ -4524,7 +4524,7 @@ describe('usePromptActions new-chat first-send delivery (#63078)', () => {
 
     $connection.set({ mode: 'remote' } as never)
     Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
+      configurable: true, writable: true,
       value: { readFileDataUrl: vi.fn(async () => 'data:application/pdf;base64,JVBERi0=') }
     })
 
@@ -5108,7 +5108,7 @@ describe('usePromptActions eager attachment upload (drop-time)', () => {
     // waiting for submit.
     $connection.set({ mode: 'remote' } as never)
     const readFileDataUrl = vi.fn(async () => 'data:application/pdf;base64,JVBERi0=')
-    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { readFileDataUrl } })
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { readFileDataUrl }, writable: true })
 
     const calls: string[] = []
 
@@ -5146,7 +5146,7 @@ describe('usePromptActions eager attachment upload (drop-time)', () => {
   it('flags the chip uploadState=error when the eager upload fails, keeping the path so submit can retry', async () => {
     $connection.set({ mode: 'remote' } as never)
     Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
+      configurable: true, writable: true,
       value: { readFileDataUrl: vi.fn(async () => 'data:application/pdf;base64,JVBERi0=') }
     })
 

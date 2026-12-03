@@ -39,35 +39,52 @@ function matchesPath(pattern: RegExp | string | undefined, requestPath: string):
   }
 }
 
+const MOCK_API_STATE_SYMBOL = Symbol.for('vitest.desktopMockApiClient')
+
+interface MockApiState {
+  requests: HermesApiRequest[]
+  responses: RegisteredMockResponse[]
+}
+
+function getMockApiState(): MockApiState {
+  const holder = globalThis as unknown as Record<symbol, MockApiState | undefined>
+  let state = holder[MOCK_API_STATE_SYMBOL]
+
+  if (!state) {
+    state = { requests: [], responses: [] }
+    holder[MOCK_API_STATE_SYMBOL] = state
+  }
+
+  return state
+}
+
 /**
  * Shared in-memory fake for `window.hermesDesktop.api`, modeled after Sentry's MockApiClient.
  * Tests register expected endpoints via `addMockResponse(...)` and `resetDesktopTestState()`
  * clears all registered routes and recorded requests after each test.
  */
 export class MockApiClient {
-  private static responses: RegisteredMockResponse[] = []
-  private static requests: HermesApiRequest[] = []
-
   static addMockResponse<T = unknown>(spec: MockApiResponseSpec<T>) {
     const spy = vi.fn<(request: HermesApiRequest) => void>()
-    MockApiClient.responses.unshift({ spec, spy })
+    getMockApiState().responses.unshift({ spec, spy })
 
     return spy
   }
 
   static clearMockResponses(): void {
-    MockApiClient.responses = []
-    MockApiClient.requests = []
+    const state = getMockApiState()
+    state.responses = []
+    state.requests = []
   }
 
   static getRequests(): readonly HermesApiRequest[] {
-    return MockApiClient.requests
+    return getMockApiState().requests
   }
 
   static findMockResponse(request: HermesApiRequest): RegisteredMockResponse | undefined {
     const method = (request.method ?? 'GET').toUpperCase()
 
-    return MockApiClient.responses.find(({ spec }) => {
+    return getMockApiState().responses.find(({ spec }) => {
       if (spec.method !== undefined && spec.method.toUpperCase() !== method) {
         return false
       }
@@ -93,7 +110,7 @@ export class MockApiClient {
   }
 
   static async dispatch<T = unknown>(request: HermesApiRequest): Promise<T> {
-    MockApiClient.requests.push(request)
+    getMockApiState().requests.push(request)
     const entry = MockApiClient.findMockResponse(request)
 
     if (!entry) {

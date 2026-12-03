@@ -4,7 +4,12 @@ import { configure } from '@testing-library/react'
 import { afterAll, afterEach } from 'vitest'
 
 import { InertResizeObserver } from './src/test/jsdom'
-import { captureBaselineDomState, resetDesktopFileState, resetDesktopTestState } from './src/test/reset-desktop-state'
+import {
+  captureBaselineDomState,
+  hasCapturedBaselineDomState,
+  resetDesktopFileState,
+  resetDesktopTestState
+} from './src/test/reset-desktop-state'
 
 // Shared tooltips measure their arrow through Radix's useSize hook.
 // Geometry assertions still belong in a real browser, not this inert observer. Assigned,
@@ -83,7 +88,14 @@ if ('Element' in globalThis) {
 // genuinely hung await still surfaces as this assertion, not a test timeout.
 configure({ asyncUtilTimeout: 12_000 })
 
-captureBaselineDomState()
+// On file #1 in a shared worker, snapshot pristine jsdom descriptors. On file #2+,
+// enforce a clean file boundary right before the next file's imports run (covers
+// skipped files whose afterAll never ran, or file-own afterAll hooks that ran later).
+if (hasCapturedBaselineDomState()) {
+  resetDesktopFileState()
+} else {
+  captureBaselineDomState()
+}
 
 afterEach(() => resetDesktopTestState())
 

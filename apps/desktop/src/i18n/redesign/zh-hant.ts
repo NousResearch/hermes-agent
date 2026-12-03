@@ -144,6 +144,10 @@ export const zhHantRedesign: RedesignOverlay = {
       sessions: '搜尋已封存對話…'
     },
     appearance: {
+      wallpaper: {
+        description: '為這個智慧體選擇本機圖片作為聊天背景。圖片會在匯入時最佳化。',
+        profileNote: agent => `已在此裝置上為智慧體「${agent}」儲存。`
+      },
       themeProfileNote: profile => `已為智慧體「${profile}」儲存——每個智慧體保留各自的主題。`,
       chatTextScaleTitle: '對話文字大小',
       intro: '這些是僅限桌面端的顯示偏好。模式控制亮度；主題控制強調色與對話介面樣式。',

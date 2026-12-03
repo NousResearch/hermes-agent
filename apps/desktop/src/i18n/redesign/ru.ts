@@ -178,6 +178,10 @@ export const ruRedesign: RedesignOverlay = {
     appearance: {
       reactionsDesc:
         'Реакции на сообщения в стиле iMessage — реагируйте на сообщения, и агент сможет реагировать на ваши.',
+      wallpaper: {
+        description: 'Использовать локальное изображение как фон чата этого агента. Изображения оптимизируются при импорте.',
+        profileNote: agent => `Сохранено на этом устройстве для агента ${agent}.`
+      },
       themeProfileNote: profile => `Сохранено для агента ${profile} — у каждого агента своя тема.`,
       pet: {
         intro:

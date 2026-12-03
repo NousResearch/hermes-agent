@@ -187,6 +187,10 @@ export const esRedesign: RedesignOverlay = {
     appearance: {
       vibeHeartsDesc:
         'Corazones flotantes cuando dices gracias, te quiero, buen agente o envías un corazón. Independiente de las reacciones a mensajes de arriba.',
+      wallpaper: {
+        description: 'Usa una imagen local como fondo del chat de este agente. Las imágenes se optimizan al importarlas.',
+        profileNote: agent => `Guardado en este dispositivo para el agente ${agent}.`
+      },
       themeProfileNote: profile => `Guardado para el agente ${profile}; cada agente conserva su propio tema.`,
       sessionDensityTitle: 'Densidad de la lista de chats',
       sessionDensityDesc: 'Elige cuánto contexto aparece bajo los títulos de los chats en la barra lateral.',

@@ -356,6 +356,24 @@
 :root[data-shell='portal'] [data-page-surface] [data-tour='overlay-nav'] {
   background: var(--artwork-panel-noise), var(--portal-sidebar-background);
 }
+/* A local wallpaper is painted once inside the workspace frame. The chat and its docked
+   sidebar share that image and its readability mask. The rest of the shell keeps its launch art. */
+:root[data-shell='portal'] [data-workspace-wallpaper-active] {
+  background-color: var(--ui-chat-surface-background);
+}
+
+:root[data-shell='portal'] [data-workspace-wallpaper-active]
+  [data-tree-group][data-window-top]:is([data-zone-pane='workspace'], [data-zone-pane^='session-tile:'], [data-zone-pane='sessions']),
+:root[data-shell='portal'] [data-workspace-wallpaper-active] [data-zone-pane='sessions'] .portal-sidebar {
+  background: transparent;
+}
+
+/* Keep the composer's floor and sticky prompt fade legible without repainting a different image. */
+:root[data-shell='portal'] [data-chat-surface][data-wallpaper-active] {
+  --artwork-paint: none;
+  --artwork-blend: normal;
+}
+
 /* The stage's own layers leave the panel's paint showing. */
 :root[data-shell='portal'] [data-tree-group][data-window-top] :is([data-chat-surface], [data-slot='composer-bounds']) {
   background-color: transparent;

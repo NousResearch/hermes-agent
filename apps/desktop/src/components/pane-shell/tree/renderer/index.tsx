@@ -54,7 +54,7 @@ export function LayoutTreeRoot({ children, titlebar = false }: { children?: Reac
   return (
     <WorkspaceWallpaperScope>
       <div
-        className="relative isolate flex min-h-0 min-w-0 flex-1"
+        className="relative flex min-h-0 min-w-0 flex-1"
         data-slot="layout-tree"
         data-workspace-wallpaper-active={wallpaperActive || undefined}
       >

@@ -251,6 +251,10 @@ export const enRedesign: RedesignOverlay = {
         'Occasional hints from the app and your agent. Each tip appears once. Turns off automatically after your first 30 days; you can turn it back on.',
       toursDesc:
         'Let the agent spotlight each step as it guides you through the app. Turns off automatically after your first 30 days; you can turn it back on.',
+      wallpaper: {
+        description: 'Use a local image as this agent’s chat background. Images are optimized on import.',
+        profileNote: agent => `Saved on this device for the agent ${agent}.`
+      },
       themeProfileNote: profile => `Saved for ${profile} — each agent keeps its own theme.`,
       pet: {
         intro:

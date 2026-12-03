@@ -107,6 +107,10 @@ export const jaRedesign: RedesignOverlay = {
     appearance: {
       vibeHeartsDesc:
         '感謝や愛情を伝える言葉、ハート絵文字に反応して浮かぶハート。上のメッセージリアクションとは別です。',
+      wallpaper: {
+        description: 'このエージェントのチャット背景にローカル画像を使用します。画像は取り込み時に最適化されます。',
+        profileNote: agent => `このデバイスにエージェント「${agent}」用として保存されています。`
+      },
       themeProfileNote: profile =>
         `エージェント「${profile}」に保存されます。エージェントごとに個別のテーマを保持します。`,
       sessionDensityTitle: 'チャットリストの密度',

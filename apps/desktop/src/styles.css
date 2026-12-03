@@ -2705,8 +2705,12 @@ button[data-slot='aui_msg-reactions'] svg {
 /* The custom wallpaper and readability mask are painted once at the layout
    root. Let the chat and sidebar zones reveal that shared layer so the mask
    remains continuous across their divider. */
+[data-workspace-wallpaper-active] {
+  isolation: isolate;
+}
+
 [data-workspace-wallpaper-active] [data-tree-group],
-[data-workspace-wallpaper-active] [data-narrow-pane-overlay],
+:root:not([data-shell='portal']) [data-workspace-wallpaper-active] [data-narrow-pane-overlay],
 [data-workspace-wallpaper-active] [data-slot='sidebar'] {
   background: transparent;
 }

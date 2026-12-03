@@ -673,11 +673,10 @@ directly, the filter is recomputed for every tile the compositor rasters, which 
 Page-wide state a style needs goes on the root as an attribute (`useRootAttribute`), never as
 `:root:has(…)`: that selector makes Chromium re-match every `:has()` rule across the document on
 each DOM change. Figma's
-"01 · Artwork" screens are the canvas layer on its own, not an app state. The one place to choose
-the art is the first-time splash's "Make it yours" (Onboarding 18695:18059): it offers the artworks
-the current mode draws, and a choice (`$artworkChoice`, a machine-level appearance preference like
-the accent) is painted on every later launch instead of the rotation; someone who never chooses keeps
-rotating. There is no setting to turn the art off.
+"01 · Artwork" screens are the canvas layer on its own, not an app state. "Make it yours" in onboarding and Settings → Appearance lets people pick a built-in artwork
+for the current mode. The choice is saved on the device. On the desktop, Appearance also offers
+a local wallpaper for the current agent. It covers the chat workspace and its docked sidebar.
+Turning the custom wallpaper off reveals the shell artwork again.
 
 ### Tokens
 

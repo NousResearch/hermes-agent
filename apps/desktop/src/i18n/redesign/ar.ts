@@ -153,6 +153,10 @@ export const arRedesign: RedesignOverlay = {
       gateway: 'اتصال الجهاز...'
     },
     appearance: {
+      wallpaper: {
+        description: 'استخدم صورة محلية كخلفية لمحادثة هذا الوكيل. تُحسَّن الصور عند استيرادها.',
+        profileNote: agent => `محفوظ على هذا الجهاز للوكيل ${agent}.`
+      },
       themeProfileNote: profile => `تم الحفظ للوكيل ${profile} — يحتفظ كل وكيل بثيمه الخاص.`,
       reactionsDesc: 'تفاعلات إيموجي بأسلوب iMessage — تفاعل مع الرسائل، ويمكن للوكيل التفاعل مع رسائلك.',
       tipsDesc:

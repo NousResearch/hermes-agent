@@ -273,28 +273,8 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
                     protocol.metrics.rate_limit_triggers += 1
                 return self._error(http, req_id, code, msg)
         agent = route["agent"]
-        metadata = params.get('metadata')
-        if handler_name == '_rpc_message_stream' and isinstance(metadata, dict) and receipts.EXT in metadata:
-            return self._error(200, req_id, protocol.ERR_INVALID_PARAMS, 'receipts require SendMessage, not streaming')
-        if handler_name in ('_rpc_message_send', '_rpc_message_stream') and not (isinstance(metadata, dict) and receipts.EXT in metadata):
-            message_id = protocol.extract_message_id(params)
-            if message_id and adapter._named_receipt_peer(identity):
-                try:
-                    claimed = receipts.already_claimed(protocol.extract_context_id(params), message_id,
-                                                       [identity, *adapter._scope_for_agent(agent)])
-                except receipts.ERRORS:
-                    claimed = True  # Cannot establish whether the send already ran.
-                if claimed:
-                    return self._error(200, req_id, protocol.ERR_INVALID_PARAMS, 'already reserved; use exact GetTask')
-        task_id = params.get('taskId') or params.get('id')
-        if isinstance(task_id, str) and task_id.startswith('task-r-'):
-            if handler_name == '_rpc_tasks_get':
-                return self._json(200, adapter._receipt_get(req_id, params, identity, agent))
-            rec = adapter.tasks.get(task_id, *adapter._scope_for_agent(agent))
-            if not rec or rec['peer'] != identity:
-                return self._error(200, req_id, protocol.ERR_TASK_NOT_FOUND, 'result not found')
-            if handler_name == '_rpc_tasks_cancel':
-                return self._error(200, req_id, protocol.ERR_TASK_NOT_CANCELABLE, 'receipt-backed work cannot be canceled here')
+        if self._answer_receipt_rules(adapter, req_id, handler_name, params, identity, agent):
+            return
         if handler_name == '_rpc_tasks_list':
             return self._json(200, adapter._rpc_tasks_list(req_id, params, agent, reader_peer=identity))
         if handler_name == "_rpc_message_send":
@@ -305,6 +285,39 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
             adapter._rpc_tasks_subscribe(self, req_id, params, agent=agent)
         else:  # plain JSON task / push-config queries
             self._json(200, getattr(adapter, handler_name)(req_id, params, agent=agent))
+
+    def _answer_receipt_rules(self, adapter: A2AAdapter, req_id: Any, handler_name: str, params: dict,
+                              identity: str, agent: dict) -> bool:
+        """The receipt rules ``do_POST`` applies after its shared checks, in their original order: True
+        once one of them has answered the request, False to continue with normal dispatch."""
+        metadata = params.get('metadata')
+        if handler_name == '_rpc_message_stream' and isinstance(metadata, dict) and receipts.EXT in metadata:
+            self._error(200, req_id, protocol.ERR_INVALID_PARAMS, 'receipts require SendMessage, not streaming')
+            return True
+        if handler_name in ('_rpc_message_send', '_rpc_message_stream') and not (isinstance(metadata, dict) and receipts.EXT in metadata):
+            message_id = protocol.extract_message_id(params)
+            if message_id and adapter._named_receipt_peer(identity):
+                try:
+                    claimed = receipts.already_claimed(protocol.extract_context_id(params), message_id,
+                                                       [identity, *adapter._scope_for_agent(agent)])
+                except receipts.ERRORS:
+                    claimed = True  # Cannot establish whether the send already ran.
+                if claimed:
+                    self._error(200, req_id, protocol.ERR_INVALID_PARAMS, 'already reserved; use exact GetTask')
+                    return True
+        task_id = params.get('taskId') or params.get('id')
+        if isinstance(task_id, str) and task_id.startswith('task-r-'):
+            if handler_name == '_rpc_tasks_get':
+                self._json(200, adapter._receipt_get(req_id, params, identity, agent))
+                return True
+            rec = adapter.tasks.get(task_id, *adapter._scope_for_agent(agent))
+            if not rec or rec['peer'] != identity:
+                self._error(200, req_id, protocol.ERR_TASK_NOT_FOUND, 'result not found')
+                return True
+            if handler_name == '_rpc_tasks_cancel':
+                self._error(200, req_id, protocol.ERR_TASK_NOT_CANCELABLE, 'receipt-backed work cannot be canceled here')
+                return True
+        return False
 
 
 class A2AAdapter(BasePlatformAdapter):
@@ -678,7 +691,7 @@ class A2AAdapter(BasePlatformAdapter):
                              source=self.build_source(chat_id=context_id, chat_name=f"a2a:{peer}", chat_type="dm", user_id=peer, user_name=peer))
         if receipt:
             self._activate_task(task_id)
-            setattr(event, '_a2a_result', (receipt, fut, peer))
+            event._a2a_result = (receipt, fut, peer)
         try:
             asyncio.run_coroutine_threadsafe(self.handle_message(event), self._loop)
         except Exception as e:

@@ -254,7 +254,7 @@ async def test_receipt_text_stays_out_of_long_lived_logs(tmp_path, monkeypatch):
         return f"{MARKER} {event.message_id}"
 
     ref = _ref(1, "ctx-logs")
-    async with _adapter_at(tmp_path, monkeypatch, handler=job) as (adapter, port, key):
+    async with _adapter_at(tmp_path, monkeypatch, handler=job) as (_adapter, port, key):
         state, text = receipts.read_task(await asyncio.to_thread(_send, port, key, ref, receipts._now()), ref)
     assert state == protocol.STATE_COMPLETED and MARKER in text
     conversation = protocol._conv_path(ref["contextId"]).read_text()

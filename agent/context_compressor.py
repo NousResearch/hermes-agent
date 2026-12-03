@@ -56,9 +56,7 @@ from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque
 from agent.context_default_record import last_defaulted_context_length
 from agent.redact import redact_derived_text, redact_sensitive_text
 from session_rules import turns as _turns
-from session_rules.turns import (
-    carry_summary_into_replay_sidecars, drop_stale_api_content, keep_newest_channel_state,
-)
+from session_rules.turns import carry_summary_into_replay_sidecars, drop_stale_api_content, keep_newest_channel_state_on_summary
 from persistence.core.errors import PersistenceError
 from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
 from tools.todo_tool import TODO_INJECTION_HEADER

@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- first-class SubQ provider adds two env-var entries to this pre-existing over-cap defaults table
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing
@@ -2721,6 +2722,8 @@ OPTIONAL_ENV_VARS = OptionalEnvVars({
     "ARCEE_BASE_URL": _base_url("Arcee AI", "Arcee"),
     "GMI_API_KEY": _prov("GMI Cloud API key", "GMI Cloud API key", "https://www.gmicloud.ai/"),
     "GMI_BASE_URL": _base_url("GMI Cloud"),
+    "SUBQ_API_KEY": _prov("SubQ API key", "SubQ API key", "https://console.subq.ai"),
+    "SUBQ_BASE_URL": _base_url("SubQ"),
     "ACTUAL_API_KEY": _prov("Actual Computer inference key (ac_...)",
         "Actual Computer inference key", "https://actual.inc/user/keys"),
     "FIREWORKS_API_KEY": _prov("Fireworks AI API key", "Fireworks AI API key",

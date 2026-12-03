@@ -1,0 +1,5 @@
+name: subq-provider
+kind: model-provider
+version: 1.0.0
+description: SubQ Savant (long-context reasoning model)
+author: Nous Research

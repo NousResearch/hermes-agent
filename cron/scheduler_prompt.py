@@ -409,7 +409,8 @@ def _scan_assembled_cron_prompt(
     from cron.prompt_scan import _scan_cron_skill_assembled
     if has_skills or has_injected_data:
         # The cleaned (sanitized) prompt is what actually runs.
-        assembled, scan_error = _scan_cron_skill_assembled(assembled)
+        job_label = str(job.get("name") or job.get("id") or "")
+        assembled, scan_error = _scan_cron_skill_assembled(assembled, job_label=job_label or None)
         if not scan_error and not has_skills and user_prompt:
             scan_error = _scan_cron_prompt(user_prompt)
     else:

@@ -131,15 +131,25 @@ def _scan_cron_prompt(prompt: str) -> str:
     return _first_pattern_error(prompt, _CRON_THREAT_PATTERNS, _CRON_EXFIL_COMMAND_PATTERNS)
 
 
-def _scan_cron_skill_assembled(assembled: str) -> tuple[str, str]:
+def _scan_cron_skill_assembled(assembled: str, job_label: str | None = None) -> tuple[str, str]:
     """Loose scan of the ASSEMBLED prompt (skill content included). Invisible unicode is
     SANITIZED (stripped + logged), not blocked — the hard block stays on raw user prompts,
-    the actual injection surface. Returns ``(cleaned_prompt, error)``, error "" when passed."""
+    the actual injection surface. Returns ``(cleaned_prompt, error)``, error "" when passed.
+
+    ``job_label`` (the job's name or id) is logged with the strip so a daily warning can be
+    traced to the job that produced it."""
     cleaned, removed = _strip_invisible_unicode(assembled)
     if removed:
-        logger.warning(
-            "Cron skill-assembled prompt: stripped %d invisible-unicode "
-            "char(s) (%s) from vetted skill content",
-            len(removed), ", ".join(removed),
-        )
+        if job_label:
+            logger.warning(
+                "Cron job '%s': stripped %d invisible-unicode char(s) (%s) from assembled "
+                "prompt (skill content or injected run data)",
+                job_label, len(removed), ", ".join(removed),
+            )
+        else:
+            logger.warning(
+                "Cron skill-assembled prompt: stripped %d invisible-unicode "
+                "char(s) (%s) from vetted skill content",
+                len(removed), ", ".join(removed),
+            )
     return cleaned, _first_pattern_error(cleaned, _CRON_SKILL_ASSEMBLED_PATTERNS)

@@ -123,6 +123,20 @@ class TestScanCronSkillAssembled:
         assert cleaned == "hiddentext"
         assert "\u200b" not in cleaned
 
+    def test_strip_warning_names_the_job(self, caplog):
+        """The strip warning carries the job label so daily noise can be traced to a job."""
+        with caplog.at_level("WARNING", logger="tools.cronjob_tools"):
+            _scan_cron_skill_assembled("hidden\u200btext", job_label="Coffee Club watch")
+        assert any(
+            "Coffee Club watch" in r.getMessage() and "U+200B" in r.getMessage()
+            for r in caplog.records
+        )
+
+    def test_strip_warning_without_label_keeps_legacy_message(self, caplog):
+        with caplog.at_level("WARNING", logger="tools.cronjob_tools"):
+            _scan_cron_skill_assembled("hidden\u200btext")
+        assert any("Cron skill-assembled prompt" in r.getMessage() for r in caplog.records)
+
 
     def test_bidi_override_sanitized_not_blocked(self):
         cleaned, err = _scan_cron_skill_assembled("text\u202ewith rtl override")

@@ -72,6 +72,11 @@ export function useVoiceRecorder({
   // block the next one — dictating a second thought while the first
   // transcribes is the point, and only the MIC state may refuse a start.
   const takesRef = useRef(new Map<number, Dictation>())
+  // Which take owns the preview text on screen. A take paints the preview only
+  // while it owns it, so a late partial from a finished take can never land in
+  // the next take's preview, and committing a transcript clears the preview at
+  // the moment its words move into the composer.
+  const partialTakeRef = useRef<number | null>(null)
   // The take whose microphone is open. Set before `handle.start()` and cleared
   // only once `handle.stop()` has resolved, so a fast double-press can never
   // open a second recorder on top of the first.
@@ -117,6 +122,7 @@ export function useVoiceRecorder({
       unmountedRef.current = true
       clearTimers()
       micOpenRef.current = null
+      partialTakeRef.current = null
       const takes = [...takesRef.current.values()]
       takesRef.current.clear()
       readyRef.current.clear()
@@ -184,8 +190,10 @@ export function useVoiceRecorder({
     takesRef.current.delete(dictation.id)
     void dictation.live?.().then(session => session?.cancel())
 
-    // A newer take may already be recording: its partial is the live one.
-    if (!micOpenRef.current) {
+    // The words are in the composer now, so the preview goes blank with them; a
+    // newer take may already own the preview, in which case it keeps its text.
+    if (partialTakeRef.current === dictation.id) {
+      partialTakeRef.current = null
       setPartial('')
     }
 
@@ -319,10 +327,16 @@ export function useVoiceRecorder({
     }
 
     const owner = resolveOwnerNow(ownerRef.current)
-    const stream = liveStream(owner)
-    const dictation: Dictation = { id: nextIdRef.current++, live: stream.session, owner, warmup: Promise.resolve() }
+    const id = nextIdRef.current++
+    const stream = liveStream(owner, id)
+    const dictation: Dictation = { id, live: stream.session, owner, warmup: Promise.resolve() }
     takesRef.current.set(dictation.id, dictation)
     micOpenRef.current = dictation
+    // Take the preview over and blank it now, not once the microphone is open:
+    // the previous take's words are already in the composer, and showing them
+    // again while this take starts reads as text being recorded twice.
+    partialTakeRef.current = id
+    setPartial('')
 
     try {
       await handle.start({
@@ -349,7 +363,6 @@ export function useVoiceRecorder({
       dictation.warmup = syncSttLease(VOICE_INPUT_LEASE, true, owner)
       startedAtRef.current = Date.now()
       setElapsedSeconds(0)
-      setPartial('')
       setVoiceStatus('recording')
       recordFeatureUse('voice_dictation')
       intervalRef.current = window.setInterval(() => setElapsedSeconds((Date.now() - startedAtRef.current) / 1000), 250)
@@ -369,7 +382,7 @@ export function useVoiceRecorder({
   // Live dictation plumbing for one take: chunks captured before the socket opens are buffered
   // (bounded) and flushed, so the first words reach the provider too. `session()` is null when the
   // host has no live wire, or when the meter never reported a rate (no PCM tap this take).
-  const liveStream = (owner: ResolvedOwner) => {
+  const liveStream = (owner: ResolvedOwner, takeId: number) => {
     let session: DictationStreamSession | null = null
     let settled = false
     let buffered: ArrayBuffer[] = []
@@ -378,7 +391,16 @@ export function useVoiceRecorder({
     const open = (sampleRate: number) => {
       opening = (async () => {
         const config = await fetchVoiceClientConfigFor(owner).catch(() => null)
-        const opened = config?.stt.streaming ? await openDictationStream(owner, sampleRate, setPartial) : null
+
+        const opened = config?.stt.streaming
+          ? await openDictationStream(owner, sampleRate, text => {
+              // A slow take can still be finishing when the next one starts: its
+              // late partial must not paint over the new take's preview.
+              if (partialTakeRef.current === takeId) {
+                setPartial(text)
+              }
+            })
+          : null
 
         for (const chunk of opened ? buffered : []) {
           opened!.pushAudio(chunk)

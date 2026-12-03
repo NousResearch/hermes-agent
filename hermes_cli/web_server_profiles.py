@@ -82,7 +82,7 @@ def _approval_mode_of(config: dict[str, Any]) -> str:
     broadcast comparison use in-memory documents: re-reading through the config cache after
     a save can serve the pre-save document when the replacement file collides on the
     (mtime_ns, size) cache key, suppressing the broadcast exactly when the mode changed."""
-    from tools.approval_context import _normalize_approval_mode
+    from approval.context import _normalize_approval_mode
     approvals = config.get("approvals")
     default_mode = (DEFAULT_CONFIG.get("approvals") or {}).get("mode", "manual")
     mode = approvals.get("mode", default_mode) if isinstance(approvals, dict) else default_mode
@@ -219,7 +219,7 @@ def _profile_scope(profile: Optional[str]):
 
 
 @contextmanager
-def _config_profile_scope(profile: Optional[str]):
+def _config_profile_scope(profile: Optional[str], *, named: bool = False):
     """Await-safe profile scope: the task-local HERMES_HOME contextvar PLUS the profile's secret
     scope, without the process-wide lock ``_profile_scope`` adds. None/""/"current" = no override.
 
@@ -235,7 +235,8 @@ def _config_profile_scope(profile: Optional[str]):
     Still enter the requested home so a nested scope cannot retain another profile.
     None/""/"current" mean the request's EFFECTIVE home: a task-local override (a secondary
     profile's native ticket, ``native_profile_scope``) is that profile, so it gets that profile's
-    secret scope rather than the launch profile's.
+    secret scope rather than the launch profile's. ``named=True`` (a ``/profiles/{name}`` path) skips
+    that alias: there ``current`` is a real profile's name.
     """
     from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, set_secret_scope
     from hermes_cli.env_loader import hydrate_profile_secret_sources
@@ -243,7 +244,7 @@ def _config_profile_scope(profile: Optional[str]):
     from tui_gateway.launch_profile_policy import activate_multi_profile_hosting, launch_secret_scope
 
     process_home = get_process_hermes_home()
-    if _is_current_profile(profile):
+    if not named and _is_current_profile(profile):
         profile_dir = get_hermes_home() if get_hermes_home_override() else None
     else:
         profile_dir = _resolve_profile_dir(profile.strip())

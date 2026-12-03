@@ -200,6 +200,10 @@ os.environ["HERMES_TEST_ISOLATION"] = os.environ.get("HERMES_HOME", "") or "1"
 # ran a real `uv pip install boto3` into the shared venv while other files raced
 # on whether botocore was importable yet.
 os.environ["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
+# ...and it reaches children whose env is rebuilt without it (see the module docstring).
+from tests._fixtures.child_lazy_install_fence import install as _install_child_lazy_install_fence
+
+_install_child_lazy_install_fence()
 
 #: HERMES_HOME as it stood when conftest was imported - i.e. before any test
 #: module could import code that configures logging. Recorded so the guard in
@@ -385,9 +389,10 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     if tui_server_mod is not None and hasattr(tui_server_mod, "_served_profile_homes"):
         monkeypatch.setattr(tui_server_mod, "_served_profile_homes", set())
     # A classic CLI's gateway-session toolset reader is process-global too (``_ensure_gateway_session``).
-    tools_config_mod = sys.modules.get("hermes_cli.tools_config")
-    if tools_config_mod is not None and hasattr(tools_config_mod, "_gateway_plugin_toolsets"):
-        monkeypatch.setattr(tools_config_mod, "_gateway_plugin_toolsets", None)
+    toolsets_mod = sys.modules.get("tools.toolsets")
+    if toolsets_mod is not None and hasattr(toolsets_mod, "_gateway_plugin_toolsets"):
+        monkeypatch.setattr(toolsets_mod, "_gateway_plugin_toolsets", None)
+        monkeypatch.setattr(toolsets_mod, "_gateway_plugin_toolset_platforms", None)
 
     # 4. Deterministic locale / timezone / hashseed. CI runs in UTC with
     #    C.UTF-8 locale; local dev often doesn't. Pin everything.
@@ -447,7 +452,7 @@ def _isolate_hermes_home(_hermetic_environment):
 def _reset_foreground_exit_fence():
     """A test that drives a hard-exit path raises the one-way foreground-spawn fence; lower it after."""
     yield
-    if (base := sys.modules.get("tools.environments.base")) is not None:
+    if (base := sys.modules.get("terminal_backends.environment")) is not None:
         base._exit_fenced = False
 
 
@@ -609,6 +614,8 @@ def _neutralize_macos_keychain_creds(request, monkeypatch):
         lambda *_args, **_kwargs: None,
         raising=False,
     )
+    # The refresh guard and the metadata lookup read the item directly; "no item" here too.
+    monkeypatch.setattr(_mod, "_find_claude_code_keychain_item", lambda: None, raising=False)
     return
 
 
@@ -777,7 +784,7 @@ def _state_db_write_guard(request, monkeypatch):
 #
 # The skill ``test-suite-cascade-diagnosis`` documents the cascade patterns
 # this replaces; the running example was ``test_command_guards`` failing
-# 12/15 CI runs because ``tools.approval._session_approved`` carried
+# 12/15 CI runs because ``approval.gate._session_approved`` carried
 # approvals from one test's session into another's.
 
 
@@ -1065,9 +1072,9 @@ def _wal_is_usable() -> bool:
 #    them wherever they import it from.
 #  • ``hermes_cli.voice.play_audio_file`` — the module-level binding
 #    ``speak_text`` actually plays through. Patching the binding inside
-#    ``hermes_cli.voice`` (not ``tools.voice_mode``) keeps the real function
+#    ``hermes_cli.voice`` (not ``speech.voice.mode``) keeps the real function
 #    available to the tests that legitimately exercise it with a mocked
-#    audio backend (``tests/tools/test_voice_mode.py``).
+#    audio backend (``tests/speech/test_voice_mode.py``).
 #
 # Config cannot re-open this hole: the ``tts:`` section of ``config.yaml``
 # only selects *which* provider speaks, never *whether* to speak — that gate
@@ -1455,7 +1462,7 @@ def _audio_playback_guard(request, monkeypatch):
 #
 # Serve what a test needs from a fixture instead: a server on 127.0.0.1, a stubbed
 # transport (tests/hermes_cli/anon_portal.py routes httpx at a fake Portal), a seeded
-# cache, or a patched resolver seam (``tools.url_safety._getaddrinfo`` for the SSRF
+# cache, or a patched resolver seam (``utils.url_safety._getaddrinfo`` for the SSRF
 # guards). Address literals resolve without a lookup and stay allowed. Live canaries opt
 # in with ``@pytest.mark.live``, the PM tests that download real toolchains and wheels on
 # purpose with ``@pytest.mark.allow_network``. Processes a test spawns are outside the fence.
@@ -1508,10 +1515,10 @@ def pytest_runtest_protocol(item, nextitem):
 
 @pytest.fixture
 def public_dns(monkeypatch):
-    """The SSRF guard (``tools.url_safety``) resolves every hostname to a public address, and an
+    """The SSRF guard (``utils.url_safety``) resolves every hostname to a public address, and an
     address literal to itself. Only the guard's lookup is served: a client that really connects
     still meets the fence, so nothing leaves the machine."""
-    from tools import url_safety
+    from utils import url_safety
 
     def resolve(hostname, port=None):
         try:

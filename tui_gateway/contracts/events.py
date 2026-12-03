@@ -15,6 +15,8 @@ closed, so a drifted emitter fails the suite (``registry.check_payload`` raises 
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field
 
 from .base import JsonValue, Payload, WireEnum
@@ -236,7 +238,7 @@ class UsageLimit(Payload):
 class ErrorSurface(Payload):
     """``agent/error_surface.py::_surface`` — advisory {layer, code, retryable} (+ identity, + auth hint,
     + ``resets_at`` epoch seconds when the provider named when its limit lifts, + ``usage_limit`` on a
-    usage-window plan's limit)."""
+    usage-window plan's limit, or ``org_id`` and an external ``billing_url`` on ``free_plan_limit``)."""
 
     layer: str
     code: str
@@ -244,6 +246,8 @@ class ErrorSurface(Payload):
     provider: str | None = None
     model: str | None = None
     resets_at: float | None = None
+    billing_url: str | None = None
+    org_id: str | None = None
     usage_limit: UsageLimit | None = None
     model_config = Payload.model_config | {"extra": "allow"}
 
@@ -351,6 +355,7 @@ class SessionUsagePayload(Payload):
     provider: str | None = None
     fallback_model: str | None = None
     plan_gauge: PlanGauge | None = None
+    prompt_cache_warm_until: float | None = None
 
 
 event("session.usage", SessionUsagePayload, doc="Mid-turn usage tick; message.complete carries the authoritative final usage.")
@@ -475,7 +480,7 @@ event("tool.output_risk", ToolOutputRiskPayload, doc="Tool output was classified
 
 
 class ToolProgressPayload(Payload):
-    """``agent.tool_progress_relay.tool_progress_payload`` — an MCP server's
+    """``tools.context.tool_progress_payload`` — an MCP server's
     ``notifications/progress`` for a running call, throttled to one per 500 ms per call."""
 
     tool_id: str
@@ -518,7 +523,13 @@ class NotificationShowPayload(Payload):
 
 
 class NotificationClearPayload(Payload):
+    """``scope`` names what ended. ``session``: the emitting session no longer needs the notice (it left the
+    Nous route, or its free model suppresses the line). ``account``: the account recovered, for every session
+    of this backend/profile. A client showing one notice per key for many sessions withdraws only those claims
+    and dismisses once no owner remains. Absent (older gateways): the notice is withdrawn outright."""
+
     key: str
+    scope: Literal["session", "account"] | None = None
 
 
 event("notification.show", NotificationShowPayload, doc="Show / replace a keyed out-of-band notice (toast or status bar).")
@@ -644,7 +655,7 @@ event("preview.restart.progress", PreviewRestartProgressPayload, doc="Progress l
 
 
 class SubagentOutputTailEntry(Payload):
-    """``tools/delegate_tool_results.py::_extract_output_tail`` row."""
+    """``agent/subagents/results.py::_extract_output_tail`` row."""
 
     tool: str
     preview: str

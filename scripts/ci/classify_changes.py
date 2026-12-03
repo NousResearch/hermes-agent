@@ -76,8 +76,8 @@ must never skip one a change could break:
   alone. ``pyproject.toml`` and ``uv.lock`` are flake inputs too, but the
   packaging tests read them, so they keep every Python lane.
 * ``website/static/oauth/`` is python-relevant too: it publishes the OAuth
-  Client ID Metadata Document that ``tests/tools/test_mcp_cimd.py`` checks
-  against the pinned callback ports in ``tools/mcp_oauth.py``.
+  Client ID Metadata Document that ``tests/tools/mcp/test_mcp_cimd.py`` checks
+  against the pinned callback ports in ``tools/mcp/oauth.py``.
 * ``website/docs/`` and ``website/scripts/`` are python-relevant for the same
   reason: the docs tree generates ``llms.txt``, and
   ``tests/website/test_generate_llms_txt.py`` asserts every page reaches it.
@@ -120,7 +120,7 @@ _CI_CONFIG_FILES = {"justfile", "scripts/hermes-python"}
 _PY_SKIP = ("docs/", "website/") + _FRONTEND
 # Published artifacts that live under website/ but that Python asserts about.
 # The OAuth Client ID Metadata Document is cross-checked against the pinned
-# callback ports in tools/mcp_oauth.py, so editing it alone must still run the
+# callback ports in tools/mcp/oauth.py, so editing it alone must still run the
 # Python lane — otherwise dropping a redirect URI goes green here and breaks
 # every CIMD login on main.
 # website/docs/ and website/scripts/ are asserted about the same way. The docs
@@ -232,7 +232,7 @@ _RUST_FILENAMES = {"Cargo.toml", "Cargo.lock"}
 _REMOTE_BACKEND_PATHS = (
     "tools/environments/",
     "tools/terminal_tool",
-    "tests/tools/test_ssh_environment.py",
+    "tests/terminal_backends/test_ssh_environment.py",
     "tests/tools/test_docker_backend_real.py",
     "scripts/ci/start_test_sshd.sh",
     "scripts/ci/test_sshd_container_setup.sh",
@@ -321,6 +321,7 @@ _UPDATE_PIPELINE = (
     "gateway/shutdown_forensics.py",
     "gateway/restart.py",
     "gateway/host_topology.py",  # update --force: the served homes of a host multiplexer
+    "gateway/systemd_scope.py",  # update --force: stops the scopes of a killed gateway's children
     "tools/process_registry.py",  # update --force: sweeps a killed gateway's background processes
     "scripts/desktop-update/",  # the hand-off scripts run `hermes update`
 )
@@ -371,7 +372,7 @@ _UPDATE_DEPENDENCIES = (
     "hermes_cli/desktop_build_reuse.py",  # source_build keeps the packaged app when no input changed
     "hermes_cli/desktop_release_holders.py",  # main_desktop names/closes a holder of release/ on a failed swap
     "hermes_cli/memory_provider_migration.py",
-    "hermes_cli/left_core_migration.py",  # source_build migrates plugins that left core
+    "hermes_cli/left_core_migration/",  # source_build migrates plugins that left core
     "hermes_cli/default_plugins.py",  # the update tail and boot bootstrap install catalog defaults
     "hermes_cli/config_version_stamp.py",  # post_update converts legacy AGENT_BROWSER_* before stamping
     "hermes_cli/web_build_limits.py",  # source_build caps the dashboard Node build
@@ -385,6 +386,9 @@ _UPDATE_DEPENDENCIES = (
     "hermes_cli/backup.py",  # pre-update backup
     "hermes_cli/backup_cron_prompts.py",  # restore_cron_prompt_fields_if_degraded (update_cmd_config)
     "hermes_cli/backup_restore.py",
+    "hermes_cli/backup_atomic.py",  # the post-update guard fsyncs the copy of the state.db it replaces
+    "gateway/runtime_ownership.py",  # the guard holds the maintenance reservation across copy + restore
+    original_path("sqlite_support.py"),  # the guard opens the restored state.db read-only to check its tables
     "hermes_cli/config_backend.py",  # update_channel writes the channel key through the seam
     "hermes_cli/env_loader.py",  # update_proxy_env keeps proxy keys a .env load wrote
     "agent/proxy_bypass.py",  # update_proxy_env reads NO_PROXY entries with it

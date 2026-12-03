@@ -1,0 +1,27 @@
+name: ruse
+version: "2.0.2"
+title: Ruse — Bounded Browser Authority for Hermes
+description: "**The gap**: Hermes can drive a real browser using the user's authenticated\nsessions. That gives an agent everything the account can do — not just what\nthe owner intended for the task. Browser work runs through unrestricted\nsurfaces (model-supplied Python, raw CDP), and a page the agent visits acts\nwith the user's real logins.\n\n**The primitive**: a browser capability lease. The owner grants one origin,\nexact readable pages, one write operation with allowed fields and values, a\nTTL and commit budget, and instant revocation. The agent cannot exceed the\ngrant.\n\n**Enforcement**: the model never touches a free browser. Ruse's broker owns a\ndedicated Playwright profile and checks every outbound request — navigation,\nform submit, page fetch, XHR — with a fail-closed decision function before it\nreaches the application. Writes are prepared (frozen proposal), committed\nexactly once, and verified by re-reading the record. Receipts log every\nallow/deny with the server-side fixture proving blocked requests never\narrived.\n\n**Evidence**: 32 decision-matrix tests, 45 plugin-surface tests (including\nlease-name containment for `../x` and `/abs/x`) and 24 real-Chrome end-to-end\ntests, including a hostile page script (destructive DELETE, wrong-record write,\ncross-origin exfiltration) that is fully contained — the application's own\naudit log shows zero mutating requests arrived.\n\n**Disclosure**: launches a dedicated headless Chrome profile owned by Ruse\nunder its plugin data dir (never the user's everyday browser profile); the\nprofile persists the owner's sign-in session so auto-login can be skipped on\nlater runs. Network access is limited to origins the owner lists in the lease;\nPlaywright may download Chromium from its official CDN on first use and the\ndeclared `playwright` dependency is installed on enable. The broker runs as a\ndaemon thread for the life of the session. No telemetry, no self-update, no\nshell commands from the plugin. The login password is read only through\nHermes' secret scope (`RUSE_CRM_PASSWORD`), never from a file. Disclosure — drives a dedicated headless Google Chrome profile (Playwright `chrome` channel, Chrome must be installed) kept under the plugin data dir, which stores the signed-in session for the leased site; when `RUSE_CRM_PASSWORD` is set it types that password into the lease's login page, with request enforcement paused only for that sign-in; after sign-in every request is limited to the origins and paths in the owner's lease and logged to a local receipts file."
+repo: https://github.com/HillaryIkhais/Ruse.git
+sha: a658e7857af279290d9dc783846969e504fc542d
+maintainer: HillaryIkhais
+tier: community
+category: tools
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/HillaryIkhais/Ruse/blob/a658e7857af279290d9dc783846969e504fc542d/README.md
+platforms: []
+capabilities:
+  provides_tools:
+    - ruse_connect
+    - ruse_inspect
+    - ruse_navigate
+    - ruse_fill
+    - ruse_prepare
+    - ruse_commit
+    - ruse_verify
+    - ruse_revoke
+    - ruse_status
+    - ruse_receipts
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

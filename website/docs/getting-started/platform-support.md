@@ -18,7 +18,7 @@ We strive to never break installations and updates for these. Issues & regressio
 | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **macOS** (Apple Silicon)                                                     | [Hermes Desktop](https://hermes-agent.nousresearch.com/), [`install.sh`](./installation.md) | The macOS desktop bundle (`Hermes Agent.app`) requires **macOS 13 Ventura or later** on Apple Silicon (`arm64`). Intel Macs and macOS 12 or earlier use [`install.sh`](./installation.md#linux--macos--wsl2). |
 | [**Windows 10 / 11**](../user-guide/windows-native.md) (x86_64, aarch64) | [Microsoft Store / MSIX desktop](../user-guide/windows-native.md), [`install.ps1`](./installation.md) | Desktop bundles (Microsoft Store and `.appinstaller` MSIX, x64 or ARM64) require **Windows 11 22H2 or later (`10.0.22621.0`)**. Windows 10 and Windows 11 earlier than 22H2 use [`install.ps1`](./installation.md#windows-native) or [WSL2](../user-guide/windows-wsl-quickstart.md). Optional dependencies have [architecture limits](../user-guide/windows-native.md). |
-| **Linux / [WSL2](../user-guide/windows-wsl-quickstart.md)** (x86_64, aarch64) | [`install.sh`](./installation.md)                                                           | We test on the latest Ubuntu and WSL2. If your distro has glibc, systemd, and follows the Filesystem Hierarchy Standard, it's likely to work pretty well. |
+| **Linux / [WSL2](../user-guide/windows-wsl-quickstart.md)** (x86_64, aarch64) | [`install.sh`](./installation.md) | We test on the latest Ubuntu and WSL2. If your distro has glibc, systemd, and follows the Filesystem Hierarchy Standard, `install.sh` works broadly. Desktop AppImages require **Ubuntu 22.04 / Debian 12 (`glibc 2.35`)** on `x86_64` (CUDA/ROCm local engines require `glibc 2.38`) or **Ubuntu 24.04 / Debian 13 (`glibc 2.39`)** on `arm64`; no download page lists them yet ([details](./installation.md#desktop-packages-on-macos-windows-and-linux)). |
 | [**Docker Container**](../user-guide/docker.md) (x86_64, aarch64) | [`docker pull`](../user-guide/docker.md)                                                                           | Docker installs do not support `hermes update`. Updating is done by running a new image.                                                                  |
 
 ---
@@ -56,8 +56,19 @@ when it is cut with `release.py release --with termux`. A release without Termux
 leaves the Termux APT channel on its previous release.
 The legacy `Hermes-Setup.dmg` bootstrap installer is built for Apple Silicon
 only, so on an Intel Mac it reports "not supported on this Mac".
-Linux desktop AppImages are built on canary tags as diagnostic artifacts that no
-release offers yet; local AppImage builds and native Linux PM bundle checks exist.
+Linux desktop AppImages (`x86_64` on Ubuntu 22.04 / Debian 12 `glibc 2.35+`
+with optional CUDA/ROCm engines on `glibc 2.38+`; `arm64` on Ubuntu 24.04 /
+Debian 13 `glibc 2.39+`) are built and install-smoked on canary tags. A canary
+updates the in-app updater feeds (`releases/linux/canary/canary-linux{,-arm64}.yml`)
+only when both architectures build and pass that smoke; otherwise the feeds keep
+the previous canary. A stable release cut with `release.py release --with linux`
+updates `releases/linux/stable/stable-linux{,-arm64}.yml` only after the release
+publishes, and only when the stable sequencer's reconcile finds the receipt
+recording that both architectures passed; otherwise the stable feeds stay where
+they were. Until Linux joins default release
+gating, default stable cuts leave Linux feeds unchanged. No release download
+page lists Linux AppImages yet, so [`install.sh`](./installation.md#linux--macos--wsl2)
+remains the Linux installer.
 
 ## Unsupported
 

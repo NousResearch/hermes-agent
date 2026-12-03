@@ -30,7 +30,7 @@ def _profile_scoped_rpc(
 
     The scope is the same home + secret + terminal composition a turn binds
     (``_session_profile_runtime_scope``), not HERMES_HOME alone: these bodies read config.yaml,
-    whose ``${VAR}`` refs (``config._env_ref_lookup``) and the MCP probe's own header/env
+    whose ``${VAR}`` refs (``config_env_refs._env_ref_lookup``) and the MCP probe's own header/env
     interpolation resolve through ``get_secret`` — with only the home bound they read plain
     ``os.environ``, i.e. the launch profile's values, so ``mcp.servers.test`` for a secondary
     reported green against the default profile's token (or the literal placeholder). External
@@ -125,10 +125,10 @@ def _mcp_named_server(rid, params):
 
 
 def _mcp_plugin_write_error(rid, name: str, plugins: dict):
-    plugin = plugins.get(name)
-    if plugin is not None:
+    if (plugin := plugins.get(name)) is not None:
         return _err(rid, 4090, f"server '{name}' is provided by plugin '{plugin}' and cannot be modified")
-    return None
+    from hermes_cli.config_backend import ConfigIgnoredError, user_config_ignored  # before .env
+    return _err(rid, 4001, str(ConfigIgnoredError())) if user_config_ignored() else None
 
 
 def _mcp_config_server_or_error(rid, params):
@@ -232,7 +232,7 @@ def _session_toolsets(session) -> tuple:
 
 
 def _toolset_rows(params: dict, *, with_tools: bool) -> list[dict]:
-    toolsets = _tools_mod("toolsets")
+    toolsets = _tools_mod("tools.toolsets")
     session = _sessions.get(params.get("session_id", ""))
     enabled = set(_session_toolsets(session)[0] or [])
     items = []
@@ -264,7 +264,7 @@ def _(rid, params: dict) -> dict:
 # One-expression handlers: name → (fail_code, payload builder(params)).
 _SIMPLE_RPCS = {
     # Session-scoped view of the background process registry (desktop status stack).
-    "process.stop": (5010, lambda params: {"killed": _tools_mod("tools.process_registry").process_registry.kill_all(source="process.stop")}),
+    "process.stop": (5010, lambda params: {"killed": _tools_mod("terminal_backends.process_registry").process_registry.kill_all(source="process.stop")}),
     # Re-read ``~/.hermes/.env`` (CLI ``/reload`` parity); built agents keep their pool, ``/new`` resolves fresh.
     "reload.env": (5015, lambda params: {"updated": int(_tools_mod("hermes_cli.config").reload_env())}),
     "plugins.list": (5032, lambda params: {"plugins": [
@@ -274,7 +274,7 @@ _SIMPLE_RPCS = {
     "toolsets.list": (5032, lambda params: {"toolsets": _toolset_rows(params, with_tools=False)}),
     "agents.list": (5033, lambda params: {"processes": [
         {"session_id": p["session_id"], "command": p["command"][:80], "status": p["status"], "uptime": p["uptime_seconds"]}
-        for p in _tools_mod("tools.process_registry").process_registry.list_sessions()]}),
+        for p in _tools_mod("terminal_backends.process_registry").process_registry.list_sessions()]}),
 }
 for _name, (_code, _build) in _SIMPLE_RPCS.items():
     # Look the builder up at call time: bind_module rebinds the table's lambdas onto server globals.
@@ -290,9 +290,9 @@ def _(rid, params: dict, session) -> dict:
     proc_id = str(params.get("process_id") or "")
     if not proc_id:
         return _err(rid, 4012, "process_id required")
-    registry = _tools_mod("tools.process_registry").process_registry
+    registry = _tools_mod("terminal_backends.process_registry").process_registry
     proc = registry.get(proc_id)
-    if proc is None or str(getattr(proc, "session_key", "") or "") != str(session.get("session_key") or ""):
+    if proc is None or str(getattr(proc, "session_key", "") or "") not in _session_process_keys(session):
         return _err(rid, 4044, f"no such process: {proc_id}")
     return _ok(rid, registry.kill_process(proc_id))
 
@@ -326,7 +326,7 @@ def _refresh_live_sessions(home=None, *, preserve_prefix: bool = False,
     with _sessions_lock:
         live = [(sid, sess) for sid, sess in _sessions.items() if sess.get("agent") is not None and (
             want is None or hermes_home_key(sess.get("profile_home") or get_process_hermes_home()) == want)]
-    refresh = _tools_mod("tools.mcp_tool_agent").refresh_agent_mcp_tools
+    refresh = _tools_mod("agent.tool_snapshot").refresh_agent_mcp_tools
     for sid, sess in live:
         agent = sess["agent"]
         try:
@@ -357,8 +357,8 @@ def _(rid, params: dict) -> dict:
     # (Ink prints ``message`` and re-invokes with confirm=true, or flips the config).
     if not bool(params.get("confirm", False)) and _mcp_reload_confirm_required():
         message = (
-            "⚠️  /reload-mcp invalidates the prompt cache (next message re-sends full input tokens). "
-            "Reply `/reload-mcp now` to proceed, or `/reload-mcp always` to proceed and "
+            "⚠️  /reload mcp invalidates the prompt cache (next message re-sends full input tokens). "
+            "Reply `/reload mcp now` to proceed, or `/reload mcp always` to proceed and "
             "silence this prompt permanently.")
         return _ok(rid, {"status": "confirm_required", "message": message})
     if session and _session_uses_compute_host(session):
@@ -369,9 +369,9 @@ def _(rid, params: dict) -> dict:
             return _err(rid, 5019, f"compute-host reload_mcp failed: {exc}")
         return _ok(rid, {"status": "reloaded", "turn_isolation": True, "host_ack": ack})
     _mcp_agent, _mcp_lifecycle, _mcp_discovery = (
-        _tools_mod("tools.mcp_tool_agent"), _tools_mod("tools.mcp_tool_lifecycle"), _tools_mod("tools.mcp_tool_discovery"))
+        _tools_mod("agent.tool_snapshot"), _tools_mod("tools.mcp.lifecycle"), _tools_mod("tools.mcp.discovery"))
     global _mcp_reload_gen, _mcp_reload_loaded_rev
-    # Revision the CALLER wants loaded; empty on legacy clients / manual /reload-mcp
+    # Revision the CALLER wants loaded; empty on legacy clients / manual /reload mcp
     # (generation-only coalescing).
     req_rev = str(params.get("rev") or "")
 
@@ -477,14 +477,15 @@ def _(rid, params: dict) -> dict:
 
 
 def _dispatch_quick(rid, params, session, name, arg):
-    qc = _load_cfg().get("quick_commands", {}).get(name)
+    quick = _load_cfg().get("quick_commands", {}) or {}
+    qc = quick.get(_tools_mod("hermes_cli.commands").registered_command_key(quick, name))  # exact spelling first
     if qc is None:
         return None
     if qc.get("type") == "exec":
         if refused := _tools_mod("hermes_cli.profiles_run_elsewhere").run_elsewhere_refusal():
             return _err(rid, 4018, refused)  # the backend a plugin runs elsewhere starts this profile's commands
         # Sanitized env: the TUI server process holds every API key in os.environ.
-        env = _tools_mod("tools.environments.local").build_subprocess_env()
+        env = _tools_mod("terminal_backends.local").build_subprocess_env()
         r = subprocess.run(qc.get("command", ""), shell=True, env=env, **_capture_run_kwargs(30))
         output = _joined_output(r)[:4000]
         output = _tools_mod("agent.redact").redact_sensitive_text(output) if output else output
@@ -718,7 +719,7 @@ def _cmd_focus(rid, params, session, name, arg):
     display = display if isinstance(display, dict) else {}
     action, target = fv.resolve_focus_arg(arg, cur := bool(display.get("focus_view", False)))
     if action == "usage":
-        return _err(rid, 4004, "usage: /focus [on|off|status]")
+        return _err(rid, 4004, "usage: /verbose focus [on|off|status]")
     if action == "status":
         saved = display.get("focus_saved_tool_progress") or _load_tool_progress_mode()
         return _exec_out(rid, fv.format_focus_status(cur, saved))
@@ -804,7 +805,9 @@ def _cmd_loop(rid, params, session, name, arg):
     sid_key, loops, err = _session_key_or_err(rid, session, "hermes_cli.loops", "loops")
     if err:
         return err
-    result = loops.dispatch_loop_command(loops.LoopManager(session_id=sid_key), arg)
+    from hermes_cli.heartbeat import HeartbeatManager  # /loop's controls also reach the session's /heartbeat
+    result = loops.dispatch_loop_command(loops.LoopManager(session_id=sid_key), arg,
+                                         heartbeat=HeartbeatManager(session_id=sid_key))
     output = result.get("output") or ""
     if result.get("created"):
         with contextlib.suppress(Exception):
@@ -863,14 +866,16 @@ def _cmd_undo(rid, params, session, name, arg):
 
 
 def _is_snapshot_restore(arg: str) -> bool:
-    return (arg.split(maxsplit=1)[0].lower() if arg else "") in {"restore", "rewind"}
+    """``/backup snapshot restore|rewind ...``: the args after ``/backup``."""
+    words = arg.lower().split(maxsplit=2) if arg else []
+    return len(words) > 1 and words[0] == "snapshot" and words[1] in {"restore", "rewind"}
 
 
 def _cmd_snapshot(rid, params, session, name, arg):
     if not _is_snapshot_restore(arg):
         return None
     return _exec_out(
-        rid, "/snapshot restore is blocked in the TUI because it changes config/state on disk "
+        rid, "/backup snapshot restore is blocked in the TUI because it changes config/state on disk "
         "while the live agent has cached settings. Run it in the classic CLI, then restart the TUI.")
 
 
@@ -942,7 +947,7 @@ def _write_approval_mode_setter(subsystem: str):
 
 def _run_pending_review(rid, subsystem: str, arg: str, session, *, unknown: str):
     from hermes_cli.write_approval_commands import handle_pending_subcommand
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     out = handle_pending_subcommand(
         subsystem, (arg or "").split(),
         memory_store=_pending_subcommand_store(session) if subsystem == wa.MEMORY else None,
@@ -967,7 +972,7 @@ def _cmd_skills(rid, params, session, name, arg):
     allowed = getattr(commands.resolve_command("skills"), "desktop_subcommands", None) or ()
     if not sub or sub[0].lower() not in allowed:
         return None
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     # The gate being off must not strand writes that are already staged (gateway parity): still
     # answer when a pile exists, and point at the toggle when there is nothing to review.
     if (sub[0].lower() not in {"approval", "mode"} and not wa.write_approval_enabled(wa.SKILLS)
@@ -981,13 +986,15 @@ def _cmd_skills(rid, params, session, name, arg):
 _SLASH_BUILTINS = {
     "queue": _cmd_queue, "q": _cmd_queue, "learn": _cmd_learn, "plan": _cmd_plan, "init": _cmd_init,
     "moa": _cmd_moa, "focus": _cmd_focus, "retry": _cmd_retry, "steer": _cmd_steer, "goal": _cmd_goal,
-    "loop": _cmd_loop, "undo": _cmd_undo, "snapshot": _cmd_snapshot, "snap": _cmd_snapshot,
+    "loop": _cmd_loop, "undo": _cmd_undo, "backup": _cmd_snapshot,
     "compress": _cmd_compress, "compact": _cmd_compress,
     "memory": _cmd_memory, "skills": _cmd_skills}
 
 @method("command.dispatch")
 def _(rid, params: dict) -> dict:
     name, arg = _resolve_name(params.get("name", "").lstrip("/")), params.get("arg", "")
+    if retired := _tools_mod("hermes_cli.commands").retired_command_notice(name):
+        return _exec_out(rid, retired)  # renamed: runs nothing, not even a same-named quick command
     session = _sessions.get(params.get("session_id", ""))
 
     # Stage order is load-bearing: quick > plugin > bundle > skill > built-in. One home binding
@@ -1043,11 +1050,13 @@ def _(rid, params: dict) -> dict:
     base = (parts[0] if parts else "").lower()
     arg = parts[1] if len(parts) > 1 else ""
     sid = params.get("session_id", "")
+    if retired := _tools_mod("hermes_cli.commands").retired_command_notice(base):
+        return _ok(rid, {"output": retired})  # renamed: runs nothing, no slash worker
     live_output = _live_slash_command_output(sid, session, base, arg)
     if live_output is not None:
         return _ok(rid, {"output": live_output or "(no output)"})
     if base in _WORKER_BLOCKED_COMMANDS and _is_snapshot_restore(arg):
-        return _err(rid, 4018, "snapshot restore mutates live config/state; use command.dispatch for /snapshot restore")
+        return _err(rid, 4018, "snapshot restore mutates live config/state; use command.dispatch for /backup snapshot restore")
     # Pending-input built-ins route straight to command.dispatch (some clients fail the
     # error-then-retry fallback); bundles go the same way under their resolved key.
     with _session_home_scope(session):  # a secondary-only bundle must route too (#110695)
@@ -1078,7 +1087,8 @@ def _(rid, params: dict) -> dict:
         return err
     # A transcript-writing slash (/model X, /compress) claims the chat BEFORE the worker runs: the worker's CLI
     # writes the session row first, and the live mirror's gate would refuse only after that.
-    writes = base in {"compress", "compact"} or (base == "model" and bool(arg.strip()))
+    from hermes_cli.codex_runtime_switch import runtime_flag_args  # `/model --runtime` only writes config
+    writes = base in {"compress", "compact"} or (base == "model" and bool(arg.strip()) and runtime_flag_args(arg) is None)
     try:
         with _transcript_claim(session) if writes and session else contextlib.nullcontext():
             output = worker.run(cmd)
@@ -1243,7 +1253,7 @@ def _(rid, params: dict) -> dict:
 # ─── Tools / toolsets / agents ───────────────────────────────────────────────
 @_rpc("tools.show", 5034)
 def _(rid, params: dict) -> dict:
-    mt = _tools_mod("model_tools")
+    mt = _tools_mod("tools.schemas")
     session = _sessions.get(params.get("session_id", ""))
     enabled, disabled = _session_toolsets(session)
     # Pre-assembly list: /tools must also show tools deferred behind the tool_search bridge (as the CLI).
@@ -1284,9 +1294,9 @@ def _configure_session_tools(rid, params: dict, sid: str, session) -> dict:
         return _err(rid, 4017, f"unknown tools action: {action}")
     if not targets:
         return _err(rid, 4018, "names required")
-    hc, tc = _tools_mod("hermes_cli.config"), _tools_mod("hermes_cli.tools_config")
+    hc, tc, ts = _tools_mod("hermes_cli.config"), _tools_mod("hermes_cli.tools_config"), _tools_mod("tools.toolsets")
     cfg = hc.load_config()
-    valid_toolsets = {ts_key for ts_key, _, _ in tc.CONFIGURABLE_TOOLSETS} | tc._get_plugin_toolset_keys()
+    valid_toolsets = {ts_key for ts_key, _, _ in ts.CONFIGURABLE_TOOLSETS} | ts._get_plugin_toolset_keys()
     mcp_targets = [name for name in targets if ":" in name]
     unknown = [name for name in targets if ":" not in name and name not in valid_toolsets]
     toolset_targets = [name for name in targets if ":" not in name and name in valid_toolsets]
@@ -1300,7 +1310,7 @@ def _configure_session_tools(rid, params: dict, sid: str, session) -> dict:
     missing_servers = tc._apply_mcp_change(cfg, mcp_targets, action) if mcp_targets else set()
     hc.save_config(cfg)
     info = _reset_session_agent(sid, session) if session else None
-    enabled = sorted(tc._get_platform_tools(hc.load_config(), "cli", include_default_mcp_servers=False))
+    enabled = sorted(ts._get_platform_tools(hc.load_config(), "cli", include_default_mcp_servers=False))
     changed = [
         name for name in targets
         if name not in unknown and (":" not in name or name.split(":", 1)[0] not in missing_servers)]
@@ -1490,7 +1500,7 @@ def _(rid, params: dict) -> dict:
     include_runtime = (_tools_mod("agent.secret_scope").is_multiplex_active()
                        or hc.hermes_home_key() == hc.hermes_home_key(hc.get_process_hermes_home()))
     safe = ("name", "transport", "tools", "connected", "disabled", "status", "needs_auth")
-    servers = _tools_mod("tools.mcp_tool_discovery").get_mcp_status(configured, include_runtime=include_runtime)
+    servers = _tools_mod("tools.mcp.discovery").get_mcp_status(configured, include_runtime=include_runtime)
     return _ok(rid, {"servers": [
         {**{k: e[k] for k in safe if k in e}, "source": "plugin" if plugins[e["name"]] is not None else "config",
          "plugin": plugins[e["name"]]} for e in servers
@@ -1890,7 +1900,7 @@ def _plugins_settings(rid, params):
         servers = _portable_server_names(Path(str(plugin_dir)), canonical)
         if servers:
             from agent.memory_provider import spawn_context_thread  # keeps this request's profile scope
-            discovery = _tools_mod("tools.mcp_tool_discovery")
+            discovery = _tools_mod("tools.mcp.discovery")
             spawn_context_thread(discovery.restart_mcp_servers_with_new_inputs, args=(servers,),
                                  name=f"plugin-settings-mcp-{canonical}").start()
     return _ok(rid, {"ok": True, "name": canonical, "written": written, "plugin": row})
@@ -1903,9 +1913,7 @@ def _portable_server_names(plugin_dir: Path, key: str) -> set[str]:
 
 
 def _plugins_update_all(rid, params):
-    """Check every installed plugin and update each one ``hermes plugins update`` would move. Nothing is
-    accepted on the user's behalf: a widened catalog pin or a caution scan of a git update comes back
-    ``needs_review``."""
+    """Check every installed plugin and run unattended updates (widened pins/caution scans return ``needs_review``)."""
     _ensure_plugin_activation_listener()
     return _ok(rid, _tools_mod("hermes_cli.plugins_auto_update").update_all_unattended())
 
@@ -1921,6 +1929,13 @@ def _plugins_auto_update(rid, params):
         return _err(rid, 4021, str(e))
 
 
+def _plugins_check(rid, params):
+    """Read-only update check; records results and returns refreshed rows."""
+    cadence, pdir = _tools_mod("hermes_cli.plugins_cadence"), _tools_mod("hermes_cli.plugins_cmd")._plugins_dir()
+    checked, results = cadence.snapshot_installs(pdir), _tools_mod("hermes_cli.plugins_updates").run_checks(pdir, include_pip=False)
+    cadence.record_check_results(results, checked)
+    return _ok(rid, {"check_results": [r.to_json() for r in results], "plugins": _plugin_rows()})
+
 def _plugins_onboarding(rid, params):
     """Catalog plugins curated for the onboarding card that this OS runs, each with its app state."""
     return _ok(rid, {"onboarding": _tools_mod("hermes_cli.plugin_catalog_presence").onboarding_entries()})
@@ -1935,17 +1950,11 @@ _PLUGINS_ACTIONS = {"list": _plugins_list, "onboarding": _plugins_onboarding, "p
                     "toggle": _plugins_toggle, "install": _plugins_install, "inspect": _plugins_inspect,
                     "install_desktop": _plugins_install_desktop, "remove_desktop": _plugins_remove_desktop,
                     "update": _plugins_update, "remove": _plugins_remove, "settings": _plugins_settings,
-                    "update_all": _plugins_update_all, "auto_update": _plugins_auto_update}
-
+                    "update_all": _plugins_update_all, "auto_update": _plugins_auto_update, "check": _plugins_check}
 
 @_scoped_rpc("plugins.manage", 5026, catch_resolve=False)
 def _(rid, params: dict) -> dict:
-    """TUI Plugins Hub backend (shares primitives with ``hermes plugins`` / the dashboard):
-    ``list`` → {plugins, user_count, bundled_count}; ``toggle`` flips ``key``/``name`` per ``enable``;
-    ``install`` git-clones ``identifier``/``repo`` or a curated ``catalog_name`` (``force``, ``enable``
-    default True); ``inspect`` reports which halves that source ships, installing nothing; ``update`` re-pins a catalog install or pulls a git install (``force`` accepts a caution scan); ``remove`` deletes
-    a user install by ``name``; ``settings`` writes manifest-declared ``values`` for ``key``; ``update_all``
-    updates every plugin with an update; ``auto_update`` reads or (with ``enable``) sets ``plugins.auto_apply``."""
+    """Plugins Hub RPC dispatcher (list/onboarding/presence/toggle/install/inspect/update/remove/settings/update_all/auto_update/check)."""
     return _run_action(rid, params, _PLUGINS_ACTIONS, "plugins")
 
 
@@ -1955,7 +1964,7 @@ def _(rid, params: dict) -> dict:
     if not cmd:
         return _err(rid, 4004, "empty command")
     try:
-        approval = _tools_mod("tools.approval_detection")
+        approval = _tools_mod("approval.detection.patterns")
         is_hardline, hardline_desc = approval.detect_hardline_command(cmd)
         if is_hardline:
             return _err(rid, 4005, f"blocked (hardline): {hardline_desc}. Use the agent for dangerous commands.")
@@ -1976,7 +1985,7 @@ def _(rid, params: dict) -> dict:
 
     # shell=True preserves the user-facing !cmd grammar (pipes, redirects and interpolation).
     # The child must not inherit credentials held by the long-lived gateway process.
-    env = _tools_mod("tools.environments.local").build_subprocess_env()
+    env = _tools_mod("terminal_backends.local").build_subprocess_env()
     return _captured_exec(
         rid, cmd, 30, shell=True, env=env, fail_code=5003,
         timeout_err=(5002, "command timed out (30s)"), on_result=done)

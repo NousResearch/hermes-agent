@@ -244,7 +244,7 @@ def durable_write_bytes(path: Path, data: bytes) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
-def inherit_parent_acl(path: Path) -> bool:
+def inherit_parent_acl(path: Path, *, staging: bool = False) -> bool:
     """Windows: give a tree just moved into place the access rules of its new parent.
 
     ``tempfile`` folders on Python >= 3.13 carry a private, protected DACL (SYSTEM, Administrators,
@@ -255,26 +255,230 @@ def inherit_parent_acl(path: Path) -> bool:
     DACL makes the root inherit from its parent, and Windows propagates that down the tree in place
     of the entries the children inherited from the staging folder. Explicit entries are kept.
 
+    What the parent passes down may still leave the user without a usable tree: a grant of the
+    parent folder only, or one that reaches subfolders but no file. So the kernel decides, without
+    writing into the tree: the descriptor a file two levels down would get (where every staged
+    executable sits; ``CreatePrivateObjectSecurityEx`` with this process as creator) is
+    access-checked for read+execute with this user's token stripped of Administrators, as the
+    user's non-elevated processes run. A ``staging`` folder must also let this process create
+    entries in it and in a folder inside it. Only when either is denied does the root get one explicit inheritable entry for
+    the user, with the access that token has on the parent folder itself: never more than the
+    parent gave the user, and no other account's access changes.
+
     Best effort, never raises: a volume without ACLs (FAT, some shares) keeps what it had. Returns
     whether the DACL was applied; always False off Windows.
     """
     if os.name != "nt":
         return False
-    import ctypes
-    from ctypes import wintypes
-
-    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
-    advapi.InitializeAcl.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD]
-    advapi.InitializeAcl.restype = wintypes.BOOL
-    advapi.SetNamedSecurityInfoW.argtypes = [wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p,
-                                             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
-    advapi.SetNamedSecurityInfoW.restype = wintypes.DWORD
-    acl = ctypes.create_string_buffer(8)  # sizeof(ACL) with no entries
-    if not advapi.InitializeAcl(acl, ctypes.sizeof(acl), 2):  # ACL_REVISION
+    api = _AclApi()
+    if not api.set_dacl(path, []):
         return False
-    se_file_object, dacl, unprotected_dacl = 1, 0x00000004, 0x20000000
-    return advapi.SetNamedSecurityInfoW(os.fspath(path), se_file_object, dacl | unprotected_dacl,
-                                        None, None, acl, None) == 0
+    user = api.token_user_sid()
+    mask = api.access_owed(Path(path), staging=staging) if user is not None else None
+    return api.set_dacl(path, [_allow_ace(user, mask)]) if mask else True
+
+
+_ACCESS_ALLOWED = 0
+_OBJECT_INHERIT, _CONTAINER_INHERIT = 0x01, 0x02
+_FILE_READ_EXECUTE = 0x001200A9  # FILE_GENERIC_READ | FILE_GENERIC_EXECUTE
+_MAXIMUM_ALLOWED = 0x02000000
+_FILE_ADD_ENTRIES = 0x00000006  # FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY
+_FILE_GENERIC_MAPPING = (0x00120089, 0x00120116, 0x001200A0, 0x001F01FF)  # read, write, execute, all
+
+
+class _AclApi:
+    """The advapi32 calls ``inherit_parent_acl`` makes, with their ctypes signatures."""
+
+    def __init__(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        self.ctypes, handle, dword = ctypes, wintypes.HANDLE, wintypes.DWORD
+        self.advapi = advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+        self.kernel32 = kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        advapi.SetNamedSecurityInfoW.argtypes = [wintypes.LPCWSTR, ctypes.c_int, dword, ctypes.c_void_p,
+                                                 ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+        advapi.SetNamedSecurityInfoW.restype = dword
+        advapi.OpenProcessToken.argtypes = [handle, dword, ctypes.POINTER(handle)]
+        advapi.GetTokenInformation.argtypes = [handle, ctypes.c_int, ctypes.c_void_p, dword, ctypes.POINTER(dword)]
+        advapi.GetLengthSid.argtypes = [ctypes.c_void_p]
+        advapi.ConvertStringSidToSidW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
+        advapi.CreateRestrictedToken.argtypes = [handle, dword, dword, ctypes.c_void_p, dword, ctypes.c_void_p,
+                                                 dword, ctypes.c_void_p, ctypes.POINTER(handle)]
+        advapi.DuplicateToken.argtypes = [handle, ctypes.c_int, ctypes.POINTER(handle)]
+        advapi.GetFileSecurityW.argtypes = [wintypes.LPCWSTR, dword, ctypes.c_void_p, dword, ctypes.POINTER(dword)]
+        advapi.AccessCheck.argtypes = [ctypes.c_void_p, handle, dword, ctypes.c_void_p, ctypes.c_void_p,
+                                       ctypes.POINTER(dword), ctypes.POINTER(dword), ctypes.POINTER(wintypes.BOOL)]
+        advapi.CreatePrivateObjectSecurityEx.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                                                         ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                                                         wintypes.BOOL, wintypes.ULONG, handle, ctypes.c_void_p]
+        advapi.DestroyPrivateObjectSecurity.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
+        kernel32.GetCurrentProcess.restype = handle
+        kernel32.CloseHandle.argtypes = [handle]
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+
+    def set_dacl(self, path: Path, aces: list[bytes]) -> bool:
+        """Replace *path*'s DACL with *aces*, unprotected so the parent's inheritable entries apply too."""
+        se_file_object, dacl, unprotected_dacl = 1, 0x00000004, 0x20000000
+        acl = self.ctypes.create_string_buffer(_acl_bytes(aces))
+        return self.advapi.SetNamedSecurityInfoW(os.fspath(path), se_file_object, dacl | unprotected_dacl,
+                                                 None, None, acl, None) == 0
+
+    def _process_token(self, access: int):
+        from ctypes import wintypes
+
+        token = wintypes.HANDLE()
+        if not self.advapi.OpenProcessToken(self.kernel32.GetCurrentProcess(), access, self.ctypes.byref(token)):
+            return None
+        return token
+
+    def token_user_sid(self) -> bytes | None:
+        from ctypes import wintypes
+
+        token = self._process_token(0x0008)  # TOKEN_QUERY
+        if token is None:
+            return None
+        try:
+            buffer, needed = self.ctypes.create_string_buffer(256), wintypes.DWORD()  # TOKEN_USER; a SID is <= 68 bytes
+            if not self.advapi.GetTokenInformation(token, 1, buffer, 256, self.ctypes.byref(needed)):  # TokenUser
+                return None
+            sid = self.ctypes.cast(buffer, self.ctypes.POINTER(self.ctypes.c_void_p))[0]
+            return self.ctypes.string_at(sid, self.advapi.GetLengthSid(sid))
+        finally:
+            self.kernel32.CloseHandle(token)
+
+    def standard_user_token(self):
+        """An impersonation copy of this process's token with BUILTIN\\Administrators deny-only and
+        no privilege but SeChangeNotify: the user as their non-elevated processes run."""
+        from ctypes import wintypes
+
+        ctypes = self.ctypes
+
+        class SidAndAttributes(ctypes.Structure):
+            _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
+
+        token = self._process_token(0x0002 | 0x0008)  # TOKEN_DUPLICATE | TOKEN_QUERY
+        if token is None:
+            return None
+        admins, restricted, impersonation = ctypes.c_void_p(), wintypes.HANDLE(), wintypes.HANDLE()
+        try:
+            if not self.advapi.ConvertStringSidToSidW("S-1-5-32-544", ctypes.byref(admins)):
+                return None
+            disable = (SidAndAttributes * 1)(SidAndAttributes(admins, 0))
+            if not self.advapi.CreateRestrictedToken(token, 0x1, 1, disable, 0, None, 0, None,  # DISABLE_MAX_PRIVILEGE
+                                                     ctypes.byref(restricted)):
+                return None
+            if not self.advapi.DuplicateToken(restricted, 2, ctypes.byref(impersonation)):  # SecurityImpersonation
+                return None
+            return impersonation
+        finally:
+            for handle in (token, restricted):
+                if handle:
+                    self.kernel32.CloseHandle(handle)
+            if admins:
+                self.kernel32.LocalFree(admins)
+
+    def _descriptor(self, path: Path):
+        """*path*'s owner, group and DACL as a self-relative descriptor buffer; None when unreadable."""
+        from ctypes import wintypes
+
+        ctypes, info, needed = self.ctypes, 0x1 | 0x2 | 0x4, wintypes.DWORD()  # OWNER | GROUP | DACL
+        self.advapi.GetFileSecurityW(os.fspath(path), info, None, 0, ctypes.byref(needed))
+        descriptor = ctypes.create_string_buffer(max(needed.value, 1))
+        if not self.advapi.GetFileSecurityW(os.fspath(path), info, descriptor, needed, ctypes.byref(needed)):
+            return None
+        return descriptor
+
+    def _check(self, descriptor, token, desired: int) -> int | None:
+        """The access *descriptor* grants *token* for *desired* (0 when denied); None when it cannot tell."""
+        from ctypes import wintypes
+
+        ctypes = self.ctypes
+        mapping = (wintypes.DWORD * 4)(*_FILE_GENERIC_MAPPING)
+        privileges, privileges_size = ctypes.create_string_buffer(1024), wintypes.DWORD(1024)
+        mask, status = wintypes.DWORD(), wintypes.BOOL()
+        if not self.advapi.AccessCheck(descriptor, token, desired, mapping, privileges, ctypes.byref(privileges_size),
+                                       ctypes.byref(mask), ctypes.byref(status)):
+            return None
+        return mask.value if status.value else 0
+
+    def _tree_usable(self, root_descriptor, creator, standard, *, staging: bool) -> bool | None:
+        """Whether *standard* may read and run a file two levels below a folder with *root_descriptor*, and
+        (``staging``) *creator* may add entries to it and to a folder inside it. The descriptors below are
+        computed as the kernel would for objects *creator* makes there (inheritance, else its default
+        DACL), so nothing is written. None when the kernel cannot be asked."""
+        from ctypes import wintypes
+
+        ctypes = self.ctypes
+        mapping = (wintypes.DWORD * 4)(*_FILE_GENERIC_MAPPING)
+        flags = 0x01 | 0x08 | 0x10  # SEF_DACL_AUTO_INHERIT | SEF_AVOID_PRIVILEGE_CHECK | SEF_AVOID_OWNER_CHECK
+        folder, file = ctypes.c_void_p(), ctypes.c_void_p()
+        try:
+            if not self.advapi.CreatePrivateObjectSecurityEx(root_descriptor, None, ctypes.byref(folder), None, True,
+                                                             flags, creator, mapping):
+                return None
+            if not self.advapi.CreatePrivateObjectSecurityEx(folder, None, ctypes.byref(file), None, False,
+                                                             flags, creator, mapping):
+                return None
+            # An entry staged here writes its own files one folder down (``tree/``, ``fetch-*``),
+            # where a grant that stops at the first level no longer reaches.
+            checks = [(file, standard, _FILE_READ_EXECUTE)]
+            if staging:
+                checks += [(root_descriptor, creator, _FILE_ADD_ENTRIES), (folder, creator, _FILE_ADD_ENTRIES)]
+            for descriptor, token, desired in checks:
+                granted = self._check(descriptor, token, desired)
+                if granted is None:
+                    return None
+                if (granted & desired) != desired:
+                    return False
+            return True
+        finally:
+            for descriptor in (file, folder):
+                if descriptor:
+                    self.advapi.DestroyPrivateObjectSecurity(ctypes.byref(descriptor))
+
+    def _own_impersonation_token(self):
+        from ctypes import wintypes
+
+        token, impersonation = self._process_token(0x0002 | 0x0008), wintypes.HANDLE()  # DUPLICATE | QUERY
+        if token is None:
+            return None
+        try:
+            if not self.advapi.DuplicateToken(token, 2, self.ctypes.byref(impersonation)):  # SecurityImpersonation
+                return None
+            return impersonation
+        finally:
+            self.kernel32.CloseHandle(token)
+
+    def access_owed(self, root: Path, *, staging: bool) -> int | None:
+        """The access mask *root* must grant its user explicitly, or None when what it inherits suffices
+        (or the kernel cannot be asked)."""
+        tokens = [self.standard_user_token(), self._own_impersonation_token()]
+        try:
+            standard, own = tokens
+            descriptor = self._descriptor(root)
+            if standard is None or own is None or descriptor is None:
+                return None
+            if self._tree_usable(descriptor, own, standard, staging=staging) is not False:
+                return None
+            parent = self._descriptor(root.parent)
+            on_parent = None if parent is None else self._check(parent, standard, _MAXIMUM_ALLOWED)
+            return None if on_parent is None else on_parent | _FILE_READ_EXECUTE
+        finally:
+            for token in tokens:
+                if token:
+                    self.kernel32.CloseHandle(token)
+
+
+def _allow_ace(sid: bytes, mask: int) -> bytes:
+    header = bytes((_ACCESS_ALLOWED, _OBJECT_INHERIT | _CONTAINER_INHERIT)) + (8 + len(sid)).to_bytes(2, "little")
+    return header + (mask & 0xFFFFFFFF).to_bytes(4, "little") + sid
+
+
+def _acl_bytes(aces: list[bytes]) -> bytes:
+    body = b"".join(aces)
+    # ACL header: AclRevision=ACL_REVISION, Sbz1, AclSize, AceCount, Sbz2.
+    return bytes((2, 0)) + (8 + len(body)).to_bytes(2, "little") + len(aces).to_bytes(2, "little") + b"\0\0" + body
 
 
 #: A handle still open inside the tree. Windows reports antivirus and indexer scans of freshly

@@ -869,7 +869,7 @@ def _spawn_detached(script_path: Path | None = None, home: Path | None = None) -
     """
     _assert_windows()
     argv, working_dir, env_overlay = _build_gateway_argv(home)
-    from tools.environments.local import gateway_child_env
+    from terminal_backends.local import gateway_child_env
     # home=None is this process's own gateway, not a forced jump to the default root.
     # gateway_child_env overlays that home's secrets instead of os.environ.copy().
     target = home if home is not None else _hermes_home()
@@ -1829,7 +1829,8 @@ def _drain_gateway_pid(pid: int, drain_timeout: float) -> bool:
     if pid <= 0:
         return False
     try:
-        from gateway.status import write_planned_stop_marker, _pid_exists
+        from gateway.status import write_planned_stop_marker
+        from hermes_cli.gateway import _wait_for_pid_exit
     except ImportError:
         return False
 
@@ -1837,8 +1838,7 @@ def _drain_gateway_pid(pid: int, drain_timeout: float) -> bool:
         write_planned_stop_marker(pid)
     except Exception:
         pass   # best-effort; caller escalates to a hard kill
-
-    return poll_until(lambda: not _pid_exists(pid), max(drain_timeout, 1.0), 0.5)
+    return _wait_for_pid_exit(pid, max(drain_timeout, 1.0))
 
 
 def _windows_stop_drain_timeout() -> float:

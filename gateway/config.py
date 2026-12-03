@@ -217,6 +217,17 @@ def _getenv_str(name: str, default: str = "") -> str:
 
 _Platform__bundled_plugin_names: Optional[set] = None  # cached outside the enum: never a member
 _Platform__bundled_plugin_aliases: Optional[dict] = None  # manifest ``name:`` (lower) -> directory name
+_retired_platform_keys_cache: Optional[dict] = None
+
+
+def _retired_platform_keys() -> dict:
+    """Old bundled manifest names of platforms that left core -> their platform
+    (``hermes_cli.left_core_migration.retired_platform_keys``), read once per process."""
+    global _retired_platform_keys_cache
+    if _retired_platform_keys_cache is None:
+        from hermes_cli.left_core_migration import retired_platform_keys
+        _retired_platform_keys_cache = retired_platform_keys()
+    return _retired_platform_keys_cache
 
 
 def _bundled_platform_manifest_name(plugin_dir: Path) -> Optional[str]:
@@ -247,16 +258,10 @@ class Platform(Enum):
     MATRIX = "matrix"
     EMAIL = "email"
     SMS = "sms"
-    DINGTALK = "dingtalk"
     API_SERVER = "api_server"
     WEBHOOK = "webhook"
     MSGRAPH_WEBHOOK = "msgraph_webhook"
-    FEISHU = "feishu"
-    WECOM = "wecom"
-    WECOM_CALLBACK = "wecom_callback"
-    WEIXIN = "weixin"
     BLUEBUBBLES = "bluebubbles"
-    QQBOT = "qqbot"
     RELAY = "relay"  # generic relay adapter fronted by the connector (EXPERIMENTAL)
 
     @classmethod
@@ -277,6 +282,11 @@ class Platform(Enum):
                 # enable`` writes that key — so resolve it to the directory-name member that the
                 # registry and every value-based consumer key on.
                 return cls._value2member_map_.get(alias) or cls._add_pseudo_member(alias)
+            # The same key for a platform that has since left core: it names the catalog plugin's platform,
+            # which exists only once that plugin registers it.
+            value = _retired_platform_keys().get(value, value)
+            if value in cls._value2member_map_:
+                return cls._value2member_map_[value]
             with contextlib.suppress(Exception):
                 from gateway.platform_registry import platform_registry
                 registered = platform_registry.is_registered(value)
@@ -333,7 +343,7 @@ def platform_value(key: Any) -> str:
     if value in Platform._value2member_map_:
         return Platform._value2member_map_[value].value
     names, aliases = Platform._bundled_plugin_platforms()
-    return value if value in names else aliases.get(value, value)
+    return value if value in names else aliases.get(value) or _retired_platform_keys().get(value, value)
 
 
 # Built-in values snapshotted before any dynamic _missing_ lookup.
@@ -343,11 +353,9 @@ _BUILTIN_PLATFORM_VALUES = frozenset(m.value for m in Platform.__members__.value
 # profile's port-binder is built in shared-listener mode and served at /p/<profile>/<path> on the
 # default's listener (gateway/platforms/shared_ingress.py); api_server/webhook are mirrored there.
 PORT_BINDING_PLATFORM_VALUES = frozenset({
-    "webhook", "api_server", "msgraph_webhook", "feishu", "wecom_callback",
+    "webhook", "api_server", "msgraph_webhook",
     "bluebubbles", "sms", "whatsapp_cloud", "line", "teams",
 })
-# Platforms that only bind in one connection mode (Feishu's default websocket mode is outbound).
-PORT_BINDING_CONDITIONAL_MODES: dict[str, str] = {"feishu": "webhook"}
 # Port-binders whose /p/<profile>/ surface is a MIRROR served by the default's own adapter; a secondary
 # never gets an instance of these (api_server: /p/<profile>/v1/..., webhook: profile-bound routes).
 SHARED_LISTENER_MIRROR_PLATFORMS = frozenset({"api_server", "webhook"})
@@ -358,12 +366,57 @@ SERVED_PROFILE_MIRROR_PLATFORMS = SHARED_LISTENER_MIRROR_PLATFORMS | frozenset({
 SHARED_LISTENER_MIRROR_PATHS: dict[str, str] = {"api_server": "/v1", "webhook": "/webhooks/<route>"}
 
 
-def platform_binds_port(platform_value: str, extra: Optional[dict] = None) -> bool:
-    """True when *platform_value* actually binds a port for *extra* config."""
-    if platform_value not in PORT_BINDING_PLATFORM_VALUES:
-        return False
-    expected_mode = PORT_BINDING_CONDITIONAL_MODES.get(platform_value)
-    return expected_mode is None or str((extra or {}).get("connection_mode", "websocket")).strip().lower() == expected_mode
+def _plugin_platform_trait(platform_value: str, home: Optional[Path], discover: bool, read: Callable) -> Any:
+    """*read(entry)* of the registered plugin ``PlatformEntry`` for *platform_value*, else ``read(None)``.
+    Plugins register per profile home, so a caller outside the owning profile's scope (a multiplexed
+    secondary, another profile's dashboard row) passes *home*: the lookup then runs in that home's registry
+    scope, and only there. *discover* also runs that home's plugin discovery first (a migration preflight that may never
+    have loaded it); never for a parked profile, whose plugins must not run in this process. A lookup by
+    name imports a deferred adapter, as every registry read does."""
+    from agent.runtime_scope import bind_profile_scope
+
+    def lookup() -> Any:
+        from hermes_cli.plugins import discover_plugins
+        from gateway.platform_registry import platform_registry
+        if discover:
+            discover_plugins()  # idempotent per profile scope
+        entry = platform_registry.get(platform_value)
+        if entry is None and home is None:
+            # No owner named: the trait describes the adapter, so an entry another profile loaded answers
+            # (a plugin only a secondary installed, read while wiring that secondary from the launch scope).
+            entry = platform_registry.loaded_entry_any_scope(platform_value)
+        return read(entry)
+    try:
+        if home is None:
+            return lookup()
+        with bind_profile_scope(home, hydrate_secrets=False):
+            return lookup()
+    except Exception:
+        logger.debug("platform entry lookup failed for %s", platform_value, exc_info=True)
+        return read(None)
+
+
+def platform_binds_port(platform_value: str, extra: Optional[dict] = None, *, home: Optional[Path] = None,
+                        discover: bool = False) -> bool:
+    """True when *platform_value* actually binds a port for *extra* config: a core port-binder above, or a
+    plugin platform in *home*'s plugin scope (the ambient one when None; *discover* as for
+    :func:`_plugin_platform_trait`) whose ``PlatformEntry.binds_port_fn`` says so for *extra* (e.g. only in its
+    webhook connection mode), else that declares a ``listen_port``."""
+    if platform_value in PORT_BINDING_PLATFORM_VALUES:
+        return True
+
+    def read(entry) -> bool:
+        binds = getattr(entry, "binds_port_fn", None)
+        if binds is None:
+            port = tuple(getattr(entry, "listen_port", ()) or ())
+            return len(port) == 2
+        try:
+            return bool(binds(extra or {}))
+        except Exception:  # plugin code: a broken check must not stop the other adapters' startup
+            logger.warning("binds_port_fn for %s raised; treating it as not binding a port", platform_value,
+                           exc_info=True)
+            return False
+    return bool(_plugin_platform_trait(platform_value, home, discover, read))
 
 _DISCORD_CHANNEL_LINK_RE = re.compile(
     r"https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/channels/(?:[0-9]+|@me)/([0-9]+)/?")
@@ -452,7 +505,6 @@ PLATFORM_TOKEN_ENV_NAMES: dict[Platform, str] = {
     Platform.SLACK: "SLACK_BOT_TOKEN",
     Platform.MATTERMOST: "MATTERMOST_TOKEN",
     Platform.MATRIX: "MATRIX_ACCESS_TOKEN",
-    Platform.WEIXIN: "WEIXIN_TOKEN",
 }
 
 
@@ -735,7 +787,7 @@ class GatewayConfig:
         if checker is not None:
             return bool(config.token or config.api_key) or checker(config)
         entry = _discovered_registry_entry(platform)
-        # ``config_connected_fn`` owns the token shortcut (Weixin needs token AND account_id).
+        # ``config_connected_fn`` owns the token shortcut (a plugin may need more than a token).
         if entry is not None and entry.config_connected_fn is not None:
             return entry.config_connected_fn(config)
         if config.token or config.api_key:

@@ -52,6 +52,53 @@ def test_build_requires_a_real_bootstrap_before_launching_docker(tmp_path):
 
 
 @pytest.mark.platforms("linux")
+def test_build_forwards_r2_public_url_without_leaking_r2_secrets(tmp_path):
+    import json
+    import sys
+
+    script = Path(__file__).resolve().parents[2] / "scripts/ci/linux_x64_userland.sh"
+    log = tmp_path / "docker-build.jsonl"
+    launcher = tmp_path / "docker"
+    launcher.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "with open(os.environ['DOCKER_LOG'], 'a', encoding='utf-8') as f:\n"
+        "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+    )
+    launcher.chmod(0o755)
+    bootstrap_py = tmp_path / "bootstrap-python3"
+    bootstrap_py.write_text("#!/bin/sh\nexit 0\n")
+    bootstrap_py.chmod(0o755)
+    step = tmp_path / "build-step.sh"
+    step.write_text("echo ok\n", encoding="utf-8")
+
+    result = subprocess.run(
+        ["bash", script, "build", step], capture_output=True, text=True, check=False,
+        env={
+            "GITHUB_WORKSPACE": str(tmp_path),
+            "GITHUB_PATH": str(tmp_path / "paths"),
+            "GITHUB_ENV": str(tmp_path / "env"),
+            "PATH": f"{tmp_path}:/usr/bin:/bin",
+            "X64_BUILDER_IMAGE": "builder-img",
+            "X64_BOOTSTRAP_PYTHON": str(bootstrap_py),
+            "CLOUDFLARE_R2_PUBLIC_URL": "https://hermes-assets.nousresearch.com/",
+            "CLOUDFLARE_R2_ACCOUNT_ID": "acct-secret",
+            "CLOUDFLARE_R2_ACCESS_KEY_ID": "key-secret",
+            "CLOUDFLARE_R2_SECRET_ACCESS_KEY": "super-secret",
+            "DOCKER_LOG": str(log),
+        },
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert len(calls) == 1
+    argv = calls[0]
+    forwarded = [argv[i + 1] for i, arg in enumerate(argv) if arg == "--env" and i + 1 < len(argv)]
+    assert "CLOUDFLARE_R2_PUBLIC_URL" in forwarded
+    for secret in ("CLOUDFLARE_R2_ACCOUNT_ID", "CLOUDFLARE_R2_ACCESS_KEY_ID", "CLOUDFLARE_R2_SECRET_ACCESS_KEY"):
+        assert all(not entry.startswith(secret) for entry in forwarded), f"secret leaked into x64 container: {secret}"
+
+
+@pytest.mark.platforms("linux")
 def test_accept_forwards_appimage_digest_to_checks_worker(tmp_path):
     import hashlib
     import json

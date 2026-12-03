@@ -56,12 +56,14 @@ describe('local-only gateway actions refuse a remote endpoint', () => {
   })
 
   test('the baseUrl === api_origin rule never accepts a remote endpoint, even when the origins match', async () => {
+    // A remote descriptor takes the remote path (its own host's ticket command); with none
+    // attached that is a gone owner, never the local control socket.
     const descriptor = { baseUrl: remote.api_origin, gatewayEndpoint: remote }
 
-    await expect(nativeGatewayHttpHeaders(descriptor, `${remote.api_origin}/api/config`)).rejects.toThrow(REFUSED)
+    await expect(nativeGatewayHttpHeaders(descriptor, `${remote.api_origin}/api/config`)).rejects.toThrow('Gateway ticket channel is closed')
   })
 
-  test('a local dial never mints for a remote descriptor', async () => {
+  test('a local dial never mints locally for a remote descriptor', async () => {
     const mint = vi.fn(async () => 'ticket')
 
     await expect(localGatewayDial({
@@ -71,7 +73,7 @@ describe('local-only gateway actions refuse a remote endpoint', () => {
       mint,
       prepare: (_origin, ticket) => ticket,
       profile: ''
-    })).rejects.toThrow(REFUSED)
+    })).rejects.toThrow('Gateway ticket channel is closed')
     expect(mint).not.toHaveBeenCalled()
   })
 

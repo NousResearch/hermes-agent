@@ -1,5 +1,7 @@
 """Config v57: the single `stepfun` id becomes four, and a China key moves variable."""
 
+import pytest
+
 import hermes_yaml as yaml
 
 
@@ -78,16 +80,17 @@ class TestStepfunSplit:
         assert out["_env"].get("STEPFUN_CN_API_KEY") == "china-key"
         assert not out["_env"].get("STEPFUN_API_KEY")
 
-    def test_unstamped_config_still_splits(self, tmp_path, monkeypatch):
-        """The pre-split `stepfun` id is dead whoever wrote it, so a config.yaml with no
-        `_config_version` gets this step too; installers stamp, hand-written files do not."""
+    @pytest.mark.parametrize("override, expected", [
+        ("https://api.stepfun.ai/step_plan/v1", "stepfun-plan"),
+        (None, "stepfun"),
+    ])
+    def test_unstamped_config_requires_endpoint_evidence(self, tmp_path, monkeypatch, override, expected):
         home = tmp_path / ".hermes"
         home.mkdir(parents=True, exist_ok=True)
         (home / "config.yaml").write_text(
             yaml.safe_dump({"model": {"provider": "stepfun", "default": "step-3.5-flash"}}),
             encoding="utf-8")
-        (home / ".env").write_text('STEPFUN_BASE_URL="https://api.stepfun.ai/step_plan/v1"\n',
-                                   encoding="utf-8")
+        (home / ".env").write_text(f"STEPFUN_BASE_URL={override}\n" if override else "", encoding="utf-8")
 
         from hermes_cli import config as config_mod
 
@@ -100,7 +103,7 @@ class TestStepfunSplit:
 
         config_mod.migrate_config(interactive=False, quiet=True)
         out = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8")) or {}
-        assert out["model"]["provider"] == "stepfun-plan"
+        assert out["model"]["provider"] == expected
 
     def test_non_stepfun_config_untouched(self, tmp_path, monkeypatch):
         out = self._run(

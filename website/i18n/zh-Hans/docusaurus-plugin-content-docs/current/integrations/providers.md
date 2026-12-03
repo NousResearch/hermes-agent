@@ -471,6 +471,8 @@ model:
 
 **升级说明.** 拆分前的 `stepfun` 配置会自动迁移到与其实际使用接口对应的 id；
 国内配置的 key 会从 `STEPFUN_API_KEY` 迁移到 `STEPFUN_CN_API_KEY`，以保证鉴权不中断。
+如果旧配置既没有 `_config_version`，也没有显式指定端点，请手动将 `model.provider` 设为
+`stepfun-plan`，以继续使用原来的国际版 Step Plan 默认端点。
 
 ### Hugging Face 推理提供商
 

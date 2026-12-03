@@ -879,7 +879,9 @@ def _migrate_to_57(results: dict[str, Any], quiet: bool) -> None:
 
     base_url = str(model_cfg.get("base_url") or "").strip()
     env_override = str(_c.get_env_value("STEPFUN_BASE_URL") or "").strip()
-    # The pre-split default was international Step Plan, so an unset endpoint means exactly that.
+    # Without a schema stamp or an explicit endpoint, legacy Plan and current Standard look identical.
+    if "_config_version" not in config and not (base_url or env_override):
+        return
     effective = (base_url or env_override or "https://api.stepfun.ai/step_plan/v1").lower()
     is_plan = "/step_plan/" in effective
     is_cn = "api.stepfun.com" in effective
@@ -1116,9 +1118,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], bool], None]], ...] = (
 #: out: it clears OPENAI_MODEL from .env, a generic name Hermes never reads but the user's tools may.
 #: v41 is left out too: it rewrites profile SOUL.md on a heading match, an artifact whose
 #: provenance the config stamp says nothing about. v56 is in: a retired model id is dead whoever
-#: wrote it. v57 is in: the pre-split ``stepfun`` id is one no runtime reads any more — it now
-#: names standard chat — so rewriting it to the endpoint the config actually reached is right
-#: however old the file is, and a config already resolved is left alone.
+#: wrote it. v57 is in: an explicit legacy StepFun endpoint can identify the replacement provider
+#: even without a stamp; ambiguous unstamped configs keep their provider.
 LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 57})
 
 #: Legacy-key steps that run on every migration pass whatever the stamp says, because a stamp at

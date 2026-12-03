@@ -701,16 +701,6 @@ _STEPFUN_STEP_5: dict[str, Any] = {
     "family": "step-5",
 }
 
-_STEPFUN_STEP_5_PREVIEW: dict[str, Any] = {
-    "limit": {"context": 1_024_000, "output": 1_024_000},
-    "modalities": {"input": ["text", "image", "video"], "output": ["text"]},
-    "tool_call": True,
-    "reasoning": True,
-    "structured_output": True,
-    "temperature": True,
-    "family": "step-5",
-}
-
 _STEPFUN_ROUTER_V1: dict[str, Any] = {
     "limit": {"context": 262_144, "output": 262_144},
     "modalities": {"input": ["text"], "output": ["text"]},
@@ -746,10 +736,10 @@ _BUILTIN_MODEL_METADATA: dict[tuple[str, str], dict[str, Any]] = {
     ("stepfun-ai", "step-5"): _STEPFUN_STEP_5,
     ("stepfun-step-plan", "step-5"): _STEPFUN_STEP_5,
     ("stepfun-ai-step-plan", "step-5"): _STEPFUN_STEP_5,
-    ("stepfun", "step-5-preview"): _STEPFUN_STEP_5_PREVIEW,
-    ("stepfun-ai", "step-5-preview"): _STEPFUN_STEP_5_PREVIEW,
-    ("stepfun-step-plan", "step-5-preview"): _STEPFUN_STEP_5_PREVIEW,
-    ("stepfun-ai-step-plan", "step-5-preview"): _STEPFUN_STEP_5_PREVIEW,
+    ("stepfun", "step-5-preview"): _STEPFUN_STEP_5,
+    ("stepfun-ai", "step-5-preview"): _STEPFUN_STEP_5,
+    ("stepfun-step-plan", "step-5-preview"): _STEPFUN_STEP_5,
+    ("stepfun-ai-step-plan", "step-5-preview"): _STEPFUN_STEP_5,
     ("stepfun", "step-router-v1"): _STEPFUN_ROUTER_V1,
     ("stepfun-step-plan", "step-router-v1"): _STEPFUN_ROUTER_V1,
 }

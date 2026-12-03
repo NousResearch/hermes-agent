@@ -141,7 +141,9 @@ class TestStepfunBuiltinMetadata:
             preview = {pid: get_model_capabilities(pid, "step-5-preview")
                        for pid, _u, _k, _b, _m in STEPFUN_IDS}
 
-        assert all(value is not None for value in preview.values()), "step-5-preview not described"
+        for pid, value in preview.items():
+            assert value is not None, pid
+            assert value.max_output_tokens == 65_536, pid
         for pid, value in caps.items():
             assert value is not None, pid
             assert value.context_window == 1_024_000, pid

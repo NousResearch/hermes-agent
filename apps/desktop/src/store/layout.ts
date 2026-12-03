@@ -19,6 +19,7 @@ import {
   type TreeSide
 } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
+import { $registryVersion, registry } from '@/contrib/registry'
 import { connectionScopedAtom } from '@/lib/connection-scoped'
 import { LAYOUT_KEYS } from '@/lib/layout-persistence'
 import { type Codec, Codecs, persistentAtom } from '@/lib/persisted'
@@ -615,7 +616,7 @@ export function toggleLeftSide() {
     return
   }
 
-  const group = leftSideGroup()
+  const group = sideGroup('left')
 
   if (!group) {
     // No foldable column on the left: fall back to the semantic sidebar
@@ -649,7 +650,7 @@ export function toggleLeftSide() {
 
 /** ⌘-positional-left's dispatch gate: something foldable lives left of main. */
 export function layoutHasLeftSide(): boolean {
-  return leftSideGroup() !== null || layoutHasRootSide('left')
+  return sideGroup('left') !== null || layoutHasRootSide('left')
 }
 
 export function toggleFileBrowserOpen() {
@@ -689,7 +690,7 @@ export function toggleRightSide() {
     return
   }
 
-  const group = rightSideGroup()
+  const group = sideGroup('right')
 
   if (!group) {
     // No foldable column on the right (terminal-on-bottom, a nested right
@@ -725,43 +726,28 @@ export function toggleRightSide() {
 // (plus the semantic right side it falls back to). False only when nothing
 // lives on the right, so ⌘J can fall to the terminal instead.
 export function layoutHasRightSide(): boolean {
-  return rightSideGroup() !== null || layoutHasRootSide('right')
+  return sideGroup('right') !== null || layoutHasRootSide('right')
 }
 
-// The POSITIONAL right side, derived from the live tree: the outermost
-// root-row column, when it is a leaf group physically right of main. Unlike
-// the semantic `paneRootSide` (which sees only placement-tagged side panes),
-// this ALSO catches a preview-tile column (the Browser): its panes register
-// `placement: 'main'`, so the semantic walk classifies their zone as main.
-// Null when main is outermost (never reach past it into the left side) or the
-// right is a nested split (folding one inner zone would strand the rest) —
-// callers fall back to the semantic side collapse there.
-function rightSideGroup(): GroupNode | null {
+// A saved column can outlive its plugin. Count registered panes, including
+// hidden or minimized ones that the toggle can reopen. A main surface or
+// nested split at the edge still delegates to the side's existing fallback.
+function sideGroup(side: TreeSide): GroupNode | null {
   const row = rootRow()
-  const edge = row?.children.at(-1)
 
-  if (!row || edge?.type !== 'group' || edge.panes.some(isMainSurface)) {
+  if (!row) {
     return null
   }
 
-  return row.children.some(child => allPaneIds(child).some(isMainSurface)) ? edge : null
-}
+  const registered = new Set(registry.getArea('panes').map(pane => pane.id))
+  const columns = row.children.filter(child => allPaneIds(child).some(id => registered.has(id)))
+  const edge = side === 'left' ? columns[0] : columns.at(-1)
 
-// The POSITIONAL left side, derived from the live tree — the mirror of
-// rightSideGroup: the outermost root-row column, when it is a leaf group
-// physically LEFT of main. Catches the same "dragged/preview column" cases the
-// right walk does (here: the file tree after a ⌘\ flip). Null when main is
-// leftmost or the left is a nested split — callers fall back to the semantic
-// sidebar toggle.
-function leftSideGroup(): GroupNode | null {
-  const row = rootRow()
-  const edge = row?.children.at(0)
-
-  if (!row || edge?.type !== 'group' || edge.panes.some(isMainSurface)) {
+  if (edge?.type !== 'group' || edge.panes.some(isMainSurface)) {
     return null
   }
 
-  return row.children.some(child => allPaneIds(child).some(isMainSurface)) ? edge : null
+  return columns.some(child => allPaneIds(child).some(isMainSurface)) ? edge : null
 }
 
 // Shown-state for the positional left column, same shape as rightSideShown.
@@ -775,9 +761,9 @@ function leftSideShown(group: GroupNode): boolean {
 // to the semantic sidebar flag whenever no leaf column lives left of main
 // (nested split, main leftmost) — the same fallback toggleLeftSide presses.
 export const $leftSideOpen: ReadableAtom<boolean> = computed(
-  [$layoutTree, $collapsedTreeSides, $hiddenTreePanes, $routeCollapsedPanes, $sidebarOpen],
+  [$layoutTree, $collapsedTreeSides, $hiddenTreePanes, $routeCollapsedPanes, $sidebarOpen, $registryVersion],
   () => {
-    const group = leftSideGroup()
+    const group = sideGroup('left')
 
     return group ? leftSideShown(group) : $sidebarOpen.get()
   }

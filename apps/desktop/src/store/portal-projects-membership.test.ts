@@ -379,6 +379,8 @@ describe('the stored row a session menu acts on', () => {
   it("reads a moved older chat's confirmed project, not its source list's old row", async () => {
     setPortalProjectSessionsLoaded(owner, 'p_backend', [row('default', 'p_backend')], ['s-1'], 1)
     setSessionProjectMembershipRemote.mockResolvedValue({ ok: true, project_id: 'p_two', revision: 2 })
+    // Hold the post-write project sync: this mock's empty tree would drop the cached list.
+    requestGatewayForAgent.mockReturnValue(new Promise(() => {}))
 
     await persistPortalSessionMembership(owner, 's-1', { project_id: 'p_two', state: 'assigned' })
 
@@ -436,4 +438,22 @@ it('create-and-move resolves only once the assignment has landed', async () => {
 
   expect((await creating)?.project.id).toBe('p_new')
   expect(shownProject('s-1')).toBe('p_new')
+})
+
+// A lost reply or timeout may come after the backend committed the assignment, so only a definitive
+// rejection marks the move as refused (Undo then leaves the chat alone).
+it.each([
+  ['a definitive rejection', new Error('409 revision_conflict'), true],
+  ['a timeout', new Error('Request timed out'), undefined]
+])('create-and-move reports a refused move only for %s', async (_label, error, refused) => {
+  recordPortalBackendProjectSupport(owner, true)
+  $sessions.set([{ id: 's-1', profile: 'default', project_id: null, started_at: 1 } as SessionInfo])
+  requestGatewayForAgent.mockImplementation(async (_connection: unknown, _profile: unknown, method: string) =>
+    method === 'projects.create' ? { project: { id: 'p_new', name: 'New' } } : { projects: [] }
+  )
+  setSessionProjectMembershipRemote.mockRejectedValue(error)
+
+  const created = await createPortalProjectSynced(owner, 'New', { moveSessionId: 's-1' })
+
+  expect(created?.moveRefused).toBe(refused)
 })

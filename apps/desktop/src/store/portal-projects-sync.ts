@@ -1,3 +1,5 @@
+import { isDefinitiveSessionMutationRejection } from '@hermes/shared'
+
 import {
   isInvalidProjectError,
   isUnsupportedProjectMembershipError,
@@ -247,6 +249,19 @@ export async function persistPortalSessionMembership(
   membership: ProjectMembershipEdit,
   localProjectId?: string
 ): Promise<boolean> {
+  return (await writePortalSessionMembership(owner, sessionId, membership, localProjectId)) === 'landed'
+}
+
+/** `refused`: the backend definitively rejected the write. `unknown`: it failed in a way (timeout,
+ *  lost reply) that may have come after the write committed. */
+type MembershipWriteOutcome = 'landed' | 'refused' | 'unknown'
+
+async function writePortalSessionMembership(
+  owner: AgentSidebarOwner,
+  sessionId: string,
+  membership: ProjectMembershipEdit,
+  localProjectId?: string
+): Promise<MembershipWriteOutcome> {
   const optimistic = membershipToStoredValue(membership)
   const writeKey = portalOptimisticKey(owner, sessionId)
   const writes = membershipWrites.get(writeKey) ?? { latest: 0, pending: new Set<number>() }
@@ -289,7 +304,7 @@ export async function persistPortalSessionMembership(
     void syncPortalAgentProjects(owner)
     refreshActiveProjectStores(owner)
 
-    return true
+    return 'landed'
   } catch (err) {
     if (!newerWritePending()) {
       settleMembershipWrites(owner, sessionId, writes)
@@ -305,7 +320,7 @@ export async function persistPortalSessionMembership(
       notifyError(err, 'Could not update chat project')
     }
 
-    return false
+    return isDefinitiveSessionMutationRejection(err) ? 'refused' : 'unknown'
   } finally {
     writes.pending.delete(generation)
 
@@ -483,7 +498,8 @@ export interface CreateSyncedProjectOptions {
 
 /** Create a project backed by `projects.db` (supports both folder-less and folder-backed projects).
  *  Falls back to local persistence if the backend is unavailable. */
-/** `moveRefused`: the chat was not moved into the new project (its assignment was refused). */
+/** `moveRefused`: the chat was not moved into the new project (the backend rejected its assignment;
+ *  a timeout or lost reply may have come after it committed, so it does not count). */
 export interface CreatePortalProjectSyncedResult extends CreatePortalProjectResult {
   moveRefused?: boolean
 }
@@ -532,14 +548,14 @@ export async function createPortalProjectSynced(
         // Resolve (and so offer Undo) only once the assignment has landed: an Undo racing it on the
         // same revision could lose and leave the chat filed in the project Undo deleted. A refused
         // assignment is reported by the write itself.
-        const moved = await persistPortalSessionMembership(owner, options.moveSessionId, {
+        const outcome = await writePortalSessionMembership(owner, options.moveSessionId, {
           project_id: mapped.id,
           state: 'assigned'
         })
 
         refreshActiveProjectStores(owner)
 
-        return moved ? result : { ...result, moveRefused: true }
+        return outcome === 'refused' ? { ...result, moveRefused: true } : result
       }
 
       const result = upsertPortalProject(owner, mapped, options.moveSessionId)

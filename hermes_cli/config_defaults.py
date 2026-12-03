@@ -1653,8 +1653,7 @@ DEFAULT_CONFIG = {
     # Plugin system. `enabled`/`disabled` (`hermes plugins enable|disable`) and `disabled_by_update` (pm.plugin_eviction:
     # plugins an update turned off, retried by later updates) are omitted so an empty default never clobbers a user's lists.
     "plugins": {
-        # Deadline (seconds) for one plugin Git clone, fetch or checkout. Slow repositories may
-        # need more time; each network operation is capped at one hour.
+        # Deadline (seconds) for one plugin Git clone, fetch or checkout (capped at 1h).
         "clone_timeout_seconds": 300,
         # Wall-clock cap (seconds) for one in-process Python plugin hook callback; shell hooks keep
         # their own per-entry `timeout`. 0 = no cap (sync call on agent thread). Max 600.
@@ -1680,6 +1679,7 @@ DEFAULT_CONFIG = {
             # argv prefix the plugin host runs under, e.g. a sandbox runner. [] = plain subprocess.
             "launcher": [],
         },
+        "mcp_tools": {},  # per-server include/exclude overrides for plugin MCP servers
     },
     # Shell-script hooks: event name (pre_tool_call, post_tool_call, pre_llm_call, subagent_stop,
     # ...) -> list of {matcher, command, timeout}. First run of a new command prompts for consent;

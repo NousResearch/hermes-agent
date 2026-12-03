@@ -60,10 +60,9 @@ export function OverlaySplitLayout({ children, className }: OverlaySplitLayoutPr
   return (
     <div
       className={cn(
-        // Narrow: one column, and pin rows to [nav-bar auto | main 1fr] — without
-        // an explicit template the grid's default align-content:stretch splits the
-        // height evenly across the two rows, shoving the content to mid-screen.
-        'grid h-full min-h-0 flex-1 grid-cols-[var(--portal-panel-width,13rem)_minmax(0,1fr)] overflow-hidden bg-transparent max-[47.5rem]:grid-cols-1 max-[47.5rem]:grid-rows-[auto_minmax(0,1fr)]',
+        // Full-width single column when no OverlayNav is mounted (HADESK-265 Settings);
+        // two columns on wide viewports when Classic/CommandCenter mounts [data-tour="overlay-nav"].
+        'grid h-full min-h-0 flex-1 grid-cols-[minmax(0,1fr)] min-[47.5rem]:has-[>[data-tour="overlay-nav"]]:grid-cols-[var(--portal-panel-width,13rem)_minmax(0,1fr)] overflow-hidden bg-transparent max-[47.5rem]:grid-rows-[auto_minmax(0,1fr)]',
         className
       )}
       data-slot="overlay-split"
@@ -349,11 +348,12 @@ export function OverlayNav({ footer, groups, related, title, titleAction }: Over
       {/* Narrow: ride the OverlayView titlebar strip so the dropdown shares the
           close button's row instead of taking its own. The bar is
           pointer-events-none (children opt back in) so the floating X underneath
-          stays clickable; pr clears it, no-drag beats the strip's drag region,
-          and the height matches the strip so the trigger lines up with the X. */}
+          stays clickable; pr clears it (and the native caption buttons it now
+          keeps clear of), no-drag beats the strip's drag region, and the height
+          matches the strip so the trigger lines up with the X. */}
       <div
         className={cn(
-          'pointer-events-none relative z-20 h-[calc(var(--titlebar-height)+0.1875rem)] items-center justify-between gap-2 pl-3 pr-[calc(var(--titlebar-tools-right,0.75rem)+2.25rem)]',
+          'pointer-events-none relative z-20 h-[calc(var(--titlebar-height)+0.1875rem)] items-center justify-between gap-2 pl-3 pr-[calc(max(var(--titlebar-tools-right,0.75rem),var(--window-controls-right,0px))+2.25rem)]',
           BAR_HIDDEN
         )}
         data-slot="overlay-nav-bar"

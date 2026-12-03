@@ -4,8 +4,18 @@
    under prefers-reduced-motion. */
 :root[data-shell='portal'] {
   --portal-motion-fast: 120ms;
+  --portal-motion-tab: 150ms;
   --portal-motion-base: 180ms;
   --portal-motion-slow: 240ms;
-  --portal-motion-pulse: 1.8s;
+  --portal-motion-spin: 1.2s;
+  --portal-motion-orbit: 2.2s;
+  --portal-motion-type-erase-step: 14ms;
+  --portal-motion-type-out: 70ms;
+  --portal-motion-type-in-step: 32ms;
+  --portal-motion-type-in: 260ms;
+  --portal-motion-title-reveal: 650ms;
   --portal-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --portal-ease-type-in: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --portal-ease-type-fade: cubic-bezier(0.3, 0.6, 0.4, 1);
+  --portal-ease-reveal: cubic-bezier(0.25, 0.8, 0.25, 1);
 }

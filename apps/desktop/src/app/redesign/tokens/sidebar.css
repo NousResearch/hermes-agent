@@ -19,7 +19,8 @@
   --portal-sidebar-head-bottom: 1.875rem;
   --portal-sidebar-head-start: 1.875rem;
   --portal-sidebar-head-end: 1.75rem;
-  --portal-sidebar-wordmark-size: 1.875rem;
+  /* Chats column title (Figma 2659:20401: Oswald Light 32/36, -1px). */
+  --portal-sidebar-wordmark-size: 2rem;
   --portal-sidebar-wordmark-line: 2.25rem;
   --portal-sidebar-wordmark-tracking: -1px;
   --portal-sidebar-wordmark-gap: 0.625rem;
@@ -105,7 +106,7 @@
   --portal-sidebar-agent-fill: color-mix(
     in srgb,
     var(--portal-raw-pure-white) 10%,
-    color-mix(in srgb, var(--portal-raw-black) 60%, var(--portal-raw-brand-30))
+    color-mix(in srgb, var(--portal-raw-black) 60%, color-mix(in srgb, var(--portal-raw-blue) 30%, transparent))
   );
   --portal-sidebar-agent-fill-open: color-mix(
     in srgb,
@@ -135,7 +136,8 @@
   --portal-sidebar-meta: var(--ui-text-quaternary);
   --portal-sidebar-green: var(--portal-status-online);
   --portal-sidebar-orange: var(--portal-status-pending);
-  --portal-sidebar-violet: var(--portal-status-delegating);
+  --portal-sidebar-amber: var(--portal-status-attention);
+  --portal-sidebar-popover-radius: 10px;
   --portal-sidebar-count-fill: var(--portal-raw-brand-25);
   --portal-sidebar-count-radius: 10px;
   /* The usage-stats offer (1370:34567): the agent card's light/5, radius and drop on the sidebar's
@@ -172,7 +174,7 @@
     color-mix(in srgb, var(--portal-raw-pure-white) 80%, transparent)
   );
   --portal-sidebar-agent-fill-open: var(--portal-sidebar-agent-fill);
-  --portal-sidebar-agent-rule: var(--portal-raw-brand-10);
+  --portal-sidebar-agent-rule: color-mix(in srgb, var(--portal-raw-blue) 10%, transparent);
   --portal-sidebar-agent-rule-open: var(--portal-raw-blue);
   --portal-sidebar-agent-shadow: 0 0 transparent;
   --portal-sidebar-agent-texture-opacity: 0.9;
@@ -184,4 +186,12 @@
 
 :root.dark[data-shell='portal'] {
   --portal-sidebar-action: var(--portal-raw-ink-5);
+}
+
+/* Custom skins (Noir, VS Code, YAML skins) drop Portal's blue tint from sidebar agent cards. */
+:root[data-shell='portal'][data-custom-skin] {
+  --portal-sidebar-agent-fill: var(--ui-bg-card);
+  --portal-sidebar-agent-fill-open: color-mix(in srgb, var(--ui-base) 8%, var(--ui-bg-card));
+  --portal-sidebar-agent-rule: var(--portal-stroke-hairline);
+  --portal-sidebar-agent-rule-open: var(--portal-stroke-control);
 }

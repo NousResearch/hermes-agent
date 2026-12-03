@@ -4,11 +4,17 @@ import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
 
+import { parseTokenCss } from '@/lib/design-tokens'
 import { PORTAL_ACCENTS, type PortalAccent } from '@/store/portal-accent'
 import { portalTheme } from '@/themes/portal'
 
 // The shipped stylesheet's text (vitest does not load CSS modules).
-const raw = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'raw.css'), 'utf8')
+const tokenDir = dirname(fileURLToPath(import.meta.url))
+const readTokenCss = (file: string) => readFileSync(join(tokenDir, file), 'utf8')
+const raw = readTokenCss('raw.css')
+const colorCss = readTokenCss('color.css')
+const bridgeCss = readTokenCss('bridge.css')
+const sidebarCss = readTokenCss('sidebar.css')
 
 // "Make it yours" lets the redesign's brand gesture wear eight colours (store/portal-accent.ts). Each
 // must keep every contrast duty the blue has, in light and in dark (WCAG AA, 4.5:1 for text): the
@@ -153,6 +159,240 @@ describe.each(PORTAL_ACCENTS)('the %s accent', accent => {
       expect(contrast(inkDark, selected)).toBeGreaterThanOrEqual(AA)
       expect(contrast(ink, selected)).toBeGreaterThanOrEqual(AA)
       expect(contrast(secondary(selected), selected)).toBeGreaterThanOrEqual(AA)
+    }
+  })
+})
+
+type Rgba = [number, number, number, number]
+
+const PARSED_TOKENS = [raw, colorCss, bridgeCss, sidebarCss].flatMap(parseTokenCss)
+
+function tokenTable(mode: 'dark' | 'light', accent: PortalAccent): Map<string, string> {
+  const palette = mode === 'dark' ? dark : light
+
+  const table = new Map<string, string>([
+    ['--ui-base', palette.foreground],
+    ['--ui-bg-chrome', palette.sidebarBackground ?? palette.background],
+    ['--portal-skin-window', mode === 'dark' ? '#0a0a1a' : '#ededed']
+  ])
+
+  for (const token of PARSED_TOKENS) {
+    const modeValue =
+      mode === 'dark' ? (token.values.dark ?? token.values.base) : (token.values.light ?? token.values.base)
+
+    if (modeValue !== undefined) {
+      table.set(token.name, modeValue)
+    }
+
+    if (accent !== 'blue') {
+      const accentOverride = token.overrides.find(override => override.condition === `[data-portal-accent='${accent}']`)
+
+      if (accentOverride) {
+        table.set(token.name, accentOverride.value)
+      }
+    }
+  }
+
+  return table
+}
+
+function splitTopLevelCommas(input: string): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let start = 0
+
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i]
+
+    if (ch === '(') {
+      depth += 1
+    } else if (ch === ')') {
+      depth -= 1
+    } else if (ch === ',' && depth === 0) {
+      parts.push(input.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+
+  parts.push(input.slice(start).trim())
+
+  return parts
+}
+
+function parseMixArg(part: string): { expr: string; pct: number | null } {
+  const trailing = /^(.*)\s+([\d.]+)%$/.exec(part)
+
+  if (trailing) {
+    return { expr: trailing[1]!.trim(), pct: Number(trailing[2]) / 100 }
+  }
+
+  const leading = /^([\d.]+)%\s+(.*)$/.exec(part)
+
+  if (leading) {
+    return { expr: leading[2]!.trim(), pct: Number(leading[1]) / 100 }
+  }
+
+  return { expr: part, pct: null }
+}
+
+function evaluateCssColor(expr: string, table: Map<string, string>, seen = new Set<string>()): Rgba {
+  const value = expr.trim()
+
+  if (value === 'transparent') {
+    return [0, 0, 0, 0]
+  }
+
+  if (/^#[0-9a-f]{3,6}$/i.test(value)) {
+    const [r, g, b] = rgb(value.toLowerCase())
+
+    return [r, g, b, 1]
+  }
+
+  const rgbSlash = /^rgb\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*\/\s*([\d.]+)\s*\)$/.exec(value)
+
+  if (rgbSlash) {
+    return [Number(rgbSlash[1]), Number(rgbSlash[2]), Number(rgbSlash[3]), Number(rgbSlash[4])]
+  }
+
+  if (value.startsWith('var(') && value.endsWith(')')) {
+    const [name, fallback] = splitTopLevelCommas(value.slice(4, -1))
+    const resolved = table.get(name!)
+
+    if (resolved === undefined) {
+      if (fallback !== undefined) {
+        return evaluateCssColor(fallback, table, seen)
+      }
+
+      throw new Error(`Unresolved CSS token ${name}`)
+    }
+
+    if (seen.has(name!)) {
+      throw new Error(`Cyclic CSS token ${name}`)
+    }
+
+    const nextSeen = new Set(seen)
+    nextSeen.add(name!)
+
+    return evaluateCssColor(resolved, table, nextSeen)
+  }
+
+  if (value.startsWith('color-mix(') && value.endsWith(')')) {
+    const [space, rawA, rawB] = splitTopLevelCommas(value.slice(10, -1))
+
+    if (space !== 'in srgb' || !rawA || !rawB) {
+      throw new Error(`Unsupported color-mix expression: ${value}`)
+    }
+
+    const a = parseMixArg(rawA)
+    const b = parseMixArg(rawB)
+    const p1 = a.pct ?? (b.pct === null ? 0.5 : 1 - b.pct)
+    const p2 = b.pct ?? 1 - p1
+    const sum = p1 + p2
+    const w1 = p1 / sum
+    const w2 = p2 / sum
+    const c1 = evaluateCssColor(a.expr, table, seen)
+    const c2 = evaluateCssColor(b.expr, table, seen)
+    const premultAlpha = w1 * c1[3] + w2 * c2[3]
+
+    if (premultAlpha === 0) {
+      return [0, 0, 0, 0]
+    }
+
+    const alphaScale = Math.min(1, sum)
+
+    return [
+      (w1 * c1[3] * c1[0] + w2 * c2[3] * c2[0]) / premultAlpha,
+      (w1 * c1[3] * c1[1] + w2 * c2[3] * c2[1]) / premultAlpha,
+      (w1 * c1[3] * c1[2] + w2 * c2[3] * c2[2]) / premultAlpha,
+      premultAlpha * alphaScale
+    ]
+  }
+
+  throw new Error(`Unsupported CSS colour expression: ${value}`)
+}
+
+const formatRgba = ([r, g, b, a]: Rgba) =>
+  `rgba(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)}, ${Number(a.toFixed(4))})`
+
+const DARK_NAVY_SURFACES = [
+  '--portal-surface-card',
+  '--portal-settings-card',
+  '--portal-surface-collection',
+  '--portal-welcome-card',
+  '--portal-composer-fill',
+  '--portal-surface-stage-veil',
+  '--portal-surface-stage-veil-conversation',
+  '--portal-surface-stage',
+  '--portal-sidebar-background',
+  '--portal-sidebar-panel-background',
+  '--portal-page-background',
+  '--portal-surface-chrome',
+  '--portal-surface-chrome-hover',
+  '--portal-surface-chrome-pressed',
+  '--portal-sidebar-agent-fill',
+  '--portal-sidebar-agent-fill-open'
+] as const
+
+const LIGHT_SIDEBAR_AGENT_TOKENS = [
+  '--portal-sidebar-agent-fill',
+  '--portal-sidebar-agent-fill-open',
+  '--portal-sidebar-agent-rule',
+  '--portal-sidebar-agent-rule-open'
+] as const
+
+describe('navy surface accent invariance', () => {
+  const darkBlue = tokenTable('dark', 'blue')
+  const lightBlue = tokenTable('light', 'blue')
+  const nonBlueAccents = PORTAL_ACCENTS.filter(accent => accent !== 'blue')
+
+  const snapshot = (tokens: readonly string[], table: Map<string, string>) =>
+    Object.fromEntries(tokens.map(token => [token, formatRgba(evaluateCssColor(`var(${token})`, table))]))
+
+  it.each(nonBlueAccents)('keeps dark navy cards and panels on blue when %s accent is active', accent => {
+    const active = tokenTable('dark', accent)
+
+    expect(formatRgba(evaluateCssColor('var(--portal-surface-brand)', active))).not.toBe(
+      formatRgba(evaluateCssColor('var(--portal-surface-brand)', darkBlue))
+    )
+    expect(formatRgba(evaluateCssColor('var(--portal-surface-brand-selected)', active))).not.toBe(
+      formatRgba(evaluateCssColor('var(--portal-surface-brand-selected)', darkBlue))
+    )
+    expect(snapshot(DARK_NAVY_SURFACES, active)).toEqual(snapshot(DARK_NAVY_SURFACES, darkBlue))
+  })
+
+  it.each(nonBlueAccents)('keeps light sidebar agent slabs and rules on blue when %s accent is active', accent => {
+    const active = tokenTable('light', accent)
+
+    expect(snapshot(LIGHT_SIDEBAR_AGENT_TOKENS, active)).toEqual(snapshot(LIGHT_SIDEBAR_AGENT_TOKENS, lightBlue))
+  })
+})
+
+describe('status attention amber contrast', () => {
+  const resolveRgb = (token: string, mode: 'dark' | 'light'): Rgb => {
+    const [r, g, b] = evaluateCssColor(`var(${token})`, tokenTable(mode, 'blue'))
+
+    return [r, g, b]
+  }
+
+  it('meets AA (>= 4.5:1) on dark sidebar and panels', () => {
+    const darkAttention = resolveRgb('--portal-status-attention', 'dark')
+    const darkSidebarAmber = resolveRgb('--portal-sidebar-amber', 'dark')
+
+    expect(darkSidebarAmber).toEqual(darkAttention)
+
+    for (const panel of darkPanels) {
+      expect(contrast(darkAttention, panel)).toBeGreaterThanOrEqual(AA)
+    }
+  })
+
+  it('meets AA (>= 4.5:1) on light sidebar and panels', () => {
+    const lightAttention = resolveRgb('--portal-status-attention', 'light')
+    const lightSidebarAmber = resolveRgb('--portal-sidebar-amber', 'light')
+
+    expect(lightSidebarAmber).toEqual(lightAttention)
+
+    for (const panel of [...lightPanels, rgb('#eeeeee')]) {
+      expect(contrast(lightAttention, panel)).toBeGreaterThanOrEqual(AA)
     }
   })
 })

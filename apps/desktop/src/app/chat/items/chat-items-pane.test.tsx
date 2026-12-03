@@ -73,7 +73,7 @@ it('lists the focused chat’s artifacts, files and links from the shared index,
   render(<ChatItemsPane />)
 
   const tabs = await screen.findByRole('tablist', { name: 'Chat items' })
-  await waitFor(() => expect(within(tabs).getByRole('tab', { name: /All\s*4/ })).toBeTruthy())
+  await waitFor(() => expect(within(tabs).getByRole('tab', { name: /All,\s*4/ })).toBeTruthy())
   expect(screen.getByRole('button', { name: /Status page/ })).toBeTruthy()
   expect(screen.getByRole('button', { name: /plan\.md/ })).toBeTruthy()
   expect(screen.getByRole('link', { name: /example\.com/ })).toBeTruthy()
@@ -120,7 +120,7 @@ it('lists the routines of the chat’s agent first, and opens one on the Routine
   )
 
   const tabs = await screen.findByRole('tablist', { name: 'Chat items' })
-  await waitFor(() => expect(within(tabs).getByRole('tab', { name: /All\s*5/ })).toBeTruthy())
+  await waitFor(() => expect(within(tabs).getByRole('tab', { name: /All,\s*5/ })).toBeTruthy())
   expect(within(tabs).getAllByRole('tab')[1].textContent).toMatch(/1$/)
   expect(screen.queryByRole('button', { name: /Someone else/ })).toBeNull()
 

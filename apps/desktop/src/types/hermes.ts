@@ -88,6 +88,11 @@ export interface OAuthProviderStatus {
    *  token exists — so this is the only way to tell the two apart. */
   free_tier?: boolean
   has_refresh_token?: boolean
+  /** A named profile reads this login from the default profile through its
+   *  root fallback. The default profile owns it: disconnecting here would sign
+   *  every profile out, so the account card offers a per-profile sign-in
+   *  instead of a remove action. */
+  inherited?: boolean
   last_refresh?: null | string
   logged_in: boolean
   source?: null | string
@@ -1792,43 +1797,6 @@ export interface McpServerTestResponse {
   ok: boolean
   error?: string
   tools: { name: string; description: string }[]
-}
-
-/** One Nous-approved MCP catalog entry from `GET /api/mcp/catalog`. */
-export interface McpCatalogEntry {
-  name: string
-  description: string
-  connector_slug?: string | null
-  source: string
-  transport: string
-  auth_type: string
-  required_env: { name: string; prompt: string; required: boolean }[]
-  command: string | null
-  args: string[]
-  url: string | null
-  install_url: string | null
-  install_ref: string | null
-  bootstrap: string[]
-  default_enabled: string[] | null
-  post_install: string
-  /** Composer-suggestion triggers (present when the manifest declares a
-   *  `suggest` block; null/absent on entries without one and on older
-   *  backends that predate the field). */
-  suggest?: {
-    keywords: string[]
-    hosts: string[]
-    applications?: string[]
-    examples?: string[]
-    requires_app?: boolean
-  } | null
-  needs_install: boolean
-  installed: boolean
-  enabled: boolean
-}
-
-export interface McpCatalogResponse {
-  entries: McpCatalogEntry[]
-  diagnostics: { name: string; kind: string; message: string }[]
 }
 
 export type MemoryProviderStatus = 'missing' | 'needs_config' | 'ready' | 'unavailable'

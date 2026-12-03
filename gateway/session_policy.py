@@ -199,7 +199,8 @@ class LocalSessionPolicy:
                     # An alias entry added after creation is absent from the frozen tree.
                     target = target.setdefault(key, {}) if isinstance(target, dict) else target[key]
                 target[path[-1]] = value
-            disable_dropped_secrets(config, getattr(recovered, 'dropped', ()), getattr(recovered, 'session', None))
+            disable_dropped_secrets(config, getattr(recovered, 'dropped', ()), getattr(recovered, 'session', None),
+                                    getattr(recovered, 'reported_as', None))
         model = self.model
         if live:
             frozen, request = config.get('model') or {}, json.loads(self.request_json)
@@ -1380,11 +1381,12 @@ def release_session_workspaces(authority, session_ids):
 
 
 @contextmanager
-def profile_read_scope(policy, authority):
+def profile_read_scope(policy, authority, *, for_turn=False):
     """Hold ONE read of a following session's profile for every resolution inside, as a turn's
     ``policy_scope`` does, without that scope's workspace and terminal setup (a session control
-    reads the route, it runs nothing)."""
-    token = _TURN_PROFILE.set((policy, policy.read_profile(authority)))
+    reads the route, it runs nothing). *for_turn* reads it as the turn does (a hosted room member
+    reads its owning profile only in turn scope)."""
+    token = _TURN_PROFILE.set((policy, policy.read_profile(authority, for_turn=for_turn)))
     try:
         yield
     finally:

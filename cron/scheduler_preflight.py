@@ -232,13 +232,31 @@ def _primary_route_tables_for_current_home():
 
         shared = _ROUTE_PASS.get()
         if shared is None or not shared.open:
-            shared = _RoutePass()  # private to this lookup
-        if shared.routes is None:
-            read = _primary_routes(primary_home)
-            with shared.lock:
-                if shared.routes is None:
-                    shared.routes = read
-        routes = shared.routes
+            routes, shared = _primary_routes(primary_home), _RoutePass()  # private to this lookup
+        else:
+            routes = shared.routes
+        if routes is None:
+            try:
+                routes = _primary_routes(primary_home, strict_managed=True)
+            except Exception:  # health: allow BLE001 -- retried fail-open below, as outside a pass
+                # A table read without the managed layer serves this lookup only, so later
+                # profiles re-read instead of inheriting it after the managed file recovers.
+                routes = shared.routes  # unless another lookup published a complete one meanwhile
+                if routes is None:
+                    try:
+                        routes = _primary_routes(primary_home)
+                    except Exception:  # health: allow BLE001 -- re-raised unless a table was published
+                        routes = shared.routes
+                        if routes is None:
+                            raise
+                    else:
+                        with shared.lock:
+                            routes = routes if shared.routes is None else shared.routes
+            else:
+                with shared.lock:
+                    if shared.routes is None:
+                        shared.routes = routes
+                    routes = shared.routes
         return ([route for route in routes if route.enabled and shared.profile_dir(route.profile) == current_home],
                 [route for route in routes if route.enabled and route.bot_profile is None])
     except Exception:
@@ -246,7 +264,7 @@ def _primary_route_tables_for_current_home():
         return [], None
 
 
-def _primary_routes(primary_home) -> list:
+def _primary_routes(primary_home, *, strict_managed: bool = False) -> list:
     """Every ``profile_routes`` entry of the primary home, most-specific-first (dispatch order)."""
     # Same layers the primary gateway's own loader reads: routes pinned in the managed scope
     # (/etc/hermes/config.yaml) never reached the raw user-file read (#121212), so preflight
@@ -263,7 +281,7 @@ def _primary_routes(primary_home) -> list:
     from agent.secret_scope import _is_process_home
     with bind_state(scope_for_profile(primary_home), hydrate_secrets=False, terminal=False,
                     stamp_home=not _is_process_home(primary_home)):
-        layered = read_yaml_layers(primary_home.expanduser())
+        layered = read_yaml_layers(primary_home.expanduser(), strict_managed=strict_managed)
     routes_raw = layered.get("profile_routes")
     if routes_raw is None and isinstance(layered.get("gateway"), dict):
         routes_raw = layered["gateway"].get("profile_routes")

@@ -1,4 +1,7 @@
+import { useStore } from '@nanostores/react'
 import { useEffect, useState } from 'react'
+
+import { $connection } from '@/store/session'
 
 // Measure the EXACT width of the native window-controls overlay (min/max/close)
 // straight from the browser, instead of a hardcoded reservation.
@@ -65,4 +68,14 @@ export function useWindowControlsOverlayWidth(): number | null {
   }, [])
 
   return width
+}
+
+/** Px the native caption buttons hold at the window's right edge: the live WCO measurement, else
+ *  the main process's static reservation, else 0 (macOS lights sit at the start; the web app has
+ *  no titlebar). For surfaces that render outside the shell wrapper publishing these vars. */
+export function useNativeWindowControlsWidth(): number {
+  const measured = useWindowControlsOverlayWidth()
+  const reserved = useStore($connection)?.nativeOverlayWidth
+
+  return measured ?? reserved ?? 0
 }

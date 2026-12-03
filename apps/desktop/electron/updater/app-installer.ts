@@ -122,6 +122,7 @@ export class AppInstallerStrategy {
   readonly canPrestage: boolean
   private prepared: PreparedMsix | null = null
   private preparing: Promise<{ version: string } | null> | null = null
+  private descriptorChain: Promise<void> = Promise.resolve()
 
   constructor(private readonly deps: AppInstallerStrategyDeps) {
     this.canPrestage = Boolean(deps.stagePackage && !deps.feed)
@@ -164,14 +165,26 @@ export class AppInstallerStrategy {
     )
   }
 
-  private async readLiveFeed(appinstallerUrl: string): Promise<{ file: string; version: string | null }> {
-    const file = await this.deps.installer.prepare(appinstallerUrl)
+  private serializeDescriptor<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.descriptorChain.then(task, task)
+    this.descriptorChain = run.then(
+      () => undefined,
+      () => undefined
+    )
 
-    const version = this.deps.readDescriptorVersion
-      ? await this.deps.readDescriptorVersion(file).catch((): null => null)
-      : null
+    return run
+  }
 
-    return { file, version: version?.trim() || null }
+  private readLiveFeed(appinstallerUrl: string): Promise<{ file: string; version: string | null }> {
+    return this.serializeDescriptor(async () => {
+      const file = await this.deps.installer.prepare(appinstallerUrl)
+
+      const version = this.deps.readDescriptorVersion
+        ? await this.deps.readDescriptorVersion(file).catch((): null => null)
+        : null
+
+      return { file, version: version?.trim() || null }
+    })
   }
 
   async check(): Promise<UpdaterStatusWire> {
@@ -334,9 +347,9 @@ export class AppInstallerStrategy {
         let prefetchedFile: string | undefined
 
         if (this.prepared && !this.deps.feed && this.deps.readDescriptorVersion) {
-          const live = await this.readLiveFeed(appinstallerUrl)
+          const live = await this.readLiveFeed(appinstallerUrl).catch((): null => null)
 
-          if (live.version && live.version !== this.prepared.version) {
+          if (live?.version && live.version !== this.prepared.version) {
             this.prepared = null
             prefetchedFile = live.file
           }
@@ -349,7 +362,7 @@ export class AppInstallerStrategy {
             fallbackInstallerFile: file
           }
         } else {
-          file = prefetchedFile ?? (await this.deps.installer.prepare(appinstallerUrl))
+          file = prefetchedFile ?? (await this.serializeDescriptor(() => this.deps.installer.prepare(appinstallerUrl)))
           await this.deps.feed?.verifyPrepared(file)
 
           if (this.deps.stagePackage && !this.deps.feed) {

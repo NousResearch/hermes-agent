@@ -135,7 +135,7 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
         collisionPadding={collisionPadding}
         data-slot={statusOpen ? 'portal-system-status-popover' : 'portal-settings-menu'}
         side="right"
-        sideOffset={8}
+        sideOffset={0}
         variant="menu"
       >
         {statusOpen && renderStatus ? (

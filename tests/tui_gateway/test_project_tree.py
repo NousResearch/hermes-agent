@@ -746,6 +746,8 @@ def _placement_mix():
         "/repo/.worktrees/t_aaaaaaaa": ("/repo", "/repo/.worktrees/t_aaaaaaaa"),
     })
     project = _project("p_app", "App", ["/www/app"])
+    # One unresolvable cwd, two persisted roots in the same project: the root decides the repo.
+    multi = _project("p_multi", "Multi", ["/x/one", "/x/two"])
     sessions = []
     for i in range(3):
         sessions += [
@@ -757,8 +759,10 @@ def _placement_mix():
             _session("/repo/.worktrees/t_aaaaaaaa", last_active=1500 + i),
             _session(None, repo_root="/www/app", branch="main", last_active=1600 + i),
             _session(None, last_active=1700 + i),
+            _session("/gone/ws", repo_root="/x/one", branch="main", last_active=1800 + i),
+            _session("/gone/ws", repo_root="/x/two", branch="main", last_active=1900 + i),
         ]
-    return [project], sessions, resolve
+    return [project, multi], sessions, resolve
 
 
 def test_placement_memo_keeps_the_tree_identical(monkeypatch):

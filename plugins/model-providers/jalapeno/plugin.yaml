@@ -1,0 +1,5 @@
+name: jalapeno-provider
+kind: model-provider
+version: 1.0.0
+description: Jalapeno Cloud — OpenAI-compatible multi-model API
+author: Jalapeno Cloud

@@ -157,9 +157,10 @@ class TestWebExtractCacheAttribution:
         ("example.com", "Performing security verification\n\nVerify you are human by completing the action below.", True),
         ("Pardon Our Interruption", "", True),
         ("Fixing CDN errors", "When a visitor sees 'Verify you are human', check the WAF rules. " * 40, False),
+        ("Help: CAPTCHA prompts", "If a site shows 'Verify you are human', complete the check, then reload. " * 6, False),
     ])
     def test_challenge_page_is_an_error_and_is_not_cached(self, title, body, walled):
-        """An anti-bot wall answered as a success is a per-URL error and never cached; a real (long) page
+        """An anti-bot wall answered as a success is a per-URL error and never cached; a real page
         that merely quotes a wall phrase is kept and cached."""
         from tools import web_tools_extract as wte
 

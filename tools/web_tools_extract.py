@@ -38,7 +38,7 @@ _CHALLENGE_TITLES = frozenset({
     "just a moment", "请稍候", "attention required! | cloudflare", "access denied",
     "access to this page has been denied", "pardon our interruption", "robot check", "are you a robot?",
 })
-# Wall body text, for backends that drop or rewrite the title.
+# Wall body text, for backends that drop or rewrite the title (two must match: walls carry several).
 _CHALLENGE_PHRASES = (
     "performing security verification", "verifying you are human", "verify you are human",
     "checking your browser before accessing", "checking if the site connection is secure",
@@ -51,7 +51,7 @@ def _is_challenge_page(result: dict) -> bool:
     """Whether a successful-looking extract is an anti-bot challenge/block page, not the document.
 
     Backends answer a wall with a normal success (often the title plus a ``##`` stub body), so it can
-    only be recognized from the page itself: a known wall title, or a wall phrase in a short body.
+    only be recognized from the page itself: a known wall title, or two wall phrases in a short body.
     """
     title = result.get("title") if isinstance(result.get("title"), str) else ""
     content = result.get("raw_content") or result.get("content") or ""
@@ -59,8 +59,8 @@ def _is_challenge_page(result: dict) -> bool:
         return False
     if " ".join(title.split()).casefold().rstrip(". …") in _CHALLENGE_TITLES:
         return True
-    body = content.casefold()
-    return any(phrase in body for phrase in _CHALLENGE_PHRASES)
+    body = content.casefold()  # a short help page quoting one wall line is not a wall: need two
+    return sum(phrase in body for phrase in _CHALLENGE_PHRASES) >= 2
 
 
 def _mark_challenge_pages(results: list[dict]) -> None:

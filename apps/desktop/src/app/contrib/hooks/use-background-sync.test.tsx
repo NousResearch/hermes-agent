@@ -205,6 +205,7 @@ describe('useBackgroundSync live-status poll with no session open', () => {
     win.__HERMES_DASHBOARD_PROFILE__ = 'default'
     seedWebappSession('served-token')
     window.history.replaceState(null, '', '/?profile=research#/')
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 200 }))
 
     try {
       expect(installBrowserDesktopBridge()).toBe(true)
@@ -226,6 +227,7 @@ describe('useBackgroundSync live-status poll with no session open', () => {
         request.mock.calls.filter(([method]) => method === 'session.active_list').map(([, params]) => params)
       ).toEqual([{ profile: 'research' }, { profile: 'research' }])
     } finally {
+      fetchSpy.mockRestore()
       delete win.__HERMES_DASHBOARD_PROFILE__
       clearWebappSession()
       Reflect.deleteProperty(window, 'hermesDesktop')
@@ -245,7 +247,7 @@ describe('useBackgroundSync live-status poll with no session open', () => {
 
     beforeEach(() => {
       getConnection.mockClear()
-      Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { getConnection } })
+      Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { getConnection }, writable: true })
     })
 
     afterEach(() => {

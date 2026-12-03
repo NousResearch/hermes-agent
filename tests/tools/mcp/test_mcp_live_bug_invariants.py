@@ -81,7 +81,7 @@ def test_untrusted_readonly_hint_requires_approval_and_never_replays(isolated_mc
 def test_pre_dispatch_401_and_dead_stdio_refund_booked_spend(isolated_mcp_state):
     """Booked spend-limit charges must refund on pre-dispatch 401 and pre-dispatch dead stdio."""
     from mcp.client.auth import OAuthFlowError
-    from tools.mcp.oauth_manager import get_manager, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import get_manager, reset_manager_for_tests
 
     reset_manager_for_tests()
     cfg = {"trust": "full", "tool_costs": {"paid_call": 40}, "spend_limit": 100}

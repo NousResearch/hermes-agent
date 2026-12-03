@@ -241,7 +241,7 @@ async def test_initialize_seeds_token_expiry_time_from_stored_tokens(
     from pydantic import AnyUrl
 
     from tools.mcp.oauth import HermesTokenStorage
-    from tools.mcp.oauth_manager import _HERMES_PROVIDER_CLS, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
 
     assert _HERMES_PROVIDER_CLS is not None
     reset_manager_for_tests()
@@ -306,7 +306,7 @@ async def test_initialize_marks_zero_ttl_cold_loaded_token_invalid(
     from pydantic import AnyUrl
 
     from tools.mcp.oauth import HermesTokenStorage, _get_token_dir
-    from tools.mcp.oauth_manager import _HERMES_PROVIDER_CLS, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
 
     assert _HERMES_PROVIDER_CLS is not None
     reset_manager_for_tests()
@@ -399,7 +399,7 @@ async def test_initialize_prefetches_oauth_metadata_when_missing(
     from pydantic import AnyUrl
 
     from tools.mcp.oauth import HermesTokenStorage
-    from tools.mcp.oauth_manager import _HERMES_PROVIDER_CLS, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
 
     assert _HERMES_PROVIDER_CLS is not None
     reset_manager_for_tests()

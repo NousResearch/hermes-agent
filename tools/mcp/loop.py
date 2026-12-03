@@ -262,6 +262,7 @@ def _stop_mcp_loop(*, only_if_idle: bool = False) -> bool:
         loop.close()
     except Exception as exc:
         logger.warning("Unable to close MCP event loop cleanly: %s", exc)
-    # The loop is gone, so no session can be in flight: reap active too.
+    from tools.mcp.auth.coordinator import get_manager as _get_oauth_manager  # health: allow PLC0415 -- avoid loop<->auth.coordinator import cycle
+    _get_oauth_manager().close()
     _lifecycle._kill_orphaned_mcp_children(include_active=True)
     return True

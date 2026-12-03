@@ -1542,7 +1542,13 @@ export const frOverrides = {
       screenRecording: "Enregistrement de l'écran",
       driverHealth: 'État du pilote'
     },
-    about: { updates: 'Mises à jour', channel: frUpdateChannel },
+    about: {
+      updates: 'Mises à jour',
+      channel: frUpdateChannel,
+      prestageTitle: 'Préparer les mises à jour en arrière-plan',
+      prestageDesc: 'Télécharger et préparer les mises à jour pendant que Hermes tourne pour un redémarrage en quelques secondes.',
+      prestageFailed: 'Impossible d’enregistrer le réglage de préparation en arrière-plan'
+    },
     config: {
       minimizeToTrayTitle: 'Réduire dans la barre d’état',
       minimizeToTrayDesc:
@@ -4324,6 +4330,9 @@ export const frOverrides = {
     availableBodyNoChangelog:
       "Une version plus récente est prête. Les notes de version ne sont pas disponibles pour ce type d'installation.",
     updateNow: 'Mettre à jour maintenant',
+    restartToUpdate: 'Redémarrer pour mettre à jour',
+    updateStagedReady: 'Mise à jour prête — redémarrer pour appliquer',
+    updatePreparingBackground: 'Préparation de la mise à jour en arrière-plan…',
     maybeLater: 'Peut-être plus tard',
     moreChanges: count =>
       `+ ${count} ${count === 1 ? 'changement supplémentaire inclus' : 'changements supplémentaires inclus'}.`,

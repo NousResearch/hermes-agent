@@ -5,18 +5,17 @@ import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
+import { AgentOrb } from '@/components/ui/agent-orb'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { ErrorState } from '@/components/ui/error-state'
-import { FigmaAgentIcon } from '@/components/ui/figma-agent-icon'
 import { SearchField } from '@/components/ui/search-field'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
-import { resolveProfileColor } from '@/lib/profile-color'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { refreshFleetRoster } from '@/store/fleet-roster'
-import { $profileColors, $profiles, refreshProfiles } from '@/store/profile'
+import { $profiles, refreshProfiles } from '@/store/profile'
 
 import { useFleetRoster } from '../chat/sidebar/use-fleet-roster'
 import { type SimplifiedAgent, useSimplifiedAgents } from '../chat/sidebar/use-simplified-agents'
@@ -125,7 +124,6 @@ function AgentRows({ agents, isDefault, selected }: AgentRowsProps) {
   const { t } = useI18n()
   const navigate = useNavigate()
   const { search } = useLocation()
-  const colors = useStore($profileColors)
 
   return (
     <PageSidebarList>
@@ -137,7 +135,7 @@ function AgentRows({ agents, isDefault, selected }: AgentRowsProps) {
           key={agent.id}
           onClick={() => navigate(agentTabHref(agent, search))}
         >
-          <FigmaAgentIcon color={resolveProfileColor(agent.profile, colors)} variant="subtle" />
+          <AgentOrb connectionId={agent.connectionId} profile={agent.profile} size={24} />
           <span className="min-w-0 flex-1 truncate">{agent.label}</span>
           {isDefault(agent) && <span className="agent-management-default">{t.profiles.defaultBadge}</span>}
         </PageSidebarRow>

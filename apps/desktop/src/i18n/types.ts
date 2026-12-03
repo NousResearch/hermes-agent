@@ -95,7 +95,7 @@ interface ModeOptionCopy {
   description: string
 }
 
-export interface Translations extends NoticeTranslations {
+export interface Translations extends NoticeTranslations, BillingTranslations {
   simplifiedAgents: SimplifiedAgentsCopy
   /** Shared-metrics consent: first-run dialog + Settings › Safety toggles. */
   sharedMetrics: SharedMetricsTranslations
@@ -540,8 +540,6 @@ export interface Translations extends NoticeTranslations {
       creditsTitle: string
     }
   }
-
-  billingBlock: BillingTranslations['billingBlock']
 
   sendDiagnostics: {
     title: string
@@ -995,7 +993,13 @@ export interface Translations extends NoticeTranslations {
       screenRecording: string
       driverHealth: string
     }
-    about: { updates: string; channel: UpdateChannelCopy }
+    about: {
+      updates: string
+      channel: UpdateChannelCopy
+      prestageTitle: string
+      prestageDesc: string
+      prestageFailed: string
+    }
     config: {
       minimizeToTrayTitle: string
       minimizeToTrayDesc: string
@@ -3283,6 +3287,9 @@ export interface Translations extends NoticeTranslations {
     availableBodyNoChangelog: string
     availableBodyAppInstaller: string
     updateNow: string
+    restartToUpdate: string
+    updateStagedReady: string
+    updatePreparingBackground: string
     maybeLater: string
     moreChanges: (count: number) => string
     copyFullLog: string

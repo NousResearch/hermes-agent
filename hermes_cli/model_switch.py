@@ -22,7 +22,8 @@ from agent.models_dev import (
 from utils import base_url_host_matches, base_url_hostname, base_url_origin
 # Re-exported: callers/tests patch hermes_cli.model_switch.<name>.
 from hermes_cli.model_switch_providers import (
-    _extra_headers_from_config, _saved_entry_on_other_origin, list_authenticated_providers)
+    _extra_headers_from_config, _saved_entry_on_other_origin, alias_credential_on_disk, alias_route_provider,
+    list_authenticated_providers, user_alias_table)
 
 
 logger = logging.getLogger(__name__)
@@ -217,37 +218,23 @@ def _load_direct_aliases(cfg: Optional[dict] = None) -> dict[str, DirectAlias]:
         if cfg is None:
             from hermes_cli.config import load_config
             cfg = load_config()
-
-        user_aliases = cfg.get("model_aliases")
-        if isinstance(user_aliases, dict):
-            for name, entry in user_aliases.items():
-                if isinstance(entry, dict) and entry.get("model", ""):
-                    merged[name.strip().lower()] = DirectAlias(
-                        model=entry.get("model", ""), provider=entry.get("provider", "custom"),
-                        base_url=entry.get("base_url", ""), api_key=_clean(entry.get("api_key", "")),
-                        key_env=_clean(entry.get("key_env", "")))
-
         model_section = cfg.get("model", {})
-        simple_aliases = model_section.get("aliases") if isinstance(model_section, dict) else None
-        if isinstance(simple_aliases, dict):
-            current_provider = model_section.get("provider", "")
-            for name, value in simple_aliases.items():
-                key = name.strip().lower()
-                if not key or key in merged:
-                    continue
-                if isinstance(value, dict):
-                    model = _clean(value.get("model"))
-                    if model:
-                        merged[key] = DirectAlias(
-                            model=model, provider=_clean(value.get("provider")) or current_provider or "custom",
-                            base_url=_clean(value.get("base_url", "")),
-                            api_key=_clean(value.get("api_key", "")),
-                            key_env=_clean(value.get("key_env", "")))
-                elif isinstance(value, str) and value.strip():
-                    val = value.strip()
-                    provider, model = val.split("/", 1) if "/" in val else (current_provider, val)
-                    merged[key] = DirectAlias(
-                        model=model.strip(), provider=provider.strip() or current_provider, base_url="")
+        current_provider = model_section.get("provider", "") if isinstance(model_section, dict) else ""
+        for key, (section, value) in user_alias_table(cfg, merged).items():
+            if section == "model_aliases":
+                merged[key] = DirectAlias(
+                    model=value.get("model", ""), provider=value.get("provider", "custom"),
+                    base_url=value.get("base_url", ""), api_key=_clean(value.get("api_key", "")),
+                    key_env=_clean(value.get("key_env", "")))
+            elif isinstance(value, dict):
+                merged[key] = DirectAlias(
+                    model=_clean(value.get("model")), provider=_clean(value.get("provider")) or current_provider or "custom",
+                    base_url=_clean(value.get("base_url", "")), api_key=_clean(value.get("api_key", "")),
+                    key_env=_clean(value.get("key_env", "")))
+            else:
+                val = value.strip()
+                provider, model = val.split("/", 1) if "/" in val else (current_provider, val)
+                merged[key] = DirectAlias(model=model.strip(), provider=provider.strip() or current_provider, base_url="")
     except Exception:
         pass
     return merged
@@ -1187,7 +1174,7 @@ def _apply_direct_alias_endpoint(st: _Switch, da: DirectAlias) -> None:
     if not alias_key and st.target_provider.strip().lower() == "ollama":
         ollama_cfg, ollama_cfg_base = _ollama_configured_base()
         if ollama_cfg_base and _same_ollama_native_root(st.base_url, ollama_cfg_base):
-            configured_key = _entry_configured_key(ollama_cfg, lambda n: os.environ.get(n, "").strip())
+            configured_key = _entry_configured_key(ollama_cfg, _scoped_key_env)
             if configured_key:
                 st.api_key = configured_key
         else:
@@ -1573,6 +1560,10 @@ def _creds_for_current_provider(st: _Switch) -> None:
         ):
             st.base_url, st.api_key = st.current_base_url, st.current_api_key
             st.api_mode = determine_api_mode(st.current_provider, st.base_url)
+        elif not st.api_key or not st.base_url:
+            # Nothing re-resolved for the provider the session already runs on (#44490): keep its key on its origin.
+            same_origin = not st.base_url or base_url_origin(st.base_url) == base_url_origin(st.current_base_url)
+            st.api_key, st.base_url = st.api_key or (st.current_api_key if same_origin else ""), st.base_url or st.current_base_url
 
 
 def _fell_back_to_openrouter_default(st: _Switch) -> bool:
@@ -1820,7 +1811,7 @@ def switch_model(
     return _build_switch_result(st)
 
 
-def model_selection_config_updates(result: ModelSwitchResult, current_model_cfg: Any) -> dict[str, Any]:
+def model_selection_config_updates(result: ModelSwitchResult, current_model_cfg: Any, alias_credential: Optional[dict] = None) -> dict[str, Any]:
     """The ONE config.yaml shape a persisted model selection produces, as ``model.<key>`` -> value
     (``None`` = clear). ``current_model_cfg`` is the on-disk ``model:`` block (raw).
 
@@ -1837,7 +1828,8 @@ def model_selection_config_updates(result: ModelSwitchResult, current_model_cfg:
     route changed: left behind it routes the NEW provider's requests to the OLD endpoint's env
     var, but a same-provider same-base_url model re-pick keeps it whatever the provider is. The
     dashboard re-adds an explicitly submitted key / the target provider's own pointer after this
-    (``model_assignment.apply_main_model_assignment`` / ``_resolve_assignment_credentials``)."""
+    (``model_assignment.apply_main_model_assignment`` / ``_resolve_assignment_credentials``). ``alias_credential``
+    (the picked alias's own on-disk key field, ``alias_credential_on_disk``) is applied last, over the clears."""
     from hermes_cli.route_identity import ENDPOINT_CREDENTIAL_KEYS, ENDPOINT_KEY_POINTER_KEYS, should_clear_context_pin
     model_cfg = current_model_cfg if isinstance(current_model_cfg, dict) else {}
     updates: dict[str, Any] = {
@@ -1851,12 +1843,15 @@ def model_selection_config_updates(result: ModelSwitchResult, current_model_cfg:
             updates["context_length"] = None
     target = str(result.target_provider or "").strip().lower()
     route_changed = selection_route_changed(model_cfg, result)
-    stale = list(ENDPOINT_CREDENTIAL_KEYS) if (not target.startswith("custom") or route_changed) else []
-    if route_changed:
-        stale += ENDPOINT_KEY_POINTER_KEYS
+    from hermes_cli.runtime_provider import _resolves_to_custom  # ollama / vllm aliases keep their key pointer too
+    alias_credential = (alias_credential or {}) if target.startswith("custom") or _resolves_to_custom(target) else {}
+    stale = list(ENDPOINT_CREDENTIAL_KEYS) if (not target.startswith("custom") or route_changed or alias_credential) else []
+    stale += list(ENDPOINT_KEY_POINTER_KEYS) if (route_changed or alias_credential) else []
     for key in stale:
         if key in model_cfg:
             updates[key] = None
+    if alias_credential:  # its key on a named entry's route would lose to that entry's at relaunch
+        updates.update(alias_credential, provider=alias_route_provider(result.target_provider, None))
     return updates
 
 
@@ -1878,7 +1873,7 @@ def apply_model_selection(model_cfg: Any, result: ModelSwitchResult, *, mask_cle
     a removal only drops the profile override, so an upper level's old-endpoint ``api_key`` /
     ``key_env`` / ``context_length`` would still apply at the new endpoint (contract §5.4: a
     stored null is "no value"). The same rule :func:`persist_model_selection` applies."""
-    return _merge_selection_updates(model_cfg, model_selection_config_updates(result, model_cfg),
+    return _merge_selection_updates(model_cfg, model_selection_config_updates(result, model_cfg, alias_credential_on_disk(None, result)),
                                     mask_cleared=mask_cleared)
 
 
@@ -1933,8 +1928,9 @@ def persist_model_selection(result: ModelSwitchResult, config_path: Any = None) 
     from hermes_cli.config import _CONFIG_LOCK, atomic_config_replace, get_config_path, read_user_config_raw
     from hermes_cli.config_backend import supports_file_tooling, write_config_keys
     path = Path(config_path) if config_path else get_config_path()
-    planned_from = read_user_config_raw(path).get("model")
-    updates = model_selection_config_updates(result, planned_from)
+    planned_from = (raw_cfg := read_user_config_raw(path)).get("model")
+    alias_credential = alias_credential_on_disk(raw_cfg, result)
+    updates = model_selection_config_updates(result, planned_from, alias_credential)
     if not supports_file_tooling():
         # No config file (Remote Config): one keyed write, so a lock on any key refuses the whole
         # switch instead of a document save silently omitting the locked part. The planned-from
@@ -1953,7 +1949,7 @@ def persist_model_selection(result: ModelSwitchResult, config_path: Any = None) 
         config = read_user_config_raw(path)
         model_cfg = config.get("model")
         if model_cfg != planned_from:
-            updates = model_selection_config_updates(result, model_cfg)
+            updates = model_selection_config_updates(result, model_cfg, alias_credential)
         merged = _merge_selection_updates(model_cfg, updates)
         if isinstance(model_cfg, dict):
             # A YAML anchor on ``model:`` reused elsewhere (``vision: *route``) loads as ONE shared
@@ -1987,6 +1983,11 @@ def _scoped_key_env(name: str) -> str:
         if current_secret_scope() is not None or is_multiplex_active():
             return (get_secret(name, "") or "").strip()
         from agent.credential_pool import get_env_prefer_dotenv
-        return (get_env_prefer_dotenv(name) or "").strip()
+        value = (get_env_prefer_dotenv(name) or "").strip()
+        if "${" in value:  # a .env template: the value a load publishes, not the literal line
+            from hermes_cli.env_loader import resolve_home_dotenv
+            from hermes_constants import get_hermes_home
+            value = (resolve_home_dotenv(get_hermes_home()).get(name) or os.getenv(name, "")).strip()
+        return value
     except Exception:
         return ""

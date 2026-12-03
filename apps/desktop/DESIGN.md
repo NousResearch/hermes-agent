@@ -715,6 +715,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-raw-orange-ink-dark` | `#ff9a52` | ″ |  |
 | `--portal-raw-yellow` | `#f2f200` | ″ |  |
 | `--portal-raw-yellow-ink-light` | `#666000` | ″ |  |
+| `--portal-raw-orb-yellow-light` | `#9e7400` | ″ |  |
 | `--portal-raw-green-deep` | `#086b36` | ″ |  |
 | `--portal-raw-green-ink-dark` | `#3fd68a` | ″ |  |
 | `--portal-raw-cyan` | `#00f2f2` | ″ |  |
@@ -775,7 +776,6 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-raw-brand-10` | `color-mix(in srgb, var(--portal-raw-accent) 10%, transparent)` | ″ |  |
 | `--portal-raw-brand-12` | `color-mix(in srgb, var(--portal-raw-accent) 12%, transparent)` | ″ |  |
 | `--portal-raw-brand-25` | `color-mix(in srgb, var(--portal-raw-accent) 25%, transparent)` | ″ |  |
-| `--portal-raw-brand-30` | `color-mix(in srgb, var(--portal-raw-accent) 30%, transparent)` | ″ | The blue under a sidebar agent card (16292:15630). |
 | `--portal-raw-brand-60` | `color-mix(in srgb, var(--portal-raw-accent) 60%, transparent)` | ″ |  |
 | `--portal-raw-danger-8` | `color-mix(in srgb, var(--portal-raw-danger) 8%, transparent)` | ″ | Danger tints (1038:7836): the tint 8, its hover and pressed steps 14 and 20, the stroke 50. |
 | `--portal-raw-danger-14` | `color-mix(in srgb, var(--portal-raw-danger) 14%, transparent)` | ″ |  |
@@ -815,8 +815,8 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-page-sidebar-background` | `var(--portal-sidebar-background)` | ″ |  |
 | `--portal-surface-collection` | `color-mix( in srgb, var(--portal-raw-pure-white) 2%, color-mix(in srgb, var(--portal-raw-black) 65%, color-mix(in srgb, var(--portal-raw-blue) 10%, transparent)) )` | `color-mix(in srgb, var(--portal-raw-pure-white) 85%, transparent)` | A collection's cards and table on a page body (Library 1163:18113, 1163:18155): white .02 / black .50 / blue .10 over the stage. |
 | `--portal-surface-elevated` | `var(--portal-raw-elevated-dark)` | `var(--portal-raw-elevated-light)` | Menus, popovers, dialogs, drawers, toasts: the solid floating fill (#0D0D1E on dark, #FFFFFF on light). Solid, never see-through (LB-08). |
-| `--portal-surface-card` | `color-mix( in srgb, var(--portal-raw-pure-white) 2%, color-mix(in srgb, var(--portal-raw-black) 60%, var(--portal-raw-brand-10)) )` | `color-mix(in srgb, var(--portal-raw-pure-white) 82%, transparent)` | Cards of grouped rows (1036:7576, 18563:9589): white .02 / black .60 / brand .10 over artwork. |
-| `--portal-settings-card` | `color-mix( in srgb, var(--portal-raw-pure-white) 2%, color-mix(in srgb, var(--portal-raw-black) 65%, var(--portal-raw-brand-10)) )` | `color-mix(in srgb, var(--portal-raw-pure-white) 85%, transparent)` | Global Settings' cards lift off the page with no stroke (18563:9589): white .02 / black .60 / blue .10 stacked (~65% opaque dark navy-black); their dividers light/5. Section heads at .8 ink. |
+| `--portal-surface-card` | `color-mix( in srgb, var(--portal-raw-pure-white) 2%, color-mix(in srgb, var(--portal-raw-black) 60%, color-mix(in srgb, var(--portal-raw-blue) 10%, transparent)) )` | `color-mix(in srgb, var(--portal-raw-pure-white) 82%, transparent)` | Cards of grouped rows (1036:7576, 18563:9589): white .02 / black .60 / blue .10 over artwork. |
+| `--portal-settings-card` | `color-mix( in srgb, var(--portal-raw-pure-white) 2%, color-mix(in srgb, var(--portal-raw-black) 65%, color-mix(in srgb, var(--portal-raw-blue) 10%, transparent)) )` | `color-mix(in srgb, var(--portal-raw-pure-white) 85%, transparent)` | Global Settings' cards lift off the page with no stroke (18563:9589): white .02 / black .60 / blue .10 stacked (~65% opaque dark navy-black); their dividers light/5. Section heads at .8 ink. |
 | `--portal-settings-divider` | `var(--portal-raw-ink-10)` | ″ |  |
 | `--portal-welcome-card` | `color-mix( in srgb, var(--portal-raw-pure-white) 2%, color-mix(in srgb, var(--portal-raw-black) 60%, color-mix(in srgb, var(--portal-raw-blue) 20%, transparent)) )` | `color-mix(in srgb, var(--portal-raw-pure-white) 85%, transparent)` | The first-time splash's cards (Onboarding 18695:17163 "Information", the artwork cards): white .02 / black .60 / blue .20 over the stage. |
 | `--portal-surface-brand-card` | `var(--portal-raw-brand-10)` | ″ | Hermes' answer to a message held until sign up (18695:18641): the accent at 10%. |
@@ -862,7 +862,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-surface-danger-hover` | `var(--portal-raw-danger-14)` | ″ |  |
 | `--portal-surface-danger-pressed` | `var(--portal-raw-danger-20)` | ″ |  |
 | `--portal-stroke-danger` | `var(--portal-raw-danger-50)` | ″ |  |
-| `--portal-text-danger` | `var(--portal-raw-danger-bright)` | `var(--portal-raw-danger)` |  |
+| `--portal-text-danger` | `var(--portal-raw-danger-bright)` | ″ |  |
 | `--portal-stroke-hairline` | `var(--portal-raw-ink-10)` | ″ | Strokes. Card edges, the panel-to-stage edge, page footer rules (1038:7803). |
 | `--portal-stroke-divider` | `var(--portal-raw-ink-10)` | ″ | Between rows inside a card and under the page tabs (877:4229, 1038:7499): one level, 10% (LB-08). |
 | `--portal-stroke-edge` | `var(--portal-raw-ink-10)` | ″ | The chat sidebar's edge and header rule (Var1 147:7470: light/10). |
@@ -873,8 +873,9 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-stroke-floating` | `var(--portal-raw-ink-10)` | ″ |  |
 | `--portal-status-online` | `var(--portal-raw-green-60)` | `var(--portal-raw-mint-deep)` | Status inks, one set for the whole redesign (sidebar machines, dots, chips, page status text): online is secondary/green at .6 (1089:8305, the newest sidebar), pending Figma's orange, failed its soft red; each passes 4.5:1 on its mode's panels. |
 | `--portal-status-pending` | `var(--portal-raw-orange)` | `color-mix(in srgb, var(--portal-raw-orange) 70%, var(--portal-raw-black))` |  |
+| `--portal-status-delegating` | `var(--portal-raw-violet-ink-dark)` | `var(--portal-raw-violet)` |  |
 | `--portal-status-error-ink` | `var(--portal-raw-danger-soft)` | `var(--portal-raw-danger)` |  |
-| `--portal-focus-ring-color` | `var(--portal-text-brand)` | ″ | The one focus ring's colour (geometry in shape.css). |
+| `--portal-focus-ring-color` | `var(--portal-text-brand)` | ″ |  |
 | `--portal-surface-brand-pressed` | `color-mix(in srgb, var(--portal-surface-brand) 80%, var(--portal-raw-black))` | ″ | Interactive control state fills and strokes. |
 | `--portal-surface-brand-tile-hover` | `color-mix(in srgb, var(--portal-surface-brand) 85%, var(--portal-raw-black))` | ″ |  |
 | `--portal-surface-brand-tile-pressed` | `color-mix(in srgb, var(--portal-surface-brand) 70%, var(--portal-raw-black))` | ″ |  |
@@ -884,6 +885,15 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-stroke-checkbox-hover` | `color-mix(in srgb, var(--ui-base) 45%, transparent)` | ″ |  |
 | `--portal-surface-card-inline` | `color-mix(in srgb, var(--ui-base) 5%, var(--ui-chat-surface-background))` | `color-mix(in srgb, var(--ui-base) 2%, var(--ui-chat-surface-background))` |  |
 | `--portal-sidebar-panel-background` | `color-mix( in srgb, var(--portal-raw-pure-white) 2%, color-mix(in srgb, var(--portal-raw-black) 85%, color-mix(in srgb, var(--portal-raw-blue) 70%, transparent)) )` | `color-mix(in srgb, var(--portal-raw-pure-white) 98%, transparent)` | The chat sidebar, side tool panels and page navs (Panel 16292:18203): white .02 / black .85 / blue .70, about 96% opaque, so the art still reads through. |
+| `--portal-orb-mask-blue` | `var(--portal-raw-blue)` | ″ | Agent orb cyanotype duotone masks (Figma Artwork 17032:1351). |
+| `--portal-orb-mask-violet` | `var(--portal-raw-violet)` | ″ |  |
+| `--portal-orb-mask-pink` | `var(--portal-raw-pink)` | ″ |  |
+| `--portal-orb-mask-red` | `var(--portal-raw-red)` | ″ |  |
+| `--portal-orb-mask-orange` | `var(--portal-raw-orange-deep)` | ″ |  |
+| `--portal-orb-mask-yellow` | `var(--portal-raw-yellow)` | `var(--portal-raw-orb-yellow-light)` | High-contrast light-mode orb masks & swatches for yellow, green, and cyan (HADESK-233). |
+| `--portal-orb-mask-green` | `var(--portal-raw-green)` | `var(--portal-raw-badge-green)` |  |
+| `--portal-orb-mask-cyan` | `var(--portal-raw-cyan)` | `var(--portal-raw-cyan-ink-light)` |  |
+| `--portal-orb-ring` | `var(--portal-stroke-hairline)` | ″ |  |
 
 #### Type (`type.css`)
 
@@ -968,7 +978,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-column-conversation-gutter` | `1rem` | ″ |  |
 | `--portal-composer-inset` | `1.25rem` | ″ | `(max-width: 639.98px)`: `var(--portal-space-compact)`. |
 | `--portal-column-landing` | `40rem` | ″ | The 640 column: the landing's composer before the first message (16292:14822), and what stands on the stage in its place (the splashes, the held exchange, the offers over the composer). |
-| `--portal-tool-panel-width` | `26.25rem` | ″ | The developer tool panel's default width (Files, Terminal, Review and Browser share one width, redesign/developer-tool-panel.ts): room for an 80-column terminal beside the conversation. |
+| `--portal-tool-panel-width` | `23.75rem` | ″ | The developer tool panel's default width (Files, Terminal, Review and Browser share one width, redesign/developer-tool-panel.ts): room for an 80-column terminal beside the conversation. |
 | `--page-content-inset` | `1.5rem` | ″ | The least a page's column keeps clear of its stage's sides, when the stage is narrower than the column. `(max-width: 639.98px)`: `1rem`. |
 | `--portal-scroll-edge-fade` | `1.5rem` | ″ | How far a sideways scroller's trailing edge fades while more follows (portal-pages.css). |
 | `--page-content-max-width` | `calc(var(--portal-column-page) + 2 * var(--page-content-inset))` | ″ |  |
@@ -1046,6 +1056,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-motion-fast` | `120ms` | ″ |  |
 | `--portal-motion-base` | `180ms` | ″ |  |
 | `--portal-motion-slow` | `240ms` | ″ |  |
+| `--portal-motion-pulse` | `1.8s` | ″ |  |
 | `--portal-ease` | `cubic-bezier(0.2, 0.8, 0.2, 1)` | ″ |  |
 
 #### Layers (`layers.css`)
@@ -1169,11 +1180,11 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-agent-gap` | `0.75rem` | ″ |  |
 | `--portal-sidebar-agent-action-gap` | `0.25rem` | ″ |  |
 | `--portal-sidebar-agent-avatar` | `2rem` | ″ |  |
-| `--portal-sidebar-agent-avatar-radius` | `var(--portal-radius-surface)` | ″ |  |
+| `--portal-sidebar-agent-avatar-radius` | `var(--portal-radius-round)` | ″ |  |
 | `--portal-sidebar-agent-shadow` | `0 1px 4px var(--portal-raw-shadow-20)` | `0 0 transparent` |  |
-| `--portal-sidebar-agent-fill` | `color-mix( in srgb, var(--portal-raw-pure-white) 10%, color-mix(in srgb, var(--portal-raw-black) 60%, var(--portal-raw-brand-30)) )` | `color-mix( in srgb, var(--portal-raw-blue) 10%, color-mix(in srgb, var(--portal-raw-pure-white) 80%, transparent) )` |  |
+| `--portal-sidebar-agent-fill` | `color-mix( in srgb, var(--portal-raw-pure-white) 10%, color-mix(in srgb, var(--portal-raw-black) 60%, color-mix(in srgb, var(--portal-raw-blue) 30%, transparent)) )` | `color-mix( in srgb, var(--portal-raw-blue) 10%, color-mix(in srgb, var(--portal-raw-pure-white) 80%, transparent) )` |  |
 | `--portal-sidebar-agent-fill-open` | `color-mix( in srgb, var(--portal-raw-pure-white) 10%, color-mix(in srgb, var(--portal-raw-black) 40%, var(--portal-raw-blue)) )` | `var(--portal-sidebar-agent-fill)` |  |
-| `--portal-sidebar-agent-rule` | `transparent` | `var(--portal-raw-brand-10)` |  |
+| `--portal-sidebar-agent-rule` | `transparent` | `color-mix(in srgb, var(--portal-raw-blue) 10%, transparent)` |  |
 | `--portal-sidebar-agent-rule-open` | `transparent` | `var(--portal-raw-blue)` |  |
 | `--portal-sidebar-agent-hover` | `var(--portal-raw-ink-4)` | ″ |  |
 | `--portal-sidebar-agent-texture-opacity` | `0.05` | `0.9` |  |
@@ -1189,7 +1200,8 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-meta` | `var(--ui-text-quaternary)` | ″ |  |
 | `--portal-sidebar-green` | `var(--portal-status-online)` | ″ |  |
 | `--portal-sidebar-orange` | `var(--portal-status-pending)` | ″ |  |
-| `--portal-sidebar-count-fill` | `var(--portal-raw-brand-25)` | `var(--portal-raw-brand-10)` | The Agents count: a brand-tinted pill (147:6260), lighter on light. |
+| `--portal-sidebar-violet` | `var(--portal-status-delegating)` | ″ |  |
+| `--portal-sidebar-count-fill` | `var(--portal-raw-brand-25)` | `var(--portal-raw-brand-10)` |  |
 | `--portal-sidebar-count-radius` | `10px` | ″ |  |
 | `--portal-sidebar-offer-fill` | `var(--portal-sidebar-card)` | ″ | The usage-stats offer (1370:34567): the agent card's light/5, radius and drop on the sidebar's opaque fill, so rows never show through; 16px pads, the text on the list's 32px inset past the lattice art, which lightens in at Figma's .8 (light multiplies it in, inverted, so the streak reads dark on white). |
 | `--portal-sidebar-offer-ground` | `var(--portal-sidebar-background)` | ″ |  |

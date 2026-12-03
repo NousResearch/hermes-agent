@@ -1,8 +1,9 @@
 /**
- * The avatar editor shared by Edit Profile and New Bot: shape grid + color
- * swatches, the Generate and Upload tabs, and the petdex Pet tab.
+ * Overhauled avatar editor shared by Edit Profile and New Agent (HADESK-231):
+ * clean Style (icon + color swatches), Upload, and Generate tabs with >=14px typography.
  */
 
+import * as sdk from '@hermes/plugin-sdk'
 import {
   Button,
   cn,
@@ -19,17 +20,7 @@ import {
 } from '@hermes/plugin-sdk'
 import { useState } from 'react'
 
-import {
-  AVATAR_PICKER_SHAPES,
-  avatarColor,
-  BLOB_KINDS,
-  blobatarSvg,
-  blobShapeString,
-  BotFace,
-  defaultShapeFor,
-  isBlobShape,
-  parseBlobShape
-} from './avatar'
+import { AVATAR_PICKER_SHAPES, avatarColor, BotFace } from './avatar'
 import {
   $imagenAvailable,
   generateAvatarImage,
@@ -39,7 +30,104 @@ import {
   probeImagen
 } from './avatar-image'
 import { useBots } from './i18n'
-import { PetTab } from './pet'
+
+const AgentOrb = typeof sdk !== 'undefined' && 'AgentOrb' in sdk ? sdk.AgentOrb : undefined
+const AgentOrbPicker = typeof sdk !== 'undefined' && 'AgentOrbPicker' in sdk ? sdk.AgentOrbPicker : undefined
+const defaultAvatarIndexFor =
+  typeof sdk !== 'undefined' && 'defaultAvatarIndexFor' in sdk ? sdk.defaultAvatarIndexFor : undefined
+const formatOrbShape = typeof sdk !== 'undefined' && 'formatOrbShape' in sdk ? sdk.formatOrbShape : undefined
+const parseOrbShape = typeof sdk !== 'undefined' && 'parseOrbShape' in sdk ? sdk.parseOrbShape : undefined
+const usePortalShell = typeof sdk !== 'undefined' && 'usePortalShell' in sdk ? sdk.usePortalShell : undefined
+
+export interface AvatarEditorPreviewProps {
+  color: null | string
+  image: null | string
+  name: string
+  shape: string
+  size: number
+}
+
+/** Live preview above AvatarPicker: circular artwork orb in Redesign, BotFace in Classic. */
+export function AvatarEditorPreview({ color, image, name, shape, size }: AvatarEditorPreviewProps) {
+  const portal = usePortalShell?.() ?? false
+
+  if (portal && AgentOrb) {
+    return <AgentOrb color={color ?? avatarColor(null, name)} image={image} profile={name} shape={shape} size={size} />
+  }
+
+  return <BotFace color={avatarColor(color, name)} image={image} name={name} shape={shape} size={size} />
+}
+
+function AvatarStyleTab({
+  clearLabel,
+  color,
+  image,
+  onColor,
+  onImage,
+  onShape,
+  pickerName,
+  shape
+}: {
+  clearLabel: string
+  color: null | string
+  image: null | string
+  onColor: (color: null | string) => void
+  onImage: (image: null | string) => void
+  onShape: (shape: string) => void
+  pickerName: string
+  shape: string
+}) {
+  const portal = usePortalShell?.() ?? false
+
+  if (portal && AgentOrbPicker && formatOrbShape) {
+    const parsedOrb = parseOrbShape?.(shape) ?? null
+    const orbIndex = parsedOrb?.index ?? defaultAvatarIndexFor?.(pickerName) ?? 30
+    const orbInverted = parsedOrb?.inverted ?? false
+
+    return (
+      <AgentOrbPicker
+        color={color ?? avatarColor(null, pickerName)}
+        index={orbIndex}
+        inverted={orbInverted}
+        onColor={nextColor => onColor(nextColor)}
+        onIndex={nextIndex => {
+          onImage(null)
+          onShape(formatOrbShape(nextIndex, orbInverted))
+        }}
+        onInverted={nextInverted => {
+          onImage(null)
+          onShape(formatOrbShape(orbIndex, nextInverted))
+        }}
+        profile={pickerName}
+      />
+    )
+  }
+
+  return (
+    <div className="grid w-full justify-items-center gap-3">
+      <div className="grid grid-cols-4 justify-items-center gap-2">
+        {AVATAR_PICKER_SHAPES.map(s => (
+          <Tip key={s} label={s}>
+            <RowButton
+              aria-label={s}
+              className={cn(
+                'flex size-10 items-center justify-center rounded-md border border-transparent transition-colors hover:bg-(--chrome-action-hover)',
+                s === shape && !image && 'border-(--ui-accent) bg-(--chrome-action-hover)'
+              )}
+              onClick={() => {
+                onImage(null)
+                onShape(s)
+              }}
+            >
+              <BotFace color={avatarColor(color, pickerName)} name={pickerName} shape={s} size={28} />
+            </RowButton>
+          </Tip>
+        ))}
+      </div>
+      <ColorSwatches clearLabel={clearLabel} onChange={onColor} swatches={PROFILE_SWATCHES} value={color} />
+    </div>
+  )
+}
 
 interface AvatarPickerProps {
   /** `null` = no explicit pick, i.e. the name's deterministic hue. */
@@ -53,7 +141,7 @@ interface AvatarPickerProps {
   shape: string
 }
 
-/** Shape grid + color swatches, shared by Edit Profile and New Bot. */
+/** Streamlined Style / Upload / Generate avatar picker with legible 14px typography. */
 export function AvatarPicker({ shape, color, image, onShape, onColor, onImage, generateSeed }: AvatarPickerProps) {
   const b = useBots()
   const pickerName = generateSeed?.name || 'agent'
@@ -66,8 +154,6 @@ export function AvatarPicker({ shape, color, image, onShape, onColor, onImage, g
     void probeImagen()
   }
 
-  // Re-check a stale "unavailable" whenever the user lands on the Generate
-  // tab — the gateway may have restarted with image.generate since.
   const goTab = (id: string) => {
     setTab(id)
 
@@ -121,167 +207,73 @@ export function AvatarPicker({ shape, color, image, onShape, onColor, onImage, g
   }
 
   return (
-    <div className="grid justify-items-center gap-3">
+    <div className="grid w-full justify-items-center gap-3.5 rounded-lg border border-(--ui-stroke-secondary) p-3.5">
       <SegmentedControl
+        className="[&_button]:text-sm"
         onChange={goTab}
         options={[
           { id: 'bot', label: b.avatar.tabBot },
-          { id: 'generate', label: b.avatar.tabGenerate },
           { id: 'upload', label: b.avatar.upload },
-          { id: 'pet', label: b.avatar.tabPet }
+          { id: 'generate', label: b.avatar.tabGenerate }
         ]}
         value={tab}
       />
       {image && tab !== 'generate' ? (
-        <Button onClick={() => onImage(null)} size="sm" type="button" variant="ghost">
+        <Button className="text-sm" onClick={() => onImage(null)} size="sm" type="button" variant="ghost">
           {b.avatar.removeImage}
         </Button>
       ) : null}
       {tab === 'bot' ? (
-        isBlobShape(shape) && blobatarSvg ? (
-          (() => {
-            const { seedPart, kind } = parseBlobShape(shape, pickerName)
-            const locked = Boolean(seedPart)
-
-            return (
-              <div className="grid justify-items-center gap-3">
-                {/* Silhouette pins: Auto (name decides) + the six blob kinds. */}
-                <div className="grid grid-cols-4 justify-items-center gap-1.5">
-                  {['', ...BLOB_KINDS].map(k => (
-                    <Tip key={k || 'auto'} label={k || b.editor.autoHint}>
-                      <RowButton
-                        aria-label={k || b.editor.autoHint}
-                        className={cn(
-                          'flex size-11 items-center justify-center rounded-md transition-colors hover:bg-(--chrome-action-hover)',
-                          k === kind && !image && 'ring-1 ring-(--ui-accent)'
-                        )}
-                        onClick={() => {
-                          onImage(null)
-                          onShape(blobShapeString(seedPart, k))
-                        }}
-                      >
-                        {k ? (
-                          <BotFace
-                            color={avatarColor(color, pickerName)}
-                            name={pickerName}
-                            shape={blobShapeString(seedPart, k)}
-                            size={32}
-                          />
-                        ) : (
-                          <span className="text-[0.6rem] text-(--ui-text-tertiary)">{b.editor.auto}</span>
-                        )}
-                      </RowButton>
-                    </Tip>
-                  ))}
-                </div>
-                <div className="flex items-center gap-1">
-                  <Button
-                    onClick={() => {
-                      onImage(null)
-                      onShape(blobShapeString(Math.random().toString(36).slice(2, 10), kind))
-                    }}
-                    size="sm"
-                    type="button"
-                    variant="ghost"
-                  >
-                    <Codicon className="mr-1 text-[0.8rem]" name="refresh" />
-                    {b.avatar.randomize}
-                  </Button>
-                  <Button
-                    onClick={() => onShape(blobShapeString(locked ? '' : pickerName, kind))}
-                    size="sm"
-                    type="button"
-                    variant="ghost"
-                  >
-                    <Codicon className="mr-1 text-[0.8rem]" name={locked ? 'unlock' : 'lock'} />
-                    {locked ? b.editor.unlock : b.editor.lockFace}
-                  </Button>
-                </div>
-                <div className="text-center text-[0.65rem] text-(--ui-text-quaternary)">
-                  {locked ? b.editor.lockedHint : b.editor.unlockedHint}
-                </div>
-                <Button
-                  className="text-(--ui-text-tertiary)"
-                  onClick={() => onShape(defaultShapeFor(pickerName))}
-                  size="sm"
-                  type="button"
-                  variant="ghost"
-                >
-                  {b.avatar.classicShapes}
-                </Button>
-              </div>
-            )
-          })()
-        ) : (
-          <div className="grid justify-items-center gap-3">
-            <div className="grid grid-cols-4 justify-items-center gap-1.5">
-              {(blobatarSvg ? ['blobatar', ...AVATAR_PICKER_SHAPES] : AVATAR_PICKER_SHAPES).map(s => (
-                <Tip key={s} label={s === 'blobatar' ? b.avatar.blobFromName : undefined}>
-                  <RowButton
-                    aria-label={s === 'blobatar' ? b.avatar.blobFromName : s}
-                    className={cn(
-                      'flex size-11 items-center justify-center rounded-md transition-colors hover:bg-(--chrome-action-hover)',
-                      s === shape && !image && 'ring-1 ring-(--ui-accent)'
-                    )}
-                    onClick={() => {
-                      onImage(null)
-                      onShape(s)
-                    }}
-                  >
-                    <BotFace color={avatarColor(color, pickerName)} name={pickerName} shape={s} size={32} />
-                  </RowButton>
-                </Tip>
-              ))}
-            </div>
-            <ColorSwatches
-              clearLabel={b.avatar.matchTheName}
-              onChange={onColor}
-              swatches={PROFILE_SWATCHES}
-              value={color}
-            />
-          </div>
-        )
+        <AvatarStyleTab
+          clearLabel={b.avatar.matchTheName}
+          color={color}
+          image={image}
+          onColor={onColor}
+          onImage={onImage}
+          onShape={onShape}
+          pickerName={pickerName}
+          shape={shape}
+        />
       ) : null}
       {tab === 'generate' ? (
         imagen ? (
-          <div className="grid w-full gap-2">
+          <div className="grid w-full gap-2.5">
             <Textarea
-              className="min-h-16 text-xs"
+              className="min-h-16 text-sm"
               onChange={event => setDescribe(event.target.value)}
               placeholder={b.avatar.describePlaceholder}
               value={describe}
             />
             <Button
-              className="w-full justify-center"
+              className="w-full justify-center text-sm"
               disabled={genBusy}
               onClick={generate}
               type="button"
               variant="secondary"
             >
               {genBusy ? (
-                <GlyphSpinner className="mr-1 text-[0.8rem]" spinner="breathe" />
+                <GlyphSpinner className="mr-1.5 text-sm" spinner="breathe" />
               ) : (
-                <Codicon className="mr-1 text-[0.8rem]" name="sparkle" />
+                <Codicon className="mr-1.5 text-sm" name="sparkle" />
               )}
               {genBusy ? b.avatar.generating : b.avatar.generate}
             </Button>
             {describe.trim() ? null : (
-              <div className="text-center text-[0.65rem] text-(--ui-text-quaternary)">{b.bot.descriptionHint}</div>
+              <div className="text-center text-sm text-(--ui-text-tertiary)">{b.bot.descriptionHint}</div>
             )}
           </div>
         ) : (
-          <div className="px-2 py-3 text-center text-xs leading-5 text-(--ui-text-tertiary)">
+          <div className="px-2 py-3 text-center text-sm leading-5 text-(--ui-text-tertiary)">
             {imagen === false ? b.editor.noImageModel : b.editor.checkingImage}
           </div>
         )
       ) : null}
       {tab === 'upload' ? (
-        <Button className="w-full justify-center" onClick={upload} type="button" variant="secondary">
-          <Codicon className="mr-1 text-[0.8rem]" name="device-camera" />
+        <Button className="w-full justify-center text-sm" onClick={upload} type="button" variant="secondary">
+          <Codicon className="mr-1.5 text-sm" name="device-camera" />
           {b.editor.chooseImage}
         </Button>
       ) : null}
-      {tab === 'pet' ? <PetTab image={image} onImage={onImage} /> : null}
     </div>
   )
 }

@@ -396,7 +396,7 @@ it.each([
   // The sidebar is the agents list on every tab, Settings included.
   const sidebar = await screen.findByRole('complementary', { name: en.simplifiedAgents.agents })
   expect(await within(sidebar).findByRole('button', { name: 'research · beta' })).toBeTruthy()
-  expect(within(sidebar).getByRole('button', { name: 'default · beta' }).getAttribute('aria-current')).toBe('page')
+  expect(within(sidebar).getByRole('button', { name: 'Hermes · beta' }).getAttribute('aria-current')).toBe('page')
   // One way back: the tabs. Nothing in the sidebar names another level.
   expect(screen.queryByText(/Back to agents/)).toBeNull()
 })

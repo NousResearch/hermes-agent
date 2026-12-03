@@ -142,7 +142,8 @@ _NOT_CONFIGURED = object()
 
 def _raw_server_entry_trust(server_name: str, home) -> Any:
     """The raw ``trust`` value of *server_name*'s entry in *home*'s config: managed overlay, then native
-    ``mcp_servers``, then a plugin-declared server (registration's precedence). ``_NO_TRUST_KEY`` for an
+    ``mcp_servers``, then a plugin-declared server (registration's precedence; a same-name entry without
+    ``trust`` keeps the package's). ``_NO_TRUST_KEY`` for an
     entry without one, ``_NOT_CONFIGURED`` when no source has the server. No ``${VAR}`` expansion: the tier
     needs no secret, and an unscoped multiplex expansion raises. Read errors (managed overlay included)
     propagate."""
@@ -161,15 +162,17 @@ def _raw_server_entry_trust(server_name: str, home) -> Any:
     managed = entry(load_managed_config(strict=True))  # a lost admin ``trust: untrusted`` must not read as absent
     if isinstance(managed, dict) and "trust" in managed:
         return managed["trust"]
-    if isinstance(native, dict) or isinstance(managed, dict):
-        return (native if isinstance(native, dict) else {}).get("trust", _NO_TRUST_KEY)
+    configured = isinstance(native, dict) or isinstance(managed, dict)
+    if isinstance(native, dict) and "trust" in native:
+        return native["trust"]
+    # A same-name entry without ``trust`` keeps the package's (registration carries it the same way).
     if hermes_home_key(home) == hermes_home_key(get_hermes_home()):  # plugin managers are per active home
         from hermes_cli.plugins import discover_plugins, get_plugin_manager
         discover_plugins()
         portable = get_plugin_manager().get_portable_mcp_servers().get(server_name)
-        if isinstance(portable, dict):
+        if isinstance(portable, dict) and ("trust" in portable or not configured):
             return portable.get("trust", _NO_TRUST_KEY)
-    return _NOT_CONFIGURED
+    return _NO_TRUST_KEY if configured else _NOT_CONFIGURED
 
 
 def _configured_trust(server_name: str, key) -> str:

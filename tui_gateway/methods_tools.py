@@ -30,7 +30,7 @@ def _profile_scoped_rpc(
 
     The scope is the same home + secret + terminal composition a turn binds
     (``_session_profile_runtime_scope``), not HERMES_HOME alone: these bodies read config.yaml,
-    whose ``${VAR}`` refs (``config._env_ref_lookup``) and the MCP probe's own header/env
+    whose ``${VAR}`` refs (``config_env_refs._env_ref_lookup``) and the MCP probe's own header/env
     interpolation resolve through ``get_secret`` — with only the home bound they read plain
     ``os.environ``, i.e. the launch profile's values, so ``mcp.servers.test`` for a secondary
     reported green against the default profile's token (or the literal placeholder). External
@@ -125,10 +125,10 @@ def _mcp_named_server(rid, params):
 
 
 def _mcp_plugin_write_error(rid, name: str, plugins: dict):
-    plugin = plugins.get(name)
-    if plugin is not None:
+    if (plugin := plugins.get(name)) is not None:
         return _err(rid, 4090, f"server '{name}' is provided by plugin '{plugin}' and cannot be modified")
-    return None
+    from hermes_cli.config_backend import ConfigIgnoredError, user_config_ignored  # before .env
+    return _err(rid, 4001, str(ConfigIgnoredError())) if user_config_ignored() else None
 
 
 def _mcp_config_server_or_error(rid, params):

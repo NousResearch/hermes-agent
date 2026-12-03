@@ -23,11 +23,11 @@ import { editedLook } from './edit-profile-look'
 import { groupSpeakerLabel } from './group-chat'
 import { buildGroupChatTurnPrompt } from './group-round-prompt'
 import { displayName } from './labels'
-import { mergeServerMeta } from './profile-ops'
+import { mergeServerMeta, pullServerAvatars } from './profile-ops'
 import { botRosterMeta, indexAliasRoutes } from './routing'
 import type { RosterRow } from './types'
 
-const { hostMock, storageMock } = vi.hoisted(() => ({
+const { hostMock, setPortalAgentAvatarMock, setProfileColorMock, storageMock } = vi.hoisted(() => ({
   hostMock: {
     agents: undefined as unknown,
     profileRoutes: undefined as unknown,
@@ -35,6 +35,8 @@ const { hostMock, storageMock } = vi.hoisted(() => ({
     requestProfile: vi.fn(),
     state: { connectionId: { get: () => 'local' }, profile: { get: () => 'default' } }
   },
+  setPortalAgentAvatarMock: vi.fn(),
+  setProfileColorMock: vi.fn(),
   storageMock: { get: vi.fn(), remove: vi.fn(), set: vi.fn() }
 }))
 
@@ -45,7 +47,14 @@ vi.mock('@hermes/plugin-sdk', async () => {
     atom,
     forgetSessionUnread: vi.fn(),
     host: hostMock,
+    parseOrbShape: (shape: null | string | undefined) => {
+      const match = typeof shape === 'string' ? /^orb:(\d{1,3})(:inv)?$/.exec(shape.trim()) : null
+
+      return match ? { index: Number(match[1]), inverted: Boolean(match[2]) } : null
+    },
     queryClient: { invalidateQueries: vi.fn() },
+    setPortalAgentAvatar: setPortalAgentAvatarMock,
+    setProfileColor: setProfileColorMock,
     useQuery: vi.fn(),
     useValue: vi.fn()
   }
@@ -293,6 +302,58 @@ describe('server metadata reconciliation', () => {
 
     expect(key).toBe('bot-meta')
     expect(Object.hasOwn(value.default, 'chat')).toBe(false)
+  })
+
+  it('mirrors the server orb and a preserved custom photo into Redesign', () => {
+    const photo = 'data:image/png;base64,legacy-custom-photo'
+    const row = {
+      name: 'writer',
+      route: { connectionId: 'local', mode: 'local', profile: 'writer', targetProfile: 'writer' },
+      sourceScoped: true,
+      ui_meta: { 'hermes-bots': { color: '#6d28d9', shape: 'orb:158:inv', title: 'Writer' } }
+    } as RosterRow
+
+    $botMeta.set({ 'local::writer': { image: photo } })
+    mergeServerMeta([row], Date.now())
+
+    expect(setPortalAgentAvatarMock).toHaveBeenCalledWith(
+      'writer',
+      { color: '#6d28d9', image: photo, index: 158, inverted: true },
+      'local'
+    )
+    expect(setProfileColorMock).toHaveBeenCalledWith('writer', '#6d28d9')
+  })
+
+  it('never clears a Redesign photo while reconciling an orb from the server', () => {
+    const row = {
+      name: 'writer',
+      route: { connectionId: 'local', mode: 'local', profile: 'writer', targetProfile: 'writer' },
+      sourceScoped: true,
+      ui_meta: { 'hermes-bots': { shape: 'orb:42', title: 'Writer' } }
+    } as RosterRow
+
+    mergeServerMeta([row], Date.now())
+
+    expect(setPortalAgentAvatarMock).toHaveBeenCalledWith('writer', { index: 42, inverted: false }, 'local')
+  })
+
+  it('mirrors a fetched has_avatar photo into Redesign', async () => {
+    const photo = 'data:image/png;base64,pulled-server-photo'
+
+    hostMock.request.mockResolvedValue({ data: photo, found: true })
+    pullServerAvatars([
+      {
+        connectionId: 'local',
+        has_avatar: true,
+        name: 'alpha',
+        route: { connectionId: 'local', mode: 'local', profile: 'alpha', targetProfile: 'alpha' },
+        sourceScoped: true
+      } as RosterRow
+    ])
+
+    await vi.waitFor(() =>
+      expect(setPortalAgentAvatarMock).toHaveBeenCalledWith('alpha', { image: photo }, 'local')
+    )
   })
 
   it('drops the legacy scalar when authoritative groups say the membership is gone', () => {

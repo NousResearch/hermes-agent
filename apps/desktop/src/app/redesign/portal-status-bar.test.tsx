@@ -1,13 +1,20 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { STATUSBAR_WAITING, type StatusbarItem } from '@/app/shell/statusbar-controls'
 import { setPortalStatusBarOpen } from '@/store/portal-status-bar'
 import { $shellChoice } from '@/store/shell-variant'
 import { $statusbarHiddenIds } from '@/store/statusbar-prefs'
+import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
-import { PortalStatusBarItems, PortalSystemStatus, statusBarItems, systemStatusItems } from './portal-status-bar'
+import {
+  PortalStatusBar,
+  PortalStatusBarItems,
+  PortalSystemStatus,
+  statusBarItems,
+  systemStatusItems
+} from './portal-status-bar'
 
 const item = (id: string, extra: Partial<StatusbarItem> = {}): StatusbarItem => ({ id, label: id, ...extra })
 
@@ -129,5 +136,95 @@ describe('a viewport the responsive CSS hides the bar on', () => {
 
     expect(screen.queryByText('workspace-cwd')).toBeNull()
     expect(screen.queryByText('Approval mode')).toBeNull()
+  })
+})
+
+describe('right-clicking the redesign’s status bar', () => {
+  beforeAll(() => {
+    stubResizeObserver()
+    stubMenuDomApis()
+  })
+
+  beforeEach(() => {
+    $shellChoice.set(true)
+    setPortalStatusBarOpen(true)
+    $statusbarHiddenIds.set([])
+  })
+
+  afterEach(() => {
+    cleanup()
+    $statusbarHiddenIds.set([])
+    setPortalStatusBarOpen(true)
+    $shellChoice.set(null)
+  })
+
+  /** Radix opens a ContextMenu on contextmenu after a pointerdown positions it. */
+  const openContextMenu = (target: HTMLElement) => {
+    fireEvent.pointerDown(target, { button: 2, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.contextMenu(target, { button: 2 })
+  }
+
+  it('hides and restores a chip from the bar’s menu, even once no chip is left', async () => {
+    render(
+      <MemoryRouter>
+        <PortalStatusBar>
+          <PortalStatusBarItems contributed={new Set()} items={[item('workspace-cwd', { toggleLabel: 'Workspace' })]} />
+        </PortalStatusBar>
+      </MemoryRouter>
+    )
+
+    openContextMenu(screen.getByText('workspace-cwd'))
+
+    const row = await screen.findByRole('menuitemcheckbox', { name: 'Workspace' })
+    expect(row.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(row)
+
+    expect($statusbarHiddenIds.get()).toContain('workspace-cwd')
+    expect(screen.queryByText('workspace-cwd')).toBeNull()
+
+    // The bar is now only its toggle; right-clicking it still reaches the menu.
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('menuitemcheckbox')).toBeNull())
+
+    openContextMenu(screen.getByRole('button', { name: 'Collapse status bar' }))
+
+    const restore = await screen.findByRole('menuitemcheckbox', { name: 'Workspace' })
+    expect(restore.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(restore)
+
+    expect($statusbarHiddenIds.get()).not.toContain('workspace-cwd')
+    expect(screen.getByText('workspace-cwd')).toBeTruthy()
+  })
+
+  it('toggles a contributed item but will not hide a locked one', async () => {
+    render(
+      <MemoryRouter>
+        <PortalStatusBar>
+          <PortalStatusBarItems
+            contributed={new Set(['plugin-meter', 'plugin-locked'])}
+            items={[
+              item('workspace-cwd', { toggleLabel: 'Workspace' }),
+              item('plugin-meter', { label: 'Plugin meter', toggleLabel: 'Plugin meter' }),
+              item('plugin-locked', { label: 'Update pill', toggleLabel: 'Update pill', lockedVisible: true })
+            ]}
+          />
+        </PortalStatusBar>
+      </MemoryRouter>
+    )
+
+    openContextMenu(screen.getByText('workspace-cwd'))
+
+    const plugin = await screen.findByRole('menuitemcheckbox', { name: 'Plugin meter' })
+    fireEvent.click(plugin)
+
+    expect($statusbarHiddenIds.get()).toContain('plugin-meter')
+
+    // Scoped to the strip: the menu is still open and repeats the label on its row.
+    const strip = document.querySelector('[data-slot="portal-status-bar-items"]') as HTMLElement
+    expect(within(strip).queryByText('Plugin meter')).toBeNull()
+
+    const locked = screen.getByRole('menuitemcheckbox', { name: 'Update pill' })
+    expect(locked.getAttribute('data-disabled')).not.toBeNull()
+    expect(locked.getAttribute('aria-checked')).toBe('true')
   })
 })

@@ -170,7 +170,7 @@ export const SETTINGS_MANIFEST = {
       'terminalFont'
     ),
     simplifiedAgents: {
-      subpage: 'window-layout',
+      subpage: 'general',
       available: () => PORTAL_SHELL_RELEASE_ENABLED,
       keywords: ['redesign', 'interface', 'classic', 'layout', 'agents', 'sidebar', 'bots'],
       copy: t => ({ label: t.simplifiedAgents.title, description: t.simplifiedAgents.description })

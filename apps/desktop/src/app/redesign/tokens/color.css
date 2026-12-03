@@ -139,18 +139,18 @@
   /* Menus, popovers, dialogs, drawers, toasts: the solid floating fill (#0D0D1E on dark, #FFFFFF on
      light). Solid, never see-through (LB-08). */
   --portal-surface-elevated: var(--portal-raw-elevated-dark);
-  /* Cards of grouped rows (1036:7576, 18563:9589): white .02 / black .60 / brand .10 over artwork. */
+  /* Cards of grouped rows (1036:7576, 18563:9589): white .02 / black .60 / blue .10 over artwork. */
   --portal-surface-card: color-mix(
     in srgb,
     var(--portal-raw-pure-white) 2%,
-    color-mix(in srgb, var(--portal-raw-black) 60%, var(--portal-raw-brand-10))
+    color-mix(in srgb, var(--portal-raw-black) 60%, color-mix(in srgb, var(--portal-raw-blue) 10%, transparent))
   );
   /* Global Settings' cards lift off the page with no stroke (18563:9589): white .02 / black .60 /
      blue .10 stacked (~65% opaque dark navy-black); their dividers light/5. Section heads at .8 ink. */
   --portal-settings-card: color-mix(
     in srgb,
     var(--portal-raw-pure-white) 2%,
-    color-mix(in srgb, var(--portal-raw-black) 65%, var(--portal-raw-brand-10))
+    color-mix(in srgb, var(--portal-raw-black) 65%, color-mix(in srgb, var(--portal-raw-blue) 10%, transparent))
   );
   --portal-settings-divider: var(--portal-raw-ink-10);
   /* The first-time splash's cards (Onboarding 18695:17163 "Information", the artwork cards): white .02
@@ -264,8 +264,8 @@
      4.5:1 on its mode's panels. */
   --portal-status-online: var(--portal-raw-green-60);
   --portal-status-pending: var(--portal-raw-orange);
+  --portal-status-delegating: var(--portal-raw-violet-ink-dark);
   --portal-status-error-ink: var(--portal-raw-danger-soft);
-  /* The one focus ring's colour (geometry in shape.css). */
   --portal-focus-ring-color: var(--portal-text-brand);
   /* Interactive control state fills and strokes. */
   --portal-surface-brand-pressed: color-mix(in srgb, var(--portal-surface-brand) 80%, var(--portal-raw-black));
@@ -284,6 +284,16 @@
     var(--portal-raw-pure-white) 2%,
     color-mix(in srgb, var(--portal-raw-black) 85%, color-mix(in srgb, var(--portal-raw-blue) 70%, transparent))
   );
+  /* Agent orb cyanotype duotone masks (Figma Artwork 17032:1351). */
+  --portal-orb-mask-blue: var(--portal-raw-blue);
+  --portal-orb-mask-violet: var(--portal-raw-violet);
+  --portal-orb-mask-pink: var(--portal-raw-pink);
+  --portal-orb-mask-red: var(--portal-raw-red);
+  --portal-orb-mask-orange: var(--portal-raw-orange-deep);
+  --portal-orb-mask-yellow: var(--portal-raw-yellow);
+  --portal-orb-mask-green: var(--portal-raw-green);
+  --portal-orb-mask-cyan: var(--portal-raw-cyan);
+  --portal-orb-ring: var(--portal-stroke-hairline);
 }
 
 /* Light: Brand rev 491 + AA. The same alphas over #f2f2f2; strokes take one step more to stay visible. */
@@ -356,9 +366,13 @@
   --portal-stroke-field: color-mix(in srgb, var(--ui-base) 32%, transparent);
   --portal-status-online: var(--portal-raw-mint-deep);
   --portal-status-pending: color-mix(in srgb, var(--portal-raw-orange) 70%, var(--portal-raw-black));
+  --portal-status-delegating: var(--portal-raw-violet);
   --portal-status-error-ink: var(--portal-raw-danger);
-  --portal-text-danger: var(--portal-raw-danger);
   --portal-surface-card-inline: color-mix(in srgb, var(--ui-base) 2%, var(--ui-chat-surface-background));
+  /* High-contrast light-mode orb masks & swatches for yellow, green, and cyan (HADESK-233). */
+  --portal-orb-mask-yellow: var(--portal-raw-orb-yellow-light);
+  --portal-orb-mask-green: var(--portal-raw-badge-green);
+  --portal-orb-mask-cyan: var(--portal-raw-cyan-ink-light);
 }
 
 /* Window Glass (macOS default): the native material shows only on the canvas — the rails and the

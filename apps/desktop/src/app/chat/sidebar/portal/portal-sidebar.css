@@ -101,11 +101,39 @@
   color: var(--ui-text-primary);
 }
 
-.portal-sidebar .portal-sidebar-search-toggle[aria-expanded='true'] {
+.portal-sidebar .portal-sidebar-search-toggle:is([aria-expanded='true'], [data-active='true']) {
   background: var(--portal-sidebar-press);
   color: var(--ui-text-primary);
 }
 
+.portal-sidebar-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--portal-space-compact);
+  padding-inline: var(--portal-sidebar-action-pad);
+  padding-block: var(--portal-sidebar-chats-pad);
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-sidebar-action);
+  color: var(--ui-text-secondary);
+  font-size: var(--portal-type-meta-size);
+  line-height: var(--portal-sidebar-label-line);
+}
+
+.portal-sidebar-filter-summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.portal-sidebar-filter-reset {
+  flex-shrink: 0;
+  height: auto;
+  padding-inline: var(--portal-space-compact);
+  padding-block: 0;
+  color: var(--ui-text-primary);
+}
 .portal-sidebar-sections {
   display: flex;
   flex: 1;
@@ -704,10 +732,20 @@ button.portal-section-title:hover {
   text-transform: uppercase;
 }
 
-/* A row's meta is one line of text (an age, an agent name) that ellipsizes as a whole. */
+/* A row's meta shows an age, or on Pinned rows an agent name + age where the agent name ellipsizes first. */
 .portal-session-meta {
-  display: block;
   letter-spacing: var(--portal-tracking-ui);
+}
+
+.portal-session-meta-agent {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.portal-session-meta-sep,
+.portal-session-meta time {
+  flex-shrink: 0;
 }
 
 .portal-group-icon {
@@ -716,25 +754,39 @@ button.portal-section-title:hover {
 }
 
 /* The 5px leading dot (notif 16292:15533): quiet when settled, full ink for the open chat, green for
-   unread news (1252:38769), the live tones while a turn runs or waits. */
+   unread news (1252:38769), brand spinner + arc while a turn runs, orange while waiting. */
 .portal-row-mark {
-  display: grid;
+  display: inline-flex;
   flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
   width: var(--portal-sidebar-dot);
   height: var(--portal-sidebar-dot);
-  place-items: center;
 }
 
-.portal-row-mark > span,
-.portal-row-mark > span > span {
+.portal-row-mark > span:not(.portal-row-spinner),
+.portal-row-mark > span:not(.portal-row-spinner) > span {
   display: block;
   width: 100%;
   height: 100%;
   border-radius: 50%;
 }
 
+.portal-row-mark > .portal-row-spinner {
+  flex-shrink: 0;
+  width: 0.75rem;
+  height: 0.75rem;
+  color: var(--portal-text-brand);
+  font-size: var(--portal-type-meta-size);
+}
+
 .portal-row-mark[data-state='idle'] > span > span {
   background: var(--portal-sidebar-dot-ink);
+}
+
+.portal-row-mark[data-state='draft'] > span > span {
+  background: transparent;
+  border: 1px solid var(--portal-sidebar-dot-ink);
 }
 
 .portal-row-mark[data-state='unread'] > span > span {
@@ -745,12 +797,82 @@ button.portal-section-title:hover {
   background: var(--portal-sidebar-row-selected-ink);
 }
 
-.portal-row-mark[data-state='working'] > span > span {
+/* Agent Screen uses data-state="working" for an agent-held live screen (DESIGN.md: green). */
+.portal-agent-screen .portal-row-mark[data-state='working'] > span:not(.portal-row-spinner) > span {
   background: var(--portal-sidebar-green);
+}
+
+.portal-row-mark[data-state='stalled'] > span > span {
+  border: 1.5px solid var(--portal-text-brand);
+  background: transparent;
+}
+
+/* Sessions waiting on background subagents (HADESK-249): distinct pulsing violet mark. */
+@keyframes portal-delegating-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--portal-sidebar-violet) 55%, transparent);
+    opacity: 1;
+  }
+
+  50% {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--portal-sidebar-violet) 0%, transparent);
+    opacity: 0.65;
+  }
+}
+
+.portal-row-mark[data-state='delegating'] > span > span {
+  background: var(--portal-sidebar-violet);
+  animation: portal-delegating-pulse var(--portal-motion-pulse) ease-in-out infinite;
+}
+
+.portal-row-mark[data-state='background'] > span > span {
+  border: 1.5px solid var(--ui-text-secondary);
+  background: transparent;
 }
 
 .portal-row-mark[data-state='needs-input'] > span > span {
   background: var(--portal-sidebar-orange);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .portal-row-mark[data-state='delegating'] > span > span {
+    animation: none;
+  }
+}
+
+.portal-sidebar .portal-session-row > .arc-border.arc-row {
+  --arc-c0: transparent;
+  --arc-c1: var(--portal-text-brand);
+  --arc-radius: var(--portal-sidebar-chat-radius);
+}
+
+.portal-sidebar .portal-project-row > .arc-border.arc-row {
+  --arc-c0: transparent;
+  --arc-c1: var(--portal-text-brand);
+  --arc-radius: var(--portal-sidebar-row-radius);
+}
+
+.portal-sidebar [data-slot='agent-heading'] > .arc-border.arc-row {
+  --arc-c0: transparent;
+  --arc-c1: var(--portal-text-brand);
+  --arc-radius: var(--portal-sidebar-agent-radius);
+}
+
+:root.dark .portal-sidebar [data-slot='agent-heading'][data-active-agent] > .arc-border.arc-row {
+  --arc-c1: var(--portal-sidebar-row-selected-ink);
+}
+
+:root.dark
+  .portal-sidebar
+  [data-slot='agent-heading'][data-active-agent]
+  .portal-collapsed-live-mark
+  > .portal-row-spinner {
+  color: var(--portal-sidebar-row-selected-ink);
+}
+
+.portal-collapsed-live-mark {
+  margin-inline: 0.25rem;
 }
 
 /* Trailing actions take the meta label's place on hover, keyboard focus or an open menu. The box is a
@@ -790,7 +912,7 @@ button.portal-section-title:hover {
     [data-state='open'],
     :has(.portal-row-action[data-state='open'])
   )
-  .portal-session-meta {
+  :is(.portal-session-meta, [data-slot='canonical-group-meta']) {
   opacity: 0;
 }
 
@@ -799,13 +921,13 @@ button.portal-section-title:hover {
     opacity: 1;
   }
 
-  .portal-session-item[data-actions] .portal-session-row {
+  .portal-session-item[data-actions] :is(.portal-session-row, [data-slot='canonical-group-row']) {
     /* 2.5rem clears the always-shown 1.75rem `.portal-row-action` plus its 0.375rem end inset
-       (2.125rem) so it never overlaps `.portal-session-meta`. */
+       (2.125rem) so it never overlaps `.portal-session-meta` or canonical group timestamps. */
     padding-inline-end: 2.5rem;
   }
 
-  .portal-session-item[data-actions] .portal-session-meta {
+  .portal-session-item[data-actions] :is(.portal-session-meta, [data-slot='canonical-group-meta']) {
     opacity: 1;
   }
 }
@@ -1036,7 +1158,7 @@ button.portal-section-title:hover {
 }
 
 .portal-sidebar
-  [data-slot='agent-group']:has(> .portal-agent-sessions [data-session-key])
+  [data-slot='agent-group']:has(> .portal-agent-sessions :is([data-session-key], [data-slot='portal-project-group']))
   + [data-slot='agent-group'] {
   margin-top: 0;
 }
@@ -1056,27 +1178,17 @@ button.portal-section-title:hover {
 }
 
 .portal-agent-avatar {
-  display: grid;
   width: 1.25rem;
   height: 1.25rem;
   flex-shrink: 0;
-  place-items: center;
-  border-radius: var(--portal-radius-card);
+  border-radius: var(--portal-radius-round);
 }
 
-/* On a card the tile fills Figma's 32px avatar slot. */
+/* On a card the circular artwork orb fills Figma's 32px avatar slot (2326:21212). */
 [data-slot='agent-heading'] .portal-agent-avatar {
   width: var(--portal-sidebar-agent-avatar);
   height: var(--portal-sidebar-agent-avatar);
   border-radius: var(--portal-sidebar-agent-avatar-radius);
-}
-
-.portal-agent-avatar img {
-  padding: 0.0625rem;
-}
-
-[data-slot='agent-heading'] .portal-agent-avatar img {
-  padding: 0.25rem;
 }
 
 .portal-agent-text {
@@ -1200,7 +1312,7 @@ button.portal-section-title:hover {
   padding-block: var(--portal-sidebar-chats-pad);
 }
 
-.portal-agent-sessions:not(:has([data-session-key])) {
+.portal-agent-sessions:not(:has([data-session-key], [data-slot='portal-project-group'])) {
   display: none;
 }
 
@@ -1218,7 +1330,7 @@ button.portal-section-title:hover {
   padding: 0;
 }
 
-.portal-agent-screen:has(+ .portal-agent-sessions [data-session-key]) {
+.portal-agent-screen:has(+ .portal-agent-sessions :is([data-session-key], [data-slot='portal-project-group'])) {
   padding-block-end: 0;
 }
 
@@ -1240,7 +1352,11 @@ button.portal-section-title:hover {
 .portal-agent-sessions
   .portal-session-item:is(:hover, :has(:focus-visible), [data-state='open'], :has(.portal-row-action[data-state='open']))
   > .portal-session-row,
-.portal-agent-sessions .portal-session-row:is([aria-current='page'], :has(> .portal-row-mark[data-state='unread'])) {
+.portal-agent-sessions
+  .portal-session-row:is(
+    [aria-current='page'],
+    :has(> .portal-row-mark:is([data-state='unread'], [data-state='working'], [data-state='stalled'], [data-state='delegating'], [data-state='background'], [data-state='needs-input']))
+  ) {
   color: var(--portal-sidebar-row-selected-ink);
 }
 
@@ -1676,6 +1792,7 @@ button.portal-section-title:hover {
 }
 
 .portal-project-row {
+  position: relative;
   display: flex;
   width: 100%;
   min-height: var(--portal-sidebar-chat-row);
@@ -1738,6 +1855,7 @@ button.portal-section-title:hover {
   transform: rotate(90deg);
 }
 
+.portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-collapsed-live-mark,
 .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-count,
 .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-chevron {
   opacity: 0;
@@ -1793,6 +1911,16 @@ button.portal-section-title:hover {
 .portal-project-empty-new:focus-visible {
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
   outline-offset: var(--portal-focus-ring-inset);
+}
+
+.portal-project-loading {
+  display: flex;
+  min-height: var(--portal-sidebar-chat-row);
+  align-items: center;
+  padding-inline: var(--portal-sidebar-chat-start) var(--portal-sidebar-chat-end);
+  color: var(--portal-sidebar-meta);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
 }
 
 .portal-project-rename-input {

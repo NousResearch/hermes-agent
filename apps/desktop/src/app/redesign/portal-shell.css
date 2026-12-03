@@ -328,6 +328,9 @@
   /* Room for the focus outline inside the scroll box. */
   padding: 0.1875rem;
   margin: -0.1875rem;
+}
+
+:root[data-shell='portal'] .portal-rail-group:not(.portal-rail-plugins) {
   scrollbar-width: none;
 }
 
@@ -335,6 +338,57 @@
   gap: var(--portal-rail-gap);
 }
 
+/* Quiet horizontal hairline separating built-in destinations from plugin pages. */
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-divider {
+  inline-size: 1.5rem;
+  block-size: 1px;
+  flex-shrink: 0;
+  background-color: var(--portal-stroke-divider);
+}
+
+/* Plugin destinations scroll independently under the divider with a subtle design-system thumb and
+   edge fade so built-in destinations stay pinned and overflowing plugins remain discoverable.
+   Balanced gutters keep plugin buttons centred on the exact same vertical axis as core buttons. */
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins {
+  --scroll-fade-pad: 0.1875rem;
+  --scroll-fade-size: 1rem;
+  inline-size: 100%;
+  min-block-size: 0;
+  flex: 1 1 0;
+  margin-inline: 0;
+  padding-inline: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable both-edges;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  :root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins {
+    scrollbar-color: var(--portal-stroke-control) transparent;
+    scrollbar-width: thin;
+  }
+}
+
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins::-webkit-scrollbar {
+  width: var(--portal-scrollbar-size);
+}
+
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: var(--portal-radius-round);
+  background: var(--portal-stroke-control);
+  background-clip: content-box;
+}
+
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins:hover::-webkit-scrollbar-thumb {
+  background: var(--portal-stroke-strong);
+  background-clip: content-box;
+}
+
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins::-webkit-scrollbar-thumb:hover {
+  background: var(--ui-text-secondary);
+  background-clip: content-box;
+}
 /* Short (breakpoints.ts SHORT_QUERY: a landscape phone, a raised keyboard): the rail's rhythm
    tightens and the whole rail scrolls as one column, destinations and footer alike, so every
    destination stays reachable however little height the window has. */
@@ -353,7 +407,8 @@
     padding-block: var(--portal-rail-top) var(--portal-space-compact);
   }
 
-  :root[data-shell='portal'] .portal-rail-group {
+  :root[data-shell='portal'] .portal-rail-group,
+  :root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins {
     flex: none;
     gap: var(--portal-space-tight);
     overflow: visible;
@@ -596,11 +651,21 @@
   font-weight: var(--portal-weight-medium);
 }
 
+:root.dark[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-active='true'] {
+  border-color: var(--portal-stroke-hairline);
+  background-color: var(--portal-surface-chrome-hover);
+  box-shadow: 0 1px 2px var(--portal-raw-ink-10);
+}
+
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-active='true']:hover {
   border-color: var(--portal-stroke-control);
   background-color: var(--portal-surface-elevated);
 }
-/* Overflow scroll buttons wear the same chrome tile family as the tabs they flank. */
+
+:root.dark[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-active='true']:hover {
+  border-color: var(--portal-stroke-hairline);
+  background-color: var(--portal-surface-chrome-hover);
+}
 :root[data-shell='portal'] [data-zone-tabstrip] :is([data-slot='pane-tab-scroll-left'], [data-slot='pane-tab-scroll-right']) {
   inline-size: 1.5rem;
   block-size: 1.625rem;
@@ -633,12 +698,12 @@
   outline-offset: var(--portal-focus-ring-inset);
 }
 
-/* A side panel's tab (Browser, a file preview, Files, Review, Terminal, Items) rides the band above
-   its panel, away from the content it names, and its close and the panel's fold only showed under
-   the pointer: nothing at rest said the panel could be closed. Both always show there, the close
-   in room of its own beside the label. A chat's own tabs keep the hover close. */
+/* Side panel tabs (Overview, Files, Browser, Terminal, Review, Items): content-width, hover-only ×
+   that swaps cleanly over the leading tool icon so neighbor tabs never shift (Figma N · Spec).
+   Overview is pinned (`data-pinned-tab`) so it never shows ×. */
 :root[data-shell='portal']
   [data-tree-group]:is(
+    [data-zone-pane='portal-overview'],
     [data-zone-pane^='preview-tile'],
     [data-zone-pane='files'],
     [data-zone-pane='review'],
@@ -646,23 +711,232 @@
     [data-zone-pane='chat-items']
   )
   > [data-panel-header] {
-  & [data-slot='pane-tab'][data-closeable] {
-    padding-inline-end: var(--pane-tab-close-width);
+  & [data-slot='pane-tab'] {
+    flex: 0 0 auto;
   }
 
   & [data-slot='pane-tab'][data-closeable] > .pane-tab-content {
     mask-image: none;
   }
 
-  & :is([data-slot='pane-tab-close'], [data-slot='zone-minimize']) {
+  & [data-slot='pane-tab'][data-closeable]:is(:hover, :focus-visible) [data-slot='pane-tab-close'] {
     opacity: 1;
     pointer-events: auto;
   }
 
-  /* Not under the pointer, where the buttons' own hover ink applies. */
-  & :is([data-slot='pane-tab-close'] > button, [data-slot='zone-minimize']):not(:hover) {
+  /* Swap leading tool icon for × on hover/focus without changing tab width (Figma N1). */
+  & [data-slot='pane-tab'][data-closeable] [data-slot='pane-tab-close'] {
+    inset-inline: 0.375rem auto;
+    width: 1.125rem;
+  }
+
+  & [data-slot='pane-tab'][data-closeable]:is(:hover, :focus-visible) > .pane-tab-content > span:first-child {
+    opacity: 0;
+  }
+
+  /* Zone minimize chevron stays hidden at rest and reveals on header hover/focus. */
+  & [data-slot='zone-minimize']:not(:hover) {
     color: var(--portal-text-secondary);
   }
+}
+
+/* Chat tabs in Engineer mode: fixed-width 160px shrinking to ~100px, no chat icon, hover/focus × (Figma E3/N1). */
+:root[data-shell='portal'] [data-tree-group][data-zone-pane='workspace'] > [data-panel-header] [role='tab'] {
+  flex: 0 1 10rem;
+  min-inline-size: 6.25rem;
+}
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-closeable]:focus-visible [data-slot='pane-tab-close'] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Default (Simple) mode floating 32px right-sidebar toggle at top-right of chat column (Figma M0/J1/N1). */
+:root[data-shell='portal'] .portal-simple-panel-toggle-wrap {
+  position: absolute;
+  z-index: var(--portal-layer-stage-overlay);
+  inset-block-start: 0.75rem;
+  inset-inline-end: 0.75rem;
+  pointer-events: auto;
+}
+
+:root[data-shell='portal'] .portal-simple-panel-toggle {
+  display: grid;
+  place-items: center;
+  inline-size: 2rem;
+  block-size: 2rem;
+  border: 1px solid var(--portal-stroke-control);
+  border-radius: var(--portal-radius-floating);
+  background-color: var(--portal-surface-elevated);
+  box-shadow: var(--portal-shadow-floating);
+  color: var(--portal-text-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--portal-motion-fast) var(--portal-ease),
+    color var(--portal-motion-fast) var(--portal-ease),
+    border-color var(--portal-motion-fast) var(--portal-ease);
+}
+
+:root[data-shell='portal'] .portal-simple-panel-toggle:hover {
+  background-color: var(--portal-surface-chrome-hover);
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal'] .portal-simple-panel-toggle[data-active='true'] {
+  border-color: var(--portal-focus-ring-color);
+  background-color: var(--portal-surface-brand-selected);
+  color: var(--portal-text-brand);
+}
+
+:root[data-shell='portal'] .portal-simple-panel-toggle:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: 2px;
+}
+
+/* +N overflow chip and searchable popover (Figma F1 / G1 / M3). */
+:root[data-shell='portal'] .portal-tab-overflow-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.1875rem;
+  flex-shrink: 0;
+  block-size: 1.75rem;
+  padding-inline: 0.5rem;
+  border: 1px solid transparent;
+  border-radius: var(--portal-radius-surface);
+  background-color: transparent;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-medium);
+  cursor: pointer;
+}
+
+:root[data-shell='portal'] .portal-tab-overflow-chip:hover,
+:root[data-shell='portal'] .portal-tab-overflow-chip[data-open='true'] {
+  background-color: var(--portal-surface-chrome-hover);
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal'] .portal-tab-overflow-menu {
+  min-inline-size: 15rem;
+  max-inline-size: 20rem;
+  padding: 0.375rem;
+}
+
+:root[data-shell='portal'] .portal-tab-overflow-search {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  margin-bottom: 0.375rem;
+  padding: 0.375rem 0.5rem;
+  border: 1px solid var(--portal-stroke-control);
+  border-radius: var(--portal-radius-control);
+  color: var(--portal-text-tertiary);
+}
+
+:root[data-shell='portal'] .portal-tab-overflow-search input {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-ui-size);
+  outline: none;
+}
+
+:root[data-shell='portal'] .portal-tab-overflow-list {
+  max-block-size: 18rem;
+  overflow-y: auto;
+}
+
+:root[data-shell='portal'] .portal-tab-overflow-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-block-size: 2.25rem;
+  padding-inline: 0.5rem;
+  border-radius: var(--portal-radius-control);
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-ui-size);
+  cursor: pointer;
+}
+
+:root[data-shell='portal'] .portal-tab-overflow-row[data-highlighted='true'] {
+  background-color: var(--portal-surface-chrome-hover);
+}
+
+:root[data-shell='portal'] .portal-tab-overflow-row[data-active='true'] .portal-tab-overflow-name {
+  font-weight: var(--portal-weight-semibold);
+}
+
+:root[data-shell='portal'] .portal-tab-overflow-dot {
+  inline-size: 0.375rem;
+  block-size: 0.375rem;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background-color: transparent;
+}
+
+:root[data-shell='portal'] .portal-tab-overflow-dot[data-current='true'] {
+  background-color: var(--portal-text-brand);
+}
+
+:root[data-shell='portal'] .portal-tab-overflow-name {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] .portal-tab-overflow-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  opacity: 0;
+}
+
+:root[data-shell='portal'] .portal-tab-overflow-row[data-highlighted='true'] .portal-tab-overflow-actions {
+  opacity: 1;
+}
+
+:root[data-shell='portal'] .portal-tab-overflow-enter {
+  color: var(--portal-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+}
+
+:root[data-shell='portal'] .portal-tab-overflow-close {
+  display: grid;
+  place-items: center;
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  border-radius: var(--portal-radius-control);
+  color: var(--portal-text-secondary);
+  cursor: pointer;
+}
+
+:root[data-shell='portal'] .portal-tab-overflow-close:hover {
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal'] .portal-tab-overflow-divider {
+  block-size: 1px;
+  margin: 0.375rem 0.5rem;
+  background-color: var(--portal-stroke-divider);
+}
+
+:root[data-shell='portal'] .portal-tab-overflow-close-all {
+  display: flex;
+  align-items: center;
+  inline-size: 100%;
+  min-block-size: 2.25rem;
+  padding-inline: 1.375rem 0.5rem;
+  border-radius: var(--portal-radius-control);
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-ui-size);
+  cursor: pointer;
+}
+
+:root[data-shell='portal'] .portal-tab-overflow-close-all:hover {
+  background-color: var(--portal-surface-chrome-hover);
+  color: var(--portal-text-primary);
 }
 
 /* Kept-alive pane hosts (terminal, browser) float over their zone's body. The frame's tree clips

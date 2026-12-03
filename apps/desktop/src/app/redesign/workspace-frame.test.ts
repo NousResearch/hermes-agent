@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 
 import { expect, it } from 'vitest'
 
-import { PORTAL_CHAT_BAR_HEIGHT, PORTAL_WORKSPACE_INSET_TOP } from '../shell/titlebar'
+import { PORTAL_CHAT_BAR_HEIGHT, PORTAL_RAIL_TOP_DRAG, PORTAL_WORKSPACE_INSET_TOP } from '../shell/titlebar'
 
 const SPACE = readFileSync(resolve(process.cwd(), 'src/app/redesign/tokens/space.css'), 'utf8')
 const SHELL = readFileSync(resolve(process.cwd(), 'src/app/redesign/portal-shell.css'), 'utf8')
@@ -50,4 +50,13 @@ it('insets a page card inside the same frame, with no window band above it', () 
 
   expect(surface).toContain('padding-block: var(--portal-workspace-inset-top) var(--portal-workspace-inset-bottom)')
   expect(surface).toContain('padding-inline-end: var(--portal-workspace-inset-end)')
+})
+
+it('keeps the pet clear of the global rail’s top drag strip', () => {
+  // 4.9375rem at the 16px root; `windowTopDragInset` mirrors it for the pet clamp.
+  expect(declaration(SPACE, '--portal-rail-top')).toBe('4.9375rem')
+  expect(PORTAL_RAIL_TOP_DRAG).toBe(79)
+  expect(rule(SHELL, ":root[data-shell='portal'] [data-slot='global-nav']::before")).toContain(
+    'block-size: var(--portal-rail-top)'
+  )
 })

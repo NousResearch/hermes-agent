@@ -42,6 +42,18 @@ export const ruNotices = {
     heading: 'Сохраните подключённые приложения',
     body: 'Войдите в бесплатный аккаунт Nous, чтобы подключённые приложения, например Gmail или Slack, остались в вашем аккаунте.'
   },
+  freePlanLimit: {
+    title: 'Вы исчерпали бесплатный лимит',
+    body: time =>
+      (time ? `Ваш бесплатный лимит обновится в ${time}. ` : '') +
+      'Тарифы от 20 долларов США в месяц включают квоту для любых моделей и доступ к Hermes в облаке. Hermes продолжит работу, даже если вы выключите компьютер.',
+    status: time => (time ? `Бесплатный лимит исчерпан · Обновится в ${time}` : 'Бесплатный лимит исчерпан'),
+    viewPlans: 'Посмотреть тарифы',
+    sendWhenResets: 'Отправить после обновления лимита',
+    sendsAt: time => `Отправка в ${time}`,
+    welcomeBack: 'С возвращением! Отправить ваше предыдущее сообщение?',
+    sendPrompt: 'Отправить предыдущее сообщение'
+  },
   billingBlock: {
     titleNous: 'Кредиты Nous закончились',
     titleProvider: provider => `Кредиты закончились — ${provider}`,
@@ -52,5 +64,5 @@ export const ruNotices = {
   }
 } satisfies Pick<
   TranslationOverrides,
-  'remoteDisplayBanner' | 'butterbar' | 'promptNotices' | 'keepAwakeOffer' | 'connectorOffer' | 'billingBlock'
+  'remoteDisplayBanner' | 'butterbar' | 'promptNotices' | 'keepAwakeOffer' | 'connectorOffer' | 'billingBlock' | 'freePlanLimit'
 >

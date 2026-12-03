@@ -10,10 +10,10 @@ import { $apiRequestScope } from '@/api/client'
 import { requestComposerFocus } from '@/app/chat/composer/focus'
 import { AgentScreenThumbnail, useAgentScreen } from '@/app/chat/sidebar/portal/portal-agent-screen'
 import { useBotModeLoaded } from '@/app/chat/sidebar/simplified-bot-chat-row'
+import { AgentOrb } from '@/components/ui/agent-orb'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { EmptyState } from '@/components/ui/empty-state'
-import { FigmaAgentIcon } from '@/components/ui/figma-agent-icon'
 import { PathText } from '@/components/ui/path-text'
 import { RowButton } from '@/components/ui/row-button'
 import { CountSkeleton } from '@/components/ui/skeleton'
@@ -21,7 +21,6 @@ import type { CronJob, MessagingPlatformsResponse } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
 import { platformStatusTone } from '@/lib/platform-status'
-import { profileColorSoft, resolveProfileColor } from '@/lib/profile-color'
 import { asText } from '@/lib/text'
 import { formatDateTime } from '@/lib/time'
 import { withTimeout } from '@/lib/with-timeout'
@@ -32,7 +31,7 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId, selectConnection } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { notifyError } from '@/store/notifications'
-import { $activeGatewayProfile, $profileColors, $profiles, ensureGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, $profiles, ensureGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 import type { HermesConfigRecord, ProfileInfo } from '@/types/hermes'
 
@@ -333,7 +332,6 @@ interface AgentManagementHeaderProps {
 function AgentManagementHeader({ gateway, onOpenChat, owner, profile }: AgentManagementHeaderProps) {
   const c = useAgentSettingsCopy()
   const { generalPage } = useAgentSettingsEditorCopy()
-  const colors = useStore($profileColors)
   const connected = useStore($gatewayState) === 'open'
   const isDefault = useIsDefaultAgent(owner, profile)
 
@@ -357,9 +355,11 @@ function AgentManagementHeader({ gateway, onOpenChat, owner, profile }: AgentMan
       description={isDefault && <span className="agent-management-role">{generalPage.defaultAgent}</span>}
       eyebrow={profile?.path && <PathText className="agent-management-path" path={profile.path} />}
       leading={
-        <FigmaAgentIcon
-          className="agent-management-avatar [&>img]:brightness-0 dark:[&>img]:brightness-100"
-          color={profileColorSoft(resolveProfileColor(owner.profile, colors) ?? 'var(--portal-surface-brand)', 30)}
+        <AgentOrb
+          className="agent-management-avatar"
+          connectionId={owner.connectionId}
+          profile={owner.profile}
+          size={56}
         />
       }
       title={profile ? settingsScopeLabel(profile) : owner.profile}

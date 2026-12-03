@@ -23,9 +23,9 @@ import sys
 import urllib.request
 from pathlib import Path
 
-import psutil
 import pytest
 
+from gateway.status import get_process_start_time
 from tests.hermes_cli.live_gateway import REPO_ROOT, free_port, home_env, write_config
 from tests.waiting import wait_until
 
@@ -140,8 +140,8 @@ def test_the_dry_run_changes_no_file_unit_config_or_process(scratch):
     report = _settled(env)
     assert report.returncode == 0, report.stdout + report.stderr
     assert f"--port {port}" in report.stdout
-    born, answer = psutil.Process(old.pid).create_time(), _status(port)
-    assert answer is not None and answer.get("ok")
+    born, answer = get_process_start_time(old.pid), _status(port)
+    assert born is not None and answer is not None and answer.get("ok")
     home = Path(env["HERMES_HOME"])
     # CLI startup can already have minted install_id. Preserve its observed state, not an assumed one.
     (home / "gateway.pid").write_text('{"pid":0}', encoding="utf-8")
@@ -153,7 +153,7 @@ def test_the_dry_run_changes_no_file_unit_config_or_process(scratch):
     every = [_hermes(env, "--apply", "--dry-run"), _hermes(env, "--apply", "--dry-run", "--json")]
 
     assert _snapshot(user) == before
-    assert old.poll() is None and psutil.Process(old.pid).create_time() == born
+    assert old.poll() is None and get_process_start_time(old.pid) == born
     assert (_status(port) or {}).get("ok")
     assert text.stdout.startswith("Backend migration plan (dry run — nothing changed)"), text.stdout + text.stderr
     assert f"a process started by hand, pid {old.pid} on 127.0.0.1:{port}" in text.stdout

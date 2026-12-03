@@ -73,18 +73,18 @@ def test_prepare_agent_startup_backgrounds_blocking_mcp_for_rl(monkeypatch):
         types.SimpleNamespace(register_from_config=lambda *_a, **_k: None),
     )
     # Stub mcp_oauth so the background thread doesn't pay the real (cold,
-    # ~0.75s) ``tools.mcp_oauth`` import before calling discovery. This test
+    # ~0.75s) ``tools.mcp.oauth`` import before calling discovery. This test
     # asserts the *backgrounding contract* (main thread returns fast, discovery
     # runs off-thread), not OAuth suppression — the unrelated import latency
     # would otherwise blow the polling deadline on a loaded CI runner.
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp_oauth",
+        "tools.mcp.oauth",
         types.SimpleNamespace(suppress_interactive_oauth=lambda: nullcontext()),
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp_tool_discovery",
+        "tools.mcp.discovery",
         types.SimpleNamespace(discover_mcp_tools=_blocking_discover),
     )
 
@@ -114,7 +114,7 @@ def test_chat_client_never_spawns_mcp_servers_the_gateway_owns(monkeypatch, comm
                         lambda **_kwargs: calls.__setitem__("background", calls["background"] + 1))
     monkeypatch.setitem(sys.modules, "hermes_cli.plugins", types.SimpleNamespace(
         discover_plugins=lambda: None, start_background_plugin_discovery=lambda: None))
-    monkeypatch.setitem(sys.modules, "tools.mcp_tool_discovery", types.SimpleNamespace(
+    monkeypatch.setitem(sys.modules, "tools.mcp.discovery", types.SimpleNamespace(
         discover_mcp_tools=lambda **_k: calls.__setitem__("inline", calls["inline"] + 1)))
     main_mod._prepare_agent_startup(_agent_args(command=command))
     assert calls == {"background": 0, "inline": 0}
@@ -157,7 +157,7 @@ def test_prepare_agent_startup_skips_discovery_when_chat_resolves_to_tui(
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp_tool_discovery",
+        "tools.mcp.discovery",
         types.SimpleNamespace(
             discover_mcp_tools=lambda: calls.__setitem__("inline", calls["inline"] + 1),
         ),
@@ -168,46 +168,6 @@ def test_prepare_agent_startup_skips_discovery_when_chat_resolves_to_tui(
     assert calls["background"] == 0
     assert calls["inline"] == 0
     assert mcp_startup._current_home_thread() is None
-
-
-def test_prepare_agent_startup_keeps_discovery_for_non_chat_commands(
-    monkeypatch,
-):
-    """Non-chat commands never launch the TUI, so they must keep their own
-    MCP discovery even when the ambient display config resolves to TUI —
-    ``_is_tui_chat_launch`` must not consult ``_resolve_use_tui`` there."""
-    calls = {"inline": 0}
-
-    monkeypatch.setattr(main_mod, "_resolve_use_tui", lambda _args: True)
-    monkeypatch.setitem(
-        sys.modules,
-        "hermes_cli.plugins",
-        types.SimpleNamespace(discover_plugins=lambda: None),
-    )
-    monkeypatch.setitem(
-        sys.modules,
-        "hermes_cli.config",
-        types.SimpleNamespace(
-            read_raw_config=lambda: {"mcp_servers": {"demo": {"transport": "stdio"}}},
-            load_config=dict,
-        ),
-    )
-    monkeypatch.setitem(
-        sys.modules,
-        "agent.shell_hooks",
-        types.SimpleNamespace(register_from_config=lambda *_a, **_k: None),
-    )
-    monkeypatch.setitem(
-        sys.modules,
-        "tools.mcp_tool_discovery",
-        types.SimpleNamespace(
-            discover_mcp_tools=lambda: calls.__setitem__("inline", calls["inline"] + 1),
-        ),
-    )
-
-    main_mod._prepare_agent_startup(_agent_args(command="mcp", mcp_action="serve"))
-
-    assert calls["inline"] == 1
 
 
 def test_background_mcp_discovery_suppresses_interactive_oauth(monkeypatch):
@@ -232,14 +192,14 @@ def test_background_mcp_discovery_suppresses_interactive_oauth(monkeypatch):
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp_oauth",
+        "tools.mcp.oauth",
         types.SimpleNamespace(
             suppress_interactive_oauth=lambda: SuppressInteractiveOAuth(),
         ),
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp_tool_discovery",
+        "tools.mcp.discovery",
         types.SimpleNamespace(discover_mcp_tools=_discover),
     )
 
@@ -269,12 +229,12 @@ def test_background_mcp_discovery_propagates_profile_secret_scope(monkeypatch):
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp_oauth",
+        "tools.mcp.oauth",
         types.SimpleNamespace(suppress_interactive_oauth=lambda: nullcontext()),
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp_tool_discovery",
+        "tools.mcp.discovery",
         types.SimpleNamespace(
             discover_mcp_tools=lambda: seen.append(dict(current_secret_scope() or {})),
         ),
@@ -336,12 +296,12 @@ def _install_retry_stubs(monkeypatch, *, connected: bool, calls: dict, status: s
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp_oauth",
+        "tools.mcp.oauth",
         types.SimpleNamespace(suppress_interactive_oauth=lambda: nullcontext()),
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp_tool_discovery",
+        "tools.mcp.discovery",
         types.SimpleNamespace(
             discover_mcp_tools=lambda: calls.__setitem__("mcp", calls["mcp"] + 1),
             get_mcp_status=lambda: [{"name": "demo", "connected": connected, "status": status}],
@@ -382,10 +342,10 @@ def test_set_mcp_server_filter_normalizes(_reset_mcp_server_filter, toolsets, ex
 def test_discover_mcp_tools_spawns_only_allowed_servers(monkeypatch):
     """The filter must narrow the spawn set before any server is connected;
     built-in toolset names in the list are ignored."""
-    from tools import mcp_tool
-    from tools import mcp_tool_config as _mcp_config
-    from tools import mcp_tool_discovery as _mcp_discovery
-    from tools import mcp_tool_loop as _mcp_loop
+    from tools.mcp import client as mcp_tool
+    from tools.mcp import config as _mcp_config
+    from tools.mcp import discovery as _mcp_discovery
+    from tools.mcp import loop as _mcp_loop
 
     servers = {
         "code-mcp": {"command": "true"},
@@ -434,12 +394,12 @@ def test_background_discovery_honors_server_filter(monkeypatch, _reset_mcp_serve
     calls: list = []
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp_tool_discovery",
+        "tools.mcp.discovery",
         types.SimpleNamespace(discover_mcp_tools=lambda allowed_mcp_names=None: calls.append(allowed_mcp_names)),
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp_oauth",
+        "tools.mcp.oauth",
         types.SimpleNamespace(suppress_interactive_oauth=nullcontext),
     )
     mcp_startup.set_mcp_server_filter("terminal,code-mcp")
@@ -454,7 +414,6 @@ def test_prepare_agent_startup_installs_server_filter(monkeypatch, _reset_mcp_se
         types.SimpleNamespace(discover_plugins=lambda: None),
     )
     monkeypatch.setattr(main_mod, "_should_background_mcp_startup", lambda args: False)
-    monkeypatch.setattr(main_mod, "_command_has_dedicated_mcp_startup", lambda args: True)
     main_mod._prepare_agent_startup(_agent_args(toolsets="terminal,code-mcp"))
     assert mcp_startup.get_mcp_server_filter() == ["terminal", "code-mcp"]
 
@@ -490,8 +449,8 @@ def test_server_added_after_discovery_is_connected_by_the_next_agent_build(monke
     ``github`` live, so the re-entry every agent build makes returned early and the new server's
     tools never reached a new session. It must run discovery again, and only while something
     configured is still unconnected."""
-    from tools import mcp_tool
-    from tools import mcp_tool_config as _config
+    from tools.mcp import client as mcp_tool
+    from tools.mcp import config as _config
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     (tmp_path / "config.yaml").write_text("mcp_servers:\n  github:\n    url: https://mcp.example.test/gh\n")

@@ -1,3 +1,6 @@
+import fs from 'node:fs'
+import path from 'node:path'
+
 import type { AppUpdater } from 'electron-updater'
 
 import { applyPackagedHandoff } from './packaged-handoff'
@@ -15,23 +18,126 @@ export interface MacStrategyDeps {
   beforeInstall: () => Promise<void>
   onInstallFailure: () => Promise<void>
   emitProgress: (payload: { stage: string; message: string; percent: number | null }) => void
+  /** The running Hermes.app; Squirrel must be able to replace it in place. */
+  bundlePath?: string
+  /** fs.accessSync stand-in for tests. */
+  access?: (file: string, mode: number) => void
+}
+
+const READ_ONLY_LOCATION =
+  'Hermes can not install updates while it runs from this location (its disk image, or a temporary copy macOS made). ' +
+  'Quit Hermes, drag Hermes into the Applications folder in Finder (if it is already there, drag it out and back in), ' +
+  'then open it and install the update again.'
+
+/**
+ * Squirrel.Mac can not replace a bundle on a read-only volume, and finds out only
+ * after quitAndInstall: Hermes quit, nothing installed, and the next start offered
+ * the same update. App Translocation (a quarantined app run from Downloads) and a
+ * mounted disk image are both read-only. Returns the user-facing reason, or null.
+ */
+export function macReadOnlyBundleReason(
+  bundlePath: string,
+  access: (file: string, mode: number) => void = fs.accessSync
+): null | string {
+  if (bundlePath.includes('/AppTranslocation/')) {
+    return READ_ONLY_LOCATION
+  }
+
+  try {
+    access(path.dirname(bundlePath), fs.constants.W_OK)
+  } catch (error) {
+    // EACCES (a root-owned folder) is Squirrel's to handle: it asks for an admin password.
+    if ((error as NodeJS.ErrnoException).code === 'EROFS') {
+      return READ_ONLY_LOCATION
+    }
+  }
+
+  return null
 }
 
 export class MacStrategy implements UpdaterStrategy {
   readonly mechanism = 'electron-updater' as const
+  readonly canPrestage: boolean
   private applying = false
+  private prepared: { version: string } | null = null
+  private preparing: Promise<{ version: string } | null> | null = null
 
-  constructor(private readonly deps: MacStrategyDeps) {}
+  constructor(private readonly deps: MacStrategyDeps) {
+    this.canPrestage = !deps.expectedVersion
+  }
+
+  preparedVersion(): string | undefined {
+    return this.prepared?.version
+  }
 
   async check(): Promise<UpdaterStatusWire> {
     if (this.applying) {
       throw new Error('An update is already in progress.')
     }
 
-    return this.checkRelease()
+    return (await this.checkRelease()).status
   }
 
-  private async checkRelease(): Promise<UpdaterStatusWire> {
+  async prepare(): Promise<{ version: string } | null> {
+    if (this.applying || !this.canPrestage) {
+      return null
+    }
+
+    if (this.preparing) {
+      return this.preparing
+    }
+
+    const run = (async (): Promise<{ version: string } | null> => {
+      const outcome = await this.prepareRelease(false)
+
+      return outcome.kind === 'ready' ? { version: outcome.version } : null
+    })()
+
+    this.preparing = run
+
+    try {
+      return await run
+    } finally {
+      if (this.preparing === run) {
+        this.preparing = null
+      }
+    }
+  }
+
+  private async prepareRelease(
+    emitProgress: boolean
+  ): Promise<{ kind: 'ready'; version: string } | { kind: 'up-to-date' } | { kind: 'read-only'; reason: string }> {
+    const readOnly = this.deps.bundlePath ? macReadOnlyBundleReason(this.deps.bundlePath, this.deps.access) : null
+
+    if (readOnly) {
+      return { kind: 'read-only', reason: readOnly }
+    }
+
+    const { status, version } = await this.checkRelease()
+
+    if (!status.updateAvailable) {
+      this.prepared = null
+
+      return { kind: 'up-to-date' }
+    }
+
+    if (this.prepared?.version !== version) {
+      this.prepared = null
+      const files = await this.deps.updater.downloadUpdate()
+      await this.deps.verifyDownload?.(files)
+
+      if (emitProgress) {
+        this.deps.emitProgress({ stage: 'prepare', message: 'Verifying the signed macOS update.', percent: null })
+      }
+
+      await this.deps.prepareInstall()
+      this.prepared = { version }
+    }
+
+    return { kind: 'ready', version }
+  }
+
+  private async checkRelease(): Promise<{ status: UpdaterStatusWire; version: string }> {
     const result = await this.deps.updater.checkForUpdates()
 
     if (!result) {
@@ -42,14 +148,27 @@ export class MacStrategy implements UpdaterStrategy {
       throw new Error('Native macOS feed does not match the pinned channel version')
     }
 
+    if (!result.isUpdateAvailable) {
+      this.prepared = null
+    }
+
+    const preparedVersion =
+      result.isUpdateAvailable && this.prepared?.version === result.updateInfo.version ? this.prepared.version : undefined
+
     return {
-      supported: true,
-      mechanism: this.mechanism,
-      currentVersion: this.deps.appVersion,
-      channel: this.deps.channel,
-      latestTag: `v${result.updateInfo.version}`,
-      updateAvailable: result.isUpdateAvailable,
-      fetchedAt: Date.now()
+      version: result.updateInfo.version,
+      status: {
+        supported: true,
+        mechanism: this.mechanism,
+        prestageSupported: this.canPrestage,
+        preparedVersion,
+        prestageStatus: preparedVersion ? 'ready' : undefined,
+        currentVersion: this.deps.appVersion,
+        channel: this.deps.channel,
+        latestTag: `v${result.updateInfo.version}`,
+        updateAvailable: result.isUpdateAvailable,
+        fetchedAt: Date.now()
+      }
     }
   }
 
@@ -67,6 +186,10 @@ export class MacStrategy implements UpdaterStrategy {
     this.deps.updater.on('download-progress', progress)
 
     try {
+      if (this.preparing) {
+        await this.preparing.catch(() => null)
+      }
+
       return await applyPackagedHandoff(
         {
           teardown: this.deps.beforeInstall,
@@ -74,16 +197,16 @@ export class MacStrategy implements UpdaterStrategy {
           emitProgress: this.deps.emitProgress
         },
         async (stop: () => Promise<void>): Promise<UpdaterApplyResultWire> => {
-          const status = await this.checkRelease()
+          const outcome = await this.prepareRelease(true)
 
-          if (!status.updateAvailable) {
+          if (outcome.kind === 'read-only') {
+            throw new Error(outcome.reason)
+          }
+
+          if (outcome.kind === 'up-to-date') {
             return { ok: true, mechanism: this.mechanism }
           }
 
-          const files = await this.deps.updater.downloadUpdate()
-          await this.deps.verifyDownload?.(files)
-          this.deps.emitProgress({ stage: 'prepare', message: 'Verifying the signed macOS update.', percent: null })
-          await this.deps.prepareInstall()
           await stop()
           this.deps.emitProgress({
             stage: 'restart',

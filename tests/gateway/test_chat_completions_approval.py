@@ -8,6 +8,9 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from tests.gateway.test_api_server import _create_app, _make_adapter
+from tests.fixtures.storage_holder import raw_holder
+from tests.fixtures.storage_read import session_row
+from tests.fixtures.storage_seed import seed_session
 
 
 def _approval_agent(decisions):
@@ -16,9 +19,9 @@ def _approval_agent(decisions):
 
     def run_conversation(**_kw):
         # The real blocking wait the terminal guard uses, reached through the turn's contextvar.
-        from tools.approval import _gateway_notify_cb
-        from tools.approval_context import get_current_session_key
-        from tools.approval_gateway_wait import _await_gateway_decision
+        from approval.gate import _gateway_notify_cb
+        from approval.context import get_current_session_key
+        from approval.gateway_wait import _await_gateway_decision
         key = get_current_session_key(default="")
         decisions.append(_await_gateway_decision(
             key, _gateway_notify_cb(key), {"command": "rm -rf /tmp/x", "description": "dangerous",
@@ -31,7 +34,7 @@ def _approval_agent(decisions):
 @pytest.mark.asyncio
 async def test_streamed_completion_approval_resolves_via_runs_endpoint(monkeypatch):
     # Bound the agent thread's blocking wait so a regression fails fast instead of holding teardown.
-    monkeypatch.setattr("tools.approval_context._get_approval_timeout", lambda: 5)
+    monkeypatch.setattr("approval.context._get_approval_timeout", lambda: 5)
     adapter, decisions = _make_adapter(), []
     app = _create_app(adapter)
     app.router.add_post("/v1/runs/{run_id}/approval", adapter._handle_run_approval)
@@ -64,9 +67,9 @@ def _canonical_approval_turn(owner, decisions):
     authority's shared controls exactly as ``TurnRunner._approval_notify_sync`` does."""
     async def handle(event):
         from gateway.session_results import execution_result
-        from tools.approval_gateway_wait import _await_gateway_decision
+        from approval.gateway_wait import _await_gateway_decision
         sid = event.source.chat_id
-        live, generation = owner.sessions[sid], owner.db.get_session(sid)['runtime_generation']
+        live, generation = owner.sessions[sid], session_row(owner.persistence, sid)['runtime_generation']
 
         def notify(data):
             owner.register_approval(sid, generation, live.route, data)
@@ -94,7 +97,7 @@ async def test_canonical_streamed_approval_reaches_sse_and_resolves_via_runs_end
     """Under the session authority the advertised stream run id is bound to its exact durable
     admission: the shared approval prompt reaches the SSE, and the generation-fenced reply to
     ``POST /v1/runs/{run_id}/approval`` resolves the same waiter WS viewers see."""
-    monkeypatch.setattr("tools.approval_context._get_approval_timeout", lambda: 5)
+    monkeypatch.setattr("approval.context._get_approval_timeout", lambda: 5)
     decisions = []
     owner.runner._handle_message = _canonical_approval_turn(owner, decisions)
     app = _create_app(api)
@@ -105,7 +108,7 @@ async def test_canonical_streamed_approval_reaches_sse_and_resolves_via_runs_end
                 "model": "hermes-agent", "stream": True, "messages": [{"role": "user", "content": "hi"}]})
             prefix = "chatcmpl"
         else:
-            owner.db.create_session("api-stream", source="api_server")
+            seed_session(owner.persistence, "api-stream", "api_server")
             resp = await cli.post("/api/sessions/api-stream/chat/stream", json={"message": "hi"})
             prefix = "run_"
         assert resp.status == 200, await resp.text()
@@ -131,7 +134,7 @@ async def test_exact_streamed_retry_replays_the_already_pending_approval(api, ow
     (same session, Idempotency-Key, auth scope) reuses the admission under a new completion id.
     The prompt was published before the retry subscribed, so the retry stream must replay it from
     the authority's pending controls, or an SSE-only client waits on a prompt it never sees."""
-    monkeypatch.setattr("tools.approval_context._get_approval_timeout", lambda: 15)
+    monkeypatch.setattr("approval.context._get_approval_timeout", lambda: 15)
     decisions = []
     owner.runner._handle_message = _canonical_approval_turn(owner, decisions)
     api._api_key = "pending-retry-key-long-enough"
@@ -160,6 +163,6 @@ async def test_exact_streamed_retry_replays_the_already_pending_approval(api, ow
         text = await asyncio.wait_for(retry.text(), 10)
     assert "[DONE]" in text and text.count("event: approval.request") == 0  # replayed exactly once
     assert [d["choice"] for d in decisions] == ["once"]
-    with owner.db._read_ctx() as conn:
+    with raw_holder(owner.persistence)._read_ctx() as conn:
         rows = conn.execute("SELECT status FROM session_admissions WHERE principal_id='api'").fetchall()
     assert [r[0] for r in rows] == ["terminal"]

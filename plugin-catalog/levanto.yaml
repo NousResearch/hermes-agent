@@ -1,0 +1,22 @@
+name: levanto
+repo: https://github.com/levantolabs/hermes-levanto
+sha: 4cdece08b421b3c74e84f36a774600faefb4528e
+description: "Levanto Sage tool-call guard plus sage_decide, sage_decide_batch, sage_extract and sage_extract_batch tools. Before a risky tool call runs (terminal, file writes, messages, code, browser, MCP), Sage reads the conversation and asks you to approve a call that changes, deletes or sends something you did not ask for, such as an instruction hidden in a file or web page. Disclosure — for each checked tool call, sends the conversation (your messages, the agent's replies, tool calls and their outputs, trimmed; never the system prompt) and the pending call to https://api.levanto.ai/v1/decisions; the sage_ tools send what the agent passes them to api.levanto.ai, including an image file the agent names. Needs a Levanto API key (LEVANTO_API_KEY, read through Hermes's secret store). Nothing is stored on disk. If Sage can't be reached, the call runs unchecked unless on_error is set to block or approve."
+maintainer: levantolabs
+tier: community
+category: tools
+requires_hermes: ">=0.23.5"
+version: "0.2.1"
+capabilities:
+  provides_tools:
+    - sage_decide
+    - sage_decide_batch
+    - sage_extract
+    - sage_extract_batch
+  provides_hooks:
+    - pre_llm_call
+    - post_tool_call
+    - pre_tool_call
+  provides_middleware: []
+  requires_env:
+    - LEVANTO_API_KEY

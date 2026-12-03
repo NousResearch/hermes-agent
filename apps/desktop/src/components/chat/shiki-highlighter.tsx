@@ -1,7 +1,7 @@
 'use client'
 
 import type { SyntaxHighlighterProps } from '@assistant-ui/react-streamdown'
-import { type FC, lazy, Suspense, useMemo } from 'react'
+import { type FC, lazy, Suspense, useMemo, useRef } from 'react'
 
 import { hasHttpUrlHost } from '@/app/chat/composer/url-refs'
 import { referenceRe, unquoteReferenceValue } from '@/components/assistant-ui/reference-kinds'
@@ -11,6 +11,7 @@ import { ExpandableBlock } from '@/components/chat/expandable-block'
 // chunk can import them without pulling this module into the shiki bundle.
 import { SHIKI_COLOR_REPLACEMENTS } from '@/components/chat/shiki-config'
 import { CopyButton } from '@/components/ui/copy-button'
+import { useSeenOnce } from '@/hooks/use-seen-once'
 import { useI18n } from '@/i18n'
 import { hostHas } from '@/lib/host-capabilities'
 import { isLikelyProseCodeBlock } from '@/lib/markdown-code'
@@ -92,6 +93,37 @@ export const LazyShiki: FC<CachedShikiBlockProps> = ({ language, code, theme, co
     </Suspense>
   </ShikiChunkBoundary>
 )
+
+/**
+ * A fence this far outside the viewport still counts as about to be read, so
+ * its highlight is ready by the time it scrolls in.
+ */
+const HIGHLIGHT_ROOT_MARGIN = '300px 0px'
+
+/**
+ * Keeps a fence as plain `<pre><code>` until it approaches the viewport, then
+ * mounts the lazy Shiki chunk. Mounting a transcript used to import Shiki and
+ * tokenize every code block in it — a code-heavy reply with 40 fences meant 40
+ * oniguruma passes on the main thread before the reader had scrolled past the
+ * first screen. The placeholder has the highlighted markup's exact geometry
+ * (same `.rs-root`/`pre.shiki`/`code` structure, inherited font and line
+ * height), so tokens swapping in causes no layout shift. Visibility latches:
+ * scrolling away never reverts a highlighted block, and cached HTML still
+ * paints synchronously on a warm remount once the block is seen.
+ */
+export const ViewportShiki: FC<CachedShikiBlockProps> = ({ language, code, theme, colorReplacements }) => {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const seen = useSeenOnce(containerRef, true, {
+    checkInitialVisibility: true,
+    rootMargin: HIGHLIGHT_ROOT_MARGIN
+  })
+
+  if (!seen) {
+    return <PlainShiki code={code} elementRef={containerRef} />
+  }
+
+  return <LazyShiki code={code} colorReplacements={colorReplacements} language={language} theme={theme} />
+}
 
 export function exceedsHighlightBudget(code: string): boolean {
   if (code.length > MAX_HIGHLIGHT_CHARS) {
@@ -212,7 +244,11 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
             {plain ? (
               <PlainCode code={content} />
             ) : (
-              <LazyShiki code={content} colorReplacements={SHIKI_COLOR_REPLACEMENTS} language={language || 'text'} />
+              <ViewportShiki
+                code={content}
+                colorReplacements={SHIKI_COLOR_REPLACEMENTS}
+                language={language || 'text'}
+              />
             )}
           </Pre>
         </ExpandableBlock>

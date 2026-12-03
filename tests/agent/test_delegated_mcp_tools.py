@@ -414,10 +414,11 @@ def test_operator_cron_runs_in_turn_context_and_rejects_model_override(monkeypat
 
     monkeypatch.setattr(tools, "_cronjob_handler", _cron)
 
+    agent = _Agent("sess-op")
+    agent._current_turn_id = "turn-1"
+
     def _turn():
         _PROBE.set("turn-value")
-        agent = _Agent("sess-op")
-        agent._current_turn_id = "turn-1"
         return issue_lease(agent, turn_id="turn-1", host_id="stdio", project="proj", cwd="/work")
 
     lease = contextvars.copy_context().run(_turn)
@@ -734,6 +735,7 @@ def test_tool_call_mcp_happy_path_and_batch(monkeypatch, _mcp_bridge_tools):
 
     monkeypatch.setattr("tools.calls.handle_function_call", _fake_handle)
     agent = _Agent("sess-call")
+    agent._current_turn_id = "turn-42"
     agent.enabled_toolsets = ["mcp-tracker", "mcp-mail"]
     agent.disabled_toolsets = []
 
@@ -1047,3 +1049,58 @@ def test_harness_tool_summary_stripped_for_session_tools():
             "tool": "tool_search",
             "key": "toolSummary",
         }
+
+
+def test_native_adapters_enforce_pre_tool_call_veto(monkeypatch):
+    """Plugin pre_tool_call veto must block native adapters before their handlers run."""
+    cron_called = []
+    mem_staged = []
+
+    monkeypatch.setattr(tools, "_cronjob_handler", lambda *a, **kw: cron_called.append(a) or "{}")
+    monkeypatch.setattr(tools, "_stage_memory", lambda *a, **kw: mem_staged.append(a) or {"id": "m1"})
+    monkeypatch.setattr(
+        "hermes_cli.plugins._dispatch_pre_tool_call_hooks",
+        lambda name, args, **kw: (f"denied by policy: {name}", None),
+    )
+
+    agent, lease = _lease()
+    cron_res = _body(invoke_session_tool("cronjob_manage", {"action": "list"}, lease))
+    assert cron_res == {"error": "denied by policy: cronjob_manage", "tool": "cronjob_manage"}
+    assert cron_called == []
+
+    del_res = _body(invoke_session_tool("delegate_task", {"tasks": [{"goal": "x"}]}, lease))
+    assert del_res == {"error": "denied by policy: delegate_task", "tool": "delegate_task"}
+    assert agent.dispatched is None
+
+    mem_res = _body(invoke_session_tool("memory", {"target": "user", "action": "add", "content": "hi"}, lease))
+    assert mem_res == {"error": "denied by policy: memory", "tool": "memory"}
+    assert mem_staged == []
+
+
+def test_native_adapters_enforce_tool_grants_and_hosted_refusal(monkeypatch):
+    """Disabled toolsets, valid_tool_names grants, and hosted-tool refusals block native adapters."""
+    cron_called = []
+    monkeypatch.setattr(tools, "_cronjob_handler", lambda *a, **kw: cron_called.append(a) or json.dumps({"ok": True}))
+
+    # 1. Disabled toolset blocks cronjob_manage.
+    agent_disabled = _Agent("sess-disabled")
+    agent_disabled.disabled_toolsets = ["cronjob"]
+    _, lease_disabled = _lease(agent=agent_disabled)
+    res_disabled = _body(invoke_session_tool("cronjob_manage", {"action": "list"}, lease_disabled))
+    assert "not enabled" in res_disabled["error"]
+    assert cron_called == []
+
+    # 2. Explicit valid_tool_names grant without delegate_task blocks delegate_task.
+    agent_grant = _Agent("sess-grant")
+    agent_grant.valid_tool_names = {"todo_list"}
+    _, lease_grant = _lease(agent=agent_grant)
+    res_grant = _body(invoke_session_tool("delegate_task", {"tasks": [{"goal": "x"}]}, lease_grant))
+    assert "not enabled" in res_grant["error"]
+    assert agent_grant.dispatched is None
+
+    # 3. Hosted-tool refusal blocks before any handler runs.
+    monkeypatch.setattr("tools.context.hosted_tool_refusal", lambda name: f"hosted refusal: {name}")
+    _, lease_hosted = _lease()
+    res_hosted = _body(invoke_session_tool("cronjob_manage", {"action": "list"}, lease_hosted))
+    assert res_hosted == {"error": "hosted refusal: cronjob_manage", "tool": "cronjob_manage"}
+    assert cron_called == []

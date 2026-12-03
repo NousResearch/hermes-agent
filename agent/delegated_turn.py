@@ -40,38 +40,14 @@ def _turn_project(agent: Any) -> Optional[str]:
     return None
 
 
-def _drain_delegate_task_completions(agent: Any, turn_id: Any) -> None:
-    """Mark this parent's still-undelivered delegate completions for ``turn_id``.
-
-    Synchronous. Does not wait on children, start a model call, or append a
-    transcript row. Already-delivered rows are left untouched. Missing state
-    is a no-op.
-    """
-    pending = getattr(agent, "_pending_delegate_completions", None)
-    if not pending:
-        return
-    session_id = getattr(agent, "session_id", None)
-    for item in pending:
-        if not isinstance(item, dict):
-            continue
-        if item.get("turn_id") != turn_id:
-            continue
-        if item.get("delivered"):
-            continue
-        if "parent_session_id" in item and item.get("parent_session_id") != session_id:
-            continue
-        item["delivered"] = True
-
-
 def _delegated_epilogue(agent: Any, s: Any, delegated_result: Any) -> None:
-    """Fire ``post_llm_call`` and drain delegate completions for a returned turn.
+    """Fire ``post_llm_call`` for a returned delegated turn.
 
     Does not finalize, persist a second assistant row, compress, review, or
-    issue a side-question token. Hook and drain errors are logged and swallowed.
-    A detached fork skips the hook and still drains.
+    issue a side-question token. Hook errors are logged and swallowed. A
+    detached fork skips the hook. Async delegation completions flow through
+    the shared ``process_registry.completion_queue`` drained between turns.
     """
-    import agent.conversation_loop as cl
-
     if not getattr(agent, "_persist_disabled", False):
         try:
             from agent.turn_finalizer import _invoke_hook_safely
@@ -92,10 +68,6 @@ def _delegated_epilogue(agent: Any, s: Any, delegated_result: Any) -> None:
             )
         except Exception as exc:
             logger.warning("post_llm_call hook failed: %s", exc, exc_info=True)
-    try:
-        cl._drain_delegate_task_completions(agent, s.turn_id)
-    except Exception as exc:
-        logger.warning("delegate completion drain failed: %s", exc, exc_info=True)
 
 
 def _stdio_lease_push(agent: Any, lease: Any, *, clear: bool) -> None:

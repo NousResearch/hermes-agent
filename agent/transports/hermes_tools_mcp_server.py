@@ -82,6 +82,22 @@ _STATELESS_INSTRUCTIONS = (
 )
 
 _BRIDGE_CLIENT = None
+_BOOTSTRAP_SECRET: str | None = None
+
+
+def _consume_bootstrap_secret() -> str:
+    """Drain one-shot inherited FD bootstrap once, else fall back to env."""
+    global _BOOTSTRAP_SECRET
+    if _BOOTSTRAP_SECRET:
+        return _BOOTSTRAP_SECRET
+    import agent.transports.delegated_mcp_uds as uds
+
+    if os.environ.get(uds.BOOTSTRAP_FD_ENV):  # health: allow HX002 -- parent-to-child stdio IPC bootstrap fd, not user config
+        secret = uds.read_bootstrap_from_env(consume_fd=True)
+        if secret:
+            _BOOTSTRAP_SECRET = secret
+        return secret
+    return os.environ.get("HERMES_DELEGATED_MCP_BOOTSTRAP") or ""  # health: allow HX002 -- parent-to-child stdio IPC bootstrap secret, not user config
 
 
 def _ensure_exposed_tools_discovered() -> None:
@@ -194,7 +210,7 @@ def _attach_session_tools(server: Any) -> None:
     if getattr(server, "_session_tools_attached", False):
         return
     socket_path = os.environ.get("HERMES_DELEGATED_MCP_SOCKET") or ""  # health: allow HX002 -- parent-to-child stdio IPC socket path, not user config
-    bootstrap = os.environ.get("HERMES_DELEGATED_MCP_BOOTSTRAP") or ""  # health: allow HX002 -- parent-to-child stdio IPC bootstrap secret, not user config
+    bootstrap = _consume_bootstrap_secret()
     if not socket_path or not bootstrap:
         return
     import agent.transports.delegated_mcp_tools as delegated
@@ -203,7 +219,7 @@ def _attach_session_tools(server: Any) -> None:
 
     client = _BRIDGE_CLIENT
     if client is None or getattr(client, "_sock", None) is None:
-        client = uds.StdioBridgeClient()
+        client = uds.StdioBridgeClient(bootstrap=bootstrap)
         if not client.connect(uds.LIST_CONNECT_BUDGET_S):
             client.close()
             return
@@ -245,6 +261,10 @@ def _build_server() -> Any:
 
     mcp = MCPServer(HERMES_TOOLS_MCP_SERVER_NAME, instructions=_STATELESS_INSTRUCTIONS)
     session_names = set(SESSION_TOOL_NAMES)
+    # Eagerly drain and close any one-shot inherited bootstrap FD before the server
+    # serves tools so the pipe buffer is empty before any harness command runs.
+    if os.environ.get("HERMES_DELEGATED_MCP_BOOTSTRAP_FD"):  # health: allow HX002 -- parent-to-child stdio IPC bootstrap fd, not user config
+        _consume_bootstrap_secret()
     _ensure_exposed_tools_discovered()
 
     for name in EXPOSED_TOOLS:

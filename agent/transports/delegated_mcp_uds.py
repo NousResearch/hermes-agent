@@ -1,15 +1,18 @@
-"""Parent Unix-socket bridge for stdio session tools.
+"""Parent Unix-socket bridge for stdio session tools (Linux-only).
 
 Fail-closed rules: the peer uid must equal ``os.geteuid()``, each child presents
 its own bootstrap secret, session calls are checked with ``host_id="stdio"``,
-and the lease token is never placed in environ. Platforms without peer
-credentials do not listen. This front has no TCP listener and no loopback
-substitute.
+and the lease token is never placed in environ. This bridge relies on Linux
+``/proc/self/fd`` directory-fd socket binding and ``SO_PEERCRED`` peer
+credentials, and fails closed on non-Linux hosts (Windows, macOS, BSD). This
+front has no TCP listener and no loopback substitute.
 """
 
 from __future__ import annotations
 
 import atexit
+import contextvars
+import errno
 import hmac
 import json
 import logging
@@ -20,15 +23,17 @@ import select
 import socket
 import stat
 import struct
+import sys
 import threading
 import weakref
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
 
 SOCKET_ENV = "HERMES_DELEGATED_MCP_SOCKET"
 BOOTSTRAP_ENV = "HERMES_DELEGATED_MCP_BOOTSTRAP"
+BOOTSTRAP_FD_ENV = "HERMES_DELEGATED_MCP_BOOTSTRAP_FD"
 DEFAULT_CALL_TIMEOUT_S = 60.0
 MAX_FRAME_BYTES = 1 << 20
 WRITER_QUEUE_MAX = 16
@@ -37,7 +42,6 @@ HOST_ID = "stdio"
 _BOOTSTRAP_MAX_LEN = 128
 _CANCEL_ATTR = "_delegated_mcp_cancel"
 
-_SOCK_NAME = "bridge.sock"
 _DUMMY_BOOTSTRAP = secrets.token_urlsafe(32)
 
 _state = threading.Lock()
@@ -46,19 +50,65 @@ _worker_lock = threading.Lock()
 _refs = 0
 _runtime: _Runtime | None = None
 _conns: list[_Conn] = []
-_children: list[tuple[str, weakref.ref, Any]] = []
+_children: list[tuple[str, weakref.ref, Any, str, contextvars.Context]] = []
 _workers: dict[int, _Worker] = {}
 _atexit_registered = False
 _stdio_client_for_tests: StdioBridgeClient | None = None
 
 
+def _sock_name() -> str:
+    """Process-unique socket filename so sibling Hermes processes never collide."""
+    return f"bridge-{os.getpid()}.sock"
+
+
+def _lock_name(sock_name: str) -> str:
+    return f"{sock_name}.lock"
+
+
+def _thread_in_context(
+    ctx: contextvars.Context | None,
+    target: Callable[..., Any],
+    *,
+    args: tuple[Any, ...] = (),
+    name: str,
+) -> threading.Thread:
+    """Create a daemon thread bound to *ctx* (or the caller's current ContextVars)."""
+    def _build() -> threading.Thread:
+        return threading.Thread(
+            target=contextvars.copy_context().run,
+            args=(target, *args),
+            name=name,
+            daemon=True,
+        )
+
+    if ctx is None:
+        return _build()
+    return ctx.copy().run(_build)
+
+
 class _Runtime:
-    def __init__(self, sock: socket.socket, path: Path) -> None:
+    def __init__(
+        self,
+        sock: socket.socket,
+        path: Path,
+        *,
+        dev: int,
+        ino: int,
+        lock_fd: int | None = None,
+        lock_path: Path | None = None,
+        lock_ino: int | None = None,
+    ) -> None:
         self.sock = sock
         self.path = path
+        self.dev = dev
+        self.ino = ino
+        self.lock_fd = lock_fd
+        self.lock_path = lock_path
+        self.lock_ino = lock_ino
+        self.creator_pid = os.getpid()
         self.stop = threading.Event()
-        self.thread = threading.Thread(
-            target=_demux, args=(self,), name="delegated-mcp-bridge", daemon=True,
+        self.thread = _thread_in_context(
+            None, _demux, args=(self,), name="delegated-mcp-bridge",
         )
 
 
@@ -68,6 +118,8 @@ class _Conn:
         self.buf = bytearray()
         self.outbox: queue.Queue[bytes] = queue.Queue(maxsize=WRITER_QUEUE_MAX)
         self._agent: weakref.ref | None = None
+        self.home_key: str | None = None
+        self.context: contextvars.Context | None = None
         self.ready = False
         self.closed = False
         self.rejected = False
@@ -77,30 +129,58 @@ class _Conn:
         ref = self._agent
         return None if ref is None else ref()
 
-    def bind(self, agent: Any) -> None:
+    def bind(
+        self,
+        agent: Any,
+        *,
+        home_key: str,
+        context: contextvars.Context,
+    ) -> None:
         self._agent = _agent_ref(agent)
+        self.home_key = home_key
+        self.context = context
         self.ready = True
 
 
 class _Worker:
-    def __init__(self, agent: Any) -> None:
-        self.agent = agent
+    def __init__(
+        self,
+        agent: Any,
+        *,
+        home_key: str,
+        context: contextvars.Context,
+    ) -> None:
+        self.agent_id = id(agent)
+        self._agent_ref = _agent_ref(agent)
+        self.home_key = home_key
+        self.context = context
         self.queue: queue.Queue[Any] = queue.Queue(maxsize=1)
         self.stop = threading.Event()
-        self.thread = threading.Thread(
-            target=_worker_main, args=(self,), name="delegated-mcp-worker", daemon=True,
+        self.thread = _thread_in_context(
+            context, _worker_main, args=(self,), name="delegated-mcp-worker",
         )
+
+    def agent(self) -> Any:
+        ref = self._agent_ref
+        return None if ref is None else ref()
 
 
 def bridge_path() -> Path:
-    """``<HERMES_HOME>/run/delegated-mcp/bridge.sock``. One socket per process."""
+    """``<HERMES_HOME>/run/delegated-mcp/bridge-<pid>.sock``. One socket per process."""
+    with _state:
+        if _runtime is not None:
+            return _runtime.path
     from hermes_constants import get_hermes_home
 
-    return Path(get_hermes_home()) / "run" / "delegated-mcp" / _SOCK_NAME
+    return Path(get_hermes_home()) / "run" / "delegated-mcp" / _sock_name()
 
 
 def peer_credentials_supported() -> bool:
-    """True when this platform can read a Unix-socket peer uid."""
+    """True when this host supports the Linux UDS bridge and peer-uid checks."""
+    if not sys.platform.startswith("linux"):
+        return False
+    if _current_euid() is None:
+        return False
     if hasattr(socket, "SO_PEERCRED"):
         return True
     return callable(getattr(socket, "getpeereid", None))
@@ -127,11 +207,8 @@ def _peer_uid(conn: socket.socket) -> int | None:
 
 
 def _mkdir_0700(path: Path) -> None:
-    previous = os.umask(0)
-    try:
-        os.mkdir(path, 0o700)
-    finally:
-        os.umask(previous)
+    """Create ``path`` at mode 0o700 under the existing process umask (never relaxes umask)."""
+    os.mkdir(path, 0o700)
 
 
 def _ensure_dir(path: Path, *, require_mode: bool) -> bool:
@@ -173,28 +250,93 @@ def _socket_mode_ok(st: os.stat_result) -> bool:
     return _socket_owned(st) and stat.S_IMODE(st.st_mode) == 0o600
 
 
-def _clear_stale_socket(dir_fd: int) -> bool:
-    """Unlink a stale socket only when ``lstat`` proves ``S_ISSOCK`` and our uid."""
+def _acquire_socket_lock(dir_fd: int, sock_name: str) -> tuple[int, int] | None:
+    """Acquire an exclusive non-blocking flock guarding *sock_name* inside *dir_fd*."""
     try:
-        st = os.lstat(_SOCK_NAME, dir_fd=dir_fd)
+        import fcntl
+    except ImportError:
+        return None
+    name = _lock_name(sock_name)
+    flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
+    cloexec = getattr(os, "O_CLOEXEC", 0)
+    if cloexec:
+        flags |= cloexec
+    try:
+        fd = os.open(name, flags, 0o600, dir_fd=dir_fd)
+    except OSError:
+        return None
+    try:
+        euid = _current_euid()
+        fst = os.fstat(fd)
+        if euid is None or not stat.S_ISREG(fst.st_mode) or fst.st_uid != euid:
+            os.close(fd)
+            return None
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            return None
+        lst = os.lstat(name, dir_fd=dir_fd)
+        if stat.S_ISLNK(lst.st_mode) or lst.st_dev != fst.st_dev or lst.st_ino != fst.st_ino:
+            os.close(fd)
+            return None
+        return fd, fst.st_ino
+    except OSError:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        return None
+
+
+def _socket_is_live(dir_fd: int, sock_name: str) -> bool:
+    """Probe whether an existing Unix socket has an active listener (fail-closed)."""
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        probe.setblocking(False)
+        try:
+            probe.connect(f"/proc/self/fd/{dir_fd}/{sock_name}")
+            return True
+        except ConnectionRefusedError:
+            return False
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            if exc.errno in (errno.ECONNREFUSED, errno.ENOENT):
+                return False
+            # EAGAIN / EINPROGRESS / EPERM / unknown error: treat as live (fail closed).
+            return True
+    finally:
+        try:
+            probe.close()
+        except OSError:
+            pass
+
+
+def _clear_stale_socket(dir_fd: int, sock_name: str) -> bool:
+    """Unlink a socket only when ``lstat`` proves our uid AND a liveness probe confirms it is dead."""
+    try:
+        st = os.lstat(sock_name, dir_fd=dir_fd)
     except FileNotFoundError:
         return True
     except OSError:
         return False
     if not _socket_owned(st):
         return False
+    if _socket_is_live(dir_fd, sock_name):
+        return False
     try:
-        os.unlink(_SOCK_NAME, dir_fd=dir_fd)
+        os.unlink(sock_name, dir_fd=dir_fd)
     except OSError:
         return False
     return True
 
 
-def _fchmod_socket(dir_fd: int, sock: socket.socket) -> None:
+def _fchmod_socket(dir_fd: int, sock_name: str, sock: socket.socket) -> None:
     # Linux open() of a socket pathname returns ENXIO. fchmod the bound fd,
     # which is the same inode the directory-fd bind created.
     try:
-        fd = os.open(_SOCK_NAME, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+        fd = os.open(sock_name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
     except OSError:
         os.fchmod(sock.fileno(), 0o600)
         return
@@ -204,38 +346,69 @@ def _fchmod_socket(dir_fd: int, sock: socket.socket) -> None:
         os.close(fd)
 
 
-def _unlink_owned_name(dir_fd: int) -> None:
+def _unlink_owned_name(
+    dir_fd: int,
+    sock_name: str,
+    *,
+    expected_dev: int | None = None,
+    expected_ino: int | None = None,
+) -> None:
     try:
-        st = os.lstat(_SOCK_NAME, dir_fd=dir_fd)
+        st = os.lstat(sock_name, dir_fd=dir_fd)
     except OSError:
         return
-    if _socket_owned(st):
-        try:
-            os.unlink(_SOCK_NAME, dir_fd=dir_fd)
-        except OSError:
-            pass
+    if not _socket_owned(st):
+        return
+    if expected_dev is not None and st.st_dev != expected_dev:
+        return
+    if expected_ino is not None and st.st_ino != expected_ino:
+        return
+    try:
+        os.unlink(sock_name, dir_fd=dir_fd)
+    except OSError:
+        pass
 
 
-def _create_socket(dir_fd: int, path: Path) -> _Runtime | None:
+def _create_socket(
+    dir_fd: int,
+    sock_name: str,
+    path: Path,
+    *,
+    lock_fd: int | None,
+    lock_path: Path | None,
+    lock_ino: int | None,
+) -> _Runtime | None:
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     ready = False
+    bound_dev: int | None = None
+    bound_ino: int | None = None
     try:
         previous = os.umask(0o177)
         try:
-            sock.bind(f"/proc/self/fd/{dir_fd}/{_SOCK_NAME}")
+            sock.bind(f"/proc/self/fd/{dir_fd}/{sock_name}")
         finally:
             os.umask(previous)
-        _fchmod_socket(dir_fd, sock)
-        st = os.lstat(_SOCK_NAME, dir_fd=dir_fd)
+        _fchmod_socket(dir_fd, sock_name, sock)
+        st = os.lstat(sock_name, dir_fd=dir_fd)
+        bound_dev, bound_ino = st.st_dev, st.st_ino
         if not _socket_mode_ok(st):
-            _unlink_owned_name(dir_fd)
+            _unlink_owned_name(dir_fd, sock_name, expected_dev=bound_dev, expected_ino=bound_ino)
             return None
         sock.listen(16)
         sock.setblocking(False)
         ready = True
-        return _Runtime(sock, path)
+        return _Runtime(
+            sock,
+            path,
+            dev=bound_dev,
+            ino=bound_ino,
+            lock_fd=lock_fd,
+            lock_path=lock_path,
+            lock_ino=lock_ino,
+        )
     except OSError:
-        _unlink_owned_name(dir_fd)
+        if bound_dev is not None and bound_ino is not None:
+            _unlink_owned_name(dir_fd, sock_name, expected_dev=bound_dev, expected_ino=bound_ino)
         return None
     finally:
         if not ready:
@@ -246,7 +419,10 @@ def _create_socket(dir_fd: int, path: Path) -> _Runtime | None:
 
 
 def _bind_listener() -> _Runtime | None:
-    path = bridge_path()
+    sock_name = _sock_name()
+    from hermes_constants import get_hermes_home
+
+    path = Path(get_hermes_home()) / "run" / "delegated-mcp" / sock_name
     if not _ensure_dir(path.parent.parent, require_mode=False):
         return None
     if not _ensure_dir(path.parent, require_mode=True):
@@ -261,6 +437,10 @@ def _bind_listener() -> _Runtime | None:
         dir_fd = os.open(os.fspath(path.parent), flags)
     except OSError:
         return None
+    lock_fd: int | None = None
+    lock_ino: int | None = None
+    lock_path = path.parent / _lock_name(sock_name)
+    runtime: _Runtime | None = None
     try:
         try:
             st = os.fstat(dir_fd)
@@ -274,27 +454,78 @@ def _bind_listener() -> _Runtime | None:
             or stat.S_IMODE(st.st_mode) != 0o700
         ):
             return None
-        if not _clear_stale_socket(dir_fd):
+        lock_pair = _acquire_socket_lock(dir_fd, sock_name)
+        if lock_pair is None:
             return None
-        return _create_socket(dir_fd, path)
+        lock_fd, lock_ino = lock_pair
+        if not _clear_stale_socket(dir_fd, sock_name):
+            return None
+        runtime = _create_socket(
+            dir_fd,
+            sock_name,
+            path,
+            lock_fd=lock_fd,
+            lock_path=lock_path,
+            lock_ino=lock_ino,
+        )
+        return runtime
     finally:
         os.close(dir_fd)
+        if runtime is None and lock_fd is not None:
+            try:
+                os.close(lock_fd)
+            except OSError:
+                pass
 
 
-def _unlink_ours(path: Path) -> None:
+def _unlink_ours(runtime: _Runtime) -> None:
+    """Unlink only the exact socket (dev, ino) owned by *runtime*, then release its lock."""
     try:
-        st = os.lstat(path)
-    except OSError:
-        return
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISSOCK(st.st_mode):
-        return
-    euid = _current_euid()
-    if euid is None or st.st_uid != euid:
-        return
+        try:
+            st = os.lstat(runtime.path)
+        except OSError:
+            st = None
+        if st is not None and _socket_owned(st) and st.st_dev == runtime.dev and st.st_ino == runtime.ino:
+            try:
+                os.unlink(runtime.path)
+            except OSError:
+                pass
+    finally:
+        if runtime.lock_path is not None and runtime.lock_ino is not None:
+            try:
+                lst = os.lstat(runtime.lock_path)
+                euid = _current_euid()
+                if (
+                    euid is not None
+                    and not stat.S_ISLNK(lst.st_mode)
+                    and stat.S_ISREG(lst.st_mode)
+                    and lst.st_uid == euid
+                    and lst.st_ino == runtime.lock_ino
+                ):
+                    os.unlink(runtime.lock_path)
+            except OSError:
+                pass
+        if runtime.lock_fd is not None:
+            try:
+                os.close(runtime.lock_fd)
+            except OSError:
+                pass
+            runtime.lock_fd = None
+
+
+def _stop_worker(worker: _Worker) -> None:
+    worker.stop.set()
     try:
-        os.unlink(path)
-    except OSError:
-        pass
+        worker.queue.put_nowait(None)
+    except queue.Full:
+        try:
+            worker.queue.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            worker.queue.put_nowait(None)
+        except queue.Full:
+            pass
 
 
 def _stop_workers() -> None:
@@ -302,11 +533,7 @@ def _stop_workers() -> None:
         workers = list(_workers.values())
         _workers.clear()
     for worker in workers:
-        worker.stop.set()
-        try:
-            worker.queue.put_nowait(None)
-        except queue.Full:
-            pass
+        _stop_worker(worker)
 
 
 def _shutdown_runtime(runtime: _Runtime) -> None:
@@ -324,16 +551,20 @@ def _shutdown_runtime(runtime: _Runtime) -> None:
         _conns.clear()
     for conn in conns:
         conn.closed = True
+        conn._agent = None
+        conn.context = None
         try:
             conn.sock.close()
         except OSError:
             pass
-    _unlink_ours(runtime.path)
+    _unlink_ours(runtime)
 
 
 def _atexit_release() -> None:
     global _refs
     with _state:
+        if _runtime is not None and os.getpid() != _runtime.creator_pid:
+            return
         _refs = min(_refs, 1)
     release_listener()
 
@@ -383,18 +614,51 @@ def _agent_ref(agent: Any) -> Any:
 
 
 def register_child(agent: Any) -> str:
-    """Mint a 256-bit bootstrap secret bound to ``agent``. Not written to environ."""
+    """Mint a 256-bit bootstrap secret bound to ``agent`` and its trusted profile context.
+
+    Captures the caller's ``hermes_home_key()`` and ``ContextVars`` at
+    registration time so worker threads validate and dispatch named-profile
+    leases under the agent's trusted home rather than the process default.
+    """
+    from hermes_constants import hermes_home_key
+
     secret = secrets.token_urlsafe(32)
+    home_key = hermes_home_key()
+    reg_context = contextvars.copy_context()
     with _state:
-        # The registry holds the agent until unregister. The connection itself
-        # keeps only a weakref, so a dropped peer does not extend that lifetime.
-        _children.append((secret, _agent_ref(agent), agent))
+        # The registry holds the agent until unregister. Connections and workers
+        # keep only weakrefs, so retiring a child releases strong ownership.
+        _children.append((secret, _agent_ref(agent), agent, home_key, reg_context))
     return secret
 
 
 def unregister_child(agent: Any) -> None:
+    """Unregister *agent* and retire its worker, bridge connections, and active leases."""
     with _state:
         _children[:] = [row for row in _children if row[2] is not agent]
+
+    retired_workers: list[_Worker] = []
+    with _worker_lock:
+        for key, worker in list(_workers.items()):
+            w_agent = worker.agent()
+            if w_agent is agent or w_agent is None:
+                retired_workers.append(_workers.pop(key))
+    for worker in retired_workers:
+        _stop_worker(worker)
+
+    with _conn_lock:
+        bound_conns = [conn for conn in _conns if conn.agent() is agent or conn.agent() is None]
+    for conn in bound_conns:
+        _drop(conn)
+
+    from agent.delegated_mcp_scope import purge_agent_leases
+
+    purge_agent_leases(agent)
+    if getattr(agent, "_delegated_mcp_lease", None) is not None:
+        try:
+            agent._delegated_mcp_lease = None
+        except (AttributeError, TypeError):
+            pass
 
 
 def _bootstrap_comparable(presented: Any) -> bool:
@@ -414,22 +678,34 @@ def _digest(left: str, right: str) -> bool:
         return False
 
 
-def _match_bootstrap(presented: Any) -> Any:
+def _match_bootstrap_entry(
+    presented: Any,
+) -> tuple[Any, str, contextvars.Context] | None:
     """Scan every registered secret, then one dummy. No early exit on a hit."""
     with _state:
         snapshot = list(_children)
     valid = _bootstrap_comparable(presented)
-    hits: list[weakref.ref] = []
-    for secret, ref, _agent in snapshot:
+    hits: list[tuple[weakref.ref, str, contextvars.Context]] = []
+    for secret, ref, _agent, home_key, reg_context in snapshot:
         if valid and isinstance(presented, str):
             if _digest(presented, secret):
-                hits.append(ref)
+                hits.append((ref, home_key, reg_context))
         else:
             _digest(_DUMMY_BOOTSTRAP, secret)
     _digest(_DUMMY_BOOTSTRAP, _DUMMY_BOOTSTRAP)
     if not valid or len(hits) != 1:
         return None
-    return hits[0]()
+    ref, home_key, reg_context = hits[0]
+    agent = ref()
+    if agent is None:
+        return None
+    return agent, home_key, reg_context
+
+
+def _match_bootstrap(presented: Any) -> Any:
+    """Return the registered agent matching *presented*, or ``None``."""
+    matched = _match_bootstrap_entry(presented)
+    return None if matched is None else matched[0]
 
 
 def _transmit(sock: socket.socket, data: bytes) -> int | None:
@@ -494,6 +770,8 @@ def _drop(conn: _Conn) -> None:
     if conn.closed:
         return
     conn.closed = True
+    conn._agent = None
+    conn.context = None
     try:
         conn.sock.shutdown(socket.SHUT_WR)
     except OSError:
@@ -508,13 +786,14 @@ def _drop(conn: _Conn) -> None:
 
 
 def _hello(conn: _Conn, frame: dict) -> None:
-    agent = _match_bootstrap(frame.get("bootstrap"))
-    if agent is None:
+    matched = _match_bootstrap_entry(frame.get("bootstrap"))
+    if matched is None:
         _error(conn, None, "bootstrap_rejected", direct=True)
         _drop(conn)
         return
-    conn.bind(agent)
-    _ensure_worker(agent)
+    agent, home_key, reg_context = matched
+    conn.bind(agent, home_key=home_key, context=reg_context)
+    _ensure_worker(agent, home_key=home_key, context=reg_context)
     body: dict[str, Any] = {"type": "hello_ok", "server_id": secrets.token_hex(8)}
     lease = getattr(agent, "_delegated_mcp_lease", None)
     token = getattr(lease, "token", None) if lease is not None else None
@@ -523,12 +802,19 @@ def _hello(conn: _Conn, frame: dict) -> None:
     _write_direct(conn, body)
 
 
-def _ensure_worker(agent: Any) -> _Worker:
+def _ensure_worker(
+    agent: Any,
+    *,
+    home_key: str,
+    context: contextvars.Context,
+) -> _Worker:
     with _worker_lock:
         worker = _workers.get(id(agent))
-        if worker is not None and worker.thread.is_alive() and worker.agent is agent:
+        if worker is not None and worker.thread.is_alive() and worker.agent() is agent:
+            worker.home_key = home_key
+            worker.context = context
             return worker
-        worker = _Worker(agent)
+        worker = _Worker(agent, home_key=home_key, context=context)
         _workers[id(agent)] = worker
         worker.thread.start()
         return worker
@@ -536,7 +822,7 @@ def _ensure_worker(agent: Any) -> _Worker:
 
 def _enqueue_call(conn: _Conn, frame: dict) -> None:
     agent = conn.agent()
-    if agent is None:
+    if agent is None or conn.home_key is None or conn.context is None:
         _error(conn, frame.get("id"), "lease_revoked")
         return
     arguments = frame.get("arguments")
@@ -550,7 +836,7 @@ def _enqueue_call(conn: _Conn, frame: dict) -> None:
         "lease": frame.get("lease"),
         "cancel": threading.Event(),
     }
-    worker = _ensure_worker(agent)
+    worker = _ensure_worker(agent, home_key=conn.home_key, context=conn.context)
     try:
         worker.queue.put_nowait(item)
     except queue.Full:
@@ -757,29 +1043,60 @@ def _clear_call_cancel(agent: Any, lease: Any, cancel: threading.Event) -> None:
 
 
 def _worker_main(worker: _Worker) -> None:
-    while not worker.stop.is_set():
-        try:
-            item = worker.queue.get(timeout=0.2)
-        except queue.Empty:
-            continue
-        if item is None:
-            return
-        _run_call(worker.agent, item)
+    try:
+        while not worker.stop.is_set():
+            try:
+                item = worker.queue.get(timeout=0.2)
+            except queue.Empty:
+                if worker.agent() is None:
+                    return
+                continue
+            if item is None:
+                return
+            agent = worker.agent()
+            if agent is None:
+                _error(item["conn"], item["id"], "lease_revoked")
+                return
+            _run_call(
+                agent,
+                item,
+                expected_home_key=worker.home_key,
+                worker_context=worker.context,
+            )
+    finally:
+        with _worker_lock:
+            if _workers.get(worker.agent_id) is worker:
+                _workers.pop(worker.agent_id, None)
 
 
-def _run_call(agent: Any, item: dict) -> None:
+def _run_call(
+    agent: Any,
+    item: dict,
+    *,
+    expected_home_key: str | None = None,
+    worker_context: contextvars.Context | None = None,
+) -> None:
+    conn = item["conn"]
+    call_id = item["id"]
     lock = _dispatch_lock(agent)
-    lock.acquire()
+    # Quarantine dispatch ownership while any earlier timed-out body is still
+    # unwinding: a new call cannot overtake or overlap an in-flight mutation.
+    if not lock.acquire(timeout=DEFAULT_CALL_TIMEOUT_S):
+        _result(conn, call_id, ok=False, text="tool_timeout")
+        return
+    lock_transferred = False
     lease = None
     cancel: threading.Event | None = None
     try:
-        conn = item["conn"]
-        call_id = item["id"]
         try:
             from agent.delegated_mcp_scope import DelegatedMcpLeaseError, validate_lease
 
-            lease = validate_lease(item["lease"], expected_host_id=HOST_ID)
-            lease = validate_lease(item["lease"], expected_host_id=HOST_ID)
+            lease = validate_lease(
+                item["lease"],
+                expected_host_id=HOST_ID,
+                expected_home_key=expected_home_key,
+                tool_name=item["name"] if isinstance(item.get("name"), str) else None,
+            )
         except DelegatedMcpLeaseError:
             _error(conn, call_id, "lease_revoked")
             return
@@ -794,10 +1111,13 @@ def _run_call(agent: Any, item: dict) -> None:
         done = threading.Event()
         cancel = item["cancel"]
         # Publish before invoke. The body waits on this Event; clearing the
-        # attribute afterward does not unset the Event it already holds.
+        # attribute afterward happens only after _body genuinely exits.
         _publish_call_cancel(agent, lease, cancel)
 
         def _body() -> None:
+            from tools.context import set_interrupt
+
+            tid = threading.current_thread().ident
             try:
                 if cancel.is_set():
                     return
@@ -807,11 +1127,24 @@ def _run_call(agent: Any, item: dict) -> None:
             except Exception as exc:  # health: allow BLE001 -- worker thread captures exception and converts it to a public error code
                 box["error"] = exc
             finally:
+                set_interrupt(False, thread_id=tid)
+                _clear_call_cancel(agent, lease, cancel)
                 done.set()
+                # Release serialization ownership ONLY after the body exits so a
+                # timed-out handler can never race a subsequent call.
+                lock.release()
 
-        threading.Thread(target=_body, daemon=True).start()
+        from tools.context import set_interrupt
+
+        body_thread = _thread_in_context(
+            worker_context, _body, name="delegated-mcp-call",
+        )
+        body_thread.start()
+        lock_transferred = True
         if not done.wait(DEFAULT_CALL_TIMEOUT_S):
             cancel.set()
+            if body_thread.ident is not None:
+                set_interrupt(True, thread_id=body_thread.ident, reason="tool_timeout")
             _result(conn, call_id, ok=False, text="tool_timeout")
             return
         if "error" in box:
@@ -822,9 +1155,10 @@ def _run_call(agent: Any, item: dict) -> None:
             text = "" if text is None else str(text)
         _result(conn, call_id, ok=True, text=text)
     finally:
-        if cancel is not None:
-            _clear_call_cancel(agent, lease, cancel)
-        lock.release()
+        if not lock_transferred:
+            if cancel is not None:
+                _clear_call_cancel(agent, lease, cancel)
+            lock.release()
 
 
 def enqueue_lease_frame(agent: Any, lease: Any, *, clear: bool) -> None:
@@ -853,12 +1187,74 @@ def _notify_stdio_lease_clear(agent: Any, lease: Any) -> None:
     enqueue_lease_frame(agent, lease, clear=True)
 
 
+def read_bootstrap_from_env(*, consume_fd: bool = True) -> str:
+    """Read the per-child bootstrap secret from an inherited FD (preferred) or env.
+
+    When ``HERMES_DELEGATED_MCP_BOOTSTRAP_FD`` is set, reads the secret from that
+    one-shot descriptor and immediately closes it (and pops the env var) so no
+    later child or sibling can reuse it.
+    """
+    raw_fd = (
+        os.environ.pop(BOOTSTRAP_FD_ENV, "")
+        if consume_fd
+        else os.environ.get(BOOTSTRAP_FD_ENV, "")
+    )
+    if raw_fd:
+        try:
+            fd = int(raw_fd)
+        except ValueError:
+            return ""
+        if fd <= 2:
+            return ""
+        chunks: list[bytes] = []
+        total = 0
+        try:
+            while total <= _BOOTSTRAP_MAX_LEN:
+                chunk = os.read(fd, (_BOOTSTRAP_MAX_LEN + 1) - total)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+        except OSError:
+            return ""
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if total > _BOOTSTRAP_MAX_LEN:
+            return ""
+        try:
+            return b"".join(chunks).decode("ascii").strip()
+        except UnicodeDecodeError:
+            return ""
+    return os.environ.get(BOOTSTRAP_ENV) or ""
+
+
+def _connect_unix_socket(sock: socket.socket, path: str) -> None:
+    """Connect *sock* to *path*, using ``/proc/self/fd`` on Linux when *path* exceeds sun_path limits."""
+    if sys.platform.startswith("linux") and len(path.encode("utf-8")) >= 100:
+        sock_path = Path(path)
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        cloexec = getattr(os, "O_CLOEXEC", 0)
+        if cloexec:
+            flags |= cloexec
+        dir_fd = os.open(os.fspath(sock_path.parent), flags)
+        try:
+            sock.connect(f"/proc/self/fd/{dir_fd}/{sock_path.name}")
+        finally:
+            os.close(dir_fd)
+        return
+    sock.connect(path)
+
+
 class StdioBridgeClient:
     """MCP child side. Connects out; never calls ``acquire_listener``."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, bootstrap: str | None = None) -> None:
         self.lease_token: str | None = None
         self.frames: list[dict] = []
+        self._bootstrap = bootstrap
         self._sock: socket.socket | None = None
         self._buf = bytearray()
         self._stop = threading.Event()
@@ -868,16 +1264,24 @@ class StdioBridgeClient:
         self._waiters: dict[Any, dict] = {}
         self._seq = 0
 
-    def connect(self, timeout: float) -> bool:
+    def connect(self, timeout: float, *, bootstrap: str | None = None) -> bool:
         global _stdio_client_for_tests
         path = os.environ.get(SOCKET_ENV) or ""
-        secret = os.environ.get(BOOTSTRAP_ENV) or ""
+        secret = (
+            bootstrap
+            if isinstance(bootstrap, str) and bootstrap
+            else (
+                self._bootstrap
+                if isinstance(self._bootstrap, str) and self._bootstrap
+                else read_bootstrap_from_env()
+            )
+        )
         if not path or not secret:
             return False
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(timeout)
         try:
-            sock.connect(path)
+            _connect_unix_socket(sock, path)
         except OSError:
             sock.close()
             return False
@@ -895,8 +1299,8 @@ class StdioBridgeClient:
         self._note_lease(frame)
         self.frames.append(frame)
         sock.settimeout(0.2)
-        self._reader = threading.Thread(
-            target=self._read_loop, name="delegated-mcp-client", daemon=True,
+        self._reader = _thread_in_context(
+            None, self._read_loop, name="delegated-mcp-client",
         )
         self._reader.start()
         _stdio_client_for_tests = self

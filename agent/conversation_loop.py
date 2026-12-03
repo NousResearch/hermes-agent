@@ -1641,7 +1641,6 @@ from agent.delegated_turn import (
     _codex_app_server_turn,
     _delegated_epilogue,
     _delegated_runtime_turn,
-    _drain_delegate_task_completions,
     _notify_stdio_lease_clear,
     _notify_stdio_lease_set,
     _stdio_lease_push,

@@ -6,12 +6,48 @@ import asyncio
 import json
 import os
 import sys
+import tempfile
 import time
+from pathlib import Path
 
 import pytest
 
 from agent.transports.delegated_mcp_tools import SESSION_TOOL_NAMES
 from agent.transports.hermes_tools_mcp_server import EXPOSED_TOOLS
+
+_LINUX_ONLY = pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="Delegated MCP Unix-socket bridge is Linux-only",
+)
+
+
+@pytest.fixture
+def _short_uds_home(_hermetic_environment, monkeypatch):
+    """Bind HERMES_HOME to a short temp path so AF_UNIX sockets stay well under sun_path limits."""
+    import agent.transports.hermes_tools_mcp_server as server_mod
+    from hermes_constants import (
+        reset_hermes_home_key_cache,
+        reset_hermes_home_override,
+        set_hermes_home_override,
+    )
+
+    with tempfile.TemporaryDirectory(prefix="hmcp-") as short_dir:
+        home = Path(short_dir)
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        token = set_hermes_home_override(home)
+        reset_hermes_home_key_cache()
+        server_mod._BOOTSTRAP_SECRET = None
+        server_mod._BRIDGE_CLIENT = None
+        try:
+            yield home
+        finally:
+            client = getattr(server_mod, "_BRIDGE_CLIENT", None)
+            if client is not None:
+                client.close()
+            server_mod._BRIDGE_CLIENT = None
+            server_mod._BOOTSTRAP_SECRET = None
+            reset_hermes_home_override(token)
+            reset_hermes_home_key_cache()
 
 
 def _names(server) -> list[str]:
@@ -109,7 +145,8 @@ def test_session_name_unavailable(monkeypatch):
     }
 
 
-def test_list_retries_within_one_second(monkeypatch, _hermetic_environment):
+@_LINUX_ONLY
+def test_list_retries_within_one_second(monkeypatch, _short_uds_home):
     import agent.transports.delegated_mcp_uds as uds
     import agent.transports.hermes_tools_mcp_server as server_mod
 
@@ -151,7 +188,8 @@ def test_list_retries_within_one_second(monkeypatch, _hermetic_environment):
         uds.unregister_child(agent)
 
 
-def test_nested_schema_on_session_tool(monkeypatch, _hermetic_environment):
+@_LINUX_ONLY
+def test_nested_schema_on_session_tool(monkeypatch, _short_uds_home):
     import agent.transports.delegated_mcp_uds as uds
     import agent.transports.hermes_tools_mcp_server as server_mod
     from agent.transports.mcp_schema import register_passthrough_tool
@@ -200,7 +238,8 @@ def test_nested_schema_on_session_tool(monkeypatch, _hermetic_environment):
         uds.unregister_child(agent)
 
 
-def test_instructions_match_registered_set(monkeypatch, _hermetic_environment):
+@_LINUX_ONLY
+def test_instructions_match_registered_set(monkeypatch, _short_uds_home):
     import agent.transports.delegated_mcp_uds as uds
     import agent.transports.hermes_tools_mcp_server as server_mod
 
@@ -256,7 +295,8 @@ def test_does_not_import_poc():
         assert "delegated_mcp_tools.poc" not in name
 
 
-def test_hello_failure_omits_session_tools(monkeypatch, _hermetic_environment):
+@_LINUX_ONLY
+def test_hello_failure_omits_session_tools(monkeypatch, _short_uds_home):
     import agent.transports.delegated_mcp_uds as uds
     import agent.transports.hermes_tools_mcp_server as server_mod
 
@@ -405,7 +445,8 @@ def test_cold_subprocess_exposed_tools_have_real_schemas():
         assert desc and desc != f"Hermes {name} tool", f"{name} returned placeholder description: {desc!r}"
 
 
-def test_bridge_exposes_compact_tool_search_describe_call(monkeypatch, _hermetic_environment):
+@_LINUX_ONLY
+def test_bridge_exposes_compact_tool_search_describe_call(monkeypatch, _short_uds_home):
     import agent.transports.delegated_mcp_uds as uds
     import agent.transports.hermes_tools_mcp_server as server_mod
 
@@ -470,8 +511,9 @@ def test_stateless_handler_strips_harness_tool_summary_and_rejects_non_string(mo
     assert seen == [("custom_tool", {"name": "x", "toolSummary": "keep me"})]
 
 
+@_LINUX_ONLY
 def test_bridge_session_tool_call_strips_harness_tool_summary_over_uds(
-    monkeypatch, _hermetic_environment
+    monkeypatch, _short_uds_home
 ):
     from agent.delegated_mcp_scope import issue_lease
     import agent.transports.delegated_mcp_uds as uds
@@ -531,6 +573,52 @@ def test_bridge_session_tool_call_strips_harness_tool_summary_over_uds(
         if client is not None:
             client.close()
         server_mod._BRIDGE_CLIENT = None
+        for _ in range(4):
+            uds.release_listener()
+        uds.unregister_child(agent)
+
+
+@_LINUX_ONLY
+def test_inherited_bootstrap_fd_is_consumed_and_closed_at_startup(monkeypatch, _short_uds_home):
+    """MCP server drains and closes HERMES_DELEGATED_MCP_BOOTSTRAP_FD at build time."""
+    import agent.transports.delegated_mcp_uds as uds
+    import agent.transports.hermes_tools_mcp_server as server_mod
+
+    class _Agent:
+        session_id = "fd-bootstrap-agent"
+
+    agent = _Agent()
+    r_fd = None
+    try:
+        assert uds.acquire_listener() is True
+        secret = uds.register_child(agent)
+        r_fd, w_fd = os.pipe()
+        os.write(w_fd, secret.encode("ascii"))
+        os.close(w_fd)
+        monkeypatch.setenv("HERMES_DELEGATED_MCP_SOCKET", str(uds.bridge_path()))
+        monkeypatch.delenv("HERMES_DELEGATED_MCP_BOOTSTRAP", raising=False)
+        monkeypatch.setenv("HERMES_DELEGATED_MCP_BOOTSTRAP_FD", str(r_fd))
+
+        server = server_mod._build_server()
+        assert "HERMES_DELEGATED_MCP_BOOTSTRAP_FD" not in os.environ
+        with pytest.raises(OSError):
+            os.fstat(r_fd)
+        r_fd = None
+
+        names = _names(server)
+        for name in SESSION_TOOL_NAMES:
+            assert name in names
+    finally:
+        if r_fd is not None:
+            try:
+                os.close(r_fd)
+            except OSError:
+                pass
+        client = getattr(server_mod, "_BRIDGE_CLIENT", None)
+        if client is not None:
+            client.close()
+        server_mod._BRIDGE_CLIENT = None
+        server_mod._BOOTSTRAP_SECRET = None
         for _ in range(4):
             uds.release_listener()
         uds.unregister_child(agent)

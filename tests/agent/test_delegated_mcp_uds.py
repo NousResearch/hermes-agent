@@ -8,20 +8,29 @@ from __future__ import annotations
 
 import base64
 import contextvars
+import gc
 import hmac
 import json
 import os
 import socket
 import stat
 import subprocess
+import sys
+import tempfile
 import threading
 import time
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from tools.todo_tool import TodoStore
+
+_LINUX_ONLY = pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="Delegated MCP Unix-socket bridge is Linux-only",
+)
 
 
 SESSION_NAMES = (
@@ -79,19 +88,34 @@ def _shutdown(uds) -> None:
 
 
 @pytest.fixture
-def bridge(_hermetic_environment):
+def bridge(_hermetic_environment, monkeypatch):
     import agent.transports.delegated_mcp_uds as uds
+    from hermes_constants import (
+        reset_hermes_home_key_cache,
+        reset_hermes_home_override,
+        set_hermes_home_override,
+    )
 
     for key in (
         "HERMES_DELEGATED_MCP_SOCKET",
         "HERMES_DELEGATED_MCP_BOOTSTRAP",
+        "HERMES_DELEGATED_MCP_BOOTSTRAP_FD",
         "HERMES_DELEGATED_MCP_LEASE",
         "HERMES_TOOLS_TOKEN",
         "HERMES_KANBAN_TASK",
     ):
         os.environ.pop(key, None)
-    yield uds
-    _shutdown(uds)
+    with tempfile.TemporaryDirectory(prefix="hmcp-") as short_dir:
+        home = Path(short_dir)
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        token = set_hermes_home_override(home)
+        reset_hermes_home_key_cache()
+        try:
+            yield uds
+        finally:
+            _shutdown(uds)
+            reset_hermes_home_override(token)
+            reset_hermes_home_key_cache()
 
 
 def _connect(uds, timeout: float = 2.0) -> socket.socket:
@@ -192,8 +216,8 @@ class _StatView:
 
 
 def _bridge_name(path) -> bool:
-    text = os.fsdecode(path)
-    return text == "bridge.sock" or text.endswith("/bridge.sock") or text.endswith(os.sep + "bridge.sock")
+    name = os.path.basename(os.fsdecode(path))
+    return name == "bridge.sock" or (name.startswith("bridge-") and name.endswith(".sock"))
 
 
 def test_import_does_not_listen(bridge):
@@ -206,6 +230,7 @@ def test_import_does_not_listen(bridge):
     assert "127.0.0.1" not in source
 
 
+@_LINUX_ONLY
 def test_lstat_modes_and_owner(bridge, monkeypatch):
     home = Path(os.environ["HERMES_HOME"])
     run = home / "run"
@@ -239,13 +264,14 @@ def test_lstat_modes_and_owner(bridge, monkeypatch):
     assert stat.S_IMODE(sock_stat.st_mode) == 0o600
     assert sock_stat.st_uid == os.geteuid()
     assert stat.S_IMODE(os.lstat(run).st_mode) == 0o755
-    assert bridge.bridge_path() == bridge_dir / "bridge.sock"
+    assert bridge.bridge_path() == bridge_dir / f"bridge-{os.getpid()}.sock"
     assert Path.cwd() not in bridge.bridge_path().resolve().parents
     assert families == [socket.AF_UNIX]
     assert bridge._runtime.sock.family == socket.AF_UNIX
     assert chmod_calls == []
 
 
+@_LINUX_ONLY
 def test_symlink_dir_refused(bridge, monkeypatch, tmp_path):
     home = Path(os.environ["HERMES_HOME"])
     run = home / "run"
@@ -273,6 +299,7 @@ def test_symlink_dir_refused(bridge, monkeypatch, tmp_path):
     )
 
 
+@_LINUX_ONLY
 def test_symlink_sock_refused(bridge, monkeypatch, tmp_path):
     home = Path(os.environ["HERMES_HOME"])
     bridge_dir = home / "run" / "delegated-mcp"
@@ -280,7 +307,7 @@ def test_symlink_sock_refused(bridge, monkeypatch, tmp_path):
     os.chmod(bridge_dir, 0o700)
     target = tmp_path / "not-sock"
     target.write_text("leave-me", encoding="utf-8")
-    link = bridge_dir / "bridge.sock"
+    link = bridge.bridge_path()
     link.symlink_to(target)
     unlinked = []
     real_unlink = os.unlink
@@ -296,12 +323,13 @@ def test_symlink_sock_refused(bridge, monkeypatch, tmp_path):
     assert unlinked == []
 
 
+@_LINUX_ONLY
 def test_regular_file_not_unlinked(bridge, monkeypatch):
     home = Path(os.environ["HERMES_HOME"])
     bridge_dir = home / "run" / "delegated-mcp"
     bridge_dir.mkdir(parents=True)
     os.chmod(bridge_dir, 0o700)
-    sock_path = bridge_dir / "bridge.sock"
+    sock_path = bridge.bridge_path()
     sock_path.write_text("keep-me", encoding="utf-8")
     inode = os.lstat(sock_path).st_ino
     unlinked = []
@@ -318,12 +346,13 @@ def test_regular_file_not_unlinked(bridge, monkeypatch):
     assert unlinked == []
 
 
+@_LINUX_ONLY
 def test_foreign_uid_not_unlinked(bridge, monkeypatch):
     home = Path(os.environ["HERMES_HOME"])
     bridge_dir = home / "run" / "delegated-mcp"
     bridge_dir.mkdir(parents=True)
     os.chmod(bridge_dir, 0o700)
-    sock_path = bridge_dir / "bridge.sock"
+    sock_path = bridge.bridge_path()
     held = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     held.bind(str(sock_path))
     inode = os.lstat(sock_path).st_ino
@@ -350,6 +379,7 @@ def test_foreign_uid_not_unlinked(bridge, monkeypatch):
     held.close()
 
 
+@_LINUX_ONLY
 def test_stale_socket_unlinked_when_ours(bridge):
     home = Path(os.environ["HERMES_HOME"])
     bridge_dir = home / "run" / "delegated-mcp"
@@ -372,6 +402,7 @@ def test_stale_socket_unlinked_when_ours(bridge):
         raw.close()
 
 
+@_LINUX_ONLY
 def test_post_create_mode_mismatch_unlinks_owned_socket(bridge, monkeypatch):
     real_lstat = os.lstat
     unlinked = []
@@ -411,6 +442,7 @@ def test_bootstrap_256_bits_per_child(bridge):
     assert "HERMES_DELEGATED_MCP_LEASE" not in os.environ
 
 
+@_LINUX_ONLY
 def test_harness_env_has_no_socket_bootstrap_or_lease(bridge, monkeypatch, tmp_path):
     from agent.codex_runtime import (
         _close_codex_session,
@@ -424,10 +456,18 @@ def test_harness_env_has_no_socket_bootstrap_or_lease(bridge, monkeypatch, tmp_p
     class _Popen:
         commands = []
         envs = []
+        pass_fds_list = []
+        fd_payloads = []
 
         def __init__(self, cmd, *args, **kwargs):
             type(self).commands.append(list(cmd))
             type(self).envs.append(kwargs.get("env") or {})
+            pfds = tuple(kwargs.get("pass_fds") or ())
+            type(self).pass_fds_list.append(pfds)
+            payloads = {}
+            for fd in pfds:
+                payloads[fd] = os.read(fd, 256).decode("ascii")
+            type(self).fd_payloads.append(payloads)
             self.stdin = self.stdout = self.stderr = None
             self.pid = 1
             self.returncode = None
@@ -445,7 +485,7 @@ def test_harness_env_has_no_socket_bootstrap_or_lease(bridge, monkeypatch, tmp_p
             return None
 
     monkeypatch.setattr(subprocess, "Popen", _Popen)
-    socket_path = "/tmp/delegated-bridge.sock"
+    socket_path = str(tmp_path / "delegated-bridge.sock")
     secret = "b" * 43
     client = CodexAppServerClient(
         codex_bin="codex",
@@ -455,13 +495,23 @@ def test_harness_env_has_no_socket_bootstrap_or_lease(bridge, monkeypatch, tmp_p
     client._closed = True
     cmd = _Popen.commands[-1]
     env = _Popen.envs[-1]
+    pfds = _Popen.pass_fds_list[-1]
+    fd_payloads = _Popen.fd_payloads[-1]
     prefix = f"mcp_servers.{HERMES_TOOLS_MCP_SERVER_NAME}.env."
     assert f"{prefix}HERMES_DELEGATED_MCP_SOCKET={json.dumps(socket_path)}" in cmd
-    assert f"{prefix}HERMES_DELEGATED_MCP_BOOTSTRAP={json.dumps(secret)}" in cmd
+    assert len(pfds) == 1
+    assert f"{prefix}HERMES_DELEGATED_MCP_BOOTSTRAP_FD={json.dumps(str(pfds[0]))}" in cmd
+    # Bootstrap secret must NEVER appear in argv or process environ.
+    assert all(secret not in arg for arg in cmd)
+    assert fd_payloads[pfds[0]] == secret
     assert "HERMES_DELEGATED_MCP_SOCKET" not in env
     assert "HERMES_DELEGATED_MCP_BOOTSTRAP" not in env
+    assert "HERMES_DELEGATED_MCP_BOOTSTRAP_FD" not in env
     assert "HERMES_DELEGATED_MCP_LEASE" not in env
     assert "HERMES_TOOLS_TOKEN" not in env
+    # Parent must have closed its copy of the pipe read end after Popen.
+    with pytest.raises(OSError):
+        os.fstat(pfds[0])
     bare = CodexAppServerClient(codex_bin="codex")
     bare._closed = True
     assert [arg for arg in _Popen.commands[-1] if "mcp_servers." in arg] == []
@@ -515,6 +565,7 @@ def test_harness_env_has_no_socket_bootstrap_or_lease(bridge, monkeypatch, tmp_p
     assert calls == []
 
 
+@_LINUX_ONLY
 def test_no_lease_env_anywhere(bridge):
     agent = _Agent("env-agent")
     secret = bridge.register_child(agent)
@@ -532,6 +583,7 @@ def test_no_lease_env_anywhere(bridge):
         raw.close()
 
 
+@_LINUX_ONLY
 def test_wrong_secret_fail_closed(bridge, monkeypatch):
     bridge.register_child(_Agent("one"))
     bridge.register_child(_Agent("two"))
@@ -575,6 +627,7 @@ def test_wrong_secret_fail_closed(bridge, monkeypatch):
     sock.close()
 
 
+@_LINUX_ONLY
 def test_wrong_uid_fail_closed(bridge, monkeypatch):
     bridge.register_child(_Agent("uid-agent"))
     assert bridge.acquire_listener() is True
@@ -610,6 +663,7 @@ def test_no_peer_cred_omits_session_tools(bridge, monkeypatch):
     assert socket.AF_INET6 not in families
 
 
+@_LINUX_ONLY
 def test_lease_set_runs_todo_in_turn_context_while_turn_blocked(bridge, monkeypatch):
     agent = _Agent("todo-agent")
     secret = bridge.register_child(agent)
@@ -671,6 +725,7 @@ def test_lease_set_runs_todo_in_turn_context_while_turn_blocked(bridge, monkeypa
         raw.close()
 
 
+@_LINUX_ONLY
 def test_spoofed_session_id_does_not_touch_other_store(bridge):
     agent_a = _Agent("session-a")
     agent_b = _Agent("session-b")
@@ -701,6 +756,7 @@ def test_spoofed_session_id_does_not_touch_other_store(bridge):
         raw.close()
 
 
+@_LINUX_ONLY
 def test_unicast_lease_frames(bridge):
     agent_a = _Agent("uni-a")
     agent_b = _Agent("uni-b")
@@ -726,6 +782,7 @@ def test_unicast_lease_frames(bridge):
         raw_b.close()
 
 
+@_LINUX_ONLY
 def test_session_mismatch(bridge, monkeypatch):
     agent_a = _Agent("mismatch-a")
     agent_b = _Agent("mismatch-b")
@@ -749,6 +806,7 @@ def test_session_mismatch(bridge, monkeypatch):
         raw_b.close()
 
 
+@_LINUX_ONLY
 def test_clear_turn1_does_not_drop_turn2(bridge, monkeypatch):
     agent = _Agent("long-lived")
     secret = bridge.register_child(agent)
@@ -801,6 +859,7 @@ def test_clear_turn1_does_not_drop_turn2(bridge, monkeypatch):
         client.close()
 
 
+@_LINUX_ONLY
 def test_lease_on_hello_ok_not_environ(bridge):
     agent = _Agent("hello-lease")
     secret = bridge.register_child(agent)
@@ -816,6 +875,7 @@ def test_lease_on_hello_ok_not_environ(bridge):
         raw.close()
 
 
+@_LINUX_ONLY
 def test_notify_queue_full_returns(bridge, monkeypatch):
     agent = _Agent("queue-agent")
     secret = bridge.register_child(agent)
@@ -856,6 +916,7 @@ def test_notify_queue_full_returns(bridge, monkeypatch):
         raw.close()
 
 
+@_LINUX_ONLY
 def test_watchdog_releases_lock_other_agent_runs(bridge, monkeypatch):
     monkeypatch.setattr(bridge, "DEFAULT_CALL_TIMEOUT_S", 0.3)
     agent_a = _Agent("watch-a")
@@ -900,7 +961,11 @@ def test_watchdog_releases_lock_other_agent_runs(bridge, monkeypatch):
         assert results["a"]["type"] == "tool_result"
         assert results["a"]["ok"] is False
         assert results["a"]["text"] == "tool_timeout"
+        # Dispatch lock stays quarantined while the timed-out body is still in-flight,
+        # and is released only after the body genuinely exits.
         lock = agent_a._delegated_mcp_dispatch_lock
+        assert lock.acquire(blocking=False) is False
+        turn_event.set()
         assert lock.acquire(timeout=1)
         lock.release()
         assert any(
@@ -914,6 +979,7 @@ def test_watchdog_releases_lock_other_agent_runs(bridge, monkeypatch):
         raw_b.close()
 
 
+@_LINUX_ONLY
 def test_delegate_task_passthrough(bridge, monkeypatch):
     agent = _Agent("delegate-agent")
     secret = bridge.register_child(agent)
@@ -945,6 +1011,7 @@ def test_delegate_task_passthrough(bridge, monkeypatch):
         raw.close()
 
 
+@_LINUX_ONLY
 def test_last_ref_unlinks_socket_only(bridge, tmp_path):
     assert bridge.acquire_listener() is True
     inode = os.lstat(bridge.bridge_path()).st_ino
@@ -968,6 +1035,7 @@ def test_last_ref_unlinks_socket_only(bridge, tmp_path):
     )
 
 
+@_LINUX_ONLY
 def test_frame_too_large(bridge, monkeypatch):
     bridge.register_child(_Agent("big"))
     assert bridge.acquire_listener() is True
@@ -1059,6 +1127,7 @@ def test_bootstrap_scan_survives_typeerror_and_overlong(bridge, monkeypatch):
     assert all(left == bridge._DUMMY_BOOTSTRAP for left in seen)
 
 
+@_LINUX_ONLY
 def test_non_ascii_bootstrap_rejects_peer_and_keeps_demux(bridge, monkeypatch):
     """One non-ASCII hello is bootstrap_rejected. The next valid peer still handshakes."""
     agent = _Agent("ascii-peer")
@@ -1139,6 +1208,7 @@ def _retained_write(conn) -> bytes:
     return b""
 
 
+@_LINUX_ONLY
 def test_partial_write_does_not_block_demux(bridge):
     """Accepted sockets are non-blocking, and a short write does not stall the bridge."""
     agent = _Agent("nonblock-a")
@@ -1188,6 +1258,7 @@ def test_partial_write_does_not_block_demux(bridge):
         raw.close()
 
 
+@_LINUX_ONLY
 def test_watchdog_publishes_cancel_event_for_inflight_body(bridge, monkeypatch):
     """The in-flight handler observes this call's cancel event and the lock is released."""
     monkeypatch.setattr(bridge, "DEFAULT_CALL_TIMEOUT_S", 0.3)
@@ -1245,3 +1316,328 @@ def test_watchdog_publishes_cancel_event_for_inflight_body(bridge, monkeypatch):
     finally:
         teardown.set()
         raw.close()
+
+
+def test_non_linux_platform_fails_closed(bridge, monkeypatch):
+    """Non-Linux platforms fail closed without creating a socket or listener."""
+    for plat in ("darwin", "win32", "freebsd14"):
+        monkeypatch.setattr(bridge.sys, "platform", plat)
+        assert bridge.peer_credentials_supported() is False
+        assert bridge.acquire_listener() is False
+
+
+@_LINUX_ONLY
+def test_named_profile_lease_accepted_and_other_profile_rejected(bridge, tmp_path):
+    """Worker thread validates and dispatches under the child's registered profile context."""
+    from hermes_constants import (
+        reset_hermes_home_key_cache,
+        reset_hermes_home_override,
+        set_hermes_home_override,
+    )
+
+    assert bridge.acquire_listener() is True
+    profile_a = tmp_path / "profile-a"
+    profile_b = tmp_path / "profile-b"
+    profile_a.mkdir()
+    profile_b.mkdir()
+
+    agent_a = _Agent("named-profile-a")
+    token_a = set_hermes_home_override(profile_a)
+    reset_hermes_home_key_cache()
+    try:
+        secret_a = bridge.register_child(agent_a)
+        lease_a = _arm(agent_a, "turn-profile-a")
+    finally:
+        reset_hermes_home_override(token_a)
+        reset_hermes_home_key_cache()
+
+    # Main thread is now back on the default home, NOT profile_a.
+    raw_a = _Raw(bridge, secret_a)
+    try:
+        result = raw_a.call(
+            "todo_list",
+            {"todos": [{"id": "p1", "content": "profile-a-task", "status": "pending"}], "merge": False},
+            lease=lease_a.token,
+        )
+        assert result["type"] == "tool_result"
+        assert result["ok"] is True
+        assert agent_a._todo_store.read()[0]["content"] == "profile-a-task"
+
+        # A lease issued under profile_b must be rejected on profile_a's connection.
+        token_b = set_hermes_home_override(profile_b)
+        reset_hermes_home_key_cache()
+        try:
+            lease_b = _arm(agent_a, "turn-profile-b")
+        finally:
+            reset_hermes_home_override(token_b)
+            reset_hermes_home_key_cache()
+
+        rejected = raw_a.call("todo_list", {"merge": False}, lease=lease_b.token)
+        assert rejected["type"] == "error"
+        assert rejected["code"] == "lease_revoked"
+    finally:
+        raw_a.close()
+
+
+@_LINUX_ONLY
+def test_codex_real_subprocess_hides_bootstrap_from_cmdline_and_environ(bridge, tmp_path):
+    """Real child launched via CodexAppServerClient never exposes bootstrap in /proc cmdline or environ."""
+    from agent.transports.codex_app_server import CodexAppServerClient
+    from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
+
+    out_file = tmp_path / "child_inspect.json"
+    wrapper = tmp_path / "fake-codex"
+    wrapper.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, re, sys\n"
+        "argv = sys.argv[1:]\n"
+        "cmdline = open('/proc/self/cmdline', 'rb').read().decode('utf-8', 'replace')\n"
+        "environ_raw = open('/proc/self/environ', 'rb').read().decode('utf-8', 'replace')\n"
+        "fd_num = None\n"
+        "for arg in argv:\n"
+        "    m = re.search(r'HERMES_DELEGATED_MCP_BOOTSTRAP_FD=\"(\\d+)\"', arg)\n"
+        "    if m:\n"
+        "        fd_num = int(m.group(1))\n"
+        "secret_from_fd = ''\n"
+        "if fd_num is not None:\n"
+        "    secret_from_fd = os.read(fd_num, 256).decode('ascii')\n"
+        "    os.close(fd_num)\n"
+        f"open({str(out_file)!r}, 'w', encoding='utf-8').write(json.dumps({{\n"
+        "    'cmdline': cmdline, 'environ': environ_raw, 'fd': fd_num, 'secret': secret_from_fd\n"
+        "}))\n",
+        encoding="utf-8",
+    )
+    os.chmod(wrapper, 0o700)
+
+    sentinel = "s3ntin3l_b00tstrap_" + "X" * 24
+    sock_path = str(tmp_path / "bridge-test.sock")
+    client = CodexAppServerClient(
+        codex_bin=str(wrapper),
+        delegated_mcp_socket=sock_path,
+        delegated_mcp_bootstrap=sentinel,
+    )
+    try:
+        client._proc.wait(timeout=5)
+    finally:
+        client.close()
+
+    data = json.loads(out_file.read_text(encoding="utf-8"))
+    assert f"mcp_servers.{HERMES_TOOLS_MCP_SERVER_NAME}.env.HERMES_DELEGATED_MCP_BOOTSTRAP_FD=" in data["cmdline"]
+    assert sentinel not in data["cmdline"]
+    assert sentinel not in data["environ"]
+    assert "HERMES_DELEGATED_MCP_BOOTSTRAP" not in data["environ"]
+    assert data["secret"] == sentinel
+
+
+@_LINUX_ONLY
+def test_mkdir_0700_never_relaxes_umask_and_fails_closed(bridge, monkeypatch, tmp_path):
+    """Listener dir creation never calls os.umask(0) and fails closed if mode != 0o700."""
+    umask_calls: list[int] = []
+    real_umask = os.umask
+
+    def _spy_umask(mask: int) -> int:
+        umask_calls.append(mask)
+        return real_umask(mask)
+
+    monkeypatch.setattr(os, "umask", _spy_umask)
+    prev = real_umask(0o077)
+    try:
+        assert bridge.acquire_listener() is True
+        assert 0 not in umask_calls
+        # Existing 0o077 mask must remain in effect after listener creation.
+        cur = real_umask(0o077)
+        real_umask(cur)
+        assert cur == 0o077
+        # Unrelated file created with default mode stays private (0o600), never world-readable.
+        probe_file = tmp_path / "concurrent-private.txt"
+        fd = os.open(probe_file, os.O_CREAT | os.O_WRONLY, 0o666)
+        os.close(fd)
+        assert stat.S_IMODE(os.lstat(probe_file).st_mode) == 0o600
+    finally:
+        bridge.release_listener()
+        real_umask(prev)
+
+    # Under an overly restrictive mask (0o700) that strips owner rwx, _ensure_dir fails closed.
+    bad_dir = tmp_path / "restricted" / "delegated-mcp"
+    bad_dir.parent.mkdir()
+    prev2 = real_umask(0o700)
+    try:
+        assert bridge._ensure_dir(bad_dir, require_mode=True) is False
+    finally:
+        real_umask(prev2)
+        if bad_dir.exists():
+            os.chmod(bad_dir, 0o700)
+
+
+@_LINUX_ONLY
+def test_two_processes_do_not_replace_each_others_listener(bridge, monkeypatch):
+    """Sibling Hermes processes get distinct endpoints; forced-same-name flock + probe fails closed."""
+    assert bridge.acquire_listener() is True
+    my_path = bridge.bridge_path()
+    my_ino = os.lstat(my_path).st_ino
+
+    # 1. Real second process against the same HERMES_HOME gets its own bridge-<pid>.sock.
+    code = (
+        "import json, os, sys\n"
+        "import agent.transports.delegated_mcp_uds as uds\n"
+        "ok = uds.acquire_listener()\n"
+        "p = str(uds.bridge_path())\n"
+        "ino = os.lstat(p).st_ino if ok else None\n"
+        "print(json.dumps({'ok': ok, 'path': p, 'ino': ino, 'pid': os.getpid()}), flush=True)\n"
+        "sys.stdin.readline()\n"
+        "uds.release_listener()\n"
+    )
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(Path(bridge.__file__).resolve().parents[2])
+    proc = subprocess.Popen(
+        [sys.executable, "-c", code],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    try:
+        line = proc.stdout.readline()
+        info = json.loads(line)
+        assert info["ok"] is True
+        other_path = Path(info["path"])
+        assert other_path != my_path
+        assert os.lstat(my_path).st_ino == my_ino
+        assert os.lstat(other_path).st_ino == info["ino"]
+
+        # Releasing our listener must NOT unlink the second process's socket.
+        bridge.release_listener()
+        assert not my_path.exists()
+        assert other_path.exists()
+        assert os.lstat(other_path).st_ino == info["ino"]
+
+        # 2. Even if forced to target the exact same socket filename, flock + liveness fails closed.
+        monkeypatch.setattr(bridge, "_sock_name", lambda: other_path.name)
+        assert bridge.acquire_listener() is False
+        assert other_path.exists()
+        assert os.lstat(other_path).st_ino == info["ino"]
+    finally:
+        if proc.stdin:
+            proc.stdin.write("\n")
+            proc.stdin.flush()
+        proc.wait(timeout=5)
+
+
+@_LINUX_ONLY
+def test_timeout_quarantines_memory_adapter_and_revoked_lease_never_commits(bridge, monkeypatch):
+    """Blocked real memory adapter times out, quarantines call 2, and aborts without staging on revocation."""
+    import agent.delegated_mcp_scope as scope
+    import agent.transports.delegated_mcp_tools as mcp_tools
+
+    monkeypatch.setattr(bridge, "DEFAULT_CALL_TIMEOUT_S", 0.25)
+    agent = _Agent("mem-quarantine")
+    secret = bridge.register_child(agent)
+    assert bridge.acquire_listener() is True
+    lease = _arm(agent, "turn-mem-q")
+
+    hook_entered = threading.Event()
+    hook_release = threading.Event()
+    staged_payloads: list[dict] = []
+
+    def _blocking_pre_hook(name, args, **kw):
+        if name == "memory":
+            hook_entered.set()
+            hook_release.wait(3.0)
+        return None, None
+
+    def _record_stage(subsystem, payload, *, summary, origin):
+        staged_payloads.append(dict(payload))
+        return {"id": "staged-1", "subsystem": subsystem}
+
+    monkeypatch.setattr("hermes_cli.plugins._dispatch_pre_tool_call_hooks", _blocking_pre_hook)
+    monkeypatch.setattr(mcp_tools, "_stage_memory", _record_stage)
+
+    raw = _Raw(bridge, secret)
+    try:
+        # Call 1 enters the real memory adapter and blocks in pre_tool_call until timeout.
+        first = raw.call(
+            "memory",
+            {"target": "user", "action": "add", "content": "first-write"},
+            lease=lease.token,
+            timeout=2.0,
+        )
+        assert hook_entered.wait(1.0)
+        assert first["type"] == "tool_result"
+        assert first["ok"] is False
+        assert first["text"] == "tool_timeout"
+
+        # Call 2 while call 1 is still unwinding is quarantined behind the dispatch lock and times out too.
+        second = raw.call(
+            "memory",
+            {"target": "user", "action": "add", "content": "second-write"},
+            lease=lease.token,
+            timeout=2.0,
+        )
+        assert second["type"] == "tool_result"
+        assert second["ok"] is False
+        assert second["text"] == "tool_timeout"
+
+        # Revoke the lease, then unblock call 1: authority revalidation must abort before _stage_memory.
+        scope.revoke_lease(lease.token)
+        hook_release.set()
+
+        lock = agent._delegated_mcp_dispatch_lock
+        assert lock.acquire(timeout=2.0)
+        lock.release()
+        assert staged_payloads == []
+    finally:
+        hook_release.set()
+        raw.close()
+
+
+@_LINUX_ONLY
+def test_codex_teardown_and_unregister_child_retire_worker_and_release_agent(bridge):
+    """Unified Codex teardown frees bridge refs; unregister_child retires worker/conns/leases and releases agent."""
+    from agent.codex_runtime import _close_codex_session
+    from agent.delegated_mcp_scope import DelegatedMcpLeaseError, validate_lease
+    from agent.delegated_runtime import close_delegated_runtime_sessions
+
+    # Hold a second listener ref so the listener stays up when agent_a unregisters.
+    assert bridge.acquire_listener() is True
+    assert bridge.acquire_listener() is True
+
+    agent_a = _Agent("teardown-a")
+    agent_a._delegated_mcp_listener_acquired = True
+    agent_a._delegated_mcp_child_registered = True
+    closed_sessions = []
+    agent_a._codex_session = SimpleNamespace(close=lambda: closed_sessions.append("closed"))
+    secret_a = bridge.register_child(agent_a)
+    lease_a = _arm(agent_a, "turn-td-a")
+    agent_ref = weakref.ref(agent_a)
+
+    raw_a = _Raw(bridge, secret_a)
+    try:
+        worker = bridge._workers.get(id(agent_a))
+        assert worker is not None
+        assert worker.thread.is_alive()
+
+        # Teardown through the delegated-runtime registry close path (used by AIAgent.close/release_clients).
+        close_delegated_runtime_sessions(agent_a)
+        assert closed_sessions == ["closed"]
+        assert agent_a._codex_session is None
+        assert agent_a._delegated_mcp_listener_acquired is False
+        assert agent_a._delegated_mcp_child_registered is False
+        # Calling _close_codex_session again is idempotent.
+        _close_codex_session(agent_a)
+        assert bridge._refs == 1
+
+        # Worker, connections, and leases for agent_a are retired even while the other ref keeps listening.
+        worker.thread.join(timeout=2.0)
+        assert not worker.thread.is_alive()
+        assert id(agent_a) not in bridge._workers
+        with pytest.raises(DelegatedMcpLeaseError):
+            validate_lease(lease_a.token, expected_host_id="stdio")
+
+        # Strong references are dropped so agent_a can be collected while listener stays alive.
+        del agent_a, lease_a
+        gc.collect()
+        assert agent_ref() is None
+    finally:
+        raw_a.close()
+        bridge.release_listener()

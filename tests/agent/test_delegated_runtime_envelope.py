@@ -55,22 +55,6 @@ def _dummy_turn(agent: Any, **kwargs: Any) -> dict[str, Any]:
     return {"final_response": "", "messages": list(kwargs.get("messages") or [])}
 
 
-class _Marking(dict):
-    """Counts writes of ``delivered`` and false-to-true flips."""
-
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self.writes = 0
-        self.flips = 0
-
-    def __setitem__(self, key: Any, value: Any) -> None:
-        if key == "delivered":
-            self.writes += 1
-            if value is True and self.get("delivered") is not True:
-                self.flips += 1
-        super().__setitem__(key, value)
-
-
 @pytest.fixture()
 def spies(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     issued: list[tuple[Any, dict[str, Any]]] = []
@@ -302,8 +286,6 @@ def test_exception_revokes_skips_epilogue(spies: SimpleNamespace) -> None:
 
     agent = _agent()
     state = _state()
-    pending = {"turn_id": state.turn_id, "parent_session_id": agent.session_id, "delivered": False}
-    agent._pending_delegate_completions = [pending]
 
     def run_turn(agent_arg: Any, **kwargs: Any) -> dict[str, Any]:
         del agent_arg, kwargs
@@ -312,7 +294,6 @@ def test_exception_revokes_skips_epilogue(spies: SimpleNamespace) -> None:
     with pytest.raises(RuntimeError, match="turn failed"):
         _delegated_runtime_turn(agent, state, _spec(run_turn))
 
-    assert pending["delivered"] is False
     assert spies.hooks == []
     assert spies.finalize_calls == []
     assert agent._delegated_mcp_lease is None
@@ -412,58 +393,7 @@ def test_interrupt_dict_runs_epilogue_and_revokes(spies: SimpleNamespace) -> Non
     assert agent._delegated_mcp_lease is None
 
 
-def test_drain_marks_pending_once(spies: SimpleNamespace) -> None:
-    from agent.conversation_loop import _delegated_runtime_turn, _drain_delegate_task_completions
-
-    agent = _agent()
-    state = _state()
-    same = _Marking(
-        {"turn_id": state.turn_id, "parent_session_id": agent.session_id, "delivered": False}
-    )
-    absorbed = _Marking(
-        {"turn_id": state.turn_id, "parent_session_id": agent.session_id, "delivered": True}
-    )
-    other = _Marking({"turn_id": "other", "parent_session_id": agent.session_id, "delivered": False})
-    missing_parent = _Marking({"turn_id": state.turn_id, "delivered": False})
-    other_parent = _Marking(
-        {"turn_id": state.turn_id, "parent_session_id": "other-sess", "delivered": False}
-    )
-
-    def run_turn(agent_arg: Any, **kwargs: Any) -> dict[str, Any]:
-        del kwargs
-        agent_arg._pending_delegate_completions = [
-            same,
-            absorbed,
-            other,
-            missing_parent,
-            other_parent,
-        ]
-        return {"final_response": "done", "messages": [{"role": "assistant", "content": "done"}]}
-
-    returned = _delegated_runtime_turn(agent, state, _spec(run_turn))
-
-    assert returned["final_response"] == "done"
-    assert same["delivered"] is True
-    assert same.flips == 1
-    assert absorbed["delivered"] is True
-    assert absorbed.flips == 0
-    assert absorbed.writes == 0
-    assert other["delivered"] is False
-    assert other.writes == 0
-    assert missing_parent["delivered"] is True
-    assert missing_parent.flips == 1
-    assert other_parent["delivered"] is False
-    assert other_parent.writes == 0
-    assert spies.finalize_calls == []
-    assert spies.revoked == ["tok-1"]
-
-    _drain_delegate_task_completions(agent, state.turn_id)
-    assert same.flips == 1
-    assert absorbed.writes == 0
-    assert other["delivered"] is False
-
-
-def test_drain_empty_and_error(
+def test_epilogue_hook_error_is_swallowed_and_revokes(
     spies: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     from agent import conversation_loop as cl
@@ -476,72 +406,33 @@ def test_drain_empty_and_error(
         del agent_arg, kwargs
         return result
 
-    assert not hasattr(agent, "_pending_delegate_completions")
-    with caplog.at_level(logging.WARNING, logger="agent.conversation_loop"):
-        returned = cl._delegated_runtime_turn(agent, state, _spec(run_turn))
-    assert returned is result
-    assert spies.revoked == ["tok-1"]
-    assert spies.finalize_calls == []
-    assert "delegate completion drain failed" not in caplog.text
-
-    spies.revoked.clear()
-    caplog.clear()
-
-    def boom(agent_arg: Any, turn_id: Any) -> None:
-        del agent_arg, turn_id
-        raise RuntimeError("drain broke")
-
-    monkeypatch.setattr(cl, "_drain_delegate_task_completions", boom)
-    with caplog.at_level(logging.WARNING, logger="agent.conversation_loop"):
-        returned = cl._delegated_runtime_turn(agent, state, _spec(run_turn))
-    assert returned is result
-    assert "delegate completion drain failed: drain broke" in caplog.text
-    assert spies.revoked == ["tok-1"]
-    assert spies.finalize_calls == []
-    assert agent._delegated_mcp_lease is None
-
-    spies.revoked.clear()
-    spies.hooks.clear()
-    caplog.clear()
-    monkeypatch.undo()
-    monkeypatch.setattr("agent.delegated_mcp_scope.issue_lease", lambda agent, **kwargs: spies.lease)
-    monkeypatch.setattr("agent.delegated_mcp_scope.revoke_lease", lambda token: spies.revoked.append(token))
-    monkeypatch.setattr("agent.turn_finalizer.finalize_turn", lambda *a, **k: spies.finalize_calls.append((a, k)))
-    monkeypatch.setattr("agent.conversation_loop.finalize_turn", lambda *a, **k: spies.finalize_calls.append((a, k)))
-
     def bad_hook(*args: Any, **kwargs: Any) -> list[Any]:
         del args, kwargs
         raise RuntimeError("hook broke")
 
     monkeypatch.setattr("agent.turn_finalizer._invoke_hook_safely", bad_hook)
-    pending = {"turn_id": state.turn_id, "parent_session_id": agent.session_id, "delivered": False}
-    agent._pending_delegate_completions = [pending]
     with caplog.at_level(logging.WARNING, logger="agent.conversation_loop"):
         returned = cl._delegated_runtime_turn(agent, state, _spec(run_turn))
     assert returned is result
     assert "post_llm_call hook failed: hook broke" in caplog.text
-    assert pending["delivered"] is True
     assert spies.revoked == ["tok-1"]
     assert spies.finalize_calls == []
     assert agent._delegated_mcp_lease is None
 
 
-def test_fork_skips_hook_still_drains_and_revokes(spies: SimpleNamespace) -> None:
+def test_fork_skips_hook_and_revokes(spies: SimpleNamespace) -> None:
     from agent.conversation_loop import _delegated_runtime_turn
 
     agent = _agent(_persist_disabled=True)
     state = _state()
-    pending = {"turn_id": state.turn_id, "parent_session_id": agent.session_id, "delivered": False}
 
     def run_turn(agent_arg: Any, **kwargs: Any) -> dict[str, Any]:
-        del kwargs
-        agent_arg._pending_delegate_completions = [pending]
+        del agent_arg, kwargs
         return {"final_response": "fork", "messages": [{"role": "assistant", "content": "fork"}]}
 
     returned = _delegated_runtime_turn(agent, state, _spec(run_turn))
     assert returned["final_response"] == "fork"
     assert spies.hooks == []
-    assert pending["delivered"] is True
     assert spies.finalize_calls == []
     assert spies.revoked == ["tok-1"]
     assert agent._delegated_mcp_lease is None
@@ -737,7 +628,6 @@ def test_order_and_no_poc(monkeypatch: pytest.MonkeyPatch) -> None:
     lease = SimpleNamespace(token="tok-1")
     agent = _agent()
     state = _state()
-    pending = {"turn_id": state.turn_id, "parent_session_id": agent.session_id, "delivered": False}
     result = {"final_response": "ordered", "messages": [{"role": "assistant", "content": "ordered"}]}
 
     def issue(agent_arg: Any, **kwargs: Any) -> SimpleNamespace:
@@ -752,19 +642,12 @@ def test_order_and_no_poc(monkeypatch: pytest.MonkeyPatch) -> None:
     def run_turn(agent_arg: Any, **kwargs: Any) -> dict[str, Any]:
         del kwargs
         events.append("run_turn" if agent_arg._delegated_mcp_lease is lease else "run_turn_bad_slot")
-        agent_arg._pending_delegate_completions = [pending]
         return result
 
     def hook(name: str, hook_logger: Any, **kwargs: Any) -> list[Any]:
         del name, hook_logger, kwargs
         events.append("hook" if agent._delegated_mcp_lease is lease else "hook_bad_slot")
         return []
-
-    real_drain = cl._drain_delegate_task_completions
-
-    def drain(agent_arg: Any, turn_id: Any) -> None:
-        events.append("drain" if agent_arg._delegated_mcp_lease is lease else "drain_bad_slot")
-        real_drain(agent_arg, turn_id)
 
     def notify_clear(agent_arg: Any, lease_arg: Any) -> None:
         del lease_arg
@@ -778,7 +661,6 @@ def test_order_and_no_poc(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("agent.turn_finalizer._invoke_hook_safely", hook)
     monkeypatch.setattr(cl, "_notify_stdio_lease_set", notify_set)
     monkeypatch.setattr(cl, "_notify_stdio_lease_clear", notify_clear)
-    monkeypatch.setattr(cl, "_drain_delegate_task_completions", drain)
 
     returned = cl._delegated_runtime_turn(agent, state, _spec(run_turn))
     assert returned is result
@@ -787,17 +669,14 @@ def test_order_and_no_poc(monkeypatch: pytest.MonkeyPatch) -> None:
         "notify_set",
         "run_turn",
         "hook",
-        "drain",
         "notify_clear",
         "revoke:tok-1",
     ]
-    assert pending["delivered"] is True
     assert agent._delegated_mcp_lease is None
 
     for fn in (
         cl._delegated_runtime_turn,
         cl._delegated_epilogue,
-        cl._drain_delegate_task_completions,
     ):
         source = inspect.getsource(fn)
         assert "finalize_turn" not in source

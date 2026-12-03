@@ -13,6 +13,7 @@ from collections import Counter
 import contextvars
 import json
 import logging
+import time
 from typing import Any, Callable
 
 from agent.transports.mcp_schema import register_passthrough_tool
@@ -190,6 +191,221 @@ def _kept_identity(name: str, args: dict[str, Any]) -> set[str]:
 
 
 _HARNESS_METADATA = frozenset({"toolSummary"})
+_CANCEL_ATTR = "_delegated_mcp_cancel"
+_GRANT_GATED_TOOLS = frozenset({
+    "memory",
+    "session_search",
+    "delegate_task",
+    "cronjob_manage",
+    "todo_list",
+})
+
+
+class _CallCancelledError(Exception):
+    """Internal abort raised when cooperative cancellation or lease revocation triggers."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def _check_call_authority(lease: Any, agent: Any) -> None:
+    """Fail closed if cooperative cancellation fired or the turn lease is no longer valid."""
+    from tools.context import is_interrupted
+
+    if is_interrupted():
+        raise _CallCancelledError("tool_timeout")
+    for owner in (lease, agent):
+        cancel = getattr(owner, _CANCEL_ATTR, None)
+        if cancel is not None and cancel.is_set():
+            raise _CallCancelledError("tool_timeout")
+    from agent.delegated_mcp_scope import (
+        DelegatedMcpLease,
+        DelegatedMcpLeaseError,
+        validate_lease,
+    )
+
+    if isinstance(lease, DelegatedMcpLease):
+        try:
+            validate_lease(
+                lease.token,
+                expected_host_id=lease.host_id,
+                expected_home_key=lease.home_key,
+            )
+        except DelegatedMcpLeaseError as exc:
+            raise _CallCancelledError("lease_revoked") from exc
+
+
+def _tool_grant_block(agent: Any, tool_name: str) -> str | None:
+    """Enforce the parent agent's tool grant (valid_tool_names / toolsets) for native tools."""
+    if tool_name not in _GRANT_GATED_TOOLS:
+        return None
+    if hasattr(agent, "valid_tool_names"):
+        valid = getattr(agent, "valid_tool_names", None)
+        if isinstance(valid, (set, frozenset, list, tuple)) and tool_name not in valid:
+            return f"Tool '{tool_name}' is not enabled for this session."
+    enabled, disabled = _agent_toolsets(agent)
+    if enabled is not None or disabled is not None:
+        from tools.toolsets import _select_tool_names
+
+        allowed = _select_tool_names(enabled, disabled, quiet_mode=True)
+        if tool_name not in allowed:
+            return f"Tool '{tool_name}' is not enabled for this session."
+    return None
+
+
+def _strip_spoofed_identity(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    cleaned = dict(args)
+    keep = _kept_identity(name, cleaned)
+    for key in list(cleaned):
+        if key in _IDENTITY and key not in keep:
+            cleaned.pop(key, None)
+    return cleaned
+
+
+def _authorize_and_execute(
+    lease: Any,
+    tool_name: str,
+    args: dict[str, Any],
+    execute: Callable[[Any, dict[str, Any]], str],
+) -> str:
+    """Route a delegated session tool through Hermes's authorization and middleware envelope.
+
+    Enforces hosted-tool refusal, the parent agent's tool grant, request and
+    execution middleware, plugin ``pre_tool_call`` veto, agent guardrails, and
+    pre-execution cooperative cancellation / lease revalidation before invoking
+    *execute* with lease-bound identity intact.
+    """
+    agent = lease.agent_ref()
+    if agent is None:
+        return tool_error(tool_name, "lease_rejected")
+
+    def _body() -> str:
+        from dataclasses import asdict
+
+        from tools.calls import (
+            _apply_request_middleware,
+            _apply_transform_tool_result_hook,
+            _emit_post_tool_call_hook,
+        )
+        from tools.context import CallIds, hosted_tool_refusal
+
+        try:
+            _check_call_authority(lease, agent)
+        except _CallCancelledError as exc:
+            return tool_error(tool_name, exc.code)
+
+        refusal = hosted_tool_refusal(tool_name)
+        if refusal is not None:
+            return json.dumps({"error": refusal, "tool": tool_name}, ensure_ascii=False)
+
+        scope_block = _tool_grant_block(agent, tool_name)
+        turn_id = getattr(lease, "turn_id", None) or ""
+        call_id = f"{turn_id}:{tool_name}" if turn_id else None
+        ids = CallIds(
+            task_id=lease.session_id,
+            session_id=lease.session_id,
+            tool_call_id=call_id,
+            turn_id=turn_id or None,
+        )
+        start = time.monotonic()
+        trace: list[dict[str, Any]] = []
+        request_args, original_args, trace = _apply_request_middleware(
+            tool_name, dict(args), ids, trace,
+        )
+        if not isinstance(request_args, dict):
+            request_args = dict(args)
+        request_args = _strip_spoofed_identity(tool_name, request_args)
+
+        def _emit(result: Any, **extra: Any) -> Any:
+            _emit_post_tool_call_hook(
+                function_name=tool_name,
+                function_args=request_args,
+                result=result,
+                **asdict(ids),
+                middleware_trace=list(trace),
+                **extra,
+            )
+            return result
+
+        def _authorized_dispatch(next_args: Any) -> str:
+            final_args = (
+                _strip_spoofed_identity(tool_name, next_args)
+                if isinstance(next_args, dict)
+                else dict(request_args)
+            )
+            if scope_block is not None:
+                blocked = json.dumps({"error": scope_block, "tool": tool_name}, ensure_ascii=False)
+                return _emit(
+                    blocked,
+                    status="blocked",
+                    error_type="tool_scope_block",
+                    error_message=scope_block,
+                )
+
+            block_message: str | None = None
+            try:
+                from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
+
+                block_message, modified_args = _dispatch_pre_tool_call_hooks(
+                    tool_name,
+                    final_args,
+                    middleware_trace=list(trace),
+                    **ids.hook_kwargs(),
+                )
+                if isinstance(modified_args, dict):
+                    final_args = _strip_spoofed_identity(tool_name, modified_args)
+            except Exception as exc:
+                logger.debug("delegated_mcp pre_tool_call hook error: %s", exc, exc_info=True)
+            if block_message is not None:
+                blocked = json.dumps({"error": block_message, "tool": tool_name}, ensure_ascii=False)
+                return _emit(
+                    blocked,
+                    status="blocked",
+                    error_type="plugin_block",
+                    error_message=block_message,
+                )
+
+            guardrails = getattr(agent, "_tool_guardrails", None)
+            if guardrails is not None and callable(getattr(guardrails, "before_call", None)):
+                decision = guardrails.before_call(tool_name, final_args)
+                if not getattr(decision, "allows_execution", True):
+                    msg = getattr(decision, "message", None) or "Tool blocked by guardrail policy"
+                    blocked = json.dumps({"error": msg, "tool": tool_name}, ensure_ascii=False)
+                    return _emit(
+                        blocked,
+                        status="blocked",
+                        error_type="guardrail_block",
+                        error_message=msg,
+                    )
+
+            try:
+                _check_call_authority(lease, agent)
+            except _CallCancelledError as exc:
+                return tool_error(tool_name, exc.code)
+
+            try:
+                result = execute(agent, final_args)
+            except _CallCancelledError as exc:
+                return tool_error(tool_name, exc.code)
+
+            duration_ms = int((time.monotonic() - start) * 1000)
+            _emit(result, duration_ms=duration_ms)
+            return _apply_transform_tool_result_hook(
+                tool_name, final_args, result, duration_ms, ids,
+            )
+
+        from hermes_cli.middleware import run_tool_execution_middleware
+
+        return run_tool_execution_middleware(
+            tool_name,
+            request_args,
+            _authorized_dispatch,
+            original_args=original_args,
+            **ids.hook_kwargs(),
+        )
+
+    return _run(lease, _body)
 
 
 def _strip_harness_metadata(
@@ -227,17 +443,17 @@ def _stage_memory(subsystem: str, payload: dict[str, Any], *, summary: str, orig
 def _memory(lease: Any, args: dict[str, Any]) -> str:
     from approval.write_approval import MEMORY
 
-    payload = {
-        key: args[key]
-        for key in ("target", "operations", "action", "content", "old_text", "new_text")
-        if key in args
-    }
-
-    def _body() -> str:
+    def _exec(agent: Any, final_args: dict[str, Any]) -> str:
+        _check_call_authority(lease, agent)
+        payload = {
+            key: final_args[key]
+            for key in ("target", "operations", "action", "content", "old_text", "new_text")
+            if key in final_args
+        }
         receipt = _stage_memory(MEMORY, payload, summary="memory write", origin="foreground")
         return json.dumps(receipt, ensure_ascii=False)
 
-    return _run(lease, _body)
+    return _authorize_and_execute(lease, "memory", args, _exec)
 
 
 def _load_soul_text() -> str:
@@ -361,11 +577,12 @@ def _session_context(lease: Any, args: dict[str, Any]) -> str:
         "user": lambda: _text_section(_load_user_text),
     }
 
-    def _body() -> str:
+    def _exec(agent: Any, _final_args: dict[str, Any]) -> str:
+        _check_call_authority(lease, agent)
         sections = {name: section_builders[name]() for name in names}
         return _fit_context({"sections": sections, "truncated": False}, max_bytes)
 
-    return _run(lease, _body)
+    return _authorize_and_execute(lease, "session_context", args, _exec)
 
 
 def _session_search(**kwargs: Any) -> str:
@@ -380,43 +597,48 @@ def _search(lease: Any, args: dict[str, Any]) -> str:
     if isinstance(session_id, str) and "/" in session_id:
         return tool_error("session_search", "invalid_arguments", key="session_id")
 
-    def _body() -> str:
+    def _exec(agent: Any, final_args: dict[str, Any]) -> str:
+        _check_call_authority(lease, agent)
+        final_sid = final_args.get("session_id") if "session_id" in final_args else None
+        if isinstance(final_sid, str) and "/" in final_sid:
+            return tool_error("session_search", "invalid_arguments", key="session_id")
         return _session_search(
-            query=args.get("query", ""),
-            role_filter=args.get("role_filter"),
-            limit=args.get("limit"),
+            query=final_args.get("query", ""),
+            role_filter=final_args.get("role_filter"),
+            limit=final_args.get("limit"),
             current_session_id=lease.session_id,
-            session_id=session_id,
-            around_message_id=args.get("around_message_id"),
-            window=args.get("window", 5),
-            sort=args.get("sort"),
+            session_id=final_sid,
+            around_message_id=final_args.get("around_message_id"),
+            window=final_args.get("window", 5),
+            sort=final_args.get("sort"),
             profile=None,
-            detail=args.get("detail", "adaptive"),
-            after=args.get("after"),
-            before=args.get("before"),
-            exclude_session_ids=args.get("exclude_session_ids"),
+            detail=final_args.get("detail", "adaptive"),
+            after=final_args.get("after"),
+            before=final_args.get("before"),
+            exclude_session_ids=final_args.get("exclude_session_ids"),
         )
 
-    return _run(lease, _body)
+    return _authorize_and_execute(lease, "session_search", args, _exec)
 
 
 def _delegate(lease: Any, args: dict[str, Any]) -> str:
-    tasks = args.get("tasks")
-    if isinstance(tasks, list):
-        args = dict(args)
-        args["tasks"] = [
+    def _clean_tasks(payload: dict[str, Any]) -> dict[str, Any]:
+        tasks = payload.get("tasks")
+        if not isinstance(tasks, list):
+            return payload
+        cleaned = dict(payload)
+        cleaned["tasks"] = [
             {key: value for key, value in task.items() if key not in _HIDDEN_TASK_FIELDS}
             if isinstance(task, dict) else task
             for task in tasks
         ]
-    agent = lease.agent_ref()
-    if agent is None:
-        return tool_error("delegate_task", "lease_rejected")
+        return cleaned
 
-    def _body() -> str:
-        return agent._dispatch_delegate_task(args)
+    def _exec(agent: Any, final_args: dict[str, Any]) -> str:
+        _check_call_authority(lease, agent)
+        return agent._dispatch_delegate_task(_clean_tasks(final_args))
 
-    return _run(lease, _body)
+    return _authorize_and_execute(lease, "delegate_task", _clean_tasks(args), _exec)
 
 
 def _operator_gate(lease: Any, tool_name: str) -> str | None:
@@ -432,13 +654,15 @@ def _cronjob_handler(args: dict[str, Any], session_id: str | None = None, **kwar
 
 
 def _cron(lease: Any, args: dict[str, Any]) -> str:
-    def _body() -> str:
-        refused = _operator_gate(lease, "cronjob_manage")
-        if refused:
-            return refused
-        return _cronjob_handler(args, session_id=lease.session_id)
+    refused = _operator_gate(lease, "cronjob_manage")
+    if refused:
+        return refused
 
-    return _run(lease, _body)
+    def _exec(agent: Any, final_args: dict[str, Any]) -> str:
+        _check_call_authority(lease, agent)
+        return _cronjob_handler(final_args, session_id=lease.session_id)
+
+    return _authorize_and_execute(lease, "cronjob_manage", args, _exec)
 
 
 def _todo_tool(todos: Any = None, merge: bool = False, store: Any = None) -> str:
@@ -448,17 +672,14 @@ def _todo_tool(todos: Any = None, merge: bool = False, store: Any = None) -> str
 
 
 def _todo(lease: Any, args: dict[str, Any]) -> str:
-    agent = lease.agent_ref()
-    if agent is None:
-        return tool_error("todo_list", "lease_rejected")
-    store = getattr(agent, "_todo_store", None)
-    todos = args.get("todos") if "todos" in args else None
-    merge = bool(args.get("merge") or False)
-
-    def _body() -> str:
+    def _exec(agent: Any, final_args: dict[str, Any]) -> str:
+        _check_call_authority(lease, agent)
+        store = getattr(agent, "_todo_store", None)
+        todos = final_args.get("todos") if "todos" in final_args else None
+        merge = bool(final_args.get("merge") or False)
         return _todo_tool(todos=todos, merge=merge, store=store)
 
-    return _run(lease, _body)
+    return _authorize_and_execute(lease, "todo_list", args, _exec)
 
 
 def _agent_toolsets(agent: Any) -> tuple[list[str] | None, list[str] | None]:
@@ -592,7 +813,8 @@ def _tool_search(lease: Any, args: dict[str, Any]) -> str:
 
     enabled_toolsets, disabled_toolsets = _agent_toolsets(agent)
 
-    def _body() -> str:
+    def _exec(agent: Any, _final_args: dict[str, Any]) -> str:
+        _check_call_authority(lease, agent)
         from tools.connectors import is_connector_name
         from tools.deferral import _deferrable_in, build_catalog, dispatch_tool_search
 
@@ -668,7 +890,7 @@ def _tool_search(lease: Any, args: dict[str, Any]) -> str:
         parsed["tools"] = tools_map
         return json.dumps(parsed, ensure_ascii=False)
 
-    return _run(lease, _body)
+    return _authorize_and_execute(lease, "tool_search", args, _exec)
 
 
 def _tool_describe(lease: Any, args: dict[str, Any]) -> str:
@@ -683,7 +905,8 @@ def _tool_describe(lease: Any, args: dict[str, Any]) -> str:
 
     enabled_toolsets, disabled_toolsets = _agent_toolsets(agent)
 
-    def _body() -> str:
+    def _exec(agent: Any, _final_args: dict[str, Any]) -> str:
+        _check_call_authority(lease, agent)
         from tools.deferral import dispatch_tool_describe
 
         allowed = [name for name in names if _is_delegated_bridge_tool(name)]
@@ -717,7 +940,7 @@ def _tool_describe(lease: Any, args: dict[str, Any]) -> str:
             parsed["errors"] = errors
         return json.dumps(parsed, ensure_ascii=False)
 
-    return _run(lease, _body)
+    return _authorize_and_execute(lease, "tool_describe", args, _exec)
 
 
 def _parse_tool_call_entries(args: dict[str, Any]) -> tuple[list[tuple[str, dict[str, Any]]] | None, str | None]:
@@ -764,7 +987,8 @@ def _tool_call(lease: Any, args: dict[str, Any]) -> str:
 
     enabled_toolsets, disabled_toolsets = _agent_toolsets(agent)
 
-    def _body() -> str:
+    def _exec(agent: Any, _final_args: dict[str, Any]) -> str:
+        _check_call_authority(lease, agent)
         from agent.redact import redact_sensitive_text
         from tools.connectors import is_connector_name
         from tools.connectors.gateway.names import parse_connector_name
@@ -788,6 +1012,7 @@ def _tool_call(lease: Any, args: dict[str, Any]) -> str:
                         "error": "Stopped before this call was made.",
                     })
                 break
+            _check_call_authority(lease, agent)
             if not _is_delegated_bridge_tool(name):
                 results.append({
                     "index": idx,
@@ -889,7 +1114,7 @@ def _tool_call(lease: Any, args: dict[str, Any]) -> str:
             ensure_ascii=False,
         )
 
-    return _run(lease, _body)
+    return _authorize_and_execute(lease, "tool_call", args, _exec)
 
 
 _HANDLERS: dict[str, Callable[[Any, dict[str, Any]], str]] = {

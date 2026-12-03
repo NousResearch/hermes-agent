@@ -13,6 +13,7 @@ import os
 import queue
 import re
 import subprocess
+import sys
 import threading
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -126,12 +127,27 @@ class CodexAppServerClient:
                 if key in os.environ:
                     cmd += ["-c", f"mcp_servers.{HERMES_TOOLS_MCP_SERVER_NAME}.env.{key}={json.dumps(os.environ[key])}"]
             cmd += ["-c", f'mcp_servers.{HERMES_TOOLS_MCP_SERVER_NAME}.env.{DELEGATED_CHILD_ENV_MARKER}=""']
-        if delegated_mcp_socket and delegated_mcp_bootstrap:
+        bootstrap_r_fd: int | None = None
+        if delegated_mcp_socket and delegated_mcp_bootstrap and sys.platform != "win32":
+            # Deliver the per-child bootstrap secret over a one-shot inherited pipe FD
+            # consumed and closed by the hermes-tools MCP child — never in argv
+            # (/proc/<pid>/cmdline), process environ, or persistent config.
+            r_fd, w_fd = os.pipe()
+            try:
+                os.write(w_fd, delegated_mcp_bootstrap.encode("ascii"))
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.close(r_fd)
+                raise
+            finally:
+                with contextlib.suppress(OSError):
+                    os.close(w_fd)
+            bootstrap_r_fd = r_fd
             cmd += [
                 "-c",
                 f"mcp_servers.{HERMES_TOOLS_MCP_SERVER_NAME}.env.HERMES_DELEGATED_MCP_SOCKET={json.dumps(delegated_mcp_socket)}",
                 "-c",
-                f"mcp_servers.{HERMES_TOOLS_MCP_SERVER_NAME}.env.HERMES_DELEGATED_MCP_BOOTSTRAP={json.dumps(delegated_mcp_bootstrap)}",
+                f"mcp_servers.{HERMES_TOOLS_MCP_SERVER_NAME}.env.HERMES_DELEGATED_MCP_BOOTSTRAP_FD={json.dumps(str(bootstrap_r_fd))}",
             ]
         spawn_env = delegated_child_subprocess_env(spawn_env)
         # Kanban workers must write handoff/status to the board DB outside the
@@ -153,10 +169,22 @@ class CodexAppServerClient:
         # See #56747.
         from hermes_cli._subprocess_compat import windows_hide_flags
 
-        self._proc = subprocess.Popen(
-            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            bufsize=0, env=spawn_env, creationflags=windows_hide_flags(),
-        )
+        popen_kwargs: dict[str, Any] = {
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "bufsize": 0,
+            "env": spawn_env,
+            "creationflags": windows_hide_flags(),
+        }
+        if bootstrap_r_fd is not None:
+            popen_kwargs["pass_fds"] = (bootstrap_r_fd,)
+        try:
+            self._proc = subprocess.Popen(cmd, **popen_kwargs)
+        finally:
+            if bootstrap_r_fd is not None:
+                with contextlib.suppress(OSError):
+                    os.close(bootstrap_r_fd)
         self._next_id = 1
         self._pending: dict[int, queue.Queue] = {}  # request id -> single-slot reply queue
         self._pending_lock = threading.Lock()

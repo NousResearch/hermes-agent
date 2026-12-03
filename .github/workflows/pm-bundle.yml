@@ -73,10 +73,9 @@ jobs:
           - label: win32-x64
             runner: blacksmith-8vcpu-windows-2025
           - label: win32-arm64
-            # 16 cores: the native dependency build is not core-bound. "Prepare native
-            # payload dependencies" took 904 s warm / 1085 s cold on 16 cores in benchmark
-            # run 46771413306, against 900-1001 s on 32. On 8 cores the whole job took
-            # 1577-1670 s against a 1232 s median on 32 (+28-36%).
+            # 16 cores: the job took 1529 s against 1394-1410 s on 32 cores the same week
+            # (+9%), for half the price per minute. On 8 cores it took 1577-1670 s (+12-19%);
+            # the cache restore and native build steps are what slow down.
             runner: windows-latest-16-core-arm
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1

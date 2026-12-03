@@ -162,8 +162,24 @@ class TestGatewayLifecycle:
         monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime",
                             lambda *a, **k: pytest.fail("an attach-only host started a gateway"))
         monkeypatch.setattr(gateway_runtime, "discover_gateway_endpoint", lambda home, timeout: GatewayDiscovery("absent"))
-        found = relay_mod._resolve_gateway(tmp_path)
+        found = relay_mod._resolve_gateway(tmp_path, settle_s=0)
         assert found.state == "absent" and found.reason_code == f"attach_only_{why}"
+
+    def test_a_gateway_restarting_under_a_client_is_waited_out(self, monkeypatch, tmp_path):
+        from hermes_cli import gateway_runtime
+        from hermes_cli.gateway_runtime import GatewayDiscovery, GatewayEndpoint
+        endpoint = GatewayEndpoint("p", "i", 1, 1, "http://127.0.0.1:1", "none", frozenset())
+        verdicts = [GatewayDiscovery("draining", reason_code="shutdown"), GatewayDiscovery("starting"),
+                    GatewayDiscovery("ready", endpoint)]
+        monkeypatch.setattr(relay_mod, "attach_only_reason", lambda home=None: None)
+        monkeypatch.setattr(relay_mod.time, "sleep", lambda s: None)
+        monkeypatch.setattr(gateway_runtime, "run_elsewhere_verdict", lambda home: None)
+        monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime", lambda home, **k: verdicts.pop(0))
+        assert relay_mod._resolve_gateway(tmp_path).state == "ready" and not verdicts
+        # A refusal that is not transient answers at once.
+        monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime",
+                            lambda home, **k: GatewayDiscovery("inaccessible", reason_code="service_masked"))
+        assert relay_mod._resolve_gateway(tmp_path).reason_code == "service_masked"
 
     def test_other_hosts_ensure_with_idle_exit(self, monkeypatch, tmp_path):
         from hermes_cli import gateway_runtime
@@ -174,7 +190,7 @@ class TestGatewayLifecycle:
         monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime",
                             lambda home, **k: calls.append(k) or GatewayDiscovery("ready"))
         assert relay_mod._resolve_gateway(tmp_path).state == "ready"
-        assert calls == [{"idle_exit": True}]
+        assert [k["idle_exit"] for k in calls] == [True] and 0 < calls[0]["timeout"] <= relay_mod._SETTLE_S
 
     def test_a_profile_run_elsewhere_is_refused_before_any_start(self, monkeypatch, tmp_path):
         from hermes_cli import gateway_runtime
@@ -209,6 +225,27 @@ class TestGatewayLifecycle:
         (root / ".managed").unlink()
         (work / ".managed").write_text("nixos")  # only the launch home is managed: the root is not
         assert relay_mod.attach_only_reason(root) is None
+
+    def test_the_whole_wait_is_bounded_by_one_deadline(self, monkeypatch, tmp_path):
+        """Review finding: each ensure gets the time left, so a gateway that stays starting is answered
+        within ``_SETTLE_S`` in total, not that plus ensure's own timeout."""
+        from hermes_cli import gateway_runtime
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        clock = [0.0]
+        timeouts = []
+
+        def ensure(home, *, timeout=None, idle_exit=False):
+            timeouts.append(timeout)
+            clock[0] += timeout if timeout is not None else 60.0
+            return GatewayDiscovery("starting")
+
+        monkeypatch.setattr(relay_mod.time, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(relay_mod.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+        monkeypatch.setattr(relay_mod, "attach_only_reason", lambda home=None: None)
+        monkeypatch.setattr(gateway_runtime, "run_elsewhere_verdict", lambda home: None)
+        monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime", ensure)
+        assert relay_mod._resolve_gateway(tmp_path).state == "starting"
+        assert clock[0] <= relay_mod._SETTLE_S + 0.5 and all(t is not None for t in timeouts)
 
     def test_attach_only_reason_reads_the_host(self, monkeypatch):
         import hermes_constants
@@ -434,6 +471,10 @@ class TestOldShapes:
             "service_tier": "ultrafast"}
         assert self._fix("session.create", {"room_plumbing": True, "idempotency_key": "k"})["params"] == {
             "follow_profile_config": True, "request_id": "k"}
+
+    def test_a_legacy_activate_is_a_resume(self):
+        fixed = self._fix("session.activate", {"session_id": "s", "profile": "default", "cols": 96})
+        assert fixed["method"] == "session.resume" and fixed["params"] == {"session_id": "s", "profile": "default"}
 
     def test_a_lazy_resume_returns_the_transcript(self):
         assert self._fix("session.resume", {"session_id": "s", "lazy": True})["params"] == {

@@ -123,18 +123,31 @@ def attach_only_reason(home: Path | None = None) -> str | None:
     return None
 
 
-def _resolve_gateway(home: Path):
+#: The whole wait for one socket's gateway: ensuring or discovering it and a restart under the client.
+_SETTLE_S = 60.0
+
+
+def _resolve_gateway(home: Path, settle_s: float = _SETTLE_S):
     """The gateway serving ``home``: ensured (started if absent, as a client's own start: it ends
-    itself once idle), or only discovered where a start here would be wrong (``attach_only_reason``)."""
+    itself once idle), or only discovered where a start here would be wrong (``attach_only_reason``).
+    A gateway that is going away or coming up (a restart under a connected client) is waited out, so the
+    client's reconnect lands on the next one instead of a refusal. ``settle_s`` (default ``_SETTLE_S``)
+    bounds the whole call: each ensure/discover is given the time left."""
     from hermes_cli.gateway_runtime import (GatewayDiscovery, attachable, discover_gateway_endpoint,
                                            ensure_gateway_runtime, gateway_profile_home, run_elsewhere_verdict)
     if (refused := run_elsewhere_verdict(home)) is not None:  # as given: resolving may lead out of the root
         return refused
     owner_home = gateway_profile_home(home)
-    if (why := attach_only_reason(owner_home)) is None:
-        return ensure_gateway_runtime(owner_home, idle_exit=True)
-    found = discover_gateway_endpoint(owner_home, timeout=5.0)
-    if attachable(found):
+    why = attach_only_reason(owner_home)
+    deadline = time.monotonic() + settle_s
+    while True:
+        left = max(deadline - time.monotonic(), 0.5)
+        found = (ensure_gateway_runtime(owner_home, timeout=left, idle_exit=True) if why is None
+                 else discover_gateway_endpoint(owner_home, timeout=min(left, 5.0)))
+        if attachable(found) or found.state not in {"draining", "starting"} or time.monotonic() >= deadline:
+            break
+        time.sleep(0.5)
+    if attachable(found) or why is None:
         return found
     return GatewayDiscovery(found.state, reason_code=f"attach_only_{why}",
                             detail=f"no running gateway ({found.reason_code or found.state}); start it on this "
@@ -183,8 +196,9 @@ async def dial_gateway(home: Path, subject: str | None):
 # - ``session.create``: ``close_on_disconnect``, ``cols`` dropped; ``reasoning_effort`` -> ``reasoning``,
 #   ``fast`` -> ``service_tier``, ``room_plumbing`` -> ``follow_profile_config``, ``idempotency_key`` ->
 #   ``request_id``, ``source: desktop`` -> ``gui``;
-# - ``session.resume`` with ``lazy``: dropped, the transcript is returned (``omit_messages: false``).
-_SHAPE_METHODS = ("prompt.submit", "session.create", "session.resume")
+# - ``session.resume`` with ``lazy``: dropped, the transcript is returned (``omit_messages: false``);
+# - ``session.activate`` (a legacy-only verb): ``session.resume`` of the same session.
+_SHAPE_METHODS = ("prompt.submit", "session.create", "session.resume", "session.activate")
 
 
 def _create_params(params: dict) -> dict:
@@ -223,6 +237,9 @@ def fix_up_old_shape(frame: str) -> str:
         params = _create_params(params)
     elif method == "session.resume" and "lazy" in params:
         params = {**{k: v for k, v in params.items() if k != "lazy"}, "omit_messages": False}
+    elif method == "session.activate":
+        request = {**request, "method": "session.resume"}
+        params = {k: v for k, v in params.items() if k in {"session_id", "profile"}}
     else:
         return frame
     return json.dumps({**request, "params": params}, ensure_ascii=False)

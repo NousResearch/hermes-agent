@@ -360,6 +360,58 @@ def _ok_landed(kb, conn, tid: str, default_status: str, **extra: Any) -> str:
                status=landed.status if landed else default_status, **extra)
 
 
+# Statuses complete_task accepts (``running|ready|blocked|review -> done``).
+_COMPLETE_FROM = ("running", "ready", "blocked", "review")
+# kanban_block moves running/ready cards; a blocked card is only re-classified, and the
+# board's own refusal reason explains that case better than the status does.
+_BLOCK_FROM = ("running", "ready", "blocked")
+# Where a refused lifecycle call left the card, as the worker should read it.
+_REFUSED_CARD_STATE = {
+    "blocked": "The card is blocked; only a human or an orchestrator can unblock it.",
+    "todo": "The card was put back in todo; the dispatcher starts a new run once it is ready.",
+    "ready": "The card was released to ready; the dispatcher starts a new run for it.",
+    "triage": "The card was moved to triage for a human decision.",
+    "scheduled": "The card is parked until an orchestrator re-gates it.",
+    "review": "The card is in review.",
+    "running": "Another run now owns the card.",
+    "done": "The card is already finished.",
+    "archived": "The card is archived.",
+}
+
+
+def _refusal_from_state(kb, conn, tid: str, tool: str, allowed: tuple[str, ...],
+                        reason: Optional[str] = None) -> Optional[str]:
+    """Explain a refused run-lifecycle call from the card's state now: its status and
+    block kind, the caller's run against the current one, and what to do next, after
+    the board's own ``reason`` when it gave one. Says "unknown task id" only when no
+    such card exists; None when the state does not explain the refusal (the handler
+    keeps its own reason)."""
+    verb = tool.removeprefix("kanban_")
+    task = kb.get_task(conn, tid)
+    if task is None:
+        return f"could not {verb} {tid}: unknown task id (no such card on this board)."
+    run_id = _worker_run_id(tid)
+    run_over = run_id is not None and task.current_run_id != run_id
+    if not run_over and task.status in allowed:
+        return None
+    kind = (f" (block_kind={task.block_kind})"
+            if task.block_kind and task.status in ("blocked", "todo", "triage") else "")
+    state = (f"could not {verb} {tid}: " + (f"{reason}. The card" if reason else "the card")
+             + f" is '{task.status}'{kind} and its current run is {task.current_run_id or 'none'}")
+    if not run_over:
+        return (f"{state}. {tool} needs a card in {'/'.join(allowed)}. Check "
+                f"kanban_show(task_id='{tid}', compact=true) before trying again.")
+    run = kb.get_run(conn, run_id)
+    if run is not None and run.ended_at:
+        ended = (f"ended {_ctx_module()._relative_age(run.ended_at)} "
+                 f"(outcome: {run.outcome or run.status})")
+    else:
+        ended = "no longer holds the card"
+    return (f"{state}; your run {run_id} {ended}. {_REFUSED_CARD_STATE.get(task.status, '')} "
+            f"Your run is over: write any handoff notes (kanban_comment or your handoff "
+            f"file) and stop. Do not retry {tool} or other lifecycle calls on this card.")
+
+
 def _redact(value: Any) -> str:
     return redact_sensitive_text(str(value), force=True)
 
@@ -917,8 +969,13 @@ def _handle_complete(args: dict, **kw) -> str:
                 raise _Reject(
                     f"could not complete {tid}: unsatisfied parent dependencies: "
                     f"{detail}; complete the parents first (done or archived)")
-            _check(False, (task.last_failure_error if task else None) or
-                   f"could not complete {tid} (unknown id, stale run, or already terminal)")
+            # A stale run or a finished card is explained from the board; otherwise a
+            # completion gate (e.g. PR acceptance) recorded why on the card.
+            raise _Reject(
+                _refusal_from_state(kb, conn, tid, "kanban_complete", _COMPLETE_FROM)
+                or (task.last_failure_error if task else None)
+                or f"could not complete {tid}: the card changed during the call; check "
+                   f"kanban_show(task_id='{tid}', compact=true)")
         run = kb.latest_run(conn, tid)
         # Artifact staging is atomic with the completion write, so a worker that
         # read `kanban_attachments` before completing saw an empty list and has
@@ -960,7 +1017,8 @@ def _handle_block(args: dict, **kw) -> str:
             conn, tid, reason=reason, kind=kind,
             expected_run_id=_worker_run_id(tid), with_reason=True,
         )
-        _check(ok, f"could not block {tid}: {fail_reason}")
+        _check(ok, _refusal_from_state(kb, conn, tid, "kanban_block", _BLOCK_FROM, fail_reason)
+               or f"could not block {tid}: {fail_reason}")
         landed_kind = kb.get_task(conn, tid).block_kind
         extra: dict = {"block_kind": landed_kind}
         if kind == "dependency" and landed_kind != kind:
@@ -991,7 +1049,9 @@ def _handle_schedule(args: dict, **kw) -> str:
                "blocker, or kanban_complete so the completion judge can evaluate it.")
         ok = kb.schedule_task(
             conn, tid, reason=reason, expected_run_id=_worker_run_id(tid))
-        _check(ok, f"could not schedule {tid} (unknown id or not in todo/ready/running/blocked)")
+        _check(ok, _refusal_from_state(
+            kb, conn, tid, "kanban_schedule", ("todo", "ready", "running", "blocked"))
+            or f"could not schedule {tid}: the card changed during the call")
         return _ok_landed(kb, conn, tid, "scheduled", reason=reason)
 
 
@@ -1066,7 +1126,8 @@ def _handle_heartbeat(args: dict, **kw) -> str:
         kb.heartbeat_claim(conn, tid, claimer=os.environ.get("HERMES_KANBAN_CLAIM_LOCK"))
         ok = kbd.heartbeat_worker(
             conn, tid, note=args.get("note"), expected_run_id=_worker_run_id(tid))
-        _check(ok, f"could not heartbeat {tid} (unknown id or not running)")
+        _check(ok, _refusal_from_state(kb, conn, tid, "kanban_heartbeat", ("running",))
+               or f"could not heartbeat {tid}: the card changed during the call; retry once")
         return _ok(task_id=tid)
 
 

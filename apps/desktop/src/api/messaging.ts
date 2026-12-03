@@ -111,10 +111,10 @@ export interface TeamsPreflightResponse {
 
 export function preflightTeamsConfig(
   config: Record<string, string>,
-  profile?: null | string
+  profile?: ProfileScope
 ): Promise<TeamsPreflightResponse> {
   return hermesApi<TeamsPreflightResponse>({
-    ...profileScoped(profile),
+    ...capabilityScoped(profile),
     path: '/api/messaging/teams/preflight',
     method: 'POST',
     body: { config }

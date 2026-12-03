@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { memo, type ReactNode, useDeferredValue, useEffect, useRef, useState } from 'react'
+import { memo, type ReactNode, useCallback, useDeferredValue, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
 import { agentCapabilityHref } from '@/app/agent-settings/settings-routes'
@@ -192,6 +192,12 @@ const catalogResults = memoArgs(
   ) => sortCatalog(filterCatalog(visible, facets, query, isInstalled, kind), sort, kind)
 )
 
+const memoCatalogById = memoArgs((visible: CatalogEntry[]) => new Map(visible.map(entry => [entry.id, entry])))
+const memoCatalogCategories = memoArgs((visible: CatalogEntry[]) => catalogCategories(visible))
+const memoCatalogSources = memoArgs((visible: CatalogEntry[], kind: CatalogKind) => catalogSources(visible, kind))
+const memoCatalogTags = memoArgs((visible: CatalogEntry[], selected: string[], limit: number) =>
+  catalogTags(visible, selected, limit)
+)
 function CatalogEntryInstall({
   entry,
   installed,
@@ -342,7 +348,7 @@ function CatalogFilteredCards({
   )
 }
 
-function CatalogCards({
+const CatalogCards = memo(function CatalogCards({
   actions,
   card,
   discover,
@@ -389,7 +395,7 @@ function CatalogCards({
       </div>
     </div>
   )
-}
+})
 
 /** Related picks are only worth computing while a detail is on screen. */
 const detailRelated = (entries: CatalogEntry[], selected: CatalogEntry | undefined, shown: boolean) =>
@@ -735,7 +741,9 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     Boolean(installedOnly)
   )
 
-  const deferredQuery = useDeferredValue((query ?? '').trim().toLowerCase())
+  const normalizedQuery = (query ?? '').trim().toLowerCase()
+  const deferredRawQuery = useDeferredValue(normalizedQuery)
+  const deferredQuery = normalizedQuery ? deferredRawQuery : ''
   const [selectedId, setSelectedId] = useState<string | null>(selectedEntryId ?? null)
   const [detailOpen, setDetailOpen] = useState(false)
   const [limit, setLimit] = useState(PAGE_SIZE)
@@ -774,69 +782,84 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   const { entries, visible, updateCount } = catalogRows(data ?? NO_ROWS, installed, matchInstalled, isSuperseded)
 
   const filtered = catalogResults(visible, facets, deferredQuery, isInstalled, kind, sort)
+  const visibleById = memoCatalogById(visible)
+  const categories = memoCatalogCategories(visible)
+  const sources = memoCatalogSources(visible, kind)
+  const tags = memoCatalogTags(visible, facets.tags, TAG_LIMIT)
 
   const discover = isDiscoverView(facets, deferredQuery, kind, sort)
   const pageOrder = filtered
 
-  const selected = visible.find(entry => entry.id === selectedId) ?? filtered[0]
+  const selected = (selectedId ? visibleById.get(selectedId) : undefined) ?? filtered[0]
   const related = detailRelated(filtered, selected, !cardView || detailOpen)
 
-  const searchFor = (value: string) => {
-    onQueryChange?.(value)
-    resetSelection()
-  }
+  const searchFor = useCallback(
+    (value: string) => {
+      onQueryChange?.(value)
+      setLimit(PAGE_SIZE)
+      setSelectedId(null)
+      setDetailOpen(false)
+    },
+    [onQueryChange]
+  )
 
   const clearFilters = () => {
     onQueryChange?.('')
     filters.clear()
   }
 
-  const openEntry = (entry: CatalogEntry) => {
+  const openEntry = useCallback((entry: CatalogEntry) => {
     setSelectedId(entry.id)
     setDetailOpen(true)
-  }
+  }, [])
 
+  const loadMore = useCallback(() => setLimit(value => value + PAGE_SIZE), [])
   // Installed entries get the owner's switch + ⋯ menu; the rest get a one-way +.
   // Hero cards and the detail have room to spell it out: "+ Install".
-  const entryAction = (entry: CatalogEntry, labeled?: boolean) =>
-    renderInstalledAction?.(entry) || (
-      <CatalogEntryInstall
-        entry={entry}
-        installed={isInstalled(entry)}
-        installedPending={Boolean(installedPending)}
-        installing={isInstalling?.(entry) ?? false}
-        kind={kind}
-        labeled={labeled}
-        onInstall={() => {
-          if (kind === 'plugins') {
-            setDetailOpen(false)
-          }
+  const entryAction = useCallback(
+    (entry: CatalogEntry, labeled?: boolean) =>
+      renderInstalledAction?.(entry) || (
+        <CatalogEntryInstall
+          entry={entry}
+          installed={isInstalled(entry)}
+          installedPending={Boolean(installedPending)}
+          installing={isInstalling?.(entry) ?? false}
+          kind={kind}
+          labeled={labeled}
+          onInstall={() => {
+            if (kind === 'plugins') {
+              setDetailOpen(false)
+            }
 
-          onInstall(entry)
-        }}
-      />
-    )
-
-  const card = (
-    entry: CatalogEntry,
-    accentIndex: number,
-    variant: CatalogCardVariant = 'default',
-    placement?: React.CSSProperties
-  ) => (
-    <CatalogCard
-      accentIndex={accentIndex}
-      action={entryAction(entry, variant === 'hero')}
-      entry={entry}
-      key={entry.id}
-      onCategory={filters.chooseCategory}
-      onOpen={openEntry}
-      onSearch={searchFor}
-      onTag={filters.toggleTag}
-      style={placement}
-      variant={variant}
-    />
+            onInstall(entry)
+          }}
+        />
+      ),
+    [installedPending, isInstalled, isInstalling, kind, onInstall, renderInstalledAction]
   )
 
+  const card = useCallback(
+    (
+      entry: CatalogEntry,
+      accentIndex: number,
+      variant: CatalogCardVariant = 'default',
+      placement?: React.CSSProperties
+    ) => (
+      <CatalogCard
+        accentIndex={accentIndex}
+        action={entryAction(entry, variant === 'hero')}
+        entry={entry}
+        key={entry.id}
+        onCategory={filters.chooseCategory}
+        onOpen={openEntry}
+        onSearch={searchFor}
+        onTag={filters.toggleTag}
+        style={placement}
+        variant={variant}
+      />
+    ),
+    [entryAction, filters.chooseCategory, filters.toggleTag, openEntry, searchFor]
+  )
   const details = selected ? (
     <CatalogDetail
       action={entryAction(selected, true)}
@@ -909,7 +932,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
             />
             <CatalogFilterBar
               actions={actions}
-              categories={catalogCategories(visible)}
+              categories={categories}
               facets={facets}
               kind={kind}
               onCategory={filters.toggleCategory}
@@ -920,8 +943,8 @@ export const CatalogBrowser = memo(function CatalogBrowser({
               onUpdates={filters.toggleUpdates}
               resultCount={filtered.length}
               sortControl={sortControl}
-              sources={catalogSources(visible, kind)}
-              tags={catalogTags(visible, facets.tags, TAG_LIMIT)}
+              sources={sources}
+              tags={tags}
               updateCount={updateCount}
             />
           </PageStickyControls>
@@ -947,7 +970,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                   kind={kind}
                   limit={limit}
                   onCategory={filters.chooseCategory}
-                  onMore={() => setLimit(value => value + PAGE_SIZE)}
+                  onMore={loadMore}
                   scrollKey={`${filterKey}:${sort}:${deferredQuery}:${facets.installedOnly}:${facets.updatesOnly}`}
                 />
                 <CatalogDetailDialog

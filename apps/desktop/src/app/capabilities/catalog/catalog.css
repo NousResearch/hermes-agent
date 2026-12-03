@@ -39,7 +39,7 @@
       transparent 70%
     )
     var(--ui-chat-bubble-background);
-  contain: layout style;
+  contain: layout style paint;
   transition: border-color 0.1s ease, box-shadow 0.1s ease;
 }
 
@@ -57,27 +57,21 @@
   box-shadow: none;
 }
 
-/* The arc lives on every card and only its visibility changes: it fades in on
-   hover. Its rotation is driven by `syncCatalogArcs` on the document timeline,
-   so every card shares one sweep and hovering the next card continues it. */
-[data-catalog-card]::after {
+/* Only allocate the masked conic-gradient border layer on hovered/focused cards: keeping an
+   always-present mask-composite pseudo-element on every card forces dozens of masked layers and
+   jank while scrolling the Plugins & Skills discovery page. */
+[data-catalog-card]:is(:hover, :focus-within)::after {
   background: conic-gradient(from var(--catalog-arc), transparent 0deg, var(--color-primary) 60deg, transparent 130deg);
   border-radius: inherit;
   content: '';
   inset: 0;
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   mask-composite: exclude;
-  opacity: 0;
+  opacity: 1;
   padding: 1.5px;
   pointer-events: none;
   position: absolute;
-  transition: opacity 0.35s ease;
 }
-
-[data-catalog-card]:is(:hover, :focus-within)::after {
-  opacity: 1;
-}
-
 @property --catalog-arc { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
 
 /* Uniform alternative to Masonry: same column tracks, cards in a row share one

@@ -13,11 +13,11 @@ from mcp.client.auth.utils import (
     extract_resource_metadata_from_www_auth,
     handle_protected_resource_response,
 )
-from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+from mcp.shared.auth import OAuthClientInformationFull, OAuthMetadata, OAuthToken
 from pydantic import AnyHttpUrl
 
 from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, get_manager
-from tools.mcp.auth.flows import DEVICE_GRANT, DeviceOAuthMetadata
+from tools.mcp.auth.flows import DEVICE_GRANT
 from tools.mcp.client import sdk_httpx
 from tools.mcp.oauth import _build_client_metadata
 from tools.mcp.oauth_provider import (
@@ -26,6 +26,11 @@ from tools.mcp.oauth_provider import (
     metadata_issued_by_origin,
     prepare_oauth_config,
 )
+
+
+class DeviceOAuthMetadata(OAuthMetadata):
+    authorization_endpoint: AnyHttpUrl | None = None
+    device_authorization_endpoint: AnyHttpUrl
 
 
 async def _discover(client, provider):

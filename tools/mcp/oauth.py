@@ -454,7 +454,7 @@ class HermesTokenStorage:
         cls = _sdk_class(sdk_name) if data is not None else None
         if (cls is not None and sdk_name == "OAuthMetadata" and isinstance(data, dict)
                 and data.get("device_authorization_endpoint")):
-            from tools.mcp.auth.flows import DeviceOAuthMetadata
+            from tools.mcp.auth.device import DeviceOAuthMetadata
             cls = DeviceOAuthMetadata
         if cls is None:
             return None

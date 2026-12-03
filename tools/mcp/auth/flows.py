@@ -11,17 +11,9 @@ from dataclasses import dataclass, field
 from typing import Iterator
 from urllib.parse import parse_qs, urlparse
 
-from mcp.shared.auth import OAuthMetadata
-from pydantic import AnyHttpUrl
-
 logger = logging.getLogger(__name__)
 
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
-
-
-class DeviceOAuthMetadata(OAuthMetadata):
-    authorization_endpoint: AnyHttpUrl | None = None
-    device_authorization_endpoint: AnyHttpUrl
 
 
 @contextmanager

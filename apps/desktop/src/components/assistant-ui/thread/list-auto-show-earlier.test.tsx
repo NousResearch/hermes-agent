@@ -428,7 +428,7 @@ describe('top-edge auto Show earlier', () => {
     expect(returnToLatest).toHaveBeenCalledOnce()
   })
 
-  it('leaves a wheel a nested scroller can take, and a pinch-zoom, on the last historical page', async () => {
+  it('leaves a wheel a nested scroller owns, and a pinch-zoom, on the last historical page', async () => {
     const returnToLatest = vi.fn()
     const runtimeMessages = heavyTranscript(4)
 
@@ -466,7 +466,16 @@ describe('top-edge auto Show earlier', () => {
     output.style.overflowY = 'auto'
     container.querySelector('[data-slot="aui_message-group"]')!.append(output)
 
+    // A file list scrolled to its end that contains its overscroll (FadeScroll):
+    // the browser never chains that wheel to the transcript.
+    const files = window.document.createElement('div')
+    files.style.overflowY = 'auto'
+    files.style.overscrollBehaviorY = 'contain'
+    Object.defineProperty(files, 'scrollTop', { configurable: true, value: scrollHeightNow() - CLIENT_H })
+    container.querySelector('[data-slot="aui_message-group"]')!.append(files)
+
     act(() => output.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 120 })))
+    act(() => files.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 120 })))
     act(() => viewport.dispatchEvent(new WheelEvent('wheel', { ctrlKey: true, deltaY: 120 })))
     await settle(5)
     expect(returnToLatest).not.toHaveBeenCalled()

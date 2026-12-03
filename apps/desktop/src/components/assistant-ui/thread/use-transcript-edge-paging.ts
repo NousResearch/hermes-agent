@@ -13,11 +13,22 @@ import {
 /** How far a swipe from the bottom edge must drag before it counts as intent. */
 const SWIPE_INTENT_PX = 24
 
-/** Whether an element between the wheel's target and the viewport can still scroll in its direction. */
+/**
+ * Whether an element between the wheel's target and the viewport owns the
+ * wheel: it can still scroll that way, or it contains its overscroll
+ * (`overscroll-behavior-y: contain | none`), so even at its edge the browser
+ * never hands the gesture on to the transcript.
+ */
 function nestedScrollerTakes(event: WheelEvent, viewport: HTMLElement): boolean {
   for (let node = event.target as Element | null; node && node !== viewport; node = node.parentElement) {
-    if (node.scrollHeight <= node.clientHeight || !/(auto|scroll)/.test(getComputedStyle(node).overflowY)) {
+    const style = node.scrollHeight > node.clientHeight ? getComputedStyle(node) : null
+
+    if (!style || !/(auto|scroll)/.test(style.overflowY)) {
       continue
+    }
+
+    if (/^(contain|none)$/.test(style.overscrollBehaviorY)) {
+      return true
     }
 
     if (event.deltaY > 0 ? node.scrollTop + node.clientHeight < node.scrollHeight - 1 : node.scrollTop > 0) {

@@ -1565,12 +1565,20 @@ button.portal-section-title:hover {
   color: var(--ui-text-primary);
 }
 
-.portal-hidden-row:is([data-attention='approval'], [data-attention='input'], [data-attention='failed']) {
+.portal-hidden-row:is([data-attention='approval'], [data-attention='input']) {
+  background: color-mix(in srgb, var(--portal-sidebar-amber) 9%, transparent);
+}
+
+.portal-hidden-row:is([data-attention='approval'], [data-attention='input'])
+  .portal-agent-subtitle {
+  color: var(--portal-sidebar-amber);
+}
+
+.portal-hidden-row[data-attention='failed'] {
   background: color-mix(in srgb, var(--portal-sidebar-orange) 9%, transparent);
 }
 
-.portal-hidden-row:is([data-attention='approval'], [data-attention='input'], [data-attention='failed'])
-  .portal-agent-subtitle {
+.portal-hidden-row[data-attention='failed'] .portal-agent-subtitle {
   color: var(--portal-sidebar-orange);
 }
 
@@ -1594,6 +1602,10 @@ button.portal-section-title:hover {
     20% 20%
   );
   background: var(--portal-sidebar-orange);
+}
+
+.portal-hidden-dot:is([data-attention='approval'], [data-attention='input']) {
+  background: var(--portal-sidebar-amber);
 }
 
 .portal-hidden-dot[data-attention='running'] {

@@ -1347,6 +1347,43 @@ class TestVoiceReception:
         assert 100 in receiver._buffers
         assert len(receiver._buffers[100]) > 0
 
+    def test_on_packet_dave_failure_falls_through_to_opus(self):
+        """A DAVE error on a plain (non-protocol) frame must not drop it:
+        passthrough mode / not-yet-negotiated senders deliver plain Opus."""
+        dave = MagicMock()
+        dave.decrypt.side_effect = ValueError("Failed to decrypt: NoDecryptorForUser")
+        receiver = self._make_receiver_with_nacl(
+            dave_session=dave, mapped_ssrcs={100: 42}
+        )
+        decoder = self._inject_mock_decoder(receiver, 100)
+
+        with patch("nacl.secret.Aead") as mock_aead:
+            mock_aead.return_value.decrypt.return_value = b"\xf8\xff\xfe"
+            receiver._on_packet(self._build_rtp_packet(ssrc=100))
+
+        dave.decrypt.assert_called_once()
+        decoder.decode.assert_called_once_with(b"\xf8\xff\xfe")
+        assert 100 in receiver._buffers
+        assert len(receiver._buffers[100]) > 0
+
+    def test_on_packet_dave_failure_drops_protocol_frame(self):
+        """A DAVE protocol frame (0xFAFA magic marker) that failed to decrypt
+        is still ciphertext — it must never reach the Opus decoder."""
+        dave = MagicMock()
+        dave.decrypt.side_effect = Exception("KeyRotationFailed")
+        receiver = self._make_receiver_with_nacl(
+            dave_session=dave, mapped_ssrcs={100: 42}
+        )
+        decoder = self._inject_mock_decoder(receiver, 100)
+
+        with patch("nacl.secret.Aead") as mock_aead:
+            mock_aead.return_value.decrypt.return_value = bytes(range(1, 40)) + b"\xfa\xfa"
+            receiver._on_packet(self._build_rtp_packet(ssrc=100))
+
+        dave.decrypt.assert_called_once()
+        decoder.decode.assert_not_called()
+        assert len(receiver._buffers.get(100, b"")) == 0
+
 
 class TestVoiceTTSPlayback:
     """TTS playback: play_tts in VC, dedup, fallback."""

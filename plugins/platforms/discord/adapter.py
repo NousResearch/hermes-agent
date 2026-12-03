@@ -664,6 +664,7 @@ class VoiceReceiver:
     SAMPLE_RATE = 48000        # Discord native rate
     CHANNELS = 2               # Discord sends stereo
     REKEY_FAILURE_STREAK = 25  # consecutive NaCl failures → re-resolve creds
+    DAVE_MAGIC_MARKER = b"\xfa\xfa"  # last 2 bytes of every DAVE protocol frame
 
     def __init__(self, voice_client, allowed_user_ids: set | None = None):
         self._vc = voice_client
@@ -694,6 +695,7 @@ class VoiceReceiver:
         self._paused = False
         # Debug logging counter (instance-level to avoid cross-instance races)
         self._packet_debug_count = 0
+        self._dave_fail_count = 0
 
         # Decode-health counters (logged at teardown) and the NaCl failure
         # streak used to detect stale credentials after a re-key.
@@ -1013,10 +1015,8 @@ class VoiceReceiver:
                         user_id, davey.MediaType.audio, decrypted
                     )
                 except Exception as e:
-                    # Unencrypted passthrough — use NaCl-decrypted data as-is
-                    if "Unencrypted" not in str(e):
-                        if self._packet_debug_count <= 10:
-                            logger.warning("DAVE decrypt failed for ssrc=%d: %s", ssrc, e)
+                    decrypted = self._dave_fallback_payload(ssrc, decrypted, e)
+                    if decrypted is None:
                         return
             elif (
                 dave_pver > 0
@@ -1056,6 +1056,26 @@ class VoiceReceiver:
                 self._decoders.pop(ssrc, None)
             logger.debug("Opus decode error for SSRC %s; reset decoder: %s", ssrc, e)
             return
+
+    def _dave_fallback_payload(self, ssrc: int, payload: bytes, error: Exception) -> bytes | None:
+        """The transport (NaCl-decrypted) payload to decode after a failed DAVE decrypt, or None to
+        drop the frame.
+
+        Passthrough mode and senders whose decryptor is not negotiated yet (davey raises
+        NoDecryptorForUser) deliver plain Opus, which falls through. A DAVE protocol frame ends with
+        the 0xFAFA magic marker (dave-protocol protocol.md, "Magic Marker") and is still
+        ciphertext: Opus cannot reject it and decodes it as full-scale noise, so it is dropped.
+        """
+        if not payload:
+            return None
+        protocol_frame = payload[-2:] == self.DAVE_MAGIC_MARKER
+        if protocol_frame or "Unencrypted" not in str(error):
+            self._dave_fail_count += 1
+            n = self._dave_fail_count
+            if n <= 5 or n % 200 == 0:
+                action = "dropping protocol frame" if protocol_frame else "using transport payload"
+                logger.warning("DAVE decrypt failed for ssrc=%d (n=%d); %s: %s", ssrc, n, action, error)
+        return None if protocol_frame else payload
 
     # --- Silence detection ---
 

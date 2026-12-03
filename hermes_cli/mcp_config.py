@@ -502,7 +502,7 @@ def _probe_single_server(
                     }
                 except Exception:  # pragma: no cover — display-only extra
                     pass
-                from tools.mcp.tool_rows import extract_tool_annotations
+                from tools.mcp.schema import extract_tool_annotations
 
                 annotations = {
                     t.name: ann for t in server._tools
@@ -710,7 +710,7 @@ def probe_or_live_mcp_server(name: str, cfg: dict, *, refresh: bool = False) -> 
     """
     from agent.secret_scope import is_multiplex_active
     from hermes_constants import get_process_hermes_home, hermes_home_key
-    from tools.mcp.tool_rows import get_live_mcp_server_tools
+    from tools.mcp.schema import get_live_mcp_server_tools
 
     needs_oauth_token = cfg.get("auth") == "oauth"
     if not refresh:

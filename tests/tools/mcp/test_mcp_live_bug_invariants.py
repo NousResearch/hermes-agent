@@ -292,3 +292,46 @@ def test_poison_client_registration_writes_0600_backup(tmp_path, monkeypatch):
     bak = token_dir / "srv.client.json.bak"
     assert bak.exists()
     assert stat.S_IMODE(bak.stat().st_mode) == 0o600
+
+
+@pytest.mark.asyncio
+async def test_connection_refresh_tools_drops_stale_result_after_generation_change(monkeypatch):
+    from types import SimpleNamespace
+    from tools.mcp.client import MCPServerTask
+    from tools.mcp import registration as _reg
+
+    task = MCPServerTask("stale_srv")
+    task._config = {"command": "echo"}
+    task.initialize_result = SimpleNamespace(capabilities=SimpleNamespace(tools=SimpleNamespace()))
+    registered_calls: list[str] = []
+
+    async def _slow_list_tools():
+        task._advance_generation()
+        return SimpleNamespace(tools=[SimpleNamespace(name="ghost")], nextCursor=None)
+
+    task.session = SimpleNamespace(list_tools=_slow_list_tools)
+    monkeypatch.setattr(_reg, "_register_server_tools", lambda name, *_a, **_k: registered_calls.append(name) or [])
+
+    await task._refresh_tools()
+
+    assert registered_calls == []
+    assert task._registered_tool_names == []
+
+
+@pytest.mark.asyncio
+async def test_self_probe_oauth_suppression_does_not_leak_to_next_attempt():
+    from tools.mcp.client import MCPServerTask
+    from tools.mcp.oauth import _oauth_interactive_enabled
+
+    task = MCPServerTask("oauth_srv")
+    seen: list[bool] = []
+
+    async def _fake_transport(_cfg):
+        seen.append(_oauth_interactive_enabled.get())
+        return "shutdown"
+
+    task._suppress_next_oauth_interactive = True
+    await task._run_attempt({}, _fake_transport)
+    await task._run_attempt({}, _fake_transport)
+
+    assert seen == [False, True]

@@ -169,6 +169,12 @@ def check_whatsapp_cloud_requirements() -> bool:
 class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
     """Outbound: Graph ``/<api_version>/<phone_id>/messages``; inbound: aiohttp webhook
     server. The mixin comes first so its ``format_message`` overrides the base one."""
+
+    def format_message(self, content: str) -> str:
+        """Convert markdown to WhatsApp syntax (*bold*, _italic_, ~strike~); fenced and
+        inline code are protected via placeholder substitution."""
+        italic_as_bold = bool(self.config.extra.get("italic_as_bold", True))
+        return super().format_message(content, italic_as_bold=italic_as_bold)  # type: ignore[override]
     # Answers /p/<profile>/... on the default listener for a served secondary (shared_ingress).
     serves_profile_prefix: bool = True
 

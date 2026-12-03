@@ -147,6 +147,8 @@ class _Scanner:
         start, end = getattr(node, "lineno", None), getattr(node, "end_lineno", None)
         if start is None or end is None:
             return True
+        # A def/class line comes after its decorators, which the scope's walk also visits.
+        start = min([start, *(d.lineno for d in getattr(node, "decorator_list", ()))])
         return self._any_prefix[end] > self._any_prefix[start - 1]
 
     def seg(self, node: ast.AST) -> str:

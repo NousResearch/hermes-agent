@@ -132,8 +132,8 @@ class BackendPlan:
         """The steps a migration runs, in order, each with its name and a one-line title."""
         manual = self.rec.get("supervisor") == "manual"
         stop = {"scheduled-task": "end the old backend's task and disable it (the task is kept)",
-                "startup-folder": "stop the old backend and move its Startup-folder entry into backend_migration\\"
-                                  "startup (moved back by a rollback or --restore)"}.get(self.rec.get("supervisor") or "")
+                "startup-folder": "stop the old backend and move its Startup-folder entry into the home's "
+                                  "backend_migration folder (moved back by a rollback or --restore)"}.get(self.rec.get("supervisor") or "")
         titles = {
             "preflight": "check that the move can run (nothing changed yet)",
             "manifest": "record the current state in backend_migration.json (backups of config.yaml and .env)",

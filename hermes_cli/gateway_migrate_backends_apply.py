@@ -419,7 +419,7 @@ def _apply_steps(run: Run, plan: BackendPlan, *, force_interrupt: bool) -> float
         _wait_port_free(host, m)
     print("  ✓ old backend stopped" + {"manual": "", "scheduled-task": f" and its task {rec.get('unit')} disabled",
                                          "startup-folder": f" and its Startup-folder entry moved to "
-                                                           f"{Path(host.home) / BACKUP_DIR / 'startup'}"}.get(
+                                                           f"{Path(host.home) / BACKUP_DIR}"}.get(
         rec["supervisor"], " and disabled (unit file kept)"))
     if dropin is not None:
         print(f"  ✓ started by hand it exits once and stays down: {dropin}")

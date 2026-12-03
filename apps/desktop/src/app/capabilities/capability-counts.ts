@@ -17,6 +17,7 @@ import { $gatewayState } from '@/store/session'
 import { useHermesConfigRecord } from '../hooks/use-config-record'
 import { useSettingsGatewayRequest } from '../settings/settings-owner-request'
 
+import { joinLocalServers } from './connectors/data/join'
 import { useConnectorsListQuery, usePluginServers } from './connectors/data/queries'
 import { deriveCards } from './connectors/derive'
 import { isConnectedCard } from './connectors/redesign/taxonomy'
@@ -65,20 +66,19 @@ export function useConnectorsCount(scope: ProfileScope, enabled = true): Capabil
   const catalogEntries =
     queryClient.getQueryData<McpCatalogResponse>([...MCP_CATALOG_KEY, profileScopeKey(scope ?? undefined)])?.entries ??
     []
-  const catalogSlugByName = new Map<string, string>()
+  const rawServers = getServers(config.data)
+  const localStatus: Record<string, 'ok' | 'off'> = {}
 
-  for (const entry of catalogEntries) {
-    if (entry.connector_slug) {
-      catalogSlugByName.set(entry.name, entry.connector_slug)
-    }
+  for (const [name, entry] of Object.entries(rawServers)) {
+    localStatus[name] = serverEnabled(entry) ? 'ok' : 'off'
   }
-  const configServers: LocalServerInput[] = Object.entries(getServers(config.data)).map(([name, entry]) => ({
-    connectorSlug: catalogSlugByName.get(name) ?? (hostedSlugs.has(name) ? name : undefined),
-    enabled: serverEnabled(entry),
-    name,
-    status: serverEnabled(entry) ? 'ok' : 'off',
-    target: ''
-  }))
+  const configServers: LocalServerInput[] = joinLocalServers({
+    catalog: catalogEntries,
+    servers: rawServers,
+    status: localStatus
+  }).map(server =>
+    server.connectorSlug || !hostedSlugs.has(server.name) ? server : { ...server, connectorSlug: server.name }
+  )
   const cards = deriveCards({ hosted, local: [...configServers, ...pluginServers] })
 
   return { value: cards.filter(isConnectedCard).length, failed: false, retry }

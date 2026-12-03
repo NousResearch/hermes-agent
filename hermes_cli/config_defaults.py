@@ -525,11 +525,16 @@ DEFAULT_CONFIG = {
     # still only wait their real handshake time.
     "mcp_single_query_discovery_timeout": 15.0,
     "mcp": {  # MCP runtime behavior (distinct from mcp_servers: definitions and auxiliary.mcp).
-        # Auto-reload MCP connections on config.yaml mcp_servers changes (rebuilds tool surface & prompt cache).
+        # Auto-reload MCP connections when config.yaml's mcp_servers changes (CLI watcher). Every
+        # reload rebuilds the tool surface and INVALIDATES the provider prompt cache (next message
+        # re-sends the full prefix) — costly on long-context models. When false the watcher still
+        # detects the change and prints /reload mcp guidance.
         "auto_reload_on_config_change": True,
-        # Max MCP servers connected concurrently per discovery pass; 0 = unlimited.
+        # Max MCP servers connected (and their stdio child trees spawned) at once per discovery
+        # pass — at boot, on /reload mcp and on the config watcher's reconcile. Unbounded, a config
+        # with N servers spawns N process trees in the same instant (RAM/CPU spike, 429 fan-out on
+        # multi-profile fleets). 0 = unlimited.
         "discovery_concurrency": 4,
-        "tools": {},  # per-server include/exclude overrides for plugin MCP servers
     },
     # Tool-output truncation. max_bytes: terminal_tool output cap in chars (head+tail kept; 50_000 ≈
     # 12-15K tokens). max_lines: max `limit` one read_file call may request before clamping.
@@ -1648,8 +1653,7 @@ DEFAULT_CONFIG = {
     # Plugin system. `enabled`/`disabled` (`hermes plugins enable|disable`) and `disabled_by_update` (pm.plugin_eviction:
     # plugins an update turned off, retried by later updates) are omitted so an empty default never clobbers a user's lists.
     "plugins": {
-        # Deadline (seconds) for one plugin Git clone, fetch or checkout. Slow repositories may
-        # need more time; each network operation is capped at one hour.
+        # Deadline (seconds) for one plugin Git clone, fetch or checkout (capped at 1h).
         "clone_timeout_seconds": 300,
         # Wall-clock cap (seconds) for one in-process Python plugin hook callback; shell hooks keep
         # their own per-entry `timeout`. 0 = no cap (sync call on agent thread). Max 600.
@@ -1675,6 +1679,7 @@ DEFAULT_CONFIG = {
             # argv prefix the plugin host runs under, e.g. a sandbox runner. [] = plain subprocess.
             "launcher": [],
         },
+        "mcp_tools": {},  # per-server include/exclude overrides for plugin MCP servers
     },
     # Shell-script hooks: event name (pre_tool_call, post_tool_call, pre_llm_call, subagent_stop,
     # ...) -> list of {matcher, command, timeout}. First run of a new command prompts for consent;

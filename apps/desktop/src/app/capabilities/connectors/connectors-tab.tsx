@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
+import { capabilityScoped } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import type { HermesGateway, ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -249,10 +250,17 @@ export function ConnectorsTab({
       const params = new URLSearchParams(search)
       params.set('tab', 'plugins')
       params.set('plugin', plugin)
+      const { connectionId, profile: explicitProfile } = capabilityScoped(profile)
+      if (explicitProfile) {
+        params.set('agentProfile', explicitProfile)
+      }
+      if (connectionId) {
+        params.set('connection', connectionId)
+      }
       const targetPath = pathname === '/connections' ? '/capabilities' : pathname
       navigate({ pathname: targetPath, search: `?${params.toString()}` })
     },
-    [navigate, pathname, search]
+    [navigate, pathname, profile, search]
   )
 
   return (

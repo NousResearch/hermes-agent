@@ -1,7 +1,7 @@
 import type { ConnectorAccountRow, ConnectorToolsResult } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { useCallback, useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 
 import { GATEWAY_NOT_CONNECTED_MESSAGE } from '@/api/client'
 import type { ProfileScope } from '@/hermes'
@@ -221,8 +221,13 @@ export function usePluginServers(scope: ProfileScope, enabled = true): LocalServ
     staleTime: PLUGIN_SERVERS_STALE_TIME
   })
 
+  const prevGatewayState = useRef(gatewayState)
+
   useEffect(() => {
-    if (enabled && gatewayState === 'open' && plugins.isError) {
+    const wasOpen = prevGatewayState.current === 'open'
+
+    prevGatewayState.current = gatewayState
+    if (enabled && !wasOpen && gatewayState === 'open' && plugins.isError) {
       void plugins.refetch()
     }
   }, [enabled, gatewayState, plugins])

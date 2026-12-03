@@ -492,7 +492,7 @@ def _probe_single_server(
                     }
                 except Exception:  # pragma: no cover — display-only extra
                     pass
-                from tools.mcp.discovery import extract_tool_annotations
+                from tools.mcp.tool_rows import extract_tool_annotations
 
                 annotations = {
                     t.name: ann for t in server._tools
@@ -563,11 +563,11 @@ def normalize_mcp_tools_filter(raw: object) -> dict[str, list[str]] | None:
 
 
 def get_mcp_tools_override(config: object, server_name: str) -> dict[str, list[str]] | None:
-    """Read ``mcp.tools.<server_name>`` from config if present and valid."""
+    """Read ``plugins.mcp_tools.<server_name>`` from config if present and valid."""
     if not isinstance(config, Mapping):
         return None
-    mcp_cfg = config.get("mcp")
-    tools_map = mcp_cfg.get("tools") if isinstance(mcp_cfg, Mapping) else None
+    plugins_cfg = config.get("plugins")
+    tools_map = plugins_cfg.get("mcp_tools") if isinstance(plugins_cfg, Mapping) else None
     raw = tools_map.get(server_name) if isinstance(tools_map, Mapping) else None
     if not isinstance(raw, Mapping):
         return None
@@ -580,7 +580,7 @@ def get_mcp_tools_override(config: object, server_name: str) -> dict[str, list[s
 def apply_portable_server_overrides(
     name: str, cfg: Mapping[str, Any], user_cfg: object
 ) -> dict[str, Any]:
-    """Overlay user tool filters (``mcp.tools.<name>``) and saved OAuth state onto a portable server."""
+    """Overlay user tool filters (``plugins.mcp_tools.<name>``) and saved OAuth state onto a portable server."""
     entry = dict(cfg)
     if tools_override := get_mcp_tools_override(user_cfg, name):
         entry["tools"] = tools_override
@@ -623,10 +623,11 @@ def save_mcp_server_tools_filter(
     """Persist a ``tools`` filter (``include`` / ``exclude``) for either a config or plugin MCP server.
 
     Config-owned servers update ``mcp_servers.<name>.tools``; plugin-provided servers store overrides
-    under ``mcp.tools.<name>`` without writing into ``mcp_servers``.
+    under ``plugins.mcp_tools.<name>`` without writing into ``mcp_servers``.
     """
     from hermes_cli import config as config_mod
     from hermes_cli import managed_scope
+    from hermes_cli.plugins_state import _locked_plugin_state
 
     raw_filter: dict[str, Any] = {}
     if include is not None:
@@ -640,35 +641,36 @@ def save_mcp_server_tools_filter(
         raise KeyError(f"Server '{name}' not found")
     if config_mod.is_managed():
         raise PermissionError("MCP tool settings cannot be changed in a managed install")
-    managed_key = f"mcp.tools.{name}" if plugins.get(name) else f"mcp_servers.{name}.tools"
+    managed_key = f"plugins.mcp_tools.{name}" if plugins.get(name) else f"mcp_servers.{name}.tools"
     if managed_scope.is_key_managed(managed_key):
         raise PermissionError(f"MCP tool setting '{managed_key}' is administrator-managed")
 
+    config_path = config_mod.get_config_path()
     if plugins.get(name):
-        with config_mod._CONFIG_LOCK:
+        with _locked_plugin_state(config_path), config_mod._CONFIG_LOCK:
             raw_cfg = config_mod.read_user_config_raw()
-            mcp_cfg = raw_cfg.get("mcp")
-            if not isinstance(mcp_cfg, dict):
-                mcp_cfg = {}
-            tools_map = mcp_cfg.get("tools")
+            plugins_cfg = raw_cfg.get("plugins")
+            if not isinstance(plugins_cfg, dict):
+                plugins_cfg = {}
+            tools_map = plugins_cfg.get("mcp_tools")
             if not isinstance(tools_map, dict):
                 tools_map = {}
             if normalized is None:
                 if name in tools_map:
                     tools_map.pop(name, None)
                     if not tools_map:
-                        mcp_cfg.pop("tools", None)
-                    if not mcp_cfg:
-                        raw_cfg.pop("mcp", None)
-                    config_mod.atomic_config_replace(config_mod.get_config_path(), raw_cfg)
+                        plugins_cfg.pop("mcp_tools", None)
+                    if not plugins_cfg:
+                        raw_cfg.pop("plugins", None)
+                    config_mod.atomic_config_replace(config_path, raw_cfg)
                 return None
             tools_map[name] = normalized
-            mcp_cfg["tools"] = tools_map
-            raw_cfg["mcp"] = mcp_cfg
-            config_mod.atomic_config_replace(config_mod.get_config_path(), raw_cfg)
+            plugins_cfg["mcp_tools"] = tools_map
+            raw_cfg["plugins"] = plugins_cfg
+            config_mod.atomic_config_replace(config_path, raw_cfg)
         return normalized
 
-    with config_mod._CONFIG_LOCK:
+    with _locked_plugin_state(config_path), config_mod._CONFIG_LOCK:
         raw_cfg = config_mod.read_user_config_raw()
         mcp_servers = raw_cfg.get("mcp_servers")
         if not isinstance(mcp_servers, dict) or name not in mcp_servers or not isinstance(mcp_servers[name], dict):
@@ -686,7 +688,7 @@ def save_mcp_server_tools_filter(
         else:
             entry.pop("tools", None)
         mcp_servers[name] = entry
-        config_mod.atomic_config_replace(config_mod.get_config_path(), raw_cfg)
+        config_mod.atomic_config_replace(config_path, raw_cfg)
     return normalized
 
 
@@ -698,7 +700,7 @@ def probe_or_live_mcp_server(name: str, cfg: dict, *, refresh: bool = False) -> 
     """
     from agent.secret_scope import is_multiplex_active
     from hermes_constants import get_process_hermes_home, hermes_home_key
-    from tools.mcp.discovery import get_live_mcp_server_tools
+    from tools.mcp.tool_rows import get_live_mcp_server_tools
 
     needs_oauth_token = cfg.get("auth") == "oauth"
     if not refresh:

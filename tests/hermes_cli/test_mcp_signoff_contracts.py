@@ -98,7 +98,8 @@ def test_live_mcp_test_uses_cached_tools_and_annotations_unless_refresh(tmp_path
             mcp_core._servers.pop(key, None)
 
 
-def test_plugin_mcp_tools_override_persists_under_mcp_tools_and_merges(tmp_path, monkeypatch):
+def test_plugin_mcp_tools_override_persists_under_plugins_mcp_tools_and_merges(tmp_path, monkeypatch):
+    from hermes_cli.plugins_cmd import _forget_plugin_config
     from tools.mcp.config import _portable_mcp_servers
 
     home = tmp_path / "home"
@@ -111,7 +112,7 @@ def test_plugin_mcp_tools_override_persists_under_mcp_tools_and_merges(tmp_path,
     assert _client().put("/api/mcp/servers/meshy/tools", json={"exclude": ["delete_model"]}).status_code == 200
     cfg = _read_yaml(home / "config.yaml")
     assert "meshy" not in (cfg.get("mcp_servers") or {})
-    assert cfg["mcp"]["tools"]["meshy"] == {"exclude": ["delete_model"]}
+    assert cfg["plugins"]["mcp_tools"]["meshy"] == {"exclude": ["delete_model"]}
 
     merged: dict[str, dict] = {}
     _portable_mcp_servers(merged)
@@ -121,8 +122,9 @@ def test_plugin_mcp_tools_override_persists_under_mcp_tools_and_merges(tmp_path,
     assert row["tools"] == {"exclude": ["delete_model"]}
     assert row["description"] == "3D asset generation via Meshy"
 
-    assert _client().put("/api/mcp/servers/meshy/tools", json={"exclude": []}).status_code == 200
-    assert "meshy" not in ((_read_yaml(home / "config.yaml").get("mcp") or {}).get("tools") or {})
+    # Uninstalling the plugin clears its plugins.mcp_tools entry automatically.
+    _forget_plugin_config({"meshy"}, mcp_servers={"meshy"})
+    assert "meshy" not in ((_read_yaml(home / "config.yaml").get("plugins") or {}).get("mcp_tools") or {})
 
 
 def test_plugin_remote_http_oauth_skips_config_write_while_stdio_rejected(tmp_path, monkeypatch):

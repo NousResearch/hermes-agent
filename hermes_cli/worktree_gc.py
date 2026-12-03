@@ -266,7 +266,10 @@ def reclaim_dependencies(repo_root: str, *, dry_run: bool = False) -> list[str]:
             parent = (tree / rel).parent
             stamp = parent.stat()
             shutil.rmtree(tree / rel, ignore_errors=True)
-            os.utime(parent, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))  # the prune that follows ages trees by mtime
+            # The prune that follows ages trees by mtime. Setting it needs ownership, which deleting
+            # does not: on a tree we may empty but not own, that tree just reads as young.
+            with contextlib.suppress(OSError):
+                os.utime(parent, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
             actions.append(f"{'could not delete' if (tree / rel).exists() else 'deleted'} {tree.name}/{rel}")
     return actions
 

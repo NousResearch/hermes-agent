@@ -148,7 +148,8 @@ enough to start, record what happened and clean up, not to keep working: free sp
 
 The reserve is written only while at least 16 times its size is free, so it never causes the
 shortage and is not recreated until space has really been freed. There is one per Hermes root,
-shared by every profile, so the value is read from the root profile's `config.yaml`. Set `0`,
+shared by every profile, so the value is read from the root profile's `config.yaml`;
+`hermes backup` and `hermes profile create --clone-all` leave it out. Set `0`,
 `false`, or `null` to keep none. On filesystems with snapshots (APFS local Time Machine
 snapshots, btrfs, ZFS), deleting a file a snapshot still references frees nothing, so the
 reserve cannot help there.

@@ -8,13 +8,15 @@ import functools
 import os
 import sys
 
-from storage_space import NO_SPACE_ERRNOS, release_reserve_if_full
-
 
 def survives_full_disk(entry):
     """Wrap the CLI entry point."""
     @functools.wraps(entry)
     def run():
+        # Not at load: what ``hermes_cli.main`` imports at load must stay within the cold ``pm install``
+        # source set (hermes_cli/, pm/, utils/, hermes_constants), which has no storage_space.py.
+        from storage_space import NO_SPACE_ERRNOS, release_reserve_if_full
+
         if release_reserve_if_full():
             # Imported on a full disk only: the copy module would cost every command ~60 ms.
             from storage_user_copy import RESERVE_RELEASED, disk_full_notice

@@ -164,6 +164,7 @@ export function PortalStatusBar({ children }: { children?: ReactNode }) {
   if (!shown) {
     return null
   }
+
   const frame = (
     <div data-open={open || undefined} data-slot="portal-status-bar">
       <PortalStatusBarMenuContext.Provider value={open}>{children}</PortalStatusBarMenuContext.Provider>

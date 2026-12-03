@@ -228,6 +228,7 @@ function trackPointer(event: PointerEvent) {
     focusSelectedComposer()
   }
 }
+
 function trackKey(event: KeyboardEvent) {
   keyboardNavigation = event.type === 'keydown' && event.key === 'Tab' && !event.ctrlKey && !event.metaKey
 }

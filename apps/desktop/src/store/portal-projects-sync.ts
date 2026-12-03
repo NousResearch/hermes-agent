@@ -79,6 +79,7 @@ interface MembershipWrites {
   pending: Set<number>
 }
 const membershipWrites = new Map<string, MembershipWrites>()
+
 function isActiveOwner(owner: AgentSidebarOwner): boolean {
   const activeConn = activeGatewayConnectionId()
   const activeProfile = ($activeGatewayProfile.get() || 'default').trim().toLowerCase()
@@ -126,9 +127,7 @@ export function sessionRowMatchesPortalOwner(
   const ownerConn = owner.connectionId ?? null
 
   return (
-    rowConn === ownerConn ||
-    (ownerConn === 'local' && rowConn === null) ||
-    (ownerConn === null && rowConn === 'local')
+    rowConn === ownerConn || (ownerConn === 'local' && rowConn === null) || (ownerConn === null && rowConn === 'local')
   )
 }
 
@@ -141,6 +140,7 @@ export function patchLoadedSessionProjectId(
   const current = $sessions.get()
   let changed = false
   let loaded = false
+
   const next = current.map(row => {
     if (sessionMatchesStoredId(row, sessionId) && sessionRowMatchesPortalOwner(row, owner)) {
       loaded = true
@@ -467,16 +467,19 @@ async function moveWorkspaceSession(owner: AgentSidebarOwner, sessionId: string,
   )
 
   $sessions.set(
-    $sessions.get().map(row =>
-      sessionMatchesStoredId(row, sessionId) &&
-      (row.connection_id ?? null) === (owner.connectionId ?? null) &&
-      (row.profile || 'default').toLowerCase() === (owner.profile || 'default').toLowerCase()
-        ? { ...row, cwd }
-        : row
-    )
+    $sessions
+      .get()
+      .map(row =>
+        sessionMatchesStoredId(row, sessionId) &&
+        (row.connection_id ?? null) === (owner.connectionId ?? null) &&
+        (row.profile || 'default').toLowerCase() === (owner.profile || 'default').toLowerCase()
+          ? { ...row, cwd }
+          : row
+      )
   )
   refreshActiveProjectStores(owner)
 }
+
 function tagPortalProjectSession(session: SessionInfo, owner: AgentSidebarOwner): SessionInfo {
   const profile = session.profile?.trim() || owner.profile || 'default'
   const connectionId = session.connection_id?.trim() || owner.connectionId || undefined
@@ -540,6 +543,7 @@ export function fetchPortalProjectSessions(
       const node = payload?.project ?? null
       const rows = node ? flattenProjectTreeSessions(node, owner) : []
       const sessionIds = node?.sessionIds?.length ? node.sessionIds.filter(Boolean) : rows.map(row => row.id)
+
       const sessionCount =
         typeof node?.sessionCount === 'number' && Number.isFinite(node.sessionCount)
           ? Math.max(rows.length, node.sessionCount)

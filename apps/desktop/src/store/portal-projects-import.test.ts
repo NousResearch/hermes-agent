@@ -40,7 +40,12 @@ import {
 } from '@/store/portal-projects'
 import { $portalCarriedSessions, visiblePortalCarriedRows } from '@/store/portal-projects-carried'
 import { importLegacyPortalProjectMemberships } from '@/store/portal-projects-import'
-import { moveSessionToPortalProjectSynced, persistPortalSessionMembership } from '@/store/portal-projects-sync'
+import {
+  createPortalProjectSynced,
+  deletePortalProjectSynced,
+  moveSessionToPortalProjectSynced,
+  persistPortalSessionMembership
+} from '@/store/portal-projects-sync'
 import { $sessions } from '@/store/session'
 
 const owner = { connectionId: null, profile: 'hermes-contributor' }
@@ -556,5 +561,48 @@ describe('a move made while the legacy import runs', () => {
 
     expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject['s-1']).toBe(local.id)
     expect($sessions.get()[0]?.project_id).toBeNull()
+  })
+
+  it('lets Create and move undo to the local-only project of a move that landed while the import writes that chat', async () => {
+    const local = seed()
+    getSessionMutationSnapshot.mockResolvedValue(snapshot)
+    requestGatewayForAgent.mockImplementation(async (_connection: unknown, _profile: unknown, method: string) =>
+      method === 'projects.create'
+        ? { project: { id: 'p_new', name: 'New' } }
+        : { projects: [{ id: 'p_bundles', name: 'Bundles' }] }
+    )
+
+    let landImport: (value: unknown) => void = () => {}
+    let revision = 6
+    setSessionProjectMembershipRemote.mockImplementation((_sid: string, membership: { project_id?: string }) =>
+      membership.project_id === 'p_bundles'
+        ? new Promise(resolve => {
+            landImport = resolve
+          })
+        : Promise.resolve({ ok: true, project_id: membership.project_id ?? null, revision: ++revision })
+    )
+
+    const importing = importLegacyPortalProjectMemberships(owner, { silent: true })
+    await vi.waitFor(() => expect(setSessionProjectMembershipRemote).toHaveBeenCalledTimes(1))
+    expect(await moveSessionToPortalProjectSynced(owner, 's-1', local)).toBe(true)
+    // The chat shows in the local-only project, so Create and move's Undo returns it there.
+    const priorStoredProjectId = $sessions.get()[0]?.project_id
+    const created = await createPortalProjectSynced(owner, 'New', { moveSessionId: 's-1' })
+    landImport({ ok: true, project_id: 'p_bundles', revision: 6 })
+    await importing
+    // Create and move filed the chat in the new project, so only Undo can bring the local filing back.
+    expect($sessions.get()[0]?.project_id).toBe('p_new')
+    expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject['s-1']).toBeUndefined()
+
+    deletePortalProjectSynced(owner, created!.project, {
+      backendSupported: true,
+      previousProjectId: created!.previousProjectId,
+      previousStoredProjectId: priorStoredProjectId,
+      sessionId: 's-1'
+    })
+
+    await vi.waitFor(() =>
+      expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject['s-1']).toBe(local.id)
+    )
   })
 })

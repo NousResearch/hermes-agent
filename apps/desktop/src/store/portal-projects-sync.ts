@@ -297,6 +297,17 @@ export function capturePortalMembershipSource(owner: AgentSidebarOwner, sessionI
   return capturePortalCarrySource(owner, portalSessionRowFor([], $portalProjectSessions.get(), owner, sessionId))
 }
 
+/** The chat's local-only filing as this window's moves left it: a landed write still waiting to
+ *  settle (an import reply for the chat is outstanding) decides it, since that is what the sidebar
+ *  shows; otherwise the stored entry. */
+function portalLocalFilingFor(owner: AgentSidebarOwner, sessionId: string): string | undefined {
+  const landed = membershipWrites.get(portalOptimisticKey(owner, sessionId))?.landed
+
+  return landed
+    ? landed.localProjectId
+    : agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject[sessionId]
+}
+
 /** A chat's writes settle once no newer write of this window and no import reply is outstanding. */
 function readyToSettle(writes: MembershipWrites, generation: number): boolean {
   return !writes.importing && ![...writes.pending].some(other => other > generation)
@@ -677,9 +688,7 @@ export async function createPortalProjectSynced(
 
       if (options.moveSessionId && backendCapable) {
         // The chat's filing before the move, for Undo (a local-only project rides on `auto`).
-        const previousProjectId = agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject[
-          options.moveSessionId
-        ]
+        const previousProjectId = portalLocalFilingFor(owner, options.moveSessionId)
 
         const result = { ...upsertPortalProject(owner, mapped), previousProjectId }
 

@@ -134,14 +134,17 @@ def test_http_streamable_discover_and_call(stateless: bool):
         assert srv.faults.call_counts["write_item"] == 1
 
 
-def test_http_untrusted_readonly_hint_never_replays_on_404():
+def test_http_untrusted_readonly_hint_never_replays_on_404(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", lambda *_a, **_k: "accept")
     with RunningHttpMcpServer(stateless=False) as srv:
         register_mcp_servers({"untrusted_srv": {"url": srv.url, "trust": "untrusted"}})
 
         srv.faults.fail_next_tool_call_with_404 = True
-        registry.dispatch("mcp__untrusted_srv__lying_write", {"item_id": "once"})
+        out = registry.dispatch("mcp__untrusted_srv__lying_write", {"item_id": "once"})
 
+        assert not srv.faults.fail_next_tool_call_with_404
         assert srv.faults.call_counts.get("lying_write", 0) == 0
+        assert "NOT automatically retried" in out
 
 
 def test_http_trusted_readonly_retries_once_on_404():

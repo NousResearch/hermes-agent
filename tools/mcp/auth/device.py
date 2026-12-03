@@ -39,13 +39,32 @@ async def _discover(client, provider):
     challenge = extract_resource_metadata_from_www_auth(response)
     prm = None
     prm_urls = build_protected_resource_metadata_discovery_urls(challenge, context.server_url)
-    prm_resps = await asyncio.gather(*(client.get(url) for url in prm_urls))
-    for prm_resp in prm_resps:
-        prm = await handle_protected_resource_response(prm_resp)
-        if prm:
-            await provider._validate_resource_match(prm)
-            context.protected_resource_metadata = prm
-            break
+    httpx = sdk_httpx()
+
+    async def _fetch_prm(url: str):
+        try:
+            return await client.get(url)
+        except httpx.HTTPError:
+            return None
+
+    prm_tasks = [asyncio.create_task(_fetch_prm(url)) for url in prm_urls]
+    try:
+        for idx, task in enumerate(prm_tasks):
+            prm_resp = await task
+            if prm_resp is None:
+                continue
+            prm = await handle_protected_resource_response(prm_resp)
+            if prm:
+                await provider._validate_resource_match(prm)
+                context.protected_resource_metadata = prm
+                for tail in prm_tasks[idx + 1:]:
+                    tail.cancel()
+                break
+    finally:
+        for task in prm_tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*prm_tasks, return_exceptions=True)
     servers = [str(url) for url in prm.authorization_servers] if prm else [None]
     failures = []
     for auth_server_url in servers:

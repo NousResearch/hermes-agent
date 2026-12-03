@@ -71,11 +71,20 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
         _fallback_api_mode_resolved, _rebind_fallback_credential_pool,
         _reresolve_fallback_reasoning_config, _rescope_fallback_extra_body, _update_fallback_context_compressor,
     )
+    checking_review = getattr(agent, "_turn_origin", None) == "background_review"
+    if checking_review:
+        from agent.auxiliary_health import aux_route_allowed
+        if not aux_route_allowed(provider, entry.get("base_url")):
+            return None
     # raw_codex=True: the main agent needs direct responses.stream() access for Codex providers.
     route = resolve_route_entry_client(entry, provider, model)
     client, model, api_mode_explicit, api_mode = route.client, route.model, route.api_mode_explicit, route.api_mode
     if client is None:
         return None
+    if checking_review:
+        from agent.auxiliary_health import aux_client_allowed
+        if not aux_client_allowed(client, provider, entry.get("base_url")):
+            return None
     if provider == "moa":
         # A MoA entry means the preset itself, exactly like ``provider: moa`` in config. The client
         # is the preset's aggregator and only proves the preset resolves; bind the facade with the

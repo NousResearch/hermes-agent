@@ -1,8 +1,15 @@
 """Route identity for auxiliary calls: custom-endpoint health checks and the provider allow-list."""
 import contextlib
+from contextvars import ContextVar
 from typing import Any, Optional
 
 from hermes_cli.route_identity import normalize_route_base_url
+from utils.urls import base_url_host_matches
+
+
+# A detached review can resolve a backup during AIAgent construction, before
+# the fork object has an origin. This scope ends before the constructor returns.
+review_fork_initializing = ContextVar("review_fork_initializing", default=False)
 
 def _unhealthy_cache_key(provider: str, base_url: Optional[str] = None, model: Optional[str] = None) -> Any:
     """Provider-wide key, or endpoint-specific key for an explicit custom endpoint — prefixed with the
@@ -122,6 +129,10 @@ def aux_route_allowed(
     allowed = _allowed_labels(cfg)
     if allowed is None:
         return True
+    # A custom or overridden route to Xiaomi is still a Xiaomi destination.
+    # Check the hostname, not a model name or a substring of the URL.
+    if "xiaomi" not in allowed and base_url_host_matches(endpoint or base_url or "", "xiaomimimo.com"):
+        return False
     label = _allowlist_label(provider, base_url)
     if label == "custom" and endpoint and not (base_url and str(base_url).strip()):
         label = _named_endpoint_label(endpoint, allowed, cfg) or label

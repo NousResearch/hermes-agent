@@ -356,8 +356,10 @@ auxiliary:
 
 With a list set, the router skips a provider that is not on it before resolving or calling it: in the auto chain (each API-key provider is checked by name), in a task's or the top-level fallback chain, in the main-agent fallback, and for vision. Each resolved client is checked again where it is handed over (fallback resolution, the text and vision client getters, and before each `call_llm` / `async_call_llm` request): a client whose provider is not on the list, or that names no provider, is not used, and a `providers:` entry must be at its own `base_url` (built-in providers are matched by name). An explicit task pin to an unlisted provider fails with an error that names the setting instead of being replaced by another provider. Use it when side tasks must stay on one gateway, for example a self-hosted endpoint. `auxiliary.free_only` cannot do this; it only filters the OpenRouter lane.
 
+Background review and `/refine` also check the resolved review route and skip unlisted fallback routes, including a fallback whose destination is only known after resolution. The foreground conversation is not part of this review policy.
+
 - Names match the provider identity: `custom:<name>` and `<name>` are the same, and aliases such as `codex` are normalized.
-- A task pin or fallback entry with its own `base_url` counts as `custom`, whatever its `provider` says, so list `custom` only if any custom endpoint is acceptable.
+- A task pin or fallback entry with its own `base_url` counts as `custom`, whatever its `provider` says. A route to `xiaomimimo.com` or a subdomain additionally requires `xiaomi` on the list, even if the route is labeled `custom`.
 - A `providers:` entry is allowed only at its own `base_url`. The main agent's runtime for that entry, which is recorded as `custom` plus the entry's URL, counts as the entry.
 - A value that is set but names nothing allows nothing.
 - A main agent set to `provider: auto` resolves its client through the same router, so its auto-detection is limited the same way.

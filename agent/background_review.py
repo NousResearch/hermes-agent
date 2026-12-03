@@ -1085,7 +1085,15 @@ def build_cache_parity_fork(
     # (_routed_reasoning_config).
     if not _routed and write_origin == "background_review":
         _warn_ignored_reasoning_effort(agent, task_cfg)
-    review_agent = AIAgent(**_fork_init_kwargs(agent, _rt, _routed, max_iterations, task_cfg))
+    kwargs = _fork_init_kwargs(agent, _rt, _routed, max_iterations, task_cfg)
+    from agent.auxiliary_health import require_aux_route_allowed, review_fork_initializing
+    if write_origin == "background_review":
+        require_aux_route_allowed(kwargs["provider"], write_origin, endpoint=kwargs["base_url"])
+    token = review_fork_initializing.set(write_origin == "background_review")
+    try:
+        review_agent = AIAgent(**kwargs)
+    finally:
+        review_fork_initializing.reset(token)
     review_agent._memory_write_origin = review_agent._memory_write_context = write_origin
     # Fork-turn log tag: the fork shares the parent's session_id (and model on the
     # same-model path), so its turn-start/turn-exit log lines are otherwise

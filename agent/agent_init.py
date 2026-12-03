@@ -23,7 +23,9 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse, urlunparse
 
 from agent.context_compressor import ContextCompressor
-from agent.agent_init_fallback import _fallback_entries, _init_fallback_chain, recompute_init_fallback_api_mode
+from agent.agent_init_fallback import (
+    _client_kwargs_from_routed, _fallback_entries, _init_fallback_chain, recompute_init_fallback_api_mode,
+)
 from agent.agent_init_params import _CALLBACK_PARAMS, _GATEWAY_IDENTITY_PARAMS, _PASSTHROUGH_PARAMS
 from agent.agent_runtime_helpers import _ra
 from agent.iteration_budget import IterationBudget, normalize_budget_warning_ratio
@@ -756,9 +758,15 @@ def _routed_client_kwargs(agent, fallback_model, _provider_timeout) -> Optional[
     already bound and there is no OpenAI client to construct.
     """
     from agent.auxiliary_client import resolve_provider_client
+    from agent.auxiliary_health import (
+        aux_client_allowed, aux_route_allowed, require_aux_client_allowed, review_fork_initializing,
+    )
+    checking_review = review_fork_initializing.get()
     _routed_client, _ = resolve_provider_client(
         agent.provider or "auto", model=agent.model, raw_codex=True)
     if _routed_client is not None:
+        if checking_review:
+            require_aux_client_allowed(_routed_client, agent.provider, "background_review")
         from hermes_cli.providers import is_actual_route, normalize_provider
         effective_provider = getattr(_routed_client, "_hermes_aux_effective_provider", "")
         if is_actual_route(effective_provider):
@@ -774,6 +782,9 @@ def _routed_client_kwargs(agent, fallback_model, _provider_timeout) -> Optional[
     _refused_entries = []
     for _fb in _fallback_entries(fallback_model):
         _fb_provider = str(_fb["provider"])
+        _fb_url = _fb.get("base_url")
+        if checking_review and not aux_route_allowed(_fb_provider, _fb_url):
+            continue
         try:
             from hermes_cli.fallback_config import resolve_entry_api_key
             _fb_explicit_key = resolve_entry_api_key(_fb)
@@ -793,6 +804,8 @@ def _routed_client_kwargs(agent, fallback_model, _provider_timeout) -> Optional[
                 "Init-time fallback entry %s resolved no usable credentials", _fb_provider
             )
             _refused_entries.append((_fb_provider, "no usable credentials"))
+            continue
+        if checking_review and not aux_client_allowed(_fb_client, _fb_provider, _fb_url):
             continue
         agent._fallback_activated = True
         if _fb_provider.strip().lower() == "moa":
@@ -975,22 +988,6 @@ def _host_default_headers_factory(base_url: str):
         if base_url_host_matches(base_url, host):
             return factory
     return None
-
-
-def _client_kwargs_from_routed(client, timeout) -> dict[str, Any]:
-    """OpenAI-client kwargs mirroring a router-resolved client, keeping its provider headers
-    (SDK stores them in ``_custom_headers``; older/mocked clients expose ``default_headers``)."""
-    kwargs = {"api_key": client.api_key, "base_url": str(client.base_url)}
-    if timeout is not None:
-        kwargs["timeout"] = timeout
-    headers = (
-        getattr(client, "_custom_headers", None)
-        or getattr(client, "default_headers", None)
-        or getattr(client, "_default_headers", None)
-    )
-    if headers:
-        kwargs["default_headers"] = dict(headers)
-    return kwargs
 
 
 def _load_tools(agent, enabled_toolsets, disabled_toolsets):

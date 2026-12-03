@@ -2,7 +2,7 @@ import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import type { GatewayEndpoint } from './local-gateway'
-import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, gatewayOwnerProfile, localGatewayDial, nativeGatewayHttpHeaders, redialLocalGateway, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
+import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, gatewayOwnerProfile, localGatewayDial, nativeGatewayHttpHeaders, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
 import { closeGatewayTicketBridges, createGatewayTicketResolver } from './local-gateway-python'
 import { createPluginWsUrlHandler } from './plugin-ws-url'
 const localGatewayDials = createLocalGatewayDials()
@@ -46,7 +46,6 @@ import type { Session } from 'electron'
 import { type ActiveRuntimeState, classifyActiveRuntime } from './active-runtime-state'
 import { HERMES_API_EXPECTED_404 } from './api-expected-404'
 import {
-  type BackendFetchOptions,
   destroyKeepaliveAgents,
   htmlResponseError,
   httpStatusError,
@@ -78,6 +77,7 @@ import { assertDescriptorStillOwned, forgetFailedDescriptor } from './backend-de
 import { BackendDialClaims } from './backend-dial-claim'
 import { buildDesktopBackendEnv, POSIX_SANE_PATH_ENTRIES, profileBackendParentEnv } from './backend-env'
 import { isReauthRequiredError, waitForHermesReady } from './backend-health'
+import { createBackendJsonFetcher } from './backend-json-fetch'
 import {
   backendCommandMatches,
   createBackendOwnership,
@@ -465,6 +465,7 @@ import { rehomePrimaryConnection } from './primary-connection-rehome'
 import { PrimaryProfilePin, resolveLaunchProfile } from './primary-profile-pin'
 import { connectPrimaryRemote } from './primary-remote-startup'
 import { applyDesktopIdentity, PRODUCT_IDENTITY } from './product-identity'
+import { invalidateLocalGatewayRoute, sendProfileApiRequest } from './profile-api-redial'
 import { registerProfileBackendIpc } from './profile-backend-ipc'
 import {
   assertLocalProfileCanStart,
@@ -482,13 +483,10 @@ import {
   assembleSidebarSessionSlices,
   buildSidebarSessionSliceParams,
   composeUnifiedSessionResponse,
-  fetchAllProfilesAggregatePerProfile,
-  fetchAllProfilesSessionsPerProfile,
   fetchPrimaryProfileSessions,
   fetchRemoteProfileSessions,
   findRemoteOwnerProfileForSession,
   hasPinnedRegistrySessionSource,
-  isAllProfilesAggregateRequest,
   isAllProfilesSessionListRequest,
   isNotFoundApiError,
   isRemoteSessionRequestPath,
@@ -9983,20 +9981,22 @@ function profileRouteOptions(
 async function forgetLocalGatewayDescriptor(profile, request?: { method?: string; path?: string }) {
   const key = profile && String(profile).trim() ? String(profile).trim() : primaryProfileKey()
   // Resolve the route the failed call used (B2-15): an unscopable mutation's stale entry is pooled.
-  const route = resolveProfileBackendRoute(key, profileRouteOptions(key, request))
-
-  if (route.backend === 'primary') {
-    const attempt = backendConnectionState.startAttempt()
-    attempt.promise = backendConnectionState.getPromise()
-    backendConnectionState.clearPromiseForAttempt(attempt)
-    rememberLog(`[gateway] forgot stale canonical endpoint for primary "${key}"; re-ensuring`)
-
-    return
-  }
-
-  if (backendPool.delete(key)) {
-    rememberLog(`[gateway] forgot stale canonical endpoint for profile "${key}"; re-ensuring`)
-  }
+  invalidateLocalGatewayRoute({
+    clearPool: poolKey => {
+      if (backendPool.delete(poolKey)) {
+        rememberLog(`[gateway] forgot stale canonical endpoint for profile "${poolKey}"; re-ensuring`)
+      }
+    },
+    clearPrimary: () => {
+      const attempt = backendConnectionState.startAttempt()
+      attempt.promise = backendConnectionState.getPromise()
+      backendConnectionState.clearPromiseForAttempt(attempt)
+      rememberLog(`[gateway] forgot stale canonical endpoint for primary "${key}"; re-ensuring`)
+    },
+    key,
+    request,
+    routeOptions: profileRouteOptions
+  })
 }
 
 // Registry twin of forgetLocalGatewayDescriptor: a 'local' registry connection
@@ -14634,64 +14634,11 @@ async function postJsonForBackend(descriptor, path, body, opts: any = {}) {
 // Any-method REST call against a resolved backend descriptor, the one sink for renderer-routed paths (so the
 // join refuses any path that would move the credentials off the backend origin). OAuth backends prefer a native
 // bearer (cookieless RFC 8252) and fall back to the cookie partition; token/local use the session-token header.
-async function fetchJsonForBackend(
-  descriptor,
-  path,
-  opts: BackendFetchOptions = {}
-) {
-  const url = joinBackendApiUrl(descriptor.baseUrl, path)
-
-  // A native grant names one profile and the gateway refuses `all`: assemble the unified
-  // session lists, project tree and PR scan from one read per profile, each carrying that
-  // profile's own grant.
-  if (descriptor.gatewayEndpoint && !opts.profileScoped) {
-    const sessions = isAllProfilesSessionListRequest(opts.method, path)
-
-    if (sessions || isAllProfilesAggregateRequest(opts.method, path)) {
-      const listing = (await fetchJsonForBackend(descriptor, '/api/profiles', { timeoutMs: opts.timeoutMs })) as any
-
-      const profiles = (Array.isArray(listing?.profiles) ? listing.profiles : [])
-        .map(profile => profile?.name)
-        .filter(name => typeof name === 'string' && name)
-
-      const readProfile = (_profile, scoped) =>
-        fetchJsonForBackend(descriptor, scoped, { method: opts.method, body: opts.body, timeoutMs: opts.timeoutMs, profileScoped: true })
-
-      return sessions
-        ? fetchAllProfilesSessionsPerProfile(path, profiles, readProfile)
-        : fetchAllProfilesAggregatePerProfile(path, profiles, readProfile)
-    }
-  }
-
-  if (descriptor.authMode === 'oauth') {
-    const { method, body, timeoutMs, freshSocket } = opts
-    const options = { method, body, timeoutMs, freshSocket, headers: descriptor.headers }
-
-    // The bearer leg is fetchJson, which carries multipart; the cookie leg rides electron.net with
-    // JSON headers only, so an upload there fails loudly rather than corrupting the file.
-    return requestWithOauthFallback(descriptor.baseUrl, {
-      ensureNativeAccessToken,
-      requestWithBearer: (bearer: string) => fetchJson(url, null, { ...options, upload: opts.upload, bearer }),
-      requestWithCookie: async () => {
-        if (opts.upload) {
-          throw new Error('File uploads are not supported against OAuth-gated remote backends yet.')
-        }
-
-        return fetchJsonViaOauthSession(url, options)
-      }
-    })
-  }
-
-  return fetchJson(url, descriptor.token, {
-    method: opts.method,
-    body: opts.body,
-    upload: opts.upload,
-    timeoutMs: opts.timeoutMs,
-    freshSocket: opts.freshSocket,
-    headers: descriptor.headers,
-    gatewayDescriptor: descriptor.gatewayEndpoint ? descriptor : undefined
-  })
-}
+const fetchJsonForBackend = createBackendJsonFetcher({
+  ensureNativeAccessToken,
+  fetchJson,
+  fetchJsonViaOauthSession
+})
 
 ipcMain.handle('hermes:connection-config:probe', async (_event, rawUrl) => probeRemoteAuthMode(rawUrl, fetchPublicJson))
 ipcMain.handle('hermes:connection-config:oauth-login', async (_event, rawUrl, rawOpts) => {
@@ -15561,30 +15508,30 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
   let connection
 
   try {
-    // The redial reuses these options: without the request an unscopable mutation's retry
-    // resolves the shared primary and writes in the wrong profile (B2-15).
-    const ensureOpts = { passive: request?.passive, request: { method: request?.method, path: request?.path } }
-    connection = await ensureBackend(routeProfile, ensureOpts)
-
     const timeoutMs = resolveTimeoutMs(request?.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS)
 
     // Main's shared transport for every descriptor: configured headers, a native
     // gateway grant per attempt, and the OAuth bearer→cookie fallback that
     // survives refresh failures and login races (requestWithOauthFallback).
-    const send = current => fetchJsonForBackend(current, apiRoute.requestPath, {
-      method: request?.method,
+    // The redial reuses the original request's method/path: without them an
+    // unscopable mutation's retry resolves the shared primary and writes in the
+    // wrong profile (B2-15).
+    const sent = await sendProfileApiRequest({
       body: request?.body,
-      upload: request?.upload,
-      timeoutMs
+      ensure: (targetProfile, ensureOpts) => ensureBackend(targetProfile, ensureOpts),
+      fetch: (current, reqPath, fetchOpts) => fetchJsonForBackend(current, reqPath, fetchOpts),
+      forget: (targetProfile, routeReq) => forgetLocalGatewayDescriptor(targetProfile, routeReq),
+      method: request?.method,
+      passive: request?.passive,
+      rawPath: request?.path,
+      requestPath: apiRoute.requestPath,
+      routeProfile,
+      timeoutMs,
+      upload: request?.upload
     })
 
-    response = connection.gatewayEndpoint
-      ? await redialLocalGateway({
-          ensure: () => ensureBackend(routeProfile, ensureOpts),
-          forget: () => forgetLocalGatewayDescriptor(routeProfile, ensureOpts.request),
-          use: send
-        })
-      : await send(connection)
+    connection = sent.connection
+    response = sent.response
   } catch (error) {
     // A failed rename PATCH must not strand the app on the temporary primary:
     // restore the original active profile and restart its backend.

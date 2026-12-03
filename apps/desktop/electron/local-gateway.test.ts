@@ -2,6 +2,7 @@ import path from 'node:path'
 
 import { expect, test, vi } from 'vitest'
 
+import { createBackendJsonFetcher } from './backend-json-fetch'
 import { createLocalGatewayDials, ensureLocalGateway, nativeGrantRoute, routedGatewayEndpoint, runGatewayEnsure } from './local-gateway'
 import { shortSocketTmpDir } from './local-gateway.test-helpers'
 
@@ -585,6 +586,67 @@ test('a sidebar read mints for the profile its recents_profile names', () => {
   expect(routedGatewayEndpoint(endpoint, 'http://127.0.0.1:1/api/profiles/sessions/sidebar?recents_profile=p2', path.resolve('hermes-home'))).toBe(endpoint)
   // `profile` is not the sidebar's selector.
   expect(routedGatewayEndpoint(endpoint, 'http://127.0.0.1:1/api/profiles/sessions/sidebar?profile=default&recents_profile=p2', path.resolve('hermes-home'))).toBe(endpoint)
+})
+
+// #112072: main's shared descriptor transport must forward configured access-proxy headers on every
+// native-gateway REST call (including all-profiles fan-out) as well as OAuth bearer/cookie legs.
+test('shared descriptor transport forwards configured headers and gatewayDescriptor on every leg', async () => {
+  const headers = { 'CF-Access-Client-Id': 'id-1', 'X-Proxy-Secret': 'sec-1' }
+
+  const nativeDescriptor = {
+    baseUrl: 'http://127.0.0.1:9119',
+    gatewayEndpoint: { instance_id: 'inst-1', profile_id: '/tmp/home' },
+    headers,
+    token: 'tok-1'
+  }
+
+  const fetchJson = vi.fn(async (url: string, _token?: null | string, _opts?: Record<string, unknown>) => {
+    if (url.endsWith('/api/profiles')) {
+      return { profiles: [{ name: 'default' }, { name: 'work' }] }
+    }
+
+    return { ok: true, sessions: [], url }
+  })
+
+  const fetchJsonViaOauthSession = vi.fn(async () => ({ via: 'cookie' }))
+  const ensureNativeAccessToken = vi.fn(async () => null)
+
+  const fetchForBackend = createBackendJsonFetcher({
+    ensureNativeAccessToken,
+    fetchJson,
+    fetchJsonViaOauthSession
+  })
+
+  await fetchForBackend(nativeDescriptor, '/api/config', { method: 'GET', timeoutMs: 5_000 })
+  expect(fetchJson).toHaveBeenLastCalledWith(
+    'http://127.0.0.1:9119/api/config',
+    'tok-1',
+    expect.objectContaining({ gatewayDescriptor: nativeDescriptor, headers })
+  )
+
+  fetchJson.mockClear()
+  await fetchForBackend(nativeDescriptor, '/api/profiles/sessions?profile=all', { method: 'GET', timeoutMs: 5_000 })
+  expect(fetchJson).toHaveBeenCalledTimes(3)
+
+  for (const [, , callOpts] of fetchJson.mock.calls) {
+    expect(callOpts).toMatchObject({ gatewayDescriptor: nativeDescriptor, headers })
+  }
+
+  const oauthDescriptor = { authMode: 'oauth', baseUrl: 'https://hermes.example.test', headers }
+  await fetchForBackend(oauthDescriptor, '/api/status', { method: 'GET', timeoutMs: 5_000 })
+  expect(fetchJsonViaOauthSession).toHaveBeenCalledWith(
+    'https://hermes.example.test/api/status',
+    expect.objectContaining({ headers })
+  )
+
+  ensureNativeAccessToken.mockResolvedValueOnce('bearer-xyz')
+  fetchJson.mockClear()
+  await fetchForBackend(oauthDescriptor, '/api/status', { method: 'GET', timeoutMs: 5_000 })
+  expect(fetchJson).toHaveBeenCalledWith(
+    'https://hermes.example.test/api/status',
+    null,
+    expect.objectContaining({ bearer: 'bearer-xyz', headers })
+  )
 })
 
 // A group-writable home (umask-002 user-private-group default) is decided by the runtime's own

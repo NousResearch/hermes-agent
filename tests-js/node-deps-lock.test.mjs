@@ -230,7 +230,9 @@ test.skipIf(process.platform === 'win32')('a transient heartbeat error does not 
   const { env, source } = fixture()
   prepareNodeDependencies({ env, reuse: true, source, workspaces: ['web'] })
   addExtraOnly(source, env)
-  const fault = join(dirname(source), 'utimes-fault.cjs')
+  const dir = dirname(source)
+  const fault = join(dir, 'utimes-fault.cjs')
+  const recovered = join(dir, 'beat-recovered')
   writeFileSync(
     fault,
     `
@@ -240,7 +242,9 @@ test.skipIf(process.platform === 'win32')('a transient heartbeat error does not 
       let beats = 0
       fs.utimesSync = (...args) => {
         if (++beats === 2 || beats === 3) throw Object.assign(new Error('EBUSY: resource busy or locked, utime'), { code: 'EBUSY' })
-        return utimesSync(...args)
+        const res = utimesSync(...args)
+        if (beats === 4) fs.writeFileSync(${JSON.stringify(recovered)}, 'ok')
+        return res
       }
     }
   `
@@ -254,11 +258,14 @@ test.skipIf(process.platform === 'win32')('a transient heartbeat error does not 
   await until(() => existsSync(pnpm.started))
 
   try {
-    withLockTiming({ poll: 50, stale: 3_000, wait: 5_000 }, () => {
+    // Two dropped 1 s beats create a ~3 s gap; stale (5 s) leaves 2 s margin above
+    // scheduling jitter while wait (8 s) still outlasts a heartbeat that never resumes.
+    withLockTiming({ poll: 50, stale: 5_000, wait: 8_000 }, () => {
       expect(() => prepareNodeDependencies({ env, install: false, reuse: true, source, workspaces: ['web'] })).toThrow(
-        /^node-deps: another install in this checkout is still running after 5 s/
+        /^node-deps: another install in this checkout is still running after 8 s/
       )
     })
+    expect(existsSync(recovered)).toBe(true)
   } finally {
     process.kill(-install.pid, 'SIGKILL')
   }

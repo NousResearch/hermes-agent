@@ -14,6 +14,7 @@ import os
 import threading
 import time
 from typing import Any, Optional
+from hermes_constants import get_hermes_home
 from tools.mcp.common import _core
 from tools.mcp import lifecycle as _lifecycle
 
@@ -69,15 +70,8 @@ def _try_acquire_mcp_discovery_lock() -> Any:
     # The cached path lives on the ORIGIN module (tests reset ``tools.mcp.client._MCP_DISCOVERY_LOCK_PATH``).
     # A routed profile (multiplexed gateway) locks under ITS home: the launch profile's lock file
     # would serialize discovery across profiles and never coordinate with B's own single-profile processes.
-    from tools.mcp import client as _origin
     try:
-        from hermes_constants import get_hermes_home, get_hermes_home_override
-        if get_hermes_home_override() is not None:
-            lock_path = str(get_hermes_home() / ".mcp-discovery.lock")
-        else:
-            if _origin._MCP_DISCOVERY_LOCK_PATH is None:
-                _origin._MCP_DISCOVERY_LOCK_PATH = str(get_hermes_home() / ".mcp-discovery.lock")
-            lock_path = _origin._MCP_DISCOVERY_LOCK_PATH
+        lock_path = str(get_hermes_home() / ".mcp-discovery.lock")
         fh = open(lock_path, "w", encoding="utf-8")
     except Exception:
         return _core._LOCK_UNAVAILABLE

@@ -424,7 +424,7 @@ def _register_lazy_from_cache(new_servers: dict[str, dict]) -> tuple[dict[str, d
     lazy_registered = 0
     lazy_server_count = 0
     try:
-        from tools.mcp.schema_cache import config_fingerprint, get_cached_entry
+        from tools.mcp.schema import config_fingerprint, get_cached_entry
     except Exception:  # pragma: no cover - cache module missing
         return eager_servers, 0, 0
     for name, cfg in new_servers.items():
@@ -689,21 +689,33 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
     scope = _core._mcp_registry_scope()
     with _core._lock:
         owned = [key for key, owner in _core._server_scope_keys.items() if owner == scope]
-        live = {_key_name(key) for key in owned if key in _core._servers}
+        live_by_name = {_key_name(key): _core._servers[key] for key in owned if key in _core._servers}
         connecting = {_key_name(key) for key in owned if key in _core._server_connecting}
         lazy = {key for key in _core._lazy_server_configs
                 if _key_scope(key) == scope and _key_name(key) not in wanted}
+    live = set(live_by_name)
     stale = sorted(live - wanted)
-    if stale:
-        logger.info("MCP server(s) %s no longer in config (or disabled); disconnecting", ", ".join(stale))
-        _lifecycle.shutdown_mcp_servers(scope=scope, names=set(stale))
+    from tools.mcp.schema import transport_identity_digest  # health: allow PLC0415 -- avoid discovery<->schema cycle
+    changed = sorted(
+        name for name in (live & wanted)
+        if (live_cfg := getattr(live_by_name[name], "_config", None))
+        and isinstance(live_cfg, dict)
+        and transport_identity_digest(live_cfg) != transport_identity_digest(servers[name])
+    )
+    teardown = sorted(set(stale) | set(changed))
+    if teardown:
+        logger.info("MCP server(s) %s removed, disabled, or transport changed; disconnecting", ", ".join(teardown))
+        _lifecycle.shutdown_mcp_servers(scope=scope, names=set(teardown))
     for key in lazy:
         _forget_lazy_server(key)
     added = _awaiting_connect(wanted, scope)
     if added:
         discover_mcp_tools()
-    return {"removed": stale + sorted(_key_name(k) for k in lazy), "added": added,
-            "pending": sorted(connecting - wanted)}
+    return {
+        "removed": teardown + sorted(_key_name(k) for k in lazy),
+        "added": added,
+        "pending": sorted(connecting - wanted),
+    }
 
 
 def _unregistered(wanted: set[str], scope) -> set[str]:

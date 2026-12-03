@@ -41,10 +41,12 @@ export function MakeItYours() {
   const { locale, t } = useI18n()
   const copy = useFirstTimeCopy().splash.theme
   const [spacingTitle] = appearanceAdvancedCopy(locale).density
+
   const spacingLabels = {
     comfortable: t.settings.appearance.sessionDensityComfortable,
     compact: t.settings.appearance.sessionDensityCompact
   }
+
   const { defaultThemeName, mode, renderedMode, setMode, themeName } = useTheme()
   const ownsArtwork = themeName === defaultThemeName
   const accent = useStore($portalAccent)
@@ -58,14 +60,12 @@ export function MakeItYours() {
 
   const modeArtworks = useMemo(() => artworksFor(renderedMode), [renderedMode])
   const activeArtwork = !noArtworkSelected && painted ? painted[renderedMode] : null
+
   const selectedArtwork: Artwork | null =
     activeArtwork && activeArtwork !== NO_ARTWORK && modeArtworks.includes(activeArtwork) ? activeArtwork : null
 
   // Stable order: "No background" always leads, followed by the mode's artworks without jumping on selection.
-  const orderedItems = useMemo<Array<Artwork | typeof NO_ARTWORK>>(
-    () => [NO_ARTWORK, ...modeArtworks],
-    [modeArtworks]
-  )
+  const orderedItems = useMemo<Array<Artwork | typeof NO_ARTWORK>>(() => [NO_ARTWORK, ...modeArtworks], [modeArtworks])
 
   const syncScrollEdges = useCallback(() => {
     const el = trackRef.current
@@ -130,6 +130,7 @@ export function MakeItYours() {
 
     el.scrollBy({ behavior: 'smooth', left: direction * 280 })
   }
+
   return (
     <>
       <div className="discovery-welcome-card discovery-theme-controls">
@@ -166,6 +167,7 @@ export function MakeItYours() {
                     triggerHaptic('crisp')
                     setMode(option)
                     const pick = MODE_PICKS[option]
+
                     if (pick) {
                       recordIaAction(pick)
                     }

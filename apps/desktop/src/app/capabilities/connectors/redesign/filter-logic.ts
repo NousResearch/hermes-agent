@@ -45,6 +45,7 @@ export type ToolFacet = 'destructive' | 'read' | 'write'
 export function isKnownFacet(facet: string): facet is ToolFacet {
   return facet === 'read' || facet === 'write' || facet === 'destructive'
 }
+
 export type ToolStatusFilter = 'any' | 'off' | 'on'
 
 export interface ConnectionToolsFilterState {
@@ -64,7 +65,10 @@ export const EMPTY_CONNECTION_TOOLS_FILTER: ConnectionToolsFilterState = {
 export const CONNECTION_TOOL_FACETS = ['read', 'write', 'destructive'] as const satisfies readonly ToolFacet[]
 
 function plain(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
 }
 
 export function isConnectionsFilterActive(filter: ConnectionsFilterState): boolean {
@@ -73,10 +77,7 @@ export function isConnectionsFilterActive(filter: ConnectionsFilterState): boole
 
 export function isConnectionToolsFilterActive(filter: ConnectionToolsFilterState): boolean {
   return (
-    filter.query.trim().length > 0 ||
-    filter.status !== 'any' ||
-    filter.facets.length > 0 ||
-    filter.areas.length > 0
+    filter.query.trim().length > 0 || filter.status !== 'any' || filter.facets.length > 0 || filter.areas.length > 0
   )
 }
 
@@ -94,10 +95,7 @@ function matchesQuery(parts: readonly (string | undefined)[], query: string): bo
   return parts.some(part => part !== undefined && plain(part).includes(needle))
 }
 
-function matchesConnectionCategory(
-  card: ConnectorCardModel,
-  categories: readonly ConnectionCategoryId[]
-): boolean {
+function matchesConnectionCategory(card: ConnectorCardModel, categories: readonly ConnectionCategoryId[]): boolean {
   if (categories.length === 0) {
     return true
   }
@@ -163,11 +161,7 @@ export function countByCategory(cards: readonly ConnectorCardModel[]): Connectio
   return counts
 }
 
-function toggleFilterValue<T extends string>(
-  selected: readonly T[],
-  value: T,
-  available: readonly T[]
-): readonly T[] {
+function toggleFilterValue<T extends string>(selected: readonly T[], value: T, available: readonly T[]): readonly T[] {
   const chosen = new Set(selected)
 
   if (chosen.has(value)) {
@@ -236,8 +230,7 @@ export function filterConnectionTools(
   return tools.filter(
     tool =>
       matchesQuery([tool.name, tool.slug, tool.description, ...tool.categories], filter.query) &&
-      (filter.facets.length === 0 ||
-        (isToolFacet(tool.facet) && filter.facets.includes(tool.facet))) &&
+      (filter.facets.length === 0 || (isToolFacet(tool.facet) && filter.facets.includes(tool.facet))) &&
       (filter.status === 'any' || (filter.status === 'on') === tool.on) &&
       matchesToolArea(tool, filter.areas)
   )
@@ -307,11 +300,13 @@ function compareWithinCategory(a: ConnectorCardModel, b: ConnectorCardModel): nu
 
 function compareConnected(a: ConnectorCardModel, b: ConnectorCardModel, mode: ConnectionInterfaceMode): number {
   const order = categoryOrderForMode(mode)
+
   const position = (card: ConnectorCardModel) => {
     const index = order.indexOf(categoryOfCard(card) as ConnectionCategoryId)
 
     return index === -1 ? order.length : index
   }
+
   const categoryDifference = position(a) - position(b)
 
   return categoryDifference === 0 ? compareWithinCategory(a, b) : categoryDifference
@@ -321,9 +316,7 @@ function sortWithinCategory(
   cards: readonly ConnectorCardModel[],
   category: ConnectionCategoryKey
 ): ConnectorCardModel[] {
-  return [...cards].sort((a, b) =>
-    category === 'other' ? a.name.localeCompare(b.name) : compareWithinCategory(a, b)
-  )
+  return [...cards].sort((a, b) => (category === 'other' ? a.name.localeCompare(b.name) : compareWithinCategory(a, b)))
 }
 
 function otherSection(cards: readonly ConnectorCardModel[]): ConnectionCardSection[] {

@@ -164,6 +164,7 @@ function useAgentScroll({ agents, allSessions, revealSession }: SimplifiedAgentL
         window.clearTimeout(timer)
         timer = undefined
       }
+
       if (pending !== null && restored.current) {
         $sidebarAgentScroll.set(pending)
         pending = null
@@ -174,16 +175,20 @@ function useAgentScroll({ agents, allSessions, revealSession }: SimplifiedAgentL
       if (!restored.current) {
         return
       }
+
       pending = scroller.scrollTop
+
       if (timer !== undefined) {
         window.clearTimeout(timer)
       }
+
       timer = window.setTimeout(flush, 200)
     }
 
     const takeControl = () => {
       restored.current = true
     }
+
     scroller.addEventListener('scroll', save, { passive: true })
     scroller.addEventListener('wheel', takeControl, { passive: true })
     scroller.addEventListener('touchstart', takeControl, { passive: true })
@@ -193,6 +198,7 @@ function useAgentScroll({ agents, allSessions, revealSession }: SimplifiedAgentL
       if (restored.current && pending === null && scroller.scrollTop !== $sidebarAgentScroll.get()) {
         pending = scroller.scrollTop
       }
+
       flush()
       scroller.removeEventListener('scroll', save)
       scroller.removeEventListener('wheel', takeControl)
@@ -228,9 +234,7 @@ function NewAgentFallback({ offers, onPick }: NewAgentFallbackProps) {
   )
 
   if (offers.length === 1) {
-    return (
-      <Tip label={only.tip}>{button(only.tip, only.owner && (() => onPick(only.owner)), only.waiting)}</Tip>
-    )
+    return <Tip label={only.tip}>{button(only.tip, only.owner && (() => onPick(only.owner)), only.waiting)}</Tip>
   }
 
   return (

@@ -259,8 +259,7 @@ export const arChrome = {
       reveal: 'إظهار في المجلد',
       copyPath: 'نسخ المسار',
       removeFromSidebar: 'إخفاء من الشريط الجانبي',
-      createdInPreviousContext:
-        'أُنشئ المشروع على الاتصال أو الملف الشخصي السابق. عُد إليه؛ لم يُكتب ملف IDEA.md.',
+      createdInPreviousContext: 'أُنشئ المشروع على الاتصال أو الملف الشخصي السابق. عُد إليه؛ لم يُكتب ملف IDEA.md.',
       hiddenFromSidebar: 'أُخفي من الشريط الجانبي',
       undoHide: 'تراجع',
       createFailed: 'تعذّر إنشاء المشروع',
@@ -334,13 +333,15 @@ export const arChrome = {
       statusBackgroundSimple: 'قيد التشغيل',
       statusBackgroundAdvanced: 'مهمة خلفية',
       popoverWorkingSimple: count => `جارٍ كتابة الرد · ${count} ${count === 1 ? 'مهمة' : 'مهام'} قيد التشغيل`,
-      popoverWorkingAdvanced: count => `جارٍ كتابة الرد · ${count} ${count === 1 ? 'وكيل فرعي' : 'وكلاء فرعيين'} قيد التشغيل`,
+      popoverWorkingAdvanced: count =>
+        `جارٍ كتابة الرد · ${count} ${count === 1 ? 'وكيل فرعي' : 'وكلاء فرعيين'} قيد التشغيل`,
       popoverDelegatingSimple: count => `قيد الإنهاء · متبقي ${count}`,
       popoverDelegatingAdvanced: count => `${count} ${count === 1 ? 'وكيل فرعي' : 'وكلاء فرعيين'} قيد التشغيل`,
       taskStatusRunning: 'قيد التشغيل',
       taskStatusDone: 'تم',
       srDelegatingSimple: count => `الرد جاهز، ولا تزال ${count} ${count === 1 ? 'مهمة' : 'مهام'} قيد التشغيل`,
-      srDelegatingAdvanced: count => `الرد جاهز، ولا يزال ${count} ${count === 1 ? 'وكيل فرعي' : 'وكلاء فرعيين'} قيد التشغيل`,
+      srDelegatingAdvanced: count =>
+        `الرد جاهز، ولا يزال ${count} ${count === 1 ? 'وكيل فرعي' : 'وكلاء فرعيين'} قيد التشغيل`,
       srAllTasksDoneSimple: 'اكتملت جميع المهام',
       srAllTasksDoneAdvanced: 'اكتمل جميع الوكلاء الفرعيين',
       rollupNeedsYou: count => `${count} بانتظارك`,

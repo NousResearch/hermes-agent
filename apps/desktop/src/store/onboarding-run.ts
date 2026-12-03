@@ -145,6 +145,7 @@ export async function startOnboarding(
   if ($setupGuideOnboarding.get()) {
     return false
   }
+
   // A rerun withdraws the old run's card; its skipped_all must not match this window's session.
   $onboardingSession.set(null)
   $onboardingPhase.set('shown')
@@ -157,6 +158,7 @@ export async function startOnboarding(
     if (currentMode !== modeGeneration || $setupGuideOnboarding.get()) {
       return
     }
+
     skipped = true
     intro?.failed()
     leaveSkipped()
@@ -170,6 +172,7 @@ export async function startOnboarding(
     if (currentMode !== modeGeneration || $setupGuideOnboarding.get()) {
       return false
     }
+
     const connectionId = activeGatewayConnectionId()
 
     const params: OnboardingStartParams & RequestParams = {
@@ -204,6 +207,7 @@ export async function startOnboarding(
     if (currentMode !== modeGeneration || $setupGuideOnboarding.get()) {
       return false
     }
+
     $onboardingSession.set({
       connectionId,
       runId: started.run_id,
@@ -222,6 +226,7 @@ export async function startOnboarding(
     if (currentMode !== modeGeneration || $setupGuideOnboarding.get()) {
       return false
     }
+
     console.warn('[onboarding] could not start', error)
 
     if (!skipped) {
@@ -267,6 +272,7 @@ export function decideOnboarding(
   if (revisit) {
     decision = null
   }
+
   decision ??= readAndStart(request, resume, options)
 
   return decision

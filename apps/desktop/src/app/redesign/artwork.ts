@@ -86,6 +86,7 @@ export function chooseArtwork(artwork: Artwork): void {
 export function setArtworkShown(shown: boolean): void {
   $artworkChoice.set(shown ? ROTATE_ARTWORK : NO_ARTWORK)
 }
+
 export const $paintedArtwork = atom<null | Record<ArtworkMode, ArtworkChoice>>(null)
 
 /** The launch's artwork. A launch that already picked keeps its pick (a second window, a reload);
@@ -145,6 +146,7 @@ export function installArtworkAttributes(root: HTMLElement = document.documentEl
       }
 
       const pick = choice === null || choice === ROTATE_ARTWORK ? launchArtwork() : choice
+
       const painted =
         pick === NO_ARTWORK
           ? { dark: pick, light: pick }

@@ -426,7 +426,11 @@ export function CommandCenterView({
                             </button>
                             <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                               <RowIconButton
-                                onClick={() => (pinned ? unpinSession(pinId) : pinSession(pinId))}
+                                onClick={() =>
+                                  pinned
+                                    ? unpinSession(pinId, session.profile)
+                                    : pinSession(pinId, undefined, session.profile)
+                                }
                                 title={pinned ? cc.unpinSession : cc.pinSession}
                               >
                                 {pinned ? <BookmarkFilled className="size-3.5" /> : <Bookmark className="size-3.5" />}

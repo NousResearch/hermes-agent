@@ -1,3 +1,5 @@
+import { isUnpinnedInProfile, pinBelongsToProfile } from '@/store/layout'
+import { sessionPinId } from '@/store/session'
 import type { SessionInfo } from '@/types/hermes'
 
 /**
@@ -43,12 +45,19 @@ export function buildSessionByAnyId(
  * another client, a persist that never landed), every other sidebar list
  * filters the session out as "pinned" while the Pinned section — resolving
  * only local ids — renders empty, so the conversation vanishes from the
- * sidebar entirely (#85969). Falling back to the row flag keeps the invariant:
- * a session the backend says is pinned is always reachable from the Pinned
- * section, whatever the local cache holds. For a row the pin set's own gateway
- * owns, session-pin-sync then adopts the pin into the local set on its next
- * reconcile, restoring ordering control; another gateway's row (kept or still
- * painted after a pick) is never adopted and stays a server-only pin.
+ * sidebar entirely (#85969). Falling back to the row flag keeps the
+ * invariant: a session the backend says is pinned is always reachable from
+ * the Pinned section, whatever the local cache holds. For a row the pin set's
+ * own gateway owns, session-pin-sync then adopts the pin into the local set on
+ * its next reconcile, restoring ordering control; another gateway's row (kept
+ * or still painted after a pick) is never adopted and stays a server-only pin.
+ *
+ * PER-PROFILE SCOPING: a pin belongs to the profile that owns the
+ * conversation — `sessions.pinned` lives in that profile's state.db — so a
+ * local pin id only applies to a row of the SAME profile. Without that, an id
+ * pinned in profile A resolves against profile B's row (session ids are only
+ * unique inside a profile) and profile B's sidebar lists a chat the user
+ * never pinned there.
  *
  * `unconfirmedPinWrites` is that same module's fence, and the fallback has to
  * respect it. Unpinning drops the id from the local set immediately, but the
@@ -61,13 +70,22 @@ export function resolvePinnedSessions(
   pinnedSessionIds: readonly string[],
   sessionByAnyId: Map<string, SessionInfo>,
   allSessions: readonly SessionInfo[],
-  unconfirmedPinWrites: ReadonlySet<string>
+  unconfirmedPinWrites: ReadonlySet<string>,
+  belongsToProfile: (pinId: string, profile: string | null | undefined) => boolean = pinBelongsToProfile,
+  isUnpinned: (pinId: string, profile: string | null | undefined) => boolean = isUnpinnedInProfile
 ): SessionInfo[] {
   const seen = new Set<string>()
   const out: SessionInfo[] = []
 
   for (const pinId of pinnedSessionIds) {
     const session = sessionByAnyId.get(pinId)
+
+    // A pin belongs to ONE profile: the one whose state.db holds its flag.
+    // Skipping the foreign rows is what keeps profile A's pinned chats out of
+    // profile B's Pinned section.
+    if (session && !belongsToProfile(pinId, session.profile)) {
+      continue
+    }
 
     if (session && !seen.has(session.id)) {
       seen.add(session.id)
@@ -86,6 +104,14 @@ export function resolvePinnedSessions(
       unconfirmedPinWrites.has(session.id) ||
       (session._lineage_root_id != null && unconfirmedPinWrites.has(session._lineage_root_id))
     ) {
+      continue
+    }
+
+    // The user unpinned this conversation here and the durable write has not
+    // landed yet — the row still says pinned. Listing it now is the "the chat
+    // comes back pinned" bug, so the tombstone hides it until the server
+    // confirms the row is unpinned.
+    if (isUnpinned(sessionPinId(session), session.profile)) {
       continue
     }
 

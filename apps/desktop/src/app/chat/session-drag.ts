@@ -352,6 +352,7 @@ export function startSessionDrag(
         } else {
           openSessionTile(payload.id, split.pos, split.anchor, split.before)
         }
+
         // A tile for this session may already exist (openSessionTile is
         // idempotent — e.g. persisted from an earlier run): a drop must never
         // feel dead, so front/unhide/un-dismiss it either way.
@@ -376,14 +377,18 @@ export function startSessionDrag(
         // The "link to chat" drop: an @session chip in that surface's composer.
         requestComposerInsertRefs([sessionInlineRef(payload)], { target: link })
       } else if (pin || unpin) {
-        // Same store calls as the row's own "Pin" / "Unpin" menu items.
+        // Same store calls as the row's own "Pin" / "Unpin" menu items. The
+        // row's profile travels with the call: it is the profile that owns the
+        // pin, so the pin is scoped to it and the durable write lands in its
+        // state.db.
         const session = $sessions.get().find(s => sessionMatchesStoredId(s, payload.id))
         const pinId = session ? sessionPinId(session) : payload.id
+        const profile = session?.profile ?? payload.profile
 
         if (pin) {
-          pinSession(pinId)
+          pinSession(pinId, undefined, profile)
         } else {
-          unpinSession(pinId)
+          unpinSession(pinId, profile)
         }
       } else if (moveToProject) {
         // Same RPC the row's own "Move to project" menu item calls — the drop

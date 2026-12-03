@@ -61,6 +61,8 @@ import {
   $sidebarWorkspaceOrderIds,
   $sidebarWorkspaceParentOrderIds,
   filterVisibleProjects,
+  isUnpinnedInProfile,
+  pinBelongsToProfile,
   pinSession,
   SESSION_SEARCH_FOCUS_EVENT,
   setPinnedSessionOrder,
@@ -602,15 +604,31 @@ export function ChatSidebar({
   // local set doesn't know about — a backend `pinned=1` row must never be
   // invisible just because localStorage is cold or was clobbered (#85969) —
   // minus the rows whose flag our own in-flight pin write already contradicts.
+  //
+  // A pin belongs to the profile that owns the conversation, so the section
+  // only lists pins of THIS scope: without that filter the pinned chats of
+  // every other profile show up here (the shared id list resolves against
+  // whichever rows are on screen). The fallback rows are scope-filtered for
+  // the same reason — a `pinned=1` row of another profile is another
+  // profile's business.
   const pinnedSessions = useMemo(
     () =>
       resolvePinnedSessions(
         pinnedSessionIds,
         sessionByAnyId,
-        [...visibleSessions, ...cronSessions, ...messagingSessions],
-        unconfirmedPinWrites
+        [...visibleSessions, ...visibleCronSessions, ...visibleMessagingSessions],
+        unconfirmedPinWrites,
+        pinBelongsToProfile,
+        isUnpinnedInProfile
       ),
-    [pinnedSessionIds, sessionByAnyId, visibleSessions, cronSessions, messagingSessions, unconfirmedPinWrites]
+    [
+      pinnedSessionIds,
+      sessionByAnyId,
+      visibleSessions,
+      visibleCronSessions,
+      visibleMessagingSessions,
+      unconfirmedPinWrites
+    ]
   )
 
   // Every id a pin is reachable under: the raw stored ids, plus BOTH identities

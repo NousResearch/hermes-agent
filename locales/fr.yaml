@@ -716,6 +716,8 @@ gateway:
   yolo:
     disabled: "⚠️ Mode YOLO **DÉSACTIVÉ** pour cette session — les commandes dangereuses nécessiteront une approbation."
     enabled: "⚡ Mode YOLO **ACTIVÉ** pour cette session — toutes les commandes sont auto-approuvées. À utiliser avec prudence."
+    admin_only: "Seuls les administrateurs du gateway peuvent activer le mode YOLO."
+    shared_refused: "Le mode YOLO ne peut pas être activé dans une discussion ou un fil partagé — les autres membres en hériteraient. Utilisez un message privé."
   shared:
     fallback_model_suffix: " — secours pour `{primary}`"
     session_db_unavailable: "Base de données de sessions indisponible."

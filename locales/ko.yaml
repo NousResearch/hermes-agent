@@ -627,6 +627,8 @@ gateway:
   yolo:
     disabled: "⚠️ 이 세션에서 YOLO 모드 **꺼짐** — 위험한 명령은 승인이 필요합니다."
     enabled: "⚡ 이 세션에서 YOLO 모드 **켜짐** — 모든 명령이 자동 승인됩니다. 주의해서 사용하세요."
+    admin_only: "게이트웨이 관리자만 YOLO 모드를 켤 수 있습니다."
+    shared_refused: "공유 채팅이나 스레드에서는 YOLO 모드를 켤 수 없습니다 — 다른 멤버에게도 적용됩니다. DM을 사용하세요."
   shared:
     fallback_model_suffix: " — 대체 모델, 기본: `{primary}`"
     session_db_unavailable: "세션 데이터베이스를 사용할 수 없습니다."

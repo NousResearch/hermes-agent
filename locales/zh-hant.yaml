@@ -627,6 +627,8 @@ gateway:
   yolo:
     disabled: "⚠️ 本工作階段 YOLO 模式 **已關閉** — 危險指令將需要批准。"
     enabled: "⚡ 本工作階段 YOLO 模式 **已開啟** — 所有指令自動批准。請謹慎使用。"
+    admin_only: "只有閘道管理員可以開啟 YOLO 模式。"
+    shared_refused: "無法在共享聊天或討論串中開啟 YOLO 模式——其他成員也會繼承它。請使用私訊。"
   shared:
     fallback_model_suffix: " — 備援，原為 `{primary}`"
     session_db_unavailable: "工作階段資料庫無法使用。"

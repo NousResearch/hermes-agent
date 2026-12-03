@@ -413,13 +413,9 @@ async function activeProjectsContext(profile = projectProfile()): Promise<Active
     throw new Error('Projects are unavailable while viewing all profiles')
   }
 
-  let gateway = activeGateway()
+  const gateway = await openActiveGateway()
 
-  if (!gateway || gateway.connectionState !== 'open') {
-    gateway = await ensureActiveGatewayOpen()
-  }
-
-  if (!gateway || !stillOnWritableProjectOwner({ connectionId, gateway, profile })) {
+  if (!stillOnWritableProjectOwner({ connectionId, gateway, profile })) {
     throw new Error('Active Hermes profile changed while connecting')
   }
 

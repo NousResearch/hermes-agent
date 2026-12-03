@@ -7,6 +7,7 @@ import type * as GatewayStore from '@/store/gateway'
 const gwRequest = vi.fn()
 const setSessionProjectMembershipRemote = vi.fn()
 let activeConnection: null | string = 'local'
+let gatewayOpens = true
 let onEnsureOpen: (() => void) | undefined
 // One gateway object for the window, created before the hoisted mocks run.
 const gateway = vi.hoisted(() => ({ request: (...args: unknown[]): unknown => gwRequest(...args) }))
@@ -22,7 +23,7 @@ vi.mock('@/store/gateway', async importOriginal => ({
   ensureActiveGatewayOpen: async () => {
     onEnsureOpen?.()
 
-    return gateway
+    return gatewayOpens ? gateway : null
   }
 }))
 
@@ -35,6 +36,7 @@ const owner = { connectionId: 'local', profile: 'default' }
 
 beforeEach(() => {
   activeConnection = 'local'
+  gatewayOpens = true
   onEnsureOpen = undefined
   $portalProjectBackendSupport.set({})
   $activeGatewayProfile.set('default')
@@ -46,6 +48,16 @@ beforeEach(() => {
 })
 
 describe('Classic moveSessionToProject ordering and membership sync', () => {
+  it('reports a gateway that will not open as not connected, not as an owner change', async () => {
+    gatewayOpens = false
+    $projectTree.set([{ id: 'p_app', isAuto: false, label: 'App', path: '/work/app', repos: [], sessionCount: 0 }])
+    $sessions.set([{ cwd: '/work/old', id: 's-1', profile: 'default', project_id: null, started_at: 1 } as never])
+
+    await expect(moveSessionToProject('s-1', 'p_app')).rejects.toThrow('Hermes gateway is not connected')
+    expect(gwRequest).not.toHaveBeenCalled()
+    expect(setSessionProjectMembershipRemote).not.toHaveBeenCalled()
+  })
+
   it('runs session.workspace.move first, then sets explicit project_id on project_id-capable backends', async () => {
     recordPortalBackendProjectSupport(owner, true)
     $projectTree.set([

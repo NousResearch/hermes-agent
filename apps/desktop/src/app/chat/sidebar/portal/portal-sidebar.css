@@ -602,6 +602,8 @@ button.portal-section-title:hover {
   position: relative;
   display: flex;
   min-width: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto var(--portal-sidebar-pin-row);
 }
 
 .portal-session-row,

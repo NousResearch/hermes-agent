@@ -115,6 +115,8 @@
   border-radius: var(--portal-radius-tile);
   background: var(--portal-surface-collection);
   text-align: start;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 10rem;
 }
 
 .library-card:hover {

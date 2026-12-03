@@ -63,12 +63,13 @@ def _is_yaml_dump(call: ast.Call, src: str) -> bool:
 def scan_file(path: Path, *, src: str | None = None, tree: ast.Module | None = None) -> list[str]:
     if src is None:
         src = path.read_text(encoding="utf-8-sig")
-    if "dump" not in src and "atomic_yaml_write" not in src:
-        return []
     rel = path.relative_to(ROOT).as_posix()
     in_config_module = bool(CONFIG_MODULE_RE.match(original_path(rel)))
-    if not in_config_module and not CONFIG_PATH_RE.search(src):
-        return []
+    if src.isascii():
+        if "dump" not in src and "atomic_yaml_write" not in src:
+            return []
+        if not in_config_module and not CONFIG_PATH_RE.search(src):
+            return []
     if tree is None:
         try:
             tree = ast.parse(src)
@@ -122,12 +123,13 @@ def run_check(
         if f.resolve() in ALLOWED_FILES:
             continue
         src = read_text(f) if read_text is not None else f.read_text(encoding="utf-8-sig")
-        if "dump" not in src and "atomic_yaml_write" not in src:
-            continue
         rel = f.relative_to(ROOT).as_posix()
         in_config_module = bool(CONFIG_MODULE_RE.match(original_path(rel)))
-        if not in_config_module and not CONFIG_PATH_RE.search(src):
-            continue
+        if src.isascii():
+            if "dump" not in src and "atomic_yaml_write" not in src:
+                continue
+            if not in_config_module and not CONFIG_PATH_RE.search(src):
+                continue
         tree = parse_ast(f) if parse_ast is not None else None
         problems.extend(scan_file(f, src=src, tree=tree))
     if problems:

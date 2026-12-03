@@ -755,11 +755,16 @@ def _is_write_shaped(line: str) -> bool:
     return False
 
 
-def _has_needle(fg: Footgun, text: str, text_lower: str) -> bool:
+def _has_needle(fg: Footgun, text: str, text_lower: str, *, is_ascii: bool) -> bool:
     if not fg.needles:
         return True
-    haystack = text_lower if fg.needles_lower else text
-    return any(n in haystack for n in fg.needles)
+    if fg.needles_lower:
+        # str.lower() and re.IGNORECASE diverge on non-ASCII code points (e.g. U+017F 'ſ');
+        # bypass the lowercase prefilter on non-ASCII inputs so the regex matcher stays authoritative.
+        if not is_ascii:
+            return True
+        return any(n in text_lower for n in fg.needles)
+    return any(n in text for n in fg.needles)
 
 
 def scan_file(path: Path, footguns: list[Footgun], *, text: str | None = None) -> list[tuple[int, str, Footgun]]:
@@ -770,11 +775,12 @@ def scan_file(path: Path, footguns: list[Footgun], *, text: str | None = None) -
         except OSError:
             return []
     path_str = str(path)
-    text_lower = text.lower() if any(fg.needles_lower for fg in footguns) else ""
+    file_is_ascii = text.isascii()
+    text_lower = text.lower() if file_is_ascii and any(fg.needles_lower for fg in footguns) else ""
     active_footguns = [
         fg for fg in footguns
         if not (fg.path_allowlist and any(s in path_str for s in fg.path_allowlist))
-        and _has_needle(fg, text, text_lower)
+        and _has_needle(fg, text, text_lower, is_ascii=file_is_ascii)
     ]
     if not active_footguns:
         return []
@@ -832,9 +838,10 @@ def scan_file(path: Path, footguns: list[Footgun], *, text: str | None = None) -
         code = _strip_code(code_for_scan)
         if not code.strip():
             continue
-        code_lower = code.lower() if need_line_lower else ""
+        code_is_ascii = file_is_ascii or code.isascii()
+        code_lower = code.lower() if code_is_ascii and need_line_lower else ""
         for fg in active_footguns:
-            if not _has_needle(fg, code, code_lower):
+            if not _has_needle(fg, code, code_lower, is_ascii=code_is_ascii):
                 continue
             match = fg.pattern.search(code)
             if not match:

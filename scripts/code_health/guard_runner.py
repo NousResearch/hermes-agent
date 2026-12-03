@@ -44,14 +44,11 @@ class RepoIndex:
             ["git", "ls-files", "-z"],
             cwd=self.root,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             stdin=subprocess.DEVNULL,
             timeout=60,
             check=True,
         ).stdout
-        tracked = tuple(rel for rel in out.split("\0") if rel)
+        tracked = tuple(os.fsdecode(rel) for rel in out.split(b"\0") if rel)
         with self._lock:
             self._tracked = tracked
             return tracked
@@ -319,7 +316,13 @@ def run_guards(
     index = RepoIndex(root)
     if _can_fork_parallel(len(ordered)):
         # Warm tracked file list and non-test .py texts once before fork (shared via COW).
-        index.preload_non_test_py()
+        # Preload is strictly an optimization: if git or filesystem reads fail (e.g. an unreadable
+        # git index), reset to an empty index so independent guards still run and git-dependent
+        # guards fail inside their own _invoke_guard() boundary.
+        try:
+            index.preload_non_test_py()
+        except (OSError, subprocess.SubprocessError, RuntimeError):
+            index = RepoIndex(root)
         global _FORK_ROOT, _FORK_INDEX
         _FORK_ROOT, _FORK_INDEX = root, index
         workers = min(len(ordered), _available_cpus())

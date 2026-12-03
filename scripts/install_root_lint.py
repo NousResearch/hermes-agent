@@ -154,9 +154,10 @@ def collect(root: Path = ROOT, *, read_text=None, parse_ast=None) -> dict[str, l
             continue
         full = root / rel
         text = read_text(full) if read_text is not None else full.read_text(encoding="utf-8-sig")
-        if "__file__" not in text and ("sys" not in text or "path" not in text):
-            continue
         tree = parse_ast(full) if parse_ast is not None else ast.parse(text, filename=str(full))
+        # Non-ASCII identifiers may NFKC-normalize to __file__/sys/path; only skip AST walk for pure ASCII.
+        if text.isascii() and "__file__" not in text and ("sys" not in text or "path" not in text):
+            continue
         old_depth = len(original_path(rel.as_posix()).split("/"))
         inner: set[int] = set()  # the shorter climbs inside a longer one are not sites of their own
         for node in ast.walk(tree):

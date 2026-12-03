@@ -102,6 +102,7 @@ class _Scanner:
     def __init__(self, path: Path, *, src: str | None = None, tree: ast.Module | None = None):
         self.path = path
         self.src = path.read_text(encoding="utf-8-sig") if src is None else src
+        self._is_ascii = self.src.isascii()
         self._tree = tree
         self.lines = re.split(r"\r\n|\r|\n", self.src)  # the tokenizer's line breaks, not splitlines()'s
         self._blines: dict[int, bytes] = {}
@@ -133,12 +134,16 @@ class _Scanner:
         return b
 
     def _span_may_match_expr(self, node: ast.AST) -> bool:
+        if not self._is_ascii:
+            return True
         start, end = getattr(node, "lineno", None), getattr(node, "end_lineno", None)
         if start is None or end is None:
             return False
         return self._expr_prefix[end] > self._expr_prefix[start - 1]
 
     def _span_has_any_needle(self, node: ast.AST) -> bool:
+        if not self._is_ascii:
+            return True
         start, end = getattr(node, "lineno", None), getattr(node, "end_lineno", None)
         if start is None or end is None:
             return True
@@ -276,7 +281,7 @@ class _Scanner:
 def scan_file(path: Path, *, src: str | None = None, tree: ast.Module | None = None) -> list[str]:
     if src is None:
         src = path.read_text(encoding="utf-8-sig")
-    if not any(needle in src for needle in _PREFILTER_NEEDLES):
+    if src.isascii() and not any(needle in src for needle in _PREFILTER_NEEDLES):
         return []
     return _Scanner(path, src=src, tree=tree).scan()
 
@@ -306,7 +311,7 @@ def run_check(
         if any(original == p or original.startswith(p + "/") for p in FOREIGN_CONFIG_FILES):
             continue
         src = read_text(f) if read_text is not None else f.read_text(encoding="utf-8-sig")
-        if not any(needle in src for needle in _PREFILTER_NEEDLES):
+        if src.isascii() and not any(needle in src for needle in _PREFILTER_NEEDLES):
             continue
         tree = parse_ast(f) if parse_ast is not None else None
         problems.extend(_Scanner(f, src=src, tree=tree).scan())

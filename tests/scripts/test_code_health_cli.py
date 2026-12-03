@@ -558,3 +558,49 @@ def test_single_process_guard_runner_fails_closed_on_missing_or_unparseable_sour
         "FAILED: packaged-imports, install-root" in proc2.stdout
     ), proc2.stdout
     assert "SyntaxError" in proc2.stdout
+
+
+def test_single_process_guards_preserve_strict_parse_nfkc_unicode_and_preload_isolation(tmp_path):
+    """Covers NFKC identifier normalization, strict SyntaxError without prefilter substrings,
+    Unicode re.IGNORECASE matching in footguns, and per-guard isolation when git index is unreadable."""
+    repo = _engine_repo(tmp_path)
+    _write(repo, {
+        "unshipped_pkg/__init__.py": "VALUE = 1\n",
+        # Fullwidth Unicode identifiers NFKC-normalize in AST to safe_dump and unshipped_pkg;
+        # U+017F 'ſ' matches 's' under re.IGNORECASE even though 'ſ'.lower() != 's'.
+        "agent/unicode_cases.py": (
+            "import yaml\n"
+            "import \uff55\uff4e\uff53\uff48\uff49\uff50\uff50\uff45\uff44_pkg\n"
+            "def f(config_path):\n"
+            "    yaml.\uff53\uff41\uff46\uff45_\uff44\uff55\uff4d\uff50(config_path, {})\n"
+            "    open(config_path, 'w', encoding='utf-8-\u017fig')\n"
+        ),
+        # Malformed file with none of the prefilter substrings must still fail strict AST guards.
+        "agent/broken_no_keywords.py": "def broken(:\n",
+    })
+    _git(repo, "add", "unshipped_pkg/__init__.py", "agent/unicode_cases.py", "agent/broken_no_keywords.py")
+
+    proc = _sh(
+        repo, sys.executable, str(repo / "scripts/check"), "--only",
+        "footguns,config-writers,install-root,packaged-imports",
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    for guard in ("footguns", "config-writers", "install-root", "packaged-imports"):
+        assert guard in proc.stdout.split("FAILED:")[1], proc.stdout
+    assert "write with encoding='utf-8-sig'" in proc.stdout, proc.stdout
+    assert "PyYAML dump of a config path" in proc.stdout, proc.stdout
+    assert "SyntaxError" in proc.stdout, proc.stdout
+
+    # Remove the syntax error and verify packaged-imports reports the NFKC-normalized unshipped import.
+    _git(repo, "rm", "-f", "-q", "agent/broken_no_keywords.py")
+    proc_nfkc = _sh(repo, sys.executable, str(repo / "scripts/check"), "--only", "packaged-imports")
+    assert proc_nfkc.returncode == 1 and "unshipped_pkg" in proc_nfkc.stdout, proc_nfkc.stdout
+
+    # Corrupt .git/index so shared preload's `git ls-files` fails: footguns must still report its finding
+    # while git-dependent packaged-imports fails inside its own guard boundary.
+    (repo / ".git" / "index").write_bytes(b"corrupt-index-bytes")
+    proc_corrupt = _sh(repo, sys.executable, str(repo / "scripts/check"), "--only", "footguns,packaged-imports")
+    assert proc_corrupt.returncode == 1, proc_corrupt.stdout + proc_corrupt.stderr
+    assert "footguns" in proc_corrupt.stdout.split("FAILED:")[1], proc_corrupt.stdout
+    assert "packaged-imports" in proc_corrupt.stdout.split("FAILED:")[1], proc_corrupt.stdout
+    assert "write with encoding='utf-8-sig'" in proc_corrupt.stdout, proc_corrupt.stdout

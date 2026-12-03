@@ -129,20 +129,23 @@ def unshipped_imports(root: Path, *, tracked: list[str] | None = None, read_text
                       if ".".join(parts[:i]) not in shipped and parts[:i] in regular)
                  for parts in regular
                  if ".".join(parts) not in shipped and all(p.isidentifier() for p in parts)}
-    if not unshipped:
-        return []
     leaf_needles = tuple({name.rsplit(".", 1)[-1] for name in unshipped})
     missing: set[str] = set()
     for rel in shipped_files:
         full = root / rel
         pkg = PurePosixPath(rel).parent.parts
         text = read_text(full) if read_text is not None else full.read_text(encoding="utf-8-sig")
-        if "import" not in text:
-            continue
-        parent_unshipped = any(".".join(pkg[:i]) in unshipped for i in range(1, len(pkg) + 1))
-        if not parent_unshipped and not any(needle in text for needle in leaf_needles):
-            continue
+        # Parse unconditionally so malformed shipped files fail identically to the strict guard.
         tree = parse_ast(full) if parse_ast is not None else ast.parse(text, filename=str(full))
+        if not unshipped:
+            continue
+        # Non-ASCII identifiers may NFKC-normalize to an unshipped package name; only prefilter pure ASCII.
+        if text.isascii():
+            if "import" not in text:
+                continue
+            parent_unshipped = any(".".join(pkg[:i]) in unshipped for i in range(1, len(pkg) + 1))
+            if not parent_unshipped and not any(needle in text for needle in leaf_needles):
+                continue
         candidates = [
             (node, hits)
             for node, node_names in _raw_imports(tree, pkg)

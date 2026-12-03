@@ -92,6 +92,16 @@
   gap: 0.375rem;
   margin-left: 0;
 }
+
+/* HADESK-336: the tab's setup actions ("Install from Git", `···`) follow Filters/Sort on row 2. */
+.page-redesigned .portal-page-sticky-controls .catalog-row-actions {
+  display: inline-flex;
+  min-width: 0;
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.375rem;
+}
 /* Foundations 05/04 (HADESK-236): uniform 36px (2.25rem) controls, 8px apart, sentence-case Filters. */
 .page-redesigned .portal-page-sticky-controls .capability-search-v2 [data-slot='search-field'],
 .page-redesigned .portal-page-sticky-controls .page-header-search [data-slot='search-field'] {
@@ -115,6 +125,13 @@
 .page-redesigned .portal-page-sticky-controls .catalog-filter-btn.is-filtered {
   background-color: var(--portal-surface-control-pressed);
   color: var(--ui-text-primary);
+}
+
+/* HADESK-336: the standalone Sort sits right after Filters in row 2. */
+.page-redesigned .portal-page-sticky-controls .catalog-filter-sort {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
 }
 
 .page-redesigned .portal-page-sticky-controls .capability-header-scope {
@@ -209,12 +226,6 @@
   :root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls .conn-search {
     min-width: 6.5rem;
     flex: 0 1 11rem;
-  }
-}
-
-@container page-tab-bar (max-width: 52rem) {
-  .page-redesigned .portal-page-sticky-controls .capability-header-link {
-    display: none;
   }
 }
 

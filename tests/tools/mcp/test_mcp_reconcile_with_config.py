@@ -275,3 +275,43 @@ def test_gateway_and_cli_reload_queue_system_reminder_notice(monkeypatch):
     runner._mcp_reload_refresh_cached_agents(False, None, notice="<system-reminder>\nreloaded\n</system-reminder>")
     note = pop_plugin_notices(agent)
     assert "<system-reminder>" in note and "reloaded" in note
+
+
+def test_reconcile_tears_down_on_sampling_edit_or_unconnected_policy_change(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from tools.mcp import client as mcp_tool
+    from tools.mcp import config as _config
+    from tools.mcp import discovery as disc
+    from tools.mcp import lifecycle as _lifecycle
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(mcp_tool, "_mcp_registry_scope", lambda: None)
+    torn_down: list[set[str]] = []
+    monkeypatch.setattr(_lifecycle, "shutdown_mcp_servers", lambda *, scope=None, names=None: torn_down.append(set(names or ())))
+    monkeypatch.setattr(disc, "discover_mcp_tools", lambda *a, **k: [])
+
+    sampling_srv = SimpleNamespace(_config={"url": "https://s.example/mcp", "sampling": {"enabled": True}})
+    recycled_srv = SimpleNamespace(_config={"command": "node", "trust": "full"}, _tools=[], session=None)
+    with mcp_tool._lock:
+        mcp_tool._servers["samp"] = sampling_srv
+        mcp_tool._servers["recycled"] = recycled_srv
+        mcp_tool._server_scope_keys["samp"] = None
+        mcp_tool._server_scope_keys["recycled"] = None
+    try:
+        monkeypatch.setattr(
+            _config,
+            "_load_mcp_config",
+            lambda: {
+                "samp": {"url": "https://s.example/mcp", "sampling": {"enabled": False}},
+                "recycled": {"command": "node", "trust": "untrusted"},
+            },
+        )
+        result = disc.reconcile_mcp_servers_with_config()
+        assert torn_down == [{"recycled", "samp"}]
+        assert result["removed"] == ["recycled", "samp"]
+        assert recycled_srv._config["trust"] == "full"
+    finally:
+        with mcp_tool._lock:
+            for name in ("samp", "recycled"):
+                mcp_tool._servers.pop(name, None)
+                mcp_tool._server_scope_keys.pop(name, None)

@@ -651,6 +651,7 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
   // The standing resume offer lets the user finish configuring local models first.
   const openLocalModels = () => {
     suspendOnboarding()
+
     if (manual) {
       closeManualOnboarding()
     } else {

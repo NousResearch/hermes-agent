@@ -224,8 +224,8 @@ export function PageSearchShell({
   searchTrailingAction,
   ...props
 }: PageSearchShellProps) {
-  const redesigned =
-    usePortalShell() && [Boolean(pageTitle), hideHeader, headerless].some(Boolean)
+  const redesigned = usePortalShell() && [Boolean(pageTitle), hideHeader, headerless].some(Boolean)
+
   const search = !searchHidden && onSearchChange && (
     <SearchField
       containerClassName={redesigned ? 'w-full min-w-0' : 'max-w-[45vw]'}
@@ -265,6 +265,7 @@ export function PageSearchShell({
   ) : null
 
   const singleScroll = redesigned && !headerless
+
   const showStickyBar =
     singleScroll && !hideHeader && [tabs?.length, search, searchTrailingAction, filters].some(Boolean)
 
@@ -279,15 +280,26 @@ export function PageSearchShell({
     }
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== '/' || event.defaultPrevented || event.repeat || event.metaKey || event.ctrlKey || event.altKey) {
-        return
-      }
       if (
-        isEditableTarget(event.target) ||
-        document.querySelector('[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"], [aria-modal="true"]') !== null
+        event.key !== '/' ||
+        event.defaultPrevented ||
+        event.repeat ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey
       ) {
         return
       }
+
+      if (
+        isEditableTarget(event.target) ||
+        document.querySelector(
+          '[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"], [aria-modal="true"]'
+        ) !== null
+      ) {
+        return
+      }
+
       const input = scrollNode.querySelector<HTMLInputElement>(
         '[data-slot="page-sticky-bar"] input[type="search"], [data-slot="page-sticky-bar"] [data-slot="search-field"] input'
       )
@@ -302,6 +314,7 @@ export function PageSearchShell({
 
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [scrollNode, showStickyBar])
+
   return (
     <section
       {...props}

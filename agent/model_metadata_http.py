@@ -9,14 +9,17 @@ from __future__ import annotations
 import contextvars
 import functools
 from contextlib import contextmanager
+from typing import Optional
 
-_OFFLINE: contextvars.ContextVar[bool] = contextvars.ContextVar("model_metadata_offline", default=False)
+# None outside offline(); inside it, the config dict the resolution reads (None = the ambient profile's).
+_OFFLINE: contextvars.ContextVar[Optional[tuple]] = contextvars.ContextVar("model_metadata_offline", default=None)
 
 
 @contextmanager
-def offline():
-    """Resolve without the network for the duration of the block (this context only)."""
-    token = _OFFLINE.set(True)
+def offline(config: Optional[dict] = None):
+    """Resolve without the network, credentials or cache writes for the duration of the block (this
+    context only), reading *config* (a session's own, e.g. a frozen worker's) for its config-only steps."""
+    token = _OFFLINE.set((config,))
     try:
         yield
     finally:
@@ -24,7 +27,13 @@ def offline():
 
 
 def is_offline() -> bool:
-    return _OFFLINE.get()
+    return _OFFLINE.get() is not None
+
+
+def offline_config() -> Optional[dict]:
+    """The config an :func:`offline` block bound, else None (read the ambient profile's)."""
+    bound = _OFFLINE.get()
+    return bound[0] if bound is not None else None
 
 
 def offline_skip(answer=None):
@@ -33,7 +42,7 @@ def offline_skip(answer=None):
     def mark(step):
         @functools.wraps(step)
         def gated(*args, **kwargs):
-            if _OFFLINE.get():
+            if _OFFLINE.get() is not None:
                 return answer(*args, **kwargs) if answer is not None else None
             return step(*args, **kwargs)
         return gated

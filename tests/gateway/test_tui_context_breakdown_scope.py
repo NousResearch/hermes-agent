@@ -271,10 +271,12 @@ def test_the_idle_window_is_the_resolver_offline_for_every_route(tmp_path, monke
             save_context_length('cached-model-y', url, length)
         config = load_config_readonly()
         base_url = routes[provider]  # the endpoint the runtime calls: the resolver's input
-        assert _idle_route(config)[1].rstrip('/') == base_url.rstrip('/'), (provider, _idle_route(config))
+        assert _idle_route(config, model, None)[1].rstrip('/') == base_url.rstrip('/'), (provider, model)
         attempts.clear()
+        cache_before = (home / 'context_length_cache.yaml').read_bytes()
         cold = _idle_lookup(config, model)
         assert attempts == [], (model, provider, attempts)
+        assert (home / 'context_length_cache.yaml').read_bytes() == cache_before, (model, provider)
         custom = get_compatible_custom_providers(config)
         full = get_model_context_length(model, base_url=base_url, provider=provider, custom_providers=custom,
                                         config_context_length=_configured_context_length(
@@ -285,3 +287,45 @@ def test_the_idle_window_is_the_resolver_offline_for_every_route(tmp_path, monke
         assert _idle_lookup(config, model) == expected, case
         known += bool(cold)
     assert known >= 20, known  # most of the corpus is known locally: the meter is a bar there
+
+
+def test_an_idle_read_reaches_no_credential_or_cloud_api_and_keeps_a_measured_reading(tmp_path, monkeypatch):
+    """A MoA preset resolves its aggregator's runtime (an OAuth refresh) and a Bedrock application profile
+    is looked up over AWS's control plane: an idle read must do neither, and it reads the session's own
+    config (a frozen worker's override), not the profile file. And where the session's last
+    provider reading still prices its transcript, the meter draws that reading, never the estimate."""
+    import json as _json
+    from agent import bedrock_adapter
+    from agent.usage_anchor import anchored_reading, capture_usage_anchor
+    from gateway.session_tui_reads import _idle_gauge, _idle_lookup
+    from hermes_cli import runtime_provider
+
+    calls = []
+    monkeypatch.setattr(runtime_provider, 'resolve_runtime_provider', lambda **kw: calls.append(('runtime', kw)) or {})
+    monkeypatch.setattr(bedrock_adapter, '_resolve_inference_profile_model_id', lambda arn, region: calls.append(('aws', arn)) or arn)
+    monkeypatch.setattr(bedrock_adapter, 'probe_bedrock_context_length', lambda *a: calls.append(('probe', a)))
+    arn = 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123'
+    (tmp_path / 'config.yaml').write_text(_json.dumps({'moa': {'presets': {'team': {'aggregator': {
+        'provider': 'openai-codex', 'model': 'gpt-5.5'}}}}}))
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    routes = [({'model': {'default': 'team', 'provider': 'moa'}}, 'team'),
+              ({'model': {'default': arn, 'provider': 'bedrock',
+                          'base_url': 'https://bedrock-runtime.us-east-1.amazonaws.com'}}, arn)]
+    for config, model in routes:
+        assert _idle_lookup(config, model) == 0, model  # unknown offline: the token total, not a guess
+    assert calls == []
+
+    # A frozen session's own override, not the profile file's, as its turn reads it.
+    frozen = {'model': {'default': 'deepseek-chat', 'provider': 'deepseek'},
+              'model_overrides': {'deepseek': {'deepseek-chat': {'context_window': 8192}}}}
+    (tmp_path / 'config.yaml').write_text(_json.dumps({**frozen, 'model_overrides': {
+        'deepseek': {'deepseek-chat': {'context_window': 64000}}}}))
+    assert _idle_lookup(frozen, 'deepseek-chat') == 8192
+
+    messages = [{'role': 'user', 'content': 'hello'}]
+    anchor = capture_usage_anchor(40_000, 0, messages)
+    used, source = anchored_reading(messages, anchor)
+    payload = {'context_max': 0, 'estimated_total': 3_200, 'context_used': used, 'context_source': source}
+    assert _idle_gauge(payload, 100_000)['context_used'] == 40_000
+    stale = {**payload, 'context_used': 0, 'context_source': 'provider_usage'}  # no anchor prices it
+    assert _idle_gauge({**stale, 'context_source': None}, 100_000)['context_used'] == 3_200

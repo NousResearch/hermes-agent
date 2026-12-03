@@ -901,7 +901,8 @@ def _add_model_aliases(cache: dict[str, dict[str, Any]], model_id: str, entry: d
         cache.setdefault(model_id.split("/", 1)[1], entry)
 
 
-@model_metadata_http.offline_skip(lambda *_a, **_k: _model_metadata_cache or _load_model_metadata_disk_cache())
+@model_metadata_http.offline_skip(lambda *_a, **_k: _model_metadata_cache if (
+    _model_metadata_cache and time.time() - _model_metadata_cache_time < _MODEL_CACHE_TTL) else _load_model_metadata_disk_cache())
 def fetch_model_metadata(force_refresh: bool = False) -> dict[str, dict[str, Any]]:
     """Fetch model metadata from OpenRouter (cached for 1 hour)."""
     global _model_metadata_cache, _model_metadata_cache_time
@@ -1190,6 +1191,7 @@ def get_cached_context_length(model: str, base_url: str, *, bedrock_confirmed: b
     return length
 
 
+@model_metadata_http.offline_skip()  # a cache write: an offline read only declines the stale entry
 def _invalidate_cached_context_length(model: str, base_url: str) -> None:
     """Drop a stale entry and its probe cooldown using the persisted cache URL.
 
@@ -1983,6 +1985,12 @@ def _is_bedrock_context(base_url: str, provider: str = "") -> bool:
     )
 
 
+def _bedrock_table_window(model: str, _base_url: str) -> int:
+    from agent.bedrock_adapter import bedrock_table_context_length
+    return bedrock_table_context_length(model)
+
+
+@model_metadata_http.offline_skip(_bedrock_table_window)  # the ARN lookup and the probe are AWS calls
 def _resolve_bedrock_context_length(model: str, base_url: str) -> Optional[int]:
     """Step 1b: Bedrock static table + one cached live probe (Bedrock exposes no context window via
     metadata APIs); None when boto3 is absent. Only provider-confirmed windows from a probe
@@ -2007,7 +2015,7 @@ def _resolve_bedrock_context_length(model: str, base_url: str) -> Optional[int]:
             region = resolve_bedrock_region()
     from hermes_constants import hermes_home_key
     memo_key = (hermes_home_key(), cache_key_url.rstrip('/'), model, region)
-    if region and not model_metadata_http.is_offline() and not _bedrock_probe_failed_recently(memo_key):
+    if region and not _bedrock_probe_failed_recently(memo_key):
         probed = probe_bedrock_context_length(model, region)
         if probed:
             # The probe is the only authoritative source, so it is the only thing worth persisting:
@@ -2079,6 +2087,7 @@ def _resolve_custom_codex_route_context_length(model: str, base_url: str, api_ke
     return _resolve_custom_endpoint_context_length(model, base_url, api_key, provider)
 
 
+@model_metadata_http.offline_skip()  # resolving the aggregator's runtime reads (and may refresh) credentials
 def _resolve_moa_context_length(model: str, custom_providers: list | None) -> Optional[int]:
     """Step 0a: MoA virtual provider — ``model`` is a preset name, so every probe would miss. Resolve
     the aggregator's real provider+model (references are advisory). None on any failure."""

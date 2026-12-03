@@ -1381,11 +1381,12 @@ def release_session_workspaces(authority, session_ids):
 
 
 @contextmanager
-def profile_read_scope(policy, authority):
+def profile_read_scope(policy, authority, *, for_turn=False):
     """Hold ONE read of a following session's profile for every resolution inside, as a turn's
     ``policy_scope`` does, without that scope's workspace and terminal setup (a session control
-    reads the route, it runs nothing)."""
-    token = _TURN_PROFILE.set((policy, policy.read_profile(authority)))
+    reads the route, it runs nothing). *for_turn* reads it as the turn does (a hosted room member
+    reads its owning profile only in turn scope)."""
+    token = _TURN_PROFILE.set((policy, policy.read_profile(authority, for_turn=for_turn)))
     try:
         yield
     finally:

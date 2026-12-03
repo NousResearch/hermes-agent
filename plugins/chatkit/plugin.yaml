@@ -1,0 +1,5 @@
+name: chatkit
+version: "0.1.0"
+requires_hermes: ">=0.23.3"
+description: Serve the ChatKit API for a Hermes gateway.
+python_runtime: external

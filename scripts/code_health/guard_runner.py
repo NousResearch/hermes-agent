@@ -32,8 +32,9 @@ class RepoIndex:
         self._lock = threading.Lock()
         self._tracked: tuple[str, ...] | None = None
         self._tracked_py: list[str] | None = None
-        self._texts: dict[Path, str | None] = {}
-        self._asts: dict[Path, ast.Module | None] = {}
+        self._texts: dict[Path, str | Exception] = {}
+        self._lossy_texts: dict[Path, str | None] = {}
+        self._asts: dict[Path, ast.Module | Exception] = {}
 
     def tracked_files(self) -> tuple[str, ...]:
         with self._lock:
@@ -69,39 +70,82 @@ class RepoIndex:
         for rel in self.tracked_py():
             if rel.startswith("tests/") or "/tests/" in rel:
                 continue
-            self.file_text(self.root / rel)
+            self._load_text(self.root / rel)
 
-    def file_text(self, path: Path) -> str | None:
+    def _load_text(self, path: Path) -> str | Exception:
         key = path.resolve()
         with self._lock:
             if key in self._texts:
                 return self._texts[key]
         try:
+            result: str | Exception = key.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError) as exc:
+            result = exc
+        with self._lock:
+            self._texts[key] = result
+            return result
+
+    def file_text(self, path: Path) -> str | None:
+        """Read strict UTF-8 text, returning None on read/decode error (for tolerant guards)."""
+        result = self._load_text(path)
+        return None if isinstance(result, Exception) else result
+
+    def file_text_lossy(self, path: Path) -> str | None:
+        """Read UTF-8 text with replacement on decode error, returning None on OSError."""
+        result = self._load_text(path)
+        if not isinstance(result, Exception):
+            return result
+        if not isinstance(result, UnicodeDecodeError):
+            return None
+        key = path.resolve()
+        with self._lock:
+            if key in self._lossy_texts:
+                return self._lossy_texts[key]
+        try:
             text: str | None = key.read_text(encoding="utf-8-sig", errors="replace")
         except OSError:
             text = None
         with self._lock:
-            self._texts[key] = text
+            self._lossy_texts[key] = text
             return text
 
-    def parse_ast(self, path: Path) -> ast.Module | None:
+    def file_text_strict(self, path: Path) -> str:
+        """Read strict UTF-8 text, re-raising cached read/decode errors (fail-closed guards)."""
+        result = self._load_text(path)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    def _load_ast(self, path: Path) -> ast.Module | Exception:
         key = path.resolve()
         with self._lock:
             if key in self._asts:
                 return self._asts[key]
-        text = self.file_text(key)
-        if text is None:
-            tree: ast.Module | None = None
+        text_or_err = self._load_text(key)
+        if isinstance(text_or_err, Exception):
+            result: ast.Module | Exception = text_or_err
         else:
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore", SyntaxWarning)
-                    tree = ast.parse(text, filename=str(key))
-            except (SyntaxError, ValueError):
-                tree = None
+                    result = ast.parse(text_or_err, filename=str(key))
+            except (SyntaxError, ValueError) as exc:
+                result = exc
         with self._lock:
-            self._asts[key] = tree
-            return tree
+            self._asts[key] = result
+            return result
+
+    def parse_ast(self, path: Path) -> ast.Module | None:
+        """Parse Python AST, returning None on read/parse error (for tolerant guards)."""
+        result = self._load_ast(path)
+        return None if isinstance(result, Exception) else result
+
+    def parse_ast_strict(self, path: Path) -> ast.Module:
+        """Parse Python AST, re-raising cached read/parse errors (fail-closed guards)."""
+        result = self._load_ast(path)
+        if isinstance(result, Exception):
+            raise result
+        return result
 
 
 def _load_script(root: Path, mod_name: str, rel_path: str) -> ModuleType:
@@ -126,17 +170,17 @@ def _load_script(root: Path, mod_name: str, rel_path: str) -> ModuleType:
 
 def _run_footguns(root: Path, index: RepoIndex) -> tuple[int, str]:
     mod = _load_script(root, "_hermes_guard_footguns", "scripts/check-windows-footguns.py")
-    return mod.run_all(root, read_text=index.file_text)
+    return mod.run_all(root, read_text=index.file_text_lossy)
 
 
 def _run_detached_spawns(root: Path, index: RepoIndex) -> tuple[int, str]:
     mod = _load_script(root, "_hermes_guard_detached_spawns", "scripts/check_detached_spawns.py")
-    return mod.run_check(root, tracked=index.tracked_py(), read_text=index.file_text, parse_ast=index.parse_ast)
+    return mod.run_check(root, tracked=index.tracked_py(), read_text=index.file_text_lossy, parse_ast=index.parse_ast)
 
 
 def _run_install_root(root: Path, index: RepoIndex) -> tuple[int, str]:
     mod = _load_script(root, "_hermes_guard_install_root", "scripts/install_root_lint.py")
-    return mod.run_check(root, read_text=index.file_text, parse_ast=index.parse_ast)
+    return mod.run_check(root, read_text=index.file_text_strict, parse_ast=index.parse_ast_strict)
 
 
 def _run_backend_imports(root: Path, index: RepoIndex) -> tuple[int, str]:
@@ -146,17 +190,17 @@ def _run_backend_imports(root: Path, index: RepoIndex) -> tuple[int, str]:
 
 def _run_config_writers(root: Path, index: RepoIndex) -> tuple[int, str]:
     mod = _load_script(root, "_hermes_guard_config_writers", "scripts/check_config_yaml_writers.py")
-    return mod.run_check(read_text=index.file_text, parse_ast=index.parse_ast)
+    return mod.run_check(read_text=index.file_text_strict, parse_ast=index.parse_ast)
 
 
 def _run_config_readers(root: Path, index: RepoIndex) -> tuple[int, str]:
     mod = _load_script(root, "_hermes_guard_config_readers", "scripts/check_config_yaml_readers.py")
-    return mod.run_check(read_text=index.file_text, parse_ast=index.parse_ast)
+    return mod.run_check(read_text=index.file_text_strict, parse_ast=index.parse_ast)
 
 
 def _run_profile_create_entry(root: Path, index: RepoIndex) -> tuple[int, str]:
     mod = _load_script(root, "_hermes_guard_profile_create_entry", "scripts/check_profile_create_entry.py")
-    return mod.run_check(read_text=index.file_text, parse_ast=index.parse_ast)
+    return mod.run_check(read_text=index.file_text_strict, parse_ast=index.parse_ast)
 
 
 def _run_tool_discovery(root: Path, index: RepoIndex) -> tuple[int, str]:
@@ -166,7 +210,9 @@ def _run_tool_discovery(root: Path, index: RepoIndex) -> tuple[int, str]:
 
 def _run_packaged_imports(root: Path, index: RepoIndex) -> tuple[int, str]:
     mod = _load_script(root, "_hermes_guard_packaged_imports", "scripts/check_packaged_imports.py")
-    return mod.run_check(root, tracked=index.tracked_py(), read_text=index.file_text, parse_ast=index.parse_ast)
+    return mod.run_check(
+        root, tracked=index.tracked_py(), read_text=index.file_text_strict, parse_ast=index.parse_ast_strict
+    )
 
 
 def _run_os_marker_fakes(root: Path, index: RepoIndex) -> tuple[int, str]:

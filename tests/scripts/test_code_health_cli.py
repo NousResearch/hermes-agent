@@ -530,3 +530,31 @@ def test_single_process_guard_runner_isolates_crashing_guard_from_siblings(tmp_p
     assert "FAILED: footguns, install-root" in proc.stdout, proc.stdout
     assert "[os.kill(pid, 0)]" in proc.stdout
     assert "JSONDecodeError" in proc.stdout
+
+
+def test_single_process_guard_runner_fails_closed_on_missing_or_unparseable_source(tmp_path):
+    repo = _engine_repo(tmp_path)
+    _write(repo, {
+        "unshipped_pkg/__init__.py": "VALUE = 1\n",
+        "agent/tracked_missing.py": "import os\n",
+    })
+    _git(repo, "add", "unshipped_pkg/__init__.py", "agent/tracked_missing.py")
+    # Remove the tracked file from disk without staging deletion: packaged-imports must fail closed.
+    (repo / "agent/tracked_missing.py").unlink()
+    proc = _sh(repo, sys.executable, str(repo / "scripts/check"), "--only", "packaged-imports,footguns")
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "FAILED: packaged-imports" in proc.stdout, proc.stdout
+    assert "FileNotFoundError" in proc.stdout
+
+    # Restore valid file and plant syntax errors that pass each fail-closed guard's prefilter.
+    _write(repo, {
+        "agent/tracked_missing.py": "import unshipped_pkg\ndef broken(:\n",
+        "agent/broken_sys_path.py": "import sys\n(sys).path.insert(0, '/x'\n",
+    })
+    _git(repo, "add", "agent/tracked_missing.py", "agent/broken_sys_path.py")
+    proc2 = _sh(repo, sys.executable, str(repo / "scripts/check"), "--only", "packaged-imports,install-root")
+    assert proc2.returncode == 1, proc2.stdout + proc2.stderr
+    assert "FAILED: install-root, packaged-imports" in proc2.stdout or (
+        "FAILED: packaged-imports, install-root" in proc2.stdout
+    ), proc2.stdout
+    assert "SyntaxError" in proc2.stdout

@@ -122,7 +122,7 @@ def run_check(
         if f.resolve() in ALLOWED_FILES:
             continue
         src = read_text(f) if read_text is not None else f.read_text(encoding="utf-8-sig")
-        if src is None or ("dump" not in src and "atomic_yaml_write" not in src):
+        if "dump" not in src and "atomic_yaml_write" not in src:
             continue
         rel = f.relative_to(ROOT).as_posix()
         in_config_module = bool(CONFIG_MODULE_RE.match(original_path(rel)))

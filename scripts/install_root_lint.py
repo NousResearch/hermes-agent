@@ -23,7 +23,6 @@ from __future__ import annotations
 import argparse
 import ast
 import json
-import re
 import sys
 import tomllib
 from collections import Counter
@@ -146,9 +145,6 @@ def _generated_files(root: Path) -> set[str]:
     return {line.split()[0].removeprefix("/") for line in block.splitlines() if line.strip()}
 
 
-_SYS_PATH_RE = re.compile(r"\bsys\s*\.\s*path\b")
-
-
 def collect(root: Path = ROOT, *, read_text=None, parse_ast=None) -> dict[str, list[str]]:
     """Per kind and ``MOVED``, ``["<rel>:<line>", ...]``. A climb reaches the root by the file's current depth."""
     found: dict[str, set[tuple[str, int]]] = {kind: set() for kind in (*KINDS, MOVED)}
@@ -158,11 +154,9 @@ def collect(root: Path = ROOT, *, read_text=None, parse_ast=None) -> dict[str, l
             continue
         full = root / rel
         text = read_text(full) if read_text is not None else full.read_text(encoding="utf-8-sig")
-        if text is None or ("__file__" not in text and not _SYS_PATH_RE.search(text)):
+        if "__file__" not in text and ("sys" not in text or "path" not in text):
             continue
-        tree = parse_ast(full) if parse_ast is not None else ast.parse(text)
-        if tree is None:
-            continue
+        tree = parse_ast(full) if parse_ast is not None else ast.parse(text, filename=str(full))
         old_depth = len(original_path(rel.as_posix()).split("/"))
         inner: set[int] = set()  # the shorter climbs inside a longer one are not sites of their own
         for node in ast.walk(tree):

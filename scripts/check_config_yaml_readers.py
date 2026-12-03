@@ -306,7 +306,7 @@ def run_check(
         if any(original == p or original.startswith(p + "/") for p in FOREIGN_CONFIG_FILES):
             continue
         src = read_text(f) if read_text is not None else f.read_text(encoding="utf-8-sig")
-        if src is None or not any(needle in src for needle in _PREFILTER_NEEDLES):
+        if not any(needle in src for needle in _PREFILTER_NEEDLES):
             continue
         tree = parse_ast(f) if parse_ast is not None else None
         problems.extend(_Scanner(f, src=src, tree=tree).scan())

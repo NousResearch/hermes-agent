@@ -66,7 +66,7 @@ def run_check(argv: list[str] | None = None, *, read_text=None, parse_ast=None) 
         if f.resolve() in ALLOWED_FILES:
             continue
         src = read_text(f) if read_text is not None else f.read_text(encoding="utf-8-sig")
-        if src is None or NAME not in src:
+        if NAME not in src:
             continue
         tree = parse_ast(f) if parse_ast is not None else None
         problems.extend(scan_file(f, src=src, tree=tree))

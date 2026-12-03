@@ -116,3 +116,21 @@ def test_a_file_moved_twice_is_judged_against_its_first_path(tmp_path, monkeypat
 
     baseline = {"root_from_file": {"hermes_constants.py": 1, "pkg/old.py": 1}}
     assert lint.regressions(lint.tally(lint.collect(tmp_path)), baseline) == []
+
+
+def test_parenthesized_and_multiline_sys_path_edits_are_not_skipped_by_prefilter(tmp_path):
+    """AST-equivalent spellings like ``(sys).path.insert(...)`` must pass the cheap prefilter."""
+    lint = _load()
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.setuptools.packages.find]\ninclude = ["pkg", "pkg.*"]\n', encoding="utf-8")
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "tricky.py").write_text(
+        "import sys\n"
+        "(sys).path.insert(0, '/a')\n"
+        "(sys.path).append('/b')\n"
+        "sys\\\n"
+        ".path.clear()\n",
+        encoding="utf-8")
+
+    assert lint.collect(tmp_path)["module_sys_path"] == [
+        "pkg/tricky.py:2", "pkg/tricky.py:3", "pkg/tricky.py:4"]

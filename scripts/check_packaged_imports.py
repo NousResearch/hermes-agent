@@ -137,14 +137,12 @@ def unshipped_imports(root: Path, *, tracked: list[str] | None = None, read_text
         full = root / rel
         pkg = PurePosixPath(rel).parent.parts
         text = read_text(full) if read_text is not None else full.read_text(encoding="utf-8-sig")
-        if text is None or "import" not in text:
+        if "import" not in text:
             continue
         parent_unshipped = any(".".join(pkg[:i]) in unshipped for i in range(1, len(pkg) + 1))
         if not parent_unshipped and not any(needle in text for needle in leaf_needles):
             continue
         tree = parse_ast(full) if parse_ast is not None else ast.parse(text, filename=str(full))
-        if tree is None:
-            continue
         candidates = [
             (node, hits)
             for node, node_names in _raw_imports(tree, pkg)

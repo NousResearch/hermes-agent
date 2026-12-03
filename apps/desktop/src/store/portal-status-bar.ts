@@ -2,7 +2,8 @@ import { computed } from 'nanostores'
 
 import { Codecs, persistentAtom } from '@/lib/persisted'
 
-import { modeBound } from './interface-mode'
+import { $showsAdvancedChrome, modeBound } from './interface-mode'
+import { $portalDensity } from './portal-density'
 import { $portalShell } from './shell-variant'
 
 // The redesign's status bar (Figma "status bar", rev 11/16: 1262:39850 open, 1264:40699 collapsed):
@@ -17,13 +18,28 @@ const $portalStatusBarChoice = modeBound('portalStatusBarOpen', $portalStatusBar
   $portalStatusBarPref.set(open)
 )
 
-/** The bar is open on screen: the redesigned shell, and the mode-resolved choice. */
-export const $portalStatusBarOpen = computed([$portalShell, $portalStatusBarChoice], (portal, open) => portal && open)
+/** Whether the redesigned status bar is available: Advanced mode, or Compact (Pro density) mode. */
+export const $portalStatusBarVisible = computed(
+  [$portalShell, $showsAdvancedChrome, $portalDensity],
+  (portal, advanced, density) => portal && (advanced || density === 'compact')
+)
+
+/** The bar is open on screen: the redesigned shell, and the mode/density-resolved choice. */
+export const $portalStatusBarOpen = computed(
+  [$portalShell, $portalStatusBarChoice, $portalStatusBarPref, $portalDensity],
+  (portal, choice, pref, density) => portal && (density === 'compact' ? pref : choice)
+)
 
 export function setPortalStatusBarOpen(open: boolean) {
+  if ($portalDensity.get() === 'compact') {
+    $portalStatusBarPref.set(open)
+
+    return
+  }
+
   $portalStatusBarChoice.set(open)
 }
 
 export function togglePortalStatusBarOpen() {
-  $portalStatusBarChoice.set(!$portalStatusBarChoice.get())
+  setPortalStatusBarOpen(!$portalStatusBarOpen.get())
 }

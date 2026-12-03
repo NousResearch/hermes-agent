@@ -131,14 +131,26 @@
   box-shadow: var(--portal-shadow-settings-link);
 }
 
-/* Compact / Pro density: slim 24px full-legibility studio status bar with tabular readouts.
-   Independent of theme colours; stays readable at rest without requiring hover. */
+/* Compact / Pro density: slim 24px full-legibility studio status bar spanning the workspace footer
+   with tabular readouts. Independent of theme colours; stays readable at rest without requiring hover. */
 :root[data-shell='portal'][data-portal-density='compact'] [data-slot='portal-status-bar'][data-open] {
   opacity: 1;
-  padding-inline: 0.25rem;
+  inset-inline-start: var(--global-nav-width);
+  inset-inline-end: var(--portal-workspace-inset-end);
+  max-width: none;
+  padding-inline: 0.375rem 0.25rem;
   border: 1px solid var(--portal-stroke-hairline);
   border-radius: var(--portal-radius-control);
-  background: var(--portal-surface-sidebar);
+  background: var(--portal-sidebar-background);
+}
+
+:root[data-shell='portal'][data-portal-density='compact'] [data-slot='portal-status-bar'][data-open] [data-slot='portal-status-bar-items'] {
+  flex: 1 1 auto;
+  justify-content: flex-end;
+}
+
+:root[data-shell='portal'][data-portal-density='compact'] [data-slot='portal-status-bar'][data-open] [data-slot='portal-status-bar-items'] > :first-child {
+  margin-inline-end: auto;
 }
 
 :root[data-shell='portal'][data-portal-density='compact'] [data-slot='portal-status-bar-items'] > * {

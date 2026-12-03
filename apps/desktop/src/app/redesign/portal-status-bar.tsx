@@ -17,8 +17,7 @@ import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import { syncApprovalModeForProfile } from '@/store/approval-mode'
 import { $gateway } from '@/store/gateway'
-import { $showsAdvancedChrome } from '@/store/interface-mode'
-import { $portalStatusBarOpen, setPortalStatusBarOpen } from '@/store/portal-status-bar'
+import { $portalStatusBarOpen, $portalStatusBarVisible, setPortalStatusBarOpen } from '@/store/portal-status-bar'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 import { $portalShell } from '@/store/shell-variant'
@@ -139,9 +138,8 @@ const PortalStatusBarMenuContext = createContext(false)
  *  Portalled to the body so it stands in the canvas under the workspace frame on every page. */
 export function PortalStatusBar({ children }: { children?: ReactNode }) {
   const portal = useStore($portalShell)
-  const advanced = useStore($showsAdvancedChrome)
+  const shown = useStore($portalStatusBarVisible)
   const open = useStore($portalStatusBarOpen)
-  const shown = portal && advanced
   const effectiveOpen = shown && open
   const copy = usePortalStatusBarCopy()
   const label = open ? copy.collapse : copy.open
@@ -234,14 +232,14 @@ export function PortalStatusBarItems(props: { contributed: ReadonlySet<string>; 
  *  bar does not show. While the preference is open but the responsive CSS has taken the bar off
  *  screen, the bar's own items join them: there is no other pointer path to that readout. */
 export function PortalSystemStatus(props: { contributed: ReadonlySet<string>; items: readonly StatusbarItem[] }) {
-  const advanced = useStore($showsAdvancedChrome)
+  const visible = useStore($portalStatusBarVisible)
   const open = useStore($portalStatusBarOpen)
   const hiddenByViewport = useBarHiddenByViewport()
 
   return (
     <div data-slot="portal-system-status">
       <StatusbarControls
-        items={systemStatusItems(props.items, props.contributed, advanced && open && !hiddenByViewport)}
+        items={systemStatusItems(props.items, props.contributed, visible && open && !hiddenByViewport)}
         sidebar
       />
     </div>

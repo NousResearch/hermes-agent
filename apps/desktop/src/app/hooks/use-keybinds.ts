@@ -44,7 +44,7 @@ import {
   openFindBar
 } from '@/store/find-in-page'
 import { toggleHud } from '@/store/hud'
-import { $showsAdvancedChrome, toggleSimpleMode } from '@/store/interface-mode'
+import { toggleSimpleMode } from '@/store/interface-mode'
 import { $capture, $comboIndex, captureStep, endCapture, setBinding } from '@/store/keybinds'
 import {
   cycleSidebarGrouping,
@@ -57,7 +57,7 @@ import {
 } from '@/store/layout'
 import { requestNewAgent } from '@/store/new-agent-request'
 import { notifyError } from '@/store/notifications'
-import { togglePortalStatusBarOpen } from '@/store/portal-status-bar'
+import { $portalStatusBarVisible, togglePortalStatusBarOpen } from '@/store/portal-status-bar'
 import { toggleBrowserTab } from '@/store/preview'
 import {
   $newChatProfile,
@@ -409,7 +409,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'view.toggleReview': toggleReview,
     'view.toggleStatusbar': () =>
       $portalShell.get()
-        ? $showsAdvancedChrome.get() && togglePortalStatusBarOpen()
+        ? $portalStatusBarVisible.get() && togglePortalStatusBarOpen()
         : toggleStatusbarVisible(),
     'view.toggleProfileRail': toggleProfileRailVisible,
     'view.toggleSimpleMode': toggleSimpleMode,

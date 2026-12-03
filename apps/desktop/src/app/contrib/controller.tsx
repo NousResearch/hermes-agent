@@ -76,7 +76,7 @@ import { $chatItemsOpen, CHAT_ITEMS_PANE_ID, closeChatItems, openChatItems } fro
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { watchDeadSessionPrune } from '@/store/dead-session-prune'
 import { watchInbox } from '@/store/inbox'
-import { $interfaceMode, $showsAdvancedChrome, setModeContext, toggleSimpleMode } from '@/store/interface-mode'
+import { $interfaceMode, setModeContext, toggleSimpleMode } from '@/store/interface-mode'
 import {
   $fileBrowserOpen,
   $sidebarOpen,
@@ -90,7 +90,7 @@ import {
   sidebarSide
 } from '@/store/layout'
 import { $overviewOpen, closeOverviewPane, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
-import { $portalStatusBarOpen, setPortalStatusBarOpen } from '@/store/portal-status-bar'
+import { $portalStatusBarOpen, $portalStatusBarVisible, setPortalStatusBarOpen } from '@/store/portal-status-bar'
 import { $profiles } from '@/store/profile'
 import { $profileRailVisible } from '@/store/profile-rail-prefs'
 import { runExportProfileFlow, runImportProfileFlow } from '@/store/profile-share'
@@ -462,10 +462,10 @@ registry.registerMany([
     icon: PanelBottom,
     keywords: ['status bar', 'statusbar', 'bottom bar', 'hide', 'show', 'chrome'],
     get: () =>
-      $portalShell.get() ? $showsAdvancedChrome.get() && $portalStatusBarOpen.get() : $statusbarVisible.get(),
+      $portalShell.get() ? $portalStatusBarVisible.get() && $portalStatusBarOpen.get() : $statusbarVisible.get(),
     set: enabled =>
       $portalShell.get()
-        ? $showsAdvancedChrome.get() && setPortalStatusBarOpen(enabled)
+        ? $portalStatusBarVisible.get() && setPortalStatusBarOpen(enabled)
         : $statusbarVisible.set(enabled)
   }),
   paletteToggle({

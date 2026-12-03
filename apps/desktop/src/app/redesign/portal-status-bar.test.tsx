@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { STATUSBAR_WAITING, type StatusbarItem } from '@/app/shell/statusbar-controls'
 import { setInterfaceMode } from '@/store/interface-mode'
+import { setPortalDensity } from '@/store/portal-density'
 import { setPortalStatusBarOpen } from '@/store/portal-status-bar'
 import { $shellChoice } from '@/store/shell-variant'
 import { $statusbarHiddenIds } from '@/store/statusbar-prefs'
@@ -265,6 +266,7 @@ describe('Simple mode hides the redesign status bar', () => {
 
   afterEach(() => {
     cleanup()
+    setPortalDensity('comfortable')
     setPortalStatusBarOpen(true)
     $shellChoice.set(null)
   })
@@ -292,5 +294,29 @@ describe('Simple mode hides the redesign status bar', () => {
 
     expect(screen.getByText('workspace-cwd')).toBeTruthy()
     expect(screen.getByText('some-plugin:item')).toBeTruthy()
+  })
+
+  it('surfaces the slim status bar open by default when Compact (Pro) density is active in Simple mode', () => {
+    setPortalDensity('compact')
+    setPortalStatusBarOpen(true)
+
+    render(
+      <MemoryRouter>
+        <PortalStatusBar>
+          <PortalStatusBarItems contributed={new Set()} items={[item('workspace-cwd', { toggleLabel: 'Workspace' })]} />
+        </PortalStatusBar>
+      </MemoryRouter>
+    )
+
+    const openBar = window.document.querySelector('[data-slot="portal-status-bar"]')
+    expect(openBar).not.toBeNull()
+    expect(openBar?.hasAttribute('data-open')).toBe(true)
+    expect(window.document.documentElement.hasAttribute('data-portal-status-bar')).toBe(true)
+    expect(screen.getByText('workspace-cwd')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse status bar' }))
+    const collapsedBar = window.document.querySelector('[data-slot="portal-status-bar"]')
+    expect(collapsedBar?.hasAttribute('data-open')).toBe(false)
+    expect(window.document.documentElement.hasAttribute('data-portal-status-bar')).toBe(false)
   })
 })

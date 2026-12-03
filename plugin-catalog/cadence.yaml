@@ -2,7 +2,7 @@ name: cadence
 repo: https://github.com/abundantbeing/cadence
 sha: 94b7f2c0aaa883c0196259bab70220e954d52e6b
 title: Cadence
-description: "Local usage page: year heatmap, streaks from days a chat was used, model and place breakdowns, and this week against last week. Disclosure — reads the selected profile state.db read-only, or every profile's when the scope is all, and runs the local cadence command through Hermes cli.exec. No network calls, secrets, telemetry, or provider logins. Not a fork of hermes-activity."
+description: "Local usage page and Hermes Wrapped: a year heatmap, streaks, model and place breakdowns and this week against last week, plus your year with Hermes as a tap-through story in Dither, ASCII or Clean with its own music, with share cards and a video made on your machine. Disclosure — reads the selected profile state.db read-only, or every profile's when the scope is all, and runs the local cadence command through Hermes cli.exec; Combine machines runs cadence wrapped --export on a machine the user already connected in Hermes, over that connection. No network calls of its own, secrets, telemetry, or provider logins. Not a fork of hermes-activity."
 maintainer: abundantbeing
 tier: community
 category: desktop

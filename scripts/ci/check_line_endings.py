@@ -30,22 +30,38 @@ _BAD_INDEX = {"i/crlf", "i/mixed"}
 
 def _changed_paths(root: Path, base: str) -> set[str] | None:
     """Added/modified/renamed/type-changed paths since *base*, or None to fail open."""
-    all_diff = subprocess.run(
-        ["git", "diff", "--name-only", "-z", base, "HEAD"],
-        cwd=root, capture_output=True, stdin=subprocess.DEVNULL, timeout=120, check=False,
-    )
-    if all_diff.returncode != 0:
-        return None
-    all_rels = {r.decode("utf-8", errors="surrogateescape") for r in all_diff.stdout.split(b"\0") if r}
-    if any(Path(p).name == ".gitattributes" or p == "scripts/ci/check_line_endings.py" for p in all_rels):
-        return None
     proc = subprocess.run(
-        ["git", "diff", "--name-only", "--diff-filter=ACMRT", "-z", base, "HEAD"],
+        ["git", "diff", "--name-status", "-z", base, "HEAD"],
         cwd=root, capture_output=True, stdin=subprocess.DEVNULL, timeout=120, check=False,
     )
     if proc.returncode != 0:
         return None
-    return {r.decode("utf-8", errors="surrogateescape") for r in proc.stdout.split(b"\0") if r}
+    parts = [p.decode("utf-8", errors="surrogateescape") for p in proc.stdout.split(b"\0")]
+    changed: set[str] = set()
+    i = 0
+    while i < len(parts) and parts[i]:
+        code = parts[i][0]
+        if code in ("R", "C"):
+            if i + 2 >= len(parts):
+                return None
+            old_path, new_path = parts[i + 1], parts[i + 2]
+            if any(
+                Path(p).name == ".gitattributes" or p == "scripts/ci/check_line_endings.py"
+                for p in (old_path, new_path)
+            ):
+                return None
+            changed.add(new_path)
+            i += 3
+            continue
+        if i + 1 >= len(parts):
+            return None
+        path = parts[i + 1]
+        if Path(path).name == ".gitattributes" or path == "scripts/ci/check_line_endings.py":
+            return None
+        if code in ("A", "M", "T"):
+            changed.add(path)
+        i += 2
+    return changed
 
 
 def offenders(root: Path, base: str | None = None) -> list[str]:

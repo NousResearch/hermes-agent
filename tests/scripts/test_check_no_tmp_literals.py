@@ -139,11 +139,10 @@ def test_baseline_entries_are_burned_down_not_grown(tmp_path, monkeypatch, capsy
     assert mod.main(["--all"]) == 1  # burn-down view ignores the baseline
 
 
-def test_base_scopes_scan_to_changed_files_and_fails_open_on_guard_edit(tmp_path, monkeypatch, capsys):
+def _init_git_repo(tmp_path: Path):
     import os
     import subprocess
 
-    mod = _load()
     repo = tmp_path / "repo"
     repo.mkdir()
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -158,6 +157,12 @@ def test_base_scopes_scan_to_changed_files_and_fails_open_on_guard_edit(tmp_path
         return proc.stdout.strip()
 
     git("init", "-q", "-b", "main")
+    return repo, git
+
+
+def test_base_scopes_scan_to_changed_files_and_fails_open_on_guard_edit(tmp_path, monkeypatch, capsys):
+    mod = _load()
+    repo, git = _init_git_repo(tmp_path)
     (repo / "plugin-catalog").mkdir()
     (repo / "plugin-catalog" / "drift.yaml").write_text("description: caches /tmp left behind\n", encoding="utf-8")
     (repo / "tools").mkdir()
@@ -188,22 +193,7 @@ def test_base_scopes_scan_to_changed_files_and_fails_open_on_guard_edit(tmp_path
     assert "tools/clean.py:1" in out
     assert "plugin-catalog/drift.yaml" not in out
 
-    # Replacing a symlink with a regular file (git status T) is still checked.
-    (repo / "tools" / "clean.py").write_text("X = 2\n", encoding="utf-8")
-    (repo / "tools" / "link.py").symlink_to("clean.py")
-    git("add", "-A")
-    git("commit", "-q", "-m", "add symlink")
-    link_base = git("rev-parse", "HEAD")
-    (repo / "tools" / "link.py").unlink()
-    (repo / "tools" / "link.py").write_text('Y = "/tmp/replaced"\n', encoding="utf-8")
-    git("add", "-A")
-    git("commit", "-q", "-m", "replace symlink with regular file")
-    capsys.readouterr()
-    assert mod.main(["--base", link_base]) == 1
-    assert "tools/link.py:1" in capsys.readouterr().out
-
     # Editing the guard itself fails open to a full-repo scan.
-    (repo / "tools" / "link.py").write_text("Y = 1\n", encoding="utf-8")
     (repo / "tools" / "clean.py").write_text("X = 3\n", encoding="utf-8")
     (repo / "scripts").mkdir()
     (repo / "scripts" / "check_no_tmp_literals.py").write_text("# edited\n", encoding="utf-8")
@@ -211,3 +201,25 @@ def test_base_scopes_scan_to_changed_files_and_fails_open_on_guard_edit(tmp_path
     git("commit", "-q", "-m", "guard edit")
     assert mod.main(["--base", base]) == 1
     assert "plugin-catalog/drift.yaml:1" in capsys.readouterr().out
+
+
+@pytest.mark.require_symlinks
+def test_base_checks_symlink_replaced_with_regular_file(tmp_path, monkeypatch, capsys):
+    mod = _load()
+    repo, git = _init_git_repo(tmp_path)
+    (repo / "tools").mkdir()
+    (repo / "tools" / "clean.py").write_text("X = 2\n", encoding="utf-8")
+    (repo / "tools" / "link.py").symlink_to("clean.py")
+    git("add", "-A")
+    git("commit", "-q", "-m", "add symlink")
+    link_base = git("rev-parse", "HEAD")
+
+    (repo / "tools" / "link.py").unlink()
+    (repo / "tools" / "link.py").write_text('Y = "/tmp/replaced"\n', encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "replace symlink with regular file")
+
+    monkeypatch.setattr(mod, "ROOT", repo)
+    monkeypatch.setattr(mod, "_BASELINE", {})
+    assert mod.main(["--base", link_base]) == 1
+    assert "tools/link.py:1" in capsys.readouterr().out

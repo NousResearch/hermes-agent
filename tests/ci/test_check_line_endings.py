@@ -95,3 +95,20 @@ def test_base_ignores_preexisting_crlf_and_catches_new_crlf(tmp_path, capsys):
     capsys.readouterr()
     assert cle.main(["--root", str(repo), "--base", attr_base]) == 1
     assert "sub/kept.txt" in capsys.readouterr().out
+
+
+def test_base_fails_open_when_gitattributes_is_renamed_away(tmp_path, capsys):
+    repo = _repo(tmp_path)
+    (repo / "sub").mkdir()
+    (repo / "sub" / ".gitattributes").write_text("*.txt -text\n", encoding="utf-8")
+    _stage_raw(repo, "sub/kept.txt", b"hello\r\n")
+    _git(repo, "add", "sub/.gitattributes")
+    _git(repo, "-c", "user.name=T", "-c", "user.email=t@e.com", "commit", "-q", "-m", "nested attrs")
+    attr_base = _git(repo, "rev-parse", "HEAD")
+
+    # Renaming .gitattributes to an ordinary filename removes the exemption; old path must trigger full scan.
+    _git(repo, "mv", "sub/.gitattributes", "sub/archived_attributes.txt")
+    _git(repo, "-c", "user.name=T", "-c", "user.email=t@e.com", "commit", "-q", "-m", "rename nested attrs away")
+    capsys.readouterr()
+    assert cle.main(["--root", str(repo), "--base", attr_base]) == 1
+    assert "sub/kept.txt" in capsys.readouterr().out

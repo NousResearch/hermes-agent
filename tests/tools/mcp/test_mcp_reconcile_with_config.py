@@ -166,23 +166,25 @@ def test_reconcile_restarts_only_transport_changed_server_and_hot_applies_view_p
     from tools.mcp import discovery as disc
     from tools.mcp import lifecycle as _lifecycle
     from tools.mcp import registration as _reg
+    from tools.registry import registry
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setattr(mcp_tool, "_mcp_registry_scope", lambda: None)
+    monkeypatch.setattr(mcp_tool, "_mcp_registry_scope", lambda: "prof-a")
     torn_down: list[set[str]] = []
-    re_registered: list[tuple[str, dict]] = []
-    deregistered: list[str] = []
+    re_registered: list[tuple[str, float]] = []
+    deregistered: list[tuple[str, object]] = []
     monkeypatch.setattr(_lifecycle, "shutdown_mcp_servers", lambda *, scope=None, names=None: torn_down.append(set(names or ())))
     monkeypatch.setattr(disc, "discover_mcp_tools", lambda *a, **k: [])
     monkeypatch.setattr(
         _reg,
         "_register_server_tools",
-        lambda name, srv, cfg: re_registered.append((name, cfg)) or ["mcp_a_read_x"],
+        lambda name, srv, cfg: re_registered.append((name, srv.tool_timeout)) or ["mcp_a_read_x"],
     )
-    monkeypatch.setattr(_reg, "_deregister_mcp_tool_all_scopes", lambda srv, t: deregistered.append(t))
+    monkeypatch.setattr(registry, "deregister", lambda t, scope=None: deregistered.append((t, scope)))
 
     live_a = SimpleNamespace(
-        _config={"url": "https://a.example/mcp", "tools": {"exclude": []}},
+        _config={"url": "https://a.example/mcp", "tools": {"exclude": []}, "timeout": 5},
+        tool_timeout=5.0,
         _tools=[SimpleNamespace(name="read_x"), SimpleNamespace(name="write_x")],
         _registered_tool_names=["mcp_a_read_x", "mcp_a_write_x"],
         session=object(),
@@ -190,18 +192,19 @@ def test_reconcile_restarts_only_transport_changed_server_and_hot_applies_view_p
     live_b = SimpleNamespace(_config={"url": "https://b.example/mcp", "identity_header": "old-tok"})
     live_c = SimpleNamespace(_config={"command": "node", "cwd": "/tmp/old"})
     with mcp_tool._lock:
-        mcp_tool._servers["a"] = live_a
-        mcp_tool._servers["b"] = live_b
-        mcp_tool._servers["c"] = live_c
-        mcp_tool._server_scope_keys["a"] = None
-        mcp_tool._server_scope_keys["b"] = None
-        mcp_tool._server_scope_keys["c"] = None
+        mcp_tool._servers[("prof-a", "a")] = live_a
+        mcp_tool._servers[("prof-a", "b")] = live_b
+        mcp_tool._servers[("prof-a", "c")] = live_c
+        mcp_tool._server_scope_keys[("prof-a", "a")] = "prof-a"
+        mcp_tool._server_scope_keys[("prof-a", "b")] = "prof-a"
+        mcp_tool._server_scope_keys[("prof-a", "c")] = "prof-a"
+        mcp_tool._server_tool_scopes[("prof-a", "a")] = {"prof-a", "prof-b"}
     try:
         monkeypatch.setattr(
             _config,
             "_load_mcp_config",
             lambda: {
-                "a": {"url": "https://a.example/mcp", "tools": {"exclude": ["write_x"]}, "spend_limit": 1.0},
+                "a": {"url": "https://a.example/mcp", "tools": {"exclude": ["write_x"]}, "timeout": 60, "spend_limit": 1.0},
                 "b": {"url": "https://b.example/mcp", "identity_header": "new-tok"},
                 "c": {"command": "node", "cwd": "/tmp/new"},
             },
@@ -209,14 +212,16 @@ def test_reconcile_restarts_only_transport_changed_server_and_hot_applies_view_p
         result = disc.reconcile_mcp_servers_with_config()
         assert torn_down == [{"b", "c"}]
         assert result["removed"] == ["b", "c"]
-        assert len(re_registered) == 1 and re_registered[0][0] == "a"
-        assert deregistered == ["mcp_a_write_x"]
-        assert live_a._registered_tool_names == ["mcp_a_read_x"]
+        assert re_registered == [("a", 60.0)]
+        assert deregistered == [("mcp_a_write_x", "prof-a")]
+        assert "mcp_a_write_x" in live_a._registered_tool_names
     finally:
         with mcp_tool._lock:
             for name in ("a", "b", "c"):
-                mcp_tool._servers.pop(name, None)
-                mcp_tool._server_scope_keys.pop(name, None)
+                key = ("prof-a", name)
+                mcp_tool._servers.pop(key, None)
+                mcp_tool._server_scope_keys.pop(key, None)
+                mcp_tool._server_tool_scopes.pop(key, None)
 
 
 def test_format_mcp_reconcile_notice_escapes_injected_closing_tags():

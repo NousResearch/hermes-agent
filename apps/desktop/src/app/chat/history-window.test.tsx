@@ -490,25 +490,12 @@ describe('paging newer from an open history window', () => {
   })
 
   it('falls back to the next timeline prompt when multi-segment offset paging lands at or behind the current window', async () => {
-    const api = vi
-      .spyOn(window.hermesDesktop, 'api')
-      .mockResolvedValueOnce({ ...page(4000), pagination: { ...page(4000).pagination, offset: 40, has_newer: true } })
-      // Shifted multi-segment offset returns ancestor rows <= lastRowId (4119)
-      .mockResolvedValueOnce({
-        session_id: 'stored-lineage',
-        pagination: { limit: 120, offset: 160, order: 'oldest', returned: 120 },
-        messages: Array.from({ length: 120 }, (_, idx) => ({
-          id: 2000 + idx,
-          role: 'user' as const,
-          content: `ancestor ${2000 + idx}`,
-          timestamp: 2000 + idx
-        }))
-      })
-      .mockResolvedValueOnce(index([4000, 4200]))
-      .mockResolvedValueOnce({
-        ...page(4200),
-        pagination: { ...page(4200).pagination, offset: 160, has_newer: false }
-      })
+    // One turn fills the whole window, so re-reading its prompt cannot get further.
+    const api = routeLineage('stored-lineage', [
+      [3960, 40],
+      [4000, 120],
+      [4200, 120]
+    ])
 
     const mounted = mount('stored-lineage')
 
@@ -526,4 +513,135 @@ describe('paging newer from an open history window', () => {
     expect(mounted.window.newerAvailable).toBe(false)
     expect(api.mock.calls.at(-1)?.[0].path).toContain('around?row_id=4200')
   })
+
+  it('finishes a turn the page limit cut before moving on when offset paging lands behind the window', async () => {
+    // The window holds turn 4000 and the first 60 rows of turn 4060 (100 rows).
+    routeLineage('stored-cut-turn', [
+      [3960, 40],
+      [4000, 60],
+      [4060, 100],
+      [4160, 120]
+    ])
+    const mounted = mount('stored-cut-turn')
+
+    await act(async () => {
+      await mounted.window.revealRow(4000, new AbortController().signal)
+    })
+    expect(mounted.window.currentMessages?.at(-1)?.rowId).toBe(4119)
+
+    let grew = false
+    await act(async () => {
+      grew = (await mounted.window.expandNewerWindow()) === true
+    })
+
+    expect(grew).toBe(true)
+    // The rest of turn 4060 follows the rows already on screen; nothing is skipped or repeated.
+    expect(mounted.window.currentMessages?.map(message => message.rowId)).toEqual(
+      Array.from({ length: 180 }, (_, index) => 4000 + index)
+    )
+    expect(mounted.window.newerAvailable).toBe(true)
+  })
+
+  it('keeps offering newer rows when the prompt index cannot name the next prompt yet', async () => {
+    // One 200-row turn: the window and a re-read of its prompt end at the same row.
+    routeLineage(
+      'stored-incomplete',
+      [
+        [3960, 40],
+        [4000, 200],
+        [4200, 120]
+      ],
+      { incompleteIndex: true }
+    )
+    const mounted = mount('stored-incomplete')
+
+    await act(async () => {
+      await mounted.window.revealRow(4000, new AbortController().signal)
+    })
+    const selected = mounted.window.currentMessages
+
+    let grew = true
+    await act(async () => {
+      grew = (await mounted.window.expandNewerWindow()) === true
+    })
+
+    expect(grew).toBe(false)
+    expect(mounted.window.currentMessages).toBe(selected)
+    // An unfinished lookup is not the end of the session: a later read can still continue.
+    expect(mounted.window.newerAvailable).toBe(true)
+  })
 })
+
+/**
+ * A rotated lineage behind one session: `/around` and the prompt index count the
+ * resolved session's rows (`turns`, as [prompt row id, row count]), while the
+ * forward `/messages` offset read also counts 200 ancestor rows first. Reads are
+ * answered by route, so a test does not depend on their order.
+ */
+function routeLineage(storedId: string, turns: [number, number][], options: { incompleteIndex?: boolean } = {}) {
+  const rows = turns.flatMap(([prompt, count]) =>
+    Array.from({ length: count }, (_, index) => ({
+      id: prompt + index,
+      role: index === 0 ? ('user' as const) : ('assistant' as const),
+      content: index === 0 ? `prompt ${prompt}` : `reply ${prompt + index}`,
+      timestamp: prompt + index
+    }))
+  )
+
+  const ancestors = Array.from({ length: 200 }, (_, index) => ({
+    id: 1000 + index,
+    role: 'user' as const,
+    content: `ancestor ${1000 + index}`,
+    timestamp: 1000 + index
+  }))
+
+  const lineage = [...ancestors, ...rows]
+  const prompts = turns.map(([prompt]) => prompt)
+
+  return vi.spyOn(window.hermesDesktop, 'api').mockImplementation(async ({ path }: { path: string }) => {
+    const url = new URL(path, 'http://test')
+
+    if (url.pathname.endsWith('/messages/around')) {
+      const start = rows.findIndex(row => row.id === Number(url.searchParams.get('row_id')))
+      const messages = rows.slice(start, start + 120)
+
+      return {
+        session_id: storedId,
+        pagination: {
+          has_older: start > 0,
+          has_newer: start + messages.length < rows.length,
+          limit: 120,
+          offset: start,
+          returned: messages.length,
+          order: 'oldest'
+        },
+        messages
+      }
+    }
+
+    if (url.pathname.endsWith('/messages')) {
+      const offset = Number(url.searchParams.get('offset'))
+      const messages = lineage.slice(offset, offset + 120)
+
+      return {
+        session_id: storedId,
+        pagination: { limit: 120, offset, order: 'oldest', returned: messages.length },
+        messages
+      }
+    }
+
+    if (url.pathname.endsWith('/timeline')) {
+      // An incomplete index has not paged as far as the window yet.
+      const listed = options.incompleteIndex ? prompts.filter(prompt => prompt <= 4000) : prompts
+
+      return {
+        entries: listed.map(rowId => ({ row_id: rowId, preview: `prompt ${rowId}` })),
+        pagination: options.incompleteIndex
+          ? { next_cursor: 4000, has_more: true }
+          : { next_cursor: null, has_more: false }
+      }
+    }
+
+    throw new Error(`unrouted ${path}`)
+  })
+}

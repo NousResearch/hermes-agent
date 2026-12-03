@@ -46,6 +46,7 @@ from agent.context_compressor_tail import (
 )
 from agent.context_compressor_telemetry import CompressionTelemetryMixin
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
+from session_rules.turns import keep_newest_channel_state_on_summary
 from agent.micro_compaction import MicroCompactionMixin
 from agent.prompt_builder import STEER_DISPLAY_KIND
 from agent.model_metadata import (
@@ -55,9 +56,7 @@ from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque
 from agent.context_default_record import last_defaulted_context_length
 from agent.redact import redact_derived_text, redact_sensitive_text
 from session_rules import turns as _turns
-from session_rules.turns import (
-    carry_summary_into_replay_sidecars, drop_stale_api_content, keep_newest_channel_state,
-)
+from session_rules.turns import carry_summary_into_replay_sidecars, drop_stale_api_content
 from persistence.core.errors import PersistenceError
 from tools.todo_tool import TODO_INJECTION_HEADER
 from tools.patch_parser import patch_shape

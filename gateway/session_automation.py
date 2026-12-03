@@ -871,7 +871,7 @@ async def reset_and_rehome_messages(runner, session_key, old_session_id, *, sour
     ordered with native admissions, not atomically across the two stores: a redelivery that
     resolves the route to the fresh session commits after the move and dedupes onto the moved row,
     and one that reserved the old route before the rotation is retargeted at commit
-    (``_admit_native_write``). *source*, when given, becomes the fresh session's origin
+    (``_admit_native_write``). *source*, when given, refreshes the fresh origin's chat and user names
     (``SessionStore.reset_session``). Returns ``(entry, release)``. Until the caller runs ``release()``
     (once, after its conversation cleanup and topic binding sync, also on failure) the fresh
     session's ``claim_gate`` is held, so no scheduler (a redelivery, a moved route wake, this

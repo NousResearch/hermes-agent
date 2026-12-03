@@ -106,13 +106,13 @@ from gateway.platforms.base import (
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TurnContextUpdate
 from gateway.platforms.helpers import ThreadParticipationTracker, hash_for_log
 from gateway.session import SessionSource
+from plugins.platforms.matrix.media_download import MatrixMediaTooLarge, download_mxc_capped, read_body_capped
+from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html
 from plugins.platforms.matrix.room_context import (
     MatrixRoomState,
     fetch_room_entries,
     format_room_notes,
 )
-from plugins.platforms.matrix.media_download import MatrixMediaTooLarge, download_mxc_capped, read_body_capped
-from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
 from plugins.platforms.matrix.adapter_catch_up import CatchUpRateLimited, MatrixCatchUp, resolve_catch_up_window
 from plugins.platforms.matrix.adapter_sync import _is_permanent_matrix_auth_error
@@ -240,8 +240,6 @@ def _strip_reply_fallback(body: str) -> str:
                 continue
         stripped.append(line)
     return "\n".join(stripped) if stripped else body
-
-
 
 
 
@@ -3628,7 +3626,8 @@ def register(ctx) -> None:
         extra_names_fn=_extra_names, setup_fn=interactive_setup, apply_yaml_config_fn=_apply_yaml_config,
         cron_deliver_env_var="MATRIX_HOME_ROOM", allow_update_command=True, display_tier="medium",
         standalone_sender_fn=_standalone_send, max_message_length=DEFAULT_MAX_MESSAGE_LENGTH, emoji="🔐",
-        platform_hint=PLATFORM_HINT, reads_non_conversational_mark=True,
+        platform_hint=PLATFORM_HINT,
         env_overrides=gateway_env.ENV_OVERRIDES,
         env_enable_credentials=gateway_env.ENV_ENABLE_CREDENTIALS, **gateway_env.AUTHZ,
+        reads_non_conversational_mark=True,
     )

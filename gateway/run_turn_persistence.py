@@ -431,8 +431,8 @@ class GatewayTurnPersistenceMixin:
                 response = f"{response}\n\n{guidance}" if response else guidance
         elif agent_result.get("compression_exhausted") and session_entry and session_key:
             if not self._hmwa_defer_exhaustion_reset(session_entry, session_key, source):
-                # An internal event's source has routing fields only, so it must not become the
-                # fresh session's origin.
+                # An internal event's source has routing fields only, so its empty chat and user
+                # names must not replace the origin's.
                 session_entry = await self._hmwa_rotate_exhausted_session(
                     session_entry, session_key, source,
                     origin_source=None if event is None or event.internal else source,
@@ -506,7 +506,7 @@ class GatewayTurnPersistenceMixin:
 
     async def _hmwa_rotate_exhausted_session(self, session_entry, session_key, source, *, origin_source=None):
         """The compression-exhaustion auto-reset itself; returns the route's (fresh) entry. With
-        *origin_source*, the live source becomes the fresh session's origin."""
+        *origin_source*, the fresh origin takes its chat name, topic and user name."""
         logger.info("Auto-resetting session %s after compression exhaustion.", session_entry.session_id)
         from gateway.session_automation import move_route_wakes, reset_and_rehome_messages
         # Messages queued behind the exhausted turn still run, on the fresh session (unlike /new).

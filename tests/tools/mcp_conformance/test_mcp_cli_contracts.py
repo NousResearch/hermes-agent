@@ -61,6 +61,30 @@ def test_cli_list_get_json_and_logout_preserve_config(tmp_path: Path, monkeypatc
     assert "https://mcp.linear.app/mcp" in cfg.read_text()
 
 
+def test_mcp_login_all_forwards_flow_and_get_probe_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    from hermes_cli import mcp_config
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(
+        "mcp_servers:\n  linear:\n    url: https://mcp.linear.app/mcp\n    auth: oauth\n"
+    )
+    seen_flows: list[tuple[str, str | None]] = []
+    monkeypatch.setattr(mcp_config, "_reauth_oauth_server", lambda n, _c, flow=None: seen_flows.append((n, flow)) or True)
+    monkeypatch.setattr(mcp_config, "_probe_single_server", lambda _n, _c: [("list_issues", "List issues")])
+
+    mcp_command(_parse(["login", "--all", "--flow", "device"]))
+    assert seen_flows == [("linear", "device")]
+    capsys.readouterr()
+
+    rc = mcp_command(_parse(["get", "linear", "--json", "--probe"]))
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["probe"]["ok"] is True
+    assert payload["probe"]["tools"] == [{"name": "list_issues", "description": "List issues"}]
+
+
 def test_cli_add_accepts_positional_url_and_dashdash_stdio():
     url_ns = _parse(["add", "linear", "https://mcp.linear.app/mcp"])
     assert url_ns.name == "linear"

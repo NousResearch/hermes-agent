@@ -1297,6 +1297,7 @@ def cmd_mcp_reauth(args):
     """
     servers = _get_mcp_servers()
     name = getattr(args, "name", None)
+    flow = getattr(args, "flow", None)
     if getattr(args, "all", False):
         oauth_servers = [(n, c) for n, c in servers.items() if c.get("auth") == "oauth" and c.get("url")]
         if not oauth_servers:
@@ -1308,7 +1309,7 @@ def cmd_mcp_reauth(args):
         for n, c in oauth_servers:
             print()
             print(color(f"  ── {n} ──", Colors.CYAN + Colors.BOLD))
-            if _reauth_oauth_server(n, c):
+            if (_reauth_oauth_server(n, c, flow=flow) if flow is not None else _reauth_oauth_server(n, c)):
                 succeeded += 1
         print()
         _success(f"Re-authenticated {succeeded}/{len(oauth_servers)} server(s)")
@@ -1319,7 +1320,7 @@ def cmd_mcp_reauth(args):
         return
     cfg = _lookup_server(name, servers)
     if cfg is not None:
-        _reauth_oauth_server(name, cfg)
+        _reauth_oauth_server(name, cfg, flow=flow) if flow is not None else _reauth_oauth_server(name, cfg)
 
 
 def _rebuild_exclude_list(
@@ -1437,7 +1438,9 @@ def cmd_mcp_get(args):
     cfg = _lookup_server(name, servers)
     if cfg is None:
         return 1
-    if getattr(args, "probe", False):
+    probe = getattr(args, "probe", False)
+    as_json = getattr(args, "as_json", False)
+    if probe and not as_json:
         return cmd_mcp_test(args)
     payload = {
         "name": name,
@@ -1448,9 +1451,18 @@ def cmd_mcp_get(args):
         "args": cfg.get("args", []),
         "tools": cfg.get("tools"),
     }
-    if getattr(args, "as_json", False):
+    rc = 0
+    if probe:
+        try:
+            tools = _probe_single_server(name, cfg)
+            payload["probe"] = {"ok": True, "tools": [{"name": t, "description": d} for t, d in tools]}
+        except Exception as exc:
+            logger.debug("MCP probe failed for '%s'", name, exc_info=True)
+            payload["probe"] = {"ok": False, "error": str(exc) or type(exc).__name__}
+            rc = 1
+    if as_json:
         print(json.dumps(payload, indent=2))
-        return 0
+        return rc
     print()
     print(color(f"  MCP Server: {name}", Colors.CYAN + Colors.BOLD))
     _info(f"Transport: {payload['transport']}")

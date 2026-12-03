@@ -136,6 +136,13 @@
   inset-inline-end: auto;
 }
 
+/* The outgoing label erases at its own width, past a box sized by the incoming one: the boxes that
+   clip their content (a row's meta, a collapsed project's roll-up) let it paint while it plays. */
+.portal-session-meta:has(.portal-type-slot.is-transitioning),
+.portal-collapsed-rollup--project:has(.portal-type-slot.is-transitioning) {
+  overflow: visible;
+}
+
 .portal-type-seg {
   display: inline-flex;
   align-items: center;

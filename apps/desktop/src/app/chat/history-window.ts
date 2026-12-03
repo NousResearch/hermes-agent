@@ -3,9 +3,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { capabilityScoped, hermesApi, type ProfileScope, sessionReadOwnerPin } from '@/api/client'
 import {
   cachedTimelineIndex,
-  nextPromptRowId,
   previousPromptRowId,
-  timelineIndexKey
+  timelineIndexKey,
+  windowMarks
 } from '@/components/assistant-ui/thread/timeline-index'
 import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
 import type { SessionMessage, SessionMessagesResponse } from '@/types/hermes'
@@ -221,8 +221,8 @@ function spliceFromPrompt(current: HistoryPage, reread: HistoryPage, promptRowId
 /**
  * The forward offset read does not continue this window (a rotated lineage
  * counts its ancestors' rows; `/around` counts the resolved session's). Continue on
- * `/around`'s own rows instead: first from the window's last prompt, whose turn
- * the 120-row page usually cut, then from the next prompt mark once that turn
+ * `/around`'s own rows instead: first from the window's last prompt mark, whose
+ * turn the 120-row page usually cut, then from the next mark once that turn
  * alone fills a page. A lookup the index could not finish is not EOF.
  */
 async function resolveShiftedNewerPage(
@@ -231,25 +231,25 @@ async function resolveShiftedNewerPage(
   current: HistoryPage,
   signal: AbortSignal
 ): Promise<{ changed: boolean; page: HistoryPage }> {
-  const lastPrompt = current.messages.findLast(message => message.role === 'user' && message.rowId !== undefined)?.rowId
+  const userRows = current.messages.flatMap(message =>
+    message.role === 'user' && message.rowId !== undefined ? [message.rowId] : []
+  )
 
-  if (lastPrompt !== undefined) {
-    const reread = await fetchHistoryWindow(storedId, lastPrompt, scope, signal)
+  const marks = await windowMarks(storedId, scope, userRows)
+
+  if (marks.last !== null) {
+    const reread = await fetchHistoryWindow(storedId, marks.last, scope, signal)
 
     if (reread.endOffset > current.endOffset) {
-      return { changed: true, page: spliceFromPrompt(current, reread, lastPrompt) }
+      return { changed: true, page: spliceFromPrompt(current, reread, marks.last) }
     }
   }
 
-  const nextPrompt = await nextPromptRowId(storedId, scope, lastPrompt)
-
-  if (nextPrompt === null) {
-    const complete = cachedTimelineIndex(timelineIndexKey(storedId, scope))?.complete === true
-
-    return { changed: false, page: complete ? { ...current, newerAvailable: false } : current }
+  if (marks.next === null) {
+    return { changed: false, page: marks.complete ? { ...current, newerAvailable: false } : current }
   }
 
-  const jumped = await fetchHistoryWindow(storedId, nextPrompt, scope, signal)
+  const jumped = await fetchHistoryWindow(storedId, marks.next, scope, signal)
 
   return mergeJumpedNewerHistoryPage(current, jumped)
 }

@@ -241,9 +241,17 @@ def _primary_route_tables_for_current_home():
             except Exception:  # health: allow BLE001 -- retried fail-open below, as outside a pass
                 # A table read without the managed layer serves this lookup only, so later
                 # profiles re-read instead of inheriting it after the managed file recovers.
-                fallback = _primary_routes(primary_home)
-                with shared.lock:
-                    routes = fallback if shared.routes is None else shared.routes
+                routes = shared.routes  # unless another lookup published a complete one meanwhile
+                if routes is None:
+                    try:
+                        routes = _primary_routes(primary_home)
+                    except Exception:  # health: allow BLE001 -- re-raised unless a table was published
+                        routes = shared.routes
+                        if routes is None:
+                            raise
+                    else:
+                        with shared.lock:
+                            routes = routes if shared.routes is None else shared.routes
             else:
                 with shared.lock:
                     if shared.routes is None:

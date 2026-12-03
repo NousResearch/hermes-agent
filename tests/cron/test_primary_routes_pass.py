@@ -270,12 +270,41 @@ def test_failed_strict_read_adopts_a_table_published_meanwhile(root, monkeypatch
         assert worker.result(timeout=10) == ["sat-a-0", "sat-a-1"]
 
 
-def test_non_mapping_managed_layer_is_not_shared_across_the_pass(root, tmp_path, monkeypatch):
+def test_failed_fallback_adopts_a_table_published_meanwhile(root, monkeypatch):
+    import contextvars
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    started, release = Event(), Event()
+    published = list(preflight._primary_routes(root))
+
+    def read(_home, *, strict_managed=False):
+        if not started.is_set():
+            if strict_managed:
+                raise OSError("managed config.yaml briefly unreadable")
+            started.set()  # the fail-open retry, racing another lookup's publication
+            assert release.wait(10)
+            raise OSError("config.yaml briefly unreadable")
+        return published
+
+    monkeypatch.setattr(preflight, "_primary_routes", read)
+    with preflight.primary_routes_pass(), ThreadPoolExecutor(max_workers=1) as pool:
+        worker = pool.submit(contextvars.copy_context().run, _routes_for, root / "profiles" / "sat-a")
+        try:
+            assert started.wait(10)
+            assert _routes_for(root / "profiles" / "sat-b") == ["sat-b-0", "sat-b-1"]
+        finally:
+            release.set()
+        assert worker.result(timeout=10) == ["sat-a-0", "sat-a-1"]
+
+
+@pytest.mark.parametrize("text", ["- gateway\n", "[]\n", "false\n", "0\n"])
+def test_non_mapping_managed_layer_is_not_shared_across_the_pass(root, tmp_path, monkeypatch, text):
     managed = tmp_path / "managed"
     managed.mkdir()
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
     managed_scope.invalidate_managed_cache()
-    (managed / "config.yaml").write_text("- gateway\n", encoding="utf-8")
+    (managed / "config.yaml").write_text(text, encoding="utf-8")
     assert managed_scope.load_managed_config() == {}
     with pytest.raises(ValueError):
         managed_scope.load_managed_config(strict=True)

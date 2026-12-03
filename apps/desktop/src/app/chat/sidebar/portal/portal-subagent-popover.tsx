@@ -32,7 +32,8 @@ let openTimer: number | null = null
 let hideTimer: number | null = null
 // The row under the pointer, directly or through its popover. It and keyboard focus inside the row
 // each hold the popover open: a hide waits until both have left (WCAG 1.4.13), and Escape dismisses
-// it regardless.
+// it regardless. Both timers ask when they fire, so one row's blur or hover-out never cancels
+// another row's pending open.
 let pointerAnchor: HTMLElement | null = null
 
 function clearTimers() {
@@ -66,7 +67,7 @@ export function scheduleSubagentPopoverOpen(target: SubagentPopoverTarget, immed
   openTimer = window.setTimeout(() => {
     openTimer = null
 
-    if (target.anchorEl.isConnected) {
+    if (target.anchorEl.isConnected && heldOpen(target)) {
       $subagentPopoverTarget.set(target)
     }
   }, HOVER_OPEN_DELAY_MS)
@@ -89,14 +90,14 @@ function heldOpen({ anchorEl }: SubagentPopoverTarget): boolean {
 }
 
 export function scheduleSubagentPopoverHide(immediate = false) {
-  clearTimers()
-
   if (immediate) {
+    clearTimers()
     $subagentPopoverTarget.set(null)
 
     return
   }
 
+  cancelSubagentPopoverHide()
   hideTimer = window.setTimeout(() => {
     hideTimer = null
     const target = $subagentPopoverTarget.get()
@@ -146,9 +147,10 @@ export function PortalSubagentPopoverHost() {
     target && target.anchorEl.isConnected && isSubagentPopoverEligible(dotState, summary.activeCount)
   )
 
+  // Only the shown details go: a pending open for another row stays.
   useEffect(() => {
     if (target && !eligible) {
-      closeSubagentPopover()
+      $subagentPopoverTarget.set(null)
     }
   }, [eligible, target])
 

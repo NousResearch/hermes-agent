@@ -86,11 +86,35 @@ def _runtime_cwd(func: str, *args: Any) -> None:
         pass
 
 
+# False while an in-process fork that must never own the process identity is built or run
+# (background-review and /btw forks): set_current_session_id then writes the ContextVar only.
+_PUBLISH_SESSION_ID_TO_PROCESS: ContextVar[bool] = ContextVar(
+    "hermes_publish_session_id_to_process", default=True)
+
+
+@contextmanager
+def task_local_session_id() -> Iterator[None]:
+    """Keep every ``set_current_session_id`` inside the block task-local (no ``os.environ`` write).
+
+    A background-review fork is an AIAgent built inside a live gateway; its construction minted
+    a fresh id and wrote it to the process-wide ``HERMES_SESSION_ID`` mirror, so every later
+    reader of that mirror (an ssh client's inherited env, tools without a bound ContextVar) saw a
+    session that is never stored and belongs to nobody's turn."""
+    token = _PUBLISH_SESSION_ID_TO_PROCESS.set(False)
+    try:
+        yield
+    finally:
+        _PUBLISH_SESSION_ID_TO_PROCESS.reset(token)
+
+
 def set_current_session_id(session_id: str) -> None:
     """Synchronize ``HERMES_SESSION_ID`` across ContextVar and ``os.environ`` (tools read it
     with an os.environ fallback).  Delegated subagent children (built in the parent process)
-    get ONLY the task-local write, or they would clobber the parent's id."""
+    and detached forks (:func:`task_local_session_id`) get ONLY the task-local write, or they
+    would clobber the parent's id."""
     _SESSION_ID.set(session_id)
+    if not _PUBLISH_SESSION_ID_TO_PROCESS.get():
+        return
     try:
         from agent.delegation_context import is_delegated_child_context
         if is_delegated_child_context():

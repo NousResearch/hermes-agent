@@ -18,10 +18,45 @@ from terminal_backends.environment_output import _popen_bash
 from terminal_backends.file_sync import (
     FileSyncManager, iter_sync_files, quoted_mkdir_command, quoted_rm_command, unique_parent_dirs)
 from terminal_backends.remote_common import (
-    bash_argv, client_env_with, load_hermes_env_vars, prepend_unset, resolve_passthrough_env, run_capture)
+    bash_argv, load_hermes_env_vars, prepend_unset, resolve_passthrough_env, run_capture)
 from utils.spill_safety import ensure_owned_private_dir
 
 logger = logging.getLogger(__name__)
+
+
+def _ssh_client_env(values: dict[str, str] | None = None, *, carry_session: bool) -> dict[str, str]:
+    """The explicit environment of one ssh/scp CLIENT process — never the gateway's bare ``os.environ``.
+
+    That client's environ is what a co-located observer can read about the command it carries (for
+    example a helper that maps an sshd session back to the ssh client driving it, and so to a session).
+    ``os.environ``'s ``HERMES_SESSION_*`` mirror is last-writer-wins on a multi-session gateway — every
+    AIAgent construction rewrites ``HERMES_SESSION_ID`` — so an inherited value named whichever agent
+    was built last (often a background-review fork), not the session that ran the command.
+
+    ``carry_session=True`` (a session's command, :meth:`SSHEnvironment._run_bash`): bridge the session
+    ContextVars with the local backend's rule (``local._inject_session_context_env``): a bound value
+    (incl. ``""``) wins; once the session context is engaged an unbound var is stripped, not inherited;
+    an unengaged CLI keeps the mirror. ``carry_session=False`` (connection plumbing: connect/home probes,
+    scp, tar sync, mux exit): no session identity, since that traffic belongs to no single turn.
+    ``values`` (forwarded passthrough values) are layered on first."""
+    env = {**os.environ, **(values or {})}
+    try:
+        from gateway.session_context import _UNSET, _VAR_MAP, _bound_session_value, session_context_engaged
+    except Exception:
+        return env
+    if not carry_session:
+        for name in _VAR_MAP:
+            env.pop(name, None)
+        return env
+    engaged = session_context_engaged()
+    for name in _VAR_MAP:
+        value = _bound_session_value(name)
+        if value is not _UNSET:
+            env[name] = "" if value is None else str(value)
+        elif engaged:
+            env.pop(name, None)
+    return env
+
 
 # Windows OpenSSH has no Unix-socket ControlMaster: ControlPath/ControlMaster options
 # fail the connection outright ('getsockname failed: Not a socket'). Skip multiplexing there.
@@ -184,7 +219,8 @@ class SSHEnvironment(BaseEnvironment):
 
     def _run_ssh(self, remote_cmd: str, timeout: float) -> subprocess.CompletedProcess:
         """Run one remote shell command over the multiplexed connection, capturing output."""
-        return run_capture(self._build_ssh_command() + [remote_cmd], timeout=timeout)
+        return run_capture(self._build_ssh_command() + [remote_cmd], timeout=timeout,
+                           env=_ssh_client_env(carry_session=False))
 
     def _run_ssh_checked(self, remote_cmd: str, timeout: float, reason: str, subject: str) -> None:
         result = self._run_ssh(remote_cmd, timeout=timeout)
@@ -228,7 +264,7 @@ class SSHEnvironment(BaseEnvironment):
         self._run_ssh(f"mkdir -p {shlex.quote(str(Path(remote_path).parent))}", timeout=10)
         scp_cmd = ["scp"] + (["-o", f"ControlPath={self.control_socket}"] if _SSH_MULTIPLEX else [])
         scp_cmd += self._target_flags("-P") + [host_path, f"{self.user}@{self.host}:{remote_path}"]
-        result = run_capture(scp_cmd, timeout=30)
+        result = run_capture(scp_cmd, timeout=30, env=_ssh_client_env(carry_session=False))
         if result.returncode != 0:
             raise _sync_error(f"scp failed: {result.stderr.strip()}", f"File sync to {self.user}@{self.host}")
 
@@ -270,7 +306,8 @@ class SSHEnvironment(BaseEnvironment):
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
                 ssh_proc = subprocess.Popen(ssh_cmd, stdin=tar_proc.stdout,
-                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                            env=_ssh_client_env(carry_session=False))
             except Exception:
                 tar_proc.kill()
                 tar_proc.wait()
@@ -311,7 +348,8 @@ class SSHEnvironment(BaseEnvironment):
         ssh_cmd = self._build_ssh_command() + [
             f"tar cf - --exclude='*.sock' -C / {shlex.quote(rel_base)}"]
         with open(dest, "wb") as f:
-            result = subprocess.run(ssh_cmd, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.PIPE, timeout=120, check=False)
+            result = subprocess.run(ssh_cmd, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.PIPE, timeout=120,
+                                    check=False, env=_ssh_client_env(carry_session=False))
         if result.returncode != 0:
             stderr = result.stderr.decode(errors="replace").strip()
             # A socket not named *.sock is the only rc=2 we knowingly accept, and only when
@@ -341,8 +379,8 @@ class SSHEnvironment(BaseEnvironment):
         scope are unset remotely so a shared host cannot serve another profile's value."""
         values, unset_names = resolve_passthrough_env(hermes_env_loader=load_hermes_env_vars)
         cmd = self._build_ssh_command(send_env=values) + bash_argv(shlex.quote(prepend_unset(cmd_string, unset_names)), login)
-        client_env = client_env_with(values)
-        return _popen_bash(cmd, stdin_data, env=client_env) if client_env is not None else _popen_bash(cmd, stdin_data)
+        # Always an explicit env: the session this command runs for, never the process-wide mirror.
+        return _popen_bash(cmd, stdin_data, env=_ssh_client_env(values, carry_session=True))
 
     def _finalizer_cleanup(self) -> None:
         # The fallback dir goes only after the LAST cleanup() (a poller still reconnects through a
@@ -363,6 +401,7 @@ class SSHEnvironment(BaseEnvironment):
                 continue
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 cmd = ["ssh", "-o", f"ControlPath={socket}", "-O", "exit", f"{self.user}@{self.host}"]
-                subprocess.run(cmd, capture_output=True, timeout=5, stdin=subprocess.DEVNULL, check=False)
+                subprocess.run(cmd, capture_output=True, timeout=5, stdin=subprocess.DEVNULL, check=False,
+                               env=_ssh_client_env(carry_session=False))
             with contextlib.suppress(OSError):
                 socket.unlink()

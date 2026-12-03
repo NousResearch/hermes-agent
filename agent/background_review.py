@@ -49,6 +49,18 @@ def _never() -> bool:
     return False
 
 
+def _task_local_session_id():
+    """``gateway.session_context.task_local_session_id()``: a fork's session id stays task-local.
+    A process still running a pre-patch ``session_context`` (lazy import after a code update) has
+    no such guard; the fork then publishes as before instead of failing."""
+    try:
+        from gateway.session_context import task_local_session_id
+    except ImportError:
+        from contextlib import nullcontext
+        return nullcontext()
+    return task_local_session_id()
+
+
 @contextmanager
 def turn_waits_for_background_work(ends_wait: Callable[[], bool] = _never) -> Iterator[None]:
     """Bind around a turn no person asked for (a message a plugin injected): before it supersedes
@@ -1085,7 +1097,10 @@ def build_cache_parity_fork(
     # (_routed_reasoning_config).
     if not _routed and write_origin == "background_review":
         _warn_ignored_reasoning_effort(agent, task_cfg)
-    review_agent = AIAgent(**_fork_init_kwargs(agent, _rt, _routed, max_iterations, task_cfg))
+    # Built inside the live gateway: the fork's freshly minted id must not reach the process-wide
+    # HERMES_SESSION_ID mirror (an ssh client spawned for another session inherited it).
+    with _task_local_session_id():
+        review_agent = AIAgent(**_fork_init_kwargs(agent, _rt, _routed, max_iterations, task_cfg))
     # A same-route fork shares the parent's warmed prefix; a routed fork's own prefix is never warmed.
     review_agent._skip_prompt_cache_warming = True
     if _routed and getattr(review_agent, "_cache_ttl", None) == "1h":
@@ -1400,7 +1415,7 @@ def _run_review_in_thread(
         # their console output (#55769 / #55925). ``thread_scoped_silence`` routes only this thread's writes
         # to devnull and leaves all other threads on the real streams.
         from tools.skills_tool import bind_turn_secret_capture
-        with thread_scoped_silence(), bind_turn_secret_capture(_bg_review_skip_secret):
+        with thread_scoped_silence(), bind_turn_secret_capture(_bg_review_skip_secret), _task_local_session_id():
             _run_review_fork(agent, messages_snapshot, prompt, task_cfg, review_run, st, review_memory, explicit)
         # A buggy/legacy tool response shape must NOT take down the whole review (the outer
         # except would discard every action the fork DID complete), so coerce to an empty list.

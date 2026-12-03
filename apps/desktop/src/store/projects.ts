@@ -797,6 +797,15 @@ function renameProjectSessions(
   return { ...project, previewSessions, repos, sessionCount: repos.reduce((n, repo) => n + repo.sessionCount, 0) }
 }
 
+// Rows from another registered machine carry its connection id; this route's own rows are often
+// untagged (stampRowsWithOwningConnection skips local and unpinned reads), so only a foreign tag
+// rules a row out.
+function rowOnConnection(row: Pick<SessionInfo, 'connection_id'>, connectionId: null | string): boolean {
+  const tag = row.connection_id?.trim()
+
+  return !tag || tag === connectionId || (tag === 'local' && !connectionId)
+}
+
 // Open the active gateway for the connection and profile selected now. Refuses if the window
 // switched machine or profile while the gateway opened, so no request pairs one owner's gateway
 // with another owner's id.
@@ -871,7 +880,7 @@ export async function moveSessionToProject(
 
     setSessions(prev =>
       prev.map(s =>
-        isOwnerRow(s) && sessionMatchesStoredId(s, sessionId)
+        isOwnerRow(s) && rowOnConnection(s, owner.connectionId) && sessionMatchesStoredId(s, sessionId)
           ? {
               ...s,
               cwd: moved,

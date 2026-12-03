@@ -834,6 +834,15 @@ compression:
   #   threshold_mode: combined      # absolute | relative | combined
   #   consecutive_slow_samples: 3
   #   cooldown_seconds: 300
+  #   # Cache-aware extensions (all off by default; see the developer guide):
+  #   prefill_evaluation: true      # judge uncached prefill separately from decode
+  #   min_prefill_tokens_per_second: 250
+  #   max_prefill_seconds: 90       # per-request prefill budget (0 = off)
+  #   recovery_hysteresis: 1.2      # streak only resets 20% above a floor
+  #   cache_aware: true             # repeated large prompt-cache misses request a compaction
+  #   stable_prefix_tokens: 16384   # snapshot-aligned head kept byte-identical
+  #   resource_manager: true        # shared-backend budgets + prefill lock across processes
+  #   global_token_budget: 220000
 
   # Gateway session-hygiene turn-hold budget (default: 10). Max seconds an
   # arriving user turn is held while a still-streaming hygiene summary

@@ -471,6 +471,78 @@ bound the cost. A pending request that arises on a final (tool-free) response ru
 boundary. The optional `evals/adaptive_compression/bench_context_throughput.py` measures prefill/decode throughput per
 context size against an Ollama server to choose thresholds for a given machine.
 
+#### Cache-aware extensions (opt-in, all off by default)
+
+Measured on Ollama 0.40.19 (MLX runner, hybrid Qwen3.5-MoE model with recurrent and sliding-window
+layers): decode stays at 21-31 t/s up to 146K tokens, so a decode-only trigger never fires, while the
+real cost is prefill after a prefix-cache miss (128K tokens re-prefilled in 168 s, 146K in 224 s). The
+runner can only restore its cache at stored snapshot offsets and trims history at request admission
+when the pending prompt does not fit its memory target, which can drop the frontier the next request
+would have reused. The keys below address that without changing the decode-only defaults above.
+
+```yaml
+compression:
+  adaptive:
+    prefill_evaluation: true            # judge uncached prefill separately from decode
+    min_prefill_tokens_per_second: 250  # uncached prefill floor (cache hits excluded)
+    max_prefill_seconds: 90             # per-request prefill budget (0 = off)
+    min_prefill_tokens: 8192            # uncached tokens needed before prefill is judged
+    recovery_hysteresis: 1.2            # a streak only resets 20% above a floor
+    force_at_context_tokens: 0          # hard size guard (ignores cooldown, keeps the growth guard)
+    cache_aware: true                   # repeated large cache misses request a compaction
+    stable_prefix_tokens: 16384         # snapshot-aligned head kept byte-identical in adaptive compactions
+    cache_snapshot_interval: 8192
+    resource_manager: true              # shared-backend coordination across Hermes processes
+    global_token_budget: 220000         # split across active sessions while the backend is contended
+    session_token_budget: 0
+    prefill_lock: true                  # one prefill at a time per backend (released at first token)
+    prefill_lock_timeout_seconds: 120
+    session_idle_seconds: 900
+```
+
+**Uncached prefill telemetry.** llama.cpp reports `prompt_n` without the reused prefix (`cache_n` is
+separate); Ollama reports the whole prompt as `prompt_n` while `prompt_ms` covers only the uncached
+remainder, so `prompt_n / prompt_ms` overstated prefill by the hit ratio (7,837 "t/s" for a request that
+really prefilled 7,656 tokens at 545 t/s). `telemetry.uncached_prefill()` subtracts `cached_tokens`
+when `prompt_n` covers the whole prompt; samples now carry `prefill_tokens`, `prefill_seconds` and
+`cache_hit_ratio`, and `prefill_tps` is the uncached rate (None below 256 uncached tokens).
+
+**Signals.** Each signal keeps its own streak and records a pending request with `reason` and `signal`:
+`sustained_decode_degradation` (decode), `sustained_prefill_degradation` (prefill below the floor or over
+`max_prefill_seconds`, judged even on short replies), `repeated_cache_misses` (cache: two consecutive
+large misses, hit ratio < 0.5, i.e. every request re-prefills the whole context so a smaller context pays
+off at once), `context_token_limit` (tokens) and `session_token_budget` (budget). Token and budget
+requests bypass the cooldown but never the growth guard, the effectiveness wait or the breaker, so they
+cannot loop. With `recovery_hysteresis` > 1 a sample between a floor and floor x hysteresis holds the
+streak instead of resetting it.
+
+**Stable prefix.** For an adaptive compaction with `cache_aware` and `stable_prefix_tokens`, the
+post-tool gate sets `compressor.stable_prefix_messages` for that one compaction
+(`cache_policy.stable_prefix_message_count`): the leading messages that fit the snapshot-aligned token
+target, capped at 25% of the conversation, never ending between a tool call and its results and never
+reaching into an earlier compaction summary (#11996). `_protect_head_size` honours it only when it is
+larger than the default head; the system prompt is already kept byte-identical when its rebuild is equal.
+
+**Resource manager** (`resources.py`). File-backed under `<hermes root>/run/adaptive_compression/<backend>/`
+so the gateway, TUI sessions and cron runners coordinate: session heartbeats (`sessions/*.json`) give
+the number of active sessions; the per-session budget is `session_token_budget`, or
+`global_token_budget / active sessions` while the backend is contended (a request waited for the
+prefill lock in the last 120 s), else the whole global budget. The prefill lock (`flock` on
+`prefill.lock`) is taken in `turn_api_call._perform_api_call` and released at the first streamed delta
+(non-streaming: when the call returns); waiting is interruptible and bounded by
+`prefill_lock_timeout_seconds`, after which the request proceeds without it. All of it degrades to "no
+coordination" on any OS error.
+
+**Metrics** (`metrics.py`). Every controller event increments
+`hermes_adaptive_compression_events_total{event,reason,signal}`; label values outside a small safe
+pattern fold into `other`, and no session id, model or path is ever a label. Histograms:
+`decode_tps`, `prefill_tps`, `prefill_seconds`, `cache_hit_ratio`, `prefill_lock_wait_seconds`.
+`METRICS.render_prometheus()` renders the text format; `status()` adds the prefill/cache fields.
+
+**Benchmark.** `evals/adaptive_compression/bench_cache_sessions.py` measures, through `/v1` like Hermes,
+cold vs warm prompts, a growing conversation (+1 turn), a session switch (A, B, A+1) and two concurrent
+sessions, reporting cached tokens, uncached and reported prefill rates, TTFT and decode per request.
+
 ### Per-model threshold overrides
 
 `compression.model_thresholds` lets you trigger compaction at different points

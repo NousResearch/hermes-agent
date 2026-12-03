@@ -33,6 +33,17 @@
   overflow: clip;
 }
 
+/* Per-panel surface colour override (layout edit mode): paint the pane's derived studio surface
+   directly on its container so every pane kind (sidebar, stage, overview, files, browser, terminal,
+   review, preview, plugins) inherits the guarded local surface/text/border/focus ladder. */
+[data-tree-group][data-pane-surface-tinted='true'] {
+  background-color: var(--pane-surface-bg);
+}
+
+:root[data-shell='portal'] [data-tree-group][data-pane-surface-tinted='true'][data-window-top] {
+  background: var(--artwork-stage-noise), linear-gradient(var(--pane-surface-bg), var(--pane-surface-bg));
+}
+
 /* A zone's header is the 48px chat bar or a tab row; the zone itself paints the panel surface. */
 :root[data-shell='portal'] [data-tree-group] > [data-panel-header] {
   gap: 0.25rem;

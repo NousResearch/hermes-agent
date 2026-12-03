@@ -393,6 +393,26 @@ def _replace_skill_dir(skill_src: Path, dest: Path) -> None:
         logger.debug("Could not remove backup %s", backup, exc_info=True)
 
 
+def _backfill_existing_provenance(st: _SyncState, bundled_dir: Path, bundled_skills: list[tuple[str, Path]],
+                                  external_index: set[str], suppressed: set[str]) -> None:
+    """Record provenance for bundled copies already on disk when seeding is off.
+
+    An opted-out profile (``.no-bundled-skills``) never runs the seeding loop, so a copy
+    restored from backup would otherwise keep no provenance forever. This pass records the
+    manifest entry only - nothing is copied, updated or deleted.
+    """
+    for skill_name, skill_src in bundled_skills:
+        if skill_name in st.manifest or skill_name in external_index or skill_name in suppressed:
+            continue
+        dest = _compute_relative_dest(skill_src, bundled_dir)
+        if not dest.exists():
+            continue
+        if _same_bundled_identity(dest, skill_src, skill_name):
+            st.manifest[skill_name] = dir_hash(skill_src)
+            st.baselined.append(skill_name)
+            st.say(f"  ✓ {skill_name} (recorded as bundled; local copy kept)")
+
+
 def _update_existing_skill(st: _SyncState, skill_name: str, skill_src: Path, dest: Path, bundled_hash: str) -> None:
     """Handle a skill that is in the manifest AND on disk."""
     origin_hash = st.manifest.get(skill_name, "")
@@ -445,9 +465,10 @@ def sync_skills(quiet: bool = False) -> dict:
         return {"copied": [], "updated": [], "skipped": 0, "user_modified": [], "baselined": [], "cleaned": [],
                 "suppressed": [], "total_bundled": 0, "optional_provenance_backfilled": []}
     _skills_dir().mkdir(parents=True, exist_ok=True)
-    bundled_skills = _discover_bundled_skills(bundled_dir)
+    all_bundled = _discover_bundled_skills(bundled_dir)
+    bundled_skills = all_bundled
     if essential_only:
-        bundled_skills = [(name, src) for name, src in bundled_skills if name in ESSENTIAL_SKILLS]
+        bundled_skills = [(name, src) for name, src in all_bundled if name in ESSENTIAL_SKILLS]
     suppressed = _read_suppressed_names()
     external_index = _build_external_skill_index()
     st = _SyncState(manifest=_read_manifest(), quiet=quiet)
@@ -471,6 +492,10 @@ def sync_skills(quiet: bool = False) -> dict:
             _update_existing_skill(st, skill_name, skill_src, dest, bundled_hash)
         else:
             st.skipped += 1  # in manifest but not on disk — user deleted it
+    if essential_only:
+        # Opted-out profiles still carry bundled copies from before the opt-out (or from a
+        # restore); record their provenance without seeding anything.
+        _backfill_existing_provenance(st, bundled_dir, all_bundled, external_index, suppressed)
     # Clean manifest entries for skills removed upstream once no copy is left. A dropped built-in still
     # on disk (active or archived) keeps its entry: it is the only provenance record, and without it the
     # copy reads as agent-authored ("Learned", editable) (#95415). Skipped when opted out: bundled_skills

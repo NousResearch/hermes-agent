@@ -1449,7 +1449,7 @@ def cmd_mcp_get(args):
     from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- keep CLI startup lean
     raw_url = cfg.get("url")
     safe_url = redact_sensitive_text(str(raw_url), force=True, redact_url_credentials=True) if raw_url else None
-    safe_args = [redact_sensitive_text(str(arg), force=True) for arg in (cfg.get("args") or [])]
+    safe_args = [redact_sensitive_text(str(arg), force=True, redact_url_credentials=True) for arg in (cfg.get("args") or [])]
     payload = {
         "name": name,
         "transport": "http" if "url" in cfg else "stdio",

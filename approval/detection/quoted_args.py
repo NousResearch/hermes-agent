@@ -60,11 +60,24 @@ class _Word:
         return "".join(self.pieces)
 
 
+def _blank_arithmetic(script: str) -> str:
+    """*script* with every ``$((...))`` blanked (offsets kept): its ``<<`` is a shift, not a heredoc."""
+    out = list(script)
+    for kind, i, j, _ in _scan_shell(script, subst="uq"):
+        if kind == "subst" and j is not None and script.startswith("$((", i):
+            out[i:j] = " " * (j - i)
+        elif kind == "subst" and j is not None:
+            body = i + (2 if script.startswith("$(", i) else 1)
+            out[body:j - 1] = _blank_arithmetic(script[body:j - 1])
+    return "".join(out)
+
+
 def _rewrite(command: str, command_words, start: int, end: int, out: list[str]) -> bool:
     """Append the script ``command[start:end]`` to *out* with its command and option words unquoted
     and its heredoc bodies as written; False when its words cannot be told apart (an unparsable or
     unterminated heredoc, or a quote left open: the shell rejects those)."""
-    bodies = heredoc_body_spans(command[start:end])
+    script = command[start:end]
+    bodies = heredoc_body_spans(_blank_arithmetic(script) if "$((" in script else script) if "<<" in script else []
     if bodies is None:
         return False
     cursor = start
@@ -100,6 +113,10 @@ def _rewrite_words(command: str, command_words, start: int, end: int, out: list[
             word.quotes.append(len(word.pieces))
             word.pieces.append(command[i])
             continue
+        if kind == "subst" and j is not None and command.startswith("$((", i):  # arithmetic, not a script
+            word.pieces.append(command[i:j])
+            word.plain = False
+            continue
         if kind == "subst" and j is not None:  # `$(...)` or a backtick span: a script of its own
             body = i + (2 if command.startswith("$(", i) else 1)
             word.pieces.append(command[i:body])
@@ -126,7 +143,7 @@ def unquoted_word_variant(command: str, command_word_spans, normalize, mark_star
     *mark_starts* are the detector's own command-word walker, normalizer and command-start marker."""
     if "'" not in command and '"' not in command:
         return ""
-    bodies = heredoc_body_spans(command)
+    bodies = heredoc_body_spans(_blank_arithmetic(command) if "$((" in command else command)
     if bodies is None:
         return ""
     # Body text is not words of the command: blank it (line count and terminator lines kept) so its quotes

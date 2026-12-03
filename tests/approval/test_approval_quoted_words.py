@@ -47,6 +47,9 @@ class TestQuotedOptionAndCommandWords:
             # A backtick or unquoted `$(...)` body is a script of its own.
             ("echo `kill -9 '-1'`", "echo `kill -9 -1`"),
             (f"echo $(rm '-rf' {T})", f"echo $(rm -rf {T})"),
+            # An arithmetic `<<` is a shift, not a heredoc opener.
+            ("echo \"$((1 << 2))\"; kill -9 '-1'", "echo \"$((1 << 2))\"; kill -9 -1"),
+            ("echo $((1 << 2)); kill -9 '-1'", "echo $((1 << 2)); kill -9 -1"),
             # Words after a quoted-delimiter heredoc body are still the command's words.
             (f"cat <<'EOF' > {T}/n.md\nit's data\nEOF\nrm '-rf' {T}", f"cat <<'EOF' > {T}/n.md\nit's data\nEOF\nrm -rf {T}"),
         ],
@@ -150,6 +153,7 @@ _BASES = [
     f"echo '* item -rf' >> {T}/list.md", 'gh issue create --title "rm -rf in docs" --body "see -1"',
     f"echo '`rm -rf {T}`' >> {T}/doc.md", 'echo "Run `git reset --hard` to discard"',
     "echo `kill -9 -1`", f"ls `echo -la` {T}", f"find {T} > -exec rm", f"echo $(git reset --hard) > {T}/log",
+    "echo $((1 << 2)) && git reset --hard",
 ]
 # Reserved words keep command position; quoted, one is a program name instead, so it is no command word.
 _KEYWORDS = {"if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in", "!"}

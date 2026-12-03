@@ -364,6 +364,40 @@ describe('a move made while the legacy import runs', () => {
     expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject['s-1']).toBe('p_bundles')
   })
 
+  it('does not settle a local-only filing that the landed import superseded', async () => {
+    const local = seed()
+    getSessionMutationSnapshot.mockResolvedValue(snapshot)
+    requestGatewayForAgent.mockImplementation(async (_connection: unknown, _profile: unknown, method: string) =>
+      method === 'projects.list' ? { projects: [{ id: 'p_bundles', name: 'Bundles' }] } : { projects: [] }
+    )
+
+    const replies: Record<string, { reject: (error: Error) => void; resolve: (value: unknown) => void }> = {}
+
+    setSessionProjectMembershipRemote.mockImplementation(
+      (_sid: string, membership: { project_id?: string }) =>
+        new Promise((resolve, reject) => {
+          replies[membership.project_id ?? 'auto'] = { reject, resolve }
+        })
+    )
+
+    const importing = importLegacyPortalProjectMemberships(owner, { silent: true })
+    await vi.waitFor(() => expect(replies.p_bundles).toBeDefined())
+    const retried = moveSessionToPortalProjectSynced(owner, 's-1', local)
+    await vi.waitFor(() => expect(replies.auto).toBeDefined())
+    const later = persistPortalSessionMembership(owner, 's-1', { project_id: 'p_a', state: 'assigned' })
+    await vi.waitFor(() => expect(replies.p_a).toBeDefined())
+    // The retried local-only move's replayed receipt lands first, then the import's newer write.
+    replies.auto.resolve({ ok: true, project_id: null, revision: 5 })
+    await retried
+    replies.p_bundles.resolve({ ok: true, project_id: 'p_bundles', revision: 6 })
+    await importing
+    replies.p_a.reject(new Error('409 revision_conflict'))
+    await later
+
+    expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject['s-1']).toBe('p_bundles')
+    expect($sessions.get()[0]?.project_id).toBe('p_bundles')
+  })
+
   it('keeps its filing and row when it lands while the import writes that chat', async () => {
     const local = seed()
     getSessionMutationSnapshot.mockResolvedValue(snapshot)

@@ -258,9 +258,11 @@ export function applyPortalMembershipReply(
   }
 
   // Recorded so a reply below it (a retried write replaying an older receipt) cannot repaint the
-  // row. Generation 0 sorts before every write of this window, which count from 1.
+  // row. Generation 0 sorts before every write of this window, which count from 1. The import is now
+  // the newest landed write, so a landed write it superseded settles no local-only filing.
   if (writes && typeof revision === 'number') {
     writes.applied = { generation: 0, revision }
+    writes.landed = undefined
   }
 
   patchLoadedSessionProjectId(owner, sessionId, projectId)

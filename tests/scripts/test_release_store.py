@@ -513,6 +513,32 @@ def test_release_recovers_after_ambiguous_draft_commit_without_reposting(monkeyp
     assert commit_and_status[0] == "commit"
 
 
+def test_release_keeps_the_recovered_commit_status_when_status_reads_then_fail(monkeypatch):
+    import time
+
+    monkeypatch.setattr(time, "sleep", lambda _delay: None)
+
+    class _StatusDownAfterProbe(_Api):
+        status_reads = 0
+
+        def __call__(self, request):
+            if request["method"] == "POST" and request["url"].endswith("/commit"):
+                self.requests.append(request)
+                self.commits += 1
+                self.status = "CommitStarted"
+                raise TimeoutError("timed out waiting for commit response")
+            if request["url"].endswith("/status"):
+                self.status_reads += 1
+                if self.status_reads > 1:
+                    self.requests.append(request)
+                    return {"status": 503, "body": {"code": "ServiceUnavailable"}}
+            return super().__call__(request)
+
+    api = _StatusDownAfterProbe(status="PendingCommit")
+    assert _release(api) == "immediate"
+    assert api.commits == 1 and api.status_reads == 1
+
+
 def test_release_rechecks_a_draft_whose_retried_commit_is_refused(monkeypatch):
     import time
 

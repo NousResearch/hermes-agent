@@ -16,7 +16,8 @@
     "write-translations": "docusaurus write-translations",
     "write-heading-ids": "docusaurus write-heading-ids",
     "typecheck": "tsc -p . --noEmit",
-    "lint:diagrams": "ascii-guard lint --exclude-code-blocks docs"
+    "lint:diagrams": "ascii-guard lint --exclude-code-blocks docs",
+    "smoke:dev-deps": "node scripts/smoke-ws-parser.cjs && node scripts/smoke-dev-proxy.cjs"
   },
   "dependencies": {
     "@docusaurus/core": "3.10.2",
@@ -43,12 +44,15 @@
     "nanoid": "3.3.20",
     "js-yaml": "4.3.2",
     "dompurify": "3.4.17",
+    "http-proxy-middleware": "2.0.12",
     "katex": "0.19.0",
     "mermaid": "11.17.2",
     "image-size": "npm:@nous-research/image-size@2.0.3",
     "tar": "7.5.22",
     "tinypool": "2.2.0",
-    "postcss-selector-parser": "7.1.6"
+    "postcss-selector-parser": "7.1.6",
+    "websocket-driver": "0.8.3",
+    "http-proxy-middleware": "2.0.12"
   },
   "browserslist": {
     "production": [

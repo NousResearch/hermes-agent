@@ -77,4 +77,4 @@ def test_unprovable_claim_denies_retry_and_goal_continuation(tmp_path, monkeypat
     result = session_kanban.run_worker_turns(agent, frame, [])
 
     assert result["failed"] and len(agent.calls) == 1 and goal_calls == []
-    assert session_kanban.worker_exit_code(path, context) == kb.KANBAN_RATE_LIMIT_EXIT_CODE
+    assert session_kanban.worker_exit_code(path, context) == kb.KANBAN_PROVIDER_UNAVAILABLE_EXIT_CODE  # FAILED is a timeout

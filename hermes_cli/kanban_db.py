@@ -29,10 +29,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-from hermes_cli.kanban_worker_outcomes import (
-    KANBAN_RATE_LIMIT_EXIT_CODE, KANBAN_PROVIDER_UNAVAILABLE_EXIT_CODE,
-    KANBAN_TERMINAL_PROVIDER_EXIT_CODE,
-)
 from hermes_cli.kanban_workflow import DEFAULT_STATUSES as VALID_STATUSES
 from hermes_cli.kanban_db_project_link import project_from_source_task
 from tools.toolsets import get_toolset_names
@@ -309,6 +305,15 @@ def _resolve_claim_ttl_seconds(ttl_seconds: Optional[int] = None) -> int:
 # ``detect_crashed_workers`` skips ``_pid_alive`` this long after start: the
 # fork -> /proc window can report a fresh worker dead.
 DEFAULT_CRASH_GRACE_SECONDS = 30
+
+# Worker exits requeued WITHOUT counting a failure: 75 (BSD EX_TEMPFAIL) quota wall, 76 provider outage.
+KANBAN_RATE_LIMIT_EXIT_CODE = 75
+KANBAN_PROVIDER_UNAVAILABLE_EXIT_CODE = 76
+
+# Worker exit "provider rejected the configuration": credential revoked (401/403), model gone
+# (404), TLS chain broken — a retry cannot fix it, so the dispatcher parks the card blocked on
+# the FIRST occurrence instead of spending ``failure_limit`` identical spawns. 78 == BSD EX_CONFIG.
+KANBAN_TERMINAL_PROVIDER_EXIT_CODE = 78
 
 
 def _resolve_crash_grace_seconds() -> int:

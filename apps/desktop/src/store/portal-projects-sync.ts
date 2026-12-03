@@ -302,8 +302,9 @@ export async function holdPortalMembershipSettlement<T>(
   } finally {
     writes.importing = (writes.importing ?? 1) - 1
 
-    // Generation 0 is older than every write of this window: settle once none is pending.
-    if (writes.latest > 0 && readyToSettle(writes, 0)) {
+    // Settle as the latest write would have without the import: once it is no longer pending (an
+    // older write still in flight is ordered by revision when it replies).
+    if (writes.latest > 0 && readyToSettle(writes, writes.latest - 1)) {
       settleMembershipWrites(owner, sessionId, writes)
     }
 

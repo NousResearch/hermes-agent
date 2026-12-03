@@ -24,6 +24,7 @@ import { setRuntimeI18nLocale } from '@/i18n/runtime'
 import { $notifications } from '@/store/notifications'
 import {
   $portalAgentProjects,
+  $portalOptimisticSessionProject,
   $portalProjectBackendSupport,
   $portalProjectImportDismissed,
   agentPortalProjectsFor,
@@ -33,6 +34,7 @@ import {
   legacyPortalProjectImportCandidates,
   mergeBackendPortalProjects,
   moveSessionToPortalProject,
+  portalOptimisticKey,
   recordPortalBackendProjectSupport
 } from '@/store/portal-projects'
 import { importLegacyPortalProjectMemberships } from '@/store/portal-projects-import'
@@ -460,6 +462,39 @@ describe('a move made while the legacy import runs', () => {
 
     expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject['s-1']).toBeUndefined()
     expect($sessions.get()[0]?.project_id).toBe('p_bundles')
+  })
+
+  it("drops a refused latest move's pending filing when the import ends before an older move replies", async () => {
+    seed()
+    getSessionMutationSnapshot.mockResolvedValue(snapshot)
+    requestGatewayForAgent.mockImplementation(async (_connection: unknown, _profile: unknown, method: string) =>
+      method === 'projects.list' ? { projects: [{ id: 'p_bundles', name: 'Bundles' }] } : { projects: [] }
+    )
+
+    const replies: Record<string, { reject: (error: Error) => void; resolve: (value: unknown) => void }> = {}
+
+    setSessionProjectMembershipRemote.mockImplementation(
+      (_sid: string, membership: { project_id?: string }) =>
+        new Promise((resolve, reject) => {
+          replies[membership.project_id ?? 'auto'] = { reject, resolve }
+        })
+    )
+
+    const importing = importLegacyPortalProjectMemberships(owner, { silent: true })
+    await vi.waitFor(() => expect(replies.p_bundles).toBeDefined())
+    const older = persistPortalSessionMembership(owner, 's-1', { project_id: 'p_a', state: 'assigned' })
+    await vi.waitFor(() => expect(replies.p_a).toBeDefined())
+    const latest = persistPortalSessionMembership(owner, 's-1', { project_id: 'p_b', state: 'assigned' })
+    await vi.waitFor(() => expect(replies.p_b).toBeDefined())
+    replies.p_b.reject(new Error('409 revision_conflict'))
+    await latest
+    replies.p_bundles.resolve({ ok: true, project_id: 'p_bundles', revision: 6 })
+    await importing
+
+    // Without the import this refusal would have settled at once; the older move is still in flight.
+    expect($portalOptimisticSessionProject.get()[portalOptimisticKey(owner, 's-1')]).toBeUndefined()
+    replies.p_a.reject(new Error('409 revision_conflict'))
+    await older
   })
 
   it('keeps its filing and row when it lands while the import writes that chat', async () => {

@@ -944,7 +944,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         # here would undo the adapter's accurate status.
         _degraded = adapter.send_path_degraded
         self._update_platform_runtime_status(
-            platform.value, platform_state="retrying" if _degraded else "connected", error_code=None,
+            platform.value, platform_state="retrying" if _degraded else "connected",
+            error_code=adapter.DEGRADED_STATUS_CODE if _degraded else None,
             error_message=adapter.DEGRADED_STATUS_MESSAGE if _degraded else None,
             needs_attention=False, retrying_since=None,
         )

@@ -6,12 +6,14 @@ platform with the re-pair hint, never dispatches it as a message, and returns to
 """
 
 import asyncio
-from unittest.mock import AsyncMock
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from gateway import status
-from gateway.config import PlatformConfig
+from gateway.config import Platform, PlatformConfig
 
 
 class _Resp:
@@ -59,3 +61,38 @@ async def test_decrypt_failure_event_degrades_the_platform_until_a_decrypt_succe
     assert recovered["state"] == "connected"
     assert recovered["error_code"] is None and recovered["error_message"] is None
     adapter._build_message_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_adopted_desynced_bridge_stays_degraded_through_the_gateways_connect_stamp(tmp_path, monkeypatch):
+    """The failure event is sent once; a bridge already failing when the adapter adopts it reports that only
+    on /health, and the gateway's own "connected" stamp after connect() must not erase it."""
+    from gateway.run import GatewayRunner
+    from plugins.platforms.whatsapp import adapter as wa
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+    adapter = wa.WhatsAppAdapter(PlatformConfig(enabled=True, extra={}))
+    bridge = Path(adapter._bridge_script)
+    health = {"status": "connected", "healthy": False, "scriptHash": wa._bridge_source_hash(bridge),
+              "sendReadReceipts": adapter._send_read_receipts,
+              "decrypt": {"state": "failing", "failedMessages": 7, "threshold": 5, "lastError": "Bad MAC"}}
+    monkeypatch.setattr(adapter, "_probe_bridge_health", AsyncMock(return_value=(True, health)))
+    monkeypatch.setattr(adapter, "_adopted_config_matches", lambda: True)
+    monkeypatch.setattr(adapter, "_attach_to_bridge", lambda process: None)
+    monkeypatch.setattr(adapter, "_wire_plugin_handlers", lambda process: None)
+    assert await adapter._reuse_running_bridge(bridge)
+
+    runner = object.__new__(GatewayRunner)
+    runner.adapters, runner._failed_platforms = {}, {Platform.WHATSAPP: {}}
+    runner.delivery_router = SimpleNamespace(adapters={})
+    for name in ("_sync_voice_mode_state_to_adapter", "_bind_voice_input_callback",
+                 "_schedule_restart_notice_replay", "_schedule_resume_pending_sessions"):
+        setattr(runner, name, MagicMock())
+    runner._redeliver_failed_obligations_for_platform = AsyncMock()
+    await runner._install_reconnected_adapter(Platform.WHATSAPP, adapter)
+
+    assert status.flush_runtime_status(timeout=2.0)
+    published = status.read_runtime_status()["platforms"]["whatsapp"]
+    assert published["state"] == "retrying"
+    assert published["error_code"] == "whatsapp_session_desync"
+    assert "7 failed" in published["error_message"] and "hermes whatsapp" in published["error_message"]

@@ -659,6 +659,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         self._foreign_bridge_session: Optional[str] = None  # set by _reuse_running_bridge when /health names another profile's session
         self._bridge_probe_timed_out = False  # set by _reuse_running_bridge when the port's holder gave no /health answer
         self._bridge_holder_unproven = False  # set by _reuse_running_bridge when the port's holder failed the token proof
+        self._session_desync_message: Optional[str] = None  # set while the bridge reports decrypt failures
         from .bridge_ownership import standalone_bridge_port
         try:
             # Same resolution as out-of-process sends, so a profile that recorded a port while serving as a
@@ -776,6 +777,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         self._foreign_bridge_session = None
         self._bridge_probe_timed_out = False
         self._bridge_holder_unproven = False
+        self._session_desync_message = None  # a bridge we spawn instead starts with healthy sessions
         try:
             ok, data = await self._probe_bridge_health()
             if not ok:
@@ -802,8 +804,8 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             receipts_match = bool(data.get("sendReadReceipts", False)) == self._send_read_receipts
             if running_hash and disk_hash and running_hash == disk_hash and receipts_match and self._adopted_config_matches():
                 print(f"[{self.name}] Using existing bridge (status: {bridge_status}, uptime: {_fmt_uptime(data.get('uptime')) or 'unknown'})")
+                self._apply_session_health(data.get("decrypt"))  # before _mark_connected: it publishes a desync as degraded
                 self._mark_connected()
-                self._apply_session_health(data.get("decrypt"))  # a desync the adopted bridge reported before we attached
                 self._attach_to_bridge(None)  # Not managed by us
                 self._wire_plugin_handlers(None)
                 return True
@@ -1381,25 +1383,37 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         return bool(data.get("isGroup") and str(data.get("mediaType") or "") == "ptt"
                     and voice_mention_gate_enabled(self.config.extra))
 
+    # A desynced bridge is published through base's degraded-adapter contract, which the gateway's startup and
+    # reconnect writers also read, so their "connected" stamp cannot overwrite it.
+    DEGRADED_STATUS_CODE = "whatsapp_session_desync"
+
+    @property
+    def send_path_degraded(self) -> bool:
+        return getattr(self, "_session_desync_message", None) is not None  # getattr: tests build adapters via __new__
+
+    @property
+    def DEGRADED_STATUS_MESSAGE(self) -> str:  # overrides base's class constant with the desync detail
+        return getattr(self, "_session_desync_message", None) or BasePlatformAdapter.DEGRADED_STATUS_MESSAGE
+
     def _apply_session_health(self, health: Any) -> None:
-        """Publish the bridge's decrypt health (#163178): a socket that is open but cannot decrypt
+        """Track the bridge's decrypt health (#163178): a socket that is open but cannot decrypt
         inbound reads as degraded with the re-pair hint, not connected; the next decrypt clears it."""
         if not isinstance(health, dict) or health.get("state") not in {"failing", "ok"}:
             return
-        was_desynced = getattr(self, "_session_desynced", False)  # getattr: tests build the adapter via __new__
-        self._session_desynced = health["state"] == "failing"
-        if not self._session_desynced:
+        was_desynced = self.send_path_degraded
+        if health["state"] == "ok":
+            self._session_desync_message = None
             if was_desynced and self._running:
                 logger.info("[%s] WhatsApp bridge decrypts incoming messages again.", self.name)
                 self._mark_connected()
             return
-        message = (f"WhatsApp is connected but cannot decrypt incoming messages ({health.get('failedMessages')} failed, "
-                   f"last: {health.get('lastError') or 'unknown'}); the paired session is out of sync. "
-                   "Re-pair from the dashboard or run `hermes whatsapp`.")
-        logger.error("[%s] %s", self.name, message)
-        # ``retrying`` like base's connected-but-not-delivering state; needs_attention stays with the connect path's writer.
-        self._write_runtime_status_safe("whatsapp_session_desync", platform_state="retrying",
-                                        error_code="whatsapp_session_desync", error_message=message)
+        self._session_desync_message = (
+            f"WhatsApp is connected but cannot decrypt incoming messages ({health.get('failedMessages')} failed, "
+            f"last: {health.get('lastError') or 'unknown'}); the paired session is out of sync. "
+            "Re-pair from the dashboard or run `hermes whatsapp`.")
+        logger.error("[%s] %s", self.name, self._session_desync_message)
+        if self._running:
+            self._mark_degraded()
 
     def _log_delivery_status(self, data: dict[str, Any]) -> None:
         """One gateway.log line per delivery/read status change of a message Hermes sent (Baileys

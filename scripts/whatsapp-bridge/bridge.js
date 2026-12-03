@@ -429,6 +429,9 @@ function enqueueDeliveryStatus(args) {
 
 // Process-wide, not per socket: a desynced session stays desynced across reconnects (#163178).
 const decryptHealth = createDecryptHealth();
+// The adapter has no /health poll while running, so a transition rides the next /messages poll in this
+// one-slot latest state, not in deliveryQueue: health is sent only on change and a receipt burst would evict it.
+let pendingDecryptHealth = null;
 
 function reportDecryptHealth(change) {
   const health = decryptHealth.snapshot();
@@ -438,11 +441,7 @@ function reportDecryptHealth(change) {
   } else {
     console.log('✅ WhatsApp decrypted an incoming message again; session healthy.');
   }
-  // The adapter has no /health poll while running: the transition rides the /messages queue it already drains.
-  deliveryQueue.push({ event: 'session_health', ...health, hint: health.state === 'failing' ? REPAIR_HINT : '' });
-  if (deliveryQueue.length > MAX_QUEUE_SIZE) {
-    deliveryQueue.shift();
-  }
+  pendingDecryptHealth = { event: 'session_health', ...health, hint: health.state === 'failing' ? REPAIR_HINT : '' };
 }
 
 let sock = null;
@@ -993,6 +992,8 @@ app.use(express.json());
 // Poll for new messages (long-poll style)
 app.get('/messages', (req, res) => {
   const msgs = messageQueue.splice(0, messageQueue.length).concat(deliveryQueue.splice(0, deliveryQueue.length));
+  if (pendingDecryptHealth) msgs.push(pendingDecryptHealth);
+  pendingDecryptHealth = null;
   res.json(msgs);
 });
 

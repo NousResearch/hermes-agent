@@ -183,7 +183,7 @@ describe('sidebar snapshot scoping', () => {
 
   it('swaps a cached page when the machine changes, never painting the old one', () => {
     saveSidebarSnapshot(localScope, [row('this-machine')])
-    const remoteScope = sidebarSnapshotScopeForProfile('default', remote('gw-1'))
+    const remoteScope = sidebarSnapshotScopeForProfile('default', remote('gw-1'))!
     saveSidebarSnapshot(remoteScope, [row('remote-machine')])
 
     hydrateSidebarSnapshot(localScope)
@@ -196,8 +196,8 @@ describe('sidebar snapshot scoping', () => {
   })
 
   it('separates two remote machines with the same profile name', () => {
-    const a = sidebarSnapshotScopeForProfile('default', remote('gw-a'))
-    const b = sidebarSnapshotScopeForProfile('default', remote('gw-b'))
+    const a = sidebarSnapshotScopeForProfile('default', remote('gw-a'))!
+    const b = sidebarSnapshotScopeForProfile('default', remote('gw-b'))!
 
     saveSidebarSnapshot(a, [row('a-row')])
     saveSidebarSnapshot(b, [row('b-row')])
@@ -224,7 +224,7 @@ describe('sidebar snapshot scoping', () => {
     expect(scope!.startsWith(`${SIDEBAR_SNAPSHOT_KEY_PREFIX}.`)).toBe(true)
 
     markSidebarSnapshotLive(scope!, [row('x')])
-    expect(readSidebarSnapshot(scope)).toHaveLength(1)
+    expect(readSidebarSnapshot(scope!)).toHaveLength(1)
   })
 })
 
@@ -301,7 +301,7 @@ describe('sidebar snapshot machine switches', () => {
     hydrateSidebarSnapshot(localScope)
     expect(isSidebarSnapshotPainted(localScope)).toBe(true)
 
-    ensureSidebarSnapshotForScope(sidebarSnapshotScopeForProfile('default', remote('gw-1')))
+    ensureSidebarSnapshotForScope(sidebarSnapshotScopeForProfile('default', remote('gw-1'))!)
 
     expect($sessions.get()).toEqual([])
     expect($sessionsLoading.get()).toBe(true)
@@ -312,7 +312,7 @@ describe('sidebar snapshot machine switches', () => {
     setSessions([row('live-row')])
     markSidebarSnapshotLive(localScope, $sessions.get())
 
-    ensureSidebarSnapshotForScope(sidebarSnapshotScopeForProfile('default', remote('gw-1')))
+    ensureSidebarSnapshotForScope(sidebarSnapshotScopeForProfile('default', remote('gw-1'))!)
 
     expect($sessions.get().map(session => session.id)).toEqual(['live-row'])
     expect($sessionsLoading.get()).toBe(false)
@@ -388,7 +388,7 @@ describe('sidebar snapshot persistence guard', () => {
     markSidebarSnapshotLive(leftScope, [row('kept')])
     setSessions([row('later')])
 
-    ensureSidebarSnapshotForScope(sidebarSnapshotScopeForProfile('default', remote('gw-1')))
+    ensureSidebarSnapshotForScope(sidebarSnapshotScopeForProfile('default', remote('gw-1'))!)
     vi.advanceTimersByTime(400)
 
     expect(readSidebarSnapshot(leftScope)!.map(session => session.id)).toEqual(['kept'])

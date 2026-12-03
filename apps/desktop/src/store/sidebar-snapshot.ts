@@ -96,7 +96,7 @@ function observeConnection(): void {
 export function sidebarSnapshotMachineKey(connection: HermesConnection | null | undefined): string {
   const connectionId = connection?.connectionId?.trim()
 
-  if (connectionId && connectionId !== 'local') {
+  if (connection && connectionId && connectionId !== 'local') {
     return `registry:${encodeURIComponent(connectionId)}:${encodeURIComponent(connection.baseUrl ?? '')}`
   }
 

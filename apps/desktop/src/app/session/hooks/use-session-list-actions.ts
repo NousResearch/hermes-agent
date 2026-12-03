@@ -238,7 +238,9 @@ function shouldSurfaceSessionsLoadError(args: {
     (args.snapshot.scope !== null && isSidebarSnapshotPainted(args.snapshot.scope))
   const retryable =
     Boolean(args.scopedRetry) ||
-    Boolean(args.recentsErrors?.filter(error => !args.storage?.[error.profile]).length)
+    Boolean(
+      args.recentsErrors?.filter(error => error.profile === undefined || !args.storage?.[error.profile]).length
+    )
 
   return provisional && retryable && (args.recentsSessions?.length ?? 0) === 0
 }

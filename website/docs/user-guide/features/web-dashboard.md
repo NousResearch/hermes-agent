@@ -577,12 +577,15 @@ How you get in afterwards depends on the address (details in
   through a one-use link.
 
 The dry run's last lines and the **Move** card with its confirmation say this before anything changes.
-The `hermes update` notice says that the address will serve the Webapp and points at the dry run.
+When `hermes update` moves a backend by itself, or prints why it did not, it says the same (see
+[Moving it during `hermes update`](#moving-it-during-hermes-update)).
 
 #### Keeping or restoring the dashboard {#keeping-or-restoring-the-dashboard}
 
-- **To keep the Web Dashboard at its address, do not move it.** Nothing moves by itself: the move runs
-  only when you run `--apply` or confirm the **Move** card, and `hermes update` only prints a notice.
+- **To keep the Web Dashboard at its address, turn the automatic move off** before you update:
+  `hermes config set gateway.auto_old_backend_migration false` on the default profile. Otherwise the move runs
+  when you run `--apply`, confirm the **Move** card, or when `hermes update` finds a backend whose move
+  nothing blocks (see [Moving it during `hermes update`](#moving-it-during-hermes-update)).
 - **To undo a finished move**, run `hermes gateway migrate --backends --restore`. It puts back
   `config.yaml` and `.env` from the backups, the gateway service as it was, and the old backend on its
   address with the enablement it had. It refuses when one of those files changed after the move (see
@@ -663,6 +666,26 @@ renamed to `.disabled`, so neither the next login nor a later `launchctl bootstr
 rollback undo all three.
 After a migration, `hermes update` leaves the stopped old backend stopped, and a second `--apply` says
 there is nothing to migrate.
+
+#### Moving it during `hermes update` {#moving-it-during-hermes-update}
+
+When an update finishes on the new code and still finds an old `hermes dashboard` / `hermes serve` backend
+of this profile, it runs the same dry run (`--apply --dry-run --json`). If the plan has no blocker and nothing
+that must be moved by hand, the update runs `--apply --yes` itself and prints the result: the address now
+served by the gateway's Webapp, that each browser signs in again, and the `--restore` command that undoes it.
+It never passes `--force-interrupt`. Otherwise it prints its notice, the reason, and the command to run:
+
+- a chat turn is running on the old backend, or its activity cannot be read;
+- anything else the dry run lists as a blocker, or a backend moved by hand (exit 6: Docker, Nix, a system
+  unit, Windows, a host without a user service manager);
+- an earlier move of this profile was rolled back, failed, or was undone with `--restore`, or its
+  `backend_migration.json` cannot be read: the update does not try again by itself;
+- the update did not finish (a gateway restart or another follow-up is owed): the next update tries again;
+- `gateway.auto_old_backend_migration` is `false` in the default profile's config (`hermes config set
+  gateway.auto_old_backend_migration false`). Only the automatic path reads it; `--apply` proceeds.
+
+The update itself never fails because of this step. A move it started runs to its end (it is never stopped
+half-way); if it fails it is rolled back like any other run, and `--status` shows it.
 
 The plan's "The move also" list (JSON `takes_over`) names what the move stops or replaces besides the old
 backend:
@@ -754,7 +777,7 @@ Where the command exits 6, the move is done by hand: [Docker and Compose](../doc
 [Windows](../windows-native.md#moving-a-dashboard-backend-to-the-gateway). There `--apply --detach` starts nothing
 either: it prints the same steps and exits 6. When the command exits 3 instead, something blocks the move and it
 prints no steps: fix what it names and run it again. After an update, `hermes update` names an old backend that
-still serves this profile and points at the dry run; it changes nothing itself. A backend still running a Hermes
+still serves this profile and points at the dry run; on these hosts it moves nothing itself. A backend still running a Hermes
 older than v2026.7.30 has no `/api/health`, so the dry run stops and says to restart that backend with the updated
 hermes first, then run the dry run again.
 

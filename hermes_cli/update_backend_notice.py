@@ -151,13 +151,23 @@ def _run_with_deadline(fn, timeout: float):
     return box[0] if box else None
 
 
-def print_old_backend_notice(plan, restart, *, timeout: float = _SCAN_TIMEOUT_SECONDS) -> None:
-    """Print :func:`old_backend_notice` after an update that saw an old backend (``plan`` is the update's
-    pre-update inventory, ``restart`` its restart outcome). Never raises, prints nothing on timeout or failure."""
+def print_old_backend_notice(plan, restart, *, timeout: float = _SCAN_TIMEOUT_SECONDS,
+                             update_complete: bool | None = None) -> None:
+    """After an update that saw an old backend (``plan`` is the update's pre-update inventory, ``restart`` its
+    restart outcome), move it to the gateway when nothing rules that out, else print :func:`old_backend_notice`
+    and why it was not moved (``update_backend_migration``). Older releases' update tails call this name from
+    the updated tree with no ``update_complete``. Never raises; prints nothing when the scan times out or fails."""
     from hermes_cli.update_cmd_common import _best_effort
     with _best_effort("Old backend notice after update failed: %s"):  # never fails a committed update
         if not update_saw_old_backend(plan, restart):
             return
         notice = _run_with_deadline(old_backend_notice, timeout)
-        if notice:
-            print(f"\n{notice}")
+        if not notice:
+            return
+        from hermes_constants import get_hermes_home
+        try:
+            from hermes_cli.update_backend_migration import move_or_explain
+            move_or_explain(get_hermes_home(), notice, restart, update_complete=update_complete)
+        except (Exception, SystemExit) as exc:  # health: allow BLE001 -- a committed update never fails here
+            logger.warning("Old backend move after update failed: %s", exc, exc_info=True)
+            print(f"\n{notice}\n  Not moved automatically: {exc or type(exc).__name__}.")

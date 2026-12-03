@@ -15,7 +15,7 @@ exclude-newer-span = "P3D"
 
 [options.exclude-newer-package]
 certifi = false
-ty = false
+ty = "2026-12-03T12:00:00Z"
 
 [manifest]
 overrides = [

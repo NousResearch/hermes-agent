@@ -711,10 +711,11 @@ override-dependencies = [
 # (#135589). Exact pins follow the same 3-day rule. The permanent exemption is CA
 # trust stores: a release that revokes or distrusts a compromised CA must reach
 # the lock the day it ships, because holding it back keeps the bad root trusted.
-# `ty` is temporarily exempted for Astral's stable 1.1.0 release (uploaded
-# 2026-12-03); remove once it clears the 3-day quarantine window (after 2026-12-06).
+# `ty` is temporarily bounded to a fixed UTC cutoff right after Astral's stable
+# 1.1.0 upload (2026-12-03T11:10:26Z), so no newer `ty` release can bypass the
+# 3-day quarantine; remove once 1.1.0 clears the 3-day window (after 2026-12-06).
 exclude-newer = "3 days"
-exclude-newer-package = { certifi = false, ty = false }
+exclude-newer-package = { certifi = false, ty = "2026-12-03T12:00:00Z" }
 
 [tool.setuptools]
 # Root single-file modules are derived by setup.py at build time from the

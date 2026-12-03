@@ -271,3 +271,37 @@ it('files the older local-only move when the newer write landing after it is ref
   expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject['s-1']).toBe(first.id)
   expect(shownProject('s-1')).toBe(first.id)
 })
+
+// Two in-flight `auto` PATCHes for one chat share the mutation client's identity, so the backend
+// applies one and replays its receipt: both replies carry the same revision.
+it.each([
+  ['the older reply lands first', [0, 1]],
+  ['the newer reply lands first', [1, 0]]
+])('files the newer of two local-only moves sharing one revision when %s', async (_order, landing) => {
+  recordPortalBackendProjectSupport(owner, true)
+  const first = createPortalProject(owner, 'Local one')!.project
+  const second = createPortalProject(owner, 'Local two')!.project
+  $sessions.set([{ id: 's-1', profile: 'default', project_id: 'p_gone', started_at: 1 } as SessionInfo])
+  const replies: ((value: unknown) => void)[] = []
+  setSessionProjectMembershipRemote.mockImplementation(
+    () =>
+      new Promise(resolve => {
+        replies.push(resolve)
+      })
+  )
+
+  const writes = [
+    moveSessionToPortalProjectSynced(owner, 's-1', first),
+    moveSessionToPortalProjectSynced(owner, 's-1', second)
+  ]
+
+  await vi.waitFor(() => expect(replies).toHaveLength(2))
+
+  for (const index of landing) {
+    replies[index]({ ok: true, project_id: null, revision: 2 })
+    await writes[index]
+  }
+
+  expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject['s-1']).toBe(second.id)
+  expect(shownProject('s-1')).toBe(second.id)
+})

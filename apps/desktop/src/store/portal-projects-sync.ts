@@ -50,11 +50,12 @@ const inFlightSync = new Map<string, Promise<void>>()
 const inFlightProjectSessions = new Map<string, Promise<void>>()
 // Membership writes to one chat can overlap (different targets are different mutation keys) and
 // their replies can land out of order. A reply patches the row only when its revision is newer
-// than the last one applied; ending the optimistic state and settling the local filing wait until
-// no newer write for that chat is in flight, and then follow the newest write that landed. The
-// record lives while any write for that chat is in flight.
+// than the last one applied, or equal and from a newer write (identical in-flight writes share one
+// mutation identity, so the backend replays one receipt to both); ending the optimistic state and
+// settling the local filing wait until no newer write for that chat is in flight, and then follow
+// the newest write that landed. The record lives while any write for that chat is in flight.
 interface MembershipWrites {
-  appliedRevision?: number
+  applied?: { generation: number; revision: number }
   /** The newest landed write still to settle; `localProjectId` is its local-only filing. */
   landed?: { localProjectId?: string }
   latest: number
@@ -225,14 +226,18 @@ export async function persistPortalSessionMembership(
     const res = await setSessionProjectMembershipRemote(sessionId, membership, scopeForPortalOwner(owner))
     recordPortalBackendProjectSupport(owner, true)
     const confirmed = Object.hasOwn(res, 'project_id') ? (res.project_id ?? null) : optimistic
-    const applied = writes.appliedRevision
+    const { applied } = writes
 
     const fresh =
-      typeof res.revision === 'number' ? applied === undefined || res.revision > applied : !newerWritePending()
+      typeof res.revision === 'number'
+        ? !applied ||
+          res.revision > applied.revision ||
+          (res.revision === applied.revision && generation > applied.generation)
+        : !newerWritePending()
 
     if (fresh) {
       if (typeof res.revision === 'number') {
-        writes.appliedRevision = res.revision
+        writes.applied = { generation, revision: res.revision }
       }
 
       writes.landed = { localProjectId }

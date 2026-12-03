@@ -2578,6 +2578,14 @@ export interface SubagentRosterEntry {
   session_id: string
   subagents?: number
   background?: number
+  tasks?: SubagentRosterTask[]
+}
+/** One live top-level child on ``subagent.roster`` (sidebar hover/focus popover). */
+export interface SubagentRosterTask {
+  subagent_id: string
+  goal: string
+  status: SubagentStatus
+  started_at?: number | null
 }
 export interface SubagentIdParams {
   session_id: string

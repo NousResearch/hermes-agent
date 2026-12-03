@@ -46094,6 +46094,13 @@
             "default": 0,
             "title": "Background",
             "type": "integer"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/SubagentRosterTask"
+            },
+            "title": "Tasks",
+            "type": "array"
           }
         },
         "required": [
@@ -46114,6 +46121,42 @@
           }
         },
         "title": "SubagentRosterResult",
+        "type": "object"
+      },
+      "SubagentRosterTask": {
+        "additionalProperties": false,
+        "description": "One live top-level child on ``subagent.roster`` (sidebar hover/focus popover).",
+        "properties": {
+          "subagent_id": {
+            "title": "Subagent Id",
+            "type": "string"
+          },
+          "goal": {
+            "title": "Goal",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SubagentStatus"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Started At"
+          }
+        },
+        "required": [
+          "subagent_id",
+          "goal",
+          "status"
+        ],
+        "title": "SubagentRosterTask",
         "type": "object"
       },
       "SubagentSnapshot": {

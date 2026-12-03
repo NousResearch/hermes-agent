@@ -22,9 +22,11 @@ _cache_lock = threading.Lock()
 _IDENTITY_KEYS = (
     "command",
     "args",
+    "cwd",
     "env",
     "url",
     "headers",
+    "identity_header",
     "auth",
     "oauth",
     "transport",
@@ -32,6 +34,14 @@ _IDENTITY_KEYS = (
     "client_key",
     "ssl_verify",
     "strict_redirect_headers",
+)
+_VIEW_POLICY_KEYS = (
+    "tools",
+    "trust",
+    "spend_limit",
+    "tool_costs",
+    "timeout",
+    "parallel",
 )
 
 # Prompt-injection indicators in MCP tool descriptions. WARNING-level only: log but never
@@ -415,6 +425,12 @@ def get_live_mcp_server_tools(name: str, *, include_runtime: bool = True) -> dic
 
 def transport_identity_digest(config: dict[str, Any]) -> str:
     payload = {key: config.get(key) for key in _IDENTITY_KEYS}
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def view_policy_digest(config: dict[str, Any]) -> str:
+    payload = {key: config.get(key) for key in _VIEW_POLICY_KEYS}
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 

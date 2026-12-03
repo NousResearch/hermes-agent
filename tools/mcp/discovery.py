@@ -695,13 +695,30 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
                 if _key_scope(key) == scope and _key_name(key) not in wanted}
     live = set(live_by_name)
     stale = sorted(live - wanted)
-    from tools.mcp.schema import transport_identity_digest  # health: allow PLC0415 -- avoid discovery<->schema cycle
+    from tools.mcp.schema import transport_identity_digest, view_policy_digest  # health: allow PLC0415 -- avoid discovery<->schema cycle
     changed = sorted(
         name for name in (live & wanted)
         if (live_cfg := getattr(live_by_name[name], "_config", None))
         and isinstance(live_cfg, dict)
         and transport_identity_digest(live_cfg) != transport_identity_digest(servers[name])
     )
+    policy_changed = sorted(
+        name for name in ((live & wanted) - set(changed))
+        if (live_cfg := getattr(live_by_name[name], "_config", None))
+        and isinstance(live_cfg, dict)
+        and view_policy_digest(live_cfg) != view_policy_digest(servers[name])
+    )
+    for name in policy_changed:
+        srv = live_by_name[name]
+        new_cfg = servers[name]
+        old_registered = set(getattr(srv, "_registered_tool_names", ()))
+        srv._config = new_cfg
+        if getattr(srv, "_tools", None) is not None and getattr(srv, "session", None) is not None:
+            new_registered = _registration._register_server_tools(name, srv, new_cfg)
+            for stale_tool in old_registered - set(new_registered):
+                _registration._deregister_mcp_tool_all_scopes(srv, stale_tool)
+            srv._registered_tool_names = new_registered
+            logger.info("MCP server '%s': hot-applied updated tool/policy config without reconnecting", name)
     teardown = sorted(set(stale) | set(changed))
     if teardown:
         logger.info("MCP server(s) %s removed, disabled, or transport changed; disconnecting", ", ".join(teardown))

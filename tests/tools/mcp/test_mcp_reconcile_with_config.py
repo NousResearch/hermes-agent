@@ -159,41 +159,62 @@ def test_reconcile_counts_adopted_shared_connection_as_live(monkeypatch, tmp_pat
             mcp_tool._server_tool_scopes.pop(("A", "x"), None)
 
 
-def test_reconcile_restarts_only_transport_changed_server_and_ignores_tool_filter(monkeypatch, tmp_path):
+def test_reconcile_restarts_only_transport_changed_server_and_hot_applies_view_policy(monkeypatch, tmp_path):
     from types import SimpleNamespace
     from tools.mcp import client as mcp_tool
     from tools.mcp import config as _config
     from tools.mcp import discovery as disc
     from tools.mcp import lifecycle as _lifecycle
+    from tools.mcp import registration as _reg
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(mcp_tool, "_mcp_registry_scope", lambda: None)
     torn_down: list[set[str]] = []
+    re_registered: list[tuple[str, dict]] = []
+    deregistered: list[str] = []
     monkeypatch.setattr(_lifecycle, "shutdown_mcp_servers", lambda *, scope=None, names=None: torn_down.append(set(names or ())))
     monkeypatch.setattr(disc, "discover_mcp_tools", lambda *a, **k: [])
+    monkeypatch.setattr(
+        _reg,
+        "_register_server_tools",
+        lambda name, srv, cfg: re_registered.append((name, cfg)) or ["mcp_a_read_x"],
+    )
+    monkeypatch.setattr(_reg, "_deregister_mcp_tool_all_scopes", lambda srv, t: deregistered.append(t))
 
-    live_a = SimpleNamespace(_config={"url": "https://a.example/mcp", "tools": {"exclude": []}})
-    live_b = SimpleNamespace(_config={"url": "https://b.example/mcp"})
+    live_a = SimpleNamespace(
+        _config={"url": "https://a.example/mcp", "tools": {"exclude": []}},
+        _tools=[SimpleNamespace(name="read_x"), SimpleNamespace(name="write_x")],
+        _registered_tool_names=["mcp_a_read_x", "mcp_a_write_x"],
+        session=object(),
+    )
+    live_b = SimpleNamespace(_config={"url": "https://b.example/mcp", "identity_header": "old-tok"})
+    live_c = SimpleNamespace(_config={"command": "node", "cwd": "/tmp/old"})
     with mcp_tool._lock:
         mcp_tool._servers["a"] = live_a
         mcp_tool._servers["b"] = live_b
+        mcp_tool._servers["c"] = live_c
         mcp_tool._server_scope_keys["a"] = None
         mcp_tool._server_scope_keys["b"] = None
+        mcp_tool._server_scope_keys["c"] = None
     try:
         monkeypatch.setattr(
             _config,
             "_load_mcp_config",
             lambda: {
-                "a": {"url": "https://a.example/mcp", "tools": {"exclude": ["write_x"]}},
-                "b": {"url": "https://b-v2.example/mcp"},
+                "a": {"url": "https://a.example/mcp", "tools": {"exclude": ["write_x"]}, "spend_limit": 1.0},
+                "b": {"url": "https://b.example/mcp", "identity_header": "new-tok"},
+                "c": {"command": "node", "cwd": "/tmp/new"},
             },
         )
         result = disc.reconcile_mcp_servers_with_config()
-        assert torn_down == [{"b"}]
-        assert result["removed"] == ["b"]
+        assert torn_down == [{"b", "c"}]
+        assert result["removed"] == ["b", "c"]
+        assert len(re_registered) == 1 and re_registered[0][0] == "a"
+        assert deregistered == ["mcp_a_write_x"]
+        assert live_a._registered_tool_names == ["mcp_a_read_x"]
     finally:
         with mcp_tool._lock:
-            for name in ("a", "b"):
+            for name in ("a", "b", "c"):
                 mcp_tool._servers.pop(name, None)
                 mcp_tool._server_scope_keys.pop(name, None)
 

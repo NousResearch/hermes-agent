@@ -775,18 +775,44 @@ def scan_file(path: Path, footguns: list[Footgun], *, text: str | None = None) -
         except OSError:
             return []
     path_str = str(path)
-    file_is_ascii = text.isascii()
-    text_lower = text.lower() if file_is_ascii and any(fg.needles_lower for fg in footguns) else ""
+    code_lines = _code_lines(text)
+    # One needle test per rule over everything the rules will see. A one-line triple-quoted
+    # string is cut out of `code`, joining what surrounds it, so the raw text is not enough.
+    all_code = "\n".join(code for _, _, code in code_lines)
+    file_is_ascii = all_code.isascii()
+    text_lower = all_code.lower() if file_is_ascii and any(fg.needles_lower for fg in footguns) else ""
     active_footguns = [
         fg for fg in footguns
         if not (fg.path_allowlist and any(s in path_str for s in fg.path_allowlist))
-        and _has_needle(fg, text, text_lower, is_ascii=file_is_ascii)
+        and _has_needle(fg, all_code, text_lower, is_ascii=file_is_ascii)
     ]
     if not active_footguns:
         return []
     need_line_lower = any(fg.needles_lower for fg in active_footguns)
     matches: list[tuple[int, str, Footgun]] = []
+    for i, line, code in code_lines:
+        code_is_ascii = file_is_ascii or code.isascii()
+        code_lower = code.lower() if code_is_ascii and need_line_lower else ""
+        for fg in active_footguns:
+            if not _has_needle(fg, code, code_lower, is_ascii=code_is_ascii):
+                continue
+            match = fg.pattern.search(code)
+            if not match:
+                continue
+            if fg.post_filter is not None:
+                try:
+                    if not fg.post_filter(match, line):
+                        continue
+                except (IndexError, AttributeError):
+                    # Post-filter assumed a named group that isn't there — skip.
+                    continue
+            matches.append((i, line.rstrip(), fg))
+    return matches
 
+
+def _code_lines(text: str) -> list[tuple[int, str, str]]:
+    """``(lineno, line, code)`` for each line the rules see: ``code`` is what they match against."""
+    out: list[tuple[int, str, str]] = []
     # Track whether we're inside a triple-quoted string (docstring/raw block).
     # Simple state machine — handles both ''' and """, toggled by the FIRST
     # triple-quote we see; we don't try to handle nested or f-string cases.
@@ -836,25 +862,9 @@ def scan_file(path: Path, footguns: list[Footgun], *, text: str | None = None) -
         if any(hint in line for hint in GUARD_HINTS):
             continue
         code = _strip_code(code_for_scan)
-        if not code.strip():
-            continue
-        code_is_ascii = file_is_ascii or code.isascii()
-        code_lower = code.lower() if code_is_ascii and need_line_lower else ""
-        for fg in active_footguns:
-            if not _has_needle(fg, code, code_lower, is_ascii=code_is_ascii):
-                continue
-            match = fg.pattern.search(code)
-            if not match:
-                continue
-            if fg.post_filter is not None:
-                try:
-                    if not fg.post_filter(match, line):
-                        continue
-                except (IndexError, AttributeError):
-                    # Post-filter assumed a named group that isn't there — skip.
-                    continue
-            matches.append((i, line.rstrip(), fg))
-    return matches
+        if code.strip():
+            out.append((i, line, code))
+    return out
 
 
 _DEFAULT_NEEDLES: dict[str, tuple[tuple[str, ...], bool]] = {

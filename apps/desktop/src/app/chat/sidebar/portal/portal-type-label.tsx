@@ -1,4 +1,4 @@
-import { type CSSProperties, useEffect, useLayoutEffect, useState } from 'react'
+import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { cn } from '@/lib/utils'
 
@@ -132,8 +132,8 @@ export interface PortalTypeLabelProps {
 }
 
 /** Fixed-slot label with per-letter erase/type transition (HADESK-284 § 2).
- *  Active transition timestamps live outside component state so mid-transition
- *  list re-renders resume from negative `--d` instead of restarting. */
+ *  Active transition timestamps live outside component state so a remount
+ *  mid-transition resumes from a negative `--d` instead of restarting. */
 export function PortalTypeLabel({
   slotKey,
   segments,
@@ -143,6 +143,7 @@ export function PortalTypeLabel({
   onTransitionStart
 }: PortalTypeLabelProps) {
   const [, setTick] = useState(0)
+  const slotRef = useRef<HTMLSpanElement | null>(null)
   const signature = signatureOf(segments)
   const now = nowMs()
   const existing = transitions.get(slotKey)
@@ -196,6 +197,18 @@ export function PortalTypeLabel({
   const elapsed = Math.max(0, now - active!.startedAt)
   const remaining = active!.duration > 0 ? active!.duration - elapsed : 0
   const transitioning = remaining > 0
+  const transitionStartedAt = transitioning ? active!.startedAt : null
+
+  // `--d` is how far into its transition the letters' animations begin: zero for a fresh transition,
+  // the elapsed time for letters remounted mid-way. It is written once, when the letters mount, and
+  // kept out of the render's style: a running CSS animation keeps its start time when its delay
+  // changes, so rewriting `--d` on a later re-render pushed the animation ahead by however long it
+  // had already played.
+  useLayoutEffect(() => {
+    if (transitionStartedAt !== null) {
+      slotRef.current?.style.setProperty('--d', `-${Math.floor(Math.max(0, nowMs() - transitionStartedAt))}ms`)
+    }
+  }, [transitionStartedAt])
 
   // A layout effect, so it runs before the row's own layout effects record the title's new width: the
   // row reveals from the width the title had before this label changed.
@@ -225,7 +238,6 @@ export function PortalTypeLabel({
   }
 
   const style = {
-    '--d': `-${Math.floor(elapsed)}ms`,
     '--ew': `${active!.ew}ms`,
     '--t0': `${active!.t0}ms`,
     '--tw': `${active!.tw}ms`
@@ -237,6 +249,7 @@ export function PortalTypeLabel({
       className={cn('portal-type-slot is-transitioning', className)}
       data-align={align}
       data-transitioning="true"
+      ref={slotRef}
       style={style}
     >
       <span aria-hidden="true" className="portal-type-old">

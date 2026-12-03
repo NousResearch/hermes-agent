@@ -42,6 +42,12 @@ it('counts only the redesigned band tools that are not hidden', () => {
   expect(titlebarAppActionsClusterCounts('right', 0, 0, 'advanced', hidden)).toEqual({ left: 3, right: 3 })
   expect(titlebarAppActionsClusterCounts('left', 0, 0, 'advanced', hidden)).toEqual({ left: 4, right: 2 })
   expect(
-    titlebarAppActionsClusterCounts('right', 0, 0, 'advanced', new Set([...hidden, 'history-back', 'history-forward', 'sidebar']))
+    titlebarAppActionsClusterCounts(
+      'right',
+      0,
+      0,
+      'advanced',
+      new Set([...hidden, 'history-back', 'history-forward', 'sidebar'])
+    )
   ).toEqual({ left: 0, right: 3 })
 })

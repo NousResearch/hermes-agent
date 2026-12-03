@@ -133,9 +133,11 @@ describe('default board event notifications', () => {
     // Its own board: the notifier's baselines are module state shared with the test below.
     let frame!: (data: unknown) => void
     let latest = 100
+
     const rest = vi.fn(async (path: string) =>
       path === '/boards' ? { current: 'heartbeat-board' } : { latest_event_id: latest }
     )
+
     dispose = bindApi(rest as never, { get: (_key, fallback) => fallback, set: vi.fn(), remove: vi.fn() }, (_p, cb) => {
       frame = cb
 

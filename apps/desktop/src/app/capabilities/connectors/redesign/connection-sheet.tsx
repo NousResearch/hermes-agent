@@ -114,11 +114,13 @@ export function ConnectionSheet({
   const hostedConnected = hostedWay?.connected === true
   const localInstalled = local !== null
   const localMode = !hostedConnected && localInstalled
+
   const tools = useConnectorTools(
     profile,
     hostedWay === null || localMode ? null : card.slug,
     hosted.listSlugs.has(card.slug)
   )
+
   const localTools = useLocalTools(controller, card, localMode)
   const connected = hostedConnected || localInstalled
   const waiting = !hostedConnected && (hostedWay?.state === 'connecting' || (operation !== null && !operation.settled))
@@ -248,6 +250,7 @@ export function ConnectionSheet({
   }
 
   const serverName = localServerName(card)
+
   const refreshTools = () => {
     if (hostedConnected) {
       tools.refresh()
@@ -259,6 +262,7 @@ export function ConnectionSheet({
   }
 
   const canReconnectLocal = localMode && canReauthenticateLocal(controller.servers[serverName], local)
+
   const reconnect = () => {
     if (hostedConnected) {
       onReconnect(accounts.length === 1 ? accounts[0] : undefined)
@@ -268,9 +272,11 @@ export function ConnectionSheet({
 
     void controller.authenticate(serverName)
   }
+
   const toolsEditable = canEditSheetTools(localMode, agentControls, hostedConnected, hosted)
   const plugin = card.plugin
   const openPlugins = plugin && onOpenPlugins ? () => onOpenPlugins(plugin) : undefined
+
   const menu = connected ? (
     <HeaderMenu
       canReconnect={canReconnectLocal}

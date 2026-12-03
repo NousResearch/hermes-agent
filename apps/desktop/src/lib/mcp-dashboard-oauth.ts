@@ -108,6 +108,7 @@ export async function completeMcpDesktopOAuth({
   if (!bridge && scope.connectionId !== 'local') {
     throw new Error(missingMcpBridgeMessage())
   }
+
   let listener: { id: string; redirectUri: string } | undefined
   let sessionId: string | undefined
   let authUrl: string | undefined

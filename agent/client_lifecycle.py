@@ -3,6 +3,7 @@
 ``ClientLifecycleMixin`` owns task cleanup, the shared primary client, per-request client caches
 (owner-thread close vs stranger-thread abort), credential rotation and route-derived headers.
 """
+import functools
 import logging
 import threading
 import time
@@ -95,6 +96,23 @@ def _follow_swap(agent: Any, old_key: Any, new_key: Any) -> None:
     cc = getattr(agent, "context_compressor", None)
     if getattr(cc, "api_key", None) == old_key and callable(adopt := getattr(cc, "adopt_main_credential", None)):
         adopt(agent)
+
+
+def credential_refresh_lock(agent: Any) -> threading.RLock:
+    """The agent's credential-refresh lock: one refresh of its key at a time across the turn thread and the
+    prompt-cache keep-alive's timer thread, so neither adopts, swaps or force-renews the credential while the
+    other is halfway through (a second forced Nous refresh would redeem the rotating grant again). Created
+    on first use (``setdefault`` is atomic), so agents built without ``__init__`` get one too."""
+    return vars(agent).setdefault("_credential_lock", threading.RLock())
+
+
+def _credential_locked(method):
+    """Run a credential-refresh method under :func:`credential_refresh_lock`."""
+    @functools.wraps(method)
+    def locked(self, *args, **kwargs):
+        with credential_refresh_lock(self):
+            return method(self, *args, **kwargs)
+    return locked
 
 
 def _blank_key(key: Any) -> bool:
@@ -684,6 +702,7 @@ class ClientLifecycleMixin:
             return False
         return self._adopt_openai_credentials(api_key, base_url, reason=f"{self.provider}_credential_refresh")
 
+    @_credential_locked
     def _try_refresh_nous_client_credentials(self, *, force: bool = True, require_account: str | None = None) -> bool:
         # Portal serves anthropic/* on the native Messages route, so either client kind may hold the expiring JWT.
         if self.provider != "nous" or self.api_mode not in ("chat_completions", "anthropic_messages"):
@@ -765,6 +784,15 @@ class ClientLifecycleMixin:
             logger.debug("Nous key pre-expiry adoption failed", exc_info=True)
             return False
 
+
+    def _refresh_request_credentials(self) -> None:
+        """The credential step the turn loop takes before each main-model request, for a sender outside
+        the loop (the prompt-cache keep-alive): adopt a Nous key about to expire (every loop iteration
+        does) and re-resolve a rotating Anthropic credential (every Messages request client does). Each
+        rebuilds ``client`` / ``_anthropic_client`` when it adopts a new credential."""
+        self._adopt_nous_key_before_expiry()
+        if self.api_mode == "anthropic_messages":
+            self._try_refresh_anthropic_client_credentials()
 
     def _resolve_env_credentials(self) -> Optional[tuple]:
         """Current ``.env``-sourced ``(api_key, base_url, default_base)`` for this provider, or ``None``.
@@ -925,6 +953,7 @@ class ClientLifecycleMixin:
         force-refresh the credential that issued the rejected token (#149065). A bound pool already forced its row."""
         return self._refresh_anthropic_client_credentials(after_401=True)
 
+    @_credential_locked
     def _refresh_anthropic_client_credentials(self, *, after_401: bool) -> bool:
         # Only native Anthropic rotates OAuth tokens; other anthropic_messages providers (MiniMax, Alibaba, ...)
         # and Azure use static keys — a refresh would pick up the ~/.claude OAuth token and break auth.

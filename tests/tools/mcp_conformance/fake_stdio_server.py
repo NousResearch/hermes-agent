@@ -69,4 +69,7 @@ def build_stdio_server() -> MCPServer:
 
 
 if __name__ == "__main__":
+    boot_marker = os.environ.get("FAKE_MCP_BOOT_MARKER")
+    if boot_marker:
+        Path(boot_marker).write_text(str(os.getpid()))
     build_stdio_server().run(transport="stdio")

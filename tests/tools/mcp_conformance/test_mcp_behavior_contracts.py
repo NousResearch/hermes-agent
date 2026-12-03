@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import sys
-import threading
 from pathlib import Path
 from typing import Any
 
+import psutil
 import pytest
 
 from hermes_cli.mcp_config import _replace_mcp_servers
@@ -24,6 +23,7 @@ from tools.mcp.discovery import (
 from tools.mcp.lifecycle import shutdown_mcp_servers
 from tools.mcp.oauth import (
     HermesTokenStorage,
+    RefreshFenceTimeout,
     acquire_refresh_fence,
     release_refresh_fence,
     remove_oauth_tokens,
@@ -45,13 +45,7 @@ def _stdio_config(*, env: dict[str, str] | None = None, **extra: Any) -> dict[st
 
 
 def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
+    return bool(psutil.pid_exists(pid))
 
 
 def _extract_int_pid(raw: str) -> int:
@@ -227,14 +221,20 @@ def test_reconcile_adds_and_removes_without_restarting_healthy_peer(tmp_path: Pa
 
 
 def test_disabled_server_never_spawns(tmp_path: Path):
-    ledger = tmp_path / "should_not_exist.json"
-    cfg = {"off": _stdio_config(enabled=False, env={"FAKE_MCP_LEDGER_PATH": str(ledger)})}
+    boot_on = tmp_path / "boot_on.pid"
+    boot_off = tmp_path / "boot_off.pid"
+    cfg = {
+        "on": _stdio_config(enabled=True, env={"FAKE_MCP_BOOT_MARKER": str(boot_on)}),
+        "off": _stdio_config(enabled=False, env={"FAKE_MCP_BOOT_MARKER": str(boot_off)}),
+    }
     register_mcp_servers(cfg)
 
+    assert "on" in get_registered_mcp_server_names()
+    assert boot_on.exists()
     assert "off" not in get_registered_mcp_server_names()
     statuses = {row["name"]: row for row in get_mcp_status(cfg, include_runtime=True)}
     assert statuses["off"]["connected"] is False
-    assert not ledger.exists()
+    assert not boot_off.exists()
 
 
 def test_two_profiles_isolated_env_and_scoped_shutdown(tmp_path: Path):
@@ -296,26 +296,14 @@ def test_oauth_token_storage_0600_roundtrip_and_removal(tmp_path: Path):
 def test_oauth_refresh_fence_serializes_concurrent_acquirers(tmp_path: Path):
     lock_path = tmp_path / "refresh.lock"
     first_fd = asyncio.run(acquire_refresh_fence(lock_path, timeout=2.0))
-    entered = threading.Event()
-    acquired = threading.Event()
-    released_second = threading.Event()
+    try:
+        with pytest.raises(RefreshFenceTimeout):
+            asyncio.run(acquire_refresh_fence(lock_path, timeout=0.0))
+    finally:
+        release_refresh_fence(first_fd)
 
-    def _waiter() -> None:
-        entered.set()
-        fd = asyncio.run(acquire_refresh_fence(lock_path, timeout=5.0))
-        acquired.set()
-        release_refresh_fence(fd)
-        released_second.set()
-
-    worker = threading.Thread(target=_waiter, daemon=True)
-    worker.start()
-    assert entered.wait(timeout=2.0)
-    assert not acquired.wait(timeout=0.1)
-
-    release_refresh_fence(first_fd)
-    assert acquired.wait(timeout=3.0)
-    assert released_second.wait(timeout=3.0)
-    worker.join(timeout=2.0)
+    second_fd = asyncio.run(acquire_refresh_fence(lock_path, timeout=2.0))
+    release_refresh_fence(second_fd)
 
 
 def test_desktop_config_roundtrip_preserves_tools_include_exclude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

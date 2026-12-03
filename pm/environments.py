@@ -371,6 +371,17 @@ def own_install_state_dir(project_root: Path) -> Path:
     return installs_root() / install_key(project_root)
 
 
+def committed_venv_under(project_root: Path, home: Path) -> Path | None:
+    """``own_state_committed_venv`` as a process started with ``HERMES_HOME=home`` would see it.
+
+    A client that starts a daemon for a home asks this before it picks the daemon's interpreter:
+    the daemon selects from that home's root, whatever home the client runs under. Raises
+    ``RuntimeError`` like ``committed_venv``.
+    """
+    state = get_default_hermes_root(home=home) / "installs" / install_key(project_root)
+    return _read_recorded_venv(state) or payload_venv(project_root)
+
+
 def _read_recorded_venv(state: Path) -> Path | None:
     path = state / "facts.json"
     try:
@@ -486,6 +497,22 @@ def site_packages(venv: Path) -> Path:
         return venv / "Lib/site-packages"
     version = venv_python_version(venv) or (sys.version_info.major, sys.version_info.minor)
     return venv / f"lib/python{version[0]}.{version[1]}/site-packages"
+
+
+def site_import_paths(site_dir: Path) -> list[str]:
+    """*site_dir* plus the paths its ``.pth`` files add, read as ``site.addsitedir`` reads them.
+
+    A Windows payload packs pure-Python SDKs into ``<pkg>.hpkg`` archives that ``_hermes_hpkg.pth``
+    puts on ``sys.path``, so their metadata is found only there. ``import`` lines never run here.
+    """
+    paths = [str(site_dir)]
+    for pth in sorted(site_dir.glob("*.pth")):
+        if pth.name.startswith("."):  # site skips dot-named .pth files
+            continue
+        for line in pth.read_text(encoding="utf-8-sig").splitlines():
+            if line.strip() and not line.startswith(("#", "import ", "import\t")):
+                paths.append(str(site_dir / line.rstrip()))
+    return paths
 
 
 def running_from_selected_environment(project_root: Path) -> bool:

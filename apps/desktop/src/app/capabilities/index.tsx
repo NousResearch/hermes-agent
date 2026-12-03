@@ -266,7 +266,7 @@ export function CapabilitiesView({
     connCopy,
     connectorsDrilldown,
     connectorsFrame,
-    connectorsLabel: redesignedInventory ? connCopy.page.title : undefined,
+    connectorsLabel: redesignedInventory ? connCopy.page.appsTab : undefined,
     description: pageDescription,
     fixedMode,
     modes,
@@ -572,7 +572,7 @@ function capabilitiesShellMeta({
   return {
     hideHeader: false,
     pageDescription: presentation.pageTitle ? description : undefined,
-    pageTitle: presentation.pageTitle ? t.sidebar.nav.capabilities : undefined,
+    pageTitle: presentation.pageTitle ? 'Plugins & skills' : undefined,
     tabs
   }
 }

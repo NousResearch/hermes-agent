@@ -1542,7 +1542,13 @@ export const frOverrides = {
       screenRecording: "Enregistrement de l'écran",
       driverHealth: 'État du pilote'
     },
-    about: { updates: 'Mises à jour', channel: frUpdateChannel },
+    about: {
+      updates: 'Mises à jour',
+      channel: frUpdateChannel,
+      prestageTitle: 'Préparer les mises à jour en arrière-plan',
+      prestageDesc: 'Télécharger et préparer les mises à jour pendant que Hermes tourne pour un redémarrage en quelques secondes.',
+      prestageFailed: 'Impossible d’enregistrer le réglage de préparation en arrière-plan'
+    },
     config: {
       minimizeToTrayTitle: 'Réduire dans la barre d’état',
       minimizeToTrayDesc:
@@ -3806,6 +3812,26 @@ export const frOverrides = {
       finishedUnread: 'Terminée — non lue',
       backgroundRunning: 'Tâche en arrière-plan en cours',
       draftSession: 'Brouillon — aucun message envoyé',
+      statusWorking: 'En cours',
+      statusNeedsYou: 'Vous attend',
+      statusNeedsInput: 'Saisie requise',
+      statusDelegatingSimple: count => `${count} en cours`,
+      statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'sous-agent' : 'sous-agents'}`,
+      statusBackgroundSimple: 'En cours',
+      statusBackgroundAdvanced: 'Tâche de fond',
+      popoverWorkingSimple: count => `Rédaction · ${count} ${count === 1 ? 'tâche' : 'tâches'} en cours`,
+      popoverWorkingAdvanced: count => `Rédaction · ${count} ${count === 1 ? 'sous-agent' : 'sous-agents'} en cours`,
+      popoverDelegatingSimple: count => `Finalisation · ${count} ${count === 1 ? 'tâche restante' : 'tâches restantes'}`,
+      popoverDelegatingAdvanced: count => `${count} ${count === 1 ? 'sous-agent' : 'sous-agents'} en cours`,
+      taskStatusRunning: 'En cours',
+      taskStatusDone: 'Terminé',
+      srDelegatingSimple: count => `réponse prête, ${count} ${count === 1 ? 'tâche encore' : 'tâches encore'} en cours`,
+      srDelegatingAdvanced: count => `réponse prête, ${count} ${count === 1 ? 'sous-agent encore' : 'sous-agents encore'} en cours`,
+      srAllTasksDoneSimple: 'toutes les tâches terminées',
+      srAllTasksDoneAdvanced: 'tous les sous-agents terminés',
+      rollupNeedsYou: count => `${count} vous attend`,
+      rollupWorking: count => `${count} en cours`,
+      rollupRunning: count => `${count} actif`,
       handoffOrigin: platform => `Transférée depuis ${platform}`,
       ownedByProfile: profile => `Profil : ${profile}`,
       renamed: 'Renommée',
@@ -4324,6 +4350,9 @@ export const frOverrides = {
     availableBodyNoChangelog:
       "Une version plus récente est prête. Les notes de version ne sont pas disponibles pour ce type d'installation.",
     updateNow: 'Mettre à jour maintenant',
+    restartToUpdate: 'Redémarrer pour mettre à jour',
+    updateStagedReady: 'Mise à jour prête — redémarrer pour appliquer',
+    updatePreparingBackground: 'Préparation de la mise à jour en arrière-plan…',
     maybeLater: 'Peut-être plus tard',
     moreChanges: count =>
       `+ ${count} ${count === 1 ? 'changement supplémentaire inclus' : 'changements supplémentaires inclus'}.`,

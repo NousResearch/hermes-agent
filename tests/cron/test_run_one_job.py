@@ -339,7 +339,7 @@ def test_run_one_job_exception_after_delivery_does_not_redeliver(monkeypatch):
     assert delivered == [("j5", "final response")]
     assert s.drain_delivery_queue(adapters={}, loop=None) == 0
     assert mark_calls[0] == (("j5", True, None), {
-        "delivery_error": None, "execution_id": "exec-j5", "status": "delivery_queued"})
+        "delivery_error": None, "execution_id": "exec-j5", "silent": False, "status": "delivery_queued"})
     assert mark_calls[1] == (
         ("j5", False, "bookkeeping boom"),
         {"delivery_error": None},

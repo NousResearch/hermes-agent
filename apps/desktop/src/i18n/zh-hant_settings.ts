@@ -817,7 +817,10 @@ export const zhHantSettings = {
     },
     about: {
       updates: '更新',
-      channel: zhHantUpdateChannel
+      channel: zhHantUpdateChannel,
+      prestageTitle: '在背景準備更新',
+      prestageDesc: '在 Hermes 執行時下載並準備應用程式更新，讓重新啟動只需幾秒鐘。',
+      prestageFailed: '無法儲存背景更新設定'
     },
     config: {
       minimizeToTrayTitle: '最小化至系統匣',

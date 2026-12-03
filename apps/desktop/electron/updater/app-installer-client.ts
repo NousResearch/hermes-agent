@@ -8,7 +8,7 @@ import { runAppInstallerChecker } from '../appinstaller-checker'
 import { AppInstallerStrategy, type AppInstallerStrategyDeps, createChannelAppInstallerStrategy } from './app-installer'
 import type { ChannelTarget } from './channel'
 import { verifyPreparedChannelInstaller } from './channel-windows-host'
-import { stageMsixPackage, stageMsixScript } from './msix-stage'
+import { readAppInstallerMainEntry, stageMsixPackage, stageMsixScript } from './msix-stage'
 import { registerUpdateRelaunch, type RelaunchRegistration } from './relaunch'
 import { startUpdateRelaunchWaiter } from './relaunch-waiter'
 
@@ -47,6 +47,13 @@ export function createAppInstallerStrategy(deps: AppInstallerClientDeps, target?
       prepare: url => stageAppInstallerFile(url, path.join(deps.app.getPath('userData'), 'updates')),
       open: file => deps.openPath(file)
     },
+    readDescriptorVersion: target
+      ? undefined
+      : async descriptorFile => {
+          const entry = await readAppInstallerMainEntry(descriptorFile)
+
+          return entry.version || null
+        },
     stagePackage: target
       ? undefined
       : (descriptorFile, descriptorUrl, onProgress) =>

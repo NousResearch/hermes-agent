@@ -241,19 +241,27 @@ class CompactionWindowMixin:
         adopt(self, prepared)
         return prepared.summary
 
-
     @staticmethod
     def _summary_placement(
         compressed: list[dict[str, Any]], tail_messages: list[dict[str, Any]], compress_start: int,
-    ) -> tuple[str, bool, bool, Optional[int]]:
-        """Pick the summary row's role so template-visible alternation holds.
-        Returns ``(summary_role, merge_into_tail, force_user_leading, first_tail_visible_idx)``. Roles
-        read the assembled (post-strip) head/tail and are TEMPLATE-VISIBLE: Mistral-strict templates
-        skip tool rows for alternation, so alternate against what the template counts."""
+    ) -> tuple[str, bool, bool, Optional[int], Optional[int]]:
+        """Pick the handoff row's role and carrier so provider-visible alternation holds on BOTH sides.
+
+        Returns ``(summary_role, merge_into_tail, force_user_leading, first_tail_visible_idx,
+        merge_into_head_idx)``. Roles read the assembled (post-strip) head/tail and are
+        TEMPLATE-VISIBLE: Mistral-strict templates skip tool rows for alternation, so alternate
+        against what the template counts.
+        """
         last_head_role: Optional[str] = "user"
+        last_head_visible_idx: Optional[int] = None
         if compressed:
             # None = all-exempt head: the summary opens the visible sequence and must be "user".
             last_head_role = _last_template_visible_role(compressed)
+            last_head_visible_idx = next(
+                (idx for idx in range(len(compressed) - 1, -1, -1)
+                 if _template_visible_role(compressed[idx]) is not None),
+                None,
+            )
         first_tail_visible_idx, first_tail_role = next(
             ((idx, role) for idx, role in enumerate(map(_template_visible_role, tail_messages)) if role is not None),
             (None, None),
@@ -267,13 +275,23 @@ class CompactionWindowMixin:
         )
         # Alternate against head first, then tail; None (all-exempt head) means "user".
         summary_role = "user" if last_head_role in {None, "assistant", "tool"} or force_user_leading else "assistant"
-        merge_into_tail = False
-        # Flip on a tail collision only if that doesn't collide with the head. All-exempt head pins "user";
-        # flipping would open the visible sequence with "assistant". Neither alternates: merge into the first tail row.
-        if first_tail_role is not None and summary_role == first_tail_role:
-            flipped = "assistant" if summary_role == "user" else "user"
-            if flipped != last_head_role and last_head_role is not None and not force_user_leading:
-                summary_role = flipped
-            else:
-                merge_into_tail = bool(tail_messages)
-        return summary_role, merge_into_tail, force_user_leading, first_tail_visible_idx
+        # A standalone row is only legal when it alternates against the head AND the tail. Checking the
+        # head alone let a forced-user handoff land directly behind a text-less (image-only) head row,
+        # which reads to every provider as two consecutive user turns.
+        if summary_role != last_head_role and summary_role != first_tail_role:
+            return summary_role, False, force_user_leading, first_tail_visible_idx, None
+        # Collision: flip only when the other role alternates against both sides and the
+        # zero-user-turn / leading-user pins allow it.
+        flipped = "assistant" if summary_role == "user" else "user"
+        if (not force_user_leading and last_head_role is not None
+                and flipped != last_head_role and flipped != first_tail_role):
+            return flipped, False, force_user_leading, first_tail_visible_idx, None
+        # No standalone role alternates: fold the handoff into a carried boundary row. The carrier keeps
+        # its own role, so it is only usable when THAT role still alternates against the other side. This
+        # also keeps a forced-user handoff on a role=user row (#58753 needs the surviving user turn); an
+        # assistant carrier would delete it, so a tail that opens on assistant cannot carry it.
+        if first_tail_role == summary_role and first_tail_visible_idx is not None:
+            return summary_role, True, force_user_leading, first_tail_visible_idx, None
+        if last_head_role == summary_role and last_head_visible_idx is not None:
+            return summary_role, False, force_user_leading, first_tail_visible_idx, last_head_visible_idx
+        return summary_role, False, force_user_leading, first_tail_visible_idx, None

@@ -4814,10 +4814,10 @@ Write only the summary body. Do not include any preamble or prefix."""
                 tail_messages.append(stripped)
         return tail_messages
 
-    def _merge_summary_into_tail_row(
+    def _merge_summary_into_boundary_row(
         self, msg: dict[str, Any], summary: str, summary_role: str, force_user_leading: bool,
     ) -> None:
-        """Fold the summary into a carried tail row (in place) when no standalone role alternates."""
+        """Fold the summary into a carried boundary row (in place) when no standalone role alternates."""
         old_content = msg.get("content", "")
         if force_user_leading and summary_role == "user":
             # Anthropic/Bedrock: summary must lead the first visible message; the real request
@@ -5018,10 +5018,16 @@ Write only the summary body. Do not include any preamble or prefix."""
         compressed = self._assemble_head(messages, compress_start)
         tail_messages = self._assemble_tail(messages, compress_end, scan.tail_start, scan.summary_indices)
         summary, compressed, tail_messages = with_skill_safety_rule(summary, compressed, tail_messages)
-        summary_role, merge_into_tail, force_user_leading, first_tail_visible_idx = (
+        summary_role, merge_into_tail, force_user_leading, first_tail_visible_idx, merge_into_head_idx = (
             self._summary_placement(compressed, tail_messages, compress_start)
         )
-        if not merge_into_tail:
+        if merge_into_head_idx is not None:
+            # The HEAD is the side that collides (e.g. a forced-user handoff behind an image-only
+            # user row): fold the handoff into that boundary row instead of appending a row that
+            # would read as a second consecutive user turn.
+            self._merge_summary_into_boundary_row(
+                compressed[merge_into_head_idx], summary, summary_role, force_user_leading)
+        elif not merge_into_tail:
             # End marker stops weak models treating the quoted summary as fresh input (#11475) or
             # regurgitating it (#33256).
             compressed.append({
@@ -5038,7 +5044,8 @@ Write only the summary body. Do not include any preamble or prefix."""
             if isinstance(msg, dict):
                 msg[_COMPACTION_TAIL_MARKER] = True
             if merge_into_tail and tail_idx == merge_target_idx:
-                self._merge_summary_into_tail_row(msg, summary, summary_role, force_user_leading)
+                self._merge_summary_into_boundary_row(
+                    msg, summary, summary_role, force_user_leading)
             compressed.append(msg)
         return compressed
 

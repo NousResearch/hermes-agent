@@ -13,6 +13,9 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
@@ -20,16 +23,19 @@ import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import {
   $sidebarOrdering,
+  $sidebarProfileFilter,
   $sidebarShowArchived,
   $sidebarStatusFilter,
   setSidebarOrdering,
   setSidebarShowArchived,
   type SidebarOrdering,
+  toggleSidebarProfileFilter,
   toggleSidebarStatusFilter
 } from '@/store/layout'
 import type { SessionStatusBucket } from '@/store/session-dot-state'
 import { $sessionsHaveCost } from '@/store/sidebar-archive'
 
+import { usePortalProfileOptions } from './portal-profile-options'
 import { effectivePortalOrdering, isPortalFilterViewCustomized } from './portal-session-filter'
 
 interface FilterOption<T extends string = string> {
@@ -52,6 +58,7 @@ function OptionGlyph({ option }: { option: FilterOption }) {
 /** Reset only the filter & sort options surfaced in the redesigned sidebar (preserving Classic manual drag order). */
 export function resetPortalSidebarFilters(): void {
   $sidebarStatusFilter.set([])
+  $sidebarProfileFilter.set([])
   setSidebarShowArchived(false)
 
   if (effectivePortalOrdering($sidebarOrdering.get()) !== 'updated') {
@@ -68,7 +75,12 @@ export function PortalFilterMenu() {
   const statusFilter = useStore($sidebarStatusFilter)
   const showArchived = useStore($sidebarShowArchived)
   const hasCost = useStore($sessionsHaveCost)
-  const customized = isPortalFilterViewCustomized(statusFilter, showArchived, ordering)
+  const profileFilter = useStore($sidebarProfileFilter)
+  const profileOptions = usePortalProfileOptions()
+  const customized = isPortalFilterViewCustomized(statusFilter, showArchived, ordering, profileFilter)
+  // A single agent has nothing to narrow; keep the submenu for a selection already persisted
+  // so it can always be undone.
+  const showProfiles = profileOptions.length > 1 || profileFilter.length > 0
 
   const orderings: FilterOption<SidebarOrdering>[] = [
     { icon: 'clock', id: 'updated', label: f.updated },
@@ -77,6 +89,7 @@ export function PortalFilterMenu() {
     { icon: 'symbol-numeric', id: 'tokens', label: f.tokens },
     ...(hasCost || ordering === 'cost' ? [{ icon: 'credit-card', id: 'cost' as const, label: f.cost }] : [])
   ]
+
   const statuses: FilterOption<SessionStatusBucket>[] = [
     { dot: sessionDotClassName('needs-input'), id: 'needs-input', label: f.needsInput },
     { dot: sessionDotClassName('working'), id: 'working', label: f.working },
@@ -153,6 +166,30 @@ export function PortalFilterMenu() {
           </DropdownMenuCheckboxItem>
         </DropdownMenuGroup>
 
+        {showProfiles ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>{f.profile}</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="max-h-80 overflow-y-auto">
+                {profileOptions.map(option => (
+                  <DropdownMenuCheckboxItem
+                    checked={profileFilter.includes(option.name)}
+                    key={option.name}
+                    onSelect={event => {
+                      keepOpen(event)
+                      toggleSidebarProfileFilter(option.name)
+                    }}
+                  >
+                    <Codicon aria-hidden className="text-muted-foreground" name="account" size="0.8125rem" />
+                    {option.label}
+                  </DropdownMenuCheckboxItem>
+                ))}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          </>
+        ) : null}
+
         {customized ? (
           <>
             <DropdownMenuSeparator />
@@ -170,8 +207,10 @@ export function PortalActiveFilterBar() {
   const ordering = effectivePortalOrdering(useStore($sidebarOrdering))
   const statusFilter = useStore($sidebarStatusFilter)
   const showArchived = useStore($sidebarShowArchived)
+  const profileFilter = useStore($sidebarProfileFilter)
+  const profileOptions = usePortalProfileOptions()
 
-  if (!isPortalFilterViewCustomized(statusFilter, showArchived, ordering)) {
+  if (!isPortalFilterViewCustomized(statusFilter, showArchived, ordering, profileFilter)) {
     return null
   }
 
@@ -200,6 +239,10 @@ export function PortalActiveFilterBar() {
 
   for (const status of statusFilter) {
     parts.push(statusLabels[status])
+  }
+
+  for (const name of profileFilter) {
+    parts.push(profileOptions.find(option => option.name === name)?.label ?? name)
   }
 
   if (ordering !== 'updated') {

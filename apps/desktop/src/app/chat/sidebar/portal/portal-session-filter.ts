@@ -1,6 +1,7 @@
 import type { SessionInfo } from '@/hermes'
 import type { AgentChatOrder } from '@/store/agent-sidebar-preferences'
 import type { SidebarOrdering } from '@/store/layout'
+import { normalizeProfileKey } from '@/store/profile'
 import { type SessionDotState, sessionStatusBucket, type SessionStatusBucket, sessionStatusRank } from '@/store/session-dot-state'
 import { sessionCostUsd } from '@/store/sidebar-archive'
 
@@ -14,17 +15,22 @@ export function effectivePortalOrdering(ordering: SidebarOrdering): SidebarOrder
 
 export function hasPortalSessionFilter(
   statusFilter: readonly SessionStatusBucket[],
-  showArchived: boolean
+  showArchived: boolean,
+  profileFilter: readonly string[] = []
 ): boolean {
-  return statusFilter.length > 0 || showArchived
+  return statusFilter.length > 0 || showArchived || profileFilter.length > 0
 }
 
 export function isPortalFilterViewCustomized(
   statusFilter: readonly SessionStatusBucket[],
   showArchived: boolean,
-  ordering: SidebarOrdering
+  ordering: SidebarOrdering,
+  profileFilter: readonly string[] = []
 ): boolean {
-  return hasPortalSessionFilter(statusFilter, showArchived) || effectivePortalOrdering(ordering) !== 'updated'
+  return (
+    hasPortalSessionFilter(statusFilter, showArchived, profileFilter) ||
+    effectivePortalOrdering(ordering) !== 'updated'
+  )
 }
 /** Narrow sessions to those matching any selected status bucket (no-op when empty). */
 export function filterPortalSessions(
@@ -37,6 +43,57 @@ export function filterPortalSessions(
   }
 
   return rows.filter(row => statusFilter.includes(sessionStatusBucket(dotStates[row.id])))
+}
+
+/** Narrow rows to the chosen agents.
+ *
+ * The shared `$sidebarProfileFilter` holds PROFILE NAMES (Classic's key space), so the
+ * redesign narrows by the profile half of a row's agent identity: the profile its backend
+ * serves, exactly what `sessionAgentKey` files the row under. A row without a profile of its
+ * own belongs to `default` — the same key `sessionAgentKey` gives it — so it narrows with the
+ * default agent rather than vanishing under every filter.
+ *
+ * Narrowing by name (not by machine) is what keeps one selection meaningful in BOTH shells:
+ * Classic knows profiles by name only, and the same persisted names must select the same
+ * rows here.
+ */
+export function filterPortalSessionsByProfile(
+  rows: readonly SessionInfo[],
+  profileFilter: readonly string[]
+): SessionInfo[] {
+  if (profileFilter.length === 0) {
+    return [...rows]
+  }
+
+  return rows.filter(row => profileFilter.includes(normalizeProfileKey(row.profile)))
+}
+
+/** The agent names the filter offers: every profile a chat can be filed under — the roster's
+ *  agents (by the profile they SERVE, the half of their identity a chat row carries), the
+ *  gateway's own profile list, and the profiles of the chats already loaded. Without the
+ *  loaded rows an agent whose profile the roster never named would have no selectable name,
+ *  and its chats could never be singled out.
+ */
+export function portalProfileFilterNames(sources: {
+  agents: readonly { profile: string; targetProfile?: string }[]
+  profiles: readonly { name: string }[]
+  sessions: readonly SessionInfo[]
+}): string[] {
+  const names = new Set<string>()
+
+  for (const agent of sources.agents) {
+    names.add(normalizeProfileKey(agent.targetProfile || agent.profile))
+  }
+
+  for (const profile of sources.profiles) {
+    names.add(normalizeProfileKey(profile.name))
+  }
+
+  for (const session of sources.sessions) {
+    names.add(normalizeProfileKey(session.profile))
+  }
+
+  return [...names].sort()
 }
 
 function sortKeyOf(

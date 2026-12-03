@@ -35,6 +35,7 @@ import {
   $pinnedSessionIds,
   $sidebarOpen,
   $sidebarPinsOpen,
+  $sidebarProfileFilter,
   $sidebarRecentsOpen,
   $sidebarShowArchived,
   requestSessionSearchFocus,
@@ -294,6 +295,27 @@ describe('Portal sidebar', () => {
     expect(defaultAgent.getAttribute('aria-current')).toBe('true')
     expect(research.hasAttribute('aria-current')).toBe(false)
     expect($activeGatewayProfile.get()).toBe('default')
+  })
+
+  it('narrows agent chats by the shared profile filter but keeps pinned chats visible', () => {
+    $sessions.set([
+      makeSessionInfo({ id: 'pinned', title: 'Pinned plan', profile: 'research', pinned: true }),
+      makeSessionInfo({ id: 'regular', title: 'Regular chat', profile: 'default' }),
+      makeSessionInfo({ id: 'bare', title: 'Bare chat', profile: undefined }),
+      makeSessionInfo({ id: 'rchat', title: 'Research chat', profile: 'research' })
+    ])
+    act(() => $sidebarProfileFilter.set(['research']))
+
+    try {
+      mount()
+      expect(screen.getByText('Research chat')).toBeTruthy()
+      expect(screen.queryByText('Regular chat')).toBeNull()
+      // A row with no profile files under `default`, so it narrows out with it.
+      expect(screen.queryByText('Bare chat')).toBeNull()
+      expect(within(screen.getByRole('region', { name: 'Pinned' })).getByText('Pinned plan')).toBeTruthy()
+    } finally {
+      act(() => $sidebarProfileFilter.set([]))
+    }
   })
 
   it('keeps server-pinned chats reachable and resumes the exact session', () => {

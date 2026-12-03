@@ -6,6 +6,7 @@ import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { en } from '@/i18n/en'
 import {
   $sidebarOrdering,
+  $sidebarProfileFilter,
   $sidebarShowArchived,
   $sidebarStatusFilter,
   setSidebarOrdering,
@@ -17,7 +18,14 @@ import { stubMenuDomApis } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { PortalActiveFilterBar, PortalFilterMenu, resetPortalSidebarFilters } from './portal-filter-menu'
-import { filterPortalSessions, sortPortalSessions } from './portal-session-filter'
+import {
+  filterPortalSessions,
+  filterPortalSessionsByProfile,
+  hasPortalSessionFilter,
+  isPortalFilterViewCustomized,
+  portalProfileFilterNames,
+  sortPortalSessions
+} from './portal-session-filter'
 
 beforeEach(() => {
   stubMenuDomApis()
@@ -46,6 +54,7 @@ describe('portal-session-filter (HADESK-247)', () => {
     output_tokens: 50,
     started_at: 100
   })
+
   const s2 = makeSessionInfo({
     actual_cost_usd: 0.5,
     id: 's2',
@@ -54,6 +63,7 @@ describe('portal-session-filter (HADESK-247)', () => {
     output_tokens: 1000,
     started_at: 250
   })
+
   const s3 = makeSessionInfo({
     actual_cost_usd: 0.01,
     id: 's3',
@@ -62,6 +72,7 @@ describe('portal-session-filter (HADESK-247)', () => {
     output_tokens: 5,
     started_at: 50
   })
+
   const dots: Record<string, SessionDotState> = { s1: 'idle', s2: 'unread', s3: 'working' }
 
   it('filters sessions by selected status buckets (folding background/stalled into working)', () => {
@@ -81,6 +92,74 @@ describe('portal-session-filter (HADESK-247)', () => {
     expect(
       sortPortalSessions([s1, s2, s3], 'updated', dots, { at: 500_000, ids: ['s3', 's1', 's2'] }).map(s => s.id)
     ).toEqual(['s3', 's1', 's2'])
+  })
+})
+
+describe('portal profile filter helpers', () => {
+  const a = makeSessionInfo({ id: 'a', profile: 'alpha' })
+  const b = makeSessionInfo({ id: 'b', profile: 'Beta' })
+  const none = makeSessionInfo({ id: 'n', profile: undefined })
+  const dflt = makeSessionInfo({ id: 'd', profile: 'default' })
+
+  it('narrows by exact profile name; rows with no profile belong to default', () => {
+    const rows = [a, b, none, dflt]
+    expect(filterPortalSessionsByProfile(rows, []).map(r => r.id)).toEqual(['a', 'b', 'n', 'd'])
+    expect(filterPortalSessionsByProfile(rows, ['Beta']).map(r => r.id)).toEqual(['b'])
+    expect(filterPortalSessionsByProfile(rows, ['default']).map(r => r.id)).toEqual(['n', 'd'])
+    expect(filterPortalSessionsByProfile(rows, ['alpha', 'Beta']).map(r => r.id)).toEqual(['a', 'b'])
+  })
+
+  it('counts a profile selection as a filter and as a customized view', () => {
+    expect(hasPortalSessionFilter([], false, [])).toBe(false)
+    expect(hasPortalSessionFilter([], false, ['alpha'])).toBe(true)
+    expect(isPortalFilterViewCustomized([], false, 'updated', [])).toBe(false)
+    expect(isPortalFilterViewCustomized([], false, 'updated', ['alpha'])).toBe(true)
+  })
+
+  it('collects profile names from agents, gateway profiles and loaded rows', () => {
+    expect(
+      portalProfileFilterNames({
+        agents: [{ profile: 'x', targetProfile: 'zed' }],
+        profiles: [{ name: 'alpha' }],
+        sessions: [a, none]
+      })
+    ).toEqual(['alpha', 'default', 'zed'])
+  })
+})
+
+describe('PortalFilterMenu profile submenu', () => {
+  const renderAll = () =>
+    render(
+      <RootTooltipProvider>
+        <PortalFilterMenu />
+        <PortalActiveFilterBar />
+      </RootTooltipProvider>
+    )
+
+  it('is hidden when only one profile is available', async () => {
+    $sessions.set([makeSessionInfo({ id: 'a', profile: 'alpha' })])
+    renderAll()
+    openMenu()
+    await screen.findByRole('menuitemradio', { name: en.sidebar.filter.created })
+    expect(screen.queryByText(en.sidebar.filter.profile)).toBeNull()
+  })
+
+  it('toggles the shared profile filter, shows it in the bar, and Reset clears it', async () => {
+    $sessions.set([makeSessionInfo({ id: 'a', profile: 'alpha' }), makeSessionInfo({ id: 'b', profile: 'beta' })])
+    renderAll()
+    openMenu()
+
+    const trigger = await screen.findByText(en.sidebar.filter.profile)
+    fireEvent.keyDown(trigger, { key: 'ArrowRight' })
+    fireEvent.click(await screen.findByRole('menuitemcheckbox', { name: /beta/i }))
+    expect($sidebarProfileFilter.get()).toEqual(['beta'])
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    expect(screen.getByRole('button', { name: en.sidebar.filter.filters }).getAttribute('data-active')).toBe('true')
+    expect(screen.getByRole('status').textContent).toMatch(/beta/i)
+
+    fireEvent.click(screen.getByRole('button', { name: en.sidebar.filter.resetToDefaults }))
+    expect($sidebarProfileFilter.get()).toEqual([])
+    expect(screen.queryByRole('status')).toBeNull()
   })
 })
 

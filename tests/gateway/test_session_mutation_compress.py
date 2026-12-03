@@ -99,7 +99,9 @@ def run_compress_case(tmp_path, mode, in_place):
                 return await call('session.resume', session_id=sid)
             # The configured tail (6) must beat what a leaked profile edit (tail=1) still keeps by
             # token budget (~4 user turns), and leave older turns to compress: 9 turns do both.
-            history_count = 9
+            # Safe mode ignores the profile, keeps one tail turn and runs each turn in a fresh
+            # managed worker (~2 s each): 4 turns already leave history to compress.
+            history_count = 4 if mode == 'safe' else 9
             for i in range(history_count):
                 before = await turn('HISTORY_' + str(i))
             params = dict(session_id=sid, request_id='compress', operation='compress', payload={},

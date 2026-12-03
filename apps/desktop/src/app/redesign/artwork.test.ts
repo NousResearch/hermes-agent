@@ -88,13 +88,30 @@ describe('installArtworkAttributes', () => {
     root = document.createElement('html')
     localStorage.clear()
     localStorage.setItem('hermes-boot-color-scheme', 'dark')
+    // Rotation tests explicitly opt into launch rotation (null); fresh installs default to NO_ARTWORK.
+    $artworkChoice.set(null)
   })
 
   afterEach(() => {
     dispose()
     $shellChoice.set(null)
-    $artworkChoice.set(null)
+    $artworkChoice.set('none')
     localStorage.clear()
+  })
+
+  it('defaults to no background on a fresh install without touching the rotation', async () => {
+    vi.resetModules()
+    const fresh = await import('./artwork')
+    const { $shellChoice: freshShell } = await import('@/store/shell-variant')
+    freshShell.set(true)
+    const disposeFresh = fresh.installArtworkAttributes(root)
+
+    expect(fresh.$artworkChoice.get()).toBe('none')
+    expect(root.dataset.artworkDark).toBe('none')
+    expect(root.dataset.artworkLight).toBe('none')
+    expect(localStorage.getItem(ARTWORK_KEY)).toBeNull()
+    disposeFresh()
+    freshShell.set(null)
   })
 
   it('names the launch artwork for both themes before the first paint, and records the launch', () => {
@@ -192,7 +209,7 @@ describe('installArtworkAttributes', () => {
 
   // What a build without the "none" choice does with one stored by a build that has it (a revert,
   // or an older client reading the synced preference): any value it does not know is no choice.
-  it('reads a stored choice it does not know as no choice, and rotates', async () => {
+  it('reads a stored choice it does not know as no background', async () => {
     localStorage.setItem(ARTWORK_CHOICE_KEY, 'no-such-artwork')
     vi.resetModules()
     const fresh = await import('./artwork')
@@ -200,8 +217,8 @@ describe('installArtworkAttributes', () => {
     freshShell.set(true)
     const disposeFresh = fresh.installArtworkAttributes(root)
 
-    expect(fresh.$artworkChoice.get()).toBeNull()
-    expect(root.dataset.artworkDark).toBe('ascend')
+    expect(fresh.$artworkChoice.get()).toBe('none')
+    expect(root.dataset.artworkDark).toBe('none')
     disposeFresh()
     freshShell.set(null)
   })

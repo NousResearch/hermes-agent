@@ -64,14 +64,12 @@ export const NO_ARTWORK = 'none'
 
 export type ArtworkChoice = Artwork | typeof NO_ARTWORK
 
-/** The artwork the person chose (or none at all), or null: never chosen, so the launches rotate. An
- *  appearance preference like the accent (a machine-level UI preference, lib/ui-preferences/keys.ts),
- *  where the rotation itself stays per device. A stored value this build does not know reads as no
- *  choice, which is also what an older build makes of "none". */
+/** The artwork the person chose (defaults to NO_ARTWORK / no background on fresh installs), or null
+ *  when the user explicitly re-enables rotating launches via Settings' artwork toggle. */
 export const ARTWORK_CHOICE_KEY = 'hermes.desktop.portalArtwork.v1'
 
-export const $artworkChoice = persistentAtom<ArtworkChoice | null>(ARTWORK_CHOICE_KEY, null, {
-  decode: raw => (raw === NO_ARTWORK || isArtwork(raw) ? raw : null),
+export const $artworkChoice = persistentAtom<ArtworkChoice | null>(ARTWORK_CHOICE_KEY, NO_ARTWORK, {
+  decode: raw => (raw === NO_ARTWORK || isArtwork(raw) ? raw : NO_ARTWORK),
   encode: value => value
 })
 

@@ -304,7 +304,8 @@ export function isStaleLocalGatewayError(error: unknown): boolean {
 
 export async function redialLocalGateway<TEndpoint, TResult>(deps: {
   ensure: () => Promise<TEndpoint>
-  forget: () => Promise<void> | void
+  /** Retires `failed`, the descriptor whose owner is gone, and nothing else. */
+  forget: (failed: TEndpoint) => Promise<void> | void
   use: (endpoint: TEndpoint) => Promise<TResult>
 }): Promise<TResult> {
   const first = await deps.ensure()
@@ -313,7 +314,7 @@ export async function redialLocalGateway<TEndpoint, TResult>(deps: {
     return await deps.use(first)
   } catch (error) {
     if (!isStaleLocalGatewayError(error)) {throw error}
-    await deps.forget()
+    await deps.forget(first)
 
     return deps.use(await deps.ensure())
   }
@@ -323,7 +324,7 @@ export async function redialLocalGateway<TEndpoint, TResult>(deps: {
  *  `prepare`, re-ensuring once when the cached owner is gone (`redialLocalGateway`). */
 export function localGatewayDial<T extends { baseUrl: string; gatewayEndpoint?: GatewayEndpoint }>(opts: {
   ensure: () => Promise<T>
-  forget: () => Promise<void> | void
+  forget: (failed: T) => Promise<void> | void
   launchHome: string
   mint?: typeof mintLocalGatewayTicket
   prepare: (baseUrl: string, ticket: string) => string
@@ -340,6 +341,13 @@ export function localGatewayDial<T extends { baseUrl: string; gatewayEndpoint?: 
     use: async current => {
       // Callers check the first descriptor; a re-ensure may still answer without one.
       if (!current.gatewayEndpoint) {throw new Error('Local gateway connection has no gateway endpoint')}
+
+      // Another host's gateway mints over its own ticket command; the socket ticket is host-scoped.
+      if (isRemoteGatewayDescriptor(current)) {
+        const profile = purpose === 'interactive' ? null : remoteTicketProfile(current.gatewayEndpoint, opts.profile)
+
+        return opts.prepare(current.baseUrl, await remoteTicketsOf(current as RemoteGatewayDescriptor).mint(purpose, profile))
+      }
 
       return opts.prepare(current.baseUrl, await mint(await routedTicketEndpoint(current.gatewayEndpoint, opts.profile, opts.launchHome), purpose))
     }
@@ -517,8 +525,11 @@ export async function routedTicketEndpoint(endpoint: GatewayEndpoint, urlOrProfi
   return { ...routed, profile_id: home }
 }
 
-/** Every purpose a Desktop mints a gateway ticket for (gateway/runtime_bootstrap.py). */
-export type GatewayTicketPurpose = 'interactive' | 'native-http' | 'native-profile-create' | 'native-profile-registry'
+/** Every purpose a Desktop mints a gateway ticket for (gateway/runtime_bootstrap.py). A host
+ *  reached over SSH must offer all of them (ssh-gateway-attach.ts REQUIRED_TICKET_PURPOSES). */
+export const GATEWAY_TICKET_PURPOSES = ['interactive', 'native-http', 'native-profile-create', 'native-profile-registry'] as const
+
+export type GatewayTicketPurpose = (typeof GATEWAY_TICKET_PURPOSES)[number]
 
 /** The native grant a REST request needs. Creating a profile and renaming/deleting the one a path
  *  names are registry operations with grants of their own; every other route is `native-http`. */
@@ -547,7 +558,92 @@ export function nativeGrantRoute(url: string, body?: unknown, method?: string): 
   return typeof profile === 'string' && profile.trim() ? profile : url
 }
 
+/** Mints the tickets of a gateway another host runs, over that host's `hermes gateway tickets
+ *  --serve` (ssh-gateway-attach.ts). `profile` is a profile NAME on that host; null: its own. */
+export interface RemoteGatewayTickets {
+  mint(purpose: GatewayTicketPurpose, profile?: null | string): Promise<string>
+}
+
+// Descriptors cross IPC to the renderer and are copied with spreads in main, so they carry only
+// data. The minter of the tunnel at `baseUrl` to gateway instance `instance_id` lives here, set
+// while that SSH connection is attached and cleared when it detaches.
+const remoteGatewayTickets = new Map<string, RemoteGatewayTickets>()
+
+function remoteTicketsKey(baseUrl: string, endpoint: GatewayEndpoint): string {
+  return `${new URL(baseUrl).origin}\n${endpoint.instance_id}`
+}
+
+export function registerRemoteGatewayTickets(baseUrl: string, endpoint: GatewayEndpoint, tickets: RemoteGatewayTickets): () => void {
+  assertRemoteGatewayEndpoint(endpoint)
+  const key = remoteTicketsKey(baseUrl, endpoint)
+  remoteGatewayTickets.set(key, tickets)
+
+  return () => {
+    if (remoteGatewayTickets.get(key) === tickets) {remoteGatewayTickets.delete(key)}
+  }
+}
+
+function assertRemoteGatewayEndpoint(endpoint: GatewayEndpoint): void {
+  if (endpoint?.transport !== 'ssh') {throw new Error('Not a remote gateway endpoint')}
+}
+
+/** A descriptor whose gateway is another host's, reached through a tunnel at `baseUrl`. */
+export interface RemoteGatewayDescriptor {
+  baseUrl: string
+  gatewayEndpoint: GatewayEndpoint
+}
+
+export function isRemoteGatewayDescriptor(descriptor: unknown): boolean {
+  const candidate = descriptor as Partial<RemoteGatewayDescriptor> | null | undefined
+
+  return Boolean(candidate?.gatewayEndpoint?.transport === 'ssh' && typeof candidate.baseUrl === 'string')
+}
+
+/** The attached minter for `descriptor`; a detached one reads as a gone owner, so a redial attaches again. */
+function remoteTicketsOf(descriptor: RemoteGatewayDescriptor): RemoteGatewayTickets {
+  const tickets = remoteGatewayTickets.get(remoteTicketsKey(descriptor.baseUrl, descriptor.gatewayEndpoint))
+
+  if (!tickets) {throw new Error('Gateway ticket channel is closed')}
+
+  return tickets
+}
+
+/** The profile name a remote endpoint was attached in (`<root>/profiles/<name>`, else `default`). */
+function remoteOwnProfileName(endpoint: GatewayEndpoint): string {
+  const home = endpoint.profile_id.replace(/[\\/]+$/, '')
+  const parts = home.split(/[\\/]/)
+
+  return parts.length >= 2 && parts[parts.length - 2] === 'profiles' ? parts[parts.length - 1] : 'default'
+}
+
+/** The profile a remote ticket names for `urlOrProfile`: null for the endpoint's own (and for no
+ *  selector), else the name, which the host's `tickets --serve` resolves and the gateway checks. */
+export function remoteTicketProfile(endpoint: GatewayEndpoint, urlOrProfile: string, method?: string): null | string {
+  const profile = (/^[a-z]+:\/\//.test(urlOrProfile) ? scopedProfileOf(new URL(urlOrProfile), method) : urlOrProfile)?.trim()
+
+  if (!profile || profile === 'current' || profile === remoteOwnProfileName(endpoint)) {return null}
+
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(profile)) {throw new Error('Invalid profile route')}
+
+  return profile
+}
+
+/** A remote gateway's REST grant: the URL must be the tunnel's, the ticket comes from the host. */
+export async function remoteGatewayHttpHeaders(descriptor: RemoteGatewayDescriptor, url: string, method = 'GET', body?: unknown) {
+  if (new URL(url).origin !== new URL(descriptor.baseUrl).origin) {
+    throw new Error('Native gateway HTTP origin mismatch')
+  }
+
+  const purpose = nativeGrantPurpose(url, method)
+
+  return { 'X-Hermes-Gateway-Ticket': await remoteTicketsOf(descriptor).mint(purpose, remoteTicketProfile(descriptor.gatewayEndpoint, nativeGrantRoute(url, body, method), method)) }
+}
+
 export async function nativeGatewayHttpHeaders(descriptor: { gatewayEndpoint: GatewayEndpoint; baseUrl: string }, url: string, launchHome = descriptor.gatewayEndpoint.profile_id, method = 'GET', body?: unknown) {
+  if (isRemoteGatewayDescriptor(descriptor)) {
+    return remoteGatewayHttpHeaders(descriptor as RemoteGatewayDescriptor, url, method, body)
+  }
+
   assertLocalGatewayAction(descriptor.gatewayEndpoint, 'local native HTTP headers')
 
   if (new URL(url).origin !== descriptor.gatewayEndpoint.api_origin || descriptor.baseUrl !== descriptor.gatewayEndpoint.api_origin) {

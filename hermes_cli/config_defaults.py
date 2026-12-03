@@ -39,7 +39,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # journal_mode: SQLite journal mode for every Hermes DB. "wal" default; use "delete" on
     # weak-fsync/shared filesystems where WAL is not crash-safe (macOS virtiofs, NFS, SMB).
     "database": DatabaseSection.defaults(),
-    # Server-process fd soft limit (clamped to the hard limit) + glibc arena cap; 0/false/null = off.
+    # Server-process fd soft limit, glibc arena cap and emergency disk reserve; 0/false/null = off.
     "runtime": RuntimeSection.defaults(),
     # Global active chat session cap across CLI, TUI/dashboard, and messaging. None/0 = unbounded.
     "max_concurrent_sessions": None,

@@ -9,6 +9,7 @@ with ``RedactingFormatter`` so secrets never reach disk.
 import atexit
 import contextlib
 import copy
+import errno
 import io
 import logging
 import os
@@ -229,9 +230,10 @@ def _warn_windows_lock_timeout_once() -> None:
 
 
 def _is_unavailable_log_stream(exc: BaseException | None) -> bool:
-    """True when a file handler lost its backing stream during teardown or I/O."""
+    """True when a file handler lost its backing stream during teardown or I/O, or its disk is full:
+    every write fails until someone fixes it, and a traceback per record buries the line that says why."""
     return (
-        (isinstance(exc, OSError) and exc.errno == 5)
+        (isinstance(exc, OSError) and exc.errno in (errno.EIO, errno.ENOSPC, errno.EDQUOT))
         or (isinstance(exc, ValueError) and "closed file" in str(exc).lower())
     )
 

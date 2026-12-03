@@ -271,6 +271,32 @@ Subagent worktrees (`delegation.worktree_isolation: true`) follow the same
 rule when the child finishes: a clean tree is removed, and a tree with commits
 or edits is archived and removed with its branch kept for the parent to merge.
 
+### Emergency reclaim on a full disk
+
+Every worktree carries its own `node_modules`, `.venv` and caches, so worktrees are usually
+where the space went. Archiving a tree needs free space, which a full disk does not have, so
+the emergency mode starts with what can simply be deleted:
+
+```bash
+hermes worktree prune --emergency --dry-run   # what would go, with sizes; changes nothing
+hermes worktree prune --emergency
+```
+
+1. In every repository Hermes has made a worktree in (not only the one you are standing in),
+   it deletes the git-ignored dependency directories of each idle tree: `node_modules`,
+   `.venv`, `venv`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.tox`,
+   `.next`, `.turbo`, `.cache` and `.gradle`. A reinstall or the next run rebuilds them.
+   Tracked files, untracked files and every other ignored file are left alone, so no work
+   is touched, whatever the tree's age.
+2. With that space back, it runs the regular tree prune described above. Branches are not
+   deleted in this mode, and there is no `--json` output.
+
+Trees in use are skipped: one whose session is still running, one a live process is working
+in (including the shell you run the command from), one a resumable subagent owns, and Kanban
+`t_<hex>` trees. A dependency directory that is a symlink into the main checkout is never
+followed. When the disk is completely full, Hermes first deletes its
+[emergency disk reserve](./configuration.md#emergency-disk-reserve) so this command has room to run.
+
 ## Putting It All Together
 
 - Use **git worktrees** to give each Hermes session its own clean checkout.

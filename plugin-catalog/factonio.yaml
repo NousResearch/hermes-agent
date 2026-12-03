@@ -1,18 +1,18 @@
 name: factonio
 repo: https://github.com/omnim-ai/factonio
-sha: 0ddc26211b763e4ed47ab16acf485e654a8703c0
+sha: 7255ca819bc2f8367ebe90f05aa69dbedcd827f9
 description: "Phase-based software factory for GitHub repositories: Define, optional Design (pure-Hermes default, optional Claude Design), isolated worktree Build, and parallel Verify (Code Check + Behavior Check) with per-phase model routing, a tick Watchdog, and Desktop metrics UI. Disclosure — runs git, gh, optional claude CLI, and repo verification/test subprocesses; reads/pushes branches and opens/merges PRs via your existing gh auth; stores trail.db and run artifacts under HERMES_HOME/plugin-data/factonio/. Disclosure — explicit `hermes factonio init` (never run automatically on load, hook, or tool call) creates an isolated `factonio` worker profile with approvals.mode: off without altering your active profile's approvals, and `--apply-config` updates root Kanban dispatch settings."
 maintainer: tozes
 tier: community
 category: automation
 requires_hermes: ">=0.23.0"
 docs_url: https://github.com/omnim-ai/factonio#readme
-version: "0.4.0"
-image: https://raw.githubusercontent.com/omnim-ai/factonio/0ddc26211b763e4ed47ab16acf485e654a8703c0/docs/images/social-preview.png
+version: "0.4.2"
+image: https://raw.githubusercontent.com/omnim-ai/factonio/7255ca819bc2f8367ebe90f05aa69dbedcd827f9/docs/images/social-preview.png
 screenshots:
-  - https://raw.githubusercontent.com/omnim-ai/factonio/0ddc26211b763e4ed47ab16acf485e654a8703c0/docs/images/dashboard.png
-  - https://raw.githubusercontent.com/omnim-ai/factonio/0ddc26211b763e4ed47ab16acf485e654a8703c0/docs/images/sidebar.png
-  - https://raw.githubusercontent.com/omnim-ai/factonio/0ddc26211b763e4ed47ab16acf485e654a8703c0/docs/images/settings.png
+  - https://raw.githubusercontent.com/omnim-ai/factonio/7255ca819bc2f8367ebe90f05aa69dbedcd827f9/docs/images/dashboard.png
+  - https://raw.githubusercontent.com/omnim-ai/factonio/7255ca819bc2f8367ebe90f05aa69dbedcd827f9/docs/images/sidebar.png
+  - https://raw.githubusercontent.com/omnim-ai/factonio/7255ca819bc2f8367ebe90f05aa69dbedcd827f9/docs/images/settings.png
 platforms: []
 capabilities:
   provides_tools:
@@ -35,5 +35,10 @@ capabilities:
     - factonio_triage_issues
   provides_hooks:
     - on_kanban_dispatch_tick
+    - kanban_task_blocked
+    - kanban_task_completed
+    - on_kanban_worker_exited
+    - pre_tool_call
+    - post_approval_response
   provides_middleware: []
   requires_env: []

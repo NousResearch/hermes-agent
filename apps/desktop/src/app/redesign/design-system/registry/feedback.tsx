@@ -28,6 +28,7 @@ const ALERT_VARIANTS = everyOf<AlertVariant>()('default', 'warning', 'success', 
 const PROGRESS_SIZES = everyOf<NonNullable<ComponentProps<typeof Progress>['size']>>()('sm', 'default', 'lg')
 const ACTION_STATES = everyOf<ComponentProps<typeof ActionStatus>['state']>()('idle', 'saving', 'done')
 const STATUS_TONES = everyOf<StatusLabelTone>()('ok', 'error', 'warn', 'neutral')
+
 const STATUS_WORDS: Record<StatusLabelTone, string> = {
   ok: 'Connected',
   error: 'Failed',

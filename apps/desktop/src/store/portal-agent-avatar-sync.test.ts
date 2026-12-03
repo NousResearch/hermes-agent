@@ -62,10 +62,13 @@ beforeEach(() => {
       switch (method) {
         case 'profiles.list':
           return { profiles: rows }
+
         case 'profiles.get_asset':
           return asset
+
         case 'profiles.configure':
           return configureReply
+
         default:
           return { ok: true }
       }

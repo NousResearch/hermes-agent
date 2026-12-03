@@ -131,7 +131,7 @@ it('does not match a legacy profile group to a same-named remote bot', () => {
   view.unmount()
 })
 
-it('the classic sidebar group opens its own profile\'s Screen, never an alias serving from it', () => {
+it("the classic sidebar group opens its own profile's Screen, never an alias serving from it", () => {
   const alias: RosterRow = { ...botB, name: 'shared-bot', targetProfile: 'default' }
   $lastRoster.set([botA, alias])
   vi.mocked(host.requestProfile).mockResolvedValue(status)
@@ -176,9 +176,14 @@ it('resolves a cold Portal alias through authoritative routes without visiting B
     { connectionId: 'host-b', profile: 'moxie', targetProfile: 'default', mode: 'remote' }
   ])
   await profileScreenCommand({ connectionId: 'host-b', profile: 'moxie' }).run()
-  expect(openBotScreen).toHaveBeenCalledWith(expect.objectContaining({
-    name: 'moxie', connectionId: 'host-b', targetProfile: 'default'
-  }), null)
+  expect(openBotScreen).toHaveBeenCalledWith(
+    expect.objectContaining({
+      name: 'moxie',
+      connectionId: 'host-b',
+      targetProfile: 'default'
+    }),
+    null
+  )
 })
 
 it.each(['pending', 'rejected'])('never displays host A pixels under host B while B is %s', async state => {

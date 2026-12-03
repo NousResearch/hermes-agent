@@ -94,6 +94,7 @@ describe('portal-agent-avatar (HADESK-232/233)', () => {
       undefined,
       'local'
     )
+
     expect(localResolved).toMatchObject({ image: localPhoto, index: 44, inverted: true })
 
     const connA = resolvePortalAgentAvatar(
@@ -103,6 +104,7 @@ describe('portal-agent-avatar (HADESK-232/233)', () => {
       undefined,
       'conn-a'
     )
+
     expect(connA).toMatchObject({ image: null, index: 12, inverted: false })
 
     const connB = resolvePortalAgentAvatar(
@@ -112,6 +114,7 @@ describe('portal-agent-avatar (HADESK-232/233)', () => {
       undefined,
       'conn-b'
     )
+
     expect(connB.image).toBeNull()
     expect(connB.index).toBe(defaultAvatarIndexFor('writer'))
     expect(connB.inverted).toBe(false)
@@ -130,6 +133,7 @@ describe('portal-agent-avatar (HADESK-232/233)', () => {
       { shape: 'orb:5' },
       'conn-a'
     )
+
     expect(resolved).toMatchObject({ image: photo, index: 5, inverted: false })
 
     const { container } = render(<AgentOrb connectionId="conn-a" profile="writer" />)

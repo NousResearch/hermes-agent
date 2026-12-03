@@ -51,9 +51,7 @@ const BUILT_IN_TOOLS = [OVERVIEW_PANE_ID, ...TOOLS]
 
 // The chat's overview, items, browser tabs, and tool-panel plugin panes share one side panel.
 export const isTool = (paneId: string) =>
-  BUILT_IN_TOOLS.includes(paneId) ||
-  paneId.startsWith(`${PREVIEW_TILE_PREFIX}:`) ||
-  isRegisteredToolPanelPane(paneId)
+  BUILT_IN_TOOLS.includes(paneId) || paneId.startsWith(`${PREVIEW_TILE_PREFIX}:`) || isRegisteredToolPanelPane(paneId)
 
 /** True when a layout zone is the consolidated right-hand side panel (never workspace or sessions). */
 export const isSidePanelZone = (panes: readonly string[]) =>
@@ -277,6 +275,7 @@ export function toggleDeveloperToolPanel(): boolean {
     // tab too; re-showing the side must bring it back rather than strand it mounted-but-hidden.
     const tree = $layoutTree.get()
     const panel = tree ? toolPanel(tree) : null
+
     const pluginPanes = (panel?.panes ?? []).filter(
       id => isRegisteredToolPanelPane(id) && $hiddenTreePanes.get().has(id)
     )

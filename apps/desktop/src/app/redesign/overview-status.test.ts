@@ -34,12 +34,12 @@ describe('overviewStatus', () => {
       'background',
       'ready'
     ])
-    expect(overviewStatus({ ...quiet, background: true, needsInput: true, reachable: false, stalled: true, working: true })).toBe(
-      'offline'
-    )
-    expect(overviewStatus({ ...quiet, background: true, needsInput: true, stalled: true, thinking: true, working: true })).toBe(
-      'needs-you'
-    )
+    expect(
+      overviewStatus({ ...quiet, background: true, needsInput: true, reachable: false, stalled: true, working: true })
+    ).toBe('offline')
+    expect(
+      overviewStatus({ ...quiet, background: true, needsInput: true, stalled: true, thinking: true, working: true })
+    ).toBe('needs-you')
     expect(overviewStatus({ ...quiet, background: true, stalled: true, thinking: true, working: true })).toBe('working')
     expect(overviewStatus({ ...quiet, background: true, stalled: true, thinking: true })).toBe('thinking')
     expect(overviewStatus({ ...quiet, background: true, stalled: true })).toBe('still-working')
@@ -65,6 +65,7 @@ describe('useDebouncedOverviewStatus', () => {
 
   it('holds Thinking for at least 400ms so a fast reply never flickers', () => {
     const thinking = { ...quiet, thinking: true }
+
     const { rerender, result } = renderHook(({ raw }) => useDebouncedOverviewStatus(raw), {
       initialProps: { raw: thinking }
     })
@@ -84,6 +85,7 @@ describe('useDebouncedOverviewStatus', () => {
   it('does not restart the hold when the incoming status changes again', () => {
     const thinking = { ...quiet, thinking: true }
     const working = { ...quiet, working: true }
+
     const { rerender, result } = renderHook(({ raw }) => useDebouncedOverviewStatus(raw), {
       initialProps: { raw: thinking }
     })

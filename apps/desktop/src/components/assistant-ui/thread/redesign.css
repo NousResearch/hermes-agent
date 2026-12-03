@@ -826,9 +826,13 @@
   box-shadow: none;
 }
 
+/* Keep thinking disclosures at full opacity in Portal so `--ui-text-tertiary` / `--ui-text-secondary`
+   never double-dim under the shared 0.67 scaffold fade, and keep the caret readable at rest. */
 :root[data-shell='portal'] [data-slot='aui_thread-content'] [data-slot='aui_thinking-disclosure'] {
+  --disclosure-caret-rest: 1;
   color: var(--ui-text-tertiary);
   font-size: var(--conversation-caption-font-size);
+  opacity: 1;
 }
 
 /* The thinking preview is a real scroller (its `max-h-40` body), but the app's scrollbars are
@@ -881,13 +885,15 @@
 }
 
 /* Hover actions under a reply: the chrome's 30px plates with 3px corners, on
-   the column's right edge. */
+   the column's right edge. Full opacity avoids compounding the base rule's 0.5
+   onto translucent `--ui-text-tertiary`. */
 :root[data-shell='portal'] [data-slot='aui_thread-content'] [data-slot='aui_msg-actions'] button {
   width: 1.875rem;
   height: 1.875rem;
   border-radius: var(--portal-radius-control);
   background: var(--portal-raw-ink-2);
   color: var(--ui-text-tertiary);
+  opacity: 1;
 }
 
 :root[data-shell='portal'] [data-slot='aui_thread-content'] [data-slot='aui_msg-actions'] button:hover {

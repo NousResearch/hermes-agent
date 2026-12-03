@@ -97,7 +97,7 @@
 }
 
 .portal-sidebar .portal-sidebar-search-toggle:hover {
-  background: var(--portal-sidebar-hover);
+  background: var(--portal-surface-control-hover);
   color: var(--ui-text-primary);
 }
 

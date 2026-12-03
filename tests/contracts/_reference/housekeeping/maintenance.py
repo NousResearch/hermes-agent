@@ -456,9 +456,12 @@ class InMemoryMaintenance:
             and not (respect_gateway_heartbeats and self._owned_by_live_backend(row["started_at"].timestamp(), now - staleness, grace))
             and sid not in excluded and not self._guarded(sid)
         ]
-        stamp = datetime.fromtimestamp(time.time(), UTC)
+        # Each row ends at its own last activity, not when the sweep happened to run: usage
+        # rollups attribute a session's totals to ``ended_at``, so a single wall-clock stamp
+        # would relabel months of history onto the reap date.
         for row in victims:
-            row.update(ended_at=stamp, end_reason=ORPHAN_REAP_END_REASON)
+            row.update(ended_at=datetime.fromtimestamp(self._recency(row), UTC),
+                       end_reason=ORPHAN_REAP_END_REASON)
         return tuple(SessionId(row["session_id"]) for row in victims)
 
     # ── idle archive ──────────────────────────────────────────────────────

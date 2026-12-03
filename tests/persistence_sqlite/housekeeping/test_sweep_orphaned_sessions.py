@@ -104,6 +104,21 @@ class TestSweepOrphanedSessions:
         assert row["ended_at"] is not None
         assert row["end_reason"] == "startup_orphan_reap"
 
+    def test_reaped_row_keeps_its_own_last_activity_time(self, store, db):
+        """The close time is the session's last activity, not the sweep's wall clock.
+
+        Usage rollups attribute a session's cumulative totals to ``ended_at``, so stamping the
+        sweep time moves months of history onto the day the gateway happened to restart.
+        """
+        stale = time.time() - 30 * 86400
+        _make_session(db, "old-tui", source="tui", started_at=stale, message_at=stale)
+
+        assert _sweep(store, max_idle_seconds=IDLE_S) == ["old-tui"]
+
+        row = get_session(db, "old-tui")
+        assert row["end_reason"] == "startup_orphan_reap"
+        assert row["ended_at"] == pytest.approx(stale, abs=1.0)
+
     def test_stale_desktop_session_swept(self, store, db):
         """Desktop chat rows use the same gateway and the same Timer path."""
         stale = time.time() - 8 * 3600

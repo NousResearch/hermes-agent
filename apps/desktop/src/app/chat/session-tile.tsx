@@ -28,6 +28,7 @@ import { ReasoningMenuPanel } from '@/app/shell/reasoning-menu-panel'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { CenteredThreadSpinner } from '@/components/assistant-ui/thread/status'
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
+import type { TabActionsMenu, TabActionsMenuProps } from '@/components/pane-shell/tree/renderer/track-model'
 import { $layoutTree, closeTreePane, moveTreePane, setTreeGroupTabStrip } from '@/components/pane-shell/tree/store'
 import {
   $workspaceOwnerLabels,
@@ -58,6 +59,7 @@ import {
   sessionMatchesStoredId,
   sessionPinId
 } from '@/store/session'
+import { sessionNeedsInput } from '@/store/session-card-wait'
 import { isSessionRemovalPending } from '@/store/session-removal'
 import { requestForSessionProfile } from '@/store/session-request-router'
 import {
@@ -71,6 +73,7 @@ import {
   type SessionTile,
   sessionTileDelegate
 } from '@/store/session-states'
+import { usePortalShell } from '@/store/shell-variant'
 import type { SessionInfo } from '@/types/hermes'
 
 import type { SessionDragPayload } from './composer/inline-refs'
@@ -83,7 +86,7 @@ import { SessionStatusDot } from './session-status-dot'
 import { useSessionTileActions } from './session-tile-actions'
 import { tileOwnerRoute } from './session-tile-owner'
 import { reasoningEffortPending, type SessionView, SessionViewProvider } from './session-view'
-import { SessionContextMenu } from './sidebar/session-actions-menu'
+import { SessionActionsMenu, SessionContextMenu } from './sidebar/session-actions-menu'
 import { lastVisibleMessageIsUser } from './thread-loading'
 
 import { ChatView } from '.'
@@ -219,12 +222,13 @@ function buildTileView(storedSessionId: string): SessionView {
     $runtimeId,
     // Constant for the tile's lifetime — a plain atom, not a computed.
     $storedId: atom(storedSessionId),
+    $transcriptStoredId: atom(storedSessionId),
     $turnStartedAt: computed($state, state => state?.turnStartedAt ?? null)
   }
 }
 
 // Module-level constants so these ChatView props are referentially stable —
-// tiles have no pin/delete affordance, and transcription needs no per-tile state.
+// transcription needs no per-tile state.
 const noop = () => undefined
 
 const tileTranscribeAudio = async (audio: Blob, owner?: ResolvedOwner) => {
@@ -239,6 +243,21 @@ const tileTranscribeAudio = async (audio: Blob, owner?: ResolvedOwner) => {
   }
 
   return (await transcribeAudio(await blobToDataUrl(audio), audio.type, owner)).transcript
+}
+
+/** Toggle pin for a tile's session, keyed on the durable lineage-root id —
+ *  the same identity rule as the tab menu (`useTileMenuRow`) and the primary
+ *  chat (`toggleSelectedPin` in wiring.tsx). Exported so the tile title/header
+ *  menu and the tab context menu share one implementation and cannot drift. */
+export function toggleTilePin(storedSessionId: string): void {
+  const stored = tileStoredRow(storedSessionId)
+  const pinId = stored ? sessionPinId(stored) : storedSessionId
+
+  if ($pinnedSessionIds.get().includes(pinId)) {
+    unpinSession(pinId)
+  } else {
+    pinSession(pinId)
+  }
 }
 
 function TileChat({
@@ -325,7 +344,8 @@ function TileChat({
       target: scope.target,
       update: attachments.update,
       updateIfCurrent: attachments.updateIfCurrent
-    }
+    },
+    storedSessionId
   })
 
   // ChatView is memo()d — every callback prop must be referentially stable or
@@ -350,6 +370,10 @@ function TileChat({
   const onPickImages = useCallback(() => void pickImages(), [pickImages])
   const onRemoveAttachment = useCallback((id: string) => void removeAttachment(id), [removeAttachment])
   const onRetryResume = useCallback(() => patchSessionTile(storedSessionId, { error: undefined }), [storedSessionId])
+
+  // Pin toggle for the tile's title/header menu — shares the implementation
+  // with the tab context menu so both agree on pinned state and pin identity.
+  const onToggleTilePin = useCallback(() => toggleTilePin(storedSessionId), [storedSessionId])
 
   // Per-tile model menu — rendered under this tile's SessionView so the pill
   // + switch target THIS runtime, not the primary (which may be mid-turn).
@@ -425,7 +449,7 @@ function TileChat({
           onSteerHidden={actions.injectHiddenPrompt}
           onSubmit={actions.submitText}
           onThreadMessagesChange={actions.handleThreadMessagesChange}
-          onToggleSelectedPin={noop}
+          onToggleSelectedPin={onToggleTilePin}
           onTranscribeAudio={tileTranscribeAudio}
           reasoningMenuContent={reasoningMenuContent}
           requestModelOptionsForOwner={requestTileGateway}
@@ -436,6 +460,8 @@ function TileChat({
 }
 
 export function SessionTilePane({ storedSessionId }: { storedSessionId: string }) {
+  const { t } = useI18n()
+  const portal = usePortalShell()
   const tiles = useStore($sessionTiles)
   const tile = tiles.find(t => t.storedSessionId === storedSessionId)
   const ownerRoute = tile?.ownerRoute
@@ -572,10 +598,13 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
     return (
       <div className="grid h-full place-items-center p-4">
         <div className="max-w-[24rem] space-y-2 text-center font-mono text-[11px]">
-          <div className="text-(--ui-danger,#f87171)">Couldn't open this session</div>
+          {/* Classic keeps its fixed English; the redesign speaks the app's language. */}
+          <div className="text-(--ui-danger,#f87171)">
+            {portal ? t.desktop.sessionOpenFailed : "Couldn't open this session"}
+          </div>
           <div className="break-words text-(--ui-text-quaternary)">{tile.error}</div>
           <Button onClick={() => patchSessionTile(storedSessionId, { error: undefined })} size="sm" variant="outline">
-            Retry
+            {portal ? t.common.retry : 'Retry'}
           </Button>
         </div>
       </div>
@@ -768,12 +797,12 @@ function tileDragPayload(storedSessionId: string): SessionDragPayload {
 const $confirmCloseTile = atom<null | string>(null)
 
 /** The tile closer, gated: a quiet session closes immediately; a busy or
- *  input-blocked one asks first. One state read — the tile's runtime slice. */
+ *  input-blocked one asks first, and so does one with a folder or site card open. */
 export function requestCloseSessionTile(storedSessionId: string): void {
   const runtimeId = $sessionTiles.get().find(t => t.storedSessionId === storedSessionId)?.runtimeId
   const state = runtimeId ? $sessionStates.get()[runtimeId] : undefined
 
-  if (state?.busy || state?.awaitingResponse || state?.needsInput) {
+  if (state?.busy || state?.awaitingResponse || (runtimeId && sessionNeedsInput(state, runtimeId))) {
     $confirmCloseTile.set(storedSessionId)
   } else {
     closeSessionTile(storedSessionId)
@@ -867,19 +896,7 @@ function useTileMenuRow(storedSessionId: string): {
   })
 }
 
-/** A session TAB's context menu: the full session verb set (pin, copy id, new
- *  window, branch, rename, archive, delete) — the SAME menu a sidebar row
- *  gets, targeted through the tile delegate (whose verbs are generic over
- *  stored ids, primary included). The wrapper stops the contextmenu from also
- *  opening the zone strip's menu. Shared by tile tabs AND the main tab. */
-export function SessionTabMenu({
-  children,
-  onClose,
-  onHideTabBar,
-  storedSessionId,
-  tabPaneId
-}: {
-  children: React.ReactElement
+interface SessionTabMenuTarget {
   /** Close this tab (tiles; the main tab passes nothing). */
   onClose?: () => void
   /** Hide the zone's tab bar (main tab only — the sticky bar's off switch). */
@@ -887,33 +904,74 @@ export function SessionTabMenu({
   storedSessionId: string
   /** Layout-tree pane id — powers the Close-others/right/all verbs. */
   tabPaneId: string
-}) {
+}
+
+/** The session verbs a TAB offers, wired to the tile delegate (whose verbs are
+ *  generic over stored ids, primary included). One source for the right-click
+ *  menu and the phone picker's button menu, so the two never drift. */
+function useSessionTabActions({ onClose, onHideTabBar, storedSessionId, tabPaneId }: SessionTabMenuTarget) {
   const { pinId, profile, renameable, title } = useTileMenuRow(storedSessionId)
   const pinnedSessionIds = useStore($pinnedSessionIds)
   const pinned = pinnedSessionIds.includes(pinId)
 
+  return {
+    onArchive: () => void sessionTileDelegate()?.archiveSession(storedSessionId),
+    onBranch: () => void sessionTileDelegate()?.branchSession(storedSessionId),
+    onClose,
+    onDelete: () => void sessionTileDelegate()?.deleteSession(storedSessionId),
+    onHideTabBar,
+    onPin: () => (pinned ? unpinSession(pinId) : pinSession(pinId)),
+    pinned,
+    profile,
+    renameable,
+    sessionId: storedSessionId,
+    surface: 'tab' as const,
+    tabPaneId,
+    title
+  }
+}
+
+/** A session TAB's context menu: the full session verb set (pin, copy id, new
+ *  window, branch, rename, archive, delete) — the SAME menu a sidebar row
+ *  gets. The wrapper stops the contextmenu from also opening the zone strip's
+ *  menu. Shared by tile tabs AND the main tab. */
+export function SessionTabMenu({ children, ...target }: SessionTabMenuTarget & { children: React.ReactElement }) {
+  const actions = useSessionTabActions(target)
+
   return (
     <span className="contents" onContextMenu={event => event.stopPropagation()}>
-      <SessionContextMenu
-        onArchive={() => void sessionTileDelegate()?.archiveSession(storedSessionId)}
-        onBranch={() => void sessionTileDelegate()?.branchSession(storedSessionId)}
-        onClose={onClose}
-        onDelete={() => void sessionTileDelegate()?.deleteSession(storedSessionId)}
-        onHideTabBar={onHideTabBar}
-        onPin={() => (pinned ? unpinSession(pinId) : pinSession(pinId))}
-        pinned={pinned}
-        profile={profile}
-        renameable={renameable}
-        sessionId={storedSessionId}
-        surface="tab"
-        tabPaneId={tabPaneId}
-        title={title}
-      >
-        {children}
-      </SessionContextMenu>
+      <SessionContextMenu {...actions}>{children}</SessionContextMenu>
     </span>
   )
 }
+
+/** The same tab menu opened from a button — the phone tab picker, where no
+ *  strip exists to right-click (#145774). */
+function SessionTabActionsMenu({ onOpenChange, open, trigger, ...target }: SessionTabMenuTarget & TabActionsMenuProps) {
+  const actions = useSessionTabActions(target)
+
+  return (
+    <SessionActionsMenu {...actions} align="start" onOpenChange={onOpenChange} open={open}>
+      {trigger}
+    </SessionActionsMenu>
+  )
+}
+
+const hideWorkspaceTabBar = () => {
+  const tree = $layoutTree.get()
+  const group = tree ? findGroupOfPane(tree, 'workspace') : null
+
+  if (group) {
+    setTreeGroupTabStrip(group.id, 'never')
+  }
+}
+
+const workspaceTabTarget = (storedSessionId: string): SessionTabMenuTarget => ({
+  onClose: () => closeTreePane('workspace'),
+  onHideTabBar: hideWorkspaceTabBar,
+  storedSessionId,
+  tabPaneId: 'workspace'
+})
 
 /** The MAIN tab's menu: the same session verbs targeting the primary's loaded
  *  session, plus Close (the tab empties to a fresh draft — the workspace pane
@@ -923,29 +981,33 @@ export function SessionTabMenu({
 export function WorkspaceTabMenu({ children }: { children: React.ReactElement }) {
   const selected = useStore($selectedStoredSessionId)
 
-  const hideTabBar = () => {
-    const tree = $layoutTree.get()
-    const group = tree ? findGroupOfPane(tree, 'workspace') : null
-
-    if (group) {
-      setTreeGroupTabStrip(group.id, 'never')
-    }
-  }
-
   if (!selected) {
     return children
   }
 
-  return (
-    <SessionTabMenu
-      onClose={() => closeTreePane('workspace')}
-      onHideTabBar={hideTabBar}
-      storedSessionId={selected}
-      tabPaneId="workspace"
-    >
-      {children}
-    </SessionTabMenu>
-  )
+  return <SessionTabMenu {...workspaceTabTarget(selected)}>{children}</SessionTabMenu>
+}
+
+/** The main tab's button menu (see `PaneChrome.tabActions`); none on a fresh
+ *  draft, same as the right-click menu. */
+export const workspaceTabActions = (): TabActionsMenu | undefined => {
+  const selected = $selectedStoredSessionId.get()
+
+  return selected ? props => <SessionTabActionsMenu {...props} {...workspaceTabTarget(selected)} /> : undefined
+}
+
+const tileTabTarget = (storedSessionId: string): SessionTabMenuTarget => ({
+  onClose: () => requestCloseSessionTile(storedSessionId),
+  storedSessionId,
+  tabPaneId: `session-tile:${storedSessionId}`
+})
+
+function SessionTileTabLead({ storedSessionId }: { storedSessionId: string }) {
+  if (usePortalShell()) {
+    return null
+  }
+
+  return <SessionStatusDot session={tileStoredRow(storedSessionId)} storedSessionId={storedSessionId} />
 }
 
 /** Keep pane contributions mirroring `$sessionTiles` (+ titles from
@@ -968,14 +1030,8 @@ export const watchSessionTiles = paneMirror<SessionTile>({
   before: t => t.before,
   minWidth: '20rem',
   title: tileCaption,
-  // The tab's status dot — the SAME primitive the sidebar row renders, keyed by
-  // the stored id, so a session's status/color can never disagree between the
-  // two surfaces. Self-subscribing (live state + resolved color), so the strip
-  // needn't re-sync when it changes.
-  tabLead: storedSessionId => (
-    <SessionStatusDot session={tileStoredRow(storedSessionId)} storedSessionId={storedSessionId} />
-  ),
-  // Until the first turn lists a row there is no title to register, so the tab
+  // Classic keeps the status dot; Portal chat tabs carry no icon/dot (Figma 00 · Global).
+  tabLead: storedSessionId => <SessionTileTabLead storedSessionId={storedSessionId} />,
   // takes its name from the composer instead — live, without re-registering.
   tabTitle: storedSessionId =>
     tileStoredRow(storedSessionId) ||
@@ -983,15 +1039,8 @@ export const watchSessionTiles = paneMirror<SessionTile>({
       <SessionDraftTitle scope={storedSessionId} />
     ),
   render: storedSessionId => <SessionTilePane storedSessionId={storedSessionId} />,
-  tabWrap: (storedSessionId, tab) => (
-    <SessionTabMenu
-      onClose={() => requestCloseSessionTile(storedSessionId)}
-      storedSessionId={storedSessionId}
-      tabPaneId={`session-tile:${storedSessionId}`}
-    >
-      {tab}
-    </SessionTabMenu>
-  ),
+  tabWrap: (storedSessionId, tab) => <SessionTabMenu {...tileTabTarget(storedSessionId)}>{tab}</SessionTabMenu>,
+  tabActions: storedSessionId => props => <SessionTabActionsMenu {...props} {...tileTabTarget(storedSessionId)} />,
   // A tile's tab drags like a sidebar row — stack / split / drop-to-link — with
   // its tap (activate) preserved. Always takes the drag.
   tabDrag: (storedSessionId, event, onTap) => {

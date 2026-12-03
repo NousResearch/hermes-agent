@@ -741,8 +741,8 @@ describe('the roster loop pushes the OTHER connections’ agents', () => {
     [{ registry: true }, 'This Mac'],
     [{ registry: false }, 'a']
   ])('names the machine by its registry label (%o -> %s)', async ({ registry }, expected) => {
-    // tools/bot_mode_probe.py injects "@handle on <connection_label or connection_id>" into every
-    // bot's roster, and tools/bot_relay.py names the machine the same way when it refuses a target
+    // bots/roster_probe.py injects "@handle on <connection_label or connection_id>" into every
+    // bot's roster, and bots/relay.py names the machine the same way when it refuses a target
     // as offline. The route carries identity only, so the label has to come from the registry —
     // without it every peer bot addresses its teammates by raw connection id. A Desktop build with
     // no registry rejects the call, and the id stays.
@@ -939,6 +939,45 @@ describe('the drain loop wires drain → deliver → reply', () => {
     expect(deliveries).toHaveLength(3)
     expect(deliveries.every(call => call.params.id === envelope.id)).toBe(true)
     expect(calls.find(call => call.method === 'bot_relay.reply')?.params).toEqual({id: envelope.id, reply: 'exact reply'})
+    stopBotRelay()
+  })
+
+  it('posts a refused receipt back as the sender’s terminal answer, without an admission', async () => {
+    // A same-id resend after the FIFO refused the delivery (nothing committed) answers the
+    // declared refused result: terminal, so the refusal reaches the sender instead of staying retained.
+    const calls = respondWith(call => {
+      if (call.method === 'bot_relay.outbox.drain') {return { envelopes: call.connectionId === 'a' ? [envelope] : [] }}
+
+      if (call.method === 'bot_relay.deliver') {
+        return { status: 'failed', refused: true, delivery_id: envelope.id, error: 'Bot Chat delivery refused',
+          reason: 'agent_blocked', reply: '' }
+      }
+
+      return {}
+    })
+
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+    startBotRelay()
+    await pushAndSettle()
+    expect(calls.find(call => call.method === 'bot_relay.reply')?.params).toEqual({
+      id: envelope.id, error: 'Bot Chat delivery refused', reason: 'agent_blocked'
+    })
+    stopBotRelay()
+  })
+
+  it('retains an answer with neither an admission nor a refusal', async () => {
+    const calls = respondWith(call => {
+      if (call.method === 'bot_relay.outbox.drain') {return { envelopes: call.connectionId === 'a' ? [envelope] : [] }}
+
+      if (call.method === 'bot_relay.deliver') {return { status: 'failed', delivery_id: envelope.id, error: 'lost' }}
+
+      return {}
+    })
+
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+    startBotRelay()
+    await pushAndSettle()
+    expect(calls.filter(call => call.method === 'bot_relay.reply')).toHaveLength(0)
     stopBotRelay()
   })
 

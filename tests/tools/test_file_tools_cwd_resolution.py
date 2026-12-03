@@ -22,7 +22,7 @@ from pathlib import Path, PurePosixPath
 import pytest
 
 import tools.file_tools as ft
-import tools.file_tools_paths as ftp
+import terminal_backends.workspace_paths as ftp
 from tools import terminal_tool
 
 
@@ -269,7 +269,7 @@ def test_v4a_patch_applies_to_resolved_workspace_not_backend_cwd(
     terminal_tool.register_task_env_overrides(task_id, {"cwd": str(workspace)})
 
     # Backend file_ops lives in the DECOY dir — the divergence the fix closes.
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends.local import LocalEnvironment
     from tools.file_operations import ShellFileOperations
 
     env = LocalEnvironment(cwd=str(decoy))
@@ -320,7 +320,7 @@ def test_v4a_delete_and_move_act_on_a_symlink_not_its_target(
     """Delete and Move act on the directory entry. Resolving a symlinked header to its
     target deleted or renamed the real file and left the link dangling; an Update still
     edits the target's content through the link. The write guards cover the entry too."""
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends.local import LocalEnvironment
     from tools.file_operations import ShellFileOperations
     from tools.registry import registry
 
@@ -352,3 +352,25 @@ def test_v4a_delete_and_move_act_on_a_symlink_not_its_target(
     assert str(link) in out["files_modified"]
     if dest:
         assert os.readlink(workspace / dest) == "safe/base.yaml"
+
+
+@pytest.mark.parametrize("live_cwd", [None, "/srv/project-a"], ids=["no-env", "shared-env-moved"])
+def test_container_relative_path_without_a_recorded_cwd_uses_the_backend_cwd(_isolated_cwd, monkeypatch, live_cwd):
+    """A container session with no recorded cwd resolves relative paths against the backend's configured cwd, the
+    same place its terminal commands start: never the process cwd (a host dir such as ``/opt/data`` the sandbox
+    lacks), and never a shared env's live cwd (wherever ANOTHER session last ``cd``'d)."""
+    _workspace, decoy = _isolated_cwd
+    monkeypatch.delenv("TERMINAL_CWD", raising=False)
+    monkeypatch.setattr(terminal_tool, "_get_env_config", lambda: {"env_type": "modal", "cwd": "/root"})
+    envs = {}
+    if live_cwd:
+        envs["default"] = type("ModalEnvironment", (), {"cwd": live_cwd})()
+    monkeypatch.setattr(terminal_tool, "_active_environments", envs)
+
+    resolved = ftp._resolve_path_for_task("notes/todo.md", task_id="b")
+    command_cwd = terminal_tool._resolve_command_cwd(
+        workdir=None, default_cwd="/root", session_key="b", env_type="modal")
+
+    assert resolved == PurePosixPath("/root") / "notes" / "todo.md"
+    assert resolved.parent.parent == PurePosixPath(command_cwd)
+    assert not str(resolved).startswith(str(decoy))

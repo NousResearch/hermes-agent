@@ -482,6 +482,19 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
 # Backward-compat alias — old tests reference this fixture name. Keep it
 # as a no-op wrapper so imports don't break.
 @pytest.fixture(autouse=True)
+def _standalone_serve_keeps_legacy_sessions(request, monkeypatch):
+    """``dashboard.sessions`` defaults to ``gateway``: a standalone app's lifespan (``with
+    TestClient(web_server.app)``) would start the session relay's keeper, which ensures (spawns) a real
+    gateway for the test home. Unit tests keep ``legacy``; tests of the switch itself use the
+    ``real_sessions_mode`` marker, and relay tests patch ``sessions_mode`` themselves."""
+    if request.node.get_closest_marker("real_sessions_mode"):
+        return
+    from hermes_cli import web_server_session_relay
+
+    monkeypatch.setattr(web_server_session_relay, "sessions_mode", lambda: web_server_session_relay.LEGACY)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_hermes_home(_hermetic_environment):
     """Alias preserved for any test that yields this name explicitly."""
     return
@@ -1307,6 +1320,9 @@ def pytest_configure(config):
     )
     config.addinivalue_line(
         "markers", "real_release_channels: keep the real R2 channel reader (no local source-branch stub)."
+    )
+    config.addinivalue_line(
+        "markers", "real_sessions_mode: keep the real dashboard.sessions reader (no legacy stub)."
     )
     config.addinivalue_line(
         "markers",

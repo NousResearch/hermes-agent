@@ -9,7 +9,7 @@ the socket with a named reason: in the log and the close frame, and on ``/api/st
 home only (a named profile's refusal is logged and sent to that client, not shown on status).
 
 Switch: config ``dashboard.sessions`` (``gateway`` | ``legacy``; a runtime-read key, ``config_runtime_keys``;
-unset = ``legacy``). ``legacy`` keeps the in-process dispatcher. An old Desktop shell's local pool backend
+unset = ``gateway``). ``legacy`` keeps the in-process dispatcher. An old Desktop shell's local pool backend
 always keeps it.
 """
 
@@ -35,7 +35,8 @@ _KEEPER_MAX_DELAY = 30.0
 
 
 def sessions_mode() -> str:
-    """``gateway`` or ``legacy`` from ``dashboard.sessions``; unset, junk or an unreadable config is legacy."""
+    """``gateway`` or ``legacy`` from ``dashboard.sessions``; unset is gateway, junk or an unreadable config
+    is legacy."""
     from hermes_cli.config import load_config
     from hermes_cli.config_backend import ConfigBackendUnavailable
     try:
@@ -43,7 +44,7 @@ def sessions_mode() -> str:
     except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- an unreadable config must never stop the backend's startup
         _log.warning("dashboard.sessions unreadable; using legacy", exc_info=True)
         return LEGACY
-    raw = str((section.get("sessions") if isinstance(section, dict) else None) or LEGACY).strip().lower()
+    raw = str((section.get("sessions") if isinstance(section, dict) else None) or GATEWAY).strip().lower()
     if raw not in {LEGACY, GATEWAY}:
         _log.warning("dashboard.sessions=%r is not gateway or legacy; using legacy", raw)
         return LEGACY

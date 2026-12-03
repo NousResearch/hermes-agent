@@ -8,9 +8,12 @@ removed mid-session can't hand the session another account's key.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from agent.custom_entry_pool import SNAPSHOT_OWNER_KEY, runtime_entry_owner
+
+logger = logging.getLogger(__name__)
 
 
 def _snapshot_primary_runtime(agent):
@@ -82,3 +85,29 @@ def _build_primary_runtime_snapshot(agent, api_mode) -> dict[str, Any]:
             "is_anthropic_oauth": agent._is_anthropic_oauth,
         })
     return rt
+
+
+def sync_primary_runtime_credentials(agent) -> None:
+    """Refresh ``agent._primary_runtime`` after an in-place credential adoption
+    (env refresh, OAuth/token re-mint). Adoption paths update the live client but
+    not the snapshot, so the next transport recovery or turn-start restore
+    resurrects the pre-adoption key/endpoint from it — the exact resurrection
+    class #75091's snapshot comment warns about, via the adoption paths.
+
+    Skipped while a fallback is active: mid-fallback token re-mints adopt the
+    FALLBACK's identity onto the agent, and the snapshot exists precisely to
+    preserve the primary identity across the fallback. Syncing there would let
+    the next restore_primary_runtime promote the fallback to primary permanently.
+
+    Best-effort: agents without a snapshot (init-time tests, partial fixtures)
+    are left untouched; a build failure keeps the old snapshot rather than
+    killing the adoption that already succeeded.
+    """
+    if getattr(agent, "_primary_runtime", None) is None:
+        return
+    if getattr(agent, "_fallback_activated", False):
+        return
+    try:
+        agent._primary_runtime = _build_primary_runtime_snapshot(agent, getattr(agent, "api_mode", "chat_completions"))
+    except Exception:
+        logger.warning("sync_primary_runtime_credentials snapshot rebuild failed", exc_info=True)

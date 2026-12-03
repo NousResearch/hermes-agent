@@ -640,7 +640,7 @@ class ClientLifecycleMixin:
             # Token re-mints adopt a new key/endpoint in place; without a snapshot refresh the next
             # transport recovery resurrects the expired pre-mint credentials from _primary_runtime.
             try:
-                from agent.agent_runtime_helpers import sync_primary_runtime_credentials
+                from agent.primary_runtime_snapshot import sync_primary_runtime_credentials
                 sync_primary_runtime_credentials(self)
             except Exception:
                 logger.debug("sync_primary_runtime_credentials after %s failed", reason, exc_info=True)
@@ -888,7 +888,7 @@ class ClientLifecycleMixin:
         # Keep _primary_runtime in step with the adopted endpoint/key, or transport recovery /
         # turn-start restore resurrects the pre-adoption endpoint from the init snapshot (#75091 class).
         try:
-            from agent.agent_runtime_helpers import sync_primary_runtime_credentials
+            from agent.primary_runtime_snapshot import sync_primary_runtime_credentials
             sync_primary_runtime_credentials(self)
         except Exception:
             logger.debug("sync_primary_runtime_credentials after env refresh failed", exc_info=True)

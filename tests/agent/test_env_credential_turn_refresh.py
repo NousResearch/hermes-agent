@@ -335,7 +335,7 @@ class TestPrimaryRuntimeSnapshotFollowsAdoption:
     day until process restart."""
 
     def test_env_adoption_updates_primary_runtime_snapshot(self, env):
-        from agent.agent_runtime_helpers import _build_primary_runtime_snapshot
+        from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot
 
         agent = _make_agent()
         agent._primary_runtime = _build_primary_runtime_snapshot(agent, agent.api_mode)
@@ -387,7 +387,7 @@ class TestPrimaryRuntimeSnapshotFollowsAdoption:
         identity lives on the agent, the snapshot preserves the primary. Syncing
         here would let the next restore_primary_runtime promote the fallback to
         primary permanently."""
-        from agent.agent_runtime_helpers import _build_primary_runtime_snapshot, sync_primary_runtime_credentials
+        from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot, sync_primary_runtime_credentials
 
         agent = _make_agent()
         agent._primary_runtime = _build_primary_runtime_snapshot(agent, agent.api_mode)

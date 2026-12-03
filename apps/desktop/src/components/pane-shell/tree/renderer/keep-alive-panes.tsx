@@ -30,6 +30,7 @@ import {
 import { $collapsedTreeSides, $treePaneEpochs, paneRootSide } from '../store'
 import { $routeCollapsedPanes } from '../store-route-collapse'
 
+import { usePaneSurfaceStyle } from './pane-color-picker'
 import { paneChrome } from './track-model'
 
 interface Placement {
@@ -149,6 +150,8 @@ const KeepAlivePaneHost = memo(function KeepAlivePaneHost({ pane, placement, epo
     }
   }, [placement.visible])
 
+  const paneSurfaceStyle = usePaneSurfaceStyle(pane.id)
+
   return (
     <div
       {...hiddenPaneProps(!placement.visible)}
@@ -161,6 +164,7 @@ const KeepAlivePaneHost = memo(function KeepAlivePaneHost({ pane, placement, epo
       )}
       data-pane-host={pane.id}
       data-pane-overlay={placement.overlay || undefined}
+      data-pane-surface-tinted={paneSurfaceStyle ? 'true' : undefined}
       data-tree-group={placement.groupId}
       data-window-end={placement.windowEnd || undefined}
       data-window-start={placement.windowStart || undefined}
@@ -170,6 +174,7 @@ const KeepAlivePaneHost = memo(function KeepAlivePaneHost({ pane, placement, epo
       ref={ref}
       style={
         {
+          ...paneSurfaceStyle,
           positionAnchor: placement.anchor,
           left: 'anchor(left)',
           top: 'anchor(top)',

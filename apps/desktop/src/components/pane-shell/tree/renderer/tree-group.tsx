@@ -108,6 +108,7 @@ import { CompactTabPicker } from './compact-tab-picker'
 import { startPaneDrag } from './drag-session'
 import { KeepAlivePaneSlot, useStablePaneHosts } from './keep-alive-panes'
 import { PaneBody } from './pane-body'
+import { PaneColorPicker, usePaneSurfaceContainerProps } from './pane-color-picker'
 import { usePanelTitlebar } from './panel-titlebar'
 import { useActiveTabVisible } from './tab-strip-scroll'
 import { paneChrome } from './track-model'
@@ -295,12 +296,13 @@ function ZoneBodyMenu({ children, label, ...menu }: ZoneBodyMenuProps) {
 interface EditVeilProps extends Omit<ZoneMenuProps, 'children'> {
   label: string
   onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void
+  paneId: string
   /** Where the zone's header ends. */
   top: number
 }
 
-/** The edit-mode drag veil over a zone's body, carrying the zone menu. */
-function EditVeil({ label, onPointerDown, top, ...menu }: EditVeilProps) {
+/** The edit-mode drag veil over a zone's body, carrying the zone menu and per-panel colour picker. */
+function EditVeil({ label, onPointerDown, paneId, top, ...menu }: EditVeilProps) {
   return (
     <ZoneMenu {...menu}>
       <div
@@ -319,10 +321,13 @@ function EditVeil({ label, onPointerDown, top, ...menu }: EditVeilProps) {
           outlineColor: 'color-mix(in srgb, var(--ui-accent) 55%, transparent)'
         }}
       >
-        <span className="flex max-w-[calc(100%-1rem)] items-center gap-1.5 rounded-md border border-(--ui-stroke-secondary) bg-popover px-2 py-1 text-[0.64rem] font-semibold uppercase tracking-[0.16em] text-(--ui-text-secondary)">
-          <Codicon className="shrink-0" name="gripper" size="0.8125rem" />
-          <span className="min-w-0 truncate">{label}</span>
-        </span>
+        <div className="flex max-w-[calc(100%-1rem)] items-center gap-1.5">
+          <span className="flex min-w-0 items-center gap-1.5 rounded-md border border-(--ui-stroke-secondary) bg-popover px-2 py-1 text-[0.64rem] font-semibold uppercase tracking-[0.16em] text-(--ui-text-secondary)">
+            <Codicon className="shrink-0" name="gripper" size="0.8125rem" />
+            <span className="min-w-0 truncate">{label}</span>
+          </span>
+          <PaneColorPicker paneId={paneId} paneLabel={label} />
+        </div>
       </div>
     </ZoneMenu>
   )
@@ -782,7 +787,7 @@ export function TreeGroup({
         setMenuPane((e.target as HTMLElement).closest('[data-tree-tab]')?.getAttribute('data-tree-tab') ?? undefined)
       }}
       ref={ref}
-      style={zoneFrameStyle({ portal, titlebarHeight, topEdge, verticalCollapse, wcOverlap })}
+      {...usePaneSurfaceContainerProps(activeId, isEmpty, zoneFrameStyle({ portal, titlebarHeight, topEdge, verticalCollapse, wcOverlap }))}
     >
       {wcOverlap && (
         <div
@@ -1157,7 +1162,7 @@ export function TreeGroup({
           {...zoneMenu}
           label={tabText(activeId)}
           onPointerDown={e => startPaneDrag(activeId, e, undefined, undefined, tabText(activeId))}
-          top={topEdge ? topHeaderHeight : headerVisible ? tabStripHeight : 0}
+          paneId={activeId} top={topEdge ? topHeaderHeight : headerVisible ? tabStripHeight : 0}
         />
       )}
 

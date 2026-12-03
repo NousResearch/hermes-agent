@@ -3,8 +3,12 @@ import './appearance-overview.css'
 
 import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect, useRef } from 'react'
+import { useInRouterContext, useNavigate } from 'react-router'
 
 import { LanguageSwitcher } from '@/components/language-switcher'
+import { $layoutEditMode } from '@/components/pane-shell/edit-mode'
+import { paneColorPickerCopy } from '@/components/pane-shell/tree/renderer/pane-color-picker-copy'
+import { Button } from '@/components/ui/button'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
@@ -30,9 +34,47 @@ interface AppearanceOverviewProps {
   advanced: ReactNode
 }
 
+function RoutedPanelColorsButton({ label }: { label: string }) {
+  const navigate = useNavigate()
+
+  return (
+    <Button
+      data-slot="appearance-panel-colors-entry"
+      onClick={() => {
+        $layoutEditMode.set(true)
+        void navigate('/')
+      }}
+      size="sm"
+      variant="outline"
+    >
+      {label}
+    </Button>
+  )
+}
+
+function PanelColorsEntryButton({ label }: { label: string }) {
+  const inRouter = useInRouterContext()
+
+  if (inRouter) {
+    return <RoutedPanelColorsButton label={label} />
+  }
+
+  return (
+    <Button
+      data-slot="appearance-panel-colors-entry"
+      onClick={() => $layoutEditMode.set(true)}
+      size="sm"
+      variant="outline"
+    >
+      {label}
+    </Button>
+  )
+}
+
 export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
   const { t, locale, isSavingLocale } = useI18n()
   const copy = appearanceOverviewCopy(locale)
+  const panelColorCopy = paneColorPickerCopy(locale)
   const pages = useSettingsPagesCopy()
   const { defaultThemeName, themeName } = useTheme()
   const ownsArtwork = themeName === defaultThemeName
@@ -136,6 +178,11 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
                 onChange={setArtworkShown}
               />
             )}
+            <ListRow
+              action={<PanelColorsEntryButton label={panelColorCopy.advancedEntryAction} />}
+              description={panelColorCopy.advancedEntryDesc}
+              title={panelColorCopy.advancedEntryTitle}
+            />
           </SettingsCard>
         </section>
 

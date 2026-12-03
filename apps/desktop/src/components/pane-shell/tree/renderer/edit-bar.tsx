@@ -15,16 +15,21 @@ import { startPointerDrag } from '@/lib/pointer-drag'
 import { $bindings, bindingsFor } from '@/store/keybinds'
 
 import { $layoutEditMode } from '../../edit-mode'
+import { $paneSurfaceColors, resetPaneSurfaceColors } from '../pane-colors'
 import { resetLayoutTree } from '../store'
 
 import { LayoutPicker } from './layout-picker'
+import { paneColorPickerCopy } from './pane-color-picker-copy'
 
 // Palette position survives edit-mode toggles within a session; null = centered.
 let lastPalettePos: { x: number; y: number } | null = null
 
 export function TreeEditBar() {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
+  const colorCopy = paneColorPickerCopy(locale)
   const editMode = useStore($layoutEditMode)
+  const paneColors = useStore($paneSurfaceColors)
+  const hasPaneColors = Object.keys(paneColors).length > 0
   const bindings = useStore($bindings)
   const [pos, setPos] = useState(lastPalettePos)
   const cardRef = useRef<HTMLDivElement>(null)
@@ -93,6 +98,15 @@ export function TreeEditBar() {
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-1.5" onPointerDown={e => e.stopPropagation()}>
+          <Button
+            data-slot="reset-pane-colors"
+            disabled={!hasPaneColors}
+            onClick={resetPaneSurfaceColors}
+            size="sm"
+            variant="ghost"
+          >
+            {colorCopy.resetColors}
+          </Button>
           <Button onClick={resetLayoutTree} size="sm" variant="ghost">
             {t.zones.reset}
           </Button>

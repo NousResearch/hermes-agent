@@ -470,6 +470,110 @@ def test_prose_attribution_without_a_task_id_keeps_the_hold(kanban_home: Path) -
         assert _guard(conn, opener) == "active_pr"
 
 
+# --------------------------------------------------------------------------- round 3: naming DOWNSTREAM is not attribution
+#
+# Review round 2 found the naming signal's second hole with a live instance: catsdb comment 49
+# on ``t_65da3813``. That worker opened ``elight/catsdb/pull/41``, reported it in prose only
+# (run metadata: ``{worker_session_id}``; summary: "Placeholder" — the #111910 shape), and the
+# same comment handed the PR to its child reviewer card ``t_b2d8b08d`` ("the principal-engineer's
+# integration root t_b2d8b08d reviews the PR"). The child filed ``{prs: {41: {url: …/pull/41}}}``
+# on run 102 fifty minutes AFTER the comment. Naming a downstream card is the normal hand-off,
+# not a coincidence — and a child that later records the PR is handling the opener's PR, not
+# disowning it. So the naming signal must be inert when every named owner sits in the
+# commenting card's own subtree, while the incident's comment 40 (which names its PARENT gate
+# ``t_de06ee1e``, record also filed after the comment) still frees: 11 boards, 186 PR-URL
+# comments, 5 freed by naming alone — 1 names a child (must hold), 2 name ancestors,
+# 2 name unlinked cards (must keep freeing).
+
+
+def test_naming_a_child_card_that_records_the_pr_later_keeps_the_hold(kanban_home: Path) -> None:
+    """The catsdb-49 repro, verbatim shape. The opener names its own child reviewer.
+
+    The opener reported the PR in comment prose only (no closing-run metadata), and the child
+    reviewer filed the PR 50 min after the comment. Under the round-2 head this lifts — the
+    opener is re-spawned against its own open PR, the exact duplicate-implementation failure
+    the guard exists to prevent. The named child is downstream of the speaker by ``task_links``,
+    so its late record is evidence about the child's work queue, not about who owns the PR.
+    """
+    with kbc.connect() as conn:
+        opener = kb.create_task(conn, title="implementation card", assignee="dev")
+        reviewer = kb.create_task(conn, title="integration root reviews the PR", assignee="reviewer")
+        kb.link_tasks(conn, opener, reviewer)
+        said_at = _comment(
+            conn, opener,
+            f"Implementation done — PR {PUBLISHED_PR}, open, MERGEABLE/CLEAN. Nothing merged, "
+            f"nothing deployed. The principal-engineer's integration root `{reviewer}` reviews the PR.",
+        )
+        # the live child's metadata was nested: {"prs": {"41": {"url": …/pull/41}}} — the URL is
+        # identified by value at any depth, exactly as measured.
+        with kb.write_txn(conn):
+            conn.execute(
+                "INSERT INTO task_runs (task_id, profile, status, outcome, started_at, ended_at,"
+                " summary, metadata) VALUES (?, ?, 'completed', 'completed', ?, ?, ?, ?)",
+                (reviewer, "reviewer", said_at + 3000 - 60, said_at + 3000, "review lane",
+                 json.dumps({"prs": {"41": {"url": PUBLISHED_PR}}})),
+            )
+
+        assert _guard(conn, opener) == "active_pr"
+        res = kbd.dispatch_once(conn, dry_run=True)
+        assert opener not in [s[0] for s in res.spawned]
+        assert dict(res.respawn_guarded)[opener] == "active_pr"
+
+
+def test_naming_a_grandchild_that_records_the_pr_later_keeps_the_hold(kanban_home: Path) -> None:
+    """Downstream is transitive. A card two levels down is working inside this card's subtree
+    exactly as a direct child does, so its late record is equally inert as attribution."""
+    with kbc.connect() as conn:
+        opener = kb.create_task(conn, title="implementation card", assignee="dev")
+        child = kb.create_task(conn, title="mid card", assignee="dev")
+        leaf = kb.create_task(conn, title="leaf QA card", assignee="qa")
+        kb.link_tasks(conn, opener, child)
+        kb.link_tasks(conn, child, leaf)
+        said_at = _comment(conn, opener, f"Opened {PUBLISHED_PR}; QA battery is `{leaf}`.")
+        _record_url_on_closing_run(conn, leaf, "pr_under_test", PUBLISHED_PR,
+                                   ended_at=said_at + 600, profile="qa")
+
+        assert _guard(conn, opener) == "active_pr"
+
+
+def test_naming_an_ancestor_that_records_the_pr_later_still_lifts(kanban_home: Path) -> None:
+    """The incident's comment 40, now with the real link shape: the named card is the
+    commenting card's PARENT (measured: ``t_de06ee1e -> t_d66742ba`` in ``task_links``).
+
+    Upstream is not downstream — a parent gate that files this PR owns the lane above, and the
+    cite is coordination prose from below. Descendant exclusion must not reach upward, or the
+    incident card parks again.
+    """
+    with kbc.connect() as conn:
+        parent = kb.create_task(conn, title="C1 contract gate", assignee="dev")
+        gate = kb.create_task(conn, title="deploy + QA gate", assignee="dev")
+        kb.link_tasks(conn, parent, gate)
+        said_at = _comment(conn, gate, f"Head-up for this card's deploy leg, from `{parent}`"
+                                       f" (the C1 contract gate above it). PR {PUBLISHED_PR} is in review.")
+        _record_url_on_closing_run(conn, parent, "pr", PUBLISHED_PR, ended_at=said_at + 600)
+
+        assert _guard(conn, gate) is None
+
+
+def test_naming_a_child_and_a_parent_lifts_on_the_parent_alone(kanban_home: Path) -> None:
+    """The exclusion is per named card, not per comment. A hand-off note that names both the
+    child reviewer and the parent gate (both of which later file the PR) still frees on the
+    parent's attribution — the inert child mention must not veto valid upstream evidence."""
+    with kbc.connect() as conn:
+        parent = kb.create_task(conn, title="release gate", assignee="dev")
+        opener = kb.create_task(conn, title="implementation card", assignee="dev")
+        reviewer = kb.create_task(conn, title="child reviewer", assignee="reviewer")
+        kb.link_tasks(conn, parent, opener)
+        kb.link_tasks(conn, opener, reviewer)
+        said_at = _comment(conn, opener, f"Opened {PUBLISHED_PR} for `{reviewer}`; "
+                                         f"tracked against `{parent}`.")
+        _record_url_on_closing_run(conn, reviewer, "pr", PUBLISHED_PR, ended_at=said_at + 600,
+                                   profile="reviewer")
+        _record_url_on_closing_run(conn, parent, "pr", PUBLISHED_PR, ended_at=said_at + 900)
+
+        assert _guard(conn, opener) is None
+
+
 def test_review_lane_is_unaffected_by_the_attribution_rule(kanban_home: Path) -> None:
     """The lane exemption is untouched: a PR comment is a review handoff's INPUT, whether
     the PR is this card's or a sibling's."""

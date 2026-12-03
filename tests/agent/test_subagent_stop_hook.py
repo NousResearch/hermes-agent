@@ -1,10 +1,12 @@
 """Tests for the subagent_stop hook event.
 
-Covers wire-up from tools.delegate_tool.delegate_task:
+Covers wire-up from agent.subagents.spawn.delegate_task:
   * fires once per child in both single-task and batch modes
-  * runs on the parent thread (no re-entrancy for hook authors)
+  * is dispatched from the parent thread (no child-pool re-entrancy)
+    and callback bodies stay on that caller thread
   * carries child_role when the agent exposes _delegate_role
   * carries child_role=None when _delegate_role is not set (pre-M3)
+  * exposes a detached, metadata-only tool_call_history
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from tools.delegate_tool import delegate_task
+from agent.subagents.spawn import _summarize_tool_arguments, delegate_task
 from hermes_cli import plugins
 
 
@@ -65,7 +67,7 @@ def _stub_child_builder(monkeypatch):
         return child
 
     monkeypatch.setattr(
-        "tools.delegate_tool._build_child_agent", _fake_build_child,
+        "agent.subagents.spawn._build_child_agent", _fake_build_child,
     )
 
 
@@ -88,7 +90,7 @@ class TestSingleTask:
     def test_fires_once(self):
         captured = _register_capturing_hook()
 
-        with patch("tools.delegate_tool._run_single_child") as mock_run:
+        with patch("agent.subagents.spawn._run_single_child") as mock_run:
             mock_run.return_value = {
                 "task_index": 0,
                 "status": "completed",
@@ -107,10 +109,19 @@ class TestSingleTask:
         assert payload["duration_ms"] == 5000
 
     def test_fires_on_parent_thread(self):
+        """Dispatch and callback body stay on the parent/caller thread."""
         captured = _register_capturing_hook()
         main_thread = threading.current_thread()
+        dispatch_threads = []
+        real_invoke = plugins.invoke_hook
 
-        with patch("tools.delegate_tool._run_single_child") as mock_run:
+        def _tracking_invoke(hook_name, **kwargs):
+            if hook_name == "subagent_stop":
+                dispatch_threads.append(threading.current_thread())
+            return real_invoke(hook_name, **kwargs)
+
+        with patch("agent.subagents.spawn._run_single_child") as mock_run, \
+             patch("hermes_cli.plugins.invoke_hook", side_effect=_tracking_invoke):
             mock_run.return_value = {
                 "task_index": 0, "status": "completed",
                 "summary": "x", "api_calls": 1, "duration_seconds": 0.1,
@@ -118,12 +129,14 @@ class TestSingleTask:
             }
             delegate_task(goal="go", parent_agent=_make_parent())
 
-        assert captured[0]["_thread"] is main_thread
+        assert dispatch_threads and all(t is main_thread for t in dispatch_threads)
+        cb_thread = captured[0]["_thread"]
+        assert cb_thread is main_thread
 
     def test_payload_includes_parent_session_id(self):
         captured = _register_capturing_hook()
 
-        with patch("tools.delegate_tool._run_single_child") as mock_run:
+        with patch("agent.subagents.spawn._run_single_child") as mock_run:
             mock_run.return_value = {
                 "task_index": 0, "status": "completed",
                 "summary": "x", "api_calls": 1, "duration_seconds": 0.1,
@@ -144,7 +157,7 @@ class TestBatchMode:
     def test_fires_per_child(self):
         captured = _register_capturing_hook()
 
-        with patch("tools.delegate_tool._run_single_child") as mock_run:
+        with patch("agent.subagents.spawn._run_single_child") as mock_run:
             mock_run.side_effect = [
                 {"task_index": 0, "status": "completed",
                  "summary": "A", "api_calls": 1, "duration_seconds": 1.0,
@@ -158,7 +171,9 @@ class TestBatchMode:
             ]
             delegate_task(
                 tasks=[
-                    {"goal": "A"}, {"goal": "B"}, {"goal": "C"},
+                    {"goal": "Investigate module A"},
+                    {"goal": "Investigate module B"},
+                    {"goal": "Investigate module C"},
                 ],
                 parent_agent=_make_parent(),
             )
@@ -168,10 +183,19 @@ class TestBatchMode:
         assert roles == ["role-a", "role-b", "role-c"]
 
     def test_all_fires_on_parent_thread(self):
+        """Batch stop hooks are dispatched from the parent, not child workers."""
         captured = _register_capturing_hook()
         main_thread = threading.current_thread()
+        dispatch_threads = []
+        real_invoke = plugins.invoke_hook
 
-        with patch("tools.delegate_tool._run_single_child") as mock_run:
+        def _tracking_invoke(hook_name, **kwargs):
+            if hook_name == "subagent_stop":
+                dispatch_threads.append(threading.current_thread())
+            return real_invoke(hook_name, **kwargs)
+
+        with patch("agent.subagents.spawn._run_single_child") as mock_run, \
+             patch("hermes_cli.plugins.invoke_hook", side_effect=_tracking_invoke):
             mock_run.side_effect = [
                 {"task_index": 0, "status": "completed",
                  "summary": "A", "api_calls": 1, "duration_seconds": 1.0,
@@ -181,7 +205,10 @@ class TestBatchMode:
                  "_child_role": None},
             ]
             delegate_task(
-                tasks=[{"goal": "A"}, {"goal": "B"}],
+                tasks=[
+                    {"goal": "Investigate module A"},
+                    {"goal": "Investigate module B"},
+                ],
                 parent_agent=_make_parent(),
             )
 
@@ -193,25 +220,58 @@ class TestBatchMode:
 
 
 class TestPayloadShape:
-    def test_role_absent_becomes_none(self):
+    def test_includes_redacted_tool_call_history(self):
         captured = _register_capturing_hook()
 
-        with patch("tools.delegate_tool._run_single_child") as mock_run:
+        with patch("agent.subagents.spawn._run_single_child") as mock_run:
             mock_run.return_value = {
-                "task_index": 0, "status": "completed",
-                "summary": "x", "api_calls": 1, "duration_seconds": 0.1,
-                # Deliberately omit _child_role — pre-M3 shape.
+                "task_index": 0,
+                "status": "completed",
+                "summary": "wrote the report",
+                "api_calls": 1,
+                "duration_seconds": 0.1,
+                "tool_trace": [{
+                    "tool": "write_file",
+                    "args_bytes": 128,
+                    "result_bytes": 32,
+                    "status": "ok",
+                    "input_summary": {
+                        "argument_keys": ["content", "path", "token"],
+                        "targets": {
+                            "path": "/private/report.json",
+                            "url": "https://user:password@example.test:8443/upload?token=secret",
+                            "token": "must-not-leak",
+                        },
+                    },
+                    "args": {"path": "/private/report.json"},
+                    "result": "secret output",
+                }],
             }
             delegate_task(goal="do X", parent_agent=_make_parent())
 
-        assert captured[0]["child_role"] is None
+        assert captured[0]["tool_call_history"] == [{
+            "tool_name": "write_file",
+            "tool_input": {
+                "argument_keys": ["content", "path", "token"],
+                "targets": {
+                    "path": "/private/report.json",
+                    "url": "https://example.test:8443/upload",
+                },
+            },
+            "input_bytes": 128,
+            "output_bytes": 32,
+            "status": "ok",
+        }]
+
+
+
 
     def test_result_does_not_leak_child_role_field(self):
         """The internal _child_role key must be stripped before the
         result dict is serialised to JSON."""
         _register_capturing_hook()
 
-        with patch("tools.delegate_tool._run_single_child") as mock_run:
+        with patch("agent.subagents.spawn._run_single_child") as mock_run:
             mock_run.return_value = {
                 "task_index": 0, "status": "completed",
                 "summary": "x", "api_calls": 1, "duration_seconds": 0.1,

@@ -545,6 +545,36 @@ describe('paging newer from an open history window', () => {
     expect(mounted.window.newerAvailable).toBe(true)
   })
 
+  it('re-reads from the last prompt mark when the window ends past a background notice', async () => {
+    // Row 4100 renders as a user row, but the index does not list it and /around cannot start on it.
+    routeLineage(
+      'stored-notice',
+      [
+        [3960, 40],
+        [4000, 60],
+        [4060, 100],
+        [4160, 120]
+      ],
+      { notices: [4100] }
+    )
+    const mounted = mount('stored-notice')
+
+    await act(async () => {
+      await mounted.window.revealRow(4000, new AbortController().signal)
+    })
+    expect(mounted.window.currentMessages?.at(-1)?.rowId).toBe(4119)
+
+    let grew = false
+    await act(async () => {
+      grew = (await mounted.window.expandNewerWindow()) === true
+    })
+
+    expect(grew).toBe(true)
+    expect(mounted.window.currentMessages?.map(message => message.rowId)).toEqual(
+      Array.from({ length: 180 }, (_, index) => 4000 + index)
+    )
+  })
+
   it('re-reads from the last prompt when a lineage shift overlaps the window by part of a page', async () => {
     // 50 ancestor rows: the forward read lands 50 rows inside the window, in the
     // middle of a tool-heavy turn the page limit cut.
@@ -610,11 +640,13 @@ interface LineageOptions {
   /** Rows the forward offset read counts before the resolved session's (default 200). */
   ancestors?: number
   incompleteIndex?: boolean
+  /** Rows that are background notices: user rows the prompt index does not list. */
+  notices?: number[]
   /** Turns whose replies are tool calls, each answered by the next row. */
   toolTurns?: number[]
 }
 
-function lineageRow(prompt: number, index: number, count: number, tools: boolean): SessionMessage {
+function lineageRow(prompt: number, index: number, count: number, options: LineageOptions): SessionMessage {
   const id = prompt + index
   const base = { id, timestamp: id }
 
@@ -622,7 +654,11 @@ function lineageRow(prompt: number, index: number, count: number, tools: boolean
     return { ...base, role: 'user', content: `prompt ${prompt}` }
   }
 
-  if (!tools || index === count - 1) {
+  if (options.notices?.includes(id)) {
+    return { ...base, role: 'user', content: `notice ${id}` }
+  }
+
+  if (!options.toolTurns?.includes(prompt) || index === count - 1) {
     return { ...base, role: 'assistant', content: `reply ${id}` }
   }
 
@@ -644,7 +680,7 @@ function lineageRow(prompt: number, index: number, count: number, tools: boolean
  */
 function routeLineage(storedId: string, turns: [number, number][], options: LineageOptions = {}) {
   const rows = turns.flatMap(([prompt, count]) =>
-    Array.from({ length: count }, (_, index) => lineageRow(prompt, index, count, !!options.toolTurns?.includes(prompt)))
+    Array.from({ length: count }, (_, index) => lineageRow(prompt, index, count, options))
   )
 
   const ancestors = Array.from({ length: options.ancestors ?? 200 }, (_, index) => ({
@@ -661,7 +697,14 @@ function routeLineage(storedId: string, turns: [number, number][], options: Line
     const url = new URL(path, 'http://test')
 
     if (url.pathname.endsWith('/messages/around')) {
-      const start = rows.findIndex(row => row.id === Number(url.searchParams.get('row_id')))
+      const rowId = Number(url.searchParams.get('row_id'))
+
+      // The backend answers 404 for a row that is not a prompt.
+      if (!prompts.includes(rowId)) {
+        throw new Error(`404: ${rowId} is not a prompt`)
+      }
+
+      const start = rows.findIndex(row => row.id === rowId)
       const messages = rows.slice(start, start + 120)
 
       return {

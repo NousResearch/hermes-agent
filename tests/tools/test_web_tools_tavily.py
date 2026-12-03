@@ -152,21 +152,48 @@ class TestNormalizeTavilyDocuments:
 class TestWebExtractCacheAttribution:
     """Only cache content under the URL reported by the extract provider."""
 
-    def test_cloudflare_interstitial_is_an_error_and_is_not_cached(self):
-        """Regression for #120502: ``Just a moment...`` plus an empty markdown body is a challenge page."""
+    @pytest.mark.parametrize(("title", "body", "walled"), [
+        ("Just a moment...", "##", True),  # #120502: Cloudflare interstitial reduced to a heading stub
+        ("example.com", "Performing security verification\n\nVerify you are human by completing the action below.", True),
+        ("Pardon Our Interruption", "", True),
+        ("Fixing CDN errors", "When a visitor sees 'Verify you are human', check the WAF rules. " * 40, False),
+    ])
+    def test_challenge_page_is_an_error_and_is_not_cached(self, title, body, walled):
+        """An anti-bot wall answered as a success is a per-URL error and never cached; a real (long) page
+        that merely quotes a wall phrase is kept and cached."""
         from tools import web_tools_extract as wte
 
-        class _CloudflareProvider:
+        class _Provider:
+            name = "tavily"
+
+            async def extract(self, urls, format=None):
+                return [{"url": urls[0], "title": title, "raw_content": body}]
+
+        with patch("tools.web_result_cache.extract_cache_put") as cache_put, \
+                patch.object(wte, "_rescue_eligible", return_value=False):
+            result = asyncio.run(wte._dispatch_extract(_Provider(), ["https://example.com/page"], None))
+
+        assert ("anti-bot" in (result[0].get("error") or "")) is walled
+        assert (result[0]["raw_content"] == "") is walled
+        assert cache_put.called is not walled
+
+    def test_walled_batch_gets_the_keyless_rescue(self):
+        """A batch the wall answered whole is a failed batch: the one-shot rescue gets its turn."""
+        from tools import web_tools_extract as wte
+
+        class _Provider:
             name = "tavily"
 
             async def extract(self, urls, format=None):
                 return [{"url": urls[0], "title": "Just a moment...", "raw_content": "##"}]
 
-        with patch("tools.web_result_cache.extract_cache_put") as cache_put:
-            result = asyncio.run(wte._dispatch_extract(_CloudflareProvider(), ["https://example.com/page"], None))
+        page = {"url": "https://example.com/page", "title": "Page", "content": "the real page", "error": None}
+        with patch.object(wte, "_rescue_eligible", return_value=True), \
+                patch.object(wte, "_rescue_extract", return_value=[page]) as rescue:
+            result = asyncio.run(wte._dispatch_extract(_Provider(), ["https://example.com/page"], None))
 
-        assert "cloudflare" in result[0]["error"].lower()
-        cache_put.assert_not_called()
+        rescue.assert_called_once()
+        assert result[0]["content"] == "the real page"
 
     def test_partial_result_caches_under_its_own_requested_url(self):
         from tools import web_tools_extract as wte

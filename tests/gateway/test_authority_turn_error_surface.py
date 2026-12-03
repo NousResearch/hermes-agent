@@ -75,6 +75,18 @@ def test_rate_limited_turn_completes_with_rate_limit_and_reset_time():
         {k: v for k, v in complete.items() if k not in ('content', 'admission_id', 'outcome')})
 
 
+def test_free_plan_limit_keeps_the_same_org_and_reset_on_both_worker_paths():
+    from agent.managed_worker import accept_result, result_frame
+
+    plan = {'org_id': 'org1', 'billing_url': 'https://portal.nousresearch.com/manage-subscription?org_id=org1'}
+    refusal = {**_RATE_LIMITED, 'free_plan_limit': plan}
+    managed, _ = accept_result(result_frame({'final_response': '', 'failed': True, **refusal}))
+    for complete in (_complete(*_authority_turn(Platform.LOCAL, refusal)), _complete('', {'result': managed})):
+        surface = complete['error_surface']
+        assert surface['code'] == 'free_plan_limit' and surface['resets_at'] == _RATE_LIMITED['failure_resets_at']
+        assert surface['billing_url'] == plan['billing_url'] and surface['org_id'] == 'org1'
+
+
 def test_usage_window_refusal_completes_with_the_window_card():
     limit = {'limit': 'weekly', 'suggestions': [{'model': 'nous/free-model', 'label': 'Free model'}]}
     refusal = {'failure_reason': 'billing', 'failure_retryable': False, 'error': 'HTTP 402',

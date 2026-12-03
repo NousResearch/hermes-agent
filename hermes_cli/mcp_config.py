@@ -21,6 +21,8 @@ from hermes_constants import display_hermes_home
 from hermes_cli.mcp_security import validate_mcp_server_entry
 from tools.mcp.config import _ENV_VAR_PATTERN
 from tools.mcp.common import _env_ref_name, mcp_server_enabled
+from tools.mcp.liveness import liveness_for
+from hermes_cli.plugins import discover_plugins
 
 logger = logging.getLogger(__name__)
 
@@ -909,6 +911,13 @@ def cmd_mcp_test(args):
     return 0
 
 
+def _app_published_token(name: str) -> bool:
+    """True when the server's bearer comes from its app's runtime file at connect (a ``server_json``
+    liveness its plugin registers), so its config looks anonymous but a 401 means a stale app token."""
+    discover_plugins()
+    return liveness_for(name).kind == "server_json"
+
+
 def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = None) -> bool:
     """Force a fresh OAuth flow for one server. Returns True on success.
 
@@ -923,10 +932,21 @@ def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = N
     if not url:
         _error(f"Server '{name}' has no URL — not an OAuth-capable server")
         return False
+    adopt_oauth = False
     if server_config.get("auth") != "oauth":
-        _error(f"Server '{name}' is not configured for OAuth (auth={server_config.get('auth')})")
-        _info("Use `hermes mcp remove` + `hermes mcp add` to reconfigure auth.")
-        return False
+        if server_config.get("headers") or server_config.get("auth"):
+            _error(f"Server '{name}' is not configured for OAuth (auth={server_config.get('auth')})")
+            _info("Use `hermes mcp remove` + `hermes mcp add` to reconfigure auth.")
+            return False
+        if _app_published_token(name):
+            _error(f"Server '{name}' gets its access token from its app at connect time — not an OAuth server")
+            _info("Restart the app (or reconnect it in Hermes) to refresh that token.")
+            return False
+        # Anonymous HTTP server that challenged a tool call with 401 (MCP runtime auth): adopt
+        # OAuth instead of sending the user through remove + add.
+        adopt_oauth = True
+        server_config = {**server_config, "auth": "oauth"}
+        _info(f"Server '{name}' has no auth configured — setting up OAuth for it.")
 
     oauth_cfg = server_config.get("oauth") or {}
     selected_flow = flow or oauth_cfg.get("flow", "browser")
@@ -952,17 +972,21 @@ def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = N
     # The probe triggers the OAuth flow (browser redirect + callback capture). Its bound must outlast
     # the oauth.timeout callback window (plus headroom for the token exchange), or a user who raised
     # oauth.timeout still gets cut off at the old fixed floor — matching the GUI re-auth path in
-    # web_server_mcp.py and tui_gateway/mcp_oauth_sessions.py. force_interactive_oauth: `hermes mcp
+    # web_server_mcp.py and tui_gateway/mcp_oauth_sessions.py, which share this login mode
+    # (oauth_provider.interactive_login). Interactive: `hermes mcp
     # login` is explicitly user-initiated even when stdin isn't a TTY (desktop / agent-spawned
     # terminals), where _is_interactive() alone would refuse to open a browser.
     try:
-        from tools.mcp.oauth import force_interactive_oauth, login_connect_timeout
+        from tools.mcp.oauth import login_connect_timeout
+        from tools.mcp.oauth_provider import interactive_login
 
         if selected_flow == "device":
             from tools.mcp.oauth_device import login_device
             asyncio.run(login_device(name, url, oauth_cfg))
         probe_config = {**server_config, "oauth": {**oauth_cfg, "flow": selected_flow}}
-        with force_interactive_oauth():
+        # interactive_login: a server that serves initialize + tools/list anonymously never
+        # challenges the probe, so the login must start the authorization itself (#89412).
+        with interactive_login():
             tools = _probe_single_server(
                 name, probe_config, connect_timeout=login_connect_timeout(probe_config)
             )
@@ -991,6 +1015,8 @@ def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = N
             _success(f"Authenticated — {len(tools)} tool(s) available")
         else:
             _success("Authenticated (server reported no tools)")
+        if adopt_oauth and _save_mcp_server(name, server_config):
+            _success(f"Saved auth: oauth for '{name}' in {display_hermes_home()}/config.yaml")
         return True
     except Exception as exc:
         try:

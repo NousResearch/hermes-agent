@@ -91,7 +91,7 @@ def test_helper_clears_callbacks_on_teardown():
 @pytest.mark.parametrize("transport", ["local", "remote-file"])
 def test_rpc_carries_authority_to_real_dispatch(child_env, monkeypatch, transport):
     import time
-    import model_tools
+    from tools import calls as call_path
     from tests.tools._child_env_fixtures import RunToCompletionEnv, run_code
     from tools import terminal_tool
     from tools.code_execution_tool import _run_remote_per_call
@@ -100,13 +100,13 @@ def test_rpc_carries_authority_to_real_dispatch(child_env, monkeypatch, transpor
 
     marker = contextvars.ContextVar("rpc-authority", default="missing")
     seen = []
-    original = model_tools.handle_function_call
+    original = call_path.handle_function_call
 
     def dispatch(name, args, *pos, **kwargs):
         seen.append((marker.get(), terminal_tool._get_approval_callback()))
         return original(name, args, *pos, **kwargs)
 
-    monkeypatch.setattr(model_tools, "handle_function_call", dispatch)
+    monkeypatch.setattr(call_path, "handle_function_call", dispatch)
     code = f"from hermes_tools import read_file\nimport json\nprint(json.dumps(read_file({str(witness)!r})))"
     try:
         for turn in ("first", "second"):

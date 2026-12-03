@@ -262,7 +262,7 @@ def test_terminal_tool_respects_direct_modal_mode_without_falling_back_to_manage
 
     with patch.dict(os.environ, env, clear=True):
         _load_tool_module("tools.terminal_tool", "terminal_tool.py")
-        terminal_tool_backends = sys.modules["tools.terminal_tool_backends"]
+        terminal_tool_backends = sys.modules["terminal_backends.backends"]
 
         with (
             patch.object(terminal_tool_backends, "is_managed_tool_gateway_ready", return_value=True),

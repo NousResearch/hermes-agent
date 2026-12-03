@@ -25,11 +25,11 @@ def _agent():
     from tools.terminal_tool import TERMINAL_SCHEMA
     from tools.file_tools import READ_FILE_SCHEMA
     with (
-        patch("model_tools.get_tool_definitions", return_value=[
+        patch("tools.schemas.get_tool_definitions", return_value=[
             {"type": "function", "function": schema}
             for schema in (TERMINAL_SCHEMA, READ_FILE_SCHEMA)
         ]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
         patch("agent.model_metadata.fetch_model_metadata", return_value={}),
     ):
@@ -40,8 +40,8 @@ def _agent():
 @pytest.mark.parametrize("read_count", [0, 2])
 @pytest.mark.parametrize("threaded_middleware", [False, True])
 def test_desktop_publishes_final_commands_before_wait_and_runs_in_order(tmp_path, monkeypatch, read_count, threaded_middleware):
-    from tools.terminal_scope import reset_terminal_scope, set_terminal_scope
-    from tools.terminal_tool_lifecycle import cleanup_vm
+    from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
+    from terminal_backends.lifecycle import cleanup_vm
     monkeypatch.delenv("HERMES_DESKTOP", raising=False)
     monkeypatch.setenv("HERMES_EXEC_ASK", "1")
     monkeypatch.setenv("TERMINAL_ENV", "local")
@@ -147,8 +147,8 @@ def test_desktop_publishes_final_commands_before_wait_and_runs_in_order(tmp_path
 
 
 def test_cancelled_preparation_drains_requests_without_reusing_once(tmp_path, monkeypatch):
-    from tools.terminal_scope import reset_terminal_scope, set_terminal_scope
-    from tools.terminal_tool_lifecycle import cleanup_vm
+    from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
+    from terminal_backends.lifecycle import cleanup_vm
 
     monkeypatch.setenv("HERMES_EXEC_ASK", "1")
     monkeypatch.setattr("approval.context._get_approval_mode", lambda: "manual")
@@ -237,8 +237,8 @@ def test_failed_command_re_gates_later_prepared_approvals(tmp_path, monkeypatch)
     ones describes a world that no longer holds: the prepared decision must be
     discarded and the guard re-run live (a fresh approval request), instead of being
     consumed as though nothing had failed."""
-    from tools.terminal_scope import reset_terminal_scope, set_terminal_scope
-    from tools.terminal_tool_lifecycle import cleanup_vm
+    from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
+    from terminal_backends.lifecycle import cleanup_vm
 
     monkeypatch.delenv("HERMES_DESKTOP", raising=False)
     monkeypatch.setenv("HERMES_EXEC_ASK", "1")
@@ -324,8 +324,8 @@ def test_failed_command_re_gates_later_prepared_approvals(tmp_path, monkeypatch)
 
 def test_switching_yolo_off_mid_batch_re_gates_later_commands(tmp_path, monkeypatch):
     """A prepared approval nobody answered is policy: the policy in force at execution governs."""
-    from tools.terminal_scope import reset_terminal_scope, set_terminal_scope
-    from tools.terminal_tool_lifecycle import cleanup_vm
+    from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
+    from terminal_backends.lifecycle import cleanup_vm
 
     monkeypatch.setenv("HERMES_EXEC_ASK", "1")
     monkeypatch.setattr("approval.context._get_approval_mode", lambda: "manual")

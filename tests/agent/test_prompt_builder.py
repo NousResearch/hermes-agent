@@ -826,8 +826,8 @@ class TestEnvironmentHints:
         fake sandbox answers with the legacy full payload so a formatter that still
         renders those keys is caught too."""
         import agent.prompt_builder as _pb
-        import tools.terminal_tool_backends as _tt
-        import tools.terminal_tool_lifecycle as _lc
+        import terminal_backends.backends as _tt
+        import terminal_backends.lifecycle as _lc
 
         monkeypatch.setenv("TERMINAL_ENV", "docker")
         _pb._clear_backend_probe_cache()
@@ -879,7 +879,7 @@ class TestEnvironmentHints:
             def cleanup(self, *, force_remove=False):
                 cleaned["force_remove"] = force_remove
 
-        import tools.terminal_tool_backends as _tt
+        import terminal_backends.backends as _tt
         monkeypatch.setattr(_tt, "_create_environment", lambda **kw: _FakeEnv())
 
         assert _pb._probe_remote_backend("docker") is not None
@@ -903,7 +903,7 @@ class TestEnvironmentHints:
             def cleanup(self, *, force_remove=False):
                 cleaned.append(force_remove)
 
-        import tools.terminal_tool_backends as _tt
+        import terminal_backends.backends as _tt
         monkeypatch.setattr(_tt, "_create_environment", lambda **kw: _ExplodingEnv())
 
         assert _pb._probe_remote_backend("docker") is None
@@ -932,7 +932,7 @@ class TestEnvironmentHints:
             def cleanup(self):
                 calls.append("bare")
 
-        import tools.terminal_tool_backends as _tt
+        import terminal_backends.backends as _tt
         monkeypatch.setattr(_tt, "_create_environment", lambda **kw: _LegacyEnv())
 
         assert _pb._probe_remote_backend("daytona") is not None
@@ -964,7 +964,7 @@ class TestEnvironmentHints:
             def cleanup(self):
                 calls.append("cleanup")
 
-        import tools.terminal_tool_backends as _tt
+        import terminal_backends.backends as _tt
 
         def _fake_create(**kw):
             created.update(kw)

@@ -218,7 +218,7 @@ def test_exit_cleanup_kills_foreground_command_still_running(monkeypatch):
     """The host-exit funnel (CLI, one-shot, messaging gateway, serve atexit) must take an
     in-flight foreground command's process group with it: it runs in its own session, so
     the host exiting mid-command would otherwise orphan it to init."""
-    from tools import terminal_tool_lifecycle
+    from terminal_backends import lifecycle as terminal_tool_lifecycle
 
     env = LocalEnvironment(cwd="/tmp")
     result: dict = {}

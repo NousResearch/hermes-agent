@@ -39,17 +39,17 @@ def _redact_terminal_error_text(value: Any) -> str:
 
 
 from tools.registry import tool_error
-from tools.terminal_tool_lifecycle import (
+from terminal_backends.lifecycle import (
     _call_in_flight, _cleanup_inactive_envs, _create_configured_env,
     _evict_environment_for_task, cleanup_all_environments, drain_teardown_workers, ensure_task_env,
 )
-from tools.terminal_tool_config import (
+from terminal_backends.config import (
     _is_container_backend, _is_host_cwd, _is_mounted_host_cwd, _is_unusable_container_cwd,
     _is_windows_drive_path, _parse_env_var, _plugin_env_flag, _quiet, _safe_getcwd, _tenv, _tenv_bool,
     _in_sandbox_home, coerce_ssh_remote_cwd, home_profile_name, profile_container_key,
     translate_mounted_host_path,
 )
-from tools.terminal_tool_backends import (
+from terminal_backends.backends import (
     _REQUIREMENT_CHECKERS, _VERCEL_SANDBOX_DEFAULT_CWD, _check_plugin_requirements,
     _record_unavailable_reason, terminal_backend_unavailable_reason,
 )
@@ -179,7 +179,7 @@ TERMINAL_TOOL_DESCRIPTION = """Run shell commands on the OS/shell/backend named 
 
 Foreground (default) returns when done; to wait a fixed time, sleep in the foreground, never a background or polling loop. Health-check background servers separately; use process_manage for jobs. Trust the result's "cwd" after a cd."""
 
-# Appended by model_tools._rewrite_terminal only when the session has the tools they name: a
+# Appended by tools.schemas._rewrite_terminal only when the session has the tools they name: a
 # terminal-only session must not be told to avoid its only file route. Kept last in the description
 # on purpose (live A/B: the same redirect near the top barely moved Opus off cat/grep).
 TERMINAL_FILE_TOOLS_HINT = " Do not use it to read, search or edit text files (cat, head, tail, sed -n, grep, find, sed -i, echo >, heredocs): read_file, search_files, patch and write_file do that and are tracked"
@@ -513,7 +513,7 @@ def _sessionless_container_key(profile_scoped: bool) -> str:
     ``HERMES_HOME`` and clear session vars, so they are not a routed override;
     without this they collapsed onto ``default`` and missed the profile sandbox.
     The default profile, non-persistent backends, and a home outside the Hermes
-    root stay ``default`` (:func:`~tools.terminal_tool_config.home_profile_name` names the profile).
+    root stay ``default`` (:func:`~terminal_backends.config.home_profile_name` names the profile).
     """
     routed = _routed_home_task_key(profile_scoped)
     if routed:
@@ -798,7 +798,7 @@ def _ensure_terminal_env_bridged() -> None:
 
     terminal_tool reads ALL terminal settings from os.environ (TERMINAL_*). See #61115, #65696.
     """
-    from tools.terminal_scope import get_terminal_scope
+    from terminal_backends.terminal_scope import get_terminal_scope
 
     if get_terminal_scope() is not None:
         return
@@ -1277,7 +1277,7 @@ def _plan_execution(
     # ambient policy is forbidden.
     # See #68559.
     if not _host_local:
-        from tools.terminal_scope import enforce_no_refusal
+        from terminal_backends.terminal_scope import enforce_no_refusal
 
         enforce_no_refusal()
 

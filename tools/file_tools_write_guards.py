@@ -24,7 +24,7 @@ from tools.binary_extensions import (
     is_pdf_path,
     is_sqlite_sidecar,
 )
-from tools.file_tools_paths import (
+from terminal_backends.workspace_paths import (
     _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
 from tools.file_tools_read_tracking import _has_full_write_baseline, _is_own_blind_patch, _read_mtime_drifted
 import itertools

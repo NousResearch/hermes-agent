@@ -224,7 +224,7 @@ def _post_setup_openai_codex() -> None:
 
 
 def _xai_credentials_ready() -> bool:
-    from hermes_cli.tools_config import _xai_credentials_present  # facade binding: tests patch it there
+    from tools.toolsets import _xai_credentials_present
     return _xai_credentials_present()
 
 

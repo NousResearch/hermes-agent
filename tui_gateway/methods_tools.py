@@ -30,7 +30,7 @@ def _profile_scoped_rpc(
 
     The scope is the same home + secret + terminal composition a turn binds
     (``_session_profile_runtime_scope``), not HERMES_HOME alone: these bodies read config.yaml,
-    whose ``${VAR}`` refs (``config._env_ref_lookup``) and the MCP probe's own header/env
+    whose ``${VAR}`` refs (``config_env_refs._env_ref_lookup``) and the MCP probe's own header/env
     interpolation resolve through ``get_secret`` — with only the home bound they read plain
     ``os.environ``, i.e. the launch profile's values, so ``mcp.servers.test`` for a secondary
     reported green against the default profile's token (or the literal placeholder). External
@@ -125,10 +125,10 @@ def _mcp_named_server(rid, params):
 
 
 def _mcp_plugin_write_error(rid, name: str, plugins: dict):
-    plugin = plugins.get(name)
-    if plugin is not None:
+    if (plugin := plugins.get(name)) is not None:
         return _err(rid, 4090, f"server '{name}' is provided by plugin '{plugin}' and cannot be modified")
-    return None
+    from hermes_cli.config_backend import ConfigIgnoredError, user_config_ignored  # before .env
+    return _err(rid, 4001, str(ConfigIgnoredError())) if user_config_ignored() else None
 
 
 def _mcp_config_server_or_error(rid, params):
@@ -232,7 +232,7 @@ def _session_toolsets(session) -> tuple:
 
 
 def _toolset_rows(params: dict, *, with_tools: bool) -> list[dict]:
-    toolsets = _tools_mod("toolsets")
+    toolsets = _tools_mod("tools.toolsets")
     session = _sessions.get(params.get("session_id", ""))
     enabled = set(_session_toolsets(session)[0] or [])
     items = []
@@ -264,7 +264,7 @@ def _(rid, params: dict) -> dict:
 # One-expression handlers: name → (fail_code, payload builder(params)).
 _SIMPLE_RPCS = {
     # Session-scoped view of the background process registry (desktop status stack).
-    "process.stop": (5010, lambda params: {"killed": _tools_mod("tools.process_registry").process_registry.kill_all(source="process.stop")}),
+    "process.stop": (5010, lambda params: {"killed": _tools_mod("terminal_backends.process_registry").process_registry.kill_all(source="process.stop")}),
     # Re-read ``~/.hermes/.env`` (CLI ``/reload`` parity); built agents keep their pool, ``/new`` resolves fresh.
     "reload.env": (5015, lambda params: {"updated": int(_tools_mod("hermes_cli.config").reload_env())}),
     "plugins.list": (5032, lambda params: {"plugins": [
@@ -274,7 +274,7 @@ _SIMPLE_RPCS = {
     "toolsets.list": (5032, lambda params: {"toolsets": _toolset_rows(params, with_tools=False)}),
     "agents.list": (5033, lambda params: {"processes": [
         {"session_id": p["session_id"], "command": p["command"][:80], "status": p["status"], "uptime": p["uptime_seconds"]}
-        for p in _tools_mod("tools.process_registry").process_registry.list_sessions()]}),
+        for p in _tools_mod("terminal_backends.process_registry").process_registry.list_sessions()]}),
 }
 for _name, (_code, _build) in _SIMPLE_RPCS.items():
     # Look the builder up at call time: bind_module rebinds the table's lambdas onto server globals.
@@ -290,7 +290,7 @@ def _(rid, params: dict, session) -> dict:
     proc_id = str(params.get("process_id") or "")
     if not proc_id:
         return _err(rid, 4012, "process_id required")
-    registry = _tools_mod("tools.process_registry").process_registry
+    registry = _tools_mod("terminal_backends.process_registry").process_registry
     proc = registry.get(proc_id)
     if proc is None or str(getattr(proc, "session_key", "") or "") not in _session_process_keys(session):
         return _err(rid, 4044, f"no such process: {proc_id}")
@@ -326,7 +326,7 @@ def _refresh_live_sessions(home=None, *, preserve_prefix: bool = False,
     with _sessions_lock:
         live = [(sid, sess) for sid, sess in _sessions.items() if sess.get("agent") is not None and (
             want is None or hermes_home_key(sess.get("profile_home") or get_process_hermes_home()) == want)]
-    refresh = _tools_mod("tools.mcp_tool_agent").refresh_agent_mcp_tools
+    refresh = _tools_mod("agent.tool_snapshot").refresh_agent_mcp_tools
     for sid, sess in live:
         agent = sess["agent"]
         try:
@@ -369,7 +369,7 @@ def _(rid, params: dict) -> dict:
             return _err(rid, 5019, f"compute-host reload_mcp failed: {exc}")
         return _ok(rid, {"status": "reloaded", "turn_isolation": True, "host_ack": ack})
     _mcp_agent, _mcp_lifecycle, _mcp_discovery = (
-        _tools_mod("tools.mcp_tool_agent"), _tools_mod("tools.mcp.lifecycle"), _tools_mod("tools.mcp.discovery"))
+        _tools_mod("agent.tool_snapshot"), _tools_mod("tools.mcp.lifecycle"), _tools_mod("tools.mcp.discovery"))
     global _mcp_reload_gen, _mcp_reload_loaded_rev
     # Revision the CALLER wants loaded; empty on legacy clients / manual /reload mcp
     # (generation-only coalescing).
@@ -1253,7 +1253,7 @@ def _(rid, params: dict) -> dict:
 # ─── Tools / toolsets / agents ───────────────────────────────────────────────
 @_rpc("tools.show", 5034)
 def _(rid, params: dict) -> dict:
-    mt = _tools_mod("model_tools")
+    mt = _tools_mod("tools.schemas")
     session = _sessions.get(params.get("session_id", ""))
     enabled, disabled = _session_toolsets(session)
     # Pre-assembly list: /tools must also show tools deferred behind the tool_search bridge (as the CLI).
@@ -1294,9 +1294,9 @@ def _configure_session_tools(rid, params: dict, sid: str, session) -> dict:
         return _err(rid, 4017, f"unknown tools action: {action}")
     if not targets:
         return _err(rid, 4018, "names required")
-    hc, tc = _tools_mod("hermes_cli.config"), _tools_mod("hermes_cli.tools_config")
+    hc, tc, ts = _tools_mod("hermes_cli.config"), _tools_mod("hermes_cli.tools_config"), _tools_mod("tools.toolsets")
     cfg = hc.load_config()
-    valid_toolsets = {ts_key for ts_key, _, _ in tc.CONFIGURABLE_TOOLSETS} | tc._get_plugin_toolset_keys()
+    valid_toolsets = {ts_key for ts_key, _, _ in ts.CONFIGURABLE_TOOLSETS} | ts._get_plugin_toolset_keys()
     mcp_targets = [name for name in targets if ":" in name]
     unknown = [name for name in targets if ":" not in name and name not in valid_toolsets]
     toolset_targets = [name for name in targets if ":" not in name and name in valid_toolsets]
@@ -1310,7 +1310,7 @@ def _configure_session_tools(rid, params: dict, sid: str, session) -> dict:
     missing_servers = tc._apply_mcp_change(cfg, mcp_targets, action) if mcp_targets else set()
     hc.save_config(cfg)
     info = _reset_session_agent(sid, session) if session else None
-    enabled = sorted(tc._get_platform_tools(hc.load_config(), "cli", include_default_mcp_servers=False))
+    enabled = sorted(ts._get_platform_tools(hc.load_config(), "cli", include_default_mcp_servers=False))
     changed = [
         name for name in targets
         if name not in unknown and (":" not in name or name.split(":", 1)[0] not in missing_servers)]
@@ -1913,9 +1913,7 @@ def _portable_server_names(plugin_dir: Path, key: str) -> set[str]:
 
 
 def _plugins_update_all(rid, params):
-    """Check every installed plugin and update each one ``hermes plugins update`` would move. Nothing is
-    accepted on the user's behalf: a widened catalog pin or a caution scan of a git update comes back
-    ``needs_review``."""
+    """Check every installed plugin and run unattended updates (widened pins/caution scans return ``needs_review``)."""
     _ensure_plugin_activation_listener()
     return _ok(rid, _tools_mod("hermes_cli.plugins_auto_update").update_all_unattended())
 
@@ -1931,6 +1929,13 @@ def _plugins_auto_update(rid, params):
         return _err(rid, 4021, str(e))
 
 
+def _plugins_check(rid, params):
+    """Read-only update check; records results and returns refreshed rows."""
+    cadence, pdir = _tools_mod("hermes_cli.plugins_cadence"), _tools_mod("hermes_cli.plugins_cmd")._plugins_dir()
+    checked, results = cadence.snapshot_installs(pdir), _tools_mod("hermes_cli.plugins_updates").run_checks(pdir, include_pip=False)
+    cadence.record_check_results(results, checked)
+    return _ok(rid, {"check_results": [r.to_json() for r in results], "plugins": _plugin_rows()})
+
 def _plugins_onboarding(rid, params):
     """Catalog plugins curated for the onboarding card that this OS runs, each with its app state."""
     return _ok(rid, {"onboarding": _tools_mod("hermes_cli.plugin_catalog_presence").onboarding_entries()})
@@ -1945,17 +1950,11 @@ _PLUGINS_ACTIONS = {"list": _plugins_list, "onboarding": _plugins_onboarding, "p
                     "toggle": _plugins_toggle, "install": _plugins_install, "inspect": _plugins_inspect,
                     "install_desktop": _plugins_install_desktop, "remove_desktop": _plugins_remove_desktop,
                     "update": _plugins_update, "remove": _plugins_remove, "settings": _plugins_settings,
-                    "update_all": _plugins_update_all, "auto_update": _plugins_auto_update}
-
+                    "update_all": _plugins_update_all, "auto_update": _plugins_auto_update, "check": _plugins_check}
 
 @_scoped_rpc("plugins.manage", 5026, catch_resolve=False)
 def _(rid, params: dict) -> dict:
-    """TUI Plugins Hub backend (shares primitives with ``hermes plugins`` / the dashboard):
-    ``list`` → {plugins, user_count, bundled_count}; ``toggle`` flips ``key``/``name`` per ``enable``;
-    ``install`` git-clones ``identifier``/``repo`` or a curated ``catalog_name`` (``force``, ``enable``
-    default True); ``inspect`` reports which halves that source ships, installing nothing; ``update`` re-pins a catalog install or pulls a git install (``force`` accepts a caution scan); ``remove`` deletes
-    a user install by ``name``; ``settings`` writes manifest-declared ``values`` for ``key``; ``update_all``
-    updates every plugin with an update; ``auto_update`` reads or (with ``enable``) sets ``plugins.auto_apply``."""
+    """Plugins Hub RPC dispatcher (list/onboarding/presence/toggle/install/inspect/update/remove/settings/update_all/auto_update/check)."""
     return _run_action(rid, params, _PLUGINS_ACTIONS, "plugins")
 
 

@@ -137,12 +137,12 @@ def _spawn_detached_update(hermes_cmd, output_path, exit_code_path) -> None:
     import shutil
     import subprocess
     if sys.platform == "win32":
-        from hermes_cli._subprocess_compat import windows_detach_popen_kwargs
-        subprocess.Popen(
+        from hermes_cli._subprocess_compat import popen_detached
+        # detached-spawn: ok — /update runs `hermes update`, which must outlive the gateway it restarts
+        popen_detached(
             [sys.executable, "-c", _WINDOWS_UPDATE_HELPER, str(output_path), str(exit_code_path),
              sys.executable, "-m", "hermes_cli.main", "update", "--gateway"],
-            # detached-spawn: ok — /update runs `hermes update`, which must outlive the gateway it restarts
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **windows_detach_popen_kwargs())
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return
     hermes_cmd_str = " ".join(shlex.quote(part) for part in hermes_cmd)
     update_cmd = (
@@ -299,7 +299,7 @@ class GatewaySlashCommandsMixin(
         return getattr(adapter, "typed_command_prefix", "/") if adapter is not None else "/"
 
     def _terminal_cwd(self) -> str:
-        from tools.terminal_scope import terminal_env
+        from terminal_backends.terminal_scope import terminal_env
         return terminal_env("TERMINAL_CWD", str(Path.home()))
 
     @staticmethod
@@ -872,7 +872,7 @@ class GatewaySlashCommandsMixin(
                 return reason
             result = await asyncio.to_thread(mgr.session_diff, cwd)
         else:
-            from tools.working_diff import collect_working_diff
+            from hermes_cli.working_diff import collect_working_diff
             result = await asyncio.to_thread(collect_working_diff, cwd, mode)
         if not result.get("success"):
             return t("gateway.diff.failed", error=result.get("error") or t("gateway.diff.err_default"))

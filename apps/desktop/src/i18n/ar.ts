@@ -12,12 +12,14 @@ import { arFirstRun } from './ar_first_run'
 import { arInbox } from './ar_inbox'
 import { arSettings } from './ar_settings'
 import { defineLocale, type TranslationOverrides } from './define-locale'
+import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const arOverrides = {
+  simplifiedAgents: simplifiedAgentsCopy['ar'],
   gatewayGroupOpen: {
-    opening: "جارٍ فتح محادثة المجموعة…",
+    opening: 'جارٍ فتح محادثة المجموعة…',
     lookupFailed: "تعذّر العثور على هذه المجموعة على البوابة. حاول مجددًا.",
-    missing: "لم تعد محادثة المجموعة هذه موجودة."
+    missing: 'لم تعد محادثة المجموعة هذه موجودة.'
   },
 
   catalog: {
@@ -108,6 +110,7 @@ export const arOverrides = {
   butterbar: arBoot.butterbar,
   promptNotices: arBoot.promptNotices,
   keepAwakeOffer: arBoot.keepAwakeOffer,
+  freePlanLimit: arCommon.freePlanLimit,
   titlebar: arChrome.titlebar,
   keybinds: arChrome.keybinds,
   language: arSettings.language,

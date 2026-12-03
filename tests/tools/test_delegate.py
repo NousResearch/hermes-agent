@@ -82,7 +82,7 @@ class TestStripBlockedTools(unittest.TestCase):
         must instead pass exact one-tool deny toolsets to AIAgent, where
         model_tools applies them after resolving the composite.
         """
-        import model_tools
+        from tools import schemas as tool_schemas
 
         parent = _make_mock_parent()
         parent.enabled_toolsets = ["hermes-cli"]
@@ -116,7 +116,7 @@ class TestStripBlockedTools(unittest.TestCase):
         # execute_code for programmatic tool calling (Teknium, Jul 2026).
         self.assertNotIn("code_execution", disabled)
 
-        definitions = model_tools.get_tool_definitions(
+        definitions = tool_schemas.get_tool_definitions(
             enabled_toolsets=kwargs["enabled_toolsets"],
             disabled_toolsets=disabled,
             quiet_mode=True,
@@ -127,7 +127,7 @@ class TestStripBlockedTools(unittest.TestCase):
         self.assertTrue(DELEGATE_BLOCKED_TOOLS.isdisjoint(names))
 
     def test_orchestrator_composite_regains_only_delegate_task(self):
-        import model_tools
+        from tools import schemas as tool_schemas
 
         parent = _make_mock_parent()
         parent.enabled_toolsets = ["hermes-cli"]
@@ -154,7 +154,7 @@ class TestStripBlockedTools(unittest.TestCase):
         _, kwargs = MockAgent.call_args
         disabled = kwargs["disabled_toolsets"]
         self.assertNotIn("delegation", disabled)
-        definitions = model_tools.get_tool_definitions(
+        definitions = tool_schemas.get_tool_definitions(
             enabled_toolsets=kwargs["enabled_toolsets"],
             disabled_toolsets=disabled,
             quiet_mode=True,
@@ -390,11 +390,11 @@ class TestToolNamePreservation(unittest.TestCase):
         """The process-global _last_resolved_tool_names must be restored
         after a subagent completes so the parent's execute_code sandbox
         generates correct imports."""
-        import model_tools
+        from tools import schemas as tool_schemas
 
         parent = _make_mock_parent(depth=0)
         original_tools = ["terminal", "read_file", "web_search", "execute_code", "delegate_task"]
-        model_tools._last_resolved_tool_names = list(original_tools)
+        tool_schemas._last_resolved_tool_names = list(original_tools)
 
         with patch("run_agent.AIAgent") as MockAgent:
             mock_child = MagicMock()
@@ -405,7 +405,7 @@ class TestToolNamePreservation(unittest.TestCase):
 
             delegate_task(goal="Test tool preservation", parent_agent=parent)
 
-        self.assertEqual(model_tools._last_resolved_tool_names, original_tools)
+        self.assertEqual(tool_schemas._last_resolved_tool_names, original_tools)
 
 
 

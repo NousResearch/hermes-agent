@@ -252,7 +252,7 @@ def _raft_hook(fn):
 @_raft_hook
 def _on_session_start(**kwargs: Any) -> None:
     try:
-        from tools.env_passthrough import register_env_passthrough
+        from terminal_backends.env_passthrough import register_env_passthrough
         register_env_passthrough(["RAFT_PROFILE"])
     except Exception:
         logger.debug("[raft] failed to register RAFT_PROFILE env passthrough", exc_info=True)

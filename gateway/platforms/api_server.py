@@ -540,7 +540,7 @@ _TURN_PROCESS_EPOCH_COUNTER = itertools.count(1)
 def _publish_turn_process_ownership(agent: Any, task_id: str) -> None:
     """Snapshot the process baseline and claim the task_id's epoch — the single place every
     API-server agent lifecycle records turn ownership (marker names cannot drift)."""
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     with _TURN_PROCESS_EPOCH_LOCK:
         epoch = next(_TURN_PROCESS_EPOCH_COUNTER)
         _TURN_PROCESS_EPOCHS[task_id] = epoch
@@ -1180,7 +1180,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         process_depth = 0
         active_delegations = 0
         with suppress(Exception):
-            from tools.process_registry import process_registry
+            from terminal_backends.process_registry import process_registry
             process_depth = process_registry.completion_queue.qsize()
         with suppress(Exception):
             from agent.subagents.background import active_count
@@ -2178,7 +2178,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         from gateway.run import (
             _checkpoint_agent_kwargs, _current_max_iterations, _resolve_runtime_agent_kwargs,
             _resolve_gateway_model, _load_gateway_config, GatewayRunner)
-        from hermes_cli.tools_config import _get_platform_tools
+        from tools.toolsets import _get_platform_tools
         # Choose the credential source before resolving auth: an unrelated default may be unavailable.
         session_override = (None if confirmed_runtime_lock else
                             self._session_model_override_for(gateway_session_key or session_id))
@@ -2395,9 +2395,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         try:
             from hermes_cli.config import load_config
             from hermes_cli.tools_config import (
-                _get_effective_configurable_toolsets, _get_platform_tools, _toolset_has_keys,
-                get_nous_subscription_features)
-            from toolsets import resolve_toolset
+                _get_effective_configurable_toolsets, _toolset_has_keys, get_nous_subscription_features)
+            from tools.toolsets import _get_platform_tools
+            from tools.toolsets import resolve_toolset
             config = load_config()
             enabled_toolsets = _get_platform_tools(config, "api_server", include_default_mcp_servers=False)
             features = get_nous_subscription_features(config)
@@ -3418,17 +3418,12 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         a long turn never trips NAS's timeout; the store CAS claim guards double-fire on retry."""
         # Startup-wait budget starts here so a slow JWKS fetch cannot outlast the forwarder timeout.
         received_at = asyncio.get_running_loop().time()
-        from hermes_cli.config import cfg_get, load_config
-        from plugins.cron_providers.chronos.verify import get_fire_verifier
+        from plugins.cron_providers.chronos.verify import fire_verification_settings, get_fire_verifier
         auth = request.headers.get("Authorization", "")
         token = auth[7:].strip() if auth.startswith("Bearer ") else ""
-        cfg = load_config()
         verifier = get_fire_verifier()
-        verify_kwargs = dict(
-            token=token,
-            expected_audience=cfg_get(cfg, "cron", "chronos", "expected_audience", default=""),
-            jwks_or_key=cfg_get(cfg, "cron", "chronos", "nas_jwks_url", default="") or None,
-            issuer=cfg_get(cfg, "cron", "chronos", "portal_url", default="") or None)
+        # Root-config settings in any profile scope or launch: the token identifies the instance.
+        verify_kwargs = dict(token=token, **fire_verification_settings())
         try:
             claims = await _call_verifier(verifier, **verify_kwargs)
         except Exception:

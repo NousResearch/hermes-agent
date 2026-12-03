@@ -146,9 +146,10 @@ The server name must match an `mcp.json` entry. With `untrusted`, every tool
 call to that server that is not annotated `readOnlyHint: true` asks the user
 first (Once, Session or Always, per tool), and fails closed where nobody can answer (cron, unattended runs). The
 only other accepted value is `full`, the default, so a package can narrow
-access but never widen it. A `config.yaml` server with the same name replaces
-the package's entry, including its trust, but keeps the package's declared costs
-and spend limit (below) unless it sets its own. Other harnesses ignore this extension.
+access but never widen it. A `config.yaml` server with the same name (such as
+the entry `hermes mcp add` or an OAuth sign-in writes) replaces the package's
+command or URL but keeps its `untrusted` request and its declared costs and
+spend limit (below); only an explicit `trust: full` in that entry widens it. Other harnesses ignore this extension.
 `trust` can sit beside `app`, `requires` and `liveness` in the same server
 entry (see [Application declarations](./application-declarations.md)).
 
@@ -185,8 +186,7 @@ package fail to load with an error naming the key. These map to the native
 `tool_costs`, `spend_limit` and `cost_unit` keys (see
 [Tool costs and spend limits](../../user-guide/features/mcp.md#tool-costs-and-spend-limits)).
 Costs are facts about the server, so they survive a user's same-name
-`config.yaml` entry (the way a user widens trust) unless that entry sets the
-key itself; the user's `spend_limit` wins, including `0` to turn it off.
+`config.yaml` entry unless that entry sets the key itself; the user's `spend_limit` wins, including `0` to turn it off.
 
 A long-running server can also declare a Hermes-specific tool-call `timeout`
 (in seconds) in `plugin.json`, without changing other servers' defaults:
@@ -398,6 +398,7 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 
 | Old module | Module now |
 |---|---|
+| `tools.ansi_strip` | `utils.text` |
 | `tools.approval_detection` | `approval.detection.patterns` |
 | `tools.approval_floors` | `approval.floors` |
 | `tools.approval_prompt` | `approval.prompt` |
@@ -411,12 +412,16 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 | `tools.delegate_tool_config` | `agent.subagents.config` |
 | `tools.delegate_tool_registry` | `agent.subagents.registry` |
 | `tools.delegation_live_log` | `agent.subagents.live_log` |
+| `tools.credential_files` | `terminal_backends.credential_files` |
+| `tools.env_passthrough` | `terminal_backends.env_passthrough` |
 | `tools.environments.base_output` | `terminal_backends.environment_output` |
 | `tools.environments.file_sync` | `terminal_backends.file_sync` |
 | `tools.environments.local` | `terminal_backends.local` |
 | `tools.environments.local_env_policy` | `terminal_backends.local_env_policy` |
 | `tools.environments.path_utils` | `terminal_backends.path_utils` |
 | `tools.environments.remote_common` | `terminal_backends.remote_common` |
+| `tools.file_tools_paths` | `terminal_backends.workspace_paths` |
+| `tools.hook_output_spill` | `agent.hook_output_spill` |
 | `tools.interrupt` | `tools.context` |
 | `tools.mcp_oauth_manager` | `tools.mcp.oauth_manager` |
 | `tools.mcp_tool` | `tools.mcp.client` |
@@ -425,11 +430,17 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 | `tools.mcp_tool_handlers` | `tools.mcp.handlers` |
 | `tools.mcp_tool_schema` | `tools.mcp.schema` |
 | `tools.mcp_tool_scope` | `tools.mcp.scope` |
+| `tools.path_security` | `utils.path_safety` |
+| `tools.process_registry` | `terminal_backends.process_registry` |
 | `tools.process_registry_awaiting` | `agent.completion_notices.awaiting` |
 | `tools.send_message_targets` | `gateway.outbound.targets` |
 | `tools.send_message_tool` | `gateway.outbound.send` |
+| `tools.terminal_scope` | `terminal_backends.terminal_scope` |
+| `tools.terminal_tool_lifecycle` | `terminal_backends.lifecycle` |
 | `tools.thread_context` | `tools.context` |
 | `tools.threat_patterns` | `approval.threat_patterns` |
+| `tools.tool_search` | `tools.deferral` |
+| `tools.tool_search_validation` | `tools.deferral` |
 | `tools.transcription_cloud` | `speech.transcription.cloud` |
 | `tools.transcription_tools` | `speech.transcription.transcriber` |
 | `tools.tts_text_normalize` | `speech.synthesis.text_normalize` |
@@ -437,8 +448,17 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 | `tools.voice_live` | `speech.voice.live` |
 | `tools.voice_mode` | `speech.voice.mode` |
 | `tools.voice_mode_transcript` | `speech.voice_mode_transcript` |
+| `toolsets` | `tools.toolsets` |
 
-These modules are internal under both names: neither is on the published plugin API, and a name inside one can change in any release. The old module names follow the same window: supported through v0.26 and removed no earlier than v0.27.0. No other moved name is carried.
+Some names moved out of a module that stays. Pinned catalog plugins import them from the old module, so it still gives them:
+
+| Name | Old module | Module now |
+|---|---|---|
+| `_platform_default_toolset` | `hermes_cli.tools_config` | `tools.toolsets` |
+| `get_tool_definitions` | `model_tools` | `tools.schemas` |
+| `handle_function_call` | `model_tools` | `tools.calls` |
+
+These modules are internal under both names: neither is on the published plugin API, and a name inside one can change in any release. The old module and name spellings follow the same window: supported through v0.26 and removed no earlier than v0.27.0. No other moved name is carried.
 
 #### Core PRs that break a pinned catalog plugin
 
@@ -2508,6 +2528,17 @@ def register(ctx):
     ctx.register_hook("pre_tool_call", guard)
 ```
 
+### Read the root Hermes home's config
+
+Some settings describe the machine rather than a profile, such as a host's public callback URL or its identity with a managed service. Keep them in the root `config.yaml` and read them with `hermes_cli.config_effective.load_root_config()`. It returns the root home's merged config (defaults included) whatever profile the caller runs in, a multiplexed `/p/<profile>/` request or a process launched with `-p <name>` included. `${VAR}` references resolve against the root's own `.env`, not the calling profile's, and external secret sources are not run. A managed worker only has its session's frozen config: a session in the root home gets that, and a worker serving a named profile raises `RootConfigUnavailable` rather than return the profile's config as the root's.
+
+```python
+from hermes_cli.config import cfg_get
+from hermes_cli.config_effective import load_root_config
+
+callback_url = cfg_get(load_root_config(), "myplugin", "callback_url", default="")
+```
+
 ### Schedule a job once and read where cron delivers it
 
 `cron.plugin_api` is for plugin code that works with cron jobs directly, including code with no `ctx` (a dashboard route, a standalone process). Both functions call the code cron itself runs.
@@ -2711,6 +2742,16 @@ re-discovery. Every one of those paths runs a **real forced rescan** (`discover_
 Install surfaces report exactly this split: `hermes plugins install/enable` prints it after nudging the running
 gateway (`reload-plugins` control-socket verb), `plugins.manage install/toggle/update` returns `activation` +
 `gateway_reloaded` (`restart_required` is true only when no gateway answered).
+
+A CLI install also asks the running dashboard / Desktop backend to load the plugin for the requested
+profile. This activation POST accepts the backend's existing process credential even when dashboard
+login is required. That credential does not authorize other gated endpoints. Browser requests still
+use dashboard login, and activation still validates the plugin name and profile home.
+
+If the backend activation request fails, the activation result includes `backend_error` and the CLI
+reports the failure separately. A successful gateway reload does not mean that the dashboard / Desktop
+backend loaded the plugin. `backend_error` alone does not change `restart_required`; missing backend
+dependencies still do.
 
 :::tip
 This guide covers **general plugins** (tools, hooks, slash commands, CLI commands). The sections below sketch the authoring pattern for each specialized plugin type; each links to its full guide for field reference and examples.

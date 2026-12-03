@@ -675,8 +675,24 @@ def channel_dmg_key_for(channel: str, arch: str = "arm64") -> str:
     return f"{feed_dir_for('darwin', channel)}/HermesBundled-mac-{arch}.dmg"
 
 
+def channel_msixbundle_key_for(channel: str, arch: str) -> str:
+    """The mutable unversioned single-arch Windows .msixbundle alias for a release channel."""
+    if arch not in ("x64", "arm64"):
+        raise ValueError(f"Unsupported Windows architecture for channel alias: {arch!r}")
+    return f"{feed_dir_for('win32', channel)}/HermesBundled-win-{arch}.msixbundle"
+
+
+_MUTABLE_WIN_ALIAS_KEYS = frozenset({
+    channel_msixbundle_key_for(channel, arch)
+    for channel in ("stable", "canary")
+    for arch in ("x64", "arm64")
+})
+
+
 def cache_control_for(key: str) -> str | None:
     """APT indexes are mutable; by-hash indexes and versioned packages are not."""
+    if key.startswith("ci-cache/"):
+        return "private, no-store"
     if key.startswith("releases/channels/"):
         return "no-store"
     if key.startswith(("releases/channel-builds/", "releases/channel-identities/")):
@@ -684,6 +700,7 @@ def cache_control_for(key: str) -> str | None:
     if (
         key.endswith((".appinstaller", ".html"))
         or key.startswith("releases/stable/")
+        or key in _MUTABLE_WIN_ALIAS_KEYS
         or (key.startswith("releases/darwin/") and key.endswith(("-mac.yml", ".dmg")))
         or (key.startswith("releases/linux/") and key.endswith(("-linux.yml", "-linux-arm64.yml")))
     ):
@@ -1238,6 +1255,8 @@ def stale_feed_bundle_keys(
         for key in keys:
             if not key.startswith(prefix):
                 continue
+            if key in _MUTABLE_WIN_ALIAS_KEYS:
+                continue  # primary per-arch channel aliases stay
             if not re.search(r"\.(?:msixbundle|msix)$", key, re.IGNORECASE):
                 continue  # pointers + metadata stay
             if key[len(prefix):] in referenced:
@@ -1352,6 +1371,7 @@ def prune(
         channel_page_key_for("stable"),
         channel_page_key_for("canary"),
         channel_dmg_key_for("stable"),
+        *_MUTABLE_WIN_ALIAS_KEYS,
     }
     for key in [k for k in keys if k.endswith(".appinstaller")]:
         dir_key = key[: key.rfind("/")]

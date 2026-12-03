@@ -838,8 +838,8 @@ def _bound_terminal_home_mode() -> str | None:
     without the key: a session policy frozen before ``home_mode`` was projected keeps the process value
     it ran with, not ``auto``. A served profile's turn must not read the LAUNCH profile's bridged value
     from ``os.environ`` (#146103). Read through ``sys.modules`` for the same boot-path reason as
-    ``get_hermes_home_override``: no scope can be bound before ``tools.terminal_scope`` is imported."""
-    get_terminal_scope = getattr(sys.modules.get("tools.terminal_scope"), "get_terminal_scope", None)
+    ``get_hermes_home_override``: no scope can be bound before ``terminal_backends.terminal_scope`` is imported."""
+    get_terminal_scope = getattr(sys.modules.get("terminal_backends.terminal_scope"), "get_terminal_scope", None)
     policy = get_terminal_scope() if get_terminal_scope is not None else None
     mode = None if policy is None else policy.get("TERMINAL_HOME_MODE")
     return None if mode is None else str(mode).strip() or "auto"
@@ -1055,6 +1055,14 @@ def apply_secure_dir_policy(path, *, home: str | Path | None = None) -> None:
     if get_managed_system(home) is not None:
         return
     explicit_mode = os.environ.get("HERMES_HOME_MODE", "").strip()
+    # Cron checks these directories every cycle. When the requested mode already matches and
+    # no ownership override applies, skip both container detection and the redundant chmod.
+    if not explicit_mode and _resolve_hermes_uid_gid() == (None, None):
+        try:
+            if stat.S_IMODE(os.stat(path).st_mode) == 0o700:
+                return
+        except OSError:
+            pass
     if _container_or_chmod_skipped() and not explicit_mode:
         _chown_to_hermes_uid(path)
         return

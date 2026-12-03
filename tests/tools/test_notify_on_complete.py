@@ -14,7 +14,7 @@ import time
 import pytest
 from unittest.mock import patch
 
-from tools.process_registry import (
+from terminal_backends.process_registry import (
     ProcessRegistry,
     ProcessSession,
 )
@@ -163,7 +163,7 @@ class TestCompletionQueue:
 
 class TestCheckpointNotify:
     def test_checkpoint_includes_notify(self, registry, tmp_path):
-        with patch("tools.process_registry._checkpoint_path", return_value=tmp_path / "procs.json"):
+        with patch("terminal_backends.process_registry._checkpoint_path", return_value=tmp_path / "procs.json"):
             s = _make_session(notify_on_complete=True)
             registry._running[s.id] = s
             registry._write_checkpoint()
@@ -181,7 +181,7 @@ class TestCheckpointNotify:
             "pid": os.getpid(),
             "task_id": "t1",
         }]))
-        with patch("tools.process_registry._checkpoint_path", return_value=checkpoint):
+        with patch("terminal_backends.process_registry._checkpoint_path", return_value=checkpoint):
             recovered = registry.recover_from_checkpoint()
             assert recovered == 1
             s = registry.get("proc_live")
@@ -343,7 +343,7 @@ def _silent_bg_harness(monkeypatch, tmp_path):
     """Common test fixture: patch enough of terminal_tool to spawn a fake
     background process and capture the JSON result the agent sees."""
     import tools.terminal_tool as terminal_tool_module
-    from tools import process_registry as process_registry_module
+    from terminal_backends import process_registry as process_registry_module
     from types import SimpleNamespace
 
     config = _silent_bg_base_config(tmp_path)

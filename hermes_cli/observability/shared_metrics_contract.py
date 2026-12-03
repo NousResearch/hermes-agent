@@ -14,11 +14,15 @@ from agent.relay_runtime import (
 )
 from hermes_cli.platforms import PLATFORMS
 from tools.connectors.gateway.names import CONNECTOR_NAME_PREFIX
-from toolsets import BUILTIN_TOOL_NAMES, BUILTIN_TOOLSET_NAMES
+from tools.toolsets import BUILTIN_TOOL_NAMES, BUILTIN_TOOLSET_NAMES
 
 from .shared_metrics_prepared_compaction import (
     PREPARED_COMPACTION_DIMENSIONS, PREPARED_COMPACTION_MARK, PREPARED_COMPACTION_METRIC,
     PREPARED_COMPACTION_SNAPSHOT_DIMENSIONS,
+)
+from .shared_metrics_desktop_contract import (
+    DESKTOP_ACTION_IDS, DESKTOP_ACTION_USE_MARK, DESKTOP_ACTION_USE_METRIC, DESKTOP_ACTION_VIAS,
+    DESKTOP_BUTTON_ACTION_IDS, DESKTOP_KEYBIND_ACTION_IDS,
 )
 from .shared_metrics_group_chats import GROUP_CHAT_SNAPSHOT_FIELDS
 from .shared_metrics_busy import BUSY_ARRIVAL_DISPOSITIONS, BUSY_ARRIVAL_METRIC, BUSY_PEAK_FIELD, BUSY_WAIT_BUCKETS
@@ -143,7 +147,7 @@ SKILL_LIFECYCLE_ACTIONS = frozenset({
 SKILL_PROVENANCES = frozenset({"agent_created", "external", "installed", "local", "unknown"})
 SKILL_REUSE_STATES = frozenset({"first_use", "reused"})
 SKILL_POST_PATCH_STATES = frozenset({"no_new_patch", "not_applicable", "reused_after_patch"})
-CLIENT_OS_FAMILIES = frozenset({"linux", "macos", "unknown", "windows"})
+CLIENT_OS_FAMILIES = frozenset({"android", "linux", "macos", "unknown", "windows"})
 CLIENT_ARCHITECTURES = frozenset({"arm", "arm64", "unknown", "x86", "x86_64"})
 CLIENT_INSTALL_METHODS = frozenset({
     "apt", "docker", "git", "home-manager", "homebrew", "microsoft-store", "nixos", "pip", "unknown",
@@ -260,7 +264,7 @@ CONTEXT_FILL_BUCKETS = frozenset({"lt_50", "50_to_75", "75_to_90", "90_to_100", 
 EXTENSION_KINDS = frozenset({"mcp_server", "plugin", "skill"})
 EXTENSION_SOURCES = frozenset({"bundled", "catalog", "hub", "local", "other", "url"})
 EXTENSION_OUTCOMES = frozenset({"failed", "success"})
-# Every built-in backend in tools/terminal_tool_config.py::_BUILTIN_BACKENDS.
+# Every built-in backend in terminal_backends/config.py::_BUILTIN_BACKENDS.
 TERMINAL_BACKENDS = frozenset({
     "daytona", "docker", "local", "managed_modal", "modal", "other", "singularity", "ssh", "vercel_sandbox",
 })
@@ -690,7 +694,7 @@ DESKTOP_FEATURE_AREAS = DESKTOP_SETTINGS_AREAS | {
     # overlays and pickers
     "command_palette", "find_in_page", "model_picker", "session_picker", "session_switcher",
     # first-class features
-    "bot_mode", "projects", "session_search", "skins", "voice_conversation", "voice_dictation",
+    "bot_mode", "classic_sidebar", "simplified_sidebar", "projects", "session_search", "skins", "voice_conversation", "voice_dictation",
     # full pages (APP_ROUTES in apps/desktop/src/app/routes.ts, plus contributed plugin pages)
     "agents", "artifacts", "capabilities", "command_center", "cron", "extension_page", "kanban", "messaging",
     "profiles", "session_import", "starmap", "webhooks",
@@ -714,6 +718,7 @@ DESKTOP_SLOW_FRAME_BUCKETS = frozenset({"100ms_to_250ms", "250ms_to_1s", "1s_to_
 DESKTOP_FRICTION_DETAILS: dict[str, frozenset[str]] = {
     "backend_disconnect": frozenset({"backend_exit", "network", "timeout", "other"}),
     "error_toast": DESKTOP_ERROR_TOAST_CATEGORIES,
+    "limit_card_shown": frozenset({"free_plan_limit", "other"}),
     "notice_dismissed": DESKTOP_NOTICE_IDS,
     # Electron render-process-gone reasons: crashed -> crash; oom; killed; anything else -> other.
     "renderer_crash": frozenset({"crash", "killed", "oom", "other"}),
@@ -742,30 +747,6 @@ def desktop_active_minutes_bucket(active_ms: Any) -> str:
 # ---- end v5 desktop ----
 
 # ---- v5 desktop actions ----
-# Button presses per day. Action ids are the Desktop keybinding registry (KEYBIND_ACTIONS in
-# apps/desktop/src/lib/keybinds/actions.ts) plus the typed button table DESKTOP_BUTTON_ACTIONS in
-# apps/desktop/src/store/desktop-metrics.ts; contributed/plugin actions collapse to `other`.
-DESKTOP_ACTION_USE_MARK = DESKTOP_ACTION_USE_METRIC = "hermes.desktop.action_use"
-DESKTOP_KEYBIND_ACTION_IDS = frozenset({
-    "appearance.toggleMode", "composer.cancel", "composer.dictate", "composer.focus", "composer.help",
-    "composer.history", "composer.mention", "composer.modelPicker", "composer.newline", "composer.queue",
-    "composer.reasoningDown", "composer.reasoningUp", "composer.send", "composer.sendQueued", "composer.slash",
-    "composer.steer", "composer.voice", "conversation.scrollPageDown", "conversation.scrollPageUp",
-    "hud.snapToPointer", "keybinds.openPanel", "nav.agents", "nav.artifacts", "nav.capabilities",
-    "nav.commandCenter", "nav.commandPalette", "nav.cron", "nav.messaging", "nav.profiles", "nav.settings",
-    "profile.create", "profile.default", "profile.next", "profile.prev", "profile.toggleAll",
-    "session.archive", "session.focusSearch", "session.new", "session.newTab", "session.newWindow",
-    "session.next", "session.prev", "session.togglePin", "view.closeTab", "view.closeTerminal",
-    "view.cycleSidebarGrouping", "view.findInPage", "view.findNext", "view.findPrevious", "view.flipPanes",
-    "view.newTerminal", "view.nextTerminal", "view.prevTerminal", "view.reopenTab", "view.selectionToComposer",
-    "view.showBrowser", "view.showFiles", "view.showTerminal", "view.terminalCopy", "view.terminalPaste",
-    "view.toggleHud", "view.toggleProfileRail", "view.toggleReview", "view.toggleRightSidebar",
-    "view.toggleSidebar", "view.toggleSimpleMode", "view.toggleStatusbar", "view.toggleTabStrip",
-    "workspace.newWorktree", "workspace.openFolder",
-})
-DESKTOP_BUTTON_ACTION_IDS = frozenset({"composer.attach", "message.copy", "message.retry"})
-DESKTOP_ACTION_IDS = DESKTOP_KEYBIND_ACTION_IDS | DESKTOP_BUTTON_ACTION_IDS | {"other"}
-DESKTOP_ACTION_VIAS = frozenset({"click", "menu", "palette", "shortcut"})
 # Dislike signals, each naming its target from a closed set (setting keys are DEFAULT_CONFIG leaf
 # paths, checked against the live schema by shared_metrics_desktop and shape-checked here).
 DESKTOP_DISLIKE_MARK = DESKTOP_DISLIKE_METRIC = "hermes.desktop.dislike"
@@ -775,7 +756,7 @@ DESKTOP_FLOW_IDS = frozenset({
 })
 DESKTOP_FEATURE_TOGGLES = frozenset({
     "backdrop", "bot_activity_toasts", "composer_popout_gestures", "intro_splash", "native_notifications",
-    "notification_kind", "reactions", "thread_timeline", "tips", "tours", "vibe_hearts", "other",
+    "notification_kind", "reactions", "simplified_sidebar", "thread_timeline", "tips", "tours", "vibe_hearts", "other",
 })
 DESKTOP_UNDO_TARGETS = frozenset({"closed_tab", "restored_draft", "other"})
 DESKTOP_DISLIKE_TARGETS: dict[str, frozenset[str]] = {
@@ -784,6 +765,9 @@ DESKTOP_DISLIKE_TARGETS: dict[str, frozenset[str]] = {
     "quick_close": DESKTOP_FEATURE_AREAS,
     "rage_click": DESKTOP_ACTION_IDS,
     "setting_off_default": frozenset({"setting"}),
+    "sidebar_disabled_reason": frozenset({
+        "missing_chats", "hard_to_navigate", "missing_features", "prefer_classic", "performance", "other",
+    }),
     "undo": DESKTOP_UNDO_TARGETS,
 }
 DESKTOP_DISLIKE_SIGNALS = frozenset(DESKTOP_DISLIKE_TARGETS)
@@ -797,7 +781,9 @@ _ARCHITECTURE_ALIASES = {
     "aarch64": "arm64", "arm64": "arm64",
     "i386": "x86", "i486": "x86", "i586": "x86", "i686": "x86", "x86": "x86",
 }
-_OS_FAMILIES = {"darwin": "macos", "linux": "linux", "macos": "macos", "windows": "windows"}
+_OS_FAMILIES = {
+    "android": "android", "darwin": "macos", "linux": "linux", "macos": "macos", "windows": "windows",
+}
 
 
 def _norm(value: Any) -> str:

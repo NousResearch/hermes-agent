@@ -110,6 +110,11 @@ _mcp_oauth_transactions: dict[tuple[str, str], threading.Lock] = {}
 _mcp_oauth_transactions_lock = threading.Lock()
 
 
+def pending_oauth_flow_count() -> int:
+    """Sign-ins whose worker still waits on its callback; the callback state lives only in this process."""
+    return sum(not flow.worker_done for flow in list(_mcp_oauth_flows.values()))
+
+
 def _mcp_oauth_transaction(flow) -> threading.Lock:
     key = (flow.hermes_home, flow.server_name)
     with _mcp_oauth_transactions_lock:
@@ -123,8 +128,9 @@ def _run_dashboard_mcp_oauth(flow, cfg: dict) -> None:
         from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, set_secret_scope
         from hermes_constants import reset_hermes_home_override, set_hermes_home_override
         from tools.mcp.dashboard_oauth import dashboard_oauth_flow
-        from tools.mcp.oauth import HermesTokenStorage, force_interactive_oauth, login_connect_timeout
+        from tools.mcp.oauth import HermesTokenStorage, login_connect_timeout
         from tools.mcp.oauth_manager import get_manager
+        from tools.mcp.oauth_provider import interactive_login
 
         home_token = secret_token = None
         try:
@@ -132,7 +138,7 @@ def _run_dashboard_mcp_oauth(flow, cfg: dict) -> None:
             secret_token = set_secret_scope(
                 build_profile_secret_scope(Path(flow.hermes_home)), profile_home=flow.hermes_home)
             transaction = _mcp_oauth_transaction(flow)
-            with transaction, force_interactive_oauth(), dashboard_oauth_flow(flow):
+            with transaction, interactive_login(), dashboard_oauth_flow(flow):
                 manager = get_manager()
                 storage = HermesTokenStorage(flow.server_name)
                 backup = storage.snapshot()

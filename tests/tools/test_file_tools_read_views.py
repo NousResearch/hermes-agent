@@ -5,7 +5,7 @@ cell can use without parsing (``text`` without the ``N|`` gutter, match dicts, n
 import json
 import os
 
-from model_tools import handle_function_call
+from tools.calls import handle_function_call
 from tools.code_execution_rpc import _default_dispatch
 from tools.file_operations_common import DIR_LISTING_MAX_ENTRIES
 from tools.file_tools_read_tracking import reset_file_dedup

@@ -54,7 +54,7 @@ def _env_key(task_id) -> str:
 
 def _teardown(task_id):
     from terminal_backends.docker import DockerEnvironment
-    from tools.terminal_tool_lifecycle import cleanup_vm
+    from terminal_backends.lifecycle import cleanup_vm
 
     cleanup_vm(_env_key(task_id), force_remove=True)
     assert DockerEnvironment.wait_for_all_teardowns(timeout=60)
@@ -197,8 +197,8 @@ def test_desktop_workspace_selection_and_recreation(
     from gateway.session_context import clear_session_vars, set_session_vars
     from tools import terminal_tool
     from tools.file_tools import read_file_tool
-    from tools.terminal_tool_lifecycle import cleanup_vm
-    from tools.terminal_scope import reset_terminal_scope, set_terminal_scope
+    from terminal_backends.lifecycle import cleanup_vm
+    from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
     from tui_gateway import server
 
     monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", "true")

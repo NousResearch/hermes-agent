@@ -1376,7 +1376,7 @@ def test_cleanup_vm_default_honors_persist_mode(monkeypatch):
     _install_fake_thread(monkeypatch)
 
     from tools import terminal_tool
-    from tools.terminal_tool_lifecycle import cleanup_vm
+    from terminal_backends.lifecycle import cleanup_vm
 
     env = _make_dummy_env(task_id="session-close-test")
     terminal_tool._active_environments["session-close-test"] = env
@@ -1619,15 +1619,15 @@ def test_credential_mount_skipped_when_source_is_directory(monkeypatch, tmp_path
         {"host_path": str(corrupted_dir), "container_path": "/root/.hermes/google_token.json"},
     ]
     monkeypatch.setattr(
-        "tools.credential_files.get_credential_file_mounts",
+        "terminal_backends.credential_files.get_credential_file_mounts",
         lambda: fake_mounts,
     )
     monkeypatch.setattr(
-        "tools.credential_files.get_skills_directory_mount",
+        "terminal_backends.credential_files.get_skills_directory_mount",
         list,
     )
     monkeypatch.setattr(
-        "tools.credential_files.get_cache_directory_mounts",
+        "terminal_backends.credential_files.get_cache_directory_mounts",
         list,
     )
 
@@ -1653,15 +1653,15 @@ def test_credential_mount_skipped_when_source_missing(monkeypatch, tmp_path, cap
         {"host_path": str(missing_path), "container_path": "/root/.hermes/deleted_token.json"},
     ]
     monkeypatch.setattr(
-        "tools.credential_files.get_credential_file_mounts",
+        "terminal_backends.credential_files.get_credential_file_mounts",
         lambda: fake_mounts,
     )
     monkeypatch.setattr(
-        "tools.credential_files.get_skills_directory_mount",
+        "terminal_backends.credential_files.get_skills_directory_mount",
         list,
     )
     monkeypatch.setattr(
-        "tools.credential_files.get_cache_directory_mounts",
+        "terminal_backends.credential_files.get_cache_directory_mounts",
         list,
     )
 

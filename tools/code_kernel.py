@@ -298,7 +298,7 @@ class CellAuthority:
         return self.ctx.run(self._invoke, tool_name, tool_args)
 
     def _invoke(self, tool_name: str, tool_args: dict) -> str:
-        from model_tools import handle_function_call
+        from tools.calls import handle_function_call
         from tools.file_tools_read_tracking import programmatic_file_read
         previous = None
         if self._callbacks:

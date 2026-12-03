@@ -24,7 +24,7 @@ def owner(tmp_path, monkeypatch):
 def _completion(job, run_one_job):
     """Dispatch ``job`` through the real background path and return its completion event."""
     from approval.context import _approval_session_key
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     token = _approval_session_key.set("agent:main:telegram:dm:4242")
     others = []

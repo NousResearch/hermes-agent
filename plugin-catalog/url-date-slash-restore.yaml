@@ -1,13 +1,13 @@
 name: url-date-slash-restore
 repo: https://github.com/Harry-2546/hermes-url-date-slash-restore
-sha: a8e5799df8e829d3b3f62ea6b94de09a96e13329
+sha: 436a4b82a13cf57d6fab9493dc55e68439636887
 subdir: ""
 description: "Fix broken links in the final reply: when the model rewrites a URL copied from a tool result (e.g. date slashes turned into hyphens, /2026/11/17/ -> /2026-11-17/, so the link 404s), restore the exact source URL. Replaces only on a unique match; logs every change to a local jsonl."
 maintainer: Harry-2546
 tier: community
 category: tools
 requires_hermes: ">=0.23.0"
-version: "0.1.1"
+version: "0.1.2"
 readme: true
 capabilities:
   provides_tools: []

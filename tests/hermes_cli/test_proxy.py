@@ -246,7 +246,7 @@ def test_xai_adapter_retry_rotates_pool_entry_on_429(tmp_path, monkeypatch):
 aiohttp = pytest.importorskip("aiohttp")
 from aiohttp import web
 
-from hermes_cli.proxy.server import create_app
+from hermes_cli.proxy.server import _UPSTREAM_SESSION_KEY, create_app
 
 
 class FakeAdapter(UpstreamAdapter):
@@ -315,6 +315,8 @@ def _build_fake_upstream(captured: dict[str, Any]) -> web.Application:
             "auth": request.headers.get("Authorization"),
             "body": body.decode("utf-8") if body else "",
         })
+        # Keep the transport alive so its identity proves connection reuse.
+        captured.setdefault("transports", []).append(request.transport)
         return web.json_response({"echoed": True, "path": request.path})
 
     async def sse(request):
@@ -571,3 +573,37 @@ def test_proxy_does_not_append_done_after_malformed_trailing_frame():
 
 
 
+
+
+def test_proxy_reuses_one_upstream_session_across_requests():
+    """Regression for #163399: two proxied requests must share one upstream
+    ClientSession, so the second arrives on the same keep-alive connection
+    instead of paying a fresh DNS lookup, TCP connect and TLS handshake.
+    The shared session is closed when the app shuts down."""
+    async def run():
+        captured: dict[str, Any] = {"requests": [], "transports": []}
+        upstream_runner, upstream_base = await _start_runner(
+            _build_fake_upstream(captured)
+        )
+        app = create_app(FakeAdapter(f"{upstream_base}/v1"))
+        proxy_runner, proxy_base = await _start_runner(app)
+        try:
+            async with aiohttp.ClientSession() as session:
+                for _ in range(2):
+                    async with session.post(
+                        f"{proxy_base}/v1/chat/completions", json={}
+                    ) as resp:
+                        assert resp.status == 200
+                        await resp.read()
+        finally:
+            await proxy_runner.cleanup()
+            await upstream_runner.cleanup()
+        assert len(captured["requests"]) == 2
+        assert len(captured["transports"]) == 2
+        assert captured["transports"][0] is captured["transports"][1], (
+            "each proxied request opened a fresh upstream connection; "
+            "the proxy should reuse one ClientSession per app"
+        )
+        assert app[_UPSTREAM_SESSION_KEY].closed
+
+    asyncio.run(run())

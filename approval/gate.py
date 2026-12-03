@@ -33,7 +33,7 @@ from approval.detection.patterns import (
     _SCAN_INCOMPLETE_DESCRIPTION, _approval_key_aliases, _check_sudo_stdin_guard, detect_content_rule_keys,
     detect_dangerous_command, detect_hardline_command, hardline_scan_incomplete, SMART_MANUAL_ONLY_DESCRIPTIONS,
 )
-from approval.detection.remote_vcs import detect_remote_write
+from approval.detection.remote_vcs import detect_remote_writes
 from approval.floors import (
     _command_matches_permanent_allowlist, _hardline_block_result, _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result,
     _user_deny_block_result,
@@ -865,14 +865,15 @@ def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
             result.update(pattern_key=keys[0], description=description)
         return result
     # Attended sessions run these unprompted; with nobody present only a person may merge or publish.
-    remote_write = detect_remote_write(command)
-    if remote_write is None or _is_permanently_approved(remote_write):
+    writes = [key for key in detect_remote_writes(command) if not _is_permanently_approved(key)]
+    if not writes:
         return None
-    result = block(f"Command writes to a remote repository ({remote_write})", noun="remote repository writes",
+    description = "; ".join(writes)
+    result = block(f"Command writes to a remote repository ({description})", noun="remote repository writes",
                    advice="Do not retry it by another route; leave the merge or push for the user and report "
                           "that it is waiting for them.")
     if ctx.name == "single_query":
-        result.update(pattern_key=remote_write, description=remote_write)
+        result.update(pattern_key=writes[0], description=description)
     return result
 
 

@@ -23,6 +23,9 @@ REMOTE_WRITES = [
     "gh api graphql -f query='mutation { resolveReviewThread(input:{threadId:\"x\"}) { thread { id } } }'",
     "git push origin main", "git push -u origin HEAD:main", "git push origin :master", "git push origin --delete main",
     "git -C /repo push origin refs/heads/main", "git push --all origin", "git push --mirror",
+    # Text that only looks like an exception: a field value, a comment, a push option's value.
+    "gh api repos/o/r/issues -f title=graphql", "git push origin main # --dry-run", "git push -o -n origin main",
+    "git push origin main -o 'ci --dry-run'",
 ]
 NOT_REMOTE_WRITES = [
     "gh pr view 60", "gh pr list --search merge", "gh release list", "gh api repos/o/r/pulls",
@@ -34,14 +37,14 @@ NOT_REMOTE_WRITES = [
 
 @pytest.mark.parametrize("command", REMOTE_WRITES)
 def test_remote_writes_are_detected(command):
-    from approval.detection.remote_vcs import detect_remote_write
-    assert detect_remote_write(command)
+    from approval.detection.remote_vcs import detect_remote_writes
+    assert detect_remote_writes(command)
 
 
 @pytest.mark.parametrize("command", NOT_REMOTE_WRITES)
 def test_reads_and_feature_branch_pushes_are_not_remote_writes(command):
-    from approval.detection.remote_vcs import detect_remote_write
-    assert detect_remote_write(command) is None
+    from approval.detection.remote_vcs import detect_remote_writes
+    assert detect_remote_writes(command) == []
 
 
 @pytest.fixture
@@ -158,3 +161,5 @@ def test_an_allowlisted_rule_key_lets_the_unattended_turn_run_it(chat_turn, monk
     monkeypatch.setattr(gate, "_permanent_set", lambda: {GIT_PUSH_DEFAULT_BRANCH_DESCRIPTION})
     assert check_all_command_guards("git push origin main", "local")["approved"] is True
     assert check_all_command_guards("gh pr merge 3", "local")["approved"] is False
+    # The push's key does not carry a merge chained to it.
+    assert check_all_command_guards("git push origin main && gh pr merge 3", "local")["approved"] is False

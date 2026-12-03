@@ -28,7 +28,10 @@ _GH_OPTS = r'(?:\s++-[^\s;&|]++(?:\s++[^\s;&|-][^\s;&|]*+)?)*?\s++'
 # One command segment's words; a quoted string is one atom, so a quoted `-f` is not a flag.
 _SEGMENT = r'''(?:[^;&|\n'"]|'[^']*'|"(?:[^"\\]|\\.)*")*?'''
 _API_READ_METHOD = r'''(?:-X|--method)(?:\s++|=)?["']?(?:get|head)\b'''
-_PUSH_DRY_RUN = r'(?![^;&|\n]*?\s(?:--dry-run|-n)\b)'
+# A real `--dry-run`/`-n` option of this push: quoted values, a `#` comment and a push option's
+# value (`-o -n`) are not options, so a scan stopping at them fails toward refusing the push.
+_PUSH_DRY_RUN = (r'''(?!(?:[^;&|\n'"#]|'[^']*'|"(?:[^"\\]|\\.)*")*?(?<!\s-o)(?<!--push-option)'''
+                 r'''\s(?:--dry-run|-n)(?=[\s;&|)]|$))''')
 # A refspec whose destination is main/master: `main`, `HEAD:main`, `+main`, `:main` (delete),
 # `refs/heads/master`. `feature-main` and `main-fix` are other branches.
 _DEFAULT_BRANCH_REFSPEC = r'''\s["']?\+?(?:[^\s:;&|'"]*+:)?(?:refs/heads/)?(?:main|master)["']?(?=[\s;&|)]|$)'''
@@ -39,8 +42,10 @@ REMOTE_WRITE_PATTERNS = [
     (_GH + r'api\b' + _SEGMENT + r'''\s["']?(?:-X|--method)(?:\s++|=)?["']?(?:post|put|patch|delete)\b''',
      GH_API_WRITE_DESCRIPTION),
     (_GH + r'api\b[^;&|\n]*?\bgraphql\b[^\n]*?\bmutation\b', GH_API_WRITE_DESCRIPTION),
-    # Fields make `gh api` send a POST unless the method says otherwise (GraphQL reads use fields too).
-    (_GH + r'api\b(?![^;&|\n]*?\bgraphql\b)(?!' + _SEGMENT + r'\s' + _API_READ_METHOD + r')' + _SEGMENT
+    # Fields make `gh api` send a POST unless the method says otherwise. The `graphql` endpoint takes its
+    # query as a field too, so that endpoint (the first word past the options, never a field's value) is
+    # left to the mutation rule.
+    (_GH + r'api(?!' + _GH_OPTS + r'graphql(?=[\s;&|)]|$))(?!' + _SEGMENT + r'\s' + _API_READ_METHOD + r')' + _SEGMENT
      + r'\s(?:-[fF]|--field|--raw-field|--input)', GH_API_WRITE_DESCRIPTION),
     (_CMDPOS + _GIT_PUSH + _PUSH_DRY_RUN + _GIT_PUSH_ARGS + _DEFAULT_BRANCH_REFSPEC,
      GIT_PUSH_DEFAULT_BRANCH_DESCRIPTION),
@@ -50,17 +55,18 @@ REMOTE_WRITE_PATTERNS = [
 _COMPILED = [(re.compile(pattern, _RE_FLAGS), description) for pattern, description in REMOTE_WRITE_PATTERNS]
 
 
-def detect_remote_write(command: str) -> str | None:
-    """Description of the first remote repository write in *command*, else None. Reads the same
-    wrapper-peeled and carried variants as the hardline floor (`timeout 5 gh pr merge`, `sh -c
-    "git push origin main"`); a command too complex to scan to the end counts as a write."""
+def detect_remote_writes(command: str) -> list[str]:
+    """Description of every remote repository write in *command*, in rule order; each needs its own
+    approval key, so allowlisting the merge does not let `gh pr merge 1 && git push origin main` push.
+    Reads the same wrapper-peeled and carried variants as the hardline floor (`timeout 5 gh pr merge`,
+    `sh -c "git push origin main"`); a command too complex to scan to the end counts as a write."""
+    found: dict[str, None] = {}
     try:
         with _parser_budget.parser_budget(command):
             for variant in hardline_detection_variants(command):
                 lowered = _lower_preserving_flags(variant)
-                for pattern_re, description in _COMPILED:
-                    if pattern_re.search(lowered):
-                        return description
+                found.update((description, None) for pattern_re, description in _COMPILED
+                             if description not in found and pattern_re.search(lowered))
     except (_parser_budget.ParserBudgetExceeded, RecursionError):
-        return _SCAN_INCOMPLETE_DESCRIPTION
-    return None
+        found[_SCAN_INCOMPLETE_DESCRIPTION] = None
+    return list(found)

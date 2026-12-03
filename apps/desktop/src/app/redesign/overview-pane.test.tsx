@@ -93,9 +93,15 @@ describe('OverviewPane', () => {
     expect(screen.getByText('No routines yet')).toBeTruthy()
     expect(screen.getByText('Files from this chat show up here')).toBeTruthy()
 
+    const routines = container.querySelector<HTMLElement>('[data-section="routines"]')
     const items = container.querySelector<HTMLElement>('[data-section="items"]')
 
+    expect(routines).not.toBeNull()
+    expect(routines!.querySelector('.portal-overview-card .portal-overview-empty')?.textContent).toBe('No routines yet')
     expect(items).not.toBeNull()
+    expect(items!.querySelector('.portal-overview-card .portal-overview-empty')?.textContent).toBe(
+      'Files from this chat show up here'
+    )
     expect(within(items!).queryByRole('button')).toBeNull()
     expect(items!.querySelector('.portal-overview-count')).toBeNull()
     expect(screen.getByRole('button', { name: /Routines/ })).toBeTruthy()

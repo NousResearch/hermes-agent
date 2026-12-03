@@ -168,3 +168,50 @@ def test_real_tree_selects_files_for_every_platform():
         result = _run(platform)
         assert result.returncode == 0, (platform, result.stderr)
         assert result.stdout.split(), f"{platform} selected nothing in the real tree"
+
+
+_GATE = 'pytest.mark.platforms("windows")'
+_INTEGRATION = f"pytestmark = [{_GATE}, pytest.mark.integration]\n"
+
+
+@pytest.mark.parametrize("module_body,dropped", [
+    # Module-level integration: ``-m "platforms and not integration"`` deselects every test.
+    (f"pytestmark = [{_GATE}, pytest.mark.integration]\n", True),
+    (f"pytestmark = ({_GATE}, pytest.mark.integration(reason='e2e'))\n", True),
+    (f"from pytest import mark\npytestmark = [{_GATE}, mark.integration]\n", True),
+    (f"pytestmark = [{_GATE}]\npytestmark += [pytest.mark.integration]\n", True),
+    (f"pytestmark = [{_GATE}, pytest.mark.integration]\npytestmark += [pytest.mark.slow]\n", True),
+    # Some test can still be selected: the file must stay listed.
+    (f"pytestmark = {_GATE}\n\n@pytest.mark.integration\ndef test_live(): pass\n", False),
+    (f"pytestmark = [{_GATE}, pytest.mark.integration]\npytestmark = [{_GATE}]\n", False),
+    (f"pytestmark = [{_GATE}, pytest.mark.integration] if LIVE else [{_GATE}]\n", False),
+    (f"pytestmark = [{_GATE}, pytest.mark.skipif(True, reason='integration')]\n", False),
+    (f"def helper():\n    pytestmark = [{_GATE}, pytest.mark.integration]\n", False),
+    # pytestmark rebound in a form the scan does not model: keep the file (fail-open).
+    (f"{_INTEGRATION}if not LIVE:\n    pytestmark = [{_GATE}]\n", False),
+    (f"{_INTEGRATION}try:\n    import live_backend\nexcept ImportError:\n    pytestmark = [{_GATE}]\n", False),
+    (f"{_INTEGRATION}pytestmark, X = [{_GATE}], 1\n", False),
+    (f"{_INTEGRATION}*_, pytestmark = 1, [{_GATE}]\n", False),
+    (f"{_INTEGRATION}globals()[\"pytestmark\"] = [{_GATE}]\n", False),
+    (f"{_INTEGRATION}import sys\nsetattr(sys.modules[__name__], 'pytestmark', [{_GATE}])\n", False),
+    (f"{_INTEGRATION}del pytestmark\n", False),
+    (f"{_INTEGRATION}import sys\nsys.modules[__name__].pytestmark = [{_GATE}]\n", False),
+    (f"{_INTEGRATION}from live_marks import pytestmark\n", False),
+    (f"{_INTEGRATION}try:\n    import live_backend\nexcept ImportError as pytestmark:\n    pass\n", False),
+    (f"{_INTEGRATION}match {{}}:\n    case {{**pytestmark}}:\n        pass\n", False),
+    (f"{_INTEGRATION}def _strip():\n    global pytestmark\n    pytestmark = [{_GATE}]\n_strip()\n", False),
+])
+def test_skip_integration_modules_drops_only_files_whose_every_test_is_integration(
+    tmp_path, module_body, dropped
+):
+    """The OS lane runs ``not integration``: a file is dropped only when no test of it can run."""
+    _write(tmp_path, "test_subject.py", f"import pytest\nLIVE = False\n{module_body}\ndef test_x(): pass\n")
+    _write(tmp_path, "test_anchor.py", f"import pytest\npytestmark = {_GATE}\ndef test_y(): pass\n")
+
+    full = _run("windows", str(tmp_path))
+    narrowed = _run("--skip-integration-modules", "windows", str(tmp_path))
+
+    assert full.returncode == 0 and narrowed.returncode == 0, (full.stderr, narrowed.stderr)
+    assert {Path(p).name for p in full.stdout.split()} == {"test_subject.py", "test_anchor.py"}
+    expected = {"test_anchor.py"} if dropped else {"test_subject.py", "test_anchor.py"}
+    assert {Path(p).name for p in narrowed.stdout.split()} == expected

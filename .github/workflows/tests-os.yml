@@ -171,8 +171,13 @@ jobs:
           LIST="${RUNNER_TEMP:-.}/selected-tests.txt"
 
           # Process substitution would hide the helper's exit status, so write
-          # to a file and check it explicitly.
-          if ! python scripts/ci/list_os_marked_tests.py \
+          # to a file and check it explicitly. --skip-integration-modules: a file
+          # whose module-level pytestmark carries ``integration`` has no test that
+          # ``-m "platforms and not integration"`` below can select (e2e-windows and
+          # install-update-e2e run tests/e2e/core/windows{,_update}, windows-venv-e2e.yml
+          # runs tests/pm/test_long_paths_windows_live.py); listing it only paid a
+          # 2-7 s pytest import per file on Windows.
+          if ! python scripts/ci/list_os_marked_tests.py --skip-integration-modules \
                  "${{ matrix.marker }}" > "$LIST"; then
             echo "::error::could not enumerate ${{ matrix.marker }} test files"
             exit 1

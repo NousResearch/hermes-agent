@@ -351,4 +351,44 @@ describe('PrestageController', () => {
 
     expect(patches2.at(-1)).toEqual({ prestageStatus: 'idle', prestageSupported: true })
   })
+
+  it('orders release, prerelease, canary metadata, and Windows four-part versions consistently with bundle rules', async () => {
+    const cases: Array<[prepared: string, target: string, expectReady: boolean]> = [
+      ['0.24.0', 'v0.24.0-rc.1', true],
+      ['0.24.0-rc.1', 'v0.24.0', false],
+      ['0.24.0-rc.10', 'v0.24.0-rc.2', true],
+      ['0.24.0-rc.2', 'v0.24.0-rc.10', false],
+      ['0.24.0+canary.20261125T001400Z', 'v0.24.0+canary.20261124T001400Z', true],
+      ['0.24.0+canary.20261124T001400Z', 'v0.24.0+canary.20261125T001400Z', false],
+      ['26.1202.9.1000', '26.1201.2.4413', true],
+      ['26.1201.2.4413', '26.1202.9.1000', false]
+    ]
+
+    for (const [prepared, target, expectReady] of cases) {
+      const controller = new PrestageController({
+        configPath: makeConfigPath(),
+        emitStatusPatch: () => undefined,
+        log: () => undefined
+      })
+
+      const strategy = makeStrategy({
+        prepare: vi.fn(async () => ({ version: target.replace(/^v/, '') })),
+        preparedVersion: () => prepared
+      })
+
+      const observed = controller.observeCheck(
+        { supported: true, mechanism: 'electron-updater', latestTag: target, updateAvailable: true },
+        strategy
+      )
+
+      await controller.waitForIdle()
+
+      if (expectReady) {
+        expect(observed.prestageStatus, `${prepared} >= ${target}`).toBe('ready')
+        expect(observed.preparedVersion, `${prepared} >= ${target}`).toBe(prepared)
+      } else {
+        expect(observed.preparedVersion, `${prepared} < ${target}`).toBeUndefined()
+      }
+    }
+  })
 })

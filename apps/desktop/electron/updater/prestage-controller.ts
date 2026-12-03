@@ -1,6 +1,8 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
+import { compareBundleVersions } from '../mac-applications-guard'
+
 import type { PrestageState, UpdaterStatusWire, UpdaterStrategy } from './index'
 
 export interface PrestagePreference {
@@ -46,12 +48,23 @@ function normalizeVersion(version: null | string | undefined): string {
   return (version ?? '').trim().replace(/^v/i, '')
 }
 
-function parseVersionParts(version: string): { nums: number[]; suffix: string } {
-  const normalized = normalizeVersion(version)
-  const [core = '', ...rest] = normalized.split(/[+-]/)
-  const nums = core.split('.').map(part => (/^\d+$/.test(part) ? Number(part) : Number.NaN))
+const WINDOWS_QUAD_RE = /^\d+\.\d+\.\d+\.\d+$/
 
-  return { nums, suffix: rest.join('+') }
+function compareWindowsQuadVersions(left: string, right: string): -1 | 0 | 1 | null {
+  if (!WINDOWS_QUAD_RE.test(left) || !WINDOWS_QUAD_RE.test(right)) {
+    return null
+  }
+
+  const a = left.split('.').map(Number)
+  const b = right.split('.').map(Number)
+
+  for (let i = 0; i < 4; i += 1) {
+    if (a[i] !== b[i]) {
+      return a[i] < b[i] ? -1 : 1
+    }
+  }
+
+  return 0
 }
 
 function isAtLeastTargetVersion(prepared: string | undefined, status: UpdaterStatusWire): boolean {
@@ -65,29 +78,10 @@ function isAtLeastTargetVersion(prepared: string | undefined, status: UpdaterSta
     return true
   }
 
-  const left = parseVersionParts(prepared)
-  const right = parseVersionParts(target)
+  const left = normalizeVersion(prepared)
+  const cmp = compareBundleVersions(left, target) ?? compareWindowsQuadVersions(left, target)
 
-  if (left.nums.some(Number.isNaN) || right.nums.some(Number.isNaN)) {
-    return normalizeVersion(prepared) === target
-  }
-
-  const len = Math.max(left.nums.length, right.nums.length)
-
-  for (let i = 0; i < len; i += 1) {
-    const a = left.nums[i] ?? 0
-    const b = right.nums[i] ?? 0
-
-    if (a !== b) {
-      return a > b
-    }
-  }
-
-  if (left.suffix === right.suffix) {
-    return true
-  }
-
-  return left.suffix > right.suffix
+  return cmp === null ? left === target : cmp >= 0
 }
 
 /**

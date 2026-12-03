@@ -50,7 +50,8 @@ def test_every_option_spelling_gets_the_plain_commands_verdict(option, value, su
 
 def test_the_unattended_push_rule_reads_past_a_git_dir():
     for command in (f"git --git-dir={REPO}/.git push origin main", f"git --git-dir {REPO}/.git push --all",
-                    f"git -C ~/git --git-dir={REPO}/.git push origin HEAD:main"):
+                    f"git -C ~/git --git-dir={REPO}/.git push origin HEAD:main",
+                    "git -C a/git -C b/git -C c/git push origin main", "git -C a/git -C b/git -C c/git push --mirror"):
         assert detect_remote_writes(command), command
     assert detect_remote_writes(f"git --git-dir={REPO}/.git push origin feature-x") == []
 

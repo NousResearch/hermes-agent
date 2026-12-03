@@ -45,10 +45,19 @@ def _git_option(word: str) -> str:
             rf'(?!-|(?:push|reset|clean|branch)\s){word}(?=\s+-)|-(?:{word}|(?=\s)))')
 
 
+def _git_with_tail(tail_words: int) -> str:
+    """`git` and its global options, reading at most *tail_words* words that end in a `git` word."""
+    return (rf'\bgit(?>{_GIT_OPTION})*'
+            rf'(?:(?>{_git_option(_GIT_ANY_WORD)})(?<=\bgit)(?>{_GIT_OPTION})*){{0,{tail_words}}}\s+')
+
+
 _GIT_OPTION = _git_option(_GIT_WORD)
-_GIT = (rf'\bgit(?>{_GIT_OPTION})*'
-        rf'(?:(?>{_git_option(_GIT_ANY_WORD)})(?<=\bgit)(?>{_GIT_OPTION})*){{0,{_GIT_TAIL_WORDS}}}\s+')
+_GIT = _git_with_tail(_GIT_TAIL_WORDS)
 _GIT_PUSH = rf'{_GIT}push\b'
+# A rule anchored at the command position starts no search at an inner `git` word, so nothing else
+# reads past the cap for it; it starts only at a command position, so a higher cap costs a few words
+# per start (`git -C a/git -C b/git -C c/git push origin main`).
+_GIT_ANCHORED_PUSH = rf'{_git_with_tail(32)}push\b'
 # The push's own arguments, bounded to ONE command segment: a later command's flag is never the
 # push's (`git push -q origin main && grep -f patterns.txt log` is not a force push). A quoted
 # string is one atom, so a quoted `;`/`&`/`|` (`-o 'ci;skip'`) does not end the segment, and a

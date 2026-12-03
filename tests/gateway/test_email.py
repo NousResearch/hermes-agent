@@ -1451,7 +1451,9 @@ def test_oversized_cron_output_is_delivered_as_one_whole_email():
         adapter = EmailAdapter(PlatformConfig(enabled=True))
     sent = []
     smtp = MagicMock()
-    smtp.send_message.side_effect = lambda msg: sent.append(msg.get_payload()[0].get_payload(decode=True).decode())
+    smtp.send_message.side_effect = lambda msg: sent.append(
+        next(p for p in msg.walk() if p.get_content_type() == "text/plain").get_payload(decode=True).decode()
+    )
     adapter._connect_smtp = lambda: smtp
     content = "\n\n".join(f"line {i} " + "x" * 200 for i in range(60))
     payload = DeliveryRouter(GatewayConfig())._cap_oversized_output(adapter, content, "job")
@@ -1459,6 +1461,128 @@ def test_oversized_cron_output_is_delivered_as_one_whole_email():
 
     assert result.success
     assert sent == [content]
+
+
+class TestHtmlEmailAndCronSubject(unittest.TestCase):
+    """Verify HTML multipart/alternative email rendering and Cronjob subject handling."""
+
+    def _make_adapter(self):
+        from gateway.config import PlatformConfig
+        with patch.dict(os.environ, {
+            "EMAIL_ADDRESS": "hermes@test.com",
+            "EMAIL_PASSWORD": "secret",
+            "EMAIL_IMAP_HOST": "imap.test.com",
+            "EMAIL_SMTP_HOST": "smtp.test.com",
+        }):
+            from plugins.platforms.email.adapter import EmailAdapter
+            return EmailAdapter(PlatformConfig(enabled=True))
+
+    def test_build_email_mime_multipart_alternative(self):
+        from gateway.platforms.base import build_email_mime
+        msg = build_email_mime(
+            "## Hi\n\n| a | b |\n|---|---|\n| 1 | 2 |",
+            "Cronjob: Daily Digest",
+            "bot@test.com",
+            "user@test.com",
+        )
+        self.assertEqual(msg.get_content_type(), "multipart/alternative")
+        self.assertEqual(msg["From"], "bot@test.com")
+        self.assertEqual(msg["To"], "user@test.com")
+        self.assertEqual(msg["Subject"], "Cronjob: Daily Digest")
+        text_parts = [p.get_content_type() for p in msg.walk() if p.get_content_maintype() == "text"]
+        self.assertEqual(text_parts, ["text/plain", "text/html"])
+
+    def test_render_html_email_markdown_escapes_title_and_fallback(self):
+        import sys
+        from gateway.platforms.base import render_html_email
+
+        rendered = render_html_email(
+            "## Hi\n\n| a | b |\n|---|---|\n| 1 | 2 |",
+            title="Cron <script>alert(1)</script>",
+        )
+        self.assertIn("<h2>Hi</h2>", rendered)
+        self.assertIn("<table>", rendered)
+        self.assertNotIn("<script>", rendered)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", rendered)
+
+        with patch.dict(sys.modules, {"markdown": None}):
+            fallback = render_html_email("Line 1 <tag>", title="Fallback")
+            self.assertIn("<pre ", fallback)
+            self.assertIn("Line 1 &lt;tag&gt;", fallback)
+
+    def test_new_reply_subject_and_threading_modes(self):
+        adapter = self._make_adapter()
+        adapter._thread_context["user@test.com"] = {
+            "subject": "Project question",
+            "message_id": "<original@test.com>",
+        }
+
+        reply_msg, _, reply_subj = adapter._new_reply("user@test.com", "**Answer**")
+        self.assertEqual(reply_subj, "Re: Project question")
+        self.assertEqual(reply_msg["Subject"], "Re: Project question")
+        self.assertEqual(reply_msg["In-Reply-To"], "<original@test.com>")
+        self.assertEqual(reply_msg["References"], "<original@test.com>")
+        self.assertEqual(
+            [p.get_content_type() for p in reply_msg.walk() if p.get_content_maintype() == "text"],
+            ["text/plain", "text/html"],
+        )
+
+        cron_msg, _, cron_subj = adapter._new_reply(
+            "user@test.com", "Daily status", subject="Cronjob: Morning Brief"
+        )
+        self.assertEqual(cron_subj, "Cronjob: Morning Brief")
+        self.assertEqual(cron_msg["Subject"], "Cronjob: Morning Brief")
+        self.assertIsNone(cron_msg["In-Reply-To"])
+        self.assertIsNone(cron_msg["References"])
+        self.assertEqual(
+            [p.get_content_type() for p in cron_msg.walk() if p.get_content_maintype() == "text"],
+            ["text/plain", "text/html"],
+        )
+
+    @patch.dict(os.environ, {
+        "EMAIL_ADDRESS": "hermes@test.com",
+        "EMAIL_PASSWORD": "secret",
+        "EMAIL_IMAP_HOST": "imap.test.com",
+        "EMAIL_SMTP_HOST": "smtp.test.com",
+        "EMAIL_SMTP_PORT": "587",
+    }, clear=False)
+    def test_adapter_send_and_standalone_send_subject_override(self):
+        import asyncio
+        import inspect
+        from types import SimpleNamespace
+        from plugins.platforms.email.adapter import _standalone_send
+        from gateway.outbound import send as outbound_send
+
+        adapter = self._make_adapter()
+        with patch("smtplib.SMTP") as mock_smtp:
+            mock_server = MagicMock()
+            mock_smtp.return_value = mock_server
+            res = asyncio.run(
+                adapter.send("user@test.com", "Report", metadata={"subject": "Cronjob: Nightly"})
+            )
+            self.assertTrue(res.success)
+            sent_msg = mock_server.send_message.call_args[0][0]
+            self.assertEqual(sent_msg["Subject"], "Cronjob: Nightly")
+
+        with patch("smtplib.SMTP") as mock_smtp:
+            mock_server = MagicMock()
+            mock_smtp.return_value = mock_server
+            res = asyncio.run(
+                _standalone_send(
+                    SimpleNamespace(token=None, api_key=None, extra={"address": "hermes@test.com", "smtp_host": "smtp.test.com"}),
+                    "user@test.com",
+                    "Standalone body",
+                    subject="Cronjob: Standalone",
+                )
+            )
+            self.assertTrue(res["success"])
+            sent_msg = mock_server.send_message.call_args[0][0]
+            self.assertEqual(sent_msg.get_content_type(), "multipart/alternative")
+            self.assertEqual(sent_msg["Subject"], "Cronjob: Standalone")
+
+        stp_params = list(inspect.signature(outbound_send._send_to_platform).parameters.items())
+        self.assertEqual(stp_params[-1][0], "subject")
+        self.assertIsNone(stp_params[-1][1].default)
 
 
 if __name__ == "__main__":

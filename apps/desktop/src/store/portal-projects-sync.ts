@@ -233,10 +233,17 @@ export function applyPortalMembershipReply(
   projectId: string | null,
   revision: number | undefined
 ): void {
-  const applied = membershipWrites.get(portalOptimisticKey(owner, sessionId))?.applied
+  const writes = membershipWrites.get(portalOptimisticKey(owner, sessionId))
+  const applied = writes?.applied
 
   if (applied && (typeof revision !== 'number' || revision <= applied.revision)) {
     return
+  }
+
+  // Recorded so a reply below it (a retried write replaying an older receipt) cannot repaint the
+  // row. Generation 0 sorts before every write of this window, which count from 1.
+  if (writes && typeof revision === 'number') {
+    writes.applied = { generation: 0, revision }
   }
 
   patchLoadedSessionProjectId(owner, sessionId, projectId)

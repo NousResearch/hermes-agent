@@ -8,7 +8,7 @@
   inset-block-end: calc(var(--portal-workspace-inset-bottom) + var(--portal-status-bar-corner));
   inset-inline-end: calc(var(--portal-workspace-inset-end) + var(--portal-status-bar-corner));
   display: flex;
-  max-width: calc(100vw - var(--portal-rail-reserve) - 2 * var(--portal-workspace-inset-end));
+  max-width: calc(100vw - var(--global-nav-width) - 2 * var(--portal-workspace-inset-end));
   height: var(--portal-status-bar-height);
   align-items: center;
   gap: var(--portal-status-bar-gap);

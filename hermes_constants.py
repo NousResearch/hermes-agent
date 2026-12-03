@@ -548,11 +548,6 @@ def get_optional_skills_dir(default: Path | None = None) -> Path:
     return _packaged_dir("HERMES_OPTIONAL_SKILLS", default, "optional-skills")
 
 
-def get_optional_mcps_dir(default: Path | None = None) -> Path:
-    """Return the optional-mcps directory, honoring package-manager wrappers (``HERMES_OPTIONAL_MCPS``)."""
-    return _packaged_dir("HERMES_OPTIONAL_MCPS", default, "optional-mcps")
-
-
 def get_bundled_skills_dir(default: Path | None = None) -> Path:
     """Return the bundled skills directory, honoring package-manager wrappers (``HERMES_BUNDLED_SKILLS``)."""
     return _packaged_dir("HERMES_BUNDLED_SKILLS", default, "skills")
@@ -1055,6 +1050,14 @@ def apply_secure_dir_policy(path, *, home: str | Path | None = None) -> None:
     if get_managed_system(home) is not None:
         return
     explicit_mode = os.environ.get("HERMES_HOME_MODE", "").strip()
+    # Cron checks these directories every cycle. When the requested mode already matches and
+    # no ownership override applies, skip both container detection and the redundant chmod.
+    if not explicit_mode and _resolve_hermes_uid_gid() == (None, None):
+        try:
+            if stat.S_IMODE(os.stat(path).st_mode) == 0o700:
+                return
+        except OSError:
+            pass
     if _container_or_chmod_skipped() and not explicit_mode:
         _chown_to_hermes_uid(path)
         return

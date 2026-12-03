@@ -1,0 +1,462 @@
+import './overview-pane.css'
+
+import { useStore } from '@nanostores/react'
+import { useMemo, useState } from 'react'
+import { useNavigate } from 'react-router'
+
+import { useChatItemsCopy } from '@/app/chat/items/chat-items-copy'
+import { revealChatItems } from '@/app/chat/items/chat-items-pane-id'
+import { useChatItems } from '@/app/chat/items/use-chat-items'
+import { useChatOwner } from '@/app/chat/use-chat-owner'
+import { mutateAndRefreshCronJobs } from '@/app/cron/cron-actions'
+import { CRON_ROUTE } from '@/app/routes'
+import { routinePaused, routineTitle } from '@/app/routines/routine-model'
+import { useAgentLabel } from '@/app/routines/routine-parts'
+import { useAgentRoutines } from '@/app/routines/routines-by-agent'
+import { refOf, selectRoutine } from '@/app/routines/routines-store'
+import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import { AgentOrb } from '@/components/ui/agent-orb'
+import { PixelIcon } from '@/components/ui/pixel-icon'
+import { Switch } from '@/components/ui/switch'
+import type { DesktopAgentRoster } from '@/global'
+import { type CronJob, pauseCronJob, resumeCronJob } from '@/hermes'
+import { useI18n } from '@/i18n'
+import { localPreviewTarget } from '@/lib/local-preview'
+import type { PixelIconName } from '@/lib/pixel-icon-registry'
+import { useStoreSelector } from '@/lib/use-session-slice'
+import { artifactPreviewTarget, type ArtifactRecord } from '@/store/artifacts'
+import { $clarifyRequests } from '@/store/clarify'
+import { getCronJobsSnapshotScope } from '@/store/cron'
+import { $fleetRoster } from '@/store/fleet-roster'
+import { notifyError } from '@/store/notifications'
+import { openPreview } from '@/store/preview'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $approvalRequests, $secretRequests, $sudoRequests } from '@/store/prompts'
+import { $activeSessionId, $gatewayState } from '@/store/session'
+import { $delegatingSessionIds, $sessionDotStateById } from '@/store/session-dot-state'
+import { $focusedStoredSessionId } from '@/store/session-focus'
+import { $sessionStates } from '@/store/session-states'
+import { $toolProgress } from '@/store/tool-progress'
+
+import { OVERVIEW_STATUS_LABELS, useDebouncedOverviewStatus } from './overview-status'
+
+export const OVERVIEW_PANE_ID = 'portal-overview'
+
+const ARTIFACT_ICONS: Record<ArtifactRecord['kind'], PixelIconName> = {
+  code: 'code',
+  html: 'app-windows',
+  svg: 'image'
+}
+
+const REVIEW_TARGETS = [
+  '[data-approval-stack]',
+  '[data-slot="tool-approval-stack"]',
+  '[data-slot="clarify-card"]',
+  '[data-slot="sudo-card"]',
+  '[data-slot="secret-card"]'
+] as const
+
+interface NeedsItem {
+  key: string
+  label: string
+}
+
+/** The review card that belongs to the active chat, when the chat has one. */
+const approvalLabel = (request: { command?: string; description?: string; risk?: string; target?: unknown }): string => {
+  const target = request.target
+
+  if (target && typeof target === 'object') {
+    if ('path' in target && typeof target.path === 'string') {
+      return target.path
+    }
+
+    if ('host' in target && typeof target.host === 'string') {
+      return target.host
+    }
+  }
+
+  return request.description?.trim() || request.command?.trim() || request.risk?.trim() || 'Approval needed'
+}
+
+function useNeedsItems(runtimeId: null | string, focusedId: null | string): NeedsItem[] {
+  const approvals = useStore($approvalRequests)
+  const clarify = useStore($clarifyRequests)
+  const sudo = useStore($sudoRequests)
+  const secret = useStore($secretRequests)
+
+  return useMemo(() => {
+    const keys = [...new Set([runtimeId, focusedId, ''].filter((key): key is string => key !== null))]
+    const items: NeedsItem[] = []
+    const seen = new Set<string>()
+
+    const add = (key: string, label: string) => {
+      if (seen.has(key)) {
+        return
+      }
+
+      seen.add(key)
+      items.push({ key, label })
+    }
+
+    for (const key of keys) {
+      const approval = approvals[key]
+
+      if (approval) {
+        add(`approval:${approval.requestId ?? key}`, approvalLabel(approval))
+      }
+
+      const question = clarify[key]
+
+      if (question) {
+        add(`clarify:${question.requestId}`, question.questions[0]?.question || 'A question needs your answer')
+      }
+
+      const password = sudo[key]
+
+      if (password) {
+        add(
+          `sudo:${password.requestId}`,
+          password.description?.trim() || password.command?.trim() || 'Administrator password'
+        )
+      }
+
+      const credential = secret[key]
+
+      if (credential) {
+        add(`secret:${credential.requestId}`, credential.prompt?.trim() || credential.envVar)
+      }
+    }
+
+    return items
+  }, [approvals, clarify, focusedId, runtimeId, secret, sudo])
+}
+
+function reachesAgent(roster: DesktopAgentRoster | null, connectionId: null | string | undefined): boolean {
+  const target = connectionId ?? roster?.primaryConnectionId
+  const source = target ? roster?.sources.find(candidate => candidate.connectionId === target) : undefined
+
+  return source ? source.reachable : true
+}
+
+function resolveSessionState(
+  states: Record<
+    string,
+    {
+      awaitingResponse?: boolean
+      busy?: boolean
+      needsInput?: boolean
+      sawAssistantPayload?: boolean
+      storedSessionId?: null | string
+      turnLive?: boolean
+    }
+  >,
+  runtimeId: null | string,
+  focusedId: null | string
+) {
+  if (runtimeId && states[runtimeId]) {
+    return states[runtimeId]
+  }
+
+  return focusedId ? Object.values(states).find(candidate => candidate.storedSessionId === focusedId) : undefined
+}
+
+function hasBackgroundWork(dot: string | undefined, delegating: readonly string[], ids: Array<null | string>) {
+  return dot === 'background' || dot === 'delegating' || ids.some(id => id !== null && delegating.includes(id))
+}
+
+function useAgentStatus(
+  connectionId: null | string | undefined,
+  runtimeId: null | string,
+  focusedId: null | string,
+  needsInput: boolean
+) {
+  const gatewayOpen = useStoreSelector($gatewayState, state => state === 'open')
+  const reachable = useStoreSelector($fleetRoster, roster => reachesAgent(roster, connectionId))
+  const stateNeedsInput = useStoreSelector($sessionStates, states => Boolean(resolveSessionState(states, runtimeId, focusedId)?.needsInput))
+  const stateBusy = useStoreSelector($sessionStates, states => {
+    const state = resolveSessionState(states, runtimeId, focusedId)
+
+    return Boolean(state && (state.busy || state.awaitingResponse || state.turnLive) && !state.needsInput)
+  })
+  const stateSawPayload = useStoreSelector($sessionStates, states =>
+    Boolean(resolveSessionState(states, runtimeId, focusedId)?.sawAssistantPayload)
+  )
+  const dot = useStoreSelector(
+    $sessionDotStateById,
+    dots => (focusedId && dots[focusedId]) || (runtimeId && dots[runtimeId]) || undefined
+  )
+  const toolOwner = runtimeId ?? focusedId
+  const hasTool = useStoreSelector($toolProgress, progress =>
+    Boolean(toolOwner && Object.keys(progress).some(key => key.startsWith(`${toolOwner}\u0000`)))
+  )
+  const background = useStoreSelector($delegatingSessionIds, delegating =>
+    hasBackgroundWork(dot, delegating, [focusedId, runtimeId])
+  )
+  const stalled = dot === 'stalled'
+  const needs = needsInput || dot === 'needs-input' || stateNeedsInput
+  const acting = stateBusy && (stateSawPayload || hasTool)
+  const idleLane = !needs && !stalled && !background
+  const working = idleLane && (acting || (dot === 'working' && !stateBusy))
+  const thinking = idleLane && !working && (stateBusy || dot === 'working')
+
+  return useDebouncedOverviewStatus({
+    background,
+    needsInput: needs,
+    reachable: gatewayOpen && reachable,
+    stalled,
+    thinking,
+    working
+  })
+}
+
+function focusReviewTarget() {
+  const target = REVIEW_TARGETS.map(selector => document.querySelector<HTMLElement>(selector)).find(Boolean)
+
+  if (!target) {
+    return
+  }
+
+  target.scrollIntoView?.({ block: 'nearest' })
+  const focusable =
+    target.matches('a, button, input, select, textarea, [tabindex]')
+      ? target
+      : target.querySelector<HTMLElement>('a, button, input, select, textarea, [tabindex]:not([tabindex="-1"])')
+
+  focusable?.focus()
+}
+
+function useRoutineToggle(connectionId: null | string | undefined, profile: null | string | undefined) {
+  const { t } = useI18n()
+  const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set())
+
+  const mark = (key: string, on: boolean) =>
+    setPending(current => {
+      if (current.has(key) === on) {
+        return current
+      }
+
+      const next = new Set(current)
+
+      if (on) {
+        next.add(key)
+      } else {
+        next.delete(key)
+      }
+
+      return next
+    })
+
+  const toggle = async (job: CronJob) => {
+    const targetProfile = job.profile ?? profile ?? 'default'
+    const key = `${targetProfile}\u0000${job.id}`
+    const paused = routinePaused(job)
+    const scope = { connectionId: connectionId ?? null, profile: targetProfile }
+    // Re-read the same list the pane was built from, not just this agent's slice, or a toggle
+    // would drop every other agent's routines from the shared snapshot.
+    const listProfile = getCronJobsSnapshotScope().split('\u0000')[1] || 'all'
+
+    mark(key, true)
+
+    try {
+      await mutateAndRefreshCronJobs(listProfile, () =>
+        paused ? resumeCronJob(job.id, scope) : pauseCronJob(job.id, scope)
+      )
+    } catch (error) {
+      notifyError(error, t.cron.failedUpdate)
+    } finally {
+      mark(key, false)
+    }
+  }
+
+  return { pending, toggle }
+}
+
+/** The side panel's Overview pane (Figma M0/M1/M5/M6): the current chat's agent, anything that
+ *  needs the user, its routines with live enable switches, and the files it made. */
+export function OverviewPane() {
+  if (!usePaneVisible()) {
+    return null
+  }
+
+  return <OverviewPaneContent />
+}
+
+function OverviewPaneContent() {
+  const { t } = useI18n()
+  const copy = useChatItemsCopy()
+  const navigate = useNavigate()
+  const agentLabel = useAgentLabel()
+  const focusedId = useStore($focusedStoredSessionId)
+  const runtimeId = useStore($activeSessionId)
+  const ambientProfile = useStore($activeGatewayProfile)
+  const owner = useChatOwner(focusedId)
+  const routines = useAgentRoutines(owner)
+  const items = useChatItems(focusedId, owner)
+  const needs = useNeedsItems(runtimeId, focusedId)
+  const status = useAgentStatus(owner.connectionId, runtimeId, focusedId, needs.length > 0)
+  const { pending, toggle } = useRoutineToggle(owner.connectionId, owner.profile)
+  const profile = owner.profile ?? ambientProfile
+  const name = !profile || profile === 'default' ? 'Hermes' : agentLabel(profile)
+
+  const openRoutine = (job: (typeof routines)[number]) => {
+    selectRoutine(refOf({ ...job, profile: job.profile ?? profile ?? 'default' }))
+    navigate(CRON_ROUTE)
+  }
+
+  const openItem = (item: { value: string }) => {
+    const target = localPreviewTarget(item.value)
+
+    if (target) {
+      openPreview(target)
+    }
+  }
+
+  const itemRows = [
+    ...items.artifacts.map(artifact => ({
+      icon: ARTIFACT_ICONS[artifact.kind],
+      key: `artifact:${artifact.id}`,
+      meta: `${artifact.kind} · v${artifact.versions.length}`,
+      onOpen: () => openPreview(artifactPreviewTarget(artifact)),
+      title: artifact.title
+    })),
+    ...items.files.map(item => ({
+      icon: (item.kind === 'image' ? 'image' : 'file') as PixelIconName,
+      key: `item:${item.id}`,
+      meta: itemType(item),
+      onOpen: () => openItem(item),
+      title: item.label
+    })),
+    ...items.links.map(item => ({
+      icon: 'globe' as PixelIconName,
+      key: `item:${item.id}`,
+      meta: itemType(item),
+      onOpen: () => openItem(item),
+      title: item.label
+    }))
+  ]
+
+  return (
+    <section aria-label="Overview" className="portal-overview">
+      <div className="portal-overview-inner">
+        <header className="portal-overview-agent" data-section="agent">
+          <span className="portal-overview-orb">
+            <AgentOrb
+              className="portal-overview-orb-tile"
+              connectionId={owner.connectionId}
+              profile={profile}
+              size={88}
+            />
+          </span>
+          <h2 className="portal-overview-name">{name}</h2>
+          <p aria-live="polite" className="portal-overview-status">
+            <span aria-hidden className="portal-overview-status-dot" data-status={status} />
+            <span className="portal-overview-status-word" data-status={status}>
+              {OVERVIEW_STATUS_LABELS[status]}
+            </span>
+          </p>
+        </header>
+
+        {needs.length > 0 && (
+          <section className="portal-overview-section" data-section="needs">
+            <h3 className="portal-overview-section-label">Needs you</h3>
+            <div className="portal-overview-needs">
+              {needs.map(item => (
+                <div className="portal-overview-need" key={item.key}>
+                  <PixelIcon className="portal-overview-need-icon" name="warning-diamond" />
+                  <span className="portal-overview-need-label">{item.label}</span>
+                  <button className="portal-overview-review" onClick={focusReviewTarget} type="button">
+                    Review
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        <section className="portal-overview-section" data-section="routines">
+          <h3 className="portal-overview-section-label">
+            <button className="portal-overview-heading-link" onClick={() => navigate(CRON_ROUTE)} type="button">
+              Routines
+              <span aria-hidden className="portal-overview-chevron">
+                ›
+              </span>
+            </button>
+          </h3>
+          <div className="portal-overview-card">
+            {routines.length === 0 ? (
+              <p className="portal-overview-empty">No routines yet</p>
+            ) : (
+              routines.map(job => {
+                const paused = routinePaused(job)
+                const key = `${job.profile ?? profile ?? 'default'}\u0000${job.id}`
+
+                return (
+                  <div className="portal-overview-row" key={key}>
+                    <PixelIcon className="portal-overview-row-icon" name="clock" />
+                    <button className="portal-overview-row-main" onClick={() => openRoutine(job)} type="button">
+                      {routineTitle(job)}
+                    </button>
+                    <Switch
+                      aria-label={`${paused ? 'Enable' : 'Disable'} ${routineTitle(job)}`}
+                      checked={!paused}
+                      className="portal-overview-switch"
+                      disabled={pending.has(key)}
+                      onCheckedChange={() => void toggle(job)}
+                      size="xs"
+                    />
+                  </div>
+                )
+              })
+            )}
+          </div>
+        </section>
+
+        <section className="portal-overview-section" data-section="items">
+          <h3 className="portal-overview-section-label">
+            {itemRows.length > 0 ? (
+              <button
+                aria-label={`${copy.pane}, ${itemRows.length}`}
+                className="portal-overview-heading-link"
+                onClick={revealChatItems}
+                type="button"
+              >
+                {copy.pane}
+                <span className="portal-overview-count">{itemRows.length}</span>
+                <span aria-hidden className="portal-overview-chevron">
+                  ›
+                </span>
+              </button>
+            ) : (
+              <span className="portal-overview-section-title">{copy.pane}</span>
+            )}
+          </h3>
+          <div className="portal-overview-card">
+            {itemRows.length === 0 ? (
+              <p className="portal-overview-empty">Files from this chat show up here</p>
+            ) : (
+              itemRows.map(row => (
+                <button className="portal-overview-row" key={row.key} onClick={row.onOpen} type="button">
+                  <PixelIcon className="portal-overview-row-icon" name={row.icon} />
+                  <span className="portal-overview-row-title">{row.title}</span>
+                  <span className="portal-overview-row-meta">{row.meta}</span>
+                </button>
+              ))
+            )}
+          </div>
+        </section>
+      </div>
+    </section>
+  )
+}
+
+/** The row's short kind tag: the file extension where it has one, else its kind. */
+function itemType(item: { kind: string; value: string }): string {
+  if (item.kind === 'link') {
+    return 'LINK'
+  }
+
+  const path = item.value.split(/[?#]/)[0] ?? ''
+  const extension = /\.([a-z0-9]{1,5})$/i.exec(path)?.[1]
+
+  return (extension ?? item.kind).toUpperCase()
+}

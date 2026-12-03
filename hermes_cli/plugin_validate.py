@@ -230,7 +230,8 @@ context_methods = set(options["context_methods"])
 context_properties = set(options.get("context_properties", ()))
 provider_kind = options["kind"] == "model-provider"
 
-recorded = {"tools": [], "hooks": [], "middleware": [], "commands": [], "providers": [], "trusted_inbound": []}
+recorded = {"tools": [], "memory_tools": [], "hooks": [], "middleware": [], "commands": [], "providers": [],
+            "trusted_inbound": []}
 
 
 class RecordingContext:
@@ -252,6 +253,18 @@ class RecordingContext:
 
     def register_cli_command(self, name, *args, **kwargs):
         recorded["commands"].append(str(name))
+
+    def register_memory_provider(self, provider):
+        # A memory provider's tools reach the model through get_tool_schemas(), not
+        # register_tool: they satisfy provides_tools. A provider whose schemas need
+        # initialize() first yields none here, as the manager skips a failing provider.
+        from agent.memory_manager_tools import normalize_tool_schema
+
+        try:
+            schemas = [normalize_tool_schema(raw) for raw in provider.get_tool_schemas()]
+        except Exception:
+            return
+        recorded["memory_tools"].extend(str(schema["name"]) for schema in schemas if schema)
 
     def register_platform(self, name, *args, **kwargs):
         if kwargs.get("trusted_inbound"):
@@ -491,7 +504,8 @@ def _check_capabilities(
         declared = set(_declared_list(manifest, manifest_key))
         actual = set(recorded.get(kind) or [])
         undeclared = sorted(actual - declared)
-        unregistered = sorted(declared - actual)
+        # A memory provider's schema tools satisfy a declaration but stay unaudited as undeclared.
+        unregistered = sorted(declared - actual - set(recorded.get(f"memory_{kind}") or []))
         if undeclared:
             report.add(
                 f"declared {kind}",

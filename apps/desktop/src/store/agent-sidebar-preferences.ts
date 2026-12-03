@@ -2,6 +2,8 @@ import type { WritableAtom } from 'nanostores'
 
 import { Codecs, persistentAtom } from '@/lib/persisted'
 
+import { dropPortalAgentAvatar, rekeyPortalAgentAvatar } from './portal-agent-avatar'
+import { dropPortalProjectOrder, rekeyPortalProjectOrder } from './portal-agent-order'
 export interface AgentSidebarOwner {
   connectionId: string | null
   profile: string
@@ -50,6 +52,14 @@ export const $portalAgentsSectionOpen = persistentAtom(
  *  Pinned section keeps its own (session-only) `$sidebarPinsOpen`. */
 export const $portalPinnedSectionOpen = persistentAtom(
   'hermes.desktop.portalSidebar.pinnedOpen.global.v1',
+  true,
+  Codecs.bool
+)
+
+/** Redesign-only Group chats section disclosure. Global like the other portal sections: the Bots
+ *  plugin's own roster keeps its section state separately. */
+export const $portalGroupChatsSectionOpen = persistentAtom(
+  'hermes.desktop.portalSidebar.groupChatsOpen.global.v1',
   true,
   Codecs.bool
 )
@@ -110,6 +120,12 @@ function rekeyAgentEntries(from: string, to?: string): void {
   rekeyAgentEntry($sidebarAgentExpanded, from, to)
   rekeyAgentEntry($portalAgentChatOrder, from, to)
   rekeyAgentEntry($portalAgentShowAll, from, to)
+
+  if (to === undefined) {
+    dropPortalProjectOrder(from)
+  } else {
+    rekeyPortalProjectOrder(from, to)
+  }
 }
 
 export function setSidebarAgentHidden(owner: AgentSidebarOwner, hidden: boolean): void {
@@ -124,6 +140,7 @@ export function setSidebarAgentHidden(owner: AgentSidebarOwner, hidden: boolean)
 export function dropAgentSidebarPreferences(owner: AgentSidebarOwner): void {
   setSidebarAgentHidden(owner, false)
   rekeyAgentEntries(agentSidebarKey(owner))
+  dropPortalAgentAvatar(owner.profile, owner.connectionId)
 }
 
 export function migrateAgentSidebarPreferences(owner: AgentSidebarOwner, profile: string): void {
@@ -141,4 +158,5 @@ export function migrateAgentSidebarPreferences(owner: AgentSidebarOwner, profile
   }
 
   rekeyAgentEntries(from, to)
+  rekeyPortalAgentAvatar(owner.profile, profile, owner.connectionId)
 }

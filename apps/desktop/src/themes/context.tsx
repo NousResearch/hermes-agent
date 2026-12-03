@@ -39,6 +39,7 @@ import {
   DEFAULT_TYPOGRAPHY,
   defaultSkinName,
   nousTheme,
+  PORTAL_SKIN_NAME,
   RETIRED_SKINS,
   skinInShell
 } from './presets'
@@ -363,6 +364,12 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
   const isDark = rendered === 'dark'
   const midground = c.midground ?? c.ring
   const skinName = theme.name.endsWith(`-${mode}`) ? theme.name.slice(0, -mode.length - 1) : theme.name
+  // The Portal palette is the only skin that owns the redesign's Figma token layer. Every other skin
+  // — a VS Code Marketplace theme, a local YAML skin, a plugin theme, another built-in — paints the
+  // shell out of its own seeds. The attribute is the CSS switch (tokens/color.css,
+  // portal-artwork.css) and is absent for the default Portal skin, so its dark and light modes stay
+  // exactly as drawn. An accent-retinted copy of Portal is still Portal (it only moves the accent).
+  const customSkin = (theme.accentOf ?? skinName) !== PORTAL_SKIN_NAME
   const exactPalette = isOneDark(theme)
 
   // Clear before defaults: success/input/solid-primary are also default-owned.
@@ -381,6 +388,13 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
   root.style.setProperty('color-scheme', rendered)
   root.dataset.hermesTheme = skinName
   root.dataset.hermesMode = rendered
+
+  if (customSkin) {
+    root.dataset.customSkin = ''
+  } else {
+    delete root.dataset.customSkin
+  }
+
   root.classList.toggle('dark', isDark)
 
   // Translucency is tuned per appearance, and "appearance" means the palette

@@ -227,7 +227,7 @@ capabilities:
   provides_tools: []
   provides_hooks: []
   provides_middleware: []
-  requires_env: []
+  requires_env: []           # uppercase variable names ([A-Z][A-Z0-9_]*), not plugin.yaml mappings
 ```
 
 `tier` says who stands behind an entry. `official`: maintained by NousResearch.

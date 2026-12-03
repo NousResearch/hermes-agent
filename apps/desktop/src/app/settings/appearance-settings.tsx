@@ -85,7 +85,11 @@ import type { AppearanceSubpageId } from './appearance-subpages'
 import { ChatFontSetting } from './chat-font-setting'
 import { MODE_OPTIONS } from './constants'
 import { setNested } from './helpers'
-import { InterfaceModeFeedbackContext, InterfaceModeSettings } from './interface-mode-settings'
+import {
+  InterfaceModeFeedbackContext,
+  InterfaceModeSettings,
+  RedesignedInterfaceToggle
+} from './interface-mode-settings'
 import { MinimizeToTraySetting } from './minimize-to-tray-setting'
 import { PetSettings } from './pet-settings'
 import { ListRow, RowFootnoteAction, SectionHeading, SettingsContent, ToggleRow } from './primitives'
@@ -871,7 +875,7 @@ function WindowDeviceRows() {
 function AppearanceWindowLayoutSettings() {
   return (
     <>
-      <InterfaceModeSettings />
+      <InterfaceModeSettings includeShellToggle={false} />
       {usePortalShell() ? (
         <>
           <SpacingRow />
@@ -1414,7 +1418,7 @@ export function AppearanceAdvancedSettings() {
         <div id={settingElementId(ids.terminalFont)}>
           <TerminalFontSetting />
         </div>
-        <InterfaceModeSettings />
+        <InterfaceModeSettings includeShellToggle={false} />
         <WindowDeviceRows />
         <BackdropRow />
         <FileBrowserRow />
@@ -1449,7 +1453,6 @@ function AppearanceSettingsDetail({ subpage }: AppearanceSettingsProps) {
 
   const content = (
     <>
-      {showFeedback && metricsGate === 'on' && <SimplifiedAgentFeedback />}
       <div>
         {subpage === undefined && (
           <>
@@ -1461,6 +1464,13 @@ function AppearanceSettingsDetail({ subpage }: AppearanceSettingsProps) {
         )}
 
         <div className={subpage === undefined ? 'mt-2' : undefined}>
+          {show('general') && (
+            <>
+              <RedesignedInterfaceToggle />
+              {showFeedback && metricsGate === 'on' && <SimplifiedAgentFeedback />}
+            </>
+          )}
+
           {show('general') && (
             <ListRow
               action={<LanguageSwitcher />}

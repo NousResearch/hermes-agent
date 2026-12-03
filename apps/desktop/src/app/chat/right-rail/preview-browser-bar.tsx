@@ -14,17 +14,30 @@
  * buttons, so a glyph here and a glyph on the strip are still the same button.
  */
 
-import { useEffect, useState } from 'react'
+import { useStore } from '@nanostores/react'
+import { type ComponentProps, useEffect, useState } from 'react'
 
+import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { CopyButton } from '@/components/ui/copy-button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { PaneStripGlyph } from '@/components/ui/pane-tab'
+import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { openExternalLink } from '@/lib/external-link'
 import { hostHas } from '@/lib/host-capabilities'
 import { isSubmitEnter } from '@/lib/ime'
 import { ANNOTATE_BLUE } from '@/lib/preview-annotate'
 import { cn } from '@/lib/utils'
+import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { usePortalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow } from '@/store/windows'
 
@@ -170,28 +183,29 @@ export function PreviewBrowserBar({
     onNavigate(address)
   }
 
+  const portal = usePortalShell()
+
   return (
-    <div className="flex min-h-(--titlebar-height) shrink-0 items-center gap-1 border-b border-border/60 bg-background px-1.5 py-1">
-      {nativeControls && (
-        <>
-          <PaneStripGlyph
-            disabled={!canGoBack}
-            icon={<Codicon name="arrow-left" size="0.8125rem" />}
-            label={copy.goBack}
-            onSelect={onBack}
-          />
-          <PaneStripGlyph
-            disabled={!canGoForward}
-            icon={<Codicon name="arrow-right" size="0.8125rem" />}
-            label={copy.goForward}
-            onSelect={onForward}
-          />
-        </>
+    <div
+      className={cn(
+        'flex shrink-0 items-center border-b border-border/60 bg-background',
+        portal
+          ? 'min-h-(--portal-row-chrome) gap-0.5 border-ds-hairline bg-transparent px-1.5 py-1'
+          : 'min-h-(--titlebar-height) gap-1 px-1.5 py-1'
       )}
-      <PaneStripGlyph
-        icon={<Codicon name="refresh" size="0.8125rem" spinning={loading} />}
-        label={copy.reload}
-        onSelect={onReload}
+      data-portal={portal || undefined}
+      data-slot="preview-browser-bar"
+    >
+      <BrowserHistoryControls
+        canGoBack={canGoBack}
+        canGoForward={canGoForward}
+        copy={copy}
+        loading={loading}
+        nativeControls={nativeControls}
+        onBack={onBack}
+        onForward={onForward}
+        onReload={onReload}
+        portal={portal}
       />
       {/* The copy control lives INSIDE the field, on its right edge — the
           same pre-faded inline icon code blocks use, not a toolbar button.
@@ -245,6 +259,182 @@ export function PreviewBrowserBar({
           text={url}
         />
       </div>
+      {portal ? (
+        <PortalBrowserTrailingControls
+          annotateMode={annotateMode}
+          consoleOpen={consoleOpen}
+          copy={copy}
+          devToolsOpen={devToolsOpen}
+          nativeControls={nativeControls}
+          onOpenExternal={onOpenExternal}
+          onPopIn={onPopIn}
+          onPopOut={onPopOut}
+          onToggleAnnotate={onToggleAnnotate}
+          onToggleConsole={onToggleConsole}
+          onToggleDevTools={onToggleDevTools}
+          tabId={tabId}
+          url={url}
+        />
+      ) : (
+        <ClassicBrowserTrailingControls
+          annotateMode={annotateMode}
+          commentCount={commentCount}
+          consoleOpen={consoleOpen}
+          copy={copy}
+          devToolsOpen={devToolsOpen}
+          nativeControls={nativeControls}
+          onClose={onClose}
+          onFlushComments={onFlushComments}
+          onOpenExternal={onOpenExternal}
+          onPopIn={onPopIn}
+          onPopOut={onPopOut}
+          onToggleAnnotate={onToggleAnnotate}
+          onToggleConsole={onToggleConsole}
+          onToggleDevTools={onToggleDevTools}
+          tabId={tabId}
+          url={url}
+        />
+      )}
+    </div>
+  )
+}
+
+function BrowserHistoryControls({
+  canGoBack,
+  canGoForward,
+  copy,
+  loading,
+  nativeControls,
+  onBack,
+  onForward,
+  onReload,
+  portal
+}: Pick<
+  PreviewBrowserBarProps,
+  'canGoBack' | 'canGoForward' | 'loading' | 'nativeControls' | 'onBack' | 'onForward' | 'onReload'
+> & { copy: ReturnType<typeof useI18n>['t']['preview']['web']; portal: boolean }) {
+  const Glyph = portal ? PortalBarGlyph : PaneStripGlyph
+
+  return (
+    <>
+      {nativeControls && (
+        <>
+          <Glyph
+            disabled={!canGoBack}
+            icon={<Codicon name="arrow-left" size="0.8125rem" />}
+            label={copy.goBack}
+            onSelect={onBack}
+          />
+          <Glyph
+            disabled={!canGoForward}
+            icon={<Codicon name="arrow-right" size="0.8125rem" />}
+            label={copy.goForward}
+            onSelect={onForward}
+          />
+        </>
+      )}
+      <Glyph
+        icon={<Codicon name="refresh" size="0.8125rem" spinning={loading} />}
+        label={copy.reload}
+        onSelect={onReload}
+      />
+    </>
+  )
+}
+
+function PortalBrowserTrailingControls({
+  annotateMode,
+  consoleOpen,
+  copy,
+  devToolsOpen,
+  nativeControls,
+  onOpenExternal,
+  onPopIn,
+  onPopOut,
+  onToggleAnnotate,
+  onToggleConsole,
+  onToggleDevTools,
+  tabId,
+  url
+}: Pick<
+  PreviewBrowserBarProps,
+  | 'annotateMode'
+  | 'consoleOpen'
+  | 'devToolsOpen'
+  | 'nativeControls'
+  | 'onOpenExternal'
+  | 'onPopIn'
+  | 'onPopOut'
+  | 'onToggleAnnotate'
+  | 'onToggleConsole'
+  | 'onToggleDevTools'
+  | 'tabId'
+  | 'url'
+> & { copy: ReturnType<typeof useI18n>['t']['preview']['web'] }) {
+  return (
+    <>
+      {nativeControls && tabId ? <PreviewVaultButton tabId={tabId} url={url} /> : null}
+      {nativeControls && onToggleAnnotate ? (
+        <PortalBarGlyph
+          active={annotateMode}
+          icon={<Codicon name="comment" size="0.8125rem" />}
+          label={annotateMode ? copy.annotateOn : copy.annotate}
+          onSelect={onToggleAnnotate}
+        />
+      ) : null}
+      <BrowserMoreMenu
+        consoleOpen={consoleOpen}
+        devToolsOpen={devToolsOpen}
+        onOpenExternal={onOpenExternal}
+        onPopIn={onPopIn}
+        onPopOut={onPopOut}
+        onToggleConsole={onToggleConsole}
+        onToggleDevTools={onToggleDevTools}
+        url={url}
+      />
+    </>
+  )
+}
+
+function ClassicBrowserTrailingControls({
+  annotateMode,
+  commentCount = 0,
+  consoleOpen,
+  copy,
+  devToolsOpen,
+  nativeControls,
+  onClose,
+  onFlushComments,
+  onOpenExternal,
+  onPopIn,
+  onPopOut,
+  onToggleAnnotate,
+  onToggleConsole,
+  onToggleDevTools,
+  tabId,
+  url
+}: Pick<
+  PreviewBrowserBarProps,
+  | 'annotateMode'
+  | 'commentCount'
+  | 'consoleOpen'
+  | 'devToolsOpen'
+  | 'nativeControls'
+  | 'onClose'
+  | 'onFlushComments'
+  | 'onOpenExternal'
+  | 'onPopIn'
+  | 'onPopOut'
+  | 'onToggleAnnotate'
+  | 'onToggleConsole'
+  | 'onToggleDevTools'
+  | 'tabId'
+  | 'url'
+> & { copy: ReturnType<typeof useI18n>['t']['preview']['web'] }) {
+  const { t } = useI18n()
+
+  return (
+    <>
       {nativeControls && (
         <>
           {tabId ? <PreviewVaultButton tabId={tabId} url={url} /> : null}
@@ -290,13 +480,112 @@ export function PreviewBrowserBar({
           />
         </>
       )}
-      {/* The last glyph is the way OUT: a Browser that filled the layout has
-          no strip ✕ in reach, and the only other close is asking the agent
-          (#92500). Same verb the tab carries — the pane routes it. */}
       {onClose && (
         <PaneStripGlyph icon={<Codicon name="close" size="0.8125rem" />} label={t.common.close} onSelect={onClose} />
       )}
-    </div>
+    </>
+  )
+}
+
+/** A Portal bar button: one 24px ghost tile, Brand-selected when it is on. */
+function PortalBarButton({ active, className, ...props }: ComponentProps<typeof Button> & { active?: boolean }) {
+  return (
+    <Button
+      aria-pressed={active ?? undefined}
+      className={cn(
+        'size-6 self-center rounded-ds-control bg-transparent opacity-60 select-none hover:bg-ds-control hover:opacity-100 data-[state=open]:opacity-100 [-webkit-app-region:no-drag]',
+        active && 'bg-ds-brand-selected text-ds-brand-ink opacity-100 hover:bg-ds-brand-selected',
+        className
+      )}
+      size="icon-xs"
+      type="button"
+      variant="ghost"
+      {...props}
+    />
+  )
+}
+
+/** Same geometry as every other bar glyph, with the Portal active state. */
+function PortalBarGlyph({ active, disabled, icon, label, onSelect }: ComponentProps<typeof PaneStripGlyph>) {
+  return (
+    <Tip label={label} placement="toolbar">
+      <PortalBarButton active={active} aria-label={label} disabled={disabled} onClick={onSelect}>
+        {icon}
+      </PortalBarButton>
+    </Tip>
+  )
+}
+
+const NON_EXTERNAL_ADDRESS = /^(about|blob|chrome|data|devtools|javascript):/i
+
+/** The `···` menu: the bar controls that do not fit a 380px panel. Developer
+ *  rows are Engineer mode only (Figma L2); Default keeps the same menu short. */
+function BrowserMoreMenu({
+  consoleOpen,
+  devToolsOpen,
+  onOpenExternal,
+  onPopIn,
+  onPopOut,
+  onToggleConsole,
+  onToggleDevTools,
+  url
+}: Pick<
+  PreviewBrowserBarProps,
+  | 'consoleOpen'
+  | 'devToolsOpen'
+  | 'onOpenExternal'
+  | 'onPopIn'
+  | 'onPopOut'
+  | 'onToggleConsole'
+  | 'onToggleDevTools'
+  | 'url'
+>) {
+  const { t } = useI18n()
+  const copy = t.preview.web
+  const advanced = useStore($showsAdvancedChrome)
+  const canOpenExternal = Boolean(url) && !NON_EXTERNAL_ADDRESS.test(url)
+  const openExternal = canOpenExternal ? (onOpenExternal ?? (() => openExternalLink(url))) : undefined
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <PortalBarButton aria-label="More actions">
+          <Codicon name="ellipsis" size="0.8125rem" />
+        </PortalBarButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-52" data-slot="preview-browser-more" sideOffset={6}>
+        {onPopIn ? (
+          <DropdownMenuItem onSelect={onPopIn}>
+            <Codicon name="screen-normal" size="0.8125rem" />
+            <span>{t.preview.popIn}</span>
+          </DropdownMenuItem>
+        ) : null}
+        {onPopOut ? (
+          <DropdownMenuItem onSelect={onPopOut}>
+            <Codicon name="empty-window" size="0.8125rem" />
+            <span>{t.preview.popOut}</span>
+          </DropdownMenuItem>
+        ) : null}
+        <DropdownMenuItem disabled={!openExternal} onSelect={() => openExternal?.()}>
+          <Codicon name="link-external" size="0.8125rem" />
+          <span>{t.preview.openInBrowser}</span>
+        </DropdownMenuItem>
+        {advanced ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel data-slot="preview-browser-developer">Developer</DropdownMenuLabel>
+            <DropdownMenuItem onSelect={onToggleConsole}>
+              <Codicon name="terminal" size="0.8125rem" />
+              <span>{consoleOpen ? copy.hideConsole : copy.showConsole}</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={onToggleDevTools}>
+              <Codicon name="bug" size="0.8125rem" />
+              <span>{devToolsOpen ? copy.hideDevTools : copy.openDevTools}</span>
+            </DropdownMenuItem>
+          </>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 

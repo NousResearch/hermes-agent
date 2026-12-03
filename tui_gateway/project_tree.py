@@ -257,11 +257,28 @@ def _repo_node(root: str, label: str) -> dict:
     return {"id": root, "label": label, "path": root, "groups": [], "sessionCount": 0}
 
 
+def _placement_memo(resolve: Optional[Resolve]) -> Callable[[dict], Optional[dict]]:
+    """``_place_session`` memoized for one pass over sessions. Rows sharing a cwd, branch and
+    persisted root place identically, and an unresolvable cwd costs up to
+    ``_MAX_SIBLING_PROBES`` resolver calls plus path rewrites per row. Callers only read the
+    shared placement dicts."""
+    memo: dict[tuple[str, str, str], Optional[dict]] = {}
+
+    def place(session: dict) -> Optional[dict]:
+        key = (_field(session, "cwd"), _field(session, "git_branch"), _field(session, "git_repo_root"))
+        if key not in memo:
+            memo[key] = _place_session(session, resolve)
+        return memo[key]
+
+    return place
+
+
 def _build_repos(sessions: list[dict], resolve: Optional[Resolve], hydrate: bool) -> list[dict]:
     """Build the ``repo -> lane -> sessions`` subtree for a set of sessions."""
     lanes: dict[str, tuple[dict, dict]] = {}  # lane identity -> (group, placement)
+    place = _placement_memo(resolve)
     for session in sessions:
-        placement = _place_session(session, resolve)
+        placement = place(session)
         if not placement:
             continue
         lane_identity = _lane_key(placement["lane_key"])
@@ -376,6 +393,7 @@ def _auto_buckets(
     for non-git workspaces); the rest go to the Home bucket."""
     by_auto_root: dict[str, dict] = {}
     homeless: list[dict] = []
+    place = _placement_memo(resolve)
     for session in unowned:
         root = _session_repo_root(session, resolve)
         if root:
@@ -386,7 +404,7 @@ def _auto_buckets(
         elif (cwd := _field(session, "cwd")) and not junk_cwd(cwd):
             # A path-only heuristic placement whose dir is gone from disk would mint a phantom
             # project that can only be dismissed by hand -> Home.
-            placement = _place_session(session, resolve)
+            placement = place(session)
             if placement and exists(placement["repo_key"]):
                 root = placement["repo_key"]
         key = _path_key(root) if root else ""

@@ -850,7 +850,7 @@ it.each([
   expect(screen.getByRole('button', { name: /disband/i })).toBeTruthy()
 })
 
-it("keeps Stop and Deny while the gateway's methods cannot be read, and holds back Allow and room edits", async () => {
+it("keeps Stop and Deny while the gateway's methods cannot be read, and holds back Allow and Rename", async () => {
   const approval = {
     kind: 'approval',
     member_id: 'ops',
@@ -881,7 +881,8 @@ it("keeps Stop and Deny while the gateway's methods cannot be read, and holds ba
   await waitFor(() => expect(request.mock.calls.some(c => c[1] === 'groups.capabilities')).toBe(true))
   expect(within(card).queryByRole('button', { name: 'Allow once' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Rename' })).toBeNull()
-  expect(screen.queryByRole('button', { name: /disband/i })).toBeNull()
+  // A failed capability read is not a denial: the owner keeps Disband rather than losing it silently.
+  expect(screen.getByRole('button', { name: /disband/i })).toBeTruthy()
   const deny = within(card).getByRole('button', { name: 'Deny' }) as HTMLButtonElement
   await waitFor(() => expect(deny.disabled).toBe(false))
   fireEvent.click(deny)

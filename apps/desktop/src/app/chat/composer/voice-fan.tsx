@@ -5,7 +5,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { FanMenu, type FanMenuItem } from '@/components/ui/fan-menu'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
-import { Ear, EarOff, iconSize, Loader2, Square, Volume2, VolumeX } from '@/lib/icons'
+import { Ear, EarOff, iconSize, Square, Volume2, VolumeX } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { $wakeWord, toggleWakeWord } from '@/store/wake-word'
 
@@ -26,8 +26,11 @@ export interface VoiceFanProps {
  * it fans the other two — spoken replies and the wake word — out of it.
  * Starting a conversation stays on the primary button beside it.
  *
- * The hub is the mic and reports dictation only (recording, transcribing);
- * each disc carries its own on-state.
+ * The hub is the mic and reports the MICROPHONE only: lit and square while a
+ * take is recording, an ordinary mic otherwise. A clip that is still
+ * transcribing does not hold the button — the next take can start immediately,
+ * and the transcribing feedback stays in the status chip where it belongs.
+ * Each disc carries its own on-state.
  *
  * Items are memoized on the handful of state bits they read, so the fan only
  * re-renders when a toggle actually flips — not on every composer keystroke.
@@ -38,18 +41,12 @@ export function VoiceFan({ autoSpeak, disabled, state, voiceStatus, onDictate, o
   const wake = useStore($wakeWord)
 
   const phrase = wake.phrase || 'hey hermes'
-  const dictating = state.voice.active || voiceStatus !== 'idle'
+  const recording = voiceStatus === 'recording'
+  const dictating = state.voice.active || recording
   const wakeListening = wake.listening
   const wakePending = wake.pending
 
-  const dictationLabel =
-    voiceStatus === 'recording'
-      ? c.stopDictation
-      : voiceStatus === 'transcribing'
-        ? c.transcribingDictation
-        : c.voiceDictation
-
-  const hubLabel = dictating ? dictationLabel : c.voiceDictation
+  const hubLabel = recording ? c.stopDictation : c.voiceDictation
 
   const dictate = useCallback(() => {
     triggerHaptic(dictating ? 'close' : 'open')
@@ -63,19 +60,16 @@ export function VoiceFan({ autoSpeak, disabled, state, voiceStatus, onDictate, o
       id: 'dictate',
       active: dictating,
       className: cn(GHOST_ICON_BTN, 'rounded-full p-0', dictating && ACTIVE_ICON_BTN),
-      disabled: disabled || !state.voice.enabled || voiceStatus === 'transcribing',
-      icon:
-        voiceStatus === 'recording' ? (
-          <Square className={cn('fill-current', iconSize.xs)} />
-        ) : voiceStatus === 'transcribing' ? (
-          <Loader2 className={cn('animate-spin', iconSize.sm)} />
-        ) : (
-          <Codicon name="mic" size="0.875rem" />
-        ),
+      disabled: disabled || !state.voice.enabled,
+      icon: recording ? (
+        <Square className={cn('fill-current', iconSize.xs)} />
+      ) : (
+        <Codicon name="mic" size="0.875rem" />
+      ),
       label: hubLabel,
       onSelect: dictate
     }),
-    [dictate, dictating, disabled, hubLabel, state.voice.enabled, voiceStatus]
+    [dictate, dictating, disabled, hubLabel, recording, state.voice.enabled]
   )
 
   const items = useMemo<FanMenuItem[]>(

@@ -3454,7 +3454,6 @@ export const en: Translations = {
     endConversation: 'End voice conversation',
     endShort: 'End',
     stopDictation: 'Stop dictation',
-    transcribingDictation: 'Transcribing dictation',
     voiceControls: 'Voice',
     voiceEngine: 'Voice chat engine',
     voiceEngineChained: 'Speech-to-text + Hermes voice',

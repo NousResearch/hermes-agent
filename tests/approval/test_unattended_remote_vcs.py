@@ -25,13 +25,18 @@ REMOTE_WRITES = [
     "git -C /repo push origin refs/heads/main", "git push --all origin", "git push --mirror",
     # Text that only looks like an exception: a field value, a comment, a push option's value.
     "gh api repos/o/r/issues -f title=graphql", "git push origin main # --dry-run", "git push -o -n origin main",
-    "git push origin main -o 'ci --dry-run'",
+    "git push origin main -o 'ci --dry-run'", "gh api repos/o/r/issues -f title=x # -X GET",
+    "git push origin HEAD:main>/dev/null", "git push origin main 2>&1", "git push --repo=origin main",
+    "git push -o ci.skip origin main",
 ]
 NOT_REMOTE_WRITES = [
     "gh pr view 60", "gh pr list --search merge", "gh release list", "gh api repos/o/r/pulls",
     "gh api -X GET repos/o/r/issues -f state=open", "gh api graphql -f query='query { viewer { login } }'",
     "echo 'gh pr merge 5'", "git push origin feature-x", "git push -u origin fix/main-menu", "git push origin main-fix",
     "git push --dry-run origin main", "git pull origin main", "git checkout main", "grep -r 'git push origin main' docs",
+    # A quoted GraphQL endpoint is still a read; a remote or option value named main is not a branch.
+    "gh api 'graphql' -f query='query { viewer { login } }'", "git push main feature-x",
+    "git push --push-option main origin feature-x", "git push origin -o main feature-x",
 ]
 
 

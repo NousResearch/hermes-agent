@@ -26,15 +26,32 @@ _GH = _CMDPOS + r'gh\b(?:\s++(?:-R|--repo)(?:\s++|=)[^\s;&|]++)*+\s++'
 # A subcommand's own options (and one value each) before the verb: `gh pr -R o/r merge`.
 _GH_OPTS = r'(?:\s++-[^\s;&|]++(?:\s++[^\s;&|-][^\s;&|]*+)?)*?\s++'
 # One command segment's words; a quoted string is one atom, so a quoted `-f` is not a flag.
-_SEGMENT = r'''(?:[^;&|\n'"]|'[^']*'|"(?:[^"\\]|\\.)*")*?'''
-_API_READ_METHOD = r'''(?:-X|--method)(?:\s++|=)?["']?(?:get|head)\b'''
+_SEGMENT = r"""(?:[^;&|\n'"]|'[^']*'|"(?:[^"\\]|\\.)*")*?"""
+# The same, ending at a `#` comment: an exemption is read only from real arguments (a scan stopping at
+# a `#` inside a word fails toward refusing).
+_ARGS = r"""(?:[^;&|\n'"#]|'[^']*'|"(?:[^"\\]|\\.)*")*?"""
+# Where a shell word ends: a separator, a redirection, a closing paren, the end.
+_WORD_END = r'(?=[\s;&|)<>]|$)'
+_API_READ_METHOD = r"""(?:-X|--method)(?:\s++|=)?["']?(?:get|head)\b"""
 # A real `--dry-run`/`-n` option of this push: quoted values, a `#` comment and a push option's
 # value (`-o -n`) are not options, so a scan stopping at them fails toward refusing the push.
-_PUSH_DRY_RUN = (r'''(?!(?:[^;&|\n'"#]|'[^']*'|"(?:[^"\\]|\\.)*")*?(?<!\s-o)(?<!--push-option)'''
-                 r'''\s(?:--dry-run|-n)(?=[\s;&|)]|$))''')
+_PUSH_DRY_RUN = r'(?!' + _ARGS + r'(?<!\s-o)(?<!--push-option)\s(?:--dry-run|-n)' + _WORD_END + ')'
+# Push arguments as shell words. An option that takes a value consumes it (`-o main` is not a branch),
+# so the destination is read only from refspecs: the words after the repository (the first plain word,
+# or `--repo`'s value). `git push main feature-x` pushes feature-x to a remote named main.
+_WORD = r"""(?:[^\s;&|<>()'"#]|'[^']*'|"(?:[^"\\]|\\.)*")++"""
+_VALUE_OPT = r'(?:-o|--push-option|--repo|--receive-pack|--exec)'
+_PUSH_ARG = r'\s++(?:' + _VALUE_OPT + r'\s++' + _WORD + r'|(?!' + _VALUE_OPT + r'\s)' + _WORD + ')'
+_PUSH_OPTION = r'\s++(?:' + _VALUE_OPT + r'\s++' + _WORD + r'|(?!' + _VALUE_OPT + r'\s)(?=-)' + _WORD + ')'
+# Up to the repository: the options before the first plain word (possessive: one way to read them),
+# then that word; or any arguments up to `--repo`'s value, after which every plain word is a refspec.
+# Either way one lazy run follows, so the scan stays linear in the command's length.
+_PUSH_TO_REPO = (r'(?:(?:' + _PUSH_OPTION + r')*+\s++(?!-)' + _WORD
+                 + r'|(?:' + _PUSH_ARG + r')*?\s++--repo(?:=|\s++)' + _WORD + ')')
 # A refspec whose destination is main/master: `main`, `HEAD:main`, `+main`, `:main` (delete),
 # `refs/heads/master`. `feature-main` and `main-fix` are other branches.
-_DEFAULT_BRANCH_REFSPEC = r'''\s["']?\+?(?:[^\s:;&|'"]*+:)?(?:refs/heads/)?(?:main|master)["']?(?=[\s;&|)]|$)'''
+_DEFAULT_BRANCH_REFSPEC = (r"""\s++["']?\+?(?:[^\s:;&|<>'"]*+:)?(?:refs/heads/)?(?:main|master)["']?"""
+                           + _WORD_END)
 
 REMOTE_WRITE_PATTERNS = [
     (_GH + r'pr' + _GH_OPTS + r'merge\b', GH_PR_MERGE_DESCRIPTION),
@@ -45,9 +62,10 @@ REMOTE_WRITE_PATTERNS = [
     # Fields make `gh api` send a POST unless the method says otherwise. The `graphql` endpoint takes its
     # query as a field too, so that endpoint (the first word past the options, never a field's value) is
     # left to the mutation rule.
-    (_GH + r'api(?!' + _GH_OPTS + r'graphql(?=[\s;&|)]|$))(?!' + _SEGMENT + r'\s' + _API_READ_METHOD + r')' + _SEGMENT
+    (_GH + r'api(?!' + _GH_OPTS + r'''["']?graphql["']?''' + _WORD_END + r')(?!' + _ARGS + r'\s' + _API_READ_METHOD
+     + r')' + _SEGMENT
      + r'\s(?:-[fF]|--field|--raw-field|--input)', GH_API_WRITE_DESCRIPTION),
-    (_CMDPOS + _GIT_PUSH + _PUSH_DRY_RUN + _GIT_PUSH_ARGS + _DEFAULT_BRANCH_REFSPEC,
+    (_CMDPOS + _GIT_PUSH + _PUSH_DRY_RUN + _PUSH_TO_REPO + r'(?:' + _PUSH_ARG + r')*?' + _DEFAULT_BRANCH_REFSPEC,
      GIT_PUSH_DEFAULT_BRANCH_DESCRIPTION),
     (_CMDPOS + _GIT_PUSH + _PUSH_DRY_RUN + _GIT_PUSH_ARGS + r'''\s["']?--(?:all|mirror|branches)\b''',
      GIT_PUSH_ALL_DESCRIPTION),

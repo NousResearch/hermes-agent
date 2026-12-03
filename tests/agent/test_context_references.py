@@ -818,3 +818,53 @@ async def test_refused_url_reference_explains_the_refusal(tmp_path: Path, monkey
     assert "private or internal network address" in result.warnings[0]
     assert "API key or token" in result.warnings[1]
     assert "no content extracted" not in result.message
+
+
+class TestTextAttachmentEncodings:
+    """A local text file is an ordinary attachment: decode it, don't refuse it.
+
+    Every @file ref used to be read as UTF-8, so a GBK/Big5/UTF-16 text file raised
+    UnicodeDecodeError and the whole reference failed. Windows-authored UTF-8 also
+    carries a BOM, which must be stripped rather than shown as ``\ufeff``.
+    """
+
+    def _expand(self, cwd: Path, target: str):
+        from agent.context_references import preprocess_context_references
+
+        return preprocess_context_references(f"Review @file:{target}", cwd=cwd, context_length=100_000)
+
+    def test_utf8_with_bom_is_decoded_without_a_stray_marker(self, tmp_path: Path):
+        (tmp_path / "bom.txt").write_bytes("\ufeffhello\n".encode("utf-8"))
+        result = self._expand(tmp_path, "bom.txt")
+        assert result.expanded
+        assert "hello" in result.message
+        assert "\ufeff" not in result.message
+        # A BOM is normal for Windows-authored UTF-8; it is not worth a warning.
+        assert not result.warnings
+
+    def test_utf16_with_bom_is_text_not_binary(self, tmp_path: Path):
+        (tmp_path / "wide.txt").write_bytes("héllo\n".encode("utf-16"))
+        result = self._expand(tmp_path, "wide.txt")
+        assert result.expanded
+        assert "héllo" in result.message
+        assert "decoded as utf-16" in result.message
+
+    def test_gbk_text_is_decoded_and_labelled(self, tmp_path: Path):
+        # A realistic multi-line body: charset detection on a handful of bytes is a coin
+        # flip between CJK codecs, which is exactly why the label names the codec used.
+        body = (
+            "这是一个用于测试的中文配置文件，里面包含一些说明文字。\n"
+            "第二行内容可以帮助编码检测，避免短样本的误判。\n"
+        )
+        (tmp_path / "gbk.txt").write_bytes(body.encode("gbk"))
+        result = self._expand(tmp_path, "gbk.txt")
+        assert result.expanded
+        assert "这是一个用于测试的中文配置文件" in result.message
+        assert "decoded as" in result.message
+        assert "not UTF-8" in " ".join(result.warnings)
+
+    def test_nul_bytes_without_a_bom_stay_binary(self, tmp_path: Path):
+        (tmp_path / "blob.bin").write_bytes(b"\x00\x01\x02binary")
+        result = self._expand(tmp_path, "blob.bin")
+        assert "blob.bin" in result.message
+        assert "```" not in result.message

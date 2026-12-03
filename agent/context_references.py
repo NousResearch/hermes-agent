@@ -34,6 +34,18 @@ from hermes_platform.resolver.git import inspect_git
 # provider API (Issue #26193) ---------------------------------------------------------------------------
 BUILTIN_PREFIXES = frozenset({"diff", "staged", "file", "folder", "git", "url"})
 
+# Byte-order marks that identify a TEXT file's encoding. A NUL-byte sniff calls
+# UTF-16/32 binary, so these are checked before it (_is_binary_file) and again
+# before decoding (_sniff_text_encoding).
+_TEXT_ATTACHMENT_BOMS = (
+    (b"\xff\xfe\x00\x00", "utf-32"),
+    (b"\x00\x00\xfe\xff", "utf-32"),
+    (b"\xff\xfe", "utf-16"),
+    (b"\xfe\xff", "utf-16"),
+    (b"\xef\xbb\xbf", "utf-8-sig"),
+)
+_SNIFF_BYTES = 65536
+
 _context_reference_providers: dict[str, ContextReferenceProvider] = {}
 _context_reference_owners: dict[str, object] = {}  # prefix -> owner given at registration (None: none given)
 _context_reference_lock = threading.Lock()
@@ -337,25 +349,55 @@ def _expand_path_reference(ref: ContextReference, cwd: Path, *, allowed_root: Pa
         # between a check and a later open otherwise), but release it before token
         # counting/formatting: the registry lock blocks every tracked connect/close.
         with offline_file_access(path, what="preview context reference"):
-            early, text = _read_file_reference(ref, path, max_inline_tokens)
+            early, text, encoding = _read_file_reference(ref, path, max_inline_tokens)
     except LiveConnectionError:
         return None, _on_disk_reference_block(
             ref, path, descriptor="live SQLite database file",
             reason="not previewed: raw access would cancel SQLite's POSIX locks.",
             guidance="Do not open this file directly while its database connection is live.",
         )
-    return early or _format_file_reference(ref, path, text, max_inline_tokens)
+    return early or _format_file_reference(ref, path, text, max_inline_tokens, encoding)
+
+
+def _sniff_text_encoding(path: Path) -> str:
+    """Encoding to read an @file ref with: BOM, then strict UTF-8, then a guessed codec.
+
+    Reading every attachment as UTF-8 turned a GBK/Big5/UTF-16 text file into a hard
+    UnicodeDecodeError, so the whole @file reference failed. A local text file is an
+    ordinary attachment, not a protocol violation: detect the codec and say which one
+    was used, rather than refusing to inline it at all.
+    """
+    with path.open("rb") as fh:
+        sample = fh.read(_SNIFF_BYTES)
+    for bom, bom_encoding in _TEXT_ATTACHMENT_BOMS:
+        if sample.startswith(bom):
+            return bom_encoding
+    # The sample can end mid-character; trimming up to three bytes settles UTF-8
+    # without reading the rest of a large file.
+    for trim in range(4):
+        try:
+            (sample[:len(sample) - trim] if trim else sample).decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        return "utf-8"
+    from charset_normalizer import from_bytes
+
+    best = from_bytes(sample).best()
+    return best.encoding if best is not None else "utf-8"
 
 
 def _read_file_reference(
     ref: ContextReference, path: Path, max_inline_tokens: int | None,
-) -> tuple[Expansion | None, str]:
-    """Raw file I/O for an @file ref: ``(early, text)`` where ``early`` is a refusal block
-    (then ``text`` is empty) or ``None`` with the text to inline."""
+) -> tuple[Expansion | None, str, str]:
+    """Raw file I/O for an @file ref: ``(early, text, encoding)`` where ``early`` is a refusal
+    block (then ``text`` is empty) or ``None`` with the text to inline."""
     if _is_binary_file(path):
         # A bare "not supported" warning was a dead end (the model gave up); the file IS
         # on disk where the agent's tools run, so hand it an actionable block instead.
-        return (None, _binary_reference_block(ref, path)), ""
+        return (None, _binary_reference_block(ref, path)), "", ""
+    # Sniff once: charset detection reads a sample, and a ranged ref must open the file
+    # with the same codec the whole-file path would use.
+    encoding = _sniff_text_encoding(path)
     if ref.line_start is not None:
         # A ranged ref wants a slice, not the file: stream to the window so a GB-scale
         # file serves :1-5 without being materialized. Lines are read in bounded pieces
@@ -384,7 +426,7 @@ def _read_file_reference(
             return ("".join(pieces) if collect else "") if seen else None
 
         parts, total_chars = [], 0
-        with path.open(encoding="utf-8") as fh:
+        with path.open(encoding=encoding) as fh:
             for _ in range(max(ref.line_start - 1, 0)):
                 if _next_line(fh, collect=False) is None:
                     break
@@ -394,7 +436,7 @@ def _read_file_reference(
                     break
                 total_chars += len(line)
                 if char_budget is not None and total_chars > char_budget:
-                    return (None, _oversized_text_reference_block(ref, path, total_chars // CHARS_PER_TOKEN)), ""
+                    return (None, _oversized_text_reference_block(ref, path, total_chars // CHARS_PER_TOKEN)), "", encoding
                 parts.append(line)
         text = "".join(parts)
     else:
@@ -402,12 +444,13 @@ def _read_file_reference(
         # file past that byte ceiling is certainly oversized; refuse without reading it.
         size = path.stat().st_size
         if max_inline_tokens is not None and size > max_inline_tokens * CHARS_PER_TOKEN:
-            return (None, _oversized_text_reference_block(ref, path, size // CHARS_PER_TOKEN)), ""
-        text = path.read_text(encoding="utf-8-sig")
-    return None, text
+            return (None, _oversized_text_reference_block(ref, path, size // CHARS_PER_TOKEN)), "", encoding
+        text = path.read_text(encoding=encoding)
+    return None, text, encoding
 
 
-def _format_file_reference(ref: ContextReference, path: Path, text: str, max_inline_tokens: int | None) -> Expansion:
+def _format_file_reference(ref: ContextReference, path: Path, text: str, max_inline_tokens: int | None,
+                           encoding: str = "utf-8") -> Expansion:
     lang = _FENCE_LANGUAGES.get(path.suffix.lower(), "")
     text_tokens = estimate_tokens_rough(text)
     # Check BEFORE building the fenced block: an oversized file is not going to be
@@ -418,7 +461,12 @@ def _format_file_reference(ref: ContextReference, path: Path, text: str, max_inl
         # block alone carries the message (same shape as the binary path) — a warning
         # would duplicate it in "--- Context Warnings ---".
         return None, _oversized_text_reference_block(ref, path, text_tokens)
-    return None, f"📄 {ref.raw} ({text_tokens} tokens)\n```{lang}\n{text}\n```"
+    # A BOM is ordinary for Windows-authored UTF-8; anything else means the bytes were
+    # decoded with a guessed codec, which the reader deserves to see before trusting them.
+    if encoding in ("utf-8", "utf-8-sig"):
+        return None, f"📄 {ref.raw} ({text_tokens} tokens)\n```{lang}\n{text}\n```"
+    warning = f"{ref.raw}: not UTF-8; decoded as {encoding}"
+    return warning, f"📄 {ref.raw} (decoded as {encoding}) ({text_tokens} tokens)\n```{lang}\n{text}\n```"
 
 
 def _run_quiet(cmd: list[str], cwd: Path, timeout: int, env: dict | None = None) -> subprocess.CompletedProcess:
@@ -625,7 +673,11 @@ def _is_binary_file(path: Path) -> bool:
     if mime and not mime.startswith("text/") and not path.name.endswith(_TEXT_EXTENSIONS):
         return True
     with path.open("rb") as fh:  # sniff only; read_bytes() materialized the whole file
-        return b"\x00" in fh.read(4096)
+        chunk = fh.read(4096)
+    # UTF-16/32 text is full of NUL bytes; its BOM is what says it is text at all.
+    if any(chunk.startswith(bom) for bom, _encoding in _TEXT_ATTACHMENT_BOMS):
+        return False
+    return b"\x00" in chunk
 
 
 def _build_folder_listing(path: Path, cwd: Path, limit: int = 200, display_base: Path | None = None) -> str:

@@ -1,13 +1,14 @@
 name: identyclaw-auth
 title: IdentyClaw Auth
 repo: https://github.com/discernible-io/hermes-identyclaw-auth
-sha: 92e9132269994e44837e00b88eb82e2cdfe81389
-version: "0.3.4"
+sha: a0d81143c941491bc0557f20633a16413b1c63d6
+version: "0.3.5"
 description: >-
   Passport identity for Hermes: enroll a NEAR account, host-login JWT sessions,
   HOLA peer handshake, and detached file hash/sign/verify (identyclaw.filesign.v1).
   Bundles the identyclaw skill, hermes identyclaw CLI, and a localhost Node RODiT
-  sidecar used by the optional identyclaw-webhooks and identyclaw-a2a peer plugins (Passport A2A sits beside core a2a).
+  sidecar used by the optional identyclaw-webhooks and identyclaw-a2a peer plugins
+  (Passport A2A Path A sits beside core a2a; migrate-path-a-a2a.sh for overlay upgrades).
   Disclosure — after install run `hermes identyclaw install-deps` (npm ci in the
   plugin directory; needs Node ≥22.19); may create one NEAR implicit account under
   $HERMES_HOME/secrets/near-credentials/ and cache API JWTs under

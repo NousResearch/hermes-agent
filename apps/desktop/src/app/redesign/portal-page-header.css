@@ -244,26 +244,27 @@
 }
 
 
-/* Page destination breadcrumb (HADESK-265 §6: Agents /, Settings /, Routines /). */
+/* Page destination breadcrumb (HADESK-265 / Figma 2663:16689: Mona Sans 14/20 Regular @0.72). */
 :root[data-shell='portal'] .portal-page-breadcrumb {
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
   margin-bottom: 0.375rem;
-  color: var(--portal-text-tertiary);
+  color: var(--portal-nav-ink);
   font-family: var(--portal-font-body);
-  font-size: var(--portal-type-micro-size);
-  line-height: 1.4;
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.4286;
 }
 
 :root[data-shell='portal'] .portal-page-breadcrumb-link {
-  color: var(--portal-text-secondary);
+  color: var(--portal-nav-ink);
   cursor: pointer;
   transition: color var(--portal-motion-fast) var(--portal-ease);
 }
 
 :root[data-shell='portal'] .portal-page-breadcrumb-link:hover {
-  color: var(--portal-text-primary);
+  color: var(--portal-nav-ink-active);
 }
 
 :root[data-shell='portal'] .portal-page-breadcrumb-link:focus-visible {

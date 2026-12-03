@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { type I18nContextValue, I18nProvider, useI18n } from '@/i18n'
 import { $freeTierSignIn } from '@/store/free-tier-sign-in'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { formatMoney } from './billing-amounts'
 import {
@@ -32,7 +33,8 @@ const apiMocks = vi.hoisted(() => ({
   resumeSubscription: vi.fn(),
   scheduleSubscriptionChange: vi.fn(),
   stepUp: vi.fn(),
-  updateAutoReload: vi.fn()
+  updateAutoReload: vi.fn(),
+  updateKeepGoingOnCredits: vi.fn()
 }))
 
 vi.mock('./api', () => ({
@@ -47,7 +49,8 @@ vi.mock('./api', () => ({
     resumeSubscription: apiMocks.resumeSubscription,
     scheduleSubscriptionChange: apiMocks.scheduleSubscriptionChange,
     stepUp: apiMocks.stepUp,
-    updateAutoReload: apiMocks.updateAutoReload
+    updateAutoReload: apiMocks.updateAutoReload,
+    updateKeepGoingOnCredits: apiMocks.updateKeepGoingOnCredits
   })
 }))
 
@@ -66,6 +69,8 @@ function renderBilling(initialEntries: string[] = ['/settings?tab=billing']) {
 }
 
 beforeEach(() => {
+  // The classic page; the redesign's Plan & credits card is covered in its own test.
+  $shellChoice.set(false)
   apiMocks.fetchBillingState.mockResolvedValue(okBilling(todayBillingState))
   apiMocks.fetchSubscriptionState.mockResolvedValue(okSubscription(todaySubscriptionState))
   Object.defineProperty(window, 'hermesDesktop', {
@@ -78,6 +83,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
   vi.clearAllMocks()
 })
 
@@ -204,6 +210,25 @@ describe('BillingSettings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     expect(apiMocks.updateAutoReload).not.toHaveBeenCalled()
+  })
+
+  it('shows "Keep going on credits" only on window plans and flips it', async () => {
+    renderBilling()
+    await screen.findByRole('button', { name: 'Manage' })
+    expect(screen.queryByRole('switch', { name: 'Keep going on credits' })).toBeNull()
+    cleanup()
+
+    apiMocks.fetchBillingState.mockResolvedValue(okBilling({ ...todayBillingState, keep_going_on_credits: false }))
+    apiMocks.updateKeepGoingOnCredits.mockResolvedValue({ data: { ok: true }, ok: true })
+    const client = renderBilling()
+    const invalidate = vi.spyOn(client, 'invalidateQueries')
+
+    const toggle = await screen.findByRole('switch', { name: 'Keep going on credits' })
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(toggle)
+
+    await waitFor(() => expect(apiMocks.updateKeepGoingOnCredits).toHaveBeenCalledWith(true))
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['billing', 'state'] }))
   })
 
   it('renders the enabled auto-refill row without crashing when the card is null', async () => {
@@ -391,6 +416,23 @@ describe('BillingSettings', () => {
 
     await waitFor(() => expect(apiMocks.resumeSubscription).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['billing', 'subscription'] }))
+  })
+
+  it('folds the plan into a Plan row in the redesign and still undoes a scheduled downgrade', async () => {
+    $shellChoice.set(true)
+    const fixture = billingDevFixtures['pending-downgrade']
+
+    apiMocks.fetchBillingState.mockResolvedValue(fixture.billing)
+    apiMocks.fetchSubscriptionState.mockResolvedValue(fixture.subscription)
+    apiMocks.resumeSubscription.mockResolvedValue({ data: { ok: true }, ok: true })
+
+    renderBilling()
+
+    expect(await screen.findByRole('heading', { name: 'Plan & credits' })).toBeTruthy()
+    expect(screen.getByText(/Changes to Free on Aug 15\./)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(apiMocks.resumeSubscription).toHaveBeenCalledTimes(1))
   })
 
   it('locks out the other downgrade tiles and Back while a schedule is in flight', async () => {

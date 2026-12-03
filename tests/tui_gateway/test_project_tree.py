@@ -737,3 +737,50 @@ def test_cwdless_session_with_repo_root_stays_in_its_explicit_project():
     assert owned["id"] in explicit["sessionIds"]
     assert owned["id"] in [s["id"] for s in _sessions_of(explicit)]
     assert _home_session_ids(tree) == [detached["id"]]
+
+
+def _placement_mix():
+    resolve = _resolver({
+        "/www/app": ("/www/app", "/www/app"),
+        "/www/app-feature": ("/www/app", "/www/app-feature"),
+        "/repo/.worktrees/t_aaaaaaaa": ("/repo", "/repo/.worktrees/t_aaaaaaaa"),
+    })
+    project = _project("p_app", "App", ["/www/app"])
+    # One unresolvable cwd, two persisted roots in the same project: the root decides the repo.
+    multi = _project("p_multi", "Multi", ["/x/one", "/x/two"])
+    sessions = []
+    for i in range(3):
+        sessions += [
+            _session("/www/app", branch="main", last_active=1000 + i),
+            _session("/www/app", branch="dev", last_active=1100 + i),
+            _session("/www/app-feature", branch="feature", last_active=1200 + i),
+            _session("/www/app-old-sub/deep", last_active=1300 + i),  # a deleted worktree's subdir
+            _session("/home/me/notes-v2", last_active=1400 + i),  # live non-git folder
+            _session("/repo/.worktrees/t_aaaaaaaa", last_active=1500 + i),
+            _session(None, repo_root="/www/app", branch="main", last_active=1600 + i),
+            _session(None, last_active=1700 + i),
+            _session("/gone/ws", repo_root="/x/one", branch="main", last_active=1800 + i),
+            _session("/gone/ws", repo_root="/x/two", branch="main", last_active=1900 + i),
+        ]
+    return [project, multi], sessions, resolve
+
+
+def test_placement_memo_keeps_the_tree_identical(monkeypatch):
+    projects, sessions, resolve = _placement_mix()
+    for hydrate in (False, True):
+        memoized = pt.build_tree(projects, sessions, [], resolve, hydrate=hydrate)
+        with monkeypatch.context() as m:
+            m.setattr(pt, "_placement_memo", lambda r: lambda session: pt._place_session(session, r))
+            per_row = pt.build_tree(projects, sessions, [], resolve, hydrate=hydrate)
+        assert memoized == per_row
+
+
+def test_rows_sharing_a_placement_key_are_placed_once_per_pass(monkeypatch):
+    projects, sessions, resolve = _placement_mix()
+    probes = []
+    real = pt._probe_sibling_worktree
+    monkeypatch.setattr(pt, "_probe_sibling_worktree", lambda cwd, r: probes.append(cwd) or real(cwd, r))
+    pt.build_tree(projects, sessions, [], resolve, hydrate=True)
+    # Three rows per unresolvable cwd; the auto-bucket pass and that bucket's lane pass each
+    # walk it once, instead of once per row.
+    assert sorted(probes) == ["/home/me/notes-v2"] * 2 + ["/www/app-old-sub/deep"] * 2

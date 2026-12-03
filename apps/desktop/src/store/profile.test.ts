@@ -10,7 +10,6 @@ const ensureGatewayForProfile = vi.fn(async (_profile: string) => undefined)
 const ensureGatewayForAgent = vi.fn(async (_connectionId: string, _profile: string) => undefined)
 const openGatewayForProfile = vi.fn(async (_profile: string) => undefined)
 const openGatewayForAgent = vi.fn(async (_connectionId: null | string, _profile: string) => undefined)
-const openSecondaryCount = vi.fn(() => 0)
 const activeGatewayConnectionId = vi.fn((): null | string => null)
 const $gateway = atom<unknown>({ id: 'live-socket', connectionState: 'open' })
 const resetStarmapGraph = vi.fn()
@@ -24,8 +23,7 @@ vi.mock('@/store/gateway', () => ({
   ensureGatewayForAgent,
   ensureGatewayForProfile,
   openGatewayForAgent,
-  openGatewayForProfile,
-  openSecondaryCount
+  openGatewayForProfile
 }))
 vi.mock('@/hermes', () => ({
   getProfiles: vi.fn(async () => ({ profiles: [] })),
@@ -42,6 +40,7 @@ const {
   newSessionInProfile,
   prewarmProfileBackend,
   prewarmProfilePick,
+  profileLabel,
   refreshProfiles,
   selectProfile
 } = await import('./profile')
@@ -89,6 +88,13 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals()
   $connection.set(null)
+})
+
+it('labels the untouched default profile as Hermes without changing its id', () => {
+  expect(profileLabel({ name: 'default' })).toBe('Hermes')
+  expect(profileLabel({ display_name: '   ', name: 'default' })).toBe('Hermes')
+  expect(profileLabel({ display_name: 'Home', name: 'default' })).toBe('Home')
+  expect(profileLabel({ name: 'research' })).toBe('research')
 })
 
 describe('ensureGatewayProfile → $connection sync (#46651)', () => {

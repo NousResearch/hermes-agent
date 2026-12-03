@@ -7,8 +7,17 @@ import { group, split } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { registry } from '@/contrib/registry'
+import { en } from '@/i18n/en'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
-import { $sidebarMessagingOpenIds, setSidebarAgentsGrouped, setSidebarGrouping } from '@/store/layout'
+import {
+  $pinnedSessionIds,
+  $sidebarMessagingOpenIds,
+  $sidebarProjectFilter,
+  $sidebarShowArchived,
+  $sidebarStatusFilter,
+  setSidebarAgentsGrouped,
+  setSidebarGrouping
+} from '@/store/layout'
 import { $activeGatewayProfile, $profiles, setShowAllProfiles } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
 import { $projectTree } from '@/store/projects'
@@ -152,7 +161,7 @@ describe('ChatSidebar navigation activity', () => {
       ['/capabilities', 'capabilities', 'Capabilities'],
       ['/messaging', 'messaging', 'Messaging'],
       ['/artifacts', 'artifacts', 'Artifacts'],
-      ['/cron', 'cron', 'Scheduled jobs']
+      ['/cron', 'cron', en.cron.title]
     ] as const) {
       cleanup()
       focus('workspace-group')
@@ -222,6 +231,61 @@ describe('ChatSidebar cold-start load failure', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(retry).toHaveBeenCalledTimes(1)
+  })
+})
+
+// #146510: see SidebarPinnedEmptyState.
+describe('ChatSidebar pinned empty state under filters', () => {
+  beforeEach(() => {
+    $sessions.set(sessionRows)
+    $sessionsLoading.set(false)
+  })
+
+  afterEach(() => {
+    cleanup()
+    $sidebarStatusFilter.set([])
+    $sidebarProjectFilter.set([])
+    $sidebarShowArchived.set(false)
+    $pinnedSessionIds.set([])
+    $sessions.set([])
+    $sessionsLoading.set(true)
+  })
+
+  it('names the filter when it hides every pin', () => {
+    $sessions.set([{ ...sessionRows[0], pinned: true }, sessionRows[1]])
+    $pinnedSessionIds.set(['tile-one'])
+    $sidebarStatusFilter.set(['working'])
+
+    renderSidebar('/', 'chat')
+
+    expect(screen.queryByText('Tile one')).toBeNull()
+    expect(screen.queryByText('Shift-click a chat to pin')).toBeNull()
+    // Pinned and Sessions both report the filter.
+    expect(screen.getAllByText('No sessions match these filters')).toHaveLength(2)
+  })
+
+  it('keeps the pin hint when nothing is pinned and no filter is on', () => {
+    renderSidebar('/', 'chat')
+
+    expect(screen.getByText('Shift-click a chat to pin')).toBeTruthy()
+    expect(screen.queryByText('No sessions match these filters')).toBeNull()
+  })
+
+  it('keeps the pin hint when the only filter is a project id the tree does not resolve', () => {
+    $sidebarProjectFilter.set(['/repos/gone'])
+
+    renderSidebar('/', 'chat')
+
+    expect(screen.getByText('Shift-click a chat to pin')).toBeTruthy()
+  })
+
+  it('drops the pin hint in the Archived view when Pinned is empty', () => {
+    $sidebarShowArchived.set(true)
+
+    renderSidebar('/', 'chat')
+
+    expect(screen.queryByText('Shift-click a chat to pin')).toBeNull()
+    expect(screen.getAllByText('No sessions match these filters')).toHaveLength(2)
   })
 })
 
@@ -398,6 +462,32 @@ describe('ChatSidebar empty-profile sections', () => {
     expect(container.textContent).toContain('No sessions yet')
     expect(screen.queryByPlaceholderText('Search sessions…')).toBeNull()
   })
+
+  it('shows a section per profile when several profiles have no chats anywhere', () => {
+    $messagingSessions.set([])
+    $sidebarMessagingOpenIds.set([])
+    $profiles.set([
+      { name: 'default', is_default: true },
+      { name: 'work', is_default: false }
+    ] as typeof $profiles.value)
+    setShowAllProfiles(true)
+    setSidebarGrouping('profile')
+
+    try {
+      const { container } = renderSidebar('/', 'chat')
+
+      const groups = [...container.querySelectorAll<HTMLElement>('[data-gateway-group]')].map(
+        node => node.dataset.gatewayGroup
+      )
+
+      expect(screen.getByPlaceholderText('Search sessions…')).toBeTruthy()
+      expect(groups.some(id => id?.includes('"default"'))).toBe(true)
+      expect(groups.some(id => id?.includes('"work"'))).toBe(true)
+    } finally {
+      setSidebarGrouping('date')
+      setShowAllProfiles(false)
+    }
+  })
 })
 
 describe('ChatSidebar messaging owners', () => {
@@ -475,7 +565,7 @@ describe('ChatSidebar messaging owners', () => {
     expect(titlesIn(telegramGroups()[1])).toEqual(['work-1', 'work-2'])
     expect(screen.queryByRole('button', { name: /^Load \d+ more$/ })).toBeNull()
 
-    fireEvent.click(within(telegramGroups()[0]).getByRole('button', { name: 'Hide default sessions' }))
+    fireEvent.click(within(telegramGroups()[0]).getByRole('button', { name: 'Hide Hermes sessions' }))
 
     expect(screen.queryByText('default-1')).toBeNull()
     expect(screen.getByText('desk')).toBeTruthy()
@@ -489,7 +579,7 @@ describe('ChatSidebar messaging owners', () => {
     const row = (title: string) => screen.getByText(title).closest('.group.row-hover') as HTMLElement
 
     expect(telegramGroups()).toHaveLength(0)
-    expect(within(row('work-1')).getByRole('img', { name: 'Profile: work' })).toBeTruthy()
+    expect(within(row('work-1')).getByRole('img', { name: en.sidebar.row.ownedByProfile('work') })).toBeTruthy()
 
     cleanup()
     setSidebarGrouping('profile')
@@ -498,6 +588,6 @@ describe('ChatSidebar messaging owners', () => {
 
     expect(telegramGroups()).toHaveLength(0)
     expect(screen.queryByText('work-1')).toBeNull()
-    expect(within(row('default-1')).queryByRole('img', { name: /^Profile:/ })).toBeNull()
+    expect(within(row('default-1')).queryByRole('img', { name: en.sidebar.row.ownedByProfile('default') })).toBeNull()
   })
 })

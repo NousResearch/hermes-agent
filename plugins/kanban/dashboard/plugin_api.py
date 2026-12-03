@@ -303,9 +303,14 @@ def get_board(
             workflow_template_id=workflow_template_id, current_step_key=current_step_key)
         # Link / comment / progress rollups are each one aggregate query rather than N per-task lookups.
         link_counts: dict[str, dict[str, int]] = {}
+        task_ids = {t.id for t in tasks}
+        edges: list[dict[str, str]] = []  # only links whose both ends are on the returned board
         for row in conn.execute("SELECT parent_id, child_id FROM task_links").fetchall():
             link_counts.setdefault(row["parent_id"], {"parents": 0, "children": 0})["children"] += 1
             link_counts.setdefault(row["child_id"], {"parents": 0, "children": 0})["parents"] += 1
+            if row["parent_id"] in task_ids and row["child_id"] in task_ids:
+                edges.append({"parent": row["parent_id"], "child": row["child_id"]})
+        edges.sort(key=lambda e: (e["parent"], e["child"]))
         comment_counts: dict[str, int] = {
             r["task_id"]: r["n"] for r in conn.execute("SELECT task_id, COUNT(*) AS n FROM task_comments GROUP BY task_id")}
         progress: dict[str, dict[str, int]] = {}  # per parent: children done / total, rendered as "N/M"
@@ -352,7 +357,8 @@ def get_board(
         assignees = [entry["name"] for entry in kanban_db.known_assignees(conn)]
         return {
             "columns": [{"name": name, "tasks": columns[name]} for name in columns], "tenants": tenants,
-            "assignees": assignees, "latest_event_id": int(latest_event_id), "now": int(time.time())}
+            "assignees": assignees, "latest_event_id": int(latest_event_id), "now": int(time.time()),
+            "edges": edges}
 
 
 _read_board = coalesced_read(get_board)

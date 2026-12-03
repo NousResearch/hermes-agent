@@ -1066,6 +1066,12 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   -webkit-app-region: no-drag;
 }
 
+/* Below wide the strip carries the trailing pane button and the leading nav button: the auto margin pins
+   the nav button to the inline start while the pane button stays right-aligned (HADESK-318). */
+:root[data-shell='portal'] .portal-simple-panel-toggle-left {
+  margin-inline-end: auto;
+}
+
 @media (min-width: 640px) {
   /* Desktop widths keep the frame at y=6px beside native window controls: grow the reserved nav
      offset to match the widened rail under zoom, and clear Windows/Linux top-right caption buttons. */

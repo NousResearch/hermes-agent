@@ -2,6 +2,8 @@
 derived from the rows, so the order two platform moves merge in cannot leave one off the other's list."""
 
 from hermes_cli import left_core_migration as lcm
+from hermes_cli.left_core_migration import platform_use as lcm_platform_use
+from hermes_cli.left_core_migration import rows as lcm_rows
 
 
 def _row(platform, **kw):
@@ -10,13 +12,13 @@ def _row(platform, **kw):
 
 
 def test_a_new_moved_platform_is_off_for_every_own_platform_row():
-    rows = lcm._derive_off_platforms((
+    rows = lcm_rows._derive_off_platforms((
         _row("standin_a", own_platform_only=True), _row("standin_b", own_platform_only=True),
         _row("standin_c", off_platforms=("webhook",))))
     a, b, c = rows
     assert "standin_b" in a.off_platforms and "standin_c" in a.off_platforms and "standin_a" not in a.off_platforms
     assert "standin_a" in b.off_platforms and "standin_b" not in b.off_platforms
-    assert set(lcm._core_platforms_except("standin_a")) <= set(a.off_platforms)
+    assert set(lcm_platform_use._core_platforms_except("standin_a")) <= set(a.off_platforms)
     assert c.off_platforms == ("webhook",)  # a hand list (a toolset core had on elsewhere) is left alone
 
 

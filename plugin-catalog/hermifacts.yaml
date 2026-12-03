@@ -1,0 +1,27 @@
+# Community catalog entry — hermifacts
+#
+# Owner-submitted: the PR author (`DECRUX9812`) owns and maintains the repo below.
+# Exact-SHA pin (40-hex) on main at tag v0.1.3. No self-updating code: the plugin
+# never fetches, downloads or replaces its own files. Its only network access is the
+# host's own model call that an approved app makes through the plugin's backend bridge.
+name: hermifacts
+repo: https://github.com/DECRUX9812/hermifacts
+sha: bf6305d976c6470dbcf7b51f5fe56fabbd8d4d09   # tag v0.1.3
+version: "0.1.3"
+title: Hermifacts
+description: "Turn an interactive HTML/JS/CSS artifact into an installable app: a standalone PWA and a native OS launcher (.desktop / .app / .cmd) that opens it in a chromeless window, running on the host's own Hermes model with no API keys anywhere. Apps call window.hermesApp.llm, which the plugin's backend proxies to the configured provider, so a shared app runs on the recipient's provider and no secret ever leaves a machine. Because app bridge calls run outside a chat approval turn, tool access is fail-closed and limited to the reviewed read-only web_search and web_extract tools; execution, file, browser-control, memory/skill, messaging, delegation, cron, MCP and plugin-defined tools are not app-allowlistable. Declared inputs (select, range, number, checkbox, text) broadcast live updates to window.hermesApp.onParamsChange so charts and views redraw as the control moves. Any app exports as a zero-secret hf1. share link or a .hermifact.json bundle, and imports always start in the sandbox tier. Three permission tiers — sandbox (isolated iframe, never allow-same-origin, per-app KV storage), app (Hermes LLM calls, OS notifications, reviewed read-only web tools) and full (adds read/write inside one folder the user names) — each cryptographically pinned to an unambiguous length-prefixed SHA-256(html + inputs), so editing the code locks elevated access until re-approved. A guest CSP permits the reviewed inline scripts but blocks mutable external scripts, eval(), workers, nested frames, plugins and base-tag rewriting so remote code cannot silently change after approval. Seven agent tools (hermifact_create, _list, _get, _install, _export, _import, _delete) plus a /hermifacts command; desktop page, backend dashboard API, no hooks, no middleware, no required env vars. Disclosure — apps you approve can call your configured Hermes model and the read-only web_search/web_extract tools from the dashboard outside a chat turn, send OS notifications, and at the full tier read and write files inside one folder you choose; installing an app writes an OS launcher (.desktop file, ~/Applications/Hermifacts .app, or .cmd) that opens your Hermes dashboard URL."
+maintainer: DECRUX9812
+tier: community
+category: desktop
+requires_hermes: ">=0.22.0"
+docs_url: https://github.com/DECRUX9812/hermifacts#readme
+image: "https://raw.githubusercontent.com/DECRUX9812/hermifacts/bf6305d976c6470dbcf7b51f5fe56fabbd8d4d09/docs/banner.png"
+screenshots:
+  - "https://raw.githubusercontent.com/DECRUX9812/hermifacts/bf6305d976c6470dbcf7b51f5fe56fabbd8d4d09/docs/screenshots/standalone-app.png"
+  - "https://raw.githubusercontent.com/DECRUX9812/hermifacts/bf6305d976c6470dbcf7b51f5fe56fabbd8d4d09/docs/screenshots/install-modal.png"
+platforms: [linux, macos, windows]
+capabilities:
+  provides_tools: [hermifact_create, hermifact_list, hermifact_get, hermifact_install, hermifact_delete, hermifact_export, hermifact_import]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

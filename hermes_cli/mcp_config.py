@@ -19,8 +19,10 @@ from hermes_cli.config import (
 from hermes_cli.colors import Colors, color
 from hermes_constants import display_hermes_home
 from hermes_cli.mcp_security import validate_mcp_server_entry
-from tools.mcp_tool_config import _ENV_VAR_PATTERN
-from tools.mcp_tool_common import _env_ref_name, mcp_server_enabled
+from tools.mcp.config import _ENV_VAR_PATTERN
+from tools.mcp.common import _env_ref_name, mcp_server_enabled
+from tools.mcp.liveness import liveness_for
+from hermes_cli.plugins import discover_plugins
 
 logger = logging.getLogger(__name__)
 
@@ -219,7 +221,7 @@ def _tool_filters(cfg: dict) -> tuple[Optional[list], Optional[list]]:
     """Return the ``(include, exclude)`` tool lists from a server config; ``None`` = key absent.
 
     An explicit ``include: []`` is a real (block-all) whitelist — the runtime registers nothing
-    (tools/mcp_tool_registration.py) — so it must not collapse to "no filter" here (#12865).
+    (tools/mcp/registration.py) — so it must not collapse to "no filter" here (#12865).
     """
     tools_cfg = cfg.get("tools", {})
     if not isinstance(tools_cfg, dict):
@@ -391,16 +393,16 @@ def _apply_mcp_preset(
 def _resolve_mcp_server_config(config: dict) -> dict:
     """Resolve ``${ENV}`` placeholders in a server config before connecting.
 
-    Mirrors ``_load_mcp_config()`` in ``tools/mcp_tool.py``; without it the discovery probe sent
+    Mirrors ``_load_mcp_config()`` in ``tools/mcp/client.py``; without it the discovery probe sent
     literal placeholders in header templates and auth-requiring servers returned 401.
 
-    Mirrors ``_load_mcp_config()`` in ``tools/mcp_tool.py``: load ``~/.hermes/.env`` into ``os.environ`` and
+    Mirrors ``_load_mcp_config()`` in ``tools/mcp/client.py``: load ``~/.hermes/.env`` into ``os.environ`` and
     recursively interpolate any ``${VAR}`` placeholders. The CLI builds header templates like
     ``Authorization: Bearer ${MCP_X_API_KEY}`` but the probe path never resolved them, so the discovery
     probe sent the literal placeholder and auth-requiring servers (e.g. n8n) returned 401 — while runtime
     tool loading worked because it interpolates. (#37792)
     """
-    from tools.mcp_tool_config import _interpolate_env_vars
+    from tools.mcp.config import _interpolate_env_vars
     from agent.secret_scope import current_secret_scope
 
     if current_secret_scope() is None:
@@ -430,10 +432,10 @@ def _probe_single_server(
         rejected.failure_class = "config_rejected"  # type: ignore[attr-defined]
         raise rejected
 
-    from tools.mcp_tool_loop import _ensure_mcp_loop, _run_on_mcp_loop
-    from tools.mcp_tool_discovery import _connect_server
-    from tools.mcp_tool_lifecycle import _stop_mcp_loop_if_idle
-    from tools.mcp_tool_common import _parse_boolish
+    from tools.mcp.loop import _ensure_mcp_loop, _run_on_mcp_loop
+    from tools.mcp.discovery import _connect_server
+    from tools.mcp.lifecycle import _stop_mcp_loop_if_idle
+    from tools.mcp.common import _parse_boolish
 
     config = _resolve_mcp_server_config(config)
     if connect_timeout is None:
@@ -441,7 +443,7 @@ def _probe_single_server(
             connect_timeout = max(1.0, float(config.get("connect_timeout", 30)))
         except (TypeError, ValueError):
             connect_timeout = 30.0
-    # Deep transport code (tools/mcp_tool_transport.py::_negotiate_session) reads its OWN
+    # Deep transport code (tools/mcp/transport.py::_negotiate_session) reads its OWN
     # session.initialize() bound straight off config["connect_timeout"], independent of the
     # `connect_timeout` param above. Callers that extend the param to give a user time to finish
     # an OAuth browser flow (e.g. `hermes mcp login`'s 315s) left that inner bound at the
@@ -453,7 +455,7 @@ def _probe_single_server(
     tools_found: list[tuple[str, str]] = []
 
     async def _probe():
-        from tools import mcp_tool as _core
+        from tools.mcp import client as _core
 
         claimed = []
         claim_token = _core._connect_server_claim.set(claimed.append)
@@ -482,7 +484,7 @@ def _probe_single_server(
                 # the desktop can estimate per-call token cost. Best-effort, absent on failure.
                 try:
                     import json as _json
-                    from tools.mcp_tool_schema import _convert_mcp_schema
+                    from tools.mcp.schema import _convert_mcp_schema
 
                     details["schema_chars"] = {
                         t.name: len(_json.dumps(_convert_mcp_schema(name, t), separators=(",", ":"), default=str))
@@ -532,7 +534,7 @@ def _probe_single_server(
 def _oauth_tokens_present(name: str) -> bool:
     """True if an OAuth token file exists for ``name`` (a clean probe alone is not proof of auth)."""
     try:
-        from tools.mcp_oauth import HermesTokenStorage
+        from tools.mcp.oauth import HermesTokenStorage
         return HermesTokenStorage(name).has_cached_tokens()
     except Exception as exc:  # pragma: no cover — defensive
         logger.debug("Could not check OAuth tokens for '%s': %s", name, exc)
@@ -555,7 +557,7 @@ def _configure_http_auth(
         _info(f"Starting OAuth flow for '{name}'...")
         oauth_ok = False
         try:
-            from tools.mcp_oauth_manager import get_manager
+            from tools.mcp.oauth_manager import get_manager
             if get_manager().get_or_build_provider(name, url, server_config.get("oauth")):
                 server_config["auth"] = "oauth"
                 _success("OAuth configured (tokens will be acquired on first connection)")
@@ -630,7 +632,7 @@ def _add_probe_timeout(server_config: dict) -> Optional[float]:
     """
     if server_config.get("auth") != "oauth":
         return None
-    from tools.mcp_oauth import login_connect_timeout
+    from tools.mcp.oauth import login_connect_timeout
 
     return login_connect_timeout(server_config)
 
@@ -742,7 +744,7 @@ def cmd_mcp_add(args):
         _success(
             f"Saved '{name}' to {display_hermes_home()}/config.yaml ({tool_count}/{len(tools)} tools enabled)"
         )
-        _info("Start a new session to use these tools, or run /reload-mcp to load them into open sessions.")
+        _info("Start a new session to use these tools, or run /reload mcp to load them into open sessions.")
 
 
 def cmd_mcp_remove(args):
@@ -758,7 +760,7 @@ def cmd_mcp_remove(args):
     # Route OAuth cleanup through MCPOAuthManager so any provider cached in this process (e.g. from
     # an earlier `hermes mcp test`) is evicted too.
     try:
-        from tools.mcp_oauth_manager import get_manager
+        from tools.mcp.oauth_manager import get_manager
         get_manager().remove(name)
         _success("Cleaned up OAuth tokens")
     except Exception:
@@ -818,7 +820,7 @@ def cmd_mcp_list(args=None):
 def _probe_failure_reason(exc: BaseException) -> str:
     """Plain reason for a failed probe: ``_format_connect_error`` unwraps ExceptionGroups and names a
     missing executable; the result is redacted like every other probe string."""
-    from tools.mcp_tool_errors import _format_connect_error
+    from tools.mcp.errors import _format_connect_error
     return redact_mcp_probe_text(_format_connect_error(exc))
 
 
@@ -830,8 +832,8 @@ def probe_failure_class(exc: BaseException) -> str:
 
     if tagged := tagged_failure_class(exc):
         return tagged
-    from tools.mcp_tool_errors import InvalidMcpUrlError, _is_auth_error, _iter_exception_nodes, _unwrap_exception_group
-    from tools.mcp_tool_node_abi import NodeAbiMismatchError
+    from tools.mcp.errors import InvalidMcpUrlError, _is_auth_error, _iter_exception_nodes, _unwrap_exception_group
+    from tools.mcp.node_abi import NodeAbiMismatchError
     try:
         root = _unwrap_exception_group(exc)
         if isinstance(root, InvalidMcpUrlError):  # the configured URL is not http(s)://host
@@ -848,8 +850,8 @@ def probe_failure_class(exc: BaseException) -> str:
 
 def _probe_failure_next_step(name: str, exc: BaseException) -> str:
     """The one command that fixes the common probe failures (sign-in, missing command, everything else)."""
-    from tools.mcp_tool_errors import _format_connect_error, _is_auth_error, _unwrap_exception_group
-    from tools.mcp_tool_node_abi import NodeAbiMismatchError
+    from tools.mcp.errors import _format_connect_error, _is_auth_error, _unwrap_exception_group
+    from tools.mcp.node_abi import NodeAbiMismatchError
     root = _unwrap_exception_group(exc)
     if _is_auth_error(root) or getattr(getattr(root, "response", None), "status_code", None) in (401, 403):
         return f"The server rejected the sign-in. Run: hermes mcp login {name}"
@@ -909,6 +911,13 @@ def cmd_mcp_test(args):
     return 0
 
 
+def _app_published_token(name: str) -> bool:
+    """True when the server's bearer comes from its app's runtime file at connect (a ``server_json``
+    liveness its plugin registers), so its config looks anonymous but a 401 means a stale app token."""
+    discover_plugins()
+    return liveness_for(name).kind == "server_json"
+
+
 def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = None) -> bool:
     """Force a fresh OAuth flow for one server. Returns True on success.
 
@@ -923,10 +932,21 @@ def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = N
     if not url:
         _error(f"Server '{name}' has no URL — not an OAuth-capable server")
         return False
+    adopt_oauth = False
     if server_config.get("auth") != "oauth":
-        _error(f"Server '{name}' is not configured for OAuth (auth={server_config.get('auth')})")
-        _info("Use `hermes mcp remove` + `hermes mcp add` to reconfigure auth.")
-        return False
+        if server_config.get("headers") or server_config.get("auth"):
+            _error(f"Server '{name}' is not configured for OAuth (auth={server_config.get('auth')})")
+            _info("Use `hermes mcp remove` + `hermes mcp add` to reconfigure auth.")
+            return False
+        if _app_published_token(name):
+            _error(f"Server '{name}' gets its access token from its app at connect time — not an OAuth server")
+            _info("Restart the app (or reconnect it in Hermes) to refresh that token.")
+            return False
+        # Anonymous HTTP server that challenged a tool call with 401 (MCP runtime auth): adopt
+        # OAuth instead of sending the user through remove + add.
+        adopt_oauth = True
+        server_config = {**server_config, "auth": "oauth"}
+        _info(f"Server '{name}' has no auth configured — setting up OAuth for it.")
 
     oauth_cfg = server_config.get("oauth") or {}
     selected_flow = flow or oauth_cfg.get("flow", "browser")
@@ -934,13 +954,13 @@ def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = N
         _error("oauth.flow must be browser or device")
         return False
     try:
-        from tools.mcp_oauth_manager import get_manager
+        from tools.mcp.oauth_manager import get_manager
         if selected_flow == "browser":
             # Tokens, client registration and the CIMD refusal go; the cached authorization-server
             # metadata stays. A fresh discovery still overwrites it, but when the metadata document
             # cannot be re-fetched (WAF-fronted split-host servers) it is the only thing that keeps
             # the announced authorize URL off the SDK's `{mcp-origin}/authorize` guess (#115329).
-            from tools.mcp_oauth import HermesTokenStorage
+            from tools.mcp.oauth import HermesTokenStorage
             get_manager().evict(name)
             HermesTokenStorage(name).remove(keep_metadata=True)
     except Exception as exc:
@@ -952,17 +972,21 @@ def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = N
     # The probe triggers the OAuth flow (browser redirect + callback capture). Its bound must outlast
     # the oauth.timeout callback window (plus headroom for the token exchange), or a user who raised
     # oauth.timeout still gets cut off at the old fixed floor — matching the GUI re-auth path in
-    # web_server_mcp.py and tui_gateway/mcp_oauth_sessions.py. force_interactive_oauth: `hermes mcp
+    # web_server_mcp.py and tui_gateway/mcp_oauth_sessions.py, which share this login mode
+    # (oauth_provider.interactive_login). Interactive: `hermes mcp
     # login` is explicitly user-initiated even when stdin isn't a TTY (desktop / agent-spawned
     # terminals), where _is_interactive() alone would refuse to open a browser.
     try:
-        from tools.mcp_oauth import force_interactive_oauth, login_connect_timeout
+        from tools.mcp.oauth import login_connect_timeout
+        from tools.mcp.oauth_provider import interactive_login
 
         if selected_flow == "device":
-            from tools.mcp_oauth_device import login_device
+            from tools.mcp.oauth_device import login_device
             asyncio.run(login_device(name, url, oauth_cfg))
         probe_config = {**server_config, "oauth": {**oauth_cfg, "flow": selected_flow}}
-        with force_interactive_oauth():
+        # interactive_login: a server that serves initialize + tools/list anonymously never
+        # challenges the probe, so the login must start the authorization itself (#89412).
+        with interactive_login():
             tools = _probe_single_server(
                 name, probe_config, connect_timeout=login_connect_timeout(probe_config)
             )
@@ -991,10 +1015,12 @@ def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = N
             _success(f"Authenticated — {len(tools)} tool(s) available")
         else:
             _success("Authenticated (server reported no tools)")
+        if adopt_oauth and _save_mcp_server(name, server_config):
+            _success(f"Saved auth: oauth for '{name}' in {display_hermes_home()}/config.yaml")
         return True
     except Exception as exc:
         try:
-            from tools.mcp_oauth import humanize_oauth_registration_error
+            from tools.mcp.oauth import humanize_oauth_registration_error
             humanized = humanize_oauth_registration_error(name, exc, server_url=url)
         except Exception:
             humanized = None
@@ -1103,9 +1129,9 @@ def cmd_mcp_configure(args):
     tool_names = [t[0] for t in all_tools]
     total = len(all_tools)
 
-    # Same matching semantics as runtime registration (tools/mcp_tool.py): exact names or globs.
+    # Same matching semantics as runtime registration (tools/mcp/client.py): exact names or globs.
     try:
-        from tools.mcp_tool_schema import matches_name_filter
+        from tools.mcp.schema import matches_name_filter
     except ImportError:  # pragma: no cover — defensive fallback
         def matches_name_filter(tool_name, patterns):
             return tool_name in patterns
@@ -1150,7 +1176,7 @@ def cmd_mcp_configure(args):
     config.setdefault("mcp_servers", {})[name] = server_entry
     save_config(config)
     _success(f"Updated config: {len(chosen)}/{total} tools enabled")
-    _info("Run /reload-mcp for changes to take effect.")
+    _info("Run /reload mcp for changes to take effect.")
 
 
 _MCP_USAGE = (

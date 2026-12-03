@@ -1435,6 +1435,8 @@ class StoreHolder(_OBH_AuditMixin, _OBH_CkptMixin):
         """Read state_meta[key] on self._lock (not _read_ctx): fts_rebuild_step reads progress before its
         write transaction and a WAL reader would not see it."""
         with self._lock:
+            if self._conn is None:  # close() raced this reader
+                self._reopen_after_close_locked(context="meta read")
             row = self._conn.execute("SELECT value FROM state_meta WHERE key = ?", (key,)).fetchone()
         return None if row is None else row[0]
 
@@ -1449,6 +1451,11 @@ class StoreHolder(_OBH_AuditMixin, _OBH_CkptMixin):
             cursor.execute(sql, (key, value))
         else:
             self._write_sql(sql, (key, value))
+
+    def replace_meta(self, key: str, expected: str, value: str) -> bool:
+        """Compare-and-set state_meta[key]: one UPDATE that writes ``value`` only over ``expected``."""
+        return self._write_rowcount(
+            "UPDATE state_meta SET value = ? WHERE key = ? AND value = ?", (value, key, expected)) == 1
 
     def list_meta_prefix(self, prefix: str) -> list[tuple[str, str]]:
         """``[(key, value), ...]`` for state_meta keys starting with the literal

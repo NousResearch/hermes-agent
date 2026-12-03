@@ -53,8 +53,8 @@ def _env_key(task_id) -> str:
 
 
 def _teardown(task_id):
-    from tools.environments.docker import DockerEnvironment
-    from tools.terminal_tool_lifecycle import cleanup_vm
+    from terminal_backends.docker import DockerEnvironment
+    from terminal_backends.lifecycle import cleanup_vm
 
     cleanup_vm(_env_key(task_id), force_remove=True)
     assert DockerEnvironment.wait_for_all_teardowns(timeout=60)
@@ -120,8 +120,8 @@ def test_cwd_removed_inside_the_container_falls_back_with_a_notice(docker_task):
 def test_deleted_container_workdir_does_not_block_exec():
     """#62169: ``docker exec`` inherits the container's creation-time ``-w``; once that directory is
     gone the OCI runtime refused every exec (exit 127, chdir error) before the shell's fallback ran."""
-    from tools.environments import streams
-    from tools.environments.docker import DockerEnvironment
+    from terminal_backends import streams
+    from terminal_backends.docker import DockerEnvironment
 
     env = DockerEnvironment(image=_IMAGE, cwd="/tmp/project", task_id=f"rb-w-{uuid.uuid4().hex[:8]}",
                             persist_across_processes=False)
@@ -197,8 +197,8 @@ def test_desktop_workspace_selection_and_recreation(
     from gateway.session_context import clear_session_vars, set_session_vars
     from tools import terminal_tool
     from tools.file_tools import read_file_tool
-    from tools.terminal_tool_lifecycle import cleanup_vm
-    from tools.terminal_scope import reset_terminal_scope, set_terminal_scope
+    from terminal_backends.lifecycle import cleanup_vm
+    from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
     from tui_gateway import server
 
     monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", "true")

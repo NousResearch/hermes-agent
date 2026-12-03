@@ -577,6 +577,10 @@ class SessionRuntimeRepository(Protocol):
         """Delete the stored close while it is exactly ``record``, under the epoch fence."""
         ...
 
+    def forget_finished_viewer_closes(self, epoch: int) -> int:
+        """Under the epoch fence, in one write, delete every stored close whose session's local receipt decodes and names a row that is ended (not by compression), while the session has no queued, started or unknown admission and neither it nor that row a live worker (gateway/session_viewer_close.py::_requeue_if_busy forgets exactly those); returns how many went."""
+        ...
+
     def end_unless_ledger_busy(self, session_id: str, *, session_key: str | None, end_reason: str) -> bool:
         """End the row unless the ledger holds work for the session, its key, its ``local-`` chat id or its lineage owner; True when ended now or already ended. No epoch fence."""
         ...

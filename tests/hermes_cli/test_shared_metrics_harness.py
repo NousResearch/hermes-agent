@@ -126,7 +126,7 @@ def test_foreground_terminal_commands_count_by_kind_and_outcome(direct_runtime, 
 
 
 def test_backend_exception_mentioning_timeout_is_not_a_terminal_timeout(direct_runtime, tmp_path, monkeypatch):
-    from tools.environments.base import BaseEnvironment
+    from terminal_backends.environment import BaseEnvironment
     from tools.terminal_tool import terminal_tool
 
     def connect_timeout(self, *a, **k):
@@ -176,10 +176,10 @@ def test_real_guardrail_halt_reaches_the_metric(direct_runtime, tmp_path):
             agent, "terminal", {"command": "false"}, '{"exit_code": 1, "error": "boom"}', failed=True,
             tool_call_id=f"c{i}",
         )
-    halt = agent._tool_guardrail_halt_decision
-    assert halt is not None
+    # #96247: the identical-call streak steers (the turn goes on) and still meters as a detected loop.
+    assert agent._tool_guardrail_halt_decision is None
     signals = {(s, d) for s, d, _v in _rows(tmp_path, contract.LOOP_GUARD_METRIC, "signal", "detector")}
-    assert ("loop_detected", harness._GUARD_DETECTORS[halt.code]) in signals
+    assert ("loop_detected", harness._GUARD_DETECTORS["identical_call_streak_steer"]) in signals
     assert any(s == "repeated_tool_call" for s, _d in signals)
 
 

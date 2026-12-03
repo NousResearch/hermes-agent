@@ -29,14 +29,10 @@ def _scope(secrets):
 
 def _hosts():
     """One bare instance per own-policy class, attributes set exactly as the adapters do."""
-    from plugins.platforms.qqbot.adapter import QQAdapter
-    from plugins.platforms.weixin.adapter import WeixinAdapter
     from plugins.platforms.whatsapp_cloud.adapter import WhatsAppCloudAdapter
     from gateway.platforms.whatsapp_common import WhatsAppBehaviorMixin
 
     hosts = {
-        "weixin": object.__new__(WeixinAdapter),
-        "qqbot": object.__new__(QQAdapter),
         "whatsapp": WhatsAppBehaviorMixin(),
         "whatsapp_cloud": object.__new__(WhatsAppCloudAdapter),
     }
@@ -53,18 +49,17 @@ def _verdicts(host, name, dm_policy, group_policy):
         out[("dm", sender)] = host._is_dm_allowed(sender or "")
         out[("intake", sender)] = host._is_dm_intake_allowed(sender)
     for group in ("room-1", "room-2"):
-        args = (group, "alice") if name == "qqbot" else (group,)
+        args = (group,)
         out[("group", group)] = host._is_group_allowed(*args)
     return out
 
 
 # Per-host opt-in var (the one ``hermes gateway setup`` writes). Setting only GATEWAY_ALLOW_ALL_USERS
 # would pass with a host whose prefix is missing — that is exactly how an adapter regressed once.
-PLATFORM_OPT_IN = {"weixin": "WEIXIN_ALLOW_ALL_USERS",
-                   "qqbot": "QQ_ALLOW_ALL_USERS", "whatsapp": "WHATSAPP_ALLOW_ALL_USERS",
+PLATFORM_OPT_IN = {"whatsapp": "WHATSAPP_ALLOW_ALL_USERS",
                    "whatsapp_cloud": "WHATSAPP_CLOUD_ALLOW_ALL_USERS"}
-# Hosts whose allowlists document ``*`` (weixin matches literally, as before).
-WILDCARD_HOSTS = ("qqbot", "whatsapp", "whatsapp_cloud")
+# Hosts whose allowlists document ``*``.
+WILDCARD_HOSTS = ("whatsapp", "whatsapp_cloud")
 
 
 def _all_agree(hosts, opt_in_for, label):
@@ -74,11 +69,11 @@ def _all_agree(hosts, opt_in_for, label):
             with _scope(opt_in_for(name)):
                 table[name] = _verdicts(host, name, dm_policy, group_policy)
         for name, verdicts in table.items():
-            assert verdicts == table["weixin"], (name, dm_policy, group_policy, label)
-        expected_open = bool(opt_in_for("weixin")) and dm_policy == "open"
-        assert table["weixin"][("dm", "stranger")] is expected_open
-        assert table["weixin"][("intake", "   ")] is False  # blank principal never admitted
-        assert table["weixin"][("intake", "stranger")] is (dm_policy == "pairing" or expected_open)
+            assert verdicts == table["whatsapp"], (name, dm_policy, group_policy, label)
+        expected_open = bool(opt_in_for("whatsapp")) and dm_policy == "open"
+        assert table["whatsapp"][("dm", "stranger")] is expected_open
+        assert table["whatsapp"][("intake", "   ")] is False  # blank principal never admitted
+        assert table["whatsapp"][("intake", "stranger")] is (dm_policy == "pairing" or expected_open)
 
 
 @pytest.mark.parametrize("mode", ["none", "gateway", "platform"])
@@ -100,7 +95,7 @@ def test_wildcard_allowlist_admits_strangers_on_every_path(name):
     host = _hosts()[name]
     host._dm_policy = host._group_policy = "allowlist"
     host._allow_from, host._group_allow_from = ["*"], ["*"]
-    group_args = ("room-2", "stranger") if name == "qqbot" else ("room-2",)
+    group_args = ("room-2",)
     assert host._is_dm_allowed("stranger") is True
     assert host._is_dm_intake_allowed("stranger") is True
     assert host._is_group_allowed(*group_args) is True

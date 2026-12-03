@@ -158,8 +158,8 @@ def _main_turn_kwargs(reasoning_config: dict) -> dict:
     from agent.turn_context import _PER_TURN_RESET_STATE
     from run_agent import AIAgent
 
-    with patch("model_tools.get_tool_definitions", return_value=[]), \
-         patch("model_tools.check_toolset_requirements", return_value={}), \
+    with patch("tools.schemas.get_tool_definitions", return_value=[]), \
+         patch("tools.schemas.check_toolset_requirements", return_value={}), \
          patch("agent.process_bootstrap.OpenAI"):
         agent = AIAgent(provider="solstice", model="gemini-4-neon", base_url=_BASE, api_key="token", quiet_mode=True,
                         skip_context_files=True, skip_memory=True, session_id="solstice-thinking")

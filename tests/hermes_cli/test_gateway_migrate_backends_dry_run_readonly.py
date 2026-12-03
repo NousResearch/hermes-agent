@@ -54,20 +54,21 @@ _NOT_COMPARED = (
 
 
 def _sqlite_logical_snapshot(path: Path) -> tuple:
-    """Logical contents of every table in *path* read through SQLite (includes uncheckpointed WAL frames)."""
+    """Schema and every table's rows in *path*, read through SQLite (includes uncheckpointed WAL frames).
+    ``rootpage`` is left out of the schema: SQLite may move b-trees without a logical change."""
     with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)) as conn:
-        tables = sorted(
-            r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-        )
-        return tuple(
+        schema = sorted(conn.execute("SELECT type, name, tbl_name, sql FROM sqlite_master").fetchall(), key=repr)
+        tables = sorted(name for kind, name, _tbl, _sql in schema if kind == "table")
+        rows = tuple(
             (name, sorted(conn.execute(f'SELECT * FROM "{name}"').fetchall(), key=repr))
             for name in tables
         )
+        return tuple(schema), rows
 
 
 def _snapshot(root: Path) -> dict:
     """Every path under *root* except ``_NOT_COMPARED``: files (and links) by mode, size, mtime and content;
-    directories by mode; ``shared-state.db`` also by logical SQLite rows so WAL writes cannot hide."""
+    directories by mode; ``shared-state.db`` also by its logical SQLite schema and rows so WAL writes cannot hide."""
     seen = {}
     for path in sorted(root.rglob("*")):
         rel = path.relative_to(root)
@@ -162,6 +163,29 @@ def test_the_dry_run_changes_no_file_unit_config_or_process(scratch):
     # 0, or 3 where this host's own user systemd cannot be driven from a test child (a gateway preflight blocker)
     assert text.returncode == as_json.returncode and text.returncode in (0, 3)
     assert all(r.returncode in (0, 3, 6) for r in every), [r.stdout + r.stderr for r in every]
+
+
+@pytest.mark.parametrize("write", [
+    "CREATE INDEX kv_v ON kv(v)",
+    "INSERT INTO kv VALUES ('b', '2')",
+], ids=["schema-only", "row"])
+def test_snapshot_sees_a_write_still_in_the_wal(tmp_path, write):
+    """The excluded WAL sidecar cannot hide a committed, uncheckpointed write to ``shared-state.db``."""
+    home = tmp_path / "hermes-home"
+    home.mkdir()
+    db = home / "shared-state.db"
+    with contextlib.closing(sqlite3.connect(db, isolation_level=None)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)")
+        writer.execute("INSERT INTO kv VALUES ('a', '1')")
+        writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        before, main_bytes = _snapshot(tmp_path), db.read_bytes()
+
+        writer.execute(write)  # the open writer keeps the frame in the WAL, out of the main file
+
+        assert db.read_bytes() == main_bytes
+        assert _snapshot(tmp_path) != before
 
 
 @pytest.mark.parametrize("scratch", [False], indirect=True, ids=["serve-by-hand"])

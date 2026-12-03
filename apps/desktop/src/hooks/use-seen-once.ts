@@ -9,44 +9,106 @@ interface ObservationGroup {
 }
 
 /**
- * One IntersectionObserver per rootMargin, shared by every observer caller.
- * A transcript can mount hundreds of code blocks at once; creating an
+ * One IntersectionObserver per (root, rootMargin), shared by every observer
+ * caller. A transcript can mount hundreds of code blocks at once; creating an
  * observer per block would register hundreds of nodes against the same root
  * for a single bit of information. Groups drain as blocks are unobserved.
+ *
+ * Roots from the DOM are keyed through a WeakMap so a detached scroll
+ * container (a closed tab's transcript) is collectable with its observer.
+ * `root: null` (the viewport) has no element to key on, so it lives in a
+ * plain Map.
  */
-const groups = new Map<string, ObservationGroup>()
+const groupsByRoot = new WeakMap<Element, Map<string, ObservationGroup>>()
+const viewportGroups = new Map<string, ObservationGroup>()
 
-function observeVisibility(element: Element, rootMargin: string, onVisible: VisibilityCallback): () => void {
-  let group = groups.get(rootMargin)
+function createGroup(root: Element | null, rootMargin: string): ObservationGroup {
+  const callbacks = new Map<Element, VisibilityCallback>()
+
+  return {
+    callbacks,
+    observer: new IntersectionObserver(
+      entries => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) {
+            continue
+          }
+
+          const callback = entry.target ? callbacks.get(entry.target) : undefined
+
+          if (callback) {
+            callback()
+          } else if (!entry.target) {
+            // Browsers always attribute an entry to its target; a partial
+            // test doubler may not. With nothing to match, notify every
+            // observed element — the observer only reports intersections.
+            callbacks.forEach(pending => pending())
+          }
+        }
+      },
+      { root, rootMargin }
+    )
+  }
+}
+
+function groupFor(root: Element | null, rootMargin: string): ObservationGroup {
+  if (root === null) {
+    let group = viewportGroups.get(rootMargin)
+
+    if (!group) {
+      group = createGroup(null, rootMargin)
+      viewportGroups.set(rootMargin, group)
+    }
+
+    return group
+  }
+
+  let byMargin = groupsByRoot.get(root)
+
+  if (!byMargin) {
+    byMargin = new Map()
+    groupsByRoot.set(root, byMargin)
+  }
+
+  let group = byMargin.get(rootMargin)
 
   if (!group) {
-    const callbacks = new Map<Element, VisibilityCallback>()
-    group = {
-      callbacks,
-      observer: new IntersectionObserver(
-        entries => {
-          for (const entry of entries) {
-            if (!entry.isIntersecting) {
-              continue
-            }
-
-            const callback = entry.target ? callbacks.get(entry.target) : undefined
-
-            if (callback) {
-              callback()
-            } else if (!entry.target) {
-              // Browsers always attribute an entry to its target; a partial
-              // test doubler may not. With nothing to match, notify every
-              // observed element — the observer only reports intersections.
-              callbacks.forEach(pending => pending())
-            }
-          }
-        },
-        { rootMargin }
-      )
-    }
-    groups.set(rootMargin, group)
+    group = createGroup(root, rootMargin)
+    byMargin.set(rootMargin, group)
   }
+
+  return group
+}
+
+function releaseGroup(root: Element | null, rootMargin: string, group: ObservationGroup): void {
+  if (root === null) {
+    if (viewportGroups.get(rootMargin) === group) {
+      viewportGroups.delete(rootMargin)
+    }
+
+    return
+  }
+
+  const byMargin = groupsByRoot.get(root)
+
+  // Only drop the slot if it still points at this group: a newer group for the
+  // same root/margin may already have replaced it.
+  if (byMargin?.get(rootMargin) === group) {
+    byMargin.delete(rootMargin)
+
+    if (byMargin.size === 0) {
+      groupsByRoot.delete(root)
+    }
+  }
+}
+
+function observeVisibility(
+  element: Element,
+  root: Element | null,
+  rootMargin: string,
+  onVisible: VisibilityCallback
+): () => void {
+  const group = groupFor(root, rootMargin)
 
   group.callbacks.set(element, onVisible)
   group.observer.observe(element)
@@ -57,25 +119,9 @@ function observeVisibility(element: Element, rootMargin: string, onVisible: Visi
 
     if (group.callbacks.size === 0) {
       group.observer.disconnect()
-      groups.delete(rootMargin)
+      releaseGroup(root, rootMargin, group)
     }
   }
-}
-
-/**
- * Whether the element's box already overlaps the viewport, expanded by the
- * first `rootMargin` value (a vertical px inset — the only form our callers
- * use). Uses layout as it stands at mount so an element already on screen
- * never waits a frame for the observer's first delivery. Where layout has not
- * run (all boxes are zero-sized), this reports visible: there is nothing to
- * wait for.
- */
-function isInViewport(node: Element, rootMargin: string): boolean {
-  const margin = Number.parseFloat(rootMargin) || 0
-  const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 0
-  const rect = node.getBoundingClientRect()
-
-  return rect.bottom >= -margin && rect.top <= viewportHeight + margin
 }
 
 export interface UseSeenOnceOptions {
@@ -86,24 +132,34 @@ export interface UseSeenOnceOptions {
    */
   rootMargin?: string
   /**
-   * Skip the observer's first delivery when the element is already on screen.
-   * Costs one layout read on mount; callers that only care about scrolling
-   * can leave it off.
+   * CSS selector for the element whose box is the intersection root. Resolved
+   * against the observed node by `closest()`. Without an ancestor match the
+   * viewport (`root: null`) is used. Pass the enclosing scroll container so
+   * `rootMargin` expands that container's box instead of being clipped away by
+   * its own overflow.
    */
-  checkInitialVisibility?: boolean
+  rootSelector?: string
 }
 
 /**
- * Latches true the first time `ref`'s element intersects the viewport (through
- * every clipping scroll ancestor), and stays true. Expensive work that only
- * matters once seen (syntax highlighting) waits on it, so mounting a long
- * transcript does not pay for content the reader never scrolls to.
+ * Latches true the first time `ref`'s element intersects the root (the
+ * enclosing scroll container when `rootSelector` resolves, otherwise the
+ * viewport), and stays true. Expensive work that only matters once seen
+ * (syntax highlighting) waits on it, so mounting a long transcript does not
+ * pay for content the reader never scrolls to.
+ *
+ * There is deliberately no synchronous layout read on mount: `getBoundingClientRect`
+ * reports a zero rect for an element in a hidden or `content-visibility:
+ * hidden` pane, and reading it would force layout through every
+ * `[content-visibility:auto]` row of the transcript. IntersectionObserver
+ * delivers the element's initial intersection before the next paint, which is
+ * the same seam `FileDiffPanel` relies on.
  * Without IntersectionObserver it reports true at once (nothing to wait on).
  */
 export function useSeenOnce(
   ref: RefObject<Element | null>,
   enabled = true,
-  { checkInitialVisibility = false, rootMargin = '0px' }: UseSeenOnceOptions = {}
+  { rootMargin = '0px', rootSelector }: UseSeenOnceOptions = {}
 ): boolean {
   const [seen, setSeen] = useState(() => typeof IntersectionObserver !== 'function')
 
@@ -114,14 +170,16 @@ export function useSeenOnce(
       return
     }
 
-    if (typeof IntersectionObserver !== 'function' || (checkInitialVisibility && isInViewport(node, rootMargin))) {
+    if (typeof IntersectionObserver !== 'function') {
       setSeen(true)
 
       return
     }
 
-    return observeVisibility(node, rootMargin, () => setSeen(true))
-  }, [checkInitialVisibility, enabled, ref, rootMargin, seen])
+    const root = rootSelector ? node.closest(rootSelector) : null
+
+    return observeVisibility(node, root, rootMargin, () => setSeen(true))
+  }, [enabled, ref, rootMargin, rootSelector, seen])
 
   return seen
 }

@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 /**
  * HADESK-348: a transcript used to import the Shiki chunk and tokenize every
  * fenced code block the moment its message mounted. The block now stays plain
- * until it approaches the viewport. `codeToHtml` is the highlighter call we
- * gate, so the mock counts it directly.
+ * until it approaches the visible part of the transcript. `codeToHtml` is the
+ * highlighter call we gate, so the mock counts it directly.
  */
 const { codeToHtml } = vi.hoisted(() => ({
   codeToHtml: vi.fn((code: string) => {
@@ -29,7 +29,8 @@ vi.mock('shiki/engine/oniguruma', () => ({
   createOnigurumaEngine: vi.fn(() => ({}) as never)
 }))
 
-import { highlightCache } from '@/components/chat/shiki-highlight-cache'
+import { highlightScope, SHIKI_COLOR_REPLACEMENTS, SHIKI_THEME } from '@/components/chat/shiki-config'
+import { highlightCache, highlightCacheKey } from '@/components/chat/shiki-highlight-cache'
 
 import { SyntaxHighlighter } from './shiki-highlighter'
 
@@ -40,16 +41,25 @@ const COMPONENTS: SyntaxHighlighterProps['components'] = {
   Pre: ({ node: _node, ...props }) => <pre {...props} />
 }
 
+const CACHE_KEY = highlightCacheKey(highlightScope(SHIKI_THEME, SHIKI_COLOR_REPLACEMENTS), 'typescript', CODE)
+
 /** The real (inert) observer from vitest.setup.ts, restored after each case. */
 const realIntersectionObserver = globalThis.IntersectionObserver
 
 class RecordingIntersectionObserver {
-  readonly root = null
-  readonly rootMargin = '0px'
+  readonly root: Element | null
+  readonly rootMargin: string
   readonly thresholds = [0]
   readonly targets = new Set<Element>()
+  readonly unobserved: Element[] = []
+  disconnects = 0
 
-  constructor(readonly callback: IntersectionObserverCallback) {
+  constructor(
+    readonly callback: IntersectionObserverCallback,
+    options?: IntersectionObserverInit
+  ) {
+    this.root = (options?.root as Element | null | undefined) ?? null
+    this.rootMargin = options?.rootMargin ?? '0px'
     observers.push(this)
   }
 
@@ -59,10 +69,12 @@ class RecordingIntersectionObserver {
 
   unobserve(target: Element): void {
     this.targets.delete(target)
+    this.unobserved.push(target)
   }
 
   disconnect(): void {
     this.targets.clear()
+    this.disconnects += 1
   }
 
   takeRecords(): IntersectionObserverEntry[] {
@@ -86,21 +98,6 @@ function deliverIntersection(isIntersecting: boolean): void {
   act(() => observer.callback(entries, observer as unknown as IntersectionObserver))
 }
 
-/** Put every measured element far below the 768px jsdom viewport. */
-function stubOffScreen(): void {
-  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
-    bottom: 5000,
-    height: 240,
-    left: 0,
-    right: 600,
-    top: 4760,
-    width: 600,
-    x: 0,
-    y: 4760,
-    toJSON: () => ({})
-  } as DOMRect)
-}
-
 async function pause(ms = 200): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>()
   setTimeout(resolve, ms)
@@ -111,8 +108,7 @@ beforeEach(() => {
   codeToHtml.mockClear()
   highlightCache.clear()
   observers = []
-  globalThis.IntersectionObserver =
-    RecordingIntersectionObserver as unknown as typeof IntersectionObserver
+  globalThis.IntersectionObserver = RecordingIntersectionObserver as unknown as typeof IntersectionObserver
 })
 
 afterEach(() => {
@@ -122,10 +118,12 @@ afterEach(() => {
 })
 
 describe('viewport-gated code highlighting (HADESK-348)', () => {
-  it('keeps an off-screen fence plain, with the highlighted geometry, until it intersects', async () => {
-    stubOffScreen()
-
-    const { container } = render(<SyntaxHighlighter code={CODE} components={COMPONENTS} language="typescript" />)
+  it('keeps a zero-rect (off-screen or hidden) fence plain until it intersects', async () => {
+    // jsdom returns a zero rect for every element, exactly like a block inside
+    // a hidden or `content-visibility: hidden` pane. Nothing may treat that as
+    // "already visible": the block must stay plain until the observer reports
+    // an intersection.
+    const { container } = render(<SyntaxHighlighter code={CODE} components={COMPONENTS} />)
 
     // Same rs-root > pre.shiki > code shape and exact text as highlighted
     // markup, so swapping tokens in cannot shift layout.
@@ -145,10 +143,24 @@ describe('viewport-gated code highlighting (HADESK-348)', () => {
     expect(screen.getByTestId('shiki-container').textContent).toContain('const answer: number = 42')
   })
 
-  it('latches after the first intersection and never reverts on scroll-away', async () => {
-    stubOffScreen()
+  it('observes against the enclosing chat scroll container, not the window', () => {
+    const { container } = render(
+      <div data-slot="aui_thread-viewport">
+        <SyntaxHighlighter code={CODE} components={COMPONENTS} />
+      </div>
+    )
 
-    render(<SyntaxHighlighter code={CODE} components={COMPONENTS} language="typescript" />)
+    // A window-rooted observer clips `rootMargin` against the scroll
+    // container's overflow, so the 300px prefetch never applies. Rooting the
+    // observer at the container makes the margin expand the container's box.
+    expect(observers).toHaveLength(1)
+    expect(observers[0].root).toBe(container.querySelector('[data-slot="aui_thread-viewport"]'))
+    expect(observers[0].rootMargin).toBe('300px 0px')
+    expect(observers[0].targets.size).toBe(1)
+  })
+
+  it('latches after the first intersection and never reverts on scroll-away', async () => {
+    render(<SyntaxHighlighter code={CODE} components={COMPONENTS} />)
     deliverIntersection(true)
     await screen.findByTestId('shiki-container')
 
@@ -159,52 +171,105 @@ describe('viewport-gated code highlighting (HADESK-348)', () => {
     expect(codeToHtml).toHaveBeenCalledTimes(1)
   })
 
-  it('highlights at once when the fence is already on screen', async () => {
-    // jsdom reports zero-sized boxes, which is exactly the "already visible /
-    // no layout to wait for" path.
-    render(<SyntaxHighlighter code={CODE} components={COMPONENTS} language="typescript" />)
+  it('unobserves and disconnects the shared observer once the block latches', async () => {
+    const { unmount } = render(<SyntaxHighlighter code={CODE} components={COMPONENTS} />)
+    const observer = observers[0]
+    const target = [...observer.targets][0]
 
+    deliverIntersection(true)
+    await screen.findByTestId('shiki-container')
+
+    expect(observer.unobserved).toContain(target)
+    expect(observer.targets.size).toBe(0)
+    expect(observer.disconnects).toBe(1)
+
+    // A leaked group would keep the module-level pool alive; a re-mount must
+    // allocate a fresh observer instead of reusing the disconnected one.
+    unmount()
+    highlightCache.clear()
+    render(<SyntaxHighlighter code={CODE} components={COMPONENTS} />)
+    expect(observers).toHaveLength(2)
+  })
+
+  it('unobserves and disconnects on unmount before any intersection', () => {
+    const { unmount } = render(<SyntaxHighlighter code={CODE} components={COMPONENTS} />)
+    const observer = observers[0]
+    const target = [...observer.targets][0]
+
+    unmount()
+
+    expect(observer.unobserved).toContain(target)
+    expect(observer.disconnects).toBe(1)
+    expect(codeToHtml).not.toHaveBeenCalled()
+  })
+
+  it('paints a warm cached block synchronously, without waiting for an intersection', async () => {
+    // Warm the lazily imported shiki chunk so the remount below resolves
+    // React.lazy synchronously, the way a session switch in a live renderer
+    // does.
+    render(<SyntaxHighlighter code={CODE} components={COMPONENTS} language="typescript" />)
+    deliverIntersection(true)
+    await screen.findByTestId('shiki-container')
+    cleanup()
+
+    codeToHtml.mockClear()
+    highlightCache.clear()
+    highlightCache.set(CACHE_KEY, '<pre class="shiki"><code>from the warm cache</code></pre>')
+    const observerCount = observers.length
+
+    const { container } = render(<SyntaxHighlighter code={CODE} components={COMPONENTS} language="typescript" />)
+
+    // No new observer, no tokenizer work, and highlighted HTML in the very
+    // first commit.
+    expect(observers).toHaveLength(observerCount)
+    expect(codeToHtml).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-testid="shiki-container"]')?.textContent).toContain('from the warm cache')
+  })
+
+  it('stays plain while defer=true, then observes once defer turns false', async () => {
+    const { container, rerender } = render(
+      <SyntaxHighlighter code={CODE} components={COMPONENTS} defer language="typescript" />
+    )
+
+    expect(screen.queryByTestId('shiki-container')).toBeNull()
+    expect(container.querySelector('pre > code')?.textContent).toBe(CODE)
+    expect(observers).toHaveLength(0)
+    expect(codeToHtml).not.toHaveBeenCalled()
+
+    rerender(<SyntaxHighlighter code={CODE} components={COMPONENTS} language="typescript" />)
+
+    // The stream ended: the gate now applies, but nothing highlights before
+    // the observer reports an intersection.
+    expect(observers).toHaveLength(1)
+    await act(() => pause())
+    expect(screen.queryByTestId('shiki-container')).toBeNull()
+    expect(codeToHtml).not.toHaveBeenCalled()
+
+    deliverIntersection(true)
     await screen.findByTestId('shiki-container')
     expect(codeToHtml).toHaveBeenCalledTimes(1)
   })
 
   it('falls back to immediate highlighting when IntersectionObserver is unavailable', async () => {
     globalThis.IntersectionObserver = undefined as unknown as typeof IntersectionObserver
-    stubOffScreen()
 
-    render(<SyntaxHighlighter code={CODE} components={COMPONENTS} language="typescript" />)
+    render(<SyntaxHighlighter code={CODE} components={COMPONENTS} />)
 
     await screen.findByTestId('shiki-container')
     expect(codeToHtml).toHaveBeenCalledTimes(1)
   })
 
   it('shares one IntersectionObserver across many off-screen fences', () => {
-    stubOffScreen()
-
     render(
       <>
         {['one', 'two', 'three'].map(name => (
-          <SyntaxHighlighter
-            code={`const ${name} = 1\n`}
-            components={COMPONENTS}
-            key={name}
-            language="typescript"
-          />
+          <SyntaxHighlighter code={`const ${name} = 1\n`} components={COMPONENTS} key={name} language="typescript" />
         ))}
       </>
     )
 
     expect(observers).toHaveLength(1)
     expect(observers[0].targets.size).toBe(3)
-    expect(codeToHtml).not.toHaveBeenCalled()
-  })
-
-  it('keeps a streaming fence on the plain path with no observer or highlighter', () => {
-    render(<SyntaxHighlighter code={CODE} components={COMPONENTS} defer language="typescript" />)
-
-    expect(screen.queryByTestId('shiki-container')).toBeNull()
-    expect(document.querySelector('pre > code')?.textContent).toBe(CODE)
-    expect(observers).toHaveLength(0)
     expect(codeToHtml).not.toHaveBeenCalled()
   })
 })

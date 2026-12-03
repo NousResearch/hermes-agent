@@ -823,6 +823,33 @@
   min-width: 0;
 }
 
+/* The standalone toggle also wraps its label in a `min-w-0` flex column, which
+   still hugged its content: the title never claimed the free width and the
+   duration/caret stopped mid-card. Step rows already expand that wrapper and
+   its inner span; standalone rows need the same pair now that they share the
+   card layout. */
+:root[data-shell='portal']
+  [data-tool-count='1']
+  [data-tool-row]
+  > div
+  > [data-slot='disclosure-row']
+  > [data-slot='disclosure-row-toggle']
+  > span:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+:root[data-shell='portal']
+  [data-tool-count='1']
+  [data-tool-row]
+  > div
+  > [data-slot='disclosure-row']
+  > [data-slot='disclosure-row-toggle']
+  > span:first-child
+  > span {
+  width: 100%;
+}
+
 :root[data-shell='portal']
   [data-tool-count='1']
   [data-tool-row]

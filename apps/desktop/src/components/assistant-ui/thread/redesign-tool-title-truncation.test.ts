@@ -54,6 +54,23 @@ describe('portal tool labels claim the free width', () => {
     expect(toggle).toMatch(/flex:\s*1 1 auto/)
   })
 
+  it('expands a standalone row’s title wrapper so its label and duration share the card', () => {
+    // Single tool calls use the same card as a step row, but their toggle's
+    // first span is a `min-w-0` flex column: without the expansion pair it
+    // hugs its content and the duration/caret stop mid-card (#163623).
+    const label = ruleBody(
+      /\[data-tool-count='1'\]\s*\[data-tool-row\][\s\S]*?\[data-slot='disclosure-row-toggle'\]\s*>\s*span:first-child\s*\{([^}]*)\}/
+    )
+
+    const labelContent = ruleBody(
+      /\[data-tool-count='1'\]\s*\[data-tool-row\][\s\S]*?\[data-slot='disclosure-row-toggle'\]\s*>\s*span:first-child\s*>\s*span\s*\{([^}]*)\}/
+    )
+
+    expect(label).toMatch(/flex:\s*1 1 auto/)
+    expect(label).toMatch(/min-width:\s*0/)
+    expect(labelContent).toMatch(/width:\s*100%/)
+  })
+
   it('reaches the toggle through DisclosureRow, never as a direct child of the block wrapper', () => {
     // DisclosureRow renders `row > wrapper > disclosure-row > toggle`; a
     // `> div > button` chain silently matched nothing and left `max-w-fit` in

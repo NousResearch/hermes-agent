@@ -17,7 +17,7 @@ from contextlib import closing
 import pytest
 
 from agent.subagents import background as ad
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 from agent.completion_notices.rendering import format_process_notification
 
 
@@ -511,7 +511,7 @@ print(r["delegation_id"])
     # The ledger replays on the first consumer, not at import (#123265).
     consumer = r'''
 import json
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 from agent.subagents.background import restore_undelivered_completions
 assert process_registry.completion_queue.empty(), "import must not restore"
 restore_undelivered_completions(process_registry.completion_queue)
@@ -538,7 +538,7 @@ assert ad.complete_completion_delivery({delegation_id!r}, 'acker')
         text=True, capture_output=True, timeout=15, check=True,
     )
     probe = subprocess.run(
-        [sys.executable, "-c", "from tools.process_registry import process_registry; process_registry.restore_completions(); print(process_registry.completion_queue.qsize())"],
+        [sys.executable, "-c", "from terminal_backends.process_registry import process_registry; process_registry.restore_completions(); print(process_registry.completion_queue.qsize())"],
         cwd=repo, env=env, text=True, capture_output=True, timeout=15, check=True,
     )
     assert probe.stdout.strip().splitlines()[-1] == "0"
@@ -623,7 +623,7 @@ def test_delegate_task_background_uses_live_tui_agent_session_id(monkeypatch):
     from unittest.mock import MagicMock
     import agent.subagents.spawn as dt
     from gateway.session_context import clear_session_vars, set_session_vars
-    from tools.approval_context import reset_current_session_key, set_current_session_key
+    from approval.context import reset_current_session_key, set_current_session_key
 
     parent = MagicMock()
     parent._delegate_depth = 0

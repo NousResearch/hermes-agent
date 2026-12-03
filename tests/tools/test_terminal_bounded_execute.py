@@ -11,8 +11,8 @@ from __future__ import annotations
 import time
 from types import SimpleNamespace
 
-from tools.environments.local import LocalEnvironment
-import tools.environments.base as base_mod
+from terminal_backends.local import LocalEnvironment
+import terminal_backends.environment as base_mod
 
 
 def test_execute_returns_when_wait_loop_never_returns(monkeypatch):

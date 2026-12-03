@@ -1,9 +1,14 @@
 import type { ReloadMcpResult } from '@hermes/shared'
 
+import type { ProfileScope } from '@/hermes'
 import { translateNow } from '@/i18n'
+import { hasRegistryTopology } from '@/store/connection-registry-state'
+import { activeGatewayConnectionId } from '@/store/gateway'
 import { notify } from '@/store/notifications'
+import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { ambientRequestFor } from '@/store/session-gone-latch'
-import { requestForOwnedSession } from '@/store/session-states'
+import { ambientGatewayOwnsEverySession } from '@/store/session-owner-resolution'
+import { knownOwnerForSession, requestForOwnedSession } from '@/store/session-states'
 import { refreshToolMediaOwners } from '@/store/tool-media-owners'
 
 /**
@@ -18,6 +23,43 @@ export interface McpReloadOutcome {
   unavailable: string[]
   /** The MCP servers the chat's committed policy runs; null from a gateway that does not report them. */
   sessionServers: null | string[]
+}
+
+/** A saved MCP edit may reload only the chat whose backend/profile owns that edit. */
+export function canReloadMcpForScope(scope: ProfileScope, sessionId: null | string | undefined): boolean {
+  const registryTopology = hasRegistryTopology()
+  const currentConnection = activeGatewayConnectionId() ?? (registryTopology ? null : 'local')
+  const currentProfile = normalizeProfileKey($activeGatewayProfile.get())
+  const targetConnection = scope && typeof scope === 'object' ? (scope.connectionId?.trim() || 'local') : currentConnection
+  const targetProfile = normalizeProfileKey(scope && typeof scope === 'object' ? scope.profile : scope ?? currentProfile)
+  const owner = knownOwnerForSession(sessionId)
+
+  if (sessionId && !owner && !ambientGatewayOwnsEverySession()) {
+    return false
+  }
+  // A bare profile cannot establish which registry connection owns a chat.
+  if (typeof owner === 'string' && registryTopology) {
+    return false
+  }
+
+  const ownerConnection = owner && typeof owner === 'object' ? owner.connectionId.trim() : currentConnection
+  const ownerProfile = normalizeProfileKey(
+    owner && typeof owner === 'object' ? (owner.targetProfile ?? owner.profile) : (owner ?? currentProfile)
+  )
+
+  return Boolean(targetConnection && ownerConnection && targetConnection === ownerConnection && targetProfile === ownerProfile)
+}
+
+export async function reloadMcpForScope(
+  gateway: Parameters<typeof ambientRequestFor>[0],
+  scope: ProfileScope,
+  sessionId: null | string | undefined
+): Promise<McpReloadOutcome | null> {
+  if (!canReloadMcpForScope(scope, sessionId)) {
+    return null
+  }
+
+  return reloadMcp(gateway, sessionId)
 }
 
 export async function reloadMcp(

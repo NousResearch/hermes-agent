@@ -1,4 +1,4 @@
-// health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, Large/Free tags, the limit card), one key per string
+// health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, multiplier/Free chips, the limit card), one key per string
 import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import { deApproval } from './de_approval'
@@ -29,12 +29,14 @@ import { deThemePicker } from './de_theme_picker'
 import { deUpdateChannel } from './de_update_channel'
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { introDe } from './intro-de'
+import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const deOverrides = {
+  simplifiedAgents: simplifiedAgentsCopy['de'],
   gatewayGroupOpen: {
-    opening: "Gruppenchat wird geöffnet…",
+    opening: 'Gruppenchat wird geöffnet…',
     lookupFailed: "Diese Gruppe konnte auf dem Gateway nicht gefunden werden. Versuche es erneut.",
-    missing: "Dieser Gruppenchat existiert nicht mehr."
+    missing: 'Dieser Gruppenchat existiert nicht mehr.'
   },
   sharedMetrics: deSharedMetrics,
   inbox: deInbox,
@@ -592,6 +594,8 @@ export const deOverrides = {
       'nav.artifacts': 'Artefakte öffnen',
       'nav.cron': 'Geplante Jobs öffnen',
       'nav.agents': 'Agenten öffnen',
+      'nav.back': 'Zurück',
+      'nav.forward': 'Vorwärts',
       'session.new': 'Neue Session',
       'session.newTab': 'Neuer Session-Tab',
       'session.newWindow': 'Neues Fenster',
@@ -675,6 +679,7 @@ export const deOverrides = {
       'profile.prev': 'Vorheriges Profil',
       'profile.toggleAll': 'Alle-Profile-Ansicht umschalten',
       'profile.create': 'Profil erstellen',
+      'agents.new': 'Neues Profil (Seite „Profile“)',
       'composer.send': 'Nachricht senden',
       'composer.newline': 'Neue Zeile einfügen',
       'composer.steer': 'Laufenden Turn steuern',
@@ -1024,6 +1029,13 @@ export const deOverrides = {
       }
     },
     appearance: {
+      redesign: {
+        toolViewTitle: 'Tool-Aufrufe',
+        toolViewDesc: 'Einfach blendet rohe Tool-Payloads aus; Technisch zeigt die vollständige Ein-/Ausgabe.',
+        product: 'Einfach',
+        introSplashTitle: 'Willkommensbildschirm',
+        embedsTitle: 'Link-Vorschauen'
+      },
       chatTextScaleTitle: 'Chat-Textgröße',
       chatTextScaleDesc:
         'Skaliert Unterhaltungstext und Nachrichteneingabe relativ zur UI-Skalierung. Seitenleisten und Bedienelemente behalten ihre Größe.',
@@ -1103,7 +1115,7 @@ export const deOverrides = {
         'Legt die Schreibrichtung von Chatnachrichten und Eingabefeld fest. Auto richtet sich nach dem ersten Buchstaben jedes Absatzes; wählen Sie eine Richtung, wenn gemischter Text falsch ausgerichtet ist. Code bleibt immer linksläufig.',
       textDirection: { auto: 'Auto', rtl: 'Rechts nach links', ltr: 'Links nach rechts' },
       introSplashTitle: 'Intro-Splash',
-      introSplashDesc: 'Das Wortzeichen und der Prompt, die bei einem leeren Chat angezeigt werden.',
+      introSplashDesc: 'Das Logo und der Prompt, die bei einem leeren Chat angezeigt werden.',
       modelPricingTitle: 'Modellpreise',
       modelPricingDesc: 'Eingabe-, Ausgabe- und Cache-Lesepreise pro Million Tokens in der Modellauswahl anzeigen.',
       reactionsTitle: 'Nachrichten-Reaktionen',
@@ -1548,7 +1560,13 @@ export const deOverrides = {
       screenRecording: 'Bildschirmaufnahme',
       driverHealth: 'Treiberstatus'
     },
-    about: { updates: 'Updates', channel: deUpdateChannel },
+    about: {
+      updates: 'Updates',
+      channel: deUpdateChannel,
+      prestageTitle: 'Updates im Hintergrund vorbereiten',
+      prestageDesc: 'App-Updates herunterladen und vorbereiten, während Hermes läuft, damit der Neustart nur Sekunden dauert.',
+      prestageFailed: 'Hintergrund-Update-Einstellung konnte nicht gespeichert werden'
+    },
     config: {
       minimizeToTrayTitle: 'In den Infobereich minimieren',
       minimizeToTrayDesc:
@@ -2320,6 +2338,14 @@ export const deOverrides = {
       removeTerminalRunning: provider => `${provider}-Trennung wird im Terminal ausgeführt…`,
       removedTitle: 'Konto entfernt',
       removedMessage: provider => `${provider} wurde entfernt.`,
+      revokeFailedTitle: 'Lokale Anmeldedaten entfernt – Widerruf auf dem Server fehlgeschlagen',
+      revokeFailedMessage: provider => `Die lokale Anmeldung für ${provider} wurde entfernt, aber der Widerruf auf dem Server ist fehlgeschlagen.`,
+      revokeFailedMessageWithUrl: (provider, url) => `Die lokale Anmeldung für ${provider} wurde entfernt, aber der Widerruf auf dem Server ist fehlgeschlagen. Entziehe den Zugriff unter ${url}.`,
+      manageConnections: 'Verbundene Apps verwalten',
+      signOutLocal: 'Auf diesem Gerät abmelden',
+      disconnectAccount: 'Konto trennen',
+      signOutConfirm: 'Andere mit diesem Konto angemeldete Geräte bleiben verbunden.',
+      disconnectConfirm: 'Dadurch wird der Zugriff von Hermes beim Anbieter widerrufen und die Anmeldedaten auf diesem Gerät werden entfernt.',
       failedRemove: provider => `${provider} konnte nicht entfernt werden`,
       noProviderKeys: 'Keine Provider-API-Keys verfügbar.',
       searchKeys: 'Provider suchen…',
@@ -2468,12 +2494,15 @@ export const deOverrides = {
         enabledTitle: 'Echtes Profil-Browsen aktiv',
         enabledMessage: 'Neue Sessions browsen mit einem Schnappschuss Ihres Standard-Browserprofils.',
         disabledTitle: 'Echtes Profil-Browsen deaktiviert',
-        disabledMessage: 'Der Profil-Schnappschuss wird gelöscht und der In-App-Browser davon abgemeldet; neue Sessions verwenden einen sauberen Browser.',
+        disabledMessage:
+          'Der Profil-Schnappschuss wird gelöscht und der In-App-Browser davon abgemeldet; neue Sessions verwenden einen sauberen Browser.',
         failedSave: 'Die Echtes-Profil-Einstellung konnte nicht gespeichert werden',
         reimportSignins: 'Anmeldungen erneut importieren',
         signinsImportedTitle: 'Anmeldungen im In-App-Browser',
-        signinsImported: count => `In-App-Browser mit ${count} Cookie${count === 1 ? '' : 's'} aus Ihrem Browserprofil angemeldet.`,
-        signinsRemote: 'Dieses Backend läuft auf einem anderen Rechner, daher wird sein Browserprofil nicht in den In-App-Browser importiert.',
+        signinsImported: count =>
+          `In-App-Browser mit ${count} Cookie${count === 1 ? '' : 's'} aus Ihrem Browserprofil angemeldet.`,
+        signinsRemote:
+          'Dieses Backend läuft auf einem anderen Rechner, daher wird sein Browserprofil nicht in den In-App-Browser importiert.',
         signinsFailed: 'Anmeldungen konnten nicht in den In-App-Browser importiert werden',
         prompt: {
           title: 'Auf Ihren Websites angemeldet bleiben',
@@ -2489,6 +2518,17 @@ export const deOverrides = {
     }
   },
   skills: {
+    inventoryScopeHint:
+      'Installationen gelten für den ausgewählten Agenten und Rechner. Agentenspezifische Tool-Aktivierung und Anpassungen finden Sie in den Agenten-Einstellungen. Gehostete Connector-Konten werden von Agenten geteilt, die dasselbe Nous-Konto verwenden.',
+    agentScopeHint:
+      'Änderungen gelten nur für diesen Agenten. Bestehende Unterhaltungen behalten ihre aktuellen Tools.',
+    toolSecretsHint:
+      'API-Schlüssel, Endpunkte und Anbieter, die dieser Agent nutzt. Anbieter-Anmeldungen können zwischen Agenten geteilt werden; gehostete Connector-Konten werden von Agenten geteilt, die dasselbe Nous-Konto verwenden.',
+    openAgentSettings: 'Profileinstellungen',
+    openToolLibrary: 'Tool-Bibliothek durchsuchen',
+    remotePluginHint:
+      'Öffnen Sie dieses Profil auf seinem Gateway, um seine Plugins zu verwalten. Die Plugin-Installation verwendet das verbundene Gateway.',
+    showAllToolsets: (count: number) => `Alle ${count} anzeigen`,
     tabSkills: 'Skills',
     tabToolsets: 'Tools',
     configuringProfile: 'Konfiguriert:',
@@ -2551,8 +2591,7 @@ export const deOverrides = {
     tabPlugins: 'Plugins',
     plugins: {
       agentTitle: 'Agent-Plugins',
-      agentBlurb:
-        'Erweitert den Agenten für das gewählte Profil — Tools, Hooks, Anbieter. Wirkt nach einem Gateway-Neustart.',
+      agentBlurb: 'Erweitert den Agenten für das gewählte Profil — Tools, Hooks, Anbieter. Wirkt nach einem Gateway-Neustart.',
       pageBlurb: 'Ein Plugin kann diese App, den Agent oder beides erweitern – jede Hälfte hat einen eigenen Schalter.',
       halfDesktop: 'Desktop',
       halfDesktopHint: 'diese App, gleich für jedes Profil',
@@ -3098,13 +3137,15 @@ export const deOverrides = {
       waiting: 'Warte darauf, dass der Bot deine Nachricht sieht. Der Code gilt einmal.',
       linked: (platform: string) => `${platform}-Konto verknüpft. Schreib dem Bot, um mit deinem Agenten zu sprechen.`,
       expired: 'Der Code ist abgelaufen, bevor er benutzt wurde. Hol dir einen neuen Code und versuch es erneut.',
-      refused: (platform: string) => `${platform} hat die Verknüpfung abgelehnt. Hol dir einen neuen Code und versuch es erneut.`,
+      refused: (platform: string) =>
+        `${platform} hat die Verknüpfung abgelehnt. Hol dir einen neuen Code und versuch es erneut.`,
       qrAlt: (platform: string) => `QR-Code für den gemeinsamen ${platform}-Bot`,
       managed: 'Von Team Gateway verwaltet',
       managedNote: (platform: string) => `Team Gateway übernimmt auf dieser Instanz das Messaging, daher schaltet das Gateway die direkte ${platform}-Verbindung bei jedem Start ab. Um sie parallel zum Relay zu betreiben, setze GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true in der Umgebung des Gateways (eine direkte Verbindung verhindert das Herunterskalieren auf null und kann Nachrichten doppelt zustellen).`,
       managedIntro: 'Die Konten dieses Agenten werden im Nous Portal verknüpft.',
       openPortal: 'Konten im Nous Portal verknüpfen',
-      noNewAccount: (platform: string) => `Der Code ist nicht mehr aktiv und es ist kein neues Konto erschienen. Falls dein ${platform}-Konto nicht aufgeführt ist, hol dir einen neuen Code und versuche es erneut.`
+      noNewAccount: (platform: string) =>
+        `Der Code ist nicht mehr aktiv und es ist kein neues Konto erschienen. Falls dein ${platform}-Konto nicht aufgeführt ist, hol dir einen neuen Code und versuche es erneut.`
     },
     telegramQr: {
       title: 'Wählen Sie, wie Sie Ihren Telegram-Bot verbinden',
@@ -3820,6 +3861,26 @@ export const deOverrides = {
       finishedUnread: 'Abgeschlossen – ungelesen',
       backgroundRunning: 'Hintergrundaufgabe läuft',
       draftSession: 'Entwurf – noch nichts gesendet',
+      statusWorking: 'Arbeitet',
+      statusNeedsYou: 'Braucht dich',
+      statusNeedsInput: 'Eingabe nötig',
+      statusDelegatingSimple: count => `${count} aktiv`,
+      statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'Subagent' : 'Subagenten'}`,
+      statusBackgroundSimple: 'Läuft',
+      statusBackgroundAdvanced: 'Hintergrundjob',
+      popoverWorkingSimple: count => `Antwort wird geschrieben · ${count} ${count === 1 ? 'Aufgabe' : 'Aufgaben'} aktiv`,
+      popoverWorkingAdvanced: count => `Antwort wird geschrieben · ${count} ${count === 1 ? 'Subagent' : 'Subagenten'} aktiv`,
+      popoverDelegatingSimple: count => `Wird abgeschlossen · noch ${count} ${count === 1 ? 'Aufgabe' : 'Aufgaben'}`,
+      popoverDelegatingAdvanced: count => `${count} ${count === 1 ? 'Subagent' : 'Subagenten'} aktiv`,
+      taskStatusRunning: 'Läuft',
+      taskStatusDone: 'Fertig',
+      srDelegatingSimple: count => `Antwort bereit, ${count} ${count === 1 ? 'Aufgabe' : 'Aufgaben'} laufen noch`,
+      srDelegatingAdvanced: count => `Antwort bereit, ${count} ${count === 1 ? 'Subagent' : 'Subagenten'} laufen noch`,
+      srAllTasksDoneSimple: 'alle Aufgaben fertig',
+      srAllTasksDoneAdvanced: 'alle Subagenten fertig',
+      rollupNeedsYou: count => `${count} braucht dich`,
+      rollupWorking: count => `${count} arbeitet`,
+      rollupRunning: count => `${count} aktiv`,
       handoffOrigin: platform => `Übergeben von ${platform}`,
       ownedByProfile: profile => `Profil: ${profile}`,
       renamed: 'Umbenannt',
@@ -3861,6 +3922,7 @@ export const deOverrides = {
     placeholderStarting: 'Unitalk wird gestartet…',
     placeholderReconnecting: 'Verbindung zu Unitalk wird wiederhergestellt…',
     placeholderFollowUp: 'Folge senden',
+    browseAllSessions: 'Alle Sessions durchsuchen…',
     newSessionPlaceholders: [
       'Was bauen wir?',
       'Geben Sie Unitalk eine Aufgabe',
@@ -4334,6 +4396,9 @@ export const deOverrides = {
     availableBodyNoChangelog:
       'Eine neuere Version ist bereit. Release-Notizen sind für diesen Installationstyp nicht verfügbar.',
     updateNow: 'Jetzt aktualisieren',
+    restartToUpdate: 'Zum Aktualisieren neu starten',
+    updateStagedReady: 'Update bereit — zum Anwenden neu starten',
+    updatePreparingBackground: 'Update wird im Hintergrund vorbereitet…',
     maybeLater: 'Später',
     moreChanges: count => `+ ${count} weitere Änderung${count === 1 ? '' : 'en'} enthalten.`,
     copyFullLog: 'Vollständiges Änderungsprotokoll kopieren',
@@ -4591,10 +4656,13 @@ export const deOverrides = {
     limitThenWaitLarge: 'Große Modelle bis dahin pausiert',
     percentUsed: (percent: string) => `${percent} genutzt`,
     resetsIn: (duration: string) => `Zurücksetzung in ${duration}`,
-    usageLevels: { free: 'Kostenlos', top_tier: 'Groß' },
+    usageFree: 'Kostenlos',
+    usageBasis: (model: string) => `1× = Preis von ${model}`,
+    usageMultiplierTip: (multiplier: string, model: string) =>
+      `Verbraucht pro Anfrage etwa ${multiplier}× so viel von deinem Plan wie ${model}.`,
+    usageLessTip: (model: string) => `Verbraucht pro Anfrage weniger von deinem Plan als ${model}.`,
     sectionRecommended: 'Empfohlen',
-    sectionOther: 'Weitere Modelle',
-    largeFootnote: 'Große Modelle zählen auch zu deinem Monatslimit für große Modelle.'
+    sectionOther: 'Weitere Modelle'
   },
   modelVisibility: {
     title: 'Modelle',
@@ -4636,6 +4704,8 @@ export const deOverrides = {
       daybreakFailed: 'Aktualisierung von Daybreak schlug fehl'
     },
     gatewayMenu: {
+      connectionLabel: 'Verbindung',
+      inferenceLabel: 'Inferenz',
       gateway: 'Gateway',
       connected: 'Verbunden',
       connecting: 'Wird verbunden',
@@ -4649,7 +4719,14 @@ export const deOverrides = {
       connection: label => `Verbindung: ${label}`,
       recentActivity: 'Letzte Aktivität',
       viewAllLogs: 'Alle Logs ansehen →',
-      messagingPlatforms: 'Messaging-Plattformen'
+      messagingPlatforms: 'Messaging-Plattformen',
+      machineStatus: (machine, status) => `Status von ${machine}: ${status}`,
+      checkAgain: 'Erneut prüfen',
+      switchToMachine: 'Zu diesem Gateway wechseln',
+      machineSettings: 'Gateways',
+      restartTitle: 'Gateway neu starten?',
+      restartBody:
+        'Laufende Antworten auf diesem Gateway werden abgebrochen. Es ist in wenigen Sekunden zurück und verbindet sich selbst neu.'
     },
     approvalMode: {
       perProfile: 'Pro Profil',
@@ -4915,6 +4992,7 @@ export const deOverrides = {
     hideStripTab: title => `${title} ausblenden`,
     zoneMenuLabel: title => `Zonenoptionen für ${title}`,
     lastTabKeptTitle: 'Letzter Tab bleibt',
+    resizePanes: 'Bereiche anpassen',
     lastTabKeptBody:
       'Diese Zone braucht mindestens einen sichtbaren Tab. Zeigen Sie zuerst einen anderen Tab an oder klappen Sie die ganze Seitenleiste ein.',
     toggleStripTab: title => `${title}-Tab umschalten`,
@@ -4986,6 +5064,7 @@ export const deOverrides = {
     thread: {
       loadingSession: 'Session wird geladen',
       showEarlier: 'Frühere Nachrichten anzeigen',
+      showNewer: 'Neuere Nachrichten anzeigen',
       loadingResponse: 'Unitalk lädt eine Antwort',
       loadingLocalModel: model => `${model} wird in den Speicher geladen`,
       processingPrompt: 'Verarbeite Prompt',
@@ -5220,7 +5299,8 @@ export const deOverrides = {
       readAloud: 'Vorlesen',
       copyFullResponse: 'Vollständige Antwort kopieren',
       readAloudFullResponseHint: 'Umschalt-Klick: vollständige Antwort vorlesen',
-      contentRefusedNotice: 'Diese Nachricht wurde vom Sicherheitsfilter des Modells abgelehnt – versuche eine andere Anfrage.',
+      contentRefusedNotice:
+        'Diese Nachricht wurde vom Sicherheitsfilter des Modells abgelehnt – versuche eine andere Anfrage.',
       editMessage: 'Nachricht bearbeiten',
       expandMessage: 'Nachricht aufklappen',
       scrollToBottom: 'Nach unten scrollen',
@@ -5477,10 +5557,11 @@ export const deOverrides = {
     gatewayDisconnected: 'Das Unitalk-Gateway ist nicht verbunden',
     reconnect: 'Neu verbinden',
     sudoSendFailed: 'Sudo-Passwort konnte nicht gesendet werden',
+    sudoRequestClosed: 'Der Befehl wartet nicht mehr auf das Passwort. Führe ihn erneut aus.',
     secretSendFailed: 'Geheimnis konnte nicht gesendet werden',
     sudoTitle: 'Administrator-Passwort',
     sudoDesc:
-      'Unitalk benötigt Ihr Sudo-Passwort, um einen privilegierten Befehl auszuführen. Es wird nur an Ihren lokalen Agenten gesendet.',
+      'Prüfen Sie den Befehl, bevor Sie Ihr sudo-Passwort eingeben. Unitalk behält es im Arbeitsspeicher und übergibt es an sudo, nicht an das Modell, für diesen Befehl und jeden weiteren sudo-Befehl in dieser Sitzung. Die Ausgabe des Befehls geht weiterhin an das Modell.',
     sudoCommandUnavailable:
       'Dieser Agent hat den Befehl nicht mitgeliefert. Brechen Sie ab, wenn Sie ihn im Gespräch nicht überprüfen können.',
     sudoInstallDesc:
@@ -5518,7 +5599,11 @@ export const deOverrides = {
   },
   desktop: {
     audioReadFailed: 'Aufgenommenes Audio konnte nicht gelesen werden',
+    sessionOpenFailed: 'Diese Session konnte nicht geöffnet werden',
     sessionUnavailable: 'Session nicht verfügbar',
+    sessionOwnerConflictTitle: 'Chat konnte nicht geöffnet werden',
+    sessionOwnerConflictBody:
+      'Ein anderer Chat mit derselben ID ist bereits geöffnet. Schließe ihn zuerst oder öffne diesen Chat in einem neuen Fenster.',
     createSessionFailed: 'Neue Session konnte nicht erstellt werden',
     promptFailed: 'Prompt fehlgeschlagen',
     providerCredentialRequired:

@@ -384,6 +384,11 @@ class MCPEnabledToggle(BaseModel):
     enabled: bool
     profile: Optional[str] = None
 
+class MCPServerToolsUpdate(BaseModel):
+    include: Optional[list[str]] = None
+    exclude: Optional[list[str]] = None
+    profile: Optional[str] = None
+
 class MCPCatalogInstall(BaseModel):
     name: str
     env: dict[str, str] = {}  # KEY=VALUE for entries declaring required env vars

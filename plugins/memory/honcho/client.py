@@ -441,7 +441,7 @@ class HonchoClientConfig:
         derives it from the active Hermes profile."""
         resolved_host = host or resolve_active_host()
         path = config_path or resolve_config_path()
-        if not path.exists():
+        if not path.exists():  # config-reader: ok — Honcho JSON, not Hermes config.yaml
             logger.debug("No global Honcho config at %s, falling back to env", path)
             return cls.from_env(host=resolved_host)
         try:
@@ -667,7 +667,7 @@ def _plugin_version() -> str:
     Not ``importlib.metadata``: an installed plugin directory carries the manifest but no dist-info.
     """
     with contextlib.suppress(Exception):
-        for line in Path(__file__).with_name("plugin.yaml").read_text().splitlines():
+        for line in Path(__file__).with_name("plugin.yaml").read_text(encoding="utf-8-sig").splitlines():
             if line.startswith("version:"):
                 return line.split(":", 1)[1].strip().strip("\"'") or "unknown"
     return "unknown"

@@ -65,7 +65,7 @@ def resolve_relay_scope_cwds(
     backend = ""
     if not session_cwd:
         try:
-            from tools.terminal_scope import terminal_env
+            from terminal_backends.terminal_scope import terminal_env
 
             backend = terminal_env("TERMINAL_ENV", "local").strip().lower()
             session_cwd = _clean_cwd(terminal_env("TERMINAL_CWD", ""))

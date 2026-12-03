@@ -7,7 +7,7 @@ import hashlib
 import fnmatch
 import re
 from typing import Any, List
-from tools.ansi_strip import strip_tool_metadata_text
+from utils.text import strip_tool_metadata_text
 from tools.mcp.common import mcp_field
 
 logger = logging.getLogger("tools.mcp.client")

@@ -4,6 +4,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { I18nProvider, useI18n } from '@/i18n'
 import type { BundledLocale, I18nContextValue } from '@/i18n'
 
+import iconUrl from '../../assets/icon.png'
+
 import { Intro } from './intro'
 import stock from './intro-copy.jsonl?raw'
 
@@ -30,6 +32,12 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
 })
+it('keeps the Unitalk intro image', () => {
+  const { getByRole } = render(<Fixture />)
+
+  expect(getByRole('img', { name: 'Unitalk' }).getAttribute('src')).toBe(iconUrl)
+})
+
 it('translates every shipped stock body at the same personality and rotation position', async () => {
   vi.spyOn(Math, 'random').mockReturnValue(0)
 

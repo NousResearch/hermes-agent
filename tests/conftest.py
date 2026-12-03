@@ -389,10 +389,10 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     if tui_server_mod is not None and hasattr(tui_server_mod, "_served_profile_homes"):
         monkeypatch.setattr(tui_server_mod, "_served_profile_homes", set())
     # A classic CLI's gateway-session toolset reader is process-global too (``_ensure_gateway_session``).
-    tools_config_mod = sys.modules.get("hermes_cli.tools_config")
-    if tools_config_mod is not None and hasattr(tools_config_mod, "_gateway_plugin_toolsets"):
-        monkeypatch.setattr(tools_config_mod, "_gateway_plugin_toolsets", None)
-        monkeypatch.setattr(tools_config_mod, "_gateway_plugin_toolset_platforms", None, raising=False)
+    toolsets_mod = sys.modules.get("tools.toolsets")
+    if toolsets_mod is not None and hasattr(toolsets_mod, "_gateway_plugin_toolsets"):
+        monkeypatch.setattr(toolsets_mod, "_gateway_plugin_toolsets", None)
+        monkeypatch.setattr(toolsets_mod, "_gateway_plugin_toolset_platforms", None)
 
     # 4. Deterministic locale / timezone / hashseed. CI runs in UTC with
     #    C.UTF-8 locale; local dev often doesn't. Pin everything.
@@ -452,7 +452,7 @@ def _isolate_hermes_home(_hermetic_environment):
 def _reset_foreground_exit_fence():
     """A test that drives a hard-exit path raises the one-way foreground-spawn fence; lower it after."""
     yield
-    if (base := sys.modules.get("tools.environments.base")) is not None:
+    if (base := sys.modules.get("terminal_backends.environment")) is not None:
         base._exit_fenced = False
 
 
@@ -614,6 +614,8 @@ def _neutralize_macos_keychain_creds(request, monkeypatch):
         lambda *_args, **_kwargs: None,
         raising=False,
     )
+    # The refresh guard and the metadata lookup read the item directly; "no item" here too.
+    monkeypatch.setattr(_mod, "_find_claude_code_keychain_item", lambda: None, raising=False)
     return
 
 
@@ -782,7 +784,7 @@ def _state_db_write_guard(request, monkeypatch):
 #
 # The skill ``test-suite-cascade-diagnosis`` documents the cascade patterns
 # this replaces; the running example was ``test_command_guards`` failing
-# 12/15 CI runs because ``tools.approval._session_approved`` carried
+# 12/15 CI runs because ``approval.gate._session_approved`` carried
 # approvals from one test's session into another's.
 
 

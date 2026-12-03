@@ -20,6 +20,7 @@ from pathlib import Path
 from socketserver import ThreadingMixIn
 from typing import Any, Callable, Dict, FrozenSet, Optional
 from urllib.parse import parse_qs, urlparse
+from agent.deadline import poll_until
 from hermes_cli.auth_constants import (
     AuthError, DEFAULT_NOUS_PORTAL_URL, DEVICE_AUTH_POLL_INTERVAL_CAP_SECONDS,
     DEVICE_CODE_GRANT_TYPE, OAUTH_OVER_SSH_DOCS_URL, httpx)
@@ -180,12 +181,9 @@ def _serve_loopback_callback(
     """Serve *server* until the redirect lands in *result* or the deadline passes; always closes."""
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
     thread.start()
-    deadline = time.monotonic() + max(5.0, timeout_seconds)
     try:
-        while time.monotonic() < deadline:
-            if result["code"] or result["error"]:
-                return result
-            time.sleep(0.1)
+        if poll_until(lambda: result["code"] or result["error"], max(5.0, timeout_seconds), 0.1):
+            return result
     finally:
         server.shutdown()
         server.server_close()

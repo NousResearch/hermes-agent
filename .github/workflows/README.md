@@ -69,7 +69,7 @@ Stable Release completed (failed) → stable-release-publication.yml (rerun fail
 
 A reusable workflow does not show up as its own run in the Actions tab. Its
 jobs appear inside the caller's run, under the caller's job name (for example
-`Python tests / Run tests (1/2)`).
+`Python tests / Run tests (1/6)`).
 
 ### The `commit` input
 
@@ -148,19 +148,21 @@ starts no `workflow_run` workflow when it completes. This is why:
 
 ### Runners
 
-Linux x64 jobs use `unitalk-azure`; native Linux ARM64 image and Termux builds
-use `unitalk-azure-linux-arm`. Both self-hosted runners require Ubuntu
-24.04-compatible system packages, Git, Python, Docker, GitHub CLI and Azure CLI
-where needed. The Linux test suite uses 32 workers; smaller machines may need
-different timeouts or worker settings. Provision enough capacity for parallel
-matrices.
+The primary Linux CI and Docker jobs use `unitalk-azure`; native Linux ARM64
+image and Termux builds use `unitalk-azure-linux-arm`. These self-hosted runners
+require Ubuntu 24.04-compatible packages, Git, Python, Docker, GitHub CLI and
+Azure CLI where needed. The Linux test suite uses six slices of 16 workers;
+provision enough capacity for parallel matrices. Other workflows retain their
+existing Blacksmith or GitHub-hosted runners.
 
 The current runners are persistent, not ephemeral. PR jobs execute untrusted
 code, so they must be isolated from privileged jobs, networks and credentials;
 do not expose a privileged Azure managed identity to PR jobs. Windows and macOS
 jobs retain their existing hosted runners. Docker manifest publication stays on
 GitHub-hosted `ubuntu-latest` because of previous `imagetools` failures on
-other runners.
+other runners. Jobs that only run `docker buildx imagetools` set up buildx with
+`docker/setup-buildx-action` and `driver: docker`: the Blacksmith builder's
+fallback may redirect a manifest PUT into a GET.
 
 ---
 
@@ -225,11 +227,11 @@ of every suite that reads it.
 |---|---|---|---|
 | Detect affected areas | inline | always | never |
 | Python tests | `tests.yml` | `python` or `e2e` or `e2e_upgrade` | none of those lanes |
-| ↳ `Run tests (1/2, 2/2)` | | always inside `tests.yml` | |
+| ↳ `Run tests (1/6 … 6/6)` | | always inside `tests.yml` | |
 | ↳ `e2e` | | `e2e` lane (release or dispatch) | every PR and every push to `main` |
 | ↳ `e2e-upgrade-plan`, `e2e-upgrade (shard)` | | `e2e_upgrade` lane (release or dispatch) | every PR and every push |
 | OS-specific tests | `tests-os.yml` | `python` or `desktop_updater` or `e2e` or `e2e_upgrade` | none of those |
-| ↳ macOS (2 slices), Windows x64, Windows arm64 (2 slices) | | always inside `tests-os.yml`; the real Windows hand-off tests only with `desktop_updater` | |
+| ↳ macOS, Windows x64, Windows arm64 (2 slices) | | always inside `tests-os.yml`; the real Windows hand-off tests only with `desktop_updater` | |
 | ↳ Windows install + update E2E: `Plan Windows install + update journeys`, then one job per journey file | `windows-install-update-e2e.yml` | `e2e_upgrade` (release or dispatch) | PRs and pushes |
 | ↳ Windows E2E (real processes) | | `e2e` (release or dispatch) | PRs and pushes |
 | Python lints | `lint.yml` (one job) | `python` or `frontend`; the job itself skips a frontend-only push | neither |

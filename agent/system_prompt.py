@@ -318,8 +318,8 @@ def _skills_prompt(agent: Any) -> str:
     categories to names-only — never hidden, every name stays visible."""
     if not any(name in agent.valid_tool_names for name in ['skills_list', 'skill_view', 'skill_manage']):
         return ""
-    import model_tools
-    avail_toolsets = {model_tools.get_toolset_for_tool(tool_name) for tool_name in agent.valid_tool_names} - {None, ""}
+    from tools import schemas as tool_schemas
+    avail_toolsets = {tool_schemas.get_toolset_for_tool(tool_name) for tool_name in agent.valid_tool_names} - {None, ""}
     try:
         from agent.coding_context import coding_compact_skill_categories
         _compact_cats = coding_compact_skill_categories(platform=agent.platform, cwd=resolve_context_cwd())
@@ -362,7 +362,7 @@ def _bot_mode_parts(agent: Any) -> list[str]:
     date pinned in a months-long session is misinformation."""
     parts: list[str] = []
     try:
-        from tools.bot_mode_probe import BOT_CHAT_TITLE, epoch_line, get_bot_mode_protocol_section
+        from bots.roster_probe import BOT_CHAT_TITLE, epoch_line, get_bot_mode_protocol_section
         _title = str(getattr(agent, "_session_title_hint", "") or "").strip()
         if not _title:
             from agent.agent_init_session import agent_interface
@@ -595,9 +595,11 @@ def _guidance_parts(agent: Any) -> list[str]:
     parts.append(_tool_guidance_block(agent))  # None/empty entries are dropped by _join_tier
     if not agent.valid_tool_names:
         return parts
-    # Steering only lands inside tool results, so only reachable with tools; a one-shot has nobody to steer it.
+    # Steering only lands inside tool results, so only reachable with tools. A one-shot has nobody to
+    # steer it, and a cron agent is never in any live-session map a steer is routed through: teaching
+    # either the trusted marker only gives the model a format to imitate and then obey (#82877).
     from agent.oneshot_footprint import agent_is_oneshot
-    if not agent_is_oneshot(agent):
+    if getattr(agent, "platform", None) != "cron" and not agent_is_oneshot(agent):
         parts.append(STEER_CHANNEL_NOTE)
     # agent.tool_use_enforcement / agent.execution_guidance: "auto" (default)
     # matches the hardcoded model lists; true/false force; a list gives custom
@@ -736,7 +738,7 @@ def _post_workspace_parts(agent: Any) -> list[str]:
     parts: list[str] = []
     if getattr(agent, "_environment_probe", True):
         try:
-            from tools.env_probe import get_environment_probe_line
+            from agent.environment_probe import get_environment_probe_line
             parts.append(get_environment_probe_line())
         except Exception:
             pass  # Probe failure must never block prompt build.

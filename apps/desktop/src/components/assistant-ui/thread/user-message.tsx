@@ -336,7 +336,10 @@ interface UserBubbleActionsProps {
  *  inside the bubble footer instead (see `TouchUserBubble`). */
 const UserBubbleActions: FC<UserBubbleActionsProps> = props => {
   return (
-    <div className="pointer-events-none absolute right-2 bottom-2 z-10 flex items-center gap-1 rounded-md bg-(--dt-user-bubble) pl-1 opacity-0 transition-opacity group-hover/user-message:opacity-100 group-hover/user-message:transition-none group-focus-within/user-message:opacity-100">
+    <div
+      className="pointer-events-none absolute right-2 bottom-2 z-10 flex items-center gap-1 rounded-md bg-(--dt-user-bubble) pl-1 opacity-0 transition-opacity group-hover/user-message:opacity-100 group-hover/user-message:transition-none group-focus-within/user-message:opacity-100"
+      data-slot="aui_user-bubble-tail"
+    >
       <MessageHoverTime className={cn(!props.showStop && !props.showRestore && 'pr-0.5')} />
       <BubbleStopRestore {...props} touch={false} />
     </div>

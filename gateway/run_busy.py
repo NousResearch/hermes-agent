@@ -22,6 +22,7 @@ from gateway.config import Platform
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
+from gateway.session_identity import receiving_bridge_home
 from gateway.whatsapp_identity import canonical_whatsapp_identifier
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -543,6 +544,7 @@ class GatewayBusySessionMixin:
         }
         if (
             same_security_context
+            and not existing.reply_context_conflicts(event)  # one merged event keeps one reply
             and MessageType.PHOTO in merge_types
             and merge_types <= {MessageType.TEXT, MessageType.PHOTO}
         ):
@@ -683,7 +685,7 @@ class GatewayBusySessionMixin:
         # not queue behind a turn that can't start until it resolves (auto-deny deadlock). Gated on
         # has_blocking_approval so a conversational "yes" never fires a command.
         try:
-            from tools.approval import has_blocking_approval
+            from approval.gate import has_blocking_approval
             # --- Approval response routing (#46866) --- When the agent is blocked waiting for a
             # dangerous-command approval, plain-text responses like "yes" or "approve" must be routed to the
             # approval handler instead of being steered/queued/interrupted. Slash forms (/approve, /deny)
@@ -1476,7 +1478,7 @@ class GatewayBusySessionMixin:
         if source.chat_type == "dm" and source.platform == Platform.WHATSAPP:
             # Match the same text build_session_key keyed: WhatsApp DM chat ids are canonicalised
             # there, so a raw JID/LID alias would never line up with the stored key.
-            chat_id = canonical_whatsapp_identifier(chat_id) or chat_id
+            chat_id = canonical_whatsapp_identifier(chat_id, receiving_bridge_home(source)) or chat_id
         namespace = ":".join(own_key.split(":", 2)[:2])
         prefix = f"{namespace}:{source.platform.value}:"
         scope_id = str(getattr(source, "scope_id", None) or "") or None
@@ -1691,7 +1693,7 @@ class GatewayBusySessionMixin:
         """Ask the user to confirm a slash command; ``handler(choice)`` runs on "once"/"always"/
         "cancel" and its return is sent as a message. Returns None if buttons rendered, else the
         text-fallback message (which IS the ack)."""
-        from tools import slash_confirm as _slash_confirm_mod
+        from approval import slash_confirm as _slash_confirm_mod
         source = event.source
         session_key = self._session_key_for_source(source)
         # object.__new__ test runners lack the counter; fall back to a local one.
@@ -1703,7 +1705,7 @@ class GatewayBusySessionMixin:
 
         # Register FIRST so a fast button click cannot race the send_slash_confirm return. The
         # command runs outside any turn: its sender is the requester, never a bound turn's actor.
-        from tools.approval_context import prompt_authority
+        from approval.context import prompt_authority
         actor = event if event.user_id is not None else source  # as session_context binds it
         _slash_confirm_mod.register(session_key, confirm_id, command, handler, authority=prompt_authority(
             str(event.sender_id() or ""), str(actor.user_name or ""), str(getattr(source, "chat_type", None) or "")))

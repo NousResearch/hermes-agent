@@ -277,6 +277,12 @@ and repair managed entries, including requests with `--force`.
 
 ## Developer workflow {#developer-workflow}
 
+Plugin setup that the operator explicitly approves can prepare a candidate's
+declared Python dependencies with `pm.sync_venv(explicit=True,
+plugins=pm.Candidates([plugin_dir]))`. PM retains the enabled plugin set and
+adds the candidate; if the running process cannot import the prepared package,
+restart Hermes before continuing setup.
+
 Activation asks PM to prepare or sync the toolchain for a source checkout, then
 makes it available in the shell. It does not select your editor's Python
 interpreter or redirect an installed desktop app to this checkout.

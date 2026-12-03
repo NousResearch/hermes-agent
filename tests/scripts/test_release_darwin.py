@@ -95,6 +95,16 @@ def test_merges_native_legs_and_preserves_release_metadata():
     assert light_plan["key"] == f"{selection['directory']}/{selection['fileName']}"
 
 
+def test_accepts_unitalk_macos_names_without_changing_feed_keys():
+    legs, _ = _inputs()
+    unitalk = {key: text.replace("HermesBundled-", "Unitalk-") for key, text in legs.items()}
+    plan = merge_mac_feeds(unitalk, "v0.28.0")
+    assert plan["key"] == "releases/darwin/stable/stable-mac.yml"
+    assert all("Unitalk-" in item["url"] for item in parse_mac_feed(plan["text"])["files"])
+    with pytest.raises(ValueError):
+        merge_mac_feeds({key: text.replace("Unitalk-", "UnitalkLight-") for key, text in unitalk.items()}, "v0.28.0")
+
+
 @pytest.mark.parametrize(
     "kind", ["missing", "version", "variant", "hash", "legacy", "traversal"]
 )

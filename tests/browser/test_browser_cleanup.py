@@ -285,8 +285,8 @@ class _Completed:
 @pytest.fixture
 def fake_sandbox(monkeypatch, isolated_sessions):
     from browser import session_sandbox as browser_session_sandbox
-    from tools.bot_desktop import runtime, sandbox_host
-    from tools.environments import streams
+    from bots.desktop import runtime, sandbox_host
+    from terminal_backends import streams
     sandbox, env = _FakeSandbox(), object()
     monkeypatch.setattr(browser_session_sandbox, "_launched", {}, raising=False)
     monkeypatch.setattr(browser_session_sandbox, "_confirmed", {}, raising=False)
@@ -374,7 +374,7 @@ class TestSandboxBrowserOwnership:
     def test_a_failed_start_stops_the_chromium_it_spawned(self, fake_sandbox, monkeypatch, failure):
         from browser import session_sandbox as browser_session_sandbox
         from browser.session_sandbox import create_sandbox_session
-        from tools.environments import streams
+        from terminal_backends import streams
         if failure == "never-ready":
             fake_sandbox.port_published = False
             monkeypatch.setattr(browser_session_sandbox, "_LAUNCH_TIMEOUT_S", 0.0)
@@ -455,8 +455,8 @@ class _FakeContainers:
 @pytest.fixture
 def fake_containers(monkeypatch, isolated_sessions):
     from browser import session_sandbox as browser_session_sandbox
-    from tools.bot_desktop import runtime, sandbox_host
-    from tools.environments import streams
+    from bots.desktop import runtime, sandbox_host
+    from terminal_backends import streams
     containers = _FakeContainers()
     monkeypatch.setattr(browser_session_sandbox, "_launched", {}, raising=False)
     monkeypatch.setattr(browser_session_sandbox, "_confirmed", {}, raising=False)

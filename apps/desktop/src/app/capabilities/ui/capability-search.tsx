@@ -1,3 +1,5 @@
+import './capability-search.css'
+
 import type { ReactNode } from 'react'
 
 import { Badge } from '@/components/ui/badge'
@@ -6,9 +8,10 @@ import { Codicon } from '@/components/ui/codicon'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { SearchField } from '@/components/ui/search-field'
 import { useIsMobile } from '@/hooks/use-mobile'
+import { usePortalShell } from '@/store/shell-variant'
 
 /** The one search field every Capabilities tab uses: the boxed SearchField
- *  with the tab's name as a scope badge and the tab's own actions (add, view
+ *  (classic: with the tab's name as a scope badge) and the tab's own actions (add, view
  *  toggle, …) at the end. Callers own the column it sits in and the query. */
 export function CapabilitySearch({
   actions,
@@ -35,12 +38,13 @@ export function CapabilitySearch({
   value: string
 }) {
   const isMobile = useIsMobile()
+  const redesigned = usePortalShell()
   // The scope badge is noise on a narrow header, so it drops on every tab.
   // Only a page that supplies a menu also collapses its inline actions; the
   // rest (Skills, Connectors…) keep those actions inline at every width.
   const compact = isMobile && Boolean(menuActions)
 
-  const trailingAction = compact ? (
+  const toolbarActions = compact ? (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button aria-label={menuLabel ?? scope} className="shrink-0" size="icon-xs" variant="ghost">
@@ -57,12 +61,13 @@ export function CapabilitySearch({
     </div>
   ) : undefined
 
-  return (
+  const field = (
     <SearchField
       containerClassName="h-10 w-full min-w-0 rounded-2xl bg-(--dt-card) py-0"
+      escapeClears
       hints={hints}
       leadingContent={
-        isMobile ? undefined : (
+        isMobile || redesigned ? undefined : (
           <Badge size="xs" variant="muted">
             {scope}
           </Badge>
@@ -70,9 +75,18 @@ export function CapabilitySearch({
       }
       onChange={onChange}
       placeholder={placeholder}
-      trailingAction={trailingAction}
+      trailingAction={redesigned ? undefined : toolbarActions}
       value={value}
       variant="box"
     />
+  )
+
+  return redesigned ? (
+    <div className="capability-search-v2">
+      {field}
+      {toolbarActions}
+    </div>
+  ) : (
+    field
   )
 }

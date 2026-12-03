@@ -13,6 +13,14 @@ export const jaBoot = {
       startingDesktopConnection: 'デスクトップ接続を開始中',
       startingHermesDesktop: 'Unitalk Desktop を起動中…'
     },
+    // Webapp の起動時テキスト：ブラウザータブはデスクトップアプリを名乗らない（lib/boot-copy）。
+    webapp: {
+      ready: 'Unitalk の準備ができました',
+      steps: {
+        startingConnection: '接続を開始中',
+        startingHermes: 'Unitalk を起動中…'
+      }
+    },
     errors: {
       backgroundExited: 'Unitalk バックグラウンドプロセスが終了しました。',
       backgroundExitedDuringStartup: '起動中に Unitalk バックグラウンドプロセスが終了しました。',

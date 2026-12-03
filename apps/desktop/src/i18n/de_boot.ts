@@ -13,6 +13,14 @@ export const deBoot = {
       startingDesktopConnection: 'Desktop-Verbindung wird gestartet',
       startingHermesDesktop: 'Unitalk Desktop wird gestartet…'
     },
+    // Die Boot-Texte der Webapp: ein Browser-Tab nennt nicht die Desktop-App (lib/boot-copy).
+    webapp: {
+      ready: 'Unitalk ist bereit',
+      steps: {
+        startingConnection: 'Verbindung wird gestartet',
+        startingHermes: 'Unitalk wird gestartet…'
+      }
+    },
     errors: {
       backgroundExited: 'Der Unitalk-Hintergrundprozess wurde beendet.',
       backgroundExitedDuringStartup: 'Der Unitalk-Hintergrundprozess wurde während des Starts beendet.',

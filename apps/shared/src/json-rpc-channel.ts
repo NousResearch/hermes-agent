@@ -35,11 +35,14 @@ export interface ServerRequest<M extends string = string, P extends ServerReques
    * Route the answer back to the backend that asked. Idempotent: the first
    * `respond` (or `fail`) wins; a request re-delivered after a reconnect
    * (`open_requests`) reuses the id, so a stale card answering twice is a
-   * no-op on the wire.
+   * no-op on the wire. Returns `false` when nothing was sent (no socket is
+   * bound, or the send threw): the request stays unanswered, so the caller
+   * keeps its card up and a later `respond` on a reattached socket still
+   * answers. Like `ServerRequestHandler`, only an explicit `false` means no.
    */
-  respond: (result: Record<string, unknown>) => void
-  /** Answer with a JSON-RPC error (the backend treats it as unanswered). */
-  fail: (code: number, message: string) => void
+  respond: (result: Record<string, unknown>) => boolean | void
+  /** Answer with a JSON-RPC error (the backend treats it as unanswered). `false` as for `respond`. */
+  fail: (code: number, message: string) => boolean | void
   /**
    * "No window here shows this session" for a window-owned bridge. Sent only
    * to a backend that counts it as one client declining rather than as the
@@ -414,18 +417,28 @@ export class JsonRpcRequestChannel {
   deliverRequest(id: string, method: string, params: ServerRequestParams, replayed = false): boolean {
     let settled = false
 
-    const send = (frame: Record<string, unknown>) => {
+    // Settles only once a frame reached a transport. With none bound (or a send that throws) the
+    // generation is gone and the backend still waits: report it so the caller keeps the card up.
+    const send = (frame: Record<string, unknown>): boolean => {
       if (settled) {
-        return
+        return true
+      }
+
+      const transport = this.transport
+
+      if (!transport) {
+        return false
+      }
+
+      try {
+        transport.send(JSON.stringify({ jsonrpc: '2.0', id, ...frame }))
+      } catch {
+        return false
       }
 
       settled = true
 
-      try {
-        this.transport?.send(JSON.stringify({ jsonrpc: '2.0', id, ...frame }))
-      } catch {
-        // The generation is gone; the backend withdraws the request itself (timeout / reconnect replay).
-      }
+      return true
     }
 
     const request: ServerRequest = {
@@ -437,7 +450,7 @@ export class JsonRpcRequestChannel {
       fail: (code, message) => send({ error: { code, message } }),
       decline: message => {
         if (this.backendCountsDeclines) {
-          send({ error: { code: JSON_RPC_SESSION_NOT_SHOWN, message } })
+          void send({ error: { code: JSON_RPC_SESSION_NOT_SHOWN, message } })
         }
       }
     }

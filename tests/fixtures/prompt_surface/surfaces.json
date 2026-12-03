@@ -2,7 +2,7 @@
   "cli-code.claude": {
     "prompt_tokens": {
       "context": 134,
-      "stable": 2098,
+      "stable": 2104,
       "volatile": 1997
     },
     "tool_tokens": 9444,
@@ -98,7 +98,7 @@
       "stable": 2688,
       "volatile": 1994
     },
-    "tool_tokens": 9597,
+    "tool_tokens": 9524,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -157,7 +157,7 @@
   "cron.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1480,
+      "stable": 1286,
       "volatile": 1998
     },
     "tool_tokens": 9444,
@@ -188,7 +188,7 @@
   "desktop.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1763,
+      "stable": 1821,
       "volatile": 1998
     },
     "tool_tokens": 10100,

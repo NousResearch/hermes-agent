@@ -358,6 +358,7 @@ import { notifyLauncherWindowRevealed } from './linux-launcher-ready'
 import { parseNvidiaDriverMajor, parseNvidiaDriverVersion } from './linux-nvidia-egl-fallback'
 import { createNvidiaEglRecovery } from './linux-nvidia-egl-recovery'
 import { relaunchIfNoSandboxCameTooLate } from './linux-sandbox-relaunch'
+import { setupLinuxWindowControls } from './linux-window-controls'
 import { createLocalBackendLifecycle, waitForTeardown } from './local-backend-lifecycle'
 import { localProfileIsLive } from './local-profile-liveness'
 import { resolveIpcFileReadPath, resolveMediaStreamFile, resolvePreviewTargetPath } from './local-read-path'
@@ -1422,10 +1423,6 @@ const windowChrome = createWindowChromeBands<BrowserWindow>({
   }
 })
 
-// Right-edge window-control reservation lives in titlebar-overlay-width.ts
-// (pure + unit-testable); computeNativeOverlayWidth() applies it per platform.
-// It's only the pre-layout fallback — the renderer measures the exact overlay
-// width live via the Window Controls Overlay API.
 // The apple-touch PNG bakes in the macOS-style ~10% margin, which is correct
 // for the dock but renders visibly smaller than neighboring taskbar icons on
 // Windows, where icons are full-bleed. Windows prefers the full-bleed
@@ -1442,6 +1439,7 @@ const APP_ICON_PATHS = appIconCandidates({
 })
 
 let rendererTitleBarTheme = null
+const LINUX_WINDOW_CONTROLS_HIDDEN = setupLinuxWindowControls(ipcMain, app.getPath('userData'), IS_WSL)
 
 // Force the NATIVE window appearance (vibrancy material, titlebar, the
 // pre-first-paint window background) to follow the APP theme instead of the
@@ -1652,6 +1650,7 @@ const TITLEBAR_OVERLAY_COLOR = 'rgba(1, 0, 0, 0)'
 // hermes:window-control IPC channel. See titleBarOverlayOptions.
 function getTitleBarOverlayOptions(win?, kind: WindowChromeKind = windowChrome.kindOf(win)) {
   return titleBarOverlayOptions({
+    linuxControlsHidden: LINUX_WINDOW_CONTROLS_HIDDEN,
     platform: IS_MAC ? 'mac' : IS_WINDOWS ? 'windows' : IS_WSL ? 'wslg' : 'linux',
     darwinMajor: DARWIN_MAJOR,
     titlebarHeight: windowChrome.titlebarHeightFor(kind),
@@ -5988,7 +5987,8 @@ function getWindowButtonPosition(win = mainWindow) {
   return win?.getWindowButtonPosition?.() || windowChrome.buttonPositionFor(windowChrome.kindOf(win))
 }
 
-const getNativeOverlayWidth = () => nativeOverlayWidth({ isWindows: IS_WINDOWS, isWsl: IS_WSL, isMac: IS_MAC })
+const getNativeOverlayWidth = () =>
+  nativeOverlayWidth({ isMac: IS_MAC, linuxControlsHidden: LINUX_WINDOW_CONTROLS_HIDDEN })
 
 function getWindowState(win = mainWindow) {
   return buildNativeWindowState({

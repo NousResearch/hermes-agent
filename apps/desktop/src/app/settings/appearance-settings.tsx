@@ -88,6 +88,7 @@ import {
   InterfaceModeSettings,
   RedesignedInterfaceToggle
 } from './interface-mode-settings'
+import { LinuxWindowControlsSetting } from './linux-window-controls-setting'
 import { MinimizeToTraySetting } from './minimize-to-tray-setting'
 import { PetSettings } from './pet-settings'
 import { ListRow, RowFootnoteAction, SectionHeading, SettingsContent, ToggleRow } from './primitives'
@@ -823,6 +824,7 @@ function WindowDeviceRows() {
     <>
       <TabStripRow />
       <AppActionsRow />
+      <LinuxWindowControlsSetting />
       <div id={settingElementId(ids.minimizeToTray)}>
         <MinimizeToTraySetting />
       </div>

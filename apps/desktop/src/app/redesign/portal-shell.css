@@ -728,8 +728,8 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 :root[data-shell='portal'] .portal-panel-reveal {
   position: fixed;
   z-index: var(--portal-layer-stage-overlay);
-  inset-block-start: calc(var(--titlebar-band-height) + var(--portal-chat-bar-height) + var(--portal-panel-reveal-inset));
-  inset-inline-start: calc(var(--portal-rail-reserve) + var(--portal-panel-reveal-inset));
+  inset-block-start: max(calc(var(--titlebar-band-height) + var(--portal-chat-bar-height) + var(--portal-panel-reveal-inset)), var(--window-native-top, 0px));
+  inset-inline-start: calc(var(--global-nav-width) + var(--portal-panel-reveal-inset));
   inline-size: var(--portal-panel-reveal-width);
   block-size: var(--portal-panel-reveal-height);
   border: 1px solid var(--portal-stroke-floating);
@@ -1447,9 +1447,13 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
    run to the window's end would put its rows under the rail's buttons. Between two rails, a wide
    pane's sheet stops at the first as well. */
 @media (min-width: 640px) {
+  :root[data-shell='portal'] [data-narrow-overlay-side='left'] {
+    inset-inline-start: var(--global-nav-width);
+  }
+
   :root[data-shell='portal'][data-developer-rail] [data-narrow-overlay-side='right'] {
     inset-inline-end: var(--portal-developer-rail-width);
-    --portal-sheet-end-max-width: calc(100% - var(--portal-rail-width) - var(--portal-developer-rail-width));
+    --portal-sheet-end-max-width: calc(100% - var(--global-nav-width) - var(--portal-developer-rail-width));
   }
 }
 

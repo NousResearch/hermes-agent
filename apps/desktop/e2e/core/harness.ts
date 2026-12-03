@@ -123,16 +123,12 @@ export function writeProviderHome(
   dir: string,
   providerUrl: string,
   extra = '',
-  approvals: 'manual' | 'off' = 'off',
-  options?: { seedDiscoverySplashes?: boolean }
+  approvals: 'manual' | 'off' = 'off'
 ): void {
   fs.mkdirSync(dir, { recursive: true })
   fs.writeFileSync(path.join(dir, 'config.yaml'), providerConfigYaml(providerUrl, extra, approvals))
   fs.writeFileSync(path.join(dir, '.env'), 'MOCK_API_KEY=core-e2e-key\n')
-
-  if (options?.seedDiscoverySplashes !== false) {
-    seedUiPreferences(dir, DISCOVERY_SPLASHES_SEEN, { overwrite: false })
-  }
+  seedUiPreferences(dir, DISCOVERY_SPLASHES_SEEN, { overwrite: false })
 }
 
 const CREDENTIAL_RE = /(_API_KEY|_TOKEN|_SECRET|_PASSWORD|_CREDENTIALS|_ACCESS_KEY|_PRIVATE_KEY|_BASE_URL)$/

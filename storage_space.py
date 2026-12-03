@@ -16,7 +16,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from hermes_constants import get_default_hermes_root
+from hermes_constants import DISK_RESERVE_NAME, get_default_hermes_root
 
 NO_SPACE_ERRNOS = (errno.ENOSPC, errno.EDQUOT)  # a per-user quota is the same condition to the user
 # Arm only while this many times the reserve is free: arming must never be what fills the disk, and a
@@ -41,7 +41,7 @@ def no_space_at(directory: str | os.PathLike) -> bool:
 
 
 def _reserve() -> Path:
-    return get_default_hermes_root() / ".disk_reserve"  # one per root: its profiles share the filesystem
+    return get_default_hermes_root() / DISK_RESERVE_NAME  # one per root: its profiles share the filesystem
 
 
 def release_reserve() -> bool:

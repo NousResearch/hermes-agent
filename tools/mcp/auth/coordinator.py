@@ -94,18 +94,18 @@ class HermesMCPOAuthProvider(HermesProviderMixin, *_SDK_BASES):
                 enforce_refresh_token_issuer(self.context)
 
     async def _prefetch_oauth_metadata(self) -> None:
-        from tools.mcp.client import sdk_httpx
+        from tools.mcp.client import sdk_httpx  # health: allow PLC0415 -- avoid coordinator<->client cycle
         httpx = sdk_httpx()
         if httpx is None:
             return
-        from mcp.client.auth.utils import (
+        from mcp.client.auth.utils import (  # health: allow PLC0415 -- keep mcp SDK lazy on startup
             build_oauth_authorization_server_metadata_discovery_urls,
             build_protected_resource_metadata_discovery_urls,
             create_oauth_metadata_request,
             handle_auth_metadata_response,
             handle_protected_resource_response,
         )
-        from tools.mcp.oauth_provider import stamp_default_user_agent
+        from tools.mcp.oauth_provider import stamp_default_user_agent  # health: allow PLC0415 -- keep mcp SDK lazy on startup
         server_url = self.context.server_url
 
         async def _send(client, url: str, label: str):
@@ -115,37 +115,56 @@ class HermesMCPOAuthProvider(HermesProviderMixin, *_SDK_BASES):
                 logger.debug("MCP OAuth '%s': %s discovery to %s failed: %s", self._hermes_server_name, label, url, exc)
                 return None
 
+        async def _first_valid(urls: list[str], label: str, parse_fn):
+            tasks = [asyncio.create_task(_send(client, url, label)) for url in urls]
+            try:
+                for idx, task in enumerate(tasks):
+                    resp = await task
+                    if resp is None:
+                        continue
+                    done, value = await parse_fn(resp)
+                    if done:
+                        for tail in tasks[idx + 1:]:
+                            tail.cancel()
+                        return value
+                return None
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+        async def _parse_prm(resp):
+            prm = await handle_protected_resource_response(resp)
+            return (True, prm) if prm else (False, None)
+
+        async def _parse_asm(resp):
+            ok, asm = await handle_auth_metadata_response(resp)
+            if not ok:
+                return True, None
+            return (True, asm) if asm else (False, None)
+
         async with httpx.AsyncClient(timeout=10.0) as client:
             prm_urls = build_protected_resource_metadata_discovery_urls(None, server_url)
-            prm_resps = await asyncio.gather(*(_send(client, url, "PRM") for url in prm_urls))
-            for resp in prm_resps:
-                prm = await handle_protected_resource_response(resp) if resp is not None else None
-                if prm:
-                    self.context.protected_resource_metadata = prm
-                    if prm.authorization_servers:
-                        self.context.auth_server_url = str(prm.authorization_servers[0])
-                    break
+            prm = await _first_valid(prm_urls, "PRM", _parse_prm)
+            if prm:
+                self.context.protected_resource_metadata = prm
+                if prm.authorization_servers:
+                    self.context.auth_server_url = str(prm.authorization_servers[0])
             asm_urls = build_oauth_authorization_server_metadata_discovery_urls(
                 self.context.auth_server_url, server_url
             )
-            asm_resps = await asyncio.gather(*(_send(client, url, "ASM") for url in asm_urls))
-            for resp in asm_resps:
-                if resp is None:
-                    continue
-                ok, asm = await handle_auth_metadata_response(resp)
-                if not ok:
-                    break
-                if asm:
-                    self.context.oauth_metadata = asm
-                    storage = self._hermes_storage()
-                    if storage is not None:
-                        storage.save_oauth_metadata(asm)
-                    logger.debug(
-                        "MCP OAuth '%s': pre-flight ASM discovered token_endpoint=%s",
-                        self._hermes_server_name,
-                        asm.token_endpoint,
-                    )
-                    break
+            asm = await _first_valid(asm_urls, "ASM", _parse_asm)
+            if asm:
+                self.context.oauth_metadata = asm
+                storage = self._hermes_storage()
+                if storage is not None:
+                    storage.save_oauth_metadata(asm)
+                logger.debug(
+                    "MCP OAuth '%s': pre-flight ASM discovered token_endpoint=%s",
+                    self._hermes_server_name,
+                    asm.token_endpoint,
+                )
 
     def _persist_oauth_metadata_if_changed(self) -> None:
         meta = self.context.oauth_metadata
@@ -342,19 +361,24 @@ class MCPOAuthManager:
         with self._entries_lock:
             return self._entries.pop(self._key(server_name, hermes_home), None)
 
-    def close(self) -> None:
+    def close(self, *, loop: Optional[asyncio.AbstractEventLoop] = None, clear_entries: bool = True) -> None:
         with self._entries_lock:
             entries = list(self._entries.values())
-            self._entries.clear()
+            if clear_entries:
+                self._entries.clear()
         for task in list(self._inflight_tasks):
+            if loop is not None and task.get_loop() is not loop:
+                continue
             if not task.done():
                 task.cancel()
-        self._inflight_tasks.clear()
+            self._inflight_tasks.discard(task)
         for entry in entries:
-            for fut in list(entry.pending_401.values()):
+            for key, fut in list(entry.pending_401.items()):
+                if loop is not None and fut.get_loop() is not loop:
+                    continue
                 if not fut.done():
                     fut.set_result(False)
-            entry.pending_401.clear()
+                entry.pending_401.pop(key, None)
 
     async def invalidate_if_disk_changed(self, server_name: str, *, hermes_home: str | Path | None = None) -> bool:
         from tools.mcp.oauth import _get_token_dir, _safe_filename

@@ -137,13 +137,16 @@ class DashboardOAuthFlow:
 
     def snapshot(self) -> dict:
         with self._lock:
-            return {
+            snap = {
                 "flow_id": self.flow_id,
                 "server_name": self.server_name,
                 "status": self.status,
                 "authorization_url": self.authorization_url,
                 "error": self.error,
             }
+            if self.discovery_error:
+                snap["discovery_error"] = self.discovery_error
+            return snap
 
     def mark_worker_done(self) -> None:
         self._worker_done.set()

@@ -263,6 +263,8 @@ def _stop_mcp_loop(*, only_if_idle: bool = False) -> bool:
     except Exception as exc:
         logger.warning("Unable to close MCP event loop cleanly: %s", exc)
     from tools.mcp.auth.coordinator import get_manager as _get_oauth_manager  # health: allow PLC0415 -- avoid loop<->auth.coordinator import cycle
-    _get_oauth_manager().close()
+    with _core._lock:
+        no_replacement_loop = _origin._mcp_loop is None
+    _get_oauth_manager().close(loop=loop, clear_entries=no_replacement_loop)
     _lifecycle._kill_orphaned_mcp_children(include_active=True)
     return True

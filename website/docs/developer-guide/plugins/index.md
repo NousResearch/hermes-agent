@@ -424,7 +424,7 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 | `tools.file_tools_paths` | `terminal_backends.workspace_paths` |
 | `tools.hook_output_spill` | `agent.hook_output_spill` |
 | `tools.interrupt` | `tools.context` |
-| `tools.mcp_oauth_manager` | `tools.mcp.oauth_manager` |
+| `tools.mcp_oauth_manager` | `tools.mcp.auth.coordinator` |
 | `tools.mcp_tool` | `tools.mcp.client` |
 | `tools.mcp_tool_common` | `tools.mcp.common` |
 | `tools.mcp_tool_config` | `tools.mcp.config` |

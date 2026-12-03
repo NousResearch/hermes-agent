@@ -314,7 +314,9 @@
   color: var(--portal-text-secondary);
 }
 
-/* ── Tool steps summary: quiet borderless inline rows (no stacked dashed boxes) ── */
+/* ── Tool steps summary (Figma 2750:10217 / 2750:10226 "collapsed tool calls") ──
+   Replaces legacy 40%-opacity dashed boxes with a 12px-radius container, solid 1px subtle hairline
+   border, quiet summary fill, 10px×16px padding, and no green dot. */
 
 :root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary],
 :root[data-shell='portal']
@@ -322,14 +324,14 @@
   [data-tool-count='1']
   [data-tool-row]:not([data-tool-open]) {
   --conversation-tool-font-size: var(--conversation-caption-font-size);
-  --conversation-line-height: calc(1.05rem * var(--chat-text-scale, 1));
-  --disclosure-caret-rest: 0.45;
-  padding: 0.25rem 0.5rem;
-  margin-inline: -0.5rem;
-  border: 0;
-  border-radius: var(--portal-radius-control);
-  background: transparent;
-  color: var(--ui-text-tertiary);
+  --conversation-line-height: calc(1rem * var(--chat-text-scale, 1));
+  --disclosure-caret-rest: 0.6;
+  overflow: hidden;
+  padding: 0.625rem 1rem;
+  border: 1px solid var(--portal-stroke-hairline);
+  border-radius: var(--portal-radius-tile);
+  background: var(--portal-raw-ink-2);
+  color: var(--portal-text-secondary);
   letter-spacing: var(--portal-tracking-ui);
   opacity: 1;
   transition: background-color var(--portal-motion-fast) var(--portal-ease), color var(--portal-motion-fast) var(--portal-ease);
@@ -341,8 +343,9 @@
   [data-tool-count='1']
   [data-tool-row]:not([data-tool-open]):is(:hover, :focus-within) {
   background-color: var(--portal-nav-fill-hover);
-  color: var(--portal-text-secondary);
+  color: var(--portal-text-primary);
 }
+
 :root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary] > div,
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
@@ -350,34 +353,7 @@
   [data-tool-row]:not([data-tool-open])
   > div {
   align-items: center;
-  gap: 0.375rem;
-}
-
-:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary] > div::before,
-:root[data-shell='portal']
-  [data-slot='aui_thread-content']
-  [data-tool-count='1']
-  [data-tool-row]:not([data-tool-open])
-  > div::before {
-  content: '';
-  flex: none;
-  width: 5px;
-  height: 5px;
-  background: var(--portal-conversation-done);
-  clip-path: polygon(
-    1px 0,
-    4px 0,
-    4px 1px,
-    5px 1px,
-    5px 4px,
-    4px 4px,
-    4px 5px,
-    1px 5px,
-    1px 4px,
-    0 4px,
-    0 1px,
-    1px 1px
-  );
+  gap: 0.5rem;
 }
 
 :root[data-shell='portal'] [data-tool-summary] > div > button,
@@ -385,7 +361,6 @@
   flex: 1;
   max-width: none;
 }
-
 /* The disclosure chevron, when the row has one, takes the far end. */
 :root[data-shell='portal'] [data-tool-summary] > div > button > span:last-child:not(:first-child),
 :root[data-shell='portal']

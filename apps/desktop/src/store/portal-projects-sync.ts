@@ -25,6 +25,7 @@ import {
   deletePortalProject,
   DETACHED_PORTAL_PROJECT,
   dropPortalProjectSessions,
+  markPortalProjectSessionsStale,
   mergeBackendPortalProjects,
   moveSessionToPortalProject,
   observePortalBackendSessionsSupport,
@@ -591,6 +592,8 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
         for (const projectId of changedHydratedIds) {
           if (expanded[projectId]) {
             void fetchPortalProjectSessions(owner, projectId, { force: true })
+          } else {
+            markPortalProjectSessionsStale(owner, projectId)
           }
         }
       }

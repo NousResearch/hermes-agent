@@ -599,6 +599,28 @@ describe('an older chat moved outside the loaded window', () => {
     ])
   })
 
+  it('fetches a collapsed project again on open after its members changed', async () => {
+    await moveOlder('s-closed', 'detached')
+    await syncPortalAgentProjects(owner)
+    // p_backend was opened and fetched earlier, then collapsed.
+    setPortalProjectSessionsLoaded(owner, 'p_backend', [], [], 0)
+    $portalProjectExpanded.set({})
+    const refiled = { ...older('s-closed'), project_id: 'p_backend' }
+    // Another device files the chat into p_backend; the tree sync reports the new member.
+    requestGatewayForAgent.mockImplementation(async (connection: unknown, profile: unknown, method: string) =>
+      method === 'projects.tree'
+        ? { projects: [{ id: 'p_backend', sessionCount: 1, sessionIds: ['s-closed'] }] }
+        : listBackendProject([refiled])(connection, profile, method)
+    )
+    await syncPortalAgentProjects(owner)
+    // Opening the project fetches without force, as the sidebar does.
+    await fetchPortalProjectSessions(owner, 'p_backend')
+
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get())).toEqual([
+      expect.objectContaining({ id: 's-closed', project_id: 'p_backend' })
+    ])
+  })
+
   it('keeps its move over a project list requested before the move', async () => {
     seedProjects()
     setPortalProjectSessionsLoaded(owner, 'p_backend', [older('s-early')], ['s-early'], 1)

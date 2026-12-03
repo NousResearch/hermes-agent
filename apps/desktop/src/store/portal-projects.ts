@@ -554,6 +554,18 @@ export function setPortalProjectSessionsLoaded(
   })
 }
 
+/** Forget a project's fetched rows after its members changed while it was collapsed, so opening it
+ *  fetches them again instead of showing the old list. */
+export function markPortalProjectSessionsStale(owner: AgentSidebarOwner, projectId: string): void {
+  const key = portalProjectCacheKey(owner, projectId)
+  const current = $portalProjectSessions.get()
+  const entry = current[key]
+
+  if (entry?.sessions) {
+    $portalProjectSessions.set({ ...current, [key]: { ...entry, sessions: null } })
+  }
+}
+
 export function setPortalProjectSessionsFailed(owner: AgentSidebarOwner, projectId: string): void {
   const key = portalProjectCacheKey(owner, projectId)
   const current = $portalProjectSessions.get()

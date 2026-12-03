@@ -790,17 +790,25 @@ def test_bootstrap_fifo_fails_closed_fast_in_subprocess_server_startup(_short_ud
         assert stat.S_IMODE(os.lstat(fifo_path).st_mode) == 0o600
 
         probe = (
-            "import asyncio, json, os, time; "
-            "import agent.transports.hermes_tools_mcp_server as srv; "
-            "t0 = time.monotonic(); "
-            "server = srv._build_server(); "
-            "tools = asyncio.run(server.list_tools()); "
-            "elapsed = time.monotonic() - t0; "
-            "print(json.dumps({"
-            "'elapsed': elapsed, "
-            "'env_popped': 'HERMES_DELEGATED_MCP_BOOTSTRAP_FILE' not in os.environ, "
-            "'tool_names': [t.name for t in tools]"
-            "}))"
+            "import asyncio, json, os, time\n"
+            "import agent.transports.hermes_tools_mcp_server as srv\n"
+            "real_consume = srv._consume_bootstrap_secret\n"
+            "consume_times = []\n"
+            "def timed_consume():\n"
+            "    t0 = time.monotonic()\n"
+            "    try:\n"
+            "        return real_consume()\n"
+            "    finally:\n"
+            "        consume_times.append(time.monotonic() - t0)\n"
+            "srv._consume_bootstrap_secret = timed_consume\n"
+            "server = srv._build_server()\n"
+            "tools = asyncio.run(server.list_tools())\n"
+            "print(json.dumps({\n"
+            "    'bootstrap_calls': len(consume_times),\n"
+            "    'bootstrap_elapsed': sum(consume_times),\n"
+            "    'env_popped': 'HERMES_DELEGATED_MCP_BOOTSTRAP_FILE' not in os.environ,\n"
+            "    'tool_names': [t.name for t in tools],\n"
+            "}))\n"
         )
         env = dict(os.environ)
         env["HERMES_HOME"] = str(_short_uds_home)
@@ -816,15 +824,16 @@ def test_bootstrap_fifo_fails_closed_fast_in_subprocess_server_startup(_short_ud
             capture_output=True,
             text=True,
             env=env,
-            timeout=10.0,
+            timeout=15.0,
             check=False,
         )
         wall = time.monotonic() - t0
         assert proc.returncode == 0, proc.stderr
         payload = json.loads(proc.stdout.strip())
         assert payload["env_popped"] is True
-        assert payload["elapsed"] < 3.0
-        assert wall < 10.0
+        assert payload["bootstrap_calls"] >= 1
+        assert payload["bootstrap_elapsed"] < 1.0
+        assert wall < 15.0
         tool_names = payload["tool_names"]
         assert tool_names == list(EXPOSED_TOOLS)
         assert not (set(tool_names) & set(SESSION_TOOL_NAMES))

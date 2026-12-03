@@ -342,7 +342,19 @@ Inside any `hermes chat` session:
 /model claude-opus-4.6 --once                    # next turn only, then auto-restores
 ```
 
-`--global` does the same thing the dashboard's **Change** button does, plus it switches the running session in-place.
+`--global` also works in the Ink TUI attached to the shared gateway, including the
+model picker's **Ctrl+G** “persist: global” option. It changes this session and
+saves the selected model/provider as the **owning profile's** default for new
+sessions; it does not rewrite other profiles or other sessions' explicit picks.
+Without `--global`, canonical TUI picks remain session-only.
+
+The owner saves the default only after model validation, any required confirmation,
+and the session's revision/generation-checked commit succeed. Replaying an old
+request never overwrites a newer profile default. Session storage and profile
+configuration are separate writes: if saving the default fails, the session still
+uses the selected model and Hermes reports that the default was not saved. Fix the
+write failure and issue a fresh `/model <model> --global` command; receipt retries
+(and a restart after a crash between the two writes) do not repeat the config write.
 
 `--once` switches for a single turn and restores the previous model afterward — on success, error, or interrupt alike. Nothing is persisted: a gateway restart mid-turn comes back on the original model. Useful for escalating one hard question to an expensive model ("ask Opus just this once") or dropping to a cheap model for a throwaway query.
 

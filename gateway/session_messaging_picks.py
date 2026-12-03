@@ -62,6 +62,8 @@ async def _pick_model(authority, owner, live, payload, row):
     # next turn builds from, and the record step evicts the cached agent.
     await runner._record_model_switch(result, ctx, source=live.source, one_turn=False, picker=True)
     fields = {'model': result.new_model, 'provider': result.target_provider}
+    if payload.get('scope') == 'global':
+        fields['global_selection'] = result  # owner-private until the receipt commits
     if 'reasoning' in payload:
         _apply_reasoning(runner, live, payload['reasoning'])
         fields['effort'] = payload['reasoning']
@@ -97,12 +99,18 @@ async def apply_chat_pick(authority, ref, owner, live, params, *, principal_id):
             fields = await _pick_model(authority, owner, live, payload, row)
     if fields.get('status') == 'confirmation_required':
         return {'session_id': ref.session_id, 'operation': operation, **fields}
+    global_selection = fields.pop('global_selection', None)
     result = {'session_id': ref.session_id, 'operation': operation, 'revision': row.revision,
               'execution_generation': row.generation, **fields}
     result = await asyncio.to_thread(runtime.commit_chat_pick, authority.epoch, **fenced, result=result)
     from gateway.session_local import publish_local_session_info
-    # Every viewer repaints its model and reasoning pill, as after a LOCAL pick.
-    publish_local_session_info(authority, owner, live=live)
+    try:
+        if global_selection is not None:
+            from gateway.session_mutation_model import persist_global_selection
+            await asyncio.to_thread(persist_global_selection, authority, global_selection)
+    finally:
+        # Every viewer repaints the committed selection even when saving the default failed.
+        publish_local_session_info(authority, owner, live=live)
     return result
 
 

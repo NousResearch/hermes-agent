@@ -86,6 +86,34 @@ it('canonical model, branch and compression use generation-fenced owner mutation
   ).toBe(false)
 })
 
+it('an explicit global model pick carries persistence scope in the owner mutation', async () => {
+  const { request, slash } = harness()
+  slash('/model picked --global --provider custom --reasoning HIGH')
+  await flush()
+  expect(request).toHaveBeenCalledWith('session.mutate', expect.objectContaining({
+    operation: 'model',
+    payload: { model: 'picked', scope: 'global', provider: 'custom', reasoning: 'high' }
+  }))
+  expect(request.mock.calls.some(([method]) => method === 'config.set')).toBe(false)
+})
+
+it.each([
+  '',
+  '--session',
+  '--tui-session',
+  '--global --session',
+  '--session --global',
+  '--global --tui-session',
+  '--tui-session --global'
+])('session scope wins over global regardless of flag order: %s', async flags => {
+  const { request, slash } = harness()
+  slash(`/model picked ${flags}`)
+  await flush()
+  expect(request).toHaveBeenCalledWith('session.mutate', expect.objectContaining({
+    operation: 'model', payload: { model: 'picked' }
+  }))
+})
+
 it('ambiguous mutations retry the frozen identity while unsupported model scopes never mutate', async () => {
   const { request, slash } = harness()
   request.mockImplementation(async (method: string) => {
@@ -102,7 +130,7 @@ it('ambiguous mutations retry the frozen identity while unsupported model scopes
   const calls = request.mock.calls.filter(([method]) => method === 'session.mutate')
   expect(calls).toHaveLength(2)
   expect(calls[0]![1]).toEqual(calls[1]![1])
-  slash('/model picked --global')
+  slash('/model picked --once')
   await flush()
   expect(request.mock.calls.filter(([method]) => method === 'session.mutate')).toHaveLength(2)
 })
@@ -352,7 +380,7 @@ it('an unknown --reasoning level is refused like any unsupported model option, m
   expect(request.mock.calls.filter(([method]) => method === 'session.mutate')).toHaveLength(0)
 })
 
-it('a guarded switch re-asks with the effort riding the confirmed re-send', async () => {
+it.each(['--tui-session', '--global'])('a guarded switch keeps effort and scope on confirmation: %s', async flag => {
   resetOverlayState()
   const { request, slash } = harness()
   request.mockImplementation(async (method: string, params: any) => {
@@ -373,15 +401,16 @@ it('a guarded switch re-asks with the effort riding the confirmed re-send', asyn
           target_model: 'pricey'
         }
   })
-  slash('/model pricey --reasoning max --tui-session')
+  slash(`/model pricey --reasoning max ${flag}`)
   await flush()
   getOverlayState().confirm!.onConfirm()
   await flush()
   await flush()
   const sends = request.mock.calls.filter(([method]) => method === 'session.mutate').map(([, params]) => params.payload)
+  const scope = flag === '--global' ? { scope: 'global' } : {}
   expect(sends).toEqual([
-    { model: 'pricey', reasoning: 'max' },
-    { model: 'pricey', reasoning: 'max', confirm: 'tok-1' }
+    { model: 'pricey', reasoning: 'max', ...scope },
+    { model: 'pricey', reasoning: 'max', ...scope, confirm: 'tok-1' }
   ])
   expect(getUiState().info?.model).toBe('pricey')
 })

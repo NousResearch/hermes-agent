@@ -629,9 +629,9 @@ function applyDeferredPickOutcome(
   }
 
   if (update.status === 'confirmation_required' && typeof update.confirm === 'string') {
-    const pick = (update.payload ?? {}) as { model?: string; provider?: string; reasoning?: string }
-    // The confirmed resend is the same selection: its level commits with the model.
-    const arg = `${pick.model ?? ''}${pick.provider ? ` --provider ${pick.provider}` : ''}${pick.reasoning ? ` --reasoning ${pick.reasoning}` : ''}`
+    const pick = (update.payload ?? {}) as { model?: string; provider?: string; reasoning?: string; scope?: string }
+    // The confirmed resend is the same selection: its level and persistence scope stay attached.
+    const arg = `${pick.model ?? ''}${pick.provider ? ` --provider ${pick.provider}` : ''}${pick.reasoning ? ` --reasoning ${pick.reasoning}` : ''}${pick.scope === 'global' ? ' --global' : ''}`
 
     openModelConfirmation(update.confirm_message as string | undefined, String(update.target_model ?? pick.model ?? ''), () =>
       void mutateCanonicalSession(gw, sid, 'model', arg, undefined, update.confirm as string).then(

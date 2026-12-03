@@ -259,6 +259,7 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
                 # guarded model target awaits the user's confirmation: no receipt, no publication,
                 # no eviction.
                 return {'session_id': ref.session_id, 'operation': operation, **prepared}
+    global_selection = prepared.pop('global_selection', None) if prepared is not None else None
     applied = False
     result = None
     async with commit_lock or nullcontext():
@@ -297,7 +298,14 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
                     from gateway.session_mutation_compress import finish_compress_engine
                     await finish_compress_engine(authority, prepared, result if applied else None)
         try:
-            await _project_result(authority, ref, live, params, result, editor_servers, applied=applied)
+            try:
+                if applied and global_selection is not None:
+                    # Only the original committed action writes the profile. Replaying an old
+                    # receipt must not overwrite a newer default picked in another conversation.
+                    from gateway.session_mutation_model import persist_global_selection
+                    await asyncio.to_thread(persist_global_selection, authority, global_selection)
+            finally:
+                await _project_result(authority, ref, live, params, result, editor_servers, applied=applied)
         finally:
             # The receipt is committed: a failed projection must not swallow the hook, and an exact
             # retry (applied=False) never refires it.

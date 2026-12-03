@@ -73,7 +73,7 @@ async def prepare_model(authority, live, payload, prepared):
     result, alias_credential = await asyncio.to_thread(switch, raw_input=payload['model'],
         current_provider=current.provider, current_model=current.model, current_base_url=current.base_url,
         current_api_key=current.api_key, explicit_provider=payload.get('provider', ''),
-        is_global=False, user_providers=resolution.get('providers'),
+        is_global=payload.get('scope') == 'global', user_providers=resolution.get('providers'),
         custom_providers=get_compatible_custom_providers(resolution))
     if not result.success:
         raise AuthorityRefusal('model_resolution_failed')
@@ -157,7 +157,26 @@ async def prepare_model(authority, live, payload, prepared):
         key = None
     policy = bind_launch_key(authority, prepared['snapshot']['receipt']['session_id'], policy, key,
                              config_secrets=secrets)
-    return dict(prepared, policy=asdict(policy))
+    # Keep the resolved selection owner-private: only a successful receipt may persist it, never
+    # a probe/guard refusal, and its credential must not enter the durable receipt or the wire.
+    return dict(prepared, policy=asdict(policy),
+                **({'global_selection': result} if payload.get('scope') == 'global' else {}))
+
+
+def persist_global_selection(authority, selection):
+    """Persist the committed pick in its owning profile, never the daemon's launch home."""
+    from gateway.run import _profile_runtime_scope
+    from gateway.session_persistence import authority_persistence
+    from hermes_cli.config_backend import ConfigBackendUnavailable, ConfigWriteError
+    from hermes_cli.model_switch import persist_model_selection
+    home = authority_persistence(authority).scope.profile_dir
+    try:
+        with _profile_runtime_scope(home, hydrate_secrets=False):
+            persist_model_selection(selection, home / 'config.yaml')
+    except (OSError, ConfigWriteError, ConfigBackendUnavailable) as exc:
+        raise AuthorityRefusal('storage_unavailable', detail=(
+            'The session model changed, but saving the profile default failed. '
+            'Fix the configuration write error, then issue /model <model> --global again.')) from exc
 
 
 def is_model_reset(payload):

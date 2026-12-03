@@ -32,21 +32,23 @@ describe('a model pick made during a turn that did not apply at the boundary', (
     expect(getUiState().info?.model).toBe('frozen')
   })
 
-  it('asks before applying a guarded pick, and the answer re-sends with the owner token', async () => {
+  it.each([undefined, 'global'] as const)('a guarded pick re-sends with its scope (%s) and owner token', async scope => {
     patchUiState({ info: { model: 'frozen' } as any, sid: 'sess-1' })
     const context = ctx()
     context.gateway.gw.request = vi.fn(async (method: string) =>
       method === 'session.resume' ? { execution_generation: 2, revision: 4 } : { model: 'guarded', session_id: 'sess-1' })
+    const pick = { model: 'guarded', provider: 'custom', reasoning: 'max', ...(scope ? { scope } : {}) }
 
     createGatewayEventHandler(context)({ payload: { confirm: 'owner-token', confirm_message: 'Costly', operation: 'model',
-      payload: { model: 'guarded' }, session_id: 'sess-1', status: 'confirmation_required', target_model: 'guarded' },
+      payload: pick, session_id: 'sess-1', status: 'confirmation_required', target_model: 'guarded' },
     session_id: 'sess-1', type: 'session.updated' } as any)
 
     const ask = getOverlayState().confirm
     expect(ask?.detail).toBe('Costly')
     ask?.onConfirm()
     await vi.waitFor(() => expect(context.gateway.gw.request).toHaveBeenCalledTimes(2))
-    expect(context.gateway.gw.request.mock.calls.at(-1)[1]).toMatchObject({ operation: 'model', payload: { confirm: 'owner-token', model: 'guarded' } })
+    expect(context.gateway.gw.request.mock.calls.at(-1)[1]).toMatchObject({ operation: 'model' })
+    expect(context.gateway.gw.request.mock.calls.at(-1)[1].payload).toEqual({ ...pick, confirm: 'owner-token' })
   })
 
   it('a confirmation refused again (a queued turn moved the session) is reported, not dropped', async () => {

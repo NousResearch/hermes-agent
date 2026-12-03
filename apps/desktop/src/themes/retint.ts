@@ -26,6 +26,8 @@
  * the accent turns every theme into a monochrome wash.
  */
 
+import { contrastRatio, relativeLuminance } from '@hermes/shared/color'
+
 import {
   ensureContrastOklch,
   hexToOklch,
@@ -123,9 +125,47 @@ function retintColors(colors: DesktopThemeColors, seed: string, isDark: boolean)
   return next
 }
 
-/** The seed a palette should use, adapted to stay legible on its own sidebar. */
+/**
+ * The seed a palette should use, adapted to stay legible on every surface it sits on
+ * (sidebar, stage background, and raised card). Evaluating against the most demanding
+ * surface ensures dark saturated seeds like `#0000f2` never pass on a near-black sidebar
+ * only to fail on a lighter dark card.
+ */
 function seedFor(colors: DesktopThemeColors, seed: string): string {
-  return ensureContrastOklch(seed, colors.sidebarBackground ?? colors.background, ACCENT_MIN_CONTRAST)
+  const surfaces = [colors.sidebarBackground, colors.background, colors.card].filter(
+    (s): s is string => typeof s === 'string' && s.length > 0
+  )
+
+  let adapted = seed
+
+  for (const surface of surfaces) {
+    if ((contrastRatio(adapted, surface) ?? ACCENT_MIN_CONTRAST) < ACCENT_MIN_CONTRAST) {
+      adapted = ensureContrastOklch(adapted, surface, ACCENT_MIN_CONTRAST)
+    }
+  }
+
+  // Avoid the mid-luminance dead zone where neither dark nor white foreground ink clears AA on the
+  // adapted fill (e.g. `#0000f2` lifted onto a dark card can land right around Y≈0.17 where both
+  // `#161616` and `#ffffff` sit at ~4.46:1). Stepping further away from the surface clears both.
+  if ((contrastRatio(adapted, readableInk(adapted)) ?? ACCENT_MIN_CONTRAST) < ACCENT_MIN_CONTRAST) {
+    const lch = hexToOklch(adapted)
+    const darkBg = (relativeLuminance(colors.background) ?? 0) < 0.5
+
+    if (lch) {
+      for (let step = 1; step <= 12; step += 1) {
+        const l = Math.min(0.98, Math.max(0.02, lch.l + (darkBg ? step : -step) * 0.015))
+        const candidate = oklchToHex({ ...lch, l })
+
+        if ((contrastRatio(candidate, readableInk(candidate)) ?? 0) >= ACCENT_MIN_CONTRAST) {
+          adapted = candidate
+
+          break
+        }
+      }
+    }
+  }
+
+  return adapted
 }
 
 /**

@@ -106,6 +106,28 @@ describe('timeline jump marker', () => {
     expect(viewport.dataset.timelineJumping).toBe('true')
   })
 
+  it('clears the marker on the viewport it marked when the rail unmounts mid-jump', async () => {
+    // A kept-alive neighbour pane's viewport comes first in the document.
+    const neighbour = window.document.createElement('div')
+    neighbour.dataset.slot = 'aui_thread-viewport'
+    window.document.body.prepend(neighbour)
+
+    const { host, requests, unmount, viewport } = mount(12)
+    const [first] = [...host.querySelectorAll<HTMLButtonElement>('[data-timeline-id]')]
+
+    await act(async () => {
+      fireEvent.click(first)
+      await Promise.resolve()
+    })
+    expect(requests).toHaveLength(1)
+
+    // Hiding the pane unmounts the rail while its viewport stays alive.
+    unmount()
+
+    expect(requests[0].signal.aborted).toBe(true)
+    expect(viewport.dataset.timelineJumping).toBeUndefined()
+  })
+
   it('clears the marker when the only pending jump finds nothing to reveal', async () => {
     const { host, requests, viewport } = mount(12)
     const [first] = [...host.querySelectorAll<HTMLButtonElement>('[data-timeline-id]')]

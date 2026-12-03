@@ -136,6 +136,9 @@ const ActiveThreadTimeline: FC = () => {
   const root = useRef<HTMLDivElement>(null)
   const jumpFrame = useRef(0)
   const pending = useRef<AbortController | null>(null)
+  // The viewport the pending jump marked. An unmount clears `root` before the
+  // cleanup runs, and ownViewport(null) would then name another pane's viewport.
+  const marked = useRef<HTMLElement | null>(null)
   const [activeIndex, setActiveIndex] = useState(0)
   const [loadingId, setLoadingId] = useState<string | null>(null)
 
@@ -143,7 +146,8 @@ const ActiveThreadTimeline: FC = () => {
     pending.current?.abort()
     pending.current = null
     cancelAnimationFrame(jumpFrame.current)
-    delete ownViewport(root.current)?.dataset.timelineJumping
+    delete marked.current?.dataset.timelineJumping
+    marked.current = null
     setLoadingId(null)
   }, [])
 
@@ -167,6 +171,7 @@ const ActiveThreadTimeline: FC = () => {
 
       const controller = new AbortController()
       pending.current = controller
+      marked.current = viewport
       viewport.dataset.timelineJumping = 'true'
 
       // A replaced jump resumes after its successor marked the viewport, and

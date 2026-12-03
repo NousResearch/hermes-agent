@@ -540,8 +540,10 @@ async def test_matrix_edit_budget_and_cached_parent(transport_outcome, parent_re
 
 
 @pytest.mark.asyncio
-async def test_text_reply_to_image_attaches_the_quoted_image():
+async def test_text_reply_to_image_attaches_the_quoted_image(monkeypatch):
     from pathlib import Path
+
+    from plugins.platforms.matrix import adapter as matrix_adapter
 
     from hermes_constants import get_hermes_home
 
@@ -558,7 +560,8 @@ async def test_text_reply_to_image_attaches_the_quoted_image():
                     "info": {"mimetype": "image/png", "size": 12}},
     })
     image_bytes = b"\x89PNG\r\n\x1a\nDATA"
-    adapter._client.download_media = AsyncMock(return_value=image_bytes)
+    download = AsyncMock(return_value=image_bytes)
+    monkeypatch.setattr(matrix_adapter, "download_mxc_capped", download)
     adapter._get_display_name = AsyncMock(return_value="Alice")
     adapter._background_read_receipt = MagicMock()
 
@@ -572,7 +575,7 @@ async def test_text_reply_to_image_attaches_the_quoted_image():
     assert (event.reply_to_text, event.media_types, image.read_bytes(), image.is_relative_to(get_hermes_home())) == (
         "[image]", ["image/png"], image_bytes, True
     )
-    adapter._client.download_media.assert_awaited_once_with("mxc://example.org/photo")
+    download.assert_awaited_once_with(adapter._client, "mxc://example.org/photo", adapter._max_media_bytes)
 
 
 @pytest.mark.asyncio

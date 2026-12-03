@@ -167,14 +167,17 @@ function membershipToStoredValue(membership: ProjectMembershipEdit): string | nu
   return membership.state === 'detached' ? DETACHED_PORTAL_PROJECT : null
 }
 
-/** Persist a metadata-only project membership edit (`PATCH /api/sessions/{id}`) without touching `cwd`. */
+/** Persist a metadata-only project membership edit (`PATCH /api/sessions/{id}`) without touching `cwd`.
+ *  `shownAs` is the project the sidebar shows while the write is in flight, when that differs from
+ *  the stored value (a local-only project rides on an `auto` backend membership). */
 export async function persistPortalSessionMembership(
   owner: AgentSidebarOwner,
   sessionId: string,
-  membership: ProjectMembershipEdit
+  membership: ProjectMembershipEdit,
+  shownAs?: string
 ): Promise<boolean> {
   const optimistic = membershipToStoredValue(membership)
-  setPortalOptimisticSessionProject(owner, sessionId, optimistic)
+  setPortalOptimisticSessionProject(owner, sessionId, shownAs ?? optimistic)
 
   if (membership.state === 'assigned') {
     setPortalProjectExpanded(membership.project_id, true)
@@ -604,9 +607,12 @@ export async function moveSessionToPortalProjectSynced(
   options?: { detach?: boolean; resetToAuto?: boolean }
 ): Promise<boolean> {
   if (project && !project.backend) {
-    moveSessionToPortalProject(owner, sessionId, project.id, options)
-
-    return true
+    return moveSessionToLocalPortalProject(
+      owner,
+      sessionId,
+      project,
+      ownerSupportsProjectMembership(owner, ownerLoadedSessions(owner))
+    )
   }
 
   if (ownerSupportsProjectMembership(owner, ownerLoadedSessions(owner))) {
@@ -637,6 +643,24 @@ export async function moveSessionToPortalProjectSynced(
   return true
 }
 
+/** File a chat in a local-only (`localStorage`) project. The resolver honours that filing only while
+ *  the backend membership is `auto` (NULL), so on a capable backend an assigned or detached chat is
+ *  reset to `auto` first; without it the move would report success and change nothing. */
+async function moveSessionToLocalPortalProject(
+  owner: AgentSidebarOwner,
+  sessionId: string,
+  project: Pick<PortalProject, 'id'>,
+  backendCapable: boolean
+): Promise<boolean> {
+  if (backendCapable && !(await persistPortalSessionMembership(owner, sessionId, { state: 'auto' }, project.id))) {
+    return false
+  }
+
+  moveSessionToPortalProject(owner, sessionId, project.id)
+
+  return true
+}
+
 export interface PortalMembershipUndoTarget {
   backendSupported: boolean
   storedProjectId: string | null | undefined
@@ -651,6 +675,11 @@ export async function restorePortalSessionMembershipSynced(
   prior: PortalMembershipUndoTarget
 ): Promise<boolean> {
   if (prior.backendSupported || ownerSupportsProjectMembership(owner, ownerLoadedSessions(owner))) {
+    // A chat filed in a local-only project had an `auto` backend membership plus its local filing.
+    if ((prior.storedProjectId ?? null) === null && prior.fallbackProject && !prior.fallbackProject.backend) {
+      return moveSessionToLocalPortalProject(owner, sessionId, prior.fallbackProject, true)
+    }
+
     const membership: ProjectMembershipEdit =
       prior.storedProjectId === DETACHED_PORTAL_PROJECT
         ? { state: 'detached' }

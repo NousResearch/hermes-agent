@@ -1,0 +1,129 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type * as SessionsApi from '@/api/sessions'
+import type * as GatewayStore from '@/store/gateway'
+import type * as ProjectsStore from '@/store/projects'
+
+const requestGatewayForAgent = vi.fn()
+const setSessionProjectMembershipRemote = vi.fn()
+
+vi.mock('@/api/sessions', async importOriginal => ({
+  ...(await importOriginal<typeof SessionsApi>()),
+  setSessionProjectMembershipRemote: (...args: unknown[]) => setSessionProjectMembershipRemote(...args)
+}))
+vi.mock('@/store/gateway', async importOriginal => ({
+  ...(await importOriginal<typeof GatewayStore>()),
+  activeGatewayConnectionId: () => null,
+  requestGatewayForAgent: (...args: unknown[]) => requestGatewayForAgent(...args)
+}))
+vi.mock('@/store/projects', async importOriginal => ({
+  ...(await importOriginal<typeof ProjectsStore>()),
+  refreshProjects: vi.fn().mockResolvedValue(undefined),
+  refreshProjectTree: vi.fn().mockResolvedValue(undefined)
+}))
+
+import type { SessionInfo } from '@/hermes'
+import {
+  $portalAgentProjects,
+  $portalOptimisticSessionProject,
+  $portalProjectBackendSupport,
+  $portalProjectExpanded,
+  $portalProjectSessions,
+  agentPortalProjectsFor,
+  createPortalProject,
+  mergeBackendPortalProjects,
+  portalOptimisticKey,
+  type PortalProject,
+  recordPortalBackendProjectSupport,
+  resolvePortalProjectForSession
+} from '@/store/portal-projects'
+import { moveSessionToPortalProjectSynced, restorePortalSessionMembershipSynced } from '@/store/portal-projects-sync'
+import { $sessions } from '@/store/session'
+
+const owner = { connectionId: null, profile: 'default' }
+
+beforeEach(() => {
+  window.localStorage.clear()
+  $portalAgentProjects.set({})
+  $portalProjectExpanded.set({})
+  $portalProjectSessions.set({})
+  $portalProjectBackendSupport.set({})
+  $portalOptimisticSessionProject.set({})
+  $sessions.set([])
+  requestGatewayForAgent.mockReset()
+  // The post-write projects.list sync must keep listing the backend project, or it drops it.
+  requestGatewayForAgent.mockImplementation(async (_connection: unknown, _profile: unknown, method: string) =>
+    method === 'projects.list' ? { projects: [{ id: 'p_backend', name: 'Backend' }] } : { projects: [] }
+  )
+  setSessionProjectMembershipRemote.mockReset()
+})
+
+/** Where the sidebar files the chat now, as the resolver every view uses decides it. */
+function shownProject(sessionId: string): string | null {
+  const row = $sessions.get().find(item => item.id === sessionId) as SessionInfo
+
+  return resolvePortalProjectForSession(agentPortalProjectsFor($portalAgentProjects.get(), owner), row, undefined, {
+    backendSupportsProjectId: true,
+    optimistic: $portalOptimisticSessionProject.get()[portalOptimisticKey(owner, sessionId)]
+  })
+}
+
+function seedProjects(): { backendProject: PortalProject; localProject: PortalProject } {
+  recordPortalBackendProjectSupport(owner, true)
+  mergeBackendPortalProjects(owner, [{ id: 'p_backend', name: 'Backend' }])
+  const localProject = createPortalProject(owner, 'Local only')!.project
+
+  const backendProject = agentPortalProjectsFor($portalAgentProjects.get(), owner).projects.find(
+    project => project.id === 'p_backend'
+  )!
+
+  return { backendProject, localProject }
+}
+
+describe('local-only project moves on a project_id-capable backend', () => {
+  it.each([
+    ['assigned to a backend project', 'p_backend'],
+    ['explicitly detached', '']
+  ])('moves a chat %s into a local-only project', async (_label, storedProjectId) => {
+    const { localProject } = seedProjects()
+    $sessions.set([{ id: 's-1', profile: 'default', project_id: storedProjectId, started_at: 1 } as SessionInfo])
+    setSessionProjectMembershipRemote.mockResolvedValue({ ok: true, project_id: null, revision: 2 })
+
+    expect(await moveSessionToPortalProjectSynced(owner, 's-1', localProject)).toBe(true)
+
+    // The backend filing that outranks localStorage is reset to auto, so the local filing shows.
+    expect(setSessionProjectMembershipRemote).toHaveBeenCalledWith('s-1', { state: 'auto' }, { profile: 'default' })
+    expect(shownProject('s-1')).toBe(localProject.id)
+  })
+
+  it('keeps the chat where it was when the backend refuses the reset', async () => {
+    const { localProject } = seedProjects()
+    $sessions.set([{ id: 's-1', profile: 'default', project_id: 'p_backend', started_at: 1 } as SessionInfo])
+    setSessionProjectMembershipRemote.mockRejectedValue(new Error('409 revision_conflict'))
+
+    expect(await moveSessionToPortalProjectSynced(owner, 's-1', localProject)).toBe(false)
+    expect(shownProject('s-1')).toBe('p_backend')
+    expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject['s-1']).toBeUndefined()
+  })
+
+  it('Undo returns a chat to the local-only project it was moved out of', async () => {
+    const { backendProject, localProject } = seedProjects()
+    $sessions.set([{ id: 's-1', profile: 'default', project_id: null, started_at: 1 } as SessionInfo])
+    setSessionProjectMembershipRemote.mockResolvedValue({ ok: true, project_id: null, revision: 2 })
+    await moveSessionToPortalProjectSynced(owner, 's-1', localProject)
+    expect(shownProject('s-1')).toBe(localProject.id)
+
+    setSessionProjectMembershipRemote.mockResolvedValueOnce({ ok: true, project_id: 'p_backend', revision: 3 })
+    await moveSessionToPortalProjectSynced(owner, 's-1', backendProject)
+    expect(shownProject('s-1')).toBe('p_backend')
+
+    setSessionProjectMembershipRemote.mockResolvedValueOnce({ ok: true, project_id: null, revision: 4 })
+    await restorePortalSessionMembershipSynced(owner, 's-1', {
+      backendSupported: true,
+      fallbackProject: localProject,
+      storedProjectId: null
+    })
+    expect(shownProject('s-1')).toBe(localProject.id)
+  })
+})

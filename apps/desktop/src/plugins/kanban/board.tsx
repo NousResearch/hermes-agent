@@ -46,6 +46,7 @@ import {
   Textarea,
   Tip,
   useGrabScroll,
+  useKeybindHint,
   useMutation,
   useQuery,
   useQueryClient,
@@ -65,6 +66,7 @@ import {
 import {
   $boardSlug,
   $collapsedLanes,
+  $dependencyLines,
   $introDismissed,
   $lanesByProfile,
   boardKey,
@@ -83,6 +85,15 @@ import {
   useKanbanScope
 } from './api'
 import { BoardSwitcher } from './board-switcher'
+import { DEPENDENCY_LINES_MODES } from './dependency-edges'
+import {
+  createDependencyHover,
+  DEPENDENCY_PIN_ACTION,
+  DependencyEdgesLayer,
+  type DependencyHover,
+  DependencyLegend,
+  usePinnedIs
+} from './dependency-overlay'
 import { TaskDrawer } from './drawer'
 import { EMPTY_OVERRIDE, ModelOverrideField, overrideCreateFields, type TaskModelOverride } from './model-override'
 import { OrchestrationPanel } from './orchestration'
@@ -248,8 +259,50 @@ function CardFooter({ arc, task }: { arc: ArcState | null; task: KanbanTask }) {
   )
 }
 
+// A leaf, always mounted: kanban.css shows it on hover, focus or pin, so a hover redraws nothing.
+function PinButton({ dependency, id }: { dependency: DependencyHover; id: string }) {
+  const k = useKanban()
+  const mode = useValue($dependencyLines)
+  const pinned = usePinnedIs(dependency, id)
+  const pinKey = useKeybindHint(DEPENDENCY_PIN_ACTION)
+
+  if (mode === 'off') {
+    return null
+  }
+
+  // The current key, so the name and the tooltip follow a rebinding.
+  const label = pinKey ? `${k.dependencyPinLabel} (${pinKey})` : k.dependencyPinLabel
+
+  return (
+    <Tip label={label}>
+      <button
+        aria-label={label}
+        aria-pressed={pinned}
+        className="absolute top-1.5 right-1.5 z-10 rounded p-0.5 text-(--ui-text-tertiary) hover:text-foreground aria-pressed:text-foreground"
+        data-kanban-edges-pin=""
+        data-pin-glyph={pinned ? 'filled' : 'outline'}
+        onClick={event => {
+          event.stopPropagation()
+          dependency.togglePin(id)
+        }}
+        type="button"
+      >
+        {/* WCAG 1.4.1: a pinned card is told apart by its glyph, not only its colour. */}
+        {pinned ? (
+          <span aria-hidden style={{ fontSize: '0.8rem', lineHeight: 1 }}>
+            📌
+          </span>
+        ) : (
+          <Codicon name="pin" size="0.8rem" />
+        )}
+      </button>
+    </Tip>
+  )
+}
+
 function Card({
   columns,
+  dependency,
   onDelete,
   onMove,
   onOpen,
@@ -259,6 +312,7 @@ function Card({
   tenants
 }: {
   columns: string[]
+  dependency: DependencyHover
   onDelete: (id: string) => void
   onMove: (id: string, status: string) => void
   onOpen: (id: string) => void
@@ -269,6 +323,7 @@ function Card({
 }) {
   const k = useKanban()
   const [dragging, setDragging] = useState(false)
+  const pinned = usePinnedIs(dependency, task.id)
   const meta = columnMeta(task.status)
   const summary = task.latest_summary || task.body
   const fallback = useDefaultAssignee()
@@ -283,12 +338,17 @@ function Card({
             // Hover matches the provider-picker rows: a quiet primary fill;
             // selected = the theme's focus color (same as a focused input).
             'transition-colors hover:bg-primary/[0.06] active:cursor-grabbing',
-            selected && 'border-(--dt-composer-ring) bg-[color-mix(in_srgb,var(--dt-composer-ring)_7%,transparent)]',
-            dragging && 'opacity-40'
+            selected && 'border-(--dt-composer-ring) bg-[color-mix(in_srgb,var(--dt-composer-ring)_7%,transparent)]'
           )}
+          data-dragging={dragging ? 'true' : undefined}
+          data-pinned={pinned ? 'true' : undefined}
+          data-task-id={task.id}
           draggable
           onClick={event => (event.metaKey || event.ctrlKey ? onToggleSelect(task.id) : onOpen(task.id))}
-          onDragEnd={() => setDragging(false)}
+          onDragEnd={() => {
+            setDragging(false)
+            dependency.dragEnd()
+          }}
           onDragStart={event => {
             event.dataTransfer.setData('text/plain', task.id)
             event.dataTransfer.effectAllowed = 'move'
@@ -296,7 +356,10 @@ function Card({
             // stays a solid card (dimming first would bake 40% into it).
             event.dataTransfer.setDragImage(event.currentTarget, event.nativeEvent.offsetX, event.nativeEvent.offsetY)
             setDragging(true)
+            dependency.dragStart()
           }}
+          onMouseEnter={() => dependency.enter(task.id)}
+          onMouseLeave={() => dependency.leave()}
           style={{ '--kanban-tone': meta.tone, borderLeftColor: meta.tone } as CSSProperties}
         >
           {/* Machine-activity arc: animates ONLY while an agent is actually on
@@ -307,6 +370,7 @@ function Card({
           {(arc === 'running' || arc === 'stale') && !dragging && !selected && (
             <span aria-hidden className={cn('kanban-arc', arc === 'stale' && 'kanban-arc--stale')} />
           )}
+          <PinButton dependency={dependency} id={task.id} />
           <KanbanCardBadges card={task} tenants={tenants} />
           <span className="line-clamp-2 text-[0.8125rem] font-medium leading-snug text-foreground">
             {task.title || task.id}
@@ -351,6 +415,7 @@ function Column({
   collapsed,
   column,
   columns,
+  dependency,
   onAdd,
   onDelete,
   onDropTask,
@@ -364,6 +429,7 @@ function Column({
   collapsed: boolean
   column: { name: string; tasks: KanbanTask[] }
   columns: string[]
+  dependency: DependencyHover
   onAdd: (status: string) => void
   onDelete: (id: string) => void
   onDropTask: (id: string, status: string) => void
@@ -489,6 +555,7 @@ function Column({
                 {tasks.map(task => (
                   <Card
                     columns={columns}
+                    dependency={dependency}
                     key={task.id}
                     onDelete={onDelete}
                     onMove={onMove}
@@ -504,6 +571,7 @@ function Column({
           : column.tasks.map(task => (
               <Card
                 columns={columns}
+                dependency={dependency}
                 key={task.id}
                 onDelete={onDelete}
                 onMove={onMove}
@@ -905,6 +973,13 @@ function FilterMenu({
   const k = useKanban()
   const active = Boolean(assignee || tenant || archived)
   const lanesByProfile = useValue($lanesByProfile)
+  const dependencyLines = useValue($dependencyLines)
+
+  const dependencyLineLabels = {
+    off: k.dependencyLinesOff,
+    hover: k.dependencyLinesHover,
+    always: k.dependencyLinesAlways
+  }
 
   const check = (on: boolean) => (on ? <Codicon className="ml-auto" name="check" size="0.8rem" /> : null)
 
@@ -956,6 +1031,12 @@ function FilterMenu({
           {k.groupRunning}
           {check(lanesByProfile)}
         </DropdownMenuItem>
+        {DEPENDENCY_LINES_MODES.map(mode => (
+          <DropdownMenuItem key={mode} onSelect={() => $dependencyLines.set(mode)}>
+            {dependencyLineLabels[mode]}
+            {check(dependencyLines === mode)}
+          </DropdownMenuItem>
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -1099,6 +1180,29 @@ function SelectionBar({
 
 // ── page ─────────────────────────────────────────────────────────────────────
 
+// A pin lives only while the lines are on and its card is on the board.
+// The hover state lives outside the page: the page keeps only this stable object.
+function useDependencyHover(board: KanbanBoard | undefined) {
+  const dependencyLines = useValue($dependencyLines)
+  const [dependency] = useState(createDependencyHover)
+
+  useEffect(() => {
+    if (dependencyLines === 'off') {
+      dependency.pinned.set(null)
+    }
+  }, [dependency, dependencyLines])
+
+  useEffect(() => {
+    const pinnedId = dependency.pinned.get()
+
+    if (board && pinnedId && !board.columns.some(col => col.tasks.some(task => task.id === pinnedId))) {
+      dependency.pinned.set(null)
+    }
+  }, [board, dependency])
+
+  return dependency
+}
+
 export function KanbanBoardPage() {
   const k = useKanban()
   const qc = useQueryClient()
@@ -1121,6 +1225,8 @@ export function KanbanBoardPage() {
   const [tenant, setTenant] = useState('')
   const [assignee, setAssignee] = useState('')
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
+  // Scope and pin live with the hover, not persisted: a remount starts direct and unpinned.
+  const dependency = useDependencyHover(board)
 
   // A new-task request raised from outside the page (⌘⌥N, the palette row).
   // The command navigates here and parks the lane; the page picks it up on
@@ -1282,6 +1388,9 @@ export function KanbanBoardPage() {
   const laneOverrides = useValue($collapsedLanes)
   const boardHasWork = (board?.columns.reduce((sum, col) => sum + col.tasks.length, 0) ?? 0) > 0
 
+  // Memoized: the measure effect re-runs on this value, so a fresh array each render would re-measure on every click.
+  const rendered = useMemo(() => [filtered, laneOverrides], [filtered, laneOverrides])
+
   // An override only lives for the lane's current empty/non-empty phase: when
   // emptiness flips (last card dragged out, first card dropped in) the stale
   // override is dropped and auto takes over — so a drained lane collapses even
@@ -1364,6 +1473,7 @@ export function KanbanBoardPage() {
             tenant={tenant}
           />
         )}
+        <DependencyLegend board={board} hover={dependency} k={k} />
         <SearchField aria-label={k.filterCards} onChange={setSearch} placeholder={k.filterCards} value={search} />
         <div className="ml-auto flex items-center gap-1">
           <Tip label={k.orchestrationSettings}>
@@ -1409,7 +1519,7 @@ export function KanbanBoardPage() {
         </div>
       ) : (
         <div
-          className={cn('flex flex-1 gap-2 overflow-x-auto px-4 pt-1 pb-3', grabbing && 'cursor-grabbing')}
+          className={cn('relative flex flex-1 gap-2 overflow-x-auto px-4 pt-1 pb-3', grabbing && 'cursor-grabbing')}
           onMouseDown={onMouseDown}
           ref={lanesRef}
         >
@@ -1421,6 +1531,7 @@ export function KanbanBoardPage() {
                 collapsed={laneOverrides[col.name] ?? auto}
                 column={col}
                 columns={columnNames}
+                dependency={dependency}
                 key={col.name}
                 onAdd={setAddStatus}
                 onDelete={id => deleteMut.mutate(id)}
@@ -1434,6 +1545,7 @@ export function KanbanBoardPage() {
               />
             )
           })}
+          <DependencyEdgesLayer edges={board?.edges} hover={dependency} laneRef={lanesRef} rendered={rendered} />
         </div>
       )}
 

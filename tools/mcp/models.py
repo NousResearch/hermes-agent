@@ -165,6 +165,21 @@ class RuntimeNotice:
         return f'<system-reminder kind="{self.kind.value}">\n{safe}\n</system-reminder>'
 
 
+def queue_mcp_reconcile_notice(agents: Any, change_detail: str, tool_count: int) -> None:
+    from agent.plugin_live_notes import queue_plugin_notice  # health: allow PLC0415 -- avoid agent<->tools import cycle
+
+    tool_summary = f"{tool_count} MCP tool(s) now available" if tool_count else "No MCP tools available"
+    notice = RuntimeNotice(
+        key="mcp:reconcile",
+        kind=NoticeKind.TOOLS_CHANGED,
+        body=f"MCP servers updated. {change_detail}{tool_summary}. Use `tool_search` to discover and call them.",
+    )
+    rendered = notice.render_xml()
+    for agent in agents:
+        if agent is not None:
+            queue_plugin_notice(agent, notice.key, rendered)
+
+
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ReconcileDiff:
     added: tuple[str, ...] = ()

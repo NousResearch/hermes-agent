@@ -40,13 +40,11 @@ class MCPServerRunMixin:
 
     @staticmethod
     async def _cancel_waiters(*tasks: asyncio.Task) -> None:
-        for t in tasks:
-            if not t.done():
-                t.cancel()
-                try:
-                    await t
-                except (asyncio.CancelledError, Exception):
-                    pass
+        pending = [t for t in tasks if not t.done()]
+        for t in pending:
+            t.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     def _event_waiters(self) -> tuple:
         """Fresh ``(shutdown, reconnect)`` wait tasks; cancel them via ``_cancel_waiters``."""

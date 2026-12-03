@@ -19,6 +19,7 @@ from tools.mcp import lifecycle as _lifecycle
 from tools.mcp import loop as _loop
 from tools.mcp import registration as _registration
 from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
+from tools.mcp.models import parse_server_spec
 from tools.mcp.scope import _key_name, _key_scope, _key_visible_in_scope, _resolve_server_key, _server_key
 
 logger = logging.getLogger("tools.mcp.client")
@@ -673,16 +674,16 @@ def discover_mcp_tools(allowed_mcp_names: Optional[list[str]] = None) -> list[st
             cookie.release()
 
 
+def _identity_changed(live_cfg: object, wanted_cfg: object, server_name: str) -> bool:
+    if not isinstance(live_cfg, dict) or not isinstance(wanted_cfg, dict):
+        return False
+    try:
+        return parse_server_spec(server_name, live_cfg).identity != parse_server_spec(server_name, wanted_cfg).identity
+    except ValueError:
+        return False
+
+
 def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
-    """Bring the live server set in step with ``mcp_servers`` as it is on disk NOW: tear down
-    servers that were removed from config or set ``enabled: false`` (a parked server keeps
-    self-probing forever otherwise — for hours after the user deleted its entry), then connect
-    anything enabled that is not live via :func:`discover_mcp_tools` — newly configured, or one
-    whose earlier connect failed and whose cooldown has lapsed. Scoped to the current registry
-    scope (one multiplexed profile's config prunes only its own connections). A lazily registered
-    (schema-cache) server loses its cached tools; one still mid-connect cannot be torn down yet and
-    is reported under ``"pending"`` so the caller retries. Returns
-    ``{"removed": [...], "added": [...], "pending": [...]}``; a no-op when nothing changed."""
     with _owner_secret_scope():
         servers = _config._load_mcp_config()
     wanted = {name for name, cfg in servers.items() if mcp_server_enabled(cfg)}
@@ -693,16 +694,25 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
         connecting = {_key_name(key) for key in owned if key in _core._server_connecting}
         lazy = {key for key in _core._lazy_server_configs
                 if _key_scope(key) == scope and _key_name(key) not in wanted}
-    stale = sorted(live - wanted)
+        changed = sorted(
+            _key_name(key)
+            for key in owned
+            if key in _core._servers
+            and _key_name(key) in wanted
+            and _identity_changed(getattr(_core._servers[key], "_config", None), servers.get(_key_name(key)), _key_name(key))
+        )
+    stale = sorted((live - wanted) | set(changed))
     if stale:
-        logger.info("MCP server(s) %s no longer in config (or disabled); disconnecting", ", ".join(stale))
+        logger.info("MCP server(s) %s changed or removed; disconnecting", ", ".join(stale))
         _lifecycle.shutdown_mcp_servers(scope=scope, names=set(stale))
     for key in lazy:
         _forget_lazy_server(key)
     added = _awaiting_connect(wanted, scope)
     if added:
         discover_mcp_tools()
-    return {"removed": stale + sorted(_key_name(k) for k in lazy), "added": added,
+    return {"removed": sorted((live - wanted) | {_key_name(k) for k in lazy}),
+            "restarted": changed,
+            "added": added,
             "pending": sorted(connecting - wanted)}
 
 

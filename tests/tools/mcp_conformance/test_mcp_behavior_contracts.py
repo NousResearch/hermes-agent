@@ -225,6 +225,11 @@ def test_reconcile_adds_and_removes_without_restarting_healthy_peer(tmp_path: Pa
     assert "beta" not in get_registered_mcp_server_names()
     assert "G1:ping" in registry.dispatch("mcp__gamma__echo", {"text": "ping"})
 
+    cfg_path.write_text("mcp_servers:\n  alpha:\n" + _entry("A1") + "  gamma:\n" + _entry("G2"))
+    reconcile_mcp_servers_with_config()
+    assert _extract_int_pid(registry.dispatch("mcp__alpha__pid", {})) == alpha_pid_before
+    assert "G2:ping" in registry.dispatch("mcp__gamma__echo", {"text": "ping"})
+
 
 def test_disabled_server_never_spawns(tmp_path: Path):
     ledger = tmp_path / "should_not_exist.json"

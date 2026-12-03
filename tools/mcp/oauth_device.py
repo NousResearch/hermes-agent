@@ -35,9 +35,12 @@ async def _discover(client, provider):
     response = await client.get(context.server_url)
     challenge = extract_resource_metadata_from_www_auth(response)
     prm = None
-    for url in build_protected_resource_metadata_discovery_urls(challenge, context.server_url):
-        response = await client.get(url)
-        prm = await handle_protected_resource_response(response)
+    prm_urls = build_protected_resource_metadata_discovery_urls(challenge, context.server_url)
+    prm_resps = await asyncio.gather(*(client.get(url) for url in prm_urls), return_exceptions=True)
+    for resp in prm_resps:
+        if isinstance(resp, BaseException):
+            continue
+        prm = await handle_protected_resource_response(resp)
         if prm:
             await provider._validate_resource_match(prm)
             context.protected_resource_metadata = prm

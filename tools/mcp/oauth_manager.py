@@ -121,18 +121,18 @@ class HermesMCPOAuthProvider(HermesProviderMixin, *_SDK_BASES):
                 logger.debug("MCP OAuth '%s': %s discovery to %s failed: %s", self._hermes_server_name, label, url, exc)
                 return None
         async with httpx.AsyncClient(timeout=10.0) as client:
-            # PRM discovery to learn the authorization_server URL.
-            for url in build_protected_resource_metadata_discovery_urls(None, server_url):
-                resp = await _send(client, url, "PRM")
+            prm_urls = build_protected_resource_metadata_discovery_urls(None, server_url)
+            prm_resps = await asyncio.gather(*(_send(client, url, "PRM") for url in prm_urls))
+            for resp in prm_resps:
                 prm = await handle_protected_resource_response(resp) if resp is not None else None
                 if prm:
                     self.context.protected_resource_metadata = prm
                     if prm.authorization_servers:
                         self.context.auth_server_url = str(prm.authorization_servers[0])
                     break
-            # ASM discovery against auth_server_url (server_url fallback for legacy providers).
-            for url in build_oauth_authorization_server_metadata_discovery_urls(self.context.auth_server_url, server_url):
-                resp = await _send(client, url, "ASM")
+            asm_urls = build_oauth_authorization_server_metadata_discovery_urls(self.context.auth_server_url, server_url)
+            asm_resps = await asyncio.gather(*(_send(client, url, "ASM") for url in asm_urls))
+            for resp in asm_resps:
                 if resp is None:
                     continue
                 ok, asm = await handle_auth_metadata_response(resp)
@@ -140,7 +140,7 @@ class HermesMCPOAuthProvider(HermesProviderMixin, *_SDK_BASES):
                     break
                 if asm:
                     self.context.oauth_metadata = asm
-                    storage = self._hermes_storage()  # persist now so a later cold-load skips discovery
+                    storage = self._hermes_storage()
                     if storage is not None:
                         storage.save_oauth_metadata(asm)
                     logger.debug("MCP OAuth '%s': pre-flight ASM discovered token_endpoint=%s",

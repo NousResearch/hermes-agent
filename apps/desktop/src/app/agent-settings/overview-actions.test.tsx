@@ -182,3 +182,12 @@ it('explicitly disables unsupported default and missing profile capabilities', (
   expect(screen.getByRole('menuitem', { name: /Copy agent folder path/ }).getAttribute('aria-disabled')).toBe('true')
   expect(setDefault).not.toHaveBeenCalled()
 })
+
+it('recognizes a legacy null-connection local default route on the local agent owner', () => {
+  $defaultProfileRoute.set({ connectionId: null, profile: 'research' })
+  render(<AgentOverviewActions owner={{ connectionId: 'local', profile: 'research' }} profile={profile} />, {
+    wrapper: page
+  })
+  openMenu()
+  expect(screen.getByRole('menuitem', { name: en.profiles.defaultProfile }).getAttribute('aria-disabled')).toBe('true')
+})

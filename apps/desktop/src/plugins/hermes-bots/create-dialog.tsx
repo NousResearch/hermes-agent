@@ -1,4 +1,5 @@
 import type { ProfilesCreateResult } from '@hermes/plugin-sdk'
+import * as sdk from '@hermes/plugin-sdk'
 import {
   Badge,
   Button,
@@ -40,9 +41,9 @@ import {
  */
 import { useEffect, useRef, useState } from 'react'
 
-import { avatarColor, blobatarSvg, botAppearance, BotBadge, BotFace } from './avatar'
+import { avatarColor, blobatarSvg, botAppearance, BotBadge } from './avatar'
 import { isBackfilledFacePng } from './avatar-image'
-import { AvatarPicker } from './avatar-picker'
+import { AvatarEditorPreview, AvatarPicker } from './avatar-picker'
 import { $selectedBot } from './bot-state'
 import { $botsPaneHosted } from './bots-pane-host'
 import { createCanonicalChat } from './canonical-chat'
@@ -62,7 +63,16 @@ import { refreshGatewayGroupRooms, registerCanonicalGroup } from './canonical-gr
 import type { CanonicalGroupOrigin } from './canonical-group-registry'
 import { canonicalGroupCreateError, canonicalGroupCreateNotice, createCanonicalGroup } from './canonical-groups'
 import type { GroupCreationIntent } from './canonical-groups'
-import { $botMeta, $lastRoster, botHandle, botRosterKey, filterBots, ROSTER_KEY, saveBotMeta } from './data'
+import {
+  $botMeta,
+  $lastRoster,
+  botHandle,
+  botRosterKey,
+  filterBots,
+  mirrorOrbAppearanceToPortal,
+  ROSTER_KEY,
+  saveBotMeta
+} from './data'
 import { labeled, ResizableFrame } from './dialog-parts'
 import { GROUP_CHAT_MAX_MEMBERS, uniqueGroupChatName } from './group-chat'
 import { memberMachineOffline, setGroupMembership } from './group-chat-view-members'
@@ -87,6 +97,7 @@ import { deleteBot } from './profile-ops'
 import { botRosterMeta } from './routing'
 import { composeSoul } from './soul'
 import type { BotMeta, ConnectionRow, RosterRow } from './types'
+
 
 /** Share one in-flight async operation across concurrent callers. Failures
  * clear the slot so a later attempt can retry. */
@@ -311,9 +322,150 @@ function useDraftProfile(
   return { discardDraft, draftGenRef, draftTargetRef, draftReceiptRef }
 }
 
+type CreatedAgentRequest = <T>(method: string, params?: Record<string, unknown>) => Promise<T>
+
+interface CreatedAgentAppearance {
+  activeConnectionId: string
+  color: null | string
+  createTarget: string
+  image: null | string
+  portal: boolean
+  remoteTarget: boolean
+  requestForTarget: CreatedAgentRequest
+  shape: string
+  slug: string
+  title: string
+}
+
+/** Persist a newly created bot's look: the remote profile's ui_meta + asset,
+ *  or the local Bot Mode record (which mirrors to Redesign itself). */
+function resolveCreatedShape(portal: boolean, image: null | string, shape: string, slug: string): string {
+  if (!portal || image || (shape !== 'blobatar' && shape !== 'circle')) {
+    return shape
+  }
+
+  const defaultIndex = typeof sdk !== 'undefined' && 'defaultAvatarIndexFor' in sdk ? sdk.defaultAvatarIndexFor : undefined
+  const formatOrb = typeof sdk !== 'undefined' && 'formatOrbShape' in sdk ? sdk.formatOrbShape : undefined
+
+  return formatOrb && defaultIndex ? formatOrb(defaultIndex(slug), false) : shape
+}
+
+function saveCreatedAgentAppearance({
+  activeConnectionId,
+  color,
+  createTarget,
+  image,
+  portal,
+  remoteTarget,
+  requestForTarget,
+  shape,
+  slug,
+  title
+}: CreatedAgentAppearance): void {
+  // Redesign's artwork sheet: materialize the deterministic Figma orb when unpicked.
+  const savedShape = resolveCreatedShape(portal, image, shape, slug)
+
+  if (!remoteTarget) {
+    saveBotMeta(
+      activeConnectionId && activeConnectionId !== 'local' ? { connectionId: activeConnectionId, name: slug } : slug,
+      {
+        shape: savedShape,
+        color: color ?? undefined,
+        image,
+        imageKind: image ? 'photo' : 'shape',
+        title,
+        created: Date.now()
+      }
+    )
+
+    return
+  }
+
+  // The bot lives on ANOTHER machine — local bot-meta is scoped to the active
+  // gateway, so write appearance/title into the remote profile's ui_meta (and
+  // asset store) directly. Best-effort: the profile exists either way.
+  const { image: avatarImage, ...look } = {
+    shape: savedShape,
+    color,
+    image,
+    imageKind: image ? 'photo' : 'shape',
+    title,
+    created: Date.now()
+  }
+
+  mirrorOrbAppearanceToPortal(
+    slug,
+    { color: color ?? undefined, image, shape: savedShape },
+    createTarget || activeConnectionId || undefined
+  )
+
+  try {
+    void requestForTarget('profiles.configure', {
+      name: slug,
+      ui_meta: {
+        'hermes-bots': look
+      }
+    }).catch(() => undefined)
+
+    if (avatarImage) {
+      void requestForTarget('profiles.set_asset', {
+        name: slug,
+        asset: 'avatar',
+        data: avatarImage
+      }).catch(() => undefined)
+    }
+  } catch {
+    /* older remote gateway */
+  }
+}
+
+function useCreateDialogTarget(open: boolean) {
+  const [targetConnection, setTargetConnection] = useState('')
+  const [connections, setConnections] = useState<ConnectionRow[] | null>(null)
+
+  useEffect(() => {
+    if (
+      !open ||
+      connections !== null ||
+      typeof host.connections !== 'function' ||
+      typeof host.requestProfile !== 'function'
+    ) {
+      return
+    }
+
+    host
+      .connections()
+      .then((value: ConnectionRow[] | { connections?: ConnectionRow[] }) =>
+        setConnections(Array.isArray(value) ? value : Array.isArray(value?.connections) ? value.connections : [])
+      )
+      .catch(() => setConnections([]))
+  }, [open, connections])
+
+  const activeConnectionId = String(host.state?.connectionId?.get?.() || '').trim()
+  const remoteTarget = Boolean(targetConnection) && targetConnection !== (activeConnectionId || 'local')
+  const targetLabel = remoteTarget
+    ? (connections || []).find(c => c.id === targetConnection)?.label || targetConnection
+    : ''
+  const createTarget = remoteTarget ? targetConnection : ''
+  const requestForTarget = <T,>(method: string, params: Record<string, unknown> = {}): Promise<T> =>
+    requestOnTarget<T>(createTarget, method, params)
+
+  return {
+    activeConnectionId,
+    connections,
+    createTarget,
+    remoteTarget,
+    requestForTarget,
+    setTargetConnection,
+    targetConnection,
+    targetLabel
+  }
+}
+
 export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: CreateAgentDialogProps) {
   const { t } = useI18n()
   const b = useBots()
+  const portal = (typeof sdk !== 'undefined' && 'usePortalShell' in sdk ? sdk.usePortalShell : undefined)?.() ?? false
   const [name, setName] = useState('')
   // Create mode: the profile is created LAZILY. Capability toggles are staged in
   // component state; the profile is materialized either on Create (submit) or on
@@ -340,50 +492,16 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
   const [noSkills, setNoSkills] = useState(false)
   const [shareAuth, setShareAuth] = useState(true)
   const [advTab, setAdvTab] = useState('general')
-  // Where the profile is created: '' = the active gateway (unchanged default),
-  // else a registry connection id — the profiles.create lands on THAT
-  // machine's backend via host.requestProfile, no gateway switch. Only
-  // rendered when the desktop has a multi-connection registry.
-  const [targetConnection, setTargetConnection] = useState('')
-  const [connections, setConnections] = useState<ConnectionRow[] | null>(null)
-  useEffect(() => {
-    if (
-      !open ||
-      connections !== null ||
-      typeof host.connections !== 'function' ||
-      typeof host.requestProfile !== 'function'
-    ) {
-      return
-    }
-
-    host
-      .connections()
-      // host.connections() returns the registry ROWS on current SDKs, but the
-      // envelope object ({version, primary, connections: [...]}) on desktops
-      // that predate the SDK-side unwrap — accept both shapes.
-      .then((value: ConnectionRow[] | { connections?: ConnectionRow[] }) =>
-        setConnections(Array.isArray(value) ? value : Array.isArray(value?.connections) ? value.connections : [])
-      )
-      .catch(() => setConnections([]))
-  }, [open, connections])
-  const activeConnectionId = String(host.state?.connectionId?.get?.() || '').trim()
-  // Remote target = an explicitly picked registry connection that is not the
-  // one this window is already on.
-  const remoteTarget = Boolean(targetConnection) && targetConnection !== (activeConnectionId || 'local')
-
-  const targetLabel = remoteTarget
-    ? (connections || []).find(c => c.id === targetConnection)?.label || targetConnection
-    : ''
-
-  /** Where the profile is created right now: the picked connection id for a
-   *  remote target, '' for the active gateway. */
-  const createTarget = remoteTarget ? targetConnection : ''
-
-  /** Gateway RPC on the create target: the picked connection's default
-   *  backend for remote targets, the active gateway otherwise. */
-  const requestForTarget = <T,>(method: string, params: Record<string, unknown> = {}): Promise<T> =>
-    requestOnTarget<T>(createTarget, method, params)
-
+  const {
+    activeConnectionId,
+    connections,
+    createTarget,
+    remoteTarget,
+    requestForTarget,
+    setTargetConnection,
+    targetConnection,
+    targetLabel
+  } = useCreateDialogTarget(open)
   // Set once ensureAgentCreated() materializes the profile for the live
   // Capabilities tab (CapabilitiesView needs a real backend to point at). State —
   // not just createdRef — because the render must flip when it lands.
@@ -605,10 +723,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
         const capPayload = capabilityPayload(caps, dirtyCaps)
 
         if (Object.keys(capPayload).length) {
-          await requestForTarget('profiles.configure', {
-            name: slug,
-            ...capPayload
-          })
+          await requestForTarget('profiles.configure', { name: slug, ...capPayload })
         }
       } catch {
         /* capability application is best-effort */
@@ -620,52 +735,20 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
         return null
       }
 
-      if (remoteTarget) {
-        // The bot lives on ANOTHER machine — local bot-meta is scoped to the
-        // active gateway, so write appearance/title into the remote
-        // profile's ui_meta (and asset store) directly. Best-effort: the
-        // profile exists either way.
-        const { image: avatarImage, ...look } = {
-          shape,
-          color,
-          image,
-          imageKind: image ? 'photo' : 'shape',
-          title: botTitle,
-          created: Date.now()
-        }
-
-        try {
-          void requestForTarget('profiles.configure', {
-            name: slug,
-            ui_meta: {
-              'hermes-bots': look
-            }
-          }).catch(() => undefined)
-
-          if (avatarImage) {
-            void requestForTarget('profiles.set_asset', {
-              name: slug,
-              asset: 'avatar',
-              data: avatarImage
-            }).catch(() => undefined)
-          }
-        } catch {
-          /* older remote gateway */
-        }
-      } else {
-        saveBotMeta(slug, {
-          shape,
-          color: color ?? undefined,
-          image,
-          imageKind: image ? 'photo' : 'shape',
-          title: botTitle,
-          created: Date.now()
-        })
-      }
-
-      queryClient.invalidateQueries({
-        queryKey: ROSTER_KEY
+      saveCreatedAgentAppearance({
+        activeConnectionId,
+        color,
+        createTarget,
+        image,
+        portal,
+        remoteTarget,
+        requestForTarget,
+        shape,
+        slug,
+        title: botTitle
       })
+
+      queryClient.invalidateQueries({ queryKey: ROSTER_KEY })
 
       return slug
     })
@@ -817,13 +900,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
         </DialogHeader>
         <div className="grid gap-3.5">
           <div className="flex justify-center py-1">
-            <BotFace
-              color={avatarColor(color, slug || 'agent')}
-              image={image}
-              name={slug || 'agent'}
-              shape={shape}
-              size={56}
-            />
+            <AvatarEditorPreview color={color} image={image} name={slug || 'agent'} shape={shape} size={56} />
           </div>
           <AvatarPicker
             color={color}
@@ -843,7 +920,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
             <Input autoFocus onChange={event => setName(event.target.value)} placeholder="inbox-triage" value={name} />
           )}
           {taken ? (
-            <div className="text-xs text-(--ui-accent)">
+            <div className="text-sm text-(--ui-accent)">
               {remoteTarget ? b.editor.nameTakenOn(slug, targetLabel) : b.editor.nameTaken(slug)}
             </div>
           ) : null}
@@ -885,7 +962,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
               )
             : null}
           {remoteTarget ? (
-            <div className="text-[0.7rem] leading-5 text-(--ui-text-tertiary)">{b.editor.remoteHint(targetLabel)}</div>
+            <div className="text-sm leading-5 text-(--ui-text-tertiary)">{b.editor.remoteHint(targetLabel)}</div>
           ) : null}
           {labeled(
             b.editor.title,
@@ -901,7 +978,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
             />
           )}
           <Button
-            className="flex items-center gap-1 text-xs font-medium text-(--ui-text-tertiary) hover:text-(--ui-text-secondary)"
+            className="flex items-center gap-1.5 text-sm font-medium text-(--ui-text-secondary) hover:text-foreground"
             onClick={() => {
               setAdvanced(v => {
                 if (!v) {
@@ -1149,30 +1226,22 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
                       })}
                     </div>
                   </div>
-                  <div className="text-[0.65rem] leading-4 text-(--ui-text-quaternary)">{b.editor.mcpHint}</div>
+                  <div className="text-sm leading-5 text-(--ui-text-tertiary)">{b.editor.mcpHint}</div>
                 </div>
               )}
             </div>
           ) : null}
           {error ? (
-            <div className="rounded-md border border-(--ui-stroke-secondary) px-3 py-2 text-xs text-(--ui-accent)">
+            <div className="rounded-md border border-(--ui-stroke-secondary) px-3 py-2 text-sm text-(--ui-accent)">
               {error}
             </div>
           ) : null}
         </div>
-        <DialogFooter>
-          <Button
-            disabled={busy}
-            onClick={() => {
-              discardDraft()
-              reset()
-              onClose()
-            }}
-            variant="ghost"
-          >
+        <DialogFooter className="pt-2">
+          <Button className="text-sm" disabled={busy} onClick={() => { discardDraft(); reset(); onClose() }} variant="ghost">
             {t.common.cancel}
           </Button>
-          <Button disabled={busy || !valid || taken} onClick={submit}>
+          <Button className="text-sm" disabled={busy || !valid || taken} onClick={submit}>
             {busy ? b.editor.creating : b.editor.createBot}
           </Button>
         </DialogFooter>

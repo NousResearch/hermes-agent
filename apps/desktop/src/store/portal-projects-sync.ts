@@ -1,18 +1,28 @@
+import type { SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-groups'
+import type { SessionInfo } from '@/hermes'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import {
+  $portalProjectExpanded,
+  $portalProjectSessions,
+  applyBackendProjectTreeCounts,
   type BackendProjectRecord,
   createPortalProject,
   type CreatePortalProjectResult,
   deletePortalProject,
+  dropPortalProjectSessions,
   mergeBackendPortalProjects,
   moveSessionToPortalProject,
   patchPortalProject,
   PORTAL_PROJECT_NAME_MAX,
   type PortalProject,
+  portalProjectCacheKey,
   projectInfoToPortalProject,
   renamePortalProject,
+  setPortalProjectSessionsFailed,
+  setPortalProjectSessionsLoaded,
+  setPortalProjectSessionsLoading,
   upsertPortalProject
 } from '@/store/portal-projects'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -20,8 +30,9 @@ import { refreshProjects, refreshProjectTree } from '@/store/projects'
 import { $sessions, sessionMatchesStoredId } from '@/store/session'
 
 const SYNC_TIMEOUT_MS = 8_000
+const TREE_SYNC_TIMEOUT_MS = 15_000
 const inFlightSync = new Map<string, Promise<void>>()
-
+const inFlightProjectSessions = new Map<string, Promise<void>>()
 function isActiveOwner(owner: AgentSidebarOwner): boolean {
   const activeConn = activeGatewayConnectionId()
   const activeProfile = ($activeGatewayProfile.get() || 'default').trim().toLowerCase()
@@ -69,8 +80,89 @@ async function moveWorkspaceSession(owner: AgentSidebarOwner, sessionId: string,
   )
   refreshActiveProjectStores(owner)
 }
-/** Pull backend `projects.db` projects for an agent and merge them into `$portalAgentProjects`.
- *  Deduplicates concurrent requests per agent and degrades quietly when offline or unsupported. */
+function tagPortalProjectSession(session: SessionInfo, owner: AgentSidebarOwner): SessionInfo {
+  const profile = session.profile?.trim() || owner.profile || 'default'
+  const connectionId = session.connection_id?.trim() || owner.connectionId || undefined
+
+  return {
+    ...session,
+    profile,
+    ...(connectionId ? { connection_id: connectionId } : {})
+  }
+}
+
+function flattenProjectTreeSessions(project: SidebarProjectTree, owner: AgentSidebarOwner): SessionInfo[] {
+  const seen = new Map<string, SessionInfo>()
+
+  for (const repo of project.repos ?? []) {
+    for (const group of repo.groups ?? []) {
+      for (const row of group.sessions ?? []) {
+        if (row?.id && !seen.has(row.id)) {
+          seen.set(row.id, tagPortalProjectSession(row, owner))
+        }
+      }
+    }
+  }
+
+  return [...seen.values()].sort(
+    (a, b) => Number(b.last_active || b.started_at || 0) - Number(a.last_active || a.started_at || 0)
+  )
+}
+
+/** Fetch the complete session list for one backend project from its owning `(connectionId, profile)`.
+ *  Never reads the active gateway's unscoped `$projectTree`. */
+export function fetchPortalProjectSessions(
+  owner: AgentSidebarOwner,
+  projectId: string,
+  options: { force?: boolean } = {}
+): Promise<void> {
+  const key = portalProjectCacheKey(owner, projectId)
+  const existing = inFlightProjectSessions.get(key)
+
+  if (existing) {
+    return existing
+  }
+
+  const cached = $portalProjectSessions.get()[key]
+
+  if (!options.force && cached?.sessions !== null && cached?.sessions !== undefined) {
+    return Promise.resolve()
+  }
+
+  setPortalProjectSessionsLoading(owner, projectId, true)
+
+  const job = requestGatewayForAgent<{ project?: SidebarProjectTree | null }>(
+    owner.connectionId,
+    owner.profile,
+    'projects.project_sessions',
+    { profile: owner.profile, project_id: projectId },
+    TREE_SYNC_TIMEOUT_MS
+  )
+    .then(payload => {
+      const node = payload?.project ?? null
+      const rows = node ? flattenProjectTreeSessions(node, owner) : []
+      const sessionIds = node?.sessionIds?.length ? node.sessionIds.filter(Boolean) : rows.map(row => row.id)
+      const sessionCount =
+        typeof node?.sessionCount === 'number' && Number.isFinite(node.sessionCount)
+          ? Math.max(rows.length, node.sessionCount)
+          : rows.length
+
+      setPortalProjectSessionsLoaded(owner, projectId, rows, sessionIds, sessionCount)
+    })
+    .catch(() => {
+      setPortalProjectSessionsFailed(owner, projectId)
+    })
+    .finally(() => {
+      inFlightProjectSessions.delete(key)
+    })
+
+  inFlightProjectSessions.set(key, job)
+
+  return job
+}
+
+/** Pull backend `projects.db` projects AND authoritative `projects.tree` counts/membership for an agent.
+ *  Deduplicates concurrent requests per agent and degrades quietly when offline or on older backends. */
 export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void> {
   const key = agentSidebarKey(owner)
   const existing = inFlightSync.get(key)
@@ -79,18 +171,38 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
     return existing
   }
 
-  const job = requestGatewayForAgent<{ projects?: BackendProjectRecord[] }>(
-    owner.connectionId,
-    owner.profile,
-    'projects.list',
-    { profile: owner.profile },
-    SYNC_TIMEOUT_MS
-  )
-    .then(payload => {
-      mergeBackendPortalProjects(owner, payload?.projects ?? [])
-    })
-    .catch(() => {
-      // Offline or older backend without projects.list: retain cached / local projects untouched.
+  const job = Promise.allSettled([
+    requestGatewayForAgent<{ projects?: BackendProjectRecord[] }>(
+      owner.connectionId,
+      owner.profile,
+      'projects.list',
+      { profile: owner.profile },
+      SYNC_TIMEOUT_MS
+    ),
+    requestGatewayForAgent<{ projects?: SidebarProjectTree[] }>(
+      owner.connectionId,
+      owner.profile,
+      'projects.tree',
+      { preview_limit: 3, profile: owner.profile },
+      TREE_SYNC_TIMEOUT_MS
+    )
+  ])
+    .then(([listResult, treeResult]) => {
+      if (listResult.status === 'fulfilled') {
+        mergeBackendPortalProjects(owner, listResult.value?.projects ?? [])
+      }
+
+      if (treeResult.status === 'fulfilled') {
+        const explicit = (treeResult.value?.projects ?? []).filter(node => !node.isAuto && !node.isNoProject)
+        const changedHydratedIds = applyBackendProjectTreeCounts(owner, explicit)
+        const expanded = $portalProjectExpanded.get()
+
+        for (const projectId of changedHydratedIds) {
+          if (expanded[projectId]) {
+            void fetchPortalProjectSessions(owner, projectId, { force: true })
+          }
+        }
+      }
     })
     .finally(() => {
       inFlightSync.delete(key)
@@ -168,6 +280,7 @@ export function deletePortalProjectSynced(
   restoreMove?: { sessionId: string; previousProjectId?: string; previousProjectPath?: string | null }
 ): void {
   deletePortalProject(owner, project.id, restoreMove)
+  dropPortalProjectSessions(owner, project.id)
 
   if (restoreMove?.previousProjectPath) {
     void moveWorkspaceSession(owner, restoreMove.sessionId, restoreMove.previousProjectPath).catch(() => {})
@@ -305,9 +418,9 @@ export function moveSessionToPortalProjectSynced(
   const previous = moveSessionToPortalProject(owner, sessionId, project?.id ?? null, options)
 
   if (project?.backend && project.path) {
-    void moveWorkspaceSession(owner, sessionId, project.path).catch(err =>
-      notifyError(err, 'Could not move chat folder')
-    )
+    void moveWorkspaceSession(owner, sessionId, project.path)
+      .then(() => syncPortalAgentProjects(owner))
+      .catch(err => notifyError(err, 'Could not move chat folder'))
   }
 
   return previous

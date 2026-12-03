@@ -18,6 +18,7 @@ import {
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import { onReleaseTypingFocus } from '@/components/ui/keyboard-first'
 import { translateNow } from '@/i18n/runtime'
+import { ESCAPE_PRIORITY, isTopEscapeLayer } from '@/lib/escape-layers'
 import { findBarClaimsCombo } from '@/lib/find-in-page'
 import {
   contributedKeybindHandler,
@@ -43,7 +44,7 @@ import {
   openFindBar
 } from '@/store/find-in-page'
 import { toggleHud } from '@/store/hud'
-import { toggleSimpleMode } from '@/store/interface-mode'
+import { $showsAdvancedChrome, toggleSimpleMode } from '@/store/interface-mode'
 import { $capture, $comboIndex, captureStep, endCapture, setBinding } from '@/store/keybinds'
 import {
   cycleSidebarGrouping,
@@ -121,6 +122,17 @@ import {
   sessionRoute,
   SETTINGS_ROUTE
 } from '../routes'
+
+function keybindYieldsToActiveLayer(event: KeyboardEvent, combo: string): boolean {
+  if ($findInPage.get().active && findBarClaimsCombo(combo)) {
+    return true
+  }
+
+  // An in-flight drag owns Escape (HADESK-169): yield so dnd-kit / drag-session cancels the drag
+  // without also aborting a running turn (`composer.cancel`). The open subagent popover owns it the
+  // same way, so its dismissal never also answers a pending approval.
+  return event.key === 'Escape' && !isTopEscapeLayer(ESCAPE_PRIORITY.subagentPopover - 1)
+}
 
 export interface KeybindRuntimeDeps {
   /** Gateway RPC requester for session-scoped model controls (reasoning). */
@@ -378,7 +390,10 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'view.toggleRightSidebar': () =>
       toggleDeveloperToolPanel() || (layoutHasRightSide() ? toggleRightSide() : toggleTerminalPane()),
     'view.toggleReview': toggleReview,
-    'view.toggleStatusbar': () => ($portalShell.get() ? togglePortalStatusBarOpen() : toggleStatusbarVisible()),
+    'view.toggleStatusbar': () =>
+      $portalShell.get()
+        ? $showsAdvancedChrome.get() && togglePortalStatusBarOpen()
+        : toggleStatusbarVisible(),
     'view.toggleProfileRail': toggleProfileRailVisible,
     'view.toggleSimpleMode': toggleSimpleMode,
     'view.toggleTabStrip': () => void toggleTargetZoneTabStrip(),
@@ -570,7 +585,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       // Escape = composer.cancel, which would abort a live turn). Both
       // listeners are on `window`, so stopPropagation in the bar can't
       // suppress this one — the dispatcher has to yield explicitly.
-      if ($findInPage.get().active && findBarClaimsCombo(combo)) {
+      if (keybindYieldsToActiveLayer(event, combo)) {
         return
       }
 

@@ -12,19 +12,54 @@ import { StableNavigateProvider } from '@/app/stable-navigate'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { en } from '@/i18n/en'
+import { createClientSessionState } from '@/lib/chat-runtime'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $activeSessionId, $selectedStoredSessionId, $sessions } from '@/store/session'
+import { $activeSessionId, $selectedStoredSessionId, $sessions, $unreadFinishedSessionIds } from '@/store/session'
+import { $stalledSessionIds, clearAllSessionStates, publishSessionState } from '@/store/session-states'
+import { $subagentsBySession, type SubagentProgress } from '@/store/subagents'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { SimplifiedSessionList } from '../simplified-session-list'
 
-import { AGENT_CHAT_CAP, agentChatCount, capAgentChats, computeAgentChatLimits } from './agent-chat-cap'
+import {
+  AGENT_CHAT_CAP,
+  agentChatCount,
+  capAgentChats,
+  computeAgentChatLimits,
+  MAX_FOLDED_UNREAD_KEEP
+} from './agent-chat-cap'
 
 const noop = () => {}
 
 const chats: SessionInfo[] = Array.from({ length: 6 }, (_, index) =>
   makeSessionInfo({ id: `chat-${index}`, connection_id: 'local', profile: 'default', title: `Chat ${index}` })
 )
+
+/** Rows with a real message so only the state under test claims their dot. */
+const unreadChats = (count = 8): SessionInfo[] =>
+  Array.from({ length: count }, (_, index) =>
+    makeSessionInfo({
+      connection_id: 'local',
+      id: `unread-${index}`,
+      message_count: 1,
+      profile: 'default',
+      title: `Chat ${index}`
+    })
+  )
+
+const subagent = (status: SubagentProgress['status']): SubagentProgress => ({
+  filesRead: [],
+  filesWritten: [],
+  goal: 'do a thing',
+  id: 'sub-1',
+  parentId: null,
+  startedAt: 0,
+  status,
+  stream: [],
+  taskCount: 1,
+  taskIndex: 0,
+  updatedAt: 0
+})
 
 function AgentChats({
   activeSessionId = null,
@@ -61,11 +96,15 @@ function AgentChats({
 const titles = () => screen.queryAllByText(/^Chat \d$/).map(node => node.textContent)
 
 beforeEach(() => {
+  clearAllSessionStates()
   $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
   $activeGatewayProfile.set('default')
   $selectedStoredSessionId.set(null)
   $activeSessionId.set(null)
   $sessions.set([])
+  $stalledSessionIds.set([])
+  $subagentsBySession.set({})
+  $unreadFinishedSessionIds.set([])
 })
 
 afterEach(cleanup)
@@ -204,9 +243,117 @@ describe("an agent card's chats", () => {
     expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 5'])
   })
 
+  it('keeps chats opened from past the fold after the user moves on, newest two, until Show less', () => {
+    const { rerender } = render(<AgentChats activeSessionId="chat-3" />)
+
+    rerender(<AgentChats activeSessionId="chat-4" />)
+    rerender(<AgentChats activeSessionId="chat-5" />)
+    rerender(<AgentChats activeSessionId="chat-0" />)
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 4', 'Chat 5'])
+
+    fireEvent.click(screen.getByRole('button', { name: en.simplifiedAgents.showMoreChats }))
+    fireEvent.click(screen.getByRole('button', { name: en.simplifiedAgents.showFewerChats }))
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2'])
+  })
+
+  it('forgets the chat open at Show less once the user moves on', () => {
+    const { rerender } = render(<AgentChats activeSessionId="chat-5" />)
+
+    fireEvent.click(screen.getByRole('button', { name: en.simplifiedAgents.showMoreChats }))
+    fireEvent.click(screen.getByRole('button', { name: en.simplifiedAgents.showFewerChats }))
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 5'])
+
+    rerender(<AgentChats activeSessionId="chat-0" />)
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2'])
+
+    // Opened again later, it is remembered again.
+    rerender(<AgentChats activeSessionId="chat-5" />)
+    rerender(<AgentChats activeSessionId="chat-1" />)
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 5'])
+  })
+
+  it('keeps an opened unread chat in place once it is read and the user moves on', () => {
+    const unread = chats.map((row, index) => (index === 4 ? { ...row, unread: true } : row))
+    const { rerender } = render(<AgentChats sessions={unread} />)
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 4'])
+
+    rerender(<AgentChats activeSessionId="chat-4" sessions={chats} />)
+    rerender(<AgentChats activeSessionId="chat-1" sessions={chats} />)
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 4'])
+  })
+
+  it('lifts only recent unread chats above newer read ones', () => {
+    const hour = 60 * 60 * 1000
+    // Newest first, one chat every `step`, the oldest one unread.
+    const spaced = (step: number) =>
+      chats.map((row, index) => ({
+        ...row,
+        last_active: Math.floor((Date.now() - index * step) / 1000),
+        unread: index === 5
+      }))
+
+    render(<AgentChats sessions={spaced(3 * hour)} />)
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 5'])
+
+    cleanup()
+    render(<AgentChats sessions={spaced(72 * hour)} />)
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2'])
+  })
+
   it('keeps unread chats in the card', () => {
     render(<AgentChats sessions={chats.map((row, index) => (index === 4 ? { ...row, unread: true } : row))} />)
     expect(titles()).toContain('Chat 4')
+  })
+
+  it('bounds backend-unread chats past the cap to the folded unread allowance', () => {
+    const rows = unreadChats().map((row, index) => (index >= 3 ? { ...row, unread: true } : row))
+    $sessions.set(rows)
+
+    render(<AgentChats sessions={rows} />)
+
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 3', 'Chat 4'])
+    expect(titles().filter(title => Number(title.slice(5)) >= 3)).toHaveLength(MAX_FOLDED_UNREAD_KEEP)
+    expect(screen.getByRole('button', { name: en.simplifiedAgents.showMoreChats })).toBeTruthy()
+  })
+
+  it('bounds client-unread chats past the cap to the folded unread allowance', () => {
+    const rows = unreadChats()
+    $sessions.set(rows)
+    $unreadFinishedSessionIds.set(rows.slice(3).map(row => row.id))
+
+    render(<AgentChats sessions={rows} />)
+
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 3', 'Chat 4'])
+    expect(titles().filter(title => Number(title.slice(5)) >= 3)).toHaveLength(MAX_FOLDED_UNREAD_KEEP)
+    expect(screen.getByRole('button', { name: en.simplifiedAgents.showMoreChats })).toBeTruthy()
+  })
+
+  it('keeps selected chats and chats with a live turn past the cap', () => {
+    const rows = unreadChats(9)
+    $sessions.set(rows)
+
+    publishSessionState('rt-working', { ...createClientSessionState('unread-3'), busy: true })
+    publishSessionState('rt-stalled', { ...createClientSessionState('unread-4'), busy: true })
+    $stalledSessionIds.set(['unread-4'])
+    publishSessionState('rt-background', createClientSessionState('unread-5'))
+    $subagentsBySession.set({ 'rt-background': [subagent('running')] })
+    publishSessionState('rt-needs-input', { ...createClientSessionState('unread-6'), needsInput: true })
+
+    render(<AgentChats activeSessionId="unread-7" sessions={rows} />)
+
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 3', 'Chat 4', 'Chat 5', 'Chat 6', 'Chat 7'])
+    expect(screen.getByRole('button', { name: en.simplifiedAgents.showMoreChats })).toBeTruthy()
+  })
+
+  it('does not let draft chats bypass the folded cap', () => {
+    const rows = unreadChats().map(row => ({ ...row, message_count: 0 }))
+    $sessions.set(rows)
+    rows.forEach(row => publishSessionState(`rt-${row.id}`, createClientSessionState(row.id)))
+
+    render(<AgentChats sessions={rows} />)
+
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2'])
+    expect(screen.getByRole('button', { name: en.simplifiedAgents.showMoreChats })).toBeTruthy()
   })
 
   it('lists every match while searching, with no Show more row', () => {

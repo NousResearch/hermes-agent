@@ -80,10 +80,25 @@ Windows 11 earlier than 22H2 use `install.ps1` or
 [WSL2](../user-guide/windows-wsl-quickstart.md).
 
 On Windows, the sideload app checks the registered App Installer source. Apply
-downloads the `.appinstaller` descriptor before stopping app-owned backends,
-opens that local file, and quits for Windows to replace the package.
-A detached waiter attempts automatic relaunch after the package version changes.
-A waiter-registration failure produces a manual-reopen warning.
+downloads the `.appinstaller` descriptor and stages the MSIX package before
+stopping app-owned backends, then hands off to Windows to register and relaunch
+the updated version. A detached waiter attempts automatic relaunch after the
+package version changes. A waiter-registration failure produces a manual-reopen
+warning.
+
+#### Background update pre-staging
+
+On Linux AppImage, macOS Squirrel/Zip, and Windows `.appinstaller` MSIX
+installs, Hermes pre-downloads and pre-stages available updates in the
+background by default while the app stays interactive, never restarting on its
+own. Once staging finishes, the update button switches from **Update now** to
+**Restart to update**. Microsoft Store installs and source checkouts do not use
+background pre-staging.
+
+To opt out (deferring download and staging until you click **Update now**),
+turn off **Settings → About → Prepare updates in the background**, or set
+`"backgroundPrestage": false` in `updates.json` inside the Desktop app's
+Electron `userData` folder (the setting defaults to `true` when omitted).
 
 On macOS, apply downloads the signed ZIP update and waits for Squirrel.Mac to
 accept the signed app before stopping backends. Only that apply

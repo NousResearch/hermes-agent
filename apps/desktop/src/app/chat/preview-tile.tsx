@@ -186,12 +186,19 @@ export function browserTabLabel(target: PreviewTarget, page?: BrowserPage): stri
 }
 
 /** Live tab label for a Browser: it renames itself as the page navigates,
- *  without the contribution re-registering (see PaneChrome.tabTitle). */
+ *  without the contribution re-registering (see PaneChrome.tabTitle). Portal
+ *  names the tab by its tool — "Browser" — never the page title or host
+ *  (Figma L1); classic keeps the live page name. */
 function BrowserTabLabel({ tabId }: { tabId: string }) {
   const pages = useStore($browserPages)
+  const portal = useStore($portalShell)
   const target = targetFor(tabId)
 
-  return target ? browserTabLabel(target, pages[tabId]) : null
+  if (!target) {
+    return null
+  }
+
+  return portal ? 'Browser' : browserTabLabel(target, pages[tabId])
 }
 
 /** The tab's lead glyph — the same file/tool icon family the file tree and code

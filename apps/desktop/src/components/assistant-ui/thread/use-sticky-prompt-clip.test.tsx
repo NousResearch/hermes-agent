@@ -7,6 +7,8 @@ const rect = (top: number, height: number) => ({ top, bottom: top + height, heig
 
 afterEach(() => {
   cleanup()
+  window.document.documentElement.style.removeProperty('--browser-ui-scale')
+  Reflect.deleteProperty(window, 'hermesDesktop')
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -114,8 +116,8 @@ it('clips only visible covered siblings, follows resize, and releases styles and
     )
   )
   flush()
-  expect(visible.reply.style.getPropertyValue('--sticky-prompt-clip')).toBe('75px')
-  expect(visible.attachments.style.getPropertyValue('--sticky-prompt-clip')).toBe('40px')
+  expect(visible.reply.style.getPropertyValue('--sticky-prompt-clip')).toBe('75')
+  expect(visible.attachments.style.getPropertyValue('--sticky-prompt-clip')).toBe('40')
   expect(visible.prompt.hasAttribute('data-sticky-prompt-clip')).toBe(false)
   expect(skipped.promptRect).not.toHaveBeenCalled()
   expect(skipped.replyRect).not.toHaveBeenCalled()
@@ -123,13 +125,13 @@ it('clips only visible covered siblings, follows resize, and releases styles and
   // A new message or backfill changes rows while the same prompt is pinned.
   // Its existing mask must survive the commit, before any observer/rAF delivery.
   rerender({ ...options, rows: 'appended' })
-  expect(visible.reply.style.getPropertyValue('--sticky-prompt-clip')).toBe('75px')
+  expect(visible.reply.style.getPropertyValue('--sticky-prompt-clip')).toBe('75')
   expect(disconnect).not.toHaveBeenCalled()
 
   visible.promptRect.mockReturnValue(rect(5, 120))
   act(() => resize([], {} as ResizeObserver))
   flush()
-  expect(visible.reply.style.getPropertyValue('--sticky-prompt-clip')).toBe('135px')
+  expect(visible.reply.style.getPropertyValue('--sticky-prompt-clip')).toBe('135')
 
   visible.promptRect.mockReturnValue(rect(80, 120))
   act(() => viewport.dispatchEvent(new Event('scroll')))
@@ -210,13 +212,13 @@ it('publishes the edge of a prompt at rest, and withdraws it while the prompt is
 
   // Pinned 48px below the viewport's top, 44px tall, with the reply running under it.
   expect(edge.hasAttribute('data-sticky-prompt-edge')).toBe(true)
-  expect(edge.style.getPropertyValue('--sticky-prompt-edge')).toBe('92px')
+  expect(edge.style.getPropertyValue('--sticky-prompt-edge')).toBe('92')
 
   // The next turn pushes it up: no still edge to soften, and the last position is kept to fade from.
   promptRect.mockReturnValue(rect(120, 44))
   scroll()
   expect(edge.hasAttribute('data-sticky-prompt-edge')).toBe(false)
-  expect(edge.style.getPropertyValue('--sticky-prompt-edge')).toBe('92px')
+  expect(edge.style.getPropertyValue('--sticky-prompt-edge')).toBe('92')
 
   // Back at rest, but its reply starts below it: nothing is covered, so nothing to soften.
   promptRect.mockReturnValue(rect(148, 44))
@@ -231,4 +233,88 @@ it('publishes the edge of a prompt at rest, and withdraws it while the prompt is
   unmount()
   expect(edge.hasAttribute('data-sticky-prompt-edge')).toBe(false)
   expect(edge.style.getPropertyValue('--sticky-prompt-edge')).toBe('')
+})
+
+it('writes unitless CSS-px numbers under browser UI scale and re-measures when UI scale changes', () => {
+  window.document.documentElement.style.setProperty('--browser-ui-scale', '1.5')
+
+  let onZoomChanged: (() => void) | undefined
+  const unsubscribe = vi.fn()
+  Object.assign(window, {
+    hermesDesktop: {
+      zoom: {
+        onChanged: (callback: () => void) => {
+          onZoomChanged = callback
+
+          return unsubscribe
+        }
+      }
+    }
+  })
+
+  const viewport = window.document.createElement('div')
+  const content = window.document.createElement('div')
+  const edge = window.document.createElement('div')
+  viewport.append(content)
+  vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(rect(0, 750))
+
+  const group = window.document.createElement('div')
+  group.dataset.slot = 'aui_message-group'
+  const prompt = window.document.createElement('div')
+  prompt.dataset.slot = 'aui_user-message-root'
+  prompt.style.top = '10px'
+  const reply = window.document.createElement('div')
+  group.append(prompt, reply)
+  content.append(group)
+  vi.spyOn(group, 'getBoundingClientRect').mockReturnValue(rect(0, 3000))
+  const promptRect = vi.spyOn(prompt, 'getBoundingClientRect').mockReturnValue(rect(15, 90))
+  const replyRect = vi.spyOn(reply, 'getBoundingClientRect').mockReturnValue(rect(-1395, 3000))
+
+  let frame: FrameRequestCallback | undefined
+
+  const Observer = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+
+  vi.stubGlobal('IntersectionObserver', Observer)
+  vi.stubGlobal('ResizeObserver', Observer)
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    frame = callback
+
+    return 1
+  })
+  vi.stubGlobal('cancelAnimationFrame', () => {
+    frame = undefined
+  })
+
+  const { unmount } = renderHook(() =>
+    useStickyPromptClip({
+      contentRef: { current: content },
+      edgeRef: { current: edge },
+      paneVisible: true,
+      rows: 'rows',
+      scrollRef: { current: viewport }
+    })
+  )
+
+  expect(reply.style.getPropertyValue('--sticky-prompt-clip')).toBe('1000')
+  expect(edge.style.getPropertyValue('--sticky-prompt-edge')).toBe('70')
+
+  window.document.documentElement.style.setProperty('--browser-ui-scale', '1')
+  promptRect.mockReturnValue(rect(10, 60))
+  replyRect.mockReturnValue(rect(-430, 2000))
+  act(() => {
+    onZoomChanged?.()
+    const run = frame
+    frame = undefined
+    run?.(0)
+  })
+
+  expect(reply.style.getPropertyValue('--sticky-prompt-clip')).toBe('500')
+  expect(edge.style.getPropertyValue('--sticky-prompt-edge')).toBe('70')
+
+  unmount()
+  expect(unsubscribe).toHaveBeenCalledTimes(1)
 })

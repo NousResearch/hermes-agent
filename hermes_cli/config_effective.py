@@ -26,7 +26,8 @@ from agent.runtime_scope import bind_profile_scope
 from agent.safe_worker_policy import worker_config_snapshot
 from hermes_cli import config as _config
 from hermes_cli import managed_scope
-from hermes_cli.config_backend import read_config_doc
+from hermes_cli.config_backend import read_config_doc, user_config_ignored
+from hermes_cli.config_env_refs import _env_ref_lookup, one_override_scope_per_read
 from hermes_cli.config_read_errors import _warn_config_parse_failure
 from hermes_constants import get_default_hermes_root, get_hermes_home
 
@@ -57,6 +58,7 @@ def _recover_user_raw(config_path: Path, path_key: str, exc: Exception) -> dict[
     return copy.deepcopy(raw) if raw is not None else {}
 
 
+@one_override_scope_per_read
 def load_user_config_effective(config_path: Optional[Path] = None, *, fail_closed: bool = False) -> dict[str, Any]:
     """User ``config.yaml`` → ``${VAR}`` expansion → managed overlay → model-key canonicalization.
     NO ``DEFAULT_CONFIG`` merge: a key absent from the file (and from the managed layer) is absent
@@ -76,6 +78,8 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
     snapshot = worker_config_snapshot()
     if snapshot is not None:
         return _effective(snapshot)
+    if user_config_ignored():
+        return _effective({})
     if config_path is None:
         config_path = _config.get_config_path()
     path_key = str(config_path)
@@ -84,7 +88,7 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
         cached = _EFFECTIVE_CACHE.get(path_key)
         n = len(cache_sig) if cache_sig is not None else 0
         if cached is not None and cache_sig is not None and cached[:n] == cache_sig:
-            if all(_config._env_ref_lookup(k) == v for k, v in cached[n + 1].items()):
+            if all(_env_ref_lookup(k) == v for k, v in cached[n + 1].items()):
                 if fail_closed and cached[n + 2] is not True:
                     # A previous non-strict read may have erased an invalid YAML root.
                     loaded = read_config_doc(config_path)

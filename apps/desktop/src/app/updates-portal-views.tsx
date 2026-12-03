@@ -35,6 +35,8 @@ interface PortalUpdatePitchProps {
   notes: { items?: readonly string[]; kind?: string; url: null | string }
   /** A stable release this checkout already contains: a move back, which brings no changes. */
   rollbackTag: null | string
+  /** True when the update has already been pre-staged in the background and only needs a restart. */
+  readyToRestart?: boolean
   onInstall: () => void
   onLater: () => void
 }
@@ -55,12 +57,18 @@ function pitchItems({ changelog, notes, rollbackTag }: PortalUpdatePitchProps): 
  * notes link. The rows are the real notes (or changelog), never a fixed list.
  */
 export function PortalUpdatePitch(props: PortalUpdatePitchProps) {
-  const { body, notes, onInstall, onLater, rollbackTag, title } = props
+  const { body, notes, onInstall, onLater, readyToRestart, rollbackTag, title } = props
   const { t } = useI18n()
   const items = pitchItems(props)
   const notesUrl = rollbackTag ? null : notes.url
   const notesLabel = notes.kind === 'release' ? t.updates.releaseNotes : t.settings.about.channel.allChanges
-  const installLabel = rollbackTag ? t.settings.about.channel.rollbackAction(rollbackTag) : t.updates.updateNow
+
+  const installLabel = rollbackTag
+    ? t.settings.about.channel.rollbackAction(rollbackTag)
+    : readyToRestart
+      ? t.updates.restartToUpdate
+      : t.updates.updateNow
+
   const shown = items.slice(0, PITCH_ROWS)
   const more = items.length - shown.length
 

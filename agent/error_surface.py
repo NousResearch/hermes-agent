@@ -174,6 +174,14 @@ def _result_layer(reason: str, error_text: str, provider: str) -> str:
     return LAYER_STREAMING if _looks_like_stream_drop(error_text) else LAYER_PROVIDER
 
 
+def _with_limit_details(surface: dict, result: dict) -> dict:
+    if surface["code"] == "rate_limit" and isinstance(plan := result.get("free_plan_limit"), dict):
+        surface.update(code="free_plan_limit", org_id=plan.get("org_id"), billing_url=plan.get("billing_url"))
+    if isinstance(resets_at := result.get("failure_resets_at"), (int, float)) and not isinstance(resets_at, bool):
+        surface["resets_at"] = float(resets_at)
+    return surface
+
+
 def build_error_surface_from_result(result: Any, provider: str = "", model: str = "") -> Optional[dict]:
     """Descriptor for a returned-error turn result (``failed=True`` dicts).
 
@@ -235,12 +243,8 @@ def build_error_surface_from_result(result: Any, provider: str = "", model: str 
             # The turn sent a sign-in on an API-keys-tab provider (#158828): offer a re-login.
             surface["auth_kind"] = "oauth"
             surface.pop("api_key_env", None)
-        # When the provider named the moment its limit lifts (Retry-After / ``resets_at``,
-        # ``agent/turn_recovery.py::_stamp_limit_reset``) the card can say "Limit resets at HH:mm"
-        # next to Retry instead of leaving the user to guess (#98852). Epoch seconds.
-        if isinstance(resets_at := result.get("failure_resets_at"), (int, float)) and not isinstance(resets_at, bool):
-            surface["resets_at"] = float(resets_at)
-        return surface
+        # Resets-at and the free-plan limit card come from the shared helper.
+        return _with_limit_details(surface, result)
     except Exception:  # pragma: no cover — never break the error path
         logger.debug("error_surface: result classification failed", exc_info=True)
         return None

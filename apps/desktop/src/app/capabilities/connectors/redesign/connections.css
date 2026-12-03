@@ -991,8 +991,6 @@
   padding: 0.375rem 0.5rem;
   border-radius: var(--portal-radius-surface);
   transition: background-color var(--portal-motion-fast) var(--portal-ease);
-  content-visibility: auto;
-  contain-intrinsic-size: auto 4.5rem;
 }
 
 :root[data-shell='portal'] .conn-app-row:hover {

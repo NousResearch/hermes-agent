@@ -23,9 +23,10 @@ _INDEX_CAP = 512  # buttons, across live cards; oldest evicted first
 
 def _private_chat_key(chat_id: Any) -> Optional[str]:
     try:
-        return str(int(str(chat_id).strip())) if int(str(chat_id).strip()) > 0 else None
+        value = int(str(chat_id).strip())
     except (TypeError, ValueError):
         return None
+    return str(value) if value > 0 else None
 
 
 class DmPromptIndex:
@@ -34,10 +35,11 @@ class DmPromptIndex:
     def __init__(self) -> None:
         self._messages: OrderedDict[tuple[str, str], Any] = OrderedDict()
 
-    def remember(self, chat_id: Any, keyboard: Any, msg: Any) -> None:
-        """Index *keyboard*'s buttons as living on *msg*; replaces whatever that message carried before."""
-        chat = _private_chat_key(chat_id)
-        if chat is None or msg is None:
+    def remember(self, keyboard: Any, msg: Any) -> None:
+        """Index *keyboard*'s buttons as living on the sent *msg* (keyed by the chat Telegram reports it
+        landed in, not the caller's target string); replaces whatever that message carried before."""
+        chat = _private_chat_key(getattr(msg, "chat_id", None))
+        if chat is None:
             return
         self.forget(chat, msg)
         for row in getattr(keyboard, "inline_keyboard", None) or ():
@@ -76,19 +78,19 @@ class RestoredCallbackQuery:
     async def edit_message_text(self, text: str, **kwargs: Any) -> Any:
         edited = await self._bot.edit_message_text(
             chat_id=self.message.chat_id, message_id=self.message.message_id, text=text, **kwargs)
-        return self._reindex(edited, kwargs)
+        return self._reindex(edited, kwargs.get("reply_markup"))
 
     async def edit_message_reply_markup(self, reply_markup: Any = None, **kwargs: Any) -> Any:
         edited = await self._bot.edit_message_reply_markup(
             chat_id=self.message.chat_id, message_id=self.message.message_id, reply_markup=reply_markup, **kwargs)
-        return self._reindex(edited, {"reply_markup": reply_markup})
+        return self._reindex(edited, reply_markup)
 
-    def _reindex(self, edited: Any, kwargs: dict[str, Any]) -> Any:
+    def _reindex(self, edited: Any, reply_markup: Any) -> Any:
+        # An edit without a reply_markup drops the card's keyboard (Bot API), so its buttons go too.
         if getattr(edited, "message_id", None) is not None:
             self.message = edited
-        if "reply_markup" in kwargs:
-            if kwargs["reply_markup"] is None:
-                self._index.forget(self.message.chat_id, self.message)
-            else:
-                self._index.remember(self.message.chat_id, kwargs["reply_markup"], self.message)
+        if reply_markup is None:
+            self._index.forget(self.message.chat_id, self.message)
+        else:
+            self._index.remember(reply_markup, self.message)
         return edited

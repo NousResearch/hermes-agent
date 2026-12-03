@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import type { SessionInfo } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
@@ -45,14 +45,22 @@ export function resolveSidebarAnnouncement(
 
 interface Announcement {
   seq: number
-  text: string
+  /** Chats that now need input, read first. */
+  urgent: readonly string[]
+  rest: readonly string[]
 }
 
 /** One polite live region for the whole sidebar (HADESK-284 § 6). Each announcement mounts a fresh
- *  node, so a chat that asks for input again with the same words is announced again. */
+ *  node, so a chat that asks for input again with the same words is announced again. Chats that
+ *  change before the region renders again share one announcement, so none replaces another. */
 export function PortalSidebarLiveRegion({ sessions }: { sessions: readonly SessionInfo[] }) {
   const { t } = useI18n()
   const [announcement, setAnnouncement] = useState<Announcement | null>(null)
+  const renderedSeq = useRef(0)
+
+  useLayoutEffect(() => {
+    renderedSeq.current = announcement?.seq ?? 0
+  }, [announcement])
 
   useEffect(() => {
     const initialDots = $sessionDotStateById.get()
@@ -66,7 +74,8 @@ export function PortalSidebarLiveRegion({ sessions }: { sessions: readonly Sessi
       const summaries = $sessionSubagentSummaryById.get()
       const mode = $interfaceMode.get()
       const nextMap = new Map<string, SessionDotState>()
-      let nextMessage: string | null = null
+      const urgent: string[] = []
+      const rest: string[] = []
 
       for (const session of sessions) {
         const currentState = dots[session.id] ?? 'idle'
@@ -82,22 +91,33 @@ export function PortalSidebarLiveRegion({ sessions }: { sessions: readonly Sessi
         )
 
         if (candidate) {
-          nextMessage = candidate
+          ;(currentState === 'needs-input' ? urgent : rest).push(candidate)
         }
       }
 
       previous = nextMap
 
-      if (nextMessage) {
-        const text = nextMessage
-        setAnnouncement(current => ({ seq: (current?.seq ?? 0) + 1, text }))
+      if (urgent.length + rest.length === 0) {
+        return
       }
+
+      setAnnouncement(current =>
+        current && current.seq > renderedSeq.current
+          ? { seq: current.seq, urgent: [...current.urgent, ...urgent], rest: [...current.rest, ...rest] }
+          : { seq: (current?.seq ?? 0) + 1, urgent, rest }
+      )
     })
   }, [sessions, t.sidebar.row])
 
   return (
     <div aria-atomic="true" aria-live="polite" className="sr-only" data-slot="sidebar-live-region">
-      {announcement && <span key={announcement.seq}>{announcement.text}</span>}
+      {announcement && (
+        <div key={announcement.seq}>
+          {[...announcement.urgent, ...announcement.rest].map((text, index) => (
+            <p key={index}>{text}</p>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

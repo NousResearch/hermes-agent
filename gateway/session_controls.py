@@ -348,7 +348,8 @@ class AuthorityConnection:
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
                 'code': 4001, 'message': 'invalid_params', 'data': {'reason': 'invalid_params'}}}
         from gateway.drain_control import ws_method_refused_while_draining
-        if self._operator is True and ws_method_refused_while_draining(getattr(self.authority, 'runner', None), method):
+        if self._operator is True and ws_method_refused_while_draining(
+                getattr(self.authority, 'runner', None), method, params):
             # An interactive socket reaches a draining owner only in a restart's after-turn wait:
             # it may answer the parked turn and queue input, never change this owner's state.
             exc = AuthorityRefusal('runtime_draining')
@@ -919,7 +920,7 @@ class AuthorityConnection:
         if ref.session_id not in self.subscriptions:
             raise AuthorityRefusal('permission_denied')
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
-                                   'surface', 'voice_context', 'interrupted', 'voice_turn', 'display_kind', 'title_preview',
+                                   'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'display_kind', 'title_preview',
                                    'turn_author', 'api_text', 'model_override', 'clarify_batch', 'clarify_projection'}
         if forbidden:
             raise AuthorityRefusal('invalid_params')

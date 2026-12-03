@@ -10,6 +10,47 @@ from gateway.session_events import SessionEvents
 from gateway import session_server_requests as requests
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('capabilities', [[], ['worker:adopt'], ['session:read']])
+async def test_batch_capabilities_requires_the_existing_interactive_grant(tmp_path, monkeypatch, capabilities):
+    from gateway.session_controls import AuthorityConnection
+    authority = await make_owner(tmp_path, monkeypatch, None)
+    peer = Peer()
+    connection = AuthorityConnection(authority, peer, {'user_id': 'owner', 'capabilities': capabilities})
+    try:
+        result = await rpc(connection, 'client.capabilities', server_requests=True)
+        assert 'error' in result, result
+        assert not getattr(peer, 'server_requests', False)
+        assert not getattr(peer, 'canonical_clarify_projection', False)
+    finally:
+        await connection.close()
+
+
+def test_restart_wait_keeps_negotiation_and_exact_batch_settlement_reachable():
+    from gateway.drain_control import ws_method_refused_while_draining
+    draining = SimpleNamespace(_draining=True)
+    for method in ('client.capabilities', 'clarify.batch.lock', 'clarify.batch.respond'):
+        assert not ws_method_refused_while_draining(draining, method), method
+    assert ws_method_refused_while_draining(draining, 'config.set')
+
+
+@pytest.mark.asyncio
+async def test_restart_wait_refuses_desktop_boot_but_keeps_negotiation(tmp_path, monkeypatch):
+    from gateway.session_controls import AuthorityConnection
+    authority = await make_owner(tmp_path, monkeypatch, None)
+    monkeypatch.setattr(authority, 'runner', SimpleNamespace(_draining=True), raising=False)
+    connection = AuthorityConnection(authority, Peer(), {'user_id': 'owner'}, operator=True)
+    try:
+        first = await rpc(connection, 'client.capabilities', server_requests=True)
+        assert first.get('result', {}).get('canonical_clarify_projection_v1') is True
+        selected = await rpc(connection, 'client.capabilities', canonical_clarify_projection_v1=True)
+        assert selected.get('result', {}).get('canonical_clarify_projection_v1') is True
+        desktop = await rpc(connection, 'client.capabilities', desktop_local=True)
+        assert desktop.get('error', {}).get('message') == 'runtime_draining', desktop
+    finally:
+        await connection.close()
+
+
 def test_open_observer_can_snapshot_and_settle_without_registry_deadlock():
     events = SessionEvents()
     peer = SimpleNamespace(write=lambda frame: True, canonical_clarify_projection=True)

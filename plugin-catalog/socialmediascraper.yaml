@@ -1,0 +1,21 @@
+name: socialmediascraper
+repo: https://github.com/aistudio12/socialmediascraper-hermes-plugin
+sha: f533d519d3b0a35ced1119d257550d4d10983db3
+version: "0.1.1"
+title: SocialMediaScraper
+description: "Discover 197 bundled social-data operations and preview requests offline; optional paid execution is disabled by default. Website: https://socialmediascraper.org/ Disclosure — runs a local MCP adapter fetched by uvx from GitHub at a pinned commit; the optional paid tool is off by default and, once the user enables it with their own API key and budget, sends request parameters and that key to socialmediascraper.org and is billed per request against the user's prepaid balance."
+maintainer: aistudio12
+tier: community
+category: tools
+docs_url: https://github.com/aistudio12/socialmediascraper-hermes-plugin#readme
+readme: true
+platforms: [linux, macos]
+known_issues:
+  - "Requires Git, Python 3.11+ and uv/uvx; initial setup downloads the pinned MCP adapter and Python dependencies."
+  - "Three planning tools work offline; live API execution is disabled with a zero process budget. Separate API credentials, prepaid balance and explicit local opt-in are required for paid retrieval."
+  - "The 197-operation snapshot can age. Process budget and duplicate-request state reset on restart; they are not account-wide spending limits."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

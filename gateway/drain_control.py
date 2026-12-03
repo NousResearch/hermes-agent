@@ -82,12 +82,17 @@ RESTART_WAIT_WS_METHODS = frozenset({
     "ping", "runtime.describe", "session.resume", "session.detach", "session.events.since",
     "session.info", "session.list", "prompt.submit", "prompt.receipt", "session.interrupt",
     "approval.pending", "approval.received", "approval.respond", "clarify.respond", "clarify.lock",
+    "client.capabilities", "clarify.batch.lock", "clarify.batch.respond",
 })
 
 
-def ws_method_refused_while_draining(runner, method) -> bool:
+def ws_method_refused_while_draining(runner, method, params=None) -> bool:
     """True when an interactive WebSocket verb must be refused because *runner* is draining."""
-    return bool(getattr(runner, "_draining", False)) and method not in RESTART_WAIT_WS_METHODS
+    if not getattr(runner, "_draining", False):
+        return False
+    # Desktop bootstrap shares the capability verb but can start onboarding work.
+    return (method not in RESTART_WAIT_WS_METHODS
+            or (method == "client.capabilities" and "desktop_local" in (params or {})))
 
 _DRAIN_REQUEST_FILENAME = ".drain_request.json"
 # Drain-gated lifecycle actions complete in minutes; an hour bounds the wedge a leaked

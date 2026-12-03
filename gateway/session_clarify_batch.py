@@ -47,6 +47,9 @@ def ask_clarify_batch(turn, questions) -> dict:
 
 async def batch_capabilities(connection, ref, params):
     from persistence.core.errors import AuthorityRefusal
+    from tui_gateway.ws_legacy_fallback import legacy_fallback_allowed
+    if not legacy_fallback_allowed(connection.actor, 'client.capabilities'):
+        raise AuthorityRefusal('permission_denied')
     from tui_gateway import server
     result = server.client_capabilities(None, params, connection.transport, canonical=True)
     if 'error' in result:

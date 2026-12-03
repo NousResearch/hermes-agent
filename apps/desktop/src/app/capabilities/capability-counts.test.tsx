@@ -6,20 +6,25 @@ import { $gatewayState } from '@/store/session'
 
 import { useConnectorsCount, usePluginsCount } from './capability-counts'
 
-const { request, connectors, config } = vi.hoisted(() => ({
+const { request, connectors, config, pluginServers } = vi.hoisted(() => ({
   request: vi.fn(),
   connectors: { current: {} as Record<string, unknown> },
-  config: { current: {} as Record<string, unknown> }
+  config: { current: {} as Record<string, unknown> },
+  pluginServers: { current: [] as Record<string, unknown>[] }
 }))
 
 vi.mock('../settings/settings-owner-request', () => ({
   useSettingsGatewayRequest: () => Object.assign(request, { ownerKey: '["local","ops"]' })
 }))
-vi.mock('./connectors/data/queries', () => ({ useConnectorsListQuery: () => connectors.current }))
+vi.mock('./connectors/data/queries', () => ({
+  useConnectorsListQuery: () => connectors.current,
+  usePluginServers: () => pluginServers.current
+}))
 vi.mock('../hooks/use-config-record', () => ({ useHermesConfigRecord: () => config.current }))
 
 beforeEach(() => {
   $gatewayState.set('open')
+  pluginServers.current = []
 })
 
 afterEach(() => {
@@ -82,4 +87,37 @@ it('connectors settle as failed when either read fails, not as an endless skelet
   connectors.current = { data: { available: true, connectors: [{ connected: true }, { connected: false }] }, isError: false, refetch: vi.fn() }
   rerender()
   expect(result.current).toMatchObject({ failed: false, value: 1 })
+})
+
+it('connectors count includes plugin servers, separate hosted/local cards, and disabled installed locals', () => {
+  connectors.current = {
+    data: {
+      available: true,
+      connectors: [
+        { connector: 'notion', connected: true, enabled: true },
+        { connector: 'slack', connected: false, enabled: true }
+      ]
+    },
+    isError: false,
+    refetch: vi.fn()
+  }
+  config.current = {
+    data: {
+      mcp_servers: {
+        // Same name as hosted 'notion' — separate local card once catalog pairing is gone.
+        notion: { url: 'https://mcp.notion.com/mcp' },
+        // Disabled installed local server — still listed under Connected.
+        'paused-local': { command: 'npx', args: ['paused'], enabled: false }
+      }
+    },
+    isError: false,
+    refetch: vi.fn()
+  }
+  pluginServers.current = [
+    { enabled: true, name: 'meshy', plugin: 'meshy', status: 'ok', target: 'npx meshy' }
+  ]
+  const { result } = renderHook(() => useConnectorsCount('ops'))
+
+  // hosted notion (1) + local notion (1) + paused-local (1) + meshy plugin (1) = 4
+  expect(result.current).toMatchObject({ failed: false, value: 4 })
 })

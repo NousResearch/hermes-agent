@@ -57,7 +57,7 @@ async def test_hermes_provider_forwards_401_triggers_refresh(tmp_path, monkeypat
     from pydantic import AnyUrl
 
     from tools.mcp.oauth import HermesTokenStorage
-    from tools.mcp.oauth_manager import _HERMES_PROVIDER_CLS, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
 
     assert _HERMES_PROVIDER_CLS is not None
 
@@ -142,7 +142,7 @@ async def test_long_lived_resource_request_does_not_block_concurrent_post(
     from pydantic import AnyUrl
 
     from tools.mcp.oauth import HermesTokenStorage
-    from tools.mcp.oauth_manager import _HERMES_PROVIDER_CLS, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
 
     assert _HERMES_PROVIDER_CLS is not None
 
@@ -260,7 +260,7 @@ async def test_fabricated_dcr_registration_rejected_before_network(tmp_path, mon
     from pydantic import AnyUrl
 
     from tools.mcp.oauth import HermesTokenStorage
-    from tools.mcp.oauth_manager import _HERMES_PROVIDER_CLS, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
 
     assert _HERMES_PROVIDER_CLS is not None, "SDK OAuth types must be available"
 
@@ -365,7 +365,7 @@ async def test_advertised_registration_endpoint_passes_through(tmp_path, monkeyp
     from pydantic import AnyUrl
 
     from tools.mcp.oauth import HermesTokenStorage
-    from tools.mcp.oauth_manager import _HERMES_PROVIDER_CLS, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
 
     assert _HERMES_PROVIDER_CLS is not None, "SDK OAuth types must be available"
 
@@ -460,7 +460,7 @@ async def test_guard_ignores_non_fabricated_post_paths(tmp_path, monkeypatch):
     from pydantic import AnyUrl
 
     from tools.mcp.oauth import HermesTokenStorage
-    from tools.mcp.oauth_manager import _HERMES_PROVIDER_CLS, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
 
     assert _HERMES_PROVIDER_CLS is not None, "SDK OAuth types must be available"
 

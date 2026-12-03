@@ -1,9 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { DesktopUpdateStatus, DesktopVersionInfo, HermesConnection } from '@/global'
+import type { DesktopUpdatePrestagePreference, DesktopUpdateStatus, DesktopVersionInfo, HermesConnection } from '@/global'
 import { en } from '@/i18n/en'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
+import { notifyError } from '@/store/notifications'
 import type * as SessionStore from '@/store/session'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
@@ -11,11 +12,14 @@ import type * as UpdatesStore from '@/store/updates'
 import {
   $backendUpdateStatus,
   $desktopVersion,
+  $prestageUpdates,
   $updateStatus,
   checkBackendUpdates,
   checkUpdates,
   openUpdateOverlayFor,
   refreshDesktopVersion,
+  refreshPrestagePreference,
+  setPrestagePreference,
   setUpdateChannel,
   startActiveUpdate,
   type UpdateApplyState
@@ -23,6 +27,10 @@ import {
 
 import { AboutSettings } from './about-settings'
 import { settingsPagesCopy } from './settings-pages-copy'
+
+vi.mock('@/store/notifications', () => ({
+  notifyError: vi.fn()
+}))
 
 vi.mock('@/store/session', async (importOriginal): Promise<Record<string, unknown>> => {
   const actual = await importOriginal<typeof SessionStore>()
@@ -46,6 +54,7 @@ vi.mock('@/store/updates', async (): Promise<Record<string, unknown>> => {
 
   return {
     $desktopVersion: atom<DesktopVersionInfo | null>(null),
+    $prestageUpdates: atom<DesktopUpdatePrestagePreference | null>(null),
     $backendUpdateApply: atom<UpdateApplyState>(idle),
     $backendUpdateChecking: atom<boolean>(false),
     $backendUpdateStatus: atom<DesktopUpdateStatus | null>(null),
@@ -55,6 +64,8 @@ vi.mock('@/store/updates', async (): Promise<Record<string, unknown>> => {
     checkBackendUpdates: vi.fn<() => Promise<DesktopUpdateStatus | null>>().mockResolvedValue(null),
     checkUpdates: vi.fn<() => Promise<DesktopUpdateStatus | null>>().mockResolvedValue(null),
     refreshDesktopVersion: vi.fn<() => Promise<DesktopVersionInfo | null>>().mockResolvedValue(null),
+    refreshPrestagePreference: vi.fn<() => Promise<DesktopUpdatePrestagePreference | null>>().mockResolvedValue(null),
+    setPrestagePreference: vi.fn<(enabled: boolean) => Promise<DesktopUpdatePrestagePreference | null>>().mockResolvedValue(null),
     setUpdateChannel: vi.fn<() => Promise<DesktopUpdateStatus | null>>().mockResolvedValue(null),
     sourceUpdateChannel: (await vi.importActual<typeof UpdatesStore>('@/store/updates')).sourceUpdateChannel,
     sourceUpdateTrack: (await vi.importActual<typeof UpdatesStore>('@/store/updates')).sourceUpdateTrack,
@@ -252,6 +263,41 @@ describe('AboutSettings', (): void => {
 
       fireEvent.click(screen.getByRole('button', { name: en.updates.updateNow }))
       expect(startActiveUpdate).toHaveBeenCalledWith('client')
+    })
+
+    it('flips the action to Restart to update when pre-staged and shows the background-prepare toggle when supported', (): void => {
+      $prestageUpdates.set({ enabled: true, supported: true })
+      $updateStatus.set({
+        supported: true,
+        updateAvailable: true,
+        preparedVersion: '0.24.0',
+        prestageStatus: 'ready',
+        prestageSupported: true
+      })
+      render(<AboutSettings />)
+
+      expect(refreshPrestagePreference).toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: en.updates.restartToUpdate }))
+      expect(startActiveUpdate).toHaveBeenCalledWith('client')
+
+      const toggle = screen.getByRole('switch', { name: en.settings.about.prestageTitle })
+      fireEvent.click(toggle)
+      expect(setPrestagePreference).toHaveBeenCalledWith(false)
+    })
+
+    it('surfaces an error notification and re-reads preference when saving the pre-stage toggle fails', async (): Promise<void> => {
+      $prestageUpdates.set({ enabled: true, supported: true })
+      const diskError = new Error('EACCES: read-only updates.json')
+      vi.mocked(setPrestagePreference).mockRejectedValueOnce(diskError)
+      render(<AboutSettings />)
+      vi.mocked(refreshPrestagePreference).mockClear()
+
+      fireEvent.click(screen.getByRole('switch', { name: en.settings.about.prestageTitle }))
+
+      await waitFor((): void => {
+        expect(notifyError).toHaveBeenCalledWith(diskError, en.settings.about.prestageFailed)
+        expect(refreshPrestagePreference).toHaveBeenCalledTimes(1)
+      })
     })
   })
 })

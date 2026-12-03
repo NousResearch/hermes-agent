@@ -54,7 +54,6 @@ import { PageHero, type PageHeroArt } from '../redesign/page-hero'
 import { SETTINGS_ROUTE } from '../routes'
 
 import { AboutSettings } from './about-settings'
-import { AgentSettingsLink } from './agent-settings-link'
 import { AppearanceSettings } from './appearance-settings'
 import { BackupSettings } from './backup-settings'
 import { BILLING_VIEWS, BillingSettings, type BillingSubView } from './billing'
@@ -688,25 +687,18 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
     <OverlayView
       closeLabel={t.settings.closeSettings}
       edgeBadge={simplified ? undefined : <SettingsSearchPill />}
+      hideClose={simplified}
       onClose={onClose}
     >
       <OverlaySplitLayout>
-        <OverlayNav
-          footer={navFooter}
-          groups={displayedGroups}
-          related={
-            simplified && (
-              <AgentSettingsLink
-                description={redesignCopy.agentSettingsDescription}
-                label={redesignCopy.agentSettings}
-                onOpen={openAgentSettings}
-              />
-            )
-          }
-          title={simplified ? t.commandCenter.settings : undefined}
-          titleAction={<SettingsSearchButton />}
-        />
-
+        {!simplified && (
+          <OverlayNav
+            footer={navFooter}
+            groups={displayedGroups}
+            title={undefined}
+            titleAction={<SettingsSearchButton />}
+          />
+        )}
         <SettingsMain hero={settingsHeroArt(simplified, activeView, billingView, canViewPlans)}>
           <SettingsBreadcrumbContext.Provider value>
             {headerGroup && <SettingsSubpageHeader child={headerChild} group={headerGroup} />}

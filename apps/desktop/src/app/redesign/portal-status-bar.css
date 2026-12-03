@@ -8,7 +8,7 @@
   inset-block-end: calc(var(--portal-workspace-inset-bottom) + var(--portal-status-bar-corner));
   inset-inline-end: calc(var(--portal-workspace-inset-end) + var(--portal-status-bar-corner));
   display: flex;
-  max-width: calc(100vw - var(--portal-rail-reserve) - 2 * var(--portal-workspace-inset-end));
+  max-width: calc(100vw - var(--global-nav-width) - 2 * var(--portal-workspace-inset-end));
   height: var(--portal-status-bar-height);
   align-items: center;
   gap: var(--portal-status-bar-gap);
@@ -95,6 +95,13 @@
   color: var(--portal-text-primary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-micro-size);
+  font-weight: var(--portal-weight-display);
+}
+
+/* A version pill with an update waiting carries the classic bar's `text-primary` signal: it keeps
+   brand ink so the waiting update still stands out among the primary-ink chips. */
+:root[data-shell='portal'] [data-slot='portal-status-bar-items'] > .text-primary {
+  color: var(--portal-text-brand);
 }
 
 /* The workspace is the one chip that gives way when the window is narrow. */

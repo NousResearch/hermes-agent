@@ -10,7 +10,7 @@ import { $tabStripDefault, setTabStripDefault } from '@/store/tabstrip-prefs'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
 import type { GroupNode } from '../model'
-import { $treeDragging, NEW_SESSION_DRAG, SESSION_TILE_DRAG } from '../store'
+import { $layoutTree, $treeDragging, NEW_SESSION_DRAG, SESSION_TILE_DRAG } from '../store'
 
 import { TreeGroup } from './tree-group'
 
@@ -412,39 +412,74 @@ describe('TreeGroup', () => {
     expect(screen.getByRole('menuitem', { name: /update/i })).toBeTruthy()
   })
 
-  // The redesign has no tab strip, so the body menu's tab verbs would be dead
-  // rows there; Classic keeps them. App actions stay in both shells.
+  // The redesign has no tab strip, so the body menu's disabled tab verbs and
+  // strip toggle would be dead rows there; Classic keeps them. Close verbs that
+  // still close something, and the app actions, stay in both shells.
+  const closeRows = () =>
+    screen
+      .getAllByRole('menuitem')
+      .filter(item => /^close/i.test(item.textContent?.trim() ?? ''))
+      .map(item => `${item.textContent?.trim()}${item.hasAttribute('data-disabled') ? ' (disabled)' : ''}`)
+
+  const allClose = ['Close', 'Close others', 'Close to the right', 'Close all']
+
   it.each([
-    ['redesign', true],
-    ['classic', false]
-  ])('drops dead tab rows from the pane body menu only where no tab strip exists (%s)', (_shell, portal) => {
-    $shellChoice.set(portal)
-    disposePane = registry.register({
-      area: 'panes',
-      data: { height: '12rem' },
-      id: 'terminal',
-      render: () => <div>Terminal</div>,
-      title: 'Terminal'
-    })
+    {
+      setup: 'uncloseable page',
+      panes: [{ id: 'page', uncloseable: true }],
+      redesign: [],
+      classic: ['Close others (disabled)', 'Close to the right (disabled)', 'Close all (disabled)']
+    },
+    {
+      setup: 'closeable pane',
+      panes: [{ id: 'terminal' }],
+      redesign: ['Close', 'Close all'],
+      classic: ['Close', 'Close others (disabled)', 'Close to the right (disabled)', 'Close all']
+    },
+    { setup: 'two panes', panes: [{ id: 'terminal' }, { id: 'logs' }], redesign: allClose, classic: allClose }
+  ])('keeps only live close rows in the redesign pane body menu ($setup)', ({ panes, redesign, classic }) => {
     vi.stubGlobal('CSS', { escape: (value: string) => value })
     stubMenuDomApis()
 
-    render(<TreeGroup node={{ ...terminalGroup(false), tabStrip: undefined }} parentAxis="column" />)
-    fireEvent.contextMenu(globalThis.document.querySelector(`[data-zone-body="terminal-zone"] .relative.min-h-0`)!, {
-      button: 2
-    })
-
-    const items = screen.getAllByRole('menuitem')
-    const dead = items.filter(
-      item => item.getAttribute('aria-disabled') === 'true' || item.hasAttribute('data-disabled')
+    const disposers = panes.map(({ id, uncloseable }) =>
+      registry.register({
+        area: 'panes',
+        data: { height: '12rem', uncloseable },
+        id,
+        render: () => <div>{id}</div>,
+        title: id
+      })
     )
 
-    expect(dead.length > 0).toBe(!portal)
-    expect(Boolean(screen.queryByRole('menuitem', { name: /^(show|hide) tabs/i }))).toBe(!portal)
-    // A pane that can really close keeps its Close in both shells.
-    expect(screen.getByRole('menuitem', { name: /^close$/i })).toBeTruthy()
-    expect(screen.getByRole('menuitem', { name: /new (chat|session)/i })).toBeTruthy()
-    expect(screen.getByRole('menuitem', { name: /settings/i })).toBeTruthy()
+    disposePane = () => disposers.forEach(dispose => dispose())
+
+    const node: GroupNode = {
+      active: panes[0].id,
+      id: 'body-zone',
+      panes: panes.map(pane => pane.id),
+      type: 'group'
+    }
+
+    for (const [portal, expected] of [
+      [true, redesign],
+      [false, classic]
+    ] as const) {
+      $shellChoice.set(portal)
+      // The layout tree is per interface mode, so seat it after choosing the shell.
+      $layoutTree.set(node)
+      render(<TreeGroup node={node} parentAxis="column" />)
+      fireEvent.contextMenu(globalThis.document.querySelector(`[data-zone-body="body-zone"] .relative.min-h-0`)!, {
+        button: 2
+      })
+
+      expect(closeRows()).toEqual(expected)
+      expect(Boolean(screen.queryByRole('menuitem', { name: /^(show|hide) tabs/i }))).toBe(!portal)
+      expect(screen.getByRole('menuitem', { name: /new (chat|session)/i })).toBeTruthy()
+      expect(screen.getByRole('menuitem', { name: /settings/i })).toBeTruthy()
+      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    }
+
+    $layoutTree.set(null)
   })
 
   // iOS Safari sends no contextmenu for a touch hold on text; Radix opens the

@@ -803,6 +803,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             if running_hash and disk_hash and running_hash == disk_hash and receipts_match and self._adopted_config_matches():
                 print(f"[{self.name}] Using existing bridge (status: {bridge_status}, uptime: {_fmt_uptime(data.get('uptime')) or 'unknown'})")
                 self._mark_connected()
+                self._apply_session_health(data.get("decrypt"))  # a desync the adopted bridge reported before we attached
                 self._attach_to_bridge(None)  # Not managed by us
                 self._wire_plugin_handlers(None)
                 return True
@@ -1343,6 +1344,9 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                             if msg_data.get("event") == "delivery_status":
                                 self._log_delivery_status(msg_data)
                                 continue
+                            if msg_data.get("event") == "session_health":
+                                self._apply_session_health(msg_data)
+                                continue
                             # A group voice note may wait on gate-time STT: run it off this poll loop, FIFO per chat.
                             chat, work = str(msg_data.get("chatId") or ""), chat_ordered_work(self)
                             transcribes = self._may_transcribe_at_gate(msg_data)
@@ -1376,6 +1380,26 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         """A group ``ptt`` the spoken-wake-word gate may transcribe (opt-in ``voice_mention_patterns``)."""
         return bool(data.get("isGroup") and str(data.get("mediaType") or "") == "ptt"
                     and voice_mention_gate_enabled(self.config.extra))
+
+    def _apply_session_health(self, health: Any) -> None:
+        """Publish the bridge's decrypt health (#163178): a socket that is open but cannot decrypt
+        inbound reads as degraded with the re-pair hint, not connected; the next decrypt clears it."""
+        if not isinstance(health, dict) or health.get("state") not in {"failing", "ok"}:
+            return
+        was_desynced = getattr(self, "_session_desynced", False)  # getattr: tests build the adapter via __new__
+        self._session_desynced = health["state"] == "failing"
+        if not self._session_desynced:
+            if was_desynced and self._running:
+                logger.info("[%s] WhatsApp bridge decrypts incoming messages again.", self.name)
+                self._mark_connected()
+            return
+        message = (f"WhatsApp is connected but cannot decrypt incoming messages ({health.get('failedMessages')} failed, "
+                   f"last: {health.get('lastError') or 'unknown'}); the paired session is out of sync. "
+                   "Re-pair from the dashboard or run `hermes whatsapp`.")
+        logger.error("[%s] %s", self.name, message)
+        # ``retrying`` like base's connected-but-not-delivering state; needs_attention stays with the connect path's writer.
+        self._write_runtime_status_safe("whatsapp_session_desync", platform_state="retrying",
+                                        error_code="whatsapp_session_desync", error_message=message)
 
     def _log_delivery_status(self, data: dict[str, Any]) -> None:
         """One gateway.log line per delivery/read status change of a message Hermes sent (Baileys

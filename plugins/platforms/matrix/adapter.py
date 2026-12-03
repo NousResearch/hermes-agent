@@ -1971,11 +1971,11 @@ class MatrixAdapter(BasePlatformAdapter):
             user_name=display_name, thread_id=thread_id, chat_topic=identity.room_topic,
             guild_id=identity.server_name, parent_chat_id=room_id if thread_id else None, message_id=event_id,
             is_bot=is_bot)
-        # An unnamed m.direct room is classed "dm" whatever its size; with more than two members its
-        # one room-keyed session is shared, so session-scoped state (the /yolo bypass) must see that.
-        # (Duck-typed identities may lack the count: unknown stays a DM, as the classifier treats it.)
-        members = getattr(identity, "joined_member_count", None) or 0
-        source.shared_session = bool(is_dm and members > 2)
+        # An unnamed m.direct room is classed "dm" whatever its size; its one room-keyed session is
+        # shared unless it provably has at most two members, so session-scoped state (turning the /yolo
+        # bypass on) fails closed when the count is unknown.
+        members = getattr(identity, "joined_member_count", None)
+        source.shared_session = bool(is_dm and (members is None or members > 2))
         if thread_id:
             await self._threads.mark_async(thread_id)  # covers real roots and synthetic ones alike
         self._background_read_receipt(room_id, event_id)

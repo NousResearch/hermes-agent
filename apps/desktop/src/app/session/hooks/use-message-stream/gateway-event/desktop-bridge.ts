@@ -1,6 +1,7 @@
 import { writeAgentTerminalChunk } from '@/app/right-sidebar/terminal/agent-terminal-stream'
 import { closeAgentTerminalByProc } from '@/app/right-sidebar/terminal/terminals'
-import { applyDesktopLayoutPreset, revealDesktopPane } from '@/store/pane-focus'
+import { ensureBackgroundProcessListed } from '@/store/composer-status'
+import { revealDesktopPane } from '@/store/pane-focus'
 import { reactionOverlayScope, recordAgentReaction } from '@/store/reactions-local'
 import { setMessages } from '@/store/session'
 import { $tipsEnabled, type ActiveTip, agentTipId, showTip } from '@/store/tips'
@@ -8,9 +9,14 @@ import { $tipsEnabled, type ActiveTip, agentTipId, showTip } from '@/store/tips'
 import type { GatewayEventContext } from './types'
 
 const DESKTOP_BRIDGE_HANDLERS: Record<string, (ctx: GatewayEventContext) => void> = {
-  'agent.terminal.output': ({ payload }) => {
+  'agent.terminal.output': ({ payload, sessionId }) => {
+    const processId = payload?.process_id ?? ''
     // Live chunk from a background process → its read-only agent terminal tab.
-    writeAgentTerminalChunk(payload?.process_id ?? '', payload?.chunk ?? '')
+    writeAgentTerminalChunk(processId, payload?.chunk ?? '')
+
+    if (sessionId && processId) {
+      ensureBackgroundProcessListed(sessionId, processId)
+    }
   },
 
   'terminal.close': ({ payload }) => {
@@ -51,16 +57,6 @@ const DESKTOP_BRIDGE_HANDLERS: Record<string, (ctx: GatewayEventContext) => void
     // offer, don't hijack).
     if (isActiveEvent) {
       revealDesktopPane(payload?.pane ?? '')
-    }
-  },
-
-  'layout.apply': ({ payload, isActiveEvent }) => {
-    // Agent applied a layout preset via the desktop-gated apply_layout
-    // tool. Same contract as pane.reveal: active session only, and the
-    // preset resolves against the SAME layouts registry the picker reads,
-    // so core, plugin, and user presets are all addressable.
-    if (isActiveEvent) {
-      applyDesktopLayoutPreset(typeof payload?.preset === 'string' ? payload.preset : '')
     }
   },
 
@@ -131,7 +127,7 @@ const DESKTOP_BRIDGE_HANDLERS: Record<string, (ctx: GatewayEventContext) => void
 }
 
 /** Desktop-surface bridge events: agent terminal streaming, tips, pane
- *  reveal, layouts and message reactions. The read-back REQUESTS the agent
+ *  reveal and message reactions. The read-back REQUESTS the agent
  *  blocks on (terminal/preview/window/tour) live in `server-requests.ts`. */
 export function handleDesktopBridgeEvent(ctx: GatewayEventContext): boolean {
   if (!Object.hasOwn(DESKTOP_BRIDGE_HANDLERS, ctx.event.type)) {

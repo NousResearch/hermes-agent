@@ -14,7 +14,11 @@ import {
   $sidebarStatusFilter
 } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
-import { $portalCarriedSessions, visiblePortalCarriedRows } from '@/store/portal-projects-carried'
+import {
+  $portalCarriedSessions,
+  visiblePortalCarriedRows,
+  withPortalCarriedMembership
+} from '@/store/portal-projects-carried'
 import { $sessionListProfileScope, messagingTotalsKey, sidebarProfileForScope } from '@/store/profile'
 import {
   $cronSessions,
@@ -101,21 +105,20 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const [revealSession, setRevealSession] = useState<{ key: string } | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
 
-  const allCandidates = useMemo(
-    () =>
-      [
-        ...new Map(
-          // Older chats this window moved come first, so a loaded row for the same chat replaces them.
-          [...visiblePortalCarriedRows(carried), ...pinWrites.rows, ...cron, ...messaging, ...sessions].map(row => [
-            sessionRowKey(row, sessionPinId(row)),
-            row
-          ])
-        ).values()
-      ]
-        .filter(row => !row.hidden && !removed.has(row.id) && !removed.has(sessionRowKey(row)))
-        .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at)),
-    [carried, sessions, messaging, cron, removed, pinWrites.rows]
-  )
+  const allCandidates = useMemo(() => {
+    const keyFor = (row: SessionInfo) => sessionRowKey(row, sessionPinId(row))
+    const carriedRows = visiblePortalCarriedRows(carried)
+    // Older chats this window moved come first, so a loaded row for the same chat replaces them.
+    const pinned = withPortalCarriedMembership(pinWrites.rows, carriedRows, keyFor)
+
+    return [
+      ...new Map(
+        [...carriedRows, ...pinned, ...cron, ...messaging, ...sessions].map(row => [keyFor(row), row])
+      ).values()
+    ]
+      .filter(row => !row.hidden && !removed.has(row.id) && !removed.has(sessionRowKey(row)))
+      .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at))
+  }, [carried, sessions, messaging, cron, removed, pinWrites.rows])
 
   const all = useMemo(() => allCandidates.filter(row => !row.archived), [allCandidates])
 

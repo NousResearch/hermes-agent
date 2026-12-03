@@ -42,7 +42,11 @@ import {
   resolvePortalProjectForSession,
   setPortalProjectSessionsLoaded
 } from '@/store/portal-projects'
-import { $portalCarriedSessions, visiblePortalCarriedRows } from '@/store/portal-projects-carried'
+import {
+  $portalCarriedSessions,
+  visiblePortalCarriedRows,
+  withPortalCarriedMembership
+} from '@/store/portal-projects-carried'
 import {
   createPortalProjectSynced,
   deletePortalProjectSynced,
@@ -484,6 +488,18 @@ describe('an older chat moved outside the loaded window', () => {
     expect(await moving).toBe(true)
     expect(visiblePortalCarriedRows($portalCarriedSessions.get())).toEqual([
       expect.objectContaining({ id: 's-race', project_id: '' })
+    ])
+  })
+
+  it("gives a pin overlay's older snapshot the carried membership", async () => {
+    await moveOlder('s-pinned', 'detached')
+    const carried = visiblePortalCarriedRows($portalCarriedSessions.get())
+    const snapshot = { ...older('s-pinned'), pinned: false }
+    const other = { ...older('s-other'), pinned: true }
+
+    expect(withPortalCarriedMembership([snapshot, other], carried, row => row.id)).toEqual([
+      { ...snapshot, project_id: '' },
+      other
     ])
   })
 

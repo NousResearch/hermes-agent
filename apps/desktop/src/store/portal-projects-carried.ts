@@ -84,6 +84,22 @@ export function visiblePortalCarriedRows(carried: Readonly<Record<string, Carrie
     .map(entry => entry.row)
 }
 
+/** A carried chat's membership is this window's newest confirmed one, so a pin overlay's snapshot of
+ *  that chat (taken before the move) keeps its pin state but takes the carried `project_id`. */
+export function withPortalCarriedMembership(
+  rows: readonly SessionInfo[],
+  carriedRows: readonly SessionInfo[],
+  keyFor: (row: SessionInfo) => string
+): SessionInfo[] {
+  const membership = new Map(carriedRows.map(row => [keyFor(row), row.project_id]))
+
+  return rows.map(row => {
+    const key = keyFor(row)
+
+    return membership.has(key) ? { ...row, project_id: membership.get(key) } : row
+  })
+}
+
 /** Follow a renamed profile: its carried chats move to the new agent under the new profile name, or
  *  they would bring back an agent for the old one. */
 export function rekeyPortalCarriedSessions(from: AgentSidebarOwner, to: AgentSidebarOwner): void {

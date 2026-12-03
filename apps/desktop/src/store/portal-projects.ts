@@ -49,6 +49,9 @@ export interface PortalCreateProjectRequest {
     id: string
     title: string
   }
+  /** Opened from a session menu without an owner route (chat header, tabs): `owner` names no
+   *  connection, so the chat's row is looked up by id alone. */
+  unrouted?: boolean
 }
 
 const EMPTY_AGENT_PROJECTS: AgentPortalProjects = {

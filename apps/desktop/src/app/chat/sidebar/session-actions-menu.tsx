@@ -425,7 +425,8 @@ function PortalMoveToProjectItems({
           openPortalCreateProjectDialog({
             agentLabel,
             owner,
-            session: { id: sessionId, title }
+            session: { id: sessionId, title },
+            unrouted: !ownerRoute
           })
         }}
       >

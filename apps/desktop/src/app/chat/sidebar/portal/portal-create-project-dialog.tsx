@@ -102,7 +102,9 @@ export function PortalCreateProjectDialog() {
       ? currentEntry.projects.find(project => project.id === currentEntry.sessionProject[sessionId])
       : undefined
     const priorSession = sessionId
-      ? portalSessionRowFor($sessions.get(), $portalProjectSessions.get(), owner, sessionId)
+      ? portalSessionRowFor($sessions.get(), $portalProjectSessions.get(), owner, sessionId, {
+          unrouted: activeRequest.unrouted
+        })
       : undefined
     const backendSupported = ownerSupportsProjectMembership(
       owner,

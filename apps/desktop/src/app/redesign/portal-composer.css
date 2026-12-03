@@ -357,16 +357,12 @@
 :root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-attachment'] {
   gap: 0.375rem;
   padding: 0.375rem 0.5rem;
-  border-color: transparent;
+  border-color: var(--portal-stroke-hairline);
   border-radius: var(--portal-radius-surface);
   background: var(--portal-raw-ink-5);
+  color: var(--portal-text-primary);
   box-shadow: none;
   letter-spacing: var(--portal-tracking-ui);
-}
-
-:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-attachment']:not([data-kind='image']) {
-  background: var(--portal-surface-brand);
-  color: var(--portal-text-on-brand);
 }
 
 :root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-attachment'][data-upload-error] {
@@ -379,19 +375,13 @@
 
 :root[data-shell='portal']
   [data-redesigned-composer]
-  [data-slot='composer-attachment']:not([data-kind='image']):hover:not(:disabled) {
-  background: var(--portal-surface-brand-chip-hover);
-}
-
-:root[data-shell='portal']
-  [data-redesigned-composer]
   [data-slot='composer-attachment']:not([data-kind='image'])
   > span:first-child {
   width: auto;
   height: auto;
   border: 0;
   background: none;
-  color: inherit;
+  color: var(--portal-text-secondary);
 }
 
 :root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-attachment'] > span:last-child > span {
@@ -407,8 +397,9 @@
   > span:last-child
   > span
   + span {
+  color: var(--portal-text-secondary);
   font-size: var(--portal-type-micro-size);
-  opacity: 0.6;
+  opacity: 1;
 }
 
 /* Until the draft's model resolves, the row holds a still bar of label height

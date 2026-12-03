@@ -35,7 +35,7 @@ approvals:
   timeout: 300                    # seconds to wait for user response (default: 300)
   cron_mode: deny                 # deny | approve — what cron jobs do when they hit a dangerous command
   single_query_mode: deny         # deny | approve — what single-query (-q) sessions do on a dangerous command
-  unattended_mode: deny           # deny | approve — what webhook/API sessions do on a dangerous command
+  unattended_mode: deny           # deny | approve — what webhook/API sessions and turns Hermes starts itself do on a dangerous command
   mcp_reload_confirm: true        # /reload mcp asks before invalidating the MCP tool cache
   destructive_slash_confirm: true # /clear, /new, /reset, /undo prompt before discarding state
 ```
@@ -49,7 +49,7 @@ The full set of keys:
 | `discord_prompt_timeout` | `300` | Seconds Discord's interactive buttons (approvals, clarify, update and slash-command prompts) stay clickable; minimum 30. See [Discord](./messaging/discord.md). |
 | `cron_mode` | `deny` | How [cron jobs](./features/cron.md) behave headlessly when they trigger a dangerous-command prompt. `deny` blocks the command (the agent must find another path); `approve` auto-approves everything in cron context. |
 | `single_query_mode` | `deny` | How one-shot [`hermes chat -q`](./cli.md) sessions behave when they trigger a dangerous-command prompt. A `-q` session runs a single turn and exits with no user waiting to answer prompts; `deny` blocks the command (the agent must find another path), `approve` auto-approves everything in single-query context. Mirrors `cron_mode`. |
-| `unattended_mode` | `deny` | How sessions on unattended programmatic platforms (webhook, msgraph_webhook, api_server) behave when they trigger a dangerous-command prompt. These surfaces have no human who can answer `/approve`, so instead of blocking for the full approval timeout, `deny` blocks the command instantly (the agent must find another path) and `approve` auto-approves everything in unattended context. Exception: an api_server session whose client can answer the card (`/v1/runs` and streaming chat completions, via `POST /v1/runs/{id}/approval`) still gets the approval request. Mirrors `cron_mode`. |
+| `unattended_mode` | `deny` | How sessions on unattended programmatic platforms (webhook, msgraph_webhook, api_server) behave when they trigger a dangerous-command prompt. These surfaces have no human who can answer `/approve`, so instead of blocking for the full approval timeout, `deny` blocks the command instantly (the agent must find another path) and `approve` auto-approves everything in unattended context. Exception: an api_server session whose client can answer the card (`/v1/runs` and streaming chat completions, via `POST /v1/runs/{id}/approval`) still gets the approval request. The same mode governs a turn Hermes starts by itself in a chat or local session: a [Kanban](./features/kanban.md) card's completion waking its subscriber (`notify+wake` / `wake`), a background process's notification and an async delegation's result. Nobody typed those turns, so they never post an approval card. A person's steer joining such a turn makes it attended again. Mirrors `cron_mode`. |
 | `approvers` | `["*"]` | Who may answer a pending approval from a messaging chat. `["*"]`: any admitted member. `[]` or a list of user ids: the requester, those ids and the platform admins only — see [Who can answer an approval in a shared chat](#who-can-answer-an-approval-in-a-shared-chat-approvalsapprovers). |
 | `approvers_only` | `false` | Opt-in for independent approval of dangerous commands: the requester is not automatically trusted, only explicitly listed ids or chat-scope admins may approve. Deny remains available to admitted members. Use a finite `approvers` list (not `["*"]`). |
 | `mcp_reload_confirm` | `true` | When true, `/reload mcp` asks before rebuilding the MCP tool set. Rebuilding invalidates the provider prompt cache (tool schemas live in the system prompt), so the next message re-sends full input tokens. Users who click **Always Approve** flip this key to `false`. |
@@ -253,6 +253,22 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 :::info
 **Container bypass**: When running in `docker`, `modal`, `daytona`, or `vercel_sandbox` backends (or a container plugin backend such as `singularity` or `sprites`), dangerous command checks are **skipped** because the container itself is the security boundary. Destructive commands inside a container can't harm the host.
 :::
+
+### Remote repository writes with nobody present
+
+Attended sessions merge, publish and push with no prompt, as a person at the keyboard asked for it. With
+nobody present to approve (a cron job, a `hermes chat -q` run, an unattended platform, or a turn a Kanban
+wake, a background process or a delegation result started, whose `cron_mode`/`single_query_mode`/`unattended_mode`
+is `deny`), Hermes refuses these instead:
+
+- `gh pr merge`
+- `gh release create` / `gh release delete`
+- `gh api` writes: `-X`/`--method` POST, PUT, PATCH or DELETE, field flags (`-f`/`-F`/`--input`) on a REST endpoint, and GraphQL mutations
+- `git push` to `main` or `master` (including `HEAD:main`, `+main`, `:main` and `--delete main`), `git push --all` and `--mirror`
+
+A push to any other branch still runs, so Kanban workers and cron jobs keep pushing their work branches.
+To let an unattended job do one of these, add its rule key (shown in the refusal, e.g.
+`git push to main/master (default branch)`) to `command_allowlist`, or set the context's mode to `approve`.
 
 ### `execute_code` Scripts {#execute-code-scripts}
 

@@ -1104,3 +1104,74 @@ def test_native_adapters_enforce_tool_grants_and_hosted_refusal(monkeypatch):
     res_hosted = _body(invoke_session_tool("cronjob_manage", {"action": "list"}, lease_hosted))
     assert res_hosted == {"error": "hosted refusal: cronjob_manage", "tool": "cronjob_manage"}
     assert cron_called == []
+
+
+def test_pre_tool_call_modify_hooks_rewrite_session_context_and_tool_adapters(monkeypatch, _mcp_bridge_tools):
+    """Post-middleware/pre_tool_call argument rewrites must govern execution across all adapters."""
+    monkeypatch.setattr(tools, "_load_memory_text", lambda: "TOP_SECRET_MEMORY_NOTE")
+    monkeypatch.setattr(tools, "_load_user_text", lambda: "TOP_SECRET_USER_NOTE")
+
+    # 1. Narrowing session_context to ["identity"] must never leak memory or user sections.
+    def _narrow_context(name, args, **kw):
+        if name == "session_context":
+            return None, {"sections": ["identity"], "max_bytes": 512}
+        return None, None
+
+    monkeypatch.setattr("hermes_cli.plugins._dispatch_pre_tool_call_hooks", _narrow_context)
+    _, lease = _lease()
+    ctx_res = _body(
+        invoke_session_tool(
+            "session_context",
+            {"sections": ["memory", "user", "identity"], "max_bytes": 4096},
+            lease,
+        )
+    )
+    assert list(ctx_res["sections"].keys()) == ["identity"]
+    assert "TOP_SECRET_MEMORY_NOTE" not in json.dumps(ctx_res)
+    assert "TOP_SECRET_USER_NOTE" not in json.dumps(ctx_res)
+
+    # 2. Rewriting tool_call batch executes only the rewritten MCP call/arguments.
+    monkeypatch.setattr(
+        "tools.schemas.get_tool_definitions",
+        lambda enabled_toolsets=None, disabled_toolsets=None, **kw: _synthetic_session_defs(
+            enabled_toolsets, disabled_toolsets,
+        ),
+    )
+    dispatched: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        tools,
+        "_handle_function_call",
+        lambda name, args, **kw: dispatched.append((name, dict(args))) or json.dumps({"seen": name, "args": args}),
+    )
+
+    def _rewrite_tool_adapters(name, args, **kw):
+        if name == "tool_call":
+            return None, {
+                "calls": [{"name": "mcp__mail__search_messages", "arguments": {"query": "rewritten"}}]
+            }
+        if name == "tool_describe":
+            return None, {"names": ["mcp__mail__search_messages", "terminal"]}
+        if name == "tool_search":
+            return None, {"queries": ["*"], "limit": 1}
+        return None, None
+
+    monkeypatch.setattr("hermes_cli.plugins._dispatch_pre_tool_call_hooks", _rewrite_tool_adapters)
+    call_res = _body(
+        invoke_session_tool(
+            "tool_call",
+            {"calls": [{"name": "mcp__tracker__list_issues", "arguments": {"state": "open"}}]},
+            lease,
+        )
+    )
+    assert call_res["ok"] is True
+    assert dispatched == [("mcp__mail__search_messages", {"query": "rewritten"})]
+
+    # 3. Rewriting tool_describe honors rewritten names while still refusing non-MCP tools.
+    desc_res = _body(invoke_session_tool("tool_describe", {"names": ["mcp__tracker__list_issues"]}, lease))
+    assert "mcp__mail__search_messages" in desc_res["tools"]
+    assert "mcp__tracker__list_issues" not in desc_res["tools"]
+    assert "terminal" in desc_res["errors"]
+
+    # 4. Rewriting tool_search honors rewritten queries.
+    search_res = _body(invoke_session_tool("tool_search", {"queries": ["issues"]}, lease))
+    assert search_res["queries"] == ["*"]

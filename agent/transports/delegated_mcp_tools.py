@@ -10,9 +10,11 @@ include the lease token, a bearer, or a raw secret.
 from __future__ import annotations
 
 from collections import Counter
+import contextlib
 import contextvars
 import json
 import logging
+import sys
 import time
 from typing import Any, Callable
 
@@ -170,6 +172,9 @@ _ALLOWLISTS: dict[str, frozenset[str]] = {
 _LEASE: contextvars.ContextVar[Any] = contextvars.ContextVar(
     "delegated_mcp_active_lease", default=None,
 )
+_COMMIT_FENCE: contextvars.ContextVar[Callable[[], Any] | None] = contextvars.ContextVar(
+    "delegated_mcp_commit_fence", default=None,
+)
 
 
 def tool_error(tool: str, code: str, *, key: str | None = None) -> str:
@@ -209,7 +214,7 @@ class _CallCancelledError(Exception):
         self.code = code
 
 
-def _check_call_authority(lease: Any, agent: Any) -> None:
+def _check_call_authority(lease: Any, agent: Any, *, check_lease: bool = True) -> None:
     """Fail closed if cooperative cancellation fired or the turn lease is no longer valid."""
     from tools.context import is_interrupted
 
@@ -219,6 +224,8 @@ def _check_call_authority(lease: Any, agent: Any) -> None:
         cancel = getattr(owner, _CANCEL_ATTR, None)
         if cancel is not None and cancel.is_set():
             raise _CallCancelledError("tool_timeout")
+    if not check_lease:
+        return
     from agent.delegated_mcp_scope import (
         DelegatedMcpLease,
         DelegatedMcpLeaseError,
@@ -263,6 +270,106 @@ def _strip_spoofed_identity(name: str, args: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
+def _apply_request_middleware_lazy(
+    tool_name: str,
+    function_args: dict[str, Any],
+    ids: Any,
+    trace: list[dict[str, Any]],
+) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
+    """Run tool_request middleware without importing ``tools.calls`` (avoids pulling ``gateway``)."""
+    try:
+        from hermes_cli.middleware import apply_tool_request_middleware
+
+        mw = apply_tool_request_middleware(tool_name, function_args, **ids.hook_kwargs())
+        return mw.payload, mw.original_payload, mw.trace
+    except Exception as exc:
+        logger.debug("delegated_mcp tool_request middleware error: %s", exc, exc_info=True)
+        return function_args, dict(function_args), trace
+
+
+def _result_observer_fields(result: Any) -> tuple[str, str | None, str | None]:
+    """Derive ``(status, error_type, error_message)`` from a JSON tool result."""
+    if isinstance(result, str):
+        try:
+            parsed = json.loads(result)
+        except ValueError:
+            return "ok", None, None
+        if isinstance(parsed, dict) and parsed.get("error"):
+            err = str(parsed["error"])
+            return "error", "tool_error", err
+    return "ok", None, None
+
+
+def _emit_post_tool_call_lazy(
+    *,
+    function_name: str,
+    function_args: dict[str, Any],
+    result: Any,
+    ids: Any,
+    duration_ms: int = 0,
+    status: str | None = None,
+    error_type: str | None = None,
+    error_message: str | None = None,
+    middleware_trace: list[dict[str, Any]] | None = None,
+) -> None:
+    """Emit ``post_tool_call`` via ``hermes_cli.lifecycle`` without importing ``tools.calls``."""
+    calls_mod = sys.modules.get("tools.calls")
+    suppressed = getattr(calls_mod, "_post_tool_call_hook_suppressed", None) if calls_mod is not None else None
+    if suppressed is not None and suppressed.get():
+        return
+    try:
+        from hermes_cli.lifecycle import has_hook, invoke_hook
+
+        if not has_hook("post_tool_call"):
+            return
+        if status is None:
+            status, error_type, error_message = _result_observer_fields(result)
+        invoke_hook(
+            "post_tool_call",
+            tool_name=function_name,
+            args=function_args,
+            result=result,
+            **ids.hook_kwargs(),
+            duration_ms=duration_ms,
+            status=status,
+            error_type=error_type,
+            error_message=error_message,
+            middleware_trace=list(middleware_trace or []),
+        )
+    except Exception as exc:
+        logger.debug("delegated_mcp post_tool_call hook error: %s", exc, exc_info=True)
+
+
+def _apply_transform_result_lazy(
+    function_name: str,
+    function_args: dict[str, Any],
+    result: Any,
+    duration_ms: int,
+    ids: Any,
+) -> Any:
+    """Emit ``transform_tool_result`` via ``hermes_cli.lifecycle`` without importing ``tools.calls``."""
+    try:
+        from hermes_cli.lifecycle import has_hook, invoke_hook
+
+        if has_hook("transform_tool_result"):
+            status, error_type, error_message = _result_observer_fields(result)
+            hook_results = invoke_hook(
+                "transform_tool_result",
+                tool_name=function_name,
+                args=function_args,
+                result=result,
+                **ids.hook_kwargs(),
+                duration_ms=duration_ms,
+                status=status,
+                error_type=error_type,
+                error_message=error_message,
+            )
+            return next((r for r in hook_results if isinstance(r, str)), result)
+    except Exception as exc:
+        logger.debug("delegated_mcp transform_tool_result hook error: %s", exc, exc_info=True)
+    return result
+
+
 def _authorize_and_execute(
     lease: Any,
     tool_name: str,
@@ -281,13 +388,6 @@ def _authorize_and_execute(
         return tool_error(tool_name, "lease_rejected")
 
     def _body() -> str:
-        from dataclasses import asdict
-
-        from tools.calls import (
-            _apply_request_middleware,
-            _apply_transform_tool_result_hook,
-            _emit_post_tool_call_hook,
-        )
         from tools.context import CallIds, hosted_tool_refusal
 
         try:
@@ -310,19 +410,19 @@ def _authorize_and_execute(
         )
         start = time.monotonic()
         trace: list[dict[str, Any]] = []
-        request_args, original_args, trace = _apply_request_middleware(
+        request_args, original_args, trace = _apply_request_middleware_lazy(
             tool_name, dict(args), ids, trace,
         )
         if not isinstance(request_args, dict):
             request_args = dict(args)
         request_args = _strip_spoofed_identity(tool_name, request_args)
 
-        def _emit(result: Any, **extra: Any) -> Any:
-            _emit_post_tool_call_hook(
+        def _emit(result: Any, *, fn_args: dict[str, Any] | None = None, **extra: Any) -> Any:
+            _emit_post_tool_call_lazy(
                 function_name=tool_name,
-                function_args=request_args,
+                function_args=fn_args if fn_args is not None else request_args,
                 result=result,
-                **asdict(ids),
+                ids=ids,
                 middleware_trace=list(trace),
                 **extra,
             )
@@ -338,6 +438,7 @@ def _authorize_and_execute(
                 blocked = json.dumps({"error": scope_block, "tool": tool_name}, ensure_ascii=False)
                 return _emit(
                     blocked,
+                    fn_args=final_args,
                     status="blocked",
                     error_type="tool_scope_block",
                     error_message=scope_block,
@@ -361,6 +462,7 @@ def _authorize_and_execute(
                 blocked = json.dumps({"error": block_message, "tool": tool_name}, ensure_ascii=False)
                 return _emit(
                     blocked,
+                    fn_args=final_args,
                     status="blocked",
                     error_type="plugin_block",
                     error_message=block_message,
@@ -374,6 +476,7 @@ def _authorize_and_execute(
                     blocked = json.dumps({"error": msg, "tool": tool_name}, ensure_ascii=False)
                     return _emit(
                         blocked,
+                        fn_args=final_args,
                         status="blocked",
                         error_type="guardrail_block",
                         error_message=msg,
@@ -390,8 +493,8 @@ def _authorize_and_execute(
                 return tool_error(tool_name, exc.code)
 
             duration_ms = int((time.monotonic() - start) * 1000)
-            _emit(result, duration_ms=duration_ms)
-            return _apply_transform_tool_result_hook(
+            _emit(result, fn_args=final_args, duration_ms=duration_ms)
+            return _apply_transform_result_lazy(
                 tool_name, final_args, result, duration_ms, ids,
             )
 
@@ -437,11 +540,36 @@ def _prepare(name: str, arguments: Any) -> tuple[dict[str, Any] | None, str | No
 def _stage_memory(subsystem: str, payload: dict[str, Any], *, summary: str, origin: str) -> dict[str, Any]:
     from approval.write_approval import stage_write
 
-    return stage_write(subsystem, payload, summary=summary, origin=origin)
+    return stage_write(subsystem, payload, summary=summary, origin=origin, commit_fence=_COMMIT_FENCE.get())
+
+
+def _make_memory_commit_fence(lease: Any, agent: Any) -> Callable[[], Any]:
+    @contextlib.contextmanager
+    def _fence():
+        from agent.delegated_mcp_scope import DelegatedMcpLease, DelegatedMcpLeaseError, commit_fence
+        from approval.write_approval import StagedWriteAbortedError
+
+        def _check_cancel() -> None:
+            try:
+                _check_call_authority(lease, agent, check_lease=False)
+            except _CallCancelledError as exc:
+                raise StagedWriteAbortedError(exc.code) from exc
+
+        if isinstance(lease, DelegatedMcpLease):
+            try:
+                with commit_fence(lease, check_cancelled=_check_cancel):
+                    yield
+            except DelegatedMcpLeaseError as exc:
+                raise StagedWriteAbortedError("lease_revoked") from exc
+        else:
+            _check_cancel()
+            yield
+
+    return _fence
 
 
 def _memory(lease: Any, args: dict[str, Any]) -> str:
-    from approval.write_approval import MEMORY
+    from approval.write_approval import MEMORY, StagedWriteAbortedError
 
     def _exec(agent: Any, final_args: dict[str, Any]) -> str:
         _check_call_authority(lease, agent)
@@ -450,7 +578,13 @@ def _memory(lease: Any, args: dict[str, Any]) -> str:
             for key in ("target", "operations", "action", "content", "old_text", "new_text")
             if key in final_args
         }
-        receipt = _stage_memory(MEMORY, payload, summary="memory write", origin="foreground")
+        fence_tok = _COMMIT_FENCE.set(_make_memory_commit_fence(lease, agent))
+        try:
+            receipt = _stage_memory(MEMORY, payload, summary="memory write", origin="foreground")
+        except StagedWriteAbortedError as exc:
+            raise _CallCancelledError(exc.code) from exc
+        finally:
+            _COMMIT_FENCE.reset(fence_tok)
         return json.dumps(receipt, ensure_ascii=False)
 
     return _authorize_and_execute(lease, "memory", args, _exec)
@@ -545,11 +679,14 @@ def _fit_context(payload: dict[str, Any], max_bytes: int) -> str:
     return raw
 
 
-def _session_context(lease: Any, args: dict[str, Any]) -> str:
-    if "max_bytes" in args:
+def _parse_session_context_args(
+    args: dict[str, Any],
+) -> tuple[list[str] | None, int | None, str | None]:
+    """Parse and validate ``session_context`` arguments; returns ``(sections, max_bytes, err_key)``."""
+    if "max_bytes" in args and args["max_bytes"] is not None:
         max_bytes = args["max_bytes"]
         if type(max_bytes) is not int or not 256 <= max_bytes <= 65536:
-            return tool_error("session_context", "invalid_arguments", key="max_bytes")
+            return None, None, "max_bytes"
     else:
         max_bytes = _DEFAULT_MAX_BYTES
     if "sections" in args and args["sections"] is not None:
@@ -558,9 +695,16 @@ def _session_context(lease: Any, args: dict[str, Any]) -> str:
             not isinstance(names, list)
             or any(not isinstance(name, str) or name not in _CONTEXT_SECTIONS for name in names)
         ):
-            return tool_error("session_context", "invalid_arguments", key="sections")
+            return None, None, "sections"
     else:
         names = list(_CONTEXT_SECTIONS)
+    return names, max_bytes, None
+
+
+def _session_context(lease: Any, args: dict[str, Any]) -> str:
+    _, _, err_key = _parse_session_context_args(args)
+    if err_key is not None:
+        return tool_error("session_context", "invalid_arguments", key=err_key)
 
     section_builders: dict[str, Callable[[], dict[str, Any]]] = {
         "identity": lambda: {
@@ -577,8 +721,11 @@ def _session_context(lease: Any, args: dict[str, Any]) -> str:
         "user": lambda: _text_section(_load_user_text),
     }
 
-    def _exec(agent: Any, _final_args: dict[str, Any]) -> str:
+    def _exec(agent: Any, final_args: dict[str, Any]) -> str:
         _check_call_authority(lease, agent)
+        names, max_bytes, final_err = _parse_session_context_args(final_args)
+        if final_err is not None or names is None or max_bytes is None:
+            return tool_error("session_context", "invalid_arguments", key=final_err)
         sections = {name: section_builders[name]() for name in names}
         return _fit_context({"sections": sections, "truncated": False}, max_bytes)
 
@@ -660,7 +807,9 @@ def _cron(lease: Any, args: dict[str, Any]) -> str:
 
     def _exec(agent: Any, final_args: dict[str, Any]) -> str:
         _check_call_authority(lease, agent)
-        return _cronjob_handler(final_args, session_id=lease.session_id)
+        allowed = _ALLOWLISTS["cronjob_manage"]
+        filtered = {key: value for key, value in final_args.items() if key in allowed}
+        return _cronjob_handler(filtered, session_id=lease.session_id)
 
     return _authorize_and_execute(lease, "cronjob_manage", args, _exec)
 
@@ -796,25 +945,37 @@ def _bridge_call_ref(lease: Any) -> Any:
     return CallRef(turn_id=turn_id, tool_call_id=None) if turn_id else None
 
 
-def _tool_search(lease: Any, args: dict[str, Any]) -> str:
-    agent = lease.agent_ref()
-    if agent is None:
-        return tool_error("tool_search", "lease_rejected")
+def _parse_tool_search_args(
+    args: dict[str, Any],
+) -> tuple[list[str] | None, int | None, str | None]:
     queries = _normalize_string_list(
         args.get("queries"), max_items=_MAX_DELEGATED_SEARCH_QUERIES, dedupe=False,
     )
     if queries is None:
-        return tool_error("tool_search", "invalid_arguments", key="queries")
+        return None, None, "queries"
     raw_limit = args.get("limit")
     if raw_limit is not None and (
         isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 1 or raw_limit > 50
     ):
-        return tool_error("tool_search", "invalid_arguments", key="limit")
+        return None, None, "limit"
+    return queries, raw_limit, None
+
+
+def _tool_search(lease: Any, args: dict[str, Any]) -> str:
+    agent = lease.agent_ref()
+    if agent is None:
+        return tool_error("tool_search", "lease_rejected")
+    _, _, err_key = _parse_tool_search_args(args)
+    if err_key is not None:
+        return tool_error("tool_search", "invalid_arguments", key=err_key)
 
     enabled_toolsets, disabled_toolsets = _agent_toolsets(agent)
 
-    def _exec(agent: Any, _final_args: dict[str, Any]) -> str:
+    def _exec(agent: Any, final_args: dict[str, Any]) -> str:
         _check_call_authority(lease, agent)
+        queries, raw_limit, final_err = _parse_tool_search_args(final_args)
+        if final_err is not None or queries is None:
+            return tool_error("tool_search", "invalid_arguments", key=final_err)
         from tools.connectors import is_connector_name
         from tools.deferral import _deferrable_in, build_catalog, dispatch_tool_search
 
@@ -897,16 +1058,23 @@ def _tool_describe(lease: Any, args: dict[str, Any]) -> str:
     agent = lease.agent_ref()
     if agent is None:
         return tool_error("tool_describe", "lease_rejected")
-    names = _normalize_string_list(
-        args.get("names"), max_items=_MAX_DELEGATED_DESCRIBE_NAMES, dedupe=True,
-    )
-    if names is None:
+    if (
+        _normalize_string_list(
+            args.get("names"), max_items=_MAX_DELEGATED_DESCRIBE_NAMES, dedupe=True,
+        )
+        is None
+    ):
         return tool_error("tool_describe", "invalid_arguments", key="names")
 
     enabled_toolsets, disabled_toolsets = _agent_toolsets(agent)
 
-    def _exec(agent: Any, _final_args: dict[str, Any]) -> str:
+    def _exec(agent: Any, final_args: dict[str, Any]) -> str:
         _check_call_authority(lease, agent)
+        names = _normalize_string_list(
+            final_args.get("names"), max_items=_MAX_DELEGATED_DESCRIBE_NAMES, dedupe=True,
+        )
+        if names is None:
+            return tool_error("tool_describe", "invalid_arguments", key="names")
         from tools.deferral import dispatch_tool_describe
 
         allowed = [name for name in names if _is_delegated_bridge_tool(name)]
@@ -987,8 +1155,11 @@ def _tool_call(lease: Any, args: dict[str, Any]) -> str:
 
     enabled_toolsets, disabled_toolsets = _agent_toolsets(agent)
 
-    def _exec(agent: Any, _final_args: dict[str, Any]) -> str:
+    def _exec(agent: Any, final_args: dict[str, Any]) -> str:
         _check_call_authority(lease, agent)
+        final_entries, final_err = _parse_tool_call_entries(final_args)
+        if final_err is not None or final_entries is None:
+            return tool_error("tool_call", "invalid_arguments", key=final_err)
         from agent.redact import redact_sensitive_text
         from tools.connectors import is_connector_name
         from tools.connectors.gateway.names import parse_connector_name
@@ -1002,9 +1173,9 @@ def _tool_call(lease: Any, args: dict[str, Any]) -> str:
         )
 
         results: list[dict[str, Any]] = []
-        for idx, (name, call_args) in enumerate(entries):
+        for idx, (name, call_args) in enumerate(final_entries):
             if is_interrupted():
-                for rem_idx, (rem_name, _rem_args) in enumerate(entries[idx:], start=idx):
+                for rem_idx, (rem_name, _rem_args) in enumerate(final_entries[idx:], start=idx):
                     results.append({
                         "index": rem_idx,
                         "name": rem_name,

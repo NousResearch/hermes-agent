@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Optional
 
 from agent.deadline import kill_process_tree
@@ -127,27 +128,26 @@ class CodexAppServerClient:
                 if key in os.environ:
                     cmd += ["-c", f"mcp_servers.{HERMES_TOOLS_MCP_SERVER_NAME}.env.{key}={json.dumps(os.environ[key])}"]
             cmd += ["-c", f'mcp_servers.{HERMES_TOOLS_MCP_SERVER_NAME}.env.{DELEGATED_CHILD_ENV_MARKER}=""']
-        bootstrap_r_fd: int | None = None
+        self._bootstrap_file: Optional[Path] = None
         if delegated_mcp_socket and delegated_mcp_bootstrap and sys.platform != "win32":
-            # Deliver the per-child bootstrap secret over a one-shot inherited pipe FD
-            # consumed and closed by the hermes-tools MCP child — never in argv
-            # (/proc/<pid>/cmdline), process environ, or persistent config.
-            r_fd, w_fd = os.pipe()
-            try:
-                os.write(w_fd, delegated_mcp_bootstrap.encode("ascii"))
-            except BaseException:
-                with contextlib.suppress(OSError):
-                    os.close(r_fd)
-                raise
-            finally:
-                with contextlib.suppress(OSError):
-                    os.close(w_fd)
-            bootstrap_r_fd = r_fd
+            # Deliver the per-child bootstrap secret via a parent-owned mode-0600 token
+            # file inside the validated 0700 per-home run/delegated-mcp/ directory. Only
+            # the file path travels through Codex MCP config — never the secret value —
+            # so bootstrap delivery survives every Codex launcher (native and npm
+            # wrappers) and multi-spawn MCP discovery/threads while keeping the secret
+            # out of /proc/<pid>/cmdline and /proc/<pid>/environ; unlinked on client
+            # close, unregister_child(), or atexit.
+            from agent.transports.delegated_mcp_uds import (
+                BOOTSTRAP_FILE_ENV,
+                write_bootstrap_file,
+            )
+
+            self._bootstrap_file = write_bootstrap_file(delegated_mcp_bootstrap)
             cmd += [
                 "-c",
                 f"mcp_servers.{HERMES_TOOLS_MCP_SERVER_NAME}.env.HERMES_DELEGATED_MCP_SOCKET={json.dumps(delegated_mcp_socket)}",
                 "-c",
-                f"mcp_servers.{HERMES_TOOLS_MCP_SERVER_NAME}.env.HERMES_DELEGATED_MCP_BOOTSTRAP_FD={json.dumps(str(bootstrap_r_fd))}",
+                f"mcp_servers.{HERMES_TOOLS_MCP_SERVER_NAME}.env.{BOOTSTRAP_FILE_ENV}={json.dumps(os.fspath(self._bootstrap_file))}",
             ]
         spawn_env = delegated_child_subprocess_env(spawn_env)
         # Kanban workers must write handoff/status to the board DB outside the
@@ -177,14 +177,11 @@ class CodexAppServerClient:
             "env": spawn_env,
             "creationflags": windows_hide_flags(),
         }
-        if bootstrap_r_fd is not None:
-            popen_kwargs["pass_fds"] = (bootstrap_r_fd,)
         try:
             self._proc = subprocess.Popen(cmd, **popen_kwargs)
-        finally:
-            if bootstrap_r_fd is not None:
-                with contextlib.suppress(OSError):
-                    os.close(bootstrap_r_fd)
+        except BaseException:
+            self._cleanup_bootstrap_file()
+            raise
         self._next_id = 1
         self._pending: dict[int, queue.Queue] = {}  # request id -> single-slot reply queue
         self._pending_lock = threading.Lock()
@@ -216,6 +213,16 @@ class CodexAppServerClient:
         self._initialized = True
         return result
 
+    def _cleanup_bootstrap_file(self) -> None:
+        bootstrap_file = getattr(self, "_bootstrap_file", None)
+        if bootstrap_file is None:
+            return
+        self._bootstrap_file = None
+        with contextlib.suppress(Exception):
+            from agent.transports.delegated_mcp_uds import cleanup_bootstrap_file
+
+            cleanup_bootstrap_file(bootstrap_file)
+
     def close(self, timeout: float = 3.0) -> None:
         """Close stdin and wait for the subprocess TREE to exit, escalating to kill.
 
@@ -223,6 +230,7 @@ class CodexAppServerClient:
         groups (``setsid``). Once the root exits they reparent and a parent walk can no
         longer find them, so descendants are snapshotted BEFORE the root is retired and
         the proven identities (PID + create time) are swept afterwards."""
+        self._cleanup_bootstrap_file()
         if self._closed:
             return
         self._closed = True

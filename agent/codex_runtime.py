@@ -501,19 +501,45 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
 # --- Codex app-server turn ----------------------------------------------------
 
 
+_CODEX_TEARDOWN_LOCK_GUARD = threading.Lock()
+_CODEX_TEARDOWN_FALLBACK_LOCK = threading.Lock()
+
+
+def _codex_teardown_lock(agent) -> threading.Lock:
+    """Return a stable per-agent lock serializing Codex session/bridge flag detachment."""
+    lock = getattr(agent, "_codex_teardown_lock", None)
+    if isinstance(lock, type(_CODEX_TEARDOWN_LOCK_GUARD)):
+        return lock
+    with _CODEX_TEARDOWN_LOCK_GUARD:
+        lock = getattr(agent, "_codex_teardown_lock", None)
+        if isinstance(lock, type(_CODEX_TEARDOWN_LOCK_GUARD)):
+            return lock
+        lock = threading.Lock()
+        try:
+            agent._codex_teardown_lock = lock
+        except (AttributeError, TypeError):
+            return _CODEX_TEARDOWN_FALLBACK_LOCK
+        return lock
+
+
 def _close_codex_session(agent) -> None:
     """Close and detach ``agent._codex_session`` and its UDS bridge state idempotently.
 
-    Clears attributes before invoking cleanup so concurrent readers cannot grab
-    a half-closed session and a raising cleanup step never skips releasing the
-    remaining resources.
+    Atomically detaches session and bridge ownership flags under a per-agent lock
+    before performing cleanup outside the lock so concurrent teardowns never
+    double-release shared listener refs or block other threads on I/O.
     """
-    child_registered = bool(getattr(agent, "_delegated_mcp_child_registered", False))
-    listener_acquired = bool(getattr(agent, "_delegated_mcp_listener_acquired", False))
-    if child_registered:
-        agent._delegated_mcp_child_registered = False
-    if listener_acquired:
-        agent._delegated_mcp_listener_acquired = False
+    with _codex_teardown_lock(agent):
+        child_registered = bool(getattr(agent, "_delegated_mcp_child_registered", False))
+        listener_acquired = bool(getattr(agent, "_delegated_mcp_listener_acquired", False))
+        codex_session = getattr(agent, "_codex_session", None)
+        if child_registered:
+            agent._delegated_mcp_child_registered = False
+        if listener_acquired:
+            agent._delegated_mcp_listener_acquired = False
+        if codex_session is not None:
+            agent._codex_session = None
+
     if child_registered or listener_acquired:
         from agent.transports.delegated_mcp_uds import release_listener, unregister_child
 
@@ -523,9 +549,7 @@ def _close_codex_session(agent) -> None:
         if listener_acquired:
             with suppress(Exception):
                 release_listener()
-    codex_session = getattr(agent, "_codex_session", None)
     if codex_session is not None:
-        agent._codex_session = None
         with suppress(Exception):
             codex_session.close()
 
@@ -682,13 +706,16 @@ def _codex_mcp_client_factory(agent):
             from agent.transports.delegated_mcp_uds import (
                 acquire_listener, bridge_path, register_child,
             )
-            agent._delegated_mcp_listener_acquired = False
-            agent._delegated_mcp_child_registered = False
+            with _codex_teardown_lock(agent):
+                agent._delegated_mcp_listener_acquired = False
+                agent._delegated_mcp_child_registered = False
             if acquire_listener():
-                agent._delegated_mcp_listener_acquired = True
+                with _codex_teardown_lock(agent):
+                    agent._delegated_mcp_listener_acquired = True
                 state["socket"] = str(bridge_path())
                 state["bootstrap"] = register_child(agent)
-                agent._delegated_mcp_child_registered = True
+                with _codex_teardown_lock(agent):
+                    agent._delegated_mcp_child_registered = True
         extra = {}
         if state["socket"] and state["bootstrap"]:
             extra["delegated_mcp_socket"] = state["socket"]

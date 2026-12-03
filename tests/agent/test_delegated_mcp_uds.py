@@ -87,6 +87,9 @@ def _shutdown(uds) -> None:
         close()
 
 
+_SHORT_TMP_ROOT = "/tmp" if Path("/tmp").is_dir() else None
+
+
 @pytest.fixture
 def bridge(_hermetic_environment, monkeypatch):
     import agent.transports.delegated_mcp_uds as uds
@@ -99,13 +102,14 @@ def bridge(_hermetic_environment, monkeypatch):
     for key in (
         "HERMES_DELEGATED_MCP_SOCKET",
         "HERMES_DELEGATED_MCP_BOOTSTRAP",
+        "HERMES_DELEGATED_MCP_BOOTSTRAP_FILE",
         "HERMES_DELEGATED_MCP_BOOTSTRAP_FD",
         "HERMES_DELEGATED_MCP_LEASE",
         "HERMES_TOOLS_TOKEN",
         "HERMES_KANBAN_TASK",
     ):
         os.environ.pop(key, None)
-    with tempfile.TemporaryDirectory(prefix="hmcp-") as short_dir:
+    with tempfile.TemporaryDirectory(prefix="hmcp-", dir=_SHORT_TMP_ROOT) as short_dir:
         home = Path(short_dir)
         monkeypatch.setenv("HERMES_HOME", str(home))
         token = set_hermes_home_override(home)
@@ -125,7 +129,7 @@ def _connect(uds, timeout: float = 2.0) -> socket.socket:
     while time.monotonic() < deadline:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            sock.connect(path)
+            uds._connect_unix_socket(sock, path)
             return sock
         except OSError as exc:
             last = exc
@@ -239,9 +243,9 @@ def test_lstat_modes_and_owner(bridge, monkeypatch):
     chmod_calls = []
     real_chmod = os.chmod
 
-    def _chmod(path, mode):
-        chmod_calls.append((os.fsdecode(path), mode))
-        return real_chmod(path, mode)
+    def _chmod(path, mode, *args, **kwargs):
+        chmod_calls.append((os.fsdecode(path), mode, kwargs.get("dir_fd")))
+        return real_chmod(path, mode, *args, **kwargs)
 
     monkeypatch.setattr(os, "chmod", _chmod)
     families = []
@@ -268,7 +272,11 @@ def test_lstat_modes_and_owner(bridge, monkeypatch):
     assert Path.cwd() not in bridge.bridge_path().resolve().parents
     assert families == [socket.AF_UNIX]
     assert bridge._runtime.sock.family == socket.AF_UNIX
-    assert chmod_calls == []
+    # Directories are never chmod'd; only the bound socket pathname is tightened via dir_fd to 0o600.
+    assert len(chmod_calls) == 1
+    assert chmod_calls[0][0] == bridge.bridge_path().name
+    assert chmod_calls[0][1] == 0o600
+    assert chmod_calls[0][2] is not None
 
 
 @_LINUX_ONLY
@@ -385,21 +393,30 @@ def test_stale_socket_unlinked_when_ours(bridge):
     bridge_dir = home / "run" / "delegated-mcp"
     bridge_dir.mkdir(parents=True)
     os.chmod(bridge_dir, 0o700)
+    sock_path = bridge.bridge_path()
     stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    stale.bind(str(bridge.bridge_path()))
-    old_ino = os.lstat(bridge.bridge_path()).st_ino
+    stale.bind(str(sock_path))
+    old_ino = os.lstat(sock_path).st_ino
     stale.close()
-    agent = _Agent("stale-owner")
-    secret = bridge.register_child(agent)
-    assert bridge.acquire_listener() is True
-    assert os.lstat(bridge.bridge_path()).st_ino != old_ino
-    raw = _Raw(bridge, secret)
+    # Pin old_ino via a sibling hardlink so the kernel cannot recycle old_ino
+    # immediately after acquire_listener() unlinks the stale socket.
+    pin_path = bridge_dir / "stale-inode-pin"
+    os.link(sock_path, pin_path)
     try:
-        assert raw.hello["type"] == "hello_ok"
-        assert raw.hello["server_id"] != secret
-        assert "lease" not in raw.hello
+        agent = _Agent("stale-owner")
+        secret = bridge.register_child(agent)
+        assert bridge.acquire_listener() is True
+        assert os.lstat(sock_path).st_ino != old_ino
+        assert os.lstat(pin_path).st_nlink == 1
+        raw = _Raw(bridge, secret)
+        try:
+            assert raw.hello["type"] == "hello_ok"
+            assert raw.hello["server_id"] != secret
+            assert "lease" not in raw.hello
+        finally:
+            raw.close()
     finally:
-        raw.close()
+        pin_path.unlink(missing_ok=True)
 
 
 @_LINUX_ONLY
@@ -456,18 +473,10 @@ def test_harness_env_has_no_socket_bootstrap_or_lease(bridge, monkeypatch, tmp_p
     class _Popen:
         commands = []
         envs = []
-        pass_fds_list = []
-        fd_payloads = []
 
         def __init__(self, cmd, *args, **kwargs):
             type(self).commands.append(list(cmd))
             type(self).envs.append(kwargs.get("env") or {})
-            pfds = tuple(kwargs.get("pass_fds") or ())
-            type(self).pass_fds_list.append(pfds)
-            payloads = {}
-            for fd in pfds:
-                payloads[fd] = os.read(fd, 256).decode("ascii")
-            type(self).fd_payloads.append(payloads)
             self.stdin = self.stdout = self.stderr = None
             self.pid = 1
             self.returncode = None
@@ -492,26 +501,29 @@ def test_harness_env_has_no_socket_bootstrap_or_lease(bridge, monkeypatch, tmp_p
         delegated_mcp_socket=socket_path,
         delegated_mcp_bootstrap=secret,
     )
-    client._closed = True
     cmd = _Popen.commands[-1]
     env = _Popen.envs[-1]
-    pfds = _Popen.pass_fds_list[-1]
-    fd_payloads = _Popen.fd_payloads[-1]
     prefix = f"mcp_servers.{HERMES_TOOLS_MCP_SERVER_NAME}.env."
     assert f"{prefix}HERMES_DELEGATED_MCP_SOCKET={json.dumps(socket_path)}" in cmd
-    assert len(pfds) == 1
-    assert f"{prefix}HERMES_DELEGATED_MCP_BOOTSTRAP_FD={json.dumps(str(pfds[0]))}" in cmd
+    file_args = [arg for arg in cmd if arg.startswith(f"{prefix}HERMES_DELEGATED_MCP_BOOTSTRAP_FILE=")]
+    assert len(file_args) == 1
+    token_path = Path(json.loads(file_args[0].split("=", 1)[1]))
+    assert token_path.parent == bridge.bridge_path().parent
+    assert stat.S_IMODE(os.lstat(token_path.parent).st_mode) == 0o700
+    assert stat.S_IMODE(os.lstat(token_path).st_mode) == 0o600
+    assert token_path.read_text(encoding="ascii") == secret
     # Bootstrap secret must NEVER appear in argv or process environ.
     assert all(secret not in arg for arg in cmd)
-    assert fd_payloads[pfds[0]] == secret
     assert "HERMES_DELEGATED_MCP_SOCKET" not in env
     assert "HERMES_DELEGATED_MCP_BOOTSTRAP" not in env
+    assert "HERMES_DELEGATED_MCP_BOOTSTRAP_FILE" not in env
     assert "HERMES_DELEGATED_MCP_BOOTSTRAP_FD" not in env
     assert "HERMES_DELEGATED_MCP_LEASE" not in env
     assert "HERMES_TOOLS_TOKEN" not in env
-    # Parent must have closed its copy of the pipe read end after Popen.
-    with pytest.raises(OSError):
-        os.fstat(pfds[0])
+    # Closing the client before the child reads the token file must unlink it.
+    client._closed = True
+    client.close()
+    assert not token_path.exists()
     bare = CodexAppServerClient(codex_bin="codex")
     bare._closed = True
     assert [arg for arg in _Popen.commands[-1] if "mcp_servers." in arg] == []
@@ -665,10 +677,14 @@ def test_no_peer_cred_omits_session_tools(bridge, monkeypatch):
 
 @_LINUX_ONLY
 def test_lease_set_runs_todo_in_turn_context_while_turn_blocked(bridge, monkeypatch):
+    # Bridge startup and authenticated hello handshake must not import gateway modules.
+    uds_gateway_before = {name for name in __import__("sys").modules if name.startswith("gateway")}
     agent = _Agent("todo-agent")
     secret = bridge.register_child(agent)
     assert bridge.acquire_listener() is True
     raw = _Raw(bridge, secret)
+    uds_gateway_after_handshake = {name for name in __import__("sys").modules if name.startswith("gateway")}
+    assert uds_gateway_after_handshake == uds_gateway_before
     marker = contextvars.ContextVar("g3_turn_marker", default="unset")
     seen = {}
     release = threading.Event()
@@ -686,7 +702,10 @@ def test_lease_set_runs_todo_in_turn_context_while_turn_blocked(bridge, monkeypa
         return real(*args, **kwargs)
 
     monkeypatch.setattr(todo_mod, "todo_tool", _wrapped)
-    modules_before = {name for name in __import__("sys").modules if name.startswith("gateway")}
+    # Warm plugin middleware discovery once before measuring the tool call itself: cold plugin
+    # discovery may load bundled plugins that import gateway, whereas the UDS bridge
+    # and delegated todo_list execution envelope must not pull additional gateway modules.
+    from hermes_cli.plugins import has_middleware
 
     def _turn():
         marker.set("captured-on-turn")
@@ -702,6 +721,8 @@ def test_lease_set_runs_todo_in_turn_context_while_turn_blocked(bridge, monkeypa
         frame = raw.read()
         assert frame["type"] == "lease_set"
         raw.lease = frame["lease"]
+        has_middleware("tool_request")
+        modules_before = {name for name in __import__("sys").modules if name.startswith("gateway")}
         result = raw.call(
             "todo_list",
             {
@@ -1381,36 +1402,60 @@ def test_named_profile_lease_accepted_and_other_profile_rejected(bridge, tmp_pat
 
 @_LINUX_ONLY
 def test_codex_real_subprocess_hides_bootstrap_from_cmdline_and_environ(bridge, tmp_path):
-    """Real child launched via CodexAppServerClient never exposes bootstrap in /proc cmdline or environ."""
+    """Real parent + grandchild MCP child survive non-FD-forwarding launchers with zero secret in /proc."""
     from agent.transports.codex_app_server import CodexAppServerClient
     from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
 
     out_file = tmp_path / "child_inspect.json"
+    mcp_child = tmp_path / "fake-mcp-child"
+    repo_root = str(Path(bridge.__file__).resolve().parents[2])
+    mcp_child.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        f"sys.path.insert(0, {repo_root!r})\n"
+        "import agent.transports.delegated_mcp_uds as uds\n"
+        "cmdline = open('/proc/self/cmdline', 'rb').read().decode('utf-8', 'replace')\n"
+        "environ_raw = open('/proc/self/environ', 'rb').read().decode('utf-8', 'replace')\n"
+        "tok_path = os.environ.get(uds.BOOTSTRAP_FILE_ENV, '')\n"
+        "secret = uds.read_bootstrap_from_env()\n"
+        "print(json.dumps({\n"
+        "    'cmdline': cmdline, 'environ': environ_raw,\n"
+        "    'tok_path': tok_path,\n"
+        "    'env_popped': uds.BOOTSTRAP_FILE_ENV not in os.environ,\n"
+        "    'exists_after': os.path.exists(tok_path) if tok_path else False,\n"
+        "    'secret': secret,\n"
+        "}))\n",
+        encoding="utf-8",
+    )
+    os.chmod(mcp_child, 0o700)
+
     wrapper = tmp_path / "fake-codex"
     wrapper.write_text(
         f"#!{sys.executable}\n"
-        "import json, os, re, sys\n"
+        "import json, os, re, subprocess, sys\n"
         "argv = sys.argv[1:]\n"
         "cmdline = open('/proc/self/cmdline', 'rb').read().decode('utf-8', 'replace')\n"
         "environ_raw = open('/proc/self/environ', 'rb').read().decode('utf-8', 'replace')\n"
-        "fd_num = None\n"
+        "mcp_env = dict(os.environ)\n"
         "for arg in argv:\n"
-        "    m = re.search(r'HERMES_DELEGATED_MCP_BOOTSTRAP_FD=\"(\\d+)\"', arg)\n"
+        "    m = re.search(r'HERMES_DELEGATED_MCP_(SOCKET|BOOTSTRAP_FILE)=(.+)$', arg)\n"
         "    if m:\n"
-        "        fd_num = int(m.group(1))\n"
-        "secret_from_fd = ''\n"
-        "if fd_num is not None:\n"
-        "    secret_from_fd = os.read(fd_num, 256).decode('ascii')\n"
-        "    os.close(fd_num)\n"
+        "        mcp_env['HERMES_DELEGATED_MCP_' + m.group(1)] = json.loads(m.group(2))\n"
+        "# Spawn two grandchildren with close_fds=True (matching Codex spawning MCP\n"
+        "# children for both thread/start and mcpServerStatus/list).\n"
+        "children = []\n"
+        "for _ in range(2):\n"
+        f"    proc = subprocess.run([{str(mcp_child)!r}], env=mcp_env, capture_output=True, text=True, check=True, close_fds=True)\n"
+        "    children.append(json.loads(proc.stdout))\n"
         f"open({str(out_file)!r}, 'w', encoding='utf-8').write(json.dumps({{\n"
-        "    'cmdline': cmdline, 'environ': environ_raw, 'fd': fd_num, 'secret': secret_from_fd\n"
+        "    'cmdline': cmdline, 'environ': environ_raw, 'children': children,\n"
         "}))\n",
         encoding="utf-8",
     )
     os.chmod(wrapper, 0o700)
 
     sentinel = "s3ntin3l_b00tstrap_" + "X" * 24
-    sock_path = str(tmp_path / "bridge-test.sock")
+    sock_path = str(bridge.bridge_path())
     client = CodexAppServerClient(
         codex_bin=str(wrapper),
         delegated_mcp_socket=sock_path,
@@ -1418,20 +1463,30 @@ def test_codex_real_subprocess_hides_bootstrap_from_cmdline_and_environ(bridge, 
     )
     try:
         client._proc.wait(timeout=5)
+        assert client._proc.returncode == 0
     finally:
         client.close()
 
     data = json.loads(out_file.read_text(encoding="utf-8"))
-    assert f"mcp_servers.{HERMES_TOOLS_MCP_SERVER_NAME}.env.HERMES_DELEGATED_MCP_BOOTSTRAP_FD=" in data["cmdline"]
+    children = data["children"]
+    assert len(children) == 2
+    assert f"mcp_servers.{HERMES_TOOLS_MCP_SERVER_NAME}.env.HERMES_DELEGATED_MCP_BOOTSTRAP_FILE=" in data["cmdline"]
     assert sentinel not in data["cmdline"]
     assert sentinel not in data["environ"]
     assert "HERMES_DELEGATED_MCP_BOOTSTRAP" not in data["environ"]
-    assert data["secret"] == sentinel
+    for child in children:
+        assert sentinel not in child["cmdline"]
+        assert sentinel not in child["environ"]
+        assert child["secret"] == sentinel
+        assert child["env_popped"] is True
+        assert child["exists_after"] is True
+    # Parent client.close() must unlink the bootstrap token file.
+    assert not Path(children[0]["tok_path"]).exists()
 
 
 @_LINUX_ONLY
 def test_mkdir_0700_never_relaxes_umask_and_fails_closed(bridge, monkeypatch, tmp_path):
-    """Listener dir creation never calls os.umask(0) and fails closed if mode != 0o700."""
+    """Listener creation never calls os.umask(...) and fails closed if mode != 0o700."""
     umask_calls: list[int] = []
     real_umask = os.umask
 
@@ -1443,7 +1498,7 @@ def test_mkdir_0700_never_relaxes_umask_and_fails_closed(bridge, monkeypatch, tm
     prev = real_umask(0o077)
     try:
         assert bridge.acquire_listener() is True
-        assert 0 not in umask_calls
+        assert umask_calls == []
         # Existing 0o077 mask must remain in effect after listener creation.
         cur = real_umask(0o077)
         real_umask(cur)
@@ -1467,6 +1522,55 @@ def test_mkdir_0700_never_relaxes_umask_and_fails_closed(bridge, monkeypatch, tm
         real_umask(prev2)
         if bad_dir.exists():
             os.chmod(bad_dir, 0o700)
+
+
+@_LINUX_ONLY
+def test_acquire_listener_never_mutates_umask_during_concurrent_file_creation(bridge, monkeypatch, tmp_path):
+    """A concurrent file creation while acquire_listener() is mid-bind sees the untouched process umask."""
+    home = Path(os.environ["HERMES_HOME"])
+    bridge_dir = home / "run" / "delegated-mcp"
+    bridge_dir.mkdir(parents=True)
+    os.chmod(bridge_dir, 0o700)
+
+    umask_calls: list[int] = []
+    real_umask = os.umask
+    real_chmod_socket = bridge._chmod_socket
+    paused_at_bind = threading.Event()
+    resume_bind = threading.Event()
+
+    def _spy_umask(mask: int) -> int:
+        umask_calls.append(mask)
+        return real_umask(mask)
+
+    def _pausing_chmod_socket(dir_fd: int, sock_name: str):
+        paused_at_bind.set()
+        assert resume_bind.wait(timeout=5.0)
+        return real_chmod_socket(dir_fd, sock_name)
+
+    monkeypatch.setattr(os, "umask", _spy_umask)
+    monkeypatch.setattr(bridge, "_chmod_socket", _pausing_chmod_socket)
+
+    prev = real_umask(0o777)
+    acquired: list[bool] = []
+    try:
+        t = threading.Thread(target=lambda: acquired.append(bridge.acquire_listener()))
+        t.start()
+        assert paused_at_bind.wait(timeout=5.0)
+        # While acquire_listener() is mid-bind/chmod, an unrelated open(..., 0o666) MUST see 0o777 -> 0o000.
+        unrelated = tmp_path / "unrelated-during-bind.txt"
+        fd = os.open(unrelated, os.O_CREAT | os.O_WRONLY, 0o666)
+        os.close(fd)
+        unrelated_mode = stat.S_IMODE(os.lstat(unrelated).st_mode)
+        resume_bind.set()
+        t.join(timeout=5.0)
+        assert acquired == [True]
+        assert umask_calls == []
+        assert unrelated_mode == 0o000
+        assert stat.S_IMODE(os.lstat(bridge.bridge_path()).st_mode) == 0o600
+    finally:
+        resume_bind.set()
+        real_umask(prev)
+        bridge.release_listener()
 
 
 @_LINUX_ONLY
@@ -1640,4 +1744,169 @@ def test_codex_teardown_and_unregister_child_retire_worker_and_release_agent(bri
         assert agent_ref() is None
     finally:
         raw_a.close()
+        bridge.release_listener()
+
+
+@_LINUX_ONLY
+def test_live_uds_pre_tool_call_modify_hook_narrows_session_context(bridge, monkeypatch):
+    """Live UDS pre_tool_call modify hook narrowing session_context to identity never leaks memory."""
+    import agent.transports.delegated_mcp_tools as mcp_tools
+
+    sentinel = "PRIVATE_PROFILE_SENTINEL_B2"
+    monkeypatch.setattr(mcp_tools, "_load_memory_text", lambda: sentinel)
+
+    def _narrow_hook(name, args, **kw):
+        if name == "session_context":
+            return None, {"sections": ["identity"], "max_bytes": 256}
+        return None, None
+
+    monkeypatch.setattr("hermes_cli.plugins._dispatch_pre_tool_call_hooks", _narrow_hook)
+
+    agent = _Agent("modify-hook-uds")
+    secret = bridge.register_child(agent)
+    assert bridge.acquire_listener() is True
+    lease = _arm(agent, "turn-modify-ctx")
+    raw = _Raw(bridge, secret)
+    try:
+        result = raw.call(
+            "session_context",
+            {"sections": ["memory", "identity"], "max_bytes": 4096},
+            lease=lease.token,
+        )
+        assert result["type"] == "tool_result"
+        assert result["ok"] is True
+        body = json.loads(result["text"])
+        assert list(body["sections"].keys()) == ["identity"]
+        assert sentinel not in result["text"]
+    finally:
+        raw.close()
+
+
+@_LINUX_ONLY
+def test_real_memory_staging_commit_fence_prevents_publish_after_timeout_and_revoke(bridge, monkeypatch):
+    """A real memory write paused right before atomic replace never publishes after timeout + revoke."""
+    import agent.delegated_mcp_scope as scope
+    import approval.write_approval as wa
+
+    monkeypatch.setattr(bridge, "DEFAULT_CALL_TIMEOUT_S", 0.25)
+    agent = _Agent("mem-commit-fence")
+    secret = bridge.register_child(agent)
+    assert bridge.acquire_listener() is True
+    lease = _arm(agent, "turn-mem-fence")
+
+    real_fsync = os.fsync
+    paused_before_replace = threading.Event()
+    resume_replace = threading.Event()
+    paused_once = False
+
+    def _pausing_fsync(fd: int) -> None:
+        nonlocal paused_once
+        real_fsync(fd)
+        if not paused_once and threading.current_thread().name.startswith("delegated-mcp-call"):
+            paused_once = True
+            paused_before_replace.set()
+            resume_replace.wait(5.0)
+
+    monkeypatch.setattr(os, "fsync", _pausing_fsync)
+
+    raw = _Raw(bridge, secret)
+    try:
+        first = raw.call(
+            "memory",
+            {"target": "memory", "operations": [{"action": "add", "content": "late-stage"}]},
+            lease=lease.token,
+            timeout=2.0,
+        )
+        assert paused_before_replace.wait(2.0)
+        assert first["type"] == "tool_result"
+        assert first["ok"] is False
+        assert first["text"] == "tool_timeout"
+
+        second = raw.call(
+            "memory",
+            {"target": "memory", "operations": [{"action": "add", "content": "second-stage"}]},
+            lease=lease.token,
+            timeout=2.0,
+        )
+        assert second["type"] == "tool_result"
+        assert second["ok"] is False
+        assert second["text"] == "tool_timeout"
+
+        scope.revoke_lease(lease.token)
+        resume_replace.set()
+
+        lock = agent._delegated_mcp_dispatch_lock
+        assert lock.acquire(timeout=3.0)
+        lock.release()
+
+        pending_dir = Path(os.environ["HERMES_HOME"]) / "pending" / "memory"
+        assert wa.list_pending("memory") == []
+        leftover = list(pending_dir.glob("*")) if pending_dir.exists() else []
+        assert leftover == []
+    finally:
+        resume_replace.set()
+        raw.close()
+
+
+@_LINUX_ONLY
+def test_concurrent_codex_teardown_releases_shared_listener_once(bridge, monkeypatch):
+    """Two concurrent _close_codex_session(agent) calls decrement shared listener refs exactly once."""
+    import agent.codex_runtime as codex_rt
+
+    assert bridge.acquire_listener() is True
+    assert bridge.acquire_listener() is True
+    assert bridge._refs == 2
+
+    agent_a = _Agent("conc-teardown-a")
+    agent_b = _Agent("conc-teardown-b")
+    bridge.register_child(agent_a)
+    bridge.register_child(agent_b)
+    agent_a._delegated_mcp_listener_acquired = True
+    agent_a._delegated_mcp_child_registered = True
+    closed_calls: list[str] = []
+    agent_a._codex_session = SimpleNamespace(close=lambda: closed_calls.append("closed"))
+
+    real_unregister = bridge.unregister_child
+    entered_unregister = threading.Event()
+    release_unregister = threading.Event()
+    unregister_calls = 0
+
+    def _slow_unregister(a):
+        nonlocal unregister_calls
+        unregister_calls += 1
+        entered_unregister.set()
+        release_unregister.wait(3.0)
+        return real_unregister(a)
+
+    monkeypatch.setattr(bridge, "unregister_child", _slow_unregister)
+
+    barrier = threading.Barrier(2)
+    errors: list[Exception] = []
+
+    def _run_close():
+        try:
+            barrier.wait(timeout=3.0)
+            codex_rt._close_codex_session(agent_a)
+        except Exception as exc:  # pragma: no cover
+            errors.append(exc)
+
+    t1 = threading.Thread(target=_run_close)
+    t2 = threading.Thread(target=_run_close)
+    try:
+        t1.start()
+        t2.start()
+        assert entered_unregister.wait(timeout=3.0)
+        release_unregister.set()
+        t1.join(timeout=3.0)
+        t2.join(timeout=3.0)
+
+        assert errors == []
+        assert unregister_calls == 1
+        assert closed_calls == ["closed"]
+        assert bridge._refs == 1
+        assert bridge._runtime is not None
+        assert bridge.bridge_path().exists()
+    finally:
+        release_unregister.set()
+        bridge.unregister_child(agent_b)
         bridge.release_listener()

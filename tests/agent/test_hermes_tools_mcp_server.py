@@ -21,6 +21,9 @@ _LINUX_ONLY = pytest.mark.skipif(
 )
 
 
+_SHORT_TMP_ROOT = "/tmp" if Path("/tmp").is_dir() else None
+
+
 @pytest.fixture
 def _short_uds_home(_hermetic_environment, monkeypatch):
     """Bind HERMES_HOME to a short temp path so AF_UNIX sockets stay well under sun_path limits."""
@@ -31,7 +34,14 @@ def _short_uds_home(_hermetic_environment, monkeypatch):
         set_hermes_home_override,
     )
 
-    with tempfile.TemporaryDirectory(prefix="hmcp-") as short_dir:
+    for key in (
+        "HERMES_DELEGATED_MCP_SOCKET",
+        "HERMES_DELEGATED_MCP_BOOTSTRAP",
+        "HERMES_DELEGATED_MCP_BOOTSTRAP_FILE",
+        "HERMES_DELEGATED_MCP_BOOTSTRAP_FD",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    with tempfile.TemporaryDirectory(prefix="hmcp-", dir=_SHORT_TMP_ROOT) as short_dir:
         home = Path(short_dir)
         monkeypatch.setenv("HERMES_HOME", str(home))
         token = set_hermes_home_override(home)
@@ -614,6 +624,138 @@ def test_inherited_bootstrap_fd_is_consumed_and_closed_at_startup(monkeypatch, _
                 os.close(r_fd)
             except OSError:
                 pass
+        client = getattr(server_mod, "_BRIDGE_CLIENT", None)
+        if client is not None:
+            client.close()
+        server_mod._BRIDGE_CLIENT = None
+        server_mod._BOOTSTRAP_SECRET = None
+        for _ in range(4):
+            uds.release_listener()
+        uds.unregister_child(agent)
+
+
+@_LINUX_ONLY
+def test_bootstrap_file_survives_multiple_spawns_and_unlinks_on_teardown(monkeypatch, _short_uds_home):
+    """MCP server validates (0600/euid/regular) and pops env var across multiple spawns; parent unlinks on teardown."""
+    import stat
+    import agent.transports.delegated_mcp_uds as uds
+    import agent.transports.hermes_tools_mcp_server as server_mod
+
+    class _Agent:
+        session_id = "file-bootstrap-agent"
+
+    agent = _Agent()
+    token_path = None
+    try:
+        assert uds.acquire_listener() is True
+        secret = uds.register_child(agent)
+        token_path = uds.write_bootstrap_file(secret, agent=agent)
+        st = os.lstat(token_path)
+        assert stat.S_ISREG(st.st_mode)
+        assert stat.S_IMODE(st.st_mode) == 0o600
+        assert stat.S_IMODE(os.lstat(token_path.parent).st_mode) == 0o700
+
+        monkeypatch.setenv("HERMES_DELEGATED_MCP_SOCKET", str(uds.bridge_path()))
+        monkeypatch.delenv("HERMES_DELEGATED_MCP_BOOTSTRAP", raising=False)
+
+        # Two sequential MCP child builds (matching Codex spawning MCP for thread + discovery)
+        # must both authenticate while popping the env var from each child's os.environ.
+        for _ in range(2):
+            server_mod._BOOTSTRAP_SECRET = None
+            if server_mod._BRIDGE_CLIENT is not None:
+                server_mod._BRIDGE_CLIENT.close()
+                server_mod._BRIDGE_CLIENT = None
+            monkeypatch.setenv("HERMES_DELEGATED_MCP_BOOTSTRAP_FILE", str(token_path))
+            server = server_mod._build_server()
+            assert "HERMES_DELEGATED_MCP_BOOTSTRAP_FILE" not in os.environ
+            assert token_path.exists()
+            names = _names(server)
+            for name in SESSION_TOOL_NAMES:
+                assert name in names
+
+        # Parent teardown unlinks the token file; any subsequent spawn fails closed.
+        uds.unregister_child(agent)
+        assert not token_path.exists()
+        server_mod._BOOTSTRAP_SECRET = None
+        if server_mod._BRIDGE_CLIENT is not None:
+            server_mod._BRIDGE_CLIENT.close()
+            server_mod._BRIDGE_CLIENT = None
+        monkeypatch.setenv("HERMES_DELEGATED_MCP_BOOTSTRAP_FILE", str(token_path))
+        server = server_mod._build_server()
+        assert all(name not in _names(server) for name in SESSION_TOOL_NAMES)
+    finally:
+        uds.cleanup_bootstrap_file(token_path)
+        client = getattr(server_mod, "_BRIDGE_CLIENT", None)
+        if client is not None:
+            client.close()
+        server_mod._BRIDGE_CLIENT = None
+        server_mod._BOOTSTRAP_SECRET = None
+        for _ in range(4):
+            uds.release_listener()
+        uds.unregister_child(agent)
+
+
+@_LINUX_ONLY
+def test_bootstrap_file_fails_closed_on_missing_symlink_or_bad_mode(monkeypatch, _short_uds_home):
+    """Invalid or missing bootstrap files must fail closed without advertising session tools."""
+    import agent.transports.delegated_mcp_uds as uds
+    import agent.transports.hermes_tools_mcp_server as server_mod
+
+    class _Agent:
+        session_id = "bad-file-bootstrap-agent"
+
+    agent = _Agent()
+    try:
+        assert uds.acquire_listener() is True
+        secret = uds.register_child(agent)
+        bridge_dir = uds.bridge_path().parent
+
+        # 1. Missing bootstrap file fails closed even if legacy env var is set.
+        monkeypatch.setenv("HERMES_DELEGATED_MCP_SOCKET", str(uds.bridge_path()))
+        monkeypatch.setenv("HERMES_DELEGATED_MCP_BOOTSTRAP", secret)
+        monkeypatch.setenv("HERMES_DELEGATED_MCP_BOOTSTRAP_FILE", str(bridge_dir / "missing.tok"))
+        server_mod._BOOTSTRAP_SECRET = None
+        server_mod._BRIDGE_CLIENT = None
+        server = server_mod._build_server()
+        names = _names(server)
+        assert all(name not in names for name in SESSION_TOOL_NAMES)
+
+        # 2. World-readable (0o644) bootstrap file fails closed; parent cleanup removes it.
+        bad_mode = uds.write_bootstrap_file(secret, agent=agent)
+        try:
+            os.chmod(bad_mode, 0o644)
+            monkeypatch.setenv("HERMES_DELEGATED_MCP_BOOTSTRAP_FILE", str(bad_mode))
+            server_mod._BOOTSTRAP_SECRET = None
+            server_mod._BRIDGE_CLIENT = None
+            server = server_mod._build_server()
+            names = _names(server)
+            assert all(name not in names for name in SESSION_TOOL_NAMES)
+        finally:
+            uds.cleanup_bootstrap_file(bad_mode)
+            assert not bad_mode.exists()
+
+        # 3. Symlink bootstrap file fails closed and target is untouched.
+        target = uds.write_bootstrap_file(secret, agent=agent)
+        link = bridge_dir / "symlink.tok"
+        os.symlink(target, link)
+        try:
+            monkeypatch.setenv("HERMES_DELEGATED_MCP_BOOTSTRAP_FILE", str(link))
+            server_mod._BOOTSTRAP_SECRET = None
+            server_mod._BRIDGE_CLIENT = None
+            server = server_mod._build_server()
+            names = _names(server)
+            assert all(name not in names for name in SESSION_TOOL_NAMES)
+            assert target.exists()
+        finally:
+            link.unlink(missing_ok=True)
+            uds.cleanup_bootstrap_file(target)
+
+        # 4. unregister_child unlinks any token file owned by the agent.
+        unread = uds.write_bootstrap_file(secret, agent=agent)
+        assert unread.exists()
+        uds.unregister_child(agent)
+        assert not unread.exists()
+    finally:
         client = getattr(server_mod, "_BRIDGE_CLIENT", None)
         if client is not None:
             client.close()

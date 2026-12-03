@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 SOCKET_ENV = "HERMES_DELEGATED_MCP_SOCKET"
 BOOTSTRAP_ENV = "HERMES_DELEGATED_MCP_BOOTSTRAP"
+BOOTSTRAP_FILE_ENV = "HERMES_DELEGATED_MCP_BOOTSTRAP_FILE"
 BOOTSTRAP_FD_ENV = "HERMES_DELEGATED_MCP_BOOTSTRAP_FD"
 DEFAULT_CALL_TIMEOUT_S = 60.0
 MAX_FRAME_BYTES = 1 << 20
@@ -51,6 +52,7 @@ _refs = 0
 _runtime: _Runtime | None = None
 _conns: list[_Conn] = []
 _children: list[tuple[str, weakref.ref, Any, str, contextvars.Context]] = []
+_bootstrap_files: dict[Path, tuple[int, Any]] = {}
 _workers: dict[int, _Worker] = {}
 _atexit_registered = False
 _stdio_client_for_tests: StdioBridgeClient | None = None
@@ -332,18 +334,24 @@ def _clear_stale_socket(dir_fd: int, sock_name: str) -> bool:
     return True
 
 
-def _fchmod_socket(dir_fd: int, sock_name: str, sock: socket.socket) -> None:
-    # Linux open() of a socket pathname returns ENXIO. fchmod the bound fd,
-    # which is the same inode the directory-fd bind created.
-    try:
-        fd = os.open(sock_name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
-    except OSError:
-        os.fchmod(sock.fileno(), 0o600)
-        return
-    try:
-        os.fchmod(fd, 0o600)
-    finally:
-        os.close(fd)
+def _chmod_socket(dir_fd: int, sock_name: str) -> tuple[int, int] | None:
+    """Tighten the bound Unix socket pathname to 0o600 without touching process umask.
+
+    Verifies via ``lstat`` inside the already-validated ``0o700`` ``dir_fd`` that
+    the entry is an owned non-symlink socket before and after ``os.chmod`` and
+    that its ``(st_dev, st_ino)`` did not change.
+    """
+    st_before = os.lstat(sock_name, dir_fd=dir_fd)
+    if stat.S_ISLNK(st_before.st_mode) or not _socket_owned(st_before):
+        return None
+    os.chmod(sock_name, 0o600, dir_fd=dir_fd)
+    st = os.lstat(sock_name, dir_fd=dir_fd)
+    if st.st_dev != st_before.st_dev or st.st_ino != st_before.st_ino:
+        return None
+    if not _socket_mode_ok(st):
+        _unlink_owned_name(dir_fd, sock_name, expected_dev=st.st_dev, expected_ino=st.st_ino)
+        return None
+    return st.st_dev, st.st_ino
 
 
 def _unlink_owned_name(
@@ -383,17 +391,13 @@ def _create_socket(
     bound_dev: int | None = None
     bound_ino: int | None = None
     try:
-        previous = os.umask(0o177)
-        try:
-            sock.bind(f"/proc/self/fd/{dir_fd}/{sock_name}")
-        finally:
-            os.umask(previous)
-        _fchmod_socket(dir_fd, sock_name, sock)
-        st = os.lstat(sock_name, dir_fd=dir_fd)
-        bound_dev, bound_ino = st.st_dev, st.st_ino
-        if not _socket_mode_ok(st):
-            _unlink_owned_name(dir_fd, sock_name, expected_dev=bound_dev, expected_ino=bound_ino)
+        # Bind inside the validated 0o700 dir under the existing process umask
+        # (never mutate process-global umask), then chmod + lstat verify 0o600.
+        sock.bind(f"/proc/self/fd/{dir_fd}/{sock_name}")
+        identity = _chmod_socket(dir_fd, sock_name)
+        if identity is None:
             return None
+        bound_dev, bound_ino = identity
         sock.listen(16)
         sock.setblocking(False)
         ready = True
@@ -418,15 +422,13 @@ def _create_socket(
                 pass
 
 
-def _bind_listener() -> _Runtime | None:
-    sock_name = _sock_name()
-    from hermes_constants import get_hermes_home
-
-    path = Path(get_hermes_home()) / "run" / "delegated-mcp" / sock_name
-    if not _ensure_dir(path.parent.parent, require_mode=False):
-        return None
-    if not _ensure_dir(path.parent, require_mode=True):
-        return None
+def _open_private_dir_fd(dir_path: Path, *, create: bool) -> int | None:
+    """Open *dir_path* with ``O_DIRECTORY|O_NOFOLLOW`` and verify euid ownership + mode 0o700."""
+    if create:
+        if not _ensure_dir(dir_path.parent, require_mode=False):
+            return None
+        if not _ensure_dir(dir_path, require_mode=True):
+            return None
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     cloexec = getattr(os, "O_CLOEXEC", 0)
     if cloexec:
@@ -434,18 +436,11 @@ def _bind_listener() -> _Runtime | None:
     if not (flags & os.O_NOFOLLOW) or not (flags & os.O_DIRECTORY):
         return None
     try:
-        dir_fd = os.open(os.fspath(path.parent), flags)
+        dir_fd = os.open(os.fspath(dir_path), flags)
     except OSError:
         return None
-    lock_fd: int | None = None
-    lock_ino: int | None = None
-    lock_path = path.parent / _lock_name(sock_name)
-    runtime: _Runtime | None = None
     try:
-        try:
-            st = os.fstat(dir_fd)
-        except OSError:
-            return None
+        st = os.fstat(dir_fd)
         euid = _current_euid()
         if (
             euid is None
@@ -453,7 +448,30 @@ def _bind_listener() -> _Runtime | None:
             or st.st_uid != euid
             or stat.S_IMODE(st.st_mode) != 0o700
         ):
+            os.close(dir_fd)
             return None
+        return dir_fd
+    except OSError:
+        try:
+            os.close(dir_fd)
+        except OSError:
+            pass
+        return None
+
+
+def _bind_listener() -> _Runtime | None:
+    sock_name = _sock_name()
+    from hermes_constants import get_hermes_home
+
+    path = Path(get_hermes_home()) / "run" / "delegated-mcp" / sock_name
+    dir_fd = _open_private_dir_fd(path.parent, create=True)
+    if dir_fd is None:
+        return None
+    lock_fd: int | None = None
+    lock_ino: int | None = None
+    lock_path = path.parent / _lock_name(sock_name)
+    runtime: _Runtime | None = None
+    try:
         lock_pair = _acquire_socket_lock(dir_fd, sock_name)
         if lock_pair is None:
             return None
@@ -562,11 +580,18 @@ def _shutdown_runtime(runtime: _Runtime) -> None:
 
 def _atexit_release() -> None:
     global _refs
+    pid = os.getpid()
     with _state:
-        if _runtime is not None and os.getpid() != _runtime.creator_pid:
-            return
-        _refs = min(_refs, 1)
-    release_listener()
+        stale_files = [path for path, (owner_pid, _ref) in list(_bootstrap_files.items()) if owner_pid == pid]
+        for path in stale_files:
+            _bootstrap_files.pop(path, None)
+        should_release = _runtime is None or pid == _runtime.creator_pid
+        if should_release:
+            _refs = min(_refs, 1)
+    for path in stale_files:
+        _unlink_bootstrap_path(path)
+    if should_release:
+        release_listener()
 
 
 def acquire_listener() -> bool:
@@ -633,9 +658,17 @@ def register_child(agent: Any) -> str:
 
 
 def unregister_child(agent: Any) -> None:
-    """Unregister *agent* and retire its worker, bridge connections, and active leases."""
+    """Unregister *agent* and retire its worker, bridge connections, bootstrap files, and active leases."""
+    stale_files: list[Path] = []
     with _state:
         _children[:] = [row for row in _children if row[2] is not agent]
+        for path, (_pid, owner_ref) in list(_bootstrap_files.items()):
+            owner = owner_ref() if callable(owner_ref) else None
+            if owner is agent or (owner_ref is not None and owner is None):
+                _bootstrap_files.pop(path, None)
+                stale_files.append(path)
+    for path in stale_files:
+        _unlink_bootstrap_path(path)
 
     retired_workers: list[_Worker] = []
     with _worker_lock:
@@ -1187,13 +1220,202 @@ def _notify_stdio_lease_clear(agent: Any, lease: Any) -> None:
     enqueue_lease_frame(agent, lease, clear=True)
 
 
-def read_bootstrap_from_env(*, consume_fd: bool = True) -> str:
-    """Read the per-child bootstrap secret from an inherited FD (preferred) or env.
+def _unlink_bootstrap_path(path: Path) -> None:
+    """Unlink a regular bootstrap file we own without following symlinks."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return
+    euid = _current_euid()
+    if euid is None or stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_uid != euid:
+        return
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
 
-    When ``HERMES_DELEGATED_MCP_BOOTSTRAP_FD`` is set, reads the secret from that
-    one-shot descriptor and immediately closes it (and pops the env var) so no
-    later child or sibling can reuse it.
+
+def cleanup_bootstrap_file(path: Path | str | None) -> None:
+    """Remove a parent-owned bootstrap token file and stop tracking it."""
+    if not path:
+        return
+    target = Path(path)
+    with _state:
+        _bootstrap_files.pop(target, None)
+    _unlink_bootstrap_path(target)
+
+
+def write_bootstrap_file(
+    secret: str,
+    *,
+    dir_path: Path | str | None = None,
+    agent: Any = None,
+) -> Path:
+    """Create a parent-owned mode-0600 bootstrap token file inside a validated 0o700 directory.
+
+    Uses ``O_CREAT|O_EXCL|O_NOFOLLOW`` with mode ``0o600`` and verifies ``fstat``
+    ownership and permissions before writing the secret. Stays readable across
+    all MCP child spawns for the parent session and is unlinked on
+    ``cleanup_bootstrap_file()``, ``unregister_child()``, and ``atexit``.
     """
+    global _atexit_registered
+    if not _bootstrap_comparable(secret) or not secret:
+        raise ValueError("invalid delegated MCP bootstrap secret")
+    target_dir = Path(dir_path) if dir_path is not None else bridge_path().parent
+    dir_fd = _open_private_dir_fd(target_dir, create=True)
+    if dir_fd is None:
+        raise OSError("delegated MCP directory unavailable or has unsafe permissions")
+    name = f"bootstrap-{os.getpid()}-{secrets.token_hex(12)}.tok"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    cloexec = getattr(os, "O_CLOEXEC", 0)
+    if cloexec:
+        flags |= cloexec
+    fd: int | None = None
+    created = False
+    try:
+        fd = os.open(name, flags, 0o600, dir_fd=dir_fd)
+        created = True
+        os.fchmod(fd, 0o600)
+        fst = os.fstat(fd)
+        euid = _current_euid()
+        if (
+            euid is None
+            or not stat.S_ISREG(fst.st_mode)
+            or fst.st_uid != euid
+            or stat.S_IMODE(fst.st_mode) != 0o600
+        ):
+            raise OSError("delegated MCP bootstrap file failed permission verification")
+        data = secret.encode("ascii")
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("short write on delegated MCP bootstrap file")
+            view = view[written:]
+        os.close(fd)
+        fd = None
+    except BaseException:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if created:
+            try:
+                os.unlink(name, dir_fd=dir_fd)
+            except OSError:
+                pass
+        raise
+    finally:
+        os.close(dir_fd)
+
+    token_path = target_dir / name
+    with _state:
+        owner_ref: Any = _agent_ref(agent) if agent is not None else None
+        if owner_ref is None:
+            for row_secret, row_ref, _strong, _hk, _ctx in _children:
+                if _digest(secret, row_secret):
+                    owner_ref = row_ref
+                    break
+        _bootstrap_files[token_path] = (os.getpid(), owner_ref)
+        if not _atexit_registered:
+            atexit.register(_atexit_release)
+            _atexit_registered = True
+    return token_path
+
+
+def read_bootstrap_file(path: str | os.PathLike[str], *, consume: bool = False) -> str:
+    """Validate and read a mode-0600 bootstrap token file inside a 0o700 directory (fail-closed).
+
+    By default leaves the file on disk (``consume=False``) so multi-spawn MCP
+    clients (such as Codex launching separate MCP processes for thread startup
+    and status/discovery) can all authenticate until parent teardown unlinks it.
+    """
+    if not path:
+        return ""
+    target = Path(path)
+    if not target.name or target.name in (".", ".."):
+        return ""
+    dir_fd = _open_private_dir_fd(target.parent, create=False)
+    if dir_fd is None:
+        return ""
+    flags = os.O_RDONLY | os.O_NOFOLLOW
+    cloexec = getattr(os, "O_CLOEXEC", 0)
+    if cloexec:
+        flags |= cloexec
+    fd: int | None = None
+    owned_regular = False
+    try:
+        try:
+            fd = os.open(target.name, flags, dir_fd=dir_fd)
+        except OSError:
+            return ""
+        fst = os.fstat(fd)
+        euid = _current_euid()
+        if euid is None or not stat.S_ISREG(fst.st_mode) or fst.st_uid != euid:
+            return ""
+        owned_regular = True
+        if (
+            stat.S_IMODE(fst.st_mode) != 0o600
+            or fst.st_nlink != 1
+            or fst.st_size > _BOOTSTRAP_MAX_LEN + 2
+        ):
+            return ""
+        chunks: list[bytes] = []
+        total = 0
+        while total <= _BOOTSTRAP_MAX_LEN:
+            chunk = os.read(fd, (_BOOTSTRAP_MAX_LEN + 1) - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        if total > _BOOTSTRAP_MAX_LEN:
+            return ""
+        try:
+            secret = b"".join(chunks).decode("ascii").strip()
+        except UnicodeDecodeError:
+            return ""
+        if not secret or not _bootstrap_comparable(secret):
+            return ""
+        return secret
+    except OSError:
+        return ""
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if consume and owned_regular:
+            try:
+                os.unlink(target.name, dir_fd=dir_fd)
+            except OSError:
+                pass
+        os.close(dir_fd)
+
+
+def read_bootstrap_from_env(
+    *,
+    consume_file: bool = False,
+    pop_file_env: bool = True,
+    consume_fd: bool = True,
+) -> str:
+    """Read the per-child bootstrap secret from a mode-0600 token file (preferred), FD, or env.
+
+    When ``HERMES_DELEGATED_MCP_BOOTSTRAP_FILE`` is set, pops the env var from
+    the child's environment (when ``pop_file_env=True``), opens with ``O_NOFOLLOW``,
+    verifies ``fstat`` ownership/mode ``0o600``/regular-file/``st_nlink==1``, and
+    reads the secret (failing closed without falling back to env if the file is
+    missing or invalid). Unlinks the file only if ``consume_file=True``; normally
+    the parent unlinks it on close, ``unregister_child()``, or ``atexit``.
+    """
+    raw_file = (
+        os.environ.pop(BOOTSTRAP_FILE_ENV, "")
+        if pop_file_env
+        else os.environ.get(BOOTSTRAP_FILE_ENV, "")
+    )
+    if raw_file:
+        return read_bootstrap_file(raw_file, consume=consume_file)
     raw_fd = (
         os.environ.pop(BOOTSTRAP_FD_ENV, "")
         if consume_fd

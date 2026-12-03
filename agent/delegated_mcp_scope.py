@@ -8,6 +8,7 @@ The token stays in process memory and is not written to a log or a tool error.
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import hashlib
 import hmac
@@ -16,6 +17,7 @@ import secrets
 import threading
 import time
 import weakref
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -316,3 +318,25 @@ def purge_agent_leases(agent: Any) -> None:
     """Drop every row whose agent is this object."""
     with _LOCK:
         _purge_locked(agent)
+
+
+@contextlib.contextmanager
+def commit_fence(
+    lease: DelegatedMcpLease,
+    *,
+    check_cancelled: Callable[[], None] | None = None,
+) -> Iterator[None]:
+    """Serialize a short publication step against ``revoke_lease`` / ``purge_agent_leases``.
+
+    Holds ``_LOCK`` across the final cancellation/lease check and the caller's
+    atomic publication so revocation and commit have a strict linearizable order.
+    """
+    with _LOCK:
+        if check_cancelled is not None:
+            check_cancelled()
+        if not any(row is lease for row in _ROWS):
+            raise DelegatedMcpLeaseError("lease rejected")
+        agent = lease.agent_ref()
+        if agent is None or getattr(agent, "_current_turn_id", None) != lease.turn_id:
+            raise DelegatedMcpLeaseError("lease rejected")
+        yield

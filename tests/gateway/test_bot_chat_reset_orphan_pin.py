@@ -92,14 +92,21 @@ async def test_a_pin_read_before_the_reset_is_still_refused(headless):
 
 
 @pytest.mark.asyncio
-async def test_an_archived_reset_bot_chat_is_not_pinned_to_its_old_successor(headless):
+async def test_an_unreadable_receipt_leaves_the_refusal_to_the_gateway(headless):
+    # Raised in the producer, the refusal reads as an unreachable authority: cron parks the output
+    # and reports the profile not running on every tick. Pinned to the tip, the gateway refuses it.
+    from persistence.sqlite.conversation._store.local import POLICY_PREFIX
     from bots.live_delivery import _bot_chat_tip
     db = headless.authority.persistence
-    root, child = await _reset_bot_chat(headless)
-    db.sessions.set_archived(root, True)
-    assert db.sessions.get_by_title('Bot Chat') is None
-    assert _bot_chat_tip(_home(headless.authority)) is None
-    assert db.bindings.receipt(root).current_target == child
+    root, _ = await _reset_bot_chat(headless)
+    raw_holder(db)._execute_write(lambda conn: conn.execute(
+        'UPDATE state_meta SET value=? WHERE key=?', ('[]', POLICY_PREFIX + root)))
+    pinned = _bot_chat_tip(_home(headless.authority))
+    assert pinned == root
+    with pytest.raises(AuthorityRefusal) as refused:
+        await _deliver(headless.authority, 'c', pinned)
+    assert refused.value.reason == 'storage_unavailable'
+    assert len(headless.executed) == 1
 
 
 @pytest.mark.asyncio
@@ -114,5 +121,5 @@ async def test_a_title_holder_copying_a_bound_chat_id_never_borrows_that_route(h
     assert db.sessions.get_by_title('Bot Chat').session_id == 'unrelated_title_holder'
     # Not a segment of the receipt's lineage: the pin stays on the row itself, never on ``child``.
     pinned = _bot_chat_tip(_home(headless.authority))
-    assert pinned == 'unrelated_title_holder' and pinned != child
+    assert pinned == 'unrelated_title_holder'
     assert db.bindings.receipt(root).current_target == child

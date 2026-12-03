@@ -1540,7 +1540,10 @@ def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = F
             # _presence kept the ask bridge, so a client on this session (/v1/runs) can answer the
             # card: ask it, as the terminal guards do, instead of deciding from unattended_mode.
             break
-        if ctx.mode() == "deny":
+        # An operator who put ``execute_code`` in ``command_allowlist`` trusts it unattended, as
+        # _unattended_deny already honours permanent grants for terminal findings; the script's own
+        # terminal() calls still run every command guard.
+        if ctx.mode() == "deny" and not _is_permanently_approved(pattern_key):
             return _denied(
                 "BLOCKED: execute_code runs arbitrary local Python (including "
                 "subprocess calls that bypass shell-string approval checks). " + ctx.exec_tail,

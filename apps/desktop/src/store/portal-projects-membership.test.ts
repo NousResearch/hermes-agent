@@ -509,6 +509,26 @@ describe('an older chat moved outside the loaded window', () => {
     expect(visiblePortalCarriedRows($portalCarriedSessions.get())).toEqual([])
   })
 
+  it('stays hidden when it was archived while the move was in flight', async () => {
+    seedProjects()
+    setPortalProjectSessionsLoaded(owner, 'p_backend', [older('s-inflight')], ['s-inflight'], 1)
+
+    let reply: (value: unknown) => void = () => {}
+
+    setSessionProjectMembershipRemote.mockReturnValue(
+      new Promise(resolve => {
+        reply = resolve
+      })
+    )
+    const moving = persistPortalSessionMembership(owner, 's-inflight', { state: 'detached' })
+    tombstoneSessions(['s-inflight'])
+    reply({ ok: true, project_id: '', revision: 2 })
+    await moving
+    $removedSessionIds.set(new Set())
+
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get())).toEqual([])
+  })
+
   it('shows it again when the archive fails and is rolled back', async () => {
     await moveOlder('s-rollback', 'detached')
     tombstoneSessions(['s-rollback'])

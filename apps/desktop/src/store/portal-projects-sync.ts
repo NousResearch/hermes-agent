@@ -45,7 +45,7 @@ import {
   setPortalProjectSessionsLoading,
   upsertPortalProject
 } from '@/store/portal-projects'
-import { carryPortalSession } from '@/store/portal-projects-carried'
+import { capturePortalCarrySource, carryPortalSession, type PortalCarrySource } from '@/store/portal-projects-carried'
 import { $activeGatewayProfile } from '@/store/profile'
 import { refreshProjects, refreshProjectTree } from '@/store/projects'
 import { $sessions, sessionMatchesStoredId } from '@/store/session'
@@ -125,7 +125,7 @@ export function patchLoadedSessionProjectId(
   owner: AgentSidebarOwner,
   sessionId: string,
   projectId: string | null,
-  sourceRow?: SessionInfo
+  source?: PortalCarrySource
 ): void {
   const current = $sessions.get()
   let changed = false
@@ -150,10 +150,10 @@ export function patchLoadedSessionProjectId(
     $sessions.set(next)
   }
 
-  const hydrated = patchHydratedSessionProjectId(owner, sessionId, projectId) ?? sourceRow
+  const hydrated = patchHydratedSessionProjectId(owner, sessionId, projectId) ?? source?.row
   // A chat outside the `$sessions` window keeps its row where the move put it (a local-only project or
   // the loose list render only loaded rows), after its source project's list moves on.
-  carryPortalSession(owner, sessionId, projectId, { hydrated, loaded })
+  carryPortalSession(owner, sessionId, projectId, { hydrated, loaded, tombstones: source?.tombstones })
 }
 
 /** Keep this owner's hydrated copies of the chat on the confirmed membership: a menu reading a chat
@@ -205,7 +205,9 @@ export function portalSessionRowFor(
   sessionId: string,
   options: { carried?: readonly SessionInfo[]; unrouted?: boolean } = {}
 ): SessionInfo | undefined {
-  const ownRow = (row: SessionInfo) => sessionRowMatchesPortalOwner(row, owner) && sessionMatchesStoredId(row, sessionId)
+  const ownRow = (row: SessionInfo) =>
+    sessionRowMatchesPortalOwner(row, owner) && sessionMatchesStoredId(row, sessionId)
+
   // `$sessions` holds every profile's and machine's rows, and the same id can exist in more than one.
   const live = liveRows.find(ownRow) ?? options.carried?.find(ownRow)
 
@@ -322,8 +324,9 @@ async function writePortalSessionMembership(
     setPortalProjectExpanded(membership.project_id, true)
   }
 
-  // A live refresh once the backend commits can drop the chat's hydrated copy before the reply lands.
-  const sourceRow = portalSessionRowFor([], $portalProjectSessions.get(), owner, sessionId)
+  // A live refresh once the backend commits can drop the chat's hydrated copy before the reply lands,
+  // and an archive can start while the write is in flight.
+  const carrySource = capturePortalCarrySource(portalSessionRowFor([], $portalProjectSessions.get(), owner, sessionId))
 
   try {
     const res = await setSessionProjectMembershipRemote(sessionId, membership, scopeForPortalOwner(owner))
@@ -344,7 +347,7 @@ async function writePortalSessionMembership(
       }
 
       writes.landed = { localProjectId }
-      patchLoadedSessionProjectId(owner, sessionId, confirmed, sourceRow)
+      patchLoadedSessionProjectId(owner, sessionId, confirmed, carrySource)
     }
 
     if (!newerWritePending()) {

@@ -23,17 +23,29 @@ interface CarriedPortalSession {
  *  loses it). A loaded row for the chat replaces it. */
 export const $portalCarriedSessions = atom<Readonly<Record<string, CarriedPortalSession>>>({})
 
+/** What a membership write knows about its chat before it is sent: this owner's hydrated copy and
+ *  the tombstone generations then. An archive started while the write is in flight must count. */
+export interface PortalCarrySource {
+  row?: SessionInfo
+  tombstones: SessionTombstoneGenerationSnapshot
+}
+
+export function capturePortalCarrySource(row: SessionInfo | undefined): PortalCarrySource {
+  return { row, tombstones: captureSessionTombstoneGenerations() }
+}
+
 function carriedKey(owner: AgentSidebarOwner, sessionId: string): string {
   return `${agentSidebarKey(owner)}\0${sessionId}`
 }
 
 /** Record a confirmed membership for one chat. With no loaded row, the chat's carried copy (or else
- *  `hydrated`, this owner's hydrated copy) takes `projectId`; a loaded row drops the carried copy. */
+ *  `hydrated`, this owner's hydrated copy) takes `projectId`; a loaded row drops the carried copy.
+ *  `tombstones` is the write's own baseline, taken before it was sent. */
 export function carryPortalSession(
   owner: AgentSidebarOwner,
   sessionId: string,
   projectId: null | string,
-  source: { hydrated?: SessionInfo; loaded: boolean }
+  source: { hydrated?: SessionInfo; loaded: boolean; tombstones?: SessionTombstoneGenerationSnapshot }
 ): void {
   const key = carriedKey(owner, sessionId)
   const current = $portalCarriedSessions.get()
@@ -60,7 +72,7 @@ export function carryPortalSession(
     [key]: {
       agent: agentSidebarKey(owner),
       row: { ...row, project_id: projectId },
-      tombstones: entry?.tombstones ?? captureSessionTombstoneGenerations()
+      tombstones: entry?.tombstones ?? source.tombstones ?? captureSessionTombstoneGenerations()
     }
   })
 }

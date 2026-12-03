@@ -71,3 +71,20 @@ def test_a_refused_run_keeps_its_token_usage_in_the_audit_row(tmp_path, monkeypa
     row = json.loads(s._usage_audit_path().read_text(encoding="utf-8-sig").splitlines()[-1])
     assert (row["prompt_tokens"], row["completion_tokens"], row["total_tokens"]) == (23, 7, 30)
     assert row["error"] == error
+
+
+@pytest.mark.parametrize("extra, code", [
+    ({"turn_exit_reason": "guardrail_halt",
+      "guardrail": {"action": "halt", "code": "same_tool_failure_halt", "tool_name": "search_records"}},
+     "same_tool_failure_halt"),
+    ({"turn_exit_reason": "guardrail_halt"}, "guardrail"),
+    # a loop cap is a `block` decision with no failing tool behind it
+    ({"turn_exit_reason": "guardrail_halt",
+      "guardrail": {"action": "block", "code": "loop_web_search_cap", "tool_name": "web_search"}},
+     "loop_web_search_cap"),
+    ({"guardrail": {"action": "halt", "code": "same_tool_failure_halt"}}, "same_tool_failure_halt"),
+])
+def test_a_guardrail_halt_fails_the_run_instead_of_being_its_report(extra, code):
+    result = {"final_response": "I stopped retrying because ...", "completed": True, "failed": False, **extra}
+    with pytest.raises(RuntimeError, match=code):
+        s._final_response_from_result(result, "job", "Job", MagicMock())

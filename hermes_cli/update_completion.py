@@ -341,7 +341,7 @@ def _prepare(request: dict, request_path: Path, result_path: Path) -> int:
         if refused is not None:
             raise RuntimeError("could not join the update's checkout lock "
                                f"({refused.reason or f'held by process {refused.pid}'})")
-    from hermes_cli.venv_sync import arm_completion, collect_superseded_generations
+    from hermes_cli.venv_sync import arm_completion, collect_superseded_generations, record_failed_sync
 
     # The foreign-owned-venv refusal runs in the parent BEFORE the swap (update_cmd_commit
     # .preflight_refusal); the tail was armed there too, so this re-arm is an idempotent backstop.
@@ -350,13 +350,20 @@ def _prepare(request: dict, request_path: Path, result_path: Path) -> int:
     convert_treeless_checkout_first(root)
     with receipt.worker_context(update_id):
         try:
-            # This file runs from the new tree, so its lockfile carries the new
-            # pins; tools (incl. bumped uv/python) land before the sync uses them.
-            ensure_tools_for_sync()
-            # An update never fails because of a plugin: misfits are disabled and reported. A
-            # pre-PM tree that reached this code with no recorded selection carries its old venv.
-            pm.sync_venv(first_generation_selection(root), explicit=True, project_root=root,
-                         evict_incompatible_plugins=True)
+            try:
+                # This file runs from the new tree, so its lockfile carries the new
+                # pins; tools (incl. bumped uv/python) land before the sync uses them.
+                ensure_tools_for_sync()
+                # An update never fails because of a plugin: misfits are disabled and reported. A
+                # pre-PM tree that reached this code with no recorded selection carries its old venv.
+                pm.sync_venv(first_generation_selection(root), explicit=True, project_root=root,
+                             evict_incompatible_plugins=True)
+            except Exception:
+                # As a launch's failed sync does: the previous generation stays selected, and the
+                # paused gateways may resume on it instead of waiting for a retry (#145470). Only
+                # this dependency step counts: a collector failure after it leaves the venv current.
+                record_failed_sync(root)
+                raise
             collect_superseded_generations(root)
         finally:
             request["pm_receipt"] = receipt.last_for_update(update_id)

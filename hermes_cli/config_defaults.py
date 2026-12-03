@@ -212,7 +212,7 @@ DEFAULT_CONFIG = {
         "gateway_timeout_warning": 900,
         # Max seconds any surface (CLI, TUI/Desktop, messaging gateway) blocks an agent awaiting a
         # clarify-tool reply; then it unblocks with "[user did not respond within Xm]". 0 or less =
-        # unlimited. Resolved by tools/clarify_gateway.py::resolve_clarify_timeout (a legacy
+        # unlimited. Resolved by approval/clarify_gateway.py::resolve_clarify_timeout (a legacy
         # top-level ``clarify.timeout`` still wins when explicitly set).
         # 90s: an unanswered question must not hold the turn (and the chat) for long. A user who
         # writes anything instead of answering cancels the question at once and their message runs.
@@ -540,13 +540,13 @@ DEFAULT_CONFIG = {
     # 12-15K tokens). max_lines: max `limit` one read_file call may request before clamping.
     # max_line_length: per-line cap in read_file's line-numbered view (chars).
     "tool_output": {"max_bytes": 50000, "max_lines": 2000, "max_line_length": 2000},
-    # Tool loop guardrails nudge models that repeat failed/non-progressing tool calls. Soft warnings
-    # are always on; hard stops are opt-in so interactive sessions keep flowing.
+    # Tool loop guardrails: warnings and the identical-call steer (not run again, turn continues) are
+    # on everywhere; hard_stop_enabled only governs the same_tool_failure turn halt.
     "tool_loop_guardrails": {
         "warnings_enabled": True,
         "hard_stop_enabled": False,
-        # Unattended gateway/cron platforms hard-stop by default (nobody can /stop a model that
-        # ignores warnings); interactive cli/tui/desktop/acp stay warning-only.
+        # Unattended gateway/cron platforms halt on same_tool_failure by default (nobody can /stop a
+        # model that ignores warnings); interactive cli/tui/desktop/acp stay warning-only there.
         "non_interactive_hard_stop_enabled": True,
         "warn_after": {"exact_failure": 2, "same_tool_failure": 3, "idempotent_no_progress": 2},
         "hard_stop_after": {
@@ -1382,7 +1382,7 @@ DEFAULT_CONFIG = {
         "presets": {
             "default": {
                 "reference_models": [
-                    {"provider": "openai-codex", "model": "gpt-5.5"},
+                    {"provider": "openai-codex", "model": "gpt-6.1-sol"},
                     {"provider": "openrouter", "model": "deepseek/deepseek-v4-pro"},
                 ],
                 "aggregator": {"provider": "openrouter", "model": "anthropic/claude-opus-4.8"},
@@ -1564,7 +1564,7 @@ DEFAULT_CONFIG = {
     },
 
     "whatsapp": {
-        # reply_prefix: None = built-in "☤ *Hermes Agent*" header; "" disables; \n allowed.
+        # reply_prefix: None = built-in header, "" disables; web_version: "2.3000.N" pins the WhatsApp Web build.
     },
 
     "telegram": {
@@ -1638,7 +1638,7 @@ DEFAULT_CONFIG = {
         # /reload mcp confirms before rebuilding the MCP tool set (it invalidates the prompt cache). "Always Approve" → false.
         "mcp_reload_confirm": True,
         # /clear, /new, /reset, /undo confirm before discarding state (Approve Once / Always Approve / Cancel via
-        # tools.slash_confirm; native buttons on Telegram/Discord/Slack). "Always Approve" → false; HERMES_TUI_NO_CONFIRM=1 skips the TUI modal.
+        # approval.slash_confirm; native buttons on Telegram/Discord/Slack). "Always Approve" → false; HERMES_TUI_NO_CONFIRM=1 skips the TUI modal.
         "destructive_slash_confirm": True,
     },
     # Permanently allowed dangerous command patterns (added via "always" approval).
@@ -1896,7 +1896,7 @@ DEFAULT_CONFIG = {
         # activity for this many days so stale rows aren't scanned forever. 0 = off.
         "done_sub_retention_days": 30,
     },
-    # Bot Mode cross-connection relay (tools/bot_relay.py): envelopes queued by message_agent for
+    # Bot Mode cross-connection relay (bots/relay.py): envelopes queued by message_agent for
     # agents on other connections wait in an on-disk outbox until the Desktop drains them.
     "bot_mode": {
         # Drain-time TTL (seconds): older envelopes are NOT delivered on drain; the sender gets an
@@ -1956,7 +1956,7 @@ DEFAULT_CONFIG = {
             "listing_max_tokens": 4000,
             # Tools replaced by the bridge by default. This list intentionally includes cold,
             # event-triggered built-ins; an explicit list replaces it wholesale and [] keeps every
-            # tool eager. The runtime fallback in tools/tool_search.py derives from this value.
+            # tool eager. The runtime fallback in tools/deferral.py derives from this value.
             "defer": [
                 "computer_use", "session_search", "image_generate",
                 "todo_list", "process_manage", "cronjob_manage", "browser_vault", "text_to_speech", "manage_connections",
@@ -2660,7 +2660,7 @@ DEFAULT_CONFIG = {
         # Extra ports detection probes for an external llama-server (besides 8080).
         "detect_ports": [],
     },
-    "_config_version": 55,  # Config schema version - bump this when adding new required fields
+    "_config_version": 56,  # Config schema version - bump this when adding new required fields
 }
 
 
@@ -2868,8 +2868,8 @@ OPTIONAL_ENV_VARS = OptionalEnvVars({
     "GITHUB_TOKEN": _tool("GitHub token for Skills Hub (higher API rate limits, skill publish)",
         "GitHub Token", "https://github.com/settings/tokens"),
     # ── Bundled skills (opt-in) ── category="skill" (not "tool") so the sandbox env blocklist in
-    # tools/environments/local.py does NOT rewrite them; skills need them passed through to curl
-    # via tools/env_passthrough.py.
+    # terminal_backends/local.py does NOT rewrite them; skills need them passed through to curl
+    # via terminal_backends/env_passthrough.py.
     "NOTION_API_KEY": _skill("Notion integration token (used by the Teams meeting pipeline's Notion sink)",
         "Notion API key", "https://www.notion.so/my-integrations"),
     "LINEAR_API_KEY": _skill("Linear personal API key (used by the `linear` skill)",

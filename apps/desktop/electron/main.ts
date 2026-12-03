@@ -185,6 +185,7 @@ import {
 import { applyConnectionConfigAtomically } from './connection-config-apply'
 import { sanitizeConnectionProfiles } from './connection-profiles'
 import {
+  adoptSshOwnerToken,
   backendScopeKey,
   backendScopePrefix,
   buildAgentRoster,
@@ -209,6 +210,7 @@ import {
   type SharedRegistryProfileScope,
   shouldDeferLocalEnumeration,
   shouldRetrySshInventory,
+  sshReuseTokenEnvelope,
   updateEligibility,
   upsertConnection
 } from './connection-registry'
@@ -419,14 +421,14 @@ import { loginFlightKey, OauthLoginFlights } from './oauth-login-flights'
 import { startOauthLoginWindow } from './oauth-login-window'
 import { isExpectedOauthNavigationAbort } from './oauth-navigation'
 import { serializeJsonBody, setJsonRequestHeaders } from './oauth-net-request'
-import { LEGACY_OAUTH_PARTITION, resolveOauthPartition } from './oauth-partition'
+import { LEGACY_OAUTH_PARTITION, legacyJarHostShared, resolveOauthPartition } from './oauth-partition'
 import {
   canShowInteractiveOauthLogin,
   mintGatewayWsTicket as mintOauthGatewayWsTicket,
   requestWithOauthFallback,
-  retryCookie401WithLogin,
   withoutInteractiveOauthLogin
 } from './oauth-rest-request'
+import { requestWithSessionCookieRecovery, type SessionCookieOwner } from './oauth-session-recovery'
 import { wireOauthSessionResponse } from './oauth-session-response'
 import { listWindowsProcesses, reapPackageRootedProcesses } from './package-process-reap'
 import {
@@ -522,6 +524,7 @@ import {
   createQuitTeardownCoordinator,
   type QuitTeardownTask
 } from './quit-teardown'
+import { sendRegistryApiRequest } from './registry-api-redial'
 import {
   boundedInstallId,
   createPrimaryInstallIdResolver,
@@ -6799,8 +6802,10 @@ function resolveOauthPartitionForUrl(url, { connectionId = '', pendingAuthMode =
 }
 
 function getOauthSessionForUrl(url, { connectionId = '', pendingAuthMode = '', pendingKind = '' } = {}) {
-  const partition = resolveOauthPartitionForUrl(url, { connectionId, pendingAuthMode, pendingKind })
+  return oauthSessionForPartition(resolveOauthPartitionForUrl(url, { connectionId, pendingAuthMode, pendingKind }))
+}
 
+function oauthSessionForPartition(partition) {
   if (partition === OAUTH_SESSION_PARTITION) {
     return getOauthSession()
   }
@@ -6973,11 +6978,14 @@ async function hasLiveOauthSession(baseUrl) {
   return readLive()
 }
 
+// Addresses outside the connection list that keep cookies in the legacy jar.
+const oauthSharedUrls = () => [resolvePortalBaseUrl(), ...connectionConfigUrls(readDesktopConnectionConfig())]
+
 const clearRemovedOauthJars = createRemovedConnectionCookieCleaner({
   sessionFor: partition => (partition === OAUTH_SESSION_PARTITION ? getOauthSession() : app.isReady() ? session.fromPartition(partition) : null),
   clearMirror: (partition, url) => remoteSessionCookies.clear(partition, url),
   v1RemoteUrl: () => readDesktopConnectionConfig()?.remote?.url,
-  sharedUrls: () => [resolvePortalBaseUrl(), ...connectionConfigUrls(readDesktopConnectionConfig())]
+  sharedUrls: oauthSharedUrls
 })
 
 async function clearOauthSession(baseUrl) {
@@ -7071,29 +7079,29 @@ function openOauthLoginWindow(
 // JSON request routed through the OAuth session partition so the HttpOnly
 // session cookie is attached automatically by Electron's net stack. Used for
 // authed REST against a gated gateway, including minting WS tickets.
-//
 // #61457: the partition's Chromium jar is not a reliable cookie source — it can
 // drop the `hermes_session*` cookies (Windows %3A profile folders, lazy
-// hydration, flush races) and `useSessionCookies: true` then intermittently
-// omits the cookie → 401 `no_cookie` right after a successful sign-in. Two
-// mitigations, both keyed by the request's resolved OAuth partition + origin
-// (the same owner the jar itself is scoped to, so same-origin gateways on
-// separate jars stay separate here too):
-//   1. an explicit `Cookie` header built from the in-memory session-cookie
-//      mirror (remote-session-cookies.ts) — an explicit header bypasses the
-//      network stack's jar lookup entirely, and every `Set-Cookie` observed
-//      here (and in the login window) feeds the mirror back; and
-//   2. one forced silent re-login + single retry when the gateway still
-//      answers 401 — ONLY when shouldReplayAfterCookie401 holds: the 401 is
-//      the auth gate's pre-handler refusal AND the operation is idempotent or
-//      vouched replay-safe (`options.replayOn401`). Anything else keeps the
-//      no-replay rule of requestWithOauthFallback.
+// hydration, flush races), and the request then 401s `no_cookie` right after a
+// successful sign-in. Two mitigations, both keyed by the OAuth partition +
+// origin each attempt resolves for itself (the owner the jar is scoped to):
+//   1. an explicit `Cookie` header from the in-memory session-cookie mirror
+//      (remote-session-cookies.ts), which bypasses the jar lookup; every
+//      `Set-Cookie` seen here and in the login window feeds the mirror; and
+//   2. one silent re-login + single retry on a gate 401, ONLY when
+//      shouldReplayAfterCookie401 holds (oauth-session-recovery.ts).
 function fetchJsonViaOauthSession(url, options: any = {}) {
-  const partition = resolveOauthPartitionForUrl(url)
+  // The jar owner right now: one registry read names the partition and its session.
+  const owner = () => {
+    const partition = resolveOauthPartitionForUrl(url)
+    const sess = oauthSessionForPartition(partition)
 
-  const attempt = (): Promise<unknown> =>
+    return { jar: sess?.cookies, partition, sess }
+  }
+
+  const attempt = (noteSent: (cookieHeader: string, owner: SessionCookieOwner) => void): Promise<unknown> =>
     new Promise((resolve, reject) => {
-      const sess = getOauthSessionForUrl(url)
+      const own = owner()
+      const { partition, sess } = own
 
       if (!sess) {
         reject(new Error('OAuth session partition is unavailable.'))
@@ -7136,9 +7144,14 @@ function fetchJsonViaOauthSession(url, options: any = {}) {
       // Cookie header still wins, and the mirror never clobbers intent.
       const mirroredCookies = remoteSessionCookies.cookieHeaderFor(partition, url)
 
-      if (mirroredCookies && headerBag.Cookie === undefined && headerBag.cookie === undefined) {
-        headerBag.Cookie = mirroredCookies
+      const explicit = headerBag.Cookie === undefined && headerBag.cookie === undefined ? mirroredCookies || '' : ''
+
+      if (explicit) {
+        headerBag.Cookie = explicit
       }
+
+      // The recovery deletes from the jar and the mirror this attempt used.
+      noteSent(explicit, own)
 
       for (const [name, value] of Object.entries(headerBag)) {
         request.setHeader(name, String(value))
@@ -7184,32 +7197,22 @@ function fetchJsonViaOauthSession(url, options: any = {}) {
       request.end()
     })
 
-  return attempt().catch(async error => {
-    const origin = new URL(url).origin
-
-    return retryCookie401WithLogin(error, options, {
-      // One burst shares one clear: a joiner must not wipe the mirror the
-      // running window is about to fill.
-      clearCookies: () => {
-        if (!oauthLoginFlights.isRunning(loginFlightKey(partition, origin))) {
-          remoteSessionCookies.clear(partition, url)
-        }
-      },
-      login: async () => {
-        try {
-          // A refused request is never a user gesture: try the hidden
-          // auto-SSO, and on failure leave the 401 to the app's own "Sign in"
-          // surface instead of opening a window nobody asked for.
-          await openOauthLoginWindow(origin, { silent: true, background: true })
-        } catch (reloginError) {
-          rememberLog(
-            `Remote session re-login after 401 failed for ${new URL(url).host}: ${reloginError?.message || reloginError}`
-          )
-          throw reloginError
-        }
-      },
-      retry: attempt
-    })
+  return requestWithSessionCookieRecovery(url, options, {
+    attempt,
+    log: rememberLog,
+    // A refused request is never a user gesture: try the hidden auto-SSO, and
+    // on failure leave the 401 to the app's own "Sign in" surface instead of
+    // opening a window nobody asked for.
+    login: origin => openOauthLoginWindow(origin, { silent: true, background: true }),
+    hostShared: (jar, at) =>
+      jar === OAUTH_SESSION_PARTITION &&
+      legacyJarHostShared(at, readDesktopConnectionsRegistry(), {
+        v1RemoteUrl: readDesktopConnectionConfig()?.remote?.url,
+        sharedUrls: oauthSharedUrls()
+      }),
+    loginRunning: (jar, origin) => oauthLoginFlights.isRunning(loginFlightKey(jar, origin)),
+    mirror: remoteSessionCookies,
+    owner
   })
 }
 
@@ -7380,7 +7383,7 @@ async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<Ga
         return requestWithOauthFallback(connection.baseUrl, {
           ensureNativeAccessToken,
           requestWithBearer: (bearer: string): Promise<GatewayFileSaveResult> =>
-            downloadViaTokenToFile(url, null, context, deps, { bearer }),
+            downloadViaTokenToFile(url, null, context, deps, { bearer, remoteHeaders: headersForRemoteRequest(url) }),
           requestWithCookie: (): Promise<GatewayFileSaveResult> =>
             downloadViaOauthSessionToFile<Session>(url, context, {
               ...deps,
@@ -7408,7 +7411,7 @@ async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<Ga
         )
       }
 
-      return downloadViaTokenToFile(url, connection.token ?? null, context, deps)
+      return downloadViaTokenToFile(url, connection.token ?? null, context, deps, { remoteHeaders: headersForRemoteRequest(url) })
     },
     readDataUrl: (requestPath: string): Promise<string> => readGatewayFileDataUrl(connection, requestPath)
   })
@@ -8267,7 +8270,7 @@ function writeDesktopConnectionsRegistry(registry) {
  * sanitizeDesktopConnectionConfig.
  */
 function sanitizeRegistryConnection(entry) {
-  const { token, headers, ...rest } = entry
+  const { token, headers, ownerTokens: _ownerTokens, ...rest } = entry
   const decrypted = decryptDesktopSecret(token)
   // Last-known stable backend identity (from roster enumeration / Test) so
   // Settings can hint "Same backend as <label>" on connections that are two
@@ -9197,12 +9200,13 @@ async function effectiveSshConfigFingerprint(sshConfig) {
 async function bootstrapSshConnection(
   profile,
   sshConfig,
-  reuseToken,
+  reuseSource, // the route/entry holding this owner's reuse-token envelope
   source,
   resolvedEffectiveFingerprint?,
   metadata: any = {}
 ) {
   const scope = sshScopeKey(profile)
+  const reuseToken = decryptDesktopSecret(sshReuseTokenEnvelope(reuseSource, sshOwnershipKey(profile)))
   const effectiveConfigFingerprint = resolvedEffectiveFingerprint || (await effectiveSshConfigFingerprint(sshConfig))
   const resolvedConfig = { ...sshConfig, effectiveConfigFingerprint }
   const fingerprint = sshConfigFingerprint(scope, resolvedConfig)
@@ -9467,15 +9471,12 @@ function persistSshConnectionToken(profile, source, token, registryConnectionId 
     const encrypted = encryptDesktopSecret(token)
 
     // A primary legacy route can also be qualified with a stable registry id.
-    // Mirror the adopted per-serve token to both stores so the next primary
-    // launch and a later registry-scoped launch reuse the same owned process.
-    if (id) {
-      const registry = readDesktopConnectionsRegistry()
-      const entry = registry.connections.find(c => c.id === id)
+    // Mirror the adopted per-serve token to both stores (the registry keys it
+    // by owner: one serve + lock per profile, #142454) for the next launch.
+    const adopted = id && adoptSshOwnerToken(readDesktopConnectionsRegistry(), id, sshOwnershipKey(profile), encrypted)
 
-      if (entry && entry.kind === 'ssh') {
-        writeDesktopConnectionsRegistry(upsertConnection(registry, { ...entry, token: encrypted }))
-      }
+    if (adopted) {
+      writeDesktopConnectionsRegistry(adopted)
     }
 
     if (!persistence.legacySource) {
@@ -9547,7 +9548,7 @@ async function resolveRemoteBackend(
     const connection = await bootstrapSshConnection(
       persistenceSource === 'profile' ? profileKey : null,
       sshConfig,
-      decryptDesktopSecret(source.token),
+      source,
       persistenceSource,
       undefined,
       {
@@ -9590,7 +9591,7 @@ async function resolveRemoteBackend(
     connection = await bootstrapSshConnection(
       route.source === 'profile' ? profile : null,
       route.ssh,
-      decryptDesktopSecret(route.token),
+      route,
       route.source,
       undefined,
       {
@@ -10355,7 +10356,7 @@ async function connectRegistryBackend(
     const connection = await bootstrapSshConnection(
       key,
       sshConfig,
-      decryptDesktopSecret(source.token),
+      source,
       tokenPersistenceSource || `registry:${source.id}`,
       resolvedEffectiveFingerprint ? await resolvedEffectiveFingerprint : undefined,
       {
@@ -10800,7 +10801,7 @@ async function updateManagedSshConnection(source, correlationId) {
       }
 
       const scopedSource = scope.reuseToken
-        ? { ...sourceSnapshot, token: encryptDesktopSecret(scope.reuseToken) }
+        ? { ...sourceSnapshot, ownerTokens: undefined, token: encryptDesktopSecret(scope.reuseToken) }
         : sourceSnapshot
 
       if (scope.primary) {
@@ -15484,19 +15485,15 @@ async function dispatchRegistryApiRequest(
   // SSH tunnel / remote dashboard. A passive read never dials, so it stays
   // OUT of the claim: an interactive open coalescing onto an in-flight
   // passive read would otherwise inherit its "no warm backend" rejection.
-  const connection: any = request?.passive
-    ? await ensureRegistryBackend(registryConnectionId, routeProfile, '', { passive: true })
-    : await backendDialClaims.run(backendScopeKey(registryConnectionId, routeProfile), () =>
-        ensureRegistryBackend(registryConnectionId, routeProfile)
-      )
-
-  const requestPath = pathForRegistryBackendRequest(request.path, requestProfile, connection, request?.method || 'GET')
-
-  const response = await fetchJsonForBackend(connection, requestPath, {
-    method: request?.method,
-    body: request?.body,
-    upload: request?.upload,
-    timeoutMs: resolveTimeoutMs(request?.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS)
+  // A local descriptor a gateway restart retired re-ensures once (sendRegistryApiRequest).
+  const { connection, requestPath, response } = await sendRegistryApiRequest<any, any>({
+    ensure: () => request?.passive
+      ? ensureRegistryBackend(registryConnectionId, routeProfile, '', { passive: true })
+      : backendDialClaims.run(backendScopeKey(registryConnectionId, routeProfile), () => ensureRegistryBackend(registryConnectionId, routeProfile)),
+    fetch: (current, currentPath) => fetchJsonForBackend(current, currentPath, { method: request?.method, body: request?.body,
+      upload: request?.upload, timeoutMs: resolveTimeoutMs(request?.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS) }),
+    forget: () => forgetRegistryLocalGatewayDescriptor(registryConnectionId, routeProfile),
+    pathFor: current => pathForRegistryBackendRequest(request.path, requestProfile, current, request?.method || 'GET')
   })
 
   desktopProfilePreferences.afterProfileRequest(registryConnectionId, request, response, connection.mode)

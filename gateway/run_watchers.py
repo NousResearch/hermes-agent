@@ -90,6 +90,18 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
             except Exception as e:
                 logger.debug("SessionStore prune failed: %s", e)
             self._last_session_store_prune_ts = time.time()
+        await self._warn_expiring_nous_grants()
+
+    async def _warn_expiring_nous_grants(self) -> None:
+        """Hourly: warn home channels before a served profile's Nous Portal sign-in expires (#135518)."""
+        from gateway.nous_grant_notice import CHECK_INTERVAL_S, send_nous_grant_notices
+        if time.time() - getattr(self, "_last_nous_grant_check_ts", 0.0) < CHECK_INTERVAL_S:
+            return
+        self._last_nous_grant_check_ts = time.time()
+        try:
+            await send_nous_grant_notices(self)
+        except Exception:  # health: allow BLE001 -- a failed notice pass must never stop housekeeping
+            logger.warning("Nous grant expiry notice pass failed", exc_info=True)
 
     def _cache_expiry_due_keys(self, skip=()) -> list[tuple[str, object, str]]:
         """Cached, idle, human-paced sessions at the cache edge as ``(key, agent, action)``: ``compact``

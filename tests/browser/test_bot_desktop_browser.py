@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from browser import desktop_profile as browser
-from tools.bot_desktop import placement, runtime
+from bots.desktop import placement, runtime
 
 
 def _browser_config(monkeypatch, home: Path, **browser_cfg) -> None:
@@ -35,7 +35,7 @@ def _agent_launch(monkeypatch, display: str = ":37") -> dict:
     monkeypatch.setattr(browser_session_lifecycle, "start_cleanup_thread", lambda: None)
     monkeypatch.setattr(browser_session_cdp, "get_cdp_override", lambda: "")
     monkeypatch.setattr(browser_session_cloud, "get_cloud_provider", lambda: None)
-    monkeypatch.setattr("tools.bot_desktop.runtime.tool_placement", lambda: placement.GATEWAY)  # host browser
+    monkeypatch.setattr("bots.desktop.runtime.tool_placement", lambda: placement.GATEWAY)  # host browser
     monkeypatch.setattr("browser.session_real_profile.real_profile_cdp", lambda: (None, None))
     monkeypatch.setattr("browser.lightpanda.using_lightpanda_engine", lambda: False)
     monkeypatch.setattr(runtime, "published_env", lambda: {"DISPLAY": display})
@@ -343,7 +343,7 @@ def test_headed_chromium_spawn_asks_the_screen_to_start_but_the_env_builder_neve
     monkeypatch.setattr(browser_session_lifecycle, "start_cleanup_thread", lambda: None)
     monkeypatch.setattr(browser_session_cdp, "get_cdp_override", lambda: "")
     monkeypatch.setattr(browser_session_cloud, "get_cloud_provider", lambda: None)
-    monkeypatch.setattr("tools.bot_desktop.runtime.tool_placement", lambda: placement.GATEWAY)  # host browser
+    monkeypatch.setattr("bots.desktop.runtime.tool_placement", lambda: placement.GATEWAY)  # host browser
     monkeypatch.setattr("browser.session_real_profile.real_profile_cdp", lambda: (None, None))
     monkeypatch.setattr(browser_session_cloud, "get_browser_engine", lambda: engine)
     monkeypatch.setattr(browser_launcher, "launch_chromium", lambda key, **kw: (
@@ -358,7 +358,7 @@ def test_janitor_keeps_the_shared_browser_alive_while_a_human_holds_the_lease(mo
     """#110064: the agent goes idle BECAUSE the human took over to log in; the janitor must count the human's
     lease as activity for the shared local browser, and reap it again once the lease is handed back."""
     from browser import session, session_lifecycle as lifecycle
-    from tools.bot_desktop import lease
+    from bots.desktop import lease
 
     monkeypatch.setattr(runtime, "published_env", lambda: {"DISPLAY": ":37"})
     holder = {"human": True}

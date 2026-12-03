@@ -332,7 +332,7 @@ class GatewayInboundTranscriptionMixin:
 
     @staticmethod
     def _agent_audio_path(path: str) -> str:
-        from tools.credential_files import to_agent_visible_cache_path
+        from terminal_backends.credential_files import to_agent_visible_cache_path
         return to_agent_visible_cache_path(os.path.abspath(path))
 
     @classmethod

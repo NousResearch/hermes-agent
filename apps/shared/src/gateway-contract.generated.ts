@@ -107,7 +107,6 @@ export interface PlanUsage {
   kind: string
   plan?: string | null
   gauges?: PlanUsageGauge[]
-  top_tier_model_ids?: string[]
   subscription_model_ids?: string[]
   featured_model_ids?: string[]
   paused_reason?: string | null
@@ -861,7 +860,10 @@ export interface ModelOptionProvider {
   free_tier_row?: boolean | null
   unavailable_models?: string[] | null
   plan_usage?: PlanUsage | null
-  usage_levels?: Record<string, string> | null
+  usage_multipliers?: Record<string, number> | null
+  usage_basis?: string | null
+  usage_basis_name?: string | null
+  usage_free_models?: string[] | null
   limit?: ProviderLimit | null
   usage?: ProviderUsage | null
   [key: string]: unknown
@@ -1401,7 +1403,7 @@ export interface ConnectorPolicySetResult {
   revision: string
   effective: ConnectorPolicyEffectiveUnrestricted | ConnectorPolicyEffectiveDenyAll | ConnectorPolicyEffectiveAllow | ConnectorPolicyEffectiveDeny
 }
-/** ``tools/bot_desktop/runtime.py::DesktopStatus`` plus the lease and the profile it speaks for. */
+/** ``bots/desktop/runtime.py::DesktopStatus`` plus the lease and the profile it speaks for. */
 export interface DisplayStatus {
   profile: string
   supported: boolean
@@ -1428,7 +1430,7 @@ export interface DisplayImageSwitch {
   target_image: string
   containers: number
 }
-/** ``tools/bot_desktop/lease.py::Lease`` as clients may see it: the holder's viewer id is a capability and never leaves the gateway; ``viewer_hash`` lets the holder recognise itself. */
+/** ``bots/desktop/lease.py::Lease`` as clients may see it: the holder's viewer id is a capability and never leaves the gateway; ``viewer_hash`` lets the holder recognise itself. */
 export interface DisplayLease {
   holder: LeaseHolder
   viewer_id?: null
@@ -1934,7 +1936,7 @@ export interface BotRelayRosterSyncParams {
   profile?: string | null
   agents?: RelayAgentRow[] | null
 }
-/** A roster row the Desktop pushes (``tools/bot_relay.py::_normalize_roster_row``); invalid rows are dropped server-side, so the shape stays open. */
+/** A roster row the Desktop pushes (``bots/relay.py::_normalize_roster_row``); invalid rows are dropped server-side, so the shape stays open. */
 export interface RelayAgentRow {
   profile?: string | null
   handle?: string | null
@@ -1954,7 +1956,7 @@ export interface BotRelayOutboxDrainParams {
 export interface BotRelayOutboxDrainResult {
   envelopes: RelayEnvelope[]
 }
-/** ``tools/bot_relay.py::enqueue_envelope``. */
+/** ``bots/relay.py::enqueue_envelope``. */
 export interface RelayEnvelope {
   id: string
   created_at: number
@@ -2005,7 +2007,7 @@ export interface BotDeliveryListResult {
   sender: string
   deliveries: BotDeliveryRow[]
 }
-/** ``tools/bot_delivery_status.py::list_sender_deliveries``. ``since`` is the receipt's last write (epoch seconds); ``waiting_on`` is set for ``waiting_on_you``, ``reason`` (+ ``error``) for ``failed`` — ``unknown_outcome`` means the target may have acted: never resend it. */
+/** ``bots/delivery_status.py::list_sender_deliveries``. ``since`` is the receipt's last write (epoch seconds); ``waiting_on`` is set for ``waiting_on_you``, ``reason`` (+ ``error``) for ``failed`` — ``unknown_outcome`` means the target may have acted: never resend it. */
 export interface BotDeliveryRow {
   delivery_id: string
   target: string
@@ -3102,7 +3104,7 @@ export interface ApprovalPendingParams {
 export interface ApprovalPendingResult {
   approvals: PendingApproval[]
 }
-/** One unresolved ``tools/approval.py`` gateway queue entry as ``server._approval_request_payload`` renders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool. */
+/** One unresolved ``approval/gate.py`` gateway queue entry as ``server._approval_request_payload`` renders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool. */
 export interface PendingApproval {
   request_id?: string | null
   command?: string | null
@@ -3931,7 +3933,7 @@ export interface ProcessListParams {
 export interface ProcessListResult {
   processes?: ProcessEntry[]
 }
-/** ``tools/process_registry.py::list_sessions`` row plus the gateway's ``output_tail``. */
+/** ``terminal_backends/process_registry.py::list_sessions`` row plus the gateway's ``output_tail``. */
 export interface ProcessEntry {
   session_id: string
   command?: string
@@ -3959,7 +3961,7 @@ export interface ProcessKillParams {
   process_id: string
   profile?: string | null
 }
-/** ``tools/process_registry.py::kill_process`` snapshot; ``error`` rides on the failure statuses. */
+/** ``terminal_backends/process_registry.py::kill_process`` snapshot; ``error`` rides on the failure statuses. */
 export interface ProcessKillResult {
   status: ProcessKillStatus
   session_id?: string | null
@@ -5343,6 +5345,9 @@ export interface CanonicalPendingAdmission {
   text: string
   controls?: ('steer' | 'replace')[] | null
   steering?: boolean | null
+  client?: CanonicalClientLabel | null
+  automation?: boolean | null
+  display_kind?: 'hidden' | null
 }
 export interface CanonicalPendingPrompt {
   kind: 'approval' | 'clarify'

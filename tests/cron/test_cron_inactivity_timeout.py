@@ -214,3 +214,15 @@ def test_timeout_reports_the_idle_sample_the_watchdog_tripped_on(monkeypatch):
                 "probe", "probe", "probe", None)
     finally:
         finish.set()
+
+
+def test_timeout_message_rounds_the_trip_sample_like_the_log_line(caplog):
+    """The trip sample is wall idle minus the sleep meter's credit, so clock jitter lands it just
+    under a whole second; the raised message and the log line must name the same figure."""
+    from cron.scheduler_liveness import raise_inactivity_timeout
+
+    agent = SimpleNamespace(get_activity_summary=lambda: {"last_activity_desc": "streaming response"})
+    with caplog.at_level("ERROR", logger="cron.scheduler_liveness"), \
+            pytest.raises(TimeoutError, match=r"idle for 700s \(limit 600s\)"):
+        raise_inactivity_timeout(agent, "probe", 600.0, tripped_idle=699.99997)
+    assert "idle for 700s" in caplog.text

@@ -255,12 +255,13 @@ def holds_signed_in_account(state: Any) -> bool:
     A grant the Portal refused (``invalid_grant`` after its lifetime) is quarantined: its tokens
     are removed and a ``relogin_required`` marker is kept beside the account metadata. That
     account is not signed in, and the copy every surface shows for it says to use ``/login``, so
-    a sign-in must replace it rather than answer "Already signed in." (#135518).
+    a sign-in must replace it rather than answer "Already signed in." (#135518). A grant inside its
+    expiry warning window is due for renewal too: the warning tells the operator to send ``/login``.
     """
     from hermes_cli import anon_auth as _core
-    from hermes_cli.auth_nous import _terminal_quarantine_marker
+    from hermes_cli.auth_nous import _terminal_quarantine_marker, nous_grant_expiring
     return (isinstance(state, dict) and bool(state) and not _core.is_guest_state(state)
-            and _terminal_quarantine_marker(state) is None)
+            and _terminal_quarantine_marker(state) is None and not nous_grant_expiring(state))
 
 
 def run_sign_in(

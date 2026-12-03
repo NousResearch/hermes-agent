@@ -20,7 +20,7 @@ from hermes_cli.config import load_config
 
 
 def _write(cfg_path, text):
-    cfg_path.write_text(text)
+    cfg_path.write_text(text, encoding="utf-8")
     st = os.stat(cfg_path)
     os.utime(cfg_path, (st.st_atime, st.st_mtime + 5))  # loaders may cache by mtime
 
@@ -30,7 +30,7 @@ def _home(tmp_path, monkeypatch, text):
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
     cfg_path = home / "config.yaml"
-    cfg_path.write_text(text)
+    cfg_path.write_text(text, encoding="utf-8")
     return cfg_path
 
 
@@ -53,6 +53,47 @@ def test_cap_edits_apply_without_a_restart_and_a_bad_read_keeps_them(tmp_path, m
 
     dispatcher.refresh_caps(boom)
     assert settings.max_in_progress == 1
+
+
+def test_a_paused_board_stays_paused_through_a_half_saved_or_typod_config(tmp_path, monkeypatch):
+    """An editor mid-save leaves an empty or cut-off file; the loader's defaults must not lift a pause."""
+    paused = "kanban:\n  max_spawn: 0\n  max_in_progress: 1\n  max_in_progress_per_profile: 1\n"
+    cfg_path = _home(tmp_path, monkeypatch, paused)
+    settings = kwd._resolve_dispatcher_settings(load_config().get("kanban", {}), kb)
+    dispatcher = kwd._KanbanDispatcher(MagicMock(), settings)
+    caps = lambda: (settings.max_spawn, settings.max_in_progress, settings.max_in_progress_per_profile)
+
+    for untrusted in ("", "kanban:\n", paused.replace("max_spawn: 0", "max_spawn: zero"),
+                      paused.replace("max_in_progress: 1\n", "max_in_progress: one\n")):
+        _write(cfg_path, untrusted)
+        dispatcher.refresh_caps(load_config)
+        assert caps() == (0, 1, 1), untrusted
+
+    # A save that lands while the tick is reading: the caps read the empty file, the file is whole again after.
+    _write(cfg_path, paused)
+
+    def load_during_a_save():
+        _write(cfg_path, "")
+        cfg = load_config()
+        _write(cfg_path, paused)
+        return cfg
+
+    dispatcher.refresh_caps(load_during_a_save)
+    assert caps() == (0, 1, 1)
+
+    # The restored file can carry the signature it had before the save (same bytes, and the
+    # kernel's coarse timestamp clock gives both writes one mtime/ctime), so the read itself
+    # must notice it paired a truncated load with the whole file.
+    from hermes_cli import config_backend
+    with monkeypatch.context() as same_tick:
+        same_tick.setattr(config_backend, "config_cache_version_or_none", lambda _path: ("same-tick",))
+        dispatcher.refresh_caps(load_during_a_save)
+    assert caps() == (0, 1, 1)
+
+    # The next good save applies as usual.
+    _write(cfg_path, "kanban:\n  max_spawn: 2\n  max_in_progress: 4\n")
+    dispatcher.refresh_caps(load_config)
+    assert caps() == (2, 4, None)
 
 
 def test_the_gateway_loop_applies_a_cap_edit_and_stays_quiet_otherwise(tmp_path, monkeypatch, caplog):
@@ -103,3 +144,19 @@ def test_the_gateway_loop_applies_a_cap_edit_and_stays_quiet_otherwise(tmp_path,
         "kanban dispatcher: max_in_progress=3",
         "kanban dispatcher: max_in_progress 3 -> 9 (config changed; applies without a restart)",
     ]
+
+
+def test_a_managed_null_override_does_not_block_a_later_pause(tmp_path, monkeypatch):
+    """A managed ``max_in_progress: null`` legitimately replaces the file's value; reading that as
+    a half-saved load would reject every later refresh, so a new ``max_spawn: 0`` pause never lands."""
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "config.yaml").write_text("kanban:\n  max_in_progress: null\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    cfg_path = _home(tmp_path, monkeypatch, "kanban:\n  max_in_progress: 3\n")
+    settings = kwd._resolve_dispatcher_settings(load_config().get("kanban", {}), kb)
+    dispatcher = kwd._KanbanDispatcher(MagicMock(), settings)
+
+    _write(cfg_path, "kanban:\n  max_in_progress: 3\n  max_spawn: 0\n")
+    dispatcher.refresh_caps(load_config)
+    assert settings.max_spawn == 0

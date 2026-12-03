@@ -235,8 +235,17 @@ def missing_python_dependencies(manifest: Any) -> list[str]:
 
     A requirement whose environment marker excludes this interpreter is never missing: PM does not
     install it here, so reporting it would ask for a restart or repair that can never help."""
-    return [req for req in _declared_requirements(manifest)
-            if _applies_here(req) and _dist_installed(req) is False]
+    return _missing(_declared_requirements(manifest))
+
+
+def missing_dependencies_in(plugin_dir: Path) -> list[str]:
+    """:func:`missing_python_dependencies` for a plugin directory, read without a manifest (a memory
+    provider resolved by name)."""
+    return _missing(_directory_requirements(Path(plugin_dir)))
+
+
+def _missing(requirements: tuple[str, ...]) -> list[str]:
+    return [req for req in requirements if _applies_here(req) and _dist_installed(req) is False]
 
 
 def _declared_requirements(manifest: Any) -> tuple[str, ...]:
@@ -248,9 +257,13 @@ def _declared_requirements(manifest: Any) -> tuple[str, ...]:
     path = getattr(manifest, "path", None)
     if not path or not Path(path).is_dir():
         return tuple(getattr(manifest, "python_dependencies", None) or ())
+    return _directory_requirements(Path(path))
+
+
+def _directory_requirements(path: Path) -> tuple[str, ...]:
     from pm.plugin_declarations import read_python_declaration
     try:
-        return read_python_declaration(Path(path)).install_requirements
+        return read_python_declaration(path).install_requirements
     except (OSError, ValueError):  # a declaration PM cannot read is refused at admission, not ours to report
         return ()
 

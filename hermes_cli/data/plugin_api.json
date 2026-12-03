@@ -325,6 +325,13 @@
         "hermes_cli.config_providers:get_custom_provider_tls_settings",
         "tools.schema_sanitizer:normalize_type_array"
       ]
+    },
+    {
+      "source": "plugins/index.md § Read the root Hermes home's config",
+      "entries": [
+        "hermes_cli.config_effective:load_root_config",
+        "hermes_cli.config_effective:RootConfigUnavailable"
+      ]
     }
   ]
 }

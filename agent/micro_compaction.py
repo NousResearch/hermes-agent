@@ -13,11 +13,15 @@ from typing import Any, Dict, List, Optional
 
 from agent.compaction_events import publish_micro
 from agent.context_compressor_telemetry import _safe_int
-from session_rules.turns import record_absorbed_message
+from session_rules.turns import _content_text_for_contains, record_absorbed_message
+from agent.message_metadata import typed_ask_text
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_tokens_rough
 
 # Log name parity with the origin module.
 logger = logging.getLogger("agent.context_compressor")
+
+# Enough of the user's latest message to name its language; the micro summarizer must not re-summarize it.
+_LANGUAGE_REFERENCE_CHARS = 400
 
 
 def _cc():
@@ -92,9 +96,16 @@ class MicroCompactionMixin:
             return None
         return (exchange_start, idx)
 
-    def _build_micro_summary_prompt(self, existing_summary: str, exchange_text: str) -> list[dict[str, str]]:
-        """Build the prompt messages for a single-exchange micro-summary."""
+    def _build_micro_summary_prompt(
+        self, existing_summary: str, exchange_text: str, language_reference: str = "",
+    ) -> list[dict[str, str]]:
+        """Build the prompt messages for a single-exchange micro-summary. An exchange holds no user
+        row, so *language_reference* (the user's latest message, redacted) carries the language the
+        batch summarizer's rule names (#135470)."""
         summary_block = existing_summary if existing_summary.strip() else "(No previous summary yet.)"
+        language_rule = _cc()._SECTION_INSTRUCTIONS[bool(language_reference)]["language"] + (
+            f"The user's latest message, for its language only:\n{language_reference}\n\n" if language_reference
+            else "\n\n")
         user_prompt = (
             "You are a summarization agent creating a compact record of an "
             "ongoing conversation.  You are given a running summary and the "
@@ -103,6 +114,7 @@ class MicroCompactionMixin:
             "summary.  Preserve the summary's structure.  Drop resolved details "
             "that are no longer relevant.  Add new decisions, file paths, and "
             "open questions.\n\n"
+            + language_rule +
             "NEVER include API keys, tokens, passwords, secrets, credentials, "
             "or connection strings in the summary \u2014 replace any that appear "
             f"with [REDACTED].\n\n"
@@ -117,12 +129,15 @@ class MicroCompactionMixin:
         ]
 
     def _micro_summarize_one(self, exchange_text: str) -> Optional[str]:
-        """Micro-summarize one exchange into the rolling summary via the aux LLM (None on failure)."""
+        """Micro-summarize one exchange into the rolling summary via the aux LLM (None on failure).
+        The language reference rides beside the rolling summary on the instance: the caller sets it
+        from the transcript this call cannot see."""
         from agent.auxiliary_client import aux_interrupt_protection, call_llm
 
         call_kwargs = {
             "task": "compression",
-            "messages": self._build_micro_summary_prompt(self._micro_compact_rolling_summary, exchange_text),
+            "messages": self._build_micro_summary_prompt(
+                self._micro_compact_rolling_summary, exchange_text, getattr(self, "_micro_language_ref", "")),
             "max_tokens": min(1500, self.max_summary_tokens or 1500),
             "temperature": 0.1,
         }
@@ -165,6 +180,20 @@ class MicroCompactionMixin:
         """Return True when the rolling summary is large enough to defrag."""
         return estimate_tokens_rough(self._micro_compact_rolling_summary) >= self._micro_compact_defrag_threshold_tokens
 
+    def _micro_language_reference(self, messages: list[dict[str, Any]]) -> str:
+        """The newest real user message (protected tail included: a language switch counts) as the user
+        typed it, redacted and capped; "" when none. A ``/skill`` turn's English activation note and
+        skill body are not the user's words, so they never fill the sample (``_typed_user_text``)."""
+        cc = _cc()
+        for message in reversed(messages):
+            if not (isinstance(message, dict) and message.get("role") == "user"
+                    and not self._is_synthetic_compression_user_turn(message)):
+                continue
+            typed = typed_ask_text(message) or cc._typed_user_text(_content_text_for_contains(message.get("content")))
+            if typed.strip():
+                return cc._redact_compaction_text(typed.strip())[:_LANGUAGE_REFERENCE_CHARS]
+        return ""
+
     def _defrag_rolling_summary(self, messages: list[dict[str, Any]]) -> bool:
         """Re-summarize the rolling summary text and rewrite the marker in place.
         Transcript-shape-neutral (no splice, no cursor move). Returns True when it rewrote."""
@@ -173,6 +202,7 @@ class MicroCompactionMixin:
             return False
         # Empty base turns the merge prompt into a rewrite-compactly instruction.
         self._micro_compact_rolling_summary = ""
+        self._micro_language_ref = self._micro_language_reference(messages)
         fresh_summary = self._micro_summarize_one(old_summary)
         self._micro_compact_rolling_summary = fresh_summary or old_summary
         if not fresh_summary:
@@ -276,6 +306,7 @@ class MicroCompactionMixin:
 
         exchange_text = self._serialize_for_summary(messages[exchange_start:exchange_end])
         _exchange_tokens = estimate_tokens_rough(exchange_text)
+        self._micro_language_ref = self._micro_language_reference(messages)
         updated_summary = self._micro_summarize_one(exchange_text)
         if updated_summary is None:
             _outcome = self._record_micro_failure(exchange_start, exchange_end)

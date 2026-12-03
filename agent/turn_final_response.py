@@ -21,7 +21,7 @@ from agent.turn_empty_response import (
 )
 from agent.turn_stop_gates import apply_stop_gates
 from agent.turn_truncation import partial_result, repetition_copy
-from session_rules.turns import classify_summary_content
+from session_rules.turns import _MERGED_PRIOR_CONTEXT_HEADER, classify_summary_content
 
 _REPETITION_STOPPED = repetition_copy(
     "before delivery",
@@ -143,8 +143,10 @@ def _handoff_echo_action(agent: Any, final_response: Any) -> Literal["keep", "re
     echo asks again with a request-tail hint (never stored). ``empty``: a repeat is handled as a
     reply with no visible answer. ``keep``: not a handoff."""
     visible = agent._strip_think_blocks(final_response or "").strip()
-    # A text-only finished assistant reply: the paraphrased fallback's eligibility rule.
-    if classify_summary_content(visible, paraphrased=True) != "standalone":
+    # A text-only finished assistant reply: the paraphrased fallback's eligibility rule. A reply opening
+    # with the merged carrier's header re-delivers the prior reply the carrier quotes (#131104).
+    if (classify_summary_content(visible, paraphrased=True) != "standalone"
+            and not visible.startswith(_MERGED_PRIOR_CONTEXT_HEADER)):
         settle_handoff_hold(agent, deliver=True)
         return "keep"
     # The stream hold kept the echo off the display; partial-stream recovery must not resurrect it.

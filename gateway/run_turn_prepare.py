@@ -68,7 +68,22 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notic
         if record_notice:
             runner._pre_agent_fallback_notice = notice
         return fallback_entry['model'], _runtime_agent_kwargs(runtime)
-    return model, _runtime_agent_kwargs(runtime)
+    kwargs = _runtime_agent_kwargs(runtime)
+    return _default_model_if_unset(model, kwargs), kwargs
+
+
+def _default_model_if_unset(model, runtime_kwargs: dict):
+    """Provider resolved but no model.default (`hermes auth add` without `hermes model`): use the
+    provider's first catalog model. Returns *model* unchanged when set or when no default resolves."""
+    provider = runtime_kwargs.get("provider")
+    if model or not provider:
+        return model
+    with suppress(Exception):
+        from hermes_cli.models import get_default_model_for_provider
+        if default := get_default_model_for_provider(provider):
+            logger.info("No model configured — defaulting to %s for provider %s", default, provider)
+            return default
+    return model
 
 
 def _recover_or_remember_model(runner, skey, model):
@@ -293,17 +308,7 @@ class GatewayTurnPrepareMixin:
         # A channel's own provider or the session's /model replaced the route resolution fell back to.
         set_pending_primary_auth_failure(failure_for_route(primary_auth_failure, resolved_route, runtime_kwargs))
 
-        # Provider resolved but no model.default (`hermes auth add` without `hermes model`): use the
-        # provider's first catalog model.
-        if not model and runtime_kwargs.get("provider"):
-            with suppress(Exception):
-                from hermes_cli.models import get_default_model_for_provider
-                model = get_default_model_for_provider(runtime_kwargs["provider"])
-                if model:
-                    logger.info(
-                        "No model configured — defaulting to %s for provider %s", model, runtime_kwargs["provider"],
-                    )
-
+        model = _default_model_if_unset(model, runtime_kwargs)
         return _recover_or_remember_model(self, skey, model), runtime_kwargs
 
     def _resolve_turn_agent_config(self, user_message: str, model: str, runtime_kwargs: dict, *,
@@ -785,7 +790,7 @@ class GatewayTurnPrepareMixin:
         running (history unreadable, a local turn's refused ``@`` references); ``None`` drops the turn
         (inbound text rejected)."""
         from gateway.run import _load_gateway_config
-        from tools.approval_yolo import restore_gateway_yolo
+        from approval.yolo import restore_gateway_yolo
         _was_auto_reset, _is_new_session = await self._hmwa_open_session(session_entry, session_key, source)
         restore_gateway_yolo(session_key, session_entry.yolo)  # None: TurnRunner seeds the launch policy
         context = build_session_context(source, self.config, session_entry, event)

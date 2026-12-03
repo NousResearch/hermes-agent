@@ -354,10 +354,6 @@ def _model_flow_nous(config, current_model="", args=None):
         return
     config = _nous_persist_selection(selected, creds)
     print(f"Default model set to: {selected} (via Nous Portal)")
-    if _usage is not None:
-        from hermes_cli.model_picker_usage import large_model_notice
-        if _notice := large_model_notice(selected, "nous"):
-            print(f"⚠ {_notice}")
     # Offer Tool Gateway enablement for paid subscribers
     prompt_enable_tool_gateway(config)
 
@@ -387,6 +383,11 @@ def _model_flow_openai_codex(config, current_model=""):
             from hermes_cli.auth import resolve_codex_runtime_credentials
             _creds = resolve_codex_runtime_credentials()
             _codex_token, _codex_base = _creds.get("api_key"), _creds.get("base_url")
+    if not _codex_token:
+        # Quota cooldown: listing still works with the cooling-down row's token.
+        with contextlib.suppress(Exception):
+            from hermes_cli.auth_codex import resolve_codex_catalog_credentials
+            _codex_token, _codex_base = resolve_codex_catalog_credentials()
 
     codex_models = get_codex_model_ids(access_token=_codex_token, base_url=_codex_base)
     selected = _prompt_model_selection(
@@ -954,15 +955,47 @@ def _plugin_flow_external_process(provider_id: str, profile) -> tuple[str, str] 
     return str(creds.get("base_url") or profile.base_url or ""), ""
 
 
+def _auth_add_args(provider_id: str):
+    """``hermes auth add <provider_id>`` parsed by the real CLI parser, so the plugin sees the same
+    defaults (``timeout``, ``no_browser``, ``force_consent`` ...) as a direct ``auth add``."""
+    import argparse
+
+    from hermes_cli.subcommands.auth import build_auth_parser
+
+    parser = argparse.ArgumentParser(prog="hermes")
+    build_auth_parser(parser.add_subparsers(dest="command"), cmd_auth=lambda _args: None)
+    return parser.parse_args(["auth", "add", provider_id])
+
+
 def _plugin_flow_oauth(provider_id: str, profile) -> tuple[str, str] | None:
     from hermes_cli.auth import get_auth_status
-    from hermes_cli.auth_plugin_providers import plugin_missing_auth_handler_error
+    from hermes_cli.auth_plugin_providers import (
+        dispatch_plugin_auth,
+        plugin_auth_handler,
+        plugin_missing_auth_handler_error,
+    )
     status = get_auth_status(provider_id)
     if not status.get("logged_in"):
         missing = plugin_missing_auth_handler_error(provider_id, "add")
-        _say(f"  ⚠ Not signed in to {profile.display_name or provider_id}.",
-             f"  {missing.code if missing else status.get('hint') or f'Run `hermes auth add {provider_id}` to sign in.'}")
-        return None
+        if missing is not None:
+            _say(f"  ⚠ Not signed in to {profile.display_name or provider_id}.", f"  {missing.code}")
+            return None
+        if plugin_auth_handler(provider_id) is not None:
+            _say(f"  Starting sign-in for {profile.display_name or provider_id}...")
+            try:
+                handled = dispatch_plugin_auth("add", _auth_add_args(provider_id), provider_id)
+            except SystemExit as exc:
+                if exc.code == 130:  # Ctrl+C during sign-in: let the cancel reach the caller
+                    raise
+                if msg := str(exc).strip():
+                    _say(f"  ✗ {msg}")
+                return None
+            if handled:
+                status = get_auth_status(provider_id)
+        if not status.get("logged_in"):
+            _say(f"  ⚠ Not signed in to {profile.display_name or provider_id}.",
+                 f"  {status.get('hint') or f'Run `hermes auth add {provider_id}` to sign in.'}")
+            return None
     from agent.credential_pool import load_pool
     entry = load_pool(provider_id).select()
     base_url = (entry.runtime_base_url if entry else "") or status.get("base_url") or profile.base_url or ""

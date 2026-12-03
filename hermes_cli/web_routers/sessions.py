@@ -940,8 +940,7 @@ async def delete_session_endpoint(session_id: str, request: Request, profile: Op
     # (secret-bearing ``session_<id>.json`` snapshots, ``request_dump_<id>_*.json``) as the CLI
     # delete path does (#60207). Idempotent, so an exact retry of the receipt repeats it safely.
     sessions_dir = _session_files_dir(profile)
-    for sid in result.get('deleted_ids') or ():
-        await asyncio.to_thread(remove_session_files, sessions_dir, str(sid))
+    await asyncio.to_thread(remove_session_files, sessions_dir, [str(sid) for sid in result.get('deleted_ids') or ()])
     return result
 
 

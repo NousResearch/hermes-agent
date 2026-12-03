@@ -839,7 +839,7 @@ def test_shared_plugin_one_profile_re_enables_is_retried_in_the_other(admission_
 
 def test_active_context_home_exported_to_wrapper_subprocess(monkeypatch, tmp_path):
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from tools.environments.local import build_subprocess_env
+    from terminal_backends.local import build_subprocess_env
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "ambient"))
     active = tmp_path / "custom-root/profiles/worker"

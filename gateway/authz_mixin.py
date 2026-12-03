@@ -854,6 +854,15 @@ class GatewayAuthorizationMixin:
             self._under_authorization_profile(source, lambda: self._bot_loop_guard_instance().note_reply(
                 self._bot_loop_guard_conversation(source), str(source.user_id or "")))
 
+    def _hold_bot_chain_after_failure(self, source, agent_result) -> None:
+        """This turn's result holds or releases its conversation's bot chain (``BotLoopGuard.settle_turn``):
+        only a failure can hold, and only an open chain can need releasing."""
+        guard = self._bot_loop_guard_instance()
+        if not ((isinstance(agent_result, dict) and agent_result.get("failed")) or guard.tracking_chains):
+            return
+        self._under_authorization_profile(source, lambda: guard.settle_turn(
+            self._bot_loop_guard_conversation(source), agent_result))
+
     def _is_user_authorized(self, source: SessionSource, *, allow_adapter_delegation: bool = True) -> bool:
         """Whether a user may use the bot.
 

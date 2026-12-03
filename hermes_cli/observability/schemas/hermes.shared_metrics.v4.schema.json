@@ -79,6 +79,7 @@
         "os_family": {
           "type": "string",
           "enum": [
+            "android",
             "linux",
             "macos",
             "unknown",

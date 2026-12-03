@@ -210,6 +210,28 @@ def physical_workers(authority):
             yield worker, holder
 
 
+def track_owner_thread(authority, thread):
+    """*thread* (not yet started) does this profile's store work outside any turn: retirement waits
+    for it (``join_authority_work``) before the store and the reservation are released."""
+    threads = getattr(authority, '_owner_threads', None)
+    if threads is None:
+        threads = authority._owner_threads = []
+    threads[:] = [*owner_threads(authority), thread]
+
+
+def untrack_owner_thread(authority, thread):
+    """Drop *thread* from the owner threads (one that never started)."""
+    threads = getattr(authority, '_owner_threads', [])
+    if thread in threads:
+        threads.remove(thread)
+
+
+def owner_threads(authority):
+    """The tracked owner threads that have not finished (one not yet started counts as running)."""
+    return [thread for thread in getattr(authority, '_owner_threads', ())
+            if thread.is_alive() or thread.ident is None]
+
+
 def stop_authority_work(authority):
     from gateway.run_runtime import stop_authority_turns
     stop_authority_turns(authority, in_process=True)
@@ -226,7 +248,8 @@ async def join_authority_work(authority, timeout):
         while True:
             stop_authority_work(authority)
             if (not list(physical_workers(authority)) and not list(executing_sessions(authority))
-                    and not mutation_tasks(authority) and not side_agents(authority)):
+                    and not mutation_tasks(authority) and not side_agents(authority)
+                    and not owner_threads(authority)):
                 return
             if asyncio.get_running_loop().time() >= deadline:
                 raise TimeoutError('Profile workers did not stop; ownership retained')

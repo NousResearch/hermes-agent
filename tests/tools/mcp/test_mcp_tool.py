@@ -1224,7 +1224,7 @@ class TestToolsetInjection:
         """Discovered MCP tools resolve through raw server-name aliases."""
         from tools.mcp.client import MCPServerTask
         from tools.registry import ToolRegistry
-        from toolsets import resolve_toolset, validate_toolset
+        from tools.toolsets import resolve_toolset, validate_toolset
 
         mock_tools = [_make_mcp_tool("list_files", "List files")]
         mock_session = MagicMock()
@@ -1288,7 +1288,7 @@ class TestToolsetInjection:
              patch("tools.mcp.client._servers", fresh_servers), \
              patch("tools.mcp.config._load_mcp_config", return_value=fake_config), \
              patch("tools.mcp.discovery._connect_server", side_effect=flaky_connect), \
-             patch("toolsets.TOOLSETS", fake_toolsets):
+             patch("tools.toolsets.TOOLSETS", fake_toolsets):
             from tools.mcp.discovery import discover_mcp_tools
 
             # First call: good connects, broken fails
@@ -1419,7 +1419,7 @@ class TestShutdown:
         from tools.mcp.client import MCPServerTask, _servers
         from tools.mcp.lifecycle import shutdown_mcp_servers
         from tools.registry import registry
-        from toolsets import resolve_toolset, validate_toolset
+        from tools.toolsets import resolve_toolset, validate_toolset
 
         _servers.clear()
         registry.register(
@@ -2680,7 +2680,7 @@ class TestMCPSelectiveToolLoading:
              patch("tools.mcp.client._servers", {}), \
              patch("tools.mcp.config._load_mcp_config", return_value=fake_config), \
              patch("tools.mcp.discovery._connect_server", side_effect=fake_connect), \
-             patch("toolsets.TOOLSETS", fake_toolsets):
+             patch("tools.toolsets.TOOLSETS", fake_toolsets):
             result = discover_mcp_tools()
 
         assert connect_called == []
@@ -2794,7 +2794,7 @@ class TestSanitizeMcpNameComponent:
     def test_slash_in_server_alias_resolution(self):
         """Server names with slashes resolve through their live MCP alias."""
         from tools.registry import ToolRegistry
-        from toolsets import resolve_toolset, validate_toolset
+        from tools.toolsets import resolve_toolset, validate_toolset
 
         reg = ToolRegistry()
         reg.register(

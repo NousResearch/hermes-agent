@@ -8,6 +8,7 @@ import { invalidateCronJobsRequests, setCronJobs } from '@/store/cron'
 import { resetDeadSessionPrune } from '@/store/dead-session-prune'
 import { resetSessionsLimit } from '@/store/layout'
 import { resetLiveSync } from '@/store/live-sync'
+import { resetPendingOnboardingDecision } from '@/store/onboarding-run'
 import { invalidateProfileListFetches } from '@/store/profile'
 import { exitProjectScope } from '@/store/project-scope'
 import { clearLiveReactionOverlays } from '@/store/reactions-local'
@@ -260,6 +261,7 @@ export function wipeSessionListsForGatewaySwitch(): void {
   clearAllSessionControl()
   resetLiveRuntimeTracking()
   resetLiveSync()
+  resetPendingOnboardingDecision()
   $unreadFinishedSessionIds.set([])
   setSessionsLoading(true)
   setSessionsLoadError(false)

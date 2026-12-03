@@ -127,7 +127,7 @@ def _install_process_sinks() -> None:
     global _process_sinks_installed
     if _process_sinks_installed:
         return
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     if getattr(process_registry, "on_output", None) is None:
         process_registry.on_output = lambda session, chunk: _publish_process(
             session, "agent.terminal.output", {"process_id": session.id, "chunk": chunk})

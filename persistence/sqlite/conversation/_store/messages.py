@@ -1883,6 +1883,16 @@ def has_gateway_input_owner(holder: StoreHolder, session_id: str, owner: str) ->
         (session_id, owner)) is not None
 
 
+def gateway_input_owner_row(holder: StoreHolder, session_id: str, owner: str) -> Optional[int]:
+    """Row id of the newest active, unobserved ``user`` row carrying the accepted-input marker, or ``None``."""
+    row = holder._read_one(
+        "SELECT id FROM messages WHERE session_id = ? AND role = 'user' AND observed = 0 AND active = 1 "
+        "AND CASE WHEN json_valid(display_metadata) "
+        "THEN json_extract(display_metadata, '$.gateway_input_owner') END = ? ORDER BY id DESC LIMIT 1",
+        (session_id, owner))
+    return None if row is None else int(row[0])
+
+
 def has_platform_message_id(holder: StoreHolder, session_id: str, platform_message_id: str) -> bool:
     """True when *platform_message_id* exists (partial-index probe; the gateway's transient-failure dedupe).
 

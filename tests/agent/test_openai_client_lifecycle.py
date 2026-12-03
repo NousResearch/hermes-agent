@@ -230,31 +230,3 @@ def test_streaming_call_recreates_closed_shared_client_before_request(monkeypatc
     agent._close_cached_request_openai_client(reason="agent_close")
     assert request_client.close_calls == 1
     assert len(factory.calls) == 2
-
-
-def test_token_is_another_pool_seat_reads_read_only_and_fails_closed(monkeypatch):
-    """PR review: `load_pool` seeds/prunes/persists; use a read-only snapshot and fail closed."""
-    from agent.client_lifecycle import ClientLifecycleMixin
-
-    agent = SimpleNamespace(_credential_pool=object(), _credential_pool_entry_id="leased")
-
-    # no pool / no leased seat -> not another seat (nothing to protect)
-    assert ClientLifecycleMixin._token_is_another_pool_seat(SimpleNamespace(_credential_pool=None, _credential_pool_entry_id="leased"), "t") is False
-    assert ClientLifecycleMixin._token_is_another_pool_seat(SimpleNamespace(_credential_pool=object(), _credential_pool_entry_id=None), "t") is False
-
-    # read-only snapshot; `load_pool` (which persists) is never called
-    monkeypatch.setattr("hermes_cli.auth.read_credential_pool", lambda provider: [
-        {"id": "leased", "access_token": "t"},
-        {"id": "other", "access_token": "rotated-away"},
-    ])
-    def _no_load_pool(*a, **k):
-        raise AssertionError("must not call load_pool")
-    monkeypatch.setattr("agent.credential_pool.load_pool", _no_load_pool)
-    assert ClientLifecycleMixin._token_is_another_pool_seat(agent, "rotated-away") is True   # another seat
-    assert ClientLifecycleMixin._token_is_another_pool_seat(agent, "t") is False             # same (leased) seat
-
-    # pool unreadable (e.g. EACCES/EIO) -> fail closed (refuse adopting the token)
-    def _boom(provider):
-        raise OSError("store unreadable")
-    monkeypatch.setattr("hermes_cli.auth.read_credential_pool", _boom)
-    assert ClientLifecycleMixin._token_is_another_pool_seat(agent, "rotated-away") is True

@@ -24,7 +24,8 @@ import time
 logger = logging.getLogger("cron.scheduler")
 
 # Longest jittered pause between attempts; each attempt itself also waits out the ledger's
-# busy timeout (``hermes_cli.sqlite_util.open_db``'s 5000 ms) before raising.
+# busy timeout (``cron.executions.LEDGER_BUSY_TIMEOUT_MS``) before raising, so the retry mostly
+# covers contention SQLite reports without consulting its busy handler.
 _MAX_BACKOFF_SECONDS = 2.0
 _CONTENTION_CODES = (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
 

@@ -8,7 +8,6 @@ it, so catalog probes and runtime resolution must be able to read its own key po
 from __future__ import annotations
 
 import logging
-import os
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -32,7 +31,13 @@ def provider_env_base_url(pconfig: Any) -> str:
             configured_url = str(model.get("base_url") or "").strip()
             if configured_url:
                 return configured_url
-    return os.getenv(pconfig.base_url_env_var, "").strip() if pconfig.base_url_env_var else ""
+    if not pconfig.base_url_env_var:
+        return ""
+    # Same read as the provider's key (_resolve_api_key_provider_secret): a URL kept only in the
+    # profile's .env or secret scope never reaches os.environ, so os.getenv paired the right key
+    # with the registry default endpoint (#18757).
+    from hermes_cli.config import get_env_value_prefer_dotenv
+    return (get_env_value_prefer_dotenv(pconfig.base_url_env_var) or "").strip()
 
 
 def resolve_declared_api_key_provider(provider_id: str) -> dict[str, Any]:

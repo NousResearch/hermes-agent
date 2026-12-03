@@ -6,17 +6,17 @@ Drives the real ``hermes`` argparse entrypoint; only the network fetch is replac
 
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from unittest.mock import patch
 
 from agent.account_usage import AccountUsageSnapshot, AccountUsageWindow
 from hermes_cli import main as hermes_main
 
 _SNAPSHOT = AccountUsageSnapshot(
-    provider="openai-codex", source="usage_api", fetched_at=datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc),
+    provider="openai-codex", source="usage_api", fetched_at=datetime(2026, 9, 19, 12, 0, tzinfo=UTC),
     plan="Plus",
     windows=(
-        AccountUsageWindow(label="Session", used_percent=37.0, reset_at=datetime(2026, 9, 19, 21, 0, tzinfo=timezone.utc)),
+        AccountUsageWindow(label="Session", used_percent=37.0, reset_at=datetime(2026, 9, 19, 21, 0, tzinfo=UTC)),
         AccountUsageWindow(label="Weekly", used_percent=12.5, reset_at=None),
     ),
     details=("You have 1 reset banked - use /usage reset to activate",),
@@ -62,3 +62,60 @@ def test_hermes_usage_without_credential_exits_nonzero_with_one_stderr_line(caps
     assert out == ""
     assert err.count("\n") == 1 and "openai-codex" in err
 
+
+def test_hermes_usage_names_and_logs_the_http_status_of_a_rejected_fetch(capsys, caplog, monkeypatch):
+    # #154150: a 401 is no longer indistinguishable from a missing credential, and it is logged.
+    import httpx
+
+    from agent import account_usage
+
+    request = httpx.Request("GET", "https://api.anthropic.com/api/oauth/usage")
+
+    def rejected(_base_url, _api_key):
+        raise httpx.HTTPStatusError("401", request=request, response=httpx.Response(401, request=request))
+
+    monkeypatch.setitem(account_usage._USAGE_FETCHERS, "anthropic", rejected)
+    with patch.object(hermes_main, "_plugin_cli_discovery_needed", return_value=False), \
+         patch.object(sys, "argv", ["hermes", "usage", "--json", "--provider", "anthropic"]), \
+         caplog.at_level("WARNING", logger="agent.account_usage"):
+        try:
+            hermes_main.main()
+            code = 0
+        except SystemExit as exc:
+            code = int(exc.code or 0)
+    out, err = capsys.readouterr()
+    assert code == 1 and out == ""
+    assert err.count("\n") == 1 and "the fetch failed: HTTPStatusError: HTTP 401 Unauthorized" in err
+    assert any("HTTP 401" in record.getMessage() for record in caplog.records)
+
+
+def test_hermes_usage_names_an_exhausted_codex_pool_not_a_missing_credential(tmp_path, capsys, caplog, monkeypatch):
+    # A configured row in a usage-limit cooldown is "unavailable", never "no credential", and an
+    # expected cooldown is not logged as a WARNING on every background refresh.
+    import base64
+    import time
+
+    def _b64(payload):
+        return base64.urlsafe_b64encode(json.dumps(payload).encode()).rstrip(b"=").decode()
+
+    home = tmp_path / "hermes"
+    home.mkdir()
+    (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"openai-codex": [{
+        "id": "e0", "label": "device_code", "auth_type": "oauth", "source": "device_code", "priority": 0,
+        "access_token": f"{_b64({'alg': 'none'})}.{_b64({'exp': int(time.time()) + 86400})}.sig",
+        "refresh_token": "r", "last_status": "exhausted", "last_error_code": 429,
+        "last_error_reason": "usage_limit_reached", "last_error_reset_at": time.time() + 3 * 86400}]}}))
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
+    with patch.object(hermes_main, "_plugin_cli_discovery_needed", return_value=False), \
+         patch.object(sys, "argv", ["hermes", "usage", "--provider", "openai-codex"]):
+        try:
+            hermes_main.main()
+            code = 0
+        except SystemExit as exc:
+            code = int(exc.code or 0)
+    out, err = capsys.readouterr()
+    assert code == 1 and out == ""
+    assert "no credential is configured" not in err
+    assert "every configured credential is cooling down or disabled" in err
+    assert not [r for r in caplog.records if r.levelno >= 30 and "Account usage fetch failed" in r.getMessage()]

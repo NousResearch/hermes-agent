@@ -1,7 +1,7 @@
 """Transcription Provider ABC — pluggable speech-to-text backends.
 
 Providers register via :meth:`PluginContext.register_transcription_provider`; the one named
-by ``stt.provider`` services :func:`tools.transcription_tools.transcribe_audio` **when that
+by ``stt.provider`` services :func:`speech.transcription.transcriber.transcribe_audio` **when that
 name is not a built-in** (built-ins always win; ``HERMES_LOCAL_STT_COMMAND`` stays on the
 built-in ``local_command`` path). :meth:`TranscriptionProvider.transcribe` envelope:
 ``success`` bool, ``transcript`` str (empty on failure), ``provider`` str, ``error`` str
@@ -43,7 +43,7 @@ class TranscriptionProvider(CatalogProviderBase):
 
     def open_stream_session(
         self, *, language: Optional[str] = None, prompt: Optional[str] = None,
-    ) -> "TranscriptionStreamSession":
+    ) -> TranscriptionStreamSession:
         """A single-use live session for one utterance (streaming-capable providers only)."""
         raise NotImplementedError(f"{self.name} does not support live streaming transcription")
 

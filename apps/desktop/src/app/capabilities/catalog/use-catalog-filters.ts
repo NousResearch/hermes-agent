@@ -1,0 +1,65 @@
+import { useCallback, useRef, useState } from 'react'
+
+import type { CatalogKind } from './catalog-data'
+import { type CatalogFacets, type CatalogSort, EMPTY_FACETS } from './catalog-query'
+
+type ListFacet = 'sources' | 'categories' | 'tags'
+
+const toggled = (list: string[], value: string) =>
+  list.includes(value) ? list.filter(item => item !== value) : [...list, value]
+
+/** Rail state for one catalog. `onChange` runs after every change so the
+ *  browser can drop paging and selection that no longer apply. */
+export function useCatalogFilters(kind: CatalogKind, onChange: () => void) {
+  const [facets, setFacets] = useState(EMPTY_FACETS)
+  const [sort, setSortState] = useState<CatalogSort>(kind === 'plugins' ? 'stars' : 'discover')
+  const onChangeRef = useRef(onChange)
+  onChangeRef.current = onChange
+
+  const update = useCallback((next: (current: CatalogFacets) => CatalogFacets) => {
+    setFacets(next)
+    onChangeRef.current()
+  }, [])
+
+  const toggleFacet = useCallback(
+    (facet: ListFacet, value: string | null) =>
+      update(current => ({ ...current, [facet]: value === null ? [] : toggled(current[facet], value) })),
+    [update]
+  )
+
+  const setSort = useCallback((value: CatalogSort) => {
+    setSortState(value)
+    onChangeRef.current()
+  }, [])
+
+  const toggleSource = useCallback((value: string | null) => toggleFacet('sources', value), [toggleFacet])
+  const toggleCategory = useCallback((value: string | null) => toggleFacet('categories', value), [toggleFacet])
+  const toggleTag = useCallback((value: string | null) => toggleFacet('tags', value), [toggleFacet])
+  const toggleInstalled = useCallback(
+    () => update(current => ({ ...current, installedOnly: !current.installedOnly })),
+    [update]
+  )
+  const toggleUpdates = useCallback(
+    () => update(current => ({ ...current, updatesOnly: !current.updatesOnly })),
+    [update]
+  )
+  // Cards and "See all" drill into one category rather than toggling it.
+  const chooseCategory = useCallback(
+    (value: string) => update(current => ({ ...current, categories: [value], tags: [] })),
+    [update]
+  )
+  const clear = useCallback(() => update(() => EMPTY_FACETS), [update])
+
+  return {
+    facets,
+    sort,
+    setSort,
+    toggleSource,
+    toggleCategory,
+    toggleTag,
+    toggleInstalled,
+    toggleUpdates,
+    chooseCategory,
+    clear
+  }
+}

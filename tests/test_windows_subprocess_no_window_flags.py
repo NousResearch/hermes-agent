@@ -277,6 +277,7 @@ def test_lsp_client_spawn_hides_console_window(monkeypatch):
     captured = []
 
     class _FakeProc:
+        pid = 424242
         stdin = None
         stdout = None
         stderr = None
@@ -286,6 +287,9 @@ def test_lsp_client_spawn_hides_console_window(monkeypatch):
         return _FakeProc()
 
     monkeypatch.setattr(lsp_client, "windows_hide_flags", lambda: _CREATE_NO_WINDOW)
+    # No real child: keep the fake pid away from the owner-death supervisor and the spawn ledger.
+    monkeypatch.setattr(lsp_client, "own_process_groups", lambda pgids: None)
+    monkeypatch.setattr(lsp_client, "register_child", lambda pid, purpose: None)
     monkeypatch.setattr(
         lsp_client.asyncio, "create_subprocess_exec", fake_exec
     )
@@ -315,7 +319,7 @@ def test_lsp_client_spawn_hides_console_window(monkeypatch):
 # ── #67690 env probes, lazy installs, platform.win32_ver() (@m4r13y) ───────
 #
 # Windowless processes (pythonw gateway + kanban workers) flashed consoles
-# from three more spawn families: tools/env_probe._run's interpreter/pip
+# from three more spawn families: agent/environment_probe._run's interpreter/pip
 # probes and CPython
 # 3.11/3.12's platform.win32_ver() which shells out `cmd /c ver` with
 # shell=True and no CREATE_NO_WINDOW. All are hide-only (creationflags);
@@ -324,7 +328,7 @@ def test_lsp_client_spawn_hides_console_window(monkeypatch):
 
 
 def test_env_probe_run_hides_console_window(monkeypatch):
-    from tools import env_probe
+    from agent import environment_probe as env_probe
 
     captured = []
 

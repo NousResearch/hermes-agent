@@ -13,7 +13,7 @@ import time
 
 
 def run(argv: list[str], env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess:
-    result = subprocess.run(argv, env=env, cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=90)
+    result = subprocess.run(argv, env=env, cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=90, check=False)
     print("+", " ".join(argv), flush=True)
     print(result.stdout, result.stderr, flush=True)
     result.check_returncode()
@@ -99,10 +99,9 @@ def main() -> None:
             "PREFIX": str(prefix), "HOME": str(home), "HERMES_HOME": str(home / "state"),
             "PATH": str(prefix / "bin"), "TERM": "xterm-256color", "LANG": "C.UTF-8",
             "LD_LIBRARY_PATH": ":".join((
-                str(root / "tools/python" / prefix.relative_to("/") / "lib"),
                 str(root / "tools/node" / prefix.relative_to("/") / "lib"),
                 str(root / "tools/ffmpeg" / prefix.relative_to("/") / "lib"),
-                str(root / "runtime-libs/lib"), str(prefix / "lib"),
+                str(root / "runtime-libs/lib"),
             )),
             "HERMES_RUNTIME_DIR": str(root / "tools"),
             "PYTHONPATH": str(root / "app"),
@@ -142,7 +141,7 @@ def main() -> None:
             "import pm; issues = pm.check(); "
             "assert not issues, issues; print('PM_RUNTIME_TOOLS_OK')",
         ], env, home)
-        result = subprocess.run([str(launcher), "update"], env=env, cwd=home, capture_output=True, text=True, encoding="utf-8", timeout=60)
+        result = subprocess.run([str(launcher), "update"], env=env, cwd=home, capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
         validate_update_refusal(root / "app", result)
         tui_smoke(launcher, env, home)
         print("INSTALLED_BUNDLE_VALIDATION_OK", flush=True)

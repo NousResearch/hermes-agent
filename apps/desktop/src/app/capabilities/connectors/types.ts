@@ -1,9 +1,20 @@
+import type { ConnectorAccountRow } from '@hermes/shared'
+
+import type { McpToolsFilter } from '@/lib/mcp-tool-filter'
+
+export type ConnectorAuthType = 'apiKey' | 'none' | 'oauth'
+
 export type ConnectorResidency = 'hosted' | 'local'
 
 export type LocalServerStatus = 'error' | 'needs-auth' | 'off' | 'ok' | 'probing' | 'unknown'
 
+/** One hosted account; `disabled` marks an account a reconnect replaced. */
+export type AccountRow = ConnectorAccountRow
+
 export interface HostedConnectorInput {
   accountLabel?: string
+  /** The app's live accounts, active first, then newest. */
+  accounts?: readonly AccountRow[]
   connected: boolean
   connectedAt?: string
   connectionStatus?: string
@@ -12,35 +23,26 @@ export interface HostedConnectorInput {
   enabled: boolean
   inCatalog?: boolean
   orgLocked?: boolean
+  /** Accounts a reconnect replaced: listed, never counted, never offered for reconnect. */
+  retiredAccounts?: readonly AccountRow[]
   slug: string
   statusReason?: string
   toolsOff?: number
 }
 
 export interface LocalServerInput {
+  authType?: ConnectorAuthType
   canAuthenticate?: boolean
-  connectorSlug?: string
-  description?: string
   enabled: boolean
-  inCatalog?: boolean
   name: string
   plugin?: string
   status: LocalServerStatus
   target: string
   title?: string
+  toolsFilter?: McpToolsFilter
   toolsOn?: number
   toolsTotal?: number
   unused?: boolean
-}
-
-export type ConnectorAuthType = 'apiKey' | 'none' | 'oauth'
-
-export interface BundledEntryInput {
-  authType: ConnectorAuthType
-  connectorSlug?: string
-  description?: string
-  name: string
-  needsEnv: boolean
 }
 
 export interface ToolInput {
@@ -87,39 +89,38 @@ export interface ConnectorReason {
 }
 
 export type ConnectorVerb =
-  'authenticate' | 'connect' | 'install' | 'openLogs' | 'reconnect' | 'stopWaiting' | 'tryAgain' | 'turnBackOn'
+  'authenticate' | 'connect' | 'openLogs' | 'reconnect' | 'stopWaiting' | 'tryAgain' | 'turnBackOn'
 
 export interface ConnectorWayHosted {
   accountLabel?: string
+  accounts: readonly AccountRow[]
   connected: boolean
   connectedAt?: string
   disabledTools?: readonly string[]
   fact?: ConnectorFact
   offBy?: ConnectorOffBy
   reason?: ConnectorReason
+  retiredAccounts: readonly AccountRow[]
   state: ConnectorState
   verb?: ConnectorVerb
 }
 
 export interface ConnectorWayLocal {
   authType?: ConnectorAuthType
-  entryName?: string
+  canAuthenticate?: boolean
   fact?: ConnectorFact
-  inCatalog?: boolean
-  installed?: boolean
-  needsEnv?: boolean
   plugin?: string
   reason?: ConnectorReason
   serverEnabled?: boolean
   serverName?: string
   state: ConnectorState
   target?: string
+  toolsFilter?: McpToolsFilter
   unused?: boolean
   verb?: ConnectorVerb
 }
 
-export type ConnectorWays =
-  { hosted: ConnectorWayHosted; local: ConnectorWayLocal | null } | { hosted: null; local: ConnectorWayLocal }
+export type ConnectorWays = { hosted: ConnectorWayHosted; local: null } | { hosted: null; local: ConnectorWayLocal }
 
 export interface ConnectorCardModel {
   description?: string

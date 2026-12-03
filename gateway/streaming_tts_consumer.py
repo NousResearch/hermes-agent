@@ -34,7 +34,7 @@ class StreamingTTSConsumer:
     def __init__(self, adapter: Any, chat_id: str, tts_config: dict[str, Any],
                  loop: asyncio.AbstractEventLoop, *, metadata: Optional[dict[str, Any]] = None,
                  audio_format: Optional[AudioFormat] = None) -> None:
-        from tools.tts_streaming import SentenceChunker, resolve_streaming_provider
+        from speech.synthesis.streaming import SentenceChunker, resolve_streaming_provider
         self._adapter, self._chat_id, self._loop, self._metadata = adapter, chat_id, loop, metadata
         # Resolved once; None => inactive, gateway falls back to whole-file TTS.
         self._streamer = resolve_streaming_provider(tts_config)
@@ -43,7 +43,7 @@ class StreamingTTSConsumer:
         # since an OpenAI-compatible endpoint reports its real rate only in the response (#76466).
         self._audio_format = audio_format or AudioFormat() if self._streamer is None else self._streamer_format()
         # Thread-safe queue of completed clauses plus the _DONE/_ABORT sentinels.
-        self._queue: "queue.Queue[Any]" = queue.Queue(maxsize=256)
+        self._queue: queue.Queue[Any] = queue.Queue(maxsize=256)
         self._handle: Optional[StreamingTTSHandle] = None
         self._task: Optional[asyncio.Task] = None  # drain task, created once by start()
         self._completed = self._partial = self._aborted = False
@@ -186,7 +186,7 @@ class StreamingTTSConsumer:
             return
         if self._strip_markdown is None:  # lazy import: tools.tts_tool would cycle at module load
             try:
-                from tools.tts_text_normalize import _strip_markdown_for_tts as _strip
+                from speech.synthesis.text_normalize import _strip_markdown_for_tts as _strip
                 self._strip_markdown = _strip
             except ImportError:
                 self._strip_markdown = lambda t: t

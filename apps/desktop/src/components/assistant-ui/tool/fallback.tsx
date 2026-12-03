@@ -20,6 +20,7 @@ import {
 import { useSessionView } from '@/app/chat/session-view'
 import { AnsiText } from '@/components/assistant-ui/ansi-text'
 import { MarkdownImage } from '@/components/assistant-ui/markdown-text'
+import { SET_THEME_TOOL, setThemeCall } from '@/components/assistant-ui/theme-picker/args'
 import { TimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
 import { useElapsedSeconds } from '@/components/chat/activity-timer'
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
@@ -48,9 +49,11 @@ import { toolResultRecord } from '@/lib/tool-result-metadata'
 import { useEnterAnimation } from '@/lib/use-enter-animation'
 import { cn } from '@/lib/utils'
 import { recordPreviewArtifact } from '@/store/preview-status'
-import { sessionApprovalRequest } from '@/store/prompts'
+import { sessionCommandApprovalPending } from '@/store/prompts'
+import { usePortalShell } from '@/store/shell-variant'
 import { $showToolActivity } from '@/store/tool-activity'
 import { $toolRowDismissed, dismissToolRow } from '@/store/tool-dismiss'
+import { $toolProgressFor, formatToolProgress } from '@/store/tool-progress'
 import {
   $anyToolDisclosureOpen,
   $hideCodeDiffs,
@@ -252,7 +255,9 @@ function ToolGlyph({
   ) : null
 
   return node ? (
-    <span className={cn(TOOL_HEADER_GLYPH_WRAP_CLASS, legendary && 'tool-memory-legendary-glyph')}>{node}</span>
+    <span className={cn(TOOL_HEADER_GLYPH_WRAP_CLASS, legendary && 'tool-memory-legendary-glyph')} data-slot="tool-glyph">
+      {node}
+    </span>
   ) : null
 }
 
@@ -293,8 +298,13 @@ function SearchResultsList({ hits }: { hits: SearchResultRow[] }) {
   )
 }
 
+// Error text is full of filename-shaped tokens (`README.md`, `agent.log`)
+// that the bare-domain branch of the shared linkifier mistakes for hosts, and
+// pretty links replace the displayed text with a fetched page title — either
+// way the painted headline stops matching the raw error string. Match the
+// system-message precedent: explicit URLs only, rendered verbatim.
 function LinkifiedText({ className, text }: { className?: string; text: string }) {
-  return <SharedLinkifiedText className={className} pretty text={cleanVisibleText(text)} />
+  return <SharedLinkifiedText className={className} explicitOnly pretty={false} text={cleanVisibleText(text)} />
 }
 
 function ToolTitle({
@@ -311,25 +321,27 @@ function ToolTitle({
   titleAction?: ToolTitleAction
 }) {
   return (
-    <FadeText
-      className={cn(
-        SCAFFOLD_LABEL_CLASS,
-        isPending && 'text-(--conversation-scaffold-meta)',
-        status === 'error' && 'text-destructive',
-        status === 'warning' && 'text-amber-700 dark:text-amber-300',
-        legendary && !isPending && 'tool-memory-legendary-title text-transparent'
-      )}
-    >
-      {isPending && titleAction ? (
-        <>
-          {titleAction.prefix}
-          <span className="shimmer">{titleAction.text}</span>
-          {titleAction.suffix}
-        </>
-      ) : (
-        title
-      )}
-    </FadeText>
+    <span className="min-w-0 truncate" data-slot="tool-title">
+      <FadeText
+        className={cn(
+          SCAFFOLD_LABEL_CLASS,
+          isPending && 'text-(--conversation-scaffold-meta)',
+          status === 'error' && 'text-destructive',
+          status === 'warning' && 'text-amber-700 dark:text-amber-300',
+          legendary && !isPending && 'tool-memory-legendary-title text-transparent'
+        )}
+      >
+        {isPending && titleAction ? (
+          <>
+            {titleAction.prefix}
+            <span className="shimmer">{titleAction.text}</span>
+            {titleAction.suffix}
+          </>
+        ) : (
+          title
+        )}
+      </FadeText>
+    </span>
   )
 }
 
@@ -341,6 +353,24 @@ function useDisclosureOpen(disclosureId: string, fallbackOpen = false): boolean 
   const persistedOpen = useStore($toolDisclosureOpen(disclosureId))
 
   return persistedOpen ?? fallbackOpen
+}
+
+/** A running row's trailing meta: live MCP progress (`42% · message`, when the server sends it) + the timer. */
+function ToolRunningMeta({ seconds, toolCallId = '' }: { seconds: number; toolCallId?: string }) {
+  const sessionId = useStore(useSessionView().$runtimeId) ?? ''
+  const progress = useMemo(() => $toolProgressFor(sessionId, toolCallId), [sessionId, toolCallId])
+  const progressText = formatToolProgress(useStore(progress))
+
+  return (
+    <>
+      {progressText && (
+        <span className={cn(SCAFFOLD_META_CLASS, 'max-w-64 truncate')} data-slot="tool-progress" title={progressText}>
+          {progressText}
+        </span>
+      )}
+      <ActivityTimerText className={SCAFFOLD_META_CLASS} seconds={seconds} />
+    </>
+  )
 }
 
 function ToolEntry({ part }: ToolEntryProps) {
@@ -540,7 +570,7 @@ function ToolEntry({ part }: ToolEntryProps) {
   const trailing = !embedded ? (
     <span className="flex shrink-0 items-center gap-1.5">
       <TimelineTimestamp className={SCAFFOLD_META_CLASS} completedAt={completedAt} timestamp={timestamp} />
-      {isPending && <ActivityTimerText className={SCAFFOLD_META_CLASS} seconds={elapsed} />}
+      {isPending && <ToolRunningMeta seconds={elapsed} toolCallId={toolCallId} />}
     </span>
   ) : undefined
 
@@ -631,22 +661,14 @@ function ToolEntry({ part }: ToolEntryProps) {
               title={view.title}
               titleAction={view.titleAction}
             />
-            {!isPending && view.countLabel && (
-              <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)}>{view.countLabel}</span>
-            )}
+            {!isPending && view.countLabel && <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-meta">{view.countLabel}</span>}
             {showDiffStats && diffStats && (
               <span className="flex shrink-0 items-center gap-1 font-mono text-[0.625rem] tabular-nums">
-                {diffStats.added > 0 && (
-                  <span className="text-emerald-600 dark:text-emerald-400">+{diffStats.added}</span>
-                )}
-                {diffStats.removed > 0 && (
-                  <span className="text-rose-600 dark:text-rose-400">−{diffStats.removed}</span>
-                )}
+                {diffStats.added > 0 && <span className="text-emerald-600 dark:text-emerald-400">+{diffStats.added}</span>}
+                {diffStats.removed > 0 && <span className="text-rose-600 dark:text-rose-400">−{diffStats.removed}</span>}
               </span>
             )}
-            {!isFileEdit && !isPending && view.durationLabel && (
-              <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)}>{view.durationLabel}</span>
-            )}
+            {!isFileEdit && !isPending && view.durationLabel && <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-duration">{view.durationLabel}</span>}
           </span>
         </DisclosureRow>
       </div>
@@ -852,6 +874,7 @@ export function splitRunItems(toolNames: readonly string[]): RunItem[] {
 // ticker by default; its toggle can reveal the activity before it settles.
 function ToolRunHeader({
   completedAt,
+  count,
   live,
   onToggle,
   open,
@@ -859,12 +882,49 @@ function ToolRunHeader({
   summary
 }: {
   completedAt?: number
+  count: number
   live: boolean
   onToggle?: () => void
   open: boolean
   startedAt?: number
   summary: string
 }) {
+  const portal = usePortalShell()
+
+  if (portal) {
+    return (
+      <div data-conversation-scaffold="" data-tool-summary="">
+        <button
+          aria-expanded={onToggle ? open : undefined}
+          className="tool-summary-btn"
+          data-slot="disclosure-row-toggle"
+          disabled={!onToggle}
+          onClick={onToggle}
+          type="button"
+        >
+          <span aria-hidden className="tool-summary-icon">
+            {live ? <GlyphSpinner /> : <Codicon name="check" size="1rem" />}
+          </span>
+          <FadeText className="tool-summary-title">
+            {live ? <span className="shimmer">{summary}</span> : summary}
+          </FadeText>
+          <span className="tool-summary-count">{count} steps</span>
+          <span className="tool-summary-duration">
+            <TimelineTimestamp completedAt={completedAt} timestamp={startedAt} />
+          </span>
+          {onToggle && (
+            <Codicon
+              aria-hidden
+              className={cn('tool-summary-chevron', open && 'rotate-180')}
+              name="chevron-down"
+              size="1rem"
+            />
+          )}
+        </button>
+      </div>
+    )
+  }
+
   return (
     <div data-conversation-scaffold="" data-tool-summary="">
       <ScaffoldRow
@@ -1002,13 +1062,15 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
   )
 
   const sessionId = useStore(useSessionView().$runtimeId)
-  const approval = useStore(useMemo(() => sessionApprovalRequest(sessionId), [sessionId]))
+  // Only a command approval stands in for the turn's terminal rows; a folder
+  // or site card leaves them as they are.
+  const approval = useStore(useMemo(() => sessionCommandApprovalPending(sessionId), [sessionId]))
   const currentTurn = useAuiState(state => isCurrentTurnMessage(state.thread.messages, state.message.id))
   const disclosureId = `tool-run:${key}`
   const persistedOpen = useStore($toolDisclosureOpen(disclosureId))
   const rowOpen = useStore(useMemo(() => $anyToolDisclosureOpen(entryIds), [entryIds]))
   const enterRef = useEnterAnimation(messageRunning, `tool-run:${key}`)
-  const representedByApproval = !!approval && currentTurn && approvalActivity
+  const representedByApproval = approval && currentTurn && approvalActivity
   const expanded = count < 2 || (persistedOpen ?? rowOpen)
   const collapsed = representedByApproval && !rowOpen && !persistedOpen
   const reduced = useReducedMotion()
@@ -1018,32 +1080,97 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
   // inserting all represented rows in the outgoing card's first exit frame.
   return (
     <ToolRunDisclosureContext.Provider value={disclosureId}>
-      <motion.div
-        animate={{ height: collapsed ? 0 : 'auto' }}
-        aria-hidden={collapsed || undefined}
-        className="grid min-w-0 max-w-full gap-(--tool-row-gap) overflow-hidden"
-        data-slot="tool-block"
-        data-tool-group=""
-        inert={collapsed}
-        initial={currentTurn && approvalActivity && messageRunning && !reduced ? { height: 0 } : false}
-        ref={enterRef}
-        transition={{ duration: reduced ? 0 : 0.22, ease: 'easeInOut' }}
+      <ToolRunFrame
+        collapsed={collapsed}
+        completedAt={completedAt}
+        count={count}
+        enterRef={enterRef}
+        expanded={expanded}
+        live={live}
+        onToggle={() => setToolDisclosureOpen(disclosureId, !expanded)}
+        reduced={Boolean(reduced)}
+        representedByApproval={Boolean(representedByApproval)}
+        shouldAnimateIn={Boolean(currentTurn && approvalActivity && messageRunning && !reduced)}
+        startedAt={startedAt}
+        summary={summary}
       >
-        {count > 1 && !representedByApproval && (
-          <ToolRunHeader
-            completedAt={completedAt}
-            live={live}
-            onToggle={() => setToolDisclosureOpen(disclosureId, !expanded)}
-            open={expanded}
-            startedAt={startedAt}
-            summary={summary}
-          />
-        )}
-        {count > 1 && live && !expanded && <ToolRunTicker>{children}</ToolRunTicker>}
-        {expanded && <div className="grid min-w-0 max-w-full gap-(--tool-row-gap)">{children}</div>}
-      </motion.div>
+        {children}
+      </ToolRunFrame>
     </ToolRunDisclosureContext.Provider>
   )
+}
+
+function ToolRunFrame({
+  children,
+  collapsed,
+  completedAt,
+  count,
+  enterRef,
+  expanded,
+  live,
+  onToggle,
+  reduced,
+  representedByApproval,
+  shouldAnimateIn,
+  startedAt,
+  summary
+}: PropsWithChildren<{
+  collapsed: boolean
+  completedAt?: number
+  count: number
+  enterRef: ReturnType<typeof useEnterAnimation>
+  expanded: boolean
+  live: boolean
+  onToggle: () => void
+  reduced: boolean
+  representedByApproval: boolean
+  shouldAnimateIn: boolean
+  startedAt?: number
+  summary: string
+}>) {
+  return (
+    <motion.div
+      animate={{ height: collapsed ? 0 : 'auto' }}
+      aria-hidden={collapsed || undefined}
+      className="grid min-w-0 max-w-full gap-(--tool-row-gap) overflow-hidden"
+      data-slot="tool-block"
+      data-tool-count={count}
+      data-tool-group=""
+      data-tool-group-open={expanded ? '' : undefined}
+      inert={collapsed}
+      initial={shouldAnimateIn ? { height: 0 } : false}
+      ref={enterRef}
+      transition={{ duration: reduced ? 0 : 0.22, ease: 'easeInOut' }}
+    >
+      {count > 1 && !representedByApproval && (
+        <ToolRunHeader
+          completedAt={completedAt}
+          count={count}
+          live={live}
+          onToggle={onToggle}
+          open={expanded}
+          startedAt={startedAt}
+          summary={summary}
+        />
+      )}
+      {count > 1 && live && !expanded && <ToolRunTicker>{children}</ToolRunTicker>}
+      {expanded && (
+        <div className="grid min-w-0 max-w-full gap-(--tool-row-gap)" data-tool-steps="">
+          {children}
+        </div>
+      )}
+    </motion.div>
+  )
+}
+
+// The name the run splitter classifies a part by: connector and MCP calls are cards, and so is set_theme
+// reached through the tool_call bridge (a reloaded transcript).
+function toolGroupKey(toolName: string, args: ToolCallMessagePartProps['args']): string {
+  if (connectorCalls(toolName, args).length || mcpTargets(toolName, args).length) {
+    return CONNECTION_CARD_KEY
+  }
+
+  return setThemeCall(toolName, args) ? SET_THEME_TOOL : toolName
 }
 
 /**
@@ -1070,13 +1197,7 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
   const toolNameKey = useAuiState(state =>
     state.message.parts
       .slice(Math.max(0, startIndex), endIndex + 1)
-      .map(part =>
-        part.type === 'tool-call'
-          ? connectorCalls(part.toolName, part.args).length || mcpTargets(part.toolName, part.args).length
-            ? CONNECTION_CARD_KEY
-            : part.toolName
-          : ''
-      )
+      .map(part => (part.type === 'tool-call' ? toolGroupKey(part.toolName, part.args) : ''))
       .join('\u0000')
   )
 

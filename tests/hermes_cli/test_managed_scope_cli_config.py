@@ -77,16 +77,18 @@ def test_a_managed_model_leaf_keeps_the_users_bare_model_name(homes):
         assert model["provider"] == "openrouter"
 
 
-@pytest.mark.parametrize("yaml_value, value, section, key", [
-    ("false", False, "display", "streaming"),
-    ("0", 0, "terminal", "lifetime_seconds"),
-    ("null", None, "model", "provider"),
-    ("0", 0, "openrouter", "min_coding_score"),
+@pytest.mark.parametrize("user_file", ["", "{section}:\n  {key}: {user_value}\n"])
+@pytest.mark.parametrize("yaml_value, value, section, key, user_value", [
+    ("false", False, "display", "streaming", "true"),
+    ("0", 0, "terminal", "lifetime_seconds", "900"),
+    ("null", None, "model", "provider", "openrouter"),
+    ("0", 0, "openrouter", "min_coding_score", "0.7"),
 ])
-def test_a_managed_falsy_value_beats_the_cli_only_default(homes, yaml_value, value, section, key):
+def test_a_managed_falsy_value_beats_the_cli_default_and_the_user(
+        homes, user_file, yaml_value, value, section, key, user_value):
     """A managed ``false``/``0``/``null`` is a value the administrator set, not an unset key."""
     home, managed = homes
-    (home / "config.yaml").write_text("", encoding="utf-8")
+    (home / "config.yaml").write_text(user_file.format(section=section, key=key, user_value=user_value), encoding="utf-8")
     (managed / "config.yaml").write_text(f"{section}:\n  {key}: {yaml_value}\n", encoding="utf-8")
     from hermes_cli import managed_scope
 

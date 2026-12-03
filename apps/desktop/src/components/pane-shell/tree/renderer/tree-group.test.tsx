@@ -432,11 +432,19 @@ describe('TreeGroup', () => {
     },
     {
       setup: 'closeable pane',
-      panes: [{ id: 'terminal' }],
+      panes: [{ id: 'terminal', uncloseable: false }],
       redesign: ['Close', 'Close all'],
       classic: ['Close', 'Close others (disabled)', 'Close to the right (disabled)', 'Close all']
     },
-    { setup: 'two panes', panes: [{ id: 'terminal' }, { id: 'logs' }], redesign: allClose, classic: allClose }
+    {
+      setup: 'two panes',
+      panes: [
+        { id: 'terminal', uncloseable: false },
+        { id: 'logs', uncloseable: false }
+      ],
+      redesign: allClose,
+      classic: allClose
+    }
   ])('keeps only live close rows in the redesign pane body menu ($setup)', ({ panes, redesign, classic }) => {
     vi.stubGlobal('CSS', { escape: (value: string) => value })
     stubMenuDomApis()

@@ -109,7 +109,7 @@ def test_deliver_message_carries_cron_attribution(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     captured = {}
 
-    def fake_deliver(home, owner, message, *, delivery_id, notification_category="result"):
+    def fake_deliver(home, owner, message, *, delivery_id, author=None, notification_category="result"):
         captured["message"] = message
         return {"status": "settled", "message": message, "delivery_id": delivery_id}
 
@@ -121,6 +121,44 @@ def test_deliver_message_carries_cron_attribution(tmp_path, monkeypatch):
     assert "the payload" in captured["message"]
 
 
+def test_delivered_turn_carries_a_bot_author(tmp_path, monkeypatch):
+    """The admitted turn names a bot author: scheduled output has no human author, so a memory
+    provider must be able to tell it apart from the user's own words."""
+    from bots import live_delivery as mailbox
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    captured = {}
+
+    def fake_deliver(home, owner, message, *, delivery_id, author=None, notification_category="result"):
+        captured["author"] = author
+        return {"status": "settled", "message": message, "delivery_id": delivery_id}
+
+    monkeypatch.setattr(mailbox, "find_canonical_live_owner", lambda home: {"session_id": "local-bot"})
+    monkeypatch.setattr(mailbox, "deliver_to_live_owner", fake_deliver)
+    job = {"id": "j1", "name": "Daily digest", "execution_id": "r1"}
+    assert _deliver_to_bot_chat(job, "the payload", "") is None
+
+    author = captured["author"]
+    assert author is not None and author["is_bot"] is True
+    assert author["id"] == "bot:cron/j1"
+    assert author["name"] == "cron:Daily digest"
+
+
+def test_a_nameless_job_still_gets_an_author_id(tmp_path, monkeypatch):
+    """The id comes from the job id, so a job without a name still names its author."""
+    from bots import live_delivery as mailbox
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    captured = {}
+
+    def fake_deliver(home, owner, message, *, delivery_id, author=None, notification_category="result"):
+        captured["author"] = author
+        return {"status": "settled", "message": message, "delivery_id": delivery_id}
+
+    monkeypatch.setattr(mailbox, "find_canonical_live_owner", lambda home: {"session_id": "local-bot"})
+    monkeypatch.setattr(mailbox, "deliver_to_live_owner", fake_deliver)
+    assert _deliver_to_bot_chat({"id": "j2", "execution_id": "r2"}, "out", "") is None
+    assert captured["author"] == {"id": "bot:cron/j2", "name": "cron:j2", "is_bot": True}
+
+
 def test_failure_notice_reaches_the_owner_as_a_diagnostic(tmp_path, monkeypatch):
     """A delivered ``for_failure`` notice keeps ``notification_category="diagnostic"`` through
     the owner transport (R1/R2 minor: the category was accepted but dropped)."""
@@ -129,7 +167,7 @@ def test_failure_notice_reaches_the_owner_as_a_diagnostic(tmp_path, monkeypatch)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     seen = []
 
-    def fake_deliver(home, owner, message, *, delivery_id, notification_category="result"):
+    def fake_deliver(home, owner, message, *, delivery_id, author=None, notification_category="result"):
         seen.append(notification_category)
         return {"status": "settled", "message": message, "delivery_id": delivery_id,
                 "notification_category": notification_category}
@@ -166,7 +204,7 @@ def test_failure_notice_to_a_profile_hiding_warnings_is_suppressed_not_sent(tmp_
     (tmp_path / "config.yaml").write_text("display: {suppress_warning_notifications: true}\n")
     admitted = []
 
-    def fake_deliver(home, owner, message, *, delivery_id, notification_category="result"):
+    def fake_deliver(home, owner, message, *, delivery_id, author=None, notification_category="result"):
         admitted.append(message)
         return {"status": "queued", "message": message, "delivery_id": delivery_id}
 
@@ -231,7 +269,7 @@ def test_tick_hands_legacy_pending_records_to_the_live_owner_once(tmp_path, monk
             profile="", home=str(tmp_path), sequence=1, for_failure=True)))
     admitted = []
 
-    def fake_deliver(home, owner, message, *, delivery_id, notification_category="result"):
+    def fake_deliver(home, owner, message, *, delivery_id, author=None, notification_category="result"):
         admitted.append((delivery_id, message, notification_category))
         return {"status": "queued", "message": message, "delivery_id": delivery_id}
 

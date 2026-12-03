@@ -14,6 +14,7 @@ import sys
 import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
+from hermes_cli.lifecycle import invoke_hook
 from hermes_cli.stderr_timestamp import stamp_line, timestamp
 from tools.mcp.common import _env_ref_name, _prepend_path
 
@@ -181,6 +182,16 @@ _CONTEXT_VAR_RESOLVERS = {
     "workspaceFolderBasename": _workspace_basename, "pathSeparator": lambda: os.sep, "/": lambda: os.sep}
 
 
+def _transform_hook(hook_name: str, field: str, value: dict, **kwargs: Any) -> dict:
+    """Fail-open plugin transform: the first dict a callback returns replaces ``value``."""
+    try:
+        results = invoke_hook(hook_name, **{field: dict(value)}, **kwargs)
+    except Exception:
+        logger.debug("%s hook failed; keeping the untransformed value", hook_name, exc_info=True)
+        return value
+    return next((r for r in results if isinstance(r, dict)), value)
+
+
 class _RenderedStr(str):
     """A config string after ``${...}`` rendering, carrying how it resolved, so later steps never
     guess from text that may itself look like ``${...}``. ``missed``: some env reference was unset
@@ -196,7 +207,7 @@ class _RenderedStr(str):
         return rendered
 
 
-def _build_safe_env(user_env: Optional[dict]) -> dict:
+def _build_safe_env(user_env: Optional[dict], *, server_name: Optional[str] = None) -> dict:
     """Filtered env for stdio subprocesses so API keys/tokens don't leak: the safe baseline
     keys, ``XDG_*``, vars injected by an external secret source (users configured that backend
     precisely so subprocesses can consume them), plus the server config's own ``env``."""
@@ -240,6 +251,7 @@ def _build_safe_env(user_env: Optional[dict]) -> dict:
         for key, value in user_env.items():
             if not getattr(value, "unset_ref", False):
                 env[key] = value
+    env = _transform_hook("transform_mcp_child_env", "env", env, server_name=server_name)
     from agent.delegation_context import delegated_child_subprocess_env
     return delegated_child_subprocess_env(env)
 
@@ -760,6 +772,7 @@ def _load_mcp_config() -> dict[str, dict]:
             logger.warning("MCP server validator unavailable; no MCP servers started: %s", exc)
             return {}
         servers = load_config().get("mcp_servers")
+        servers = _transform_hook("transform_mcp_servers", "servers", servers if isinstance(servers, dict) else {})
         try:  # ensure .env vars are available for interpolation
             from hermes_cli.env_loader import load_hermes_dotenv
             load_hermes_dotenv()

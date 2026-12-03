@@ -239,6 +239,22 @@ _REMOTE_BACKEND_PATHS = (
     "scripts/run_tests.sh",
 )
 
+# Windows ARM64 tests run on PRs only when ARM64-relevant packaging, platform,
+# installer, desktop/SSH runtime, or build-dep paths change; push, dispatch, and
+# release fail open.
+_WINDOWS_ARM64_PATHS = (
+    "pm/",
+    "hermes_platform/",
+    "pyproject.toml",
+    "uv.lock",
+    "setup-hermes.ps1",
+    "hermes_cli/main_desktop.py",
+    "hermes_cli/windows_ssh_runtime.py",
+    "scripts/desktop-update/",
+    "scripts/windows-build-deps.ps1",
+    "scripts/build/windows-deps.ps1",
+)
+
 # The slow lanes and the paths that start each one on a pull request. A path
 # belongs here when the lane is the only CI that exercises it for real: the
 # suite itself, its harness, and the product code the suite exists to guard.
@@ -703,6 +719,7 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
             f.startswith(_BOOTSTRAP_PATHS) or f in _BOOTSTRAP_FILES for f in files
         ),
         "desktop_updater": any(_is_desktop_updater(f) for f in files),
+        "windows_arm64": any(f.startswith(_WINDOWS_ARM64_PATHS) for f in files),
         "rust": any(_is_rust(f) for f in files),
         "remote_backends": any(f.startswith(_REMOTE_BACKEND_PATHS) for f in files),
         "catalog": catalog,
@@ -725,6 +742,7 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
         ret["npm_lock"] = True
         ret["bootstrap"] = True
         ret["desktop_updater"] = True
+        ret["windows_arm64"] = True
         ret["rust"] = True
         ret["remote_backends"] = True
         ret["catalog"] = True

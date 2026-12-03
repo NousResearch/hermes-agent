@@ -19,6 +19,38 @@ import tempfile
 from pm.progress import run_contained
 
 _PROVIDER = Path("scripts/build/windows-deps.ps1")
+_OPENSSL_FILES = ("include/openssl/ssl.h", "lib/libcrypto.lib", "lib/libssl.lib")
+
+
+def windows_environment_ready(env: Mapping[str, str]) -> bool:
+    """True when *env* already carries an initialized ARM64 MSVC/Clang/Rust/OpenSSL toolchain."""
+    folded = {k.upper(): v for k, v in env.items()}
+    if (
+        folded.get("VSCMD_ARG_HOST_ARCH", "").lower() != "arm64"
+        or folded.get("VSCMD_ARG_TGT_ARCH", "").lower() != "arm64"
+        or not folded.get("INCLUDE")
+        or not folded.get("LIB")
+        or folded.get("OPENSSL_STATIC") != "1"
+    ):
+        return False
+    openssl_dir = folded.get("OPENSSL_DIR")
+    clang = folded.get("CC_AARCH64_PC_WINDOWS_MSVC")
+    linker = folded.get("CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER")
+    if not (openssl_dir and clang and linker):
+        return False
+    prefix = Path(openssl_dir)
+    if not (
+        Path(clang).is_file()
+        and Path(linker).is_file()
+        and all((prefix / rel).is_file() for rel in _OPENSSL_FILES)
+    ):
+        return False
+    path = folded.get("PATH")
+    return bool(
+        path
+        and shutil.which("cl.exe", path=path)
+        and (shutil.which("rustc.exe", path=path) or shutil.which("rustc", path=path))
+    )
 
 
 def prepare_windows_environment(*, source: Path, state: Path, env: Mapping[str, str]) -> dict[str, str]:
@@ -59,7 +91,10 @@ def source_build_environment(source: Path) -> dict[str, str] | None:
         return None
     from pm.index_config import bridged_index_settings
 
-    prepared = prepare_windows_environment(source=source, state=store_root().parent, env=os.environ)
+    if windows_environment_ready(os.environ):
+        prepared = dict(os.environ)
+    else:
+        prepared = prepare_windows_environment(source=source, state=store_root().parent, env=os.environ)
     # managed_environment translates pip's index knobs only for the ambient
     # environment; this one replaces it, so mirrors must ride along.
     prepared.update(bridged_index_settings(os.environ))

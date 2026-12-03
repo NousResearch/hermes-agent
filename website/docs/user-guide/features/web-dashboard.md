@@ -669,23 +669,34 @@ there is nothing to migrate.
 
 #### Moving it during `hermes update` {#moving-it-during-hermes-update}
 
-When an update finishes on the new code and still finds an old `hermes dashboard` / `hermes serve` backend
-of this profile, it runs the same dry run (`--apply --dry-run --json`). If the plan has no blocker and nothing
-that must be moved by hand, the update runs `--apply --yes` itself and prints the result: the address now
-served by the gateway's Webapp, that each browser signs in again, and the `--restore` command that undoes it.
-It never passes `--force-interrupt`. Otherwise it prints its notice, the reason, and the command to run:
+When an update finishes on the new code and it met an old `hermes dashboard` / `hermes serve` backend, it runs
+the same dry run (`--apply --dry-run --json`) for that profile, and for each other profile whose backend it met,
+after it has folded per-profile gateways into one (so each plan sees the gateways the fold left). If a plan has
+no blocker and nothing that must be moved by hand, the update starts the move itself (`--apply --yes --detach`,
+never `--force-interrupt`) and prints the result: the address now served by the gateway's Webapp, that each
+browser signs in again, and the `--restore` command that undoes it. The move runs in the background, outside
+the updater's process group and service unit, so an update started by Hermes Desktop, the gateway's `/update`
+or the dashboard's **Update now** button moves it too. The whole step waits at most 6 minutes; a move still
+running then keeps running, the update says so and `--status` follows it.
+
+Otherwise it prints its notice, the reason, and the command to run:
 
 - a chat turn is running on the old backend, or its activity cannot be read;
-- anything else the dry run lists as a blocker, or a backend moved by hand (exit 6: Docker, Nix, a system
-  unit, Windows, a host without a user service manager);
+- the address asks for no sign-in (a loopback bind such as the default `127.0.0.1`): after a move it would
+  open only through `hermes webapp`, so bookmarks and clients that use its page token would stop working;
+- anything else the dry run lists as a blocker (another profile's backend served by the default gateway after
+  the fold, for example), or a backend moved by hand (exit 6: Docker, Nix, a system unit, Windows, a host
+  without a user service manager);
 - an earlier move of this profile was rolled back, failed, or was undone with `--restore`, or its
   `backend_migration.json` cannot be read: the update does not try again by itself;
-- the update did not finish (a gateway restart or another follow-up is owed): the next update tries again;
+- the update did not finish (a gateway restart or another follow-up is owed), or the dry run or the start did
+  not finish in time: the next update tries again;
 - `gateway.auto_old_backend_migration` is `false` in the default profile's config (`hermes config set
   gateway.auto_old_backend_migration false`). Only the automatic path reads it; `--apply` proceeds.
 
-The update itself never fails because of this step. A move it started runs to its end (it is never stopped
-half-way); if it fails it is rolled back like any other run, and `--status` shows it.
+Each profile's outcome is kept in `logs/backend-migration-update.json` in its home. The update itself never
+fails because of this step. A move it started runs to its end (it is never stopped half-way); if it fails it
+is rolled back like any other run, and `--status` shows it.
 
 The plan's "The move also" list (JSON `takes_over`) names what the move stops or replaces besides the old
 backend:

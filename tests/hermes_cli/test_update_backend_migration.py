@@ -1,8 +1,9 @@
 """``hermes update`` moves an old dashboard/serve backend to the gateway by itself only when the move's own plan
 is clean, and otherwise prints the old-backend notice with why it did not (``update_backend_migration``).
 
-The engine is a child process (``gateway migrate --backends --apply ...``); these tests replace that child
-with recorded calls, and one test runs the real dry run on an empty home.
+The engine runs as child processes (``gateway migrate --backends --apply --dry-run``, ``--apply --detach``,
+``--status``); these tests replace those children with recorded calls, and one test runs the real dry run on
+an empty home.
 """
 import json
 import subprocess
@@ -22,50 +23,70 @@ TOKEN = "t" * 32
 
 def _plan(**overrides) -> dict:
     plan = {"nothing_to_do": False, "blockers": [], "unsupported": [], "old_address": "0.0.0.0:9119",
+            "new_address": "0.0.0.0:9119", "public_url": None, "keep_webapp_address": False,
+            "old_backend": {"supervisor": "systemd", "unit": "hermes-dashboard.service"},
             "steps": [{"name": "preflight", "title": "check"}]}
     plan.update(overrides)
     return {"applied": False, "dry_run": True, "steps": plan["steps"], "plan": plan,
-            "expect_token": TOKEN if plan["steps"] else None}
+            "expect_token": TOKEN if plan["old_backend"] else None}
 
 
 class Engine:
-    """Stands in for the two engine children: the dry run answers *data*, the apply exits *code* and, on 0,
-    writes the ``done`` record the real engine writes."""
+    """Stands in for the engine's children. The dry run answers *data*; the detached start answers *started*;
+    ``--status`` answers *final* (a state, or a payload), after which the real engine's manifest is written."""
 
-    def __init__(self, monkeypatch, home: Path, data=None, code: int | None = 0):
-        self.home, self.data, self.code = home, data if data is not None else _plan(), code
-        self.dry_runs, self.applies = 0, []
+    def __init__(self, monkeypatch, home: Path, data=None, final="done", started=None):
+        self.home, self.data, self.final = home, data if data is not None else _plan(), final
+        self.started = started if started is not None else {"detached": True, "outcome": "started", "log": "L"}
+        self.dry_runs, self.applies, self.homes = 0, [], []
         monkeypatch.setattr(mig, "dry_run", self._dry_run)
-        monkeypatch.setattr(mig, "_apply", self._apply)
+        monkeypatch.setattr(mig, "_start", self._start)
+        monkeypatch.setattr(mig, "_follow", self._follow)
         monkeypatch.setattr(mig, "opted_out", lambda _home: False)
 
-    def _dry_run(self, home):
+    def _dry_run(self, home, timeout=None):
         self.dry_runs += 1
-        return (self.data, "") if self.data else (None, "the dry run printed no plan (exit 1)")
+        self.homes.append(home)
+        return (self.data, "") if self.data else (None, "the dry run printed no result (exit 1)")
 
-    def _apply(self, home, token):
+    def _start(self, home, token, budget):
         self.applies.append(token)
-        if self.code == 0:
-            (Path(home) / "backend_migration.json").write_text(json.dumps({"state": "done"}), encoding="utf-8")
-        return self.code
+        return self.started, ""
+
+    def _follow(self, home, budget):
+        if self.final is None:
+            return None
+        status: dict = self.final if isinstance(self.final, dict) else {
+            "state": self.final, "message": "verify failed", "old_address": "0.0.0.0:9119",
+            "new_address": "0.0.0.0:9119"}
+        if status["state"] in ("done", "rolled_back", "failed"):
+            (Path(home) / "backend_migration.json").write_text(json.dumps({"state": status["state"]}),
+                                                                encoding="utf-8")
+        return status
 
 
 def _restart(incomplete=False):
     return SimpleNamespace(incomplete=incomplete)
 
 
-def _move(home, restart=None, update_complete: bool | None = True):
-    mig.move_or_explain(home, NOTICE, _restart() if restart is None else restart, update_complete=update_complete)
+def _move(home, restart=None, update_complete: bool | None = True, **kw):
+    mig.move_or_explain(home, NOTICE, _restart() if restart is None else restart, update_complete=update_complete,
+                        **kw)
 
 
-def test_a_clean_plan_is_applied_once_with_its_token_and_the_next_update_leaves_it_alone(tmp_path, monkeypatch,
+def _record(home) -> dict:
+    return json.loads((Path(home) / "logs" / mig.RECORD_NAME).read_text(encoding="utf-8"))
+
+
+def test_a_clean_plan_is_moved_once_in_the_background_and_the_next_update_leaves_it_alone(tmp_path, monkeypatch,
                                                                                          capsys):
     engine = Engine(monkeypatch, tmp_path)
     _move(tmp_path)
     assert engine.applies == [TOKEN]
     out = capsys.readouterr().out
-    assert "Moving the old backend on 0.0.0.0:9119 to the gateway" in out
-    assert "gateway.auto_old_backend_migration: false" in out
+    assert NOTICE in out and "Moving it to the gateway now" in out
+    assert "✓ Moved: 0.0.0.0:9119 now serves the Webapp" in out and "signs in again" in out
+    assert "--backends --restore" in out and _record(tmp_path)["outcome"] == "moved"
     _move(tmp_path)  # a second update that still found a backend: the record says it was moved once
     assert engine.applies == [TOKEN] and engine.dry_runs == 1
     out = capsys.readouterr().out
@@ -117,6 +138,16 @@ def test_every_blocker_is_counted_and_the_first_is_named(tmp_path, monkeypatch, 
     assert "Not moved automatically: first problem (and 1 more; the dry run lists them)." in capsys.readouterr().out
 
 
+def test_a_refusal_about_where_the_command_runs_is_left_to_the_background_run(tmp_path, monkeypatch):
+    """An update started inside the old backend's unit (the dashboard's Update button) or the gateway's (its
+    /update) gets the engine's 'runs inside ... --detach' refusal from the dry run; the detached run is not."""
+    inside = ("This command runs inside hermes-gateway.service, which the migration restarts and a rollback "
+              "stops. Run it from a terminal, or with --detach.")
+    engine = Engine(monkeypatch, tmp_path, _plan(blockers=[inside], steps=[]))
+    _move(tmp_path)
+    assert engine.applies == [TOKEN]
+
+
 def test_a_backend_the_plan_moves_by_hand_is_left_to_the_user(tmp_path, monkeypatch, capsys):
     unsupported = [{"supervisor": "s6", "instructions": "The backend is an s6 slot declared by the container image."}]
     engine = Engine(monkeypatch, tmp_path, _plan(unsupported=unsupported, steps=[]))
@@ -124,20 +155,43 @@ def test_a_backend_the_plan_moves_by_hand_is_left_to_the_user(tmp_path, monkeypa
     assert engine.applies == []
     out = capsys.readouterr().out
     assert "moved by hand, not by `hermes update`: The backend is an s6 slot" in out
-    assert "To move it yourself" not in out  # the dry run's steps, named in the notice, are the way
+    assert "--apply --dry-run" in out
+
+
+@pytest.mark.parametrize("move_link_only", [False, True])
+def test_a_loopback_backend_without_sign_in_moves_only_when_the_policy_says_so(tmp_path, monkeypatch, capsys,
+                                                                             move_link_only):
+    monkeypatch.setattr(mig, "MOVE_LAUNCH_LINK_ONLY", move_link_only)
+    engine = Engine(monkeypatch, tmp_path, _plan(old_address="127.0.0.1:9200", new_address="127.0.0.1:9200"))
+    _move(tmp_path)
+    out = capsys.readouterr().out
+    if move_link_only:
+        assert engine.applies == [TOKEN] and "webapp` (a one-use link)" in out
+    else:
+        assert engine.applies == []
+        assert "127.0.0.1:9200 asks for no sign-in" in out and "webapp` (a one-use link)" in out
+        assert "To move it yourself:" in out and "gateway migrate --backends --apply" in out
+
+
+def test_the_policy_default_keeps_launch_link_only_backends(tmp_path):
+    assert mig.MOVE_LAUNCH_LINK_ONLY is False
+    assert mig.launch_link_only(_plan(new_address="127.0.0.1:9200")["plan"]) is True
+    assert mig.launch_link_only(_plan(new_address="0.0.0.0:9200")["plan"]) is False  # sign-in gate engages
+    assert mig.launch_link_only(_plan(new_address="127.0.0.1:9200", keep_webapp_address=True)["plan"]) is False
 
 
 def test_nothing_to_move_prints_the_notice_as_before(tmp_path, monkeypatch, capsys):
-    engine = Engine(monkeypatch, tmp_path, _plan(nothing_to_do=True, steps=[]))
+    engine = Engine(monkeypatch, tmp_path, _plan(nothing_to_do=True, steps=[], old_backend=None))
     _move(tmp_path)
     assert engine.applies == [] and capsys.readouterr().out == f"\n{NOTICE}\n"
 
 
-def test_a_dry_run_without_a_plan_moves_nothing(tmp_path, monkeypatch, capsys):
+def test_a_dry_run_without_a_plan_is_deferred_to_the_next_update(tmp_path, monkeypatch, capsys):
     engine = Engine(monkeypatch, tmp_path, data={})
     engine.data = None
     _move(tmp_path)
-    assert engine.applies == [] and "the dry run printed no plan" in capsys.readouterr().out
+    assert engine.applies == [] and "the next `hermes update` tries again" in capsys.readouterr().out
+    assert _record(tmp_path)["outcome"] == "deferred"
 
 
 def test_the_opt_out_moves_nothing_and_says_so(tmp_path, monkeypatch, capsys):
@@ -162,6 +216,7 @@ def test_an_unfinished_update_moves_nothing(tmp_path, monkeypatch, capsys, resta
     _move(tmp_path, restart=restart, update_complete=complete)
     assert engine.dry_runs == 0 and engine.applies == []
     assert "the update did not finish on the new code" in capsys.readouterr().out
+    assert _record(tmp_path)["outcome"] == "deferred"
 
 
 @pytest.mark.parametrize("followups, moves", [([], True), ([{"step": "gateway_restart"}], False),
@@ -174,27 +229,111 @@ def test_an_older_release_tail_is_judged_by_its_receipt(tmp_path, monkeypatch, f
     assert bool(engine.applies) is moves
 
 
-@pytest.mark.parametrize("code, says", [
-    (4, "rolled back"), (5, "rollback did not finish"), (3, "refused when it checked again"),
-    (8, "changed while the update checked it"), (9, "exited 9"),
+@pytest.mark.parametrize("final, says, outcome", [
+    ("rolled_back", "rolled back, so the old backend serves 0.0.0.0:9119 again", "rolled_back"),
+    ("failed", "rollback did not finish", "failed"),
+    ({"state": "failed", "refused": True, "message": "the background migration did not start (exit 3): busy"},
+     "Not moved: the background migration did not start", "not_moved"),
 ])
-def test_a_failed_move_says_what_state_it_left(tmp_path, monkeypatch, capsys, code, says):
-    Engine(monkeypatch, tmp_path, code=code)
+def test_a_failed_move_says_what_state_it_left(tmp_path, monkeypatch, capsys, final, says, outcome):
+    Engine(monkeypatch, tmp_path, final=final)
     _move(tmp_path)
     out = capsys.readouterr().out
-    assert says in out and "--backends --status" in out
+    assert says in out and _record(tmp_path)["outcome"] == outcome
 
 
-def test_a_move_past_the_wait_is_left_running(tmp_path, monkeypatch, capsys):
-    Engine(monkeypatch, tmp_path, code=None)
+def test_a_move_that_did_not_start_is_tried_again_by_the_next_update(tmp_path, monkeypatch, capsys):
+    Engine(monkeypatch, tmp_path, started={"detached": False, "outcome": "refused", "message": "no systemd-run"})
     _move(tmp_path)
-    assert "still running" in capsys.readouterr().out
+    assert "Not moved: no systemd-run. Nothing changed; the next `hermes update` tries again." in \
+        capsys.readouterr().out
+    assert _record(tmp_path)["outcome"] == "deferred"
+
+
+def test_a_move_past_the_budget_is_left_running_and_recorded(tmp_path, monkeypatch, capsys):
+    Engine(monkeypatch, tmp_path, final="running")
+    _move(tmp_path)
+    assert "still running in the background" in capsys.readouterr().out
+    assert _record(tmp_path)["outcome"] == "running"
+
+
+def test_the_budget_bounds_every_child_and_the_status_wait(tmp_path, monkeypatch):
+    """The real follow loop with a status that never finishes: it stops at the budget, and the children it
+    starts get no more time than is left."""
+    timeouts = []
+    assert mig._run_json(tmp_path, ("x",), 0, "the dry run")[1].startswith("the update's time")
+
+    def run_json(home, args, timeout, what):
+        timeouts.append(timeout)
+        return {"state": "running"}, ""
+    monkeypatch.setattr(mig, "_run_json", run_json)
+    monkeypatch.setattr(mig, "_POLL_SECONDS", 0.01)
+    budget = mig.Budget(0.2)
+    assert mig._follow(tmp_path, budget) == {"state": "running"}
+    assert budget.left() <= 0.2 and all(t <= 0.2 for t in timeouts) and len(timeouts) >= 2
 
 
 def test_without_an_update_outcome_only_the_notice_is_printed(tmp_path, monkeypatch, capsys):
     engine = Engine(monkeypatch, tmp_path)
     mig.move_or_explain(tmp_path, NOTICE, None, update_complete=None)
     assert engine.dry_runs == 0 and capsys.readouterr().out == f"\n{NOTICE}\n"
+
+
+def test_a_sibling_profiles_backend_is_planned_in_its_own_home_and_named(tmp_path, monkeypatch, capsys):
+    """After the multiplex fold the sibling is served by the default home's gateway: the engine's owner check
+    blocks its plan, and the update names it and why."""
+    work = tmp_path / "profiles" / "work"
+    work.mkdir(parents=True)
+    owner = ("Profile work is served by another home's gateway (/h), whose Webapp settings are that home's, so "
+             "this dry run does not plan the move.")
+    engine = Engine(monkeypatch, tmp_path, _plan(blockers=[owner], steps=[]))
+    mig.move_or_explain(tmp_path, None, _restart(), update_complete=True, siblings=(("work", work),))
+    assert engine.homes == [work] and engine.applies == []
+    out = capsys.readouterr().out
+    assert "old Hermes backend of profile work" in out and "served by another home's gateway" in out
+    assert "-p work gateway migrate --backends --apply" in out
+
+
+def test_a_sibling_with_nothing_left_to_move_prints_nothing(tmp_path, monkeypatch, capsys):
+    work = tmp_path / "w"
+    work.mkdir()
+    Engine(monkeypatch, tmp_path, _plan(nothing_to_do=True, steps=[], old_backend=None))
+    mig.move_or_explain(tmp_path, None, _restart(), update_complete=True, siblings=(("w", work),))
+    assert capsys.readouterr().out == ""
+
+
+def test_one_profiles_failure_does_not_hide_the_next(tmp_path, monkeypatch, capsys):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    engine = Engine(monkeypatch, tmp_path)
+    real = engine._dry_run
+
+    def flaky(home, timeout=None):
+        if home == a:
+            raise RuntimeError("boom")
+        return real(home, timeout)
+    monkeypatch.setattr(mig, "dry_run", flaky)
+    mig.move_or_explain(tmp_path, None, _restart(), update_complete=True, siblings=(("a", a), ("b", b)))
+    out = capsys.readouterr().out
+    assert "profile a" in out and "boom" in out and engine.applies == [TOKEN]
+
+
+def test_the_update_names_sibling_backends_it_saw(tmp_path, monkeypatch):
+    from hermes_cli import profiles
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(profiles, "get_active_profile_name", lambda: "default")
+    monkeypatch.setattr(profiles, "get_profile_dir", lambda name: tmp_path / name)
+    plan = UpdatePlan(profiles=["default", "work", "gone"],
+                      runtimes=[RuntimeRecord("dashboard", "work", 7, "systemd"),
+                                RuntimeRecord("dashboard", "gone", 8, "systemd")])
+    assert update_backend_notice.sibling_profiles_with_old_backend(plan, _restart()) == (("work", work),)
+    assert update_backend_notice.update_saw_old_backend(plan, _restart()) is False
+    seen = {}
+    monkeypatch.setattr(mig, "move_or_explain", lambda home, notice, restart, **kw: seen.update(kw, notice=notice))
+    update_backend_notice.print_old_backend_notice(plan, _restart(), update_complete=True)
+    assert seen == {"update_complete": True, "siblings": (("work", work),), "notice": None}
 
 
 @pytest.mark.parametrize("error", [RuntimeError("boom"), SystemExit(3)])
@@ -218,7 +357,7 @@ def test_the_tail_passes_the_update_outcome(monkeypatch):
     monkeypatch.setattr(update_backend_notice, "old_backend_notice", lambda: NOTICE)
     monkeypatch.setattr(mig, "move_or_explain", lambda home, notice, restart, **kw: seen.update(kw, notice=notice))
     update_backend_notice.print_old_backend_notice(UpdatePlan(), _restart(), update_complete=False)
-    assert seen == {"update_complete": False, "notice": NOTICE}
+    assert seen == {"update_complete": False, "siblings": (), "notice": NOTICE}
 
 
 def test_the_plan_json_is_found_after_other_output():

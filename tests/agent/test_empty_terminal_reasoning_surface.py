@@ -54,8 +54,9 @@ def _build_agent(tmp_path, monkeypatch):
         platform="cli",
     )
     # Route through the non-streaming _interruptible_api_call path so the
-    # monkeypatched fake responses are what the loop consumes.
-    agent._disable_streaming = True
+    # monkeypatched fake responses are what the loop consumes. Seeded too: the turn
+    # seam re-arms a bare fallback flag (#25723).
+    agent._disable_streaming = agent._disable_streaming_seed = True
     # The fixture route is opted in through its custom_providers entry (no constructor
     # ``capabilities=``, as on CLI/TUI). Private reasoning tests move to an untrusted route.
     agent._custom_providers = _OPTED_IN_PROVIDERS

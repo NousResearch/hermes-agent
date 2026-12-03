@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from hermes_constants import hermes_home_key, reset_hermes_home_override, set_hermes_home_override
+from tools.mcp import policy
 
 
 def _tool():
@@ -91,7 +92,7 @@ def test_same_named_server_with_other_credentials_is_a_separate_connection(two_p
     # B's differently-authenticated 'x' is a connect candidate, not shadowed by A's ledger entries.
     assert "x" in disc._select_new_servers({"x": cfg_b})
     assert not disc._connect_cooldown_active("y")
-    assert handlers._check_circuit_breaker("x") is None
+    assert policy._check_circuit_breaker("x") is None
 
     # One server's identity resolver raising refuses adoption of that server only: discovery for
     # B's scope survives and A's healthy same-identity connection is still adopted.
@@ -266,10 +267,10 @@ def test_untrusted_adopter_of_a_full_profiles_connection_keeps_its_own_trust_gat
 
     two_profiles("b")
     assert reg.register_connected_into_current_scope({"x": cfg_b}) == 1
-    assert handlers._trust_gate_check("x", "t") is not None and asked
+    assert policy._trust_gate_check("x", "t") is not None and asked
 
     two_profiles("a")
-    assert handlers._trust_gate_check("x", "t") is None and len(asked) == 1
+    assert policy._trust_gate_check("x", "t") is None and len(asked) == 1
 
 
 def test_parallel_safe_opt_in_is_per_profile(two_profiles):

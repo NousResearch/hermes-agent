@@ -28,30 +28,15 @@ from tools.mcp.errors import (
     _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _mcp_call_failed_message)
 from tools.mcp.liveness import liveness_for
 from tools.mcp.policy import (
-    _NOT_CONFIGURED,
-    _NO_TRUST_KEY,
-    _TRUST_GATE_ARGUMENTS_MAX_CHARS,
-    _TRUST_GATE_ARGUMENTS_TRUNCATION_MARKER,
     RetrySafety,
     _RefusedRetry,
     _StdioChildExited,
-    _ask_for_call,
     _check_circuit_breaker,
-    _configured_trust,
-    _format_trust_gate_arguments,
-    _is_secret_argument_name,
-    _mask_secret_fields,
     _never_reached_server,
-    _raw_server_entry_trust,
-    _raw_tool_read_only_hint,
     _record_call_outcome,
     _result_is_error,
     _strike,
-    _tool_is_read_only,
-    _trust_approval_key,
     _trust_gate_check,
-    _trust_granted,
-    _untrusted,
     classify_retry_safety,
 )
 
@@ -180,15 +165,24 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
                    needs_reauth=True, server=server_name)
 
 
+def _claim_tool_call_status(statuses: dict, code: int) -> bool:
+    """True (once) when one of this call's own ``tools/call`` requests ENDED on *code*.
+
+    Only removes matching *code* entries so sibling recoverers (e.g. 401 vs 404) on the same
+    call cannot wipe each other's request-local evidence.
+    """
+    matched = [rid for rid, status in statuses.items() if status == code]
+    for rid in matched:
+        statuses.pop(rid, None)
+    return bool(matched)
+
+
 def _claim_tool_call_401(statuses: dict) -> bool:
-    """True (once) when one of this call's own ``tools/call`` requests ENDED on 401. mcp >= 2.0 Streamable
-    HTTP reports that 401 only as a generic INTERNAL_ERROR, so the status survives only in *statuses*, which
-    the response hook (:func:`~tools.mcp.errors._make_http_rejection_recorder`) fills per JSON-RPC id. A 401
-    the OAuth flow recovered was overwritten by the resent leg's status, so a later 500 on it stays a plain
-    failure: an auth retry there would re-run a tool that may already have run."""
-    refused = 401 in statuses.values()
-    statuses.clear()
-    return refused
+    return _claim_tool_call_status(statuses, 401)
+
+
+def _claim_tool_call_404(statuses: dict) -> bool:
+    return _claim_tool_call_status(statuses, 404)
 
 
 def _http_auth_shape(server_name: str) -> Optional[str]:
@@ -208,7 +202,8 @@ def _http_auth_shape(server_name: str) -> Optional[str]:
 
 
 def _handle_session_expired_and_retry(server_name: str, exc: BaseException, retry_call, op_description: str,
-                                      *, call_may_have_side_effects: bool = False):
+                                      *, call_may_have_side_effects: bool = False,
+                                      swallowed_404: Callable[[], bool] = lambda: False):
     """Transport reconnect + one retry on session expiry; None to fall through. Skips
     ``handle_401``: the token is valid, only the server-side session is stale.
 
@@ -224,17 +219,13 @@ def _handle_session_expired_and_retry(server_name: str, exc: BaseException, retr
     healed but the call is never re-run; the model gets an ``outcome_uncertain`` error instead (same
     contract as the mid-call stdio death path). Callers pass True unless the tool is positively read-only.
     """
-    srv = _lookup_reconnectable_server(server_name, require_loop=True)
     http_404 = (
-        srv is not None
-        and isinstance(getattr(srv, "_http_rejection", None), dict)
-        and srv._http_rejection.get("status") == 404
-        and getattr(getattr(exc, "error", None), "code", None) in (404, -32601, -32603)
+        getattr(getattr(exc, "error", None), "code", None) in (404, -32601, -32603)
+        and swallowed_404()
     )
     if not _is_session_expired_error(exc) and not http_404:
         return None
-    if http_404:
-        srv._http_rejection.pop("status", None)
+    srv = _lookup_reconnectable_server(server_name, require_loop=True)
     if call_may_have_side_effects:
         # Even without a signallable server the outcome is still uncertain: a generic "call failed"
         # would invite the model to re-invoke a write that may already have landed.
@@ -277,10 +268,11 @@ def _handle_stdio_child_exited_and_retry(server_name: str, exc: Exception, retry
     """
     if not isinstance(exc, _StdioChildExited):
         return None
+    pre_dispatch = classify_retry_safety(server_name, "", exc=exc) is RetrySafety.PRE_DISPATCH
     reconnected = False
     srv = _lookup_reconnectable_server(server_name)
     if srv is not None:
-        action = "reconnecting without replay" if exc.in_flight else "respawning and retrying once"
+        action = "respawning and retrying once" if pre_dispatch else "reconnecting without replay"
         logger.info("MCP server '%s': %s found the stdio subprocess dead (%s); %s.",
                     server_name, op_description, exc, action)
         if _mcp_loop_running():
@@ -288,7 +280,7 @@ def _handle_stdio_child_exited_and_retry(server_name: str, exc: Exception, retry
                 server_name, srv, op_description=op_description, timeout=_core._STDIO_RESPAWN_WAIT_SEC)
         else:  # No MCP loop to wait on (non-async adapters, tests): still request the respawn.
             _loop._signal_reconnect(srv)
-    if exc.in_flight:
+    if not pre_dispatch:
         return _strike(
             server_name,
             _STDIO_OUTCOME_UNCERTAIN_MSG.format(s=server_name),
@@ -719,7 +711,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             return error
         # Only a readOnlyHint=True tool on a trust: full server is replay-safe after session expiry;
         # a 401 is always pre-dispatch so the auth recoverer keeps its retry for every tool.
-        read_only = _tool_is_read_only(server_name, tool_name)
+        read_only = classify_retry_safety(server_name, tool_name) is RetrySafety.SAFE_READ_ONLY
         # Policy belongs to the CALLER, not the adopted connection's owner. Resolve
         # it before crossing to the MCP loop and keep it fixed through recovery.
         with _core._lock:
@@ -742,6 +734,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
 
         async def _call():
             nonlocal reached_server
+            statuses.clear()
             _TOOL_CALL_STATUSES.set(statuses)  # local to this attempt's task; its POSTs inherit it
             async with _tool_call_scope(server, parallel, turn_callbacks), _track_inflight_rpc(
                     server, server_name, op, retry_safe=read_only):
@@ -764,7 +757,11 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             _core._bump_server_error(server_name)
             logger.error("MCP tool %s/%s call failed: %s", server_name, tool_name, exc)
 
-        session_expired = partial(_handle_session_expired_and_retry, call_may_have_side_effects=not read_only)
+        session_expired = partial(
+            _handle_session_expired_and_retry,
+            call_may_have_side_effects=not read_only,
+            swallowed_404=partial(_claim_tool_call_404, statuses),
+        )
         auth = partial(_handle_auth_error_and_retry,
                        swallowed_401=partial(_claim_tool_call_401, statuses))
         try:

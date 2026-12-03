@@ -909,6 +909,10 @@ FTS_STALE_KEY = "fts_stale"
 # Durable diagnostic for stale FTS recovery blocked across process restarts.
 FTS_REBUILD_DEFERRAL_KEY = "fts_rebuild_deferral"
 
+# The message_uid backfill: "1" once every legacy row is minted; the cursor is the highest rowid it has walked.
+MESSAGE_UID_BACKFILL_DONE = "message_uid_backfill"
+MESSAGE_UID_BACKFILL_CURSOR = "message_uid_backfill_id"
+
 
 # ── Legacy (v22 / inline-content) FTS DDL ──────────────────────────────
 # Used ONLY to keep an existing pre-v23 install's search working and its

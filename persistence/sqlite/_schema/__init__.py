@@ -1,6 +1,7 @@
 """The SQLite backend's state.db schema: ``_init_schema``, column reconciliation, the data-migration ladder
 and the FTS setup the open and write paths run, over the DDL in ``_schema_ddl``. ``fts_tables`` holds the search-index
-tables' lowest-level operations (which this runtime can serve, how each is regenerated from ``messages``).
+tables' lowest-level operations (which this runtime can serve, how each is regenerated from ``messages``) and
+``messages_pk`` the rebuild that gives ``messages`` its declared key.
 
 The functions that touch the store take its holder first (``holder``), which provides the connection, the
 write lock and the ``state_meta`` accessors they call.
@@ -35,6 +36,8 @@ from storage_errors import is_fts_scoped_corruption_error, is_sqlite_lock_error
 
 from .._schema_ddl import (
     DEFERRED_INDEX_SQL, FTS_REBUILD_DEFERRAL_KEY,
+    MESSAGE_UID_BACKFILL_CURSOR as _MESSAGE_UID_BACKFILL_CURSOR,
+    MESSAGE_UID_BACKFILL_DONE as _MESSAGE_UID_BACKFILL_DONE,
     FTS_SQL, FTS_STALE_KEY, FTS_STORAGE_VERSION, FTS_TRIGRAM_SQL, LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL,
     SCHEMA_SQL, SCHEMA_VERSION, _FTS5_SHADOW_SUFFIXES, _non_continuation_child_sql, _FTS_TRIGGERS, _drop_orphan_fts_shadow_tables,
     SESSIONS_LIST_REVISION_SQL,
@@ -45,6 +48,7 @@ from .fts_tables import (
     _CLEAR_REBUILD_MARKERS_SQL, _db_has_legacy_inline_fts, _fts_table_probe, _is_fts5_unavailable_error,
     _is_trigram_unavailable_error, _rebuild_fts_indexes, _warn_fts5_unavailable, _warn_trigram_unavailable,
 )
+from .messages_pk import heal_messages_id_pk
 
 if TYPE_CHECKING:
     from .._holder import StoreHolder
@@ -103,8 +107,6 @@ _FTS_HOLDER_FUTILE_SECONDS = 1800.0
 _FTS_STALE_RETRY_SECONDS = 60.0
 _FTS_STALE_RETRY_MAX_SECONDS = 3600.0
 # message_uid legacy backfill: rows per UPDATE (short write-lock holds) and the extra time one open may spend.
-_MESSAGE_UID_BACKFILL_DONE = "message_uid_backfill"
-_MESSAGE_UID_BACKFILL_CURSOR = "message_uid_backfill_id"
 _MESSAGE_UID_BACKFILL_CHUNK = 2000
 _MESSAGE_UID_BACKFILL_BUDGET_S = 1.0
 
@@ -1087,6 +1089,10 @@ def _init_schema(holder: StoreHolder):
         # Existing FTS triggers would still fire though this runtime cannot read their
         # targets. Drop only the triggers; a future FTS5 runtime recreates them.
         _drop_fts_triggers(cursor)
+    # Last of the table-shape repairs, and before anything names a row by messages.id: the search triggers a stale
+    # or FTS5-less runtime just dropped are not re-created (the FTS setup below restores what it can serve), and the
+    # search views and triggers the rebuild leaves behind read a keyed table.
+    heal_messages_id_pk(holder, cursor)
 
     row = cursor.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
     if row is None:
@@ -1294,9 +1300,11 @@ def _advance_message_uid_backfill(holder: StoreHolder, cursor: sqlite3.Cursor) -
     simply has no uid, which every reader already treats as "no identity yet".
 
     The walk is keyed on ``rowid``, not ``id``: on the declared table ``id INTEGER PRIMARY KEY`` is the
-    rowid alias (same plan), but a store converted from JSONL still carries ``id TEXT`` with no PRIMARY
-    KEY (``_reconcile_columns`` adds columns, never rebuilds the key), where ``MAX(id)`` is a str and an
-    ``id`` range compares lexicographically (#141467)."""
+    rowid alias (same plan), but a store converted from JSONL opens on ``id TEXT`` with no PRIMARY KEY
+    (``_reconcile_columns`` adds columns, never rebuilds the key), where ``MAX(id)`` is a str and an
+    ``id`` range compares lexicographically (#141467). The keyless table is rebuilt into the declared key
+    earlier in the same open (#143402), which moves rows whose rowid then follows a stored id, so that
+    rebuild starts an unfinished walk over."""
     if _meta_row(cursor, _MESSAGE_UID_BACKFILL_DONE) is not None:
         return
     row = _meta_row(cursor, _MESSAGE_UID_BACKFILL_CURSOR)

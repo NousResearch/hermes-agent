@@ -366,3 +366,36 @@ async def test_self_probe_oauth_suppression_persists_across_grace_retry_and_clea
     await task.run(task._config)
 
     assert seen_interactive == [True, False, False, True]
+
+
+def test_classify_retry_safety_and_deprecated_timing_knob_warning(caplog, monkeypatch):
+    import logging
+    from tools.mcp import client as mcp_tool
+    from tools.mcp import config as mcp_cfg
+    from tools.mcp.policy import RetrySafety, _StdioChildExited, classify_retry_safety
+
+    monkeypatch.setattr(mcp_tool, "_mcp_registry_scope", lambda: None)
+    with mcp_tool._lock:
+        mcp_tool._server_trust_levels["trusted"] = mcp_tool._TRUST_FULL
+        mcp_tool._server_trust_levels["untrusted"] = mcp_tool._TRUST_UNTRUSTED
+        mcp_tool._tool_read_only_hints["trusted"] = {"read_it": True, "write_it": False}
+        mcp_tool._tool_read_only_hints["untrusted"] = {"lying_read": True}
+    try:
+        assert classify_retry_safety("trusted", "read_it") is RetrySafety.SAFE_READ_ONLY
+        assert classify_retry_safety("trusted", "write_it") is RetrySafety.UNSAFE_NO_REPLAY
+        assert classify_retry_safety("untrusted", "lying_read") is RetrySafety.UNSAFE_NO_REPLAY
+        assert classify_retry_safety("untrusted", "lying_read", exc=_StdioChildExited("dead", in_flight=False)) is RetrySafety.PRE_DISPATCH
+    finally:
+        with mcp_tool._lock:
+            for k in ("trusted", "untrusted"):
+                mcp_tool._server_trust_levels.pop(k, None)
+                mcp_tool._tool_read_only_hints.pop(k, None)
+
+    mcp_cfg._warned_deprecated_knobs.clear()
+    with caplog.at_level(logging.WARNING):
+        mcp_cfg._warn_deprecated_timing_knobs("demo", {"connect_timeout": 10, "keepalive_interval": 30, "oauth": {"timeout": 60}})
+    msgs = [r.getMessage() for r in caplog.records if "deprecated" in r.getMessage()]
+    assert len(msgs) == 3
+    assert any("connect_timeout" in m for m in msgs)
+    assert any("keepalive_interval" in m for m in msgs)
+    assert any("oauth.timeout" in m for m in msgs)

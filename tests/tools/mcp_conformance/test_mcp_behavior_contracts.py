@@ -132,6 +132,8 @@ def test_http_streamable_discover_and_call(stateless: bool):
         assert "w1" in write_out
         assert srv.faults.call_counts["read_item"] == 1
         assert srv.faults.call_counts["write_item"] == 1
+        assert "server/discover" in srv.faults.methods_seen
+        assert "2026-07-28" in srv.faults.protocol_versions_seen
 
 
 def test_http_untrusted_readonly_hint_never_replays_on_404(monkeypatch: pytest.MonkeyPatch):

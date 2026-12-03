@@ -592,5 +592,11 @@ def _is_session_expired_error(exc: BaseException) -> bool:
             return False
         # Messages vary across SDK versions/servers: a narrow allow-list of stable substrings avoids false positives.
         msg = str(current).lower()
-        found = found or isinstance(current, transport_error_types) or any(m in msg for m in _SESSION_EXPIRED_MARKERS)
+        err_code = getattr(getattr(current, "error", None), "code", None)
+        found = (
+            found
+            or err_code == 404
+            or isinstance(current, transport_error_types)
+            or any(m in msg for m in _SESSION_EXPIRED_MARKERS)
+        )
     return found

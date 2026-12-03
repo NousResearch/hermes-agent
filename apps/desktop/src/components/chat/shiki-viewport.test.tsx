@@ -123,7 +123,7 @@ describe('viewport-gated code highlighting (HADESK-348)', () => {
     // a hidden or `content-visibility: hidden` pane. Nothing may treat that as
     // "already visible": the block must stay plain until the observer reports
     // an intersection.
-    const { container } = render(<SyntaxHighlighter code={CODE} components={COMPONENTS} />)
+    const { container } = render(<SyntaxHighlighter code={CODE} components={COMPONENTS} language="typescript" />)
 
     // Same rs-root > pre.shiki > code shape and exact text as highlighted
     // markup, so swapping tokens in cannot shift layout.
@@ -146,7 +146,7 @@ describe('viewport-gated code highlighting (HADESK-348)', () => {
   it('observes against the enclosing chat scroll container, not the window', () => {
     const { container } = render(
       <div data-slot="aui_thread-viewport">
-        <SyntaxHighlighter code={CODE} components={COMPONENTS} />
+        <SyntaxHighlighter code={CODE} components={COMPONENTS} language="typescript" />
       </div>
     )
 
@@ -160,7 +160,7 @@ describe('viewport-gated code highlighting (HADESK-348)', () => {
   })
 
   it('latches after the first intersection and never reverts on scroll-away', async () => {
-    render(<SyntaxHighlighter code={CODE} components={COMPONENTS} />)
+    render(<SyntaxHighlighter code={CODE} components={COMPONENTS} language="typescript" />)
     deliverIntersection(true)
     await screen.findByTestId('shiki-container')
 
@@ -172,7 +172,7 @@ describe('viewport-gated code highlighting (HADESK-348)', () => {
   })
 
   it('unobserves and disconnects the shared observer once the block latches', async () => {
-    const { unmount } = render(<SyntaxHighlighter code={CODE} components={COMPONENTS} />)
+    const { unmount } = render(<SyntaxHighlighter code={CODE} components={COMPONENTS} language="typescript" />)
     const observer = observers[0]
     const target = [...observer.targets][0]
 
@@ -187,12 +187,12 @@ describe('viewport-gated code highlighting (HADESK-348)', () => {
     // allocate a fresh observer instead of reusing the disconnected one.
     unmount()
     highlightCache.clear()
-    render(<SyntaxHighlighter code={CODE} components={COMPONENTS} />)
+    render(<SyntaxHighlighter code={CODE} components={COMPONENTS} language="typescript" />)
     expect(observers).toHaveLength(2)
   })
 
   it('unobserves and disconnects on unmount before any intersection', () => {
-    const { unmount } = render(<SyntaxHighlighter code={CODE} components={COMPONENTS} />)
+    const { unmount } = render(<SyntaxHighlighter code={CODE} components={COMPONENTS} language="typescript" />)
     const observer = observers[0]
     const target = [...observer.targets][0]
 
@@ -260,7 +260,7 @@ describe('viewport-gated code highlighting (HADESK-348)', () => {
   it('falls back to immediate highlighting when IntersectionObserver is unavailable', async () => {
     globalThis.IntersectionObserver = undefined as unknown as typeof IntersectionObserver
 
-    render(<SyntaxHighlighter code={CODE} components={COMPONENTS} />)
+    render(<SyntaxHighlighter code={CODE} components={COMPONENTS} language="typescript" />)
 
     await screen.findByTestId('shiki-container')
     expect(codeToHtml).toHaveBeenCalledTimes(1)

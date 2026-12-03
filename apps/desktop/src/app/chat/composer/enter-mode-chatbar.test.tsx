@@ -49,7 +49,7 @@ vi.mock('@/themes', () => ({ useTheme: () => ({ availableThemes: [], themeName: 
 
 vi.mock('./attachments', () => ({ AttachmentList: () => null }))
 vi.mock('./context-menu', () => ({ ContextMenu: () => null }))
-vi.mock('./controls', () => ({ ComposerControls: () => null }))
+vi.mock('./controls', () => ({ ComposerControls: () => null, ComposerModelRow: () => null }))
 vi.mock('./status-stack', () => ({ ComposerStatusStack: ({ children }: PropsWithChildren) => <>{children}</> }))
 vi.mock('./status-stack/coding-row', () => ({ CodingStatusRow: () => null }))
 vi.mock('./trigger-popover', () => ({ ComposerTriggerPopover: () => null }))
@@ -123,27 +123,32 @@ vi.mock('./hooks/use-composer-url-dialog', async () => {
       }) satisfies ComposerUrlDialogResult
   }
 })
-vi.mock('./hooks/use-composer-voice', () => ({
-  useComposerVoice: () =>
-    ({
-      conversation: {
-        end: vi.fn(),
-        level: 0,
-        muted: false,
-        start: vi.fn(),
-        status: 'idle',
-        stopTurn: vi.fn(),
-        toggleMute: vi.fn()
-      },
-      dictate: vi.fn(),
-      endConversation: vi.fn(),
-      handleToggleAutoSpeak: vi.fn(),
-      startConversation: vi.fn(),
-      voiceActivityState: { elapsedSeconds: 0, level: 0, status: 'idle' },
-      voiceConversationActive: false,
-      voiceStatus: 'idle'
-    }) satisfies ComposerVoiceResult
-}))
+vi.mock('./hooks/use-composer-voice', async () => {
+  const { atom } = await import('nanostores')
+  const levelStore = atom(0)
+
+  return {
+    useComposerVoice: () =>
+      ({
+        conversation: {
+          end: vi.fn(),
+          levelStore,
+          muted: false,
+          start: vi.fn(),
+          status: 'idle',
+          stopTurn: vi.fn(),
+          toggleMute: vi.fn()
+        },
+        dictate: vi.fn(),
+        endConversation: vi.fn(),
+        handleToggleAutoSpeak: vi.fn(),
+        startConversation: vi.fn(),
+        voiceActivityState: { elapsedSeconds: 0, levelStore, status: 'idle' },
+        voiceConversationActive: false,
+        voiceStatus: 'idle'
+      }) satisfies ComposerVoiceResult
+  }
+})
 vi.mock('./hooks/use-composer-trigger', async importOriginal => {
   const React = (await vi.importActual('react')) as typeof ReactModule
   const actual = await importOriginal<Record<string, unknown>>()

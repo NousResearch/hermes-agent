@@ -801,6 +801,9 @@ DEFAULT_CONFIG = {
     },
 
     "display": {
+        # TUI completed verbose tool-trail Args/Result previews (independent of live rendering).
+        "tool_progress_max_chars": 800,
+        "tool_progress_max_lines": 12,
         "compact": False,
         "personality": "",
         "resume_display": "full",

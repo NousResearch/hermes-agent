@@ -1,6 +1,7 @@
 import { atom, computed } from 'nanostores'
 
 import { MOUSE_TRACKING } from '../config/env.js'
+import { VERBOSE_TRAIL_MAX_CHARS, VERBOSE_TRAIL_MAX_LINES } from '../config/limits.js'
 import { ZERO } from '../domain/usage.js'
 import { t } from '../i18n/runtime.js'
 import { bootTheme } from '../lib/themeBoot.js'
@@ -39,6 +40,8 @@ const buildUiState = (): UiState => ({
   statusBarFields: null,
   streaming: true,
   timestamps: false,
+  toolProgressMaxChars: VERBOSE_TRAIL_MAX_CHARS,
+  toolProgressMaxLines: VERBOSE_TRAIL_MAX_LINES,
   // Last session's resolved theme paints frame one (flash-free boot, like
   // the desktop's hermes-boot-* keys); DEFAULT_THEME only on first launch.
   theme: bootTheme ?? DEFAULT_THEME,

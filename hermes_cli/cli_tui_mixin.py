@@ -1277,8 +1277,7 @@ class CLITuiMixin:
     def _tui_make_approval_number_handler(self, idx):
         def handler(event):
             if self._approval_state and idx < len(self._approval_state["choices"]):
-                self._approval_state["selected"] = idx
-                self._handle_approval_selection()
+                self._handle_approval_selection(idx)
                 event.app.invalidate()
         return handler
 

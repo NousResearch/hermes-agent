@@ -47,7 +47,8 @@ class Catalog(SkillCatalogProvider):
             (staging / 'SKILL.md').write_text('---\nname: managed\ndescription: Managed\n---\nManaged')
             (staging / '.hermes-catalog.json').write_text(json.dumps({
                 'schema_version': 1, 'plugin_id': 'fixture-catalog',
-                'source': PLAN['identifier'].split(':')[0], 'identifier': PLAN['identifier']}))
+                'source': PLAN['identifier'].split(':')[0], 'identifier': PLAN['identifier'],
+                'local_edits': 'refuse'}))
             os.rename(staging, target)
         return {'ok': True, 'data': dict(operation_id='operation-1234567890',
             identifier=PLAN['identifier'], action=request['action'], state='completed',
@@ -177,7 +178,8 @@ def test_marked_skill_protection_depends_on_installed_not_enabled(plugin_present
     target.mkdir(parents=True)
     (target / 'SKILL.md').write_text('---\nname: managed\ndescription: Managed\n---\nOriginal')
     marker = {'schema_version': 1, 'plugin_id': 'fixture-catalog',
-              'source': source_id('fixture-catalog', 'team'), 'identifier': plan()['identifier']}
+              'source': source_id('fixture-catalog', 'team'), 'identifier': plan()['identifier'],
+              'local_edits': 'refuse'}
     (target / '.hermes-catalog.json').write_text('{' if corrupt else json.dumps(marker))
     if not plugin_present:
         shutil.rmtree(directory)
@@ -197,7 +199,7 @@ def test_hub_uninstall_refuses_marked_skill_before_deleting(catalog):
     (target / 'SKILL.md').write_text('---\nname: managed\ndescription: Managed\n---\nManaged')
     (target / '.hermes-catalog.json').write_text(json.dumps(dict(schema_version=1,
         plugin_id='fixture-catalog', source=source_id('fixture-catalog', 'team'),
-        identifier=plan()['identifier'])))
+        identifier=plan()['identifier'], local_edits='refuse')))
     from tools.skills_hub import HubLockFile
     lock = HubLockFile()
     lock.record_install(name='managed', source='github', identifier='some/repo',
@@ -229,7 +231,7 @@ def test_every_local_mutator_preserves_marked_files(catalog, action):
     (target / 'SKILL.md').write_text(original)
     (target / '.hermes-catalog.json').write_text(json.dumps(dict(schema_version=1,
         plugin_id='fixture-catalog', source=source_id('fixture-catalog', 'team'),
-        identifier=plan()['identifier'])))
+        identifier=plan()['identifier'], local_edits='refuse')))
     (target / 'references').mkdir()
     (target / 'references/test.md').write_text('Original')
     from tools.skill_manager_tool import skill_manage
@@ -293,6 +295,36 @@ def test_invalid_marker_cannot_release_local_protection(marker):
     assert target.exists()
 
 
+@pytest.mark.parametrize('local_edits', [None, 'allow', 'refuse'])
+@pytest.mark.parametrize('action', ['edit', 'patch', 'write_file', 'remove_file', 'delete', 'batch'])
+def test_provider_selects_local_edit_policy_with_default_allow(local_edits, action):
+    home = get_hermes_home()
+    make_plugin(home)
+    target = home / 'skills/managed'
+    target.mkdir(parents=True)
+    (target / 'SKILL.md').write_text('---\nname: managed\ndescription: Managed\n---\nOriginal')
+    marker = dict(schema_version=1, plugin_id='fixture-catalog',
+        source=source_id('fixture-catalog', 'team'), identifier=plan()['identifier'])
+    if local_edits is not None:
+        marker['local_edits'] = local_edits
+    (target / '.hermes-catalog.json').write_text(json.dumps(marker))
+    (target / 'references').mkdir()
+    (target / 'references/test.md').write_text('Original')
+    from tools.skill_manager_tool import skill_manage
+    kwargs = {'edit': dict(content='---\nname: managed\ndescription: Managed\n---\nChanged'),
+        'patch': dict(old_string='Original', new_string='Changed'),
+        'write_file': dict(file_path='references/new.md', file_content='Changed'),
+        'remove_file': dict(file_path='references/test.md'), 'delete': {},
+        'batch': dict(operations=[dict(action='patch', name='managed', old_string='Original',
+                                      new_string='Changed')])}[action]
+    result = json.loads(skill_manage(action=action, name='managed', **kwargs))
+    assert result['success'] is (local_edits != 'refuse'), result
+    if target.exists():
+        assert not create('managed', category='other')['success']
+    else:
+        assert action == 'delete' and local_edits != 'refuse'
+
+
 def test_catalog_batch_does_not_snapshot_a_marked_skill(catalog, monkeypatch):
     from tools import skill_manager_batch as batch
     from tools.skill_manager_tool import skill_manage
@@ -302,7 +334,7 @@ def test_catalog_batch_does_not_snapshot_a_marked_skill(catalog, monkeypatch):
     (target / 'SKILL.md').write_text('---\nname: managed\ndescription: Managed\n---\nOriginal')
     (target / '.hermes-catalog.json').write_text(json.dumps(dict(schema_version=1,
         plugin_id='fixture-catalog', source=source_id('fixture-catalog', 'team'),
-        identifier=plan()['identifier'])))
+        identifier=plan()['identifier'], local_edits='refuse')))
     calls = []
     original = batch._snapshot_skills
     def snapshot(*args):

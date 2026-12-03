@@ -422,7 +422,7 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
     from hermes_constants import mkdir_under_hermes_home
     try:
         with skill_file_lock(provenance.lock_path()):
-            provenance.refuse(skill_dir, target, name=name)
+            provenance.refuse(skill_dir, target, name=name if action == 'create' else None)
             mkdir_under_hermes_home(target.parent)
             atomic_write_text(target, content, preserve_mode=True, create_mode=0o644)
     except provenance.CatalogError as exc:

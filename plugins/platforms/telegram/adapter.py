@@ -6359,10 +6359,39 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 break
         return chat_topic, topic_skill
 
+    @classmethod
+    def _is_topic_thread_anchor(cls, message: Message) -> bool:
+        """True when ``reply_to_message`` is the thread's root, not something the user quoted.
+
+        DM topics (and forum topics) attach the topic's opening message as ``reply_to_message``
+        on messages that are not replies at all, and that opening message is a service message
+        with no body. Treating it as a quote made every turn in a topic look like an
+        unrecoverable reply (#163653).
+        """
+        replied = getattr(message, "reply_to_message", None)
+        if replied is None:
+            return False
+        if getattr(replied, "forum_topic_created", None) or getattr(replied, "direct_messages_topic_created", None):
+            return True
+        has_body = bool(
+            getattr(replied, "text", None)
+            or getattr(replied, "caption", None)
+            or any(getattr(replied, attr, None) for attr in (
+                "photo", "document", "video", "audio", "voice", "animation", "sticker",
+                "poll", "location", "venue", "contact", "dice", "game")))
+        if has_body:
+            return False
+        # Inside a topic a bodyless reply target is the thread's own anchor: Telegram echoes the
+        # body of every genuine quote, so there is nothing the user could have quoted.
+        return bool(cls._effective_message_thread_id(message))
+
     def _reply_context(self, message: Message) -> tuple:
         """``(reply_to_id, reply_to_text)`` for the replied-to message: Telegram's native partial quote
         first, then text/caption (hidden link URLs inlined), rich echo, then the sent index."""
         if not message.reply_to_message:
+            return None, None
+        if self._is_topic_thread_anchor(message):
+            # Threading anchor, not a quote: no id and no body, so nothing downstream invents one.
             return None, None
         reply_to_id = str(message.reply_to_message.message_id)
         quote = getattr(message, "quote", None)

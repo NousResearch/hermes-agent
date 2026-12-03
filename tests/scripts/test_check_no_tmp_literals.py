@@ -137,3 +137,62 @@ def test_baseline_entries_are_burned_down_not_grown(tmp_path, monkeypatch, capsy
 
     monkeypatch.setattr(mod, "_BASELINE", {"tools/a.py": 2})
     assert mod.main(["--all"]) == 1  # burn-down view ignores the baseline
+
+
+def test_base_scopes_scan_to_changed_files_and_fails_open_on_guard_edit(tmp_path, monkeypatch, capsys):
+    import os
+    import subprocess
+
+    mod = _load()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(
+        GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+        GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.com",
+        GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.com",
+    )
+
+    def git(*args: str) -> str:
+        proc = subprocess.run(["git", *args], cwd=repo, env=env, capture_output=True, text=True, check=True)
+        return proc.stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    (repo / "plugin-catalog").mkdir()
+    (repo / "plugin-catalog" / "drift.yaml").write_text("description: caches /tmp left behind\n", encoding="utf-8")
+    (repo / "tools").mkdir()
+    (repo / "tools" / "clean.py").write_text("X = 1\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base with pre-existing drift")
+    base = git("rev-parse", "HEAD")
+
+    # Unrelated PR change passes under --base despite pre-existing catalog drift on main.
+    (repo / "tools" / "clean.py").write_text("X = 2\n", encoding="utf-8")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_ok.py").write_text('P = "/tmp/ok-in-test"\n', encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "unrelated PR change")
+
+    monkeypatch.setattr(mod, "ROOT", repo)
+    monkeypatch.setattr(mod, "_BASELINE", {})
+    assert mod.main(["--base", base]) == 0
+    assert mod.main([]) == 1  # full scan still catches pre-existing drift
+    capsys.readouterr()
+
+    # A PR that introduces a /tmp literal in a changed file still fails under --base.
+    (repo / "tools" / "clean.py").write_text('X = "/tmp/bad"\n', encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "PR introduces /tmp")
+    assert mod.main(["--base", base]) == 1
+    out = capsys.readouterr().out
+    assert "tools/clean.py:1" in out
+    assert "plugin-catalog/drift.yaml" not in out
+
+    # Editing the guard itself fails open to a full-repo scan.
+    (repo / "tools" / "clean.py").write_text("X = 3\n", encoding="utf-8")
+    (repo / "scripts").mkdir()
+    (repo / "scripts" / "check_no_tmp_literals.py").write_text("# edited\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "guard edit")
+    assert mod.main(["--base", base]) == 1
+    assert "plugin-catalog/drift.yaml:1" in capsys.readouterr().out

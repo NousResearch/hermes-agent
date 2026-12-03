@@ -28,7 +28,22 @@ REPO = Path(__file__).resolve().parents[2]
 _BAD_INDEX = {"i/crlf", "i/mixed"}
 
 
-def offenders(root: Path) -> list[str]:
+def _changed_paths(root: Path, base: str) -> set[str] | None:
+    """Added/modified/renamed paths since *base*, or None to fail open to a full-index check."""
+    proc = subprocess.run(
+        ["git", "diff", "--name-only", "--diff-filter=ACMR", "-z", base, "HEAD"],
+        cwd=root, capture_output=True, stdin=subprocess.DEVNULL, timeout=120, check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    rels = {r.decode("utf-8", errors="surrogateescape") for r in proc.stdout.split(b"\0") if r}
+    if ".gitattributes" in rels or "scripts/ci/check_line_endings.py" in rels:
+        return None
+    return rels
+
+
+def offenders(root: Path, base: str | None = None) -> list[str]:
+    changed = _changed_paths(root, base) if base else None
     proc = subprocess.run(["git", "ls-files", "--eol", "-z"], cwd=root, capture_output=True,
                           stdin=subprocess.DEVNULL, timeout=120, check=False)
     if proc.returncode != 0:
@@ -38,6 +53,8 @@ def offenders(root: Path) -> list[str]:
         if not record:
             continue
         info, _, path = record.decode("utf-8", errors="surrogateescape").partition("\t")
+        if changed is not None and path not in changed:
+            continue
         index_eol, _worktree_eol, attr = (info.split() + ["", "", ""])[:3]
         if index_eol in _BAD_INDEX and "-text" not in attr and "eol=crlf" not in attr:
             found.append(path)
@@ -55,10 +72,11 @@ def fix(root: Path, paths: list[str]) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Fail when a tracked text file is stored with CRLF.")
     parser.add_argument("--fix", action="store_true", help="rewrite offenders with LF and stage them")
+    parser.add_argument("--base", help="only check paths added/modified since this git revision (fails open on .gitattributes or guard edits)")
     parser.add_argument("--root", type=Path, default=REPO, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
-        found = offenders(args.root)
+        found = offenders(args.root, base=args.base)
     except (RuntimeError, OSError) as exc:
         print(f"::error::git ls-files --eol failed: {exc}")
         return 2

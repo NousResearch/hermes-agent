@@ -317,6 +317,70 @@ def test_doctor_reports_vercel_backend_diagnostics(monkeypatch, tmp_path):
     assert "super-secret-value" not in out  # never echoes the token value
 
 
+_VERCEL_TRIPLE = {"VERCEL_TOKEN": "token-secret-value", "VERCEL_PROJECT_ID": "prj_x", "VERCEL_TEAM_ID": "team_x"}
+_VERCEL_TRIPLE_DOTENV = "".join(f"{k}={v}\n" for k, v in _VERCEL_TRIPLE.items())
+_MUX = "gateway:\n  multiplex_profiles: true\n"
+
+
+@pytest.mark.parametrize(("default_cfg", "profile_cfg", "dotenv", "env", "expect", "absent"), [
+    # Single-profile: the SDK's own resolution, so OIDC is fine.
+    ("{}\n", None, "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"}, ["OIDC token via VERCEL_OIDC_TOKEN"],
+     ["Vercel auth refused"]),
+    # The multiplexer routes every profile's sandboxes and never uses OIDC for them.
+    (_MUX, None, "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"},
+     ["Vercel auth refused by the multi-profile gateway", "VERCEL_PROJECT_ID"], ["oidc-secret-value"]),
+    # OIDC beside the profile's own triple: the gateway uses the triple.
+    (_MUX, "{}\n", _VERCEL_TRIPLE_DOTENV, {"VERCEL_OIDC_TOKEN": "oidc-secret-value", **_VERCEL_TRIPLE},
+     ["the multi-profile gateway uses"], ["Vercel auth refused", "token-secret-value"]),
+    # A shell-only triple never reaches a named profile's routed scope.
+    (_MUX, "{}\n", "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value", **_VERCEL_TRIPLE},
+     ["Vercel auth refused by the multi-profile gateway", "missing VERCEL_TOKEN, VERCEL_PROJECT_ID"], []),
+    # A quoted-blank token is stripped by the routed create, which refuses it (access-token branch too).
+    (_MUX, "{}\n", 'VERCEL_TOKEN="  "\nVERCEL_PROJECT_ID=prj_x\nVERCEL_TEAM_ID=team_x\n',
+     {**_VERCEL_TRIPLE, "VERCEL_TOKEN": "  "}, ["Vercel auth refused by the multi-profile gateway (",
+                                               "missing VERCEL_TOKEN in"], []),
+    # A standalone profile is not served by the multiplexer; its own gateway uses OIDC.
+    (_MUX, "gateway:\n  standalone: true\n", "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"},
+     ["OIDC token via VERCEL_OIDC_TOKEN"], ["Vercel auth refused"]),
+    # An unparseable default config.yaml is reported, not a traceback.
+    ("gateway: [multiplex_profiles: true\n", "{}\n", "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"},
+     ["Vercel auth under the multi-profile gateway unknown", "ParserError"], []),
+], ids=["single", "mux-oidc-only", "mux-oidc+triple", "mux-shell-triple", "mux-blank-token", "standalone",
+        "bad-default-config"])
+def test_doctor_flags_an_oidc_only_profile_the_multi_profile_gateway_refuses(
+        monkeypatch, default_cfg, profile_cfg, dotenv, env, expect, absent):
+    """Doctor's Vercel verdict is the backend's own routed-credential verdict for this profile: the
+    multiplexing gateway reads the profile's own secret scope (stripped) and never OIDC, a standalone
+    profile keeps its own single-profile resolution, and a broken default config is reported.
+    ``profile_cfg`` None runs as the default profile, else as named profile ``work``; ``env`` is the
+    process env doctor sees (shell exports plus the profile's loaded ``.env``)."""
+    monkeypatch.setenv("TERMINAL_ENV", "vercel_sandbox")
+    for name in ("VERCEL_OIDC_TOKEN", *_VERCEL_TRIPLE, "GATEWAY_MULTIPLEX_PROFILES"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if name == "vercel" else None)
+    monkeypatch.setitem(sys.modules, "model_tools", types.SimpleNamespace(check_tool_availability=lambda *a, **kw: ([], [])))
+    root = hermes_constants.get_default_hermes_root()
+    (root / "config.yaml").write_text(default_cfg, encoding="utf-8")
+    home = root
+    if profile_cfg is not None:
+        home = root / "profiles" / "work"
+        home.mkdir(parents=True)
+        (home / "config.yaml").write_text(profile_cfg, encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / ".env").write_text(dotenv, encoding="utf-8")
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        doctor_mod.run_doctor(Namespace(fix=False))
+    out = buf.getvalue()
+    for text in expect:
+        assert text in out
+    for text in absent:
+        assert text not in out
+
+
 # ── Memory provider section (doctor should only check the *active* provider) ──
 
 

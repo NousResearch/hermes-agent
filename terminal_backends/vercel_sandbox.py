@@ -21,11 +21,16 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from agent.runtime_scope import bind_state, scope_for_profile
+from agent.secret_scope import (build_profile_secret_scope, get_secret_str, reset_multiplex_context, serves_routed_profile,
+                                set_multiplex_context)
 from hermes_cli.config_defaults import DEFAULT_VERCEL_IMAGE
-from hermes_constants import get_hermes_home
+from hermes_cli.env_loader import hydrate_profile_secret_sources
+from hermes_constants import get_default_hermes_root, get_hermes_home, hermes_home_key
 from terminal_backends.environment import BaseEnvironment, _update_json_store
 from terminal_backends.environment_output import _ThreadedProcessHandle
 from terminal_backends.file_sync import FileSyncManager, iter_sync_files, quoted_rm_command
+from tui_gateway.launch_profile_policy import launch_secret_scope
 from utils import read_json_or_empty
 
 logger = logging.getLogger(__name__)
@@ -38,6 +43,10 @@ _DEFAULT_CONTAINER_DISK_MB = 51200
 _CREATE_RETRY_ATTEMPTS = 3
 _TRANSIENT_STATUS_CODES = frozenset({408, 425, 429, 500, 502, 503, 504})
 _RUNNING_WAIT_TIMEOUT = timedelta(seconds=30)
+_VERCEL_MB_PER_VCPU = 2048
+# "1 or an even number of vCPUs between 2 and 32": https://vercel.com/docs/sandbox/pricing#active-cpu
+_VERCEL_MAX_VCPUS = 32
+_TOKEN_VARS = ("VERCEL_TOKEN", "VERCEL_PROJECT_ID", "VERCEL_TEAM_ID")
 
 
 def _ensure_vercel_sdk() -> None:
@@ -149,6 +158,78 @@ def _sandbox_status_type() -> type[SandboxStatus]:
     return SandboxStatus
 
 
+def _sandbox_resources(cpu: float, memory: int) -> Any:
+    """The SDK resource request for Hermes' ``container_cpu``/``container_memory``.
+
+    Vercel sizes memory from the vCPU count (2048 MB each) and offers 1 or an even number of vCPUs
+    up to 32; the SDK rejects odd counts and the 0.7.2 SDK does not enforce the maximum, so with a
+    CPU count only the vCPUs are sent, rounded down to an offered count (at least 1, at most 32);
+    ``container_memory`` is used only without one.
+    """
+    from vercel.sandbox import Resources  # health: allow PLC0415 -- optional [vercel] extra, loaded only when a sandbox is created
+
+    vcpus = min(_VERCEL_MAX_VCPUS, max(1, math.floor(cpu) // 2 * 2)) if cpu > 0 else None
+    if vcpus is not None:
+        if memory > 0 and memory != vcpus * _VERCEL_MB_PER_VCPU:
+            logger.info("Vercel: container_memory=%d ignored; %d vCPU sandboxes get %d MB",
+                        memory, vcpus, vcpus * _VERCEL_MB_PER_VCPU)
+        return Resources(vcpus=vcpus)
+    return Resources(memory=memory) if memory > 0 else None
+
+
+class RoutedCredentialsMissing(ValueError):
+    """A routed profile's own secret scope lacks (or blanks) part of the token triple; ``missing`` names it."""
+
+    def __init__(self, missing: tuple[str, ...]):
+        self.missing = missing
+        super().__init__(
+            f"VERCEL_TOKEN, VERCEL_PROJECT_ID and VERCEL_TEAM_ID are not all set for this profile (missing "
+            f"{', '.join(missing)}): add them to this profile's .env (or its secret source). Another profile's "
+            "Vercel credentials are never used for it, and VERCEL_OIDC_TOKEN serves only a single-profile Hermes.")
+
+
+def _routed_credentials() -> dict[str, str]:
+    """``Sandbox.create`` credentials for a routed profile: its own token, project and team.
+
+    A single-profile process passes none and keeps the SDK's own resolution (an OIDC token, else the
+    process env). Without them the SDK reads ``os.environ``, which holds the launch profile's
+    credentials, so a routed profile that lacks any of the three is refused before a request is sent.
+    Read once per ``_create_sandbox`` call: its snapshot restore, the restore's retries, the fresh
+    fallback and that create's retries all send the values captured then. A recreated sandbox reads
+    them again, so a rotated token takes effect on the next sandbox. Every later call on a sandbox
+    (commands, files, refresh, snapshot, stop) reuses the client ``Sandbox.create`` built from them.
+    """
+    if not serves_routed_profile():
+        return {}
+    values = {name: get_secret_str(name).strip() for name in _TOKEN_VARS}
+    missing = tuple(name for name, value in values.items() if not value)
+    if missing:
+        raise RoutedCredentialsMissing(missing)
+    return {"token": values["VERCEL_TOKEN"], "project_id": values["VERCEL_PROJECT_ID"],
+            "team_id": values["VERCEL_TEAM_ID"]}
+
+
+def multiplexed_gateway_credentials(home: Path) -> dict[str, str]:
+    """``_routed_credentials()`` for profile *home* as the default profile's multi-profile gateway runs it, for a
+    process that is not that gateway (``hermes doctor``, ``hermes status``). Raises ``RoutedCredentialsMissing``.
+
+    That gateway binds ``owner_secret_scope`` as seen from ITS process: the default profile's ``.env`` and
+    secret sources over the gateway's launch env (this process's env stands in for it), and any other
+    profile's own ``.env`` and secret sources only, hydrated first; a shell export or the launch profile's
+    value never reaches a named profile. The scope is built before multiplex semantics are entered, so
+    reading the launch env here never freezes this process's launch snapshot."""
+    if hermes_home_key(home) == hermes_home_key(get_default_hermes_root()):
+        secrets = launch_secret_scope(home)
+    else:
+        hydrate_profile_secret_sources(home)
+        secrets = build_profile_secret_scope(home, process_home=False)
+    # Only the secret scope is read here, so the profile's terminal policy is not built.
+    with contextlib.ExitStack() as stack:
+        stack.callback(reset_multiplex_context, set_multiplex_context(True))
+        stack.enter_context(bind_state(scope_for_profile(home), secrets=secrets, terminal=False))
+        return _routed_credentials()
+
+
 def _is_terminal(status: Any) -> bool:
     S = _sandbox_status_type()
     return status in {S.ABORTED, S.FAILED, S.STOPPED}
@@ -177,8 +258,7 @@ class VercelSandboxEnvironment(BaseEnvironment):
         self._workspace_root = self._remote_home = DEFAULT_VERCEL_CWD
         self._sync_manager: FileSyncManager | None = None
         _ensure_vercel_sdk()
-        from vercel.sandbox import Resources
-        vcpus, memory_mb = (math.floor(cpu) if cpu > 0 else None), (memory if memory > 0 else None)
+        resources = _sandbox_resources(cpu, memory)
         # Vercel rejects runtime+image together; runtimes are deprecated (Aug 2026), so a runtime is
         # only sent when the user still pins one, and then the image is dropped.
         if runtime:
@@ -188,7 +268,7 @@ class VercelSandboxEnvironment(BaseEnvironment):
             "timeout": max(timedelta(seconds=max(self.timeout, 0)), timedelta(minutes=5)),
             "runtime": runtime or None,
             "image": None if runtime else (image or DEFAULT_VERCEL_IMAGE),
-            "resources": Resources(vcpus=vcpus, memory=memory_mb) if (vcpus, memory_mb) != (None, None) else None}
+            "resources": resources}
         self._attach_fresh_sandbox(cwd)
         self._sync_manager.sync(force=True)
         self.init_session()
@@ -204,13 +284,14 @@ class VercelSandboxEnvironment(BaseEnvironment):
     def _create_sandbox(self) -> Sandbox:
         _ensure_vercel_sdk()
         from vercel.sandbox import Sandbox
+        create_kwargs = {**self._create_kwargs, **_routed_credentials()}
         snapshot_id = _load_snapshots().get(self._task_id) if self._persistent and self._task_id else None
         if isinstance(snapshot_id, str) and snapshot_id:
             try:
                 source = {"type": "snapshot", "snapshot_id": snapshot_id}
                 # A snapshot carries its own filesystem: Vercel refuses runtime with a snapshot
                 # source, and the image would describe a base the snapshot already replaced.
-                restore_kwargs = {k: v for k, v in self._create_kwargs.items() if k not in ("runtime", "image")}
+                restore_kwargs = {k: v for k, v in create_kwargs.items() if k not in ("runtime", "image")}
                 return _retry_vercel_call(
                     "sandbox restore", lambda: Sandbox.create(**restore_kwargs, source=source),
                     attempts=_CREATE_RETRY_ATTEMPTS)
@@ -218,7 +299,7 @@ class VercelSandboxEnvironment(BaseEnvironment):
                 logger.warning("Vercel: failed to restore snapshot %s for task %s; falling back to a fresh sandbox: %s",
                                snapshot_id, self._task_id, exc)
                 _delete_snapshot(self._task_id, snapshot_id)
-        return _retry_vercel_call("sandbox create", lambda: Sandbox.create(**self._create_kwargs),
+        return _retry_vercel_call("sandbox create", lambda: Sandbox.create(**create_kwargs),
                                   attempts=_CREATE_RETRY_ATTEMPTS)
 
     def _attach_fresh_sandbox(self, requested_cwd: str) -> None:

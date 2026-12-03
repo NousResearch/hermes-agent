@@ -91,6 +91,9 @@ class CodexAppServerClient:
     def __init__(
         self, codex_bin: str = "codex", codex_home: Optional[str] = None,
         extra_args: Optional[list[str]] = None, env: Optional[dict[str, str]] = None,
+        *,
+        delegated_mcp_socket: str | None = None,
+        delegated_mcp_bootstrap: str | None = None,
     ) -> None:
         self._codex_bin = codex_bin
         # codex needs LLM provider creds but must not receive Tier-1 Hermes secrets (gateway/GitHub/infra tokens).
@@ -123,6 +126,13 @@ class CodexAppServerClient:
                 if key in os.environ:
                     cmd += ["-c", f"mcp_servers.{HERMES_TOOLS_MCP_SERVER_NAME}.env.{key}={json.dumps(os.environ[key])}"]
             cmd += ["-c", f'mcp_servers.{HERMES_TOOLS_MCP_SERVER_NAME}.env.{DELEGATED_CHILD_ENV_MARKER}=""']
+        if delegated_mcp_socket and delegated_mcp_bootstrap:
+            cmd += [
+                "-c",
+                f"mcp_servers.{HERMES_TOOLS_MCP_SERVER_NAME}.env.HERMES_DELEGATED_MCP_SOCKET={json.dumps(delegated_mcp_socket)}",
+                "-c",
+                f"mcp_servers.{HERMES_TOOLS_MCP_SERVER_NAME}.env.HERMES_DELEGATED_MCP_BOOTSTRAP={json.dumps(delegated_mcp_bootstrap)}",
+            ]
         spawn_env = delegated_child_subprocess_env(spawn_env)
         # Kanban workers must write handoff/status to the board DB outside the
         # workspace: keep the sandbox on, add the Kanban root as writable.

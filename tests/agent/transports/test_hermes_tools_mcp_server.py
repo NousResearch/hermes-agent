@@ -196,3 +196,19 @@ class TestMain:
         monkeypatch.setattr(m, "_build_server", lambda: CrashingServer())
         rc = m.main([])
         assert rc == 1
+
+
+class TestBuildServerDiscovery:
+    def test_build_server_populates_all_exposed_schemas(self, monkeypatch):
+        import asyncio
+        import agent.transports.hermes_tools_mcp_server as m
+
+        monkeypatch.delenv("HERMES_DELEGATED_MCP_SOCKET", raising=False)
+        monkeypatch.delenv("HERMES_DELEGATED_MCP_BOOTSTRAP", raising=False)
+        server = m._build_server()
+        tools = asyncio.run(server.list_tools())
+        assert [tool.name for tool in tools] == list(m.EXPOSED_TOOLS)
+        for tool in tools:
+            props = (tool.input_schema or {}).get("properties") or {}
+            assert props, f"{tool.name} has empty properties"
+            assert tool.description and tool.description != f"Hermes {tool.name} tool"

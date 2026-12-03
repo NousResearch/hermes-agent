@@ -256,6 +256,21 @@ def scenario(tmp_path_factory: pytest.TempPathFactory):
         on_gateway = facts["serve"]["caller"] == "gateway"
         _poll(lambda: _settled(db, stored, on_gateway), TURN_S, "serve turn settled after SIGTERM", log)
         facts["serve"]["replied"] = _replied(db, stored)
+
+        # An old Desktop shell's own pool backend (HERMES_DESKTOP=1 + its per-spawn token) keeps the
+        # in-process dispatcher even with the relay switched on: its renderer may speak only that wire.
+        pool_log, pool_token = root / "pool.log", secrets.token_urlsafe(24)
+        with open(pool_log, "wb") as pool_out:
+            pool = model.procs["pool"] = subprocess.Popen(
+                [python_exe(), "-m", "hermes_cli.main", "serve", "--host", "127.0.0.1", "--port", "0"],
+                cwd=str(home), stdin=subprocess.DEVNULL, stdout=pool_out, stderr=subprocess.STDOUT,
+                env={**env, "HERMES_DESKTOP": "1", "HERMES_DASHBOARD_SESSION_TOKEN": pool_token,
+                     "HERMES_SERVE_SESSIONS": "gateway"})
+        pool_port = int(_poll(lambda: (m := re.search(rb"backend listening on [\d.]+:(\d+)", pool_log.read_bytes()))
+                              and m.group(1) or (pool.poll() is not None and b"-1"), BOOT_S, "pool port", pool_log))
+        assert pool_port > 0, f"pool serve exited rc={pool.returncode}\n{pool_log.read_text(errors='replace')}"
+        with connect(f"ws://127.0.0.1:{pool_port}/api/ws?token={pool_token}", open_timeout=90, max_size=None) as pws:
+            facts["pool_ready"] = _until(pws, lambda m: (m.get("params") or {}).get("type") == "gateway.ready")
         yield facts
     finally:
         model.release.set()
@@ -299,3 +314,8 @@ def test_serve_sigterm_mid_turn_completes_on_the_gateway(scenario) -> None:
     with known_failure(r"lost when serve got SIGTERM", REASON):
         assert s["replied"], (f"the turn was lost when serve got SIGTERM mid-turn (serve rc={s['rc']}): "
                               f"no assistant reply persisted for {s['sid']}")
+
+
+def test_desktop_pool_backend_keeps_the_in_process_dispatcher(scenario) -> None:
+    payload = scenario["pool_ready"]["params"]["payload"]
+    assert "session_authority" not in payload, payload

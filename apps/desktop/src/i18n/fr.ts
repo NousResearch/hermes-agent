@@ -1588,7 +1588,7 @@ export const frOverrides = {
       attachmentSizeLabel: 'Taille maximale de chargement des aperçus / images en mégaoctets',
       desktopReadAloudTitle: 'Lire les réponses à haute voix dans cette app',
       desktopReadAloudDesc:
-        "Lit chaque réponse terminée dans Desktop. Même interrupteur que celui du compositeur ; il s'applique à toutes les fenêtres ouvertes, et le désactiver coupe une réponse en pleine phrase. « Lire les réponses à haute voix » ci-dessous concerne la messagerie et la CLI.",
+        "Lit chaque réponse terminée dans Desktop. Même interrupteur que celui du compositeur ; il s'applique à cet agent dans toutes les fenêtres (les autres agents gardent leur propre réglage), et le désactiver coupe une réponse en pleine phrase. « Lire les réponses à haute voix » ci-dessous concerne la messagerie et la CLI.",
       showOptions: 'Afficher les options'
     },
     hudModifier: {

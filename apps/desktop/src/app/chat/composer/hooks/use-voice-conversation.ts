@@ -17,8 +17,9 @@ import {
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import { isTtsEcho } from '@/lib/voice-tts-echo'
 import { notify, notifyError } from '@/store/notifications'
+import { readAloudEnabledFor } from '@/store/read-aloud'
 import { $voicePlayback } from '@/store/voice-playback'
-import { $autoSpeakReplies, $bargeInEnabled, $bargeInThresholdMultiplier, $voiceSilenceMs } from '@/store/voice-prefs'
+import { $bargeInEnabled, $bargeInThresholdMultiplier, $voiceSilenceMs } from '@/store/voice-prefs'
 
 import { useComposerScope } from '../scope'
 
@@ -1067,7 +1068,7 @@ export function useVoiceConversation({
       // "Read replies aloud" off (#44263): Voice Chat is STT-only — the reply
       // stays text on screen, the loop consumes it and re-arms the mic for
       // the next turn without ever starting TTS.
-      if (response && !$autoSpeakReplies.get()) {
+      if (response && !readAloudEnabledFor(ownerRef.current)) {
         awaitingSpokenResponseRef.current = false
         dropSpeechSession()
         consumePendingResponse()

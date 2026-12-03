@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { getElevenLabsVoices, getHermesConfigSchema, saveHermesConfig } from '@/hermes'
+import { useReadAloudEnabled } from '@/hooks/use-read-aloud-enabled'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { isSubmitEnter } from '@/lib/ime'
@@ -31,9 +32,9 @@ import { refreshMemoryStatus } from '@/store/memory-status'
 import { notify, notifyError } from '@/store/notifications'
 import { normalizeProfileKey } from '@/store/profile'
 import { repoDiscoveryPolicyFromConfig, repoDiscoveryPolicySignature, scanAndRecordRepos } from '@/store/projects'
+import { type ReadAloudOwner, setReadAloudFor } from '@/store/read-aloud'
 import { $settingsRequestProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
-import { $autoSpeakReplies, setAutoSpeakReplies } from '@/store/voice-prefs'
 import type { ConfigFieldSchema, HermesConfigRecord } from '@/types/hermes'
 
 import { useAgentSettingsEditorCopy } from '../agent-settings/settings-copy'
@@ -69,7 +70,7 @@ import { ModelSettings, ModelSettingsSkeleton } from './model-settings'
 import { OnboardingSettings } from './onboarding-settings'
 import { PortalSafetySettings } from './portal-safety-fields'
 import { EmptyState, ListRow, SettingsContent, SettingsSkeleton, ToggleRow } from './primitives'
-import { SettingsProfileScope, useSettingsOwner, useSettingsRequestScope } from './profile-scope'
+import { type SettingsOwner, SettingsProfileScope, useSettingsOwner, useSettingsRequestScope } from './profile-scope'
 import { QuickEntrySettings } from './quick-entry-settings'
 import { SettingsCard, SettingsGroup, SettingsOverview } from './settings-card'
 import { NATIVE_CONTROL_OFFERED, SETTING_IDS, settingElementId } from './settings-manifest'
@@ -113,6 +114,12 @@ export function ConfigSettings({
       subpage={subpage}
     />
   )
+}
+
+/** The agent this page edits: an embedded agent editor's owner, else the "Applies to" profile on
+ *  the active connection. Read-aloud is per agent, like the config rows below it. */
+function readAloudOwnerOf(owner: SettingsOwner | undefined, scopeProfile: null | string | undefined): ReadAloudOwner {
+  return { connectionId: owner?.connectionId, profile: scopeProfile ?? undefined }
 }
 
 interface ConfigSettingsProps {
@@ -240,7 +247,8 @@ function ConfigSettingsInner({
     writeScope
   } = useHermesConfigRecord(requestScope)
 
-  const desktopReadAloud = useStore($autoSpeakReplies)
+  const readAloudOwner = readAloudOwnerOf(owner, scopeProfile)
+  const desktopReadAloud = useReadAloudEnabled(readAloudOwner)
 
   const {
     data: schemaResponse,
@@ -709,14 +717,14 @@ function ConfigSettingsInner({
       />
       {activeSectionId === 'voice' && !compactAgent ? (
         <SettingsCard>
-          {/* Desktop's own read-aloud switch: the same preference as the composer's toggle, for
-              every window and profile. voice.auto_tts below stays the messaging/CLI setting of
+          {/* Desktop's own read-aloud switch for the agent being edited: the same preference as
+              that agent's composer toggle. voice.auto_tts below stays the messaging/CLI setting of
               the profile being edited (#119885). */}
           <ToggleRow
             checked={desktopReadAloud}
             description={c.desktopReadAloudDesc}
             label={c.desktopReadAloudTitle}
-            onChange={on => void setAutoSpeakReplies(on)}
+            onChange={on => setReadAloudFor(readAloudOwner, on)}
           />
           <ListRow description={c.voiceShortcutHintDesc} title={c.voiceShortcutHintTitle} />
         </SettingsCard>

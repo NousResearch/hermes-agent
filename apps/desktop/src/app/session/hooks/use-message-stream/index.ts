@@ -38,13 +38,13 @@ import { turnDoneNotificationBody } from '@/lib/turn-done-notification-body'
 import type { ScopedServerRequest } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { isDiskFullErrorMessage, notifyError } from '@/store/notifications'
+import { anyReadAloudEnabled } from '@/store/read-aloud'
 import { broadcastSessionsChanged } from '@/store/session-sync'
 import { registerStreamDeltaFlush } from '@/store/stream-delta-flush'
 import { upsertSubagent } from '@/store/subagents'
 import { $todosBySession, setSessionTodos } from '@/store/todos'
 import { broadcastTranscriptChanged } from '@/store/transcript-sync'
 import { $voicePlayback } from '@/store/voice-playback'
-import { $autoSpeakReplies } from '@/store/voice-prefs'
 import { $voiceStreamPaintOwners } from '@/store/voice-stream-paint'
 
 import type { ClientSessionState } from '../../../types'
@@ -423,7 +423,7 @@ export function useMessageStream({
 
     // Any voice consumer reads the transcript off-screen; never slow its feed.
     const voiceBusy =
-      $autoSpeakReplies.get() ||
+      anyReadAloudEnabled() ||
       $voicePlayback.get().status !== 'idle' ||
       $voiceStreamPaintOwners.get() > 0 ||
       anySttLeaseActive() ||

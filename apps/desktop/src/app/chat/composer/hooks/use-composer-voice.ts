@@ -18,9 +18,10 @@ import { $voiceConversationStartRequest, takeVoiceConversationStart } from '@/st
 import { resetBrowseState } from '@/store/composer-input-history'
 import { recordFeatureUse } from '@/store/desktop-metrics'
 import { $gateway } from '@/store/gateway'
-import { notify, notifyError } from '@/store/notifications'
+import { notify } from '@/store/notifications'
+import { $readAloudOwners, anyReadAloudEnabled, readAloudEnabledFor, setReadAloudFor } from '@/store/read-aloud'
 import { $voiceLiveStatus, refreshVoiceLiveStatus, selectedVoiceChatMode } from '@/store/voice-live'
-import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
+import { $autoSpeakReplies, $voiceStopPhrase } from '@/store/voice-prefs'
 import { retainVoiceStreamPaint } from '@/store/voice-stream-paint'
 import { resumeWakeAfterVoice } from '@/store/wake-word'
 
@@ -74,7 +75,7 @@ export function useComposerVoice({
 }: UseComposerVoiceArgs) {
   const { t } = useI18n()
   // A tile's composer speaks ITS transcript, not the primary chat's.
-  const { $messages } = useComposerScope()
+  const { $messages, connectionId: ownerConnectionId, profile: ownerProfile } = useComposerScope()
 
   // Wake the voice loop once when a pending reply first becomes speakable,
   // without re-rendering the composer for every streamed token. The live
@@ -415,14 +416,16 @@ export function useComposerVoice({
 
   useEffect(() => () => void syncTtsLease(CONVERSATION_LEASE, false), [])
 
-  // "Read replies aloud" is the same signal, held for as long as the toggle is
-  // on (it mirrors voice.auto_tts, so this also warms at startup when the
-  // preference is already set).
-  const autoSpeakReplies = useStore($autoSpeakReplies)
+  // "Read replies aloud" is the same signal, held while ANY agent's switch is on (the
+  // lease warms the machine's engine, not one agent's), so this also warms at startup
+  // when a switch is already set.
+  const readAloudOwners = useStore($readAloudOwners)
+  const readAloudDefault = useStore($autoSpeakReplies)
+  const anyReadAloud = anyReadAloudEnabled(readAloudOwners, readAloudDefault)
 
   useEffect(() => {
-    void syncTtsLease(READ_ALOUD_LEASE, autoSpeakReplies)
-  }, [autoSpeakReplies])
+    void syncTtsLease(READ_ALOUD_LEASE, anyReadAloud)
+  }, [anyReadAloud])
 
   // Explicit start/end for the on-screen conversation controls (the hotkey uses
   // the gated toggle above).
@@ -434,10 +437,11 @@ export function useComposerVoice({
   }, [conversation])
 
   const handleToggleAutoSpeak = useCallback(() => {
-    void setAutoSpeakReplies(!$autoSpeakReplies.get()).catch(error =>
-      notifyError(error, t.settings.config.autosaveFailed)
-    )
-  }, [t])
+    // This composer's agent only: another agent's window or tile keeps its own switch.
+    const owner = { connectionId: ownerConnectionId, profile: ownerProfile }
+
+    setReadAloudFor(owner, !readAloudEnabledFor(owner))
+  }, [ownerConnectionId, ownerProfile])
 
   useAutoSpeakReplies({
     conversationActive: voiceConversationActive,

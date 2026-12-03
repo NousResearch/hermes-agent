@@ -8,6 +8,7 @@ import {
   backfillOlderTranscriptPage,
   extendRefreshPageToOverlap,
   graftRefreshedTailOntoBackfill,
+  mergeNewerTranscriptPage,
   mergeOlderTranscriptPage,
   transcriptBackfillAvailable,
   unhideOpeningUserRows
@@ -214,6 +215,40 @@ describe('mergeOlderTranscriptPage', () => {
     expect(
       mergeOlderTranscriptPage(existing, [chat('prompt-refetch', 52200), fold]).map(message => message.id)
     ).toEqual(expected)
+  })
+})
+
+describe('mergeNewerTranscriptPage', () => {
+  it('appends newer rows in chronological order and dedupes overlap by durable row id', () => {
+    const existing = [chat('a', 1), chat('b', 2)]
+    const newer = [chat('b-refetched', 2), chat('c', 3), chat('d', 4)]
+
+    expect(mergeNewerTranscriptPage(existing, newer).map(message => message.rowId)).toEqual([1, 2, 3, 4])
+  })
+
+  it('keeps reference identity when every newer row or folded part row is already present', () => {
+    const existing: ChatMessage[] = [
+      chat('prompt', 10),
+      {
+        id: 'assistant-fold',
+        role: 'assistant',
+        rowId: 11,
+        parts: [
+          { type: 'text', text: 'narration', sourceRowId: 11 },
+          { type: 'text', text: 'answer', sourceRowId: 12 }
+        ]
+      }
+    ]
+
+    const duplicateFold: ChatMessage = {
+      id: 'assistant-fold-dup',
+      role: 'assistant',
+      rowId: 11,
+      parts: [{ type: 'text', text: 'answer', sourceRowId: 12 }]
+    }
+
+    expect(mergeNewerTranscriptPage(existing, [chat('prompt', 10), duplicateFold])).toBe(existing)
+    expect(mergeNewerTranscriptPage([], [chat('a', 1)])).toEqual([])
   })
 })
 

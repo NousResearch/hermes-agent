@@ -390,4 +390,140 @@ describe('paging earlier from an open history window', () => {
     expect(await mounted.window.expandWindow()).toBe(false)
     expect(api).toHaveBeenCalledTimes(2)
   })
+
+  it('treats tool-heavy pages as contiguous using wire-row offsets rather than folded message counts', async () => {
+    const toolHeavyPage = (startRow: number, offset: number) => ({
+      session_id: 'stored-tools',
+      pagination: { has_older: true, has_newer: true, limit: 120, offset, returned: 120, order: 'oldest' },
+      messages: [
+        { id: startRow, role: 'user' as const, content: `prompt ${startRow}`, timestamp: startRow },
+        ...Array.from({ length: 119 }, (_, idx) => ({
+          id: startRow + 1 + idx,
+          role: 'assistant' as const,
+          content: idx === 118 ? `reply ${startRow}` : '',
+          timestamp: startRow + 1 + idx
+        }))
+      ]
+    })
+
+    vi.spyOn(window.hermesDesktop, 'api')
+      // Page at offset 200 (120 raw rows that fold into 2 ChatMessages).
+      .mockResolvedValueOnce(toolHeavyPage(4000, 200))
+      .mockResolvedValueOnce(index([3880, 4000]))
+      // Older page at offset 100 with 120 raw rows ends at 220 >= 200 (contiguous!),
+      // even though it also folds into only 2 ChatMessages (100 + 2 < 200).
+      .mockResolvedValueOnce(toolHeavyPage(3880, 100))
+
+    const mounted = mount('stored-tools')
+
+    await act(async () => {
+      await mounted.window.revealRow(4000, new AbortController().signal)
+    })
+
+    const beforePrepend = vi.fn()
+    let grew = false
+    await act(async () => {
+      grew = (await mounted.window.expandWindow(beforePrepend)) === true
+    })
+
+    expect(grew).toBe(true)
+    expect(beforePrepend).toHaveBeenCalledOnce()
+    const rowIds = mounted.window.currentMessages?.map(message => message.rowId) ?? []
+    expect(rowIds).toContain(3880)
+    expect(rowIds).toContain(4000)
+  })
+})
+
+describe('paging newer from an open history window', () => {
+  it('pages newer display rows forward from endOffset without replacing the live store and retires at EOF', async () => {
+    const olderStylePage = (startRow: number, offset: number, count: number) => ({
+      session_id: 'stored-newer',
+      pagination: { limit: 120, offset, order: 'oldest', returned: count },
+      messages: Array.from({ length: count }, (_, idx) => ({
+        id: startRow + idx,
+        role: 'user' as const,
+        content: `prompt ${startRow + idx}`,
+        timestamp: startRow + idx
+      }))
+    })
+
+    const api = vi
+      .spyOn(window.hermesDesktop, 'api')
+      .mockResolvedValueOnce({ ...page(4000), pagination: { ...page(4000).pagination, offset: 300, has_newer: true } })
+      .mockResolvedValueOnce(olderStylePage(4120, 420, 120))
+      .mockResolvedValueOnce(olderStylePage(4240, 540, 35))
+
+    const mounted = mount('stored-newer')
+    const live = mounted.view.$messages.get()
+
+    await act(async () => {
+      await mounted.window.revealRow(4000, new AbortController().signal)
+    })
+    expect(mounted.window.isHistorical).toBe(true)
+    expect(mounted.window.newerAvailable).toBe(true)
+
+    let grew = false
+    await act(async () => {
+      grew = (await mounted.window.expandNewerWindow()) === true
+    })
+    expect(grew).toBe(true)
+    expect(mounted.window.currentMessages?.map(m => m.rowId)).toHaveLength(240)
+    expect(mounted.window.currentMessages?.at(-1)?.rowId).toBe(4239)
+    expect(mounted.window.newerAvailable).toBe(true)
+
+    await act(async () => {
+      grew = (await mounted.window.expandNewerWindow()) === true
+    })
+    expect(grew).toBe(true)
+    expect(mounted.window.currentMessages?.map(m => m.rowId)).toHaveLength(275)
+    expect(mounted.window.currentMessages?.at(-1)?.rowId).toBe(4274)
+    expect(mounted.window.newerAvailable).toBe(false)
+    expect(await mounted.window.expandNewerWindow()).toBe(false)
+    expect(mounted.view.$messages.get()).toBe(live)
+
+    const paths = api.mock.calls.map(call => call[0].path)
+    expect(paths[1]).toContain('/messages?')
+    expect(paths[1]).toContain('order=oldest')
+    expect(paths[1]).toContain('offset=420')
+    expect(paths[1]).toContain('include_compacted=true')
+    expect(paths[2]).toContain('offset=540')
+  })
+
+  it('falls back to the next timeline prompt when multi-segment offset paging lands at or behind the current window', async () => {
+    const api = vi
+      .spyOn(window.hermesDesktop, 'api')
+      .mockResolvedValueOnce({ ...page(4000), pagination: { ...page(4000).pagination, offset: 40, has_newer: true } })
+      // Shifted multi-segment offset returns ancestor rows <= lastRowId (4119)
+      .mockResolvedValueOnce({
+        session_id: 'stored-lineage',
+        pagination: { limit: 120, offset: 160, order: 'oldest', returned: 120 },
+        messages: Array.from({ length: 120 }, (_, idx) => ({
+          id: 2000 + idx,
+          role: 'user' as const,
+          content: `ancestor ${2000 + idx}`,
+          timestamp: 2000 + idx
+        }))
+      })
+      .mockResolvedValueOnce(index([4000, 4200]))
+      .mockResolvedValueOnce({
+        ...page(4200),
+        pagination: { ...page(4200).pagination, offset: 160, has_newer: false }
+      })
+
+    const mounted = mount('stored-lineage')
+
+    await act(async () => {
+      await mounted.window.revealRow(4000, new AbortController().signal)
+    })
+
+    let grew = false
+    await act(async () => {
+      grew = (await mounted.window.expandNewerWindow()) === true
+    })
+
+    expect(grew).toBe(true)
+    expect(mounted.window.currentMessages?.at(-1)?.rowId).toBe(4319)
+    expect(mounted.window.newerAvailable).toBe(false)
+    expect(api.mock.calls.at(-1)?.[0].path).toContain('around?row_id=4200')
+  })
 })

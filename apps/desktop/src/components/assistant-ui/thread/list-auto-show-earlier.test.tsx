@@ -1,8 +1,10 @@
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
 import { act, render } from '@testing-library/react'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { stubThreadEnvironment, stubThreadViewportSize } from '../test-utils'
+
+import { TranscriptWindowProvider, type TranscriptWindowValue } from './transcript-window'
 
 import { Thread } from '.'
 
@@ -124,5 +126,118 @@ describe('top-edge auto Show earlier', () => {
     await settle()
 
     expect(mountedGroups(container)).toBeGreaterThan(windowed)
+  })
+
+  it('suppresses auto Show earlier while a timeline jump lands at the top edge', async () => {
+    const expandWindow = vi.fn(async () => true)
+    const runtimeMessages = heavyTranscript(4)
+
+    function HistoricalHarness() {
+      const runtime = useExternalStoreRuntime<ThreadMessage>({
+        isRunning: false,
+        messages: runtimeMessages,
+        onNew: async () => {}
+      })
+
+      const value: TranscriptWindowValue = {
+        olderAvailable: true,
+        newerAvailable: true,
+        isHistorical: true,
+        expandWindow
+      }
+
+      return (
+        <AssistantRuntimeProvider runtime={runtime}>
+          <TranscriptWindowProvider value={value}>
+            <Thread sessionKey="hist-jump" />
+          </TranscriptWindowProvider>
+        </AssistantRuntimeProvider>
+      )
+    }
+
+    const { container } = render(<HistoricalHarness />)
+    const viewport = container.querySelector('[data-slot="aui_thread-viewport"]') as HTMLElement
+    await settledGroupCount(container)
+
+    viewport.dataset.timelineJumping = 'true'
+    viewport.scrollTop = 0
+    act(() => viewport.dispatchEvent(new Event('scroll')))
+    await settle(5)
+
+    expect(expandWindow).not.toHaveBeenCalled()
+  })
+
+  it('pages newer messages when wheeling down at the bottom of a historical window, then returns to latest at EOF', async () => {
+    const expandNewerWindow = vi.fn(async () => true)
+    const returnToLatest = vi.fn()
+    const runtimeMessages = heavyTranscript(4)
+
+    function HistoricalHarness({ newerAvailable }: { newerAvailable: boolean }) {
+      const runtime = useExternalStoreRuntime<ThreadMessage>({
+        isRunning: false,
+        messages: runtimeMessages,
+        onNew: async () => {}
+      })
+
+      const value: TranscriptWindowValue = {
+        olderAvailable: true,
+        newerAvailable,
+        isHistorical: true,
+        expandWindow: vi.fn(async () => false),
+        expandNewerWindow,
+        returnToLatest
+      }
+
+      return (
+        <AssistantRuntimeProvider runtime={runtime}>
+          <TranscriptWindowProvider value={value}>
+            <Thread sessionKey="hist-newer" />
+          </TranscriptWindowProvider>
+        </AssistantRuntimeProvider>
+      )
+    }
+
+    const { container, rerender } = render(<HistoricalHarness newerAvailable />)
+    const viewport = container.querySelector('[data-slot="aui_thread-viewport"]') as HTMLElement
+    await settledGroupCount(container)
+
+    // Scroll to the bottom of the historical page and wheel down: triggers expandNewerWindow.
+    viewport.scrollTop = scrollHeightNow() - CLIENT_H
+    act(() => viewport.dispatchEvent(new Event('scroll')))
+    await settle(5)
+    act(() => viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: 120 })))
+    await settle(5)
+
+    expect(expandNewerWindow).toHaveBeenCalledOnce()
+    expect(returnToLatest).not.toHaveBeenCalled()
+
+    // Once newerAvailable is retired at EOF, wheeling down at the clamped bottom
+    // seamlessly returns to the live tail.
+    rerender(<HistoricalHarness newerAvailable={false} />)
+    await settle(5)
+    viewport.scrollTop = scrollHeightNow() - CLIENT_H
+    act(() => viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: 120 })))
+    await settle(5)
+
+    expect(returnToLatest).toHaveBeenCalledOnce()
+  })
+
+  it('marks only the 1-node leaf wheel shield during wheel scrolling, never aui_thread-content', async () => {
+    const { container } = render(<Harness messages={heavyTranscript(4)} />)
+    const viewport = container.querySelector('[data-slot="aui_thread-viewport"]') as HTMLElement
+    const content = container.querySelector('[data-slot="aui_thread-content"]') as HTMLElement
+    const shield = container.querySelector('[data-slot="aui_wheel-scroll-shield"]') as HTMLElement
+
+    await settledGroupCount(container)
+    expect(shield).toBeTruthy()
+    expect(shield.childElementCount).toBe(0)
+
+    act(() => {
+      viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -120 }))
+      viewport.dispatchEvent(new Event('scroll'))
+    })
+
+    expect(shield.hasAttribute('data-wheel-scrolling')).toBe(true)
+    expect(content.hasAttribute('data-wheel-scrolling')).toBe(false)
   })
 })

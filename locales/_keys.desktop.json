@@ -389,6 +389,7 @@
     "assistant.thread.scrollToBottom",
     "assistant.thread.sendEdited",
     "assistant.thread.showEarlier",
+    "assistant.thread.showNewer",
     "assistant.thread.stop",
     "assistant.thread.stopReading",
     "assistant.thread.thinking",

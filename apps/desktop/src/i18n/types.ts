@@ -4034,6 +4034,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     thread: {
       loadingSession: string
       showEarlier: string
+      showNewer: string
       loadingResponse: string
       loadingLocalModel: (model: string) => string
       processingPrompt: string

@@ -117,9 +117,50 @@ function promptBefore(entries: readonly TimelineEntry[], rowId: number): number 
   return previous
 }
 
+/** Marks are chronological, so the least id above the anchor is its successor. */
+function promptAfter(entries: readonly TimelineEntry[], rowId: number): number | null {
+  for (const entry of entries) {
+    if (entry.rowId !== undefined && entry.rowId > rowId) {
+      return entry.rowId
+    }
+  }
+
+  return null
+}
+
 /** Whether the loaded marks reach the anchor, i.e. `promptBefore` is its neighbour. */
 const marksReach = (entries: readonly TimelineEntry[], rowId: number) =>
   entries.some(entry => entry.rowId !== undefined && entry.rowId >= rowId)
+
+/**
+ * The prompt mark immediately after `rowId` on the shared timeline range.
+ * Used as the lineage-safe fallback when forward offset paging lands on rows
+ * at or before the current window.
+ */
+export async function nextPromptRowId(
+  id: string,
+  scope: ProfileScope,
+  rowId: number | undefined
+): Promise<number | null> {
+  if (rowId === undefined || !Number.isSafeInteger(rowId) || rowId <= 0) {
+    return null
+  }
+
+  let known = -1
+
+  for (let page = 0; page < MAX_INDEX_PAGES_PER_LOOKUP; page++) {
+    const index = await fetchTimelineIndex(id, scope, rowId + 1)
+    const next = promptAfter(index.entries, rowId)
+
+    if (next !== null || (index.complete && index.entries.length === known)) {
+      return next
+    }
+
+    known = index.entries.length
+  }
+
+  return null
+}
 
 /**
  * The prompt mark immediately before `rowId` on the shared timeline range — the

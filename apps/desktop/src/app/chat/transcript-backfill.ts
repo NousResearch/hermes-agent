@@ -198,6 +198,57 @@ export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: Cha
 }
 
 /**
+ * Append a newer historical page to an open display window, skipping any
+ * message already covered by durable row id, renderer id, or folded part rows.
+ * Preserves reference identity when nothing new is appended.
+ */
+export function mergeNewerTranscriptPage(existing: ChatMessage[], newerPage: ChatMessage[]): ChatMessage[] {
+  if (existing.length === 0 || newerPage.length === 0) {
+    return existing
+  }
+
+  const existingRowIds = new Set<number>()
+  const existingIds = new Set<string>()
+  const existingPartRowIds = new Set<number>()
+
+  for (const message of existing) {
+    if (message.rowId !== undefined) {
+      existingRowIds.add(message.rowId)
+    }
+
+    for (const part of message.parts) {
+      if (part.sourceRowId !== undefined) {
+        existingPartRowIds.add(part.sourceRowId)
+      }
+    }
+
+    existingIds.add(message.id)
+  }
+
+  const additions: ChatMessage[] = []
+
+  for (const message of newerPage) {
+    if (message.rowId !== undefined && existingRowIds.has(message.rowId)) {
+      continue
+    }
+
+    if (existingIds.has(message.id)) {
+      continue
+    }
+
+    const sourceRows = transcriptRowIds(message)
+
+    if (sourceRows.length > 0 && sourceRows.every(row => existingRowIds.has(row) || existingPartRowIds.has(row))) {
+      continue
+    }
+
+    additions.push(message)
+  }
+
+  return additions.length ? [...existing, ...additions] : existing
+}
+
+/**
  * Re-anchor a refreshed TAIL onto a transcript that has backfilled older
  * pages. Background refreshes and post-turn rehydrates re-read only the
  * newest page; replacing the store with that page outright would silently

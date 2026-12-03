@@ -310,7 +310,7 @@ async def test_yolo_command_refuses_every_shared_key_shape(source):
 
 @pytest.mark.asyncio
 async def test_yolo_off_is_never_refused():
-    """A bypass already on (set before the guard existed) can still be switched off by anyone."""
+    """A bypass already on (set before the guard existed) can be switched off by anyone allowed /yolo."""
     runner = _make_runner()
     runner.config = SimpleNamespace(group_sessions_per_user=False, platforms={
         Platform.TELEGRAM: SimpleNamespace(extra={"group_allow_admin_from": ["admin-1"],
@@ -320,3 +320,23 @@ async def test_yolo_off_is_never_refused():
     enable_session_yolo(key)
     response = await runner._handle_yolo_command(event)
     assert "OFF" in response and is_session_yolo_enabled(key) is False
+
+
+@pytest.mark.asyncio
+async def test_yolo_checks_guard_the_direction_actually_written(monkeypatch):
+    """A non-admin whose /yolo saw the bypass still on (a concurrent turn-off had saved OFF but not yet
+    cleared the live flag) is turning it OFF: the toggle must write OFF, never re-read the flag after
+    the clear and turn the bypass back on unchecked."""
+    import approval.gate
+    runner = _make_runner()
+    runner.config = SimpleNamespace(platforms={
+        Platform.TELEGRAM: SimpleNamespace(extra={"allow_admin_from": ["admin-1"], "user_allowed_commands": ["yolo"]})})
+    event = _make_event("chat-a", user_id="user-1")
+    key = runner._session_key_for_source(event.source)
+    reads = iter([True])  # the handler's read sees the flag still on; every later read sees it cleared
+    real = approval.gate.is_session_yolo_enabled
+    monkeypatch.setattr(approval.gate, "is_session_yolo_enabled", lambda k: next(reads, None) or real(k))
+
+    response = await runner._handle_yolo_command(event)
+
+    assert "OFF" in response and real(key) is False

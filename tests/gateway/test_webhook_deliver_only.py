@@ -192,3 +192,30 @@ class TestDeliverOnlySecurityInvariants:
 
         # Target never called
         mock_target.send.assert_not_awaited()
+
+
+# ===================================================================
+# group: related deliveries share one chat message
+# ===================================================================
+
+@pytest.mark.asyncio
+async def test_grouped_delivery_restarts_the_group_when_its_root_cannot_be_edited():
+    """A root the platform no longer edits (deleted, too old) starts a new group instead of failing
+    the delivery; an event whose key does not resolve posts ungrouped, never into a shared group."""
+    routes = {"incidents": {"secret": _INSECURE_NO_AUTH, "deliver": "telegram", "deliver_only": True,
+                            "deliver_extra": {"chat_id": "7"}, "prompt": "{incident.status}",
+                            "group": {"key": "incident.id", "action": "update_message"}}}
+    adapter = _make_adapter(routes)
+    target = _wire_mock_target(adapter)
+    ids = iter(range(100, 200))
+    target.send = AsyncMock(side_effect=lambda *a, **k: SendResult(success=True, message_id=str(next(ids))))
+    target.edit_message = AsyncMock(side_effect=[SendResult(success=False, error="message can't be edited"),
+                                                 SendResult(success=True, message_id="101")])
+    async with TestClient(TestServer(_create_app(adapter))) as cli:
+        for n, incident in enumerate(({"id": 1, "status": "triggered"}, {"id": 1, "status": "acked"},
+                                      {"id": 1, "status": "resolved"}, {"status": "no id"})):
+            resp = await cli.post("/webhooks/incidents", json={"incident": incident},
+                                  headers={"X-GitHub-Delivery": f"d{n}"})
+            assert resp.status == 200
+    assert [c.args[1] for c in target.send.await_args_list] == ["triggered", "acked", "no id"]
+    assert [c.args[1:3] for c in target.edit_message.await_args_list] == [("100", "acked"), ("101", "resolved")]

@@ -91,6 +91,7 @@ Routes define how different webhook sources are handled. Each route is a named e
 | `deliver_extra` | No | Additional delivery config — keys depend on `deliver` type (e.g. `repo`, `pr_number`, `chat_id`). Values support the same `{dot.notation}` templates as `prompt`. |
 | `deliver_only` | No | If `true`, skip the agent entirely — the rendered `prompt` template becomes the literal message that gets delivered. Zero LLM cost, sub-second delivery. See [Direct Delivery Mode](#direct-delivery-mode) for use cases. Requires `deliver` to be a real target (not `log`). |
 | `cron_job` | No | Fire an existing cron job (by ID or name) on each event instead of starting a fresh webhook agent session. The rendered `prompt` becomes transient per-run context; the job's own prompt, skills, model, and delivery settings apply. Mutually exclusive with `deliver_only`. See [Event-Triggered Cron Jobs](#event-triggered-cron-jobs). |
+| `group` | No | Keep related direct deliveries on one chat message instead of posting a new one each time. Block with a required `key` (payload field or template, e.g. `incident.id`) and an optional `action`: `reply_in_thread` (default), `update_message`, or `update_message_and_reply_in_thread`. `deliver_only` routes to a chat platform only. See [Grouped updates](#grouped-updates). |
 | `coalesce` | No | Debounce rapid distinct events on the same logical entity into one agent run. Block with a required `key` (payload field or template identifying the entity, e.g. `pull_request.number`), optional `window_seconds` (quiet window, default 30) and `max_wait_seconds` (dispatch cap, default 300). See [Event Coalescing](#event-coalescing). Mutually exclusive with `deliver_only` and `cron_job`. |
 | `mirror_to_session` | No | Default `false`. When `true`, after a successful delivery to a chat platform the delivered message is also written into that chat's session transcript (as a labelled user turn, the same way continuable cron briefs are), so when you reply in that chat the agent knows what it just sent you. See [Replying to a delivery](#replying-to-a-delivery). |
 
@@ -444,6 +445,37 @@ hermes webhook subscribe antenna-matches \
 - The `skills` field is ignored in direct delivery mode (no agent runs, so there's nothing to inject skills into).
 - Template rendering uses the same `{dot.notation}` syntax as agent mode, including the `{__raw__}` token.
 - Idempotency uses the same `X-GitHub-Delivery` / `X-Request-ID` header — retries with the same ID return `status=duplicate` and do NOT re-deliver.
+
+### Grouped updates {#grouped-updates}
+
+A monitoring source usually sends several events about one thing: an incident is triggered, acknowledged, then resolved; a deploy starts and finishes. Without grouping, each event is a new message and the chat fills up with stale states. Add a `group` block to keep them together:
+
+```yaml
+routes:
+  incidents:
+    secret: "monitor-secret"
+    deliver: telegram
+    deliver_only: true
+    deliver_extra:
+      chat_id: "-1001234567890"
+    prompt: "🚨 {incident.title}: {incident.status}"
+    group:
+      key: "incident.id"
+      action: update_message_and_reply_in_thread
+```
+
+The first event for a key posts a new message. Later events with the same key, in the same chat:
+
+| `action` | What happens |
+|----------|--------------|
+| `reply_in_thread` (default) | Post the new text as a reply to the first message (a Slack thread, a Telegram/Discord reply). |
+| `update_message` | Edit the first message so it shows the latest state. Nothing new is posted. |
+| `update_message_and_reply_in_thread` | Edit the first message to the latest state, and also post the text as a reply, so the reply chain keeps the history. |
+
+- The first message's id is stored per profile in `webhook_message_groups.json` under your Hermes home, so grouping keeps working after a gateway restart. Groups are forgotten after 7 days.
+- If the first message can no longer be edited or replied to (it was deleted, or the platform does not support edits), the event posts a new message and that becomes the group's new first message.
+- If the `key` does not resolve for an event, that event posts on its own instead of joining a shared group.
+- `group` needs `deliver_only: true` and a chat platform target; `log` and `github_comment` are rejected at startup.
 
 ---
 

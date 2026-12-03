@@ -150,7 +150,13 @@ it('offers the items in simple mode only, with the count, and opens them on clic
 
 it('offers the items in simple mode when the chat has only its agent’s routines', async () => {
   commitCronJobsRequest(beginCronJobsRequest('\u0000all'), [
-    { enabled: true, id: 'brief', name: 'Morning brief', profile: 'default', schedule: { kind: 'interval', minutes: 60 } } as CronJob
+    {
+      enabled: true,
+      id: 'brief',
+      name: 'Morning brief',
+      profile: 'default',
+      schedule: { kind: 'interval', minutes: 60 }
+    } as CronJob
   ])
   setInterfaceMode('simple')
   render(<SimpleButton sessionId="quiet" />)

@@ -482,7 +482,11 @@ it('exports a remote search result using the exact owner from its row', async ()
 it.each([false, true])('offers Move to project on another owner’s row (redesign=%s)', async redesign => {
   $shellChoice.set(redesign)
   render(
-    <SessionActionsMenu ownerRoute={{ connectionId: 'remote-b', profile: 'research' }} sessionId="remote" title="Remote">
+    <SessionActionsMenu
+      ownerRoute={{ connectionId: 'remote-b', profile: 'research' }}
+      sessionId="remote"
+      title="Remote"
+    >
       <button>Actions</button>
     </SessionActionsMenu>
   )

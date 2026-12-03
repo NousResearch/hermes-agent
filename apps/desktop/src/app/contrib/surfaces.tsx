@@ -62,7 +62,6 @@ import { setStatusbarItemGroup, useStatusbarContributions } from './panes'
 import { useStatusRequester } from './status-requester'
 import type { SidebarActions, WiringActions } from './types'
 
-
 export function LegacySessionRedirect() {
   const { sessionId } = useParams()
 
@@ -91,6 +90,7 @@ function CapabilitiesWorkspacePage({
   if (portal && (tab === 'connectors' || tab === 'messaging')) {
     return <Navigate replace to={`${CONNECTIONS_ROUTE}${search}${hash}`} />
   }
+
   return <CapabilitiesView setStatusbarItemGroup={setStatusbarItemGroup} surface={surface} />
 }
 
@@ -118,6 +118,7 @@ function ConnectionsWorkspacePage({ setStatusbarItemGroup }: { setStatusbarItemG
 
   return <ConnectionsView setStatusbarItemGroup={setStatusbarItemGroup} />
 }
+
 export const SidebarSurface = memo(function SidebarSurface({
   actions,
   currentView
@@ -229,9 +230,7 @@ export const StatusbarSurface = memo(function StatusbarSurface({
           onOpenSystem={() => actions.openCommandCenterSection('system')}
           statusSnapshot={statusSnapshot}
         />
-        {(advanced || statusbarVisible) && (
-          <PortalSystemStatus contributed={contributed} items={portalItems} />
-        )}
+        {(advanced || statusbarVisible) && <PortalSystemStatus contributed={contributed} items={portalItems} />}
       </>
     )
   }

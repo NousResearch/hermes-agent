@@ -166,6 +166,7 @@ describe('PreviewPane console state', () => {
     expect(frame?.getAttribute('allow')).not.toMatch(/camera|clipboard|microphone/)
     expect(rendered.container.querySelector('[data-preview-browser]')).toBeNull()
     const address = rendered.queryByRole('textbox', { name: 'Address' })
+
     if (simplified) {
       expect(address).toBeTruthy()
       fireEvent.change(address!, { target: { value: 'javascript:alert(1)' } })
@@ -178,6 +179,7 @@ describe('PreviewPane console state', () => {
     } else {
       expect(address).toBeNull()
     }
+
     expect(rendered.queryByRole('button', { name: 'Back' })).toBeNull()
     expect(rendered.queryByRole('button', { name: /DevTools/i })).toBeNull()
     expect(rendered.queryByRole('button', { name: /console/i })).toBeNull()
@@ -845,6 +847,7 @@ describe('PreviewPane console state', () => {
   // A browser tab's back button belongs to the tab: the pane leaves it alone.
   it('leaves the mouse back button to the browser tab in browser-hosted Desktop', async () => {
     globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
     const target = {
       kind: 'url' as const,
       label: 'Example',

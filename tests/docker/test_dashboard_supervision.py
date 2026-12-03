@@ -70,3 +70,46 @@ def test_standalone_dashboard_refusal_exit_reaches_the_s6_slot(monkeypatch, caps
     assert exit_info.value.code == status
     assert "no auth providers" in capsys.readouterr().err
     assert _run_sh(FINISH, str(exit_info.value.code), "0", env={"HERMES_DASHBOARD": "1"}) == finish_rc
+
+
+def _slot_run(tmp_path, status_rc: int) -> tuple[int, int, list[str], str]:
+    """The shipped run/finish scripts with the slot already decided ``webapp``, a stand-in ``hermes``
+    (``webapp --status`` exits *status_rc*), non-root, no s6 and no Python helper."""
+    if shutil.which("sh") is None:
+        pytest.skip("requires a POSIX sh to exercise the shipped s6 script")
+    mark, trace = tmp_path / "serve", tmp_path / "trace"
+    mark.write_text("webapp\n")
+    bins = tmp_path / "bin"
+    bins.mkdir()
+    for name, body in {"id": "echo 10000", "sleep": ":",
+                       "hermes": f'echo "$*" >> "$TRACE"; case "$1" in dashboard) exit 0;; esac; exit {status_rc}'}.items():
+        (bins / name).write_text("#!/bin/sh\n" + body + "\n")
+        (bins / name).chmod(0o755)
+    env = {"PATH": f"{bins}:/usr/bin:/bin", "TRACE": str(trace), "HOME": str(tmp_path),
+           "HERMES_DASHBOARD": "1"}
+
+    def run(name, *args):
+        text = (FINISH.parent / name).read_text().replace("/opt/data", str(tmp_path)).replace(
+            "/run/hermes-dashboard/serve", str(mark)).replace("/opt/hermes/.venv/bin/python", "/bin/false")
+        return subprocess.run(["sh", "-c", text, name, *args], env=env, capture_output=True, text=True,
+                              timeout=30, check=False)
+    ran = run("run")
+    finished = run("finish", str(ran.returncode))
+    return ran.returncode, finished.returncode, trace.read_text().splitlines(), ran.stderr
+
+
+def test_slot_never_records_the_operators_gateway_start(tmp_path):
+    """`hermes gateway start` records desired_state=running, which outlives HERMES_DASHBOARD."""
+    rc, finish_rc, calls, _err = _slot_run(tmp_path, status_rc=0)
+    assert (rc, finish_rc) == (0, 125)
+    assert "gateway start" not in calls
+
+
+def test_slot_falls_back_to_the_dashboard_when_the_webapp_never_serves(tmp_path):
+    """The address is never left dark: no Webapp within the wait -> the old dashboard, and a crash of
+    it keeps restarting (finish 0), with the reason on stderr."""
+    rc, finish_rc, calls, err = _slot_run(tmp_path, status_rc=1)
+    assert any(c.startswith("dashboard ") for c in calls), calls
+    assert (rc, finish_rc) == (0, 0)
+    assert "starting `hermes dashboard` as before" in err
+    assert (tmp_path / "serve").read_text() == "dashboard\n"

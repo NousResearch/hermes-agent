@@ -1,0 +1,218 @@
+"""HERMES_DASHBOARD=1 in the image: the gateway's Webapp takes the dashboard's address.
+
+``docker/dashboard_webapp.py`` decides at container start whether the gateway can serve the Webapp at
+``HERMES_DASHBOARD_HOST:HERMES_DASHBOARD_PORT`` and writes the managed overlay the gateway reads; on any
+blocker the slot keeps today's ``hermes dashboard``. These tests run the module on the host; the
+container behavior is covered by the image runs.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture(scope="module")
+def helper():
+    spec = importlib.util.spec_from_file_location("dashboard_webapp", REPO / "docker" / "dashboard_webapp.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    home = tmp_path / "data"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    from hermes_cli.gateway_migrate_backends_host import SystemHost
+    monkeypatch.setattr(SystemHost, "bundle_missing", lambda self: None)  # the image ships the bundle
+    return home
+
+
+def _plan(helper, home, tmp_path, **env):
+    overlay = tmp_path / "etc-hermes" / "config.yaml"
+    return helper.plan(overlay, {"HERMES_HOME": str(home), "HERMES_MANAGED_DIR": str(overlay.parent), **env})
+
+
+def test_defaults_are_the_dashboard_defaults(helper, home, tmp_path):
+    assert _plan(helper, home, tmp_path) == {"serve": "webapp", "host": "0.0.0.0", "port": 9119, "public_url": ""}
+
+
+def test_host_and_port_come_from_the_dashboard_variables(helper, home, tmp_path):
+    got = _plan(helper, home, tmp_path, HERMES_DASHBOARD_HOST="127.0.0.1", HERMES_DASHBOARD_PORT="9200")
+    assert (got["serve"], got["host"], got["port"]) == ("webapp", "127.0.0.1", 9200)
+
+
+def test_public_url_follows_the_dashboard_precedence(helper, home, tmp_path):
+    got = _plan(helper, home, tmp_path, HERMES_DASHBOARD_PUBLIC_URL="https://env.example.com")
+    assert got["public_url"] == "https://env.example.com"
+    # The home's .env overrides the container environment, as it does for the dashboard.
+    (home / ".env").write_text("HERMES_DASHBOARD_PUBLIC_URL=https://dotenv.example.com\n")
+    got = _plan(helper, home, tmp_path, HERMES_DASHBOARD_PUBLIC_URL="https://env.example.com")
+    assert got["public_url"] == "https://dotenv.example.com"
+
+
+def test_dashboard_public_url_in_config_is_copied(helper, home, tmp_path):
+    (home / "config.yaml").write_text("dashboard:\n  public_url: https://cfg.example.com/\n")
+    assert _plan(helper, home, tmp_path)["public_url"] == "https://cfg.example.com"
+
+
+@pytest.mark.parametrize(("env", "config", "says"), [
+    ({"HERMES_DASHBOARD_HOST": "dash.example.com"}, "", "HERMES_DASHBOARD_HOST=dash.example.com"),
+    ({"HERMES_DASHBOARD_PORT": "http"}, "", "HERMES_DASHBOARD_PORT"),
+    ({}, "webapp:\n  enabled: true\n  host: 0.0.0.0\n  port: 9120\n", "already enabled on 0.0.0.0:9120"),
+    ({"HERMES_DASHBOARD_PUBLIC_URL": "https://u:p@x.example.com"}, "", "HERMES_DASHBOARD_PUBLIC_URL"),
+    ({}, "webapp: [", "cannot be read or parsed"),
+], ids=["hostname", "bad-port", "webapp-elsewhere", "url-with-credentials", "unreadable-config"])
+def test_blockers_keep_the_dashboard(helper, home, tmp_path, env, config, says):
+    if config:
+        (home / "config.yaml").write_text(config)
+    got = _plan(helper, home, tmp_path, **env)
+    assert got["serve"] == "dashboard" and says in got["reason"], got
+    assert "u:p" not in got["reason"]
+
+
+def test_a_session_token_on_loopback_keeps_the_dashboard(helper, home, tmp_path):
+    """The gateway's loopback Webapp refuses a provisioned HERMES_DASHBOARD_SESSION_TOKEN, which the
+    dashboard accepted there; on a wildcard bind the session-token sign-in provider takes it."""
+    token = {"HERMES_DASHBOARD_SESSION_TOKEN": "t" * 43}
+    got = _plan(helper, home, tmp_path, HERMES_DASHBOARD_HOST="127.0.0.1", **token)
+    assert got["serve"] == "dashboard" and "HERMES_DASHBOARD_SESSION_TOKEN" in got["reason"]
+    (home / ".env").write_text(f"HERMES_DASHBOARD_SESSION_TOKEN={'t' * 43}\n")
+    assert _plan(helper, home, tmp_path, HERMES_DASHBOARD_HOST="127.0.0.1")["serve"] == "dashboard"
+    assert _plan(helper, home, tmp_path, HERMES_DASHBOARD_HOST="0.0.0.0", **token)["serve"] == "webapp"
+
+
+def test_webapp_already_at_the_dashboard_address_is_kept(helper, home, tmp_path):
+    (home / "config.yaml").write_text("webapp:\n  enabled: true\n  host: 0.0.0.0\n  port: 9119\n")
+    assert _plan(helper, home, tmp_path)["serve"] == "webapp"
+
+
+def test_a_standalone_profile_keeps_the_dashboard(helper, home, tmp_path):
+    profile = home / "profiles" / "coder"
+    profile.mkdir(parents=True)
+    (profile / "config.yaml").write_text("gateway:\n  standalone: true\n")
+    got = _plan(helper, home, tmp_path)
+    assert got["serve"] == "dashboard" and "coder" in got["reason"]
+
+
+def test_an_overlay_someone_else_wrote_keeps_the_dashboard(helper, home, tmp_path):
+    overlay = tmp_path / "etc-hermes" / "config.yaml"
+    overlay.parent.mkdir()
+    overlay.write_text("model:\n  default: x\n")
+    got = helper.plan(overlay, {"HERMES_HOME": str(home), "HERMES_MANAGED_DIR": str(overlay.parent)})
+    assert got["serve"] == "dashboard" and "did not write" in got["reason"]
+    helper.remove(overlay)
+    assert overlay.exists()
+
+
+def test_apply_writes_an_overlay_the_gateway_reads(helper, home, tmp_path, monkeypatch):
+    overlay, decision = tmp_path / "etc-hermes" / "config.yaml", tmp_path / "run" / "serve"
+    line = helper.apply(overlay, decision, json.dumps(
+        {"serve": "webapp", "host": "0.0.0.0", "port": 9119, "public_url": "https://h.example.com"}))
+    assert "serves the Webapp at 0.0.0.0:9119" in line
+    assert decision.read_text() == "webapp\n"
+    from hermes_cli.config import read_user_config_raw
+    assert read_user_config_raw(overlay) == {"webapp": {
+        "enabled": True, "host": "0.0.0.0", "port": 9119, "public_url": "https://h.example.com"}}
+    assert oct(overlay.stat().st_mode & 0o777) == "0o644"
+
+    # The gateway's own reader, with the overlay as the managed scope: on at the dashboard's address,
+    # and the user's config.yaml on the volume is untouched.
+    from gateway.webapp_listener import webapp_settings
+    from hermes_cli import managed_scope
+    (home / "config.yaml").write_text("model:\n  default: m\n")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(overlay.parent))
+    managed_scope.invalidate_managed_cache()
+    try:
+        settings = webapp_settings(home)
+    finally:
+        managed_scope.invalidate_managed_cache()
+    assert (settings.enabled, settings.host, settings.port, settings.public_url) == (
+        True, "0.0.0.0", 9119, "https://h.example.com")
+    assert (home / "config.yaml").read_text() == "model:\n  default: m\n"
+
+    helper.remove(overlay)
+    assert not overlay.exists()
+
+
+@pytest.mark.parametrize("plan_text", [
+    json.dumps({"serve": "dashboard", "reason": "because"}),
+    "not json",
+    json.dumps({"serve": "webapp", "host": "evil\nmodel: x", "port": 9119}),
+    json.dumps({"serve": "webapp", "host": "0.0.0.0", "port": True}),
+    json.dumps({"serve": "webapp", "host": "0.0.0.0", "port": 9119, "public_url": "https://a\"\nb"}),
+], ids=["blocked", "garbage", "host-injection", "bool-port", "url-injection"])
+def test_apply_writes_nothing_without_a_clean_webapp_plan(helper, tmp_path, plan_text):
+    overlay, decision = tmp_path / "etc-hermes" / "config.yaml", tmp_path / "run" / "serve"
+    line = helper.apply(overlay, decision, plan_text)
+    assert not overlay.exists()
+    assert decision.read_text() == "dashboard\n"
+    assert "starting `hermes dashboard` as before" in line
+
+
+def test_a_managed_directory_elsewhere_keeps_the_dashboard(helper, home, tmp_path):
+    """The gateway reads its managed config from HERMES_MANAGED_DIR: an overlay written anywhere else
+    is never read, so the address would stay dark; nothing is written into the operator's directory."""
+    policy = tmp_path / "policy"
+    policy.mkdir()
+    got = helper.plan(tmp_path / "etc-hermes" / "config.yaml",
+                      {"HERMES_HOME": str(home), "HERMES_MANAGED_DIR": str(policy)})
+    assert got["serve"] == "dashboard" and str(policy) in got["reason"], got
+    assert list(policy.iterdir()) == []
+
+
+@pytest.mark.parametrize(("config", "says"), [
+    ("webapp:\n  enabled: false\n", "webapp.enabled: false"),
+    ("webapp:\n  enabled: false\n  host: 127.0.0.1\n  port: 9180\n", "webapp.enabled: false"),
+    ("webapp:\n  host: 127.0.0.1\n", "webapp.host: 127.0.0.1"),
+    ("webapp:\n  port: 9180\n", "webapp.port: 9180"),
+], ids=["off", "off-with-address", "host-only", "port-only"])
+def test_what_the_user_wrote_in_webapp_wins(helper, home, tmp_path, config, says):
+    (home / "config.yaml").write_text(config)
+    got = _plan(helper, home, tmp_path)
+    assert got["serve"] == "dashboard" and says in got["reason"], got
+
+
+def test_matching_explicit_webapp_values_are_kept(helper, home, tmp_path):
+    (home / "config.yaml").write_text("webapp:\n  host: 0.0.0.0\n  port: 9119\n  public_url: https://h.example.com\n")
+    assert _plan(helper, home, tmp_path)["serve"] == "webapp"
+
+
+def _state(home, **data):
+    (home / "gateway_state.json").write_text(json.dumps(data))
+
+
+def test_a_gateway_the_slot_started_leaves_no_run_intent(helper, home):
+    """The slot starts the gateway without the operator's `gateway start`; the gateway's own
+    `gateway_state: running` (kept on a signal stop) must not boot it once HERMES_DASHBOARD is gone."""
+    from hermes_cli.container_boot import reconcile_profile_gateways
+    helper.mark_slot_started(home)
+    _state(home, gateway_state="running")
+    helper.forget_slot_start(home)
+    assert json.loads((home / "gateway_state.json").read_text())["gateway_state"] == "stopped"
+    actions = reconcile_profile_gateways(hermes_home=home, scandir=home / "sv",
+                                         container_argv=["sleep", "infinity"], dry_run=True)
+    assert actions[0].action == "registered"
+    assert not helper.slot_marker(home).exists()
+
+
+def test_operator_intent_after_a_slot_start_is_kept(helper, home):
+    helper.mark_slot_started(home)
+    _state(home, gateway_state="running", desired_state="running")
+    helper.forget_slot_start(home)
+    assert json.loads((home / "gateway_state.json").read_text()) == {
+        "gateway_state": "running", "desired_state": "running"}
+    assert not helper.slot_marker(home).exists()
+
+
+def test_without_a_slot_start_the_state_is_untouched(helper, home):
+    _state(home, gateway_state="running")
+    helper.forget_slot_start(home)
+    assert json.loads((home / "gateway_state.json").read_text()) == {"gateway_state": "running"}

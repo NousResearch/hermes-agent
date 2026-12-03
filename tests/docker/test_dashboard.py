@@ -41,6 +41,23 @@ def test_dashboard_not_running_by_default(
 
 
 
+def test_dashboard_address_is_served_by_the_gateway_webapp(
+    built_image: str, container_name: str,
+) -> None:
+    """HERMES_DASHBOARD=1 points the gateway's Webapp at the dashboard's address through the
+    managed overlay; no `hermes dashboard` process runs and the slot parks."""
+    start_container(built_image, container_name, "HERMES_DASHBOARD=1", "HERMES_DASHBOARD_HOST=127.0.0.1",
+                    cmd="sleep 120")
+    status_code, _body = _http_probe(container_name, "/api/status", deadline_s=90.0)
+    assert status_code == 200
+    r = docker_exec(container_name, "hermes", "webapp", "--status", timeout=60)
+    assert "Serving at http://127.0.0.1:9119" in r.stdout, r.stdout + r.stderr
+    r = docker_exec_sh(container_name, "head -1 /etc/hermes/config.yaml; cat /run/hermes-dashboard/serve")
+    assert "HERMES_DASHBOARD" in r.stdout and r.stdout.strip().endswith("webapp"), r.stdout
+    r = docker_exec(container_name, "pgrep", "-f", " dashboard --host")
+    assert r.returncode != 0, f"no dashboard process should run: {r.stdout!r}"
+
+
 # ---------------------------------------------------------------------------
 # OAuth auth-gate behaviour — regression guard for the dashboard-insecure
 # auto-injection bug. Pre-fix, the s6 run script appended `--insecure`

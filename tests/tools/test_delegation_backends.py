@@ -554,5 +554,10 @@ def test_a_route_cap_that_leaves_no_tool_refuses_that_task_only(tmp_path, monkey
         assert [r["status"] for r in refused] == ["error"] * 3
         assert all("toolsets" in r["error"] for r in refused)
         assert fast["status"] == "completed" and len(recorded) == 1
+
+        # Disabling a bundle (hermes-cli) keeps core tools in the real selector, so a file cap still runs.
+        parent.disabled_toolsets = ["hermes-cli"]
+        out = json.loads(delegate_task(tasks=[tasks[2]], parent_agent=parent))
+        assert out["results"][0]["status"] == "completed" and len(recorded) == 2
     finally:
         manager.unload()

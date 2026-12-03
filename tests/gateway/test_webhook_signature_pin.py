@@ -122,6 +122,6 @@ async def test_handoff_requires_explicit_single_family_pin(pin):
     assert await _post(adapter, _standard_headers(), "static") == 404
 
     subscriptions = get_hermes_home() / "webhook_subscriptions.json"
-    subscriptions.write_text(json.dumps({"r": route}))
+    subscriptions.write_text(json.dumps({"r": route}), encoding="utf-8")
     dynamic = WebhookAdapter(PlatformConfig(enabled=True, extra={"secret": SECRET}))
     assert await _post(dynamic, _standard_headers(), "dynamic") == 404

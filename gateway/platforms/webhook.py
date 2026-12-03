@@ -781,8 +781,9 @@ class WebhookAdapter(BasePlatformAdapter):
     async def _handle_webhook(self, request: web.Request) -> web.Response:
         """POST /webhooks/{route_name} — receive and process a webhook event."""
         route_name, route_config, profile, error_response = self._resolve_route(request)
-        if error_response is None:
-            raw_body, error_response = await self._read_authenticated_body(request, route_name, route_config)
+        if error_response is not None or route_config is None:
+            return error_response or _json_error(f"Unknown route: {route_name}", 404)
+        raw_body, error_response = await self._read_authenticated_body(request, route_name, route_config)
         if error_response is not None:
             return error_response
         headers = request.headers

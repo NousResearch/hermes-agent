@@ -132,6 +132,10 @@ async def post_paced(session: Any, url: str, read: Any, error_prefix: str, *,
     raise AssertionError("unreachable")
 
 
+class PostRefused(RuntimeError):
+    """Discord definitively refused a one-shot write."""
+
+
 async def post_once(client, path: str, body: dict, *, proxy_options=None) -> dict:
     """Use the live bot's REST identity without retrying a non-idempotent write."""
     import aiohttp
@@ -142,6 +146,8 @@ async def post_once(client, path: str, body: dict, *, proxy_options=None) -> dic
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20), **session_options) as session:
         async with session.post(api_url(path), json=body, headers=headers, allow_redirects=False,
                                 **request_options) as response:
+            if response.status in (400, 401, 403, 404, 405, 413, 415, 429):
+                raise PostRefused(f"Discord handoff POST returned HTTP {response.status}")
             if response.status not in (200, 201):
                 raise RuntimeError(f"Discord handoff POST returned HTTP {response.status}")
             return await response.json()

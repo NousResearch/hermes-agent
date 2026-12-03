@@ -201,7 +201,7 @@ class SQLiteRoutingRepository:
             return False
         return True
 
-    def reserve_webhook_thread(
+    def reserve_webhook_starter(
         self, *, epoch: int, admission_id: str, generation: int, session_id: str,
         routing_scope: str, origin_key: str, home_id: str,
     ) -> bool:
@@ -216,7 +216,7 @@ class SQLiteRoutingRepository:
             return bool(conn.execute("""
                 UPDATE state_meta
                 SET value = json_set(value, '$.webhook_thread_attempt', ?,
-                                     '$.webhook_handoff.state', 'creation_unknown')
+                                     '$.webhook_handoff.state', 'starter_unknown')
                 WHERE key = ? AND json_type(value, '$.webhook_thread_attempt') IS NULL
                   AND EXISTS (SELECT 1 FROM session_admissions
                     WHERE admission_id = ?
@@ -227,30 +227,40 @@ class SQLiteRoutingRepository:
             return holder._execute_write(reserve)
 
     def advance_webhook_handoff(
-        self, *, epoch: int, admission_id: str, state: str, thread_id: str | None = None,
+        self, *, epoch: int, admission_id: str, state: str, message_id: str | None = None,
     ) -> bool:
         previous = {
-            "created": "creation_unknown",
+            "starter_sent": "starter_unknown",
+            "starter_refused": "starter_unknown",
+            "thread_creation_unknown": "starter_sent",
+            "thread_creation_refused": "thread_creation_unknown",
+            "created": "thread_creation_unknown",
             "publish_unknown": "bound",
+            "publish_refused": "publish_unknown",
             "published": "publish_unknown",
         }[state]
-        if state == "created":
-            if not thread_id or not thread_id.isdecimal():
+        id_path = {
+            "starter_sent": "$.webhook_handoff.starter_message_id",
+            "created": "$.webhook_handoff.thread_id",
+        }.get(state)
+        if id_path:
+            if not message_id or not message_id.isascii() or not message_id.isdecimal():
                 return False
-        elif thread_id is not None:
+        elif message_id is not None:
             return False
 
         def advance(conn):
             return bool(conn.execute("""
                 UPDATE state_meta SET value = CASE WHEN ? IS NULL
                     THEN json_set(value, '$.webhook_handoff.state', ?)
-                    ELSE json_set(value, '$.webhook_handoff.state', ?, '$.webhook_handoff.thread_id', ?) END
+                    ELSE json_set(value, '$.webhook_handoff.state', ?, ?, ?) END
                 WHERE key = ? AND json_extract(value, '$.webhook_handoff.state') = ?
+                  AND (? != 'created' OR json_extract(value, '$.webhook_handoff.starter_message_id') = ?)
                   AND EXISTS (SELECT 1 FROM session_admissions a JOIN runtime_epoch e ON e.singleton = 1
                     WHERE a.admission_id = ? AND a.owner_epoch = e.epoch AND e.epoch = ?
                       AND a.status = 'terminal' AND a.outcome = 'completed')
-                """, (thread_id, state, state, thread_id, RESULT_PREFIX + admission_id, previous,
-                      admission_id, epoch)).rowcount)
+                """, (id_path, state, state, id_path, message_id, RESULT_PREFIX + admission_id, previous,
+                      state, message_id, admission_id, epoch)).rowcount)
 
         with translated():
             return self._store.holder()._execute_write(advance)
@@ -284,6 +294,8 @@ class SQLiteRoutingRepository:
                 WHERE a.admission_id = ?
                   AND json_extract(m.value, '$.webhook_handoff.state') = 'created'
                   AND json_extract(m.value, '$.webhook_handoff.thread_id') = ?
+                  AND json_extract(m.value, '$.webhook_handoff.starter_message_id') =
+                      json_extract(m.value, '$.webhook_handoff.thread_id')
                   AND json_extract(m.value, '$.webhook_thread_attempt') = ?
                   AND json_extract(a.payload_json, '$.native_text_v1.webhook_delivery.handoff.chat_id') = ?
                 """, (RESULT_PREFIX, admission_id, peer["thread_id"], peer.get("parent_chat_id"),

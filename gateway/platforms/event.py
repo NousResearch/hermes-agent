@@ -164,6 +164,8 @@ class MessageEvent:
     # for any other turn. Run-owned: never ingress metadata and never part of the admission envelope.
     _webhook_delivery_platforms: Optional[tuple[str, ...]] = field(
         default=None, init=False, repr=False, compare=False)
+    # Set when the admitted webhook delivery opted into Discord handoff; run-owned, never ingress metadata.
+    _webhook_handoff: bool = field(default=False, init=False, repr=False, compare=False)
     # When this process received the event (``timestamp`` may be the platform's clock). ``/mute``
     # judges a message by when it arrived, not when a text batch flushed it (``gateway.chat_mute``).
     # Init fields (keyword-only) so a ``dataclasses.replace`` copy (plugin rewrite, envelope) keeps it.

@@ -229,12 +229,14 @@ async def test_settled_webhook_route_move_preserves_real_history(refusal):
                      origin_key=origin.session_key)
         if refusal != "unreserved":
             reserved = refusal not in {"failed", "ambiguous", "stale_epoch", "no_opt_in"}
-            assert routing.reserve_webhook_thread(**claim, home_id="100") is reserved
+            assert routing.reserve_webhook_starter(**claim, home_id="100") is reserved
             if reserved and refusal != "unconfirmed":
-                assert routing.advance_webhook_handoff(
-                    epoch=epoch, admission_id=admission.admission_id, state="created",
-                    thread_id="201" if refusal == "wrong_thread" else "200",
-                )
+                progress = dict(epoch=epoch, admission_id=admission.admission_id)
+                starter_id = "201" if refusal == "wrong_thread" else "200"
+                assert routing.advance_webhook_handoff(**progress, state="starter_sent", message_id=starter_id)
+                assert routing.advance_webhook_handoff(**progress, state="thread_creation_unknown")
+                assert not routing.advance_webhook_handoff(**progress, state="created", message_id="999")
+                assert routing.advance_webhook_handoff(**progress, state="created", message_id=starter_id)
         move = dict(**claim, destination_key=key, destination_json=json.dumps(destination.to_dict()))
         assert routing.move_settled_webhook_route(**move) is (refusal is None)
 

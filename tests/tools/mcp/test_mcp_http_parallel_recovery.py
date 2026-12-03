@@ -19,7 +19,7 @@ connected = _connected
 
 
 def test_canceling_one_http_call_does_not_cancel_its_sibling(connected):
-    from tools.mcp.loop import _run_on_mcp_loop
+    from tools.mcp.runtime import _run_on_mcp_loop
 
     http, connect = connected
     server, handler = connect()
@@ -48,7 +48,7 @@ def test_canceling_one_http_call_does_not_cancel_its_sibling(connected):
 def test_each_overlapping_call_keeps_its_replay_safety(connected, monkeypatch, failure):
     from mcp.client.auth import OAuthFlowError
     from tools.mcp import client as core
-    from tools.mcp import loop
+    from tools.mcp import runtime as loop
     from tools.mcp.auth.coordinator import get_manager, reset_manager_for_tests
 
     http, connect = connected
@@ -106,7 +106,7 @@ def test_each_overlapping_call_keeps_its_replay_safety(connected, monkeypatch, f
 
 def test_parallel_http_admission_waits_for_discovery_before_dispatch(connected, monkeypatch):
     from tools.mcp import client as core
-    from tools.mcp import loop
+    from tools.mcp import runtime as loop
 
     http, connect = connected
     server, handler = connect()

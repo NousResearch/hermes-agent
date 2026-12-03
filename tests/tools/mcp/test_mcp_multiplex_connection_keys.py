@@ -203,7 +203,7 @@ def test_same_named_server_with_other_mtls_identity_is_a_separate_connection(two
 
 def test_owner_reload_reregisters_profiles_that_adopted_its_connection(two_profiles):
     import tools.mcp.client as core
-    from tools.mcp import discovery as disc, lifecycle
+    from tools.mcp import discovery as disc, runtime as lifecycle
     from tools.mcp import registration as reg
     from tools.registry import registry
 
@@ -219,7 +219,7 @@ def test_owner_reload_reregisters_profiles_that_adopted_its_connection(two_profi
 
     # Owner A: scoped shutdown (no MCP loop here, so emulate the task teardown), then rediscovery.
     two_profiles("a")
-    with patch.object(lifecycle._loop, "_stop_mcp_loop", lambda **_kw: False):
+    with patch.object(lifecycle, "_stop_mcp_loop", lambda **_kw: False):
         lifecycle.shutdown_mcp_servers(scope=scope_a)
     for tool_name in list(srv_a._registered_tool_names):
         reg._deregister_mcp_tool_all_scopes(srv_a, tool_name)
@@ -302,7 +302,7 @@ def test_served_profile_without_multiplex_flag_gets_its_own_connection(two_profi
     import tools.mcp.client as core
     from tools.mcp import discovery as disc
     from tools.mcp import registration as reg
-    from tools.mcp.scope import _resolve_server_key, _server_key
+    from tools.mcp.state import _resolve_server_key, _server_key
     from tools.registry import registry
 
     monkeypatch.setattr("agent.secret_scope.is_multiplex_active", lambda: False)
@@ -359,7 +359,8 @@ def test_launch_profile_pruning_a_server_keeps_served_profiles_same_named_connec
     names={"x"})``. ``scope=None`` must mean *the unscoped owner* there, not *every owner* —
     otherwise the dashboard's own profile silently tears down profile B's ``(B, "x")``."""
     import tools.mcp.client as core
-    from tools.mcp import discovery as disc, lifecycle, loop
+    from tools.mcp import discovery as disc, runtime as lifecycle
+    loop = lifecycle
 
     monkeypatch.setattr("agent.secret_scope.is_multiplex_active", lambda: False)
     cfg = {"url": "https://mcp.example/x", "headers": {"Authorization": "Bearer shared"}}
@@ -405,7 +406,7 @@ def test_adopter_scope_setup_failure_leaks_no_override_and_continues(two_profile
     remaining adopters still get their re-registration pass."""
     import agent.secret_scope as ss
     import tools.mcp.client as core
-    from tools.mcp import discovery as disc, lifecycle
+    from tools.mcp import discovery as disc, runtime as lifecycle
 
     core._orphaned_adopters.update({"/nonexistent/bad-home": {"x"}, "/nonexistent/good-home": {"x"}})
 

@@ -1058,12 +1058,10 @@ class CLIInfoMixin:
         if (connection := connection_for(self)) is not None:
             return self._reload_gateway_mcp(connection)
         try:
-            from tools.mcp.lifecycle import shutdown_mcp_servers
+            from tools.mcp.runtime import connected_mcp_server_names, shutdown_mcp_servers
             from tools.mcp.discovery import discover_mcp_tools
             from agent.tool_snapshot import reprobe_tool_availability
-            from tools.mcp.client import _servers, _lock
-            with _lock:
-                old_servers = set(_servers.keys())
+            old_servers = connected_mcp_server_names()
             if not self._command_running:
                 print(t("cli.reload_mcp.reloading"))
 
@@ -1071,8 +1069,7 @@ class CLIInfoMixin:
             reprobe_tool_availability()  # explicit reload also re-probes check_fn availability
             new_tools = discover_mcp_tools()  # reads config.yaml fresh
 
-            with _lock:
-                connected_servers = set(_servers.keys())
+            connected_servers = connected_mcp_server_names()
             # English labels are model-facing (the [IMPORTANT: …] note below); the printed lines
             # resolve their own localized key per bucket.
             diff = {

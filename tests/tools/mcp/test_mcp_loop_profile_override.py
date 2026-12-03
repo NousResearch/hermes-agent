@@ -13,7 +13,7 @@ import pytest
 
 @pytest.fixture
 def mcp_loop():
-    from tools.mcp import loop as _mcp_loop
+    from tools.mcp import runtime as _mcp_loop
 
     _mcp_loop._ensure_mcp_loop()
     yield _mcp_loop

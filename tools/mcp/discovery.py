@@ -12,14 +12,14 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
-from tools.mcp.common import _core, _parse_boolish, mcp_server_enabled
+from tools.mcp.state import _core, _parse_boolish, mcp_server_enabled
 from tools.mcp import config as _config
 from tools.mcp import errors as _errors
-from tools.mcp import lifecycle as _lifecycle
-from tools.mcp import loop as _loop
+from tools.mcp import runtime as _lifecycle
+from tools.mcp import runtime as _loop
 from tools.mcp import registration as _registration
 from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
-from tools.mcp.scope import _key_name, _key_scope, _key_visible_in_scope, _resolve_server_key, _server_key
+from tools.mcp.state import _key_name, _key_scope, _key_visible_in_scope, _resolve_server_key, _server_key
 
 logger = logging.getLogger("tools.mcp.client")
 
@@ -674,7 +674,7 @@ def discover_mcp_tools(allowed_mcp_names: Optional[list[str]] = None) -> list[st
 
 
 def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
-    from tools.mcp.reconcile import reconcile_mcp_servers_with_config as _reconcile  # health: allow PLC0415 -- focused reconcile module
+    from tools.mcp.runtime import reconcile_mcp_servers_with_config as _reconcile  # health: allow PLC0415 -- focused reconcile module
 
     return _reconcile()
 

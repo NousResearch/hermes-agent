@@ -24,7 +24,7 @@ from tests.waiting import wait_until
 
 from hermes_cli import process_identity
 from tools.mcp import client as mcp_tool
-from tools.mcp import lifecycle as _mcp_lifecycle
+from tools.mcp import runtime as _mcp_lifecycle
 
 pytestmark = pytest.mark.platforms("posix")  # the supervisor is POSIX-only (process groups)
 
@@ -641,7 +641,7 @@ def _stdio_connection(child_pid, fake_supervisor):
         # First call is the pids_before baseline; the second reports our child
         # as the newly spawned server.
         patch(
-            "tools.mcp.lifecycle._snapshot_child_pids",
+            "tools.mcp.runtime._snapshot_child_pids",
             side_effect=[set(), {child_pid}],
         ),
         patch("tools.mcp.config._write_stderr_log_header"),

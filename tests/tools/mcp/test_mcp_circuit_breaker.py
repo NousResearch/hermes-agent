@@ -18,7 +18,7 @@ import pytest
 
 
 pytest.importorskip("mcp.client.auth.oauth2")
-from tools.mcp import loop as _mcp_loop
+from tools.mcp import runtime as _mcp_loop
 
 
 # ---------------------------------------------------------------------------
@@ -340,7 +340,7 @@ def test_circuit_breaker_cleared_on_reconnect(monkeypatch, tmp_path):
 
     from tools.mcp import client as mcp_tool
     from tools.mcp import handlers as _mcp_handlers
-    from tools.mcp import loop as _mcp_loop
+    from tools.mcp import runtime as _mcp_loop
     from tools.mcp.auth.coordinator import get_manager, reset_manager_for_tests
     from mcp.client.auth import OAuthFlowError
 

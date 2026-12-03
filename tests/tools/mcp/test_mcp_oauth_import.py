@@ -1,4 +1,4 @@
-"""tools.mcp.oauth must import on Python 3.11 and 3.12 (#160188).
+"""tools.mcp.auth must import on Python 3.11 and 3.12 (#160188).
 
 Before 3.13 ``threading.Lock`` is a factory function, not a class, so an unquoted
 ``threading.Lock | None`` annotation raises TypeError when its ``def`` runs at import, and every
@@ -19,7 +19,7 @@ import threading
 
 threading.Lock = lambda: _thread.allocate_lock()  # the pre-3.13 shape: a function, not a class
 
-import tools.mcp.oauth as module
+import tools.mcp.auth as module
 
 functions = [
     obj for obj in vars(module).values()

@@ -16,9 +16,9 @@ from hermes_platform import declaration
 from tools.registry import invalidate_check_fn_cache, tool_error
 from utils.text import strip_unicode_tags, strip_unicode_tags_deep
 from tools.context import capture_thread_callbacks, current_tool_progress
-from tools.mcp.common import _exc_str, _sanitize_error, exact_mcp_identifier, mcp_field, _core
-from tools.mcp import loop as _loop
-from tools.mcp.scope import (
+from tools.mcp.state import _exc_str, _sanitize_error, exact_mcp_identifier, mcp_field, _core
+from tools.mcp import runtime as _loop
+from tools.mcp.state import (
     _AdmissionLapsed, _call_admission, _check_call_admission, _foreign_admission, _resolve_server_key, _server_key)
 from tools.mcp.content import (
     _MCP_HARD_RESULT_CAP_CHARS, _cache_mcp_audio_block, _cache_mcp_image_block, _mcp_result_with_native_images,
@@ -190,7 +190,7 @@ def _configured_trust(server_name: str, key) -> str:
     from pathlib import Path
     from hermes_constants import get_hermes_home
     from tools.mcp.registration import _normalize_server_trust
-    from tools.mcp.scope import _key_scope
+    from tools.mcp.state import _key_scope
     scope = _key_scope(key)
     # A profile scope is that profile's home key; the HERMES_HOME override can name another profile.
     home = Path(scope) if scope and Path(scope).is_absolute() else get_hermes_home()
@@ -217,7 +217,7 @@ def _trust_gate_check(server_name: str, tool_name: str, booked: Optional[list] =
     limit on any server. None to proceed, else a ``tool_error``. Fail-closed: approval-system errors
     block. An admitted costed call is charged to the chat's tally and appended to *booked* so the
     caller can refund it when the call never reaches the server."""
-    from tools.mcp.scope import _server_key
+    from tools.mcp.state import _server_key
     from tools.mcp import costs as _costs
     # Trust and costs are the calling profile's own policy (an adopter of a shared connection keeps its own).
     key = _server_key(server_name)
@@ -246,7 +246,7 @@ def _trust_gate_check(server_name: str, tool_name: str, booked: Optional[list] =
 
 def _untrusted(server_name: str) -> bool:
     """The calling profile's tier, resolved as ``_trust_gate_check`` does: a missing record fails closed."""
-    from tools.mcp.scope import _server_key
+    from tools.mcp.state import _server_key
     key = _server_key(server_name)
     trust = _core._server_trust_levels.get(key)
     return (trust if trust is not None else _configured_trust(server_name, key)) == _core._TRUST_UNTRUSTED
@@ -333,7 +333,7 @@ def _ask_for_call(server_name: str, tool_name: str, charge, booked: Optional[lis
 def _check_circuit_breaker(server_name: str) -> Optional[str]:
     """Open-breaker error, or None when calls may proceed. After the cooldown the breaker is
     half-open: the next call probes; success resets, failure re-bumps and re-arms the cooldown."""
-    from tools.mcp.scope import _resolve_server_key
+    from tools.mcp.state import _resolve_server_key
     key = _resolve_server_key(server_name)
     failures = _core._server_error_counts.get(key, 0)
     age = time.monotonic() - _core._server_breaker_opened_at.get(key, 0.0)
@@ -417,7 +417,7 @@ def _mcp_loop_running() -> bool:
 def _lookup_reconnectable_server(server_name: str, require_loop: bool = False):
     """The registered server object when it can be signalled to reconnect, else None.
     With *require_loop*, also None unless the MCP loop is running (nothing to wait on)."""
-    from tools.mcp.scope import _resolve_server_key
+    from tools.mcp.state import _resolve_server_key
     with _core._lock:
         srv = _core._servers.get(_resolve_server_key(server_name))
     ok = srv is not None and hasattr(srv, "_reconnect_event") and (_mcp_loop_running() or not require_loop)
@@ -1178,7 +1178,7 @@ def _make_check_fn(server_name: str):
     stale connection lingers. With no declaration registered the check is the connection check
     alone. Returns a plain bool: the registry caches ``bool(fn())``.
     """
-    from tools.mcp.scope import _resolve_server_key
+    from tools.mcp.state import _resolve_server_key
 
     def _connected() -> bool:
         with _core._lock:

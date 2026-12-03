@@ -13,7 +13,7 @@ import os
 import re
 from typing import Any, List, Optional
 from urllib.parse import urlparse
-from tools.mcp.common import _exc_str, _sanitize_error, _core
+from tools.mcp.state import _exc_str, _sanitize_error, _core
 from tools.mcp.node_abi import NodeAbiMismatchError
 
 logger = logging.getLogger("tools.mcp.client")
@@ -556,7 +556,7 @@ def _get_auth_error_types() -> tuple:
             ([sdk_mod.HTTPStatusError] if sdk_mod is not None else []) + _optional_types("httpx", "HTTPStatusError")))
         auth_types = (*_optional_types("mcp.client.auth", "OAuthFlowError", "OAuthTokenError"),
                       *_optional_types("mcp.client.auth", "UnauthorizedError"),  # older SDKs
-                      *_optional_types("tools.mcp.oauth", "OAuthNonInteractiveError"), *http_types)
+                      *_optional_types("tools.mcp.auth", "OAuthNonInteractiveError"), *http_types)
         _AUTH_ERROR_TYPES = (auth_types, http_types)
     return _AUTH_ERROR_TYPES
 

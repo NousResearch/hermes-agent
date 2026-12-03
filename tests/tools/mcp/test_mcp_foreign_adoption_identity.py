@@ -20,7 +20,7 @@ def adopted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from tools.mcp import client as core
     from tools.mcp import config as _config
     from tools.mcp import discovery as _discovery
-    from tools.mcp import loop as _loop
+    from tools.mcp import runtime as _loop
     from tools.mcp import registration as _registration
     from tools.registry import registry
 
@@ -110,7 +110,7 @@ def test_call_that_selected_the_adopted_connection_is_refused_once_detached(adop
 def test_call_queued_on_the_rpc_lock_is_refused_when_the_owner_reconnects_meanwhile(adopted, monkeypatch) -> None:
     """The identity is judged where the call selects the session, after the RPC lock: a call
     admitted while another RPC held the lock must not run on the owner's reconnected session."""
-    from tools.mcp import loop as _loop
+    from tools.mcp import runtime as _loop
 
     server = adopted.server
 

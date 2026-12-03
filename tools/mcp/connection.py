@@ -18,7 +18,7 @@ from tools.mcp import registration as _registration
 from tools.mcp import sampling as _sampling
 from tools.mcp import transport as _transport
 from tools.mcp.auth.flows import contextvar_set
-from tools.mcp.common import (
+from tools.mcp.state import (
     _core,
     _get_lifecycle_seconds,
     _jittered,
@@ -27,7 +27,7 @@ from tools.mcp.common import (
 )
 from tools.mcp.errors import _is_method_not_found_error
 from tools.mcp.liveness import liveness_for
-from tools.mcp.oauth import HermesTokenStorage, _oauth_interactive_enabled
+from tools.mcp.auth import HermesTokenStorage, _oauth_interactive_enabled
 from tools.mcp.schema import mcp_prefixed_tool_name
 
 logger = logging.getLogger("tools.mcp.client")

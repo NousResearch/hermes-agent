@@ -227,3 +227,51 @@ def test_a_clock_reset_is_its_next_occurrence():
     assert seconds == pytest.approx(3 * 3600, abs=61)
     earlier = datetime.now(UTC) - timedelta(hours=1)
     assert reset_delay_from_message(f"resets at {earlier:%H:%M} UTC") == pytest.approx(23 * 3600, abs=61)
+
+
+def test_a_peer_process_adopts_a_throttle_bench_with_its_short_timer(tmp_path, monkeypatch):
+    """Two processes load a healthy pool; one benches key0 on a throttle. The other adopts that status
+    from the store with the kind that sizes it, and never writes the hour back."""
+    pool_a = _pool(tmp_path, monkeypatch)
+    pool_b = load_pool("openrouter")
+    _bench(pool_a, _ProviderError(429, {"error": {"message": "Rate limit exceeded"}}), "sk-or-test-key-0000")
+
+    pool_b.select()  # reconciles with the store, then persists its own view
+    pool_b.mark_exhausted_and_rotate(status_code=401, api_key_hint="sk-or-test-key-0001")
+    for view in (pool_b, load_pool("openrouter")):
+        adopted = next(e for e in view.entries() if e.id == "key0")
+        assert adopted.last_status == "exhausted"
+        assert adopted.cooldown_kind == "transient"
+        assert _exhausted_until(adopted) - adopted.last_status_at == pytest.approx(_SHORT, abs=1)
+
+
+def test_an_open_claude_window_keeps_a_shorter_stated_wait_for_one_model(tmp_path, monkeypatch):
+    """Per model as credential-wide: an open window makes the bench a throttle, but a Retry-After shorter
+    than the throttle timer still wins."""
+    from agent.credential_pool_model_cooldowns import model_cooldown_until
+
+    home = tmp_path / "hermes"
+    home.mkdir(parents=True, exist_ok=True)
+    entries = [{**_entry(f"key{i}", i, f"sk-ant-api03-test-{i:04d}"), "base_url": "https://api.anthropic.com"}
+               for i in range(2)]
+    (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"anthropic": entries}}))
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    pool = load_pool("anthropic")
+    error = _ProviderError(429, {"type": "error", "error": {"type": "rate_limit_error", "message": "Rate limited"}},
+                           {"anthropic-ratelimit-unified-status": "allowed", "retry-after": "5"})
+    now = time.time()
+    pool.mark_exhausted_and_rotate(status_code=429, error_context=extract_api_error_context(error),
+                                   api_key_hint="sk-ant-api03-test-0000", failure_reason="rate_limit", model="claude-opus-4-1")
+
+    benched = next(e for e in pool.entries() if e.id == "key0")
+    assert benched.model_cooldown_kinds == {"claude-opus-4-1": "transient"}
+    assert model_cooldown_until(benched, "claude-opus-4-1") - now == pytest.approx(5, abs=2)
+
+
+def test_an_epoch_unified_reset_header_is_an_instant_not_a_duration():
+    """``anthropic-ratelimit-unified-5h-reset`` carries epoch seconds: read as a duration it benched for decades."""
+    reset = int(time.time()) + 3600
+    error = _ProviderError(429, {"type": "error", "error": {"type": "rate_limit_error", "message": "Rate limited"}},
+                           {"anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-5h-reset": str(reset)})
+    assert extract_api_error_context(error)["reset_at"] == pytest.approx(reset, abs=1)

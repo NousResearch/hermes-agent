@@ -121,8 +121,8 @@ def transient_bench_seconds(strikes: Any) -> int:
 def bench_fields(
     row_extra: dict[str, Any], status_code: Optional[int], normalized_error: dict[str, Any],
     failure_reason: Optional[str],
-) -> tuple[Optional[float], dict[str, Any]]:
-    """``(reset_at, extra)`` for a credential-wide bench: the classifier's verdict and the cooldown kind
+) -> tuple[Optional[str], Optional[float], dict[str, Any]]:
+    """``(kind, reset_at, extra)`` for a bench (credential-wide, or one model's): the verdict and the kind
     ride in ``extra`` so the cooldown is sized by what actually failed (a billing 403 must not get the
     sole-credential transient cooldown, a throttle must not get the hour); absent either, a stale one is
     cleared. A transient bench counts its repeat on this key. A Claude window the provider says is open
@@ -141,4 +141,4 @@ def bench_fields(
         extra["transient_at"] = now
         if reset_at is not None and reset_at > now + transient_bench_seconds(extra["transient_strikes"]):
             reset_at = None
-    return reset_at, extra
+    return kind, reset_at, extra

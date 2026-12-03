@@ -1160,7 +1160,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # its reason (Codex ``token_invalidated``) names the access token, not the grant.
         terminal = entry.last_status == STATUS_DEAD or (
             not bench and self._is_terminal_auth_failure(status_code, normalized_error))
-        reset_at, updated_extra = bench_fields(entry.extra, status_code, normalized_error, failure_reason)
+        _kind, reset_at, updated_extra = bench_fields(entry.extra, status_code, normalized_error, failure_reason)
         return self._adopt(
             entry,
             persist=persist,

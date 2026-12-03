@@ -1736,9 +1736,14 @@ class _AnthropicCompletionsAdapter:
         if hasattr(response, "usage") and response.usage:
             prompt_tokens = getattr(response.usage, "input_tokens", 0) or 0
             completion_tokens = getattr(response.usage, "output_tokens", 0) or 0
+            # Keep the Anthropic field names too: aux_accounting normalizes this object with the
+            # Anthropic usage shape (input/output/cache read/cache write), not the OpenAI one.
             usage = SimpleNamespace(
                 prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
                 total_tokens=getattr(response.usage, "total_tokens", 0) or (prompt_tokens + completion_tokens),
+                input_tokens=prompt_tokens, output_tokens=completion_tokens,
+                cache_read_input_tokens=getattr(response.usage, "cache_read_input_tokens", 0) or 0,
+                cache_creation_input_tokens=getattr(response.usage, "cache_creation_input_tokens", 0) or 0,
             )
         # ToolCall already duck-types as OpenAI shape via properties.
         choice = SimpleNamespace(

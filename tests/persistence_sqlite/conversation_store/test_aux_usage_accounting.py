@@ -222,6 +222,48 @@ class TestAmbientAccountingContext:
         assert rows[0]["output_tokens"] == 20
 
 
+    def test_native_anthropic_aux_response_is_recorded(self, db):
+        """A native Anthropic aux call must reach session_model_usage: the adapter's usage
+        object is read with the Anthropic usage shape (input/output/cache read/cache write)."""
+        from unittest.mock import MagicMock, patch
+
+        from agent.aux_accounting import (
+            record_aux_usage,
+            reset_accounting_context,
+            set_accounting_context,
+        )
+        from agent.auxiliary_client import _AnthropicCompletionsAdapter
+
+        create_session(db, "s1", source="cli")
+        sdk_response = SimpleNamespace(usage=SimpleNamespace(
+            input_tokens=1000, output_tokens=200,
+            cache_read_input_tokens=300, cache_creation_input_tokens=100,
+        ))
+        adapter = _AnthropicCompletionsAdapter(MagicMock(), "claude-haiku-5-5", is_oauth=False)
+        with patch("agent.anthropic_adapter.build_anthropic_kwargs",
+                   return_value={"model": "claude-haiku-5-5", "messages": [], "max_tokens": 64}), \
+             patch("agent.anthropic_adapter.create_anthropic_message", return_value=sdk_response), \
+             patch("agent.transports.get_transport") as mock_gt:
+            mock_gt.return_value.normalize_response.return_value = MagicMock(
+                content="ok", tool_calls=None, reasoning=None, finish_reason="stop",
+            )
+            response = adapter.create(
+                model="claude-haiku-5-5", messages=[{"role": "user", "content": "hi"}], max_tokens=64,
+            )
+
+        token = set_accounting_context(_holder_store(db), "s1")
+        try:
+            record_aux_usage(response, "title_generation", provider="anthropic")
+        finally:
+            reset_accounting_context(token)
+        rows = _usage_rows(db, "s1")
+        assert len(rows) == 1
+        assert rows[0]["task"] == "title_generation"
+        assert rows[0]["input_tokens"] == 1000
+        assert rows[0]["output_tokens"] == 200
+        assert rows[0]["cache_read_tokens"] == 300
+        assert rows[0]["cache_write_tokens"] == 100
+
     def test_writer_handle_records_the_row_the_store_records(self, db, tmp_path, monkeypatch):
         """A writer handle beside the store carries the write and the store is never called; the row
         matches the one the store itself records for the same response."""

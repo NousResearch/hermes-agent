@@ -350,4 +350,47 @@ describe('PortalSidebarLiveRegion (HADESK-284 § 6)', () => {
     // A screen reader hears a live region change; an identical string in the same node is none.
     expect(region.firstChild).not.toBe(firstAnnouncement)
   })
+
+  it('announces every chat that changed together, the ones that need input first', () => {
+    const chats = [
+      makeCwdSession('/repo', { connection_id: 'studio', id: 'live-a', profile: 'default', title: 'Audit A' }),
+      makeCwdSession('/repo', { connection_id: 'studio', id: 'live-b', profile: 'default', title: 'Audit B' }),
+      makeCwdSession('/repo', { connection_id: 'studio', id: 'live-c', profile: 'default', title: 'Deploy C' })
+    ]
+
+    const runningTask = (id: string) => ({
+      filesRead: [],
+      filesWritten: [],
+      goal: `Audit ${id}`,
+      id,
+      parentId: null,
+      startedAt: 1,
+      status: 'running' as const,
+      stream: [],
+      taskCount: 1,
+      taskIndex: 0,
+      updatedAt: 2
+    })
+
+    $sessions.set(chats)
+    publishSessionState('rt-live-a', { ...createClientSessionState('live-a'), busy: false })
+    publishSessionState('rt-live-b', { ...createClientSessionState('live-b'), busy: false })
+    publishSessionState('rt-live-c', { ...createClientSessionState('live-c'), busy: true })
+    $subagentsBySession.set({ 'rt-live-a': [runningTask('a')], 'rt-live-b': [runningTask('b')] })
+
+    const { container } = render(<PortalSidebarLiveRegion sessions={chats} />)
+    const region = container.querySelector<HTMLElement>('[data-slot="sidebar-live-region"]')!
+    const announced = () => [...region.querySelectorAll('p')].map(line => line.textContent)
+
+    act(() => {
+      // Three changes before the sidebar renders again: A's delegation ends, C asks for input, and
+      // B's delegation ends last.
+      $subagentsBySession.set({ 'rt-live-b': [runningTask('b')] })
+      publishSessionState('rt-live-c', { ...createClientSessionState('live-c'), busy: true, needsInput: true })
+      $subagentsBySession.set({})
+    })
+
+    expect(region.textContent).toContain('Deploy C: Needs your input')
+    expect(announced()).toEqual(['Deploy C: Needs your input', 'Audit A: all tasks done', 'Audit B: all tasks done'])
+  })
 })

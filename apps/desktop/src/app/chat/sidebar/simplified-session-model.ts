@@ -28,11 +28,13 @@ export function simplifiedPins(
   pinOverride?: (row: SessionInfo) => boolean | undefined
 ) {
   const ambiguous = ambiguousSessionIds(rows)
+  // Rank/containment in one pass: a pin drag re-sorts every row, so an indexOf per row is O(S × P).
+  const rankById = new Map<string, number>()
 
-  const rank = (row: SessionInfo) => {
-    const index = pinIds.indexOf(sessionPinId(row))
-
-    return index < 0 ? pinIds.length : index
+  for (const [index, id] of pinIds.entries()) {
+    if (!rankById.has(id)) {
+      rankById.set(id, index)
+    }
   }
 
   return rows
@@ -43,7 +45,7 @@ export function simplifiedPins(
         return override
       }
 
-      const local = pinIds.includes(sessionPinId(row)) && !ambiguous.has(row.id)
+      const local = rankById.has(sessionPinId(row)) && !ambiguous.has(row.id)
 
       if (pending.has(row.id) || pending.has(sessionPinId(row))) {
         return local
@@ -51,5 +53,9 @@ export function simplifiedPins(
 
       return row.pinned === true || (row.pinned === undefined && local)
     })
-    .sort((a, b) => rank(a) - rank(b))
+    // `pinIds.length` is the sentinel that keeps every unpinned row after every pinned one.
+    .sort(
+      (a, b) =>
+        (rankById.get(sessionPinId(a)) ?? pinIds.length) - (rankById.get(sessionPinId(b)) ?? pinIds.length)
+    )
 }

@@ -2,7 +2,7 @@ import './portal-sidebar.css'
 import './portal-sidebar-indicators.css'
 
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, type KeyboardEvent, type ReactNode, useEffect, useState } from 'react'
+import { type ComponentProps, type KeyboardEvent, type ReactNode, useEffect, useMemo, useState } from 'react'
 
 import { $sessionTileDragging } from '@/components/pane-shell/tree/store'
 import { Sidebar, SidebarContent } from '@/components/ui/sidebar'
@@ -72,6 +72,14 @@ import { PortalSidebarHead, PortalSidebarSearchField, usePortalSidebarSearch } f
 import { PortalSidebarLiveRegion } from './portal-sidebar-live-region'
 import { PortalSubagentPopoverHost } from './portal-subagent-popover'
 import { UsageStatsCard } from './usage-stats-card'
+
+/** The owner pair an agent card filters its machine's sessions by: connection and served profile. */
+function ownerBucketKey(connectionId: string | null | undefined, profile: string | null | undefined): string {
+  return JSON.stringify([connectionId ?? null, profile || 'default'])
+}
+
+/** Shared empty list: a machine with no chats keeps one reference across renders. */
+const NO_SESSION_IDS: readonly string[] = []
 
 const ROW_STEP: Record<string, (index: number, count: number) => number> = {
   ArrowDown: (index, count) => Math.min(index + 1, count - 1),
@@ -431,6 +439,23 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const selectedStoredSessionId = useStore($selectedStoredSessionId)
   const activeConnection = useStore($activeConnectionId)
   const activeProfile = useStore($activeGatewayProfile)
+  // Grouping every session by owner once per list beats rescanning `all` inside each agent card.
+  const allSessionIdsByOwner = useMemo(() => {
+    const byOwner = new Map<string, string[]>()
+
+    for (const row of all) {
+      const key = ownerBucketKey(row.connection_id, row.profile)
+      const ids = byOwner.get(key)
+
+      if (ids) {
+        ids.push(row.id)
+      } else {
+        byOwner.set(key, [row.id])
+      }
+    }
+
+    return byOwner
+  }, [all])
   useSyncPortalBackendProjects(gatewayState, agents.agents, activeConnection, activeProfile)
 
   // When a user clicked "+" / "New chat" inside a project, file the first newly created session
@@ -679,13 +704,8 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                 }
               }
 
-              const allAgentSessionIds = all
-                .filter(
-                  row =>
-                    (row.connection_id ?? null) === (owner.connectionId ?? null) &&
-                    (row.profile || 'default') === (owner.profile || 'default')
-                )
-                .map(row => row.id)
+              const allAgentSessionIds =
+                allSessionIdsByOwner.get(ownerBucketKey(owner.connectionId, owner.profile)) ?? NO_SESSION_IDS
 
               return (
                 <div className="portal-agent-sessions">

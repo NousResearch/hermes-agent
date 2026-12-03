@@ -171,10 +171,18 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   }, [dotStates, isSearching, removed, searchRows, showArchived, statusFilter])
   useIaSearchMetrics(trimmedQuery, search.pending, search.failed, rows.length)
   const agents = useSimplifiedAgents(rows)
-  const pinnedBase = showArchived
-    ? []
-    : filterPortalSessions(simplifiedPins(all, pinIds, unconfirmed, pinWrites.value), statusFilter, dotStates)
-  const pinnedIds = new Set(pinnedBase.map(row => sessionRowKey(row)))
+
+  // Search keystrokes re-render this hook; the pin bucket, its key set and owner collisions only move
+  // when the sessions, pins or filters they read from do.
+  const pinnedBase = useMemo(
+    () =>
+      showArchived
+        ? []
+        : filterPortalSessions(simplifiedPins(all, pinIds, unconfirmed, pinWrites.value), statusFilter, dotStates),
+    [all, dotStates, pinIds, pinWrites.value, showArchived, statusFilter, unconfirmed]
+  )
+  const pinnedIds = useMemo(() => new Set(pinnedBase.map(row => sessionRowKey(row))), [pinnedBase])
+  const ambiguousIds = useMemo(() => ambiguousSessionIds([...all, ...rows]), [all, rows])
   const shared = {
     searching: Boolean(query.trim()),
     activeSessionId,
@@ -184,7 +192,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     onDeleteSession: props.onDeleteSession,
     onArchiveSession: props.onArchiveSession,
     onBranchSession: props.onBranchSession,
-    ambiguousIds: ambiguousSessionIds([...all, ...rows]),
+    ambiguousIds,
     onUpdate: (row: SessionInfo, field: 'pinned' | 'unread', value: boolean) => {
       void updateRow(row, field, value)
     }
@@ -236,6 +244,14 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     props.onResumeSession(id, row)
   }
 
+  const pinned = useMemo(
+    () =>
+      pinnedBase.filter(
+        row => matches(row) && (query.trim() || !hiddenAgents.includes(sessionAgentKey(row, owner)))
+      ),
+    [hiddenAgents, matches, owner, pinnedBase, query]
+  )
+
   return {
     t,
     all,
@@ -258,7 +274,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     showArchived,
     dotStates,
     filtering,
-    pinned: pinnedBase.filter(row => matches(row) && (query.trim() || !hiddenAgents.includes(sessionAgentKey(row, owner)))),
+    pinned,
     hasMore:
       !showArchived &&
       (Object.values(truncated).some(Boolean) || Boolean(pageableMessaging.length && props.onLoadMoreMessaging))

@@ -272,6 +272,91 @@ class TestDiscoveryShape:
             assert hit["messages"][0]["anchor"] is True
             assert hit["bookend_end"] == []
 
+    def test_recent_match_outranks_older_ranked_sessions(self, db, persistence):
+        """Regression for #163522: a message delivered minutes ago stays findable.
+
+        The user quotes back what the agent just sent. Its row is short (low BM25 weight) while the
+        older sessions repeat the term, so pure rank pushes it below discovery's small limit and the
+        agent reports the message does not exist.
+        """
+        old = int(time.time()) - 7200
+        for index in range(4):
+            session_id = f"older_{index}"
+            seed_session(db, session_id, "cli")
+            for _ in range(6):
+                seed_messages(db, session_id, {"role": "user", "content": "needle " * 40})
+            raw_holder(db)._execute_write(lambda conn, sid=session_id: conn.execute(
+                "UPDATE messages SET timestamp = ? WHERE session_id = ?", (old, sid)))
+        seed_session(db, "chat_now", "telegram")
+        seed_session(db, "cron_alert", "cron")
+        seed_messages(db, "cron_alert",
+                      {"role": "assistant", "content": "needle: the run stopped at 10:34"})
+
+        result = json.loads(session_search(query="needle", limit=3, db=db, persistence=persistence,
+                                           current_session_id="chat_now"))
+
+        assert result["success"] is True
+        assert "cron_alert" in [hit["session_id"] for hit in result["results"]]
+
+    def test_recent_match_survives_the_sessions_own_newer_searches(self, db, persistence):
+        """Regression for #163522: the searches made while looking must not bury the row sought.
+
+        Each failed attempt writes a text-less assistant row whose tool_calls hold the query, so the
+        newest matches are the agent's own lookups; a fixed newest-N window fills with them and the
+        quoted message leaves it within a minute.
+        """
+        old = int(time.time()) - 7200
+        for index in range(4):
+            session_id = f"older_{index}"
+            seed_session(db, session_id, "cli")
+            for _ in range(6):
+                seed_messages(db, session_id, {"role": "user", "content": "needle " * 40})
+            raw_holder(db)._execute_write(lambda conn, sid=session_id: conn.execute(
+                "UPDATE messages SET timestamp = ? WHERE session_id = ?", (old, sid)))
+        seed_session(db, "chat_now", "telegram")
+        seed_session(db, "cron_alert", "cron")
+        alert_id = seed_messages(db, "cron_alert",
+                                 {"role": "assistant", "content": "needle: the run stopped at 10:34"})[0]
+        raw_holder(db)._execute_write(lambda conn: conn.execute(
+            "UPDATE messages SET timestamp = ? WHERE id = ?", (time.time() - 300, alert_id)))
+        for index in range(14):
+            seed_messages(db, "chat_now", {"role": "assistant", "content": "", "tool_calls": [{
+                "id": f"lookup_{index}", "type": "function", "function": {
+                    "name": "session_search", "arguments": json.dumps({"query": "needle"})}}]})
+
+        result = json.loads(session_search(query="needle", limit=3, db=db, persistence=persistence,
+                                           current_session_id="chat_now"))
+
+        assert result["success"] is True
+        assert "cron_alert" in [hit["session_id"] for hit in result["results"]]
+
+    def test_recency_promotion_reaches_the_tool_call_bridge(self, db, persistence):
+        """A deferred session_search arrives through tool_call with the dispatcher's session_id.
+
+        That path carries no ``current_session_id``; the registry handler must read the asking
+        conversation from ``session_id`` or the promotion never runs for the calls that need it.
+        """
+        old = int(time.time()) - 7200
+        for index in range(4):
+            session_id = f"older_{index}"
+            seed_session(db, session_id, "cli")
+            for _ in range(6):
+                seed_messages(db, session_id, {"role": "user", "content": "needle " * 40})
+            raw_holder(db)._execute_write(lambda conn, sid=session_id: conn.execute(
+                "UPDATE messages SET timestamp = ? WHERE session_id = ?", (old, sid)))
+        seed_session(db, "chat_now", "telegram")
+        seed_session(db, "cron_alert", "cron")
+        seed_messages(db, "cron_alert",
+                      {"role": "assistant", "content": "needle: the run stopped at 10:34"})
+        from tools.registry import registry
+
+        raw = registry.dispatch("session_search", {"query": "needle", "limit": 3},
+                                db=db, persistence=persistence, session_id="chat_now")
+        result = raw if isinstance(raw, dict) else json.loads(raw)
+
+        assert result["success"] is True, result
+        assert "cron_alert" in [hit["session_id"] for hit in result["results"]]
+
     def test_adaptive_detail_preserves_ranking_and_reduces_payload(self, db, persistence):
         now = int(time.time())
         for session_index in range(3):

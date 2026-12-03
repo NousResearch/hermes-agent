@@ -62,6 +62,16 @@ _RESUME_HINT = ("To resume one: `hermes --resume <session_id>`; it opens the lat
 # FTS rows scanned before dedup-by-lineage — well above the distinct sessions a query
 # returns, so interactive matches buried under cron hits survive the demotion pass.
 _DISCOVER_SCAN_LIMIT = 300
+# A message delivered minutes ago is what the user is most likely quoting back. BM25 alone buries
+# it under older rows (and under empty assistant rows whose tool-call JSON happens to hold the
+# term), and discovery's default limit is small, so the freshest match never surfaces. When the
+# search runs from a live conversation, hits from the last hour are promoted ahead of rank order.
+_RECENT_WINDOW_S = 3600
+# Newest FTS rows pulled for the promotion pass. The asking conversation's own rows and earlier
+# search echoes are dropped before the cap, so a long recall session cannot fill the window.
+_RECENT_SCAN = 120
+# Freshest cross-lineage matches promoted ahead of BM25 order.
+_RECENT_PROMOTE = 12
 # exclude_session_ids: ids already inspected this task; capped so a runaway list can't fan out lineage walks.
 _EXCLUDE_SESSION_IDS_CAP = 20
 # Relative time bounds: "7d" / "24h" / "2w" = now minus N hours/days/weeks.
@@ -548,6 +558,44 @@ def _search_rows(persistence, query: str, role_filter: Optional[list[str]], scan
     return list(islice(merged, scan_limit))
 
 
+def _recent_cross_lineage_hits(persistence, query: str, role_filter: Optional[list[str]],
+                               current_lineage_root: Optional[str], excluded_roots: set[str],
+                               after_ts: Optional[int], before_ts: Optional[int]) -> list[SearchHit]:
+    """Newest matches from the last hour that are NOT the asking conversation's own rows.
+
+    The user quotes back what was just delivered, and that row can rank below discovery's small
+    default limit — the agent then reports the message does not exist while the user is reading
+    it. The conversation's own rows are skipped downstream anyway, but they are the search calls
+    the agent makes while looking for the message: leaving them in fills the whole window and
+    pushes the quoted row out within a minute. Recall echoes go for the same reason.
+    """
+    rows = _search_rows(persistence, query, role_filter, _RECENT_SCAN, "newest", after_ts, before_ts,
+                        exclude_sources=list(_HIDDEN_SESSION_SOURCES))
+    cutoff = time.time() - _RECENT_WINDOW_S
+    roots: dict[str, str] = {}
+    fresh: list[SearchHit] = []
+    for hit in rows:
+        if (hit.timestamp or 0) < cutoff or not hit.session_id:
+            continue
+        root = roots.get(hit.session_id)
+        if root is None:
+            root = roots[hit.session_id] = _resolve_lineage(persistence, hit.session_id)
+        if root == current_lineage_root or root in excluded_roots or _is_search_echo(persistence, hit):
+            continue
+        fresh.append(hit)
+        if len(fresh) >= _RECENT_PROMOTE:
+            break
+    return fresh
+
+
+def _promote_recent(fresh: list[SearchHit], ranked: list[SearchHit]) -> list[SearchHit]:
+    """Put *fresh* ahead of BM25 order, once, preserving each class's order."""
+    if not fresh:
+        return ranked
+    seen = {h.message_id for h in fresh}
+    return fresh + [h for h in ranked if h.message_id not in seen]
+
+
 def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: int, sort: Optional[str],
               detail: str, current_session_id: str | None = None, link_profile: str | None = None,
               after_ts: Optional[int] = None, before_ts: Optional[int] = None,
@@ -574,6 +622,12 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
     # can't starve the user's own sessions out of the top `limit`; stable sort keeps BM25
     # order within each class.
     raw_results = sorted(raw_results, key=lambda r: (r.source or "") in _DEMOTED_SESSION_SOURCES)
+    if current_session_id:
+        # A live conversation asking about something it just sent: the freshest cross-session
+        # matches are the ones the user is quoting, and BM25 will not put them first.
+        recent = _recent_cross_lineage_hits(persistence, query, role_filter, current_lineage_root,
+                                            excluded_roots, after_ts, before_ts)
+        raw_results = _promote_recent(recent, raw_results)
     # See #19434.
     if not raw_results and not title_result:
         return _discover_payload(persistence, query, detail, [], message=(
@@ -1184,7 +1238,11 @@ registry.register(
     schema=SESSION_SEARCH_SCHEMA,
     handler=lambda args, **kw: session_search(
         query=args.get("query") or "", limit=args.get("limit"), window=args.get("window", 5),
-        detail=args.get("detail", "adaptive"), db=kw.get("db"), current_session_id=kw.get("current_session_id"),
+        detail=args.get("detail", "adaptive"), db=kw.get("db"), persistence=kw.get("persistence"),
+        # The inline executor passes current_session_id; a call that reaches the registry through
+        # the tool_call bridge carries only the dispatcher's session_id. Both name the asking
+        # conversation, and discovery's recency promotion needs it.
+        current_session_id=kw.get("current_session_id") or kw.get("session_id"),
         **{k: args.get(k) for k in ("role_filter", "session_id", "around_message_id", "sort", "profile",
                                     "after", "before", "exclude_session_ids")}),
     check_fn=check_session_search_requirements,

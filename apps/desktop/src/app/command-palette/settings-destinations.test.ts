@@ -68,7 +68,12 @@ it('keeps classic’s destination names and search terms unchanged', () => {
   expect(rows.find(row => row.tab === 'sessions')!.label).toBe(TRANSLATIONS.en.settings.nav.archivedChats)
   expect(rows.find(row => row.tab === 'gateway')!.label).toBe(TRANSLATIONS.en.settings.nav.gateway)
   expect(rows.find(row => row.tab === 'about')!.label).toBe(TRANSLATIONS.en.settings.nav.about)
-  expect(matches(rows.find(row => row.tab === 'gateway')!, 'Machines')).toBe(true)
+  expect(
+    matches(
+      rows.find(row => row.tab === 'gateway')!,
+      'Machines'
+    )
+  ).toBe(true)
 })
 
 it('lists every config section and standalone destination once', () => {

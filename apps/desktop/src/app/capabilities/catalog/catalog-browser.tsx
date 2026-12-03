@@ -594,22 +594,22 @@ function AgentCatalog({
   return (
     <div className="agent-capability-list">
       {installedOnly ? null : (
-      <AgentCapabilityBanner
-        action={
-          <Button asChild variant="outline">
-            <Link to={browse}>{banner.browse}</Link>
-          </Button>
-        }
-        // The count line is held while the feed loads, so the sections below never move down.
-        description={
-          libraryCount ? (
-            banner.bannerBody(libraryCount.toLocaleString(locale))
-          ) : pending ? (
-            <Skeleton className="agent-capability-skeleton-line" />
-          ) : undefined
-        }
-        title={banner.bannerTitle}
-      />
+        <AgentCapabilityBanner
+          action={
+            <Button asChild variant="outline">
+              <Link to={browse}>{banner.browse}</Link>
+            </Button>
+          }
+          // The count line is held while the feed loads, so the sections below never move down.
+          description={
+            libraryCount ? (
+              banner.bannerBody(libraryCount.toLocaleString(locale))
+            ) : pending ? (
+              <Skeleton className="agent-capability-skeleton-line" />
+            ) : undefined
+          }
+          title={banner.bannerTitle}
+        />
       )}
       <CapabilitySearch
         actions={

@@ -885,7 +885,9 @@ describe('PluginsTab catalog UX', () => {
       expect(await screen.findByText('demo-weather')).toBeTruthy()
       expect(screen.queryByText('weather-plugin')).toBeNull()
       expect(fetchCatalog).not.toHaveBeenCalled()
-      expect(screen.queryByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })).toBeNull()
+      expect(
+        screen.queryByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })
+      ).toBeNull()
       expect(screen.getByRole('link', { name: 'Browse the plugin catalog' }).getAttribute('href')).toBe(
         '/capabilities?tab=plugins'
       )
@@ -960,10 +962,14 @@ describe('PluginsTab catalog UX', () => {
       expect(await screen.findByRole('button', { name: git })).toBeTruthy()
     })
 
-    it('does not show the library\'s failure: it never asked for the library', async () => {
+    it("does not show the library's failure: it never asked for the library", async () => {
       queryClient.setQueryData(['public-catalog', 'plugins'], undefined)
       await queryClient
-        .fetchQuery({ queryKey: ['public-catalog', 'plugins'], queryFn: () => Promise.reject(new Error('catalog down')), retry: false })
+        .fetchQuery({
+          queryKey: ['public-catalog', 'plugins'],
+          queryFn: () => Promise.reject(new Error('catalog down')),
+          retry: false
+        })
         .catch(() => undefined)
       $agentPlugins.set([])
       requestGateway.mockImplementation(async () => ({ plugins: [] }))
@@ -1030,7 +1036,9 @@ describe('PluginsTab catalog UX', () => {
       })
 
       expect(await screen.findByText('weather-plugin')).toBeTruthy()
-      expect(screen.getByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })).toBeTruthy()
+      expect(
+        screen.getByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })
+      ).toBeTruthy()
     })
 
     it('says so in a line when nothing is installed', async () => {
@@ -1142,7 +1150,9 @@ describe('PluginsTab catalog UX', () => {
       renderPlugins({ profile: 'workbot' })
     })
 
-    expect(screen.getByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })).toBeTruthy()
+    expect(
+      screen.getByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })
+    ).toBeTruthy()
   })
 
   it('uninstalls a standalone desktop plugin through Electron only after the confirm dialog is accepted', async () => {

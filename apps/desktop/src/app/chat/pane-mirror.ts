@@ -94,6 +94,7 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
     string,
     { collapsible?: boolean; dispose: () => void; dock: DockHint; title: string; width?: string }
   >()
+
   // Retained tiles, oldest first (Set order = the order they were parked).
   const parked = new Set<string>()
 

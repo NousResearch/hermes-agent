@@ -24,12 +24,15 @@ import { PROFILES_ROUTE } from '../routes'
 import { type AgentRouteOwner, agentSettingsKey } from './data'
 import { agentMachine, forgetViewedAgent } from './landing'
 import { useOverviewActionsCopy } from './overview-actions-copy'
+
 const LazyCreateBotDialog = lazy(async () => ({
   default: (await import('@/plugins/hermes-bots/create-dialog')).CreateAgentDialog
 }))
+
 const LazyEditBotDialog = lazy(async () => ({
   default: (await import('@/plugins/hermes-bots/edit-profile-dialog')).EditProfileDialog
 }))
+
 /** A create names only the machine (and, duplicating, the agent copied); a rename or delete names
  *  the agent it acts on. */
 export type AgentDialogTarget =

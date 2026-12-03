@@ -1057,6 +1057,13 @@ def _detect_tool_failure(tool_name: str, result: Any) -> tuple[bool, str]:
         return True, f" [{_trim_error(str(err_msg))}]" if err_msg else t("display.failure.exit_code", code=exit_code)
 
     if isinstance(data, dict):
+        # Memory: done=True is the tool's terminal graceful-degradation result (#42405): it
+        # already tells the model to stop retrying. This is the ``failed`` the executor hands
+        # the loop guardrail, so rendering it as a failure also feeds the same-tool halt
+        # counter, which aborts the turn and eats the user's reply - the exact outcome #42405
+        # exists to prevent. Keep in lockstep with agent/tool_guardrails.py:classify_tool_failure.
+        if tool_name == "memory" and data.get("done") is True:
+            return False, ""
         failed = data.get("success") is False
         # Memory: distinguish "store full" from real errors.
         if tool_name == "memory" and failed and "exceed the limit" in data.get("error", ""):

@@ -249,6 +249,13 @@ def classify_tool_failure(tool_name: str, result: str | None) -> tuple[bool, str
     data = safe_json_loads(result)
     if isinstance(data, dict):
         failed = data.get("success") is False
+        # done=True is the memory tool's terminal graceful-degradation result (#42405): it
+        # already tells the model to stop retrying. Counting it as a failure feeds the
+        # same-tool halt counter, which aborts the turn and suppresses the user-facing reply -
+        # the exact outcome #42405 exists to prevent. Keep in lockstep with
+        # agent/display.py:_detect_tool_failure.
+        if tool_name == "memory" and data.get("done") is True:
+            return False, ""
         if tool_name == "memory" and failed and "exceed the limit" in data.get("error", ""):
             return True, " [full]"
         # Same rule as _detect_tool_failure: a JSON object is judged by its top-level

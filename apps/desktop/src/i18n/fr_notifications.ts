@@ -4,7 +4,7 @@ export const frNotifications = {
   intro: "Notifications système (pas les toasts de l'application). Par appareil.",
   enableAll: 'Activer les notifications',
   enableAllDesc: 'Désactivé coupe toutes les notifications ci-dessous.',
-  focusedHint: 'Les alertes de fin ne se déclenchent que quand Hermes est en arrière-plan.',
+  focusedHint: 'Les alertes de fin pour le chat affiché ne se déclenchent que quand Hermes est en arrière-plan.',
   kinds: {
     approval: {
       label: 'Approbation requise',
@@ -16,7 +16,7 @@ export const frNotifications = {
     },
     turnDone: {
       label: 'Réponse prête',
-      description: "Un tour s'est terminé pendant que Hermes était en arrière-plan."
+      description: "Une réponse s'est terminée pendant que vous étiez dans un autre chat ou une autre app."
     },
     turnError: {
       label: 'Échec du tour',

@@ -20,6 +20,8 @@ import {
 import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } from './runtime-gone'
 import { $activeSessionId, ownerLookupSessionRows, sessionMatchesStoredId } from './session'
 import { storedSessionIdForRuntimeId } from './session-states'
+import { onUnseenCompletion } from './session-unread'
+import { isBrowserWindow, isSecondaryWindow } from './windows'
 
 export type { HermesOpenTarget }
 
@@ -189,13 +191,19 @@ function isBackgrounded(): boolean {
   return typeof document.hasFocus === 'function' && !document.hasFocus()
 }
 
-function shouldFire(kind: NativeNotificationKind, sessionId?: null | string, global = false): boolean {
+function shouldFire(kind: NativeNotificationKind, sessionId?: null | string, global = false, unseen = false): boolean {
   // Global notifications aren't tied to a chat session (e.g. pet generation,
   // which runs from the command center with no active conversation). They fire
   // whenever the user is away, with no session-match requirement — otherwise a
   // background run started without an open session would be silently dropped.
   if (global) {
     return isBackgrounded()
+  }
+
+  // A chat finished out of view (its unread dot just lit): alert even while Hermes is focused on
+  // another chat. The active chat behind an unfocused window keeps the turn-complete alert below.
+  if (unseen) {
+    return !(isBackgrounded() && Boolean(sessionId) && sessionId === $activeSessionId.get())
   }
 
   // Attention kinds break through for an off-screen session even while focused.
@@ -267,6 +275,9 @@ export interface NativeNotificationInput {
    * require.
    */
   global?: boolean
+  /** The chat finished while the user was looking elsewhere (its unread dot lit): fires even while
+   *  Hermes is focused on another chat. */
+  unseen?: boolean
   silent?: boolean
   actions?: NativeNotificationAction[]
   /**
@@ -288,10 +299,17 @@ export interface NativeNotificationInput {
 
 /** Every guard dispatch applies before its throttle: the preference and kind, the post-connect quiet
  *  interval and the focus/active-session condition. Reads only, so it can be asked ahead of time. */
-function nativeNotificationPasses({ global, kind, sessionId }: Pick<NativeNotificationInput, 'global' | 'kind' | 'sessionId'>) {
+function nativeNotificationPasses({
+  global,
+  kind,
+  sessionId,
+  unseen
+}: Pick<NativeNotificationInput, 'global' | 'kind' | 'sessionId' | 'unseen'>) {
   const prefs = $nativeNotifyPrefs.get()
 
-  return prefs.enabled && prefs.kinds[kind] && !withinNativeNotifyBaseline() && shouldFire(kind, sessionId, global)
+  return (
+    prefs.enabled && prefs.kinds[kind] && !withinNativeNotifyBaseline() && shouldFire(kind, sessionId, global, unseen)
+  )
 }
 
 // Main's answer to whether it can show an OS notification, asked once per window (bridge); false
@@ -393,6 +411,23 @@ export function dispatchNativeNotification(input: NativeNotificationInput): bool
   })
 
   return true
+}
+
+// A chat that finishes while the user looks elsewhere lights its sidebar unread dot; alert at the same
+// edge, which already skips the focused chat and messaging conversations. Only the window that keeps
+// the sidebar alerts: a single-chat or browser pop-out has no dot to match.
+if (!isSecondaryWindow() && !isBrowserWindow()) {
+  onUnseenCompletion((storedSessionId, runtimeId) => {
+    const sessionId = runtimeId ?? storedSessionId
+
+    dispatchNativeNotification({
+      body: sessionLabel(sessionId),
+      kind: 'turnDone',
+      sessionId,
+      title: translateNow('notifications.native.turnDoneTitle'),
+      unseen: true
+    })
+  })
 }
 
 // -- the plugin door (`ctx.os.notify`) ----------------------------------------

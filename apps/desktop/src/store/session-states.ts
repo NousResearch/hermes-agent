@@ -113,7 +113,7 @@ import {
 } from './session-tile-identity'
 import { nextWorkspaceSession, orderTilesByTree } from './session-tile-order'
 import { flushSettledTranscriptTail } from './session-transcript-tail-flush'
-import { ackSessionWithOwnerHints, isMessagingCompletion, markSessionUnreadFinished } from './session-unread'
+import { ackSessionWithOwnerHints, isMessagingCompletion, markCompletionUnseen } from './session-unread'
 import { $sessionListSpansProfiles } from './shell-policy'
 import { migrateTranscriptTailsForProfile } from './transcript-tail-cache'
 import { isBrowserWindow, isSecondaryWindow } from './windows'
@@ -868,7 +868,7 @@ function lightUnreadCompletion(storedId: string, runtimeId?: string) {
   if (Date.now() > lastReadAt) {
     // Flags the transient atom AND persists a marker, so the green dot
     // survives an app restart (see session-unread.ts).
-    markSessionUnreadFinished(storedId, profileHint)
+    markCompletionUnseen(storedId, profileHint, runtimeId)
   }
 }
 

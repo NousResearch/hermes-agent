@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'
+import { createRequire } from 'node:module'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
@@ -77,7 +78,10 @@ describe('FailNowReporter under Playwright', () => {
         `test('a later probe', async () => {})\n`
     )
 
-    const run = spawnSync(path.join(DESKTOP, 'node_modules', '.bin', 'playwright'), ['test', '-c', path.join(dir, 'playwright.config.ts')], {
+    // The CLI's JS entry under this Node: the .bin shim is a shell script Windows cannot spawn.
+    const cli = createRequire(path.join(DESKTOP, 'package.json')).resolve('@playwright/test/cli')
+
+    const run = spawnSync(process.execPath, [cli, 'test', '-c', path.join(dir, 'playwright.config.ts')], {
       cwd: DESKTOP,
       // The probe's imports resolve from the desktop's own dependencies.
       env: { ...process.env, CI: '', NODE_PATH: path.join(DESKTOP, 'node_modules'), FORCE_COLOR: '0' },

@@ -1930,3 +1930,89 @@ button.portal-section-title:hover {
   color: var(--portal-text-tertiary);
   font-size: var(--portal-type-meta-size);
 }
+
+/* ── Compact / Pro density: quick attention filter strip & single-line tabular rows ──────────── */
+
+.portal-density-filter-strip {
+  display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.portal-density-filter-pill {
+  display: inline-flex;
+  min-height: 1.5rem;
+  align-items: center;
+  gap: 0.3125rem;
+  padding: 0 0.5rem;
+  border: 1px solid var(--portal-stroke-hairline);
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-sidebar-action);
+  color: var(--portal-text-secondary);
+  cursor: pointer;
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1;
+}
+
+.portal-density-filter-pill:hover {
+  background: var(--portal-surface-control-hover);
+  color: var(--portal-text-primary);
+}
+
+.portal-density-filter-pill[aria-pressed='true'] {
+  border-color: var(--portal-stroke-brand);
+  background: var(--portal-surface-control-selected);
+  color: var(--portal-text-primary);
+}
+
+.portal-density-filter-dot {
+  width: 0.375rem;
+  height: 0.375rem;
+  flex-shrink: 0;
+  border-radius: var(--portal-radius-round);
+  background: var(--portal-sidebar-amber);
+}
+
+.portal-density-filter-pill[data-tone='active'] .portal-density-filter-dot {
+  background: var(--portal-sidebar-green);
+}
+
+.portal-density-filter-label {
+  white-space: nowrap;
+}
+
+.portal-density-filter-count {
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-mono);
+  font-size: var(--portal-type-micro-size);
+  font-variant-numeric: tabular-nums;
+}
+
+.portal-density-filter-pill[aria-pressed='true'] .portal-density-filter-count {
+  color: var(--portal-text-brand);
+}
+
+/* Compact single-line 32px rows: crisp tabular metadata, quiet single-line truncation. */
+:root[data-shell='portal'][data-portal-density='compact'] .portal-sidebar .portal-session-row {
+  min-height: var(--portal-sidebar-chat-row);
+  padding-block: 0;
+}
+
+:root[data-shell='portal'][data-portal-density='compact'] .portal-sidebar .portal-session-title {
+  font-weight: var(--portal-weight-medium);
+}
+
+:root[data-shell='portal'][data-portal-density='compact'] .portal-sidebar .portal-session-meta {
+  font-family: var(--portal-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .portal-density-filter-pill {
+    transition: none;
+  }
+}

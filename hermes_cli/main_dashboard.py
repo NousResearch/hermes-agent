@@ -779,6 +779,17 @@ def _cancel(message: str = "  Cancelled.") -> NoReturn:
     sys.exit(1)
 
 
+def _print_deprecation_notice(headless: bool) -> None:
+    """One line before the server starts: ``hermes serve`` / ``hermes dashboard`` are deprecated. Only on a
+    terminal's stderr: supervisors, Desktop and remote launchers read the output, whose first line is a
+    machine-read sentinel (ready or port-in-use), so piped output stays as it was. Desktop's own backend
+    gets no line. Never raises."""
+    from hermes_cli.subcommands.dashboard import DASHBOARD_DEPRECATION, SERVE_DEPRECATION
+    with contextlib.suppress(Exception):
+        if sys.stderr.isatty() and not _is_desktop_owned_backend():
+            print(f"⚠ {SERVE_DEPRECATION if headless else DASHBOARD_DEPRECATION}", file=sys.stderr, flush=True)
+
+
 def _start_dashboard_server(start_server, **kwargs) -> None:
     """Run ``start_server``; an auth-gate refusal leaves with its ``exit_status``, not 1.
 
@@ -787,6 +798,7 @@ def _start_dashboard_server(start_server, **kwargs) -> None:
     into the same refusal forever (#49567). The message still goes to stderr, where the
     interpreter would have printed it.
     """
+    _print_deprecation_notice(bool(kwargs.get("headless")))
     try:
         start_server(**kwargs)
     except DashboardAuthRefusal as refusal:

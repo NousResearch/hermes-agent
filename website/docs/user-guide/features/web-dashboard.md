@@ -8,6 +8,14 @@ description: "Browser-based administration panel for managing configuration, API
 
 The web dashboard is a browser-based UI for managing your Hermes Agent installation. Instead of editing YAML files or running CLI commands, you can configure settings, manage API keys, and monitor sessions from a clean web interface.
 
+:::warning Deprecated
+`hermes dashboard` is deprecated: the gateway's Webapp and Hermes Desktop replace it. `hermes update` moves a
+running dashboard to the gateway (see [Moving a dashboard backend to the gateway](#moving-a-dashboard-backend-to-the-gateway)).
+It will be removed in a later release. `hermes serve` is deprecated as a way to host chats: the gateway is the
+supported backend for Hermes Desktop, the Webapp and the mobile apps. Both commands say so once when they start
+in a terminal and in `--help`, and the dashboard shows a banner; nothing else about them changes.
+:::
+
 :::tip
 Hosted-mode auth uses Nous Portal OAuth; if you also want the dashboard to talk to a real backend, `hermes setup --portal` wires up the model and tool gateway too. See [Nous Portal](../../integrations/nous-portal.md).
 :::

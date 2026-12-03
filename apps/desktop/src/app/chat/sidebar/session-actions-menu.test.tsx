@@ -551,3 +551,22 @@ it.each([false, true])('offers Move to project on another owner’s row (redesig
 
   expect(move.getAttribute('aria-disabled')).toBeNull()
 })
+
+// handOff runs on this window's gateway (resume, then handoff.request), so the redesign's
+// all-profiles list offers it only on the ambient owner's rows, like Appearance and terminals.
+it.each([
+  [false, null],
+  [true, 'true']
+])('Hand off to… on another owner’s row (redesign=%s) is aria-disabled=%s', async (redesign, disabled) => {
+  $shellChoice.set(redesign)
+  render(
+    <SessionActionsMenu ownerRoute={{ connectionId: 'remote-b', profile: 'research' }} sessionId="remote" title="Remote">
+      <button>Actions</button>
+    </SessionActionsMenu>
+  )
+  fireEvent.keyDown(screen.getByRole('button', { name: 'Actions' }), { key: 'Enter' })
+
+  const handoff = await screen.findByRole('menuitem', { name: 'Hand off to…' })
+
+  expect(handoff.getAttribute('aria-disabled')).toBe(disabled)
+})

@@ -847,7 +847,7 @@ function useSessionActions({
         </kit.SubContent>
       </kit.Sub>
       <kit.Sub>
-        <kit.SubTrigger disabled={!sessionId}>
+        <kit.SubTrigger disabled={!sessionId || !actionScope.ambient}>
           <Codicon name="send" size="0.875rem" />
           <span>{r.handoff}</span>
         </kit.SubTrigger>

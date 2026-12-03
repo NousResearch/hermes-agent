@@ -144,10 +144,9 @@ export function NavSpotlight({ anchor, connector = true, dim, railOnly = false, 
       }
 
       const target = located && inLayer(located.box, layer)
+
       const line =
-        connector && row && target
-          ? connectorPath(inLayer(toBox(row.getBoundingClientRect()), layer), target)
-          : null
+        connector && row && target ? connectorPath(inLayer(toBox(row.getBoundingClientRect()), layer), target) : null
 
       const lit = connector ? null : (located?.element ?? null)
 
@@ -192,9 +191,11 @@ export function NavSpotlight({ anchor, connector = true, dim, railOnly = false, 
 
     const resizeObserver = new ResizeObserver(schedule)
     resizeObserver.observe(document.documentElement)
+
     if (anchor.current) {
       resizeObserver.observe(anchor.current)
     }
+
     for (const region of document.querySelectorAll(NAV_REGIONS)) {
       resizeObserver.observe(region)
     }
@@ -214,6 +215,7 @@ export function NavSpotlight({ anchor, connector = true, dim, railOnly = false, 
       if (frame) {
         cancelAnimationFrame(frame)
       }
+
       resizeObserver.disconnect()
       rootObserver.disconnect()
       window.removeEventListener('resize', schedule)

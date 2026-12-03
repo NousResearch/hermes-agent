@@ -79,10 +79,12 @@ function useConnectionToolsSource(
     () => (localMode ? localTools.rows : connectorToolRows(hosted.policy, card.slug, tools.tools)),
     [card.slug, hosted.policy, localMode, localTools.rows, tools.tools]
   )
+
   const savedDisabled = useMemo(
     () => (localMode ? localTools.savedDisabled : memberDisabledTools(hosted.policy, card.slug)),
     [card.slug, hosted.policy, localMode, localTools.savedDisabled]
   )
+
   const editor = useToolsEditor({
     editorKey: localMode ? name : card.slug,
     onSave: localMode ? localTools.onSave : saver.onSave,
@@ -92,6 +94,7 @@ function useConnectionToolsSource(
   })
 
   const connected = hostedConnected || localInstalled
+
   const canEdit = localMode
     ? card.plugin === undefined && agentControls
     : connected && agentControls && !hosted.rulesFailed && revision !== undefined
@@ -111,6 +114,7 @@ export function ConnectionToolsPage({
   profile
 }: ConnectionToolsPageProps) {
   const copy = useConnectionsCopy()
+
   const { canEdit, connected, editor, localMode, name, rows, saver, tools } = useConnectionToolsSource(
     card,
     controller,
@@ -118,9 +122,11 @@ export function ConnectionToolsPage({
     profile,
     agentControls
   )
+
   const plugin = card.plugin
 
   const [filter, setFilter] = useState<ConnectionToolsFilterState>(EMPTY_CONNECTION_TOOLS_FILTER)
+
   const patchFilter = useCallback((patch: Partial<ConnectionToolsFilterState>) => {
     setFilter(previous => ({ ...previous, ...patch }))
   }, [])
@@ -128,6 +134,7 @@ export function ConnectionToolsPage({
   const phase = editor.phase
   const ready = isReadyPhase(phase)
   const onCount = rows.filter(tool => editor.isOn(tool.slug)).length
+
   const subtitle =
     canEdit && ready && rows.length > 0
       ? copy.tools.pageSummary(onCount, rows.length, card.name)
@@ -172,19 +179,10 @@ export function ConnectionToolsPage({
 
       {isReadyPhase(phase) ? (
         rows.length === 0 ? (
-          <EmptyState
-            className="conn-tools-empty"
-            description={copy.tools.emptyBody}
-            title={copy.tools.emptyTitle}
-          />
+          <EmptyState className="conn-tools-empty" description={copy.tools.emptyBody} title={copy.tools.emptyTitle} />
         ) : (
           <>
-            <ConnectionToolsToolbar
-              appName={card.name}
-              filter={filter}
-              onFilterChange={patchFilter}
-              tools={rows}
-            />
+            <ConnectionToolsToolbar appName={card.name} filter={filter} onFilterChange={patchFilter} tools={rows} />
             <ConnectionToolsBody
               canEdit={canEdit}
               copy={copy}
@@ -246,10 +244,7 @@ function ToolsMenu({
         {canRemove ? (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuItem
-              onSelect={() => (local ? onRemove?.() : onDisconnect())}
-              variant="destructive"
-            >
+            <DropdownMenuItem onSelect={() => (local ? onRemove?.() : onDisconnect())} variant="destructive">
               {local ? copy.card.remove : `${copy.card.disconnect}…`}
             </DropdownMenuItem>
           </>
@@ -323,13 +318,7 @@ function ToolsStatus({ card, copy, onDisconnect, onReconnect, phase, retry }: To
     )
   }
 
-  return (
-    <EmptyState
-      className="conn-tools-empty"
-      description={strings.offBody}
-      title={strings.offTitle(card.name)}
-    />
-  )
+  return <EmptyState className="conn-tools-empty" description={strings.offBody} title={strings.offTitle(card.name)} />
 }
 
 function ToolsSkeleton({ copy }: { copy: ConnectionsCopy }) {
@@ -352,14 +341,7 @@ interface ConnectionToolsBodyProps {
   rows: readonly ToolRowModel[]
 }
 
-function ConnectionToolsBody({
-  canEdit,
-  copy,
-  editor,
-  filter,
-  onClearFilter,
-  rows
-}: ConnectionToolsBodyProps) {
+function ConnectionToolsBody({ canEdit, copy, editor, filter, onClearFilter, rows }: ConnectionToolsBodyProps) {
   const filtered = useMemo(() => filterConnectionTools(rows, filter), [filter, rows])
   const groups = useMemo(() => groupToolsByArea(filtered), [filtered])
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
@@ -500,10 +482,8 @@ function ToolRowItem({
   const strings = t.connectorsPage.tools
   const name = toolDisplayName(tool.name || tool.slug)
   const on = editor.isOn(tool.slug)
-  const badge =
-    on && isKnownFacet(tool.facet)
-      ? { ...FACET_BADGES[tool.facet], label: copy.badges[tool.facet] }
-      : null
+
+  const badge = on && isKnownFacet(tool.facet) ? { ...FACET_BADGES[tool.facet], label: copy.badges[tool.facet] } : null
 
   return (
     <div className="conn-tools-row" data-off={on ? undefined : ''} data-tool={tool.slug}>
@@ -518,12 +498,7 @@ function ToolRowItem({
           <DisclosureCaret open={expanded} />
         </button>
 
-        <button
-          aria-expanded={expanded}
-          className="conn-tool-name-button"
-          onClick={onToggleExpanded}
-          type="button"
-        >
+        <button aria-expanded={expanded} className="conn-tool-name-button" onClick={onToggleExpanded} type="button">
           <span className="conn-tool-name">{name}</span>
         </button>
 
@@ -542,9 +517,7 @@ function ToolRowItem({
 
       {expanded ? (
         <div className="conn-tool-details">
-          {tool.description.trim() === '' ? null : (
-            <p className="conn-tool-description">{tool.description}</p>
-          )}
+          {tool.description.trim() === '' ? null : <p className="conn-tool-description">{tool.description}</p>}
           <code className="conn-tool-slug">
             {copy.tools.toolNamePrefix} {tool.slug}
           </code>
@@ -569,6 +542,7 @@ function ToolSwitch({
   const strings = t.connectorsPage.tools
   const on = editor.isOn(tool.slug)
   const locked = tool.lockedBy === 'org'
+
   const control = (
     <Switch
       aria-label={on ? strings.turnToolOff(tool.name) : strings.turnToolOn(tool.name)}
@@ -603,6 +577,7 @@ function ToolsSaveBar({
   const difference = conflictDifference(saver.theirs ?? [], editor.local)
   const changed = editor.counts.off + editor.counts.backOn
   const saving = editor.phase === 'saving'
+
   const reloadTheirs = () => {
     editor.discard()
     saver.reload()
@@ -614,9 +589,7 @@ function ToolsSaveBar({
         <div className="conn-conflict-bar" role="alert">
           <div className="conn-conflict-copy">
             <p className="conn-conflict-title">{strings.conflictTitle}</p>
-            <p className="conn-conflict-body">
-              {strings.conflictBody(difference.theyOff, difference.theyOn)}
-            </p>
+            <p className="conn-conflict-body">{strings.conflictBody(difference.theyOff, difference.theyOn)}</p>
           </div>
           <div className="conn-save-actions">
             <Button className="conn-cta-btn is-manage" onClick={reloadTheirs} size="sm" variant="outline">

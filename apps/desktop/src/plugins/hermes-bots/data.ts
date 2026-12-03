@@ -435,7 +435,9 @@ async function settleServerOutcome(
       return 'persisted'
     }
 
-    return result && typeof result === 'object' && result.applied && typeof result.applied === 'object' ? 'failed' : 'unsupported'
+    return result && typeof result === 'object' && result.applied && typeof result.applied === 'object'
+      ? 'failed'
+      : 'unsupported'
   } catch (error) {
     // The pooled local backend keeps the documented fallback: its local copy is the save.
     if (!routed || rpcMethodMissing(error)) {
@@ -504,8 +506,10 @@ export async function readBotMetaFromServer(owner: RosterRow | string): Promise<
 export type BotMetaRebase = (server: StoredBotMeta) => StoredBotMeta
 
 const parseOrbShape = typeof sdk !== 'undefined' && 'parseOrbShape' in sdk ? sdk.parseOrbShape : undefined
+
 const setPortalAgentAvatar =
   typeof sdk !== 'undefined' && 'setPortalAgentAvatar' in sdk ? sdk.setPortalAgentAvatar : undefined
+
 const setProfileColor = typeof sdk !== 'undefined' && 'setProfileColor' in sdk ? sdk.setProfileColor : undefined
 
 /** Keep the Redesign sidebar, Overview, and Agent Settings in sync whenever a bot's orb,
@@ -631,7 +635,9 @@ export async function saveBotMeta(
   //                   unchanged ui_meta wins again on reconnect.
   // A routed row that answered the read but whose write then failed for any
   // reason other than a missing method is 'failed', never 'unsupported'.
-  const serverOutcome = serverRequest ? await settleServerOutcome(serverRequest, Boolean(route), progress) : 'unsupported'
+  const serverOutcome = serverRequest
+    ? await settleServerOutcome(serverRequest, Boolean(route), progress)
+    : 'unsupported'
 
   if (serverRequest) {
     // Re-stamp now that the server write settled: a roster snapshot fetched
@@ -678,6 +684,7 @@ function hydrateBotMeta(snapshot: BotMetaSnapshot, remap: Map<string, string> | 
     if (!name || connectionId === 'legacy') {
       continue
     }
+
     const patch: Pick<BotMeta, 'color' | 'image' | 'shape'> = {}
 
     if (meta.color) {

@@ -114,10 +114,10 @@ function shellPortalHost(anchor: HTMLElement): HTMLElement {
 function sameBox(left: DrawerBox | null, right: DrawerBox): boolean {
   return Boolean(
     left &&
-      left.left === right.left &&
-      left.maxHeight === right.maxHeight &&
-      left.top === right.top &&
-      left.width === right.width
+    left.left === right.left &&
+    left.maxHeight === right.maxHeight &&
+    left.top === right.top &&
+    left.width === right.width
   )
 }
 
@@ -156,9 +156,11 @@ function useAnchoredDrawer(
     const wanted = Math.min(contentHeight, maxDrawerHeight)
     const openBelow = placement === 'bottom' || (spaceAbove < wanted && spaceBelow > spaceAbove)
     const maxHeight = Math.max(0, Math.min(maxDrawerHeight, openBelow ? spaceBelow : spaceAbove))
+
     const top = openBelow
       ? Math.min(blockRect.bottom + gap, viewportHeight - edge)
       : Math.max(edge, blockRect.top - gap - Math.min(contentHeight, maxHeight))
+
     const left = Math.min(
       Math.max(edge, blockRect.left + block.clientLeft + remToPx(0.5)),
       viewportWidth - width - edge

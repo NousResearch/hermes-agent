@@ -14,7 +14,12 @@ import {
   resetDesktopMetricsForTests,
   tickDesktopMetrics
 } from './desktop-metrics'
-import { immediateMetricsLocks, setMetricsGate, settleMetrics, storedMetricsAggregate } from './desktop-metrics-test-locks'
+import {
+  immediateMetricsLocks,
+  setMetricsGate,
+  settleMetrics,
+  storedMetricsAggregate
+} from './desktop-metrics-test-locks'
 import { captureIaRecorder, recordIaAction } from './ia-metrics'
 import { IA_ACTION_IDS } from './ia-metrics-contract'
 import { $shellChoice } from './shell-variant'
@@ -140,13 +145,16 @@ it.each([
   bindDesktopMetrics(requestB, betaKey)
   await settle()
   expect(requestB.mock.calls).toEqual([
-    ['shared_metrics.desktop_daily', expect.objectContaining({
-      actions: [
-        { action: 'ia.view.artifacts', count: 1, via: 'state' },
-        { action: 'ia.rail.capabilities', count: 1, via: 'click' },
-        { action: 'session.new', count: 1, via: 'shortcut' }
-      ]
-    })]
+    [
+      'shared_metrics.desktop_daily',
+      expect.objectContaining({
+        actions: [
+          { action: 'ia.view.artifacts', count: 1, via: 'state' },
+          { action: 'ia.rail.capabilities', count: 1, via: 'click' },
+          { action: 'session.new', count: 1, via: 'shortcut' }
+        ]
+      })
+    ]
   ])
 
   $apiRequestScope.set(alpha)
@@ -154,9 +162,12 @@ it.each([
   await setMetricsGate(captureDesktopMetricsGate, 'on')
   await settle()
   expect(requestA.mock.calls).toEqual([
-    ['shared_metrics.desktop_daily', expect.objectContaining({
-      actions: [{ action: 'ia.pin.pinned', count: 1, via: 'state' }]
-    })]
+    [
+      'shared_metrics.desktop_daily',
+      expect.objectContaining({
+        actions: [{ action: 'ia.pin.pinned', count: 1, via: 'state' }]
+      })
+    ]
   ])
 })
 

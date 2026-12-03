@@ -62,7 +62,12 @@ interface NeedsItem {
 }
 
 /** The review card that belongs to the active chat, when the chat has one. */
-const approvalLabel = (request: { command?: string; description?: string; risk?: string; target?: unknown }): string => {
+const approvalLabel = (request: {
+  command?: string
+  description?: string
+  risk?: string
+  target?: unknown
+}): string => {
   const target = request.target
 
   if (target && typeof target === 'object') {
@@ -172,26 +177,35 @@ function useAgentStatus(
 ) {
   const gatewayOpen = useStoreSelector($gatewayState, state => state === 'open')
   const reachable = useStoreSelector($fleetRoster, roster => reachesAgent(roster, connectionId))
-  const stateNeedsInput = useStoreSelector($sessionStates, states => Boolean(resolveSessionState(states, runtimeId, focusedId)?.needsInput))
+  const stateNeedsInput = useStoreSelector($sessionStates, states =>
+    Boolean(resolveSessionState(states, runtimeId, focusedId)?.needsInput)
+  )
+
   const stateBusy = useStoreSelector($sessionStates, states => {
     const state = resolveSessionState(states, runtimeId, focusedId)
 
     return Boolean(state && (state.busy || state.awaitingResponse || state.turnLive) && !state.needsInput)
   })
+
   const stateSawPayload = useStoreSelector($sessionStates, states =>
     Boolean(resolveSessionState(states, runtimeId, focusedId)?.sawAssistantPayload)
   )
+
   const dot = useStoreSelector(
     $sessionDotStateById,
     dots => (focusedId && dots[focusedId]) || (runtimeId && dots[runtimeId]) || undefined
   )
+
   const toolOwner = runtimeId ?? focusedId
+
   const hasTool = useStoreSelector($toolProgress, progress =>
     Boolean(toolOwner && Object.keys(progress).some(key => key.startsWith(`${toolOwner}\u0000`)))
   )
+
   const background = useStoreSelector($delegatingSessionIds, delegating =>
     hasBackgroundWork(dot, delegating, [focusedId, runtimeId])
   )
+
   const stalled = dot === 'stalled'
   const needs = needsInput || dot === 'needs-input' || stateNeedsInput
   const acting = stateBusy && (stateSawPayload || hasTool)
@@ -217,10 +231,10 @@ function focusReviewTarget() {
   }
 
   target.scrollIntoView?.({ block: 'nearest' })
-  const focusable =
-    target.matches('a, button, input, select, textarea, [tabindex]')
-      ? target
-      : target.querySelector<HTMLElement>('a, button, input, select, textarea, [tabindex]:not([tabindex="-1"])')
+
+  const focusable = target.matches('a, button, input, select, textarea, [tabindex]')
+    ? target
+    : target.querySelector<HTMLElement>('a, button, input, select, textarea, [tabindex]:not([tabindex="-1"])')
 
   focusable?.focus()
 }

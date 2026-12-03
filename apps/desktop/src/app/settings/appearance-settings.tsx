@@ -1348,6 +1348,7 @@ export function AppearanceAdvancedSettings() {
   const [query, setQuery] = useState('')
 
   useEffect(() => resetTranslucencyPeek, [])
+
   return (
     <div className="appearance-advanced-groups">
       <AdvancedGroup title={copy.groups.text}>

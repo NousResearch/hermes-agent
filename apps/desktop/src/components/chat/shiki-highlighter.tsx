@@ -1,7 +1,7 @@
 'use client'
 
 import type { SyntaxHighlighterProps } from '@assistant-ui/react-streamdown'
-import { type FC, lazy, Suspense, useMemo, useRef } from 'react'
+import { type FC, lazy, Suspense, useMemo, useRef, useState } from 'react'
 
 import { hasHttpUrlHost } from '@/app/chat/composer/url-refs'
 import { referenceRe, unquoteReferenceValue } from '@/components/assistant-ui/reference-kinds'
@@ -140,7 +140,11 @@ export const ViewportShiki: FC<CachedShikiBlockProps> = ({ language, code, theme
   )
   // Cache hit means the lazy chunk has the HTML already; gating on visibility
   // would only add a plain frame to a switch the cache was meant to make free.
-  const cached = highlightCache.has(cacheKey)
+  // Latch the first render's answer: if the LRU later evicts this entry while
+  // the block is still on screen, swapping its highlighted markup back to the
+  // placeholder would be a visible regression.
+  const [warm] = useState(() => highlightCache.has(cacheKey))
+  const cached = warm || highlightCache.has(cacheKey)
   const seen = useSeenOnce(containerRef, !cached, {
     rootMargin: HIGHLIGHT_ROOT_MARGIN,
     rootSelector: THREAD_VIEWPORT_SELECTOR

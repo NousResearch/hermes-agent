@@ -217,12 +217,19 @@ describe('viewport-gated code highlighting (HADESK-348)', () => {
     highlightCache.set(CACHE_KEY, '<pre class="shiki"><code>from the warm cache</code></pre>')
     const observerCount = observers.length
 
-    const { container } = render(<SyntaxHighlighter code={CODE} components={COMPONENTS} language="typescript" />)
+    const { container, rerender } = render(
+      <SyntaxHighlighter code={CODE} components={COMPONENTS} language="typescript" />
+    )
 
     // No new observer, no tokenizer work, and highlighted HTML in the very
     // first commit.
     expect(observers).toHaveLength(observerCount)
     expect(codeToHtml).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-testid="shiki-container"]')?.textContent).toContain('from the warm cache')
+
+    // A later LRU eviction must not swap the on-screen block back to plain.
+    highlightCache.clear()
+    rerender(<SyntaxHighlighter code={CODE} components={COMPONENTS} language="typescript" />)
     expect(container.querySelector('[data-testid="shiki-container"]')?.textContent).toContain('from the warm cache')
   })
 

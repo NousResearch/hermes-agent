@@ -678,6 +678,7 @@ def _discard_fresh_launch(key: str, browser: LaunchedBrowser) -> None:
     with _lock:
         proc = _procs.get(key)
     _terminate(browser.pid, browser.start_time, proc)
+    _reclaim_owned_singletons(browser.user_data_dir, browser.pid, wait_exit=True)
     with _lock:
         _forget(key, browser)
 
@@ -687,6 +688,7 @@ def _abandon_launch(proc: subprocess.Popen, starting: LaunchedBrowser) -> None:
         _launching.pop(proc.pid, None)
     if proc.poll() is None:  # one that already exited is reaped by poll(); its pid is no longer ours
         _terminate(proc.pid, starting.start_time, proc)
+        _reclaim_owned_singletons(starting.user_data_dir, starting.pid, wait_exit=True)
     _remove_record(starting)
     if starting.ephemeral:
         shutil.rmtree(starting.user_data_dir, ignore_errors=True)
@@ -778,6 +780,93 @@ def _forget(key: str, browser: LaunchedBrowser, *, drop_record: bool = True) -> 
             shutil.rmtree(browser.user_data_dir, ignore_errors=True)
 
 
+#: The files Chromium's ProcessSingleton leaves in a profile dir. Cookie and socket go before the lock: the lock
+#: is what keeps a profile from being reused (see :func:`_reclaim_owned_singletons`).
+_SINGLETON_LEFTOVERS = ("SingletonCookie", "SingletonSocket", "SingletonLock")
+
+#: A browser this process had to SIGKILL is gone a moment later, not the instant the signal is sent:
+#: ``ProcessRegistry._terminate_host_pid`` escalates to SIGKILL and returns without waiting for the exit, so an
+#: immediate liveness read reports a browser that is on its way out. The gate below waits this long before it
+#: concludes a pid survived, so a stop that worked is not read as "still running — keep the lock".
+_RECLAIM_EXIT_WAIT_S = 2.0
+_RECLAIM_POLL_S = 0.05
+
+
+def _wait_pid_gone(pid: int) -> bool:
+    """``True`` once ``pid`` is gone, polling for at most :data:`_RECLAIM_EXIT_WAIT_S`."""
+    deadline = time.monotonic() + _RECLAIM_EXIT_WAIT_S
+    while _pid_alive(pid):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(_RECLAIM_POLL_S)
+    return True
+
+
+def _unlink_singleton(path: str) -> Optional[bool]:
+    """Remove one ``Singleton*`` SYMLINK: True when removed, None when it was not there, False when it stays.
+
+    Chromium writes all three as symlinks (the lock to ``<hostname>-<pid>``, the cookie to its token, the socket to
+    its socket path), so a regular file of that name is somebody else's data and is never removed: only the link
+    itself is unlinked, never its target, and a link is never followed.
+    """
+    try:
+        if not stat.S_ISLNK(os.lstat(path).st_mode):
+            logger.debug("browser: %s is not a symlink; leaving it", path)
+            return False
+        os.unlink(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        logger.debug("browser: could not remove %s: %s", path, exc)
+        return False
+    return True
+
+
+def _reclaim_owned_singletons(user_data_dir: Optional[str], pid: Optional[int], *,
+                              wait_exit: bool = False) -> list:
+    """Remove the ``Singleton*`` files the browser ``pid`` left on ``user_data_dir`` once it has exited.
+
+    Chromium deletes them itself on a normal exit; one this process had to TEAR DOWN (``_terminate``: SIGTERM, then
+    SIGKILL) leaves them behind, and the next Hermes then reads that lock as a browser another environment holds and
+    refuses the profile (``_foreign_holder`` → ``_foreign_unreachable``: "… delete …/SingletonLock"). Called from the
+    stop path, the reaper and the abandoned-launch paths, after the browser is confirmed gone and BEFORE its launch
+    record goes, so no other launcher can start one on that dir meanwhile.
+
+    Three gates, cheapest first: the lock names this host and this pid (:func:`_singleton_owner`, one ``readlink``),
+    the pid is gone (PID reuse is not modelled, a live number simply keeps its lock), and no other Chromium still
+    uses the dir (:func:`_browser_running_on` — another key or another holder may be driving it). Only then are the
+    links removed — cookie and socket first, the lock last, and the lock is kept whenever either of them could not
+    be removed, so a half-cleaned set never looks like a free profile. Nothing here can fail a stop: every error is
+    logged and dropped.
+
+    ``wait_exit`` is for the callers that just signalled the browser: a SIGKILL takes a moment to be reaped
+    (:func:`_wait_pid_gone`), while a reap that killed nothing checks once instead of stalling the records lock.
+    """
+    if not pid or not user_data_dir or isinstance(pid, bool):
+        return []
+    if _singleton_owner(user_data_dir) != (socket.gethostname(), pid):
+        return []  # no lock, another environment's lock, or another instance's: not ours to remove
+    alive = not _wait_pid_gone(pid) if wait_exit else _pid_alive(pid)
+    if alive:
+        logger.debug("browser: Chromium pid %s is still alive; leaving its profile lock alone", pid)
+        return []
+    if _browser_running_on(user_data_dir):
+        logger.debug("browser: another Chromium still runs on %s; leaving its profile lock alone", user_data_dir)
+        return []
+    removed = []
+    for name in _SINGLETON_LEFTOVERS[:-1]:  # the lock goes last: it is what keeps a profile from being reused
+        state = _unlink_singleton(os.path.join(user_data_dir, name))
+        if state is False:
+            return removed  # a cookie or socket that stays keeps the lock: not ours to hand out a partial profile
+        if state:
+            removed.append(name)
+    if _unlink_singleton(os.path.join(user_data_dir, _SINGLETON_LEFTOVERS[-1])):
+        removed.append(_SINGLETON_LEFTOVERS[-1])
+    if removed:
+        logger.info("browser: removed %s left by Chromium pid %s on %s", removed, pid, user_data_dir)
+    return removed
+
+
 def _terminate(pid: Optional[int], start_time: Optional[int], proc: Optional[subprocess.Popen]) -> None:
     """Parent-first teardown (tools/AGENTS.md): SIGTERM the browser alone, then its snapshot survivors."""
     if not pid:
@@ -820,6 +909,7 @@ def _stop_locked(key: str) -> None:
     with records_lock(record.parent):  # the decision and the forget are one step: another key may be the heir
         if _heir_key(browser) is None and _last_holder_out(record, browser):
             _terminate(browser.pid, browser.start_time, proc)
+            _reclaim_owned_singletons(browser.user_data_dir, browser.pid, wait_exit=True)
             record.unlink(missing_ok=True)
         with _lock:
             _forget(key, browser, drop_record=False)
@@ -1083,6 +1173,9 @@ def _reap_record(path: Path, home: Optional[str]) -> bool:
     if reaped:
         _terminate(record["pid"], record.get("start_time"), None)
         logger.info("browser: reaped orphaned Chromium pid %s (%s)", record["pid"], record["user_data_dir"])
+    # Also when nothing was reaped: a browser that crashed on its own leaves the same three files, and the gates
+    # below decide whether they are this instance's to remove. Nothing was signalled in that case, so no wait.
+    _reclaim_owned_singletons(record.get("user_data_dir"), record.get("pid"), wait_exit=reaped)
     udd = record.get("user_data_dir")
     if (record.get("ephemeral") and isinstance(udd, str) and _inside_ephemeral_root(udd, home)
             and (reaped or not _browser_running_on(udd))):

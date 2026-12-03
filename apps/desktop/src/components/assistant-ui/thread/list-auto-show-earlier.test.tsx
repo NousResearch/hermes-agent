@@ -296,4 +296,60 @@ describe('top-edge auto Show earlier', () => {
     expect(expandNewerWindow).toHaveBeenCalledOnce()
     expect(prompts(container)).toEqual(expect.arrayContaining([...mounted, 'u-40', 'u-119']))
   })
+
+  it('returns to latest when a touch reader swipes up from the bottom of the last historical page', async () => {
+    const returnToLatest = vi.fn()
+    const runtimeMessages = heavyTranscript(4)
+
+    function HistoricalHarness() {
+      const runtime = useExternalStoreRuntime<ThreadMessage>({
+        isRunning: false,
+        messages: runtimeMessages,
+        onNew: async () => {}
+      })
+
+      const value: TranscriptWindowValue = {
+        olderAvailable: true,
+        newerAvailable: false,
+        isHistorical: true,
+        expandWindow: vi.fn(async () => false),
+        returnToLatest
+      }
+
+      return (
+        <AssistantRuntimeProvider runtime={runtime}>
+          <TranscriptWindowProvider value={value}>
+            <Thread sessionKey="hist-touch" />
+          </TranscriptWindowProvider>
+        </AssistantRuntimeProvider>
+      )
+    }
+
+    const { container } = render(<HistoricalHarness />)
+    const viewport = container.querySelector('[data-slot="aui_thread-viewport"]') as HTMLElement
+    await settledGroupCount(container)
+
+    const touch = (type: string, ...clientY: number[]) =>
+      act(() => {
+        viewport.dispatchEvent(Object.assign(new Event(type), { touches: clientY.map(y => ({ clientY: y })) }))
+      })
+
+    const swipe = (...clientY: number[]) => {
+      touch('touchstart', clientY[0])
+      clientY.slice(1).forEach(y => touch('touchmove', y))
+    }
+
+    // A swipe that only carries the reader down to the bottom is not a request to leave.
+    viewport.scrollTop = 1000
+    touch('touchstart', 400)
+    viewport.scrollTop = scrollHeightNow() - CLIENT_H
+    touch('touchmove', 300)
+    await settle(5)
+    expect(returnToLatest).not.toHaveBeenCalled()
+
+    // From the clamped bottom, swiping up to read on is the request.
+    swipe(400, 390, 340)
+    await settle(5)
+    expect(returnToLatest).toHaveBeenCalledOnce()
+  })
 })

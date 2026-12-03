@@ -2,7 +2,15 @@ import { type MutableRefObject, type RefObject, useCallback, useEffect, useRef, 
 
 import { onThreadPageScrollRequest, threadScrollStateFromMetrics } from '@/store/thread-scroll'
 
-import { resolveShowEarlierAction, shouldAutoShowEarlier, shouldAutoShowNewer } from './transcript-window'
+import {
+  BOTTOM_EDGE_PX,
+  resolveShowEarlierAction,
+  shouldAutoShowEarlier,
+  shouldAutoShowNewer
+} from './transcript-window'
+
+/** How far a swipe from the bottom edge must drag before it counts as intent. */
+const SWIPE_INTENT_PX = 24
 
 interface TranscriptEdgePagingOptions {
   scrollRef: RefObject<HTMLElement | null>
@@ -233,8 +241,8 @@ export function useTranscriptEdgePaging({
   // Scroll/wheel at the top edge pages older turns through the same showEarlier
   // path as the button; at the bottom of a historical window, pages newer rows
   // (or re-enters the live tail once newer rows are exhausted) instead of
-  // hitting a hard stop. Wheel is required because browsers emit no `scroll`
-  // once clamped at 0 or max scrollTop.
+  // hitting a hard stop. Wheel (and a swipe, for touch) is required because
+  // browsers emit no `scroll` once clamped at 0 or max scrollTop.
   useEffect(() => {
     const el = scrollRef.current
 
@@ -316,12 +324,35 @@ export function useTranscriptEdgePaging({
       }
     }
 
+    // Touch has no wheel, and a clamped swipe emits no scroll: a one-finger
+    // swipe that starts at the bottom edge and drags the content up is the
+    // downward wheel there (a fling that merely lands at the bottom is not).
+    let swipeFromBottom: number | null = null
+
+    const onTouchStart = (event: TouchEvent) => {
+      const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_EDGE_PX
+      swipeFromBottom = event.touches.length === 1 && atBottom ? event.touches[0].clientY : null
+    }
+
+    const onTouchMove = (event: TouchEvent) => {
+      const travelled = swipeFromBottom === null ? 0 : swipeFromBottom - (event.touches[0]?.clientY ?? swipeFromBottom)
+
+      if (event.touches.length === 1 && travelled >= SWIPE_INTENT_PX) {
+        swipeFromBottom = null
+        tryShowNewer(travelled)
+      }
+    }
+
     el.addEventListener('scroll', onScroll, { passive: true })
     el.addEventListener('wheel', onWheel, { passive: true })
+    el.addEventListener('touchstart', onTouchStart, { passive: true })
+    el.addEventListener('touchmove', onTouchMove, { passive: true })
 
     return () => {
       el.removeEventListener('scroll', onScroll)
       el.removeEventListener('wheel', onWheel)
+      el.removeEventListener('touchstart', onTouchStart)
+      el.removeEventListener('touchmove', onTouchMove)
     }
   }, [
     atLiveBottom,

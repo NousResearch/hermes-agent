@@ -19023,7 +19023,7 @@
       },
       "ErrorSurface": {
         "additionalProperties": true,
-        "description": "``agent/error_surface.py::_surface`` \u2014 advisory {layer, code, retryable} (+ identity, + auth hint,\n+ ``resets_at`` epoch seconds when the provider named when its limit lifts, + ``usage_limit`` on a\nusage-window plan's limit).",
+        "description": "``agent/error_surface.py::_surface`` \u2014 advisory {layer, code, retryable} (+ identity, + auth hint,\n+ ``resets_at`` epoch seconds when the provider named when its limit lifts, + ``usage_limit`` on a\nusage-window plan's limit, or ``org_id`` and an external ``billing_url`` on ``free_plan_limit``).",
         "properties": {
           "layer": {
             "title": "Layer",
@@ -19072,6 +19072,30 @@
             ],
             "default": null,
             "title": "Resets At"
+          },
+          "billing_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Billing Url"
+          },
+          "org_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Org Id"
           },
           "usage_limit": {
             "anyOf": [
@@ -43582,7 +43606,7 @@
       },
       "SharedMetricsDesktopFrictionParams": {
         "additionalProperties": false,
-        "description": "``kind`` notice_dismissed|error_toast|renderer_crash|backend_disconnect|slow_frame; ``detail`` a\nclosed code-defined word for that kind (notice id, error category, crash reason, drop reason, frame\nduration bucket), never message text.",
+        "description": "A Desktop friction kind and its code-defined detail (e.g. limit_card_shown / free_plan_limit).\nBoth are checked against the shared metrics vocabulary; never send message text.",
         "properties": {
           "profile": {
             "anyOf": [
@@ -46540,6 +46564,18 @@
           "logged_in": {
             "title": "Logged In",
             "type": "boolean"
+          },
+          "paid_plan": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Paid Plan"
           },
           "is_admin": {
             "anyOf": [

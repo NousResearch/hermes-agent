@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
 import { type ComponentType, createContext, use } from 'react'
 import { useNavigate } from 'react-router'
@@ -6,9 +7,11 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
+import { useI18n } from '@/i18n'
 import { X } from '@/lib/icons'
 import { $checkInReopenable, reopenCheckIn } from '@/store/check-in'
 import { $cloudOwnsUpdates, updateTargetFor } from '@/store/cloud-updates'
+import { $cronJobs } from '@/store/cron'
 import { $firstTimeSplashReopenable, reopenFirstTimeSplash } from '@/store/first-time-splash'
 import { $newVersionReady } from '@/store/new-version'
 import { createNotificationTray, type TrayItemSource } from '@/store/notification-tray'
@@ -24,7 +27,11 @@ import {
 import { $usageStatsOfferPlace, clearUsageStatsOffer, openUsageStatsDetails } from '@/store/usage-stats-offer'
 import { $signUpRequired, startSignUp } from '@/store/visitor-access'
 
-import { NEW_CHAT_ROUTE } from '../routes'
+import { CRON_ROUTE, NEW_CHAT_ROUTE } from '../routes'
+import { latestRoutineResult, routineTitle } from '../routines/routine-model'
+import { useAgentLabel } from '../routines/routine-parts'
+import { formatMoment } from '../routines/routine-schedule'
+import { refOf, selectRoutine } from '../routines/routines-store'
 
 import { useDiscoveryCopy } from './discovery-copy'
 import { useFirstTimeCopy } from './first-time-copy'
@@ -284,9 +291,50 @@ function UsageStatsCard({ close, dismiss, unseen }: TrayCardProps) {
   )
 }
 
+/** The newest routine run with a result to show (routine-model.ts): silent ticks never reach it. */
+const $routineResult = computed($cronJobs, jobs => latestRoutineResult(jobs))
+
+const $routineResultItem = computed($routineResult, result => (result ? { news: result.revision } : null))
+
+/** A routine finished with a result: Open puts the person on that routine's page, where its run
+ *  history holds the full output. Dismissing hides this run; the next one is news again. */
+function RoutineResultCard({ close, unseen }: TrayCardProps) {
+  const result = useStore($routineResult)
+  const copy = useDiscoveryCopy().routineResult
+  const agentLabel = useAgentLabel()
+  const { locale } = useI18n()
+  const navigate = useNavigate()
+
+  if (!result) {
+    return null
+  }
+
+  const { job } = result
+  const agent = agentLabel(job.profile ?? '')
+  const when = job.last_run_at ? formatMoment(job.last_run_at, locale) : ''
+
+  return (
+    <TrayCard
+      action={{
+        label: copy.action,
+        run: () => {
+          close()
+          selectRoutine(refOf(job))
+          navigate(CRON_ROUTE)
+        }
+      }}
+      description={when ? copy.description(agent, when) : agent}
+      glyph="clock"
+      title={routineTitle(job)}
+      unseen={unseen}
+    />
+  )
+}
+
 /** The tray's items, in the order they list. */
 export const TRAY_ITEMS: readonly TrayItemDefinition[] = [
   { id: 'sign-up', $state: $signUpItem, Card: SignUpCard },
+  { id: 'routine-result', $state: $routineResultItem, Card: RoutineResultCard },
   { id: 'app-update', $state: $pendingUpdate, Card: AppUpdateCard },
   { id: 'usage-stats', $state: $usageStatsItem, Card: UsageStatsCard },
   {

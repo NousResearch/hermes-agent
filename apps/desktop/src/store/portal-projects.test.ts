@@ -28,14 +28,19 @@ import {
   $pendingPortalProjectForNewChat,
   $portalAgentProjects,
   $portalProjectExpanded,
+  $portalProjectSessions,
   agentPortalProjectsFor,
   armPortalProjectNewChat,
+  backendProjectOwnerMapForAgent,
   claimPendingPortalProjectSession,
   createPortalProject,
   deletePortalProject,
+  DETACHED_PORTAL_PROJECT,
   mergeBackendPortalProjects,
+  mergePortalProjectView,
   moveSessionToPortalProject,
   PORTAL_PROJECT_NAME_MAX,
+  portalProjectCacheKey,
   rekeyPortalAgentProjects,
   renamePortalProject,
   resolvePortalProjectForSession
@@ -43,6 +48,7 @@ import {
 import {
   addPortalProjectFolderSynced,
   createPortalProjectSynced,
+  fetchPortalProjectSessions,
   setPortalProjectAppearanceSynced,
   syncPortalAgentProjects
 } from '@/store/portal-projects-sync'
@@ -53,6 +59,7 @@ beforeEach(() => {
   window.localStorage.clear()
   $portalAgentProjects.set({})
   $portalProjectExpanded.set({})
+  $portalProjectSessions.set({})
   requestGatewayForAgent.mockReset()
   moveSessionToProject.mockClear()
   refreshProjects.mockClear()
@@ -279,5 +286,195 @@ describe('portal-projects store', () => {
     })
     await syncPortalAgentProjects(owner)
     expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).projects.map(p => p.id)).toEqual(['p_notes'])
+  })
+
+  it('HADESK-230: syncs authoritative projects.tree counts per owner without touching unscoped $projectTree', async () => {
+    const remoteOwner = { connectionId: 'ham', profile: 'default' }
+    requestGatewayForAgent.mockImplementation(async (_conn, _profile, method) => {
+      if (method === 'projects.list') {
+        return {
+          projects: [
+            {
+              created_at: 100,
+              folders: [{ is_primary: true, path: '/srv/mercury' }],
+              id: 'p_mercury',
+              name: 'mercury-relay-plugin',
+              primary_path: '/srv/mercury'
+            }
+          ]
+        }
+      }
+
+      if (method === 'projects.tree') {
+        return {
+          projects: [
+            {
+              id: 'p_mercury',
+              isAuto: false,
+              isNoProject: false,
+              label: 'mercury-relay-plugin',
+              path: '/srv/mercury',
+              repos: [],
+              sessionCount: 5,
+              sessionIds: ['s-old-1', 's-old-2', 's-old-3', 's-old-4', 's-old-5']
+            },
+            {
+              id: '/srv/auto-repo',
+              isAuto: true,
+              isNoProject: false,
+              label: 'auto-repo',
+              path: '/srv/auto-repo',
+              repos: [],
+              sessionCount: 9,
+              sessionIds: ['s-auto-1']
+            }
+          ]
+        }
+      }
+
+      return {}
+    })
+
+    await syncPortalAgentProjects(remoteOwner)
+
+    expect(requestGatewayForAgent).toHaveBeenCalledWith(
+      'ham',
+      'default',
+      'projects.tree',
+      { preview_limit: 3, profile: 'default' },
+      15_000
+    )
+
+    const entry = agentPortalProjectsFor($portalAgentProjects.get(), remoteOwner)
+    const project = entry.projects[0]
+    const backendEntry = $portalProjectSessions.get()[portalProjectCacheKey(remoteOwner, 'p_mercury')]
+    expect(backendEntry?.sessionCount).toBe(5)
+    expect(backendEntry?.sessionIds).toHaveLength(5)
+    // Auto projects are excluded from explicit portal projects cache.
+    expect($portalProjectSessions.get()[portalProjectCacheKey(remoteOwner, '/srv/auto-repo')]).toBeUndefined()
+
+    // With 0 sessions loaded on page 1, merged view still reports authoritative count = 5.
+    const view = mergePortalProjectView({
+      agentProjects: entry,
+      allAgentSessionsById: new Map(),
+      archivedIds: new Set(),
+      backendEntry,
+      isPinned: () => false,
+      loadedProjectSessions: [],
+      project,
+      removedIds: new Set(),
+      searching: false
+    })
+    expect(view.count).toBe(5)
+    expect(view.hydrated).toBe(false)
+  })
+
+  it('HADESK-230: fetches projects.project_sessions for the owning machine/profile, tags rows, deduplicates live rows, and respects detach/tombstone/archive/pin', async () => {
+    const remoteOwner = { connectionId: 'ham', profile: 'ops' }
+    mergeBackendPortalProjects(remoteOwner, [
+      {
+        created_at: 100,
+        folders: [{ is_primary: true, path: '/srv/mercury' }],
+        id: 'p_mercury',
+        name: 'mercury-relay-plugin',
+        primary_path: '/srv/mercury'
+      }
+    ])
+
+    requestGatewayForAgent.mockResolvedValueOnce({
+      project: {
+        id: 'p_mercury',
+        label: 'mercury-relay-plugin',
+        path: '/srv/mercury',
+        repos: [
+          {
+            groups: [
+              {
+                id: 'lane-main',
+                label: 'main',
+                path: '/srv/mercury',
+                sessions: [
+                  { id: 's-1', last_active: 500, started_at: 500, title: 'Stale title 1' },
+                  { id: 's-2', last_active: 400, started_at: 400, title: 'Old chat 2' },
+                  { id: 's-3', last_active: 300, started_at: 300, title: 'Detached chat 3' },
+                  { id: 's-4', last_active: 200, started_at: 200, title: 'Deleted chat 4' },
+                  { id: 's-5', last_active: 100, started_at: 100, title: 'Pinned chat 5' }
+                ]
+              }
+            ],
+            id: '/srv/mercury',
+            label: 'mercury',
+            path: '/srv/mercury',
+            sessionCount: 5
+          }
+        ],
+        sessionCount: 5,
+        sessionIds: ['s-1', 's-2', 's-3', 's-4', 's-5']
+      }
+    })
+
+    await fetchPortalProjectSessions(remoteOwner, 'p_mercury')
+
+    expect(requestGatewayForAgent).toHaveBeenCalledWith(
+      'ham',
+      'ops',
+      'projects.project_sessions',
+      { profile: 'ops', project_id: 'p_mercury' },
+      15_000
+    )
+
+    const backendEntry = $portalProjectSessions.get()[portalProjectCacheKey(remoteOwner, 'p_mercury')]
+    expect(backendEntry?.sessions?.map(s => [s.id, s.connection_id, s.profile])).toEqual([
+      ['s-1', 'ham', 'ops'],
+      ['s-2', 'ham', 'ops'],
+      ['s-3', 'ham', 'ops'],
+      ['s-4', 'ham', 'ops'],
+      ['s-5', 'ham', 'ops']
+    ])
+
+    // Detach s-3 back to loose chats.
+    moveSessionToPortalProject(remoteOwner, 's-3', null, { detach: true })
+    const entry = agentPortalProjectsFor($portalAgentProjects.get(), remoteOwner)
+    expect(entry.sessionProject['s-3']).toBe(DETACHED_PORTAL_PROJECT)
+
+    const validIds = new Set(entry.projects.map(p => p.id))
+    const backendOwnerMap = backendProjectOwnerMapForAgent($portalProjectSessions.get(), remoteOwner, validIds)
+    // Worktree session matched by backend tree stays in project (never duplicates in looseSessions).
+    expect(resolvePortalProjectForSession(entry, { cwd: '/srv/worktree-elsewhere', id: 's-2' }, backendOwnerMap)).toBe(
+      'p_mercury'
+    )
+    // Explicit detach still wins over backend tree ownership.
+    expect(resolvePortalProjectForSession(entry, { cwd: '/srv/mercury', id: 's-3' }, backendOwnerMap)).toBeNull()
+
+    const liveRow1 = {
+      connection_id: 'ham',
+      cwd: '/srv/mercury',
+      id: 's-1',
+      last_active: 550,
+      profile: 'ops',
+      started_at: 500,
+      title: 'Live fresh title 1'
+    } as never
+
+    const view = mergePortalProjectView({
+      agentProjects: entry,
+      allAgentSessionsById: new Map([['s-1', liveRow1]]),
+      archivedIds: new Set(),
+      backendEntry,
+      backendOwnerMap,
+      isPinned: id => id === 's-5',
+      loadedProjectSessions: [liveRow1],
+      project: entry.projects[0],
+      removedIds: new Set(['s-4']),
+      searching: false
+    })
+
+    // Live row wins for s-1; s-2 comes from fetched project_sessions; s-3 detached, s-4 deleted, s-5 pinned.
+    expect(view.hydrated).toBe(true)
+    expect(view.count).toBe(2)
+    expect(view.sessions.map(s => [s.id, s.title])).toEqual([
+      ['s-1', 'Live fresh title 1'],
+      ['s-2', 'Old chat 2']
+    ])
   })
 })

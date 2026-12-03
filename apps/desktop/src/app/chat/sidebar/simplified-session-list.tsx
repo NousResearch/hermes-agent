@@ -19,21 +19,21 @@ import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
 import { coarseElapsed } from '@/lib/time'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
-import { $activeGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
 import { $activeSessionId, knownSessionOwner, ownerLookupSessionRows, sessionPinId } from '@/store/session'
 import { $sessionColorById, $sessionColorOverrides, sessionColorFor } from '@/store/session-color'
-import { $sessionDotStateById } from '@/store/session-dot-state'
+import { $sessionDotStateById, hasLiveTurn, type SessionDotState, showsRunningArc } from '@/store/session-dot-state'
 import { $focusedSessionIsTile } from '@/store/session-focus'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
 
 import { PIN_DROP_SELECTOR, startSessionDrag, UNPIN_DROP_SELECTOR } from '../session-drag'
-import { SessionStatusDot } from '../session-status-dot'
 
 import { mergeVisibleReorder } from './order'
 import { capAgentChats, MAX_FOLDED_UNREAD_KEEP } from './portal/agent-chat-cap'
+import { PortalRowMark } from './portal/portal-live-mark'
 import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings } from './reorderable-list'
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 import { SessionRowSlot } from './session-row-slots'
@@ -60,13 +60,14 @@ function resolveSessionFold(
   ordered: SessionInfo[],
   cap: SessionListCap | undefined,
   searching: boolean,
-  keep: (row: SessionInfo) => boolean
+  keep: (row: SessionInfo) => boolean,
+  isUnread: (row: SessionInfo) => boolean
 ): SessionFoldState {
   if (!cap || searching) {
     return { foldable: false, hiddenCount: 0, isExpanded: false, shown: ordered }
   }
 
-  const softKeep = (row: SessionInfo) => row.unread === true
+  const softKeep = (row: SessionInfo) => row.unread === true || isUnread(row)
   const extra = cap.extra ?? 0
   const folded = capAgentChats(ordered, cap.limit + extra, keep, {
     maxSoftKeep: MAX_FOLDED_UNREAD_KEEP,
@@ -154,9 +155,7 @@ const PIN_METRIC = {
 
 /** Live status marks the row. Every row leads with a dot, quiet when settled (notif 16292:15533,
  *  16292:15604), so the titles of a list share one inset. */
-function SessionRowMark({ row }: { row: SessionInfo }) {
-  const state = useStoreSelector($sessionDotStateById, states => states[row.id] ?? 'idle')
-
+function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotState }) {
   // A settled row leads with the session's resolved color — the user's override
   // or the inherited project color, the same resolution classic's
   // `SessionStatusDot` makes — so picking a color is visible here too (HADESK-73).
@@ -170,21 +169,7 @@ function SessionRowMark({ row }: { row: SessionInfo }) {
     () => sessionColorFor(row)
   )
 
-  if (state === 'idle') {
-    return (
-      <span aria-hidden className="portal-row-mark" data-slot="session-status" data-state="idle">
-        <span>
-          <span style={color ? { backgroundColor: color } : undefined} />
-        </span>
-      </span>
-    )
-  }
-
-  return (
-    <span className="portal-row-mark" data-slot="session-status" data-state={state}>
-      <SessionStatusDot session={row} storedSessionId={row.id} />
-    </span>
-  )
+  return <PortalRowMark color={color} slot="session-status" state={state} />
 }
 
 function SessionAge({ row, now }: { row: SessionInfo; now: number }) {
@@ -268,6 +253,8 @@ function SessionRow({ row, selected, surface, meta, sortable, onMove, ...props }
   const { t } = useI18n()
   const navigate = useStableNavigate()
   const title = sessionTitle(row)
+  const dotState = useStoreSelector($sessionDotStateById, states => states[row.id] ?? 'idle')
+  const liveTurn = hasLiveTurn(dotState)
   const pinned = props.pinnedIds.has(sessionRowKey(row))
   const ambiguous = props.ambiguousIds.has(row.id)
   // Carried into a pane a chat opens there (split · stack · link), as it does from classic. A row
@@ -302,6 +289,7 @@ function SessionRow({ row, selected, surface, meta, sortable, onMove, ...props }
     <div
       aria-current={selected ? 'page' : undefined}
       className="portal-session-row"
+      data-working={liveTurn ? 'true' : undefined}
       onClick={event => {
         recordIaAction(OPEN_METRIC[surface])
 
@@ -370,7 +358,8 @@ function SessionRow({ row, selected, surface, meta, sortable, onMove, ...props }
         sortable?.dragHandleProps.onPointerDown?.(event)
       }}
     >
-      <SessionRowMark row={row} />
+      {showsRunningArc(dotState) && <span aria-hidden="true" className="arc-border arc-row" />}
+      <SessionRowMark row={row} state={dotState} />
       {/* Wrappers with no box: a row no plugin decorates (or one it declines) keeps its geometry. */}
       <span className="contents" data-slot="session-row-leading">
         <SessionRowSlot area={SESSION_ROW_AREAS.leading} sessionId={sessionPinId(row)} />
@@ -476,7 +465,7 @@ export function SimplifiedSessionList({
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }))
   const isSelected = useFocusedOwner(activeSessionId)
   const dots = useStore($sessionDotStateById)
-  const now = useMinuteClock(!props.showAgent)
+  const now = useMinuteClock(true)
   const surface: ListSurface = props.searching ? 'search' : props.showAgent ? 'pinned' : 'agent'
   const isPinned = (row: SessionInfo) => props.pinnedIds.has(sessionRowKey(row))
 
@@ -491,11 +480,20 @@ export function SimplifiedSessionList({
 
   const metaFor = (row: SessionInfo) => {
     if (props.showAgent) {
-      const profile = row.profile || 'default'
+      const profile = defaultAgentDisplayName(row.profile || 'default')
 
-      return <span aria-label={`${t.simplifiedAgents.agents}: ${profile}`}>{profile}</span>
+      return (
+        <>
+          <span aria-label={`${t.simplifiedAgents.agents}: ${profile}`} className="portal-session-meta-agent">
+            {profile}
+          </span>
+          <span aria-hidden className="portal-session-meta-sep">
+            ·
+          </span>
+          <SessionAge now={now} row={row} />
+        </>
+      )
     }
-
     // Figma 147:7470 draws no pin glyph in an agent's list; the pinned-first order is still named
     // for assistive tech.
     return (
@@ -508,10 +506,17 @@ export function SimplifiedSessionList({
     )
   }
 
-  // A search lists every match; otherwise the cap keeps the selected + working chats unconditionally
-  // and bounds extra unread rows so unread bursts never swallow sibling agents.
-  const keep = (row: SessionInfo) => isSelected(row) || (dots[row.id] ?? 'idle') !== 'idle'
-  const fold = resolveSessionFold(ordered, cap, Boolean(props.searching), keep)
+  // A search lists every match; otherwise the cap keeps the selected chats and chats with a live
+  // turn unconditionally, and bounds extra unread rows (backend or client dot) so unread bursts
+  // never swallow sibling agents.
+  const keep = (row: SessionInfo) => isSelected(row) || hasLiveTurn(dots[row.id] ?? 'idle')
+  const fold = resolveSessionFold(
+    ordered,
+    cap,
+    Boolean(props.searching),
+    keep,
+    row => (dots[row.id] ?? 'idle') === 'unread'
+  )
   const { shown } = fold
   const reorder = props.searching ? undefined : onReorder
 

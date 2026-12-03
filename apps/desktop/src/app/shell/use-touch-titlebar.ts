@@ -1,7 +1,7 @@
 import { computed } from 'nanostores'
 
 import { $widthClass } from '@/app/redesign/breakpoints'
-import { portalBandLeadingInset, titlebarBandHeight } from '@/app/shell/titlebar'
+import { portalBandLeadingInset, titlebarBandHeight, windowTopDragInset } from '@/app/shell/titlebar'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { hostHas } from '@/lib/host-capabilities'
 import { $touchPointer, TOUCH_POINTER_QUERY } from '@/lib/touch-interaction'
@@ -36,6 +36,15 @@ export const $titlebarBandHeight = computed([$portalShell, $touchPointer], (port
 /** The band outside React (geometry read at event time). */
 export function titlebarHeightNow(): number {
   return $titlebarBandHeight.get()
+}
+
+/** The deepest window-top chrome the OS drags (band + overlay overhang in classic; the redesign's
+ *  rail-top strip). Surfaces that must take pointer input clamp below it (see windowTopDragInset). */
+export function useWindowTopDragInset(): number {
+  const portal = usePortalShell()
+  const touch = useTouchTitlebar()
+
+  return windowTopDragInset({ portal, touch })
 }
 
 /** Where the redesigned band's leading cluster starts (portalBandLeadingInset), from the live

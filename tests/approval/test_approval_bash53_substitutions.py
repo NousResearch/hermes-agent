@@ -40,6 +40,15 @@ def test_brace_substitution_flags_what_dollar_paren_flags(spelling):
     assert not misses, misses
 
 
+@pytest.mark.parametrize(("generated", "dollar_paren"), [
+    ("${ printf mkfs; } /dev/sda1", "$(printf mkfs) /dev/sda1"),
+    ("${ echo reboot; }", "$(echo reboot)"),
+    ("${| REPLY=reboot; }", "$(echo reboot)"),
+])
+def test_literal_output_naming_the_command_is_read_like_dollar_paren(generated, dollar_paren):
+    assert _verdicts(dollar_paren)[0] and _verdicts(generated) == _verdicts(dollar_paren)
+
+
 @pytest.mark.parametrize("command", [
     "echo ${HOME} mkfs", "echo ${#x} reboot", "echo '${ mkfs.ext4 /dev/sda1; }'",
     "echo ${ date; } mkfs is a word", "grep 'x ${ reboot; }' f",

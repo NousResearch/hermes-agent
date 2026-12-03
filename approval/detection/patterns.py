@@ -1367,13 +1367,26 @@ def _literal_command_substitution_output(script: str) -> str | None:
     return None
 
 
+def _literal_funsub_output(body: str, *, reply: bool) -> str | None:
+    """What a tiny literal ``${ cmd; }`` prints, or the literal a ``${| REPLY=x; }`` sets."""
+    body = body.strip().rstrip(";").strip()
+    if reply:
+        value = body.removeprefix("REPLY=")
+        return value if value != body and _SIMPLE_SHELL_LITERAL_RE.fullmatch(value) else None
+    return _literal_command_substitution_output(body)
+
+
 def _replace_simple_command_substitutions(word: str) -> str:
     chars: list[str] = []
     i = 0
     while i < len(word):
-        opener = 2 if word.startswith("$(", i) else 1 if word[i] == "`" else 0
-        end = (_scan_dollar_paren_end if opener == 2 else _scan_backtick_end)(word, i) if opener else None
-        replacement = _literal_command_substitution_output(word[i + opener:end - 1]) if end is not None else None
+        end = replacement = None
+        if _parser_budget.is_funsub(word, i) and (bounds := _parser_budget.funsub_body(word, i)):
+            end = bounds[1]
+            replacement = _literal_funsub_output(word[bounds[0]:end - 1], reply=word[i + 2] == "|")
+        elif opener := 2 if word.startswith("$(", i) else 1 if word[i] == "`" else 0:
+            end = (_scan_dollar_paren_end if opener == 2 else _scan_backtick_end)(word, i)
+            replacement = _literal_command_substitution_output(word[i + opener:end - 1]) if end is not None else None
         if replacement is None:
             replacement, end = word[i], i + 1
         chars.append(replacement)
@@ -1427,7 +1440,8 @@ def _iter_shell_command_starts(command: str):
                                             comments=True):
             if kind == "subst":
                 # Record a nested $(...)/backtick/${ ...; } command start and scan its body.
-                inner = i + (1 if command[i] == "`" else 3 if command.startswith("${|", i) else 2)
+                inner = (i + 1 if command[i] == "`" else i + 2 if not _parser_budget.is_funsub(command, i)
+                         else (_parser_budget.funsub_body(command, i) or (i + 2,))[0])
                 starts.append(inner)
                 scan(inner, end if j is None else j - 1)
             elif kind == "char" and quote is None and i != skip:

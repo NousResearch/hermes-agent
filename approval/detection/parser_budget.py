@@ -297,6 +297,12 @@ def is_funsub(text: str, i: int) -> bool:
     return text.startswith("${", i) and text[i + 2:i + 3] in (" ", "\t", "\n", "|")
 
 
+def funsub_body(text: str, i: int) -> tuple[int, int] | None:
+    """(body start, offset after the closing ``}``) of the substitution at *i*, or None if unterminated."""
+    end = memo(_funsub_end, text, i)
+    return None if end is None else (i + (3 if text.startswith("${|", i) else 2), end)
+
+
 def _funsub_end(command: str, start: int) -> int | None:
     # The body ends at a `}` in command position (after `;`, `&`, `|`, a newline or `(`, like a brace
     # group's); nested `{ ...; }` groups count, and quotes/substitutions are skipped as spans.

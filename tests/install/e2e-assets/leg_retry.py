@@ -454,6 +454,9 @@ def main(argv: list[str] | None = None) -> int:
         failure = f"Attempt 1 failed in phase '{phase or 'all'}' (exit {code})"
         signature = transient_signature(console)
         if signature is None:
+            # Not retried, but the failed phases' processes still go, as a retry's cleanup would.
+            for owner in started:
+                owners.stop(owner)
             note = (f"{failure}; not retried: its last {_JUDGED_LINES} lines name no transient network fault "
                     "(scripts/build/transient-failures.json), so a retry would repeat it")
             print(f"::error title=install/update leg::{note}", flush=True)

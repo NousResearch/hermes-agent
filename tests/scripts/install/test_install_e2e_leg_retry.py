@@ -161,6 +161,8 @@ def test_a_leg_that_fails_on_anything_but_a_network_fault_fails_at_once_without_
     assert "not retried" in result.stdout and "E2E ASSERTION FAILED: the fixture's own check" in result.stdout
     assert "not retried" in paths["summary"].read_text(encoding="utf-8-sig")
     assert not (paths["logs"] / "attempt-1").exists() and "FLAKY" not in result.stdout
+    assert not _alive(int((paths["work"] / "gateway.pid").read_text(encoding="utf-8-sig"))), \
+        "the failed phase's leftover process outlived the leg"
 
 
 @pytest.mark.platforms("posix")

@@ -61,7 +61,7 @@
     "test:desktop:fresh": "node scripts/test-desktop.mjs fresh",
     "test:desktop:lifecycle": "node scripts/test-desktop.mjs lifecycle",
     "typecheck": "tsc -p . --noEmit && tsc -p tsconfig.electron.json --noEmit && tsc -p tsconfig.e2e.json --noEmit && tsc --ignoreConfig --allowJs --checkJs --noEmit --skipLibCheck --module nodenext --moduleResolution nodenext --target es2022 electron-builder.config.cjs",
-    "lint": "oxlint --max-warnings=782 src/ electron/ e2e/",
+    "lint": "node ../../scripts/ci/oxlint-check.mjs src/ electron/ e2e/",
     "lint:fix": "oxlint --fix src/ electron/ e2e/",
     "fmt": "prettier --write 'src/**/*.{ts,tsx}' 'electron/**/*.ts' 'vite.config.ts'",
     "fix": "pnpm run lint:fix && pnpm run fmt",

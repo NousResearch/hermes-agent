@@ -302,9 +302,17 @@ CASES = {
         ["apps/desktop/oxlint.config.ts"],
         _lanes(frontend=True),
     ),
-    "shared oxlint config → python": (
+    "desktop oxlint plugin → frontend": (
+        ["apps/desktop/oxlint-plugins/desktop-rules.mjs"],
+        _lanes(frontend=True),
+    ),
+    "shared oxlint config → frontend": (
         ["oxlint.config.shared.mts"],
-        _lanes(python=True),
+        _lanes(frontend=True),
+    ),
+    "oxlint diff-warning wrapper → python + frontend": (
+        ["scripts/ci/oxlint-check.mjs"],
+        _lanes(python=True, frontend=True),
     ),
     "ui-tui oxlint config → frontend": (
         ["ui-tui/oxlint.config.ts"],

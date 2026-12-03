@@ -48,9 +48,17 @@ export default defineConfig({
         'typescript/no-floating-promises': 'warn',
         'typescript/no-for-in-array': 'error',
         'typescript/restrict-plus-operands': 'error',
-        // React hooks + refresh rules
+        // React hooks + refresh rules (mirrors eslint-plugin-react-hooks recommended)
         'react-hooks/rules-of-hooks': 'error',
         'react-hooks/exhaustive-deps': 'warn',
+        'react-hooks/immutability': 'error',
+        'react-hooks/set-state-in-render': 'error',
+        'react-hooks/use-memo': 'error',
+        'react-hooks/globals': 'error',
+        'react-hooks/error-boundaries': 'error',
+        'react-hooks/purity': 'error',
+        'react-hooks/incompatible-library': 'warn',
+        'react-hooks/unsupported-syntax': 'warn',
         'react/only-export-components': ['warn', { allowConstantExport: true }],
         'react-hooks/set-state-in-effect': 'warn',
         'react-hooks/refs': 'warn',

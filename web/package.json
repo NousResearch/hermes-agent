@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "vite",
     "build": "node ../scripts/build/web.mjs",
-    "lint": "oxlint --max-warnings=49 .",
+    "lint": "node ../scripts/ci/oxlint-check.mjs .",
     "lint:fix": "oxlint --fix .",
     "fix": "pnpm run lint:fix",
     "preview": "vite preview",

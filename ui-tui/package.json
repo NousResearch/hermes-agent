@@ -15,7 +15,7 @@
     "build:ink": "pnpm --dir packages/hermes-ink run build",
     "visual": "node scripts/visual/run.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "lint": "oxlint --max-warnings=74 src/",
+    "lint": "node ../scripts/ci/oxlint-check.mjs src/",
     "lint:fix": "oxlint --fix src/",
     "fmt": "prettier --write 'src/**/*.{ts,tsx}' 'packages/**/*.{ts,tsx}'",
     "fix": "pnpm run lint:fix && pnpm run fmt",

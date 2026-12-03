@@ -8,8 +8,10 @@ treats that turn like the one that started it (``approval.gate``: no remote repo
 under ``approvals.single_query_mode: deny``).
 
 The marker only ever takes trust away. A command that strips it (``env -u``, ``unset``) still has
-an ancestor that exec'd with it, so the ancestor chain is read too; a process whose environment
-cannot be read is skipped, never counted as a person.
+an ancestor that exec'd with it, so the ancestor chain is read too, and a ``gateway run`` ancestor
+counts on its own (``exec`` replacing the stamped shell leaves the gateway as the parent). A process
+whose environment cannot be read is skipped, never counted as a person. A command that reparents
+itself to init before stripping the stamp is not seen.
 """
 from __future__ import annotations
 
@@ -19,6 +21,7 @@ from collections.abc import Iterator, Mapping
 import psutil
 
 from agent.delegation_context import DELEGATED_CHILD_ENV_MARKER
+from gateway.status import looks_like_gateway_command_line
 
 TURN_LINEAGE_ENV = "HERMES_TURN_LINEAGE"
 # Set only on processes Hermes spawns for its own work: the terminal tool's commands, a delegate's
@@ -36,19 +39,20 @@ def _carries_marker(environ: Mapping[str, str]) -> bool:
     return any(name in environ for name in _LINEAGE_MARKERS)
 
 
-def _ancestor_environs() -> Iterator[Mapping[str, str]]:
-    """The exec-time environment of each readable ancestor, nearest first."""
+def _hermes_ancestors() -> Iterator[bool]:
+    """For each readable ancestor, nearest first: whether it is a gateway or exec'd with a marker."""
     try:
         ancestors = psutil.Process().parents()
     except psutil.Error:
         return
     for process in ancestors:
         try:
-            yield process.environ()
+            yield (looks_like_gateway_command_line(" ".join(process.cmdline()))
+                   or _carries_marker(process.environ()))
         except psutil.Error:  # another user's or an exited process: nothing to read
             continue
 
 
 def launched_by_hermes_turn() -> bool:
-    """True when this process, or any ancestor's exec-time environment, carries a lineage marker."""
-    return _carries_marker(os.environ) or any(_carries_marker(env) for env in _ancestor_environs())
+    """True when this process carries a lineage marker, or an ancestor is a gateway or exec'd with one."""
+    return _carries_marker(os.environ) or any(_hermes_ancestors())

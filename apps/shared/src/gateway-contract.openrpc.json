@@ -12044,17 +12044,9 @@
             "type": "boolean"
           },
           "hermes_launched": {
-            "anyOf": [
-              {
-                "const": true,
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Hermes Launched"
+            "default": false,
+            "title": "Hermes Launched",
+            "type": "boolean"
           },
           "surface": {
             "anyOf": [

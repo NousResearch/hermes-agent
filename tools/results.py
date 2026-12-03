@@ -43,9 +43,10 @@ from typing import Any, Dict, NamedTuple
 
 from agent.model_metadata import CHARS_PER_TOKEN
 from agent.redaction.exact_stream import redact_exact_values
-from hermes_constants import hermes_home_key
+from hermes_constants import get_hermes_home, hermes_home_key
 from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text
 from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN, registry
+from tools.result_preview import structured_json_preview
 
 logger = logging.getLogger(__name__)
 
@@ -817,7 +818,7 @@ def _pageable_text(content: str) -> _Pageable:
     """
     try:
         payload = json.loads(content)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return _Pageable(content)
     if not isinstance(payload, dict) or not payload:
         return _Pageable(content)
@@ -838,6 +839,19 @@ def _pageable_text(content: str) -> _Pageable:
 
 
 _PRUNED_ARCHIVE_RE = re.compile(r"(?:^|[/\\])cache[/\\]pruned[/\\][^/\\]+\.(?:json|txt)$")
+_MOUNTED_SPILLOVER_RE = re.compile(
+    r"(?:^|[/\\])\.hermes[/\\]cache[/\\]spillover[/\\][^/\\]+\.(?:txt|json)$"
+)
+_UNTRUSTED_ENVELOPE_RE = re.compile(
+    r'\A(<untrusted_tool_result source="[^"]+">\n[^\n]+\n\n)(.*?)(\n</untrusted_tool_result>)(.*)\Z',
+    re.DOTALL,
+)
+UNTRUSTED_DELIMITER_TOKEN_RE = re.compile(r"untrusted_tool_result", re.IGNORECASE)
+UPSTREAM_ELISION_NOTICE = (
+    '\n[hermes note: this result contains provider-side elision markers '
+    '(e.g. "...N more items" / has_more:true). The data shown is INCOMPLETE '
+    '— page/fetch the remainder before treating any enumeration as complete.]'
+)
 
 
 def is_pruned_archive(path: str) -> bool:
@@ -845,25 +859,75 @@ def is_pruned_archive(path: str) -> bool:
     return isinstance(path, str) and _PRUNED_ARCHIVE_RE.search(path) is not None
 
 
+def is_spillover_archive(path: str) -> bool:
+    """True for a profile/mounted spillover archive (under ``$HERMES_HOME/cache/spillover`` or ``.hermes/cache/spillover``)."""
+    if not isinstance(path, str) or not path.endswith((".txt", ".json")):
+        return False
+    try:
+        spill_dir = os.path.realpath(str(get_hermes_home() / SPILLOVER_SUBDIR))
+        if os.path.realpath(os.path.dirname(path)) == spill_dir:
+            return True
+    except OSError:
+        pass
+    return _MOUNTED_SPILLOVER_RE.search(path) is not None
+
+
+def neutralize_untrusted_delimiters(content: str) -> str:
+    """Defang embedded ``untrusted_tool_result`` tokens so decoded content can't close the trust boundary."""
+    return UNTRUSTED_DELIMITER_TOKEN_RE.sub("untrusted-tool-result", content)
+
+
+def _unwrap_untrusted_envelope(text: str) -> tuple[str, str, str, str]:
+    match = _UNTRUSTED_ENVELOPE_RE.match(text) if text.startswith("<untrusted_tool_result ") else None
+    return (match.group(1), match.group(2), match.group(3), match.group(4)) if match else ("", text, "", "")
+
+
+def _no_duplicate_keys_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate JSON key: {key}")
+        out[key] = value
+    return out
+
+
+def _lossless_json_float(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value) or repr(value) != token:
+        raise ValueError(f"lossy JSON float: {token}")
+    return value
+
+
 def _json_archive_text(raw: str) -> str:
-    """A JSON archive pages by the text it wraps; a top-level array is printed one item per line."""
-    if raw.lstrip().startswith("["):
+    """A JSON archive pages by the text it wraps; lossless JSON arrays/objects are pretty-printed."""
+    stripped = raw.lstrip()
+    if stripped.startswith(("[", "{")):
         try:
-            payload = json.loads(raw)
-        except (TypeError, ValueError):
-            payload = None
-        if isinstance(payload, list):
-            return json.dumps(payload, ensure_ascii=False, indent=2)
+            payload = json.loads(
+                stripped,
+                object_pairs_hook=_no_duplicate_keys_pairs,
+                parse_float=_lossless_json_float,
+            )
+            if isinstance(payload, list):
+                return json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False)
+            if isinstance(payload, dict):
+                unwrapped = _pageable_text(raw).content
+                if unwrapped != raw:
+                    return unwrapped
+                return json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False)
+        except (TypeError, ValueError, RecursionError):
+            return raw
     return _pageable_text(raw).content
 
 
 def pageable_archive_text(raw: str, path: str, max_line_length: int) -> tuple[str, bool]:
-    """The pageable rendering of a prune archive, nothing dropped, and whether long lines were wrapped.
+    """The pageable rendering of a prune or single-line spillover archive, nothing dropped, and whether long lines were wrapped.
 
     A JSON archive pages by the text it wraps (the spill files' own rendering). Any line still longer than
     *max_line_length* is split into consecutive lines of that width, so ``offset``/``limit`` reach every
     character: the per-line cap otherwise cut a one-line 300K-char archive at its first 2,000."""
-    text = _json_archive_text(raw) if path.endswith(".json") else raw
+    is_json = path.endswith(".json") or raw.lstrip().startswith(("[", "{"))
+    text = _json_archive_text(raw) if is_json else raw
     width = max(1, max_line_length)
     lines = text.split("\n")
     if all(len(line) <= width for line in lines):
@@ -949,22 +1013,60 @@ def _write_to_sandbox(content: str, remote_path: str, env) -> bool:
 
 
 def _build_persisted_message(preview: str, has_more: bool, original_size: int,
-                             file_path: str) -> str:
+                             file_path: str, *, structured_hint: str = "",
+                             can_execute_code: bool = True, can_read_file: bool = True) -> str:
     """Build the <persisted-output> replacement block."""
     size_kb = original_size / 1024
     size_str = f"{size_kb / 1024:.1f} MB" if size_kb >= 1024 else f"{size_kb:.1f} KB"
+    if structured_hint:
+        if can_execute_code:
+            access_line = structured_hint
+            recovery_tools = (
+                "process it with execute_code or page through it with read_file (offset/limit)"
+                if can_read_file else "process it with execute_code"
+            )
+        elif can_read_file and is_spillover_archive(file_path):
+            access_line = (
+                "Use the read_file tool with offset and limit to page through the pretty-printed "
+                "JSON in this saved file."
+            )
+            recovery_tools = "page through the saved file with read_file (offset/limit)"
+        elif can_read_file:
+            access_line = "Use the read_file tool with offset and limit to access specific sections of this output."
+            recovery_tools = "page through the saved file with read_file (offset/limit)"
+        else:
+            access_line = "Inspect the saved file directly rather than requesting it again."
+            recovery_tools = "inspect the saved file directly"
+    else:
+        if can_read_file:
+            access_line = "Use the read_file tool with offset and limit to access specific sections of this output."
+            recovery_tools = (
+                "page through the saved file with read_file (offset/limit) or process it with execute_code"
+                if can_execute_code
+                else "page through the saved file with read_file (offset/limit)"
+            )
+        elif can_execute_code:
+            access_line = "Process the saved file directly with execute_code."
+            recovery_tools = "process the saved file with execute_code"
+        else:
+            access_line = "Inspect the saved file directly rather than requesting it again."
+            recovery_tools = "inspect the saved file directly"
+    preview_heading = (
+        f"Preview (structured JSON, {len(preview)} chars):"
+        if structured_hint
+        else f"Preview (first {len(preview)} chars):"
+    )
     return (
         f"{PERSISTED_OUTPUT_TAG}\n"
         f"This tool result was too large ({original_size:,} characters, {size_str}).\n"
         f"Full output saved to: {file_path}\n"
-        "Use the read_file tool with offset and limit to access specific sections of this output.\n"
-        "Recovery: page through the saved file with read_file (offset/limit) or "
-        "process it with execute_code — do NOT re-request the same data from the "
+        f"{access_line}\n"
+        f"Recovery: {recovery_tools} — do NOT re-request the same data from the "
         "remote API; the archive is kept while this session's transcript references "
         "it. If it is missing, inspect the current state before retrying — the call "
         "that produced it may already have taken effect.\n\n"
-        f"Preview (first {len(preview)} chars):\n"
-        + preview + ("\n..." if has_more else "")
+        f"{preview_heading}\n"
+        + preview + ("\n..." if has_more and not structured_hint else "")
         + f"\n{PERSISTED_OUTPUT_CLOSING_TAG}")
 
 
@@ -981,7 +1083,10 @@ def extract_persisted_path(content: str) -> str | None:
 
 def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, env=None,
                               config: BudgetConfig = DEFAULT_BUDGET,
-                              threshold: float | None = None) -> str:
+                              threshold: float | None = None,
+                              can_execute_code: bool = True,
+                              can_read_file: bool = True,
+                              untrusted: bool = False) -> str:
     """Layer 2: persist an oversized result, return preview + path. ``threshold`` overrides
     ``config.resolve_threshold(tool_name)``; falls back to inline truncation when no write
     location succeeds."""
@@ -994,13 +1099,26 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
     page = _pageable_text(content)
     persisted_content = page.content
     filename = _safe_result_filename(tool_use_id)
-    preview, has_more = _head_tail_preview(page, config.preview_size) or generate_preview(
-        persisted_content, max_chars=config.preview_size)
+    structured = None
+    if not page.command_output and not page.lead and not page.trail:
+        structured = structured_json_preview(page.text, max_chars=config.preview_size)
+    if structured is not None:
+        preview, has_more, structured_hint = structured.text, structured.has_more, structured.query_hint
+    else:
+        preview, has_more = _head_tail_preview(page, config.preview_size) or generate_preview(
+            persisted_content, max_chars=config.preview_size)
+        structured_hint = ""
+    if untrusted:
+        preview = neutralize_untrusted_delimiters(preview)
+        structured_hint = neutralize_untrusted_delimiters(structured_hint)
 
     def _persisted(path: str, host_suffix: str = "") -> str:
         logger.info("Persisted large tool result: %s (%s, %d chars -> %s%s)",
                     tool_name, tool_use_id, len(persisted_content), path, host_suffix)
-        return _build_persisted_message(preview, has_more, len(persisted_content), path)
+        return _build_persisted_message(
+            preview, has_more, len(persisted_content), path,
+            structured_hint=structured_hint, can_execute_code=can_execute_code, can_read_file=can_read_file,
+        )
 
     if (hosted_path := _persist_hosted(persisted_content, tool_use_id, env)) is not None:
         return _persisted(hosted_path) if hosted_path else _inline_truncated(preview, tool_name, content)
@@ -1066,22 +1184,46 @@ def _content_text_size(content) -> int:
     return len(content or "")
 
 
-def _spill_largest_text_part(parts: list, tool_use_id: str, env, config: BudgetConfig) -> tuple[list, int]:
+def _persist_budget_text(
+    text: str, tool_use_id: str, env, config: BudgetConfig,
+    *, can_execute_code: bool, can_read_file: bool,
+) -> str:
+    prefix, inner, closing, trailer = _unwrap_untrusted_envelope(text)
+    elision_suffix = ""
+    if inner.endswith(UPSTREAM_ELISION_NOTICE):
+        inner = inner[: -len(UPSTREAM_ELISION_NOTICE)]
+        elision_suffix = UPSTREAM_ELISION_NOTICE
+    replacement = maybe_persist_tool_result(
+        content=inner, tool_name=_BUDGET_TOOL_NAME, tool_use_id=tool_use_id,
+        env=env, config=config, threshold=0,
+        can_execute_code=can_execute_code, can_read_file=can_read_file, untrusted=bool(prefix),
+    )
+    if replacement == inner:
+        return text
+    return f"{prefix}{replacement}{elision_suffix}{closing}{trailer}"
+
+
+def _spill_largest_text_part(parts: list, tool_use_id: str, env, config: BudgetConfig,
+                             can_execute_code: bool = True, can_read_file: bool = True) -> tuple[list, int]:
     """Persist the largest non-persisted text part of a multimodal list; ``(new parts, chars saved)``."""
     texts = [(i, p["text"]) for i, p in enumerate(parts) if isinstance(p, dict) and p.get("type") == "text"
              and isinstance(p.get("text"), str) and PERSISTED_OUTPUT_TAG not in p["text"]]
     if not texts:
         return parts, 0
     idx, text = max(texts, key=lambda t: len(t[1]))
-    replacement = maybe_persist_tool_result(content=text, tool_name=_BUDGET_TOOL_NAME,
-                                            tool_use_id=f"{tool_use_id}_part{idx}", env=env, config=config, threshold=0)
-    if replacement == text:
+    wrapped = _persist_budget_text(
+        text, f"{tool_use_id}_part{idx}", env, config,
+        can_execute_code=can_execute_code, can_read_file=can_read_file,
+    )
+    if wrapped == text:
         return parts, 0
-    return [*parts[:idx], {**parts[idx], "text": replacement}, *parts[idx + 1:]], len(text) - len(replacement)
+    return [*parts[:idx], {**parts[idx], "text": wrapped}, *parts[idx + 1:]], len(text) - len(wrapped)
 
 
 def enforce_turn_budget(tool_messages: list[dict], env=None,
-                        config: BudgetConfig = DEFAULT_BUDGET) -> list[dict]:
+                        config: BudgetConfig = DEFAULT_BUDGET,
+                        can_execute_code: bool = True,
+                        can_read_file: bool = True) -> list[dict]:
     """Layer 3: persist the largest non-persisted results first until the turn's aggregate is
     under budget. Mutates the list in-place and returns it. A multimodal result (part list) counts its
     text characters and spills its largest text part; its images stay inline."""
@@ -1098,18 +1240,21 @@ def enforce_turn_budget(tool_messages: list[dict], env=None,
         content = tool_messages[idx]["content"]
         tool_use_id = tool_messages[idx].get("tool_call_id", f"budget_{idx}")
         if isinstance(content, list):
-            parts, saved = _spill_largest_text_part(content, tool_use_id, env, config)
+            parts, saved = _spill_largest_text_part(
+                content, tool_use_id, env, config,
+                can_execute_code=can_execute_code, can_read_file=can_read_file)
             if saved:
                 total_size -= saved
                 tool_messages[idx]["content"] = parts
                 logger.info("Budget enforcement: persisted a text part of tool result %s (%d chars)", tool_use_id, saved)
             continue
-        replacement = maybe_persist_tool_result(
-            content=content, tool_name=_BUDGET_TOOL_NAME, tool_use_id=tool_use_id,
-            env=env, config=config, threshold=0)
-        if replacement != content:
-            total_size += len(replacement) - size
-            tool_messages[idx]["content"] = replacement
+        wrapped = _persist_budget_text(
+            content, tool_use_id, env, config,
+            can_execute_code=can_execute_code, can_read_file=can_read_file,
+        )
+        if wrapped != content:
+            total_size += len(wrapped) - size
+            tool_messages[idx]["content"] = wrapped
             logger.info("Budget enforcement: persisted tool result %s (%d chars)",
                         tool_use_id, size)
     return tool_messages

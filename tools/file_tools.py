@@ -441,7 +441,8 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
 
     # A pruned tool result is archived byte-exact, so JSON output (or any one-line output) is a line the
     # per-line cap would cut with no way to continue: page its text, long lines wrapped at the cap.
-    archived = is_pruned_archive(str(_resolved))
+    is_spill = is_spillover_archive(str(_resolved)) or is_spillover_archive(path)
+    archived = is_pruned_archive(str(_resolved)) or is_spill
     wrapped, wrap_width = False, 0
     if not (archived or is_extractable_document(str(_resolved))):
         return None
@@ -456,6 +457,8 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     # The sandbox resolves its own ``~`` and cwd: _resolved expanded them with the host's, so a sandbox
     # gets the path as the model gave it, like the ordinary read in read_file_tool.
     byte_path = str(_resolved) if _file_ops_uses_host_paths(file_ops) else path
+    resolved_str = str(_resolved)
+    spill_version_before = _file_metadata(resolved_str) if is_spill and _file_ops_uses_host_paths(file_ops) else None
     try:
         binary = file_ops.read_file_bytes(byte_path, max_bytes=MAX_DOCUMENT_BYTES)
         if binary.error or binary.base64_content is None:
@@ -464,9 +467,16 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
         if archived:
             # Each wrapped line, gutter included, must also fit the read budget: a line the budget cuts
             # mid-way advances next_offset past its remainder.
-            wrap_width = max(1, min(get_max_line_length(), _get_max_read_chars() - _ARCHIVE_GUTTER_CHARS))
-            extracted_text, wrapped = pageable_archive_text(
-                document_bytes.decode("utf-8", errors="replace"), str(_resolved), wrap_width)
+            if is_spill and b"\x00" in document_bytes[:8192]:
+                return None
+            raw_text = document_bytes.decode("utf-8", errors="replace")
+            max_line_len = get_max_line_length()
+            if is_spill and not raw_text.lstrip().startswith(("[", "{")) and all(
+                len(line) <= max_line_len for line in raw_text.split("\n")
+            ):
+                return None
+            wrap_width = max(1, min(max_line_len, _get_max_read_chars() - _ARCHIVE_GUTTER_CHARS))
+            extracted_text, wrapped = pageable_archive_text(raw_text, str(_resolved), wrap_width)
         else:
             extracted_text = extract_document_bytes(document_bytes, str(_resolved))
     except (ExtractionError, ValueError, base64.binascii.Error) as exc:
@@ -487,6 +497,13 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     lines = extracted_text.splitlines()
     total_lines = len(lines)
     offset = tail_start(total_lines, tail, offset)
+    spill_dedup_key = (resolved_str, offset, limit)
+    spill_task_data = None
+    if is_spill:
+        spill_task_data, cached_version, content_served_in_generation = _dedup_lookup(task_id, spill_dedup_key)
+        if (cached_version is not None and not is_background_review()
+                and spill_version_before == cached_version and content_served_in_generation):
+            return _dedup_stub_or_block(spill_task_data, spill_dedup_key, path)
     end_line = offset + limit - 1
     page_text = "\n".join(lines[offset - 1:end_line])
     max_line_length = get_max_line_length()
@@ -515,7 +532,25 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     else:
         redacted = False
     result_dict.update(cell_read_fields(result_dict["content"], is_programmatic_read()))
-    if (offset == 1 and not result_dict["truncated"] and not redacted
+    if is_spill and spill_task_data is not None:
+        recorded_end = (
+            int(result_dict.get("next_offset", offset + limit)) - 1
+            if result_dict.get("truncated_by") == "bytes"
+            else min(offset + limit - 1, total_lines) if total_lines > 0 else offset + limit - 1
+        )
+        count = _record_successful_read(
+            spill_task_data, task_id, path, resolved_str, offset, limit, spill_dedup_key,
+            partial=True, redacted=True, end_line=recorded_end, total_lines=total_lines,
+            version_before=spill_version_before,
+        )
+        if count >= 4:
+            return tool_error(
+                f"BLOCKED: You have read this exact file region {count} times in a row. "
+                "The content has NOT changed. You already have this information. "
+                "STOP re-reading and proceed with your task.",
+                path=path, already_read=count, **{GUARDRAIL_REFUSAL_KEY: True},
+            )
+    elif (not archived and offset == 1 and not result_dict["truncated"] and not redacted
             and not truncated_lines and not result_dict.get("truncated_lines")):
         # The whole document was shown, so a text-authorable format (.ipynb)
         # may later be overwritten by write_file; the binary-container guard
@@ -1248,6 +1283,7 @@ def _note_search_complete(file_ops, result, result_dict: dict, *, pattern: str, 
 # ---------------------------------------------------------------------------
 # Schemas + Registry
 # ---------------------------------------------------------------------------
+from tools.results import is_spillover_archive
 from tools.registry import registry, tool_error
 
 

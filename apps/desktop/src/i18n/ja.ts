@@ -511,7 +511,7 @@ export const jaOverrides = {
     modeOptions: {
       light: { label: 'ライト', description: '明るいデスクトップ表示' },
       dark: { label: 'ダーク', description: 'まぶしさを抑えたワークスペース' },
-      system: { label: 'システム', description: 'OS の外観に合わせる' }
+      system: { label: '自動', description: 'OS の外観に合わせる' }
     },
     appearance: {
       redesign: {
@@ -2341,6 +2341,26 @@ export const jaOverrides = {
       finishedUnread: '完了 — 未読',
       backgroundRunning: 'バックグラウンドタスク実行中',
       draftSession: '下書き — 未送信',
+      statusWorking: '作業中',
+      statusNeedsYou: '確認待ち',
+      statusNeedsInput: '入力待ち',
+      statusDelegatingSimple: count => `${count}件実行中`,
+      statusDelegatingAdvanced: count => `${count} サブエージェント`,
+      statusBackgroundSimple: '実行中',
+      statusBackgroundAdvanced: 'バックグラウンドジョブ',
+      popoverWorkingSimple: count => `返信を作成中 · ${count}件のタスクを実行中`,
+      popoverWorkingAdvanced: count => `返信を作成中 · ${count}件のサブエージェントを実行中`,
+      popoverDelegatingSimple: count => `仕上げ中 · 残り${count}件のタスク`,
+      popoverDelegatingAdvanced: count => `${count}件のサブエージェントを実行中`,
+      taskStatusRunning: '実行中',
+      taskStatusDone: '完了',
+      srDelegatingSimple: count => `返信完了、${count}件のタスクが実行中`,
+      srDelegatingAdvanced: count => `返信完了、${count}件のサブエージェントが実行中`,
+      srAllTasksDoneSimple: 'すべてのタスクが完了しました',
+      srAllTasksDoneAdvanced: 'すべてのサブエージェントが完了しました',
+      rollupNeedsYou: count => `${count} 確認待ち`,
+      rollupWorking: count => `${count} 作業中`,
+      rollupRunning: count => `${count} 実行中`,
       handoffOrigin: platform => `${platform} から引き継ぎ`,
       ownedByProfile: profile => `プロファイル: ${profile}`,
       renamed: '名前を変更しました',
@@ -3425,6 +3445,7 @@ export const jaOverrides = {
     thread: {
       loadingSession: 'セッションを読み込み中',
       showEarlier: '以前のメッセージを表示',
+      showNewer: '新しいメッセージを表示',
       loadingResponse: 'Hermes が応答を読み込み中',
       resumeWhenBackgroundDone: count =>
         count === 1

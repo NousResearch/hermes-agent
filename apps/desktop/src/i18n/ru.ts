@@ -490,7 +490,7 @@ export const ruOverrides = {
     modeOptions: {
       light: { label: 'Светлая', description: 'Яркие поверхности' },
       dark: { label: 'Тёмная', description: 'Мягкое рабочее пространство' },
-      system: { label: 'Системная', description: 'Следовать настройкам ОС' }
+      system: { label: 'Авто', description: 'Следовать настройкам ОС' }
     },
     appearance: {
       redesign: {
@@ -1280,9 +1280,6 @@ export const ruOverrides = {
       serverJson: 'JSON сервера',
       remove: 'Удалить',
       test: 'Проверить соединение',
-      catalogLoading: 'Загрузка каталога MCP…',
-      catalogInstallFailed: name => `Не удалось установить ${name}`,
-      catalogEnvRequired: 'Заполните обязательные значения перед установкой.',
       capabilitySummary: (tools, prompts, resources) =>
         `${[`${tools} ${RU_NOUN(tools, 'инструмент', 'инструмента', 'инструментов')}`, ...(prompts ? [`${prompts} ${RU_NOUN(prompts, 'промпт', 'промпта', 'промптов')}`] : []), ...(resources ? [`${resources} ${RU_NOUN(resources, 'ресурс', 'ресурса', 'ресурсов')}`] : [])].join(', ')} включено`,
       costTokens: tokens => `~${tokens} ток/вызов`,
@@ -2603,6 +2600,26 @@ export const ruOverrides = {
       finishedUnread: 'Завершён — не прочитан',
       backgroundRunning: 'Фоновая задача выполняется',
       draftSession: 'Черновик — ещё ничего не отправлено',
+      statusWorking: 'Работает',
+      statusNeedsYou: 'Ждёт вас',
+      statusNeedsInput: 'Нужен ввод',
+      statusDelegatingSimple: count => `${count} в работе`,
+      statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'субагент' : 'субагентов'}`,
+      statusBackgroundSimple: 'Выполняется',
+      statusBackgroundAdvanced: 'Фоновая задача',
+      popoverWorkingSimple: count => `Пишет ответ · ${count} ${count === 1 ? 'задача' : 'задач'} в работе`,
+      popoverWorkingAdvanced: count => `Пишет ответ · ${count} ${count === 1 ? 'субагент' : 'субагентов'} в работе`,
+      popoverDelegatingSimple: count => `Завершается · осталось ${count}`,
+      popoverDelegatingAdvanced: count => `${count} ${count === 1 ? 'субагент' : 'субагентов'} в работе`,
+      taskStatusRunning: 'Выполняется',
+      taskStatusDone: 'Готово',
+      srDelegatingSimple: count => `ответ готов, ещё выполняется задач: ${count}`,
+      srDelegatingAdvanced: count => `ответ готов, ещё работает субагентов: ${count}`,
+      srAllTasksDoneSimple: 'все задачи выполнены',
+      srAllTasksDoneAdvanced: 'все субагенты завершили работу',
+      rollupNeedsYou: count => `${count} ждёт вас`,
+      rollupWorking: count => `${count} работает`,
+      rollupRunning: count => `${count} в работе`,
       handoffOrigin: platform => `Передано из ${platform}`,
       ownedByProfile: profile => `Профиль: ${profile}`,
       renamed: 'Переименовано',
@@ -3671,6 +3688,7 @@ export const ruOverrides = {
       errorRateLimitResetBody: (provider, time) => `Вы достигли лимита запросов ${provider}. Он сбросится в ${time}.`,
       loadingSession: 'Загрузка сеанса',
       showEarlier: 'Показать ранние сообщения',
+      showNewer: 'Показать более новые сообщения',
       loadingResponse: 'Hermes загружает ответ',
       resumeWhenBackgroundDone: count =>
         count === 1

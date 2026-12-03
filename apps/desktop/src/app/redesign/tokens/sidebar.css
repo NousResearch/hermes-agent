@@ -19,7 +19,8 @@
   --portal-sidebar-head-bottom: 1.875rem;
   --portal-sidebar-head-start: 1.875rem;
   --portal-sidebar-head-end: 1.75rem;
-  --portal-sidebar-wordmark-size: 1.875rem;
+  /* Chats column title (Figma 2659:20401: Oswald Light 32/36, -1px). */
+  --portal-sidebar-wordmark-size: 2rem;
   --portal-sidebar-wordmark-line: 2.25rem;
   --portal-sidebar-wordmark-tracking: -1px;
   --portal-sidebar-wordmark-gap: 0.625rem;
@@ -52,8 +53,9 @@
   --portal-sidebar-label-size: var(--portal-type-ui-size);
   --portal-sidebar-label-line: 1rem;
   --portal-sidebar-label-glyph: 1rem;
-  /* Row titles: Nous/Compact SemiBold at 20px line (16292:15538). */
-  --portal-sidebar-row-weight: 600;
+  /* Row titles: Nous/Compact at 20px line (16292:15538) — Medium 500 at rest, SemiBold 600 when
+     open (HADESK-332). */
+  --portal-sidebar-row-weight: 500;
   --portal-sidebar-row-line: 1.25rem;
   --portal-sidebar-hover: var(--portal-raw-ink-4);
   --portal-sidebar-press: color-mix(in srgb, var(--ui-base) 7%, transparent);
@@ -135,7 +137,8 @@
   --portal-sidebar-meta: var(--ui-text-quaternary);
   --portal-sidebar-green: var(--portal-status-online);
   --portal-sidebar-orange: var(--portal-status-pending);
-  --portal-sidebar-violet: var(--portal-status-delegating);
+  --portal-sidebar-amber: var(--portal-status-attention);
+  --portal-sidebar-popover-radius: 10px;
   --portal-sidebar-count-fill: var(--portal-raw-brand-25);
   --portal-sidebar-count-radius: 10px;
   /* The usage-stats offer (1370:34567): the agent card's light/5, radius and drop on the sidebar's
@@ -184,4 +187,12 @@
 
 :root.dark[data-shell='portal'] {
   --portal-sidebar-action: var(--portal-raw-ink-5);
+}
+
+/* Custom skins (Noir, VS Code, YAML skins) drop Portal's blue tint from sidebar agent cards. */
+:root[data-shell='portal'][data-custom-skin] {
+  --portal-sidebar-agent-fill: var(--ui-bg-card);
+  --portal-sidebar-agent-fill-open: color-mix(in srgb, var(--ui-base) 8%, var(--ui-bg-card));
+  --portal-sidebar-agent-rule: var(--portal-stroke-hairline);
+  --portal-sidebar-agent-rule-open: var(--portal-stroke-control);
 }

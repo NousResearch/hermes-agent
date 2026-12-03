@@ -62,3 +62,33 @@ it('keeps the rail glyph larger than the chrome family', () => {
     rule(SHELL, ":root[data-shell='portal'] [data-slot='global-nav'] .portal-chrome-button .codicon[class*='codicon-']")
   ).toContain('font-size: var(--portal-rail-glyph)')
 })
+
+it('pins the rail alert dot only on collapsed icon buttons', () => {
+  const collapsed = rule(
+    SHELL,
+    ":root[data-shell='portal'] .portal-chrome-button > [data-slot='rail-alert']"
+  )
+
+  expect(collapsed).toContain('position: absolute')
+  expect(collapsed).toContain('inset-block-start: 0.1875rem')
+  expect(collapsed).toContain('inset-inline-end: 0.1875rem')
+  expect(collapsed).toContain('box-shadow: 0 0 0 2px var(--portal-surface-canvas)')
+
+  // The expanded row's dot is a flex child at the trailing edge, so no rule may lift it out of
+  // flow: every absolutely positioned rail alert must be scoped to the collapsed chrome button.
+  expect(rule(SHELL, ":root[data-shell='portal'] .portal-nav-row-dot")).not.toContain('position: absolute')
+
+  for (const match of SHELL.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const selector = match[1] ?? ''
+    const declarations = match[2] ?? ''
+
+    if (selector.includes("[data-slot='rail-alert']") && declarations.includes('position: absolute')) {
+      expect(selector).toContain(":root[data-shell='portal'] .portal-chrome-button > [data-slot='rail-alert']")
+    }
+  }
+
+  // The news tint serves both layouts, so its rule must stay unscoped.
+  expect(rule(SHELL, ":root[data-shell='portal'] [data-slot='rail-alert'][data-tone='news']")).toContain(
+    'background: var(--portal-surface-brand)'
+  )
+})

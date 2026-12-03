@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { STATUSBAR_WAITING, type StatusbarItem } from '@/app/shell/statusbar-controls'
+import { setInterfaceMode } from '@/store/interface-mode'
 import { setPortalStatusBarOpen } from '@/store/portal-status-bar'
 import { $shellChoice } from '@/store/shell-variant'
 import { $statusbarHiddenIds } from '@/store/statusbar-prefs'
@@ -37,26 +38,64 @@ const PLUGINS = new Set(['some-plugin:item'])
 const ids = (items: readonly StatusbarItem[]) => items.map(entry => entry.id)
 
 describe('the redesign’s split of the statusbar', () => {
-  it('puts the chat’s readouts on the bar, workspace first, then plugins’, without waiting or hidden ones', () => {
+  it('puts the chat’s readouts on the bar, workspace first, then plugins’, update pill last, without waiting or hidden ones', () => {
     expect(ids(statusBarItems(BAR, PLUGINS))).toEqual([
       'workspace-cwd',
       'cache-hit-rate',
       'approval-mode',
-      'some-plugin:item'
+      'some-plugin:item',
+      'version-client'
     ])
+  })
+
+  it('includes Nous Portal plan-usage, prompt-cache, and system-resources on the bar in bar order', () => {
+    const withReadouts = [
+      ...BAR,
+      item('prompt-cache', { label: 'Cache live · 4m', toggleLabel: 'Prompt cache' }),
+      item('plan-usage', { label: 'Today 42%', toggleLabel: 'Plan usage' }),
+      item('system-resources', { label: 'GPU 34%', toggleLabel: 'System resources' })
+    ]
+
+    expect(ids(statusBarItems(withReadouts, PLUGINS))).toEqual([
+      'workspace-cwd',
+      'cache-hit-rate',
+      'prompt-cache',
+      'plan-usage',
+      'system-resources',
+      'approval-mode',
+      'some-plugin:item',
+      'version-client'
+    ])
+    expect(ids(systemStatusItems(withReadouts, PLUGINS, true))).toEqual(['agents'])
+    expect(ids(systemStatusItems(withReadouts, PLUGINS, false))).toEqual(
+      expect.arrayContaining(['prompt-cache', 'plan-usage', 'system-resources'])
+    )
   })
 
   it('keeps a readout the user hid in classic off the bar', () => {
     expect(ids(statusBarItems(BAR, PLUGINS, ['cache-hit-rate', 'approval-mode']))).toEqual([
       'workspace-cwd',
-      'some-plugin:item'
+      'some-plugin:item',
+      'version-client'
     ])
   })
 
   it('keeps everything else in the System popover, minus what the chrome already carries', () => {
-    expect(ids(systemStatusItems(BAR, PLUGINS, true))).toEqual(['agents', 'version-client'])
+    expect(ids(systemStatusItems(BAR, PLUGINS, true))).toEqual(['agents'])
   })
 
+  it('closes the bar with the update pills, app then backend, even when the user hid them', () => {
+    const pills = [
+      item('version-backend', { lockedVisible: true, toggleLabel: 'Backend version' }),
+      item('version-client', { lockedVisible: true, toggleLabel: 'App version' }),
+      ...BAR.filter(entry => entry.id !== 'version-client')
+    ]
+
+    expect(ids(statusBarItems(pills, PLUGINS, ['version-client', 'version-backend'])).slice(-2)).toEqual([
+      'version-client',
+      'version-backend'
+    ])
+  })
   it('returns the bar’s items to the popover while it is collapsed', () => {
     expect(ids(systemStatusItems(BAR, PLUGINS, false))).toEqual([
       'workspace-cwd',
@@ -94,6 +133,7 @@ describe('a readout the classic bar hid', () => {
 describe('a viewport the responsive CSS hides the bar on', () => {
   beforeEach(() => {
     $shellChoice.set(true)
+    setInterfaceMode('advanced')
     setPortalStatusBarOpen(true)
     $statusbarHiddenIds.set([])
   })
@@ -101,6 +141,7 @@ describe('a viewport the responsive CSS hides the bar on', () => {
   afterEach(() => {
     cleanup()
     vi.unstubAllGlobals()
+    setInterfaceMode('simple')
     setPortalStatusBarOpen(true)
     $shellChoice.set(null)
   })
@@ -147,6 +188,7 @@ describe('right-clicking the redesign’s status bar', () => {
 
   beforeEach(() => {
     $shellChoice.set(true)
+    setInterfaceMode('advanced')
     setPortalStatusBarOpen(true)
     $statusbarHiddenIds.set([])
   })
@@ -154,6 +196,7 @@ describe('right-clicking the redesign’s status bar', () => {
   afterEach(() => {
     cleanup()
     $statusbarHiddenIds.set([])
+    setInterfaceMode('simple')
     setPortalStatusBarOpen(true)
     $shellChoice.set(null)
   })
@@ -226,5 +269,44 @@ describe('right-clicking the redesign’s status bar', () => {
     const locked = screen.getByRole('menuitemcheckbox', { name: 'Update pill' })
     expect(locked.getAttribute('data-disabled')).not.toBeNull()
     expect(locked.getAttribute('aria-checked')).toBe('true')
+  })
+})
+
+describe('Simple mode hides the redesign status bar', () => {
+  beforeEach(() => {
+    $shellChoice.set(true)
+    setInterfaceMode('simple')
+    setPortalStatusBarOpen(true)
+  })
+
+  afterEach(() => {
+    cleanup()
+    setPortalStatusBarOpen(true)
+    $shellChoice.set(null)
+  })
+
+  it('renders neither the bar nor its toggle icon and clears the frame attribute in Simple mode', () => {
+    render(
+      <MemoryRouter>
+        <PortalStatusBar>
+          <PortalStatusBarItems contributed={new Set()} items={[item('workspace-cwd', { toggleLabel: 'Workspace' })]} />
+        </PortalStatusBar>
+      </MemoryRouter>
+    )
+
+    expect(document.querySelector('[data-slot="portal-status-bar"]')).toBeNull()
+    expect(document.querySelector('[data-slot="portal-status-bar-toggle"]')).toBeNull()
+    expect(document.documentElement.hasAttribute('data-portal-status-bar')).toBe(false)
+  })
+
+  it('surfaces bar readouts inside PortalSystemStatus while Simple mode hides the bar', () => {
+    render(
+      <MemoryRouter>
+        <PortalSystemStatus contributed={PLUGINS} items={BAR} />
+      </MemoryRouter>
+    )
+
+    expect(screen.getByText('workspace-cwd')).toBeTruthy()
+    expect(screen.getByText('some-plugin:item')).toBeTruthy()
   })
 })

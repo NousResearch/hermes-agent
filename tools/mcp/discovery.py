@@ -424,7 +424,7 @@ def _register_lazy_from_cache(new_servers: dict[str, dict]) -> tuple[dict[str, d
     lazy_registered = 0
     lazy_server_count = 0
     try:
-        from tools.mcp.schema_cache import config_fingerprint, get_cached_entry
+        from tools.mcp.schema import config_fingerprint, get_cached_entry
     except Exception:  # pragma: no cover - cache module missing
         return eager_servers, 0, 0
     for name, cfg in new_servers.items():
@@ -674,36 +674,9 @@ def discover_mcp_tools(allowed_mcp_names: Optional[list[str]] = None) -> list[st
 
 
 def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
-    """Bring the live server set in step with ``mcp_servers`` as it is on disk NOW: tear down
-    servers that were removed from config or set ``enabled: false`` (a parked server keeps
-    self-probing forever otherwise — for hours after the user deleted its entry), then connect
-    anything enabled that is not live via :func:`discover_mcp_tools` — newly configured, or one
-    whose earlier connect failed and whose cooldown has lapsed. Scoped to the current registry
-    scope (one multiplexed profile's config prunes only its own connections). A lazily registered
-    (schema-cache) server loses its cached tools; one still mid-connect cannot be torn down yet and
-    is reported under ``"pending"`` so the caller retries. Returns
-    ``{"removed": [...], "added": [...], "pending": [...]}``; a no-op when nothing changed."""
-    with _owner_secret_scope():
-        servers = _config._load_mcp_config()
-    wanted = {name for name, cfg in servers.items() if mcp_server_enabled(cfg)}
-    scope = _core._mcp_registry_scope()
-    with _core._lock:
-        owned = [key for key, owner in _core._server_scope_keys.items() if owner == scope]
-        live = {_key_name(key) for key in owned if key in _core._servers}
-        connecting = {_key_name(key) for key in owned if key in _core._server_connecting}
-        lazy = {key for key in _core._lazy_server_configs
-                if _key_scope(key) == scope and _key_name(key) not in wanted}
-    stale = sorted(live - wanted)
-    if stale:
-        logger.info("MCP server(s) %s no longer in config (or disabled); disconnecting", ", ".join(stale))
-        _lifecycle.shutdown_mcp_servers(scope=scope, names=set(stale))
-    for key in lazy:
-        _forget_lazy_server(key)
-    added = _awaiting_connect(wanted, scope)
-    if added:
-        discover_mcp_tools()
-    return {"removed": stale + sorted(_key_name(k) for k in lazy), "added": added,
-            "pending": sorted(connecting - wanted)}
+    from tools.mcp.reconcile import reconcile_mcp_servers_with_config as _reconcile  # health: allow PLC0415 -- focused reconcile module
+
+    return _reconcile()
 
 
 def _unregistered(wanted: set[str], scope) -> set[str]:

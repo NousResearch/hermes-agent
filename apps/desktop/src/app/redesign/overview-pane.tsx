@@ -5,8 +5,8 @@ import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { useChatItemsCopy } from '@/app/chat/items/chat-items-copy'
-import { revealChatItems } from '@/app/chat/items/chat-items-pane-id'
 import { useChatItems } from '@/app/chat/items/use-chat-items'
+import { OverviewAgentScreen } from '@/app/chat/sidebar/portal/portal-agent-screen'
 import { useChatOwner } from '@/app/chat/use-chat-owner'
 import { mutateAndRefreshCronJobs } from '@/app/cron/cron-actions'
 import { CRON_ROUTE } from '@/app/routes'
@@ -14,14 +14,17 @@ import { routinePaused, routineTitle } from '@/app/routines/routine-model'
 import { useAgentLabel } from '@/app/routines/routine-parts'
 import { useAgentRoutines } from '@/app/routines/routines-by-agent'
 import { refOf, selectRoutine } from '@/app/routines/routines-store'
+import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { PixelIcon } from '@/components/ui/pixel-icon'
 import { Switch } from '@/components/ui/switch'
 import type { DesktopAgentRoster } from '@/global'
 import { type CronJob, pauseCronJob, resumeCronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { openExternalLink } from '@/lib/external-link'
 import { localPreviewTarget } from '@/lib/local-preview'
 import type { PixelIconName } from '@/lib/pixel-icon-registry'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { artifactPreviewTarget, type ArtifactRecord } from '@/store/artifacts'
 import { $clarifyRequests } from '@/store/clarify'
 import { getCronJobsSnapshotScope } from '@/store/cron'
@@ -162,58 +165,56 @@ function hasBackgroundWork(dot: string | undefined, delegating: readonly string[
   return dot === 'background' || dot === 'delegating' || ids.some(id => id !== null && delegating.includes(id))
 }
 
-function buildOverviewStatusInputs(params: {
-  delegating: readonly string[]
-  dot: string | undefined
-  focusedId: null | string
-  hasTool: boolean
-  needsInput: boolean
-  reachable: boolean
-  runtimeId: null | string
-  state: ReturnType<typeof resolveSessionState>
-}) {
-  const { delegating, dot, focusedId, hasTool, needsInput, reachable, runtimeId, state } = params
-  const background = hasBackgroundWork(dot, delegating, [focusedId, runtimeId])
-  const stalled = dot === 'stalled'
-  const needs = needsInput || dot === 'needs-input' || Boolean(state?.needsInput)
-  const busy = Boolean(state && (state.busy || state.awaitingResponse || state.turnLive) && !state.needsInput)
-  const acting = busy && Boolean(state?.sawAssistantPayload || hasTool)
-  const idleLane = !needs && !stalled && !background
-  const working = idleLane && (acting || (dot === 'working' && !busy))
-  const thinking = idleLane && !working && (busy || dot === 'working')
-
-  return { background, needsInput: needs, reachable, stalled, thinking, working }
-}
-
 function useAgentStatus(
   connectionId: null | string | undefined,
   runtimeId: null | string,
   focusedId: null | string,
   needsInput: boolean
 ) {
-  const gateway = useStore($gatewayState)
-  const roster = useStore($fleetRoster)
-  const states = useStore($sessionStates)
-  const dots = useStore($sessionDotStateById)
-  const toolProgress = useStore($toolProgress)
-  const delegating = useStore($delegatingSessionIds)
-  const state = resolveSessionState(states, runtimeId, focusedId)
-  const dot = (focusedId && dots[focusedId]) || (runtimeId && dots[runtimeId]) || undefined
-  const toolOwner = runtimeId ?? focusedId
-  const hasTool = Boolean(toolOwner && Object.keys(toolProgress).some(key => key.startsWith(`${toolOwner}\u0000`)))
+  const gatewayOpen = useStoreSelector($gatewayState, state => state === 'open')
+  const reachable = useStoreSelector($fleetRoster, roster => reachesAgent(roster, connectionId))
+  const stateNeedsInput = useStoreSelector($sessionStates, states => Boolean(resolveSessionState(states, runtimeId, focusedId)?.needsInput))
 
-  return useDebouncedOverviewStatus(
-    buildOverviewStatusInputs({
-      delegating,
-      dot,
-      focusedId,
-      hasTool,
-      needsInput,
-      reachable: gateway === 'open' && reachesAgent(roster, connectionId),
-      runtimeId,
-      state
-    })
+  const stateBusy = useStoreSelector($sessionStates, states => {
+    const state = resolveSessionState(states, runtimeId, focusedId)
+
+    return Boolean(state && (state.busy || state.awaitingResponse || state.turnLive) && !state.needsInput)
+  })
+
+  const stateSawPayload = useStoreSelector($sessionStates, states =>
+    Boolean(resolveSessionState(states, runtimeId, focusedId)?.sawAssistantPayload)
   )
+
+  const dot = useStoreSelector(
+    $sessionDotStateById,
+    dots => (focusedId && dots[focusedId]) || (runtimeId && dots[runtimeId]) || undefined
+  )
+
+  const toolOwner = runtimeId ?? focusedId
+
+  const hasTool = useStoreSelector($toolProgress, progress =>
+    Boolean(toolOwner && Object.keys(progress).some(key => key.startsWith(`${toolOwner}\u0000`)))
+  )
+
+  const background = useStoreSelector($delegatingSessionIds, delegating =>
+    hasBackgroundWork(dot, delegating, [focusedId, runtimeId])
+  )
+
+  const stalled = dot === 'stalled'
+  const needs = needsInput || dot === 'needs-input' || stateNeedsInput
+  const acting = stateBusy && (stateSawPayload || hasTool)
+  const idleLane = !needs && !stalled && !background
+  const working = idleLane && (acting || (dot === 'working' && !stateBusy))
+  const thinking = idleLane && !working && (stateBusy || dot === 'working')
+
+  return useDebouncedOverviewStatus({
+    background,
+    needsInput: needs,
+    reachable: gatewayOpen && reachable,
+    stalled,
+    thinking,
+    working
+  })
 }
 
 function focusReviewTarget() {
@@ -224,6 +225,7 @@ function focusReviewTarget() {
   }
 
   target.scrollIntoView?.({ block: 'nearest' })
+
   const focusable =
     target.matches('a, button, input, select, textarea, [tabindex]')
       ? target
@@ -281,6 +283,14 @@ function useRoutineToggle(connectionId: null | string | undefined, profile: null
 /** The side panel's Overview pane (Figma M0/M1/M5/M6): the current chat's agent, anything that
  *  needs the user, its routines with live enable switches, and the files it made. */
 export function OverviewPane() {
+  if (!usePaneVisible()) {
+    return null
+  }
+
+  return <OverviewPaneContent />
+}
+
+function OverviewPaneContent() {
   const { t } = useI18n()
   const copy = useChatItemsCopy()
   const navigate = useNavigate()
@@ -296,6 +306,7 @@ export function OverviewPane() {
   const { pending, toggle } = useRoutineToggle(owner.connectionId, owner.profile)
   const profile = owner.profile ?? ambientProfile
   const name = !profile || profile === 'default' ? 'Hermes' : agentLabel(profile)
+  const [itemFilter, setItemFilter] = useState<'all' | 'artifacts' | 'files' | 'links'>('all')
 
   const openRoutine = (job: (typeof routines)[number]) => {
     selectRoutine(refOf({ ...job, profile: job.profile ?? profile ?? 'default' }))
@@ -314,6 +325,7 @@ export function OverviewPane() {
     ...items.artifacts.map(artifact => ({
       icon: ARTIFACT_ICONS[artifact.kind],
       key: `artifact:${artifact.id}`,
+      kind: 'artifacts' as const,
       meta: `${artifact.kind} · v${artifact.versions.length}`,
       onOpen: () => openPreview(artifactPreviewTarget(artifact)),
       title: artifact.title
@@ -321,6 +333,7 @@ export function OverviewPane() {
     ...items.files.map(item => ({
       icon: (item.kind === 'image' ? 'image' : 'file') as PixelIconName,
       key: `item:${item.id}`,
+      kind: 'files' as const,
       meta: itemType(item),
       onOpen: () => openItem(item),
       title: item.label
@@ -328,11 +341,21 @@ export function OverviewPane() {
     ...items.links.map(item => ({
       icon: 'globe' as PixelIconName,
       key: `item:${item.id}`,
+      kind: 'links' as const,
       meta: itemType(item),
-      onOpen: () => openItem(item),
+      onOpen: () => openExternalLink(item.href),
       title: item.label
     }))
   ]
+
+  const itemKinds = [
+    items.artifacts.length > 0 && { count: items.artifacts.length, id: 'artifacts' as const, label: copy.tabs.artifacts },
+    items.files.length > 0 && { count: items.files.length, id: 'files' as const, label: copy.tabs.files },
+    items.links.length > 0 && { count: items.links.length, id: 'links' as const, label: copy.tabs.web }
+  ].filter((entry): entry is { count: number; id: 'artifacts' | 'files' | 'links'; label: string } => Boolean(entry))
+
+  const activeFilter = itemFilter !== 'all' && itemKinds.some(kind => kind.id === itemFilter) ? itemFilter : 'all'
+  const visibleItems = activeFilter === 'all' ? itemRows : itemRows.filter(row => row.kind === activeFilter)
 
   return (
     <section aria-label="Overview" className="portal-overview">
@@ -343,7 +366,7 @@ export function OverviewPane() {
               className="portal-overview-orb-tile"
               connectionId={owner.connectionId}
               profile={profile}
-              size={72}
+              size={88}
             />
           </span>
           <h2 className="portal-overview-name">{name}</h2>
@@ -372,6 +395,8 @@ export function OverviewPane() {
           </section>
         )}
 
+        <OverviewAgentScreen connectionId={owner.connectionId ?? null} profile={profile ?? 'default'} />
+
         <section className="portal-overview-section" data-section="routines">
           <h3 className="portal-overview-section-label">
             <button className="portal-overview-heading-link" onClick={() => navigate(CRON_ROUTE)} type="button">
@@ -381,7 +406,7 @@ export function OverviewPane() {
               </span>
             </button>
           </h3>
-          <div className={routines.length === 0 ? 'portal-overview-rows' : 'portal-overview-card'}>
+          <div className="portal-overview-card">
             {routines.length === 0 ? (
               <p className="portal-overview-empty">No routines yet</p>
             ) : (
@@ -412,28 +437,37 @@ export function OverviewPane() {
 
         <section className="portal-overview-section" data-section="items">
           <h3 className="portal-overview-section-label">
-            {itemRows.length > 0 ? (
+            <span className="portal-overview-section-title">{copy.pane}</span>
+            {itemRows.length > 0 && <span className="portal-overview-count">{itemRows.length}</span>}
+          </h3>
+          {itemKinds.length > 1 && (
+            <div aria-label={copy.tabsLabel} className="portal-overview-item-filters" role="group">
               <button
-                aria-label={`${copy.pane}, ${itemRows.length}`}
-                className="portal-overview-heading-link"
-                onClick={revealChatItems}
+                aria-pressed={activeFilter === 'all'}
+                className="portal-overview-filter-chip"
+                onClick={() => setItemFilter('all')}
                 type="button"
               >
-                {copy.pane}
-                <span className="portal-overview-count">{itemRows.length}</span>
-                <span aria-hidden className="portal-overview-chevron">
-                  ›
-                </span>
+                {copy.tabs.all}
               </button>
-            ) : (
-              <span className="portal-overview-section-title">{copy.pane}</span>
-            )}
-          </h3>
-          <div className={itemRows.length === 0 ? 'portal-overview-rows' : 'portal-overview-card'}>
-            {itemRows.length === 0 ? (
+              {itemKinds.map(kind => (
+                <button
+                  aria-pressed={activeFilter === kind.id}
+                  className="portal-overview-filter-chip"
+                  key={kind.id}
+                  onClick={() => setItemFilter(kind.id)}
+                  type="button"
+                >
+                  {kind.label} <span>{kind.count}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="portal-overview-card">
+            {visibleItems.length === 0 ? (
               <p className="portal-overview-empty">Files from this chat show up here</p>
             ) : (
-              itemRows.map(row => (
+              visibleItems.map(row => (
                 <button className="portal-overview-row" key={row.key} onClick={row.onOpen} type="button">
                   <PixelIcon className="portal-overview-row-icon" name={row.icon} />
                   <span className="portal-overview-row-title">{row.title}</span>

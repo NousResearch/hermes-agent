@@ -45,8 +45,9 @@ import { type AgentChatCount, agentChatCount } from './agent-chat-cap'
 import type { NewAgentOffer } from './new-agent-offers'
 import { PortalAgentContextMenu, PortalAgentMenu, PortalMachineContextMenu } from './portal-agent-menu'
 import { AgentScreenRow } from './portal-agent-screen'
+import { formatCollapsedRollupSpoken, PortalCollapsedRollup } from './portal-collapsed-rollup'
 import { PortalHiddenAgents } from './portal-hidden-agents'
-import { PortalCollapsedLiveMark, PortalCollapsedRunningArc, useCollapsedLiveState } from './portal-live-mark'
+import { useCollapsedLiveSummary } from './portal-live-mark'
 
 interface PortalAgentGroupsProps {
   agents: ReturnType<typeof useSimplifiedAgents>
@@ -82,7 +83,8 @@ interface AgentCardProps extends Pick<PortalAgentGroupsProps, 'onToggle' | 'onOp
   collapsedSessions: readonly SessionInfo[]
   /** Reorder state/handlers for this card within its machine (HADESK-226). */
   order: AgentCardOrder
-  children: ReactNode
+  /** Called only while the card is open: a collapsed card must not build its chats for React to drop. */
+  children?: (() => ReactNode) | ReactNode
 }
 
 interface AgentCardOrder {
@@ -110,6 +112,11 @@ const DROP_TARGET = [
   'data-[drop-hover=true]:outline-sidebar-ring'
 ].join(' ')
 
+/** A card body is either rendered already or deferred until the card is open. */
+function cardBody(children: AgentCardProps['children']): ReactNode {
+  return typeof children === 'function' ? children() : children
+}
+
 /** The dragged element's dimmed state, so the source card/group reads as lifted. */
 const DRAGGING = 'opacity-60'
 /** An agent block inside its machine (1250:37611): colour tile, name over a second line, then the
@@ -135,7 +142,16 @@ function AgentCard({
   const hydratingConnections = useStore($hydratingSecondaryConnections)
   const toggleLabel = `${open ? t.common.collapse : t.common.expand}: ${agent.label}`
   const hydrating = chats.value === 0 && !chats.more && Boolean(agent.connectionId && hydratingConnections.has(agent.connectionId))
-  const collapsedLive = useCollapsedLiveState(open, collapsedSessions)
+  const collapsedLive = useCollapsedLiveSummary(open, collapsedSessions)
+  const rollupSpoken = formatCollapsedRollupSpoken(collapsedLive.summary, t.sidebar.row)
+  const collapsedRollup = collapsedLive.summary.dominant ? (
+    <PortalCollapsedRollup
+      align="start"
+      className="portal-collapsed-rollup--agent"
+      slotKey={`agent:${agentKey(agent)}`}
+      summary={collapsedLive.summary}
+    />
+  ) : undefined
 
   const chatSummary = chats.more
     ? t.simplifiedAgents.chatCountAtLeast(chats.value)
@@ -180,8 +196,12 @@ function AgentCard({
           onDragStart={order.onDragStart}
           onDrop={order.onDrop}
         >
-          <PortalCollapsedRunningArc state={collapsedLive.state} />
-          <SimplifiedBotChatRow agent={agent} fallbackSummary={summary} />
+          <SimplifiedBotChatRow
+            agent={agent}
+            ariaLabel={rollupSpoken ? `${agent.label}, ${rollupSpoken}` : undefined}
+            fallbackSummary={summary}
+            summary={collapsedRollup}
+          />
           <PortalAgentMenu
             agent={agent}
             hidden={hidden}
@@ -207,7 +227,6 @@ function AgentCard({
               <Plus aria-hidden />
             </Button>
           </Tip>
-          <PortalCollapsedLiveMark state={collapsedLive.state} />
           {foldable && (
             <Tip label={toggleLabel}>
               <Button
@@ -235,7 +254,7 @@ function AgentCard({
           profile={agent.profile}
         />
       )}
-      {open && children}
+      {open && cardBody(children)}
     </div>
   )
 }
@@ -542,6 +561,13 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                         <AgentCard
                           agent={agent}
                           chats={chatCountOf(agent)}
+                          children={() => (
+                            <>
+                              {/* Each row reads its agent's screen once: only for the machine the list was read from. */}
+                              {botMode && agent.connectionId === owner && <AgentScreenRow agent={agent} />}
+                              {props.renderSessions(chatsOf(agent), agent)}
+                            </>
+                          )}
                           collapsedSessions={collapsedSessions}
                           forcedOpen={Boolean(query) || Boolean(props.filtering)}
                           hidden={isHidden(agent)}
@@ -560,11 +586,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                             props.filtering ? 0 : agentPortalProjectsFor(allProjects, agentOwner(agent)).projects.length
                           }
                           selected={agentKey(agent) === activeAgentKey}
-                        >
-                          {/* Each row reads its agent's screen once: only for the machine the list was read from. */}
-                          {botMode && agent.connectionId === owner && <AgentScreenRow agent={agent} />}
-                          {props.renderSessions(chatsOf(agent), agent)}
-                        </AgentCard>
+                        />
                       )
                     })}
                   </div>

@@ -45,7 +45,7 @@ import { openSession } from '../open-session'
 import { Panel } from '../overlays/panel'
 import { PageHeader, PageHeaderSentinel, PageStickyBar, PageTabs, usePageStickyTitle } from '../redesign/page-header'
 import { PageHero } from '../redesign/page-hero'
-import { CRON_ROUTE, SETTINGS_ROUTE } from '../routes'
+import { CRON_ROUTE, PROFILES_ROUTE, SETTINGS_ROUTE } from '../routes'
 import { useRoutinesPageLinks, useScheduleWords } from '../routines/agent-routines'
 import { getNested } from '../settings/helpers'
 import { SettingsOwnerContext, settingsScopeLabel } from '../settings/profile-scope'
@@ -55,7 +55,6 @@ import { AgentChannelWarnings } from './channel-warning'
 import { useAgentSettingsCopy } from './copy'
 import type { AgentRouteOwner } from './data'
 import { useIsDefaultAgent } from './default-agent'
-import { AgentNavigation } from './directory'
 import { AgentHistory } from './history'
 import { agentMachine, rememberViewedAgent } from './landing'
 import { AgentOverviewActions } from './overview-actions'
@@ -127,7 +126,14 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     // keeps its frame (the Agents panel, the agent's name) around that one action.
     return (
       <Panel contentClassName="agent-management page-stage" hideClose onClose={props.onClose}>
-        <AgentNavigation connectionId={owner.connectionId} profile={owner.profile} />
+        <nav aria-label={t.simplifiedAgents.agents} className="portal-page-breadcrumb">
+          <button className="portal-page-breadcrumb-link" onClick={() => navigate(PROFILES_ROUTE)} type="button">
+            {t.simplifiedAgents.agents}
+          </button>
+          <span aria-hidden className="portal-page-breadcrumb-sep">
+            /
+          </span>
+        </nav>
         <EmptyState
           action={
             <Button disabled={opening} onClick={() => void activate()}>
@@ -551,13 +557,18 @@ function AgentSettingsContent({
 
   return (
     <Panel contentClassName="agent-management page-stage" hideClose onClose={props.onClose}>
-      {/* The agents list is the page's sidebar on every tab: it is how one moves between agents,
-          while the tabs move within one. Settings adds its section list inside the tab itself. */}
-      <AgentNavigation connectionId={connectionId} profile={owner.profile} />
       <div className="agent-page-scroll" data-slot="page-scroll" ref={setScrollNode}>
         {/* The tide artwork starts the single scroller, so it leaves with the title instead of
             staying pinned behind a header that does. */}
         <PageHero art="tide" />
+        <nav aria-label={t.simplifiedAgents.agents} className="portal-page-breadcrumb">
+          <button className="portal-page-breadcrumb-link" onClick={() => navigate(PROFILES_ROUTE)} type="button">
+            {t.simplifiedAgents.agents}
+          </button>
+          <span aria-hidden className="portal-page-breadcrumb-sep">
+            /
+          </span>
+        </nav>
         <AgentManagementHeader gateway={machine} onOpenChat={openChat} owner={owner} profile={profile} />
         <PageHeaderSentinel ref={setSentinelNode} />
         <PageStickyBar
@@ -572,7 +583,6 @@ function AgentSettingsContent({
                 { id: 'settings', label: t.commandCenter.settings }
               ]}
               value={selectedTab}
-              variant="segmented"
             />
           }
           title={agentName}

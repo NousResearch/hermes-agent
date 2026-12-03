@@ -1,27 +1,28 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, render, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
-import { en } from '@/i18n/en'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { setInterfaceMode } from '@/store/interface-mode'
 import { $portalAgentProjects, $portalProjectExpanded } from '@/store/portal-projects'
 import { $connection, $gatewayState, $sessions } from '@/store/session'
-import { clearAllSessionStates, publishSessionState, setSessionStalled } from '@/store/session-states'
+import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { $subagentsBySession } from '@/store/subagents'
 import { stubMenuDomApis } from '@/test/jsdom'
 import { makeCwdSession } from '@/test/session-info'
 
 import type * as BotChatRow from '../simplified-bot-chat-row'
-import { SimplifiedSessionList } from '../simplified-session-list'
 import { agentKey, type SimplifiedAgent } from '../use-simplified-agents'
 
 import { useNewAgentOffers } from './new-agent-offers'
 import { PortalAgentGroups } from './portal-agent-groups'
 import { PortalAgentProjects } from './portal-agent-projects'
+import { PortalSidebarLiveRegion } from './portal-sidebar-live-region'
+import { clearTypeTransitions } from './portal-type-label'
 
 vi.mock('../simplified-bot-chat-row', async original => ({
   ...(await original<typeof BotChatRow>()),
@@ -45,6 +46,8 @@ function Groups(props: Omit<Parameters<typeof PortalAgentGroups>[0], 'newAgent'>
 beforeEach(() => {
   stubMenuDomApis()
   clearAllSessionStates()
+  clearTypeTransitions()
+  setInterfaceMode('simple')
   $apiRequestScope.set({ connectionId: 'studio', profile: 'default' })
   $gatewayState.set('open')
   $connection.set({ connectionId: 'studio' } as never)
@@ -55,11 +58,14 @@ beforeEach(() => {
   $portalAgentProjects.set({})
   $portalProjectExpanded.set({})
   $sessions.set([])
+  $subagentsBySession.set({})
 })
 
 afterEach(() => {
   cleanup()
   clearAllSessionStates()
+  clearTypeTransitions()
+  setInterfaceMode('simple')
   $portalAgentProjects.set({})
   $portalProjectExpanded.set({})
   $sessions.set([])
@@ -70,8 +76,8 @@ afterEach(() => {
   $apiRequestScope.set({ connectionId: null, profile: null })
 })
 
-describe('collapsed sidebar containers surface live work', () => {
-  it('shows the running arc and spinner on a collapsed project row, and hides them when expanded', () => {
+describe('collapsed sidebar containers roll up live work (HADESK-284)', () => {
+  it('shows a dominant glyph + count roll-up on a collapsed project row without any arc, and hides it when expanded', () => {
     const running = makeCwdSession('/repo', {
       connection_id: 'studio',
       id: 'proj-running',
@@ -79,8 +85,16 @@ describe('collapsed sidebar containers surface live work', () => {
       title: 'Running project chat'
     })
 
-    $sessions.set([running])
+    const waiting = makeCwdSession('/repo', {
+      connection_id: 'studio',
+      id: 'proj-waiting',
+      profile: 'default',
+      title: 'Waiting project chat'
+    })
+
+    $sessions.set([running, waiting])
     publishSessionState('rt-proj-running', { ...createClientSessionState('proj-running'), busy: true })
+    publishSessionState('rt-proj-waiting', { ...createClientSessionState('proj-waiting'), busy: true, needsInput: true })
 
     const project = {
       createdAt: 1,
@@ -91,7 +105,7 @@ describe('collapsed sidebar containers surface live work', () => {
     $portalAgentProjects.set({
       [agentKey(STUDIO_AGENT)]: {
         projects: [project],
-        sessionProject: { 'proj-running': 'proj-1' }
+        sessionProject: { 'proj-running': 'proj-1', 'proj-waiting': 'proj-1' }
       }
     })
 
@@ -102,45 +116,43 @@ describe('collapsed sidebar containers surface live work', () => {
             <RootTooltipProvider>
               <PortalAgentProjects
                 agent={STUDIO_AGENT}
-                allAgentSessionIds={['proj-running']}
+                allAgentSessionIds={['proj-running', 'proj-waiting']}
                 gatewayOpen
                 owner={{ connectionId: 'studio', profile: 'default' }}
                 projects={[project]}
                 renderChats={() => null}
                 searching={false}
-                sessionsByProject={new Map([['proj-1', [running]]])}
+                sessionsByProject={new Map([['proj-1', [running, waiting]]])}
               />
             </RootTooltipProvider>
           </StableNavigateProvider>
         </MemoryRouter>
       )
 
-    // Collapsed project row surfaces the running indicator.
     $portalProjectExpanded.set({ 'proj-1': false })
     const collapsed = mountProjects()
     const collapsedBtn = collapsed.container.querySelector<HTMLElement>('[data-slot="portal-project-row"]')!
 
     expect(collapsedBtn.dataset.working).toBe('true')
-    expect(collapsedBtn.querySelector('.arc-border.arc-row')).not.toBeNull()
-    expect(
-      collapsedBtn.querySelector(
-        `[data-slot="collapsed-live-status"][data-state="working"] .portal-row-spinner[aria-label="${en.sidebar.row.sessionRunning}"]`
-      )
-    ).not.toBeNull()
-
+    expect(collapsedBtn.querySelector('.arc-border.arc-row')).toBeNull()
+    const rollup = collapsedBtn.querySelector<HTMLElement>('[data-slot="collapsed-live-rollup"]')!
+    expect(rollup).not.toBeNull()
+    expect(rollup.dataset.state).toBe('needs-input')
+    expect(rollup.textContent).toBe('1 needs you · 1 working')
+    expect(collapsedBtn.getAttribute('aria-label')).toBe('Frontend QA, 1 needs you, 1 working')
     collapsed.unmount()
 
-    // Expanded project row leaves the indicator on the visible child chat row instead.
     $portalProjectExpanded.set({ 'proj-1': true })
     const expanded = mountProjects()
     const expandedBtn = expanded.container.querySelector<HTMLElement>('[data-slot="portal-project-row"]')!
 
     expect(expandedBtn.dataset.working).toBeUndefined()
     expect(expandedBtn.querySelector('.arc-border.arc-row')).toBeNull()
-    expect(expandedBtn.querySelector('[data-slot="collapsed-live-status"]')).toBeNull()
+    expect(expandedBtn.querySelector('[data-slot="collapsed-live-rollup"]')).toBeNull()
+    expect(expandedBtn.getAttribute('aria-label')).toBeNull()
   })
 
-  it('shows the running arc and spinner on a collapsed agent card, and yields to needs-input without an arc', () => {
+  it('replaces the subtitle line on a collapsed agent card with the roll-up and updates its accessible name', () => {
     const running = makeCwdSession('/repo', {
       connection_id: 'studio',
       id: 'agent-running',
@@ -157,6 +169,7 @@ describe('collapsed sidebar containers surface live work', () => {
 
     $sessions.set([running, waiting])
     publishSessionState('rt-agent-running', { ...createClientSessionState('agent-running'), busy: true })
+    publishSessionState('rt-agent-waiting', { ...createClientSessionState('agent-waiting'), busy: true, needsInput: true })
 
     const mountGroups = (expanded: boolean, sessions: (typeof running)[]) =>
       render(
@@ -185,140 +198,199 @@ describe('collapsed sidebar containers surface live work', () => {
         </MemoryRouter>
       )
 
-    const collapsed = mountGroups(false, [running])
+    const collapsed = mountGroups(false, [running, waiting])
     const heading = collapsed.container.querySelector<HTMLElement>('[data-slot="agent-heading"]')!
 
     expect(heading.dataset.working).toBe('true')
-    expect(heading.querySelector('.arc-border.arc-row')).not.toBeNull()
-    expect(heading.querySelector('[data-slot="collapsed-live-status"][data-state="working"] .portal-row-spinner')).not.toBeNull()
+    expect(heading.querySelector('.arc-border.arc-row')).toBeNull()
+    const rollup = heading.querySelector<HTMLElement>('[data-slot="collapsed-live-rollup"]')!
+    expect(rollup).not.toBeNull()
+    expect(rollup.dataset.state).toBe('needs-input')
+    expect(rollup.textContent).toBe('1 needs you · 1 working')
+    expect(within(heading).getByRole('button', { name: 'Hermes, 1 needs you, 1 working' })).toBeTruthy()
     collapsed.unmount()
 
-    // When another chat inside the collapsed agent needs input, needs-input outranks working and drops the arc.
-    publishSessionState('rt-agent-waiting', {
-      ...createClientSessionState('agent-waiting'),
-      busy: true,
-      needsInput: true
-    })
-
-    const waitingCollapsed = mountGroups(false, [running, waiting])
-    const waitingHeading = waitingCollapsed.container.querySelector<HTMLElement>('[data-slot="agent-heading"]')!
-
-    expect(waitingHeading.dataset.working).toBe('true')
-    expect(waitingHeading.querySelector('.arc-border.arc-row')).toBeNull()
-    expect(waitingHeading.querySelector('[data-slot="collapsed-live-status"][data-state="needs-input"]')).not.toBeNull()
-    waitingCollapsed.unmount()
-
-    // Expanding the agent clears the collapsed heading indicator.
-    const expanded = mountGroups(true, [running])
+    const expanded = mountGroups(true, [running, waiting])
     const expandedHeading = expanded.container.querySelector<HTMLElement>('[data-slot="agent-heading"]')!
 
     expect(expandedHeading.dataset.working).toBeUndefined()
     expect(expandedHeading.querySelector('.arc-border.arc-row')).toBeNull()
-    expect(expandedHeading.querySelector('[data-slot="collapsed-live-status"]')).toBeNull()
+    expect(expandedHeading.querySelector('[data-slot="collapsed-live-rollup"]')).toBeNull()
   })
 })
 
-describe('a folded header and the chat rows inside it', () => {
-  const project = { createdAt: 1, id: 'proj-parity', name: 'Parity' }
+describe('PortalSidebarLiveRegion (HADESK-284 § 6)', () => {
+  it('announces only reply-ready, all-tasks-done, and needs-input transitions', () => {
+    const chat = makeCwdSession('/repo', {
+      connection_id: 'studio',
+      id: 'live-1',
+      profile: 'default',
+      title: 'Refactor auth middleware'
+    })
 
-  const chat = makeCwdSession('/repo', {
-    connection_id: 'studio',
-    id: 'parity-chat',
-    profile: 'default',
-    title: 'Parity chat'
+    $sessions.set([chat])
+    publishSessionState('rt-live-1', { ...createClientSessionState('live-1'), busy: true })
+
+    const { container } = render(<PortalSidebarLiveRegion sessions={[chat]} />)
+    const region = container.querySelector<HTMLElement>('[data-slot="sidebar-live-region"]')!
+
+    expect(region.textContent).toBe('')
+
+    act(() => {
+      $subagentsBySession.set({
+        'rt-live-1': [
+          {
+            filesRead: [],
+            filesWritten: [],
+            goal: 'Audit 1',
+            id: 'a1',
+            parentId: null,
+            startedAt: 1,
+            status: 'running',
+            stream: [],
+            taskCount: 2,
+            taskIndex: 0,
+            updatedAt: 2
+          },
+          {
+            filesRead: [],
+            filesWritten: [],
+            goal: 'Audit 2',
+            id: 'a2',
+            parentId: null,
+            startedAt: 2,
+            status: 'running',
+            stream: [],
+            taskCount: 2,
+            taskIndex: 1,
+            updatedAt: 3
+          }
+        ]
+      })
+      publishSessionState('rt-live-1', { ...createClientSessionState('live-1'), busy: false })
+    })
+    expect(region.textContent).toBe('Refactor auth middleware: reply ready, 2 tasks still running')
+
+    // Count decrement while still delegating must NOT re-announce.
+    act(() => {
+      $subagentsBySession.set({
+        'rt-live-1': [
+          {
+            filesRead: [],
+            filesWritten: [],
+            goal: 'Audit 1',
+            id: 'a1',
+            parentId: null,
+            startedAt: 1,
+            status: 'completed',
+            stream: [],
+            taskCount: 2,
+            taskIndex: 0,
+            updatedAt: 4
+          },
+          {
+            filesRead: [],
+            filesWritten: [],
+            goal: 'Audit 2',
+            id: 'a2',
+            parentId: null,
+            startedAt: 2,
+            status: 'running',
+            stream: [],
+            taskCount: 2,
+            taskIndex: 1,
+            updatedAt: 5
+          }
+        ]
+      })
+    })
+    expect(region.textContent).toBe('Refactor auth middleware: reply ready, 2 tasks still running')
+
+    // delegating -> idle announces all tasks done.
+    act(() => {
+      $subagentsBySession.set({})
+    })
+    expect(region.textContent).toBe('Refactor auth middleware: all tasks done')
+
+    // Entering needs-input announces needs input.
+    act(() => {
+      publishSessionState('rt-live-1', { ...createClientSessionState('live-1'), busy: true, needsInput: true })
+    })
+    expect(region.textContent).toBe('Refactor auth middleware: Needs your input')
   })
 
-  const busy = (needsInput = false) =>
-    publishSessionState('rt-parity-chat', { ...createClientSessionState('parity-chat'), busy: true, needsInput })
-
-  const LIVE_STATES: [string, () => void][] = [
-    ['working', () => busy()],
-    ['needs-input', () => busy(true)],
-    [
-      'stalled',
-      () => {
-        busy()
-        setSessionStalled('parity-chat', true)
-      }
-    ],
-    [
-      'delegating',
-      () => {
-        publishSessionState('rt-parity-chat', { ...createClientSessionState('parity-chat'), busy: false })
-        $subagentsBySession.set({
-          'rt-parity-chat': [
-            {
-              filesRead: [],
-              filesWritten: [],
-              goal: 'test',
-              id: 'sub-parity',
-              parentId: null,
-              startedAt: 0,
-              status: 'running',
-              stream: [],
-              taskCount: 1,
-              taskIndex: 0,
-              updatedAt: 0
-            }
-          ]
-        })
-      }
-    ]
-  ]
-
-  it.each(LIVE_STATES)('show the same %s mark', (state, enter) => {
-    $sessions.set([chat])
-    $portalAgentProjects.set({
-      [agentKey(STUDIO_AGENT)]: { projects: [project], sessionProject: { 'parity-chat': 'proj-parity' } }
+  it('announces a chat that asks for input again with the same words', () => {
+    const chat = makeCwdSession('/repo', {
+      connection_id: 'studio',
+      id: 'live-2',
+      profile: 'default',
+      title: 'Deploy preview'
     })
-    $portalProjectExpanded.set({ 'proj-parity': false })
-    act(enter)
 
-    const header = render(
-      <MemoryRouter>
-        <StableNavigateProvider>
-          <RootTooltipProvider>
-            <PortalAgentProjects
-              agent={STUDIO_AGENT}
-              allAgentSessionIds={['parity-chat']}
-              gatewayOpen
-              owner={{ connectionId: 'studio', profile: 'default' }}
-              projects={[project]}
-              renderChats={() => null}
-              searching={false}
-              sessionsByProject={new Map([['proj-parity', [chat]]])}
-            />
-          </RootTooltipProvider>
-        </StableNavigateProvider>
-      </MemoryRouter>
-    )
+    $sessions.set([chat])
+    publishSessionState('rt-live-2', { ...createClientSessionState('live-2'), busy: true })
 
-    const rows = render(
-      <MemoryRouter>
-        <StableNavigateProvider>
-          <RootTooltipProvider>
-            <SimplifiedSessionList
-              activeSessionId={null}
-              ambiguousIds={new Set()}
-              onArchiveSession={noop}
-              onBranchSession={noop}
-              onDeleteSession={noop}
-              onResumeSession={noop}
-              onUpdate={noop}
-              pinnedIds={new Set()}
-              sessions={[chat]}
-            />
-          </RootTooltipProvider>
-        </StableNavigateProvider>
-      </MemoryRouter>
-    )
+    const { container } = render(<PortalSidebarLiveRegion sessions={[chat]} />)
+    const region = container.querySelector<HTMLElement>('[data-slot="sidebar-live-region"]')!
 
-    const folded = header.container.querySelector<HTMLElement>(`[data-slot="collapsed-live-status"][data-state="${state}"]`)
-    const row = rows.container.querySelector<HTMLElement>(`[data-slot="session-status"][data-state="${state}"]`)
+    const ask = () =>
+      act(() =>
+        publishSessionState('rt-live-2', { ...createClientSessionState('live-2'), busy: true, needsInput: true })
+      )
 
-    expect(folded).not.toBeNull()
-    expect(row).not.toBeNull()
-    // One mark, one owner: the folded header paints exactly what the chat row inside it paints.
-    expect(folded!.innerHTML).toBe(row!.innerHTML)
+    ask()
+    const firstAnnouncement = region.firstChild
+    expect(region.textContent).toBe('Deploy preview: Needs your input')
+
+    // Answered, then asked again: nothing announced in between, so the words repeat exactly.
+    act(() => publishSessionState('rt-live-2', { ...createClientSessionState('live-2'), busy: true }))
+    ask()
+
+    expect(region.textContent).toBe('Deploy preview: Needs your input')
+    // A screen reader hears a live region change; an identical string in the same node is none.
+    expect(region.firstChild).not.toBe(firstAnnouncement)
+  })
+
+  it('announces every chat that changed together, the ones that need input first', () => {
+    const chats = [
+      makeCwdSession('/repo', { connection_id: 'studio', id: 'live-a', profile: 'default', title: 'Audit A' }),
+      makeCwdSession('/repo', { connection_id: 'studio', id: 'live-b', profile: 'default', title: 'Audit B' }),
+      makeCwdSession('/repo', { connection_id: 'studio', id: 'live-c', profile: 'default', title: 'Deploy C' })
+    ]
+
+    const runningTask = (id: string) => ({
+      filesRead: [],
+      filesWritten: [],
+      goal: `Audit ${id}`,
+      id,
+      parentId: null,
+      startedAt: 1,
+      status: 'running' as const,
+      stream: [],
+      taskCount: 1,
+      taskIndex: 0,
+      updatedAt: 2
+    })
+
+    $sessions.set(chats)
+    publishSessionState('rt-live-a', { ...createClientSessionState('live-a'), busy: false })
+    publishSessionState('rt-live-b', { ...createClientSessionState('live-b'), busy: false })
+    publishSessionState('rt-live-c', { ...createClientSessionState('live-c'), busy: true })
+    $subagentsBySession.set({ 'rt-live-a': [runningTask('a')], 'rt-live-b': [runningTask('b')] })
+
+    const { container } = render(<PortalSidebarLiveRegion sessions={chats} />)
+    const region = container.querySelector<HTMLElement>('[data-slot="sidebar-live-region"]')!
+    const announced = () => [...region.querySelectorAll('p')].map(line => line.textContent)
+
+    act(() => {
+      // Three changes before the sidebar renders again: A's delegation ends, C asks for input, and
+      // B's delegation ends last.
+      $subagentsBySession.set({ 'rt-live-b': [runningTask('b')] })
+      publishSessionState('rt-live-c', { ...createClientSessionState('live-c'), busy: true, needsInput: true })
+      $subagentsBySession.set({})
+    })
+
+    expect(region.textContent).toContain('Deploy C: Needs your input')
+    expect(announced()).toEqual(['Deploy C: Needs your input', 'Audit A: all tasks done', 'Audit B: all tasks done'])
   })
 })

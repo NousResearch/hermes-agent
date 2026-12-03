@@ -26,6 +26,7 @@ import {
 import {
   applyPortalMembershipReply,
   hasPendingPortalMembershipWrite,
+  holdPortalMembershipSettlement,
   scopeForPortalOwner,
   syncPortalAgentProjects
 } from '@/store/portal-projects-sync'
@@ -115,16 +116,18 @@ async function importOneLegacyCandidate(
   }
 
   try {
-    const res = await setSessionProjectMembershipRemote(candidate.sessionId, membership, scope, { identity })
-    const confirmed = Object.hasOwn(res, 'project_id') ? (res.project_id ?? null) : candidate.projectId
+    return await holdPortalMembershipSettlement(owner, candidate.sessionId, async () => {
+      const res = await setSessionProjectMembershipRemote(candidate.sessionId, membership, scope, { identity })
+      const confirmed = Object.hasOwn(res, 'project_id') ? (res.project_id ?? null) : candidate.projectId
 
-    // A move that settled since the check is newer than this write; one still in flight is ordered
-    // against it by revision.
-    if (legacyFilingUnchanged(owner, candidate)) {
-      applyPortalMembershipReply(owner, candidate.sessionId, confirmed, res.revision)
-    }
+      // A move that settled since the check is newer than this write; one started meanwhile is ordered
+      // against it by revision, and settles only after this reply.
+      if (legacyFilingUnchanged(owner, candidate)) {
+        applyPortalMembershipReply(owner, candidate.sessionId, confirmed, res.revision)
+      }
 
-    return { kind: 'imported', settle: true }
+      return { kind: 'imported', settle: true } as const
+    })
   } catch (err) {
     return classifyImportWriteError(owner, err)
   }

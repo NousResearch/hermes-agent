@@ -62,6 +62,9 @@ const inFlightProjectSessions = new Map<string, Promise<void>>()
 // the newest write that landed. The record lives while any write for that chat is in flight.
 interface MembershipWrites {
   applied?: { generation: number; revision: number }
+  /** Legacy-import writes in flight for the chat: settling waits for their replies, which may
+   *  supersede the landed write. */
+  importing?: number
   /** The newest landed write still to settle; `localProjectId` is its local-only filing. */
   landed?: { localProjectId?: string }
   latest: number
@@ -271,6 +274,43 @@ export function applyPortalMembershipReply(
   patchLoadedSessionProjectId(owner, sessionId, projectId)
 }
 
+/** A chat's writes settle once no newer write of this window and no import reply is outstanding. */
+function readyToSettle(writes: MembershipWrites, generation: number): boolean {
+  return !writes.importing && ![...writes.pending].some(other => other > generation)
+}
+
+function releaseIdleMembershipWrites(writeKey: string, writes: MembershipWrites): void {
+  if (writes.pending.size === 0 && !writes.importing) {
+    membershipWrites.delete(writeKey)
+  }
+}
+
+/** Run the legacy import's write and reply handling for one chat. A write of this window that ends
+ *  meanwhile settles once the import's reply is applied, since that reply can supersede it. */
+export async function holdPortalMembershipSettlement<T>(
+  owner: AgentSidebarOwner,
+  sessionId: string,
+  write: () => Promise<T>
+): Promise<T> {
+  const writeKey = portalOptimisticKey(owner, sessionId)
+  const writes = membershipWrites.get(writeKey) ?? { latest: 0, pending: new Set<number>() }
+  writes.importing = (writes.importing ?? 0) + 1
+  membershipWrites.set(writeKey, writes)
+
+  try {
+    return await write()
+  } finally {
+    writes.importing = (writes.importing ?? 1) - 1
+
+    // Generation 0 is older than every write of this window: settle once none is pending.
+    if (writes.latest > 0 && readyToSettle(writes, 0)) {
+      settleMembershipWrites(owner, sessionId, writes)
+    }
+
+    releaseIdleMembershipWrites(writeKey, writes)
+  }
+}
+
 /** End the optimistic state and settle the newest landed write's filing: settled legacy entries
  *  are dropped, and a local-only project (riding on an `auto` backend membership) is filed. */
 function settleMembershipWrites(owner: AgentSidebarOwner, sessionId: string, writes: MembershipWrites): void {
@@ -350,7 +390,7 @@ async function writePortalSessionMembership(
       patchLoadedSessionProjectId(owner, sessionId, confirmed, carrySource)
     }
 
-    if (!newerWritePending()) {
+    if (readyToSettle(writes, generation)) {
       settleMembershipWrites(owner, sessionId, writes)
     }
 
@@ -359,7 +399,7 @@ async function writePortalSessionMembership(
 
     return 'landed'
   } catch (err) {
-    if (!newerWritePending()) {
+    if (readyToSettle(writes, generation)) {
       settleMembershipWrites(owner, sessionId, writes)
     }
 
@@ -376,10 +416,7 @@ async function writePortalSessionMembership(
     return isDefinitiveSessionMutationRejection(err) ? 'refused' : 'unknown'
   } finally {
     writes.pending.delete(generation)
-
-    if (writes.pending.size === 0) {
-      membershipWrites.delete(writeKey)
-    }
+    releaseIdleMembershipWrites(writeKey, writes)
   }
 }
 

@@ -17,6 +17,7 @@ import pytest
 
 from agent import anthropic_adapter, anthropic_credentials
 from agent.credential_pool import PooledCredential, load_pool
+from agent.prompt_cache_clock import context_witness
 from agent.prompt_cache_lifecycle.warmer import PromptCacheWarmer, _Budget, _Run
 from run_agent import AIAgent
 
@@ -28,13 +29,21 @@ _REQUEST = {"model": "claude-test", "max_tokens": 64, "system": [
     "messages": [{"role": "user", "content": "hi"}]}
 
 
+class _Sent(list):
+    on_send = None
+
+
 @pytest.fixture
 def wire(monkeypatch):
-    """Anthropic's answer to each bearer: ``accepted`` serves, anything else is a revoked OAuth token."""
-    sent, accepted = [], set()
+    """Anthropic's answer to each bearer: ``accepted`` serves, anything else is a revoked OAuth token.
+    A callable in ``sent.on_send`` runs while the request is on the wire (a turn acting meanwhile)."""
+    sent, accepted = _Sent(), set()
 
     def send(client, request, **kwargs):
         sent.append(request)
+        if sent.on_send is not None:
+            hook, sent.on_send = sent.on_send, None
+            hook()
         if request.headers.get("Authorization", "").removeprefix("Bearer ") not in accepted:
             return httpx.Response(401, request=request, json={"type": "error", "error": {
                 "type": "authentication_error", "message": "OAuth access token has been revoked."}})
@@ -59,14 +68,18 @@ def _agent(*, pool=None):
     return agent
 
 
-def _armed_run(agent) -> _Run:
-    return _Run(
+def _armed(agent) -> tuple[PromptCacheWarmer, _Run]:
+    """A warmer whose live run is admitted to send (the state ``_refresh`` calls ``_send`` in)."""
+    warmer = PromptCacheWarmer(agent)
+    warmer._run = _Run(
         api_kwargs=dict(_REQUEST), client=agent._anthropic_client, model=agent.model, cached_tokens=5000,
         uncached_tokens=3, ttl_s=3600.0, deadline_at=time.time() + 600, is_current=lambda: True,
-        api_mode="anthropic_messages", witness=None, budget=_Budget(turn=1), idle_ok=True,
+        api_mode="anthropic_messages", witness=context_witness(agent), budget=_Budget(turn=1), idle_ok=True,
+        refresh_deadline_at=time.time() + 600,
         billing={"session_id": None, "source": "cli", "provider": "anthropic", "base_url": _BASE,
                  "model": agent.model, "api_mode": "anthropic_messages", "api_key": ARMED, "reset_epoch": 0},
     )
+    return warmer, warmer._run
 
 
 @pytest.fixture
@@ -94,8 +107,7 @@ def test_keepalive_after_a_pool_row_renewal_sends_the_renewed_token_and_the_same
     sent, accepted = wire
     home, pool = bound_pool
     agent = _agent(pool=pool)
-    warmer = PromptCacheWarmer(agent)
-    run = _armed_run(agent)
+    warmer, run = _armed(agent)
     accepted.add(ARMED)
     warmer._send(run)  # the keep-alive while the armed token was live
     store = json.loads((home / "auth.json").read_text(encoding="utf-8-sig"))
@@ -127,14 +139,102 @@ def test_a_401_gets_the_loops_one_refresh_and_exactly_one_resend(wire, monkeypat
     monkeypatch.setattr(anthropic_credentials, "refresh_anthropic_token_for_failed_key",
                         lambda failed: refreshed.append(failed) or RENEWED)
     agent = _agent()
-    run = _armed_run(agent)
+    warmer, run = _armed(agent)
 
     if renewed_works:
-        assert PromptCacheWarmer(agent)._send(run).usage.cache_read_input_tokens == 5000
+        assert warmer._send(run).usage.cache_read_input_tokens == 5000
     else:
         with pytest.raises(Exception, match="revoked"):
-            PromptCacheWarmer(agent)._send(run)
+            warmer._send(run)
     assert [r.headers["Authorization"] for r in sent] == [f"Bearer {ARMED}", f"Bearer {RENEWED}"]
     assert refreshed == [ARMED] and sent[0].content == sent[1].content
     assert agent._anthropic_api_key == RENEWED
 
+
+
+@pytest.mark.parametrize("meanwhile", ["turn rotated the key", "turn cancelled the run"])
+def test_a_late_401_never_renews_or_resends_past_the_turn(wire, monkeypatch, meanwhile):
+    """The keep-alive's 401 lands after the turn moved on. Rotated: the 401 judged the old key, so the
+    current one is not renewed again (a second forced refresh would spend its grant); the keep-alive
+    resends once on it. Cancelled: the turn owns the credential and the next request, so nothing is
+    renewed and nothing is resent."""
+    sent, accepted = wire
+    accepted.add(RENEWED)
+    agent = _agent()
+    monkeypatch.setattr(anthropic_credentials, "resolve_anthropic_token", lambda **_: agent._anthropic_api_key)
+    monkeypatch.setattr(anthropic_credentials, "refresh_anthropic_token_for_failed_key",
+                        lambda failed: pytest.fail(f"renewed {failed} after the turn moved on"))
+    warmer, run = _armed(agent)
+
+    def turn_acts():
+        if meanwhile == "turn cancelled the run":
+            warmer.cancel("turn started")
+            return
+        agent.api_key = agent._anthropic_api_key = RENEWED
+        agent._anthropic_client = anthropic_adapter.build_anthropic_client(RENEWED, _BASE)
+    sent.on_send = turn_acts
+
+    if meanwhile == "turn rotated the key":
+        assert warmer._send(run).usage.cache_read_input_tokens == 5000
+        assert [r.headers["Authorization"] for r in sent] == [f"Bearer {ARMED}", f"Bearer {RENEWED}"]
+    else:
+        with pytest.raises(Exception, match="revoked"):
+            warmer._send(run)
+        assert len(sent) == 1
+
+
+@pytest.mark.parametrize("post_works", [True, False])
+def test_a_pool_row_revoked_before_expiry_is_renewed_and_never_rotated(wire, bound_pool, monkeypatch, post_works):
+    """A bound pool row's token revoked hours before its local expiry: the keep-alive's 401 gets the turn
+    loop's forced refresh of that row and one resend on its new token. When the refresh fails the agent
+    stays on its row: a keep-alive never rotates to (or benches for) another account."""
+    sent, accepted = wire
+    home, _ = bound_pool
+    store = json.loads((home / "auth.json").read_text(encoding="utf-8-sig"))
+    other = PooledCredential(
+        provider="anthropic", id="other", label="other", auth_type="oauth", priority=1, source="manual:hermes_pkce",
+        access_token="sk-ant-oat01-other-test-only", refresh_token="fake-refresh-other",
+        expires_at_ms=int((time.time() + 8 * 3600) * 1000), base_url=_BASE)
+    store["credential_pool"]["anthropic"].append(other.to_dict())
+    (home / "auth.json").write_text(json.dumps(store), encoding="utf-8")
+    accepted.update({RENEWED, other.access_token})
+    posts = []
+
+    def post(refresh_token, **_):
+        posts.append(refresh_token)
+        if not post_works:
+            raise RuntimeError("refresh rejected")
+        return {"access_token": RENEWED, "refresh_token": "fake-refresh-next",
+                "expires_at_ms": int((time.time() + 8 * 3600) * 1000)}
+    monkeypatch.setattr(anthropic_credentials, "refresh_anthropic_oauth_pure", post)
+    agent = _agent(pool=load_pool("anthropic"))
+    warmer, run = _armed(agent)
+
+    if post_works:
+        assert warmer._send(run).usage.cache_read_input_tokens == 5000
+        assert [r.headers["Authorization"] for r in sent] == [f"Bearer {ARMED}", f"Bearer {RENEWED}"]
+        assert sent[0].content == sent[1].content and agent._anthropic_api_key == RENEWED
+    else:
+        with pytest.raises(Exception):
+            warmer._send(run)
+        assert len(sent) == 1 and agent._anthropic_api_key == ARMED
+    assert posts == ["fake-refresh"] and agent._credential_pool_entry_id == "bound"
+
+
+def test_a_relayed_connect_failure_401_is_not_a_rejected_key(monkeypatch):
+    """A proxy's 401 that relays its failed upstream connection never judged the key (the turn loop
+    classifies it as a timeout): the keep-alive renews nothing and does not resend."""
+    def send(client, request, **kwargs):
+        sent.append(request)
+        return httpx.Response(401, request=request, json={"error": {
+            "message": "Authentication Error, All connection attempts failed", "type": "auth_error", "code": "401"}})
+    sent = []
+    monkeypatch.setattr(httpx.Client, "send", send)
+    monkeypatch.setattr(anthropic_credentials, "resolve_anthropic_token", lambda **_: ARMED)
+    monkeypatch.setattr(anthropic_credentials, "refresh_anthropic_token_for_failed_key", lambda failed: RENEWED)
+    agent = _agent()
+    warmer, run = _armed(agent)
+
+    with pytest.raises(Exception, match="connection attempts failed"):
+        warmer._send(run)
+    assert len(sent) == 1 and agent._anthropic_api_key == ARMED

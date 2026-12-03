@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE
+from agent.credential_auth_recovery import key_was_judged, refresh_after_401
 from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
 from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
 from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
@@ -410,8 +411,6 @@ def _refresh_credentials_after_401(
 ) -> bool:
     """The one-shot credential refresh on a 401 (``credential_auth_recovery.refresh_after_401``), with its
     status lines and the nous/anthropic diagnostics shown to the user. True: retry the call."""
-    from agent.credential_auth_recovery import refresh_after_401
-
     outcome = refresh_after_401(agent, api_error, _retry, status_code)
     for kind, text in outcome.notes:
         _AUTH_REFRESH_NOTES[kind](agent, api_error, text)
@@ -768,8 +767,7 @@ def recover_after_classification(
             _vlines(agent, "🔕 OAuth subscription doesn't support the 1M-context beta — disabled for this session and retrying...")
             return True, recovered_with_pool
 
-    # A 401 relaying a connect failure is classified timeout: the key was never judged (#154682).
-    if classified.reason is not FailoverReason.timeout and _refresh_credentials_after_401(agent, api_error, _retry, status_code):
+    if key_was_judged(classified) and _refresh_credentials_after_401(agent, api_error, _retry, status_code):
         return True, recovered_with_pool
 
     if _recover_format_errors(agent, api_error, classified, _retry, messages, api_messages):

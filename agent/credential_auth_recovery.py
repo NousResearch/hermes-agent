@@ -20,6 +20,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from agent.error_classifier import FailoverReason
+
 # Waits before each retry of an unexpired Nous key that keeps answering 401 (~50 s in total).
 TRANSIENT_AUTH_BACKOFF_S = (5.0, 15.0, 30.0)
 # Cap same-entry OAuth refreshes on a persistent auth failure, else a single-entry pool re-mints forever.
@@ -38,6 +40,13 @@ class AuthRefresh:
 
     refreshed: bool
     notes: tuple[tuple[str, str], ...] = ()
+
+
+def key_was_judged(classified: Any) -> bool:
+    """Whether a rejected request's classified error judged the credential at all: a 401 relaying a
+    connect failure is classified ``timeout`` (the proxy never reached its upstream, #154682), so no
+    refresh is due for it."""
+    return classified.reason is not FailoverReason.timeout
 
 
 def refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code: Optional[int]) -> AuthRefresh:

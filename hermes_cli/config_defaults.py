@@ -680,7 +680,12 @@ DEFAULT_CONFIG = {
                      "relative_speed_threshold": 0.35, "threshold_mode": "combined", "consecutive_slow_samples": 3,
                      "min_generated_tokens": 128, "baseline_min_samples": 5, "cooldown_seconds": 300,
                      "min_context_growth_since_compression": 16384, "min_speed_improvement_ratio": 1.2,
-                     "max_ineffective_attempts": 2},
+                     "max_ineffective_attempts": 2, "prefill_evaluation": False,
+                     "min_prefill_tokens_per_second": 250.0, "max_prefill_seconds": 0.0, "min_prefill_tokens": 8192,
+                     "recovery_hysteresis": 1.0, "force_at_context_tokens": 0, "cache_aware": False,
+                     "stable_prefix_tokens": 0, "cache_snapshot_interval": 8192, "resource_manager": False,
+                     "global_token_budget": 0, "session_token_budget": 0, "prefill_lock": True,
+                     "prefill_lock_timeout_seconds": 120.0, "session_idle_seconds": 900.0},
     },
     # Anthropic prompt caching (Claude via OpenRouter or native API). cache_ttl: "auto" (default) | "5m" | "1h"
     # (auto = 1h for human-paced sessions — cli/tui/desktop/messaging — and 5m for subagent, cron,

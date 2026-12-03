@@ -9,6 +9,14 @@ no request in flight) and, when it says yes, runs the existing compressor with
 judge whether the compaction restored throughput; repeated ineffective compactions open a temporary
 circuit breaker. Static threshold compaction and every existing breaker stay in charge of safety.
 
+Signals are judged independently (each opt-in beyond decode): ``decode`` (generation speed),
+``prefill`` (uncached prefill throughput or a per-request prefill time budget), ``cache`` (repeated
+large cache misses: every request re-prefills the whole context, so a smaller context pays off at
+once), and ``tokens`` / ``budget`` (a hard prompt-size guard and the shared-backend session budget
+from :mod:`agent.adaptive_compression.resources`). A recovery band (``recovery_hysteresis``) keeps a
+streak alive for samples just above a floor, so a backend hovering at the floor neither flaps nor
+resets the streak on every other call.
+
 All timing here uses ``time.monotonic``. Events are content-free structured log lines
 (``adaptive_compression.<event> key=value ...``) on the ``agent.adaptive_compression`` logger and are
 also kept in a short in-memory ring for status displays and tests.
@@ -25,6 +33,7 @@ from typing import Any, Callable, Deque, Dict, List, Optional
 
 from agent.adaptive_compression.baseline import REGISTRY, BaselineRegistry, RouteKey
 from agent.adaptive_compression.config import AdaptiveCompressionConfig
+from agent.adaptive_compression.metrics import METRICS
 from agent.adaptive_compression.telemetry import InferenceSample
 
 logger = logging.getLogger("agent.adaptive_compression")
@@ -35,6 +44,8 @@ ADAPTIVE_TRIGGER = "adaptive_performance"
 _EFFECTIVENESS_SAMPLES = 2
 _BREAKER_COOLDOWN_MULTIPLIER = 6
 _MIN_BREAKER_SECONDS = 600.0
+# Consecutive large cache misses before a cache-aware compaction is requested.
+_CACHE_MISS_STREAK = 2
 
 
 @dataclass
@@ -71,7 +82,13 @@ class AdaptiveCompressionController:
 
     def _reset_session_state(self) -> None:
         self._slow_tps: list[float] = []
+        self._slow_prefill: list[float] = []
+        self._cache_miss_streak = 0
         self._pending_reason: Optional[str] = None
+        self._pending_signal: Optional[str] = None
+        self._pending_ignore_cooldown = False
+        # Set by the hooks from the resource manager before each observe (None = no budget).
+        self.session_budget: Optional[int] = None
         self._last_compaction: Optional[_Compaction] = None
         self._ineffective = 0
         self._breaker_until = 0.0
@@ -87,6 +104,7 @@ class AdaptiveCompressionController:
     def _emit(self, event: str, level: int = logging.INFO, **fields: Any) -> None:
         record = {"event": event, **{k: v for k, v in fields.items() if v is not None}}
         self.events.append(record)
+        METRICS.count_event(event, fields.get("reason"), fields.get("signal"))
         if logger.isEnabledFor(level):
             body = " ".join(f"{k}={_fmt(v)}" for k, v in record.items() if k != "event")
             logger.log(level, "adaptive_compression.%s %s", event, body)
@@ -134,11 +152,18 @@ class AdaptiveCompressionController:
             return
         decode = float(sample.decode_tps or 0.0)
         long_enough = sample.output_tokens >= cfg.min_generated_tokens
+        self._record_metrics(sample, long_enough)
         self._track_effectiveness(sample, decode, long_enough, concurrent)
         if concurrent:
             # Shared backend: a slow call says nothing about this context; neither learn nor count it.
             self._emit("concurrent_inference", logging.DEBUG, tps=decode, context=sample.context_tokens)
             return
+        if sample.context_tokens >= cfg.min_context_tokens:
+            self._guard_tokens(sample)
+            if cfg.prefill_evaluation:
+                self._judge_prefill(sample)
+            if cfg.cache_aware:
+                self._judge_cache(sample)
         if not long_enough:
             return
         warmup, self._warmup = self._warmup, False
@@ -162,13 +187,21 @@ class AdaptiveCompressionController:
         else:
             self._emit("baseline_updated", logging.DEBUG, baseline=median, samples=count)
 
-    def _is_degraded(self, decode: float) -> tuple[bool, Optional[float]]:
+    def _record_metrics(self, sample: InferenceSample, long_enough: bool) -> None:
+        if long_enough:
+            METRICS.observe("decode_tps", sample.decode_tps)
+        METRICS.observe("prefill_tps", sample.prefill_tps)
+        METRICS.observe("prefill_seconds", sample.prefill_seconds if sample.prefill_tokens else None)
+        METRICS.observe("cache_hit_ratio", sample.cache_hit_ratio)
+
+    def _is_degraded(self, decode: float, scale: float = 1.0) -> tuple[bool, Optional[float]]:
+        """Degraded against the floors; ``scale`` > 1 widens them for the recovery band."""
         cfg = self.config
         assert self._route is not None
         median, count = self._registry.snapshot(self._route)
         baseline = median if median is not None and count >= cfg.baseline_min_samples else None
-        absolute = decode < cfg.min_tokens_per_second
-        relative = baseline is not None and decode < cfg.relative_speed_threshold * baseline
+        absolute = decode < cfg.min_tokens_per_second * scale
+        relative = baseline is not None and decode < cfg.relative_speed_threshold * baseline * scale
         if cfg.threshold_mode == "absolute":
             return absolute, baseline
         if cfg.threshold_mode == "relative":
@@ -176,34 +209,103 @@ class AdaptiveCompressionController:
         return absolute and (relative or baseline is None), baseline
 
     def _judge_large_context(self, sample: InferenceSample, decode: float) -> None:
+        cfg = self.config
         degraded, baseline = self._is_degraded(decode)
         if not degraded:
+            if self._slow_tps and cfg.recovery_hysteresis > 1.0 and self._is_degraded(decode, cfg.recovery_hysteresis)[0]:
+                self._emit("degradation_held", logging.DEBUG, signal="decode", tps=decode,
+                           streak=len(self._slow_tps))
+                return
+            if self._slow_tps:
+                self._emit("recovered", logging.DEBUG, signal="decode", tps=decode)
             self._slow_tps.clear()
             return
         self._slow_tps.append(decode)
         streak = len(self._slow_tps)
-        self._emit("degradation_detected", tps=decode, baseline=baseline, context=sample.context_tokens,
-                   streak=streak, needed=self.config.consecutive_slow_samples)
-        if streak < self.config.consecutive_slow_samples or self.pending:
+        self._emit("degradation_detected", signal="decode", tps=decode, baseline=baseline,
+                   context=sample.context_tokens, streak=streak, needed=cfg.consecutive_slow_samples)
+        if streak < cfg.consecutive_slow_samples:
             return
-        block = self._block_reason(sample.context_tokens)
+        self._request("sustained_decode_degradation", "decode", sample,
+                      tps=statistics.median(self._slow_tps), baseline=baseline)
+
+    def _judge_prefill(self, sample: InferenceSample) -> None:
+        """Uncached prefill throughput and the per-request prefill budget (cache hits never count)."""
+        cfg = self.config
+        if sample.prefill_tokens < cfg.min_prefill_tokens or sample.prefill_seconds is None:
+            return
+        tps = sample.prefill_tps
+        slow = tps is not None and tps < cfg.min_prefill_tokens_per_second
+        over_budget = cfg.max_prefill_seconds > 0 and sample.prefill_seconds > cfg.max_prefill_seconds
+        if not (slow or over_budget):
+            held = (self._slow_prefill and cfg.recovery_hysteresis > 1.0 and tps is not None
+                    and tps < cfg.min_prefill_tokens_per_second * cfg.recovery_hysteresis)
+            if held:
+                self._emit("degradation_held", logging.DEBUG, signal="prefill", prefill_tps=tps,
+                           streak=len(self._slow_prefill))
+            else:
+                self._slow_prefill.clear()
+            return
+        self._slow_prefill.append(tps if tps is not None else 0.0)
+        streak = len(self._slow_prefill)
+        self._emit("degradation_detected", signal="prefill", prefill_tps=tps, prefill_s=sample.prefill_seconds,
+                   prefill_tokens=sample.prefill_tokens, cache_ratio=sample.cache_hit_ratio,
+                   context=sample.context_tokens, streak=streak, needed=cfg.consecutive_slow_samples)
+        if streak >= cfg.consecutive_slow_samples:
+            self._request("sustained_prefill_degradation", "prefill", sample,
+                          prefill_tps=statistics.median(self._slow_prefill), prefill_s=sample.prefill_seconds)
+
+    def _judge_cache(self, sample: InferenceSample) -> None:
+        """Repeated large cache misses: each request re-prefills the whole context, so shrink it now."""
+        if sample.cache_hit_ratio is None:
+            return
+        if not (sample.cache_miss and sample.prefill_tokens >= self.config.min_prefill_tokens):
+            self._cache_miss_streak = 0
+            return
+        self._cache_miss_streak += 1
+        self._emit("cache_miss", signal="cache", cache_ratio=sample.cache_hit_ratio,
+                   prefill_tokens=sample.prefill_tokens, prefill_s=sample.prefill_seconds,
+                   context=sample.context_tokens, streak=self._cache_miss_streak, needed=_CACHE_MISS_STREAK)
+        if self._cache_miss_streak >= _CACHE_MISS_STREAK:
+            self._request("repeated_cache_misses", "cache", sample, prefill_s=sample.prefill_seconds)
+
+    def _guard_tokens(self, sample: InferenceSample) -> None:
+        """Hard prompt-size guard and shared-backend session budget, independent of throughput."""
+        cfg = self.config
+        limits = []
+        if cfg.force_at_context_tokens > 0:
+            limits.append((cfg.force_at_context_tokens, "context_token_limit", "tokens"))
+        if self.session_budget:
+            limits.append((int(self.session_budget), "session_token_budget", "budget"))
+        for limit, reason, signal in sorted(limits):
+            if sample.context_tokens >= limit:
+                self._request(reason, signal, sample, ignore_cooldown=True, limit=limit)
+                return
+
+    def _request(self, reason: str, signal: str, sample: InferenceSample, *, ignore_cooldown: bool = False,
+                 **fields: Any) -> None:
+        """Record a pending compaction request unless one is pending or a guard blocks it."""
+        if self.pending:
+            return
+        block = self._block_reason(sample.context_tokens, ignore_cooldown=ignore_cooldown)
         if block:
-            self._skip(block, context=sample.context_tokens)
+            self._skip(block, context=sample.context_tokens, signal=signal)
             return
-        self._pending_reason = "sustained_decode_degradation"
+        self._pending_reason, self._pending_signal = reason, signal
+        self._pending_ignore_cooldown = ignore_cooldown
         self._last_skip_reason = None
-        self._emit("requested", reason=self._pending_reason, tps=statistics.median(self._slow_tps),
-                   baseline=baseline, context=sample.context_tokens)
+        self._emit("requested", reason=reason, signal=signal, context=sample.context_tokens,
+                   cache_ratio=sample.cache_hit_ratio, **fields)
 
     # ── gate ─────────────────────────────────────────────────────────────
 
-    def _block_reason(self, context_tokens: int) -> Optional[str]:
+    def _block_reason(self, context_tokens: int, *, ignore_cooldown: bool = False) -> Optional[str]:
         cfg, now = self.config, self._clock()
         if now < self._breaker_until:
             return "circuit_breaker_open"
         last = self._last_compaction
         if last is not None:
-            if now - last.at < cfg.cooldown_seconds:
+            if not ignore_cooldown and now - last.at < cfg.cooldown_seconds:
                 return "cooldown"
             grown = context_tokens - last.tokens_after if last.tokens_after is not None else None
             if grown is not None and grown < cfg.min_context_growth_since_compression:
@@ -220,19 +322,32 @@ class AdaptiveCompressionController:
             self._pending_reason = None
             self._skip("context_below_minimum", context=context_tokens)
             return False
-        block = self._block_reason(context_tokens)
+        block = self._block_reason(context_tokens, ignore_cooldown=self._pending_ignore_cooldown)
         if block:
             self._pending_reason = None
             self._skip(block, context=context_tokens)
             return False
-        self._emit("started", reason=self._pending_reason, context=context_tokens,
+        self._emit("started", reason=self._pending_reason, signal=self._pending_signal, context=context_tokens,
                    tps=statistics.median(self._slow_tps) if self._slow_tps else None)
         return True
+
+    @property
+    def pending_signal(self) -> Optional[str]:
+        return self._pending_signal if self.pending else None
 
     def describe_pending(self) -> str:
         """One status line for the surface printing the compaction notice (no content, numbers only)."""
         tps = statistics.median(self._slow_tps) if self._slow_tps else None
         baseline = self._registry.snapshot(self._route)[0] if self._route else None
+        sample = self._last_sample
+        if self._pending_signal == "prefill" and self._slow_prefill:
+            return f"prefill {statistics.median(self._slow_prefill):.0f} t/s"
+        if self._pending_signal == "cache":
+            return "repeated prompt-cache misses" + (f", {sample.prefill_seconds:.0f}s prefill"
+                                                     if sample and sample.prefill_seconds else "")
+        if self._pending_signal in ("tokens", "budget"):
+            return ("context size limit" if self._pending_signal == "tokens" else "shared session budget") + (
+                f", {sample.context_tokens} tokens" if sample else "")
         parts = [f"decode {tps:.1f} t/s" if tps is not None else "decode throughput degraded"]
         if baseline:
             parts.append(f"baseline {baseline:.1f} t/s")
@@ -251,7 +366,13 @@ class AdaptiveCompressionController:
             self._last_compaction = _Compaction(at=self._clock(), adaptive=True, tokens_before=tokens_before,
                                                 degraded_tps=None, judged=True)
         self._pending_reason = None
+        self._clear_streaks()
+
+    def _clear_streaks(self) -> None:
         self._slow_tps.clear()
+        self._slow_prefill.clear()
+        self._cache_miss_streak = 0
+        self._pending_ignore_cooldown = False
 
     def _start_compaction(self, *, adaptive: bool, tokens_before: int) -> None:
         degraded = statistics.median(self._slow_tps) if self._slow_tps else None
@@ -259,7 +380,7 @@ class AdaptiveCompressionController:
         self._last_compaction = _Compaction(at=self._clock(), adaptive=adaptive, tokens_before=tokens_before,
                                             degraded_tps=degraded, judged=degraded is None and not adaptive)
         self._pending_reason = None
-        self._slow_tps.clear()
+        self._clear_streaks()
         self._emit("cooldown_started", seconds=self.config.cooldown_seconds, adaptive=adaptive)
 
     # ── effectiveness ────────────────────────────────────────────────────
@@ -325,6 +446,13 @@ class AdaptiveCompressionController:
             "baseline_confident": count >= self.config.baseline_min_samples,
             "performance_ratio": (decode / baseline) if decode and baseline else None,
             "slow_streak": len(self._slow_tps),
+            "prefill_slow_streak": len(self._slow_prefill),
+            "cache_miss_streak": self._cache_miss_streak,
+            "cache_hit_ratio": sample.cache_hit_ratio if sample else None,
+            "prefill_tokens": sample.prefill_tokens if sample else None,
+            "prefill_seconds": sample.prefill_seconds if sample else None,
+            "pending_signal": self.pending_signal,
+            "session_budget": self.session_budget,
         }
 
 

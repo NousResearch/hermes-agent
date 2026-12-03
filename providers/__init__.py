@@ -194,6 +194,65 @@ def register_provider(profile: ProviderProfile) -> None:
         _sync_auth_registry()
 
 
+def _drop_auth_registry_mirror(name: str, profile: ProviderProfile) -> None:
+    """Remove any mirrored auth-registry row (and its aliases) added for *profile*."""
+    auth_mod = sys.modules.get("hermes_cli.auth")
+    plugin_auth_mod = sys.modules.get("hermes_cli.auth_plugin_providers")
+    if auth_mod is None or plugin_auth_mod is None:
+        return
+    mirrored = getattr(plugin_auth_mod, "PLUGIN_MIRRORED_PROVIDERS", None)
+    builtins = getattr(auth_mod, "BUILTIN_PROVIDER_IDS", frozenset())
+    registry = getattr(auth_mod, "PROVIDER_REGISTRY", None)
+    if not (
+        isinstance(mirrored, set)
+        and name in mirrored
+        and name not in builtins
+        and isinstance(registry, dict)
+    ):
+        return
+    dict.pop(registry, name, None)
+    for alias in profile.aliases:
+        if alias in builtins:
+            continue
+        row = dict.get(registry, alias)
+        if getattr(row, "id", None) == name:
+            dict.pop(registry, alias, None)
+    mirrored.discard(name)
+
+
+def unregister_provider(name: str, *, expected: ProviderProfile | None = None) -> bool:
+    """Remove a registered provider profile (identity-safe when *expected* is given).
+
+    Returns ``True`` when the profile was removed, ``False`` otherwise.
+    """
+    global _PROVIDER_LIST_CACHE, _REGISTRY_GENERATION
+    layer = _REGISTRATION_TARGET.get()
+    if layer is not None:
+        current = layer.registry.get(name)
+        if current is None or (expected is not None and current is not expected):
+            return False
+        del layer.registry[name]
+        layer.owner.pop(name, None)
+        for alias in list(layer.aliases):
+            if layer.aliases.get(alias) == name:
+                layer.aliases.pop(alias, None)
+        _REGISTRY_GENERATION += 1
+        return True
+
+    current = _REGISTRY.get(name)
+    if current is None or (expected is not None and current is not expected):
+        return False
+    del _REGISTRY[name]
+    _SOURCES.pop(name, None)
+    for alias in list(_ALIASES):
+        if _ALIASES.get(alias) == name:
+            _ALIASES.pop(alias, None)
+    _PROVIDER_LIST_CACHE = None
+    _REGISTRY_GENERATION += 1
+    _drop_auth_registry_mirror(name, current)
+    return True
+
+
 def bundled_profile(name: str) -> ProviderProfile | None:
     """Return the bundled registration even if a later profile shadows it.
 

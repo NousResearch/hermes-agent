@@ -1,4 +1,4 @@
-import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -7,9 +7,21 @@ import { pathToFileURL } from 'node:url'
 
 import { afterAll, afterEach, expect, test } from 'vitest'
 
-import { lockTiming } from '../scripts/build/node-deps-lock.mjs'
 import { pnpmCommand, prepareNodeDependencies } from '../scripts/build/node-deps.mjs'
-import { addExtraOnly, cli, createFixture, disposeTemplate, installs, json, pnpmVersion } from './node-deps-fixture.mjs'
+import {
+  addExtraOnly,
+  background,
+  cli,
+  createFixture,
+  disposeTemplate,
+  FAST_DEAD_LOCK,
+  installs,
+  json,
+  pnpmVersion,
+  slowPnpm,
+  until,
+  withLockTiming
+} from './node-deps-fixture.mjs'
 
 const roots = []
 const fixture = () => createFixture(roots)
@@ -24,78 +36,13 @@ afterAll(() => {
   disposeTemplate()
 })
 
-function withLockTiming(overrides, fn) {
-  const saved = { ...lockTiming }
-  Object.assign(lockTiming, overrides)
-
-  try {
-    return fn()
-  } finally {
-    Object.assign(lockTiming, saved)
-  }
-}
-
-const FAST_DEAD_LOCK = { grace: 150, poll: 40, stale: 300 }
-
-function slowPnpm(delay) {
-  const dir = mkdtempSync(join(tmpdir(), 'slow pnpm-'))
-  roots.push(dir)
-  const started = join(dir, 'started')
-  writeFileSync(
-    join(dir, 'pnpm'),
-    [
-      '#!/bin/sh',
-      `if [ "$1" = install ]; then trap 'kill $! 2>/dev/null; exit 130' INT; sleep ${delay} & echo "$$" >> '${started}'; wait $!; trap - INT; fi`,
-      `exec '${pnpmCommand()}' "$@"`,
-      ''
-    ].join('\n')
-  )
-  chmodSync(join(dir, 'pnpm'), 0o755)
-  json(join(dir, 'package.json'), { name: 'pnpm', version: pnpmVersion() })
-
-  return { env: env => ({ ...env, PATH: `${dir}${delimiter}${env.PATH}` }), started }
-}
-
-async function until(check) {
-  for (let tries = 0; !check(); tries++) {
-    if (tries > 300) {
-      throw new Error('timed out')
-    }
-
-    await new Promise(done => setTimeout(done, 40))
-  }
-}
-
-function background(source, env, ...args) {
-  const child = spawn(process.execPath, cli(source, ...args), { detached: true, env, stdio: 'pipe' })
-  let output = ''
-  child.stdout.on('data', data => { output += data })
-  child.stderr.on('data', data => { output += data })
-  const exit = new Promise(done => child.on('exit', (code, signal) => done({ code, output, signal })))
-
-  return {
-    alive: () => {
-      try {
-        process.kill(-child.pid, 0)
-
-        return true
-      } catch {
-        return false
-      }
-    },
-    exit,
-    kill: () => process.kill(-child.pid, 'SIGKILL'),
-    signal: (name, group) => process.kill(group ? -child.pid : child.pid, name)
-  }
-}
-
 test.skipIf(process.platform === 'win32')('a run killed mid-install gets the previous trees back on the next run', async () => {
   const { env, source } = fixture()
   const options = { env, reuse: true, source, workspaces: ['web'] }
   prepareNodeDependencies(options)
   const old = { lock: readFileSync(join(source, 'pnpm-lock.yaml')), manifest: readFileSync(join(source, 'web/package.json')) }
   addExtraOnly(source, env)
-  const pnpm = slowPnpm(30)
+  const pnpm = slowPnpm(roots, 30)
   const run = background(source, pnpm.env(env), '--workspace', 'web', '--reuse')
   await until(() => existsSync(pnpm.started))
   run.kill()
@@ -155,7 +102,7 @@ test.skipIf(process.platform === 'win32').each([
   const { env, source } = fixture()
   prepareNodeDependencies({ env, reuse: true, source, workspaces: ['web'] })
   addExtraOnly(source, env)
-  const pnpm = slowPnpm(30)
+  const pnpm = slowPnpm(roots, 30)
   const run = background(source, pnpm.env(env), '--workspace', 'web', '--reuse')
   await until(() => existsSync(pnpm.started))
   run.signal(signal, true)
@@ -182,7 +129,7 @@ test.skipIf(process.platform === 'win32')('an install whose lock watcher cannot 
       : spawn(file, args, ...rest)
   `
   )
-  const pnpm = slowPnpm(1)
+  const pnpm = slowPnpm(roots, 1)
   const run = background(source, { ...pnpm.env(env), NODE_OPTIONS: `--require ${JSON.stringify(fault)}` }, '--workspace', 'web', '--reuse')
   const { code, output } = await run.exit
 
@@ -234,7 +181,7 @@ test.skipIf(process.platform === 'win32')('a run killed mid-install does not res
   const { env, source } = fixture()
   prepareNodeDependencies({ env, reuse: true, source, workspaces: ['web'] })
   addExtraOnly(source, env)
-  const pnpm = slowPnpm(30)
+  const pnpm = slowPnpm(roots, 30)
   const run = background(source, pnpm.env(env), '--workspace', 'web', '--reuse')
   await until(() => existsSync(pnpm.started))
   run.kill()

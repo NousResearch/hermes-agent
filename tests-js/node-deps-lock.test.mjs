@@ -1,14 +1,26 @@
 import { spawn } from 'node:child_process'
-import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import fs, { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
-import { hostname, tmpdir } from 'node:os'
+import { hostname } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 
 import { afterAll, afterEach, expect, test } from 'vitest'
 
-import { lockTiming } from '../scripts/build/node-deps-lock.mjs'
 import { pnpmCommand, prepareNodeDependencies } from '../scripts/build/node-deps.mjs'
-import { addExtraOnly, cli, createFixture, disposeTemplate, json, pnpmVersion, webOnly } from './node-deps-fixture.mjs'
+import {
+  addExtraOnly,
+  background,
+  cli,
+  createFixture,
+  disposeTemplate,
+  FAST_DEAD_LOCK,
+  json,
+  pnpmVersion,
+  slowPnpm,
+  until,
+  webOnly,
+  withLockTiming
+} from './node-deps-fixture.mjs'
 
 const roots = []
 const fixture = () => createFixture(roots)
@@ -23,68 +35,11 @@ afterAll(() => {
   disposeTemplate()
 })
 
-function withLockTiming(overrides, fn) {
-  const saved = { ...lockTiming }
-  Object.assign(lockTiming, overrides)
-
-  try {
-    return fn()
-  } finally {
-    Object.assign(lockTiming, saved)
-  }
-}
-
-const FAST_DEAD_LOCK = { grace: 150, poll: 40, stale: 300 }
-
-function slowPnpm(delay) {
-  const dir = mkdtempSync(join(tmpdir(), 'slow pnpm-'))
-  roots.push(dir)
-  const started = join(dir, 'started')
-  writeFileSync(
-    join(dir, 'pnpm'),
-    [
-      '#!/bin/sh',
-      `if [ "$1" = install ]; then trap 'kill $! 2>/dev/null; exit 130' INT; sleep ${delay} & echo "$$" >> '${started}'; wait $!; trap - INT; fi`,
-      `exec '${pnpmCommand()}' "$@"`,
-      ''
-    ].join('\n')
-  )
-  chmodSync(join(dir, 'pnpm'), 0o755)
-  json(join(dir, 'package.json'), { name: 'pnpm', version: pnpmVersion() })
-
-  return { env: env => ({ ...env, PATH: `${dir}${delimiter}${env.PATH}` }), started }
-}
-
-async function until(check) {
-  for (let tries = 0; !check(); tries++) {
-    if (tries > 300) {
-      throw new Error('timed out')
-    }
-
-    await new Promise(done => setTimeout(done, 40))
-  }
-}
-
-function background(source, env, ...args) {
-  const child = spawn(process.execPath, cli(source, ...args), { detached: true, env, stdio: 'pipe' })
-  let output = ''
-  child.stdout.on('data', data => { output += data })
-  child.stderr.on('data', data => { output += data })
-  const exit = new Promise(done => child.on('exit', (code, signal) => done({ code, output, signal })))
-
-  return {
-    exit,
-    kill: () => process.kill(-child.pid, 'SIGKILL'),
-    resume: () => process.kill(-child.pid, 'SIGCONT'),
-    stop: () => process.kill(-child.pid, 'SIGSTOP')
-  }
-}
-
 test.skipIf(process.platform === 'win32')('a reuse check waits for an install running in the same checkout', async () => {
   const { env, source } = fixture()
   prepareNodeDependencies({ env, reuse: true, source, workspaces: ['web'] })
   addExtraOnly(source, env)
-  const pnpm = slowPnpm(1)
+  const pnpm = slowPnpm(roots, 1)
   const install = background(source, pnpm.env(env), '--workspace', 'web', '--reuse')
   await until(() => existsSync(pnpm.started))
   const reader = background(source, env, '--workspace', 'web', '--reuse', '--no-install')
@@ -145,7 +100,7 @@ test.skipIf(process.platform === 'win32')('waiting for a live install gives up w
   const { env, source } = fixture()
   prepareNodeDependencies({ env, reuse: true, source, workspaces: ['web'] })
   addExtraOnly(source, env)
-  const pnpm = slowPnpm(30)
+  const pnpm = slowPnpm(roots, 30)
   const install = background(source, pnpm.env(env), '--workspace', 'web', '--reuse')
   await until(() => existsSync(pnpm.started))
 
@@ -290,7 +245,7 @@ test.skipIf(process.platform === 'win32')('a transient heartbeat error does not 
     }
   `
   )
-  const pnpm = slowPnpm(30)
+  const pnpm = slowPnpm(roots, 30)
   const install = spawn(process.execPath, ['--require', fault, ...cli(source, '--workspace', 'web', '--reuse')], {
     detached: true,
     env: pnpm.env(env),

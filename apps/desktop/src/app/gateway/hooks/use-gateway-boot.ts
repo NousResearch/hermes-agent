@@ -756,6 +756,20 @@ export function useGatewayBoot({
         return
       }
 
+      const passiveClosedSignal =
+        !gatewayOpen() && (source === 'focus' || source === 'visibility')
+
+      // Window lifecycle noise is not an instruction to bypass reconnect backoff. A restore emits
+      // focus and visibility together; while the transport is already down, consuming those hints
+      // as manual retries repeatedly cancels the timer and recreates attempt zero.
+      if (passiveClosedSignal && (reconnectTimer !== null || wakeRecovery.isReconnecting())) {
+        if (wakeRecovery.isReconnecting()) {
+          wakeRecovery.noteWakeWhileReconnecting(source)
+        }
+
+        return
+      }
+
       clearReconnectTimer()
       resetReconnectBackoff()
       reconnectSecondaryGateways({ forceOpenSockets: forceOpenSocket })
@@ -772,7 +786,7 @@ export function useGatewayBoot({
         return
       }
 
-      const outcome = await wakeRecovery.probeLiveness()
+      const outcome = await wakeRecovery.probeLiveness(source)
 
       if (outcome.status === 'dead' && wakeRecovery.consumeForceClose(outcome.token)) {
         ownCloseReason = 'timeout'

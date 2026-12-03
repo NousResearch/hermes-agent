@@ -104,10 +104,18 @@ describe('run-tsrs.mjs typechecker selection', () => {
   test.runIf(HOST_SUPPORTED)(
     'a supported host whose native package is missing fails instead of passing on tsc',
     () => {
+      // Stand in for tsrs's launcher failing to resolve the host's native package. Exercising the
+      // real resolution would depend on what Node can reach from the temp dir on the runner.
       const { launcher, project } = makeRepo(TSRS_PKG.optionalDependencies)
+      const missing = `Cannot find the optional dependency ${HOST_PKG}`
+      writeFileSync(
+        path.join(path.dirname(path.dirname(path.dirname(launcher))), 'node_modules', 'tsrs', 'bin', 'tsrs'),
+        `process.stderr.write(${JSON.stringify(`${missing}\n`)}); process.exit(1)\n`
+      )
       const res = typecheck(launcher, project)
-      expect(res.status).not.toBe(0)
-      expect(res.output).toContain(`Cannot find the optional dependency ${HOST_PKG}`)
+      expect(res.status, res.output).toBe(1)
+      expect(res.output).toContain(missing)
+      expect(res.output).not.toContain('using tsc')
     },
     120000
   )

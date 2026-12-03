@@ -769,6 +769,9 @@ async def test_reply_batches_preserve_context_and_pending_delivery(
         await redispatch
     await asyncio.gather(*adapter._pending_text_batch_tasks.values())
     assert [call.args[0] for call in adapter.handle_message.await_args_list] == expected
+
+
+@pytest.mark.asyncio
 async def test_reply_boundary_flush_waits_for_the_batch_still_dispatching():
     """A batch flushed early because the next chunk replies to another message still dispatches
     after the chat's earlier batch settles (e.g. one waiting on a root-DM topic creation)."""

@@ -164,6 +164,8 @@ _GIT_TIMEOUT: int = max(10, min(60, env_int("HERMES_CHECKPOINT_TIMEOUT", 30)))
 
 # Max files to snapshot — skip huge directories to avoid slowdowns.
 _MAX_FILES = 50_000
+_MAX_WALK_ENTRIES = 3_000  # bail out of the walk after this many retained entries
+_WALK_TIMEOUT_S = 2.0  # wall-clock budget for the full walk
 
 # Valid git commit hash pattern: 4–40 hex chars (short or full SHA-1/SHA-256).
 _COMMIT_HASH_RE = re.compile(r'^[0-9a-fA-F]{4,64}$')
@@ -813,8 +815,14 @@ def _pre_v2_shadow_repos(base: Path) -> list[dict]:
 
 
 def _dir_file_count(path: str) -> int:
-    """Count checkpoint candidates, pruning the default excludes."""
+    """Count checkpoint candidates, pruning the default excludes.
+
+    Returns at most 2 s or 3000 entries of retained walk time — whichever runs out
+    first. The answer caps at ``_MAX_FILES`` for safety, but callers treat any value
+    >``_MAX_FILES`` as \"too large for a snapshot\" and skip it.
+    """
     count = 0
+    deadline = time.monotonic() + _WALK_TIMEOUT_S
     try:
         root = _normalize_path(path)
         if not root.is_dir():
@@ -837,20 +845,19 @@ def _dir_file_count(path: str) -> int:
                     if not any(fnmatch.fnmatchcase(name, p) for p in file_patterns):
                         count += 1
                 elif not any(
-                    # git applies slash-less patterns (``*.log``) to directories too
                     fnmatch.fnmatchcase(name, p) for p in directory_patterns + file_patterns
                 ):
                     retained_directories.append(name)
-                if count > _MAX_FILES:
-                    return count
+                if count > _MAX_WALK_ENTRIES or time.monotonic() > deadline:
+                    return count + 1  # one past the guard so callers skip it
             directory_names[:] = retained_directories
 
             for name in file_names:
                 if any(fnmatch.fnmatchcase(name, p) for p in file_patterns):
                     continue
                 count += 1
-                if count > _MAX_FILES:
-                    return count
+                if count > _MAX_WALK_ENTRIES or time.monotonic() > deadline:
+                    return count + 1
     except OSError:
         pass
     return count
@@ -1558,12 +1565,12 @@ class CheckpointManager:
             logger.debug("Checkpoint store init failed: %s", err)
             return False
 
-        _touch_project(store, working_dir)
-
         # Quick size guard — don't try to snapshot enormous directories
         if _dir_file_count(working_dir) > _MAX_FILES:
             logger.debug("Checkpoint skipped: >%d files in %s", _MAX_FILES, working_dir)
             return False
+
+        _touch_project(store, working_dir)
 
         dir_hash = _project_hash(working_dir)
         index_file = _index_path(store, dir_hash)

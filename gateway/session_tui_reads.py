@@ -279,21 +279,13 @@ def _idle_route(config: dict, model: str, row) -> tuple[str, str]:
     from agent.usage_anchor import CONTEXT_ROUTE_MODEL_CONFIG_KEY
     model_cfg = config.get('model') if isinstance(config.get('model'), dict) else {}
     provider = str(model_cfg.get('provider') or '')
-    configured = str(model_cfg.get('base_url') or '') or _provider_url(provider, config)
     ran = (row.model_config if row is not None else {}).get(CONTEXT_ROUTE_MODEL_CONFIG_KEY) or {}
-    ran_url = str(ran.get('base_url') or '')
-    # The configured endpoint wins once it names another host than the one the call ran on (an edited
-    # model.base_url or named endpoint); a built-in provider's table URL never overrides a mirror.
-    explicit = bool(model_cfg.get('base_url')) or _named_endpoint(provider, config)
-    held = ran.get('model') == model and str(ran.get('provider') or '').lower() in ('', provider.lower())
-    if held and ran_url and not (explicit and configured.rstrip('/') != ran_url.rstrip('/')):
-        return provider or str(ran.get('provider') or ''), ran_url
-    return provider, configured
-
-
-def _named_endpoint(provider: str, config: dict) -> bool:
-    from hermes_cli.runtime_provider_custom import _get_named_custom_provider
-    return bool(provider) and bool(_get_named_custom_provider(provider, config=config, resolve_credentials=False))
+    # The endpoint the call actually used wins over any reading of config: the runtime resolver ranks env
+    # (CUSTOM_BASE_URL, OPENROUTER_BASE_URL) above config, so config cannot say which one it picked. An
+    # endpoint edit with the model unchanged therefore shows on the next turn, never a persistently wrong one.
+    if ran.get('base_url') and ran.get('model') == model and str(ran.get('provider') or '').lower() in ('', provider.lower()):
+        return provider or str(ran.get('provider') or ''), str(ran['base_url'])
+    return provider, str(model_cfg.get('base_url') or '') or _provider_url(provider, config)
 
 
 def _provider_url(provider: str, config: dict) -> str:

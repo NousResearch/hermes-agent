@@ -123,8 +123,12 @@ def load_managed_config(*, strict: bool = False) -> dict:
 
     if not get_config_backend().honors_managed_config():
         return {}
-    return _load_managed_file("config.yaml", _CONFIG_CACHE, lambda p: fast_safe_load(p.read_text(encoding="utf-8-sig")) or {},
-                              strict=strict)
+    return _load_managed_file("config.yaml", _CONFIG_CACHE, _parse_managed_config, strict=strict)
+
+
+def _parse_managed_config(path: Path):
+    doc = fast_safe_load(path.read_text(encoding="utf-8-sig"))
+    return {} if doc is None else doc  # an empty file is an empty layer; `[]` or `false` is malformed
 
 
 def load_managed_env() -> dict[str, str]:

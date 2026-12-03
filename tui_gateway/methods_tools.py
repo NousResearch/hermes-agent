@@ -1595,14 +1595,6 @@ def _(rid, params: dict) -> dict:
     return _ok(rid, res)
 
 
-@_mcp_rpc("set_tools")
-def _(rid, params: dict) -> dict:
-    """Persist include/exclude tool filters for either a config or plugin MCP server."""
-    res, err = _tools_mod("tui_gateway.mcp_rpc_helpers").set_mcp_server_tools_rpc(
-        _str_arg(params, "name"), include=params.get("include"), exclude=params.get("exclude"))
-    return _err(rid, *err) if err else _ok(rid, res)
-
-
 @_mcp_rpc("remove")
 def _(rid, params: dict) -> dict:
     """Remove a server from the profile's config.yaml → ``{ok: true, removed: true}``."""

@@ -512,26 +512,6 @@ method("mcp.servers.test", params=McpServersTestParams, result=McpServersTestRes
        doc="Return live server tools when connected (unless refresh=true), else probe; OAuth without token is not ok.")
 
 
-class McpToolsFilter(Result):
-    include: list[str] | None = None
-    exclude: list[str] | None = None
-
-
-class McpServersSetToolsParams(McpServerNameParams):
-    include: list[str] | None = None
-    exclude: list[str] | None = None
-
-
-class McpServersSetToolsResult(Result):
-    ok: bool
-    name: str
-    tools: McpToolsFilter | None = None
-
-
-method("mcp.servers.set_tools", params=McpServersSetToolsParams, result=McpServersSetToolsResult,
-       doc="Persist per-server include/exclude tool filters for both config and plugin MCP servers.")
-
-
 class McpServersRemoveResult(Result):
     ok: bool
     removed: bool

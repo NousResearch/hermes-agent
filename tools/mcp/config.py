@@ -712,14 +712,11 @@ def _portable_mcp_servers(safe_servers: dict[str, dict], rejected: frozenset[str
     carried_keys = (*CONFIG_KEYS, "trust")
     try:
         from hermes_cli.config import load_config  # health: allow PLC0415 -- lazy CLI import avoids circular startup import
+        from hermes_cli.mcp_config import get_mcp_tools_override  # health: allow PLC0415 -- lazy CLI import avoids circular startup import
         from hermes_cli.plugins import discover_plugins, get_plugin_manager
-        from hermes_cli.plugins_state import get_plugin_mcp_tools_override  # health: allow PLC0415 -- lazy CLI import avoids circular startup import
         discover_plugins()
-        manager = get_plugin_manager()
-        portable = _render_portable_mcp_servers(manager.get_portable_mcp_servers())
-        owners_fn = getattr(manager, "get_portable_mcp_server_plugins", None)
-        owners = owners_fn() if callable(owners_fn) else {}
-        user_cfg = load_config() if owners else {}
+        portable = _render_portable_mcp_servers(get_plugin_manager().get_portable_mcp_servers())
+        user_cfg = load_config() if portable else {}
         # A native entry replaces the package's command, which never spawns: only its budget is merged, so
         # only the budget is checked (a suspicious unused command must not strip the replacement's limits).
         replaced = {n: c for n, c in portable.items() if n in safe_servers and n not in rejected}
@@ -743,8 +740,7 @@ def _portable_mcp_servers(safe_servers: dict[str, dict], rejected: frozenset[str
                     logger.warning("Portable MCP server '%s' conflicts with native config; skipping", name)
             else:
                 entry = dict(cfg)
-                plugin_id = owners.get(name)
-                if plugin_id and (tools_override := get_plugin_mcp_tools_override(user_cfg, plugin_id, name)):
+                if tools_override := get_mcp_tools_override(user_cfg, name):
                     entry["tools"] = tools_override
                 safe_servers[name] = entry
     except Exception:

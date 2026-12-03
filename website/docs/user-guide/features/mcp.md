@@ -761,6 +761,9 @@ simultaneous provider calls. Tune it in `config.yaml`:
 ```yaml
 mcp:
   discovery_concurrency: 4   # max simultaneous server connects; 0 = unlimited
+  tools:                     # per-server include/exclude overrides for plugin MCP servers
+    meshy:
+      exclude: [delete_model]
 ```
 
 A pass with more servers than the cap runs in waves; each wave keeps the usual 120 s budget (whole

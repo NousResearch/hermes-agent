@@ -2005,24 +2005,6 @@
       }
     },
     {
-      "name": "mcp.servers.set_tools",
-      "summary": "Persist per-server include/exclude tool filters for both config and plugin MCP servers.",
-      "params": [
-        {
-          "name": "params",
-          "schema": {
-            "$ref": "#/components/schemas/McpServersSetToolsParams"
-          }
-        }
-      ],
-      "result": {
-        "name": "result",
-        "schema": {
-          "$ref": "#/components/schemas/McpServersSetToolsResult"
-        }
-      }
-    },
-    {
       "name": "mcp.servers.status",
       "summary": "Cached runtime state per configured server; never connects, probes, or starts auth.",
       "params": [
@@ -24938,92 +24920,6 @@
         "title": "McpServersSetApiKeyResult",
         "type": "object"
       },
-      "McpServersSetToolsParams": {
-        "additionalProperties": false,
-        "properties": {
-          "profile": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Profile"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "include": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Include"
-          },
-          "exclude": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Exclude"
-          }
-        },
-        "required": [
-          "name"
-        ],
-        "title": "McpServersSetToolsParams",
-        "type": "object"
-      },
-      "McpServersSetToolsResult": {
-        "additionalProperties": false,
-        "properties": {
-          "ok": {
-            "title": "Ok",
-            "type": "boolean"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "tools": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/McpToolsFilter"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          }
-        },
-        "required": [
-          "ok",
-          "name"
-        ],
-        "title": "McpServersSetToolsResult",
-        "type": "object"
-      },
       "McpServersStatusResult": {
         "additionalProperties": false,
         "properties": {
@@ -25206,43 +25102,6 @@
           }
         },
         "title": "McpToolAnnotations",
-        "type": "object"
-      },
-      "McpToolsFilter": {
-        "additionalProperties": false,
-        "properties": {
-          "include": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Include"
-          },
-          "exclude": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Exclude"
-          }
-        },
-        "title": "McpToolsFilter",
         "type": "object"
       },
       "MessageCompletePayload": {

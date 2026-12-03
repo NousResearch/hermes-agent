@@ -6,7 +6,7 @@ import logging
 import os
 import re
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from hermes_cli.config import (
     cfg_get,
@@ -539,6 +539,44 @@ def _probe_single_server(
     return tools_found
 
 
+def normalize_mcp_tools_filter(raw: object) -> dict[str, list[str]] | None:
+    """Validate and normalize an MCP ``tools`` filter (``include`` / ``exclude`` lists)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError("tools filter must be an object with optional 'include' or 'exclude' lists")
+    out: dict[str, list[str]] = {}
+    for key in ("include", "exclude"):
+        if key not in raw or raw[key] is None:
+            continue
+        items = raw[key]
+        if not isinstance(items, (list, tuple)):
+            raise ValueError(f"tools.{key} must be a list of tool names")
+        cleaned = [item.strip() for item in items if isinstance(item, str) and item.strip()]
+        if len(cleaned) != len(items):
+            raise ValueError(f"tools.{key} entries must be non-empty strings")
+        if key == "include" or cleaned:
+            out[key] = list(dict.fromkeys(cleaned))
+    if "include" in out:
+        out.pop("exclude", None)
+    return out or None
+
+
+def get_mcp_tools_override(config: object, server_name: str) -> dict[str, list[str]] | None:
+    """Read ``mcp.tools.<server_name>`` from config if present and valid."""
+    if not isinstance(config, Mapping):
+        return None
+    mcp_cfg = config.get("mcp")
+    tools_map = mcp_cfg.get("tools") if isinstance(mcp_cfg, Mapping) else None
+    raw = tools_map.get(server_name) if isinstance(tools_map, Mapping) else None
+    if not isinstance(raw, Mapping):
+        return None
+    try:
+        return normalize_mcp_tools_filter(raw)
+    except ValueError:
+        return None
+
+
 def save_mcp_server_tools_filter(
     name: str,
     *,
@@ -547,12 +585,11 @@ def save_mcp_server_tools_filter(
 ) -> dict[str, list[str]] | None:
     """Persist a ``tools`` filter (``include`` / ``exclude``) for either a config or plugin MCP server.
 
-    Plugin-provided servers write only to ``plugins.entries.<plugin_id>.mcp_tools.<name>`` and
-    never touch ``mcp_servers``. Raises ``KeyError`` when ``name`` does not exist, ``ValueError``
-    on invalid filter shapes, and ``PermissionError`` when config is managed.
+    Config-owned servers update ``mcp_servers.<name>.tools``; plugin-provided servers store overrides
+    under ``mcp.tools.<name>`` without writing into ``mcp_servers``.
     """
     from hermes_cli import config as config_mod
-    from hermes_cli.plugins_state import normalize_mcp_tools_filter, save_plugin_mcp_tools_override
+    from hermes_cli import managed_scope
     from tui_gateway.mcp_rpc_helpers import server_configs_with_sources
 
     raw_filter: dict[str, Any] = {}
@@ -565,8 +602,33 @@ def save_mcp_server_tools_filter(
     servers, plugins = server_configs_with_sources(_get_mcp_servers())
     if name not in servers:
         raise KeyError(f"Server '{name}' not found")
-    if plugin := plugins.get(name):
-        return save_plugin_mcp_tools_override(plugin, name, normalized)
+    if plugins.get(name):
+        if config_mod.is_managed():
+            raise PermissionError("MCP tool settings cannot be changed in a managed install")
+        if managed_scope.is_key_managed(f"mcp.tools.{name}"):
+            raise PermissionError(f"MCP tool setting 'mcp.tools.{name}' is administrator-managed")
+        with config_mod._CONFIG_LOCK:
+            raw_cfg = config_mod.read_user_config_raw()
+            mcp_cfg = raw_cfg.get("mcp")
+            if not isinstance(mcp_cfg, dict):
+                mcp_cfg = {}
+            tools_map = mcp_cfg.get("tools")
+            if not isinstance(tools_map, dict):
+                tools_map = {}
+            if normalized is None:
+                if name in tools_map:
+                    tools_map.pop(name, None)
+                    if not tools_map:
+                        mcp_cfg.pop("tools", None)
+                    if not mcp_cfg:
+                        raw_cfg.pop("mcp", None)
+                    config_mod.atomic_config_replace(config_mod.get_config_path(), raw_cfg)
+                return None
+            tools_map[name] = normalized
+            mcp_cfg["tools"] = tools_map
+            raw_cfg["mcp"] = mcp_cfg
+            config_mod.atomic_config_replace(config_mod.get_config_path(), raw_cfg)
+        return normalized
 
     with config_mod._CONFIG_LOCK:
         raw_cfg = config_mod.read_user_config_raw()

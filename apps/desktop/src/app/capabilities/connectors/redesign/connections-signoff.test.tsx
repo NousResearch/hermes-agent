@@ -12,42 +12,33 @@ import type { HostedConnectorsView } from '../data/queries'
 import { asConnectorError } from '../data/rpc'
 import type { ConnectorCardModel } from '../types'
 
-import { ConnectionSheet } from './connection-sheet'
+import { ConnectionSheet, type ConnectionSheetProps } from './connection-sheet'
 import { ConnectionToolsPage } from './connection-tools-page'
 
 vi.mock('../data/queries', () => ({
-  useConnectorTools: () => ({
-    refresh: () => undefined,
-    retry: () => undefined,
-    signedOut: false,
-    status: null,
-    tools: []
-  })
+  useConnectorTools: () => ({ refresh: () => undefined, retry: () => undefined, signedOut: false, status: null, tools: [] })
 }))
 
 const ok = (): Promise<WriteOutcome> => Promise.resolve({ ok: true })
 const fail = (): Promise<WriteOutcome> => Promise.resolve({ ok: false, error: asConnectorError(new Error('nope')) })
 
-function hostedView(): HostedConnectorsView {
-  return {
-    accounts: [],
-    accountsLoaded: true,
-    listSlugs: new Set(),
-    phase: 'ready',
-    policy: { member: null, others: [] },
-    refetch: vi.fn(),
-    retryRules: vi.fn(),
-    rows: [],
-    rulesFailed: false,
-    rulesSignedOut: false,
-    titles: {}
-  }
+const HOSTED: HostedConnectorsView = {
+  accounts: [],
+  accountsLoaded: true,
+  listSlugs: new Set(),
+  phase: 'ready',
+  policy: { member: null, others: [] },
+  refetch: vi.fn(),
+  retryRules: vi.fn(),
+  rows: [],
+  rulesFailed: false,
+  rulesSignedOut: false,
+  titles: {}
 }
 
-function pluginCard(overrides: Partial<ConnectorCardModel> = {}): ConnectorCardModel {
+function pluginCard(localOverrides: Partial<NonNullable<ConnectorCardModel['ways']['local']>> = {}): ConnectorCardModel {
   return {
     description: 'Generate 3D models via Meshy',
-    fact: { count: 3, key: 'tools' },
     inCatalog: false,
     name: 'Meshy',
     plugin: 'meshy',
@@ -59,21 +50,20 @@ function pluginCard(overrides: Partial<ConnectorCardModel> = {}): ConnectorCardM
       hosted: null,
       local: {
         authType: 'none',
-        fact: { count: 3, key: 'tools' },
         installed: true,
         plugin: 'meshy',
         serverEnabled: true,
         serverName: 'meshy',
         state: 'connected',
-        target: 'npx -y @meshy/mcp-server'
+        target: 'npx -y @meshy/mcp-server',
+        ...localOverrides
       }
-    },
-    ...overrides
+    }
   }
 }
 
-function makeController(overrides: Partial<McpServersController> = {}): McpServersController {
-  return {
+const makeController = (overrides: Partial<McpServersController> = {}) =>
+  ({
     authenticate: vi.fn(async () => undefined),
     probes: {},
     runProbe: vi.fn(async () => undefined),
@@ -81,98 +71,60 @@ function makeController(overrides: Partial<McpServersController> = {}): McpServe
     setServerEnabled: vi.fn(async () => undefined),
     setServerTools: vi.fn(async () => true),
     ...overrides
-  } as unknown as McpServersController
-}
+  }) as unknown as McpServersController
+
+const sheetElement = (props: Partial<ConnectionSheetProps>) => (
+  <MemoryRouter>
+    <I18nProvider>
+      <ConnectionSheet
+        agentControls
+        card={pluginCard()}
+        controller={makeController()}
+        hosted={HOSTED}
+        installing={false}
+        onClose={vi.fn()}
+        onConnect={ok}
+        onDisconnectApp={ok}
+        onGiveUp={vi.fn()}
+        onInstall={vi.fn()}
+        onOpenToolsPage={vi.fn()}
+        onReconnect={vi.fn()}
+        onRemoveAccount={fail}
+        onRemoveLocalServer={vi.fn()}
+        onRenameAccount={ok}
+        profile="default"
+        togglePending={false}
+        {...props}
+      />
+    </I18nProvider>
+  </MemoryRouter>
+)
 
 describe('Desktop Connections sign-off contracts', () => {
-  beforeEach(() => {
-    stubMenuDomApis()
-  })
+  beforeEach(() => stubMenuDomApis())
+  afterEach(() => cleanup())
 
-  afterEach(() => {
-    cleanup()
-  })
-
-  it('shows honest loading state instead of Review all 0 while probing, then renders real MCP annotation facets', () => {
-    const loadingController = makeController({ probes: { meshy: 'probing' } })
-    const { rerender } = render(
-      <MemoryRouter>
-        <I18nProvider>
-          <ConnectionSheet
-            agentControls
-            card={pluginCard({ fact: undefined, ways: { hosted: null, local: { installed: true, plugin: 'meshy', serverEnabled: true, serverName: 'meshy', state: 'connected', target: 'npx meshy' } } })}
-            controller={loadingController}
-            hosted={hostedView()}
-            installing={false}
-            onClose={vi.fn()}
-            onConnect={ok}
-            onDisconnectApp={ok}
-            onGiveUp={vi.fn()}
-            onInstall={vi.fn()}
-            onOpenToolsPage={vi.fn()}
-            onReconnect={vi.fn()}
-            onRemoveAccount={fail}
-            onRemoveLocalServer={vi.fn()}
-            onRenameAccount={ok}
-            profile="default"
-            togglePending={false}
-          />
-        </I18nProvider>
-      </MemoryRouter>
-    )
+  it('shows loading state instead of Review all 0 while probing, then maps MCP annotations to facets', () => {
+    const { rerender } = render(sheetElement({ controller: makeController({ probes: { meshy: 'probing' } }) }))
 
     expect(screen.queryByText('Review all 0')).toBeNull()
     expect(screen.getByText('Reading the tool list')).toBeTruthy()
 
-    const loadedController = makeController({
-      probes: {
-        meshy: {
-          ok: true,
-          tools: [
-            {
-              name: 'list_models',
-              description: 'List models',
-              annotations: { readOnlyHint: true, destructiveHint: false }
-            },
-            {
-              name: 'create_model',
-              description: 'Create a 3D model',
-              annotations: { readOnlyHint: false, destructiveHint: false }
-            },
-            {
-              name: 'delete_model',
-              description: 'Delete a model',
-              annotations: { readOnlyHint: false, destructiveHint: true }
-            }
-          ]
-        }
-      }
-    })
-
     rerender(
-      <MemoryRouter>
-        <I18nProvider>
-          <ConnectionSheet
-            agentControls
-            card={pluginCard()}
-            controller={loadedController}
-            hosted={hostedView()}
-            installing={false}
-            onClose={vi.fn()}
-            onConnect={ok}
-            onDisconnectApp={ok}
-            onGiveUp={vi.fn()}
-            onInstall={vi.fn()}
-            onOpenToolsPage={vi.fn()}
-            onReconnect={vi.fn()}
-            onRemoveAccount={fail}
-            onRemoveLocalServer={vi.fn()}
-            onRenameAccount={ok}
-            profile="default"
-            togglePending={false}
-          />
-        </I18nProvider>
-      </MemoryRouter>
+      sheetElement({
+        controller: makeController({
+          probes: {
+            meshy: {
+              ok: true,
+              tools: [
+                { name: 'list_models', description: 'List', annotations: { readOnlyHint: true } },
+                { name: 'create_model', description: 'Create', annotations: { readOnlyHint: false } },
+                { name: 'delete_model', description: 'Delete', annotations: { destructiveHint: true } }
+              ]
+            }
+          }
+        })
+      })
     )
 
     expect(screen.getByText('Review all 3')).toBeTruthy()
@@ -183,18 +135,6 @@ describe('Desktop Connections sign-off contracts', () => {
 
   it('unlocks plugin MCP tool switches and surfaces save errors in ToolsSaveBar', async () => {
     const setServerTools = vi.fn(async () => false)
-    const controller = makeController({
-      probes: {
-        meshy: {
-          ok: true,
-          tools: [
-            { name: 'list_models', description: 'List models', annotations: { readOnlyHint: true } },
-            { name: 'delete_model', description: 'Delete a model', annotations: { destructiveHint: true } }
-          ]
-        }
-      },
-      setServerTools
-    })
 
     render(
       <MemoryRouter>
@@ -202,8 +142,19 @@ describe('Desktop Connections sign-off contracts', () => {
           <ConnectionToolsPage
             agentControls
             card={pluginCard()}
-            controller={controller}
-            hosted={hostedView()}
+            controller={makeController({
+              probes: {
+                meshy: {
+                  ok: true,
+                  tools: [
+                    { name: 'list_models', description: 'List', annotations: { readOnlyHint: true } },
+                    { name: 'delete_model', description: 'Delete', annotations: { destructiveHint: true } }
+                  ]
+                }
+              },
+              setServerTools
+            })}
+            hosted={HOSTED}
             onBack={vi.fn()}
             onDisconnect={vi.fn()}
             onReconnect={vi.fn()}
@@ -216,74 +167,33 @@ describe('Desktop Connections sign-off contracts', () => {
     const toggle = screen.getByRole('switch', { name: 'Turn Delete model off' })
     expect(toggle.hasAttribute('disabled')).toBe(false)
     fireEvent.click(toggle)
-
-    const save = screen.getByRole('button', { name: 'Save' })
-    fireEvent.click(save)
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(setServerTools).toHaveBeenCalled())
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Those tool rules were not saved.'))
   })
 
-  it('shows plugin provenance with Configure in Plugins link and exposes Reconnect for connected OAuth HTTP servers', async () => {
+  it('shows plugin provenance with Plugins link and exposes Reconnect on connected OAuth HTTP servers', async () => {
     const onOpenPlugins = vi.fn()
     const authenticate = vi.fn(async () => undefined)
-    const runProbe = vi.fn(async () => undefined)
-    const oauthPluginCard = pluginCard({
-      ways: {
-        hosted: null,
-        local: {
-          authType: 'oauth',
-          canAuthenticate: true,
-          installed: true,
-          plugin: 'meshy',
-          serverEnabled: true,
-          serverName: 'meshy',
-          state: 'connected',
-          target: 'https://mcp.meshy.example/mcp'
-        }
-      }
-    })
-    const controller = makeController({
-      authenticate,
-      probes: { meshy: { ok: true, tools: [{ name: 'list_models', description: 'List models' }] } },
-      runProbe
-    })
 
     render(
-      <MemoryRouter>
-        <I18nProvider>
-          <ConnectionSheet
-            agentControls
-            card={oauthPluginCard}
-            controller={controller}
-            hosted={hostedView()}
-            installing={false}
-            onClose={vi.fn()}
-            onConnect={ok}
-            onDisconnectApp={ok}
-            onGiveUp={vi.fn()}
-            onInstall={vi.fn()}
-            onOpenPlugins={onOpenPlugins}
-            onOpenToolsPage={vi.fn()}
-            onReconnect={vi.fn()}
-            onRemoveAccount={fail}
-            onRemoveLocalServer={vi.fn()}
-            onRenameAccount={ok}
-            profile="default"
-            togglePending={false}
-          />
-        </I18nProvider>
-      </MemoryRouter>
+      sheetElement({
+        card: pluginCard({ authType: 'oauth', canAuthenticate: true, target: 'https://mcp.meshy.example/mcp' }),
+        controller: makeController({
+          authenticate,
+          probes: { meshy: { ok: true, tools: [{ name: 'list_models', description: 'List' }] } }
+        }),
+        onOpenPlugins
+      })
     )
 
     expect(screen.getByText('Provided by plugin meshy')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Open the Plugins tab' }))
     expect(onOpenPlugins).toHaveBeenCalledWith('meshy')
 
-    // Open header menu -> should show Reconnect for connected OAuth HTTP server + Refresh tool list
     fireEvent.pointerDown(screen.getByRole('button', { name: 'More options' }))
-    const reconnect = await screen.findByRole('menuitem', { name: 'Reconnect' })
-    fireEvent.click(reconnect)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Reconnect' }))
     expect(authenticate).toHaveBeenCalledWith('meshy')
   })
 })

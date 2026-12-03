@@ -17,8 +17,8 @@ def server_configs_with_sources(config_servers: Mapping[str, dict]) -> tuple[dic
     plugins: dict[str, str | None] = {name: None for name in servers}
     try:
         from hermes_cli.config import load_config
+        from hermes_cli.mcp_config import get_mcp_tools_override
         from hermes_cli.plugins import discover_plugins, get_plugin_manager
-        from hermes_cli.plugins_state import get_plugin_mcp_tools_override
         from tools.mcp.config import _filter_suspicious_mcp_servers
 
         discover_plugins()
@@ -26,15 +26,14 @@ def server_configs_with_sources(config_servers: Mapping[str, dict]) -> tuple[dic
         portable = _filter_suspicious_mcp_servers(manager.get_portable_mcp_servers())
         owners_fn = getattr(manager, "get_portable_mcp_server_plugins", None)
         owners = owners_fn() if callable(owners_fn) else {}
-        user_cfg = load_config() if owners else {}
+        user_cfg = load_config() if portable else {}
         for name, cfg in portable.items():
             if name not in servers:
                 entry = dict(cfg)
-                plugin_id = owners.get(name)
-                if plugin_id and (tools_override := get_plugin_mcp_tools_override(user_cfg, plugin_id, name)):
+                if tools_override := get_mcp_tools_override(user_cfg, name):
                     entry["tools"] = tools_override
                 servers[name] = entry
-                plugins[name] = plugin_id
+                plugins[name] = owners.get(name)
     except Exception:
         pass
     return servers, plugins
@@ -70,26 +69,6 @@ def test_mcp_server_rpc(name: str, cfg: dict, *, refresh: bool = False) -> dict[
             "oauth_needed": needs_oauth_token,
             "oauth_tokens_present": mc._oauth_tokens_present(name) if needs_oauth_token else None,
         }
-
-
-def set_mcp_server_tools_rpc(
-    name: str, *, include: list[str] | None = None, exclude: list[str] | None = None
-) -> tuple[dict[str, Any] | None, tuple[int, str] | None]:
-    """Persist per-server tool filter for ``mcp.servers.set_tools``; returns ``(result, error_tuple)``."""
-    from hermes_cli import mcp_config as mc
-    from hermes_cli.config_backend import ConfigIgnoredError, user_config_ignored
-
-    if user_config_ignored():
-        return None, (4001, str(ConfigIgnoredError()))
-    try:
-        tools = mc.save_mcp_server_tools_filter(name, include=include, exclude=exclude)
-    except KeyError as exc:
-        return None, (4064, str(exc))
-    except PermissionError as exc:
-        return None, (4003, str(exc))
-    except ValueError as exc:
-        return None, (4063, str(exc))
-    return {"ok": True, "name": name, "tools": tools}, None
 
 
 def start_mcp_oauth_rpc(

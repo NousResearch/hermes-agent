@@ -573,15 +573,18 @@
   display: inline;
   overflow: visible;
 }
+:root:not([data-shell='portal']) [data-room-composer-grid] .room-composer-send-icon-portal {
+  display: none;
+}
 
 :root[data-shell='portal'] [data-room-composer-grid] .room-composer-send-icon-classic {
   display: none;
 }
+
 :root[data-shell='portal'] [data-room-composer-grid] .room-composer-send-icon-portal {
   display: inline-flex;
   color: var(--ui-text-tertiary);
 }
-
 @media (max-width: 639.98px), (max-height: 30rem) {
   :root[data-shell='portal'] [data-room-composer] {
     padding-bottom: var(--portal-space-compact);

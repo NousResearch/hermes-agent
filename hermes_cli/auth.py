@@ -30,7 +30,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Literal, Optional, Tuple
 from urllib.parse import urlparse
 
-from hermes_constants import OPENROUTER_BASE_URL, hermes_home_key, mkdir_under_hermes_home, secure_parent_dir
+from agent.auxiliary_unavailable import no_provider_message_for_profile
+from hermes_constants import OPENROUTER_BASE_URL, display_hermes_home, hermes_home_key, mkdir_under_hermes_home, secure_parent_dir
 from agent.credential_persistence import sanitize_borrowed_credential_payload
 from hermes_cli.auth_store_paths import _resolved_key, open_lock_file, store_lock_path
 from hermes_cli.auth_store_read import read_store_text
@@ -1685,11 +1686,10 @@ def resolve_provider(
             return "bedrock"
     except ImportError:
         pass  # boto3 not installed
-    from hermes_constants import display_hermes_home
-    raise AuthError(
+    raise AuthError(no_provider_message_for_profile() or (
         "Hermes is not connected to any AI provider yet. Run `hermes model` to pick one, type `/login` in chat, "
         f"or add a key with `hermes auth add <provider>`. (Advanced: put an API key such as OPENROUTER_API_KEY in "
-        f"{display_hermes_home()}/.env.)",
+        f"{display_hermes_home()}/.env.)"),
         code="no_provider_configured")
 
 

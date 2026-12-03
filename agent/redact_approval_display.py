@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextvars
 import re
 import unicodedata
+from typing import Callable
 
 # Approval-prompt display integrity: the copy a human approves must show everything that will run.
 # Code points that render as nothing or as a line break become visible escapes: every control,
@@ -105,3 +106,33 @@ def split_shell_value(value: str) -> tuple[str, str]:
         # so the first separator inside it still marks the command boundary.
         return value[:first_inner_sep], value[first_inner_sep:]
     return value, ""
+
+
+# A value that only NAMES a variable (``$DB_PASS``, ``${TOKEN}``, ``$HOME/.ssh/agent.sock``)
+# is a reference, not a credential. Any other ``$`` value (``${UNSET:-abc}``) carries a
+# literal that becomes the value, so the reference rule does not cover it.
+PURE_REFERENCE_RE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*(?:\[(?:[0-9]+|[A-Za-z_][A-Za-z0-9_]*|\$[A-Za-z_][A-Za-z0-9_]*)\])?\}|[0-9@*#?$!-])(?:/[A-Za-z0-9._~+,\-@]*)*")
+
+
+def redact_shell_tail(tail: str, redact_segment: Callable[[str], str]) -> str:
+    """Redact the command a shell separator introduces; ``tail`` starts with the separator.
+
+    The tail can glue further commands the same way, so walk it segment by segment and
+    run ``redact_segment`` (the assignment passes) on each segment once. Recursing into the full pass set
+    for every segment instead re-ran each pass on every shorter remainder, and a chain
+    of glued assignments blew up exponentially."""
+    parts, rest = [], tail
+    while rest:
+        # Keep the whole separator run (``&&``, ``||``, a lone ``;``/``|``/``&``/``)``):
+        # a remainder starting with a separator is one unsplittable segment to
+        # split_shell_value, which would put the recursion back on the table.
+        i = 0
+        while i < len(rest) and rest[i] in ";|&)":
+            i += 1
+        parts.append(rest[:i])
+        rest = rest[i:]
+        if not rest:
+            break
+        segment, rest = split_shell_value(rest)
+        parts.append(redact_segment(segment))
+    return "".join(parts)

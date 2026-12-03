@@ -16,7 +16,7 @@ from urllib.parse import unquote_plus
 # Shared with agent/file_safety's read-block list so the two defenses can't
 # drift: a blocked file_tools read that falls back to ``cat`` is still caught.
 from agent.file_safety import _BLOCKED_PROJECT_ENV_BASENAMES as _ENV_FILE_BASENAMES
-from agent.redact_approval_display import SHELL_COMMAND_DISPLAY, split_shell_value
+from agent.redact_approval_display import PURE_REFERENCE_RE, SHELL_COMMAND_DISPLAY, redact_shell_tail, split_shell_value
 from agent.redact_approval_display import sanitize_command_for_display  # re-exported: callers import it from agent.redact
 from agent.redact_command_segments import _command_segments
 from agent.redact_connstr import _CONNSTR_GATE, _CONNSTR_SECRET_KEY_RE, _KV_CONNSTR_GATE_RE, _redact_kv_connection_strings
@@ -946,12 +946,6 @@ def _mask_token(token: str) -> str:
 _REDACTION_MARKER_RE = re.compile(r"\*{3}|«redacted(?::[^»\s]*|-secret)»|\[REDACTED(?: PRIVATE KEY\])?")
 
 
-# A value that only NAMES a variable (``$DB_PASS``, ``${TOKEN}``, ``$HOME/.ssh/agent.sock``)
-# is a reference, not a credential. Any other ``$`` value (``${UNSET:-abc}``) carries a
-# literal that becomes the value, so the reference rule does not cover it.
-_PURE_REFERENCE_RE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*(?:\[(?:[0-9]+|[A-Za-z_][A-Za-z0-9_]*|\$[A-Za-z_][A-Za-z0-9_]*)\])?\}|[0-9@*#?$!-])(?:/[A-Za-z0-9._~+,\-@]*)*")
-
-
 def _is_redaction_marker(match: "re.Match[str]", value: str) -> bool:
     if value == "[REDACTED":
         return match.string.startswith(" PRIVATE KEY]", match.end("value"))
@@ -967,7 +961,7 @@ def _mask_flag_value(match: "re.Match[str]", mask=None) -> str:
     if match.re is _CLI_SECRET_FLAG_RE or match.re is _CLI_LOGIN_P_RE:
         value, tail = split_shell_value(value)
         if tail:  # the tail is the next command: its own assignments still need masking
-            tail = _redact_shell_tail(tail)
+            tail = redact_shell_tail(tail, _redact_assignments)
     start = match.start("value") - match.start(0)
     end = match.end("value") - match.start(0)
     keep = match.group(0)[:start] + value + tail + match.group(0)[end:]
@@ -980,7 +974,7 @@ def _mask_flag_value(match: "re.Match[str]", mask=None) -> str:
     # is the value whenever the variable is unset, so it masks like one.
     if stripped[0] in "<{%":
         return keep
-    if stripped[0] == "$" and _PURE_REFERENCE_RE.fullmatch(stripped):
+    if stripped[0] == "$" and PURE_REFERENCE_RE.fullmatch(stripped):
         return keep
     if stripped.isdigit():
         return keep  # ``--token 60`` is a timeout, not a credential
@@ -1290,30 +1284,6 @@ def _redact_unterminated_json_string_value(m: re.Match, *, mask=_mask_token) -> 
     return m.group(1) + masked
 
 
-def _redact_shell_tail(tail: str) -> str:
-    """Redact the command a shell separator introduces; ``tail`` starts with the separator.
-
-    The tail can glue further commands the same way, so walk it segment by segment and
-    run the assignment passes on each segment once. Recursing into the full pass set
-    for every segment instead re-ran each pass on every shorter remainder, and a chain
-    of glued assignments blew up exponentially."""
-    parts, rest = [], tail
-    while rest:
-        # Keep the whole separator run (``&&``, ``||``, a lone ``;``/``|``/``&``/``)``):
-        # a remainder starting with a separator is one unsplittable segment to
-        # split_shell_value, which would put the recursion back on the table.
-        i = 0
-        while i < len(rest) and rest[i] in ";|&)":
-            i += 1
-        parts.append(rest[:i])
-        rest = rest[i:]
-        if not rest:
-            break
-        segment, rest = split_shell_value(rest)
-        parts.append(_redact_assignments(segment))
-    return "".join(parts)
-
-
 def _assignment_sub(render, *, check_keyword: bool):
     """re.sub callback: keep the match unless the key/value pair (groups[0], groups[-1]) needs redaction."""
     def _sub(m):
@@ -1322,7 +1292,7 @@ def _assignment_sub(render, *, check_keyword: bool):
             head, raw_tail = split_shell_value(groups[-1])
             groups = groups[:-1] + (head,)
             if raw_tail:  # the tail is the next command: its own assignments still need masking
-                tail = _redact_shell_tail(raw_tail)
+                tail = redact_shell_tail(raw_tail, _redact_assignments)
         if not _should_redact_assignment(groups[0], groups[-1], check_keyword=check_keyword):
             if raw_tail:  # the head stays as written; the tail is a new command, not part of the value
                 return m.group(0)[: -len(raw_tail)] + tail

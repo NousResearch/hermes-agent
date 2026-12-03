@@ -31,6 +31,7 @@ def _entry(rel: str) -> dict[str, Any]:
         rel,
         {
             "duration_s": 0.0,
+            "collected": 0,
             "passed": 0,
             "failed": 0,
             "errors": 0,
@@ -41,6 +42,18 @@ def _entry(rel: str) -> dict[str, Any]:
             "failed_nodeids": [],
         },
     )
+
+
+def record_collected_items(items: list[Any]) -> None:
+    """Record how many test items were collected per file so interrupted files are detected."""
+    if _report_path() is None:
+        return
+    counts: dict[str, int] = {}
+    for item in items:
+        rel = _rel_file(item.nodeid)
+        counts[rel] = counts.get(rel, 0) + 1
+    for rel, count in counts.items():
+        _entry(rel)["collected"] = count
 
 
 def maybe_shuffle_items(items: list[Any]) -> None:

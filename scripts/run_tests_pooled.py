@@ -257,6 +257,17 @@ def _entry_failed(entry: dict[str, Any]) -> bool:
     )
 
 
+def _entry_unfinished(entry: dict[str, Any]) -> bool:
+    collected = int(entry.get("collected", 0) or 0)
+    if collected <= 0:
+        return False
+    completed = sum(
+        int(entry.get(k, 0) or 0)
+        for k in ("passed", "failed", "errors", "skipped", "xfailed", "xpassed")
+    )
+    return completed < collected
+
+
 def _split_batch_outcomes(
     runner_mod: Any,
     batch: list[Path],
@@ -278,14 +289,16 @@ def _split_batch_outcomes(
                     passed_rows.append(FileOutcome(fpath, 0, "", {}, wall / max(1, len(batch))))
                 else:
                     failed_files.append(fpath)
-            elif _entry_failed(ent):
+            elif _entry_failed(ent) or (rc != 0 and _entry_unfinished(ent)):
                 failed_files.append(fpath)
             else:
                 passed_rows.append(
                     FileOutcome(fpath, 0, "", _entry_to_summary(ent), float(ent.get("duration_s", 0.0)))
                 )
         if rc != 0 and not failed_files:
-            failed_files = list(batch)
+            # Session exited non-zero after every file's reported tests passed (e.g.
+            # session-teardown error): drop clean rows so no file is counted twice.
+            return [], list(batch)
         return passed_rows, failed_files
 
     parsed = runner_mod._parse_pytest_summary(output)

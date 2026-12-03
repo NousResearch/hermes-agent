@@ -279,6 +279,7 @@ from tests._fixtures.platform_gating import _platforms_gate_reason, _reject_cont
 from tests._fixtures.pooled_hooks import (
     flush_pooled_report,
     maybe_shuffle_items,
+    record_collected_items,
     record_collectreport,
     record_logreport,
 )
@@ -1453,6 +1454,7 @@ def pytest_collection_modifyitems(config, items):
 
     if _wal_is_usable():
         maybe_shuffle_items(items)
+        record_collected_items(items)
         return
 
     reason = (
@@ -1464,6 +1466,7 @@ def pytest_collection_modifyitems(config, items):
         if item.get_closest_marker(_REQUIRES_WAL_MARK) is not None:
             item.add_marker(skip_marker)
     maybe_shuffle_items(items)
+    record_collected_items(items)
 
 
 @pytest.fixture(autouse=True)

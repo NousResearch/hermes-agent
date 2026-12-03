@@ -177,3 +177,20 @@ def test_killed_batch_is_never_retried_and_worker_exception_fails_all_files(tmp_
     recorded.clear()
     rp.execute_pooled_work(fake_runner, [f1, f2], args, [], tmp_path, lambda p, rc, _o, s, _w: recorded.append((p, rc, s)))
     assert [(p, rc, s.get("crashed")) for p, rc, s in recorded] == [(f1, 1, 1), (f2, 1, 1)]
+
+    # 3. Nonzero batch exit with an unfinished file or all-clean entries never drops or double-counts files.
+    rel1, rel2 = "tests/a/test_one.py", "tests/a/test_two.py"
+    partial_report = {
+        rel1: {"collected": 3, "passed": 1, "failed": 0, "errors": 0, "skipped": 0, "duration_s": 0.2},
+    }
+    passed_rows, failed_files = rp._split_batch_outcomes(fake_runner, [f1, f2], 2, "interrupted", partial_report, 0.5, tmp_path)
+    assert passed_rows == []
+    assert failed_files == [f1, f2]
+
+    clean_report = {
+        rel1: {"collected": 1, "passed": 1, "failed": 0, "errors": 0, "skipped": 0, "duration_s": 0.1},
+        rel2: {"collected": 1, "passed": 1, "failed": 0, "errors": 0, "skipped": 0, "duration_s": 0.1},
+    }
+    passed_rows, failed_files = rp._split_batch_outcomes(fake_runner, [f1, f2], 1, "session teardown error", clean_report, 0.3, tmp_path)
+    assert passed_rows == []
+    assert failed_files == [f1, f2]

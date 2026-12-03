@@ -11,6 +11,7 @@ import logging
 import threading
 import time
 from concurrent.futures import Executor
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
@@ -19,6 +20,9 @@ from fastapi import WebSocketDisconnect
 logger = logging.getLogger(__name__)
 
 WS_CLOSE_PROCESS_EXITED = 4410
+# 4410 also ends a session the server closed (expiry, a deleted profile, shutdown). Only a child
+# that exited by itself carries this reason, so the Webapp terminal can close its tab on `exit`.
+WS_CLOSE_PROCESS_EXITED_REASON = "Process exited"
 WS_CLOSE_SUPERSEDED = 4409
 # Going Away: the viewer stopped taking output, but its session lives on and the same
 # token reattaches. The dashboard chat tab and the Webapp terminal both redial on 1001;
@@ -124,6 +128,9 @@ class PtySession:
         self._output_lock = asyncio.Lock()
         self._input_task: Optional[asyncio.Task] = None
         self._close_task: Optional[asyncio.Task] = None
+        # Chunks of output read so far, and set when one arrives (``wait_for_output``).
+        self._outputs = 0
+        self._output_arrived = asyncio.Event()
 
     async def start(self) -> None:
         self._drain_task = asyncio.create_task(self._drain())
@@ -140,12 +147,14 @@ class PtySession:
                 ws = self._ws
                 async with self._output_lock:
                     if self._ws is ws:
-                        await _close_ws(ws, WS_CLOSE_PROCESS_EXITED)
+                        await _close_ws(ws, WS_CLOSE_PROCESS_EXITED, WS_CLOSE_PROCESS_EXITED_REASON)
                 return
             if not chunk:                            # idle tick
                 await asyncio.sleep(0)
                 continue
             self.buffer.append(chunk)
+            self._outputs += 1
+            self._output_arrived.set()
             ws = self._ws
             output_lock = self._output_lock
             try:
@@ -207,6 +216,30 @@ class PtySession:
     def resize(self, ws, *, cols: int, rows: int) -> None:
         if self._ws is ws and self.alive:
             self.bridge.resize(cols=cols, rows=rows)
+
+    def size(self) -> Optional[tuple[int, int]]:
+        """The PTY's ``(cols, rows)``, or None where the bridge cannot tell (ConPTY, stubs)."""
+        return self.bridge.size() if hasattr(self.bridge, "size") else None
+
+    @property
+    def outputs(self) -> int:
+        """How many chunks of output have been read from the program so far."""
+        return self._outputs
+
+    async def wait_for_output(self, since: int, timeout: float) -> None:
+        """Return once output past ``since`` (an ``outputs`` value) has been read, the session has
+        ended, or ``timeout`` seconds have passed."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while self.alive and self._outputs == since:
+            self._output_arrived.clear()
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return
+            try:
+                await asyncio.wait_for(self._output_arrived.wait(), remaining)
+            except TimeoutError:
+                return
 
     async def attach(
         self, ws, *, force_redraw: bool = False,
@@ -275,7 +308,7 @@ class PtySession:
             return False
         if not self.alive:
             self.detach(ws)
-            await _close_ws(ws, WS_CLOSE_PROCESS_EXITED)
+            await _close_ws(ws, WS_CLOSE_PROCESS_EXITED, WS_CLOSE_PROCESS_EXITED_REASON)
             return False
         if force_redraw:
             return await self.write(ws, TUI_FORCE_REDRAW)
@@ -352,10 +385,23 @@ class PtySession:
 
 
 class RegistryFull(Exception):
-    """Every keep-alive slot holds a PTY that some tab is still attached to."""
+    """No terminal can start now: every keep-alive slot is held, or the backend is retiring."""
 
     def __init__(self, message: str = "Too many chat terminals are open in other tabs; close one and try again.") -> None:
         super().__init__(message)
+
+
+@contextmanager
+def terminal_admission():
+    """Reserve the backend's retirement admission while a terminal starts.
+
+    Refused (``RegistryFull``) while the backend is retiring, so a terminal never starts under an exit."""
+    from hermes_cli.backend_retirement import retirement
+
+    with retirement.work() as admitted:
+        if not admitted:
+            raise RegistryFull("Hermes is restarting; reconnect in a moment.")
+        yield
 
 
 async def run_reaper(registry: PtySessionRegistry, *, interval: float = 60.0) -> None:
@@ -445,19 +491,22 @@ class PtySessionRegistry:
             self._close_in_background(existing)
         if len(self._sessions) >= self._max:
             self._reap_one_idle_or_raise()
-        # PTY spawn does blocking fork/exec work — keep it off the event loop.
-        # See #53227.
-        bridge = await asyncio.to_thread(spawn)
-        session = PtySession(
-            key,
-            bridge,
-            buffer_cap=self._buffer_cap,
-            read_timeout=self._read_timeout,
-            active_session_file=active_session_file,
-            drain_executor=self._drain_executor,
-        )
-        await session.start()
-        self._sessions[key] = session
+        # Admission is held until the session is registered: a retiring backend re-checks this
+        # registry with admission frozen, so a terminal is either visible to it or never started.
+        with terminal_admission():
+            # PTY spawn does blocking fork/exec work — keep it off the event loop.
+            # See #53227.
+            bridge = await asyncio.to_thread(spawn)
+            session = PtySession(
+                key,
+                bridge,
+                buffer_cap=self._buffer_cap,
+                read_timeout=self._read_timeout,
+                active_session_file=active_session_file,
+                drain_executor=self._drain_executor,
+            )
+            await session.start()
+            self._sessions[key] = session
         return session, True
 
     async def close_other_sessions(self, prefix: str, *, keep_key: str) -> None:
@@ -517,6 +566,12 @@ class PtySessionRegistry:
         # session lease is only released once its close finishes.
         for session in sessions:
             await session.close()
+
+    def open_count(self) -> int:
+        """Terminals this registry holds (attached or kept alive for a reattach), plus one mid-spawn.
+
+        Read from other threads: a ``len`` and a flag read, never an iteration."""
+        return len(self._sessions) + (1 if self._spawn_lock.locked() else 0)
 
     def detach(self, key: str, ws) -> None:
         s = self._sessions.get(key)

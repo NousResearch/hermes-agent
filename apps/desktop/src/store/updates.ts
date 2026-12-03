@@ -7,19 +7,22 @@ import { updateDebt } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { CANONICAL_GATEWAY_PROTOCOL } from '@/api/canonical-protocol'
-import { connectionScoped, profileScoped } from '@/api/client'
+import { $apiRequestScope, connectionScoped, profileScoped } from '@/api/client'
 import type {
   DesktopUpdateApplyOptions,
   DesktopUpdateApplyResult,
+  DesktopUpdatePrestagePreference,
   DesktopUpdateProgress,
   DesktopUpdateStage,
   DesktopUpdateStatus,
+  DesktopUpdateStatusPatch,
   DesktopVersionInfo,
   HermesConnection
 } from '@/global'
 import { checkHermesUpdate, getActionStatus, updateHermes } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { persistString, storedString } from '@/lib/storage'
+import { cloudOwnsUpdates, updateTargetFor } from '@/store/cloud-updates'
 import { $connectionsRegistry, refreshConnectionsRegistry } from '@/store/connections'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { dismissNotification, notify } from '@/store/notifications'
@@ -59,6 +62,52 @@ export const $updateApply = atom<UpdateApplyState>(IDLE)
 export const $updateChecking = atom<boolean>(false)
 export const $updateOverlayOpen = atom<boolean>(false)
 export const $updateStatus = atom<DesktopUpdateStatus | null>(null)
+export const $prestageUpdates = atom<DesktopUpdatePrestagePreference | null>(null)
+
+export async function refreshPrestagePreference(): Promise<DesktopUpdatePrestagePreference | null> {
+  const getPrestage = typeof window === 'undefined' ? undefined : window.hermesDesktop?.updates?.getPrestage
+
+  if (!getPrestage) {
+    return null
+  }
+
+  try {
+    const next = await getPrestage()
+    $prestageUpdates.set(next)
+
+    return next
+  } catch {
+    return null
+  }
+}
+
+export async function setPrestagePreference(enabled: boolean): Promise<DesktopUpdatePrestagePreference | null> {
+  const setPrestage = typeof window === 'undefined' ? undefined : window.hermesDesktop?.updates?.setPrestage
+
+  if (!setPrestage) {
+    return null
+  }
+
+  const next = await setPrestage(enabled)
+  $prestageUpdates.set(next)
+
+  return next
+}
+
+export function ingestUpdateStatusPatch(patch: DesktopUpdateStatusPatch): void {
+  const current = $updateStatus.get()
+
+  if (!current || current.error || current.retirement) {
+    return
+  }
+
+  $updateStatus.set({
+    ...current,
+    preparedVersion: patch.preparedVersion ?? (patch.prestageStatus === 'ready' ? current.preparedVersion : undefined),
+    prestageStatus: patch.prestageStatus,
+    prestageSupported: patch.prestageSupported
+  })
+}
 
 // Client and backend are independently updatable; each keeps its own state.
 export const $backendUpdateStatus = atom<DesktopUpdateStatus | null>(null)
@@ -71,6 +120,10 @@ export const $updateOverlayTarget = atom<UpdateTarget>('client')
 export const setUpdateOverlayOpen = (open: boolean) => $updateOverlayOpen.set(open)
 
 export const openUpdateOverlayFor = (target: UpdateTarget): void => {
+  if (cloudOwnsUpdates(target)) {
+    return
+  }
+
   $updateOverlayTarget.set(target)
   $updateOverlayOpen.set(true)
   void (target === 'backend' ? checkBackendUpdates({ force: true }) : checkUpdates({ force: true }))
@@ -207,13 +260,16 @@ export function reportBackendContract(contract: number | undefined, protocol?: s
     }
 
     notify({
-      action: {
-        label: translateNow('notifications.updateHermes'),
-        onClick: () => {
-          snoozeSkewToast()
-          void applyBackendUpdate()
-        }
-      },
+      // Hermes Cloud updates its agents itself: name the skew, offer no update.
+      action: cloudOwnsUpdates('backend')
+        ? undefined
+        : {
+            label: translateNow('notifications.updateHermes'),
+            onClick: () => {
+              snoozeSkewToast()
+              void applyBackendUpdate()
+            }
+          },
       durationMs: 0,
       id: SKEW_TOAST_ID,
       kind: 'warning',
@@ -231,13 +287,16 @@ export function reportBackendContract(contract: number | undefined, protocol?: s
     }
 
     notify({
-      action: {
-        label: translateNow('notifications.updateDesktopApp'),
-        onClick: () => {
-          snoozeGuiSkewToast()
-          openUpdateOverlayFor('client')
-        }
-      },
+      // A Webapp served by Hermes Cloud: Cloud replaced the image under this tab, and a reload loads it.
+      action: cloudOwnsUpdates('client')
+        ? { label: translateNow('commandCenter.reloadWindow'), onClick: () => window.location.reload() }
+        : {
+            label: translateNow('notifications.updateDesktopApp'),
+            onClick: () => {
+              snoozeGuiSkewToast()
+              openUpdateOverlayFor('client')
+            }
+          },
       durationMs: 0,
       id: GUI_SKEW_TOAST_ID,
       kind: 'warning',
@@ -282,7 +341,7 @@ export function reportInstallMethodWarning(message: string | undefined): void {
 export function maybeNotifyUpdateAvailable(status: DesktopUpdateStatus | null, target: UpdateTarget = 'client') {
   // Either signal means "update ready": behind > 0 (git checkout) or
   // updateAvailable (shallow clone, App Installer feed).
-  if (!status || status.supported === false || status.error) {
+  if (!status || status.supported === false || status.error || cloudOwnsUpdates(target)) {
     return
   }
 
@@ -380,7 +439,7 @@ function maybeNotifyDiscontinued(retirement: NonNullable<DesktopUpdateStatus['re
  *  user is connected to. Surfaces that display one target's status must pass
  *  that target explicitly instead of inheriting this. */
 function activeUpdateTarget(): UpdateTarget {
-  return isRemoteMode() ? 'backend' : 'client'
+  return updateTargetFor($connection.get())
 }
 
 /**
@@ -412,6 +471,10 @@ export function openUpdatesWindow(target: UpdateTarget = activeUpdateTarget()): 
  * machine's status and must not fan out to the others.
  */
 export function startActiveUpdate(target?: UpdateTarget): void {
+  if (cloudOwnsUpdates(target ?? activeUpdateTarget())) {
+    return
+  }
+
   if (!target && hasMultipleUpdateTargets()) {
     $updateOverlayOpen.set(true)
     void applyEverythingUpdate()
@@ -434,9 +497,13 @@ export function startActiveUpdate(target?: UpdateTarget): void {
  * triggers the everything-flow.
  */
 export function requestActiveUpdate(): void {
+  if (cloudOwnsUpdates(activeUpdateTarget())) {
+    return
+  }
+
   if (hasMultipleUpdateTargets()) {
     const clientStatus = $updateStatus.get()
-    const backendStatus = $backendUpdateStatus.get()
+    const backendStatus = cloudOwnsUpdates('backend') ? null : $backendUpdateStatus.get()
 
     const anyBehind =
       (clientStatus?.behind ?? 0) > 0 ||
@@ -463,6 +530,17 @@ export function requestActiveUpdate(): void {
   openUpdateOverlayFor(target)
 }
 
+// Only the newest getVersion may publish, and only while the request scope
+// (connection + profile) is unchanged. A profile switch moves $apiRequestScope
+// without replacing $connection, so the connection identity alone is not enough.
+let versionRequestSeq = 0
+
+function versionScopeKey(): string {
+  const { connectionId, profile } = $apiRequestScope.get()
+
+  return `${connectionKey($connection.get())}|${connectionId ?? ''}|${profile ?? ''}`
+}
+
 /** Refresh the active gateway version and the desktop's build metadata. */
 export async function refreshDesktopVersion(): Promise<DesktopVersionInfo | null> {
   if (typeof window === 'undefined') {
@@ -475,10 +553,13 @@ export async function refreshDesktopVersion(): Promise<DesktopVersionInfo | null
   // mid-reload, or the bridge not yet ready on first paint) would surface
   // as an unhandled promise rejection in the renderer. Swallow it.
   try {
-    const connection = $connection.get()
+    const seq = ++versionRequestSeq
+    const scope = versionScopeKey()
     const next = await window.hermesDesktop?.getVersion?.({ ...connectionScoped(), ...profileScoped() })
 
-    if ($connection.get() !== connection) {
+    // Superseded, or the scope moved while in flight: the scope listener has
+    // already asked again for the new target.
+    if (seq !== versionRequestSeq || versionScopeKey() !== scope) {
       return null
     }
 
@@ -548,6 +629,10 @@ let backendCheckPendingKey: string | undefined
 export async function checkBackendUpdates({
   force = false
 }: UpdateCheckOptions = {}): Promise<DesktopUpdateStatus | null> {
+  if (cloudOwnsUpdates('backend')) {
+    return null
+  }
+
   if (!isRemoteMode()) {
     return $backendUpdateStatus.get()
   }
@@ -606,7 +691,7 @@ export async function checkBackendUpdates({
 export async function checkUpdates({ force = false }: UpdateCheckOptions = {}): Promise<DesktopUpdateStatus | null> {
   const bridge = window.hermesDesktop?.updates
 
-  if (!bridge || $updateChecking.get()) {
+  if (!bridge || $updateChecking.get() || cloudOwnsUpdates('client')) {
     return $updateStatus.get()
   }
 
@@ -707,7 +792,13 @@ export async function setUpdateChannel(channel: SourceUpdateChannel): Promise<De
   }
 }
 
+const CLOUD_OWNED: DesktopUpdateApplyResult = { ok: false, error: 'cloud-managed' }
+
 export async function applyUpdates(opts: DesktopUpdateApplyOptions = {}): Promise<DesktopUpdateApplyResult> {
+  if (cloudOwnsUpdates('client')) {
+    return CLOUD_OWNED
+  }
+
   if ($updateStatus.get()?.retirement) {
     openUpdateOverlayFor('client')
 
@@ -825,6 +916,10 @@ const BACKEND_ACTION_POLL_MS = 1500
 const BACKEND_ACTION_MAX_MS = 6 * 60 * 1000
 const BACKEND_RETURN_MAX_MS = 4 * 60 * 1000
 
+// Updater output kept for the error box's Technical details and the report it
+// attaches; the progress view only paints the last few lines.
+const UPDATE_LOG_LINES = 300
+
 // C3: a committed update succeeds even when post-commit steps are still owed,
 // and a partial one (committed, but the user must act) still owes them. Name
 // every owed step of THIS action's committed run whatever the exit: follow-ups
@@ -909,7 +1004,7 @@ function ingestBackendActionStatus(status: Awaited<ReturnType<typeof getActionSt
   const log = status.lines
     .filter(line => line.trim().length > 0)
     .map(line => ({ at: Date.now(), message: line, stage: current.stage }))
-    .slice(-50)
+    .slice(-UPDATE_LOG_LINES)
 
   const latest = log.at(-1)?.message
 
@@ -1110,6 +1205,10 @@ async function runBackendUpdate(): Promise<DesktopUpdateApplyResult> {
 }
 
 export function applyBackendUpdate(): Promise<DesktopUpdateApplyResult> {
+  if (cloudOwnsUpdates('backend')) {
+    return Promise.resolve(CLOUD_OWNED)
+  }
+
   if (backendUpdateInFlight) {
     return backendUpdateInFlight
   }
@@ -1196,6 +1295,11 @@ export function applyEverythingUpdate(): Promise<void> {
   return updateEverythingInFlight
 }
 
+/** The everything-flow's backend leg: a remote backend, unless Hermes Cloud updates it itself. */
+function backendLegApplies(): boolean {
+  return isRemoteMode() && !cloudOwnsUpdates('backend')
+}
+
 async function runEverythingUpdate(): Promise<void> {
   $updateEverything.set({ running: true })
 
@@ -1210,7 +1314,7 @@ async function runEverythingUpdate(): Promise<void> {
     //    Its own finish path re-checks and nudges, but the everything-flow
     //    continues regardless of the outcome: one unreachable backend must
     //    not strand the other machines or the client.
-    if (isRemoteMode()) {
+    if (backendLegApplies()) {
       $updateOverlayTarget.set('backend')
 
       await applyBackendUpdate().catch(() => null)
@@ -1282,7 +1386,8 @@ async function runEverythingUpdate(): Promise<void> {
 
 function ingestProgress(payload: DesktopUpdateProgress): void {
   const current = $updateApply.get()
-  const log = [...current.log, { stage: payload.stage, message: payload.message, at: payload.at }].slice(-50)
+  const entry = { stage: payload.stage, message: payload.message, at: payload.at }
+  const log = [...current.log, entry].slice(-UPDATE_LOG_LINES)
 
   const terminal =
     payload.stage === 'error' ||
@@ -1306,8 +1411,11 @@ function ingestProgress(payload: DesktopUpdateProgress): void {
 
 let pollerStarted = false
 let backgroundTimer: ReturnType<typeof setInterval> | null = null
+let statusPatchUnsub: (() => void) | null = null
 let connectionUnsub: (() => void) | null = null
 let lastConnectionKey: string | undefined
+let versionScopeUnsub: (() => void) | null = null
+let lastVersionScopeKey: string | undefined
 
 // mode alone can't tell two remote backends apart — switching directly from
 // remote profile A to remote profile B leaves mode === 'remote' both times.
@@ -1352,8 +1460,10 @@ export function startUpdatePoller(): void {
 
   pollerStarted = true
   runPassiveChecks()
+  lastVersionScopeKey = versionScopeKey()
   void refreshDesktopVersion()
   bridge.onProgress(ingestProgress)
+  statusPatchUnsub = bridge.onStatus?.(ingestUpdateStatusPatch) ?? null
 
   // The poller starts at mount, before the gateway connects — so the first
   // backend check above sees mode≠remote and no-ops. Re-check once the
@@ -1373,6 +1483,27 @@ export function startUpdatePoller(): void {
     }
   })
 
+  // The reported version belongs to the request scope, local or remote. Watch
+  // both stores: a profile switch changes $apiRequestScope but not $connection.
+  const onVersionScope = (): void => {
+    const key = versionScopeKey()
+
+    if (key === lastVersionScopeKey) {
+      return
+    }
+
+    lastVersionScopeKey = key
+    void refreshDesktopVersion()
+  }
+
+  const unsubScope = $apiRequestScope.listen(onVersionScope)
+  const unsubConnection = $connection.listen(onVersionScope)
+
+  versionScopeUnsub = () => {
+    unsubScope()
+    unsubConnection()
+  }
+
   window.addEventListener('focus', onFocus)
   backgroundTimer = setInterval(runPassiveChecks, BACKGROUND_UPDATE_CHECK_MS)
 }
@@ -1383,9 +1514,15 @@ export function stopUpdatePoller(): void {
     backgroundTimer = null
   }
 
+  statusPatchUnsub?.()
+  statusPatchUnsub = null
   connectionUnsub?.()
   connectionUnsub = null
+  versionScopeUnsub?.()
+  versionScopeUnsub = null
   lastConnectionKey = undefined
+  lastVersionScopeKey = undefined
+  versionRequestSeq++
   window.removeEventListener('focus', onFocus)
   pollerStarted = false
 }

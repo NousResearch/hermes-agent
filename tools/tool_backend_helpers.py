@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from agent.secret_scope import UnscopedSecretError, current_secret_scope, get_secret, is_multiplex_active
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -58,14 +59,21 @@ def coerce_modal_mode(value: object | None) -> str:
     return mode if mode in _VALID_MODAL_MODES else _DEFAULT_MODAL_MODE
 
 
-normalize_modal_mode = coerce_modal_mode
-
-
 def has_direct_modal_credentials() -> bool:
     """Return True when direct Modal credentials/config are available. The token pair is a
     profile credential: read it through the secret scope so the default profile's Modal
-    account never selects the direct backend for a multiplexed secondary."""
-    if _scoped_credential("MODAL_TOKEN_ID") and _scoped_credential("MODAL_TOKEN_SECRET"):
+    account never selects the direct backend for a multiplexed secondary. The host-wide
+    ``~/.modal.toml`` login counts only for the process's own profile: ``ModalEnvironment``
+    refuses it for a routed profile, so selection and status must not offer it there."""
+    from agent.secret_scope import UnscopedSecretError, get_secret, serves_routed_profile
+
+    names = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
+    if serves_routed_profile():
+        try:
+            return all((get_secret(name) or "").strip() for name in names)
+        except UnscopedSecretError:
+            return False
+    if all(_scoped_credential(name) for name in names):
         return True
     try:
         return (Path.home() / ".modal.toml").exists()
@@ -93,13 +101,12 @@ def resolve_modal_backend_state(modal_mode: object | None, *, has_direct: bool,
 
 
 def _scoped_credential(name: str) -> str:
-    """Read a credential env var under the active profile secret scope; raw env fallback only
-    if ``agent.secret_scope`` cannot import (a packaging edge must never lose the key)."""
+    """Read a credential env var under the active profile secret scope. An unscoped multiplexed
+    read misses (``""``) rather than borrowing ``os.environ``, the launch profile's env."""
     try:
-        from agent.secret_scope import get_secret
         return (get_secret(name, "") or "").strip()
-    except Exception:  # pragma: no cover — secret_scope is in-repo
-        return (os.getenv(name, "") or "").strip()
+    except UnscopedSecretError:
+        return ""
 
 
 def _dotenv_value(env_var: str) -> str:
@@ -124,13 +131,21 @@ def _env_source_suppressed(provider_id: str, env_var: str) -> bool:
         return False
 
 
+def _own_pool_row_ids(auth_store: dict[str, Any], pool_key: str) -> set[str]:
+    """Row ids *auth_store* itself holds for *pool_key* (no global-root fallback)."""
+    pool = auth_store.get("credential_pool")
+    rows = pool.get(pool_key) if isinstance(pool, dict) else None
+    return {r.get("id") for r in rows if isinstance(r, dict) and r.get("id")} if isinstance(rows, list) else set()
+
+
 def resolve_provider_secret(env_var: str, provider_id: str, config_value: str = "",
                             env_getter=None) -> str:
     """Resolve a voice-provider API key (single owner for STT/TTS lookup). Order: explicit
     ``config_value`` -> profile secret scope / env -> ``.env`` via ``env_getter`` (or
     ``hermes_cli.config.get_env_value``) -> credential pool for ``provider_id``. Under an
-    active multiplex turn the profile scope is authoritative: a miss returns ``""`` rather
-    than borrowing another profile's env or pool. Never raises. The env/.env tier is skipped
+    active multiplex turn the profile scope is authoritative for env/.env, and the pool is read
+    only for a bound scope and only the active profile's own auth.json rows (never the
+    global-root fallback another profile owns, #156913). Never raises. The env/.env tier is skipped
     entirely while ``env:<env_var>`` is suppressed for ``provider_id`` (#116155).
 
     Resolution order (fixes #68003 — keys added via ``hermes auth add <provider>`` were invisible to the
@@ -142,22 +157,26 @@ def resolve_provider_secret(env_var: str, provider_id: str, config_value: str = 
     env_suppressed = _env_source_suppressed(provider_id, env_var)
     if not env_suppressed and (key := _scoped_credential(env_var)):
         return key
-    try:
-        from agent.secret_scope import is_multiplex_active
-        if is_multiplex_active():
-            return ""
-    except Exception:  # pragma: no cover — secret_scope is in-repo
-        pass
-    if not env_suppressed:
+    multiplexed = is_multiplex_active()
+    if not env_suppressed and not multiplexed:
         key = str(env_getter(env_var) or "").strip() if env_getter else _dotenv_value(env_var)
-    if key or not provider_id:
+    # An unscoped multiplexed read has no owning profile: no pool may answer it.
+    if key or not provider_id or (multiplexed and current_secret_scope() is None):
         return key
     try:
-        from agent.credential_pool import load_pool
-        # config.yaml ``providers.<name>`` entries are pooled under ``custom:<name>``.
+        # health: allow PLC0415 -- credential_pool pulls in hermes_cli.config/auth; tool registration imports this module
+        from agent.credential_pool import _load_auth_store, load_pool
+        # config.yaml ``providers.<name>`` entries are pooled under ``custom:<name>``. Multiplexed:
+        # the chosen row must be one of the ACTIVE profile's own auth.json rows, checked after
+        # selection so a row removed mid-read cannot hand over the global-root fallback.
         for pool_key in (provider_id, f"custom:{provider_id}"):
+            own_ids = _own_pool_row_ids(_load_auth_store(), pool_key) if multiplexed else None
+            if own_ids is not None and not own_ids:
+                continue
             pool = load_pool(pool_key)
             entry = pool.peek() if pool is not None and pool.has_credentials() else None
+            if own_ids is not None and getattr(entry, "id", None) not in own_ids:
+                continue
             key = str(getattr(entry, "runtime_api_key", "") or getattr(entry, "access_token", "")
                       or "").strip()
             if key:
@@ -172,22 +191,12 @@ def resolve_openai_audio_api_key() -> str:
     latter). Must go through the secret scope: a raw ``os.environ`` read could bill another
     profile's account under multiplex.
 
-    Outside a multiplexed turn, ``OPENAI_API_KEY`` additionally falls back to the credential pool (``hermes
-    auth add openai-api``) via ``resolve_provider_secret`` — same #68003 fix as the other voice providers.
+    ``OPENAI_API_KEY`` additionally falls back to the profile's credential pool (``hermes auth add
+    openai-api``) via ``resolve_provider_secret`` — same #68003 fix as the other voice providers.
     The dedicated voice-tools override remains env/scope-only.
     """
     return (resolve_provider_secret("VOICE_TOOLS_OPENAI_KEY", "")
             or resolve_provider_secret("OPENAI_API_KEY", "openai-api"))
-
-
-def prefers_gateway(config_section: str) -> bool:
-    """True when ``<section>.use_gateway`` is set in config.yaml. Never raises."""
-    try:
-        from hermes_cli.config import load_config
-        section = (load_config() or {}).get(config_section)
-        return isinstance(section, dict) and is_truthy_value(section.get("use_gateway"))
-    except Exception:
-        return False
 
 
 # Provider value the managed "Nous Subscription" picker rows write for every category;
@@ -195,10 +204,24 @@ def prefers_gateway(config_section: str) -> bool:
 NOUS_MANAGED_PROVIDER = "nous"
 # Per-capability keys that also count as "this category has been configured".
 _EXTRA_SELECTION_KEYS = {"web": ("search_backend", "extract_backend")}
-# Key(s) carrying the category's provider selection. A leftover ``browser.backend`` (the
-# pre-v52 driver choice) is not the cloud provider — excluded.
-_SELECTION_NAME_KEYS = {"browser": ("cloud_provider",), "web": ("backend",)}
 _DEFAULT_NAME_KEYS = ("provider", "backend", "cloud_provider")
+# Key(s) carrying each category's provider selection: one entry per `hermes tools` / Tool Gateway
+# category read_selection() serves. A leftover ``browser.backend`` (the pre-v52 driver choice) is
+# not the cloud provider — excluded.
+_SELECTION_NAME_KEYS = {
+    "browser": ("cloud_provider",), "web": ("backend",),
+    **dict.fromkeys(("image_gen", "video_gen", "tts", "stt"), _DEFAULT_NAME_KEYS),
+}
+
+
+def selection_config_keys() -> frozenset[str]:
+    """Dotted config keys read_selection()/selection_exists() honour, from their own tables.
+    DEFAULT_CONFIG leaves them unseeded on purpose (a stored key is the user's explicit pick), so
+    the config-key validator asks here instead of walking the defaults."""
+    return frozenset(
+        f"{section}.{key}"
+        for section, name_keys in _SELECTION_NAME_KEYS.items()
+        for key in ("use_gateway", *name_keys, *_EXTRA_SELECTION_KEYS.get(section, ())))
 
 
 def _raw_section(section: str) -> dict[str, Any] | None:
@@ -256,36 +279,18 @@ def selection_exists(section: str) -> bool:
     return raw is not None and any(str(raw.get(key) or "").strip() for key in extra)
 
 
-# Backends that once shipped in-tree but were removed; a config still pointing at one would
-# otherwise fail silently at the FIRST tool call with a generic "no registered provider has that
-# name". Used by the startup config check and selection_error(); add removals here, never as
-# one-off string checks:  "web": {"<name>": "the <Name> backend was removed in vX (...)"}
-REMOVED_BACKENDS: dict[str, dict[str, str]] = {}
-
-
-# Backends that once shipped in-tree but were removed. A config that still points at one otherwise fails
-# silently at the FIRST tool call with a generic "no registered provider has that name" — no migration, no
-# startup notice (reported after the Tavily removal in #99199). Both the startup config check
-# (hermes_cli.config.validate_config_structure) and selection_error() consult this map so the user learns
-# what actually happened and what to do. Declared data, one policy — add future removals here, never as
-# one-off string checks at call sites.
-# Currently empty: the Tavily removal (#99199) that introduced this registry was reverted by the #99731
-# restore. Future backend removals add an entry here, e.g. "web": {"<name>": "the <Name> backend was removed
-# in vX.Y.Z (...)"},
-def removed_backend_note(section: str, name: str) -> Optional[str]:
-    """Explanation for a backend that used to ship in-tree, or None. ``name`` tolerates the
-    quoted form callers pass to selection_error()."""
-    return REMOVED_BACKENDS.get(section, {}).get((name or "").strip().strip("'\"").lower())
-
-
 def selection_error(section: str, selection_name: str, failure: str) -> str:
     """The uniform honest-error contract for a selected-but-broken provider."""
-    failure = removed_backend_note(section, selection_name) or failure
     return (f"{section} is configured to use {selection_name} (set via hermes "
             f"tools), but {failure}. Run 'hermes tools' to change it.")
 
 
+def fal_key() -> str:
+    """The active profile's FAL_KEY (scope/env, else ``.env`` for CLI paths that run before dotenv
+    loads), stripped; ``""`` when unset. The key a direct FAL client is built with."""
+    return _scoped_credential("FAL_KEY") or _dotenv_value("FAL_KEY")
+
+
 def fal_key_is_configured() -> bool:
-    """True when FAL_KEY is set (scope/env, else ``.env`` for CLI paths that run before dotenv
-    loads) to a non-whitespace value, so tool-side and CLI setup-time checks agree."""
-    return bool(_scoped_credential("FAL_KEY") or _dotenv_value("FAL_KEY"))
+    """True when :func:`fal_key` is non-empty, so tool-side and CLI setup-time checks agree."""
+    return bool(fal_key())

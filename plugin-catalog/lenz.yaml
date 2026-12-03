@@ -1,0 +1,20 @@
+name: lenz
+repo: https://github.com/cygnostik/hermes-lenz
+sha: 0a2e1f6cabeb7fbcf7678d6d210af7ce41f4dc75
+title: Lenz for Hermes
+description: "Fact-check claims and citations in a draft. See the maximum credit cost before sending anything to Lenz. Disclosure — sends the text or claims you approve to lenz.io with your own LENZ_API_KEY, and spends your Lenz credits. By default every send, including free extraction, needs a fresh Approve once in Hermes' approval prompt; on Hermes 0.23.5, /lenz-approval can optionally grant future sends to that profile until revoked or restarted. Scheduled and delegated runs are refused; a local SQLite ledger caps spend at 500 credits per Lenz month. No telemetry."
+maintainer: cygnostik
+tier: community
+category: tools
+requires_hermes: ">=0.23.2"
+version: "1.1.5"
+image: https://raw.githubusercontent.com/cygnostik/hermes-lenz/0a2e1f6cabeb7fbcf7678d6d210af7ce41f4dc75/docs/media/catalog-banner.png
+screenshots:
+  - https://raw.githubusercontent.com/cygnostik/hermes-lenz/0a2e1f6cabeb7fbcf7678d6d210af7ce41f4dc75/docs/media/preview-tool-output.png
+  - https://raw.githubusercontent.com/cygnostik/hermes-lenz/0a2e1f6cabeb7fbcf7678d6d210af7ce41f4dc75/docs/media/desktop-settings.png
+readme: true
+capabilities:
+  provides_tools: [lenz_policy, lenz_extract, lenz_assess, lenz_verify, lenz_review, lenz_status, lenz_usage]
+  provides_hooks: [pre_tool_call, post_approval_response, post_tool_call]
+  provides_middleware: []
+  requires_env: [LENZ_API_KEY]

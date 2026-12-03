@@ -72,7 +72,7 @@ def _store_full_text(url: str, content: str) -> Optional[str]:
                 f"\n\n[... stored copy truncated at {MAX_STORED_TEXT_CHARS:,} chars "
                 f"of {len(content):,}; re-extract a more specific URL for the rest ...]"
             )
-        from tools.spill_safety import write_text_exclusive
+        from utils.spill_safety import write_text_exclusive
         # Deterministic name in a well-known dir: refuse symlinks (lstat-unlink + exclusive create);
         # same-URL re-extraction legitimately overwrites. Not private: cache/web is bind-mounted
         # into remote backends' container UID.
@@ -102,7 +102,7 @@ def _truncate_with_footer(content: str, url: str, char_limit: int) -> tuple[str,
     if stored_path:
         # The footer is read by the AGENT, whose read_file runs inside the active backend: render the
         # path where docker/modal/ssh/... see the mounted cache, not the host path (#72389, #81984).
-        from tools.credential_files import to_agent_visible_cache_path
+        from terminal_backends.credential_files import to_agent_visible_cache_path
         stored_path = to_agent_visible_cache_path(stored_path)
     footer_lines = [
         "", "─" * 8 + " [TRUNCATED] " + "─" * 8,
@@ -156,7 +156,12 @@ def _truncate_results(results: list[dict], char_limit: int, debug_call_data: dic
     for result in results:
         url = result.get("url", "")
         raw_content = result.get("raw_content", "") or result.get("content", "")
-        if result.get("error") or not raw_content:
+        if result.get("error"):
+            # An origin error page keeps its body (a 404 page can help) but stays in the budget.
+            if body := result.get("content"):
+                result["content"], _ = _truncate_with_footer(convert_base64_images_to_links(body), url, char_limit)
+            continue
+        if not raw_content:
             continue
         binary_kind = _binary_payload_kind(raw_content)
         if binary_kind:

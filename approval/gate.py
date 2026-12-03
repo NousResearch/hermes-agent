@@ -769,7 +769,7 @@ _SINGLE_QUERY_CTX = _Unattended(
     "single-query mode (-q) runs without a user present to approve it",
     "in single-query mode", "this single-query run is intentionally trusted", person_asked=True,
 )
-# A person asked only when no Hermes turn is an ancestor of the request: a `chat -q` a Kanban wake,
+# A person asked only when no Hermes turn launched the request: a `chat -q` a Kanban wake,
 # background process or delegate ran, or a Kanban worker, is that turn's request, not theirs.
 _HERMES_LAUNCHED_SINGLE_QUERY_CTX = _Unattended(
     "single_query", "single_query_mode",

@@ -264,9 +264,14 @@ class MessageEvent:
          self.reply_to_author_authorized) = other.reply_context()
 
     def absorb_debounced_text(self, other: "MessageEvent") -> None:
-        """This held (debounced) turn now carries *other*'s text as well."""
+        """This held (debounced) turn now carries *other*'s text and attachments as well (a text
+        event can carry media, e.g. the image a Matrix reply quotes)."""
         if other.text:
             self.text = f"{self.text}\n{other.text}" if self.text else other.text
+        if other.media_urls:
+            from gateway.platforms.base_media_flags import pad_inline_flags
+            self.media_text_inlined = pad_inline_flags(self) + pad_inline_flags(other)
+            self.extend_media(other)
         self.absorb_reply_expected(other)
         self.absorb_reply_context(other)  # reply_to_* stays the quote; answers anchor on message_id
         if (latest_message_id := getattr(other, "message_id", None)) is not None:

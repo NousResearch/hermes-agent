@@ -35,6 +35,11 @@
   --portal-conversation-fill: var(--portal-raw-ink-2);
   --portal-conversation-dash: var(--portal-raw-ink-5);
 }
+
+:root[data-shell='portal'][data-custom-skin] :is([data-slot='aui_thread-content'], [data-room-transcript]) {
+  --portal-conversation-fill: var(--ui-chat-bubble-background);
+}
+
 /* ── Bot Mode group chat room parity ─────────────────────────────────────
    Group rooms sit outside [data-slot='aui_thread-content'], so their surface
    (stage.css [data-room-surface]), transcript, header, member chips, typing

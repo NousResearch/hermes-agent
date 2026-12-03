@@ -560,6 +560,10 @@
   --discovery-swatch: var(--portal-raw-cyan);
 }
 
+:root[data-shell='portal'][data-custom-skin] .discovery-theme-color[data-accent='theme'] {
+  --discovery-swatch: var(--theme-primary);
+}
+
 :root[data-shell='portal'] .discovery-theme-swatch {
   inline-size: 2rem;
   block-size: 2rem;

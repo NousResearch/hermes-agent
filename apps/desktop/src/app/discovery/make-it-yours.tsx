@@ -6,7 +6,7 @@ import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { recordIaAction } from '@/store/ia-metrics'
 import type { IaAction } from '@/store/ia-metrics-contract'
-import { $portalAccent, pickPortalAccent, PORTAL_ACCENTS } from '@/store/portal-accent'
+import { $portalAccent, pickPortalAccent, PORTAL_ACCENT_CHOICES } from '@/store/portal-accent'
 import { $portalDensity, PORTAL_DENSITIES, setPortalDensity } from '@/store/portal-density'
 import { useTheme } from '@/themes/context'
 import type { ThemeMode } from '@/themes/context'
@@ -41,10 +41,12 @@ export function MakeItYours() {
   const { locale, t } = useI18n()
   const copy = useFirstTimeCopy().splash.theme
   const [spacingTitle] = appearanceAdvancedCopy(locale).density
+
   const spacingLabels = {
     comfortable: t.settings.appearance.sessionDensityComfortable,
     compact: t.settings.appearance.sessionDensityCompact
   }
+
   const { defaultThemeName, mode, renderedMode, setMode, themeName } = useTheme()
   const ownsArtwork = themeName === defaultThemeName
   const accent = useStore($portalAccent)
@@ -58,6 +60,7 @@ export function MakeItYours() {
 
   const modeArtworks = useMemo(() => artworksFor(renderedMode), [renderedMode])
   const activeArtwork = !noArtworkSelected && painted ? painted[renderedMode] : null
+
   const selectedArtwork: Artwork | null =
     activeArtwork && activeArtwork !== NO_ARTWORK && modeArtworks.includes(activeArtwork) ? activeArtwork : null
 
@@ -130,13 +133,14 @@ export function MakeItYours() {
 
     el.scrollBy({ behavior: 'smooth', left: direction * 280 })
   }
+
   return (
     <>
       <div className="discovery-welcome-card discovery-theme-controls">
         <div className="discovery-theme-controls-row">
           <fieldset className="discovery-theme-colors">
             <legend className="sr-only">{copy.color}</legend>
-            {PORTAL_ACCENTS.map(color => (
+            {PORTAL_ACCENT_CHOICES.map(color => (
               <label className="discovery-theme-color" data-accent={color} key={color} title={copy.colors[color]}>
                 <input
                   aria-label={copy.colors[color]}

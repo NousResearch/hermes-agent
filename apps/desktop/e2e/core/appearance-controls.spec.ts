@@ -5,7 +5,7 @@ import { createServer } from 'vite'
 
 const desktopRoot = fileURLToPath(new URL('../..', import.meta.url))
 
-test('Appearance keeps saved text sizes compact and localizes the no-background tile', async () => {
+test('redesign Appearance keeps text size, artwork and theme accent preferences', async () => {
   const server = await createServer({
     cacheDir: `${desktopRoot}/node_modules/.vite/appearance-controls-test`,
     configFile: `${desktopRoot}/vite.config.ts`,
@@ -83,12 +83,35 @@ test('Appearance keeps saved text sizes compact and localizes the no-background 
         const radio = page.getByRole('radio', { name: label, exact: true })
         const tile = page.locator('[data-artwork="none"]')
         await expect(tile.locator('.discovery-artwork-none-label')).toHaveText(label)
+        await page.locator('label[data-artwork]:not([data-artwork="none"])').first().click()
+        await expect(radio).not.toBeChecked()
         await radio.check({ force: true })
         await expect(radio).toBeChecked()
         expect(await page.evaluate(() => localStorage.getItem('hermes.desktop.portalArtwork.v1'))).toBe('none')
         await page.reload()
         await expect(radio).toBeChecked()
       }
+
+      await page.evaluate(() => {
+        localStorage.setItem('hermes-desktop-theme-v2', 'classic')
+        localStorage.setItem('hermes-desktop-mode-v1', 'dark')
+      })
+      await page.goto(url)
+
+      const darkMode = page.getByRole('radio', { name: 'Dark', exact: true }).locator('..')
+      const themeAccent = page.getByRole('radio', { name: 'Theme accent', exact: true })
+      await expect(darkMode).toHaveCSS('background-color', 'rgb(0, 0, 242)')
+      await themeAccent.locator('..').click({ timeout: 5_000 })
+      await expect(themeAccent).toBeChecked()
+      await expect(darkMode).toHaveCSS('background-color', 'rgb(255, 191, 0)')
+      await page.reload()
+      await expect(themeAccent).toBeChecked()
+      await expect(darkMode).toHaveCSS('background-color', 'rgb(255, 191, 0)')
+      await page.getByRole('radio', { name: 'Blue', exact: true }).locator('..').click()
+      await expect(darkMode).toHaveCSS('background-color', 'rgb(0, 0, 242)')
+
+      await page.goto(`${url}?font=Atkinson+Hyperlegible`)
+      await expect(page.getByText('Connected', { exact: true })).toHaveCSS('font-family', /^"?Atkinson Hyperlegible"?\s*,/, { timeout: 5_000 })
 
       expect(errors).toEqual([])
     } finally {

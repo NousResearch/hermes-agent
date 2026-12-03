@@ -1,8 +1,7 @@
 /**
  * The redesign's accent colour ("Make it yours", the first-time splash's second step): which colour
- * its brand gesture wears. The redesign's brand belongs to the shell, not the skin (DESIGN.md,
- * Portal design language), so this is a shell choice beside the theme system's light / dark mode,
- * not a skin retint.
+ * its brand gesture wears. The shell owns the presets. Choosing the theme accent lets the active
+ * theme paint the same controls without changing the theme itself.
  *
  * Saved where the mode is saved: a machine-level UI preference (`lib/ui-preferences/keys.ts`), which
  * is this browser until a visitor has a machine, then shared by every window of it; it moves to the
@@ -19,23 +18,29 @@ import { recordIaAction } from './ia-metrics'
 export const PORTAL_ACCENTS = ['blue', 'violet', 'pink', 'red', 'orange', 'yellow', 'green', 'cyan'] as const
 
 export type PortalAccent = (typeof PORTAL_ACCENTS)[number]
+export const PORTAL_ACCENT_CHOICES = [...PORTAL_ACCENTS, 'theme'] as const
+export type PortalAccentChoice = (typeof PORTAL_ACCENT_CHOICES)[number]
 
 export const PORTAL_ACCENT_KEY = 'hermes.desktop.portalAccent.v1'
 
-const isAccent = (value: string): value is PortalAccent => (PORTAL_ACCENTS as readonly string[]).includes(value)
+const isAccentChoice = (value: string): value is PortalAccentChoice =>
+  (PORTAL_ACCENT_CHOICES as readonly string[]).includes(value)
 
-export const $portalAccent = persistentAtom<PortalAccent>(PORTAL_ACCENT_KEY, 'blue', {
-  decode: raw => (isAccent(raw) ? raw : 'blue'),
+export const $portalAccent = persistentAtom<PortalAccentChoice>(PORTAL_ACCENT_KEY, 'blue', {
+  decode: raw => (isAccentChoice(raw) ? raw : 'blue'),
   encode: value => (value === 'blue' ? null : value)
 })
 
-export function pickPortalAccent(accent: PortalAccent): void {
+export function pickPortalAccent(accent: PortalAccentChoice): void {
   if ($portalAccent.get() === accent) {
     return
   }
 
   $portalAccent.set(accent)
-  recordIaAction(`ia.theme_pick.color_${accent}`)
+
+  if (accent !== 'theme') {
+    recordIaAction(`ia.theme_pick.color_${accent}`)
+  }
 }
 
 /** main.tsx, before first render: mirror the accent onto `<html>` and follow every change. */

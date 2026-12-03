@@ -399,7 +399,8 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
     '--theme-sidebar-seed': c.sidebarBackground ?? c.background,
     '--theme-card-seed': c.card,
     '--theme-elevated-seed': c.popover,
-    '--theme-bubble-seed': c.userBubble ?? c.popover
+    '--theme-bubble-seed': c.userBubble ?? c.popover,
+    '--portal-theme-accent-ink': ensureContrast(c.primary, c.background, 4.5)
   }
 
   // shadcn/Tailwind tokens that aren't derived from the seed chain.

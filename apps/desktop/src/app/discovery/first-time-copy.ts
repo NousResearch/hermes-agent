@@ -1,7 +1,7 @@
 import { isBundledLocale, useI18n } from '@/i18n'
 import type { BundledLocale } from '@/i18n/types'
 import type { FirstTimeSplashPlace } from '@/store/first-time-splash'
-import type { PortalAccent } from '@/store/portal-accent'
+import type { PortalAccentChoice } from '@/store/portal-accent'
 
 import type { Artwork } from '../redesign/artwork'
 
@@ -30,7 +30,7 @@ export interface FirstTimeCopy {
       subtitle: string
       back: string
       color: string
-      colors: Record<PortalAccent, string>
+      colors: Record<PortalAccentChoice, string>
       artwork: { title: string; selected: string; noBackground: string; names: Record<Artwork, string> }
     }
     ready: string
@@ -172,7 +172,8 @@ const en: FirstTimeCopy = {
         orange: 'Orange',
         yellow: 'Yellow',
         green: 'Green',
-        cyan: 'Cyan'
+        cyan: 'Cyan',
+        theme: 'Theme accent'
       },
       artwork: {
         title: 'Make it beautiful',
@@ -330,7 +331,8 @@ const fr: FirstTimeCopy = {
         orange: 'Orange',
         yellow: 'Jaune',
         green: 'Vert',
-        cyan: 'Cyan'
+        cyan: 'Cyan',
+        theme: 'Accent du thème'
       },
       artwork: {
         title: 'Rendez-le beau',
@@ -488,7 +490,8 @@ const de: FirstTimeCopy = {
         orange: 'Orange',
         yellow: 'Gelb',
         green: 'Grün',
-        cyan: 'Cyan'
+        cyan: 'Cyan',
+        theme: 'Akzent des Designs'
       },
       artwork: {
         title: 'Mach es schön',
@@ -647,7 +650,8 @@ const es: FirstTimeCopy = {
         orange: 'Naranja',
         yellow: 'Amarillo',
         green: 'Verde',
-        cyan: 'Cian'
+        cyan: 'Cian',
+        theme: 'Acento del tema'
       },
       artwork: {
         title: 'Hazlo bonito',
@@ -805,7 +809,8 @@ const ja: FirstTimeCopy = {
         orange: 'オレンジ',
         yellow: 'イエロー',
         green: 'グリーン',
-        cyan: 'シアン'
+        cyan: 'シアン',
+        theme: 'テーマのアクセント'
       },
       artwork: {
         title: '美しく彩る',
@@ -963,7 +968,8 @@ const zh: FirstTimeCopy = {
         orange: '橙色',
         yellow: '黄色',
         green: '绿色',
-        cyan: '青色'
+        cyan: '青色',
+        theme: '主题强调色'
       },
       artwork: {
         title: '让它更美',
@@ -1121,7 +1127,8 @@ const zhHant: FirstTimeCopy = {
         orange: '橘色',
         yellow: '黃色',
         green: '綠色',
-        cyan: '青色'
+        cyan: '青色',
+        theme: '主題強調色'
       },
       artwork: {
         title: '讓它更美',
@@ -1279,7 +1286,8 @@ const ru: FirstTimeCopy = {
         orange: 'Оранжевый',
         yellow: 'Жёлтый',
         green: 'Зелёный',
-        cyan: 'Голубой'
+        cyan: 'Голубой',
+        theme: 'Акцент темы'
       },
       artwork: {
         title: 'Сделайте красиво',
@@ -1437,7 +1445,8 @@ const ar: FirstTimeCopy = {
         orange: 'برتقالي',
         yellow: 'أصفر',
         green: 'أخضر',
-        cyan: 'سماوي'
+        cyan: 'سماوي',
+        theme: 'لون تمييز السمة'
       },
       artwork: {
         title: 'اجعله جميلًا',

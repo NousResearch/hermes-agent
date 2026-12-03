@@ -80,18 +80,23 @@ test('native bubble transparency affects prompt and edit fills without fading co
         const { setUserBubbleTransparency } = window as unknown as {
           setUserBubbleTransparency: (value: number) => void
         }
+
         document.documentElement.classList.toggle('dark', isDark)
         const canvas = document.createElement('canvas')
         canvas.width = canvas.height = 1
         const context = canvas.getContext('2d')!
+
         const alpha = (element: Element) => {
           context.clearRect(0, 0, 1, 1)
           context.fillStyle = getComputedStyle(element).backgroundColor
           context.fillRect(0, 0, 1, 1)
+
           return context.getImageData(0, 0, 1, 1).data[3]
         }
+
         return [0, 50, 100, 0].map(transparency => {
           setUserBubbleTransparency(transparency)
+
           return {
             bubbles: [...document.querySelectorAll('.composer-human-message')].map(alpha),
             code: alpha(document.querySelector('[data-slot="code-card"]')!)
@@ -107,8 +112,31 @@ test('native bubble transparency affects prompt and edit fills without fading co
         expect(fills[2].bubbles[index]).toBe(0)
         expect(fills[3].bubbles[index]).toBe(original)
       }
+
       expect(fills[0].code).toBeGreaterThan(0)
       expect(fills.map(fill => fill.code)).toEqual(Array(4).fill(fills[0].code))
+    }
+  } finally {
+    await page.close()
+  }
+})
+
+test('a custom skin supplies the message bubble colour', async () => {
+  const page = await browser.newPage()
+
+  try {
+    await page.goto(url)
+    await page.waitForFunction(() => 'setUserBubbleTransparency' in window)
+    await page.evaluate(() => {
+      const root = document.documentElement
+      root.dataset.customSkin = ''
+      root.style.setProperty('--ui-chat-bubble-background', '#345678')
+    })
+    const bubbles = page.locator('.composer-human-message')
+    await expect(bubbles).toHaveCount(3)
+
+    for (const bubble of await bubbles.all()) {
+      await expect(bubble).toHaveCSS('background-color', 'color(srgb 0.203922 0.337255 0.470588)', { timeout: 3_000 })
     }
   } finally {
     await page.close()
@@ -127,6 +155,7 @@ test('chat text size stays consistent when the redesigned composer floats outsid
         const { desktopSettings } = window as unknown as {
           desktopSettings: { set: (key: 'chatTextScale', value: number) => void }
         }
+
         desktopSettings.set('chatTextScale', value)
         const stage = document.querySelector('[data-chat-surface]')!
         const dock = document.querySelector('[data-redesigned-composer]')!
@@ -136,6 +165,7 @@ test('chat text size stays consistent when the redesigned composer floats outsid
         const docked = Number.parseFloat(getComputedStyle(input).fontSize)
         // FloatingComposerSurface moves its stable host to body without remounting the editor.
         document.body.appendChild(dock)
+
         return {
           docked,
           floating: Number.parseFloat(getComputedStyle(input).fontSize),

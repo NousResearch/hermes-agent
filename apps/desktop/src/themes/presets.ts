@@ -20,6 +20,7 @@
 
 import { THEME_PRESET_PALETTES } from '@hermes/shared'
 
+import { portalTheme } from './portal'
 import { skinToDesktopTheme } from './skin'
 import type { DesktopTheme, DesktopThemeTypography } from './types'
 
@@ -418,6 +419,79 @@ export const monoTheme: DesktopTheme = {
   ...THEME_PRESET_PALETTES.mono
 }
 
+/**
+ * Noir — pure black and graphite, every surface a true neutral. Dark is the reason it exists:
+ * #000000 window canvas, #09090b stage and sidebar, #141416 floating surfaces, with no hue mixed
+ * into any of them. The light pair is the same discipline at the other end (white window, zinc
+ * neutrals). It is a custom skin like every non-Portal theme, so the redesign paints it from these
+ * seeds through [data-custom-skin] with no special case.
+ */
+export const noirTheme: DesktopTheme = {
+  name: 'noir',
+  label: 'Noir',
+  description: 'Pure black and graphite — a true neutral, zero tint',
+  colors: {
+    background: '#fafafa',
+    foreground: '#181818',
+    card: '#ffffff',
+    cardForeground: '#181818',
+    muted: '#f4f4f4',
+    mutedForeground: '#525252',
+    popover: '#ffffff',
+    popoverForeground: '#181818',
+    primary: '#181818',
+    primaryForeground: '#fafafa',
+    secondary: '#e4e4e4',
+    secondaryForeground: '#181818',
+    accent: '#f4f4f4',
+    accentForeground: '#181818',
+    border: '#d4d4d4',
+    input: '#e4e4e4',
+    ring: '#181818',
+    destructive: '#b91c1c',
+    destructiveForeground: '#ffffff',
+    sidebarBackground: '#f4f4f4',
+    sidebarBorder: '#e4e4e4',
+    userBubble: '#f4f4f4',
+    userBubbleBorder: '#e4e4e4'
+  },
+  darkColors: {
+    background: '#09090b',
+    foreground: '#f5f5f5',
+    card: '#101010',
+    cardForeground: '#f5f5f5',
+    muted: '#181818',
+    mutedForeground: '#a1a1a1',
+    popover: '#141416',
+    popoverForeground: '#f5f5f5',
+    primary: '#fafafa',
+    primaryForeground: '#09090b',
+    secondary: '#1f1f1f',
+    secondaryForeground: '#e4e4e4',
+    accent: '#232323',
+    accentForeground: '#f5f5f5',
+    border: '#272727',
+    input: '#333333',
+    ring: '#fafafa',
+    destructive: '#f87171',
+    destructiveForeground: '#09090b',
+    sidebarBackground: '#09090b',
+    sidebarBorder: '#1f1f1f',
+    userBubble: '#141416',
+    userBubbleBorder: '#141416'
+  },
+  // The redesign's window canvas (rails and band) is the one surface the theme's background seed does
+  // not reach: Portal supplies it as --portal-skin-window and Noir keeps the promise of its name.
+  customCSS: `
+    :root {
+      --portal-skin-window: #ffffff;
+    }
+    :root.dark {
+      --portal-skin-window: #000000;
+    }
+  `
+}
+
 /** Neon green on black. Matches the CLI cyberpunk skin and dashboard theme. */
 export const cyberpunkTheme: DesktopTheme = {
   name: 'cyberpunk',
@@ -442,6 +516,7 @@ export const slateTheme: DesktopTheme = {
 }
 
 export const BUILTIN_THEMES: Record<string, DesktopTheme> = {
+  portal: portalTheme,
   nous: nousTheme,
   github: githubTheme,
   catppuccin: catppuccinTheme,
@@ -452,6 +527,7 @@ export const BUILTIN_THEMES: Record<string, DesktopTheme> = {
   midnight: midnightTheme,
   ember: emberTheme,
   mono: monoTheme,
+  noir: noirTheme,
   slate: slateTheme,
   cyberpunk: cyberpunkTheme
 }
@@ -460,6 +536,23 @@ export const BUILTIN_THEME_LIST = Object.values(BUILTIN_THEMES)
 
 /** Skin used when nothing is persisted or the persisted name is retired. */
 export const DEFAULT_SKIN_NAME = 'nous'
+
+/** The redesigned shell's out-of-the-box skin: its Figma palette. */
+export const PORTAL_SKIN_NAME = 'portal'
+
+/** The skin a window paints without an explicit pick. The default follows the
+ *  shell, so flipping the redesign repaints an unchosen skin and leaves a chosen
+ *  one alone; nothing is persisted by the flip itself. */
+export function defaultSkinName(portalShell: boolean): string {
+  return portalShell ? PORTAL_SKIN_NAME : DEFAULT_SKIN_NAME
+}
+
+/** Whether `name` belongs to this shell's skin set. The Portal skin is the redesign's own
+ *  palette: classic neither lists nor paints it (its picker is main's), so a stored Portal pick
+ *  reads as "no pick" there — classic paints its default and the pick returns with the redesign. */
+export function skinInShell(name: string, portalShell: boolean): boolean {
+  return portalShell || name !== PORTAL_SKIN_NAME
+}
 
 /** Names that no longer resolve to a skin of their own. A stored pick of one
  *  falls back to DEFAULT_SKIN_NAME, and a cached backend theme under one is

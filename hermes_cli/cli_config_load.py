@@ -139,11 +139,8 @@ _UNSET = object()
 
 
 def _mirror_config_to_env(config, user, file_has_terminal_config):
-    """Project config values into the env vars the tool modules read (terminal/browser/auxiliary/
-    security/sessions). *user* is the user + managed layer: a key no layer sets is exported only
-    when it is one the CLI always exported. A TERMINAL_* value already in the env wins unless the
-    file has a terminal section, except TERMINAL_CWD, which is written outside a gateway. The
-    browser, auxiliary, redaction and session-search values are written whenever configured."""
+    """Project config values into the env vars the tool modules read. *config* is the merged view,
+    *user* the user + managed layer (presence-sensitive reads)."""
     from cli import _AUXILIARY_TASK_ENV, _CWD_PLACEHOLDERS, _TERMINAL_ENV_MAPPINGS
     terminal = config["terminal"]
     user_terminal = user.get("terminal") if isinstance(user.get("terminal"), dict) else {}

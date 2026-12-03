@@ -158,9 +158,10 @@ def _parse_managed_env(path: Path) -> dict[str, str]:
 
 
 def promote_bare_models(config: dict, managed: dict) -> tuple[dict, dict]:
-    """A bare root ``model: x`` string on either side becomes ``model.default`` before the deep merge,
-    so neither layer's string replaces the other's mapping (a managed ``model.provider`` keeps the
-    user's model, a managed bare model keeps the user's provider). Returns new dicts."""
+    """Promote bare root ``model: x`` strings to ``{"default": x}`` before the deep merge: always on
+    the managed side, and on the user side when the managed model is a mapping, so a managed
+    ``model.provider`` keeps the user's model. A promoted side is a shallow copy; the other is
+    returned as passed."""
     if isinstance(managed.get("model"), str):
         managed = {**managed, "model": {"default": managed["model"]}}
     if isinstance(config.get("model"), str) and isinstance(managed.get("model"), dict):

@@ -243,6 +243,51 @@ def test_exit_cleanup_kills_foreground_command_still_running(monkeypatch):
         env.cleanup()
 
 
+@pytest.mark.platforms("linux")
+def test_exit_cleanup_waits_for_in_flight_spawn_before_killing(monkeypatch):
+    """Graceful exit cleanup must wait for an in-flight spawn to publish its handle so a command
+    already spawned in the OS cannot slip past cleanup_all_environments()."""
+    from terminal_backends import lifecycle as terminal_tool_lifecycle
+
+    env = LocalEnvironment(cwd="/tmp")
+    spawned, release = threading.Event(), threading.Event()
+    holder: list = []
+    real_run_bash = LocalEnvironment._run_bash
+
+    def gated(self, command, **kw):
+        proc = real_run_bash(self, command, **kw)
+        if "sleep 3518" in command:
+            holder.append(proc)
+            spawned.set()
+            release.wait(10)
+        return proc
+
+    monkeypatch.setattr(LocalEnvironment, "_run_bash", gated)
+    result: dict = {}
+    t = threading.Thread(target=lambda: result.update(env.execute("sleep 3518", timeout=600)), daemon=True)
+    timer = None
+    try:
+        t.start()
+        assert spawned.wait(20), "test setup: gated spawn never fired"
+        pgid = os.getpgid(holder[0].pid)
+        timer = threading.Timer(0.15, release.set)
+        timer.start()
+
+        terminal_tool_lifecycle.cleanup_all_environments()
+        assert _wait_for_pgid_exit(pgid, timeout=15.0), (
+            f"in-flight spawn survived exit cleanup:\n{_process_group_snapshot(pgid)}")
+        t.join(timeout=15.0)
+        assert not t.is_alive() and result.get("returncode") not in (None, 0), result
+    finally:
+        if timer is not None:
+            timer.cancel()
+        release.set()
+        if holder:
+            with contextlib.suppress(Exception):
+                os.killpg(os.getpgid(holder[0].pid), signal.SIGKILL)
+        env.cleanup()
+
+
 # Child for the hard-exit race tests: it really os._exit()s right after the kill, like the watchdogs.
 _HARD_EXIT_RACE_CHILD = r"""
 import os, sys, threading

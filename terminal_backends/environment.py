@@ -72,6 +72,7 @@ _live_foreground: "dict[int, tuple[BaseEnvironment, ProcessHandle]]" = {}
 _live_foreground_cond = threading.Condition(threading.RLock())
 _exit_fenced = False  # one-way, set by the hard-exit kill: no foreground command spawns after it
 _spawns_in_flight = 0  # past the fence check, child maybe alive, not yet in _live_foreground
+_GRACEFUL_SPAWN_WAIT_S = 5.0
 _HARD_KILL_BUDGET_S = 0.5
 
 # Task ids whose shell state a command reads and writes, own id first, then its delegation
@@ -130,6 +131,7 @@ def kill_live_foreground_processes(*, now: bool = False) -> int:
     global _exit_fenced
     if not now:
         with _live_foreground_cond:
+            _live_foreground_cond.wait_for(lambda: _spawns_in_flight == 0, _GRACEFUL_SPAWN_WAIT_S)
             live = list(_live_foreground.values())
         for env, proc in live:
             _quiet_kill(env._kill_process, proc)

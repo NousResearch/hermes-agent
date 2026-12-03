@@ -45,6 +45,17 @@ RECONNECTED_MARKER = ("♻️ Recovered reply — the messaging platform reconne
 # of the markers above tells the truth here (no restart, no reconnect): the rate limit gets its own.
 FLOOD_MARKER = ("♻️ Recovered reply — the messaging platform's rate limit refused the original, so part of "
                 "it may already have arrived above:\n\n")
+# The three markers above are the English source. A claimed row names only its cause; the sender renders
+# the marker with recovered_marker() at send time, so it follows the active display.language.
+_MARKER_KEYS = {"restart": "gateway.recovered_reply.restart", "reconnect": "gateway.recovered_reply.reconnect",
+                "flood": "gateway.recovered_reply.flood"}
+
+
+def recovered_marker(cause: str = "restart") -> str:
+    """Localized visible prefix for a redelivery whose cause is ``restart``, ``reconnect`` or ``flood``."""
+    from agent.i18n import t
+    return t(_MARKER_KEYS[cause]) + "\n\n"
+
 
 # Errors whose send contract proves the platform never saw the request: retried as soon as the adapter
 # is back, no backoff. Every other rejection is retried too (#91653: a 5xx or a transient parse error
@@ -298,7 +309,7 @@ def _claimed_dict(row: ClaimedObligation) -> dict[str, Any]:
     if row.adopted:
         return {**head, "profile": row.profile, "attempts": row.attempts, "adopted": True,
                 "not_before": row.not_before}
-    return {**head, "needs_marker": row.needs_marker, **({"marker": row.marker} if row.marker else {}),
+    return {**head, "needs_marker": row.needs_marker, **({"marker_cause": "flood" if row.marker == FLOOD_MARKER else "reconnect"} if row.marker else {}),
             "profile": row.profile, **({"runtime_recovery": True} if row.runtime_recovery else {}),
             **({"last_error": row.last_error} if row.last_error else {}), "attempts": row.attempts}
 

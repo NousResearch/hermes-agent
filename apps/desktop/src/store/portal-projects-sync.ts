@@ -45,7 +45,12 @@ import {
   setPortalProjectSessionsLoading,
   upsertPortalProject
 } from '@/store/portal-projects'
-import { capturePortalCarrySource, carryPortalSession, type PortalCarrySource } from '@/store/portal-projects-carried'
+import {
+  capturePortalCarrySource,
+  carryPortalSession,
+  currentPortalCarryRow,
+  type PortalCarrySource
+} from '@/store/portal-projects-carried'
 import { $activeGatewayProfile } from '@/store/profile'
 import { refreshProjects, refreshProjectTree } from '@/store/projects'
 import { $sessions, sessionMatchesStoredId } from '@/store/session'
@@ -153,7 +158,7 @@ export function patchLoadedSessionProjectId(
     $sessions.set(next)
   }
 
-  const hydrated = patchHydratedSessionProjectId(owner, sessionId, projectId) ?? source?.row
+  const hydrated = patchHydratedSessionProjectId(owner, sessionId, projectId) ?? currentPortalCarryRow(owner, source)
   // A chat outside the `$sessions` window keeps its row where the move put it (a local-only project or
   // the loose list render only loaded rows), after its source project's list moves on.
   carryPortalSession(owner, sessionId, projectId, { hydrated, loaded, tombstones: source?.tombstones })
@@ -367,7 +372,10 @@ async function writePortalSessionMembership(
 
   // A live refresh once the backend commits can drop the chat's hydrated copy before the reply lands,
   // and an archive can start while the write is in flight.
-  const carrySource = capturePortalCarrySource(portalSessionRowFor([], $portalProjectSessions.get(), owner, sessionId))
+  const carrySource = capturePortalCarrySource(
+    owner,
+    portalSessionRowFor([], $portalProjectSessions.get(), owner, sessionId)
+  )
 
   try {
     const res = await setSessionProjectMembershipRemote(sessionId, membership, scopeForPortalOwner(owner))

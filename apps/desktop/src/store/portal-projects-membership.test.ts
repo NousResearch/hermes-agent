@@ -39,6 +39,7 @@ import {
   portalOptimisticKey,
   type PortalProject,
   recordPortalBackendProjectSupport,
+  rekeyPortalAgentProjects,
   resolvePortalProjectForSession,
   setPortalProjectSessionsLoaded
 } from '@/store/portal-projects'
@@ -501,6 +502,28 @@ describe('an older chat moved outside the loaded window', () => {
       { ...snapshot, project_id: '' },
       other
     ])
+  })
+
+  it.each([
+    ['deleted', () => dropPortalAgentProjects(owner)],
+    ['renamed', () => rekeyPortalAgentProjects(owner, { connectionId: null, profile: 'renamed' })]
+  ])('carries nothing for the old owner when its profile is %s while the move is in flight', async (_label, change) => {
+    seedProjects()
+    setPortalProjectSessionsLoaded(owner, 'p_backend', [older('s-owner')], ['s-owner'], 1)
+
+    let reply: (value: unknown) => void = () => {}
+
+    setSessionProjectMembershipRemote.mockReturnValue(
+      new Promise(resolve => {
+        reply = resolve
+      })
+    )
+    const moving = persistPortalSessionMembership(owner, 's-owner', { state: 'detached' })
+    change()
+    reply({ ok: true, project_id: '', revision: 2 })
+    await moving
+
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get())).toEqual([])
   })
 
   it('follows a second move made while it is still outside the loaded window', async () => {

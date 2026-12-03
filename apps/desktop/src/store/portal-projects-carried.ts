@@ -23,15 +23,30 @@ interface CarriedPortalSession {
  *  loses it). A loaded row for the chat replaces it. */
 export const $portalCarriedSessions = atom<Readonly<Record<string, CarriedPortalSession>>>({})
 
+/** Bumped when an owner's carried chats are rekeyed or dropped: a write captured before then must
+ *  not carry its row under the old owner, which would bring that agent back. */
+const ownerEpochs = new Map<string, number>()
+
+function bumpOwnerEpoch(owner: AgentSidebarOwner): void {
+  const agent = agentSidebarKey(owner)
+  ownerEpochs.set(agent, (ownerEpochs.get(agent) ?? 0) + 1)
+}
+
 /** What a membership write knows about its chat before it is sent: this owner's hydrated copy and
  *  the tombstone generations then. An archive started while the write is in flight must count. */
 export interface PortalCarrySource {
+  epoch: number
   row?: SessionInfo
   tombstones: SessionTombstoneGenerationSnapshot
 }
 
-export function capturePortalCarrySource(row: SessionInfo | undefined): PortalCarrySource {
-  return { row, tombstones: captureSessionTombstoneGenerations() }
+export function capturePortalCarrySource(owner: AgentSidebarOwner, row: SessionInfo | undefined): PortalCarrySource {
+  return { epoch: ownerEpochs.get(agentSidebarKey(owner)) ?? 0, row, tombstones: captureSessionTombstoneGenerations() }
+}
+
+/** The captured row, unless its owner was renamed or deleted since the capture. */
+export function currentPortalCarryRow(owner: AgentSidebarOwner, source?: PortalCarrySource): SessionInfo | undefined {
+  return source && source.epoch === (ownerEpochs.get(agentSidebarKey(owner)) ?? 0) ? source.row : undefined
 }
 
 function carriedKey(owner: AgentSidebarOwner, sessionId: string): string {
@@ -103,6 +118,7 @@ export function withPortalCarriedMembership(
 /** Follow a renamed profile: its carried chats move to the new agent under the new profile name, or
  *  they would bring back an agent for the old one. */
 export function rekeyPortalCarriedSessions(from: AgentSidebarOwner, to: AgentSidebarOwner): void {
+  bumpOwnerEpoch(from)
   const fromAgent = agentSidebarKey(from)
   const current = $portalCarriedSessions.get()
   const next: Record<string, CarriedPortalSession> = {}
@@ -130,6 +146,7 @@ export function rekeyPortalCarriedSessions(from: AgentSidebarOwner, to: AgentSid
 
 /** Drop a deleted profile's carried chats, so they bring back no agent for it. */
 export function dropPortalCarriedSessions(owner: AgentSidebarOwner): void {
+  bumpOwnerEpoch(owner)
   const agent = agentSidebarKey(owner)
   const current = $portalCarriedSessions.get()
   const next = Object.fromEntries(Object.entries(current).filter(([, entry]) => entry.agent !== agent))

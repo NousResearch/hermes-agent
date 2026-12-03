@@ -359,6 +359,7 @@ import { parseNvidiaDriverMajor, parseNvidiaDriverVersion } from './linux-nvidia
 import { createNvidiaEglRecovery } from './linux-nvidia-egl-recovery'
 import { relaunchIfNoSandboxCameTooLate } from './linux-sandbox-relaunch'
 import { createLocalBackendLifecycle, waitForTeardown } from './local-backend-lifecycle'
+import { isLaunchableLocalPath } from './local-filesystem-path'
 import { localProfileIsLive } from './local-profile-liveness'
 import { resolveIpcFileReadPath, resolveMediaStreamFile, resolvePreviewTargetPath } from './local-read-path'
 import { resolveDesktopClientVersion } from './local-runtime-version'
@@ -2298,11 +2299,10 @@ async function openExternalFile(rawUrl: string) {
 // `C:\…`, `~/…`, `/…` or a UNC path instead of a `file://` URL. `new URL()`
 // cannot express those (hermes-agent 80946): resolve through the same audited
 // `resolveRequestedPathForIpc` the file route uses, then OPEN with the OS
-// handler and fall back to reveal-in-folder, mirroring openExternalFile's
-// missing-file guard so a dead path reports "File not found" instead of a
-// silent no-op. Resolves false only when the path could not be resolved at
-// all; open failures are logged (with the path, so "Failed to open path" is
-// diagnosable) and still count as handled.
+// handler, or reveal-in-folder for a launchable type (installer, script, app
+// bundle: the link text is agent-written) and on an open failure, with
+// openExternalFile's missing-file guard. Resolves false only for an
+// unresolvable path; open failures are logged with the path and handled.
 async function openLocalFilesystemPath(rawPath: string): Promise<boolean> {
   let localPath: string
 
@@ -2321,7 +2321,7 @@ async function openLocalFilesystemPath(rawPath: string): Promise<boolean> {
   }
 
   try {
-    const errorMessage = await shell.openPath(localPath)
+    const errorMessage = isLaunchableLocalPath(localPath) ? 'launchable file type' : await shell.openPath(localPath)
 
     if (!errorMessage) {
       return true

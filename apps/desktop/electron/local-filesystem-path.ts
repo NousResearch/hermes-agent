@@ -10,6 +10,9 @@
 // these shapes when the renderer hands a raw path through instead of a
 // canonical `file://` URL (hermes-agent 80946, 84361).
 
+import fs from 'node:fs'
+import path from 'node:path'
+
 const LOCAL_FILESYSTEM_PATH_RE = /^(?:\/(?!\/)|\/\/\/|~\/|[a-zA-Z]:[\\/]|\\\\)/
 const PROTOCOL_RELATIVE_RE = /^\/\/[^/\s]/
 
@@ -33,4 +36,69 @@ export function absolutizeProtocolRelativeUrl(value: string): string {
   }
 
   return value
+}
+
+// File types the OS runs, installs, mounts or hands to an interpreter when a
+// path is "opened". A link in chat text is agent-written, so one click on
+// `C:\Users\me\Downloads\setup.exe` or `~/Downloads/run.command` must not
+// launch it: the opener reveals these in the file manager instead, which is
+// also what every `file://` link already does.
+const LAUNCHABLE_EXTENSIONS = new Set(
+  [
+    // Windows executables, installers, scripts and shell shortcuts.
+    '.exe .com .scr .pif .cpl .msc .msi .msp .mst .msix .msixbundle .appx .appxbundle .appinstaller',
+    '.application .appref-ms .gadget .bat .cmd .ps1 .psm1 .psd1 .ps1xml .psc1 .vb .vbs .vbe .js .jse',
+    '.ws .wsf .wsh .wsc .hta .chm .lnk .url .scf .inf .reg .settingcontent-ms',
+    // macOS bundles, installers, disk images and launchers.
+    '.app .pkg .mpkg .dmg .command .tool .terminal .workflow .action .scpt .scptd .applescript',
+    '.prefpane .kext .webloc',
+    // Linux launchers and packages.
+    '.desktop .appimage .run .bin .deb .rpm .snap .flatpak .flatpakref',
+    // Scripts any OS can associate with an interpreter.
+    '.sh .bash .zsh .fish .csh .ksh .py .pyw .pyz .pl .rb .php .jar .jnlp'
+  ].flatMap(group => group.split(' '))
+)
+
+export interface LocalPathStat {
+  isFile: boolean
+  mode: number
+}
+
+function statLocalPath(filePath: string): LocalPathStat | null {
+  try {
+    const stat = fs.statSync(filePath)
+
+    return { isFile: stat.isFile(), mode: stat.mode }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * True when opening `filePath` with the OS handler would run, install or mount
+ * it: a launchable extension (directories too, since `.app` bundles are
+ * folders), or on POSIX an extensionless regular file with an execute bit (a
+ * compiled binary or shebang script). An executable `.md` stays openable, so
+ * a mount that marks every file executable (WSL `/mnt/c`) keeps its documents.
+ */
+export function isLaunchableLocalPath(
+  filePath: string,
+  platform: NodeJS.Platform = process.platform,
+  stat: (p: string) => LocalPathStat | null = statLocalPath
+): boolean {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix
+  const name = pathApi.basename(String(filePath || '').replace(/[\\/]+$/, '')).toLowerCase()
+  const ext = pathApi.extname(name)
+
+  if (LAUNCHABLE_EXTENSIONS.has(ext)) {
+    return true
+  }
+
+  if (platform === 'win32' || ext) {
+    return false
+  }
+
+  const info = stat(filePath)
+
+  return Boolean(info?.isFile && info.mode & 0o111)
 }

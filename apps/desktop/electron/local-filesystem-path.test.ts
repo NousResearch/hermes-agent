@@ -2,7 +2,11 @@ import assert from 'node:assert/strict'
 
 import { test } from 'vitest'
 
-import { absolutizeProtocolRelativeUrl, looksLikeLocalFilesystemPath } from './local-filesystem-path'
+import {
+  absolutizeProtocolRelativeUrl,
+  isLaunchableLocalPath,
+  looksLikeLocalFilesystemPath
+} from './local-filesystem-path'
 
 test('recognizes every bare local filesystem path shape', () => {
   for (const value of [
@@ -34,4 +38,44 @@ test('absolutizes protocol-relative URLs as https and leaves everything else alo
   assert.equal(absolutizeProtocolRelativeUrl('//cdn.example.com/img.png'), 'https://cdn.example.com/img.png')
   assert.equal(absolutizeProtocolRelativeUrl('///tmp/foo'), '///tmp/foo')
   assert.equal(absolutizeProtocolRelativeUrl('https://example.com'), 'https://example.com')
+})
+
+test('launchable file types are never handed to the OS opener; documents still are', () => {
+  const noStat = () => null
+
+  const launchable: Array<[string, NodeJS.Platform]> = [
+    ['C:\\Users\\me\\Downloads\\setup.EXE', 'win32'],
+    ['C:\\Windows\\System32\\control.cpl', 'win32'],
+    ['\\\\server\\share\\run.hta', 'win32'],
+    ['C:/Work/tool.ps1', 'win32'],
+    ['/Applications/Calculator.app/', 'darwin'],
+    ['/Users/me/Downloads/run.command', 'darwin'],
+    ['/home/me/Downloads/thing.AppImage', 'linux'],
+    ['/home/me/.local/share/applications/x.desktop', 'linux'],
+    ['/home/me/project/install.sh', 'linux']
+  ]
+
+  for (const [value, platform] of launchable) {
+    assert.equal(isLaunchableLocalPath(value, platform, noStat), true, `expected ${value} to be revealed`)
+  }
+
+  for (const value of ['/home/me/report.pdf', '/home/me/notes.md', '/home/me/shot.png', '/home/me/page.html']) {
+    assert.equal(isLaunchableLocalPath(value, 'linux', noStat), false, `expected ${value} to open`)
+  }
+
+  assert.equal(isLaunchableLocalPath('C:\\Users\\me\\report.docx', 'win32', noStat), false)
+})
+
+test('an extensionless executable file is launchable on POSIX; an executable document is not', () => {
+  const executable = () => ({ isFile: true, mode: 0o100755 })
+  const plain = () => ({ isFile: true, mode: 0o100644 })
+
+  assert.equal(isLaunchableLocalPath('/home/me/Downloads/payload', 'linux', executable), true)
+  assert.equal(isLaunchableLocalPath('/home/me/Downloads/payload', 'darwin', executable), true)
+  assert.equal(isLaunchableLocalPath('/home/me/Downloads/README', 'linux', plain), false)
+  assert.equal(isLaunchableLocalPath('/mnt/c/Users/me/notes.md', 'linux', executable), false)
+  assert.equal(
+    isLaunchableLocalPath('/home/me/project', 'linux', () => ({ isFile: false, mode: 0o40755 })),
+    false
+  )
 })

@@ -412,6 +412,41 @@ describe('TreeGroup', () => {
     expect(screen.getByRole('menuitem', { name: /update/i })).toBeTruthy()
   })
 
+  // The redesign has no tab strip, so the body menu's tab verbs would be dead
+  // rows there; Classic keeps them. App actions stay in both shells.
+  it.each([
+    ['redesign', true],
+    ['classic', false]
+  ])('drops dead tab rows from the pane body menu only where no tab strip exists (%s)', (_shell, portal) => {
+    $shellChoice.set(portal)
+    disposePane = registry.register({
+      area: 'panes',
+      data: { height: '12rem' },
+      id: 'terminal',
+      render: () => <div>Terminal</div>,
+      title: 'Terminal'
+    })
+    vi.stubGlobal('CSS', { escape: (value: string) => value })
+    stubMenuDomApis()
+
+    render(<TreeGroup node={{ ...terminalGroup(false), tabStrip: undefined }} parentAxis="column" />)
+    fireEvent.contextMenu(globalThis.document.querySelector(`[data-zone-body="terminal-zone"] .relative.min-h-0`)!, {
+      button: 2
+    })
+
+    const items = screen.getAllByRole('menuitem')
+    const dead = items.filter(
+      item => item.getAttribute('aria-disabled') === 'true' || item.hasAttribute('data-disabled')
+    )
+
+    expect(dead.length > 0).toBe(!portal)
+    expect(Boolean(screen.queryByRole('menuitem', { name: /^(show|hide) tabs/i }))).toBe(!portal)
+    // A pane that can really close keeps its Close in both shells.
+    expect(screen.getByRole('menuitem', { name: /^close$/i })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /new (chat|session)/i })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /settings/i })).toBeTruthy()
+  })
+
   // iOS Safari sends no contextmenu for a touch hold on text; Radix opens the
   // body menu from its own pointer timer, over the native selection callout.
   it('leaves a browser touch hold on message text to the browser, but not on pane chrome', () => {

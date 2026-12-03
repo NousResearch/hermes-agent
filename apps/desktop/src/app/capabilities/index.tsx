@@ -572,7 +572,7 @@ function capabilitiesShellMeta({
   return {
     hideHeader: false,
     pageDescription: presentation.pageTitle ? description : undefined,
-    pageTitle: presentation.pageTitle ? t.sidebar.nav.capabilities : undefined,
+    pageTitle: presentation.pageTitle ? 'Plugins & skills' : undefined,
     tabs
   }
 }

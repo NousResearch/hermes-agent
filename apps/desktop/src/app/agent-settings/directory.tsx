@@ -2,7 +2,7 @@ import './agent-settings.css'
 
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { AgentOrb } from '@/components/ui/agent-orb'
@@ -10,7 +10,6 @@ import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { ErrorState } from '@/components/ui/error-state'
 import { SearchField } from '@/components/ui/search-field'
-import { useMediaQuery } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute } from '@/store/default-profile'
@@ -21,18 +20,12 @@ import { useFleetRoster } from '../chat/sidebar/use-fleet-roster'
 import { type SimplifiedAgent, useSimplifiedAgents } from '../chat/sidebar/use-simplified-agents'
 import { usePageFrameCopy } from '../overlays/page-frame-copy'
 import { AgentsFrameFallback } from '../overlays/page-frame-fallback'
-import {
-  PAGE_SIDEBAR_NARROW,
-  PageSidebarCaption,
-  PageSidebarList,
-  PageSidebarPanel,
-  PageSidebarRow
-} from '../overlays/page-sidebar'
+import { PageSidebarCaption, PageSidebarList, PageSidebarPanel, PageSidebarRow } from '../overlays/page-sidebar'
 import { Panel, PanelEmpty, PanelHeader } from '../overlays/panel'
 import { SETTINGS_ROUTE } from '../routes'
 
 import { isDefaultAgent } from './default-agent'
-import { $lastViewedAgent, agentMachine, agentPageHref, pickLandingAgent } from './landing'
+import { agentMachine } from './landing'
 import { NewAgentButton } from './new-agent-button'
 
 /** A short roster is scanned, not searched; the field appears once the list outgrows a glance. */
@@ -172,25 +165,13 @@ export function AgentNavigation({ profile, connectionId }: AgentNavigationProps)
   )
 }
 
-/** The Agents destination. A normal window opens an agent's page (its column lists the others);
- *  a narrow one, where that column folds away, lands on the list itself and a row opens the page. */
+/** The Agents destination (HADESK-265 §6 / Figma 2663:15013): lands directly on the full-page
+ *  Agents list; selecting an agent opens its full-page view with an Agents / breadcrumb back here. */
 export function AgentDirectory({ onClose }: { onClose: () => void }) {
   const { t } = useI18n()
   const frame = usePageFrameCopy()
-  const narrow = useMediaQuery(PAGE_SIDEBAR_NARROW)
-  const lastViewed = useStore($lastViewedAgent)
   const [query, setQuery] = useState('')
   const { agents, isDefault, failed, retry } = useAgentRoster()
-  const landing = pickLandingAgent(agents, lastViewed, isDefault)
-  const navigate = useNavigate()
-  const target = landing && !narrow ? agentPageHref(landing) : null
-
-  useEffect(() => {
-    if (target) {
-      navigate(target, { replace: true })
-    }
-  }, [navigate, target])
-
   if (failed) {
     return (
       <Panel hideClose onClose={onClose}>
@@ -212,7 +193,7 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
     )
   }
 
-  if (!landing || target) {
+  if (agents.length === 0) {
     return <AgentsFrameFallback onClose={onClose} />
   }
 

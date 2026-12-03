@@ -900,6 +900,15 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-tab-count-ink` | `color-mix(in srgb, var(--ui-base) 60%, transparent)` | ″ |  |
 | `--portal-tab-underline-hover` | `color-mix(in srgb, var(--ui-base) 20%, transparent)` | ″ |  |
 | `--portal-tab-underline-active` | `color-mix(in srgb, var(--ui-base) 90%, transparent)` | ″ |  |
+| `--portal-nav-brand-ink` | `color-mix(in srgb, var(--ui-base) 98%, transparent)` | ″ | Global nav sidebar (HADESK-265 / Figma 2660:22050). |
+| `--portal-nav-ink` | `color-mix(in srgb, var(--ui-base) 72%, transparent)` | ″ |  |
+| `--portal-nav-ink-active` | `color-mix(in srgb, var(--ui-base) 90%, transparent)` | ″ |  |
+| `--portal-nav-count-ink` | `color-mix(in srgb, var(--ui-base) 60%, transparent)` | ″ |  |
+| `--portal-nav-fill-hover` | `var(--portal-raw-ink-5)` | ″ |  |
+| `--portal-nav-fill-selected` | `var(--portal-raw-ink-10)` | ″ |  |
+| `--portal-nav-handle-hover` | `color-mix(in srgb, var(--portal-surface-brand) 60%, transparent)` | ″ |  |
+| `--portal-nav-collapse-outline` | `color-mix(in srgb, var(--portal-surface-brand) 35%, transparent)` | ″ |  |
+| `--portal-nav-collapse-tint` | `color-mix(in srgb, var(--portal-surface-brand) 6%, transparent)` | ″ |  |
 
 #### Type (`type.css`)
 
@@ -910,6 +919,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-font-mono` | `var(--dt-font-mono)` | ″ | Paths, ids, code and an agent's own words (the SOUL preview, 877:4245): the theme's mono, the bundled JetBrains Mono standing in for Aeonik Fono. |
 | `--portal-type-display-xl-size` | `2.5rem` | ″ | Page H1, agent name (1036:7378). |
 | `--portal-type-display-lg-size` | `1.875rem` | ″ | Panel title, sub-page H2, dialog and drawer title (1036:7476, 1038:7797). |
+| `--portal-type-display-sm-size` | `1.125rem` | ″ | Global nav brand mark (HADESK-265 / Figma 2660:22050: Oswald Light at 200px sidebar width). |
 | `--portal-type-section-size` | `0.875rem` | ″ | Section heading, stat value (1036:7481). |
 | `--portal-type-body-size` | `0.875rem` | ″ | Row label, button, tab, input value (label 500, body 400); a dialog's body, its field labels and its lists (design review 2026-11-17: 14px body in the redesign). |
 | `--portal-type-ui-size` | `0.875rem` | ″ | Nav row, sidebar row, menu item, description. Figma draws 13px (1036:7410); the designer asked for 14 after seeing it in the app (2026-11-13). |

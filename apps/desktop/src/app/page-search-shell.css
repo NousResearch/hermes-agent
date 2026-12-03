@@ -61,9 +61,9 @@
 }
 
 .page-redesigned .portal-page-sticky-controls .catalog-search-header {
-  min-width: 11rem;
-  max-width: 22rem;
-  flex: 1 1 15rem;
+  min-width: 0;
+  max-width: none;
+  flex: 1 1 auto;
 }
 
 .page-redesigned .portal-page-sticky-controls .catalog-filter-bar {
@@ -74,14 +74,24 @@
 .page-redesigned .portal-page-sticky-controls :is(.catalog-filter-row, .capability-search-v2) {
   flex-wrap: nowrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 0.5rem;
 }
 
 .page-redesigned .portal-page-sticky-controls .capability-search-v2 > :first-child {
-  min-width: 9rem;
-  flex: 1 1 auto;
+  min-width: 7.5rem;
+  max-width: 15rem;
+  flex: 0 1 14rem;
 }
 
+.page-redesigned .portal-page-sticky-controls .capability-search-v2 > [data-catalog-actions] {
+  display: inline-flex;
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.375rem;
+  margin-left: 0;
+}
 /* Foundations 05/04 (HADESK-236): uniform 36px (2.25rem) controls, 8px apart, sentence-case Filters. */
 .page-redesigned .portal-page-sticky-controls .capability-search-v2 [data-slot='search-field'],
 .page-redesigned .portal-page-sticky-controls .page-header-search [data-slot='search-field'] {
@@ -107,8 +117,16 @@
   color: var(--ui-text-primary);
 }
 
+.page-redesigned .portal-page-sticky-controls .capability-header-scope {
+  min-width: 0;
+  flex: 0 1 auto;
+  gap: 0.5rem;
+}
+
 .page-redesigned .portal-page-sticky-controls .capability-header-scope [data-slot='select-trigger'] {
   height: 2.25rem;
+  max-width: 11rem;
+  min-width: 0;
 }
 
 .page-redesigned .portal-page-sticky-controls .conn-toolbar-wrap {
@@ -166,32 +184,50 @@
 /* Foundations 03.1 Narrow collapse ladder (container page-tab-bar): always ONE 48px row.
    Medium (< 820px): hide secondary/filter text labels so icon buttons stay crisp.
    Narrow (< 580px): compact search field width so tabs + tools never collide or wrap. */
-@container page-tab-bar (max-width: 51.25rem) {
+/* Foundations 03.1 + HADESK-262 3-tier narrow collapse ladder (container page-tab-bar):
+   always ONE 48px row with zero overlap even with long remote gateway selectors and Updates chips. */
+@container page-tab-bar (max-width: 68rem) {
   .page-redesigned .portal-page-sticky-controls .catalog-filter-btn-label,
+  .page-redesigned .portal-page-sticky-controls .plugin-install-action > span,
   :root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls .conn-filter-btn > span:not(.conn-filter-badge),
   :root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls .conn-add-btn > span {
     display: none;
   }
 
   .page-redesigned .portal-page-sticky-controls .catalog-filter-btn,
+  .page-redesigned .portal-page-sticky-controls .plugin-install-action,
   :root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls :is(.conn-filter-btn, .conn-add-btn) {
     min-width: 2.25rem;
     padding-inline: 0.5rem;
   }
 
-  .page-redesigned .portal-page-sticky-controls .catalog-search-header,
+  .page-redesigned .portal-page-sticky-controls .capability-header-scope [data-slot='select-trigger'] {
+    max-width: 8.5rem;
+  }
+
+  .page-redesigned .portal-page-sticky-controls .capability-search-v2 > :first-child,
   :root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls .conn-search {
-    min-width: 7rem;
-    flex-basis: 10rem;
+    min-width: 6.5rem;
+    flex: 0 1 11rem;
   }
 }
 
-@container page-tab-bar (max-width: 36rem) {
-  .page-redesigned .portal-page-sticky-controls .catalog-search-header,
+@container page-tab-bar (max-width: 52rem) {
+  .page-redesigned .portal-page-sticky-controls .capability-header-link {
+    display: none;
+  }
+}
+
+@container page-tab-bar (max-width: 38rem) {
+  .page-redesigned .portal-page-sticky-controls .capability-header-scope {
+    display: none;
+  }
+
+  .page-redesigned .portal-page-sticky-controls .capability-search-v2 > :first-child,
   .page-redesigned .portal-page-sticky-controls .page-header-search,
   :root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls .conn-search {
-    min-width: 5.5rem;
-    flex-basis: 7rem;
+    min-width: 4.5rem;
+    flex: 1 1 6rem;
   }
 }
 

@@ -117,7 +117,6 @@ import {
 import { PetGenerateOverlay } from '../pet-generate/pet-generate-overlay'
 import { PortalFreeTierSignIn } from '../redesign/portal-free-tier-sign-in'
 import { PortalStatusBar } from '../redesign/portal-status-bar'
-import { PortalStatusMenu } from '../redesign/portal-status-menu'
 import { FileActionDialogs } from '../right-sidebar/file-actions'
 import { RemoteFolderPicker } from '../right-sidebar/files/remote-picker'
 import { resetProjectTreeState } from '../right-sidebar/files/use-project-tree'
@@ -263,7 +262,6 @@ function useStatusbarSurfaces(
               <NotificationBell />
               <NewVersionNotice />
               <PortalFreeTierSignIn />
-              <PortalStatusMenu>{renderStatusbar}</PortalStatusMenu>
               <PortalStatusBarSource
                 actions={actions}
                 agentsOpen={agentsOpen}
@@ -273,6 +271,7 @@ function useStatusbarSurfaces(
             </>
           }
           onNavigate={item => actions.onNavigate(item)}
+          renderStatus={renderStatusbar}
         />
       )
     }),

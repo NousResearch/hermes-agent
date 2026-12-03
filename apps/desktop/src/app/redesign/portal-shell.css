@@ -247,10 +247,267 @@
 :root[data-shell='portal'] [data-slot='global-nav'].portal-rail {
   position: relative;
   justify-content: flex-start;
+  align-items: stretch;
   gap: var(--portal-rail-gap);
-  padding-block: var(--portal-rail-top) var(--portal-rail-bottom);
+  padding: 1.5rem 0.75rem 1rem;
 }
 
+:root[data-shell='portal'] [data-slot='global-nav'][data-collapsed='true'].portal-rail {
+  align-items: center;
+  padding: var(--portal-rail-top) 0 var(--portal-rail-bottom);
+}
+
+/* Global nav header (HADESK-265 §2): Wing badge 28px tall + Oswald Light 20/24 brand + Search 28px. */
+:root[data-shell='portal'] .portal-nav-header {
+  display: flex;
+  height: 2rem;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+  padding-inline: 0.25rem;
+  -webkit-app-region: no-drag;
+}
+
+:root[data-shell='portal'] [data-collapsed='true'] .portal-nav-header {
+  justify-content: center;
+  padding-inline: 0;
+  margin-bottom: 0.25rem;
+}
+
+:root[data-shell='portal'] .portal-nav-wing-badge {
+  display: inline-flex;
+  width: 1.75rem;
+  height: 1.75rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--portal-radius-control);
+  background-color: var(--portal-surface-brand);
+  color: var(--portal-text-on-brand);
+}
+
+:root[data-shell='portal'] .portal-nav-brand {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--portal-nav-brand-ink);
+  font-family: var(--portal-font-display);
+  font-size: var(--portal-type-display-sm-size);
+  font-weight: var(--portal-weight-light);
+  letter-spacing: var(--portal-tracking-display);
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] .portal-nav-search-btn {
+  width: 1.75rem;
+  height: 1.75rem;
+  flex-shrink: 0;
+  color: var(--portal-nav-ink);
+}
+
+:root[data-shell='portal'] .portal-nav-search-btn:hover {
+  background-color: var(--portal-nav-fill-hover);
+  color: var(--portal-nav-ink-active);
+}
+
+/* Expanded nav rows (HADESK-265 §2): 32px high, 8px side pad, r6, 2px apart, 16px icon + 10px gap. */
+:root[data-shell='portal'] [data-slot='global-nav'][data-collapsed='false'] .portal-rail-group {
+  align-items: stretch;
+  gap: 0.125rem;
+}
+
+:root[data-shell='portal'] .portal-nav-row {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 2rem;
+  align-items: center;
+  gap: 0.625rem;
+  padding-inline: 0.5rem;
+  border-radius: var(--portal-radius-control);
+  color: var(--portal-nav-ink);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.4286;
+  text-align: start;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+:root[data-shell='portal'] .portal-nav-row:hover {
+  background-color: var(--portal-nav-fill-hover);
+  color: var(--portal-nav-ink-active);
+}
+
+:root[data-shell='portal'] .portal-nav-row:is([aria-current='page'], [aria-expanded='true'][data-slot='global-nav-settings']) {
+  background-color: var(--portal-nav-fill-selected);
+  color: var(--portal-nav-ink-active);
+  font-weight: var(--portal-weight-medium);
+}
+
+:root[data-shell='portal'] .portal-nav-row:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
+:root[data-shell='portal'] .portal-nav-row-icon {
+  display: inline-flex;
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--portal-sidebar-label-glyph);
+}
+:root[data-shell='portal'] .portal-nav-row-icon .portal-rail-robot {
+  inline-size: 1rem;
+  block-size: 1rem;
+}
+
+:root[data-shell='portal'] .portal-nav-row-label {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: opacity var(--portal-motion-fast) var(--portal-ease);
+}
+
+:root[data-shell='portal'] [data-collapsing='true'] .portal-nav-row-label,
+:root[data-shell='portal'] [data-collapsing='true'] .portal-nav-brand {
+  opacity: 0.4;
+}
+
+:root[data-shell='portal'] .portal-nav-row-count {
+  flex-shrink: 0;
+  color: var(--portal-nav-count-ink);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-micro-size);
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-shell='portal'] .portal-nav-row-dot {
+  width: 0.375rem;
+  height: 0.375rem;
+  flex-shrink: 0;
+  border-radius: var(--portal-radius-round);
+  background-color: var(--portal-status-error-ink);
+}
+
+:root[data-shell='portal'] [data-slot='rail-alert'][data-tone='news'] {
+  background: var(--portal-surface-brand);
+}
+
+/* Right-edge resize & collapse handle (HADESK-265 §4). */
+:root[data-shell='portal'] .portal-nav-resize-handle {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: -0.1875rem;
+  z-index: var(--portal-layer-stage-overlay);
+  width: 0.375rem;
+  cursor: col-resize;
+  -webkit-app-region: no-drag;
+}
+
+:root[data-shell='portal'] .portal-nav-resize-handle::after {
+  content: '';
+  position: absolute;
+  inset-block: 0.5rem;
+  inset-inline-start: 0.125rem;
+  width: 0.125rem;
+  border-radius: var(--portal-radius-round);
+  background: transparent;
+  transition: background-color var(--portal-motion-fast) var(--portal-ease);
+}
+
+:root[data-shell='portal'] .portal-nav-resize-handle:hover::after {
+  background: var(--portal-nav-handle-hover);
+}
+
+:root[data-shell='portal'] [data-dragging='true'] .portal-nav-resize-handle::after {
+  background: var(--portal-surface-brand);
+}
+
+:root[data-shell='portal'] .portal-nav-collapse-outline {
+  position: absolute;
+  inset-block: 0.375rem;
+  inset-inline-start: 0;
+  width: 4.625rem;
+  border-inline-end: 1px dashed var(--portal-nav-collapse-outline);
+  background: var(--portal-nav-collapse-tint);
+  pointer-events: none;
+}
+
+:root[data-shell='portal'] .portal-nav-drag-pill {
+  position: absolute;
+  inset-block-end: 1rem;
+  inset-inline-start: 0.75rem;
+  z-index: var(--portal-layer-stage-overlay);
+  padding: 0.25rem 0.5rem;
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-surface-elevated);
+  border: 1px solid var(--portal-stroke-floating);
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-micro-size);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* 240px Settings popover menu (HADESK-265 §5 / Figma 2663:16689). */
+:root[data-shell='portal'] .portal-settings-menu-popover {
+  width: 15rem;
+  padding: 0.25rem;
+  border-radius: var(--portal-radius-floating);
+}
+
+:root[data-shell='portal'] .portal-settings-menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+:root[data-shell='portal'] .portal-settings-menu-item {
+  display: flex;
+  width: 100%;
+  height: 2rem;
+  align-items: center;
+  gap: 0.5rem;
+  padding-inline: 0.625rem;
+  border-radius: var(--portal-radius-control);
+  color: var(--portal-nav-ink);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-regular);
+  text-align: start;
+  cursor: pointer;
+}
+
+:root[data-shell='portal'] .portal-settings-menu-item:hover,
+:root[data-shell='portal'] .portal-settings-menu-item:focus-visible {
+  background-color: var(--portal-nav-fill-hover);
+  color: var(--portal-nav-ink-active);
+  outline: none;
+}
+
+:root[data-shell='portal'] .portal-settings-menu-item[data-active='true'] {
+  background-color: var(--portal-nav-fill-selected);
+  color: var(--portal-nav-ink-active);
+  font-weight: var(--portal-weight-medium);
+}
+
+:root[data-shell='portal'] .portal-settings-menu-divider {
+  height: 1px;
+  margin: 0.25rem 0.5rem;
+  background-color: var(--portal-stroke-divider);
+}
+
+:root[data-shell='portal'] .portal-settings-status-back {
+  padding: 0.5rem 0.5rem 0;
+  border-bottom: 1px solid var(--portal-stroke-divider);
+}
 :root[data-shell='portal'] [data-slot='global-nav'] .portal-chrome-button {
   inline-size: var(--portal-rail-button);
   block-size: var(--portal-rail-button);
@@ -742,8 +999,9 @@
 
 /* Chat tabs in Engineer mode: fixed-width 160px shrinking to ~100px, no chat icon, hover/focus × (Figma E3/N1). */
 :root[data-shell='portal'] [data-tree-group][data-zone-pane='workspace'] > [data-panel-header] [role='tab'] {
-  flex: 0 1 10rem;
-  min-inline-size: 6.25rem;
+  flex: 1 1 10rem;
+  min-inline-size: 5rem;
+  max-inline-size: 10rem;
 }
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-closeable]:focus-visible [data-slot='pane-tab-close'] {
   opacity: 1;
@@ -755,7 +1013,8 @@
   position: absolute;
   z-index: var(--portal-layer-stage-overlay);
   inset-block-start: 0.75rem;
-  inset-inline-end: 0.75rem;
+  /* HADESK-296: stay clear of Linux/Windows native caption buttons on the physical right edge. */
+  inset-inline-end: max(0.75rem, calc(var(--window-controls-right, 0px) + 0.5rem));
   pointer-events: auto;
 }
 

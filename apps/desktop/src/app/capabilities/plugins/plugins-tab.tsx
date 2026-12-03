@@ -657,17 +657,17 @@ export function PluginActions({
         const result = await updateAllAgentPlugins(requestGateway, scope)
 
         if (!result) {
+          notify({ kind: 'success', message: p.updateAllNone })
+
           return
         }
 
-        const updated = result.updated ?? 0
-        const failed = result.failed ?? 0
-        const message = p.updateAllSummary(updated, result.skipped ?? 0, failed)
+        const message = p.updateAllDone(result.updated, result.review, result.failed)
 
-        if (failed > 0) {
+        if (result.failed > 0) {
           notifyError(new Error(message), p.updateAllFailed)
         } else {
-          notify({ kind: updated > 0 ? 'success' : 'info', message })
+          notify({ kind: result.updated > 0 ? 'success' : 'info', message })
         }
       } catch (err) {
         notifyError(err, p.updateAllFailed)

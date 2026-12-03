@@ -874,17 +874,17 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
   }
 
   const embeddedInRedesign = embedded && portal
-  const searchHints = platforms?.slice(0, 5).map(platform => t.common.tryHint(platform.name.toLowerCase()))
-  const statusTabs =
-    presentTones.length > 1 ? (
-      <ResponsiveTabs
-        align="end"
-        onChange={id => handleStatusFilter(id as 'all' | StatusTone)}
-        tabs={(['all', ...presentTones] as const).map(id => ({ id, label: m.statusFilter[id] }))}
-        value={activeStatusFilter}
-      />
-    ) : null
-  const messagingSearchHidden = (platforms?.length ?? 0) === 0
+  const sticky = buildMessagingStickyProps({
+    activeStatusFilter,
+    embeddedInRedesign,
+    m,
+    onQueryChange: setQuery,
+    onStatusFilter: handleStatusFilter,
+    platforms,
+    presentTones,
+    query,
+    tryHint: t.common.tryHint
+  })
 
   return (
     <PageSearchShell
@@ -892,30 +892,22 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
       pageDescription={frame.messagingDescription}
       pageTitle={pinnedOwner ? undefined : t.sidebar.nav.messaging}
       {...props}
-      onSearchChange={embeddedInRedesign ? undefined : setQuery}
-      searchHidden={embeddedInRedesign || messagingSearchHidden}
-      searchHints={searchHints}
+      onSearchChange={sticky.shellOnSearchChange}
+      searchHidden={sticky.shellSearchHidden}
+      searchHints={sticky.searchHints}
       searchPlaceholder={m.search}
-      searchTrailingAction={embeddedInRedesign ? undefined : statusTabs}
+      searchTrailingAction={sticky.shellTrailingAction}
       searchValue={query}
     >
-      {embeddedInRedesign && (!messagingSearchHidden || statusTabs) && (
-        <PageStickyControls>
-          {!messagingSearchHidden && (
-            <div className="page-header-search">
-              <SearchField
-                containerClassName="w-full min-w-0"
-                hints={searchHints}
-                onChange={setQuery}
-                placeholder={m.search}
-                value={query}
-                variant="box"
-              />
-            </div>
-          )}
-          {statusTabs}
-        </PageStickyControls>
-      )}
+      <MessagingStickyTools
+        active={embeddedInRedesign}
+        hints={sticky.searchHints}
+        onQueryChange={setQuery}
+        placeholder={m.search}
+        query={query}
+        searchHidden={sticky.searchHidden}
+        statusTabs={sticky.statusTabs}
+      />
       {!platforms ? (
         <MessagingLoading label={m.loading} />
       ) : (
@@ -954,6 +946,88 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
 
       {revokeDialog}
     </PageSearchShell>
+  )
+}
+function buildMessagingStickyProps({
+  activeStatusFilter,
+  embeddedInRedesign,
+  m,
+  onQueryChange,
+  onStatusFilter,
+  platforms,
+  presentTones,
+  query: _query,
+  tryHint
+}: {
+  activeStatusFilter: 'all' | StatusTone
+  embeddedInRedesign: boolean
+  m: ReturnType<typeof useI18n>['t']['messaging']
+  onQueryChange: (value: string) => void
+  onStatusFilter: (value: 'all' | StatusTone) => void
+  platforms: MessagingPlatformInfo[] | null
+  presentTones: readonly StatusTone[]
+  query: string
+  tryHint: (name: string) => string
+}) {
+  const searchHints = platforms?.slice(0, 5).map(platform => tryHint(platform.name.toLowerCase()))
+  const statusTabs =
+    presentTones.length > 1 ? (
+      <ResponsiveTabs
+        align="end"
+        onChange={id => onStatusFilter(id as 'all' | StatusTone)}
+        tabs={(['all', ...presentTones] as const).map(id => ({ id, label: m.statusFilter[id] }))}
+        value={activeStatusFilter}
+      />
+    ) : null
+  const searchHidden = (platforms?.length ?? 0) === 0
+
+  return {
+    searchHidden,
+    searchHints,
+    shellOnSearchChange: embeddedInRedesign ? undefined : onQueryChange,
+    shellSearchHidden: embeddedInRedesign || searchHidden,
+    shellTrailingAction: embeddedInRedesign ? undefined : statusTabs,
+    statusTabs
+  }
+}
+
+function MessagingStickyTools({
+  active,
+  hints,
+  onQueryChange,
+  placeholder,
+  query,
+  searchHidden,
+  statusTabs
+}: {
+  active: boolean
+  hints?: string[]
+  onQueryChange: (value: string) => void
+  placeholder: string
+  query: string
+  searchHidden: boolean
+  statusTabs: React.ReactNode
+}) {
+  if (!active || (searchHidden && !statusTabs)) {
+    return null
+  }
+
+  return (
+    <PageStickyControls>
+      {!searchHidden && (
+        <div className="page-header-search">
+          <SearchField
+            containerClassName="w-full min-w-0"
+            hints={hints}
+            onChange={onQueryChange}
+            placeholder={placeholder}
+            value={query}
+            variant="box"
+          />
+        </div>
+      )}
+      {statusTabs}
+    </PageStickyControls>
   )
 }
 

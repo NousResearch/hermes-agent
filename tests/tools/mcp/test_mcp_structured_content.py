@@ -134,6 +134,7 @@ class TestMetaPassthrough:
                 content=[_FakeContentBlock("done")],
                 meta={
                     "modelcontextprotocol.io/progress": 1,
+                    "io.modelcontextprotocol/serverInfo": {"name": "s", "version": "1"},
                     "tools.mcp.com/trace": "x",
                     "com.example.mcp/vendor": "keep",  # trailing mcp label = vendor ns
                     "unprefixed": "keep",

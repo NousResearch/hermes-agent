@@ -229,7 +229,8 @@ describe.each([
           </MemoryRouter>
         )
 
-        const labels = within(screen.getByRole('navigation'))
+        const core = screen.getByRole('navigation').querySelector('[data-slot="rail-core"]') as HTMLElement
+        const labels = within(core)
           .getAllByRole('button')
           .map(button => button.getAttribute('aria-label'))
 

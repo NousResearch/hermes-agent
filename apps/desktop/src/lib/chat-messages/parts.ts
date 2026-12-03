@@ -340,6 +340,10 @@ export interface UnspokenTurnSpeech {
   id: string
   /** Whether the newest assistant bubble is still streaming. */
   pending: boolean
+  /** Text of the user message that triggered the first unspoken bubble, or
+   *  null when unknown — lets consumers attribute the speech to a specific
+   *  submission (the realtime consult flow matches it against its task). */
+  userText: string | null
   /** All unspoken assistant text in message order, bubbles joined on a blank line. */
   text: string
 }
@@ -368,20 +372,32 @@ export function collectUnspokenTurnSpeech(
   lastSpokenId: string | null
 ): UnspokenTurnSpeech | null {
   let spokenIndex = lastSpokenId ? messages.findLastIndex(m => m.id === lastSpokenId) : -1
+  let lastUserText: string | null = null
 
   if (spokenIndex < 0) {
     const lastUser = messages.findLastIndex(m => m.role === 'user')
 
     if (lastUser >= 0) {
       spokenIndex = lastUser
+      // The bounding user turn is excluded from the scan below but is still
+      // the submission this speech answers.
+      const bound = messages[lastUser]
+      lastUserText = bound.hidden ? null : chatMessageText(bound).trim() || null
     }
   }
 
   let id: string | null = null
   let pending = false
+  let userText: string | null = null
   const parts: string[] = []
 
   for (const message of messages.slice(spokenIndex + 1)) {
+    if (message.role === 'user' && !message.hidden) {
+      lastUserText = chatMessageText(message).trim() || null
+
+      continue
+    }
+
     if (message.role !== 'assistant' || message.hidden) {
       continue
     }
@@ -393,6 +409,10 @@ export function collectUnspokenTurnSpeech(
       continue
     }
 
+    if (id === null) {
+      userText = lastUserText
+    }
+
     id ??= message.id
     parts.push(text)
   }
@@ -401,7 +421,7 @@ export function collectUnspokenTurnSpeech(
     return null
   }
 
-  return { id, pending, text: parts.join('\n\n') }
+  return { id, pending, text: parts.join('\n\n'), userText }
 }
 
 export const normalizeWs = (value: string) => value.replace(/\s+/g, ' ').trim()

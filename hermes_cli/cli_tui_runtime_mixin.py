@@ -120,7 +120,9 @@ class CLITuiRuntimeMixin:
                 self._recover_terminal_input_modes(reason="mouse reports leaked into submitted input")
 
         # A typed bare stop phrase ends an active voice chat (transcripts are checked earlier).
-        if not is_voice_input and self._typed_voice_stop(user_input):
+        # Seeded queries are literal text: a realtime supervisor consult restated as "stop" is a
+        # task for the agent, not a command to end the voice chat.
+        if not is_voice_input and not is_seeded_query and self._typed_voice_stop(user_input):
             return
 
         # File drops are detected before any dispatch; seeded -q prompts are literal text.
@@ -572,6 +574,14 @@ class CLITuiRuntimeMixin:
             with suppress(Exception):
                 self._voice_recorder.shutdown()
             self._voice_recorder = None
+        # Realtime voice: close the xAI socket and release the hot mic (otherwise it streams
+        # billable audio until process death). stop() is idempotent; call it inline too so the
+        # release is not left to a daemon thread the interpreter may not wait for.
+        with suppress(Exception):
+            _rt_sess = getattr(self, "_voice_rt_session", None)
+            self._voice_realtime_stop()
+            if _rt_sess is not None:
+                _rt_sess.stop()
         with suppress(Exception):
             from speech.voice.mode import cleanup_temp_recordings
             cleanup_temp_recordings()

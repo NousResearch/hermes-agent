@@ -278,7 +278,7 @@ class CLIChatTurnMixin:
 
         from agent.notification_presentation import notification_config_snapshot, notification_policy_snapshot
         with notification_policy_snapshot(agent, "cli", notification_config_snapshot()):
-            turn = _ChatTurn()
+            turn = _ChatTurn(message=message)
             from gateway.warning_notifications import diagnostic_turn_muted
             turn.mute_notification_reply = diagnostic_turn_muted(
                 agent._pending_cli_user_message.get("display_metadata"), "cli", agent._notification_config)
@@ -415,7 +415,9 @@ class CLIChatTurnMixin:
         # macOS — sounddevice is deliberately never imported for output on Darwin, see
         # tts_tool_speaker._device_usable), so probing it here disabled streaming TTS on
         # macOS via the bare except below (#84046).
-        if self._voice_tts:
+        # Supervisor brain owns the speaker: grok-voice speaks its own replies and the
+        # consult summaries, so classic TTS stays silent.
+        if self._voice_tts and not self._voice_realtime_supervisor_active():
             try:
                 from tools.tts_tool import check_tts_requirements
                 from speech.synthesis.speaker import stream_tts_to_speaker
@@ -771,8 +773,24 @@ class CLIChatTurnMixin:
                     ),
                     platform="cli", user_config=getattr(self.agent, "_notification_config", None))
 
-        # Batch TTS unless streaming TTS already spoke the response.
-        if self._voice_tts and response and not turn.use_streaming_tts:
+        # Supervisor consult: hand the result to the voice session (grok speaks the
+        # summary); consumed turns never hit local TTS. A host without the realtime
+        # mixin's state has no controller and so no consult.
+        _consult_handled = False
+        if getattr(self, "_voice_rt_ctrl", None) is not None:
+            _consult_handled = self._voice_realtime_consult_complete(
+                turn.message, response, interrupted=bool(turn.result and turn.result.get("interrupted")))
+
+        # Batch TTS unless streaming TTS already spoke the response — and never while
+        # the supervisor brain is live: grok owns the speaker for EVERY turn (typed
+        # input included), or its speech and classic TTS read the same reply twice.
+        if (
+            self._voice_tts
+            and response
+            and not turn.use_streaming_tts
+            and not _consult_handled
+            and not self._voice_realtime_supervisor_active()
+        ):
             self._voice_speak_response_async(response)
 
         # Re-queue the interrupt message (plus any that arrived meanwhile) as the next

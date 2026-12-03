@@ -7,15 +7,18 @@ vi.mock('@/hermes', () => ({
 
 import { saveHermesConfig } from '@/hermes'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
+import type { HermesConfig } from '@/types/hermes'
 
 import {
   $bargeInEnabled,
   $bargeInThresholdMultiplier,
+  $realtimeVoiceEnabled,
   $voiceSilenceMs,
   $voiceStopPhrase,
   $voiceStopPhraseConfig,
   applyBargeInEnabledFromConfig,
   applyBargeInThresholdFromConfig,
+  applyRealtimeVoiceFromConfig,
   applyVoiceSilenceMsFromConfig,
   applyVoiceStopPhraseFromConfig
 } from './voice-prefs'
@@ -259,6 +262,53 @@ describe('applyVoiceSilenceMsFromConfig', () => {
       applyVoiceSilenceMsFromConfig({ voice: { silence_duration: 0.7 } }, backendDefault)
       applyVoiceSilenceMsFromConfig({ voice: { silence_duration: raw } }, backendDefault)
       expect($voiceSilenceMs.get()).toBe(1_250)
+    }
+  })
+})
+
+describe('applyRealtimeVoiceFromConfig', () => {
+  it('gates on voice.realtime.enabled alone — config.yaml omits the default brain', () => {
+    // config.get hands back the user's file, not DEFAULT_CONFIG: the common
+    // `enabled: true` with no `brain` key must still turn realtime on.
+    applyRealtimeVoiceFromConfig({ voice: { realtime: { enabled: true } } })
+    expect($realtimeVoiceEnabled.get()).toBe(true)
+
+    applyRealtimeVoiceFromConfig({ voice: { realtime: { enabled: false } } })
+    expect($realtimeVoiceEnabled.get()).toBe(false)
+
+    applyRealtimeVoiceFromConfig(null)
+    expect($realtimeVoiceEnabled.get()).toBe(false)
+  })
+
+  it('ignores brain: the desktop is supervisor-only, so the ears opt-in does not disable it', () => {
+    for (const brain of ['ears', 'supervisor', 'nonsense']) {
+      const config: HermesConfig = { voice: { realtime: { enabled: true, brain } } }
+      applyRealtimeVoiceFromConfig(config)
+      expect($realtimeVoiceEnabled.get()).toBe(true)
+    }
+  })
+
+  it('coerces quoted booleans like RealtimeConfig (utils/env.is_truthy_value)', () => {
+    // A quoted `"false"` in config.yaml must read as off — `Boolean("false")`
+    // would turn realtime on, then the token RPC refuses and falls back.
+    for (const enabled of ['false', 'no', '0', 'off', '', 'FALSE', 'nope']) {
+      applyRealtimeVoiceFromConfig({ voice: { realtime: { enabled: true } } })
+      applyRealtimeVoiceFromConfig({ voice: { realtime: { enabled } } })
+      expect($realtimeVoiceEnabled.get()).toBe(false)
+    }
+
+    for (const enabled of ['true', 'yes', '1', 'on', 'TRUE', ' On ']) {
+      applyRealtimeVoiceFromConfig({ voice: { realtime: { enabled: false } } })
+      applyRealtimeVoiceFromConfig({ voice: { realtime: { enabled } } })
+      expect($realtimeVoiceEnabled.get()).toBe(true)
+    }
+  })
+
+  it('treats an absent or malformed realtime section as off', () => {
+    for (const voice of [undefined, {}, { realtime: null }, { realtime: {} }]) {
+      applyRealtimeVoiceFromConfig({ voice: { realtime: { enabled: true } } })
+      applyRealtimeVoiceFromConfig({ voice })
+      expect($realtimeVoiceEnabled.get()).toBe(false)
     }
   })
 })

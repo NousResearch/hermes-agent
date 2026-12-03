@@ -15,6 +15,7 @@ import threading
 import time
 
 from agent.i18n import t
+from agent.memory_provider import spawn_context_thread
 from hermes_constants import is_termux as _is_termux_environment
 from typing import Optional
 
@@ -64,6 +65,11 @@ class CLIVoiceMixin:
         from cli import _ACCENT, _DIM, _RST, _cprint
         if getattr(self, '_should_exit', False):
             return
+        # Realtime backend pushes transcripts itself — just (re)arm it; on
+        # failure fall through to the classic recorder below.
+        if self._voice_realtime_config_enabled() and not self._voice_rt_failed:
+            if self._voice_realtime_start():
+                return
         from speech.voice.mode import create_audio_recorder, check_voice_requirements
 
         reqs = check_voice_requirements()
@@ -365,6 +371,10 @@ class CLIVoiceMixin:
             return  # one listener owns the mic for this turn
         fd_active.set()
         try:
+            if self._voice_realtime_session_alive():
+                # Realtime session owns the mic; its server VAD drives
+                # barge-in (two input streams on one device is unreliable).
+                return
             from hermes_cli.config import load_config
             voice_cfg = load_config().get("voice") or {}
             if not (isinstance(voice_cfg, dict) and voice_cfg.get("barge_in", True)):
@@ -493,7 +503,8 @@ class CLIVoiceMixin:
             return
 
         reqs = check_voice_requirements()
-        if not reqs["available"]:
+        _rt_ready = self._voice_realtime_ready(reqs)
+        if not reqs["available"] and not _rt_ready:
             _cprint(f"\n{_ACCENT}{t('cli.voice.requirements_header')}{_RST}")
             for line in reqs["details"].split("\n"):
                 _cprint(f"  {_DIM}{line}{_RST}")
@@ -517,8 +528,18 @@ class CLIVoiceMixin:
         # Startup-pinned label so the advertised shortcut always matches the live
         # prompt_toolkit binding (live config would drift after a mid-session edit).
         # See #19835.
-        _cprint(f"\n{_ACCENT}{t('cli.voice.enabled', tts_status=tts_status)}{_RST}")
-        _cprint(f"  {_DIM}{t('cli.voice.record_key_hint', shortcut=self._voice_record_key_label())}{_RST}")
+        _ptt_display = self._voice_record_key_label()
+        if _rt_ready:
+            with self._voice_lock:
+                self._voice_continuous = True
+            spawn_context_thread(self._voice_realtime_start_or_fallback, name="voice-rt-start").start()
+            _enabled = t('cli.voice.enabled', tts_status=tts_status) + t('cli.voice.realtime.enabled_suffix')
+            _cprint(f"\n{_ACCENT}{_enabled}{_RST}")
+            _cprint(f"  {_DIM}{t('cli.voice.realtime.auto_listen_hint')}{_RST}")
+            _cprint(f"  {_DIM}{t('cli.voice.realtime.record_key_hint', shortcut=_ptt_display)}{_RST}")
+        else:
+            _cprint(f"\n{_ACCENT}{t('cli.voice.enabled', tts_status=tts_status)}{_RST}")
+            _cprint(f"  {_DIM}{t('cli.voice.record_key_hint', shortcut=_ptt_display)}{_RST}")
         # Spoken-stop hint from voice.stop_phrases (first entry); "" when disabled.
         try:
             from speech.voice_mode_transcript import voice_stop_hint
@@ -558,6 +579,8 @@ class CLIVoiceMixin:
     def _disable_voice_mode(self):
         """Disable voice mode, cancel any active recording, and stop TTS."""
         from cli import _DIM, _RST, _cprint, logger
+        # Realtime input backend first: it owns the mic when active.
+        self._voice_realtime_stop()
         with self._voice_lock:
             if self._voice_recording and self._voice_recorder:
                 self._voice_recorder.cancel()
@@ -709,9 +732,13 @@ class CLIVoiceMixin:
                 logger.debug("wake word new_session failed: %s", e)
 
         # Single-utterance capture; VAD auto-stop transcribes and queues for process_loop.
+        # The realtime backend only listens while continuous, so a wake there
+        # opens a live voice chat instead.
         with self._voice_lock:
             self._voice_mode = True
-        self._voice_continuous = False
+        self._voice_continuous = (
+            self._voice_realtime_config_enabled() and not self._voice_rt_failed
+        )
         try:
             self._voice_start_recording()
         except Exception as e:
@@ -736,6 +763,8 @@ class CLIVoiceMixin:
                         self._agent_running
                         or self._voice_recording
                         or getattr(self, "_voice_processing", False)
+                        # A realtime session (even paused) holds the mic.
+                        or self._voice_realtime_session_alive()
                         or not self._pending_input.empty())
                     if busy:
                         idle_polls = 0
@@ -834,6 +863,9 @@ class CLIVoiceMixin:
         _cprint(t("cli.voice.label_tts", value=_on if self._voice_tts else _off))
         _cprint(t("cli.voice.label_recording",
                   value=t("cli.voice.state_yes") if self._voice_recording else t("cli.shared.label_no")))
+        _rt_line = self._voice_realtime_status_line()
+        if _rt_line:
+            _cprint(_rt_line)
         # Startup-pinned label so /voice status always matches the live prompt_toolkit
         # binding (live config would drift after a mid-session config edit).
         # See #19835.

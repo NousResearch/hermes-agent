@@ -920,5 +920,116 @@ def _(rid, params: dict) -> dict:
     return _ok(rid, {"status": "speaking"})
 
 
+@method("voice.realtime_token")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    """Mint an xAI ephemeral realtime token for browser voice surfaces.
+
+    Desktop/dashboard renderers hold the S2S WebSocket themselves (browser
+    echo cancellation → full duplex); the server mints the short-lived
+    credential and hands over the ready-made ``session.update`` payload so
+    the supervisor prompt/tools/VAD config stays defined in exactly one
+    place (speech.voice.realtime.config.build_session_update). Config and
+    credentials resolve under ``params.profile`` — the dashboard's voice card
+    runs its consults in that profile's session, so the token must come from
+    the same profile's ``voice.realtime`` block and xAI key.
+    """
+    from dataclasses import replace
+
+    import requests
+
+    from speech.voice.realtime.config import (
+        build_session_update,
+        describe_xai_rejection,
+        is_permanent_xai_rejection,
+        load_realtime_config,
+        merge_realtime_keyterms,
+        realtime_client_secrets_url,
+    )
+    from hermes_cli.auth_xai import resolve_xai_http_credentials
+    from hermes_cli.version_info import hermes_user_agent
+
+    try:
+        seconds = int(params.get("expires_seconds") or 300)
+    except (TypeError, ValueError):
+        seconds = 300
+    seconds = max(60, min(seconds, 3600))
+
+    rt_cfg = load_realtime_config(_voice_cfg_dict())
+    if not rt_cfg.enabled:
+        return _err(
+            rid, 4030,
+            "voice.realtime is not enabled (set voice.realtime.enabled: true)",
+        )
+    # Browser surfaces are conversational by definition — a muted ears
+    # session is meaningless there, so the payload is always supervisor.
+    rt_cfg = replace(
+        rt_cfg,
+        brain="supervisor",
+        keyterms=tuple(merge_realtime_keyterms(rt_cfg.keyterms, params.get("keyterms"))),
+    )
+
+    mint_url = realtime_client_secrets_url(rt_cfg.url)
+
+    def _mint(api_key: str):
+        return requests.post(
+            mint_url,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "User-Agent": hermes_user_agent("Hermes-Agent"),
+            },
+            json={"expires_after": {"seconds": seconds}},
+            timeout=15,
+        )
+
+    try:
+        creds = resolve_xai_http_credentials()
+        api_key = str(creds.get("api_key") or "").strip()
+        if not api_key:
+            return _err(
+                rid, 4030,
+                "no xAI credentials (set XAI_API_KEY or `hermes auth add xai`)",
+            )
+        resp = _mint(api_key)
+        # Only an auth failure can be fixed by refreshing the credential. xAI answers a bad key
+        # with 400, so that (like any other permanent 4xx) is reported at once, in xAI's words.
+        if resp.status_code in (401, 403):
+            creds = resolve_xai_http_credentials(
+                force_refresh=True, api_key_hint=api_key
+            )
+            retry_key = str(creds.get("api_key") or "").strip()
+            if retry_key and retry_key != api_key:
+                resp = _mint(retry_key)
+        if is_permanent_xai_rejection(resp.status_code):
+            return _err(rid, 5030, describe_xai_rejection(
+                resp.status_code, resp.text, what="realtime token request",
+            ))
+        if resp.status_code >= 400:
+            return _err(
+                rid, 5030,
+                f"xAI token mint failed: HTTP {resp.status_code}: "
+                f"{resp.text[:200]}",
+            )
+        payload = resp.json()
+    except requests.RequestException as e:  # includes a non-JSON body (requests.JSONDecodeError)
+        return _err(rid, 5030, f"xAI token mint failed: {e}")
+
+    if not isinstance(payload, dict):
+        return _err(rid, 5030, "xAI token mint returned a non-object response")
+    secret = payload.get("client_secret")
+    secret = secret if isinstance(secret, dict) else {}
+    token = str(payload.get("value") or secret.get("value") or "").strip()
+    if not token:
+        return _err(rid, 5030, "no token in xAI response")
+    return _ok(rid, {
+        "token": token,
+        "expires_at": payload.get("expires_at") or secret.get("expires_at"),
+        "url": f"{rt_cfg.url}?model={rt_cfg.model}",
+        "model": rt_cfg.model,
+        "session_update": build_session_update(rt_cfg),
+    })
+
+
 def register(server) -> None:
     bind_module(globals(), server, skip=("_",))

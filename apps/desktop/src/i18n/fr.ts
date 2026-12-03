@@ -3893,6 +3893,18 @@ export const frOverrides = {
       'Ajustez ou continuez'
     ],
     startVoice: 'Démarrer la conversation vocale',
+    microphone: {
+      title: 'Microphone',
+      description:
+        'L’entrée sur laquelle Hermes écoute pour la conversation vocale, la dictée et le mot d’activation. Sur cet ordinateur uniquement.',
+      systemDefault: 'Valeur par défaut du système',
+      chooseTitle: 'Choisir un microphone',
+      chooseDescription:
+        'Cet ordinateur a plusieurs entrées. Choisissez celle dans laquelle vous parlez : les mixeurs virtuels restent muets si leur application ne tourne pas.',
+      useThis: 'Utiliser ce microphone',
+      virtualHint: 'Périphérique virtuel, souvent muet',
+      silent: label => `Aucune parole détectée sur « ${label} ». Changez de microphone si vous étiez en train de parler.`
+    },
     openDirective: 'Ouvrir',
     queueMessage: "Mettre le message en file d'attente",
     steer: "Diriger l'exécution en cours",

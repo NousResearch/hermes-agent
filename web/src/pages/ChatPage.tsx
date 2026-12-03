@@ -30,7 +30,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from "react-dom";
 import { useNavigate, useSearchParams } from "react-router";
 
-import { ChatSidebar } from "@/components/ChatSidebar";
+import { ChatSidebarWithVoiceCall } from "@/components/ChatSidebarWithVoiceCall";
 import { ChatSessionList } from "@/components/ChatSessionList";
 import { usePageHeader } from "@/contexts/usePageHeader";
 import { useI18n } from "@/i18n";
@@ -1829,7 +1829,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
             )}
           >
             <div className="border-b border-current/10 px-1 py-2">
-              <ChatSidebar
+              <ChatSidebarWithVoiceCall
                 channel={channel}
                 profile={scopedProfile}
                 onDashboardNewSessionRequest={startFreshDashboardChat}
@@ -2020,9 +2020,9 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
                 <X />
               </Button>
             </div>
-            {/* Model picker — keeps the rail thin. */}
+            {/* Voice call + model picker — keeps the rail thin. */}
             <div className="shrink-0">
-              <ChatSidebar
+              <ChatSidebarWithVoiceCall
                 channel={channel}
                 profile={scopedProfile}
                 onDashboardNewSessionRequest={startFreshDashboardChat}

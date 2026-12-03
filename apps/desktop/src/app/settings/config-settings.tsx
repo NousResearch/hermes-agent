@@ -65,6 +65,7 @@ import {
 import { MemoryConnect } from './memory/connect'
 import { MemoryLayersSlot } from './memory/memory-layers'
 import { ProviderConfigPanel } from './memory/provider-config-panel'
+import { MicrophoneSetting } from './microphone-setting'
 import { ModelSettings, ModelSettingsSkeleton } from './model-settings'
 import { OnboardingSettings } from './onboarding-settings'
 import { PortalSafetySettings } from './portal-safety-fields'
@@ -709,6 +710,7 @@ function ConfigSettingsInner({
       />
       {activeSectionId === 'voice' && !compactAgent ? (
         <SettingsCard>
+          <MicrophoneSetting />
           {/* Desktop's own read-aloud switch: the same preference as the composer's toggle, for
               every window and profile. voice.auto_tts below stays the messaging/CLI setting of
               the profile being edited (#119885). */}

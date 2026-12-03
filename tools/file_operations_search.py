@@ -4,6 +4,7 @@
 (no I/O).
 """
 
+import logging
 import os
 import posixpath
 import re
@@ -19,9 +20,51 @@ from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
 from tools import context as tool_interrupt
 from tools.file_operations_common import ExecuteResult, SearchMatch, SearchResult
 
+logger = logging.getLogger(__name__)
+
 _MACOS_TCC_PROTECTED_HOME_DIRS = (
     "Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures",
 )
+
+# Well-known secret names that content and file-name searches skip by default. Without these, a
+# caller's file_glob that names a dot-file (``--glob .env``) whitelists it past rg's hidden-file
+# skip, and the hidden/ignored probes (--hidden --no-ignore) list it. A trailing "/" marks a
+# folder. Extend or turn off with ``search_secret_globs`` in config.yaml.
+_DEFAULT_SECRET_GLOBS = (
+    ".env", ".env.*", "*.pem", "*.key", "*.p12", "id_rsa", "id_ed25519", ".netrc",
+    ".ssh/", ".aws/", ".gnupg/",
+)
+
+
+def _secret_glob_patterns(section: Any) -> list[str]:
+    """rg glob patterns (no ``!``) for the secret names to skip, from the ``search_secret_globs``
+    config section: the defaults plus ``extra``, or nothing when ``enabled`` is false. A missing or
+    malformed section gives the defaults."""
+    cfg = section if isinstance(section, dict) else {}
+    if cfg.get("enabled", True) is False:
+        return []
+    names: list[str] = list(_DEFAULT_SECRET_GLOBS)
+    extra = cfg.get("extra")
+    if isinstance(extra, (list, tuple)):
+        names.extend(e.strip() for e in extra if isinstance(e, str) and e.strip()
+                     and not e.strip().startswith("!"))
+    out: list[str] = []
+    for name in dict.fromkeys(names):
+        out.append(f"{name.rstrip('/')}/**" if name.endswith("/") else name)
+    return out
+
+
+def _secret_globs_config_section() -> Any:
+    """The ``search_secret_globs`` section of config.yaml, or None when it cannot be read (the
+    defaults then apply). No module cache: ``load_config_readonly`` is already mtime+path cached,
+    and a process-lifetime slot would pin the launch profile's value under the multiplexed gateway."""
+    try:
+        # health: allow PLC0415 -- same lazy config import as tools/file_tools.py
+        from hermes_cli.config import load_config_readonly
+        return load_config_readonly().get("search_secret_globs")
+    except Exception:  # health: allow BLE001 -- a config read must never break search; logged below
+        logger.warning("search_secret_globs: config unreadable, using the defaults", exc_info=True)
+        return None
 
 
 def _macos_protected_search_exclusions(
@@ -800,6 +843,22 @@ class SearchMixin:
             out.extend(["--glob", self._escape_shell_arg(f"!{item}/**")])
         return out
 
+    def _secret_exclusion_globs(self) -> list[str]:
+        """``--iglob '!<secret>'`` pairs for the well-known secret names (see
+        ``_secret_glob_patterns``). Both the bare and the ``**/`` form, because globs are
+        relative to each rg root. Callers put them AFTER any caller-supplied glob: for plain
+        ``--glob`` rg gives the later glob precedence, so a whitelisting file_glob placed after
+        these could re-include a secret. Empty when ``search_secret_globs.enabled`` is false."""
+        out: list[str] = []
+        for pat in _secret_glob_patterns(_secret_globs_config_section()):
+            for prefix in ("", "**/"):
+                out.extend(["--iglob", self._escape_shell_arg(f"!{prefix}{pat}")])
+        return out
+
+    def _secret_exclusion_glob_args(self) -> str:
+        """Shell-string form of _secret_exclusion_globs for the probe builders."""
+        return " ".join(self._secret_exclusion_globs())
+
     def _path_exists_probe(self, path: str) -> ExecuteResult:
         """Existence probe; stdout contains "exists" or "not_found" (or the probe's
         ``cwd_error`` when the exec wrapper itself failed)."""
@@ -928,6 +987,8 @@ class SearchMixin:
                 glob_expr_probe = f"{glob_expr} {self._search_prune_glob_args()}"
             else:
                 glob_expr_probe = glob_expr
+            # Secret exclusions go last: later globs win over the caller's file_glob.
+            glob_expr_probe = f"{glob_expr_probe} {self._secret_exclusion_glob_args()}"
             probe_words = [rg, flags, "--count-matches", glob_expr_probe,
                            "-e", self._escape_shell_arg(pattern, translate_path=False), "--", self._escape_native_tool_arg(path)]
             probe = self._run_rg_bounded(probe_words, 50, timeout=30)
@@ -954,7 +1015,7 @@ class SearchMixin:
         path = self._expand_path(path)  # the same backend root the primary search used (~ included)
         glob_expr = f" --glob {self._escape_shell_arg(file_glob)}" if file_glob else ""
         words = [self._quote_executable(rg_executable), "--hidden --no-ignore --count --with-filename",
-                 f"{glob_expr} {self._search_prune_glob_args()}",
+                 f"{glob_expr} {self._search_prune_glob_args()} {self._secret_exclusion_glob_args()}",
                  "-e", self._escape_shell_arg(pattern, translate_path=False), "--", self._escape_native_tool_arg(path)]
         bound = 1000
         probe = self._run_rg_bounded(words, bound, timeout=30, shell_prefix="set -o pipefail; ")
@@ -1256,6 +1317,7 @@ class SearchMixin:
                 for _r, relative, _abs in effective_exclusions]
         exclusion_globs = " ".join(dict.fromkeys(exclusion_terms))
         exclusion_args = f" {exclusion_globs}" if exclusion_globs else ""
+        exclusion_args += f" {self._secret_exclusion_glob_args()}"  # after -g: later globs win
         rg_executable = rg_executable or self._resolve_command("rg")
         if not rg_executable:
             return SearchResult(error="File search requires ripgrep (rg).")
@@ -1406,6 +1468,8 @@ class SearchMixin:
         cmd_parts.extend(self._rg_exclusion_globs(path))
         if file_glob:
             cmd_parts.extend(["--glob", self._escape_shell_arg(file_glob)])
+        # After file_glob on purpose: the later glob wins, so a file_glob cannot re-include a secret.
+        cmd_parts.extend(self._secret_exclusion_globs())
         if output_mode in _OUTPUT_MODE_FLAGS:
             cmd_parts.append(_OUTPUT_MODE_FLAGS[output_mode])
         # Quoting protects shell syntax, not rg's option parser (also on native argv).

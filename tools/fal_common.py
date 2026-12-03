@@ -186,7 +186,7 @@ def submit_managed_fal_with_rate_limit_retry(
     rate limit — it must never fall through to the callers' "model may not be enabled" 4xx text,
     which sends agents off to switch models. Every other exception propagates untouched.
     """
-    from tools.interrupt import is_interrupted
+    from tools.context import is_interrupted
     for attempt in (1, 2):
         try:
             return submit({"x-idempotency-key": str(uuid.uuid4())})

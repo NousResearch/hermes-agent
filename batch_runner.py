@@ -31,7 +31,7 @@ from rich.progress import BarColumn, MofNCompleteColumn, Progress, SpinnerColumn
 
 from agent.conversation_compression_checkpoint import checkpoint_required_from_config
 from agent.trajectory import redact_trajectory_value
-from model_tools import get_all_tool_names
+from tools.schemas import get_all_tool_names
 from run_agent import AIAgent
 from toolset_distributions import (
     list_distributions,

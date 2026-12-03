@@ -40,6 +40,7 @@ const {
   newSessionInProfile,
   prewarmProfileBackend,
   prewarmProfilePick,
+  profileLabel,
   refreshProfiles,
   selectProfile
 } = await import('./profile')
@@ -87,6 +88,13 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals()
   $connection.set(null)
+})
+
+it('labels the untouched default profile as Hermes without changing its id', () => {
+  expect(profileLabel({ name: 'default' })).toBe('Hermes')
+  expect(profileLabel({ display_name: '   ', name: 'default' })).toBe('Hermes')
+  expect(profileLabel({ display_name: 'Home', name: 'default' })).toBe('Home')
+  expect(profileLabel({ name: 'research' })).toBe('research')
 })
 
 describe('ensureGatewayProfile → $connection sync (#46651)', () => {

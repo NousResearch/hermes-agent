@@ -510,6 +510,37 @@ def test_release_recovers_after_ambiguous_draft_commit_without_reposting(monkeyp
     assert sleeps == [1.0]
 
 
+def test_release_rechecks_a_draft_whose_retried_commit_is_refused(monkeypatch):
+    import time
+
+    sleeps = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+
+    class _CommitLandsAfterProbe(_Api):
+        landing = False
+
+        def __call__(self, request):
+            if request["method"] == "POST" and request["url"].endswith("/commit"):
+                self.requests.append(request)
+                if self.status != "PendingCommit":
+                    return {"status": 409, "body": {"code": "InvalidState"}}
+                self.landing = True
+                raise TimeoutError("timed out waiting for commit response")
+            answer = super().__call__(request)
+            if self.landing and request["url"].endswith("/status"):
+                # The timed-out commit lands just after the probe read PendingCommit.
+                self.landing = False
+                self.commits += 1
+                self.status = "CommitStarted"
+            return answer
+
+    api = _CommitLandsAfterProbe(status="PendingCommit")
+    assert _release(api) == "immediate"
+    assert api.commits == 1 and api.mode == "Immediate"
+    assert sum(1 for r in api.requests if r["method"] == "POST" and r["url"].endswith("/commit")) == 2
+    assert sleeps == [1.0]
+
+
 def test_release_stops_retrying_commit_when_probed_status_already_failed(monkeypatch):
     import time
 

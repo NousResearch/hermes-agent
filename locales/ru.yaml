@@ -3958,6 +3958,9 @@ plan_usage:
   then_wait: "до сброса только бесплатные модели"
   then_wait_large: "крупные модели приостановлены до сброса"
 shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "Для профиля '{profile}' не задан провайдер модели. Провайдер выбирается для каждого профиля отдельно: выполните `hermes -p {profile} model` или задайте model.provider в {config_path}."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Файлы, изменённые в отменённых ходах: {files}. Выполните /rollback, чтобы увидеть контрольные точки и восстановить одну."

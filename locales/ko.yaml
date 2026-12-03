@@ -3958,6 +3958,9 @@ plan_usage:
   then_wait: "그때까지 무료 모델만 사용 가능"
   then_wait_large: "그때까지 대형 모델 일시 중지"
 shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "프로필 '{profile}'에 모델 제공자가 설정되어 있지 않아요. 제공자는 프로필마다 따로 선택해요: `hermes -p {profile} model`을 실행하거나 {config_path}에서 model.provider를 설정하세요."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ 취소한 턴에서 변경된 파일: {files}. /rollback 으로 체크포인트 목록을 보고 하나를 복원하세요."

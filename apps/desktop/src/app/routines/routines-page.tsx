@@ -7,11 +7,9 @@ import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { EmptyState } from '@/components/ui/empty-state'
 import type { CronJob, SessionInfo } from '@/hermes'
-import { useMediaQuery } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
 
 import { useJobFocus } from '../cron/use-job-focus'
-import { PAGE_SIDEBAR_NARROW } from '../overlays/page-sidebar'
 import { Panel } from '../overlays/panel'
 import { PageHeader } from '../redesign/page-header'
 
@@ -21,7 +19,7 @@ import { neighbourInList, routinesInPanelOrder } from './routine-model'
 import { RoutineSheet } from './routine-sheet'
 import { type RoutineSource, useRailRoutineSource } from './routine-source'
 import { useRoutinesCopy } from './routines-copy'
-import { RoutineGroups, RoutinesPanel } from './routines-panel'
+import { RoutineGroups } from './routines-panel'
 import {
   $routineSelection,
   closeRoutineSheet,
@@ -41,29 +39,23 @@ interface RoutinesPageProps {
 
 const openJob = (job: CronJob) => selectRoutine(refOf(job))
 
-/** The routine the stage shows: the one selected, else (wide) the first in the list. Below wide, with
- *  none selected, the stage is the list itself, as the panel is a sheet there. */
-function useShownRoutine(source: RoutineSource, narrow: boolean): CronJob | null {
+/** The routine the stage shows: null lands on the full-page Routines list (HADESK-265 §6);
+ *  selecting a routine opens its full-page detail with a Routines / breadcrumb back to the list. */
+function useShownRoutine(source: RoutineSource): CronJob | null {
   const selection = useStore($routineSelection)
-  const selected = selection ? source.jobs.find(job => sameRoutine(job, selection)) : undefined
 
-  if (selected) {
-    return selected
-  }
-
-  return narrow ? null : (routinesInPanelOrder(source.jobs)[0] ?? null)
+  return selection ? (source.jobs.find(job => sameRoutine(job, selection)) ?? null) : null
 }
 
-/** The rail's Routines destination in the redesign (rev 1081:29252): every agent's routines in the
- *  panel by state, one routine on the stage, and the one sheet that creates and edits them. Classic
- *  keeps CronView. */
+/** The rail's Routines destination in the redesign (HADESK-265 §6 / Figma 2663:15525):
+ *  full-page Routines list by state on landing, full-page detail with Routines / breadcrumb when
+ *  opened, and the shared create/edit sheet. Classic keeps CronView. */
 export function RoutinesPage({ onClose, onOpenSession }: RoutinesPageProps) {
   const { t } = useI18n()
   const source = useRailRoutineSource()
   const actions = useRoutineActions(source)
   const held = useHeldDelete(source)
-  const narrow = useMediaQuery(PAGE_SIDEBAR_NARROW)
-  const shown = useShownRoutine(source, narrow)
+  const shown = useShownRoutine(source)
 
   // A one-shot "open this routine" (a notification, a sidebar link), by id or name.
   useJobFocus(source.jobs, !source.loading, openJob)
@@ -74,7 +66,7 @@ export function RoutinesPage({ onClose, onOpenSession }: RoutinesPageProps) {
 
   const create = () => openRoutineSheet({ mode: 'create', profile: null })
 
-  // Delete lands on the next routine in the list (the one before it at the end), then holds.
+  // Delete lands on the next routine in the list (or back to the list), then holds.
   const remove = (job: CronJob) => {
     const next = neighbourInList(routinesInPanelOrder(source.jobs), candidate => sameRoutine(candidate, refOf(job)))
     selectRoutine(next ? refOf(next) : null)
@@ -83,13 +75,11 @@ export function RoutinesPage({ onClose, onOpenSession }: RoutinesPageProps) {
 
   return (
     <Panel closeLabel={t.cron.close} contentClassName="routines-page" hideClose onClose={onClose}>
-      <RoutinesPanel actions={actions} onCreate={create} shown={shown} source={source} />
       {/* Keyed by what it shows, so opening a routine starts at its top, not the last one's scroll. */}
       <div className="routines-stage page-stage" data-scrolls="" key={shown ? routineKey(shown) : 'list'}>
         <DeletedBanner held={held} />
         <RoutinesStage
           actions={actions}
-          narrow={narrow}
           onCreate={create}
           onOpenSession={onOpenSession}
           shown={shown}
@@ -105,12 +95,11 @@ interface RoutinesStageProps {
   source: RoutineSource
   actions: RoutineActions
   shown: CronJob | null
-  narrow: boolean
   onCreate: () => void
   onOpenSession?: (sessionId: string, session?: SessionInfo) => void
 }
 
-function RoutinesStage({ actions, narrow, onCreate, onOpenSession, shown, source }: RoutinesStageProps) {
+function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: RoutinesStageProps) {
   const { t } = useI18n()
   const copy = useRoutinesCopy()
 
@@ -126,7 +115,7 @@ function RoutinesStage({ actions, narrow, onCreate, onOpenSession, shown, source
       <RoutineDetail
         actions={actions}
         job={shown}
-        onBack={narrow ? () => selectRoutine(null) : undefined}
+        onBack={() => selectRoutine(null)}
         onOpenSession={onOpenSession}
         source={source}
       />
@@ -142,14 +131,11 @@ function RoutinesStage({ actions, narrow, onCreate, onOpenSession, shown, source
     )
   }
 
-  // Below wide the panel is a sheet: the stage lists the routines until one is opened.
-  return narrow ? (
+  return (
     <div className="routines-detail">
-      <PageHeader actions={newRoutine} title={t.cron.title} />
+      <PageHeader actions={newRoutine} description={copy.emptyDescription} title={t.cron.title} />
       <RoutineGroups actions={actions} shown={null} source={source} />
     </div>
-  ) : (
-    <div aria-busy className="routines-detail" />
   )
 }
 

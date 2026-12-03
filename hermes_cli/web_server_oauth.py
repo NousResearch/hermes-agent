@@ -13,6 +13,8 @@ import time
 from datetime import datetime, timezone, UTC
 from typing import Any, Dict, Optional
 
+from agent.deadline import poll_until
+
 # Same logger the code used before extraction (record parity).
 _log = logging.getLogger("hermes_cli.web_server")
 
@@ -519,15 +521,11 @@ def _xai_device_poller(session_id: str, sess: dict[str, Any]) -> None:
 
 def _sleep_unless_cancelled(sess: dict[str, Any], seconds: float) -> bool:
     """Sleep *seconds* in short ticks; True as soon as the session is cancelled."""
-    deadline = time.monotonic() + seconds
-    while True:
+    def _cancelled() -> bool:
         with _oauth_sessions_lock:
-            if sess.get("cancelled"):
-                return True
-        left = deadline - time.monotonic()
-        if left <= 0:
-            return False
-        time.sleep(min(0.25, left))
+            return bool(sess.get("cancelled"))
+
+    return poll_until(_cancelled, seconds, 0.25)
 
 
 _DEVICE_LOGIN_ENDINGS = {"denied": "Authorization was denied.", "expired": "Device code expired before approval"}

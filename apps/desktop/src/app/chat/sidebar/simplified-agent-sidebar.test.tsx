@@ -36,6 +36,7 @@ import {
   $sidebarOpen,
   $sidebarPinsOpen,
   $sidebarRecentsOpen,
+  $sidebarShowArchived,
   requestSessionSearchFocus,
   setSidebarOpen
 } from '@/store/layout'
@@ -65,6 +66,7 @@ import {
 import { $sessionTiles } from '@/store/session-states'
 import { $settingsScopeProfile } from '@/store/settings-scope'
 import { setPortalPreferred } from '@/store/shell-variant'
+import { $archivedSessions } from '@/store/sidebar-archive'
 import { deferred } from '@/test/deferred'
 import { makeSessionInfo } from '@/test/session-info'
 
@@ -172,6 +174,8 @@ describe('Portal sidebar', () => {
     $worktreeDialog.set(null)
     $sidebarPinsOpen.set(true)
     $sidebarRecentsOpen.set(true)
+    $sidebarShowArchived.set(false)
+    $archivedSessions.set([])
     $portalAgentsSectionOpen.set(true)
     $portalPinnedSectionOpen.set(true)
     navigate.mockClear()
@@ -194,6 +198,8 @@ describe('Portal sidebar', () => {
     vi.restoreAllMocks()
     setPortalPreferred(false)
     $sessions.set([])
+    $archivedSessions.set([])
+    $sidebarShowArchived.set(false)
     $sessionTiles.set([])
     $apiRequestScope.set({ connectionId: null, profile: null })
     $gatewayState.set('idle')
@@ -307,7 +313,7 @@ describe('Portal sidebar', () => {
     expect(within(research).getAllByRole('button', { name: 'Research' })).toHaveLength(1)
     expect(screen.queryByRole('button', { name: 'Bot Chat' })).toBeNull()
     expect(within(agentGroup).queryByText('Pinned plan')).toBeNull()
-    expect(screen.queryByText('Chats', { exact: true })).toBeNull()
+    expect(within(agentGroup).queryByText('Chats', { exact: true })).toBeNull()
     expect(within(agentGroup).queryByLabelText('Agents: Hermes')).toBeNull()
     expect(screen.getByLabelText('Agents: research')).toBeTruthy()
     fireEvent.click(screen.getByText('Regular chat'))
@@ -1057,6 +1063,74 @@ describe('Portal sidebar', () => {
     expect(agent.queryAllByText(/^Pinned \d$/)).toHaveLength(0)
   })
 
+  it('keeps routine runs out of the resting agent chats, while pinned and search still reach them', () => {
+    $sessions.set([
+      makeSessionInfo({ id: 'human-newer', title: 'Human newer', profile: 'default', last_active: 500 }),
+      makeSessionInfo({ id: 'human-older', title: 'Human older', profile: 'default', last_active: 400 })
+    ])
+    $cronSessions.set([
+      ...Array.from({ length: AGENT_CHAT_CAP + 1 }, (_, index) =>
+        makeSessionInfo({
+          id: `filler-run-${index}`,
+          title: `Routine filler ${index}`,
+          profile: 'default',
+          source: 'cron',
+          last_active: 200 + index
+        })
+      ),
+      makeSessionInfo({
+        id: 'silent-run',
+        title: 'Silent routine run',
+        profile: 'default',
+        source: 'cron',
+        last_active: 300
+      }),
+      makeSessionInfo({
+        id: 'pinned-run',
+        title: 'Pinned routine run',
+        profile: 'default',
+        source: 'cron',
+        pinned: true,
+        last_active: 301
+      })
+    ])
+    vi.spyOn(apiClient, 'hermesApi').mockResolvedValue({ results: [] })
+    mount()
+
+    const agent = within(screen.getByRole('group', { name: /^Hermes ·/ }))
+    const pins = within(screen.getByRole('region', { name: 'Pinned' }))
+
+    // Routine runs neither render nor spend the agent's rows: two chats, no folded "Show more".
+    expect(agent.queryAllByText(/^Routine filler \d+$/)).toHaveLength(0)
+    expect(agent.queryByText('Silent routine run')).toBeNull()
+    expect(agent.queryByText('Pinned routine run')).toBeNull()
+    expect(agent.getByText('Human newer')).toBeTruthy()
+    expect(agent.getByText('Human older')).toBeTruthy()
+    expect(agent.getByText('2 chats')).toBeTruthy()
+    expect(agent.queryByRole('button', { name: 'Show more' })).toBeNull()
+
+    // A pinned run stays reachable from Pinned, and search still finds a run to open explicitly.
+    fireEvent.click(pins.getByText('Pinned routine run'))
+    expect(resume).toHaveBeenCalledWith('pinned-run', expect.objectContaining({ source: 'cron' }))
+
+    searchFor('Silent routine run')
+    fireEvent.click(agent.getByText('Silent routine run'))
+    expect(resume).toHaveBeenCalledWith('silent-run', expect.objectContaining({ source: 'cron' }))
+  })
+
+  it('keeps the Archived filter listing archived chats', () => {
+    $sidebarShowArchived.set(true)
+    $archivedSessions.set([
+      makeSessionInfo({ id: 'archived-chat', title: 'Archived chat', profile: 'default', archived: true, last_active: 100 })
+    ])
+    // The background archive reload never resolves, so the seeded rows are what renders.
+    vi.spyOn(apiClient, 'hermesApi').mockImplementation(() => new Promise<never>(() => {}))
+    mount()
+
+    const agent = within(screen.getByRole('group', { name: /^Hermes ·/ }))
+    expect(agent.getByText('Archived chat')).toBeTruthy()
+  })
+
   it('returns an unpinned chat to its agent in recency order, without a pin mark', async () => {
     vi.spyOn(sessionsApi, 'mutateSessionHttp').mockResolvedValue({})
     $sessions.set([
@@ -1150,8 +1224,16 @@ describe('Portal sidebar', () => {
         .getByText(title)
         .closest<HTMLElement>('[data-session-key]')!
 
-    expect(within(row(/^Research ·/, 'Research note')).getByRole('status', { name: 'Finished — unread' })).toBeTruthy()
-    expect(within(row(/^Hermes ·/, 'Regular chat')).queryByRole('status')).toBeNull()
+    const unreadRow = row(/^Research ·/, 'Research note')
+    const regularRow = row(/^Hermes ·/, 'Regular chat')
+
+    // HADESK-284: glyphs are decorative (`aria-hidden`) and the row's accessible name carries the state.
+    expect(within(unreadRow).getByRole('button', { name: 'Research note, Finished — unread' })).toBeTruthy()
+    expect(unreadRow.querySelector('[data-slot="session-status"]')?.getAttribute('data-state')).toBe('unread')
+    expect(unreadRow.querySelector('[data-slot="session-status"]')?.getAttribute('aria-hidden')).toBe('true')
+    expect(within(regularRow).getByRole('button', { name: 'Regular chat' })).toBeTruthy()
+    expect(regularRow.querySelector('[data-slot="session-status"]')?.getAttribute('data-state')).toBe('idle')
+    expect(within(unreadRow).queryByRole('status')).toBeNull()
   })
 
   it('walks sidebar rows with arrow, Home and End keys', () => {

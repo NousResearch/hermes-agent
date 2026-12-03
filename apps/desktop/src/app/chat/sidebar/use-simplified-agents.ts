@@ -1,11 +1,11 @@
 import { useStore } from '@nanostores/react'
 
 import { $apiRequestScope } from '@/api/client'
-import { settingsScopeLabel } from '@/app/settings/profile-scope'
 import type { DesktopConnectionKind } from '@/global'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { isBrowserHostedDesktop } from '@/lib/platform'
+import { $botMeta, type BotMetaSnapshot } from '@/plugins/hermes-bots/data'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
@@ -29,6 +29,38 @@ export interface SimplifiedAgent {
   gateway: string
   connectionKind?: DesktopConnectionKind
   targetProfile?: string
+}
+
+/** The backend-reported identity a row may carry: its Bot Mode title and core
+ *  profile display name. Both are presentation-only; `profile` stays the id. */
+interface AgentNameSource {
+  displayName?: string
+  title?: string
+}
+
+/** The name an agent row shows. The title this window holds wins — an Edit
+ *  Profile save writes it before (and, on older gateways, instead of) the
+ *  backend copy, so the sidebar never waits on a profile-list round trip for a
+ *  rename. Reconciliation replaces a stale local title with the backend's own
+ *  on the next roster read, which is why its title and the roster's
+ *  `profileMetadata.title` come next. Then the core display name, then the
+ *  canonical name. */
+function agentLabel(
+  meta: BotMetaSnapshot,
+  connectionId: null | string,
+  profile: string,
+  server: AgentNameSource = {}
+): string {
+  const key = connectionId ? `${connectionId}::${profile}` : profile
+  const title = (meta[key]?.title || '').trim() || (server.title || '').trim()
+
+  if (title) {
+    return title
+  }
+
+  const display = (server.displayName || '').trim()
+
+  return display || defaultAgentDisplayName(profile)
 }
 
 /** The backend owner an agent stands for: its machine and the profile that machine serves (a
@@ -95,6 +127,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
   const profiles = useStore($profiles)
   const roster = useStore($fleetRoster)
   const registry = useStore($connectionsRegistry)
+  const metaAll = useStore($botMeta)
   const machineOrder = useStore($portalMachineOrder)
   const agentOrderByMachine = useStore($portalAgentOrderByMachine)
   const owner = useSimplifiedOwner()
@@ -107,7 +140,10 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
     agents.set(id, {
       id,
       profile: agent.profile,
-      label: defaultAgentDisplayName(agent.profile),
+      label: agentLabel(metaAll, agent.connectionId, agent.profile, {
+        displayName: agent.profileMetadata?.display_name,
+        title: agent.profileMetadata?.title
+      }),
       connectionId: agent.connectionId,
       gateway: machineLabel(agent.connectionId, agent.connectionLabel),
       connectionKind: agent.connectionKind,
@@ -120,7 +156,10 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
     agents.set(id, {
       id,
       profile: profile.name,
-      label: settingsScopeLabel(profile),
+      label: agentLabel(metaAll, owner, profile.name, {
+        displayName: profile.display_name,
+        title: profile.bot_title
+      }),
       connectionKind:
         agents.get(id)?.connectionKind ??
         roster?.sources.find(source => source.connectionId === owner)?.kind ??
@@ -150,7 +189,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
       agents.set(id, {
         id,
         profile,
-        label: defaultAgentDisplayName(profile),
+        label: agentLabel(metaAll, connectionId, profile),
         connectionId,
         gateway: machineLabel(connectionId)
       })

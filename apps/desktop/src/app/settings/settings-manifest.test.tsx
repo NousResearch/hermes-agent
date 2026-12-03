@@ -13,6 +13,7 @@ import { appearanceOverviewCopy } from './appearance-overview-copy'
 import { AppearanceSettings } from './appearance-settings'
 import {
   SETTING_IDS,
+  settingDefinition,
   settingElementId,
   type SettingSearchTarget,
   settingSearchTargets
@@ -195,6 +196,15 @@ describe('the redesign’s deep-link anchors', () => {
 })
 
 describe('classic compatibility and live shell switching', () => {
+  it('routes the classic redesign toggle to the top of Appearance', () => {
+    $shellChoice.set(false)
+
+    expect(settingDefinition('config:appearance', SETTING_IDS.appearance.simplifiedAgents)?.subpage).toBe('general')
+    expect(settingSearchTargets(TRANSLATIONS.en, false, 'en').map(row => row.id)).toContain(
+      SETTING_IDS.appearance.simplifiedAgents
+    )
+  })
+
   it('keeps "User Message Bubble" and localized classic labels searchable under portal', () => {
     const enTargets = settingSearchTargets(TRANSLATIONS.en, true, 'en')
     const bubble = enTargets.find(target => target.id === SETTING_IDS.appearance.userBubble)

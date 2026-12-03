@@ -120,7 +120,7 @@ async function assertStagedBranch(page, expectedSha, log, { repoDir, gitExe } = 
 }
 
 async function waitForUpdate(page, { log, shot }) {
-  const update = page.getByRole('button', { name: /update now/i }).first()
+  const update = page.getByRole('button', { name: /(?:update now|restart to update)/i }).first()
   const details = page.getByRole('button', { name: /^see what['’]s new$/i }).first()
   const deadline = Date.now() + 180_000
   while (!await update.isVisible().catch(() => false) && Date.now() < deadline) {

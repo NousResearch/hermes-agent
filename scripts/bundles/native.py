@@ -249,11 +249,24 @@ def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
 
 # Audited non-runtime PortableGit trees to trim on Windows payloads:
 #   - usr/share/vim (2,362 Vim runtime/syntax/doc files)
-#   - <mingw>/share/doc/git-doc (1,162 Git .adoc/.html manpages & RelNotes),
+#   - <mingw>/share/doc/git-doc (1,162 Git .adoc/.html manpages & RelNotes)
+#   - <mingw>/lib/{tcl8.6,tk8.6} and <mingw>/share/{git-gui,gitk} (~1,037 Tcl/Tk GUI files for gitk/git-gui),
 #     where <mingw> is ucrt64 in the x64 build and clangarm64 in the arm64 one
 # Never touches bash.exe, git.exe, sh.exe, ssh.exe, coreutils, zoneinfo, or
 # license files (<mingw>/share/doc/xz/COPYING*, usr/share/licenses/**).
-PORTABLE_GIT_TRIM_SUBDIRS = ("usr/share/vim", "ucrt64/share/doc/git-doc", "clangarm64/share/doc/git-doc")
+PORTABLE_GIT_TRIM_SUBDIRS = (
+    "usr/share/vim",
+    "ucrt64/share/doc/git-doc",
+    "clangarm64/share/doc/git-doc",
+    "ucrt64/lib/tcl8.6",
+    "ucrt64/lib/tk8.6",
+    "ucrt64/share/git-gui",
+    "ucrt64/share/gitk",
+    "clangarm64/lib/tcl8.6",
+    "clangarm64/lib/tk8.6",
+    "clangarm64/share/git-gui",
+    "clangarm64/share/gitk",
+)
 _LICENSE_NAME_TOKENS = ("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT")
 
 

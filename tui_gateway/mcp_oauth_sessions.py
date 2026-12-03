@@ -61,7 +61,8 @@ def finish_flow(session_id: str) -> None:
 
 def start_flow(
     hermes_home: str, server_name: str, cfg: dict, *, reconnect_live: bool = False,
-    url_timeout: float = 30.0, client_redirect_uri: Optional[str] = None) -> dict[str, Any]:
+    persist_config: bool = True, url_timeout: float = 30.0,
+    client_redirect_uri: Optional[str] = None) -> dict[str, Any]:
     """Begin an MCP OAuth flow and return ``{session_id, auth_url, flow}``; blocks up to
     ``url_timeout`` for the authorization URL. With ``client_redirect_uri`` (invalid values
     raise ``ValueError``) no gateway-side listener is bound."""
@@ -82,7 +83,7 @@ def start_flow(
     session_id = secrets.token_urlsafe(24)
     flow = DashboardOAuthFlow(
         flow_id=session_id, server_name=server_name, hermes_home=hermes_home,
-        redirect_uri="", reconnect_live=reconnect_live)
+        redirect_uri="", reconnect_live=reconnect_live, persist_config=persist_config)
     httpd = choose_callback_receiver(flow, cfg, client_redirect_uri)
     rec = register_flow(flow, httpd=httpd)
     threading.Thread(

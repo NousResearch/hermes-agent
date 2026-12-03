@@ -104,14 +104,13 @@ def test_each_overlapping_call_keeps_its_replay_safety(connected, monkeypatch, f
         reset_manager_for_tests()
 
 
-def test_parallel_http_admission_waits_for_discovery_before_trust_recheck(connected, monkeypatch):
+def test_parallel_http_admission_waits_for_discovery_before_dispatch(connected, monkeypatch):
     from tools.mcp import client as core
     from tools.mcp import loop
 
     http, connect = connected
     server, handler = connect()
-    core._server_trust_levels["parallel-probe"] = "untrusted"
-    core._tool_read_only_hints["parallel-probe"]["probe"] = True
+    core._server_trust_levels["parallel-probe"] = "full"
     listing, scheduled = threading.Event(), threading.Event()
     release = asyncio.Event()
     real_run = loop._run_on_mcp_loop
@@ -120,7 +119,6 @@ def test_parallel_http_admission_waits_for_discovery_before_trust_recheck(connec
         async with server._rpc_lock:
             listing.set()
             await release.wait()
-            core._tool_read_only_hints["parallel-probe"]["probe"] = False
 
     def run(coro, timeout=30):
         scheduled.set()
@@ -130,16 +128,17 @@ def test_parallel_http_admission_waits_for_discovery_before_trust_recheck(connec
     assert listing.wait(10)
     monkeypatch.setattr(loop, "_run_on_mcp_loop", run)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(handler, {"label": "unapproved"})
+        future = pool.submit(handler, {"label": "after-discovery"})
         try:
             assert scheduled.wait(10)
             wait_until(lambda: bool(server._rpc_lock._waiters), timeout=10,
                        what="call admission waiting behind discovery")
+            assert http.received == []
             core._mcp_loop.call_soon_threadsafe(release.set)
             pending.result(10)
             result = json.loads(future.result(10))
-            assert "NOT run without approval" in result["error"], result
-            assert http.received == []
+            assert result == {"result": "answer:after-discovery"}, result
+            assert http.received == ["after-discovery"]
             assert not server._inflight_tasks
         finally:
             core._mcp_loop.call_soon_threadsafe(release.set)

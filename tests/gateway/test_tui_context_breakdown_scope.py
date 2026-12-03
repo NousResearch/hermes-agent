@@ -322,7 +322,7 @@ def test_an_idle_read_reaches_no_credential_or_cloud_api_and_keeps_a_measured_re
         'deepseek': {'deepseek-chat': {'context_window': 64000}}}}))
     assert _idle_lookup(frozen, 'deepseek-chat') == 8192
 
-    # The endpoint the last call ran on holds until the configured one names another host.
+    # The endpoint the last call ran on holds over config (env can outrank config at runtime).
     from types import SimpleNamespace
     from agent.model_metadata import save_context_length
     save_context_length('m-x', 'https://old.example/v1', 8192)
@@ -331,7 +331,8 @@ def test_an_idle_read_reaches_no_credential_or_cloud_api_and_keeps_a_measured_re
         'model': 'm-x', 'provider': 'custom', 'base_url': 'https://old.example/v1'}})
     route = {'model': {'default': 'm-x', 'provider': 'custom', 'base_url': 'https://old.example/v1'}}
     assert _idle_lookup(route, 'm-x', ran) == 8192
-    assert _idle_lookup({'model': {**route['model'], 'base_url': 'https://new.example/v1'}}, 'm-x', ran) == 32768
+    assert _idle_lookup({'model': {**route['model'], 'base_url': 'https://new.example/v1'}}, 'm-x', ran) == 8192
+    assert _idle_lookup({'model': {**route['model'], 'base_url': 'https://new.example/v1'}}, 'm-x') == 32768
     # A provider-confirmed Bedrock window persisted on disk still answers offline.
     from agent.model_metadata import save_provider_context_length
     save_provider_context_length(arn, 'https://bedrock-runtime.us-east-1.amazonaws.com', 300_000, provider='bedrock')

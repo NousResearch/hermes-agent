@@ -378,6 +378,214 @@ caption
 
 
 
+class TestFencedCodeMasking:
+    """MEDIA: tags inside fenced code blocks (backtick or tilde) are examples, not attachments."""
+
+    @staticmethod
+    def _extract(text):
+        from gateway.platforms.base import BasePlatformAdapter
+
+        return BasePlatformAdapter.extract_media(text)
+
+    @pytest.fixture
+    def real_file(self, tmp_path):
+        f = tmp_path / "report.csv"
+        f.write_text("a,b\n")
+        return str(f)
+
+    def test_tilde_fence_masks_media_tag(self, real_file):
+        from gateway.platforms.base import BasePlatformAdapter
+
+        text = f"example:\n~~~\nMEDIA:{real_file}\n~~~"
+        media, cleaned = self._extract(text)
+        assert media == []
+        assert cleaned == text
+        assert BasePlatformAdapter.strip_media_directives_for_display(text) == text
+
+    def test_tilde_fence_with_info_string_masks_media_tag(self, real_file):
+        media, _ = self._extract(f"~~~text\nMEDIA:{real_file}\n~~~\n")
+        assert media == []
+
+    def test_tag_outside_tilde_fence_still_extracted(self, real_file):
+        media, _ = self._extract(f"~~~\nexample\n~~~\nMEDIA:{real_file}\n")
+        assert [p for p, _ in media] == [real_file]
+
+    def test_backtick_fence_unchanged(self, real_file):
+        media, _ = self._extract(f"```\nMEDIA:{real_file}\n```\n")
+        assert media == []
+        media, _ = self._extract(f"```\nexample\n```\nMEDIA:{real_file}\n")
+        assert [p for p, _ in media] == [real_file]
+
+    def test_four_tilde_fence_not_closed_by_three_tildes(self, real_file):
+        text = f"~~~~\n~~~\nMEDIA:{real_file}\n~~~~\n"
+        media, _ = self._extract(text)
+        assert media == []
+
+    def test_longer_closing_tilde_fence(self, real_file):
+        media, _ = self._extract(f"~~~\nMEDIA:{real_file}\n~~~~~\nafter\n")
+        assert media == []
+
+    def test_inline_tilde_run_does_not_close_fence(self, real_file):
+        text = f"~~~\ncode ~~~ still code\nMEDIA:{real_file}\n~~~\n"
+        media, _ = self._extract(text)
+        assert media == []
+
+    def test_closing_tilde_fence_allows_indent_and_trailing_space(self, real_file):
+        media, _ = self._extract(f"~~~\nx\n   ~~~  \nMEDIA:{real_file}\n")
+        assert [p for p, _ in media] == [real_file]
+
+    def test_closing_tilde_fence_with_text_does_not_close(self, real_file):
+        media, _ = self._extract(f"~~~\n~~~ text\nMEDIA:{real_file}\n~~~\n")
+        assert media == []
+
+    # (id, template, delivered): ``{f}`` is a real file; delivered=True means the tag is NOT in a code block.
+    BOUNDARY_CASES = [
+        ("basic", "~~~\nMEDIA:{f}\n~~~\n", False),
+        ("four_tildes_contain_three", "~~~~\n~~~\nMEDIA:{f}\n~~~~\n", False),
+        ("four_tildes_short_closer_rejected_then_closed", "~~~~\n~~~\nMEDIA:{f}\n~~~~\nMEDIA:{f}\n", True),
+        ("four_tilde_opener_not_closed_by_three", "~~~~\nMEDIA:{f}\n~~~\n", True),
+        ("inline_tildes_do_not_open", "use ~~~ as a separator\nMEDIA:{f}\n~~~\n", True),
+        ("closer_with_trailing_text_does_not_close", "~~~\n~~~ text\nMEDIA:{f}\n~~~\n", False),
+        ("inline_tildes_do_not_close", "~~~\ncode ~~~ still code\nMEDIA:{f}\n~~~\n", False),
+        ("crlf", "~~~\r\nMEDIA:{f}\r\n~~~\r\n", False),
+        ("three_space_indent_open_and_close", "   ~~~\nMEDIA:{f}\n   ~~~\n", False),
+        ("four_space_indent_does_not_open", "    ~~~\nMEDIA:{f}\n    ~~~\n", True),
+        ("info_string", "~~~python title\nMEDIA:{f}\n~~~\n", False),
+        ("unclosed_not_masked", "~~~\nMEDIA:{f}\n", True),
+        ("outside_same_path_extracted", "~~~\nx\n~~~\nMEDIA:{f}\n", True),
+        ("two_adjacent_fences", "~~~\nMEDIA:{f}\n~~~\n~~~\nMEDIA:{f}\n~~~\n", False),
+        ("tag_between_adjacent_fences", "~~~\nx\n~~~\nMEDIA:{f}\n~~~\ny\n~~~\n", True),
+        ("backtick_fence_unchanged", "```\nMEDIA:{f}\n```\n", False),
+        ("backtick_unclosed_unchanged", "```\nMEDIA:{f}\n", True),
+        ("inline_backticks_do_not_close", "```\ncode ``` still code\nMEDIA:{f}\n```\n", False),
+        ("four_backticks_contain_three", "````\n```\nMEDIA:{f}\n````\n", False),
+    ]
+
+    @pytest.mark.parametrize(
+        "template,delivered",
+        [pytest.param(t, d, id=i) for i, t, d in BOUNDARY_CASES],
+    )
+    def test_fence_boundary_table(self, real_file, template, delivered):
+        media, _ = self._extract(template.format(f=real_file))
+        assert bool(media) is delivered
+
+    def test_unclosed_tilde_fence_matches_unclosed_backtick_fence(self, real_file):
+        # Parity with the existing backtick behaviour: a fence that is never
+        # closed is not treated as a code block.
+        tilde, _ = self._extract(f"~~~\nMEDIA:{real_file}\n")
+        tick, _ = self._extract(f"```\nMEDIA:{real_file}\n")
+        assert [p for p, _ in tilde] == [p for p, _ in tick]
+
+    def test_code_spans_includes_tilde_fence(self):
+        from gateway.platforms.base import _code_spans
+
+        text = "a\n~~~\nx\n~~~\nb"
+        assert _code_spans(text) == [(2, 11)]
+
+    @pytest.mark.parametrize("outer,inner", [("```", "~~~"), ("~~~", "```")],
+                             ids=["tilde-in-backticks", "backticks-in-tilde"])
+    def test_mixed_fence_markers_keep_real_attachment(self, real_file, outer, inner):
+        from gateway.platforms.base import BasePlatformAdapter
+
+        example = f"{outer}text\n{inner}\n{outer}"
+        directive = f"MEDIA:{real_file}"
+        text = f"{example}\n{directive}\n{inner}"
+
+        media, cleaned = self._extract(text)
+        display = BasePlatformAdapter.strip_media_directives_for_display(text)
+        assert media == [(real_file, False)]
+        assert example in cleaned and example in display
+        assert directive not in cleaned and directive not in display
+
+    def test_tilde_fence_keeps_bare_path_as_text(self, tmp_path):
+        from gateway.platforms.base import BasePlatformAdapter
+
+        file = tmp_path / "example.png"
+        file.touch()
+        text = f"~~~text\nExample path: {file}\n~~~"
+        assert BasePlatformAdapter.extract_local_files(text) == ([], text)
+
+    @pytest.mark.parametrize("fence", ["```", "~~~"])
+    @pytest.mark.parametrize(
+        "opener,body",
+        [
+            pytest.param("- ", "  ", id="list"),
+            pytest.param(" > ", " > ", id="quote"),
+            pytest.param("- > ", "  > ", id="quote-in-list"),
+            pytest.param(" > 10) ", " >     ", id="list-in-quote"),
+            pytest.param("- - ", "    ", id="nested-list"),
+            pytest.param(" >>", " >>", id="nested-quote"),
+            pytest.param("10) example:\n    ", "    ", id="list-continuation"),
+            pytest.param("-\t", "\t", id="tab-indented-list"),
+        ],
+    )
+    def test_container_fence_keeps_media_example(self, real_file, tmp_path, fence, opener, body):
+        from gateway.platforms.base import BasePlatformAdapter
+
+        deliver = tmp_path / "deliver.csv"
+        deliver.touch()
+        example = f"{opener}{fence}text\n{body}MEDIA:{real_file}\n{body}{fence}"
+        text = f"{example}\t\n\nMEDIA:{deliver}"
+
+        assert self._extract(text) == ([(str(deliver), False)], example.strip())
+        assert BasePlatformAdapter.strip_media_directives_for_display(text).rstrip() == example
+
+    @pytest.mark.parametrize(
+        "prefix,opener,indent,delivered",
+        [
+            pytest.param("paragraph\n", "2. ", "   ", True, id="ordered-starts-at-two"),
+            pytest.param("paragraph\n", "1. ", "   ", False, id="ordered-starts-at-one"),
+            pytest.param("paragraph\n", "01) ", "    ", False, id="ordered-padded-one"),
+            pytest.param("paragraph\n", "- ", "  ", False, id="bullet"),
+            pytest.param("paragraph\n1. \n", "   2. ", "      ", True, id="empty-ordered-item"),
+            pytest.param("paragraph\n+\n", "  2. ", "     ", True, id="empty-bullet-item"),
+            pytest.param("paragraph\n\n", "2. ", "   ", False, id="after-blank-line"),
+            pytest.param("1. paragraph\n", "2. ", "   ", False, id="ordered-sibling"),
+        ],
+    )
+    def test_list_fence_paragraph_interruption(self, real_file, prefix, opener, indent, delivered):
+        text = f"{prefix}{opener}```text\n{indent}MEDIA:{real_file}\n{indent}```\nAFTER"
+        media, cleaned = self._extract(text)
+
+        if delivered:
+            assert media == [(real_file, False)]
+            assert f"MEDIA:{real_file}" not in cleaned
+            assert cleaned.endswith("AFTER")
+        else:
+            assert (media, cleaned) == ([], text)
+
+    @pytest.mark.parametrize("marker,other", [("`", "~"), ("~", "`")])
+    def test_nested_list_fence_requires_valid_closer(self, real_file, marker, other):
+        fence = marker * 4
+        text = (
+            f"- - {fence}text\n"
+            f"    {marker * 3}\n"
+            f"    {other * 4}\n"
+            f"    {fence} more code\n"
+            f"    MEDIA:{real_file}\n"
+            f"    {fence}\t"
+        )
+        assert self._extract(text) == ([], text)
+
+    @pytest.mark.parametrize("fence", ["```", "~~~"])
+    def test_quote_fence_keeps_bare_path_example(self, tmp_path, fence):
+        from gateway.platforms.base import BasePlatformAdapter
+
+        example_file = tmp_path / "example.png"
+        deliver = tmp_path / "deliver.png"
+        example_file.touch()
+        deliver.touch()
+        example = f"> {fence}text\r\n> Example path: {example_file}\r\n> {fence}"
+        text = f"{example}\r\n\r\n{deliver}"
+
+        assert BasePlatformAdapter.extract_local_files(text) == ([str(deliver)], example)
+
+    @pytest.mark.parametrize("fence", ["```", "~~~"])
+    def test_list_fence_closer_cannot_cross_items(self, real_file, fence):
+        text = f"- {fence}text\n  example\n\nMEDIA:{real_file}\n\n- {fence}\n"
+        media, _ = self._extract(text)
+        assert media == [(real_file, False)]
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

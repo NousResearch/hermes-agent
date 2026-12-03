@@ -14,6 +14,8 @@ export default defineConfig({
       files: ['**/*.{ts,tsx}'],
       rules: {
         ...recommendedJsRules,
+        'no-undef': 'off',
+        'no-unused-vars': 'off',
         // typescript-eslint recommended rules
         'no-var': 'error',
         'prefer-const': 'error',

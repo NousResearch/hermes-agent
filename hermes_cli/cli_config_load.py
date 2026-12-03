@@ -120,7 +120,7 @@ _CWD_PLACEHOLDERS = (".", "auto", "cwd")
 
 
 #: Where the classic CLI answers differently from DEFAULT_CONFIG. Each value applies only while
-#: the user and managed layers leave the key unset; everything else comes from load_config().
+#: the user and managed layers leave the key unset.
 _CLI_DEFAULTS: tuple[tuple[tuple[str, str], Any], ...] = (
     (("model", "provider"), "auto"),
     (("display", "streaming"), True),  # the CLI streams replies token by token

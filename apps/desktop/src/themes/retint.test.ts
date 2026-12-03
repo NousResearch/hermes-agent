@@ -163,6 +163,17 @@ describe('retintTheme', () => {
       // is the line between "same blue, lighter" and "washed out".
       expect(adapted.c).toBeGreaterThan(picked.c * 0.55)
     })
+
+    it('adapts pure #0000f2 in dark mode across sidebar, stage, and raised cards', () => {
+      const adapted = retintTheme(nousTheme, '#0000f2')
+      const dark = adapted.darkColors!
+
+      expect(dark.primary.toLowerCase()).not.toBe('#0000f2')
+      expect(contrastRatio(dark.primary, dark.sidebarBackground!)).toBeGreaterThanOrEqual(4.5)
+      expect(contrastRatio(dark.primary, dark.background)).toBeGreaterThanOrEqual(4.5)
+      expect(contrastRatio(dark.primary, dark.card)).toBeGreaterThanOrEqual(4.5)
+      expect(contrastRatio(dark.primary, dark.primaryForeground)).toBeGreaterThanOrEqual(4.5)
+    })
   })
 
   it('does not brand a slot that never tracked the accent', () => {

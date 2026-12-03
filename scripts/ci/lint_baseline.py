@@ -54,37 +54,52 @@ def _resolve_sha(repo: Path, rev: str) -> str:
     return _git(repo, "rev-parse", "--verify", f"{rev}^{{commit}}").stdout.strip()
 
 
-def _config_hash(repo: Path) -> str:
+# Every file name ruff or ty reads settings from, at any depth: ruff merges a hierarchy of
+# pyproject.toml / ruff.toml / .ruff.toml per directory, ty reads ty.toml or pyproject.toml, and
+# both take requires-python from pyproject.toml even when it has no [tool.*] table.
+_LINT_CONFIG_NAMES = frozenset({"pyproject.toml", "ruff.toml", ".ruff.toml", "ty.toml"})
+
+
+def _is_lint_config(rel: str) -> bool:
+    return rel.rsplit("/", 1)[-1] in _LINT_CONFIG_NAMES
+
+
+def _hash_configs(entries: list[tuple[str, bytes]]) -> str:
     h = hashlib.sha256()
-    for rel in ("ruff.toml",):
-        path = repo / rel
-        if path.is_file():
-            h.update(rel.encode("utf-8"))
-            h.update(b"\0")
-            h.update(path.read_bytes())
-            h.update(b"\0")
-    pyproject = repo / "pyproject.toml"
-    if pyproject.is_file():
-        # Include [tool.ty] settings if present so ty config edits invalidate the baseline.
-        text = pyproject.read_text(encoding="utf-8-sig", errors="replace")
-        if "[tool.ty" in text:
-            h.update(b"pyproject.toml\0")
-            h.update(text.encode("utf-8"))
+    for rel, data in sorted(entries):
+        h.update(rel.encode("utf-8"))
+        h.update(b"\0")
+        h.update(hashlib.sha256(data).digest())
     return h.hexdigest()[:12]
+
+
+def _git_bytes(repo: Path, *args: str) -> bytes:
+    # Bytes, not text: universal-newline decoding would turn a CR in a path into LF.
+    return subprocess.run(
+        ["git", *args],
+        cwd=repo,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        timeout=120,
+        check=True,
+    ).stdout
+
+
+def _config_paths(listing: bytes) -> list[str]:
+    rels = (os.fsdecode(raw) for raw in listing.split(b"\0") if raw)
+    return sorted({rel for rel in rels if _is_lint_config(rel)})
+
+
+def _config_hash(repo: Path) -> str:
+    """Hash every lint config in the working tree (tracked or untracked, not ignored)."""
+    rels = _config_paths(_git_bytes(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard"))
+    return _hash_configs([(rel, (repo / rel).read_bytes()) for rel in rels if (repo / rel).is_file()])
 
 
 def _config_hash_at(repo: Path, rev: str) -> str:
-    h = hashlib.sha256()
-    proc_ruff = _git(repo, "show", f"{rev}:ruff.toml", check=False)
-    if proc_ruff.returncode == 0:
-        h.update(b"ruff.toml\0")
-        h.update(proc_ruff.stdout.encode("utf-8"))
-        h.update(b"\0")
-    proc_pyp = _git(repo, "show", f"{rev}:pyproject.toml", check=False)
-    if proc_pyp.returncode == 0 and "[tool.ty" in proc_pyp.stdout:
-        h.update(b"pyproject.toml\0")
-        h.update(proc_pyp.stdout.encode("utf-8"))
-    return h.hexdigest()[:12]
+    """Hash every lint config committed at ``rev``; equals ``_config_hash`` of a clean checkout."""
+    rels = _config_paths(_git_bytes(repo, "ls-tree", "-r", "-z", "--name-only", rev))
+    return _hash_configs([(rel, _git_bytes(repo, "cat-file", "blob", f"{rev}:{rel}")) for rel in rels])
 
 
 def _validate_version(tool: str, version: str) -> str:

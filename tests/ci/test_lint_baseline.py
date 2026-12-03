@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from scripts.ci import lint_baseline
 
 REPO = Path(__file__).resolve().parents[2]
@@ -205,6 +207,31 @@ def test_sparse_fallback_on_cache_miss_subtracts_preexisting_and_catches_new(tmp
     assert summary.count("**🆕 New issues (1):**") == 2
     assert "F841" in summary and "invalid-assignment" in summary
     assert _git(repo, "status", "--short") == ""
+
+
+@pytest.mark.parametrize("cfg", ["ty.toml", ".ruff.toml", "pkg/ruff.toml", "pkg/pyproject.toml"])
+def test_any_discovered_lint_config_change_forces_full_comparison(tmp_path, cfg):
+    repo, base_sha = _init_repo(tmp_path)
+    ruff_bin, ty_bin = _make_fake_tools(tmp_path)
+    baseline_dir = tmp_path / "baseline"
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "generate", "--out-dir", str(baseline_dir),
+    ]) == 0
+    base_key = lint_baseline.compute_key(repo, base_sha)["key"]
+
+    (repo / cfg).write_text("# config discovered by ruff or ty\n", encoding="utf-8")
+    _git(repo, "add", "--all")
+    _git(repo, "commit", "-q", "-m", f"add {cfg}")
+    # The PR's cache key differs, and a baseline restored anyway is not trusted.
+    assert lint_baseline.compute_key(repo, base_sha)["key"] != base_key
+    out = tmp_path / "out"
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "diff", "--base-sha", base_sha, "--baseline-dir", str(baseline_dir),
+        "--out-dir", str(out),
+    ]) == 0
+    assert "full diff (lint config changed" in (out / "summary.md").read_text(encoding="utf-8-sig")
 
 
 def test_baseline_key_ty_pin_and_rejects_failed_or_invalid_scans(tmp_path, capsys):

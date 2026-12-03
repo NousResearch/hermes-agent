@@ -61,3 +61,16 @@ describe('theme typography Latin Extended fallback (#61392)', () => {
     expect(DEFAULT_TYPOGRAPHY.fontMono).toContain('Noto Sans Mono')
   })
 })
+
+describe('theme typography Thai script fallback (HADESK-266)', () => {
+  it('places modern Thai sans-serif fallbacks before generic system-ui/sans-serif', () => {
+    const stack = DEFAULT_TYPOGRAPHY.fontSans
+    const genericIdx = Math.min(stack.indexOf('system-ui'), stack.indexOf('sans-serif'))
+
+    for (const face of ['Noto Sans Thai', 'Sukhumvit Set', 'Thonburi', 'Leelawadee UI']) {
+      const idx = stack.indexOf(face)
+      expect(idx, `${face} missing from DEFAULT_TYPOGRAPHY.fontSans`).toBeGreaterThanOrEqual(0)
+      expect(idx).toBeLessThan(genericIdx)
+    }
+  })
+})

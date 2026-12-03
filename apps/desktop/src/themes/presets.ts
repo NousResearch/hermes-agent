@@ -30,10 +30,13 @@ import type { DesktopTheme, DesktopThemeTypography } from './types'
 // Covers macOS, Windows, Linux, plus the `emoji` generic for anything else.
 export const EMOJI_FALLBACK = '"Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji", emoji'
 
-const SYSTEM_SANS =
-  '"Segoe WPC", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, sans-serif, ' +
-  EMOJI_FALLBACK
+// Neo-grotesque Thai fallbacks matching Mona Sans's proportions across Linux, macOS, and Windows (HADESK-266).
+const THAI_SANS_FALLBACK = '"Noto Sans Thai", "Sukhumvit Set", "Thonburi", "Leelawadee UI"'
 
+const SYSTEM_SANS =
+  '"Segoe WPC", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", ' +
+  `${THAI_SANS_FALLBACK}, system-ui, sans-serif, ` +
+  EMOJI_FALLBACK
 // Keep the bundled JetBrains Mono first in every mono fallback chain. Several
 // theme display fonts (Courier Prime, IBM Plex Mono) do not cover Vietnamese /
 // Latin Extended glyphs; falling directly to platform UI fonts makes code

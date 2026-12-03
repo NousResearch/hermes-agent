@@ -496,3 +496,55 @@ it('invalidates a pre-staged MSIX and stages the newer release when the feed adv
     fallbackInstallerFile: 'C:\\temp\\canary-26.1202.9.1000.appinstaller'
   })
 })
+
+it('falls back to the already-staged MSIX when offline during apply and serializes concurrent descriptor reads', async (): Promise<void> => {
+  let feedVersion = '26.1201.2.4413'
+  let offline = false
+  let activePrepares = 0
+  let maxConcurrentPrepares = 0
+  let registeredHandoff: unknown
+
+  const { deps } = makeDeps({
+    appVersion: '26.1130.23.2922',
+    run: async () => ({ code: 0, stdout: JSON.stringify({ available: true }) }),
+    installer: {
+      prepare: async () => {
+        if (offline) {
+          throw new Error('ENETUNREACH')
+        }
+
+        activePrepares += 1
+        maxConcurrentPrepares = Math.max(maxConcurrentPrepares, activePrepares)
+        await new Promise(resolve => setTimeout(resolve, 10))
+        activePrepares -= 1
+
+        return `C:\\temp\\canary-${feedVersion}.appinstaller`
+      },
+      open: async () => ''
+    },
+    readDescriptorVersion: async () => feedVersion,
+    stagePackage: async () => ({
+      stagedFullName: `NousResearch.HermesBundledCanary_${feedVersion}_x64__e60prshbsznhj`,
+      version: feedVersion
+    }),
+    registerPendingRelaunch: async (_from, handoff) => {
+      registeredHandoff = handoff
+
+      return { automatic: true, cancel: async () => undefined }
+    }
+  })
+
+  const strategy = new AppInstallerStrategy(deps)
+  // Concurrent check() + prepare() must never overlap installer.prepare() on the shared temp file.
+  await Promise.all([strategy.check(), strategy.prepare()])
+  expect(maxConcurrentPrepares).toBe(1)
+
+  // Lose connectivity after staging succeeded: Restart to update must still hand off the staged package.
+  offline = true
+  const result = await strategy.apply()
+  expect(result.handedOff).toBe(true)
+  expect(registeredHandoff).toEqual({
+    stagedPackageFullName: 'NousResearch.HermesBundledCanary_26.1201.2.4413_x64__e60prshbsznhj',
+    fallbackInstallerFile: 'C:\\temp\\canary-26.1201.2.4413.appinstaller'
+  })
+})

@@ -719,6 +719,53 @@ async def test_concurrent_refresh_presents_single_use_token_exactly_once(tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_sign_out_is_not_undone_by_a_refresh_in_flight_or_a_stale_session(tmp_path, monkeypatch):
+    """Removing a server signs it out for good: a refresh on the wire during the removal, and a
+    provider still holding the old pair in memory, never write the deleted grant back.
+
+    The removal runs while the POST is on the wire (the refresh owns the fence); it must wait for
+    the fence and delete AFTER the write. The stale provider's next refresh must then find no
+    token file under the fence and stay signed out without presenting its refresh token."""
+    import threading
+    from urllib.parse import parse_qs
+
+    from tools.mcp.oauth_manager import get_manager
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    endpoint = "https://idp.example.com/oauth/token"
+    provider = _fenced_provider(tmp_path, monkeypatch, endpoint)
+    storage = provider.context.storage
+    await storage.set_tokens(_token("A1", "R1"))
+    tokens_file = storage._tokens_path()
+
+    presented, removal = [], threading.Thread(target=get_manager().remove, args=("srv",))
+
+    def responder(request):
+        if request.method != "POST":
+            return _fake_response(200, str(request.url), b"{}")
+        presented.append(parse_qs(request.content.decode())["refresh_token"][0])
+        if removal.ident is None:  # first POST: remove the server mid-flight
+            removal.start()
+            removal.join(timeout=0.5)  # an unfenced removal finishes here, before the write below
+        body = json.dumps(_token("A2", "R2").model_dump(mode="json", exclude_none=True)).encode()
+        return _fake_response(200, endpoint, body)
+
+    await _drive_flow(provider, responder)
+    removal.join(timeout=10)
+    assert not removal.is_alive()
+    assert not tokens_file.exists(), "the in-flight refresh wrote the removed server's tokens back"
+
+    provider.context.token_expiry_time = time.time() - 10
+    await _drive_flow(provider, responder)
+    assert presented == ["R1"], "a removed server's refresh token must not be presented again"
+    assert not tokens_file.exists() and provider.context.current_tokens is None
+    assert provider._hermes_fence is None
+
+    await storage.set_tokens(_token("A9", "R9"))  # re-adding and signing in again works normally
+    assert (await storage.get_tokens()).refresh_token == "R9"
+
+
+@pytest.mark.asyncio
 async def test_refresh_fails_closed_while_a_peer_holds_the_fence(tmp_path, monkeypatch):
     """A fence held elsewhere past the deadline aborts the refresh: no POST, tokens kept."""
     import functools

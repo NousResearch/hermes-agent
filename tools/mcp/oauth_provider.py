@@ -480,6 +480,13 @@ class HermesProviderMixin:
         self._coerce_client_secret_post()
         await self._hermes_acquire_refresh_fence()
         try:
+            if self._hermes_signed_out():
+                # The token file went while we held the grant in memory: the server was removed
+                # or signed out (``HermesTokenStorage.remove`` deletes under this fence). Refreshing
+                # would write the deleted login back, so drop it and let the flow restart with no
+                # tokens (401 -> authorization).
+                self.context.clear_tokens()
+                raise _RefreshCompletedByPeer
             # Re-read under the fence: a peer may have rotated while we waited
             # for it, in which case the token we were about to POST is dead.
             # If disk already holds a different refresh token, the peer that held
@@ -503,6 +510,11 @@ class HermesProviderMixin:
             # Never hold the fence when no POST will follow.
             await self._hermes_release_refresh_fence()
             raise
+
+    def _hermes_signed_out(self) -> bool:
+        """True when the fenced Hermes token store no longer has a token file (the fence is only
+        taken on a store with ``_tokens_path``, i.e. a ``HermesTokenStorage``)."""
+        return self._hermes_fence is not None and not self.context.storage.has_cached_tokens()
 
     def _hermes_live_ttl(self) -> bool:
         """True when the installed token is not known to be past due.

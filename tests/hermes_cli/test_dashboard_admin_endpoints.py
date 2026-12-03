@@ -88,6 +88,31 @@ class TestMcpEndpoints:
 
         assert _get_mcp_servers()["oauth-server"]["auth"] == "oauth"
 
+    def test_delete_mcp_server_removes_its_oauth_tokens(self):
+        from hermes_constants import get_hermes_home
+        from hermes_cli.mcp_config import _get_mcp_servers
+
+        response = self.client.post(
+            "/api/mcp/servers",
+            json={
+                "name": "oauth-server",
+                "url": "https://example.com/mcp",
+                "auth": "oauth",
+            },
+        )
+        assert response.status_code == 200
+
+        token_dir = get_hermes_home() / "mcp-tokens"
+        token_dir.mkdir()
+        token_file = token_dir / "oauth-server.json"
+        token_file.write_text('{"access_token":"test-token"}', encoding="utf-8")
+
+        response = self.client.delete("/api/mcp/servers/oauth-server")
+
+        assert response.status_code == 200
+        assert "oauth-server" not in _get_mcp_servers()
+        assert not token_file.exists()
+
     @pytest.mark.parametrize(
         ("payload", "error"),
         [

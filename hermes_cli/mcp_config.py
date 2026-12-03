@@ -281,6 +281,32 @@ def _remove_mcp_server(name: str) -> bool:
     return True
 
 
+def remove_mcp_server_and_sign_out(name: str) -> bool:
+    """Remove ``name`` from config.yaml, then sign out of it (:func:`_sign_out_removed_mcp_server`), as
+    ``hermes mcp remove`` does. Every remove surface (dashboard REST, gateway RPC, picker) goes through
+    here so none leaves a usable refresh token behind for a server the user removed.
+    True if the server existed; a token-cleanup failure raises after the config write."""
+    if not _remove_mcp_server(name):
+        return False
+    _sign_out_removed_mcp_server(name)
+    return True
+
+
+def _sign_out_removed_mcp_server(name: str) -> bool:
+    """Evict ``name``'s cached OAuth provider and delete its saved tokens; False when skipped.
+
+    Token files are keyed by a sanitized name (``docs.prod`` and ``docs_prod`` share one), so the
+    files stay when a server still in config maps to the same key: they may be that server's login."""
+    from tools.mcp.oauth import _safe_filename
+    from tools.mcp.oauth_manager import get_manager
+
+    key = _safe_filename(name)
+    if any(_safe_filename(other) == key for other in _get_mcp_servers()):
+        return False
+    get_manager().remove(name)
+    return True
+
+
 def _replace_mcp_servers(servers: dict[str, dict]) -> tuple[bool, list[str]]:
     """Replace the WHOLE ``mcp_servers`` map in config.yaml.
 
@@ -760,9 +786,8 @@ def cmd_mcp_remove(args):
     # Route OAuth cleanup through MCPOAuthManager so any provider cached in this process (e.g. from
     # an earlier `hermes mcp test`) is evicted too.
     try:
-        from tools.mcp.oauth_manager import get_manager
-        get_manager().remove(name)
-        _success("Cleaned up OAuth tokens")
+        if _sign_out_removed_mcp_server(name):
+            _success("Cleaned up OAuth tokens")
     except Exception:
         pass
 

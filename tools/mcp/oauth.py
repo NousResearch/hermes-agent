@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlparse
 
-from hermes_constants import secure_parent_dir
+from hermes_constants import mkdir_under_hermes_home, secure_parent_dir
 from utils import atomic_json_write
 from tools.mcp.dashboard_oauth import contextvar_set as _contextvar_set, get_dashboard_oauth_flow
 
@@ -107,13 +107,46 @@ async def acquire_refresh_fence(path: Path, *, timeout: float = _REFRESH_FENCE_T
     SDK drives the refresh as a generator, so no single ``with`` block can
     span the critical section).
     """
+    fd = _open_refresh_fence(path)
+    deadline = time.monotonic() + timeout
+    try:
+        while not _try_lock_refresh_fence(fd):
+            if time.monotonic() >= deadline:
+                raise _fence_deadline_error(path, timeout)
+            await asyncio.sleep(0.05)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+@contextlib.contextmanager
+def hold_refresh_fence(path: Path, *, timeout: float = _REFRESH_FENCE_TIMEOUT_SECONDS):
+    """Blocking twin of ``acquire_refresh_fence`` for sync callers that rewrite the token store.
+
+    Sign-out deletes the tokens under it: a refresh that is on the wire owns the fence until its
+    replacement is persisted, so deleting unfenced would let that late write bring the removed
+    login back. Never call it from a thread whose event loop is driving a refresh of the same
+    server; the refresh could not finish while this waits.
+    """
+    fd = _open_refresh_fence(path)
+    try:
+        deadline = time.monotonic() + timeout
+        while not _try_lock_refresh_fence(fd):
+            if time.monotonic() >= deadline:
+                raise _fence_deadline_error(path, timeout)
+            time.sleep(0.05)
+        yield
+    finally:
+        release_refresh_fence(fd)
+
+
+def _open_refresh_fence(path: Path) -> int:
     lock_path = _refresh_lock_path(path)
     try:
-        from hermes_constants import mkdir_under_hermes_home
-
         mkdir_under_hermes_home(lock_path.parent)
         secure_parent_dir(lock_path)
-        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        return os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
     except OSError as exc:
         # No lock file means no ownership proof. Fail closed: see the
         # class docstring for why proceeding is worse than aborting.
@@ -121,35 +154,34 @@ async def acquire_refresh_fence(path: Path, *, timeout: float = _REFRESH_FENCE_T
             f"refresh fence unavailable ({lock_path.name}): {exc}"
         ) from exc
 
-    deadline = time.monotonic() + timeout
+
+def _try_lock_refresh_fence(fd: int) -> bool:
+    """Take the advisory lock without waiting; False while a peer holds it."""
     try:
-        while True:
-            try:
-                if fcntl is not None:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                elif msvcrt is not None:
-                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-                else:  # pragma: no cover - no advisory locking primitive
-                    raise RefreshFenceTimeout(
-                        "refresh fence unsupported: no flock/msvcrt on this platform"
-                    )
-                return fd
-            except OSError as exc:
-                if exc.errno not in _FENCE_CONTENTION_ERRNOS:
-                    # Not "a peer holds it" but "this filesystem cannot lock"
-                    # (e.g. some network mounts). Still fail closed, but say so
-                    # now instead of spinning to the deadline and blaming a peer.
-                    raise RefreshFenceTimeout(
-                        f"refresh fence unavailable on this filesystem: {exc}"
-                    ) from exc
-                if time.monotonic() >= deadline:
-                    raise RefreshFenceTimeout(
-                        f"refresh fence held by a peer for {timeout:.0f}s ({lock_path.name})"
-                    ) from None
-                await asyncio.sleep(0.05)
-    except BaseException:
-        os.close(fd)
-        raise
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        elif msvcrt is not None:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:  # pragma: no cover - no advisory locking primitive
+            raise RefreshFenceTimeout(
+                "refresh fence unsupported: no flock/msvcrt on this platform"
+            )
+    except OSError as exc:
+        if exc.errno not in _FENCE_CONTENTION_ERRNOS:
+            # Not "a peer holds it" but "this filesystem cannot lock"
+            # (e.g. some network mounts). Still fail closed, but say so
+            # now instead of spinning to the deadline and blaming a peer.
+            raise RefreshFenceTimeout(
+                f"refresh fence unavailable on this filesystem: {exc}"
+            ) from exc
+        return False
+    return True
+
+
+def _fence_deadline_error(path: Path, timeout: float) -> RefreshFenceTimeout:
+    return RefreshFenceTimeout(
+        f"refresh fence held by a peer for {timeout:.0f}s ({_refresh_lock_path(path).name})"
+    )
 
 
 def release_refresh_fence(fd: int) -> None:
@@ -598,9 +630,16 @@ class HermesTokenStorage:
         server's metadata document cannot be re-fetched (#115329)."""
         # The ``.refresh.lock`` sidecar is deliberately kept: flock is inode-bound, so unlinking it
         # while a peer holds the fence would let the next acquirer lock a fresh inode (two holders).
-        for p in (self._tokens_path(), self._client_info_path(), self._cimd_rejected_path(),
-                  *(() if keep_metadata else (self._meta_path(),))):
-            p.unlink(missing_ok=True)
+        paths = (self._tokens_path(), self._client_info_path(), self._cimd_rejected_path(),
+                 *(() if keep_metadata else (self._meta_path(),)))
+        if not paths[0].parent.is_dir():
+            return
+        # Under the refresh fence: a refresh on the wire persists its replacement before this
+        # deletes, and one that starts later finds no token file and stays signed out
+        # (``HermesMCPOAuthProvider._refresh_token``) instead of writing the grant back.
+        with hold_refresh_fence(paths[0]):
+            for p in paths:
+                p.unlink(missing_ok=True)
 
     def snapshot(self) -> dict[str, bytes]:
         """filename -> bytes of the existing state files; ``restore()`` it to undo a ``remove()`` after

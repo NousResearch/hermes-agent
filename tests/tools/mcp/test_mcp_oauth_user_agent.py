@@ -100,6 +100,8 @@ def _ready_for_token_requests(provider):
         "token_type": "Bearer",
         "refresh_token": "rt",
     })
+    # A refresh needs the grant on disk too: with no token file the server is signed out.
+    asyncio.run(provider.context.storage.set_tokens(provider.context.current_tokens))
 
 
 def _build_provider_via(builder, monkeypatch, tmp_path, cfg):

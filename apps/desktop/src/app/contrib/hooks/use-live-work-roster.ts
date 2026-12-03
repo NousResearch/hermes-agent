@@ -5,12 +5,26 @@ import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { $backgroundRunningSessionIds } from '@/store/composer-status'
 import { $gateway, activeGatewayProfileKey, gatewayRouteState, isActivePrimary } from '@/store/gateway'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
-import { $liveWorkRoster, rosterSourceHasWork, setLiveWorkRosterSource } from '@/store/live-work-roster'
-import { $gatewayState, ownerLookupSessionRows } from '@/store/session'
+import {
+  $liveWorkRoster,
+  $liveWorkRosterRoutes,
+  rosterSourceHasWork,
+  setLiveWorkRosterRoutes,
+  setLiveWorkRosterSource
+} from '@/store/live-work-roster'
+import {
+  $cronSessions,
+  $gatewayState,
+  $messagingSessions,
+  $sessionOwnerHintsVersion,
+  $sessions,
+  $unlistedSessionOwnerRows,
+  ownerLookupSessionRows
+} from '@/store/session'
 import { $delegatingSessionIds } from '@/store/session-dot-state'
 import { ambientRequestFor } from '@/store/session-gone-latch'
 import { isSessionOwnerRoute, requestForSessionProfile, type SessionOwnerScope } from '@/store/session-request-router'
-import { knownOwnerForSession } from '@/store/session-states'
+import { $sessionTiles, knownOwnerForSession } from '@/store/session-states'
 
 const POLL_MS = 10_000
 // A closed socket whose last read showed work is re-dialed this often, not every tick.
@@ -69,6 +83,16 @@ function rosterSources(): Map<string, RosterSource> {
   return sources
 }
 
+function syncRosterRoutes(sources: Map<string, RosterSource>) {
+  const routes: Record<string, readonly string[]> = {}
+
+  for (const [key, source] of sources) {
+    routes[key] = source.covers
+  }
+
+  setLiveWorkRosterRoutes(routes)
+}
+
 /** App-level hydration of `$liveWorkRoster` (sidebar rows not on screen, and
  *  every row after a reload / socket reconnect): one `subagent.roster` read per
  *  backend on connect and window focus, then every 10 s while the window is
@@ -90,6 +114,7 @@ export function useLiveWorkRoster() {
     // Counts from a dropped socket or a previous primary are unverified; the
     // (re)connect re-reads them.
     $liveWorkRoster.set({})
+    $liveWorkRosterRoutes.set({})
 
     if (gatewayState !== 'open') {
       return
@@ -147,6 +172,7 @@ export function useLiveWorkRoster() {
 
       const ambient = ambientRequestFor(gateway)
       const sources = rosterSources()
+      syncRosterRoutes(sources)
       const roster = $liveWorkRoster.get()
       const now = Date.now()
       // Rows lit right now: a closed source covering one is re-read on the busy
@@ -185,6 +211,21 @@ export function useLiveWorkRoster() {
       }
     }
 
+    const syncCurrentRoutes = () => {
+      if (!cancelled) {
+        syncRosterRoutes(rosterSources())
+      }
+    }
+
+    const unsubscribers = [
+      $sessions.listen(syncCurrentRoutes),
+      $cronSessions.listen(syncCurrentRoutes),
+      $messagingSessions.listen(syncCurrentRoutes),
+      $unlistedSessionOwnerRows.listen(syncCurrentRoutes),
+      $sessionOwnerHintsVersion.listen(syncCurrentRoutes),
+      $sessionTiles.listen(syncCurrentRoutes)
+    ]
+
     hydrate()
 
     const timer = window.setInterval(() => {
@@ -199,6 +240,8 @@ export function useLiveWorkRoster() {
       cancelled = true
       window.clearInterval(timer)
       window.removeEventListener('focus', hydrate)
+      unsubscribers.forEach(unsubscribe => unsubscribe())
+      $liveWorkRosterRoutes.set({})
     }
   }, [gatewayState, primaryConnection, primaryMode])
 }

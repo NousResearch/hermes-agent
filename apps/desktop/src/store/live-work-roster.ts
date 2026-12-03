@@ -1,6 +1,7 @@
 import { atom } from 'nanostores'
 
 import { lineageAliases } from './session'
+import type { SubagentStatus } from './subagents'
 
 // App-wide answer to "which conversations still have work running outside
 // their turn?" from the backend's `subagent.roster` read. The event-fed stores
@@ -13,9 +14,19 @@ import { lineageAliases } from './session'
 // never wipes another's rows. Each bucket carries the time its read was SENT,
 // so an event-fed entry is authoritative only when it is newer than that read.
 
+export type LiveWorkKind = 'background' | 'subagents'
+
+export interface RosterSubagentTask {
+  goal: string
+  id: string
+  startedAt: number
+  status: SubagentStatus
+}
+
 export interface LiveWorkCounts {
   background: number
   subagents: number
+  tasks?: readonly RosterSubagentTask[]
 }
 
 export interface LiveWorkBucket {
@@ -27,8 +38,83 @@ export interface LiveWorkBucket {
 }
 
 export type LiveWorkRoster = Record<string, LiveWorkBucket>
+export type LiveWorkRosterRoutes = Record<string, ReadonlySet<string>>
 
 export const $liveWorkRoster = atom<LiveWorkRoster>({})
+/** Current sidebar row-to-source ownership published synchronously from
+ *  `rosterSources()` before any poll replies and on sidebar ownership changes.
+ *  When non-empty, this map is solely authoritative over historical reply
+ *  `covers` so a pending, failed, idle or reassigned owner never borrows a
+ *  colliding id's count or task label from another source. */
+export const $liveWorkRosterRoutes = atom<LiveWorkRosterRoutes>({})
+
+function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) {
+    return false
+  }
+
+  for (const value of b) {
+    if (!a.has(value)) {
+      return false
+    }
+  }
+
+  return true
+}
+
+export function setLiveWorkRosterRoutes(routes: Record<string, readonly string[]>) {
+  const current = $liveWorkRosterRoutes.get()
+  const keys = Object.keys(routes)
+  const deduped: Record<string, Set<string>> = {}
+
+  for (const key of keys) {
+    deduped[key] = new Set(routes[key])
+  }
+
+  if (
+    keys.length === Object.keys(current).length &&
+    keys.every(key => {
+      const prev = current[key]
+
+      return prev !== undefined && sameStringSet(prev, deduped[key]!)
+    })
+  ) {
+    return
+  }
+
+  $liveWorkRosterRoutes.set(deduped)
+}
+
+function parseRosterTasks(raw: unknown): RosterSubagentTask[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined
+  }
+
+  const tasks: RosterSubagentTask[] = []
+
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') {
+      continue
+    }
+
+    const row = item as Record<string, unknown>
+    const id = typeof row.subagent_id === 'string' ? row.subagent_id.trim() : ''
+
+    if (!id) {
+      continue
+    }
+
+    const goal = typeof row.goal === 'string' && row.goal.trim() ? row.goal : 'Subagent'
+    const status: SubagentStatus = row.status === 'queued' ? 'queued' : 'running'
+
+    const startedAt =
+      typeof row.started_at === 'number' && Number.isFinite(row.started_at) ? row.started_at * 1000 : 0
+
+    tasks.push({ goal, id, startedAt, status })
+  }
+
+  return tasks
+}
 
 export function setLiveWorkRosterSource(
   source: string,
@@ -63,7 +149,13 @@ export function setLiveWorkRosterSource(
       continue
     }
 
-    bucket[sid] = { background: Number(row.background) || 0, subagents: Number(row.subagents) || 0 }
+    const tasks = parseRosterTasks(row.tasks)
+
+    bucket[sid] = {
+      background: Number(row.background) || 0,
+      subagents: Number(row.subagents) || 0,
+      ...(tasks !== undefined ? { tasks } : {})
+    }
   }
 
   $liveWorkRoster.set({ ...current, [source]: { at, covers: new Set(covers), sessions: bucket } })
@@ -72,23 +164,61 @@ export function setLiveWorkRosterSource(
 export interface RosterLiveEntry {
   aliases: string[]
   count: number
+  tasks: readonly RosterSubagentTask[]
+}
+
+function claimingSourcesFor(
+  aliases: readonly string[],
+  roster: LiveWorkRoster,
+  routes: Readonly<LiveWorkRosterRoutes>,
+  hasRoutes: boolean
+): string[] {
+  const claimants: string[] = []
+
+  if (hasRoutes) {
+    for (const [source, covers] of Object.entries(routes)) {
+      if (aliases.some(alias => covers.has(alias))) {
+        claimants.push(source)
+      }
+    }
+
+    return claimants
+  }
+
+  for (const [source, { covers }] of Object.entries(roster)) {
+    if (aliases.some(alias => covers.has(alias))) {
+      claimants.push(source)
+    }
+  }
+
+  return claimants
 }
 
 /** Each conversation the roster says has `kind` running, with all its lineage
- *  aliases and the count the read reported. `eventFedAt` maps each alias an
- *  event-fed entry speaks for to when that entry last heard from the backend:
- *  an entry NEWER than the roster read stays authoritative (a child that
- *  finished after the read was sent), while an older one (retained history from
- *  a pane that stopped listening) never hides work the roster saw start since. */
+ *  aliases, the count, and any live subagent tasks the read reported.
+ *  `eventFedAt` maps each alias an event-fed entry speaks for to when that
+ *  entry last heard from the backend: an entry NEWER than the roster read
+ *  stays authoritative (a child that finished after the read was sent), while
+ *  an older one (retained history from a pane that stopped listening) never
+ *  hides work the roster saw start since.
+ *
+ *  When `routes` (`$liveWorkRosterRoutes`) is populated, only current route
+ *  owners may attribute work to a claimed row (stale reply-time `covers` never
+ *  grants eligibility), and ambiguous multi-owner or multi-source unowned rows
+ *  withhold task labels (`tasks: []`). */
 export function rosterLiveEntries(
   roster: LiveWorkRoster,
-  kind: keyof LiveWorkCounts,
+  kind: LiveWorkKind,
   eventFedAt: ReadonlyMap<string, number>,
-  sessions: Parameters<typeof lineageAliases>[1]
+  sessions: Parameters<typeof lineageAliases>[1],
+  routes: Readonly<LiveWorkRosterRoutes> = {}
 ): RosterLiveEntry[] {
   const entries: RosterLiveEntry[] = []
+  const routeKeys = Object.keys(routes)
+  const hasRoutes = routeKeys.length > 0
+  const totalSources = new Set([...Object.keys(roster), ...routeKeys]).size
 
-  for (const { at, sessions: bucket } of Object.values(roster)) {
+  for (const [source, { at, sessions: bucket }] of Object.entries(roster)) {
     for (const [storedId, counts] of Object.entries(bucket)) {
       if (counts[kind] <= 0) {
         continue
@@ -100,7 +230,34 @@ export function rosterLiveEntries(
         continue
       }
 
-      entries.push({ aliases, count: counts[kind] })
+      const claimants = claimingSourcesFor(aliases, roster, routes, hasRoutes)
+
+      if (claimants.length === 1) {
+        if (claimants[0] !== source) {
+          continue
+        }
+
+        entries.push({ aliases, count: counts[kind], tasks: kind === 'subagents' ? (counts.tasks ?? []) : [] })
+
+        continue
+      }
+
+      if (claimants.length > 1) {
+        if (!claimants.includes(source)) {
+          continue
+        }
+
+        // Multiple current owners claim this id (whether active, idle or pending): withhold labels.
+        entries.push({ aliases, count: counts[kind], tasks: [] })
+
+        continue
+      }
+
+      entries.push({
+        aliases,
+        count: counts[kind],
+        tasks: kind === 'subagents' && totalSources <= 1 ? (counts.tasks ?? []) : []
+      })
     }
   }
 
@@ -110,11 +267,12 @@ export function rosterLiveEntries(
 /** Stored ids (all lineage aliases) the roster says have `kind` running; see `rosterLiveEntries`. */
 export function rosterLiveIds(
   roster: LiveWorkRoster,
-  kind: keyof LiveWorkCounts,
+  kind: LiveWorkKind,
   eventFedAt: ReadonlyMap<string, number>,
-  sessions: Parameters<typeof lineageAliases>[1]
+  sessions: Parameters<typeof lineageAliases>[1],
+  routes: Readonly<LiveWorkRosterRoutes> = {}
 ): string[] {
-  return [...new Set(rosterLiveEntries(roster, kind, eventFedAt, sessions).flatMap(entry => entry.aliases))]
+  return [...new Set(rosterLiveEntries(roster, kind, eventFedAt, sessions, routes).flatMap(entry => entry.aliases))]
 }
 
 /** True when a source that answers for this conversation read it AFTER `eventAt`
@@ -125,7 +283,7 @@ export function rosterLiveIds(
  *  its event-fed state. */
 export function rosterSaysIdle(
   roster: LiveWorkRoster,
-  kind: keyof LiveWorkCounts,
+  kind: LiveWorkKind,
   aliases: readonly string[],
   eventAt: number
 ): boolean {
@@ -152,7 +310,7 @@ export const rosterSourceHasWork = (roster: LiveWorkRoster, source: string) =>
  *  session, or null when no source currently reports work for it. */
 export function latestRosterKindAt(
   roster: LiveWorkRoster,
-  kind: keyof LiveWorkCounts,
+  kind: LiveWorkKind,
   aliases: readonly string[]
 ): null | number {
   let latest: null | number = null

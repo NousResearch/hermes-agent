@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { createClientSessionState } from '@/lib/chat-runtime'
 
-import { $liveWorkRoster } from './live-work-roster'
+import { $liveWorkRoster, $liveWorkRosterRoutes, setLiveWorkRosterSource } from './live-work-roster'
 import { $sessions } from './session'
 import { clearAllSessionStates, publishSessionState } from './session-states'
 import { $sessionSubagentSummaryById } from './session-subagent-summary'
@@ -26,6 +26,7 @@ describe('$sessionSubagentSummaryById', () => {
   beforeEach(() => {
     clearAllSessionStates()
     $liveWorkRoster.set({})
+    $liveWorkRosterRoutes.set({})
     $sessions.set([])
     $subagentsBySession.set({})
   })
@@ -33,6 +34,7 @@ describe('$sessionSubagentSummaryById', () => {
   afterEach(() => {
     clearAllSessionStates()
     $liveWorkRoster.set({})
+    $liveWorkRosterRoutes.set({})
     $sessions.set([])
     $subagentsBySession.set({})
   })
@@ -114,5 +116,78 @@ describe('$sessionSubagentSummaryById', () => {
     })
 
     expect($sessionSubagentSummaryById.get()['s-2']).toBeUndefined()
+  })
+
+  it('populates popover tasks from the live-work roster when no live subagent stream has arrived yet', () => {
+    setLiveWorkRosterSource(
+      'local',
+      [
+        {
+          background: 0,
+          session_id: 's-reloaded',
+          subagents: 3,
+          tasks: [
+            { goal: 'Second task', started_at: 200, status: 'queued', subagent_id: 't-late' },
+            { goal: 'First task', started_at: 100, status: 'running', subagent_id: 't-early' },
+            { goal: '', started_at: 300, status: 'running', subagent_id: 't-blank' }
+          ]
+        }
+      ],
+      500,
+      ['s-reloaded']
+    )
+
+    const summary = $sessionSubagentSummaryById.get()['s-reloaded']
+
+    expect(summary?.activeCount).toBe(3)
+    expect(summary?.tasks.map(t => ({ goal: t.goal, id: t.id, status: t.status }))).toEqual([
+      { goal: 'First task', id: 't-early', status: 'running' },
+      { goal: 'Second task', id: 't-late', status: 'queued' },
+      { goal: 'Subagent', id: 't-blank', status: 'running' }
+    ])
+  })
+
+  it('prefers event-fed tasks over roster tasks while a live subagent stream is active', () => {
+    publishSessionState('rt-live', { ...createClientSessionState('s-live'), busy: true })
+    $subagentsBySession.set({
+      'rt-live': [
+        makeSubagent({
+          delegationId: 'cur',
+          goal: 'Already finished sibling',
+          id: 'done-1',
+          startedAt: 90,
+          status: 'completed',
+          taskIndex: 0,
+          updatedAt: 250
+        }),
+        makeSubagent({
+          delegationId: 'cur',
+          goal: 'Still running child',
+          id: 'live-2',
+          startedAt: 100,
+          status: 'running',
+          taskIndex: 1,
+          updatedAt: 250
+        })
+      ]
+    })
+    setLiveWorkRosterSource(
+      'local',
+      [
+        {
+          background: 0,
+          session_id: 's-live',
+          subagents: 1,
+          tasks: [{ goal: 'Still running child', started_at: 100, status: 'running', subagent_id: 'live-2' }]
+        }
+      ],
+      200,
+      ['s-live']
+    )
+
+    const summary = $sessionSubagentSummaryById.get()['s-live']
+
+    expect(summary?.activeCount).toBe(1)
+    expect(summary?.tasks.map(t => `${t.id}:${t.status}`)).toEqual(['done-1:completed', 'live-2:running'])
   })
 })

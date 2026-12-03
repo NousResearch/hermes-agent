@@ -1,7 +1,7 @@
 name: masko-studio
 title: Masko Studio
 repo: https://github.com/masko-ai/masko-plugins
-sha: 973364f2aab711cb2ea3e2bf67729301ed9ca5f6
+sha: 9a5ee8e8116cdd3c035e9c1ab2823ebcd139a75c
 subdir: agent-plugin
 version: "0.1.8"
 description: >-
@@ -12,7 +12,7 @@ description: >-
   Bundles five workflow skills: create, animate, build an interactive mascot, integrate
   it, and make a desktop pet. Agent Plugins v1 package (plugin.json + mcp.json +
   skills/), configuration only. Sign-in is browser OAuth to masko.ai (add the server
-  with auth: oauth, then hermes mcp login masko); no key or token is stored in the
+  with auth: oauth and trust: untrusted, then hermes mcp login masko); no key or token is stored in the
   plugin. Disclosure: hosted-only connector with no local code; every tool call goes to
   masko.ai, and prompts, imported pictures and generated files are stored in the user's
   Masko workspace. Generation spends that workspace's Masko credits; every tool gives
@@ -32,3 +32,4 @@ capabilities:
   provides_hooks: []
   provides_middleware: []
   requires_env: []
+

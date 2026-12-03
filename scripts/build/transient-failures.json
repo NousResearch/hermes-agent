@@ -1,6 +1,7 @@
 {
   "about": "Failure text that names a transient network or service fault: a fresh request usually succeeds. One definition for scripts/build/transient-failures.mjs (download retries in the desktop build) and tests/install/e2e-assets/leg_retry.py (which install/update E2E legs it reruns). Each entry is a case-insensitive regular expression that Python's re and JavaScript's RegExp read alike; it is matched line by line. A local refusal (ECONNREFUSED to a loopback backend that never started) and a test's own timeout are product failures, not transient ones, and stay out.",
   "patterns": [
+    "curl: \\(18\\)",
     "jwt:expired",
     "response code 618",
     "\\b(?:http(?: error| status)?|response code|status code|returned error:?)[ :(]*(?:408|429|50[0-4]|618)\\b",

@@ -25,6 +25,8 @@ const TRANSIENT = [
   // curl and PowerShell 5.1 print only the status code, never jwt:expired (install.sh's pinned
   // uv download, the Windows driver's downloads).
   'curl: (22) The requested URL returned error: 618',
+  // A truncated transfer (install.sh's pinned uv archive served short).
+  'curl: (18) transfer closed with 21474836 bytes remaining to read',
   'Invoke-WebRequest : The remote server returned an error: (618).',
 ]
 

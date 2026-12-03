@@ -92,6 +92,28 @@ describe('WebAccessSettings', () => {
     expect((await screen.findByRole('button', { name: 'Start' })).hasAttribute('disabled')).toBe(false)
   })
 
+  it('warns that everyone a multi-account sign-in admits acts as you, and links the docs', async () => {
+    renderPane({ ...SERVING, gateway: { ...SERVING.gateway, multi_account_sign_in: ['self-hosted'] } })
+
+    expect(await screen.findByText(/Sign-in through self-hosted can let in more than one account/)).toBeTruthy()
+    const link = screen.getByRole('link', { name: /One owner per Hermes/ })
+    expect(link.getAttribute('href')).toContain('#one-owner-per-hermes')
+  })
+
+  it('keeps the multi-account warning while a refused Stop leaves the gateway serving', async () => {
+    renderPane({ ...OFF, gateway: { ...SERVING.gateway, multi_account_sign_in: ['self-hosted'] } })
+
+    expect(await screen.findByText('Restart needed')).toBeTruthy()
+    expect(screen.getByText(/Sign-in through self-hosted can let in more than one account/)).toBeTruthy()
+  })
+
+  it('shows no multi-account warning for a single-account sign-in', async () => {
+    renderPane({ ...SERVING, gateway: { ...SERVING.gateway, multi_account_sign_in: [] } })
+
+    expect(await screen.findByText('Running')).toBeTruthy()
+    expect(screen.queryByText(/more than one account/)).toBeNull()
+  })
+
   it('says why the gateway cannot serve a turned-on web app', async () => {
     renderPane({
       ...OFF,

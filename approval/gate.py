@@ -25,13 +25,15 @@ from approval import context as approval_context
 from approval.context import (
     _get_session_platform, _is_cron_approval_context,
     _is_gateway_approval_context, _is_interactive_cli, _is_single_query_approval_context,
-    _is_unattended_platform_approval_context, _resolve_cli_approval_callback, _should_fall_through_to_cli_approval,
+    _is_unattended_platform_approval_context, _is_unattended_turn_approval_context, _resolve_cli_approval_callback,
+    _should_fall_through_to_cli_approval,
     get_current_session_key,
 )
 from approval.detection.patterns import (
     _SCAN_INCOMPLETE_DESCRIPTION, _approval_key_aliases, _check_sudo_stdin_guard, detect_content_rule_keys,
     detect_dangerous_command, detect_hardline_command, hardline_scan_incomplete, SMART_MANUAL_ONLY_DESCRIPTIONS,
 )
+from approval.detection.remote_vcs import detect_remote_writes
 from approval.floors import (
     _command_matches_permanent_allowlist, _hardline_block_result, _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result,
     _user_deny_block_result,
@@ -743,6 +745,10 @@ class _Unattended:
     clause: str     # "why nobody can approve" (lower-case sentence fragment)
     scope: str      # "in cron jobs" — completes "To allow ... {scope}"
     trust: str      # execute_code: "approve only if {trust}"
+    # A person typed this turn's request and only cannot answer a prompt (-q). Hermes itself started
+    # every other context's turn (cron, an unattended platform, a wake), so only those refuse a remote
+    # repository write the person never asked for.
+    person_asked: bool = False
 
     def mode(self) -> str:
         # Looked up on the defining module at call time so tests patching the getters keep working.
@@ -761,7 +767,7 @@ class _Unattended:
 _SINGLE_QUERY_CTX = _Unattended(
     "single_query", "single_query_mode",
     "single-query mode (-q) runs without a user present to approve it",
-    "in single-query mode", "this single-query run is intentionally trusted",
+    "in single-query mode", "this single-query run is intentionally trusted", person_asked=True,
 )
 _CRON_CTX = _Unattended(
     "cron", "cron_mode", "cron jobs run without a user present to approve it",
@@ -780,14 +786,22 @@ def _unattended_contexts() -> list[_Unattended]:
         contexts.append(_CRON_CTX)
     elif _is_unattended_platform_approval_context():
         contexts.append(_Unattended(
-            "unattended", "unattended_mode", _unattended_platform_clause(),
+            "unattended", "unattended_mode", _unattended_clause(),
             "on unattended platforms", "sessions on this surface are intentionally trusted",
+        ))
+    elif _is_unattended_turn_approval_context():
+        contexts.append(_Unattended(
+            "unattended", "unattended_mode", _unattended_clause(),
+            "in unattended turns", "turns Hermes starts on this profile are intentionally trusted",
         ))
     return contexts
 
 
-def _unattended_platform_clause() -> str:
-    return f"this session runs on an unattended platform ({_get_session_platform()}) with no user present to approve it"
+def _unattended_clause() -> str:
+    """Why nobody can approve in the ``unattended`` context: its platform, else what started its turn."""
+    if _is_unattended_platform_approval_context():
+        return f"this session runs on an unattended platform ({_get_session_platform()}) with no user present to approve it"
+    return f"this turn was started by {approval_context._unattended_turn_starter()}, not by a user present to approve it"
 
 
 def _command_findings(command: str) -> list[tuple[str, str]]:
@@ -843,10 +857,9 @@ def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
     if ctx.mode() != "deny":
         return None
 
-    def block(subject: str) -> dict:
-        return {"approved": False, "message": ctx.block_message(
-            subject, noun="dangerous commands",
-            advice="Find an alternative approach that avoids this command.")}
+    def block(subject: str, noun: str = "dangerous commands",
+              advice: str = "Find an alternative approach that avoids this command.") -> dict:
+        return {"approved": False, "message": ctx.block_message(subject, noun=noun, advice=advice)}
 
     pending = _unapproved_findings(command, _is_permanently_approved)
     if pending is not None:
@@ -855,7 +868,16 @@ def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
         if ctx.name == "single_query":
             result.update(pattern_key=keys[0], description=description)
         return result
-    return None
+    # A person's own turn (attended, or -q) runs these unprompted; a turn Hermes started may not.
+    if ctx.person_asked:
+        return None
+    writes = [key for key in detect_remote_writes(command) if not _is_permanently_approved(key)]
+    if not writes:
+        return None
+    description = "; ".join(writes)
+    return block(f"Command writes to a remote repository ({description})", noun="remote repository writes",
+                 advice="Do not retry it by another route; leave the merge or push for the user and report "
+                        "that it is waiting for them.")
 
 
 # --- Human-decision engine shared by the three gates ----------------------------------------------------------------
@@ -1208,7 +1230,7 @@ def _presence(approval_callback=None) -> tuple:
     approval_callback = _resolve_cli_approval_callback(approval_callback)
     is_cli, is_gateway = _is_interactive_cli(), _is_gateway_approval_context()
     is_ask = env_var_enabled("HERMES_EXEC_ASK")
-    if _is_single_query_approval_context() or _is_cron_approval_context():
+    if _is_single_query_approval_context() or _is_cron_approval_context() or _is_unattended_turn_approval_context():
         is_cli = is_gateway = is_ask = False
     elif is_ask and _is_unattended_platform_approval_context() \
             and (_gateway_notify_cb(get_current_session_key()) is None
@@ -1421,7 +1443,7 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
         subject=subject,
         single_query_deny_message=plugin_deny(_SINGLE_QUERY_CTX.clause),
         cron_deny_message=plugin_deny(_CRON_CTX.clause),
-        unattended_deny_message=plugin_deny(_unattended_platform_clause()),
+        unattended_deny_message=plugin_deny(_unattended_clause()),
         autoapprove_log_prefix=f"plugin-escalated tool call '{tool_name}' in non-interactive non-gateway context",
         fail_closed_when_no_human=True,
         no_human_block_message=(f"BLOCKED: {subject} but no interactive user or gateway is present "

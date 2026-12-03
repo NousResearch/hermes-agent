@@ -440,10 +440,6 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   background-color: var(--portal-status-error-ink);
 }
 
-:root[data-shell='portal'] [data-slot='rail-alert'][data-tone='news'] {
-  background: var(--portal-surface-brand);
-}
-
 /* Right-edge resize & collapse handle (HADESK-265 §4). */
 :root[data-shell='portal'] .portal-nav-resize-handle {
   position: absolute;
@@ -603,7 +599,9 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   position: relative;
 }
 
-:root[data-shell='portal'] [data-slot='rail-alert'] {
+/* Only the collapsed, icon-only rail button pins the dot over its glyph; the expanded row's dot
+   stays in the flex flow, beside its label. */
+:root[data-shell='portal'] .portal-chrome-button > [data-slot='rail-alert'] {
   position: absolute;
   inset-block-start: 0.1875rem;
   inset-inline-end: 0.1875rem;
@@ -612,6 +610,11 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   border-radius: var(--portal-radius-round);
   background: var(--portal-status-error-ink);
   box-shadow: 0 0 0 2px var(--portal-surface-canvas);
+}
+
+/* News alerts take the brand tint in both layouts, so this rule stays unscoped. */
+:root[data-shell='portal'] [data-slot='rail-alert'][data-tone='news'] {
+  background: var(--portal-surface-brand);
 }
 
 /* The robot is an image, not a font glyph: it takes the rail's glyph box by hand. */

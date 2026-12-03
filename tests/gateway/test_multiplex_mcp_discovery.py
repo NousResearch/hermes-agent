@@ -147,7 +147,9 @@ async def test_reload_mcp_formats_scoped_connection_keys_before_refreshing_cache
     assert "MCP reload failed" not in result
     assert "worker-srv" in result
     assert "default-srv" not in result
-    runner._mcp_reload_refresh_cached_agents.assert_called_once_with(True, "worker")
+    runner._mcp_reload_refresh_cached_agents.assert_called_once()
+    assert runner._mcp_reload_refresh_cached_agents.call_args.args == (True, "worker")
+    assert "<system-reminder>" in runner._mcp_reload_refresh_cached_agents.call_args.kwargs.get("notice", "")
 
 
 @pytest.mark.asyncio

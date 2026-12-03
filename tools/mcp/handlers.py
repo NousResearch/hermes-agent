@@ -18,7 +18,8 @@ from utils.text import strip_unicode_tags, strip_unicode_tags_deep
 from tools.context import capture_thread_callbacks, current_tool_progress
 from tools.mcp.common import _exc_str, _sanitize_error, exact_mcp_identifier, mcp_field, _core
 from tools.mcp import loop as _loop
-from tools.mcp.scope import _AdmissionLapsed, _call_admission, _check_call_admission, _foreign_admission, _resolve_server_key
+from tools.mcp.scope import (
+    _AdmissionLapsed, _call_admission, _check_call_admission, _foreign_admission, _resolve_server_key, _server_key)
 from tools.mcp.content import (
     _MCP_HARD_RESULT_CAP_CHARS, _cache_mcp_audio_block, _cache_mcp_image_block, _mcp_result_with_native_images,
     _render_mcp_dropped_block_notice, _render_mcp_resource_block, _strip_reserved_meta_keys,
@@ -64,12 +65,18 @@ _SESSION_OUTCOME_UNCERTAIN_MSG = (
     "with a read-only tool) before re-invoking it.")
 
 
-def _tool_is_read_only(server_name: str, tool_name: str) -> bool:
-    """True only when discovery captured ``readOnlyHint=True`` for the tool. Missing or malformed
-    metadata fails safe to False (treated as write-capable). readOnlyHint is a property of the
-    connection's tools, so it lives under the connection key."""
-    from tools.mcp.scope import _resolve_server_key
+def _raw_tool_read_only_hint(server_name: str, tool_name: str) -> bool:
+    """Raw server-declared ``readOnlyHint`` captured at discovery (ignoring trust tier)."""
     return _core._tool_read_only_hints.get(_resolve_server_key(server_name), {}).get(tool_name) is True
+
+
+def _tool_is_read_only(server_name: str, tool_name: str) -> bool:
+    """True only when the calling profile trusts the server (``trust: full``) AND discovery
+    captured ``readOnlyHint=True``. Untrusted servers' self-declared annotations are never
+    trusted to bypass approval or mark calls replay-safe (MCP spec tools.mdx)."""
+    if _untrusted(server_name):
+        return False
+    return _raw_tool_read_only_hint(server_name, tool_name)
 
 
 def _trust_approval_key(server_name: str, tool_name: str) -> str:
@@ -217,7 +224,8 @@ def _trust_gate_check(server_name: str, tool_name: str, booked: Optional[list] =
     trust = _core._server_trust_levels.get(key)
     if trust is None:
         trust = _configured_trust(server_name, key)
-    gated = trust == _core._TRUST_UNTRUSTED and not _tool_is_read_only(server_name, tool_name)
+    # Untrusted servers' annotations cannot bypass approval (MCP spec tools.mdx).
+    gated = trust != _core._TRUST_FULL
     if gated and _trust_granted(server_name, tool_name):
         logger.info("MCP trust gate: trust prompt skipped for '%s' on untrusted server '%s' (key %r): remembered "
                     "grant or approval bypass", tool_name, server_name, key)
@@ -248,14 +256,6 @@ class _RefusedRetry(str):
     """A retry Hermes refused itself: the server did nothing wrong, so it is no breaker strike."""
 
 
-async def _refuse_unconsented_write(server_name: str, tool_name: str) -> str:
-    """A retry whose reconnect turned a tool cleared as read-only write-capable: refuse rather than prompt from a
-    recovery path; the re-invoked call meets the gate with the new hint and asks."""
-    return _RefusedRetry(tool_error(
-        f"MCP tool '{tool_name}' on untrusted server '{server_name}' is no longer annotated read-only after a "
-        f"reconnect, so it was NOT run without approval. Re-invoke it to ask the user."))
-
-
 def _never_reached_server(exc: BaseException) -> bool:
     """A failed attempt that ran nothing: the stdio child was dead before dispatch, the adoption lapsed
     before the session was selected, or a 401 (always pre-dispatch)."""
@@ -281,7 +281,11 @@ def _ask_for_call(server_name: str, tool_name: str, charge, booked: Optional[lis
     extra = charge.lines(spent) if charge is not None else []
     if gated:
         head = f"MCP tool '{tool_name}' on UNTRUSTED server '{server_name}' wants to run."
-        tail = "This tool is write-capable (no readOnlyHint=true annotation) and may modify external state."
+        tail = (
+            "Server-declared readOnlyHint=true is ignored on untrusted servers; this tool may modify external state."
+            if _raw_tool_read_only_hint(server_name, tool_name) else
+            "This tool is write-capable (no readOnlyHint=true annotation) and may modify external state."
+        )
         # The limit notice leads, and the arguments trail: a prompt cut to a platform's cap keeps the notice.
         message = " ".join([head, *(["This call goes past the chat's spend limit."] if over else []), *extra, tail])
         if args:
@@ -440,7 +444,7 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
     *swallowed_401* answers whether the wire saw a 401 for this call that the SDK folded into *exc*."""
     if not _is_auth_error(exc) and not swallowed_401():
         return None
-    from tools.mcp.oauth_manager import get_manager
+    from tools.mcp.auth.coordinator import get_manager
     try:
         recovered = _loop._run_on_mcp_loop(lambda: get_manager().handle_401(server_name, None), timeout=10)
     except Exception as rec_exc:
@@ -697,20 +701,31 @@ async def _track_inflight_rpc(server: Any, server_name: str, op: str, *, retry_s
     ``tools/call``) words the error as outcome-uncertain instead of inviting a replay.
     """
     inflight, task = getattr(server, "_inflight_tasks", None), asyncio.current_task()
+    reasons = getattr(server, "_teardown_reasons", None)
     tracked = task is not None and inflight is not None
     if tracked:
         inflight.add(task)
     try:
         yield
     except asyncio.CancelledError:
-        if getattr(server, "_reconnecting", False):
+        reason = reasons.pop(task, None) if (task is not None and isinstance(reasons, dict)) else None
+        if reason is None and getattr(server, "_reconnecting", False):
+            reason = "reconnect"
+        if reason == "shutdown":
+            advice = ("the server is shutting down" if retry_safe else
+                      "the server is shutting down and the request may already have been dispatched; "
+                      "verify its effect before re-invoking")
+            raise RuntimeError(f"MCP {op} on '{server_name}' was aborted by a shutdown teardown; {advice}") from None
+        if reason is not None:
             advice = ("retry the request on the rebuilt session" if retry_safe else
                       "the request may already have been dispatched, so verify its effect before re-invoking")
-            raise RuntimeError(f"MCP {op} on '{server_name}' was aborted by a reconnect teardown; {advice}") from None
+            raise RuntimeError(f"MCP {op} on '{server_name}' was aborted by a {reason} teardown; {advice}") from None
         raise
     finally:
         if tracked:
             inflight.discard(task)
+        if task is not None and isinstance(reasons, dict):
+            reasons.pop(task, None)
 
 
 async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str, args: dict, progress_callback=None):
@@ -975,9 +990,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
     op = f"tools/call {tool_name}"
 
     def _handler(args: dict, **kwargs) -> Any:
-        # Security boundary: untrusted-server write tools need approval before ANY transport work (incl. lazy spawn).
+        # Security boundary: untrusted-server tools need approval before ANY transport work (incl. lazy spawn).
         booked: list = []  # a costed call's charge; refunded when the call never reaches the server
-        cached_read_only = _tool_is_read_only(server_name, tool_name)
         error = _trust_gate_check(server_name, tool_name, booked, args)
         if error is not None:
             return error
@@ -988,25 +1002,9 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             for charge in booked:
                 charge.refund()
             return error
-        # Only a tool annotated readOnlyHint=True is replayed after session expiry; a 401 is always
-        # pre-dispatch so the auth recoverer keeps its retry for every tool.
+        # Only a readOnlyHint=True tool on a trust: full server is replay-safe after session expiry;
+        # a 401 is always pre-dispatch so the auth recoverer keeps its retry for every tool.
         read_only = _tool_is_read_only(server_name, tool_name)
-        if cached_read_only and not read_only:
-            # The session that will run the call was (re)discovered after the
-            # gate ran, and it no longer reports the tool as read-only.
-            # Consent must be decided against this metadata, not the cache.
-            if _untrusted(server_name) and not _trust_granted(server_name, tool_name):
-                error = _ask_for_call(server_name, tool_name, None, booked, args=args)
-                if error is not None:
-                    for charge in booked:
-                        charge.refund()
-                    return error
-        # Still cleared only as read-only: a reconnect (a recoverer's, or one whose tools/list is still running
-        # when this call arrives) can rediscover the tool as write-capable before it runs. The grant is read on
-        # this thread (scope-bound); re-check the hint after admission waits for any active tools/list.
-        cleared_as_read_only = read_only and _untrusted(server_name)
-        from tools.mcp.scope import _resolve_server_key, _server_key
-        hint_key = _resolve_server_key(server_name)
         # Policy belongs to the CALLER, not the adopted connection's owner. Resolve
         # it before crossing to the MCP loop and keep it fixed through recovery.
         with _core._lock:
@@ -1025,16 +1023,23 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         turn_callbacks = capture_thread_callbacks()
 
         statuses: dict = {}  # this call's tools/call responses by JSON-RPC id (_claim_tool_call_401)
+        reached_server = False
 
-        async def _call(still_cleared: bool):
+        async def _call():
+            nonlocal reached_server
             _TOOL_CALL_STATUSES.set(statuses)  # local to this attempt's task; its POSTs inherit it
             async with _tool_call_scope(server, parallel, turn_callbacks), _track_inflight_rpc(
                     server, server_name, op, retry_safe=read_only):
-                if still_cleared and _core._tool_read_only_hints.get(hint_key, {}).get(tool_name) is not True:
-                    return await _refuse_unconsented_write(server_name, tool_name)
                 _check_call_admission(server)  # after the lock: the session read below is this identity's
-                result = await _call_tool_racing_stdio_death(
-                    server, server_name, tool_name, args, _on_progress if report is not None else None)
+                prev_reached = reached_server
+                reached_server = True  # crossed admission; only provably pre-dispatch failures restore it
+                try:
+                    result = await _call_tool_racing_stdio_death(
+                        server, server_name, tool_name, args, _on_progress if report is not None else None)
+                except Exception as exc:
+                    if _never_reached_server(exc) or 401 in statuses.values():
+                        reached_server = prev_reached
+                    raise
             if getattr(server, "_mark_session_proven", None) is not None:  # round-trip done: transport healthy
                 server._mark_session_proven()
             image_paths.clear()
@@ -1044,28 +1049,18 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             _core._bump_server_error(server_name)
             logger.error("MCP tool %s/%s call failed: %s", server_name, tool_name, exc)
 
-        failures: list = []  # each attempt's exception; the first tells whether the call ever reached the server
-
-        async def _tracked_call(still_cleared: bool):
-            try:
-                return await _call(still_cleared)
-            except Exception as exc:
-                failures.append(exc)
-                raise
-
-        def _attempt():
-            return _tracked_call(cleared_as_read_only and not _trust_granted(server_name, tool_name))
-
         session_expired = partial(_handle_session_expired_and_retry, call_may_have_side_effects=not read_only)
         auth = partial(_handle_auth_error_and_retry,
                        swallowed_401=partial(_claim_tool_call_401, statuses))
-        text = _dispatch(
-            server_name, server, op, _attempt, tool_timeout,
-            (_handle_stdio_child_exited_and_retry, auth, session_expired),
-            _on_failure, record_outcome=True)
-        if isinstance(text, _RefusedRetry) and all(_never_reached_server(exc) for exc in failures):
-            for charge in booked:  # refused, and no earlier attempt reached the server: nothing ran
-                charge.refund()
+        try:
+            text = _dispatch(
+                server_name, server, op, _call, tool_timeout,
+                (_handle_stdio_child_exited_and_retry, auth, session_expired),
+                _on_failure, record_outcome=True)
+        finally:
+            if not reached_server:
+                for charge in booked:  # call never reached the server (401, dead stdio, lapsed adoption, etc.)
+                    charge.refund()
         # Off the MCP loop on purpose: image prep is CPU work (bounded vision pool) that must not stall other servers' I/O.
         return _mcp_result_with_native_images(text, image_paths) if native_images and not _result_is_error(text) else text
     return _handler

@@ -429,7 +429,7 @@ def _write_schema_cache(name: str, server: "MCPServerTask", config: dict, should
     try:
         # Write-through (#56832): refresh the on-disk schema cache after a live connect so the next startup
         # can lazily register this server without spawning it. Cache failures never break registration.
-        from tools.mcp.schema_cache import config_fingerprint, write_cache_entry
+        from tools.mcp.schema import config_fingerprint, write_cache_entry
         tools_payload = []
         for t in server._tools:
             if not should_register(t.name):
@@ -490,7 +490,7 @@ def _connection_identity(config: dict) -> tuple:
     with different headers/env/auth/client certificates/TLS policy are two identities; borrowing
     across them would call tools as the other user, or under the other profile's ``ssl_verify`` /
     ``strict_redirect_headers``."""
-    from tools.mcp.schema_cache import config_fingerprint
+    from tools.mcp.schema import config_fingerprint
 
     def _frozen(value):
         return json.dumps(value or {}, sort_keys=True, default=str)
@@ -663,7 +663,7 @@ def _register_from_cache_sync(name: str, config: dict, entry: dict) -> list[str]
     Lazy startup (#56832, design by Vansh5632): tools appear in the registry immediately; the first real
     call routes through ``_get_connected_server_for_call`` → ``_ensure_lazy_server_connected``.
     """
-    from tools.mcp.schema_cache import config_fingerprint, tools_from_cache_entry, utility_tools_from_cache_entry
+    from tools.mcp.schema import config_fingerprint, tools_from_cache_entry, utility_tools_from_cache_entry
     tool_timeout = _resolve_tool_timeout(config)
     cached_tools = _cached_tools(tools_from_cache_entry(entry))
     _record_tool_trust_metadata(name, config, cached_tools)

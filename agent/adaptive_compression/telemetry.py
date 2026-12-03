@@ -13,6 +13,13 @@ network latency, prefill and tool time. Sources, most authoritative first:
    queueing, model load and network latency, so this source is only used for decode, not prefill.
 3. Neither available (no usage, not streamed, zero/negative windows): the sample is ``reliable=False``
    and adaptive decisions skip it. Missing telemetry never raises.
+
+Prefill is measured over the tokens the server actually processed, never over cache hits. llama.cpp's
+``prompt_n`` already excludes the reused prefix (it reports that separately as ``cache_n``), but Ollama's
+MLX runner reports the WHOLE prompt as ``prompt_n`` while ``prompt_ms`` only covers the uncached
+remainder, so ``prompt_n / prompt_ms`` overstates prefill throughput by the cache hit ratio. When the
+response carries ``cached_tokens`` and ``prompt_n`` covers the whole prompt, the cached share is
+subtracted first. ``cache_hit_ratio`` is ``cached / prompt`` from usage.
 """
 
 from __future__ import annotations
@@ -25,6 +32,8 @@ logger = logging.getLogger(__name__)
 
 # Below this generation window the stream fallback is dominated by chunk-delivery jitter.
 _MIN_STREAM_DECODE_SECONDS = 0.5
+# Fewer uncached tokens than this make a prefill rate meaningless (fixed per-request overhead dominates).
+MIN_PREFILL_TOKENS_FOR_RATE = 256
 
 
 @dataclass(frozen=True)
@@ -45,6 +54,16 @@ class InferenceSample:
     time_to_first_token: Optional[float] = None
     reliable: bool = False
     unreliable_reason: str = ""
+    # Uncached prompt tokens the server prefilled for this request and how long that took.
+    prefill_tokens: int = 0
+    prefill_seconds: Optional[float] = None
+    # cached / prompt tokens from usage; None when the prompt size is unknown.
+    cache_hit_ratio: Optional[float] = None
+
+    @property
+    def cache_miss(self) -> bool:
+        """True when most of a non-trivial prompt had to be prefilled again."""
+        return self.cache_hit_ratio is not None and self.cache_hit_ratio < 0.5 and self.prefill_tokens > 0
 
 
 def _number(value: Any) -> Optional[float]:
@@ -104,6 +123,25 @@ def _rate(count: Optional[float], millis: Optional[float]) -> Optional[float]:
     return count / (millis / 1000.0)
 
 
+def uncached_prefill(timings: Optional[Mapping[str, Any]], prompt_tokens: int, cached_tokens: int
+                     ) -> tuple[int, Optional[float]]:
+    """``(uncached_tokens, seconds)`` the server spent on prefill, from provider timings (pure).
+
+    llama.cpp: ``prompt_n`` excludes the reused prefix (``cache_n`` is present) and is used as is.
+    Ollama: ``prompt_n`` is the whole prompt; the cached share is subtracted when ``prompt_n`` covers it.
+    """
+    if not timings:
+        return 0, None
+    count = _number(timings.get("prompt_n"))
+    millis = _number(timings.get("prompt_ms"))
+    if count is None or millis is None or count <= 0 or millis <= 0:
+        return 0, None
+    uncached = int(count)
+    if timings.get("cache_n") is None and cached_tokens > 0 and prompt_tokens > 0 and count >= prompt_tokens:
+        uncached = max(int(count) - cached_tokens, 0)
+    return uncached, millis / 1000.0
+
+
 def build_sample(
     *, provider: str, model: str, backend: str, prompt_tokens: Any, output_tokens: Any, cached_tokens: Any,
     timings: Optional[Mapping[str, Any]], started_at: Any, duration: Any, first_chunk_at: Any,
@@ -119,9 +157,13 @@ def build_sample(
                 cached_tokens=cached, started_at=start, ended_at=end)
     first = _number(first_chunk_at)
     ttft = first - start if first is not None and start > 0 and first >= start else None
+    if prompt > 0:
+        base["cache_hit_ratio"] = min(max(cached, 0), prompt) / prompt
     if timings:
         decode = _rate(_number(timings.get("predicted_n")), _number(timings.get("predicted_ms")))
-        prefill = _rate(_number(timings.get("prompt_n")), _number(timings.get("prompt_ms")))
+        uncached, prefill_s = uncached_prefill(timings, prompt, cached)
+        prefill = (uncached / prefill_s if prefill_s and uncached >= MIN_PREFILL_TOKENS_FOR_RATE else None)
+        base.update(prefill_tokens=uncached, prefill_seconds=prefill_s)
         if decode is not None:
             predicted = int(_number(timings.get("predicted_n")) or 0)
             return InferenceSample(**{**base, "output_tokens": max(output, predicted)}, source="provider",

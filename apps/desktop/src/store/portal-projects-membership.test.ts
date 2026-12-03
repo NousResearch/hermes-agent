@@ -45,7 +45,8 @@ import {
   moveSessionToPortalProjectSynced,
   persistPortalSessionMembership,
   portalSessionRowFor,
-  restorePortalSessionMembershipSynced
+  restorePortalSessionMembershipSynced,
+  syncPortalAgentProjects
 } from '@/store/portal-projects-sync'
 import { $sessions } from '@/store/session'
 
@@ -379,12 +380,21 @@ describe('the stored row a session menu acts on', () => {
   it("reads a moved older chat's confirmed project, not its source list's old row", async () => {
     setPortalProjectSessionsLoaded(owner, 'p_backend', [row('default', 'p_backend')], ['s-1'], 1)
     setSessionProjectMembershipRemote.mockResolvedValue({ ok: true, project_id: 'p_two', revision: 2 })
-    // Hold the post-write project sync: this mock's empty tree would drop the cached list.
-    requestGatewayForAgent.mockReturnValue(new Promise(() => {}))
+    // Hold the post-write project sync until the assertion: this mock's empty tree drops the cached list.
+
+    let releaseSync: () => void = () => {}
+    requestGatewayForAgent.mockReturnValue(
+      new Promise(resolve => {
+        releaseSync = () => resolve({ projects: [] })
+      })
+    )
 
     await persistPortalSessionMembership(owner, 's-1', { project_id: 'p_two', state: 'assigned' })
 
     expect(portalSessionRowFor([], $portalProjectSessions.get(), owner, 's-1')?.project_id).toBe('p_two')
+    // Let the held sync finish, so later tests do not join it.
+    releaseSync()
+    await syncPortalAgentProjects(owner)
   })
 
   // The chat header and tab menus pass no owner route, so their owner names no connection.

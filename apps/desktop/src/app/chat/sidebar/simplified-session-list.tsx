@@ -1,7 +1,7 @@
 import { PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
 import { arrayMove } from '@dnd-kit/sortable'
 import { useStore } from '@nanostores/react'
-import { Fragment, type KeyboardEvent, useEffect, useRef, useState } from 'react'
+import { Fragment, type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react'
 
 import { $apiRequestScope } from '@/api/client'
 import { sessionDotLabel } from '@/app/chat/session-status-dot'
@@ -353,15 +353,20 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
     rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row)
   const rowAccessibleName = stateLabel ? `${title}, ${stateLabel}` : title
 
-  useEffect(() => {
-    const rowEl = rowRef.current
+  // The row element can be replaced while this row stays mounted (a twin drops its context-menu
+  // wrapper), so the release follows the element, not the component.
+  const attachRow = useCallback((rowEl: HTMLDivElement | null) => {
+    rowRef.current = rowEl
 
     return () => {
+      rowRef.current = null
+
       if (rowEl) {
         releaseSubagentPopoverAnchor(rowEl)
       }
     }
   }, [])
+
   const pinned = props.pinnedIds.has(sessionRowKey(row))
   const ambiguous = props.ambiguousIds.has(row.id)
   // Carried into a pane a chat opens there (split · stack · link), as it does from classic. A row
@@ -489,7 +494,7 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
 
         sortable?.dragHandleProps.onPointerDown?.(event)
       }}
-      ref={rowRef}
+      ref={attachRow}
     >
       <SessionRowMark row={row} state={dotState} />
       {/* Wrappers with no box: a row no plugin decorates (or one it declines) keeps its geometry. */}

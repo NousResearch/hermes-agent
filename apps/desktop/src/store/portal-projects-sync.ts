@@ -174,8 +174,9 @@ function ownerLoadedSessions(owner: AgentSidebarOwner): SessionInfo[] {
   return $sessions.get().filter(row => sessionRowMatchesPortalOwner(row, owner))
 }
 
-/** The stored row a session menu acts on: `$sessions` first, then this owner's hydrated project
- *  lists, which reach chats older than the `$sessions` window (their `project_id` drives Undo). */
+/** The stored row a session menu acts on: this owner's `$sessions` row, then its hydrated project
+ *  lists, which reach chats older than the `$sessions` window (their `project_id` drives Undo), then
+ *  any loaded row with that id (the chat header and tab menus pass no owner route). */
 export function portalSessionRowFor(
   liveRows: readonly SessionInfo[],
   hydrated: Readonly<Record<string, PortalProjectBackendSessions>>,
@@ -201,7 +202,7 @@ export function portalSessionRowFor(
     }
   }
 
-  return undefined
+  return liveRows.find(row => sessionMatchesStoredId(row, sessionId))
 }
 
 function membershipToStoredValue(membership: ProjectMembershipEdit): string | null {

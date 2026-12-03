@@ -263,13 +263,10 @@ def _build_child_agent(
     # global. Only fallback policy follows the owner of a per-call route such
     # as auxiliary.review.
     delegation_cfg = delegate_tool_config._load_config()
-    capped = bool(route_toolsets) and not toolsets
+    # A route's cap applies to a fresh spawn; a continued child keeps its own resolved toolsets. An empty cap was
+    # already refused per task in resolve_task_routes (route_cap_error).
     child_toolsets, child_disabled_toolsets = _resolve_child_toolsets(
-        parent_agent, route_toolsets if capped else toolsets, effective_role)
-    if capped and not [t for t in child_toolsets if t != "delegation"]:
-        raise ValueError(
-            f"Task {task_index}: none of the route's toolsets ({', '.join(route_toolsets or [])}) is enabled in this session, "
-            "so the subagent would have no tools. Fix the route's toolsets or pick another route.")
+        parent_agent, toolsets or route_toolsets, effective_role)
     child_prompt = _build_child_system_prompt(
         workspace_path=_resolve_workspace_hint(parent_agent), role=effective_role,
         max_spawn_depth=max_spawn, child_depth=child_depth,

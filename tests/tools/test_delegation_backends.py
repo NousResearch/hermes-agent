@@ -536,19 +536,23 @@ def test_route_instructions_and_toolset_cap_reach_the_child_and_never_widen(tmp_
         manager.unload()
 
 
-def test_malformed_route_toolset_cap_refuses_that_task_only(tmp_path, monkeypatch, recorded):
-    """Dropping a malformed cap would run the child with every parent tool: the task is refused, siblings run."""
-    bad = {"name": "bad", "description": "broken cap", "base_url": "http://127.0.0.1:9/v1", "model": "m",
-           "toolsets": "file"}
+def test_a_route_cap_that_leaves_no_tool_refuses_that_task_only(tmp_path, monkeypatch, recorded):
+    """A malformed cap, a cap naming only toolsets the parent lacks, and a cap naming only toolsets the parent
+    disables would each run a child uncapped or tool-less: each refuses its own task, and siblings still run."""
+    base = {"base_url": "http://127.0.0.1:9/v1", "model": "m"}
+    caps = {"bad": "file", "absent": ["browser"], "disabled": ["file"]}
+    options = [{"name": n, "description": n, **base, "toolsets": cap} for n, cap in caps.items()] + [OPTIONS[0]]
     _, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options",
-                                               "backends": {"probe-options": {"options": [bad, OPTIONS[0]]}}})
+                                               "backends": {"probe-options": {"options": options}}})
     try:
         from agent.subagents.spawn import delegate_task
-        out = json.loads(delegate_task(tasks=[{"goal": "map the upload retry path", "option": "bad"},
-                                              {"goal": "summarize the quick thing", "option": "fast"}],
-                                       parent_agent=_parent()))
-        by_index = {r["task_index"]: r for r in out["results"]}
-        assert by_index[0]["status"] == "error" and "toolsets" in by_index[0]["error"]
-        assert by_index[1]["status"] == "completed" and len(recorded) == 1
+        parent = _parent()
+        parent.enabled_toolsets, parent.disabled_toolsets = ["file", "terminal"], ["file"]
+        tasks = [{"goal": f"map the upload retry path {n}", "option": n} for n in (*caps, "fast")]
+        out = json.loads(delegate_task(tasks=tasks, parent_agent=parent))
+        *refused, fast = out["results"]
+        assert [r["status"] for r in refused] == ["error"] * 3
+        assert all("toolsets" in r["error"] for r in refused)
+        assert fast["status"] == "completed" and len(recorded) == 1
     finally:
         manager.unload()

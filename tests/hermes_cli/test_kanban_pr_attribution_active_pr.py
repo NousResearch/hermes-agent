@@ -47,9 +47,9 @@ OTHER_PR = "https://github.com/elight/hermes-agent/pull/13"
 # Verbatim shape of the comment that held the real card (comment ids differ only in the
 # prose the QA worker wrapped around it).
 SIBLING_CITATION = (
-    "Finding for this card's battery, from #C6 (`t_44f96ba3`, PR %s).\n\n"
+    f"Finding for this card's battery, from #C6 (`t_44f96ba3`, PR {PUBLISHED_PR}).\n\n"
     "`evals/liveness/ws_orphan_reconnect.py` is RED at the branch tip before #C6's diff."
-) % PUBLISHED_PR
+)
 
 
 @pytest.fixture
@@ -479,11 +479,12 @@ def test_prose_attribution_without_a_task_id_keeps_the_hold(kanban_home: Path) -
 # integration root t_b2d8b08d reviews the PR"). The child filed ``{prs: {41: {url: …/pull/41}}}``
 # on run 102 fifty minutes AFTER the comment. Naming a downstream card is the normal hand-off,
 # not a coincidence — and a child that later records the PR is handling the opener's PR, not
-# disowning it. So the naming signal must be inert when every named owner sits in the
-# commenting card's own subtree, while the incident's comment 40 (which names its PARENT gate
-# ``t_de06ee1e``, record also filed after the comment) still frees: 11 boards, 186 PR-URL
-# comments, 5 freed by naming alone — 1 names a child (must hold), 2 name ancestors,
-# 2 name unlinked cards (must keep freeing).
+# disowning it. So the naming signal must be inert when a named owner sits in the commenting
+# card's own subtree, while the incident's comment 40 (which names its PARENT gate
+# ``t_de06ee1e``, record also filed after the comment) still frees. Census on this round's head
+# (scratch r3_census.py): 13 live boards, 296 PR-URL comments, 12 naming hits, 6 of them freed
+# by naming alone (no earlier record) — 1 names a child (now holds), 3 name ancestors, 2 name
+# unlinked cards (all 5 keep freeing).
 
 
 def test_naming_a_child_card_that_records_the_pr_later_keeps_the_hold(kanban_home: Path) -> None:

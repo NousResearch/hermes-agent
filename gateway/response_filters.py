@@ -1,7 +1,7 @@
 """Gateway response filtering helpers.
 
-These decide whether a completed agent turn should be delivered to the chat,
-not what should be persisted in conversation history.
+These decide what a chat should display while preserving the conversation
+history used by the model.
 """
 
 from __future__ import annotations
@@ -313,6 +313,49 @@ def display_kind_for_event(event: Any) -> str | None:
     if getattr(event, "internal", False) or getattr(event, "_heartbeat_session_id", None):
         return INTERNAL_NOTIFICATION_DISPLAY_KIND
     return None
+
+
+_BOT_CHAT_CRON_HANDOFF = re.compile(
+    r'^\[Cronjob "[\s\S]*?" output \u2014 scheduled job, not the user\. '
+    r'Review it, act on anything that needs action, and summarize for the chat\.\](?:\n\n|$)'
+)
+
+
+def is_bot_chat_cron_handoff(kind: Any, content: Any) -> bool:
+    """Recognize the scheduler envelope only on a trusted internal user row."""
+    return (
+        kind == INTERNAL_NOTIFICATION_DISPLAY_KIND
+        and isinstance(content, str)
+        and bool(_BOT_CHAT_CRON_HANDOFF.match(content))
+    )
+
+
+def is_bot_chat_silence_row(row: dict) -> bool:
+    return (
+        row.get("role") == "assistant" and not row.get("tool_calls")
+        and is_intentional_silence_response(row.get("content"))
+    )
+
+
+def project_bot_chat_cron_history(messages: list[dict], *, starts_in_cron_turn: bool = False) -> list[dict]:
+    """Hide a cron handoff and its silence marker from chat history.
+
+    The scheduler's envelope identifies existing handoffs. Require the internal
+    row kind too, so pasting the same text into chat does not hide a human turn.
+    """
+    projected = []
+    cron_turn = starts_in_cron_turn
+    for row in messages:
+        if not isinstance(row, dict):
+            projected.append(row)
+            continue
+        role = row.get("role")
+        if role == "user":
+            cron_turn = is_bot_chat_cron_handoff(row.get("display_kind"), row.get("content"))
+        if cron_turn and (role == "user" or is_bot_chat_silence_row(row)):
+            row = {**row, "display_kind": "hidden", "display_content": "", "display_reasoning": ""}
+        projected.append(row)
+    return projected
 
 
 def _producer_card(event: Any) -> dict:

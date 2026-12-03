@@ -12,6 +12,8 @@ import json
 import re
 import sqlite3
 import time
+from dataclasses import replace
+from itertools import takewhile
 from pathlib import Path
 from typing import Callable, List, Optional
 
@@ -19,6 +21,11 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 
+from gateway.response_filters import (
+    is_bot_chat_cron_handoff,
+    is_bot_chat_silence_row,
+    project_bot_chat_cron_history,
+)
 from hermes_cli.session_listing import subagent_listing_scope
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_gateway import _strip_session_list_rows
@@ -726,7 +733,9 @@ def _is_untyped_scaffold_notice(message) -> bool:
     return isinstance(content, str) and content.lstrip().startswith("[System:")
 
 
-def _project_for_display(messages: list, *, home=None, inline_images: bool = True) -> list:
+def _project_for_display(
+    messages: list, *, home=None, inline_images: bool = True, starts_in_cron_turn: bool = False,
+) -> list:
     """Replace compaction summaries with their display-only projection and hide untyped
     gateway-scaffold notices.
 
@@ -758,7 +767,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
             return message
 
     projected_messages = []
-    for message in messages:
+    for message in project_bot_chat_cron_history(messages, starts_in_cron_turn=starts_in_cron_turn):
         message = _with_tool_call_labels(message)
         if coerce is not None:
             message = coerce(message)
@@ -804,6 +813,32 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     return project_history_commentary(projected_messages, home=home)
 
 
+def _page_starts_in_silent_cron_turn(store, sid, request, messages) -> bool:
+    """Resolve the initiating row only when a history page starts with a possible silence marker."""
+    leading_rows = takewhile(lambda row: row["role"] != "user", messages)
+    if not any(map(is_bot_chat_silence_row, leading_rows)):
+        return False
+
+    boundary_id = messages[0]["id"]
+    cursor = request.offset + len(messages) - 1 if request.latest else request.offset
+    while request.latest or cursor:
+        width = 32 if request.latest else min(32, cursor)
+        offset = cursor if request.latest else cursor - width
+        earlier = store.messages.read_transcript(sid, replace(request, limit=width + 1, offset=offset))
+        # A concurrent write can shift an offset page. Require the shared boundary
+        # before treating any of the preceding rows as context for this page.
+        if not earlier or earlier[-1].id != boundary_id:
+            return False
+        for row in reversed(earlier[:-1]):
+            if row.role == "user":
+                return is_bot_chat_cron_handoff(row.display_kind, row.content)
+        if len(earlier) <= width:
+            break
+        boundary_id = earlier[0].id
+        cursor = cursor + width if request.latest else offset
+    return False
+
+
 @manage_router.get("/api/sessions/{session_id}/messages")
 async def get_session_messages(
     session_id: str, profile: Optional[str] = None, limit: Optional[int] = Query(None, ge=0),
@@ -828,18 +863,19 @@ async def get_session_messages(
         # prefetch only shows the child continuation's messages after a
         # compression rotation, hiding the pre-compaction transcript
         # (#51058).
-        rows = store.messages.read_transcript(sid, TranscriptRead(
+        request = TranscriptRead(
             view=TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE, limit=_limit,
-            offset=offset, latest=latest_page, include_lineage=True))
-        return sid, _limit, [row.as_wire_row() for row in rows]
+            offset=offset, latest=latest_page, include_lineage=True)
+        messages = [row.as_wire_row() for row in store.messages.read_transcript(sid, request)]
+        return sid, _limit, messages, _page_starts_in_silent_cron_turn(store, sid, request, messages)
 
     result = await asyncio.to_thread(_with_db, profile, _read, read_only=True)
     if result is None:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
-    sid, _limit, messages = result
+    sid, _limit, messages, starts_in_cron_turn = result
     projected_messages = await asyncio.to_thread(
         _project_for_display, messages, home=_history_profile_home(profile),
-        inline_images=inline_images)
+        inline_images=inline_images, starts_in_cron_turn=starts_in_cron_turn)
     return {
         "session_id": sid,
         # The same stamp list rows carry, so the Desktop keys a page under the

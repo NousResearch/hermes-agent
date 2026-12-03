@@ -92,12 +92,12 @@ export function settlePendingProjectAfterCreate(prepared: PreparedPendingProject
 
   if (prepared.requestedProjectId && !prepared.droppedByOlderBackend) {
     patchLoadedSessionProjectId(prepared.sendOwner, stored, prepared.requestedProjectId)
-    clearPendingPortalProjectNewChat()
+    clearPendingPortalProjectNewChat(prepared.pending.id)
     void syncPortalAgentProjects(prepared.sendOwner)
 
     return
   }
 
   moveSessionToPortalProject(prepared.pending.owner, stored, prepared.pending.projectId)
-  clearPendingPortalProjectNewChat()
+  clearPendingPortalProjectNewChat(prepared.pending.id)
 }

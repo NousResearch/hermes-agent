@@ -148,6 +148,9 @@ export const $portalProjectExpanded = persistentAtom<Record<string, boolean>>(
 export const $portalCreateProjectDialog = atom<PortalCreateProjectRequest | null>(null)
 
 export interface PendingPortalProjectNewChat {
+  /** One per "New chat" click inside a project; it survives `markPendingPortalProjectLeftArmed`
+   *  replacing the object, so a create sent from this draft settles only this draft. */
+  id: number
   owner: AgentSidebarOwner
   projectId: string
   baselineIds: ReadonlySet<string>
@@ -164,6 +167,8 @@ export interface PendingPortalProjectNewChat {
  *  session for that agent into the project automatically. */
 export const $pendingPortalProjectForNewChat = atom<PendingPortalProjectNewChat | null>(null)
 
+let lastPendingPortalProjectNewChatId = 0
+
 export function armPortalProjectNewChat(
   owner: AgentSidebarOwner,
   projectId: string,
@@ -176,6 +181,7 @@ export function armPortalProjectNewChat(
     armedAtSessionId,
     ...(options?.backend !== undefined ? { backend: options.backend } : {}),
     baselineIds: new Set(existingSessionIds),
+    id: ++lastPendingPortalProjectNewChatId,
     leftArmedSession: armedAtSessionId === null,
     owner,
     projectId
@@ -190,8 +196,12 @@ export function markPendingPortalProjectLeftArmed(): void {
   }
 }
 
-export function clearPendingPortalProjectNewChat(): void {
-  if ($pendingPortalProjectForNewChat.get() !== null) {
+/** Disarm the project new chat; with `id`, only while that draft is still the armed one (a create
+ *  that lands after the user started a new chat in another project leaves that one armed). */
+export function clearPendingPortalProjectNewChat(id?: number): void {
+  const pending = $pendingPortalProjectForNewChat.get()
+
+  if (pending !== null && (id === undefined || pending.id === id)) {
     $pendingPortalProjectForNewChat.set(null)
   }
 }

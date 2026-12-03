@@ -333,9 +333,11 @@ export function PageTabs({ label, onChange, tabs, value, variant = 'underline' }
     }
   }, [availableWidth, tabs.length, variant])
 
+  const tabsSignature = tabs.map(tab => `${tab.id}\0${tab.label}\0${tab.meta ?? ''}`).join('\n')
+
   useLayoutEffect(() => {
     measure()
-  }, [measure, tabs, value, visible.length])
+  }, [measure, tabsSignature, value, visible.length])
 
   useEffect(() => {
     const target = containerRef.current?.parentElement ?? containerRef.current

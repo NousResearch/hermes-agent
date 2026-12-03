@@ -48,6 +48,13 @@
   color: var(--portal-text-primary);
 }
 
+:root[data-shell='portal'] .discovery-welcome-stage {
+  display: flex;
+  flex: 1;
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+
 /* The 640 column (the landing's, tokens/space.css), 85px under the stage's top (State content 18695:17157), 24 between
    its groups. */
 :root[data-shell='portal'] .discovery-welcome {
@@ -56,7 +63,6 @@
   gap: 1.5rem;
   /* How far the stage reaches past the column on each side: the artwork row runs into it. The
      stage here is the SPLASH's client box — the layer less the 0.5rem vertical scrollbar this
-     scroller always draws — so the row's negative margins end exactly at the scrollport instead of
      leaving the splash a horizontal scroll range when the mode swaps Light's two artworks for
      Dark's ten. */
   --discovery-stage: calc(100cqi - var(--portal-scrollbar-size));
@@ -621,6 +627,8 @@
   display: flex;
   flex-direction: column;
   gap: 1.5rem;
+  inline-size: 100%;
+  min-inline-size: 0;
 }
 
 :root[data-shell='portal'] .discovery-artworks > legend {
@@ -634,8 +642,9 @@
    stage's sides (18695:18059, 18695:18219); the row scrolls sideways. */
 :root[data-shell='portal'] .discovery-artworks-shell {
   position: relative;
+  inline-size: 100%;
+  min-inline-size: 0;
 }
-
 :root[data-shell='portal'] .discovery-artworks-nav {
   position: absolute;
   top: 50%;

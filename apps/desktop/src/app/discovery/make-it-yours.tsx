@@ -52,14 +52,11 @@ export function MakeItYours() {
   const selectedArtwork: Artwork | null =
     activeArtwork && activeArtwork !== NO_ARTWORK && modeArtworks.includes(activeArtwork) ? activeArtwork : null
 
-  // Order: if a user already has an artwork selected -> [selected, none, ...rest]; otherwise [none, ...all].
-  const orderedItems = useMemo<Array<Artwork | typeof NO_ARTWORK>>(() => {
-    if (selectedArtwork) {
-      return [selectedArtwork, NO_ARTWORK, ...modeArtworks.filter(art => art !== selectedArtwork)]
-    }
-
-    return [NO_ARTWORK, ...modeArtworks]
-  }, [modeArtworks, selectedArtwork])
+  // Stable order: "No background" always leads, followed by the mode's artworks without jumping on selection.
+  const orderedItems = useMemo<Array<Artwork | typeof NO_ARTWORK>>(
+    () => [NO_ARTWORK, ...modeArtworks],
+    [modeArtworks]
+  )
 
   const syncScrollEdges = useCallback(() => {
     const el = trackRef.current

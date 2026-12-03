@@ -619,7 +619,7 @@
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
   [data-tool-group]:not([data-tool-count='1'])
-  > [data-slot='tool-drawer-body'] > [data-tool-steps] {
+  > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps] {
   gap: 0.25rem;
   padding: 0.625rem 0;
   border-top: 1px solid var(--portal-stroke-hairline);
@@ -628,7 +628,7 @@
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
   [data-tool-group]:not([data-tool-count='1'])
-  > [data-slot='tool-drawer-body'] > [data-tool-steps]
+  > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row]:not([data-tool-open]) {
   --conversation-tool-font-size: var(--portal-type-meta-size);
   --conversation-line-height: 1rem;
@@ -644,7 +644,7 @@
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
   [data-tool-group]:not([data-tool-count='1'])
-  > [data-slot='tool-drawer-body'] > [data-tool-steps]
+  > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row]:not([data-tool-open]):is(:hover, :focus-within) {
   background-color: var(--portal-raw-ink-2);
 }
@@ -658,7 +658,7 @@
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
   [data-tool-group]:not([data-tool-count='1'])
-  > [data-slot='tool-drawer-body'] > [data-tool-steps]
+  > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row]
   > div
   > [data-slot='disclosure-row']
@@ -673,7 +673,7 @@
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
   [data-tool-group]:not([data-tool-count='1'])
-  > [data-slot='tool-drawer-body'] > [data-tool-steps]
+  > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row]
   > div
   > [data-slot='disclosure-row']
@@ -686,7 +686,7 @@
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
   [data-tool-group]:not([data-tool-count='1'])
-  > [data-slot='tool-drawer-body'] > [data-tool-steps]
+  > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row]
   > div
   > [data-slot='disclosure-row']
@@ -700,7 +700,7 @@
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
   [data-tool-group]:not([data-tool-count='1'])
-  > [data-slot='tool-drawer-body'] > [data-tool-steps]
+  > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row]
   [data-slot='tool-glyph'] {
   width: 1rem;
@@ -711,7 +711,7 @@
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
   [data-tool-group]:not([data-tool-count='1'])
-  > [data-slot='tool-drawer-body'] > [data-tool-steps]
+  > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row]
   [data-slot='tool-title'] {
   flex: 1 1 auto;
@@ -724,7 +724,7 @@
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
   [data-tool-group]:not([data-tool-count='1'])
-  > [data-slot='tool-drawer-body'] > [data-tool-steps]
+  > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row]
   [data-slot='tool-title']
   > span {
@@ -735,7 +735,7 @@
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
   [data-tool-group]:not([data-tool-count='1'])
-  > [data-slot='tool-drawer-body'] > [data-tool-steps]
+  > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row]
   [data-slot='tool-meta'] {
   min-width: 0;
@@ -750,7 +750,7 @@
 
 :root[data-shell='portal']
   [data-tool-group]:not([data-tool-count='1'])
-  > [data-slot='tool-drawer-body'] > [data-tool-steps]
+  > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row]
   [data-slot='tool-duration'] {
   margin-inline-start: auto;
@@ -762,7 +762,7 @@
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
   [data-tool-group]:not([data-tool-count='1'])
-  > [data-slot='tool-drawer-body'] > [data-tool-steps]
+  > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row][data-tool-open] {
   border: 1px solid var(--portal-stroke-hairline);
   border-radius: var(--portal-radius-surface);

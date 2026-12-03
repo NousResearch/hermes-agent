@@ -22,6 +22,10 @@ const MAX_DISCLOSURE_STATES = 240
  * finished turn rests collapsed — so an open drawer must never survive a
  * reload or come back when a finished message remounts. Other disclosures
  * (if any are ever stored here) keep the plain persisted behaviour.
+ *
+ * `tool-diff:` ids (a file edit's inline diff) deliberately do not match: that
+ * diff is the deliverable under review, so it is neither retracted nor stripped
+ * from storage.
  */
 const TOOL_DRAWER_ID_RE = /^tool-(?:entry|run):/
 

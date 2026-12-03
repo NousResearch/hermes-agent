@@ -13,6 +13,7 @@ import {
   type RefObject,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState
@@ -80,6 +81,7 @@ import {
   type SearchResultRow,
   selectMessageRunning,
   toolCopyPayload,
+  toolDiffDisclosureId,
   toolEntryDisclosureId,
   type ToolPart,
   type ToolStatus,
@@ -436,11 +438,17 @@ function ToolEntry({ part }: ToolEntryProps) {
     ]
   )
 
-  const disclosureId = toolEntryDisclosureId(messageId, stablePart)
-  const dismissed = useStore($toolRowDismissed(disclosureId))
   const isPending = messageRunning && result === undefined && completedAt === undefined
   const inlineDiff = inlineDiffFromResult(toolResultRecord(stablePart))
   const isFileEdit = isFileEditTool(toolName)
+  // A file edit showing its inline diff is the deliverable, not activity: it
+  // keeps its own disclosure namespace so the next step never retracts it and a
+  // reload never strips its open state.
+  const disclosureId =
+    isFileEdit && inlineDiff
+      ? toolDiffDisclosureId(messageId, stablePart)
+      : toolEntryDisclosureId(messageId, stablePart)
+  const dismissed = useStore($toolRowDismissed(disclosureId))
   const defaultOpen = Boolean(inlineDiff) && !hideCodeDiffs
   const disclosureOpen = useDisclosureOpen(disclosureId, defaultOpen)
   const canDismiss = !isPending && !embedded
@@ -1163,6 +1171,17 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
   const collapsed = representedByApproval && !rowOpen && !persistedOpen
   const reduced = useReducedMotion()
 
+  // A live run growing from one call to two swaps the visible row for the
+  // ticker and closes the single-call drawer. That close is a layout hand-off,
+  // not a user retract — land it instantly instead of animating a 460ms list
+  // collapsing underneath the incoming ticker.
+  const previousCount = useRef(count)
+  const grewIntoRun = count >= 2 && previousCount.current < 2 && !expanded
+
+  useLayoutEffect(() => {
+    previousCount.current = count
+  }, [count])
+
   // The original runtime stays mounted while its summary owns the activity.
   // Reveal its footprint gradually when the last approval clears, instead of
   // inserting all represented rows in the outgoing card's first exit frame.
@@ -1174,6 +1193,7 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
         count={count}
         enterRef={enterRef}
         expanded={expanded}
+        instantClose={grewIntoRun}
         live={live}
         onToggle={() => setToolDisclosureOpen(disclosureId, !expanded)}
         reduced={Boolean(reduced)}
@@ -1195,6 +1215,7 @@ function ToolRunFrame({
   count,
   enterRef,
   expanded,
+  instantClose,
   live,
   onToggle,
   reduced,
@@ -1208,6 +1229,7 @@ function ToolRunFrame({
   count: number
   enterRef: EnterAnimationRef
   expanded: boolean
+  instantClose: boolean
   live: boolean
   onToggle: () => void
   reduced: boolean
@@ -1247,7 +1269,7 @@ function ToolRunFrame({
         />
       )}
       {count > 1 && live && !expanded && <ToolRunTicker>{children}</ToolRunTicker>}
-      <ToolDrawerBody focusRef={toggleRef} open={expanded}>
+      <ToolDrawerBody focusRef={toggleRef} instant={instantClose} open={expanded}>
         <div className="grid min-w-0 max-w-full gap-(--tool-row-gap)" data-tool-steps="">
           {children}
         </div>

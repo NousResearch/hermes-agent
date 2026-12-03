@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { $activeSessionId } from '@/store/session'
 import { clearDismissedToolRows } from '@/store/tool-dismiss'
-import { $toolDisclosureStates } from '@/store/tool-view'
+import { $toolDisclosureStates, setHideCodeDiffs, setToolViewMode } from '@/store/tool-view'
 
 import { stubThreadEnvironment, stubThreadViewportSize, ThreadRuntime, userMessage } from '../test-utils'
 import { Thread } from '../thread'
@@ -67,11 +67,26 @@ const Harness = ({ message }: { message: ThreadMessage }) => (
   </ThreadRuntime>
 )
 
+const DIFF = "--- a/publish.py\n+++ b/publish.py\n@@ -1 +1 @@\n-print('before')\n+print('after')"
+
+function mixedMessage(messageId = 'assistant-file-edit'): ThreadMessage {
+  return runningMessage(messageId, [
+    toolCall('run-terminal', 'terminal', { command: 'ls' }, { exit_code: 0, stdout: 'publish.py' }),
+    toolCall('edit-1', 'patch', { path: '/repo/publish.py' }, { success: true, inline_diff: DIFF })
+  ])
+}
+
 const groupToggle = (container: HTMLElement) =>
   container.querySelector<HTMLButtonElement>('[data-tool-summary] button[aria-expanded]')
 
 const rowToggle = (container: HTMLElement) =>
   container.querySelector<HTMLButtonElement>('[data-tool-row] button[aria-expanded]')
+
+const activityToggle = (container: HTMLElement) =>
+  container.querySelector<HTMLButtonElement>('[data-tool-row]:not([data-file-edit]) button[aria-expanded]')
+
+const fileEditToggle = (container: HTMLElement) =>
+  container.querySelector<HTMLButtonElement>('[data-tool-row][data-file-edit] button[aria-expanded]')
 
 const rowDrawer = (container: HTMLElement) =>
   container.querySelector<HTMLElement>('[data-tool-row] [data-slot="tool-drawer-body"]')
@@ -79,6 +94,8 @@ const rowDrawer = (container: HTMLElement) =>
 beforeEach(() => {
   $activeSessionId.set('sess-drawer')
   $toolDisclosureStates.set({})
+  setHideCodeDiffs(false)
+  setToolViewMode('product')
   clearDismissedToolRows()
 })
 
@@ -86,7 +103,7 @@ afterEach(() => {
   cleanup()
   $activeSessionId.set(null)
   clearDismissedToolRows()
-  document.documentElement.removeAttribute('data-renderer-animations-paused')
+  globalThis.document.documentElement.removeAttribute('data-renderer-animations-paused')
 })
 
 describe('auto-retract on the next step', () => {
@@ -127,6 +144,64 @@ describe('auto-retract on the next step', () => {
 
     await waitFor(() => expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(3))
     expect(groupToggle(container)?.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('lands a single-call drawer instantly when a live run grows into the ticker', async () => {
+    const message = singleRowMessage('assistant-grow-row')
+    const { container, rerender } = render(<Harness message={message} />)
+
+    await waitFor(() =>
+      expect(container.querySelector('[data-tool-group] [data-slot="tool-drawer-body"]')).not.toBeNull()
+    )
+
+    rerender(
+      <Harness
+        message={runningMessage(message.id, [
+          ...(message.content as unknown[]),
+          toolCall('term-grow-2', 'terminal', { command: 'pwd' })
+        ])}
+      />
+    )
+
+    await waitFor(() => expect(container.querySelector('[data-tool-ticker]')).not.toBeNull())
+    // The 1 → 2 hand-off is instant: the old list must not animate shut for
+    // 460ms underneath the incoming ticker.
+    expect(container.querySelector('[data-tool-group] [data-slot="tool-drawer-body"]')).toBeNull()
+  })
+
+  it('keeps a file-edit diff open when the agent moves on to its next step', async () => {
+    const message = mixedMessage()
+    const { container, rerender } = render(<Harness message={message} />)
+
+    await waitFor(() => expect(fileEditToggle(container)).not.toBeNull())
+    const editToggle = fileEditToggle(container)!
+    expect(editToggle.getAttribute('aria-expanded')).toBe('true')
+
+    // The diff records its own intent in the `tool-diff:` namespace.
+    fireEvent.click(editToggle)
+    await waitFor(() => expect(editToggle.getAttribute('aria-expanded')).toBe('false'))
+    expect($toolDisclosureStates.get()['tool-diff:assistant-file-edit:tool:edit-1']).toBe(false)
+
+    fireEvent.click(editToggle)
+    await waitFor(() => expect(editToggle.getAttribute('aria-expanded')).toBe('true'))
+    expect($toolDisclosureStates.get()['tool-diff:assistant-file-edit:tool:edit-1']).toBe(true)
+
+    // Give the retract something real to close: an open activity row.
+    fireEvent.click(activityToggle(container)!)
+    await waitFor(() => expect(activityToggle(container)?.getAttribute('aria-expanded')).toBe('true'))
+
+    rerender(
+      <Harness
+        message={runningMessage(message.id, [
+          ...(message.content as unknown[]),
+          { type: 'reasoning', text: 'Next thought.' }
+        ])}
+      />
+    )
+
+    await waitFor(() => expect(activityToggle(container)?.getAttribute('aria-expanded')).toBe('false'))
+    expect(fileEditToggle(container)?.getAttribute('aria-expanded')).toBe('true')
+    expect($toolDisclosureStates.get()['tool-diff:assistant-file-edit:tool:edit-1']).toBe(true)
   })
 
   it('retracts an open group when a reasoning block starts', async () => {
@@ -194,7 +269,7 @@ describe('auto-retract on the next step', () => {
     const body = rowDrawer(container)!
     body.setAttribute('tabindex', '-1')
     body.focus()
-    expect(document.activeElement).toBe(body)
+    expect(globalThis.document.activeElement).toBe(body)
 
     rerender(
       <Harness
@@ -205,7 +280,7 @@ describe('auto-retract on the next step', () => {
       />
     )
 
-    await waitFor(() => expect(document.activeElement).toBe(rowToggle(container)))
+    await waitFor(() => expect(globalThis.document.activeElement).toBe(rowToggle(container)))
     expect(rowToggle(container)?.getAttribute('aria-expanded')).toBe('false')
     expect(rowDrawer(container)?.hasAttribute('inert')).toBe(true)
     expect(rowDrawer(container)?.getAttribute('aria-hidden')).toBe('true')
@@ -213,7 +288,7 @@ describe('auto-retract on the next step', () => {
   })
 
   it('retracts without motion when renderer animations are paused', async () => {
-    document.documentElement.setAttribute('data-renderer-animations-paused', '')
+    globalThis.document.documentElement.setAttribute('data-renderer-animations-paused', '')
 
     const { container, rerender } = render(<Harness message={singleRowMessage()} />)
 

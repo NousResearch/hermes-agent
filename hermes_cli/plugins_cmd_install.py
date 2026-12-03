@@ -422,7 +422,7 @@ def interactive_scan_decision(console, verb: str) -> Callable[[Any], bool]:
         from hermes_cli.plugins_install_scan import format_scan_report
         console.print()
         console.print("[yellow]⚠ Security scan flagged this plugin:[/yellow]")
-        console.print(format_scan_report(scan_result))
+        console.print(format_scan_report(scan_result), markup=False, highlight=False)
         return _pc()._is_tty() and _pc()._ask_yes(f"  {verb} anyway? Only continue if you trust the source. [y/N]: ")
     return decide
 

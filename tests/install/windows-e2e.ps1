@@ -1221,6 +1221,19 @@ function Invoke-GuiUpdateDesktopRoute([string]$TargetSha) {
         $deadline = (Get-Date).AddMinutes(35)
         $waitStartUtc = (Get-Date).ToUniversalTime()
         $owedBuild = $null
+        # Tail any new update.log lines so the desktop-rebuild phase is visible in the CI step
+        # output. Dot-sourced, so it advances this scope's position.
+        $tailUpdateLog = {
+            if (Test-Path -LiteralPath $updateLog) {
+                try {
+                    $lines = @(Get-Content -LiteralPath $updateLog -ErrorAction SilentlyContinue)
+                    if ($lines.Count -gt $updateLogPos) {
+                        $lines[$updateLogPos..($lines.Count - 1)] | ForEach-Object { Write-Host "    update.log| $_" }
+                        $updateLogPos = $lines.Count
+                    }
+                } catch {}
+            }
+        }
         while ((Get-Date) -lt $deadline) {
             if (Test-Path -LiteralPath $resultPath) { break }
             # A receipt that owes the desktop build caps the wait at 10 more minutes instead of
@@ -1237,19 +1250,12 @@ function Invoke-GuiUpdateDesktopRoute([string]$TargetSha) {
             $head = ""
             try { $head = Get-InstalledHead } catch {}
             if ($head -eq $TargetSha -and -not (Test-Path -LiteralPath $markerPath)) { break }
-            # Tail any new update.log lines so the desktop-rebuild phase is
-            # visible in the CI step output.
-            if (Test-Path -LiteralPath $updateLog) {
-                try {
-                    $lines = Get-Content -LiteralPath $updateLog -ErrorAction SilentlyContinue
-                    if ($lines.Count -gt $updateLogPos) {
-                        $lines[$updateLogPos..($lines.Count - 1)] | ForEach-Object { Write-Host "    update.log| $_" }
-                        $updateLogPos = $lines.Count
-                    }
-                } catch {}
-            }
+            . $tailUpdateLog
             Start-Sleep -Seconds 20
         }
+        # The update can finish between polls: its last lines (a failed fetch's error, which
+        # leg_retry judges) are printed before the result is asserted.
+        . $tailUpdateLog
         if (Test-Path -LiteralPath $resultPath) {
             $result = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
             Write-Host "  updater result: ok=$($result.ok) code=$($result.exit_code) msg=$($result.message)"

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 import { afterEach, describe, expect, test } from 'vitest'
 
-import { findOxlintBin, parseDiffAddedLines } from '../scripts/ci/oxlint-check.mjs'
+import { findOxlintBin, mapHeadLineToBaseLine, parseDiff, parseDiffAddedLines } from '../scripts/ci/oxlint-check.mjs'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const CHECK_SCRIPT = path.join(REPO_ROOT, 'scripts', 'ci', 'oxlint-check.mjs')
@@ -65,6 +65,16 @@ describe('parseDiffAddedLines', () => {
       [25, 28]
     ])
     expect(parsed.has('web/src/deleted.ts')).toBe(false)
+
+    const full = parseDiff(diff)
+    expect(full.touchedFiles.has('web/src/a.ts')).toBe(true)
+    expect(full.deletedFiles.has('web/src/deleted.ts')).toBe(true)
+    // Pure deletion hunk at @@ -10,3 +11,0 @@ shifts line 12 back to base line 14.
+    const hunks = full.hunksByFile.get('web/src/a.ts')
+    expect(mapHeadLineToBaseLine(1, hunks)).toBe(1)
+    expect(mapHeadLineToBaseLine(2, hunks)).toBeNull()
+    expect(mapHeadLineToBaseLine(11, hunks)).toBe(10)
+    expect(mapHeadLineToBaseLine(12, hunks)).toBe(14)
   })
 })
 
@@ -146,6 +156,137 @@ describe('oxlint-check.mjs diff-scoped warning ratchet', () => {
     expect(errRes.status).toBe(1)
     expect(errRes.stderr).toContain('sample.js:1:')
     expect(errRes.stderr).toContain('error')
+  })
+
+  test('catches warnings introduced on an unchanged line by a deletion-only edit while keeping shifted pre-existing warnings non-blocking', () => {
+    const dir = makeTempDir('oxlint-deletion-only-')
+    git(dir, 'init', '-q')
+    writeFileSync(
+      path.join(dir, '.oxlintrc.json'),
+      JSON.stringify({
+        plugins: ['react'],
+        categories: { correctness: 'off' },
+        rules: {
+          'no-console': 'warn',
+          'react-hooks/exhaustive-deps': 'warn'
+        }
+      })
+    )
+    writeFileSync(
+      path.join(dir, 'component.jsx'),
+      [
+        'import { useEffect } from "react"',
+        'export function Demo({ value }) {',
+        '  useEffect(() => {',
+        '    value()',
+        '  }, [',
+        '    value',
+        '  ])',
+        '  console.log("pre-existing")',
+        '  return null',
+        '}'
+      ].join('\n')
+    )
+    git(dir, 'add', '.')
+    git(dir, 'commit', '-q', '-m', 'base')
+
+    // Deletion-only edit: remove the sole entry from the multiline effect dep array.
+    // The new exhaustive-deps warning lands on the unchanged opener line (`  }, [`),
+    // while the pre-existing console.log warning shifts up by one line.
+    writeFileSync(
+      path.join(dir, 'component.jsx'),
+      [
+        'import { useEffect } from "react"',
+        'export function Demo({ value }) {',
+        '  useEffect(() => {',
+        '    value()',
+        '  }, [',
+        '  ])',
+        '  console.log("pre-existing")',
+        '  return null',
+        '}'
+      ].join('\n')
+    )
+
+    const res = runCheck(dir)
+    expect(res.status).toBe(1)
+    expect(res.stdout).toContain('1 new warning(s) in diff')
+    expect(res.stdout).toContain('1 pre-existing outside diff')
+    expect(res.stderr).toContain('exhaustive-deps')
+
+    // Restoring `value` and deleting only a harmless blank line keeps the shifted
+    // pre-existing console.log warning non-blocking (0 new warnings).
+    writeFileSync(
+      path.join(dir, 'component.jsx'),
+      [
+        'import { useEffect } from "react"',
+        'export function Demo({ value }) {',
+        '  useEffect(() => {',
+        '    value()',
+        '  }, [',
+        '    value',
+        '  ])',
+        '  console.log("pre-existing")',
+        '  return null',
+        '}'
+      ].join('\n')
+    )
+    git(dir, 'add', 'component.jsx')
+    git(dir, 'commit', '-q', '-m', 'restore dep', '--allow-empty')
+    writeFileSync(
+      path.join(dir, 'component.jsx'),
+      [
+        'import { useEffect } from "react"',
+        'export function Demo({ value }) {',
+        '  useEffect(() => { value() }, [value])',
+        '  console.log("pre-existing")',
+        '  return null',
+        '}'
+      ].join('\n')
+    )
+    const cleanRes = runCheck(dir)
+    expect(cleanRes.status).toBe(0)
+    expect(cleanRes.stdout).toContain('0 new warning(s) in diff')
+    expect(cleanRes.stdout).toContain('1 pre-existing outside diff')
+  })
+
+  test('catches warnings across multi-commit pushes via explicit base SHA while retaining HEAD^1 for synthetic merge commits', () => {
+    const dir = initFixtureRepo('export const a = 1\n')
+    const beforeSha = git(dir, 'rev-parse', 'HEAD').trim()
+
+    // Commit 1 introduces a warning; Commit 2 touches an unrelated file cleanly.
+    writeFileSync(path.join(dir, 'first.js'), 'console.log("from commit 1")\n')
+    git(dir, 'add', 'first.js')
+    git(dir, 'commit', '-q', '-m', 'commit 1 with warning')
+
+    writeFileSync(path.join(dir, 'second.js'), 'export const b = 2\n')
+    git(dir, 'add', 'second.js')
+    git(dir, 'commit', '-q', '-m', 'commit 2 clean')
+
+    // With OXLINT_WARN_BASE set to the push event's `before` SHA, commit 1's warning is caught.
+    const pushRes = spawnSync(process.execPath, [CHECK_SCRIPT, '.'], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { ...process.env, OXLINT_WARN_BASE: beforeSha }
+    })
+    expect(pushRes.status).toBe(1)
+    expect(pushRes.stderr).toContain('first.js:1:')
+
+    // All-zero base SHA (initial branch push) falls back gracefully instead of failing git.
+    const zeroBaseRes = spawnSync(process.execPath, [CHECK_SCRIPT, '.'], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { ...process.env, OXLINT_WARN_BASE: '0000000000000000000000000000000000000000' }
+    })
+    expect(zeroBaseRes.status).toBe(0)
+
+    // Synthetic PR merge commit: HEAD^1 is `beforeSha`, so default HEAD^1..HEAD catches commit 1 too.
+    const branchHead = git(dir, 'rev-parse', 'HEAD').trim()
+    git(dir, 'checkout', '-q', beforeSha)
+    git(dir, 'merge', '--no-ff', '-q', '-m', 'synthetic PR merge', branchHead)
+    const prMergeRes = runCheck(dir)
+    expect(prMergeRes.status).toBe(1)
+    expect(prMergeRes.stderr).toContain('first.js:1:')
   })
 })
 

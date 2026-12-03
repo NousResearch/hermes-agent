@@ -4,9 +4,11 @@
  * warning ratcheting.
  *
  * - Any error anywhere in the workspace fails immediately (exit 1).
- * - Warnings on lines added or modified in the current diff (or in untracked
- *   files) fail (exit 1), preventing new warnings without brittle global
- *   warning-count caps that break unrelated PRs when main drifts.
+ * - Warnings introduced by the current diff fail (exit 1) — both warnings on
+ *   added/modified lines (or new/untracked files) and warnings that appear on
+ *   unchanged lines of a modified file (for example after a deletion-only edit
+ *   removes an effect dependency or disable comment), detected by comparing
+ *   base vs head diagnostics.
  * - Pre-existing warnings on untouched lines are summarized without failing.
  *
  * Usage:
@@ -14,14 +16,38 @@
  */
 
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, realpathSync } from 'node:fs'
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const REPO_FALLBACK = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+const ZERO_SHA_RE = /^0+$/
 
 function toPosix(filePath) {
   return filePath.split(path.sep).join('/')
+}
+
+function normalizeBaseRef(base) {
+  if (!base || typeof base !== 'string') {
+    return null
+  }
+  const trimmed = base.trim()
+  if (!trimmed || ZERO_SHA_RE.test(trimmed)) {
+    return null
+  }
+  return trimmed
 }
 
 /**
@@ -49,54 +75,124 @@ export function findOxlintBin(startDir) {
 }
 
 /**
- * Parse unified diff (`git diff -U0 --no-renames`) into inclusive 1-indexed
- * added/modified line ranges per repo-relative POSIX path.
+ * Parse unified diff (`git diff -U0 --no-renames`) into per-file hunks,
+ * inclusive added/modified line ranges, added files, deleted files, and all
+ * touched (non-deleted) files — including files with deletion-only hunks.
  */
-export function parseDiffAddedLines(diffText) {
+export function parseDiff(diffText) {
   const rangesByFile = new Map()
+  const hunksByFile = new Map()
+  const touchedFiles = new Set()
+  const addedFiles = new Set()
+  const deletedFiles = new Set()
+  let oldPath = null
   let currentFile = null
 
-  for (const line of diffText.split('\n')) {
+  for (const rawLine of diffText.split('\n')) {
+    const line = rawLine.replace(/\r$/, '')
+    if (line.startsWith('diff --git ')) {
+      oldPath = null
+      currentFile = null
+      continue
+    }
+    if (line.startsWith('--- a/')) {
+      oldPath = line.slice(6)
+      continue
+    }
+    if (line.startsWith('--- /dev/null')) {
+      oldPath = null
+      continue
+    }
     if (line.startsWith('+++ b/')) {
-      currentFile = line.slice(6).replace(/\r$/, '')
+      currentFile = line.slice(6)
+      touchedFiles.add(currentFile)
+      if (oldPath === null) {
+        addedFiles.add(currentFile)
+      }
       if (!rangesByFile.has(currentFile)) {
         rangesByFile.set(currentFile, [])
+      }
+      if (!hunksByFile.has(currentFile)) {
+        hunksByFile.set(currentFile, [])
       }
       continue
     }
     if (line.startsWith('+++ /dev/null')) {
+      if (oldPath) {
+        deletedFiles.add(oldPath)
+      }
       currentFile = null
       continue
     }
     if (!currentFile || !line.startsWith('@@ ')) {
       continue
     }
-    const match = /\+(\d+)(?:,(\d+))?/.exec(line)
+    const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line)
     if (!match) {
       continue
     }
-    const start = Number(match[1])
-    const count = match[2] === undefined ? 1 : Number(match[2])
-    if (count > 0) {
-      rangesByFile.get(currentFile).push([start, start + count - 1])
+    const oldStart = Number(match[1])
+    const oldCount = match[2] === undefined ? 1 : Number(match[2])
+    const newStart = Number(match[3])
+    const newCount = match[4] === undefined ? 1 : Number(match[4])
+    hunksByFile.get(currentFile).push({ oldStart, oldCount, newStart, newCount })
+    if (newCount > 0) {
+      rangesByFile.get(currentFile).push([newStart, newStart + newCount - 1])
     }
   }
-  return rangesByFile
+
+  return { addedFiles, deletedFiles, hunksByFile, rangesByFile, touchedFiles }
 }
 
-function runGit(repoRoot, args) {
+/**
+ * Parse unified diff (`git diff -U0 --no-renames`) into inclusive 1-indexed
+ * added/modified line ranges per repo-relative POSIX path.
+ */
+export function parseDiffAddedLines(diffText) {
+  return parseDiff(diffText).rangesByFile
+}
+
+/**
+ * Map a 1-indexed line in the head version of a modified file back to its
+ * corresponding 1-indexed line in the base version, or `null` if the line lies
+ * inside an added/modified hunk.
+ */
+export function mapHeadLineToBaseLine(headLine, hunks) {
+  if (typeof headLine !== 'number' || !Array.isArray(hunks)) {
+    return null
+  }
+  let delta = 0
+  for (const hunk of hunks) {
+    if (hunk.newCount > 0) {
+      const hunkEnd = hunk.newStart + hunk.newCount - 1
+      if (headLine >= hunk.newStart && headLine <= hunkEnd) {
+        return null
+      }
+      if (hunkEnd < headLine) {
+        delta += hunk.newCount - hunk.oldCount
+      }
+    } else if (hunk.newStart < headLine) {
+      // Pure deletion hunk `@@ -oldStart,oldCount +newStart,0 @@`:
+      // old lines were removed immediately after `newStart` (0 if top-of-file).
+      delta -= hunk.oldCount
+    }
+  }
+  return headLine - delta
+}
+
+function runGit(repoRoot, args, { encoding = 'utf8' } = {}) {
   return execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
     cwd: repoRoot,
-    encoding: 'utf8',
+    encoding,
     maxBuffer: 64 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe']
   })
 }
 
-function tryGit(repoRoot, args) {
+function tryGit(repoRoot, args, { encoding = 'utf8' } = {}) {
   const res = spawnSync('git', ['-c', 'core.quotepath=false', ...args], {
     cwd: repoRoot,
-    encoding: 'utf8',
+    encoding,
     maxBuffer: 64 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe']
   })
@@ -120,28 +216,38 @@ function listUntrackedFiles(repoRoot, workspaceRel) {
  * Resolve the diff scope for warning checks in `cwd`.
  */
 export function collectChangedScope({ cwd, base = null }) {
+  const normalizedBase = normalizeBaseRef(base)
   const realCwd = realpathSync(cwd)
   const topOut = tryGit(realCwd, ['rev-parse', '--show-toplevel'])
   if (!topOut) {
     return {
+      addedFiles: new Set(),
       available: false,
+      baseRef: null,
+      deletedFiles: new Set(),
+      hunksByFile: new Map(),
       label: 'not a git repository',
-      repoRoot: realCwd,
       rangesByFile: new Map(),
-      untrackedFiles: new Set()
+      repoRoot: realCwd,
+      touchedFiles: new Set(),
+      untrackedFiles: new Set(),
+      workspaceRel: '.'
     }
   }
   const repoRoot = realpathSync(topOut.trim())
   const workspaceRel = toPosix(path.relative(repoRoot, realCwd)) || '.'
 
-  if (base) {
-    const diffText = runGit(repoRoot, ['diff', '-U0', '--no-renames', base, '--', workspaceRel])
+  if (normalizedBase) {
+    const diffText = runGit(repoRoot, ['diff', '-U0', '--no-renames', normalizedBase, '--', workspaceRel])
+    const parsed = parseDiff(diffText)
     return {
+      ...parsed,
       available: true,
-      label: base,
+      baseRef: normalizedBase,
+      label: normalizedBase,
       repoRoot,
-      rangesByFile: parseDiffAddedLines(diffText),
-      untrackedFiles: listUntrackedFiles(repoRoot, workspaceRel)
+      untrackedFiles: listUntrackedFiles(repoRoot, workspaceRel),
+      workspaceRel
     }
   }
 
@@ -151,6 +257,7 @@ export function collectChangedScope({ cwd, base = null }) {
     const diffText = hasHead
       ? runGit(repoRoot, ['diff', '-U0', '--no-renames', 'HEAD', '--', workspaceRel])
       : ''
+    const parsed = parseDiff(diffText)
     const untrackedFiles = listUntrackedFiles(repoRoot, workspaceRel)
     if (!hasHead) {
       for (const line of status.split('\n')) {
@@ -161,32 +268,43 @@ export function collectChangedScope({ cwd, base = null }) {
       }
     }
     return {
+      ...parsed,
       available: true,
+      baseRef: hasHead ? 'HEAD' : null,
       label: hasHead ? 'working-tree vs HEAD' : 'unborn branch',
       repoRoot,
-      rangesByFile: parseDiffAddedLines(diffText),
-      untrackedFiles
+      untrackedFiles,
+      workspaceRel
     }
   }
 
   const hasParent = tryGit(repoRoot, ['rev-parse', '--verify', '--quiet', 'HEAD^1']) !== null
   if (!hasParent) {
     return {
+      addedFiles: new Set(),
       available: false,
+      baseRef: null,
+      deletedFiles: new Set(),
+      hunksByFile: new Map(),
       label: 'no HEAD^1 parent commit',
-      repoRoot,
       rangesByFile: new Map(),
-      untrackedFiles: new Set()
+      repoRoot,
+      touchedFiles: new Set(),
+      untrackedFiles: new Set(),
+      workspaceRel
     }
   }
 
   const diffText = runGit(repoRoot, ['diff', '-U0', '--no-renames', 'HEAD^1', 'HEAD', '--', workspaceRel])
+  const parsed = parseDiff(diffText)
   return {
+    ...parsed,
     available: true,
+    baseRef: 'HEAD^1',
     label: 'HEAD^1..HEAD',
     repoRoot,
-    rangesByFile: parseDiffAddedLines(diffText),
-    untrackedFiles: new Set()
+    untrackedFiles: new Set(),
+    workspaceRel
   }
 }
 
@@ -198,14 +316,191 @@ function diagnosticLocation(diag) {
   }
 }
 
+function warningSignature(repoRel, line, diag) {
+  return `${repoRel}\0${line ?? ''}\0${diag.code ?? ''}\0${diag.message ?? ''}`
+}
+
+const VALUE_FLAGS = new Set(['-c', '--config', '--ignore-path', '--tsconfig'])
+
+function extractFlagArgs(targets) {
+  const flags = []
+  for (let i = 0; i < targets.length; i += 1) {
+    const arg = targets[i]
+    if (arg === '--') {
+      break
+    }
+    if (VALUE_FLAGS.has(arg)) {
+      flags.push(arg)
+      if (i + 1 < targets.length) {
+        flags.push(targets[i + 1])
+        i += 1
+      }
+    } else if (arg.startsWith('-')) {
+      flags.push(arg)
+    }
+  }
+  return flags
+}
+
+function linkOrCopy(src, dest, isDir) {
+  if (isDir) {
+    symlinkSync(src, dest, process.platform === 'win32' ? 'junction' : 'dir')
+    return
+  }
+  try {
+    symlinkSync(src, dest, 'file')
+  } catch {
+    copyFileSync(src, dest)
+  }
+}
+
+function shouldCopyConfigFile(name) {
+  return (
+    name === 'tsconfig.json' ||
+    /^tsconfig\..+\.json$/.test(name) ||
+    /^\.?oxlintrc(\..+)?$/.test(name) ||
+    /^oxlint\.config\..+$/.test(name)
+  )
+}
+
+/**
+ * Materialize a lightweight symlink-overlay view of `baseRef` in a temp dir
+ * (writing only modified/deleted files from git and omitting added/untracked
+ * files), then run Oxlint on `candidateFiles` to obtain base warning counts.
+ */
+function collectBaseWarningCounts({ oxlintBin, scope, candidateFiles, targets }) {
+  if (!scope.baseRef || candidateFiles.length === 0) {
+    return null
+  }
+
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), 'oxlint-base-'))
+  try {
+    const baseFiles = new Set()
+    for (const file of scope.touchedFiles) {
+      if (!scope.addedFiles.has(file)) {
+        baseFiles.add(file)
+      }
+    }
+    for (const file of scope.deletedFiles) {
+      baseFiles.add(file)
+    }
+    const omitFiles = new Set([...scope.addedFiles, ...scope.untrackedFiles])
+
+    const expandDirs = new Set([''])
+    const addAncestors = rel => {
+      if (!rel || rel === '.') {
+        return
+      }
+      let dir = path.posix.dirname(rel)
+      while (dir && dir !== '.') {
+        expandDirs.add(dir)
+        dir = path.posix.dirname(dir)
+      }
+    }
+
+    for (const rel of baseFiles) {
+      addAncestors(rel)
+    }
+    for (const rel of omitFiles) {
+      addAncestors(rel)
+    }
+    if (scope.workspaceRel !== '.') {
+      expandDirs.add(scope.workspaceRel)
+      addAncestors(scope.workspaceRel)
+    }
+
+    const sortedDirs = [...expandDirs].sort((a, b) => a.length - b.length)
+    for (const relDir of sortedDirs) {
+      const targetDir = relDir ? path.join(tmpRoot, ...relDir.split('/')) : tmpRoot
+      mkdirSync(targetDir, { recursive: true })
+      const sourceDir = relDir ? path.join(scope.repoRoot, ...relDir.split('/')) : scope.repoRoot
+      if (!existsSync(sourceDir)) {
+        continue
+      }
+      for (const entry of readdirSync(sourceDir)) {
+        if (entry === '.git') {
+          continue
+        }
+        const entryRel = relDir ? `${relDir}/${entry}` : entry
+        if (expandDirs.has(entryRel) || baseFiles.has(entryRel) || omitFiles.has(entryRel)) {
+          continue
+        }
+        const srcPath = path.join(sourceDir, entry)
+        const destPath = path.join(targetDir, entry)
+        const stat = lstatSync(srcPath)
+        const isDir = stat.isDirectory()
+        if (!isDir && relDir === (scope.workspaceRel === '.' ? '' : scope.workspaceRel) && shouldCopyConfigFile(entry)) {
+          copyFileSync(srcPath, destPath)
+        } else {
+          linkOrCopy(srcPath, destPath, isDir)
+        }
+      }
+    }
+
+    for (const rel of baseFiles) {
+      const content = tryGit(scope.repoRoot, ['show', `${scope.baseRef}:${rel}`], { encoding: null })
+      if (content === null) {
+        continue
+      }
+      const destPath = path.join(tmpRoot, ...rel.split('/'))
+      mkdirSync(path.dirname(destPath), { recursive: true })
+      writeFileSync(destPath, content)
+    }
+
+    const baseCwd =
+      scope.workspaceRel === '.' ? tmpRoot : path.join(tmpRoot, ...scope.workspaceRel.split('/'))
+    const workspacePrefix = scope.workspaceRel === '.' ? '' : `${scope.workspaceRel}/`
+    const fileArgs = candidateFiles.map(rel =>
+      workspacePrefix && rel.startsWith(workspacePrefix) ? rel.slice(workspacePrefix.length) : rel
+    )
+    const flagArgs = extractFlagArgs(targets)
+
+    const res = spawnSync(process.execPath, [oxlintBin, '--format', 'json', ...flagArgs, ...fileArgs], {
+      cwd: baseCwd,
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+
+    if (res.error) {
+      return null
+    }
+    let parsed
+    try {
+      parsed = JSON.parse(res.stdout)
+    } catch {
+      return null
+    }
+
+    const counts = new Map()
+    const baseDiagnostics = Array.isArray(parsed?.diagnostics) ? parsed.diagnostics : []
+    const realBaseCwd = realpathSync(baseCwd)
+    const realTmpRoot = realpathSync(tmpRoot)
+    for (const diag of baseDiagnostics) {
+      if (diag.severity !== 'warning') {
+        continue
+      }
+      const resolvedFile = path.resolve(realBaseCwd, diag.filename)
+      const repoRel = toPosix(path.relative(realTmpRoot, resolvedFile))
+      const { line } = diagnosticLocation(diag)
+      const key = warningSignature(repoRel, line, diag)
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+    return counts
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true })
+  }
+}
+
 /**
  * Partition Oxlint JSON diagnostics into workspace-wide errors, diff-scoped
  * new warnings, and pre-existing warnings outside the diff.
  */
-export function evaluateDiagnostics({ diagnostics, cwd, scope }) {
+export function evaluateDiagnostics({ diagnostics, cwd, scope, resolveBaseWarningCounts = null }) {
   const realCwd = realpathSync(cwd)
   const errors = []
   const newWarnings = []
+  const unchangedInTouched = []
   let preExistingWarnings = 0
 
   for (const diag of diagnostics) {
@@ -221,21 +516,50 @@ export function evaluateDiagnostics({ diagnostics, cwd, scope }) {
       continue
     }
     const repoRel = toPosix(path.relative(scope.repoRoot, path.resolve(realCwd, diag.filename)))
-    if (scope.untrackedFiles.has(repoRel)) {
+    if (scope.untrackedFiles.has(repoRel) || scope.addedFiles?.has(repoRel)) {
       newWarnings.push(diag)
       continue
     }
-    const ranges = scope.rangesByFile.get(repoRel)
-    if (!ranges || ranges.length === 0) {
+    const touched = scope.touchedFiles ? scope.touchedFiles.has(repoRel) : scope.rangesByFile.has(repoRel)
+    if (!touched) {
       preExistingWarnings += 1
       continue
     }
+    const ranges = scope.rangesByFile.get(repoRel) ?? []
     const { line } = diagnosticLocation(diag)
     const inDiff = line === null || ranges.some(([start, end]) => line >= start && line <= end)
     if (inDiff) {
       newWarnings.push(diag)
     } else {
-      preExistingWarnings += 1
+      unchangedInTouched.push({ diag, line, repoRel })
+    }
+  }
+
+  if (unchangedInTouched.length > 0) {
+    const candidateFiles = [...new Set(unchangedInTouched.map(item => item.repoRel))]
+    const baseCounts = resolveBaseWarningCounts ? resolveBaseWarningCounts(candidateFiles) : null
+
+    for (const { diag, line, repoRel } of unchangedInTouched) {
+      if (!baseCounts) {
+        // When base diagnostics are unavailable, keep pre-existing unchanged-line
+        // warnings non-blocking only if there is no baseRef to compare against.
+        if (scope.baseRef) {
+          newWarnings.push(diag)
+        } else {
+          preExistingWarnings += 1
+        }
+        continue
+      }
+      const hunks = scope.hunksByFile?.get(repoRel) ?? []
+      const baseLine = mapHeadLineToBaseLine(line, hunks)
+      const key = warningSignature(repoRel, baseLine, diag)
+      const remaining = baseCounts.get(key) ?? 0
+      if (remaining > 0) {
+        baseCounts.set(key, remaining - 1)
+        preExistingWarnings += 1
+      } else {
+        newWarnings.push(diag)
+      }
     }
   }
 
@@ -250,15 +574,15 @@ function formatDiagnostic(diag, kind) {
 }
 
 function parseArgs(argv) {
-  let base = process.env.OXLINT_WARN_BASE || null
+  let base = normalizeBaseRef(process.env.OXLINT_WARN_BASE)
   const targets = []
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     if (arg === '--base') {
-      base = argv[i + 1] ?? null
+      base = normalizeBaseRef(argv[i + 1])
       i += 1
     } else if (arg.startsWith('--base=')) {
-      base = arg.slice('--base='.length)
+      base = normalizeBaseRef(arg.slice('--base='.length))
     } else if (arg === '--') {
       targets.push(...argv.slice(i + 1))
       break
@@ -303,7 +627,9 @@ export function runOxlintCheck(argv, { cwd = process.cwd() } = {}) {
   const { errors, newWarnings, preExistingWarnings } = evaluateDiagnostics({
     diagnostics,
     cwd,
-    scope
+    scope,
+    resolveBaseWarningCounts: candidateFiles =>
+      collectBaseWarningCounts({ oxlintBin, scope, candidateFiles, targets })
   })
 
   for (const diag of errors) {

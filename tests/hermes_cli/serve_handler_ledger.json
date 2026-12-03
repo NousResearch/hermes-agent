@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 358
+   "undecided": 357
   },
   "rpc": {
    "authority": 117,
@@ -177,7 +177,6 @@
   {"current_path": "hermes_cli.web_routers.skills:get_skills", "decision": "undecided", "handler": "GET /api/skills", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.skills:get_skill_content", "decision": "undecided", "handler": "GET /api/skills/content", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.skills:list_official_skills", "decision": "undecided", "handler": "GET /api/skills/hub/official", "kind": "http", "ref": ""},
-  {"current_path": "hermes_cli.skill_catalog.http:missing_extension", "decision": "undecided", "handler": "GET /api/skills/hub/operation", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.skills:preview_skill_hub", "decision": "undecided", "handler": "GET /api/skills/hub/preview", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.skills:scan_skill_hub", "decision": "undecided", "handler": "GET /api/skills/hub/scan", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.skills:search_skills_hub", "decision": "undecided", "handler": "GET /api/skills/hub/search", "kind": "http", "ref": ""},

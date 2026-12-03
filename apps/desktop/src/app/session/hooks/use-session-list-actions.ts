@@ -54,6 +54,12 @@ import {
   tombstoneRowIds
 } from '@/store/session-removal'
 import { $sessionTiles, $workingSessionIds, getRecentlySettledSessionIds } from '@/store/session-states'
+import {
+  ensureSidebarSnapshotForScope,
+  finishSidebarSnapshotRefresh,
+  markSidebarSnapshotLive,
+  sidebarSnapshotScopeForProfile
+} from '@/store/sidebar-snapshot'
 
 import { refreshCronJobs as refreshCronJobsStore } from '../../cron/cron-actions'
 
@@ -163,6 +169,12 @@ function sessionsToKeep(scope?: string): Set<string> {
   }
 
   return keep
+}
+
+function finishSnapshotRefresh(scopeKey: string, owns: () => boolean): void {
+  if (owns()) {
+    finishSidebarSnapshotRefresh(scopeKey)
+  }
 }
 
 interface UseSessionListActionsArgs {
@@ -365,6 +377,12 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         return
       }
 
+      // Paint the last page for this exact (machine, profile) before the RPC
+      // leaves: a cold launch or a context switch shows populated rows while
+      // the live list is still in flight. Live rows are never replaced.
+      const snapshotScope = sidebarSnapshotScopeForProfile(sessionProfile)
+      ensureSidebarSnapshotForScope(snapshotScope)
+
       const requestId = refreshSessionsRequestRef.current + 1
       refreshSessionsRequestRef.current = requestId
       const switchToken = currentGatewaySwitchToken()
@@ -466,6 +484,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           // that returns content-identical rows must keep the previous array
           // identity, or every sidebar memo keyed on $sessions recomputes and the
           // whole list re-renders once per turn/broadcast for nothing.
+          let committedRecents: SessionInfo[] | null = null
           setSessions(prev => {
             const incoming = dropTombstoned(
               carryForwardFailedProfileSessions(prev, recents.sessions ?? [], recents.errors ?? result.errors)
@@ -476,8 +495,14 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             // the keep set once the tombstone prune has cleared membership).
             const next = dropRemovalRaced(mergeSessionPage(prev, incoming, sessionsToKeep()), removalSnapshot)
 
+            committedRecents = next
+
             return sameCronSignature(prev, next) ? prev : next
           })
+          // The live page is now the cache: it replaces the snapshot (pins and
+          // the selected row survive the merge) or clears it on an explicit
+          // empty page, so deleted/archived rows cannot resurrect next launch.
+          markSidebarSnapshotLive(snapshotScope, committedRecents)
           // "Is there another page?" instead of an exact total: the backend
           // reports which profiles filled their window, which costs nothing on
           // top of the rows it already read (the old exact totals ran a COUNT(*)
@@ -552,6 +577,12 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
         throw error
       } finally {
+        // A cache-painted refresh ends here whether the page landed or failed;
+        // the quiet busy state must not outlive its request.
+        finishSnapshotRefresh(snapshotScope, () =>
+          refreshSessionsRequestRef.current === requestId && sidebarFetchProfile(profileScopeRef.current) === sessionProfile
+        )
+
         // The newest refresh may inherit discovery over a populated cache, but
         // a newer switch owns its wipe-raised barrier. Switch generation, not
         // activation epoch, preserves release after a failed source activation;

@@ -7,10 +7,15 @@ subclass (logger name, disk-watch hooks) on top of it.
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
+
+from tools.mcp.oauth import force_interactive_oauth
 
 if TYPE_CHECKING:
     from tools.mcp.oauth import HermesTokenStorage
@@ -20,9 +25,49 @@ logger = logging.getLogger(__name__)
 # omit ``iss`` from the redirect (#111135). Exact issuer match, nothing else is relaxed.
 _ISS_OMITTING_ISSUERS = frozenset({"https://api.figma.com"})
 
+# Path-scoped issuers whose redirect ``iss`` is their bare origin (monday.com, #96107). Exact issuer
+# match; every other path issuer keeps the SDK's strict RFC 9207 comparison.
+_ORIGIN_ISS_ISSUERS = frozenset({"https://auth.monday.com/mcp"})
+
 # Authorization-server metadata documents the SDK tries in its 401 branch (RFC 8414 / OIDC discovery).
 _ASM_DISCOVERY_PATHS = ("/.well-known/oauth-authorization-server", "/.well-known/openid-configuration")
 _DISCOVERY_CONTEXT_LEAD = "Could not read authorization-server metadata"
+
+# A concrete Entra tenant endpoint as it appears in an RFC 9207 ``iss``: same front door and ``/v2.0``
+# path shape as the ``{tenantid}`` template, with the tenant spelled out (a GUID on the tenant-specific
+# endpoint, or the encoded placeholder itself).
+_ENTRA_TENANT_ENDPOINT_RE = re.compile(r"^https://login\.microsoftonline\.com/[^/]+/v2\.0/?$")
+
+# Set for the duration of an explicit browser login (``hermes mcp login``): a resource response that
+# succeeds without a token is answered as a 401 challenge so the SDK runs its authorization flow.
+_authorization_requested = contextvars.ContextVar("_mcp_oauth_authorization_requested", default=False)
+
+
+@contextmanager
+def request_authorization() -> Iterator[None]:
+    """Authorize even when the server never challenges: Google's hosted Gmail/Calendar/Drive MCP servers
+    answer ``initialize`` and ``tools/list`` anonymously and only want a token for ``tools/call``, so the
+    login probe never saw the 401 that starts the SDK flow and ended with no token (#89412, #137289).
+
+    Inside this block the first anonymous 2xx resource response is handed to the SDK as a bare 401, so
+    the full SDK flow (PRM/ASM discovery, issuer checks, registration, consent, token exchange) runs
+    unchanged. A ContextVar, like ``force_interactive_oauth``, so it reaches the MCP event-loop thread;
+    background connects never set it."""
+    token = _authorization_requested.set(True)
+    try:
+        yield
+    finally:
+        _authorization_requested.reset(token)
+
+
+@contextmanager
+def interactive_login() -> Iterator[None]:
+    """The login mode of every interactive MCP sign-in: ``hermes mcp login``, the dashboard's
+    ``/api/mcp/{name}/oauth/start`` worker and the Desktop/TUI gateway's ``mcp.oauth.*`` sessions.
+    The user is present (no TTY needed) and the sign-in starts even on a server that never
+    challenges; one seam, so no surface can drift back to waiting for a 401 (#89412)."""
+    with force_interactive_oauth(), request_authorization():
+        yield
 
 
 def _default_auth_request_user_agent() -> str:
@@ -92,6 +137,30 @@ class HermesProviderMixin:
         # oauth.user_agent — stamped onto token-endpoint requests only; some authorization servers/WAFs
         # reject httpx's default (#75576).
         self._hermes_token_user_agent = token_user_agent
+        # oauth.scope is the operator's least-privilege choice: before every authorization the SDK replaces
+        # client_metadata.scope with the challenge scope or the server's whole scopes_supported (and unions
+        # step-up challenges into it), so the configured value is kept here and re-applied (#93719, #101467).
+        self._hermes_configured_scope = getattr(self.context.client_metadata, "scope", None) or None
+        self._hermes_challenge_scope: str | None = None
+
+    def _hermes_pin_configured_scope(self) -> None:
+        """Request exactly ``oauth.scope`` when it is set. Scopes the SDK would add from ``scopes_supported``
+        are dropped (logged); scopes the server's 401/403 challenge *demands* beyond it fail closed, so a
+        step-up never opens a broader consent screen than the operator configured."""
+        pinned, challenge = self._hermes_configured_scope, self._hermes_challenge_scope
+        self._hermes_challenge_scope = None
+        if not pinned:
+            return
+        demanded = sorted(set((challenge or "").split()) - set(pinned.split()))
+        if demanded:
+            from mcp.client.auth.exceptions import OAuthFlowError  # health: allow PLC0415 -- the MCP SDK is imported lazily across this module
+            raise OAuthFlowError(f"MCP server demands scopes outside the configured oauth.scope ({' '.join(demanded)}); "
+                                 "not requesting them. Add them to oauth.scope if you mean to grant them.")
+        dropped = sorted(set((self.context.client_metadata.scope or "").split()) - set(pinned.split()))
+        if dropped:
+            self._hermes_logger.info("MCP OAuth: requesting the configured oauth.scope only; not requesting %s",
+                                     " ".join(dropped))
+        self.context.client_metadata.scope = pinned
 
     async def _perform_authorization(self):
         info = self.context.client_info
@@ -102,9 +171,48 @@ class HermesProviderMixin:
             raise OAuthNonInteractiveError(
                 "MCP device authorization requires `hermes mcp login <server> --flow device`; "
                 "background reconnects cannot start a device login")
+        self._hermes_pin_configured_scope()
         self._tolerate_missing_iss_for_known_server()
+        self._normalize_redirect_iss()
         self._request_google_offline_access()
         return await super()._perform_authorization()
+
+    def _normalize_redirect_iss(self) -> None:
+        """Rewrite a redirect ``iss`` that names the discovered issuer in a shape the SDK's RFC 9207
+        string check refuses, before that check runs. One wrapper, installed once per provider; the
+        rules (``redirect_iss_for_issuer``) read the discovered metadata at call time:
+
+        - monday.com's metadata names the path-scoped issuer ``https://auth.monday.com/mcp`` and its
+          redirect carries ``iss=https://auth.monday.com``, so the code the user just consented to was
+          rejected (#96107). For the documented issuers in ``_ORIGIN_ISS_ISSUERS`` only, an ``iss``
+          that is exactly the issuer's origin is accepted.
+        - Entra's multi-tenant documents name the ``{tenantid}`` template (``entra_issuer_template_matches``)
+          while a redirect ``iss`` would carry the concrete tenant endpoint (#132730).
+
+        The mix-up defense RFC 9207 exists for is between authorization servers on different origins;
+        any other issuer, an ``iss`` on another origin or path, and a missing ``iss`` keep the strict rule."""
+        inner = self.context.callback_handler
+        if inner is None or getattr(inner, "_hermes_redirect_iss", False):
+            return
+
+        async def _with_normalized_iss():
+            result = await inner()
+            iss = getattr(result, "iss", None)
+            issuer = redirect_iss_for_issuer(self.context, iss)
+            if issuer is not None:
+                self._hermes_logger.warning("MCP OAuth: redirect iss %s names the discovered issuer %s in another "
+                                            "shape; accepting it for that issuer", iss, issuer)
+                result = result.model_copy(update={"iss": issuer})
+            return result
+
+        _with_normalized_iss._hermes_redirect_iss = True  # type: ignore[attr-defined]
+        self.context.callback_handler = _with_normalized_iss
+
+    async def _perform_authorization_code_grant(self):
+        return await _perform_authorization_code_grant_with_compatible_query(
+            self,
+            super()._perform_authorization_code_grant,
+        )
 
     def _tolerate_missing_iss_for_known_server(self) -> None:
         """Figma advertises ``authorization_response_iss_parameter_supported`` and then omits ``iss``
@@ -156,10 +264,11 @@ class HermesProviderMixin:
     async def _hermes_accept_origin_issued_metadata(self, response):
         """Accept an authorization server's metadata document whose ``issuer`` differs from the advertised
         identifier only in a shape the SDK's exact-string check (RFC 8414 §3.3) refuses: a path-scoped
-        server naming its origin (see ``metadata_issued_by_origin``, Strava #116233), or a root issuer
+        server naming its origin (see ``metadata_issued_by_origin``, Strava #116233), a root issuer
         spelled with the trailing slash on one side only (Otter.ai advertises ``https://otter.ai/`` and its
         document names ``https://otter.ai``, #132233), which the SDK's own ``issuers_match`` treats as
-        one server but applies only on the legacy no-PRM path.
+        one server but applies only on the legacy no-PRM path, or the ``{tenantid}`` template of a known
+        Entra multi-tenant endpoint (see ``entra_issuer_template_matches``, Sentinel #132730).
 
         The SDK validates inside its Step 2 loop right after reading the response, so the document is
         installed on the context here and the SDK is handed an empty 204: ``handle_auth_metadata_response``
@@ -174,8 +283,11 @@ class HermesProviderMixin:
         # the OAuth state semaphore.
         req = getattr(response, "request", None)
         request_path = urlsplit(str(req.url)).path if req is not None else ""
-        if not any(request_path == base or request_path.startswith(f"{base}/")
-                   for base in _ASM_DISCOVERY_PATHS):
+        # The SDK's last discovery URL appends OIDC's suffix to a path issuer; Entra serves only that form.
+        advertised_server = getattr(getattr(self, "context", None), "auth_server_url", None)  # tests build via __new__
+        oidc_appended = f"{str(advertised_server or '').rstrip('/')}/.well-known/openid-configuration"
+        if not (any(request_path == base or request_path.startswith(f"{base}/") for base in _ASM_DISCOVERY_PATHS)
+                or (req is not None and str(req.url) == oidc_appended)):
             return response
 
         from mcp.shared.auth import OAuthMetadata
@@ -190,12 +302,69 @@ class HermesProviderMixin:
             relation = "is the origin of"
         elif advertised and issuer != advertised and issuers_match(issuer, advertised):
             relation = "differs only by the root trailing slash from"
+        elif entra_issuer_template_matches(metadata, advertised):
+            relation = "is the Entra {tenantid} template of"
         else:
             return response
         self._hermes_logger.info("MCP OAuth: accepting authorization-server metadata from %s whose issuer %s %s "
                                  "the advertised server %s", response.url, issuer, relation, advertised)
         self.context.oauth_metadata = metadata
         return type(response)(204, request=response.request)
+
+    async def _hermes_challenge_unauthenticated(self, response):
+        """Inside ``request_authorization``, answer an anonymous 2xx resource response as a bare 401 so
+        the SDK authorizes a server that never challenges; every other response passes unchanged.
+
+        httpx reads the replaced response to the end before it sends the SDK's next request, and an
+        anonymous ``text/event-stream`` answer may stay open indefinitely, which would hold discovery
+        until the server hangs up. Its body is discarded here, so the connection is released now and
+        httpx reads an empty body."""
+        status = getattr(response, "status_code", None)
+        if (not _authorization_requested.get() or status is None or not 200 <= status < 300
+                or self.context.is_token_valid()):
+            return response
+        self._hermes_logger.info("MCP OAuth: %s answered without requiring a token; starting the requested "
+                                 "authorization anyway", self.context.server_url)
+        from tools.mcp.client import sdk_httpx  # health: allow PLC0415 -- tools.mcp.client imports the MCP SDK lazily
+        await response.stream.aclose()
+        response.stream = sdk_httpx().ByteStream(b"")
+        return type(response)(401, request=response.request)
+
+    def _hermes_pin_registration_scope(self, out):
+        """Dynamic client registration sends ``client_metadata.scope`` as the SDK's scope selection just
+        set it (the challenge or the server's whole ``scopes_supported``), before ``_perform_authorization``
+        pins it, so the registered client would claim every scope. The SDK's registration request is
+        rebuilt with ``oauth.scope``; a challenge demanding more fails closed before anything registers."""
+        if not self._hermes_configured_scope or self.context.client_info is not None or out.method != "POST":
+            return out
+        from mcp.client.auth.utils import create_client_registration_request  # health: allow PLC0415 -- the MCP SDK is imported lazily across this module
+
+        base = self.context.get_authorization_base_url(self.context.server_url)
+
+        def registration():
+            return create_client_registration_request(self.context.oauth_metadata, self.context.client_metadata, base)
+
+        if registration().url != out.url:
+            return out
+        self._hermes_pin_configured_scope()
+        return registration()
+
+    async def _hermes_inspect_response(self, request, out, sent, discovery_failures: list[str]):
+        """The response the SDK sees for *out*: a resource challenge records its scope demand, a
+        discovery failure is collected for the error message, an anonymous resource success may become
+        a synthetic 401, and a metadata document may be accepted in a tolerated issuer shape."""
+        if out is request and getattr(sent, "status_code", None) in (401, 403):
+            # Only the resource's own challenge is a scope demand; discovery errors are not.
+            from mcp.client.auth.utils import extract_scope_from_www_auth  # health: allow PLC0415 -- the MCP SDK is imported lazily across this module
+            self._hermes_challenge_scope = extract_scope_from_www_auth(sent)
+        failure = _asm_discovery_failure(sent)
+        if failure:
+            discovery_failures.append(failure)
+        elif out is request:
+            sent = await self._hermes_challenge_unauthenticated(sent)
+        elif getattr(sent, "status_code", None) == 200:
+            sent = await self._hermes_accept_origin_issued_metadata(sent)
+        return sent
 
     def _prepare_token_request(self, request):
         """Stamp a token/refresh request's User-Agent: the configured ``oauth.user_agent`` when set,
@@ -246,6 +415,8 @@ class HermesProviderMixin:
         the original request with the winner's access token, never POSTing
         the burned refresh token.
         """
+        from mcp.client.auth.exceptions import OAuthFlowError  # health: allow PLC0415 -- the MCP SDK is imported lazily across this module
+
         while True:
             inner = super().async_auth_flow(request)
             discovery_failures: list[str] = []
@@ -269,6 +440,11 @@ class HermesProviderMixin:
                             raise _with_discovery_context(exc, discovery_failures) from exc
                         raise
                     if out is not request:
+                        try:
+                            out = self._hermes_pin_registration_scope(out)
+                        except OAuthFlowError as exc:  # thrown into the SDK flow so it unwinds and releases its lock
+                            thrown = exc
+                            continue
                         stamp_default_user_agent(out)
                     # Full bidirectional delegation: the SDK drives this flow with
                     # asend(response), so `async for` would swallow the response and
@@ -282,11 +458,7 @@ class HermesProviderMixin:
                     except BaseException as exc:
                         sent, thrown = None, exc
                     else:
-                        failure = _asm_discovery_failure(sent)
-                        if failure:
-                            discovery_failures.append(failure)
-                        elif getattr(sent, "status_code", None) == 200:
-                            sent = await self._hermes_accept_origin_issued_metadata(sent)
+                        sent = await self._hermes_inspect_response(request, out, sent, discovery_failures)
             finally:
                 await self._hermes_release_refresh_fence()
 
@@ -556,6 +728,121 @@ def metadata_issued_by_origin(metadata: Any, auth_server_url: str | None, respon
     origin = f"{parts.scheme}://{parts.netloc}"
     derived = f"{origin}/.well-known/oauth-authorization-server{path}"
     return str(response.url) == derived and str(metadata.issuer).rstrip("/") == origin
+
+
+_ENTRA_MULTI_TENANT_SERVERS = frozenset({
+    "https://login.microsoftonline.com/common/v2.0",
+    "https://login.microsoftonline.com/organizations/v2.0",
+})
+_ENTRA_TENANT_TEMPLATE_ISSUER = "https://login.microsoftonline.com/{tenantid}/v2.0"
+
+
+def entra_issuer_template_matches(metadata: Any, auth_server_url: str | None) -> bool:
+    """Whether *metadata* is the document of a known Entra multi-tenant endpoint whose ``issuer``
+    is the documented ``{tenantid}`` template instead of a concrete identifier.
+
+    Entra's ``/common`` and ``/organizations`` endpoints return
+    ``https://login.microsoftonline.com/{tenantid}/v2.0`` as the issuer of their OIDC metadata — the
+    placeholder is only substituted on the tenant-specific endpoint — so the exact-string comparison
+    of RFC 8414 §3.3 rejects Microsoft-hosted MCP servers (Sentinel, #132730) that advertise one of
+    these authorization servers. The boundary stays as narrow as the document's own claim: the
+    advertised server must be exactly one of the two Entra multi-tenant endpoints, and the issuer
+    must be exactly the template on that same host — ``str(AnyHttpUrl)`` percent-encodes the braces
+    (``%7Btenantid%7D``), so the comparison decodes one level and accepts both spellings. A
+    different host, port, path or placeholder still fails the exact-string check, and whoever can
+    publish the document on ``login.microsoftonline.com`` already controls that origin."""
+    if not auth_server_url or str(auth_server_url).rstrip("/") not in _ENTRA_MULTI_TENANT_SERVERS:
+        return False
+    issued = unquote(str(getattr(metadata, "issuer", "") or ""))
+    return issued.rstrip("/") == _ENTRA_TENANT_TEMPLATE_ISSUER
+
+
+def _join_authorization_endpoint_query(
+    authorization_endpoint: str,
+    authorization_url: str,
+) -> str:
+    """Join SDK-generated OAuth parameters onto a discovered endpoint.
+
+    MCP SDK 2.0 appends ``?`` unconditionally. Preserve the endpoint's raw
+    query and fragment while moving generated parameters into the query. An
+    identical RFC 8707 ``resource`` already supplied by the endpoint wins;
+    distinct resource values remain repeated as the RFC permits.
+    """
+    generated_prefix = f"{authorization_endpoint}?"
+    if not authorization_url.startswith(generated_prefix):
+        return authorization_url
+
+    generated_query = authorization_url[len(generated_prefix):]
+    endpoint = urlsplit(authorization_endpoint)
+    existing_resources = {
+        value
+        for key, value in parse_qsl(endpoint.query, keep_blank_values=True)
+        if key == "resource"
+    }
+    generated_params = [
+        (key, value)
+        for key, value in parse_qsl(generated_query, keep_blank_values=True)
+        if key != "resource" or value not in existing_resources
+    ]
+    encoded_generated = urlencode(generated_params)
+    # A single-value OAuth field (scope, state, client_id, ...) the endpoint already carries is replaced
+    # by the generated one, so the server never sees two; vendor fields keep their raw encoding.
+    replaced = {key for key, _ in generated_params if key != "resource"}
+    merged_query = "&".join(segment for segment in endpoint.query.split("&")
+                            if segment and unquote(segment.split("=", 1)[0].replace("+", " ")) not in replaced)
+    if merged_query and encoded_generated:
+        merged_query += "&"
+    merged_query += encoded_generated
+    return urlunsplit(
+        (endpoint.scheme, endpoint.netloc, endpoint.path, merged_query, endpoint.fragment)
+    )
+
+
+async def _perform_authorization_code_grant_with_compatible_query(
+    provider: Any,
+    parent_method: Any,
+):
+    """Run the SDK grant while repairing its authorization URL."""
+    original_redirect_handler = provider.context.redirect_handler
+    metadata = provider.context.oauth_metadata
+    authorization_endpoint = (
+        str(metadata.authorization_endpoint)
+        if metadata is not None and metadata.authorization_endpoint
+        else None
+    )
+    if original_redirect_handler is None or authorization_endpoint is None:
+        return await parent_method()
+
+    async def redirect_handler(authorization_url: str) -> None:
+        await original_redirect_handler(
+            _join_authorization_endpoint_query(
+                authorization_endpoint,
+                authorization_url,
+            )
+        )
+
+    provider.context.redirect_handler = redirect_handler
+    try:
+        return await parent_method()
+    finally:
+        if provider.context.redirect_handler is redirect_handler:
+            provider.context.redirect_handler = original_redirect_handler
+
+
+def redirect_iss_for_issuer(context: Any, iss: str | None) -> str | None:
+    """The discovered issuer when redirect *iss* names it in a tolerated other shape, else None (the
+    SDK's strict check then decides): the origin of a documented path-scoped issuer (monday.com, #96107), or a
+    concrete Entra tenant endpoint for the ``{tenantid}`` template (#132730)."""
+    meta = getattr(context, "oauth_metadata", None)
+    issuer = str(getattr(meta, "issuer", "") or "")
+    if not iss or not issuer or iss == issuer:
+        return None
+    if entra_issuer_template_matches(meta, str(getattr(context, "auth_server_url", "") or "")):
+        return issuer if _ENTRA_TENANT_ENDPOINT_RE.match(str(iss)) else None
+    parts = urlsplit(issuer)
+    if issuer.rstrip("/") in _ORIGIN_ISS_ISSUERS and iss.rstrip("/") == f"{parts.scheme}://{parts.netloc}":
+        return issuer
+    return None
 
 
 def google_offline_access_params(context: Any) -> dict[str, str]:

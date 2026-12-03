@@ -354,18 +354,12 @@ def _mask_quoted_prose(command: str) -> str:
     )
 
 
-# ---- Sudo stdin guard: without SUDO_PASSWORD configured, an explicit "sudo -S" is the LLM piping
-# a guessed password via stdin (brute-force vector). Unconditional block.
-_SUDO_STDIN_RE = re.compile(r'(?:^|[;&|`\n]|&&|\|\||\$\()\s*sudo\s+-S\b', re.IGNORECASE)
-
-
 def _check_sudo_stdin_guard(command: str) -> tuple:
-    """Detect ``sudo -S`` without configured SUDO_PASSWORD -> (is_blocked, description). When
-    SUDO_PASSWORD is set, ``_transform_sudo_command`` injects ``-S`` itself, so this guard only
-    fires when the LLM wrote it explicitly."""
-    if "SUDO_PASSWORD" not in os.environ and _SUDO_STDIN_RE.search(_normalize_command_for_detection(command).lower()):
-        return (True, "sudo password guessing via stdin (sudo -S)")
-    return (False, None)
+    """Detect sudo reading a password from stdin without SUDO_PASSWORD configured -> (is_blocked,
+    description); see :mod:`approval.detection.sudo_stdin`."""
+    from approval.detection.sudo_stdin import check_sudo_stdin_guard  # health: allow PLC0415 -- the guard module builds on this module's shell parser and the gate imports the guard from here
+
+    return check_sudo_stdin_guard(command)
 
 
 def detect_hardline_command(command: str) -> tuple:
@@ -997,7 +991,7 @@ _COMMAND_WRAPPER_NON_EXECUTING_OPTIONS = {
 }
 
 _COMMAND_WRAPPER_POSITIONAL_ARGS = {"chroot": 1, "chrt": 1, "taskset": 1, "timeout": 1}
-_SHELL_COMMAND_TRANSITIONS = {"if", "then", "else", "elif", "do", "while", "until", "!"}
+_SHELL_COMMAND_TRANSITIONS = {"if", "then", "else", "elif", "do", "while", "until", "!", "coproc"}
 _SHELL_REDIRECTION_RE = re.compile(r"(?:[0-9]+)?(?:>>|<<|<>|>&|<&|>\||[<>])")
 
 _INTERPRETER_NAME_RES = tuple((family, re.compile(pattern)) for family, pattern in (
@@ -1180,29 +1174,39 @@ def _interpreter_exec_flag(family: str, args: list[str]) -> str | None:
 
 def _bash_exec_payload(args: list[str]) -> tuple[bool, str | None]:
     """Return whether Bash ``-c`` occurs and the command string it owns.
-    Bash's O/o options consume the following argument even when they precede a later ``-c`` or
-    share its short-option bundle; the two startup-file long options own their next token.
-    Parsing those first prevents both missed payloads and false ``-c`` hits."""
+
+    ``-c`` is an invocation flag, not an option that immediately consumes the
+    next word. Shells keep parsing invocation options after it: in
+    ``sh -c -x cmd`` and ``bash -c -o nounset cmd``, ``cmd`` is the command
+    string. Parse the complete option prefix, including option operands and
+    ``--``, before selecting the first non-option word as the payload.
+    """
     index = 0
+    found_c = False
     while index < len(args):
         token = args[index]
-        if token == "--" or not token.startswith(("-", "+")):
+        if token == "--":
+            index += 1
+            break
+        if not token.startswith(("-", "+")):
             break
         if token in _BASH_OPTIONS_WITH_ARG:
             index += 2
             continue
-        chars = token[1:]
-        # Bash option letters are case-sensitive; restricting to the documented alphabet
-        # preserves invalid controls such as `-Wc`.
-        if token.startswith("--") or not set(chars) <= _BASH_SHORT_OPTION_LETTERS:
+        if token.startswith("--"):
             index += 1
             continue
-        consumed_option_arg = int("O" in chars or "o" in chars)
-        if "c" in chars:
-            payload_index = index + 1 + consumed_option_arg
-            return True, (args[payload_index] if payload_index < len(args) else None)
-        index += 1 + consumed_option_arg
-    return False, None
+        chars = token[1:]
+        # Bash option letters are case-sensitive. Restricting this to its
+        # documented alphabet preserves invalid controls such as `-Wc`.
+        if not set(chars) <= _BASH_SHORT_OPTION_LETTERS:
+            index += 1
+            continue
+        found_c = found_c or "c" in chars  # `+c` is the command-string flag too
+        consumed_option_arg = "O" in chars or "o" in chars
+        index += 1 + int(consumed_option_arg)
+    payload = args[index] if found_c and index < len(args) else None
+    return found_c, payload
 
 
 def _read_tool_exec_flag(tool: str, args: list[str]) -> tuple[str, str] | None:
@@ -1529,67 +1533,6 @@ def _shell_command_segment(command: str, start: int) -> str:
             end = i
             break
     return command[start:end].strip()
-
-
-def _dequoted_escape(char: str, quote: str | None) -> str:
-    """What a backslash escape leaves after shell quote removal."""
-    if char == "\n":
-        return ""
-    return char if quote is None or char in '$`"\\' else "\\" + char
-
-
-def _deny_command_variants(command: str):
-    """Add executable projections without reparsing normalized argument data.
-
-    Whole-input matching is retained for existing globs. New projections parse
-    the original quote state, preserve path-specific rules, and fold only the
-    executable basename (never arbitrary argument paths).
-    """
-    yield from _command_detection_variants(command, floors=True)
-    # Heredoc bodies are masked first, then ANSI-C expanded: `$'...'` inside a body is literal data.
-    pending = list(dict.fromkeys(
-        expand_ansi_c_quotes(source) for source in heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=True)))
-    seen = set()
-    while pending:
-        source = pending.pop()
-        if source in seen:
-            continue
-        seen.add(source)
-        for start, end, word in _iter_shell_command_word_spans(source):
-            segment = _shell_command_segment(source, start)
-            executable = _deobfuscate_shell_word_for_detection(word)
-            tail = segment[end - start:]
-            # Collapse only unquoted inter-word whitespace; quoted prose is data.
-            parts, bare = [], []
-            for kind, i, j, quote in _scan_shell(tail):
-                if kind == "char" and quote is None and tail[i].isspace():
-                    if not parts or parts[-1] != " ":
-                        parts.append(" ")
-                        bare.append(" ")
-                else:
-                    parts.append(tail[i:j])
-                    # Quote removal as the shell performs it, so `git "status"` meets a `git status` rule.
-                    if kind == "esc":
-                        bare.append(_dequoted_escape(tail[i + 1], quote))
-                    elif kind != "quote":
-                        bare.append(tail[i:j])
-            tail = "".join(parts)
-            for name in dict.fromkeys((executable, os.path.basename(executable))):
-                candidate = name + tail
-                yield candidate
-                yield name + "".join(bare)
-                # Apply the existing text matching semantics only AFTER locating
-                # executable positions; never parse its rewritten quotes again.
-                yield _normalize_command_for_detection(candidate)
-            if os.path.basename(executable) == "env":
-                tokens = _shell_segment_tokens(segment, 0)
-                if tokens:
-                    payload = _env_split_payload(tokens)
-                    if payload:
-                        pending.append(payload)
-        for _, payload in _execution_flag_findings(source):
-            if payload:
-                pending.append(payload)
 
 
 def _command_detection_variants(

@@ -37,6 +37,8 @@ export type DesktopRemoteRoute =
   | {
       connectionId?: string
       kind: 'ssh'
+      /** Registry routes: per-owner reuse tokens (see RegistryConnection). */
+      ownerTokens?: Record<string, unknown>
       source: Exclude<RouteSource, 'env'>
       ssh: SshRouteConfig
       token?: unknown
@@ -214,7 +216,14 @@ function resolveRegistryPrimaryRoute(registry: ConnectionRegistry): DesktopRemot
       return null
     }
 
-    return { connectionId: entry.id, kind: 'ssh', source: 'registry', ssh, token: entry.token }
+    return {
+      connectionId: entry.id,
+      kind: 'ssh',
+      ownerTokens: entry.ownerTokens,
+      source: 'registry',
+      ssh,
+      token: entry.token
+    }
   }
 
   if (entry.kind !== 'remote' && entry.kind !== 'cloud') {

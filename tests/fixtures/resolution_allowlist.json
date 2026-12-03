@@ -288,11 +288,6 @@
     "kind": "bare_which"
   },
   {
-    "path": "hermes_cli/mcp_catalog.py",
-    "symbol": "_do_git_install",
-    "kind": "bare_which"
-  },
-  {
     "path": "hermes_cli/profiles.py",
     "symbol": "create_wrapper_script",
     "kind": "bare_which"
@@ -445,12 +440,12 @@
     "kind": "bare_which"
   },
   {
-    "path": "tools/env_probe.py",
+    "path": "agent/environment_probe.py",
     "symbol": "_build_probe_line",
     "kind": "bare_which"
   },
   {
-    "path": "tools/env_probe.py",
+    "path": "agent/environment_probe.py",
     "symbol": "_py_out",
     "kind": "bare_which"
   },

@@ -547,7 +547,7 @@ def _dedup_stub_or_block(task_data: dict, dedup_key: tuple, path: str) -> str:
             already_read=hits + 1,
             # A REFUSAL the harness chose, not a failure the tool hit: without the
             # marker the failure classifiers count the block and a repeated read
-            # escalates to `repeated_exact_failure_block` over calls that never failed.
+            # escalates to `repeated_exact_failure_steer` over calls that never failed.
             **{GUARDRAIL_REFUSAL_KEY: True})
 
     return json.dumps({

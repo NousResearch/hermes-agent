@@ -37,11 +37,14 @@ MOVES: dict[str, str] = {
     "tools.environments.base": "terminal_backends.environment",
     "tools.clarify_gateway": "approval.clarify_gateway",
     "tools.credential_files": "terminal_backends.credential_files",
+    "tools.daemon_pool": "agent.daemon_pool",
     "tools.env_passthrough": "terminal_backends.env_passthrough",
     "tools.file_tools_paths": "terminal_backends.workspace_paths",
     "tools.human_input_hooks": "approval.human_input_hooks",
+    "tools.interpreter_shutdown": "agent.interpreter_shutdown",
     "tools.mcp_elicitation_form": "tools.mcp.elicitation_form",
     "tools.mcp_oauth": "tools.mcp.oauth",
+    "tools.mcp_tool_agent": "agent.tool_snapshot",
     "tools.mcp_tool_discovery": "tools.mcp.discovery",
     "tools.path_security": "utils.path_safety",
     "tools.plugin_guard": "hermes_cli.plugins_install_scan",
@@ -66,6 +69,12 @@ MOVES: dict[str, str] = {
     # tools/results.py holds five old modules; releases reach these two. The largest comes first.
     "tools.tool_result_storage": "tools.results",
     "tools.tool_output_limits": "tools.results",
+    # Releases import it in a fresh process after an update; pinned catalog plugins import it.
+    "toolsets": "tools.toolsets",
+    # tools/deferral.py holds both; releases import them inside functions on every tool call, and pinned catalog
+    # plugins import them. tools.tool_search comes first because path guards judge a file by its first key.
+    "tools.tool_search": "tools.deferral",
+    "tools.tool_search_validation": "tools.deferral",
     # Pinned catalog plugins import these (plugin guide § Moved modules kept for pinned catalog plugins).
     "tools.approval_detection": "approval.detection.patterns",
     "tools.approval_floors": "approval.floors",
@@ -79,6 +88,7 @@ MOVES: dict[str, str] = {
     "tools.delegate_tool_registry": "agent.subagents.registry",
     "tools.delegation_live_log": "agent.subagents.live_log",
     "tools.environments.base_output": "terminal_backends.environment_output",
+    "tools.hook_output_spill": "agent.hook_output_spill",
     "tools.mcp_oauth_manager": "tools.mcp.oauth_manager",
     "tools.mcp_tool": "tools.mcp.client",
     "tools.mcp_tool_common": "tools.mcp.common",

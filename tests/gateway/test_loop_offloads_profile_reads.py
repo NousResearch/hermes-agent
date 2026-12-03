@@ -40,3 +40,22 @@ async def test_startup_and_watcher_hash_signatures_off_the_event_loop(tmp_path, 
     assert result['rescanned'] == ['alpha'], result
     assert 0 < at_startup < at_watch < len(seen) - 1, 'startup, the watcher and the reconnect all hash'
     assert loop_thread not in seen, 'a served-profile signature was hashed on the event loop thread'
+
+
+@pytest.mark.asyncio
+async def test_startup_ledger_replay_runs_off_the_event_loop(tmp_path, monkeypatch):
+    """Each secondary's ledger replay enters that profile's real secret scope, which can fetch its
+    secret sources (vault, command helper): that wait must never hold the event loop."""
+    from agent.subagents import background
+    from tests.gateway.test_multiplex_hot_serve import _mkprofile, _runner
+
+    runner, home = _runner(tmp_path, monkeypatch)
+    _mkprofile(home, 'alpha', 'DISCORD_BOT_TOKEN=alpha-token\n')
+    loop_thread = threading.get_ident()
+    seen = []
+    monkeypatch.setattr(background, 'restore_undelivered_completions', lambda _q: seen.append(threading.get_ident()) or 0)
+    with patch('hermes_cli.profiles.get_active_profile_name', return_value='default'):
+        await runner._start_secondary_profile_adapters()
+
+    assert seen, 'the secondary ledger was replayed'
+    assert loop_thread not in seen, 'a secondary ledger was replayed on the event loop thread'

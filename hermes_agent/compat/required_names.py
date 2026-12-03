@@ -180,6 +180,8 @@ REQUIRED_NAMES: dict[str, str] = {
     # A session that outlives the update imports these lazily from code it has loaded: the gateway on its next
     # turn, inbound media and process notice; an agent on its next terminal command, sudo prompt or PTY process.
     "tools.credential_files": "module",  # v0.21.6..v0.23.5: gateway/run_inbound_media.py:31@v0.23.5
+    # A TUI or CLI process that outlives the update imports this lazily on its next compression.
+    "tools.daemon_pool": "module",  # v0.21.6..v0.23.5: agent/conversation_compression.py:711@v0.23.5
     "tools.env_passthrough": "module",  # v0.22.7..v0.23.0: tools/environments/local.py:322@v0.23.0
     "tools.environments": "module",  # v0.22.7..v0.23.0: tools/environments/local_pythonpath.py:24@v0.23.0
     "tools.environments.base": "module",  # plugins: hermes_cli/data/plugin_api.json:147
@@ -190,10 +192,15 @@ REQUIRED_NAMES: dict[str, str] = {
     # A TUI, CLI or ACP process that outlives the update and built no agent before it has these callers
     # loaded: it imports the first when it builds a system prompt, the second when it compresses.
     "tools.hosted_tool_policy": "module",  # v0.23.2..v0.23.5: agent/prompt_builder.py:887@v0.23.5
+    # A process that outlives the update imports this lazily the next time an API call fails.
+    "tools.interpreter_shutdown": "module",  # v0.21.6..v0.23.5: agent/turn_api_error.py:108@v0.23.5
     # A process that outlives the update and had no MCP server and no tool call before it (an editor's
     # idle ACP server) imports these lazily on its next session and on its next tool call.
     "tools.mcp_elicitation_form": "module",  # v0.23.2..v0.23.5: agent/tool_executor.py:761@v0.23.5
     "tools.mcp_oauth": "module",  # v0.21.6..v0.23.5: hermes_cli/mcp_startup.py:201@v0.23.5
+    # A TUI, CLI or ACP process that outlives the update imports this lazily on the first turn of each agent
+    # it builds, when it restores the session's saved tool list.
+    "tools.mcp_tool_agent": "module",  # v0.21.6..v0.23.5: agent/conversation_loop.py:772@v0.23.5
     "tools.mcp_tool_discovery": "module",  # v0.21.6..v0.23.5: acp_adapter/server.py:477@v0.23.5
     # A process that outlives the update imports this lazily on its next skill_view or V4A patch call. On
     # v0.21.6..v0.23.1 utils is one file, so this file cannot reach utils.path_safety there.
@@ -212,6 +219,8 @@ REQUIRED_NAMES: dict[str, str] = {
     # loaded: its next read_file or terminal call imports the limits, its next file read the archive names.
     "tools.tool_output_limits": "module",  # v0.21.6..v0.23.5: tools/file_operations.py:515@v0.23.5
     "tools.tool_result_storage": "module",  # v0.21.6..v0.23.5: tools/file_tools.py:437@v0.23.5
+    "tools.tool_search": "module",  # v0.21.6..v0.23.5: agent/inline_tool_executors.py:414@v0.23.5
+    "tools.tool_search_validation": "module",  # v0.21.6..v0.23.5: tools/connectors/dispatch.py:36@v0.23.5
     "tools.tts_streaming": "module",  # v0.21.6..v0.23.5: tui_gateway/prompt_turn.py:747@v0.23.5
     "tools.url_safety": "module",  # plugins: hermes_cli/data/plugin_api.json:170
     "toolsets": "module",  # v0.22.7..v0.23.0: fresh-process import, hermes_cli/update_cmd_validation.py:10

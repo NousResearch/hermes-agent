@@ -20,6 +20,14 @@ from typing import Optional
 
 _TIMED_OUT = object()  # sentinel returned by _poll_modal_queue when the deadline passes
 
+
+def _raise_if_unanswered(result) -> None:
+    """A vault panel that timed out was never answered: not the user's decline (ESC / empty Enter is)."""
+    if result is _TIMED_OUT:
+        # health: allow PLC0415 -- the vault store costs ~30 ms; only a timed-out vault panel needs it
+        from agent.vault_backends.unlock import VaultPromptUnavailable
+        raise VaultPromptUnavailable
+
 # Typed answers accepted by the slash-confirm modal, mapped onto the canonical choice values.
 _CONFIRM_ALIASES = {
     "1": "once", "once": "once", "approve": "once", "yes": "once", "y": "once", "ok": "once",
@@ -1240,6 +1248,7 @@ class CLIModalMixin:
         self._paint_now()
         if result is _TIMED_OUT or not result:
             _cprint(f"\n{_DIM}  {t('cli.secret.stays_locked', name=display_name)}{_RST}")
+            _raise_if_unanswered(result)
             return ""
         _cprint(f"\n{_DIM}  {t('cli.secret.unlocking_for_session', name=display_name)}{_RST}")
         return result
@@ -1266,6 +1275,7 @@ class CLIModalMixin:
             self._paint_now()
             if result is _TIMED_OUT or not result:
                 _cprint(f"\n{_DIM}  {t('cli.secret.login_not_saved', site=site)}{_RST}")
+                _raise_if_unanswered(result)
                 return None
             answer[step] = result
         _cprint(f"\n{_DIM}  {t('cli.secret.login_saved', site=site)}{_RST}")
@@ -1289,6 +1299,7 @@ class CLIModalMixin:
         self._paint_now()
         if result is _TIMED_OUT or not result:
             _cprint(f"\n{_DIM}  {t('cli.secret.code_not_entered', site=site)}{_RST}")
+            _raise_if_unanswered(result)
             return ""
         _cprint(f"\n{_DIM}  {t('cli.secret.code_entered', site=site)}{_RST}")
         return result

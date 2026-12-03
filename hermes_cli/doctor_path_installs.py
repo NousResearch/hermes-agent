@@ -18,7 +18,7 @@ from hermes_cli.doctor_report import Finding, check_info, check_ok, check_warn, 
 
 _VERSION_TIMEOUT_S = 20
 # Hermes Desktop's install probe (apps/desktop/electron/backend-probes.ts DEFAULT_PROBE_TIMEOUT_MS) waits this
-# long for `hermes --version`; a slower answer reads as no install and the app shows first-run setup.
+# long for `hermes --version` (and retries once) before it stops trusting that command.
 _DESKTOP_PROBE_TIMEOUT_S = 15.0
 _SLOW_NOTE_S = 3.0
 
@@ -104,11 +104,8 @@ def _check_path_installs(should_fix: bool, f: Finding) -> None:
             label = f"{label} (answered in {seconds:.1f} s)"
         if index == 0 and seconds >= _DESKTOP_PROBE_TIMEOUT_S:
             check_warn(f"{command} --version took {seconds:.1f} s",
-                       f"Hermes Desktop waits {_DESKTOP_PROBE_TIMEOUT_S:.0f} s for it, then shows first-run setup")
-            f.manual_issues.append(
-                f"`hermes --version` takes {seconds:.1f} s, so Hermes Desktop reads this install as missing: run "
-                "`hermes update`, or start the app with HERMES_PROBE_TIMEOUT_MS set higher"
-            )
+                       f"slower than Hermes Desktop's {_DESKTOP_PROBE_TIMEOUT_S:.0f} s install probe "
+                       "(HERMES_PROBE_TIMEOUT_MS raises it)")
         if install == ours:
             check_ok(f"{command}  {label}", where)
         elif index == 0:

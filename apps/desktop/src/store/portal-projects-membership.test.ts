@@ -45,6 +45,8 @@ import {
 } from '@/store/portal-projects'
 import {
   $portalCarriedSessions,
+  carryPortalSession,
+  sidebarPortalCarriedRows,
   visiblePortalCarriedRows,
   withPortalCarriedMembership
 } from '@/store/portal-projects-carried'
@@ -527,6 +529,22 @@ describe('an older chat moved outside the loaded window', () => {
     await moving
 
     expect(visiblePortalCarriedRows($portalCarriedSessions.get())).toEqual([])
+  })
+
+  it('lists a carried chat in the sidebar only under the machine that owns it', async () => {
+    await moveOlder('s-here', 'detached')
+    const remote = { connectionId: 'remote-b', profile: 'default' }
+    carryPortalSession(remote, 's-there', '', {
+      hydrated: { ...older('s-there'), connection_id: 'remote-b' },
+      loaded: false
+    })
+    const carried = $portalCarriedSessions.get()
+    const listed = (serving: null | string) => sidebarPortalCarriedRows(carried, serving).map(row => row.id)
+
+    expect(listed(null)).toEqual(['s-here', 's-there'])
+    expect(listed('local')).toEqual(['s-here', 's-there'])
+    // A row without a machine would be filed under the serving one, which does not own it.
+    expect(listed('remote-b')).toEqual(['s-there'])
   })
 
   /** Answer `projects.project_sessions` for p_backend with these rows (a list from the backend). */

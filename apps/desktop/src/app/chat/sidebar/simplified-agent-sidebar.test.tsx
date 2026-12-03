@@ -233,6 +233,24 @@ describe('Portal sidebar', () => {
     untombstoneSessions(['moved-older'])
   })
 
+  it('does not list a carried chat of this machine under a remote one', () => {
+    $apiRequestScope.set({ connectionId: 'remote-b', profile: 'default' })
+
+    const older = makeSessionInfo({
+      id: 'moved-here',
+      last_active: 1,
+      profile: 'default',
+      started_at: 1,
+      title: 'Carried local chat'
+    })
+
+    carryPortalSession({ connectionId: null, profile: 'default' }, 'moved-here', '', { hydrated: older, loaded: false })
+    mount()
+
+    expect(screen.getByText('Regular chat')).toBeTruthy()
+    expect(screen.queryByText('Carried local chat')).toBeNull()
+  })
+
   it('mounts the one Worktree dialog, so ⌘⇧B and the git row open it in the redesign', async () => {
     mount()
     expect(screen.queryByRole('dialog')).toBeNull()

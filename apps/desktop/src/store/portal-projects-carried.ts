@@ -133,10 +133,30 @@ export function reconcilePortalCarriedSessions(
   }
 }
 
-/** The carried rows the sidebar renders: chats archived or deleted since they were carried stay out. */
+function visibleEntries(carried: Readonly<Record<string, CarriedPortalSession>>): CarriedPortalSession[] {
+  return Object.values(carried).filter(
+    entry => !tombstoneRowIds(entry.row).some(id => sessionRemovalIntersected(entry.tombstones, id))
+  )
+}
+
+/** The carried rows still shown: chats archived or deleted since they were carried stay out. */
 export function visiblePortalCarriedRows(carried: Readonly<Record<string, CarriedPortalSession>>): SessionInfo[] {
-  return Object.values(carried)
-    .filter(entry => !tombstoneRowIds(entry.row).some(id => sessionRemovalIntersected(entry.tombstones, id)))
+  return visibleEntries(carried).map(entry => entry.row)
+}
+
+/** The carried rows the agent sidebar lists while `servingConnection` serves it. The sidebar files a
+ *  row without a machine under the serving one, so a row is listed only where it maps to its own
+ *  owner: a chat carried for this machine is not shown under a remote one. */
+export function sidebarPortalCarriedRows(
+  carried: Readonly<Record<string, CarriedPortalSession>>,
+  servingConnection: null | string
+): SessionInfo[] {
+  return visibleEntries(carried)
+    .filter(
+      ({ agent, row }) =>
+        agentSidebarKey({ connectionId: row.connection_id || servingConnection, profile: row.profile || 'default' }) ===
+        agent
+    )
     .map(entry => entry.row)
 }
 

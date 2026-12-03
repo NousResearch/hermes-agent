@@ -16,7 +16,7 @@ import {
 import { notifyError } from '@/store/notifications'
 import {
   $portalCarriedSessions,
-  visiblePortalCarriedRows,
+  sidebarPortalCarriedRows,
   withPortalCarriedMembership
 } from '@/store/portal-projects-carried'
 import { $sessionListProfileScope, messagingTotalsKey, sidebarProfileForScope } from '@/store/profile'
@@ -107,7 +107,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
   const allCandidates = useMemo(() => {
     const keyFor = (row: SessionInfo) => sessionRowKey(row, sessionPinId(row))
-    const carriedRows = visiblePortalCarriedRows(carried)
+    const carriedRows = sidebarPortalCarriedRows(carried, owner)
     // Older chats this window moved come first, so a loaded row for the same chat replaces them.
     const pinned = withPortalCarriedMembership(pinWrites.rows, carriedRows, keyFor)
 
@@ -118,7 +118,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     ]
       .filter(row => !row.hidden && !removed.has(row.id) && !removed.has(sessionRowKey(row)))
       .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at))
-  }, [carried, sessions, messaging, cron, removed, pinWrites.rows])
+  }, [carried, owner, sessions, messaging, cron, removed, pinWrites.rows])
 
   const all = useMemo(() => allCandidates.filter(row => !row.archived), [allCandidates])
 

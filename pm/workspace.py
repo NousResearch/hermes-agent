@@ -457,15 +457,16 @@ def selected_plugin_dir(plugins_dir: Path, name: str, *, installing: Path | None
     (``plugin_identity.path_tree``: a manifest-less or staged tree, the home's own ``<name>`` before a core-era
     key's catalog dir), then core's, else None."""
     from hermes_cli.plugin_identity import installed_trees, path_tree
+    from pm.plugin_declarations import native_manifest_winners
     from pm.plugins_state import _is_directory
 
     relative = Path(name)
     if relative.is_absolute() or ".." in relative.parts:
         raise InstallError("venv", f"invalid plugin key: {name}")
     trees = installed_trees(plugins_dir)
-    named = next((tree for tree, identity in trees.items() if name in identity), None)
-    if named is not None:
-        return named
+    winners = native_manifest_winners([tree for tree, identity in trees.items() if name in identity])
+    if winners:
+        return winners[0]
     by_path = path_tree(plugins_dir, name, trees, installing=installing)
     if by_path is not None:
         return by_path[0]

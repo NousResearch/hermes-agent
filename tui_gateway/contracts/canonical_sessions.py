@@ -9,7 +9,7 @@ from pydantic import RootModel
 from .base import JsonValue, Params, Result
 from .common import CanonicalClientIdentity, ProfileParams, TranscriptMessage
 from .connectors_operation import ConnectionRequestPayload
-from .sessions import OpenRequestEntry, TodoState
+from .sessions import LlmOneshotParams, OpenRequestEntry, TodoState
 from .canonical import (AdmissionStatus, CanonicalClientLabel, CanonicalSessionRef, PromptResponseResult,
                         SessionInventoryFields)
 from .registry import canonical_method
@@ -392,3 +392,28 @@ canonical_method('prompt.replace_queued', params=CanonicalReplaceQueuedParams, r
                      "at the back of the FIFO, in one write bound to the replaced admission. "
                      "Refusals: admission_started, admission_conflict (the submission_id replaced "
                      "another admission), queue_full, unsupported_control, not_found.")
+
+
+class CanonicalLlmOneshotParams(LlmOneshotParams):
+    direct: bool | None = None
+
+
+class DirectOneshotReceipt(Result):
+    status: Literal['completed', 'unsupported', 'selection_refused', 'route_failed', 'invalid_input', 'failed', 'incomplete']
+    api_calls: int
+    model: str | None = None
+    provider: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None
+    cost_status: Literal['unknown'] = 'unknown'
+    estimated_cost_usd: float | None = None
+    elapsed_ms: int | None = None
+
+
+class CanonicalLlmOneshotResult(Result):
+    text: str
+    direct_receipt: DirectOneshotReceipt | None = None
+
+
+canonical_method('llm.oneshot', params=CanonicalLlmOneshotParams, result=CanonicalLlmOneshotResult)

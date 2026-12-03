@@ -131,6 +131,9 @@ def _write_usage_file(path: Optional[str], result: dict, failure: Optional[str] 
         report = {key: result.get(key) for key in _USAGE_KEYS}
         report["failed"] = bool(result.get("failed")) or failure is not None
         report["service_tier"] = result.get("service_tier")
+        if result.get("execution_mode") is not None:
+            report["execution_mode"] = result["execution_mode"]
+            report["elapsed_ms"] = result.get("elapsed_ms")
         if isinstance(result.get("auxiliary_usage"), dict):
             _auxiliary_report(report, result["auxiliary_usage"])
         if failure is not None:

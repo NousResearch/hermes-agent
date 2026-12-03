@@ -2623,6 +2623,15 @@ def _chat_runs_at_gateway(args) -> bool:
 
 def _prepare_agent_startup(args) -> None:
     """Discover plugins/MCP/hooks for commands that can run an agent turn."""
+    if getattr(args, "execution_mode", "agent") != "agent":
+        from hermes_cli.execution_gate import select_execution_mode
+        from hermes_cli.gateway_client import GatewayClientError
+        from hermes_cli.gateway_chat import env_launch_flags
+        try:
+            select_execution_mode(args, environment_flags=env_launch_flags())
+        except GatewayClientError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(2) from None
     # --yolo chokepoint: HERMES_YOLO_MODE must be set before any discovery
     # below imports approval.gate, which freezes _YOLO_MODE_FROZEN at import.
     # main() sets it earlier too, but other launchers (Termux fast-CLI) reach

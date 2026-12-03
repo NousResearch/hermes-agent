@@ -235,7 +235,7 @@ hermes -z "…" --provider openrouter --model openai/gpt-5.5
 HERMES_INFERENCE_MODEL=anthropic/claude-sonnet-4.6 hermes -z "…"
 ```
 
-Same agent, same tools, same skills — just strips every interactive / cosmetic layer. If you need tool output in the transcript too, use `hermes chat --oneshot -q` instead; `-z` is explicitly for "I only want the final answer".
+By default, same agent, same tools, same skills — just strips every interactive / cosmetic layer. If you need tool output in the transcript too, use `hermes chat --oneshot -q` instead; `-z` is explicitly for "I only want the final answer".
 
 Exit codes: `0` the turn completed; `2` it failed or stopped partway (`partial`,
 iteration budget, `completed: false`) — even when an explanation was printed;
@@ -245,6 +245,14 @@ differ from `chat -q`/`-Q` above (which exit `1` for failed/partial/budget and
 `0` for a completed turn with no text): `-z` reserves `1` for "answered nothing".
 Judge the run by the exit code (or the `--usage-file` flags), not by whether
 stdout is non-empty.
+
+#### Opt-in execution modes
+
+`hermes --execution-mode direct -z "Reply exactly OK"` requests one stateless chat completion from the gateway owner, without an agent turn, tools, history, rules or skills. Only a frozen named custom OpenAI-compatible chat route with supported authentication and transport settings is eligible. The owner applies its selection warnings, refuses unsupported routing features, and limits output to 64 tokens. SDK retries, redirects and provider fallback are disabled; a failed or lost response is not retried automatically.
+
+`--execution-mode auto` uses this path only for narrow literal-reply prompts. It otherwise keeps the normal agent, and may fall back before inference if the owner explicitly reports an unsupported route with zero calls. `--execution-mode bounded` retains the agent and requires explicit narrow `--toolsets`; its tool-iteration limit is at most two, not a guarantee of two total provider requests. `agent` remains the default.
+
+These options apply only to top-level `-z` in text mode. Direct mode does not create a conversation transcript; normal gateway session admission still applies. Its usage report identifies the execution mode and reports provider token counts when available. Billing remains unknown rather than assuming free inference.
 
 #### `--usage-file` — JSON usage report for pipelines
 

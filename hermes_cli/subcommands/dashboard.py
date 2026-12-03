@@ -11,6 +11,15 @@ from __future__ import annotations
 import argparse
 from typing import Callable
 
+#: Deprecation notices, printed once at startup (on a terminal's stderr, never by Desktop's own backend) and in --help.
+#: The one place to change their wording; the docs and the dashboard's banner say the same.
+DASHBOARD_DEPRECATION = (
+    "`hermes dashboard` is deprecated: the gateway's Webapp and Hermes Desktop replace it. `hermes update` moves "
+    "a running dashboard to the gateway. It will be removed in a later release.")
+SERVE_DEPRECATION = (
+    "`hermes serve` is deprecated as a way to host chats: the gateway is the supported backend for Hermes "
+    "Desktop, the Webapp and the mobile apps.")
+
 
 def _add_server_runtime_args(parser) -> None:
     """Runtime flags shared by ``dashboard`` and ``serve`` (same ``web_server.start_server``)."""
@@ -68,7 +77,7 @@ def build_serve_parser(
         description="Run the Hermes backend server - the JSON-RPC/WebSocket gateway the "
             "desktop app and remote clients connect to. Headless: it never opens "
             "a browser UI.",
-        add_help=add_help, exit_on_error=exit_on_error)
+        epilog=SERVE_DEPRECATION, add_help=add_help, exit_on_error=exit_on_error)
     _configure_serve_parser(parser, cmd_dashboard=cmd_dashboard)
     return parser
 
@@ -84,8 +93,9 @@ def build_dashboard_parser(
     subparsers, *, cmd_dashboard: Callable, cmd_dashboard_register: Callable) -> None:
     """Attach ``dashboard`` (browser UI) and ``serve`` (headless backend the desktop spawns)."""
     dashboard_parser = subparsers.add_parser(
-        "dashboard", help="Start the web UI dashboard",
+        "dashboard", help="Start the web UI dashboard (deprecated)",
         description="Launch the Hermes Agent web dashboard for managing config, API keys, and sessions",
+        epilog=DASHBOARD_DEPRECATION,
     )
     _add_server_runtime_args(dashboard_parser)
     dashboard_parser.add_argument(
@@ -107,7 +117,8 @@ def build_dashboard_parser(
         help="Start the Hermes backend server (headless; powers the desktop app and remote backends)",
         description="Run the Hermes backend server — the JSON-RPC/WebSocket gateway the "
             "desktop app and remote clients connect to. Headless: it never opens "
-            "a browser UI.")
+            "a browser UI.",
+        epilog=SERVE_DEPRECATION)
     _configure_serve_parser(serve_parser, cmd_dashboard=cmd_dashboard)
 
     # `register` is nested so bare `hermes dashboard` keeps launching the server.

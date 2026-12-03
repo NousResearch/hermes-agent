@@ -128,30 +128,57 @@ async def _run_in_adapter_scope(runner, profile, method):
         return await method()
 
 
-def _adapter_dispatch_busy(adapters) -> bool:
-    # Base-platform tasks own the input before the runner counts it, and own the
-    # reply after the runner has finished. Don't stop polling while they are live.
-    return any(adapter._active_sessions or adapter._pending_messages for _, adapter in adapters)
+def _admitted_turn_keys(runner) -> set:
+    """Session keys whose turn the runner has admitted: ``_awaitable_work_count`` judges those
+    (a wedged one does not hold the restart), so the barrier must not count them again."""
+    from gateway.session_authorities import all_authorities
+    from gateway.session_runtime_workers import executing_sessions
+
+    keys = set(getattr(runner, "_running_agents", None) or ())
+    keys.update(live.route for authority in all_authorities(runner) for _, live, _ in executing_sessions(authority))
+    return keys
+
+
+def _adapter_dispatch_busy(adapters, admitted: set) -> bool:
+    # Base-platform tasks own the input before the runner counts it, and own the reply after the
+    # runner has finished: don't stop polling while one is live outside an admitted turn.
+    return any(key not in admitted for _, adapter in adapters
+               for key in (*adapter._active_sessions, *adapter._pending_messages))
+
+
+async def _settle_unless_forced(runner, profile, adapter) -> bool:
+    """One adapter's settle, raced against a force: a force cancels the settle (the adapter undoes its
+    own poll stop) and returns False, so the restart loop proceeds to the forced stop at once."""
+    settle = asyncio.ensure_future(_run_in_adapter_scope(runner, profile, adapter.settle_inbound_for_restart))
+    forced = asyncio.ensure_future(runner._restart_force_event.wait())
+    try:
+        await asyncio.wait({settle, forced}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        forced.cancel()
+        if not settle.done():
+            settle.cancel()
+            await asyncio.gather(settle, return_exceptions=True)
+    return not settle.cancelled() and settle.result()
 
 
 async def _try_idle_cutover(runner) -> bool:
     """Keep admission open during the transport barrier; fence only on a fresh idle verdict."""
     adapters = _restart_ingress_adapters(runner)
-    if _ingress_recovering(runner) or _adapter_dispatch_busy(adapters):
+    if _ingress_recovering(runner) or _adapter_dispatch_busy(adapters, _admitted_turn_keys(runner)):
         return False
     settled = []
     committed = False
     try:
         for profile, adapter in adapters:
-            if not await _run_in_adapter_scope(runner, profile, adapter.settle_inbound_for_restart):
+            if not await _settle_unless_forced(runner, profile, adapter):
                 return False
             settled.append((profile, adapter))
         # A reconnect may have replaced an adapter while the barrier awaited. And an update
         # flushed by the barrier can have started a reply, even before the runner counts it.
         # The fresh verdict reads every adapter's buffers, not only the settled ones.
-        if (getattr(runner, "_stop_task", None) is not None or _ingress_recovering(runner)
-                or adapters != _restart_ingress_adapters(runner) or not _idle(runner)
-                or any_buffered_input(runner)):
+        if (getattr(runner, "_stop_task", None) is not None or runner._restart_force_event.is_set()
+                or _ingress_recovering(runner) or adapters != _restart_ingress_adapters(runner)
+                or not _idle(runner) or any_buffered_input(runner, admitted=_admitted_turn_keys(runner))):
             return False
         runner._draining = committed = True
         return True

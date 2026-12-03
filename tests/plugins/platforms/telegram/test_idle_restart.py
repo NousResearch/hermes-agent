@@ -1,9 +1,10 @@
 """Ordinary service restart settles Telegram's acknowledged input (#163098)."""
 
 import asyncio
+import contextlib
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -15,9 +16,10 @@ from telegram.request import BaseRequest
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway import restart_when_idle
-from gateway.restart_when_idle import request_service_restart
+from gateway.restart_when_idle import force_restart, request_service_restart
 from plugins.platforms.telegram.adapter import TelegramAdapter, _PollingLifecycleAbort
 from plugins.platforms.telegram.update_admission import TelegramApplication, build_update_processor
+from tests.gateway.restart_test_helpers import make_restart_runner
 
 
 class BotAPI(BaseRequest):
@@ -219,3 +221,84 @@ async def test_restart_waits_only_for_a_telegram_connect_in_flight(monkeypatch):
     finally:
         runner._restart_task.cancel()
         await asyncio.gather(runner._restart_task, return_exceptions=True)
+
+
+@contextlib.asynccontextmanager
+async def _polling_telegram():
+    """A real adapter long-polling a loopback Bot API, with a non-blocking handler held until released."""
+    synthetic_token = "123456:synthetic"
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token=synthetic_token))
+    bot_api = adapter._instrument_polling_request(BotAPI())
+    app = (Application.builder().token(synthetic_token)
+           .request(BotAPI()).get_updates_request(bot_api)
+           .concurrent_updates(build_update_processor(adapter))
+           .application_class(TelegramApplication, {"adapter": adapter}).build())
+    adapter._app, adapter._bot = app, app.bot
+    handler = SimpleNamespace(entered=asyncio.Event(), release=asyncio.Event())
+
+    async def consume(_update, _context):
+        handler.entered.set()
+        await handler.release.wait()
+
+    app.add_handler(TypeHandler(Update, consume, block=False))
+    async with app:
+        await app.start()
+        await adapter._start_polling_once(app, drop_pending_updates=False, error_callback=None,
+                                          schedule_verifier=False)
+        assert await asyncio.wait_for(bot_api.polls.get(), 3) == 0
+        try:
+            yield adapter, app, bot_api, handler
+        finally:
+            handler.release.set()
+            if app.updater.running:
+                await app.updater.stop()
+            if app.running:
+                await app.stop()
+            for task in (adapter._polling_heartbeat_task, adapter._polling_progress_verifier_task):
+                if task is not None:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_a_wedged_admitted_turn_does_not_hold_the_restart(monkeypatch):
+    """The adapter session of a turn the runner already admitted is the runner's to judge: a turn
+    wedged past agent.gateway_timeout must not hold an ordinary restart through the barrier."""
+    monkeypatch.delenv("HERMES_AGENT_TIMEOUT", raising=False)
+    async with _polling_telegram() as (adapter, app, _bot_api, _handler):
+        runner, _ = make_restart_runner(adapter)
+        runner.stop = AsyncMock()
+        key = "agent:main:telegram:dm:1"
+        wedged = MagicMock()
+        wedged.get_activity_summary = MagicMock(return_value={"seconds_since_activity": 4000.0})
+        runner._running_agents[key] = wedged
+        adapter._active_sessions[key] = asyncio.Event()  # the base task that handed that turn off
+        assert runner.request_restart(detached=False, via_service=True)
+        await asyncio.wait_for(runner._restart_task, 5)
+        runner.stop.assert_awaited_once_with(restart=True, detached_restart=False, service_restart=True)
+        assert not app.updater.running
+
+
+@pytest.mark.asyncio
+async def test_a_force_interrupts_a_restart_settle_already_waiting(monkeypatch):
+    """A force arriving while the barrier waits for fetched input to settle stops now, not after
+    the settle's own 30 s bound."""
+    async with _polling_telegram() as (_adapter, _app, bot_api, handler):
+        runner, _ = make_restart_runner(_adapter)
+        runner.stop = AsyncMock()
+        settling = asyncio.Event()
+        real_settle = TelegramApplication.settle_fetched_updates
+
+        async def settle(app_):
+            settling.set()
+            await real_settle(app_)
+
+        monkeypatch.setattr(TelegramApplication, "settle_fetched_updates", settle)
+        bot_api.batches.put_nowait([{"update_id": 1}])
+        await asyncio.wait_for(handler.entered.wait(), 3)
+        assert request_service_restart(runner)
+        await asyncio.wait_for(settling.wait(), 3)
+        assert force_restart(runner)
+        await asyncio.wait_for(runner._restart_task, 3)
+        runner.stop.assert_awaited_once_with(restart=True, detached_restart=False, service_restart=True)
+        assert not handler.release.is_set()

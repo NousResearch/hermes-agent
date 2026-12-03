@@ -11,7 +11,7 @@ branches as normal work. Each description is the approval key ``command_allowlis
 import re
 
 from approval.detection import parser_budget as _parser_budget
-from approval.detection.git_options import _GIT_PUSH, _GIT_PUSH_ARGS
+from approval.detection.git_options import _GIT_ANCHORED_PUSH, _GIT_PUSH_ARGS
 from approval.detection.patterns import _CMDPOS, _RE_FLAGS, _SCAN_INCOMPLETE_DESCRIPTION, _lower_preserving_flags
 from approval.detection.wrappers import hardline_detection_variants
 
@@ -74,9 +74,9 @@ REMOTE_WRITE_PATTERNS = [
     (_GH + r'api(?!' + _GH_OPTS + r'''["']?graphql["']?''' + _WORD_END + r')(?!' + _ARGS + r'\s' + _API_READ_METHOD
      + r')' + _SEGMENT
      + r'\s(?:-[fF]|--field|--raw-field|--input)', GH_API_WRITE_DESCRIPTION),
-    (_CMDPOS + _GIT_PUSH + _PUSH_DRY_RUN + _PUSH_TO_REPO + r'(?:' + _PUSH_ARG + r')*?' + _DEFAULT_BRANCH_REFSPEC,
+    (_CMDPOS + _GIT_ANCHORED_PUSH + _PUSH_DRY_RUN + _PUSH_TO_REPO + r'(?:' + _PUSH_ARG + r')*?' + _DEFAULT_BRANCH_REFSPEC,
      GIT_PUSH_DEFAULT_BRANCH_DESCRIPTION),
-    (_CMDPOS + _GIT_PUSH + _PUSH_DRY_RUN + _GIT_PUSH_ARGS + r'''\s["']?--(?:all|mirror|branches)\b''',
+    (_CMDPOS + _GIT_ANCHORED_PUSH + _PUSH_DRY_RUN + _GIT_PUSH_ARGS + r'''\s["']?--(?:all|mirror|branches)\b''',
      GIT_PUSH_ALL_DESCRIPTION),
 ]
 _COMPILED = [(re.compile(pattern, _RE_FLAGS), description) for pattern, description in REMOTE_WRITE_PATTERNS]

@@ -44,6 +44,7 @@ export function useSettingsSearchCatalog(enabled: boolean) {
   const { locale, t } = useI18n()
   const portal = usePortalShell()
   const configQuery = useHermesConfigRecord()
+
   const schemaQuery = useQuery({
     queryKey: ['hermes-config-schema'],
     queryFn: () => getHermesConfigSchema(),
@@ -152,17 +153,19 @@ export function useSettingsSearchCatalog(enabled: boolean) {
 
   // Every hand-built settings row, straight from the manifest that also
   // routes and ids them — the palette cannot drift from the pages.
-  const settingEntries: SettingsSearchEntry[] = settingSearchTargets(t, portal, locale).map(({ id, view, ...entry }) => {
-    const parent = parentOf(view)
+  const settingEntries: SettingsSearchEntry[] = settingSearchTargets(t, portal, locale).map(
+    ({ id, view, ...entry }) => {
+      const parent = parentOf(view)
 
-    return {
-      ...entry,
-      context: parent?.label ?? view,
-      icon: parent?.icon ?? Settings2,
-      id: `setting:${id}`,
-      target: { setting: id, view }
+      return {
+        ...entry,
+        context: parent?.label ?? view,
+        icon: parent?.icon ?? Settings2,
+        id: `setting:${id}`,
+        target: { setting: id, view }
+      }
     }
-  })
+  )
 
   // A page named after its one setting (Appearance › Theme) would show up as
   // two identical rows; the setting wins because it lands on the row itself.

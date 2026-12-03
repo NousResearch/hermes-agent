@@ -32,10 +32,12 @@ export function MakeItYours() {
   const { locale, t } = useI18n()
   const copy = useFirstTimeCopy().splash.theme
   const [spacingTitle] = appearanceAdvancedCopy(locale).density
+
   const spacingLabels = {
     comfortable: t.settings.appearance.sessionDensityComfortable,
     compact: t.settings.appearance.sessionDensityCompact
   }
+
   const { defaultThemeName, renderedMode, setMode, themeName } = useTheme()
   const ownsArtwork = themeName === defaultThemeName
   const accent = useStore($portalAccent)
@@ -49,6 +51,7 @@ export function MakeItYours() {
 
   const modeArtworks = useMemo(() => artworksFor(renderedMode), [renderedMode])
   const activeArtwork = !noArtworkSelected && painted ? painted[renderedMode] : null
+
   const selectedArtwork: Artwork | null =
     activeArtwork && activeArtwork !== NO_ARTWORK && modeArtworks.includes(activeArtwork) ? activeArtwork : null
 
@@ -124,6 +127,7 @@ export function MakeItYours() {
 
     el.scrollBy({ behavior: 'smooth', left: direction * 280 })
   }
+
   return (
     <>
       <div className="discovery-welcome-card discovery-theme-controls">

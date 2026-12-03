@@ -159,6 +159,7 @@ export function PortalStatusBar({ children }: { children?: ReactNode }) {
   if (!shown) {
     return null
   }
+
   const frame = (
     <div data-open={open || undefined} data-slot="portal-status-bar">
       <PortalStatusBarMenuContext.Provider value={open}>{children}</PortalStatusBarMenuContext.Provider>
@@ -199,9 +200,7 @@ export function PortalStatusBarItems(props: { contributed: ReadonlySet<string>; 
   // `statusBarItems` has already dropped hidden readouts, so the menu lists the raw candidates
   // instead: a hidden one has to be there to be switched back on. Waiting readouts stay listed
   // too — their toggle does not depend on a value having arrived.
-  const toggleItems = props.items.filter(
-    item => !item.hidden && item.toggleLabel && onBar(item, props.contributed)
-  )
+  const toggleItems = props.items.filter(item => !item.hidden && item.toggleLabel && onBar(item, props.contributed))
 
   const menu = (
     <ContextMenuContent className="w-52">

@@ -46,7 +46,9 @@ function OptionGlyph({ option }: { option: FilterOption }) {
     return <span aria-hidden className={cn('shrink-0', option.dot)} />
   }
 
-  return option.icon ? <Codicon aria-hidden className="text-muted-foreground" name={option.icon} size="0.8125rem" /> : null
+  return option.icon ? (
+    <Codicon aria-hidden className="text-muted-foreground" name={option.icon} size="0.8125rem" />
+  ) : null
 }
 
 /** Reset only the filter & sort options surfaced in the redesigned sidebar (preserving Classic manual drag order). */
@@ -77,6 +79,7 @@ export function PortalFilterMenu() {
     { icon: 'symbol-numeric', id: 'tokens', label: f.tokens },
     ...(hasCost || ordering === 'cost' ? [{ icon: 'credit-card', id: 'cost' as const, label: f.cost }] : [])
   ]
+
   const statuses: FilterOption<SessionStatusBucket>[] = [
     { dot: sessionDotClassName('needs-input'), id: 'needs-input', label: f.needsInput },
     { dot: sessionDotClassName('working'), id: 'working', label: f.working },

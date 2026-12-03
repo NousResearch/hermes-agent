@@ -149,9 +149,14 @@ def _sync_auth_registry() -> None:
     top-level code mid-scan and risk a circular import). Never raises: registration must not fail
     because of the auth mirror.
     """
+    auth_sync = getattr(sys.modules.get("hermes_cli.auth"), "sync_plugin_provider_registry", None)
+    if auth_sync is not None:
+        try:
+            auth_sync()
+        except Exception as exc:  # pragma: no cover — never break discovery
+            logger.debug("hermes_cli.auth sync skipped: %s", exc, exc_info=True)
     with _AUTH_MIRROR_LOCK:
         for module, attr in (
-            ("hermes_cli.auth", "sync_plugin_provider_registry"),
             ("hermes_cli.models_catalog_static", "sync_plugin_provider_catalog"),
             ("hermes_cli.config_provider_env", "sync_registered_providers"),
         ):
@@ -162,6 +167,92 @@ def _sync_auth_registry() -> None:
                 sync()
             except Exception as exc:  # pragma: no cover — never break discovery
                 logger.debug("%s sync skipped: %s", module, exc)
+
+
+def _auth_mirror_snapshot() -> tuple[int, list[ProviderProfile], _HomeLayer | None, bool]:
+    """Ensure discovery and bound-home refresh, then snapshot ``(gen, profiles, layer, from_registry)``."""
+    global _PROVIDER_LIST_CACHE
+    if list_providers is not _DEFAULT_LIST_PROVIDERS:
+        profiles = list_providers()
+        layer = _bound_home_layer_no_refresh()
+        with _REGISTRY_LOCK:
+            return _REGISTRY_GENERATION, profiles, layer, False
+    if not _discovered:
+        _discover_providers()
+    layer = _home_layer()
+    with _REGISTRY_LOCK:
+        if _PROVIDER_LIST_CACHE is None:
+            seen: set[int] = set()
+            cache: list[ProviderProfile] = []
+            for profile in _REGISTRY.values():
+                if id(profile) not in seen:
+                    seen.add(id(profile))
+                    cache.append(profile)
+            _PROVIDER_LIST_CACHE = cache
+        result = [p for p in _PROVIDER_LIST_CACHE if p.name not in layer.registry]
+        result.extend({id(p): p for p in layer.registry.values()}.values())
+        return _REGISTRY_GENERATION, result, layer, True
+
+
+def _bound_home_layer_no_refresh() -> _HomeLayer | None:
+    """Return the existing ``_HomeLayer`` for the bound home without filesystem stats."""
+    try:
+        from hermes_constants import get_hermes_home, hermes_home_key
+
+        key = hermes_home_key(Path(get_hermes_home()))
+    except (ImportError, OSError, ValueError):
+        key = ""
+    with _REGISTRY_LOCK:
+        return _HOME_LAYERS.get(key)
+
+
+def _auth_mirror_profile_state_locked(
+    pp: ProviderProfile,
+    *,
+    expected_gen: int | None,
+    layer: _HomeLayer | None,
+    require_registered: bool = True,
+) -> tuple[bool, bool, str | None]:
+    """Validate snapshot generation and *pp* identity while holding ``_REGISTRY_LOCK``.
+
+    Returns ``(is_current, is_home_profile, source)``.
+    """
+    if expected_gen is not None and _REGISTRY_GENERATION != expected_gen:
+        return False, False, None
+    home_pp = layer.registry.get(pp.name) if layer is not None else None
+    shared_pp = _REGISTRY.get(pp.name)
+    if home_pp is pp:
+        return True, True, "user"
+    if home_pp is None and shared_pp is pp:
+        return True, False, _SOURCES.get(pp.name)
+    if not require_registered and home_pp is None and shared_pp is None:
+        return True, False, None
+    return False, False, None
+
+
+def _auth_mirror_resolve_locked(
+    name: str,
+    layer: _HomeLayer | None,
+) -> tuple[ProviderProfile | None, ProviderProfile | None]:
+    """Pure in-memory ``(home_profile, shared_profile)`` lookup while holding ``_REGISTRY_LOCK``."""
+    shared = _ALIASES.get(name, name)
+    home_target = (layer.aliases.get(name) or shared) if layer is not None else shared
+    home_pp = layer.registry.get(home_target) if layer is not None else None
+    return home_pp, _REGISTRY.get(shared)
+
+
+def _auth_mirror_user_owns_alias_locked(
+    pp: ProviderProfile,
+    alias: str,
+    layer: _HomeLayer | None,
+) -> bool:
+    """True when *alias* currently resolves to ``$HERMES_HOME`` profile *pp* (caller holds ``_REGISTRY_LOCK``)."""
+    if layer is not None:
+        canonical = layer.aliases.get(alias) or _ALIASES.get(alias, alias)
+        if canonical in layer.registry:
+            return layer.registry[canonical] is pp
+    canonical = _ALIASES.get(alias, alias)
+    return _REGISTRY.get(canonical) is pp and _SOURCES.get(canonical) == "user"
 
 
 def _safe_worker() -> bool:
@@ -251,6 +342,13 @@ def _reconcile_auth_registry_after_unregister(
         if not isinstance(registry, dict):
             return
 
+        restored_row = None
+        if restored_bundled is not None:
+            build_row = getattr(plugin_auth_mod, "_profile_row", None)
+            if callable(build_row):
+                restored_row = build_row(restored_bundled)
+
+        mirror_aliases_locked = getattr(plugin_auth_mod, "_mirror_aliases_locked", None)
         with _REGISTRY_LOCK:
             still_live, active_aliases = _live_provider_state_locked(name)
             owned_aliases = set(_OWNED_MIRROR_ALIASES.get(name, ())) | set(removed_aliases)
@@ -260,49 +358,44 @@ def _reconcile_auth_registry_after_unregister(
                 _OWNED_MIRROR_ALIASES.pop(name, None)
             gen_changed = _REGISTRY_GENERATION != expected_gen
 
-        if not still_live:
-            is_mirrored = isinstance(mirrored, set) and name in mirrored and name not in builtins
-            if is_mirrored:
-                dict.pop(registry, name, None)
-                # Remove every non-builtin row/alias still owned by *name* (including
-                # historical aliases from prior replacements), without touching rows
-                # belonging to other providers.
-                for key, row in list(dict.items(registry)):
-                    if key in builtins:
-                        continue
-                    if getattr(row, "id", None) == name:
-                        dict.pop(registry, key, None)
-                mirrored.discard(name)
-            else:
-                for alias in owned_aliases:
-                    if alias == name or alias in builtins:
-                        continue
-                    row = dict.get(registry, alias)
-                    if getattr(row, "id", None) == name:
-                        dict.pop(registry, alias, None)
-            return
+            if not still_live:
+                is_mirrored = isinstance(mirrored, set) and name in mirrored and name not in builtins
+                if is_mirrored:
+                    dict.pop(registry, name, None)
+                    # Remove every non-builtin row/alias still owned by *name* (including
+                    # historical aliases from prior replacements), without touching rows
+                    # belonging to other providers.
+                    for key, row in list(dict.items(registry)):
+                        if key in builtins:
+                            continue
+                        if getattr(row, "id", None) == name:
+                            dict.pop(registry, key, None)
+                    mirrored.discard(name)
+                else:
+                    for alias in owned_aliases:
+                        if alias == name or alias in builtins:
+                            continue
+                        row = dict.get(registry, alias)
+                        if getattr(row, "id", None) == name:
+                            dict.pop(registry, alias, None)
+                return
 
-        # Provider is still live (either restored to bundled, present in another
-        # home layer, or concurrently re-registered): only remove stale aliases no
-        # longer claimed by any live registration for *name*.
-        stale_aliases = owned_aliases - active_aliases
-        for alias in stale_aliases:
-            if alias == name or alias in builtins:
-                continue
-            row = dict.get(registry, alias)
-            if getattr(row, "id", None) == name:
-                dict.pop(registry, alias, None)
+            # Provider is still live (either restored to bundled, present in another
+            # home layer, or concurrently re-registered): only remove stale aliases no
+            # longer claimed by any live registration for *name*.
+            stale_aliases = owned_aliases - active_aliases
+            for alias in stale_aliases:
+                if alias == name or alias in builtins:
+                    continue
+                row = dict.get(registry, alias)
+                if getattr(row, "id", None) == name:
+                    dict.pop(registry, alias, None)
 
-        if restored_bundled is not None and not gen_changed:
-            if isinstance(mirrored, set) and name in mirrored and name not in builtins:
-                build_row = getattr(plugin_auth_mod, "_profile_row", None)
-                mirror_aliases = getattr(plugin_auth_mod, "mirror_aliases", None)
-                if callable(build_row):
-                    restored_row = build_row(restored_bundled)
-                    if restored_row is not None:
-                        registry[name] = restored_row
-                        if callable(mirror_aliases):
-                            mirror_aliases(restored_row, restored_bundled)
+            if restored_bundled is not None and not gen_changed and restored_row is not None:
+                if isinstance(mirrored, set) and name in mirrored and name not in builtins:
+                    registry[name] = restored_row
+                    if callable(mirror_aliases_locked):
+                        mirror_aliases_locked(registry, restored_row, restored_bundled, layer=None, builtins=builtins)
 
 
 def unregister_provider(name: str, *, expected: ProviderProfile | None = None) -> bool:
@@ -584,6 +677,9 @@ def list_providers() -> list[ProviderProfile]:
         result = [p for p in _PROVIDER_LIST_CACHE if p.name not in layer.registry]
         result.extend({id(p): p for p in layer.registry.values()}.values())
     return result
+
+
+_DEFAULT_LIST_PROVIDERS = list_providers
 
 
 def unlisted_provider_names() -> set[str]:

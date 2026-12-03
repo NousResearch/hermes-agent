@@ -575,3 +575,91 @@ def test_stale_auth_mirror_cleanup_does_not_wipe_concurrent_replacement():
         for k in (name, "gm-old", "gm-new"):
             dict.pop(auth.PROVIDER_REGISTRY, k, None)
         auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(name)
+
+
+def test_direct_auth_sync_stale_snapshot_cannot_revert_replacement(monkeypatch):
+    """A paused lazy/direct auth-mirror sync must retry instead of reverting PROVIDER_REGISTRY."""
+    import threading
+    from hermes_cli import auth, auth_plugin_providers
+
+    _reset_registry()
+    name = "test-stale-sync-race"
+    old = ProviderProfile(
+        name=name,
+        aliases=("ssr-old",),
+        display_name="SSR Old",
+        auth_type="oauth_external",
+        base_url="https://old.example.invalid/v1",
+    )
+    new = ProviderProfile(
+        name=name,
+        aliases=("ssr-new",),
+        display_name="SSR New",
+        auth_type="oauth_external",
+        base_url="https://new.example.invalid/v1",
+    )
+
+    paused = threading.Event()
+    resume = threading.Event()
+    real_profile_row = auth_plugin_providers._profile_row
+    paused_once = False
+
+    def _pausing_profile_row(pp):
+        nonlocal paused_once
+        row = real_profile_row(pp)
+        if pp is old and not paused_once:
+            paused_once = True
+            paused.set()
+            assert resume.wait(timeout=5.0)
+        return row
+
+    try:
+        # Register *old* while discovery is suppressed so it isn't mirrored yet;
+        # registry_lookup() will then take the real lazy/direct sync path.
+        providers._discovered = False
+        providers.register_provider(old)
+        providers._discovered = True
+        assert dict.get(auth.PROVIDER_REGISTRY, name) is None
+
+        monkeypatch.setattr(auth_plugin_providers, "_profile_row", _pausing_profile_row)
+
+        errors: list[Exception] = []
+        lookup_result: list[object] = []
+
+        def _lazy_reader():
+            try:
+                lookup_result.append(auth_plugin_providers.registry_lookup(name))
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+
+        reader = threading.Thread(target=_lazy_reader)
+        reader.start()
+        assert paused.wait(timeout=5.0)
+
+        # While the reader holds a stale snapshot of *old*, unregister *old* and register *new*.
+        assert providers.unregister_provider(name, expected=old) is True
+        providers.register_provider(new)
+        assert auth.PROVIDER_REGISTRY[name].inference_base_url == "https://new.example.invalid/v1"
+
+        # Resume the paused reader: it must detect the generation/identity change,
+        # never publish *old*, and retry cleanly.
+        resume.set()
+        reader.join(timeout=5.0)
+        assert not reader.is_alive()
+        assert errors == []
+        assert providers.get_provider_profile(name) is new
+        assert auth.PROVIDER_REGISTRY[name].inference_base_url == "https://new.example.invalid/v1"
+        assert dict.get(auth.PROVIDER_REGISTRY, "ssr-old") is None
+        assert dict.get(auth.PROVIDER_REGISTRY, "ssr-new") is not None
+        assert lookup_result and lookup_result[0].inference_base_url == "https://new.example.invalid/v1"
+
+        # A stale direct register_plugin_provider(old) call must also refuse to overwrite *new*.
+        auth_plugin_providers.register_plugin_provider(old)
+        assert auth.PROVIDER_REGISTRY[name].inference_base_url == "https://new.example.invalid/v1"
+    finally:
+        resume.set()
+        providers.unregister_provider(name, expected=new)
+        providers.unregister_provider(name, expected=old)
+        for k in (name, "ssr-old", "ssr-new"):
+            dict.pop(auth.PROVIDER_REGISTRY, k, None)
+        auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(name)

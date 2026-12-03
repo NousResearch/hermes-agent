@@ -124,7 +124,8 @@ export function sessionRowMatchesPortalOwner(
 export function patchLoadedSessionProjectId(
   owner: AgentSidebarOwner,
   sessionId: string,
-  projectId: string | null
+  projectId: string | null,
+  sourceRow?: SessionInfo
 ): void {
   const current = $sessions.get()
   let changed = false
@@ -149,7 +150,7 @@ export function patchLoadedSessionProjectId(
     $sessions.set(next)
   }
 
-  const hydrated = patchHydratedSessionProjectId(owner, sessionId, projectId)
+  const hydrated = patchHydratedSessionProjectId(owner, sessionId, projectId) ?? sourceRow
   // A chat outside the `$sessions` window keeps its row where the move put it (a local-only project or
   // the loose list render only loaded rows), after its source project's list moves on.
   carryPortalSession(owner, sessionId, projectId, { hydrated, loaded })
@@ -321,6 +322,9 @@ async function writePortalSessionMembership(
     setPortalProjectExpanded(membership.project_id, true)
   }
 
+  // A live refresh once the backend commits can drop the chat's hydrated copy before the reply lands.
+  const sourceRow = portalSessionRowFor([], $portalProjectSessions.get(), owner, sessionId)
+
   try {
     const res = await setSessionProjectMembershipRemote(sessionId, membership, scopeForPortalOwner(owner))
     recordPortalBackendProjectSupport(owner, true)
@@ -340,7 +344,7 @@ async function writePortalSessionMembership(
       }
 
       writes.landed = { localProjectId }
-      patchLoadedSessionProjectId(owner, sessionId, confirmed)
+      patchLoadedSessionProjectId(owner, sessionId, confirmed, sourceRow)
     }
 
     if (!newerWritePending()) {

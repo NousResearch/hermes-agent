@@ -465,6 +465,28 @@ describe('an older chat moved outside the loaded window', () => {
     expect(portalSessionRowFor([], $portalProjectSessions.get(), owner, `s-${target}`, { carried })).toBe(carried[0])
   })
 
+  it('keeps its row when a project refresh drops it before the move replies', async () => {
+    seedProjects()
+    setPortalProjectSessionsLoaded(owner, 'p_backend', [older('s-race')], ['s-race'], 1)
+
+    let reply: (value: unknown) => void = () => {}
+
+    setSessionProjectMembershipRemote.mockReturnValue(
+      new Promise(resolve => {
+        reply = resolve
+      })
+    )
+    const moving = persistPortalSessionMembership(owner, 's-race', { state: 'detached' })
+    // The backend committed, and a live refresh of the source project no longer lists the chat.
+    setPortalProjectSessionsLoaded(owner, 'p_backend', [], [], 0)
+    reply({ ok: true, project_id: '', revision: 2 })
+
+    expect(await moving).toBe(true)
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get())).toEqual([
+      expect.objectContaining({ id: 's-race', project_id: '' })
+    ])
+  })
+
   it('follows a second move made while it is still outside the loaded window', async () => {
     await moveOlder('s-again', 'detached')
     setSessionProjectMembershipRemote.mockResolvedValue({ ok: true, project_id: 'p_backend', revision: 3 })

@@ -1,8 +1,8 @@
 name: ronda
 title: ronda
 repo: https://github.com/antoinedc/ronda-hermes-plugin
-sha: 1374a217e794a9db0782640f9064cc6401632e9e
-version: "1.0.0"
+sha: c83daaa679c8247e73fc43797afdc2cdc515c106
+version: "1.0.1"
 description: >-
   Change an existing web app from a GitHub repository, with a live preview, then open a pull request.
   ronda's hosted MCP server (remote streamable-http at https://mcp.useronda.com, OAuth 2.1 with PKCE and
